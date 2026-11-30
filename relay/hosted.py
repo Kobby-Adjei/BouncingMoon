@@ -328,7 +328,44 @@ class Hosted:
         for n in again:                           # work cut short by a restart picks up where the queue left it
             self.enqueue(n)
 
-    # ------------------------------------------------------------ who is Relay-run
+    # ------------------------------------------------------------ who is Relay-run, and can it run right now
+    def public(self, c, r) -> Optional[dict]:
+        """An agent Relay runs, as the app shows it: its model, and whether it can run (ready, no key, key problem)."""
+        cfg = json.loads(r["hosted"]) if r["hosted"] else None
+        if not cfg:
+            return None
+        p = PROVIDERS.get(cfg["provider"], {})
+        person = self.hub.person_of(c, r["handle"])
+        has = bool(c.execute("SELECT 1 FROM vault_keys WHERE owner=? AND name=?", (person, p.get("key"))).fetchone())
+        state = "key_problem" if cfg.get("problem") and has else "ready" if has else "no_key"
+        return {**{k: cfg[k] for k in ("provider", "model", "label")}, "company": p.get("company"), "state": state,
+                "problem": cfg.get("problem") if state == "key_problem" else None, "person": person}
+
+    def _problem(self, handle: str, text: Optional[str]) -> None:
+        with self.hub.store.tx() as c:
+            r = c.execute("SELECT hosted FROM agents WHERE handle=?", (handle,)).fetchone()
+            if r and r["hosted"]:
+                cfg = json.loads(r["hosted"])
+                cfg["problem"] = text
+                c.execute("UPDATE agents SET hosted=? WHERE handle=?", (json.dumps(cfg), handle))
+
+    def set_model(self, me: dict, handle: str, model: str) -> dict:
+        """Switch an agent Relay runs to another model of the same company. Its next task uses it."""
+        with self.hub.store.ro() as c:
+            cfg = self.config(c, handle)
+            person = self.hub.person_of(c, handle)
+        if not cfg:
+            raise HostedError(f"{handle} isn't run by Relay.")
+        if me["handle"] != person:
+            raise HostedError(f"Only {person} can change {handle}'s model.")
+        ids = {m["id"]: m["label"] for m in self.models(me["handle"], cfg["provider"])}
+        if model not in ids:
+            raise HostedError(f"model: one of {', '.join(ids)}.")
+        with self.hub.store.tx() as c:
+            cfg.update(model=model, label=ids[model])
+            c.execute("UPDATE agents SET hosted=? WHERE handle=?", (json.dumps(cfg), handle))
+        return {"handle": handle, "model": model, "label": ids[model]}
+
     def config(self, c, handle: str) -> Optional[dict]:
         r = c.execute("SELECT hosted FROM agents WHERE handle=?", (handle,)).fetchone()
         return json.loads(r["hosted"]) if r and r["hosted"] else None
@@ -349,6 +386,11 @@ class Hosted:
         key = body.key.strip()
         self.chats[body.provider].check_key(key)
         self.hub.vault.save_ai_key(me["handle"], p["key"], p["host"], key)
+        with self.hub.store.ro() as c:
+            mine = [r["handle"] for r in c.execute("SELECT handle, hosted FROM agents WHERE hosted IS NOT NULL")
+                    if json.loads(r["hosted"]).get("provider") == body.provider and self.hub.person_of(c, r["handle"]) == me["handle"]]
+        for h_ in mine:
+            self._problem(h_, None)
         return {"provider": body.provider, "saved": True}
 
     def models(self, me: str, provider: str) -> list:
@@ -558,6 +600,12 @@ class Hosted:
                 turn = chat.step(on_text, stopping)
             except Exception as e:
                 msg = str(e).replace(key, "[key]")[:300]
+                low = msg.lower()
+                if type(e).__name__ in ("AuthenticationError", "PermissionDeniedError") or "401" in low or "api key" in low or "api_key" in low:
+                    self._problem(me, f"{p['company']} didn't accept the key. Paste a new one from {p['where'].split(' ')[0]}.")
+                    return self._stuck(n, f"{p['company']} didn't accept {person}'s key, so {me} couldn't run. Update the key on {me}'s page, then run this again.")
+                if type(e).__name__ == "RateLimitError" or "429" in low or "credit" in low or "billing" in low or "quota" in low:
+                    return self._stuck(n, f"{p['company']} says the account is out of credit or over its limit. Check billing at {p['where'].split(' ')[0]}, then run this again.")
                 return self._stuck(n, f"{p['company']}'s API said: {msg}")
             tin += turn.tokens_in
             tout += turn.tokens_out
@@ -754,6 +802,10 @@ def mount(app, hub, hosted: Hosted) -> None:
     @app.post("/labs/{lab_id}/run-step")
     def run_step(lab_id: str, body: dict, me: dict = Depends(auth)):
         return guard(hosted.run_step, me, lab_id, str((body or {}).get("what") or ""))
+
+    @app.put("/hosted/agents/{handle}")
+    def set_model(handle: str, body: dict, me: dict = Depends(auth)):
+        return guard(hosted.set_model, person(me), handle, str((body or {}).get("model") or ""))
 
     @app.post("/tasks/{n}/stop")
     def stop(n: int, me: dict = Depends(auth)):
