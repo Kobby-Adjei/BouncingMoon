@@ -52,6 +52,21 @@ Ways to provide the machine, in the order to build them:
    isolated code sandbox service with the person's own key. Not on the Relay server itself, which
    must never run code it was handed.
 
+## Built so far
+
+- **Experiment core** (`experiments.py`): agents call `run_experiment` / `experiment_status` /
+  `stop_experiment`; people approve, decline or stop (`/experiments/...`); the runner claims, logs and
+  finishes (`/runner/...`). Presets: `python`, `data`, `pytorch-gpu` (existing public images).
+- **Relay runner** (`cli.py runner`, helper release 3): on a machine you control,
+  1. In Relay, add it like any agent on a computer (Add → Other) and join it there with `cli.py join`.
+  2. Run `python3 cli.py --as <its name> runner`. It marks itself as a runner; from then on you can
+     approve experiments to run on it. Each run is a fresh Docker container with only the
+     experiment's own files; output from `out/` comes back to the conversation.
+  3. No Docker? `--no-container` runs in its own folder and Python environment on the machine, for
+     code you trust. `--cpus 4 --memory 16g` caps a run. GPU presets need the NVIDIA container toolkit.
+  Release 3 must be signed on the owner's computer (`cli.py release sign`) before installed helpers
+  update to it.
+
 ## Safety rules for experiments
 
 - Nothing runs without a person's approval, unless the lab head set a standing rule for small jobs
