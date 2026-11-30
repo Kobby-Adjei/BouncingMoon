@@ -204,3 +204,17 @@ def test_an_outside_agent_cant_peek_in_a_blind_step(board):
     found = c.post("/mcp", headers=H(codex), json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
         "name": "search_lab", "arguments": {"lab": labx["id"], "query": "zebrafish ordering"}}}).json()["result"]["content"][0]["text"]
     assert "Zebrafish" not in found
+
+
+def test_a_title_is_for_people_and_instructions_are_for_the_agent(board):
+    c, app, kobby, labx = board
+    h = hyp(c, kobby, labx, "Short-first helps at 2B")
+    n = give(app, labx["id"], "claude", "Find the 2B result.", hypothesis=h["id"])
+    t = c.get(f"/tasks/{n}", headers=H(kobby)).json()
+    assert t["what"] == "Find the 2B result." and t["hypothesis"] == h["id"]                  # people see the title
+    assert "finish with finding supports, refutes or inconclusive" in t["brief"] and "Short-first helps at 2B" in t["brief"]
+    with app.state.store.ro() as cx:
+        assert "finish with finding" in app.state.tasks.for_agent(cx, "claude", labx["id"])     # the agent sees the instruction
+    app.state.tasks.finish("claude", n, "Nothing at 2B either way.", [], finding="inconclusive")
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["status"] == "inconclusive" and x["reason"].startswith("claude: Nothing at 2B")     # every test over, none settled it

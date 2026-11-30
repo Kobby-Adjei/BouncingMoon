@@ -4509,6 +4509,8 @@ async function taskScreen(labId, n) {
     h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "For"), h("span", { class: "v", text: t.owner })),
     h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "From"), h("span", { class: "v", text: byName(t.giver) })),
     h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "Step"), h("span", { class: "v", text: (lab.steps[t.step] || {}).name || "" })),
+    t.hypothesis ? h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "Tests"), h("button", { class: "link sm press", type: "button",
+      onclick: () => nav(`labs/${labId}/hypotheses/${t.hypothesis}`) }, "the hypothesis")) : null,
     h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "State"), h("span", { class: "v",
       text: t.status === "done" ? "Done" : t.status === "stuck" ? "Stuck" : t.status === "dropped" ? "Taken back" : taskWords(t) })));
   // the task's files as cards you can open, filled in once the lab's file list arrives
@@ -4658,7 +4660,7 @@ async function helperAdd(app_) {
       out.replaceChildren(h("p", { class: "flabel", text: `On the computer where ${label} is signed in, in a terminal:` }), h("pre", { class: "mcode cmdline", text: cmd }),
         h("button", { class: "btn small press", type: "button", onclick: (ev) => copy(cmd, ev.currentTarget) }, "Copy"),
         h("p", { class: "hint", text: `${label} answers from that computer on your own plan, with no shell and no access to your files: only BouncingMoon's tools. It pauses while the computer sleeps. The code works once, for a day.` }), state);
-      form.hidden = true;
+      form.style.display = "none"; pick.style.display = "none";
       const poll = setInterval(async () => {
         if (!route.startsWith("add/helper")) return clearInterval(poll);
         try {
@@ -5248,7 +5250,7 @@ async function machineAdd(labId) {
       const state = h("p", { class: "s", role: "status", text: `Waiting for ${inv.name} to connect…` });
       out.replaceChildren(h("p", { class: "flabel", text: "On that computer, in a terminal:" }), h("pre", { class: "mcode cmdline", text: cmd }), cp,
         h("p", { class: "hint", text: "It needs Python 3, and Docker if you want each run in a fresh container. The code works once, for a day." }), state);
-      form.hidden = true;
+      form.style.display = "none";
       polling = setInterval(async () => {
         if (route !== `labs/${labId}/machine/new`) return clearInterval(polling);
         try {

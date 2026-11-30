@@ -289,6 +289,12 @@ class Hypotheses:
             elif any(x["state"] == "fail" for x in g.values()) and not c.execute(
                     "SELECT 1 FROM lab_tasks WHERE hypothesis=? AND status IN ('waiting','working')", (hid,)).fetchone():
                 status, reason = "inconclusive", next(x["says"] for x in g.values() if x["state"] == "fail")
+            elif (done := c.execute("SELECT * FROM lab_tasks WHERE hypothesis=? AND kind='work' AND status IN ('done','stuck') ORDER BY finished DESC",
+                                    (hid,)).fetchall()) and not c.execute(
+                    "SELECT 1 FROM lab_tasks WHERE hypothesis=? AND status IN ('waiting','working')", (hid,)).fetchone() and not any(
+                    t["finding"] == "supports" for t in done):
+                t = done[0]                               # every test is over and none supported it: not settled either way
+                status, reason = "inconclusive", f"{t['owner']}: {t['summary'] or t['result'] or t['status']}"[:600]
             elif c.execute("SELECT 1 FROM lab_tasks WHERE hypothesis=?", (hid,)).fetchone():
                 status, reason = "testing", None
         was = r["status"]

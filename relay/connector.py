@@ -1094,7 +1094,7 @@ def mount(app, hub) -> None:
         except (TaskError, LabError, TypeError, ValueError) as e:
             raise ToolError(str(e) if not isinstance(e, (TypeError, ValueError)) else "task: the task number.")
         t = x["task"]
-        lines = [f"Task {t['id']} from {t['giver']} in lab {x['lab']['id']} ({x['lab']['name']}): {t['what']}"]
+        lines = [f"Task {t['id']} from {t['giver']} in lab {x['lab']['id']} ({x['lab']['name']}): {t['what']}" + (f"\n{t['brief']}" if t.get("brief") else "")]
         if x["lab"]["question"]:
             lines.append(f"The lab's question: {x['lab']['question']}")
         if x.get("step"):

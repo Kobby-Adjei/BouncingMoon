@@ -107,6 +107,8 @@ class Tasks:
             cols = {r["name"] for r in c.execute("PRAGMA table_info(lab_tasks)")}
             if "run" not in cols:
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN run TEXT")          # a follow-up: the run whose result it reads
+            if "brief" not in cols:                                              # instructions for the agent only, not its title
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN brief TEXT")
             if "summary" not in cols:                                            # the result's first line, for lists
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN summary TEXT")
                 c.execute("UPDATE lab_tasks SET summary=result WHERE result IS NOT NULL")   # older results were already one line
@@ -157,6 +159,7 @@ class Tasks:
                 "runs": runs, "run": r["run"] if "run" in r.keys() else None, "quiet": quiet,
                 "what": r["what"], "checks": r["checks"], "status": r["status"], "verdict": r["verdict"], "result": r["result"],
                 "summary": (r["summary"] if "summary" in r.keys() else None) or (first_line(r["result"]) if r["result"] else None),
+                "brief": r["brief"] if "brief" in r.keys() else None, "hypothesis": r["hypothesis"] if "hypothesis" in r.keys() else None,
                 "files": files, "msg": r["msg"], "result_msg": r["result_msg"], "created": r["created"], "started": r["started"],
                 "finished": r["finished"], "touched": r["touched"], "reach": how, "reach_person": person, "seen": seen,
                 "checked_by": checked, **{k: r[k] for k in ("progress", "doing", "tokens_in", "tokens_out", "cost") if k in r.keys()}}
@@ -197,7 +200,7 @@ class Tasks:
         return sorted(cands, key=lambda h: (theirs is not None and company(self._provider(c, h)) == theirs, load(h)))[0]
 
     def give(self, c, me: str, lab_ref, to: str, what: str, checks: Optional[int] = None, kind: str = "work",
-             run: Optional[str] = None, hypothesis: Optional[str] = None) -> dict:
+             run: Optional[str] = None, hypothesis: Optional[str] = None, brief: Optional[str] = None) -> dict:
         labs = self.hub.labs
         lab = labs.find(c, me, lab_ref)
         if me != self.hub.SYSTEM and me != lab["head"] and not self._member(c, lab["id"], me):
@@ -230,8 +233,10 @@ class Tasks:
                 hy.link(c, n, str(hypothesis))
             except Exception as e:
                 raise TaskError(str(e)) from None
-            what = f"{what} (It tests {hypothesis}: finish with finding supports, refutes or inconclusive.)"
-            c.execute("UPDATE lab_tasks SET what=? WHERE id=?", (what[:1100], n))
+            hy_text = c.execute("SELECT text FROM hypotheses WHERE id=?", (str(hypothesis),)).fetchone()["text"]
+            brief = (f"It tests {hypothesis} ({hy_text}): finish with finding supports, refutes or inconclusive. " + (brief or "")).strip()
+        if brief:
+            c.execute("UPDATE lab_tasks SET brief=? WHERE id=?", (brief[:2000], n))
         about = f" It checks task {target['id']} by {target['owner']}." if target else ""
         text = (f"Sign-off for @{owner}: {what}" if kind == "signoff" else f"Task {n} for @{owner}: {what}{about}")
         msg = self.hub.post(c, me, text, reply_to=lab["thread"], mentions=[owner], job=f"tk_{n}")
@@ -506,7 +511,8 @@ class Tasks:
                 if r["kind"] == "check":
                     t = self.row(c, r["checks"])
                     what += f" (a check of task {t['id']} by {t['owner']}: {t['summary'] or first_line(t['result'] or '') or 'no result yet'})"
-                out.append(f"- Task {r['id']} from {r['giver']}{' (working)' if r['status'] == 'working' else ''}: {what}")
+                brief = r["brief"] if "brief" in r.keys() and r["brief"] else ""
+                out.append(f"- Task {r['id']} from {r['giver']}{' (working)' if r['status'] == 'working' else ''}: {what}" + (f" {brief}" if brief else ""))
         out.append("Do one: start_task, do the work, then finish_task with the result (a check needs a verdict). "
                    "If you can't, finish_task with stuck.")
         return "\n".join(out)

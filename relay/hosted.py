@@ -363,7 +363,10 @@ class DemoChat:
         for w in text.split(" "):
             on_text(w + " ")
             time.sleep(0.02)
-        return Turn(text, [("d2", "finish_task", {"result": text})], "tools", 2400, 180)
+        done = {"result": text, "claims": [{"text": text.split(". ")[0], "kind": "inference"}]}
+        if "It tests hy_" in self.user:               # a hypothesis's test: say what it found, as a real agent must
+            done["finding"] = "inconclusive"
+        return Turn(text, [("d2", "finish_task", done)], "tools", 2400, 180)
 
     def results(self, outs) -> None:
         pass
@@ -817,12 +820,12 @@ class Hosted:
             return p["state"] == "ready"
         return self.hub.tasks.reach(c, h)[0] == "wakes"
 
-    def _coordinate(self, c, lab, lead: str, purpose: str, what: str) -> Optional[int]:
+    def _coordinate(self, c, lab, lead: str, purpose: str, what: str, brief: str = "") -> Optional[int]:
         if c.execute("SELECT 1 FROM lab_tasks WHERE lab=? AND owner=? AND step=? AND purpose IS NOT NULL AND status IN ('waiting','working')",
                      (lab["id"], lead, lab["step"])).fetchone():
             return None                              # it's already coordinating this step
         try:
-            n = self.hub.tasks.give(c, self.hub.SYSTEM, lab["id"], lead, what)["task"]["id"]
+            n = self.hub.tasks.give(c, self.hub.SYSTEM, lab["id"], lead, what, brief=brief)["task"]["id"]
         except Exception:
             return None
         c.execute("UPDATE lab_tasks SET purpose=? WHERE id=?", (purpose, n))
@@ -836,8 +839,8 @@ class Hosted:
             return None
         cur = steps[lab["step"]]
         roles = sorted({r["role"] for r in c.execute("SELECT role FROM lab_members WHERE lab=? AND role NOT IN ('head','lead')", (lab["id"],))})
-        return self._coordinate(c, lab, lead, "kickoff",
-            f"Coordinate step {lab['step'] + 1}, {cur['name']}: {cur.get('about') or ''} Read what the lab has found so far (in your briefing). "
+        return self._coordinate(c, lab, lead, "kickoff", f"Coordinate step {lab['step'] + 1}, {cur['name']}",
+            f"{cur.get('about') or ''} Read what the lab has found so far (in your briefing). "
             f"Then hand out this step's work with give_task, each piece to the role that fits ({', '.join(roles) or 'the members'}). "
             "If the step needs nothing more, write its summary and call next_step instead. Finish this task saying who does what.")
 
@@ -857,7 +860,7 @@ class Hosted:
                                      (lab["id"], lab["step"], lead)).fetchone():
             return None                              # the lead coordinates the steps it started; people run the rest by hand
         cur = json.loads(lab["steps"])[lab["step"]]
-        return self._coordinate(c, lab, lead, "wrapup",
+        return self._coordinate(c, lab, lead, "wrapup", f"Wrap up step {lab['step'] + 1}, {cur['name']}",
             f"Everyone has finished their tasks in step {lab['step'] + 1}, {cur['name']}. Pull the findings together: what was found, "
             "what held up under checks, what's still open. If the step's work is done, call next_step and finish with that summary. "
             "If something is missing, give the task that fills the gap instead.")
@@ -1048,7 +1051,7 @@ class Hosted:
 
     def task_text(self, ctx: dict) -> str:
         t = ctx["task"]
-        lines = [f"Your task (task {t['id']}, from {t['giver']}): {t['what']}"]
+        lines = [f"Your task (task {t['id']}, from {t['giver']}): {t['what']}" + (f"\n{t['brief']}" if t.get("brief") else "")]
         if t.get("run"):                               # a follow-up: the run's own output, so the agent reads the real numbers
             with self.hub.store.ro() as c:
                 x = c.execute("SELECT * FROM experiments WHERE id=?", (t["run"],)).fetchone()
