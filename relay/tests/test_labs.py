@@ -116,7 +116,7 @@ def test_a_saved_method_shapes_a_new_lab(hub):
                                                                     {"name": "Check", "signoff": True},
                                                                     {"name": "Report"}]}).json()
     names = [x["name"] for x in c.get("/methods", headers=H(t["kobby"])).json()]
-    assert names == ["Standard review", "Quick check"]
+    assert names == ["Standard review", "Fast check", "Replicate a result", "Quick check"]
     lab = new_lab(c, t, method=m["id"])
     assert lab["method"] == "Quick check" and [s["name"] for s in lab["steps"]] == ["Search", "Check", "Report"]
     assert lab["rules"] == ["Two sources per claim."]
@@ -142,3 +142,32 @@ def test_where_the_lab_leans_and_what_would_change_its_mind(hub):
     assert out["stance"].startswith("Leaning no") and out["would_change"].startswith("A 1B gain")
     said = tool(c, t["grok"], "lab", {"lab": lab["id"]})["content"][0]["text"]
     assert "Where the lab leans now: Leaning no" in said and "What would change the lab's mind: A 1B gain" in said
+
+
+def test_a_ready_made_method_starts_a_lab_and_saved_ones_can_go(hub):
+    c, t = hub
+    lab = new_lab(c, t, method="ready_replicate")
+    assert lab["method"] == "Replicate a result" and lab["steps"][1]["signoff"] and "three seeds" in " ".join(lab["rules"])
+    m = c.post("/methods", headers=H(t["kobby"]), json={"name": "Mine", "steps": [{"name": "One"}]}).json()
+    assert c.delete(f"/methods/{m['id']}", headers=H(t["ama"])).status_code == 400              # not hers
+    assert c.delete(f"/methods/{m['id']}", headers=H(t["kobby"])).json() == {"deleted": m["id"]}
+    assert "Mine" not in [x["name"] for x in c.get("/methods", headers=H(t["kobby"])).json()]
+
+
+def test_changing_the_steps_keeps_the_lab_where_it_is_and_tells_everyone(hub):
+    c, t = hub
+    lab = new_lab(c, t)
+    c.post(f"/labs/{lab['id']}/step", headers=H(t["kobby"]), json={"to": 1})                   # at "Search alone"
+    steps = [{"name": "Plan", "signoff": True}, {"name": "Read the 2023 papers", "about": "All three."},
+             {"name": "Search alone"}, {"name": "Write-up", "signoff": True}]
+    out = c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"method": "Our way", "steps": steps,
+                                                                  "rules": ["One claim, one source"]}).json()
+    assert out["method"] == "Our way" and out["step"] == 2 and out["current"]["name"] == "Search alone"
+    said = tool(c, t["grok"], "check_replies", {})["content"][0]["text"]
+    assert "kobby changed the lab's steps" in said and "4. Write-up (needs sign-off)" in said
+    assert "at step 3, Search alone" in said and "Rules now: One claim, one source." in said
+    assert "Now at step 3 of 4: Search alone" in tool(c, t["grok"], "lab", {"lab": lab["id"]})["content"][0]["text"]
+    same = c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"steps": steps}).json()      # no change, no note
+    msgs = c.get(f"/messages?thread={lab['thread']}", headers=H(t["kobby"])).json()
+    assert sum("changed the lab's steps" in m["text"] for m in msgs) == 1 and same["step"] == 2
+    assert c.put(f"/labs/{lab['id']}", headers=H(t["claude"]), json={"steps": [{"name": "x"}]}).status_code == 400  # head only

@@ -953,6 +953,26 @@ pre.block.muted { color: var(--ink2); }
 .readout .rolog { margin: 0; padding: 0; background: none; color: var(--ro-ink); font: 12px/1.6 var(--mono); max-height: none; white-space: pre-wrap; }
 .excard .stopbtn { justify-self: start; }
 @media (prefers-reduced-motion: reduce) { .readout .livedot { animation: none; } }
+/* the method builder: a plain list of steps; the one being changed opens in place */
+.linkrow { gap: 14px; justify-self: start; } .linkrow .link { padding-inline: 0; }
+.methodnote { margin: -2px 0 0; } .methodnote .link { padding: 0; }
+.mbsec { display: grid; gap: 2px; margin-top: 14px; } .mbsec .sectitle { margin: 0; } .mbsec .hint { margin: 0; }
+.mbsteps { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.mbsum { appearance: none; border: 0; background: none; width: calc(100% + 24px); margin-inline: -12px; display: flex; align-items: center; gap: 12px;
+  padding: 10px 12px; min-height: 52px; border-radius: var(--r); text-align: left; color: var(--ink); cursor: pointer; font: inherit; }
+.mbsum:hover { background: var(--fill); }
+.mbsum .mbno { flex: none; width: 24px; color: var(--ink2); font-size: 14px; }
+.mbsum .grow { flex: 1; display: grid; gap: 1px; min-width: 0; } .mbsum b { font-weight: 600; }
+.mbsum .s { font-size: 13.5px; color: var(--ink2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mbrow.open { margin-block: 6px; }
+.mbedit { display: grid; gap: 10px; padding: 16px; border-radius: var(--r); background: var(--card); animation: mbopen .22s var(--ease); }
+.mbedit .flabel { margin: 2px 0 -4px; }
+.mbswitch { display: flex; align-items: center; gap: 14px; padding: 4px 0; } .mbswitch .grow { display: grid; gap: 2px; } .mbswitch .t { font-weight: 500; }
+.mbtools { gap: 8px; align-items: center; flex-wrap: wrap; } .mbtools .link { padding-inline: 4px; }
+.mbdone { justify-self: stretch; }
+.mbdelete { display: grid; gap: 2px; margin-top: 10px; } .mbdelete .link { justify-self: start; padding-inline: 0; } .mbdelete .hint { margin: 0; }
+@keyframes mbopen { from { opacity: 0; transform: translateY(-4px); } }
+@media (prefers-reduced-motion: reduce) { .mbedit { animation: none; } }
 </style>
 </head>
 <body>
