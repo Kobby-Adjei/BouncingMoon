@@ -459,8 +459,8 @@ class Campaigns:
                 c.execute("INSERT OR IGNORE INTO campaign_runs(campaign,experiment,gpu,minutes,cloud) VALUES (?,?,?,?,?)",
                           (k["id"], eid, int(gpu), x["minutes"], int(runner == "cloud")))
                 now = hub.now()
-                c.execute("UPDATE experiments SET status='approved', runner=?, approved_by=?, decided=?, updated=? WHERE id=? AND status='proposed'",
-                          (runner, lab["head"], now, now, eid))
+                c.execute("UPDATE experiments SET status='approved', runner=?, approved_by=?, decided=?, updated=?, sealed_only=1"
+                          " WHERE id=? AND status='proposed'", (runner, lab["head"], now, now, eid))   # only a runner that cuts the net claims it
                 note = f"Approved under tonight's limits: “{x['title']}”, up to {x['minutes']} min, no internet, on {runner}."
                 cloud_run = runner == "cloud"
                 hub.news_thread(c, lab["thread"])

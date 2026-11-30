@@ -558,15 +558,20 @@ class Tasks:
         prov = getattr(self.hub, "provenance", None)
         if not prov:
             raise TaskError("This hub doesn't keep evidence.")
-        with self.hub.store.ro() as c:
+        def still(c):
             r = self.row(c, n)
             if r["owner"] != me:
                 raise TaskError(f"Task {n} is {r['owner']}'s.")
             if r["status"] not in ("waiting", "working"):
                 raise TaskError(f"Task {n} is already {r['status']}.")
+            self.hub.labs.find(c, me, r["lab"])          # still in the lab
+            return r
+        with self.hub.store.ro() as c:
+            r = still(c)
         from . import literature
         try:
-            ev, final, title, text = prov.open_source(r["lab"], n, me, url, allow_private=bool(getattr(self.hub, "allow_private", False)))
+            ev, final, title, text = prov.open_source(r["lab"], n, me, url, allow_private=bool(getattr(self.hub, "allow_private", False)),
+                                                      still=still)
         except literature.FetchError as e:
             raise TaskError(str(e)) from None
         if not ev:

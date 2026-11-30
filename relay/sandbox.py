@@ -451,7 +451,9 @@ class Cloud:
             box = self.Box(token, network=network, seconds=x["minutes"] * 60, packages=extra, gpu=gpu)
             ex.cloud_log(eid, f"Cloud machine: {SPEC['cpus']} CPUs, {SPEC['memory_gb']} GB" + (f", a {gpu} GPU" if gpu else "")
                          + (", with internet" if network else ", no internet") + (f". Installed: {', '.join(extra)}" if extra else "") + ".\n")
-            ex.cloud_log(eid, self.staged_note(self.stage(box, lab, tuple(json.loads(x["inputs"] or "[]")))))
+            staged = self.stage(box, lab, tuple(json.loads(x["inputs"] or "[]")))
+            ex.set_staged(eid, [f"{f['name']}:{f['sha256']}" for f in staged])     # what a run again has to match
+            ex.cloud_log(eid, self.staged_note(staged))
             code = x["code"]
             if x["filename"].endswith(".ipynb"):          # a notebook: run its code cells in order
                 try:

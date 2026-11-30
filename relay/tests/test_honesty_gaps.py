@@ -74,12 +74,71 @@ def test_run_again_compares_the_numbers_both_runs_printed(board):
 
 def test_a_run_promised_no_internet_gets_none(tmp_path):
     x = {"id": "ex_0123456789", "image": "python:3.12-slim", "packages": ["pandas"], "filename": "main.py", "network": False}
-    argv, _ = cli.runner_command(x, str(tmp_path), True, None, None)
+    work, pkgs = str(tmp_path / "w"), str(tmp_path / "p")
+    argv, _ = cli.runner_command(x, work, True, 2, "4g", pkgs)
     assert argv[argv.index("--network") + 1] == "none" and "pip install" not in argv[-1]
-    assert "--target /work/.pkgs" in cli.runner_install(x, str(tmp_path))[-1]       # packages first, online, then cut off
+    assert f"{pkgs}:/pkgs:ro" in argv and 'PATH="/pkgs/bin:$PATH"' in argv[-1]
+    first, kill = cli.runner_install(x, pkgs, 2, "4g")
+    assert "--target /pkgs" in first[-1] and "python -I" in first[-1] and "sitecustomize" in first[-1]
+    assert not any(work in a for a in first) and "--cpus" in first and "--memory" in first   # none of the run's files, same limits
+    assert kill[:2] == ["docker", "kill"]
     online = dict(x, network=True)
-    argv, _ = cli.runner_command(online, str(tmp_path), True, None, None)
-    assert "--network" not in argv and "pip install" in argv[-1] and cli.runner_install(online, str(tmp_path)) is None
+    argv, _ = cli.runner_command(online, work, True, None, None, pkgs)
+    assert "--network" not in argv and "pip install" in argv[-1] and cli.runner_install(online, pkgs) is None
+
+
+def test_a_run_approved_on_the_no_internet_promise_goes_only_to_a_runner_that_keeps_it(board):
+    c, app, kobby, labx = board
+    ex = app.state.experiments
+    tok = c.post("/agents", headers=H(kobby), json={"handle": "box"}).json()["token"]
+    c.put("/agents/me/caps", headers=H(tok), json={"caps": ["experiment"]})
+    x = ex.propose("kobby", EX.ExperimentIn(thread=labx["thread"], title="Night", code="print(1)", minutes=5, runner="box"))
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE experiments SET status='approved', decided=1, sealed_only=1 WHERE id=?", (x["id"],))
+    assert c.post("/runner/claim", headers=H(tok)).json()["experiment"] is None                          # an older runner says nothing
+    assert c.post("/runner/claim", headers=H(tok), json={"docker": False, "release": 6}).json()["experiment"] is None
+    got = c.post("/runner/claim", headers=H(tok), json={"docker": True, "release": EX.SEALED_RELEASE}).json()["experiment"]
+    assert got["id"] == x["id"]
+
+
+def test_the_comparison_is_exact_and_knows_when_it_cant_compare(board):
+    c, app, kobby, labx = board
+    first = _run(app, labx, "METRIC name=acc value=1 seed=1\nMETRIC name=acc value=2 seed=1\nMETRIC name=acc value=inf seed=9\n")
+    redo = _run(app, labx, "METRIC name=acc value=5 seed=1\nMETRIC name=acc value=2 seed=1\n", again_of=first["id"])
+    with app.state.store.ro() as cx:
+        d = EX.compare(cx, redo)
+    assert d["verdict"] == "different"                                            # the same last value, but not the same run
+    other = _run(app, labx, "METRIC name=acc value=1 seed=1\nMETRIC name=acc value=2 seed=1\n", again_of=first["id"])
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE experiments SET staged=? WHERE id=?", (json.dumps(["data.csv:aaa"]), first["id"]))
+        cx.execute("UPDATE experiments SET staged=? WHERE id=?", (json.dumps(["data.csv:bbb"]), other["id"]))
+        other = cx.execute("SELECT * FROM experiments WHERE id=?", (other["id"],)).fetchone()
+        assert EX.compare(cx, other)["verdict"] == "unclear" and "data.csv" in EX.compare(cx, other)["words"]
+
+
+def test_the_same_text_from_another_pdf_is_other_evidence(board, monkeypatch):
+    c, app, kobby, labx = board
+    files = iter([b"%PDF-1 first edition", b"%PDF-1 second edition"])
+    monkeypatch.setattr(L, "get", lambda url, **kw: (url, "application/pdf", next(files)))
+    monkeypatch.setattr(L, "pdf_text", lambda data: "The same words.")
+    n = give(app, labx["id"], "claude", "Read it.")
+    a = opened(app, labx, "claude", n, "https://x.org/p.pdf")
+    b = opened(app, labx, "claude", n, "https://x.org/p.pdf")
+    assert a != b and c.get(f"/evidence/{b}/original", headers=H(kobby)).content == b"%PDF-1 second edition"
+
+
+def test_a_source_opened_after_the_task_was_taken_back_isnt_kept(board, monkeypatch):
+    c, app, kobby, labx = board
+    n = give(app, labx["id"], "kobby", "Find it.")
+    real = L.fetch_doc
+    def slow(url, **kw):                            # the head drops the task while the page downloads
+        with app.state.store.tx() as cx:
+            cx.execute("UPDATE lab_tasks SET status='dropped' WHERE id=?", (n,))
+        return real(url, **kw)
+    monkeypatch.setattr(L, "fetch_doc", slow)
+    assert c.post(f"/tasks/{n}/sources", headers=H(kobby), json={"url": "https://example.org/liu"}).status_code == 400
+    with app.state.store.ro() as cx:
+        assert not cx.execute("SELECT 1 FROM evidence WHERE task=?", (n,)).fetchone()
 
 
 def test_only_a_machine_that_can_cut_the_internet_counts_as_sealed(board):
@@ -91,3 +150,11 @@ def test_only_a_machine_that_can_cut_the_internet_counts_as_sealed(board):
     with app.state.store.ro() as cx:
         assert ex.sealed(cx, {"runner": "cloud", "thread": labx["thread"]})
         assert not ex.sealed(cx, {"runner": "nobody", "thread": labx["thread"]})
+
+
+def test_run_this_step_names_who_gets_it_and_refuses_a_stale_step(board):
+    c, app, kobby, labx = board
+    p = c.get(f"/labs/{labx['id']}/run-step", headers=H(kobby)).json()
+    assert p["who"] and {"step", "name", "busy"} <= set(p)
+    stale = c.post(f"/labs/{labx['id']}/run-step", headers=H(kobby), json={"what": "Go.", "step": p["step"] + 1})
+    assert stale.status_code == 400 and "moved" in stale.text

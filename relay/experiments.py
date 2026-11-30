@@ -66,25 +66,34 @@ def compare(c, r) -> Optional[dict]:
     if r["status"] != "done" or o["status"] != "done":
         bad = r if r["status"] != "done" else o
         return {**base, "verdict": "unclear", "words": f"can't compare: {'this run' if bad is r else 'the first run'} {bad['status'].replace('_', ' ')}."}
+    staged = [json.loads(x["staged"]) if x["staged"] else None for x in (o, r)]
+    if staged[0] is not None and staged[1] is not None and staged[0] != staged[1]:
+        changed = sorted({f.split(":", 1)[0] for f in set(staged[0]) ^ set(staged[1])})
+        return {**base, "verdict": "unclear", "words": f"can't compare: the files it was given changed between runs ({', '.join(changed[:4])})."}
     from .hypotheses import parse_metrics
-    key = lambda m: (m["name"], m["seed"], m["arm"])
-    a = {key(m): m["value"] for m in parse_metrics(o["log"])}
-    b = {key(m): m["value"] for m in parse_metrics(r["log"])}
+    def table(log):                               # every value under its name, seed and arm, in the order printed
+        t = {}
+        for m in parse_metrics(log):
+            t.setdefault((m["name"], m["seed"], m["arm"]), []).append(m["value"])
+        return t
+    a, b = table(o["log"]), table(r["log"])
     if not a and not b:
         return {**base, "verdict": "unclear", "words": "both finished, but neither printed METRIC lines, so there are no numbers to compare."}
     diffs = []
     for k in sorted(set(a) | set(b), key=str):
         x, y = a.get(k), b.get(k)
-        if x is None or y is None or abs(x - y) > 1e-9 * max(1.0, abs(x), abs(y)):
-            diffs.append({"name": k[0], "seed": k[1], "arm": k[2], "first": x, "again": y})
+        if x != y:                                # exactly the numbers printed, each time they were printed
+            diffs.append({"name": k[0], "seed": k[1], "arm": k[2], "first": x[-1] if x else None, "again": y[-1] if y else None})
+    n = sum(len(v) for v in a.values())
     if not diffs:
-        return {**base, "verdict": "same", "words": f"the same {len(a)} number{'s' if len(a) != 1 else ''}, exactly.", "diffs": []}
+        return {**base, "verdict": "same", "words": f"the same {n} number{'s' if n != 1 else ''}, exactly.", "diffs": []}
     d = diffs[0]
     first = "missing" if d["first"] is None else f"{d['first']:g}"
     again = "missing" if d["again"] is None else f"{d['again']:g}"
+    loose = [q for q in json.loads(r["requirements"] or "[]") if "==" not in q]
     return {**base, "verdict": "different", "diffs": diffs[:20],
             "words": f"{len(diffs)} of {len(set(a) | set(b))} numbers differ (first: {d['name']}" + (f" seed {d['seed']}" if d["seed"] else "")
-                     + f", {first} then {again})."}
+                     + f", {first} then {again})." + (f" Its packages aren't pinned ({', '.join(loose[:3])}), so their versions may differ too." if loose else "")}
 
 # What an experiment runs in. Each is an existing, public environment, not one we build: the runner pulls it.
 PRESETS = {
@@ -143,6 +152,12 @@ class ApproveIn(BaseModel):
     runner: Optional[str] = None
 
 
+class ClaimIn(BaseModel):
+    """What the claiming runner can do, said at the moment it claims (not what some earlier process said)."""
+    docker: bool = False
+    release: Optional[int] = Field(default=None, ge=0, le=100_000)
+
+
 class LogIn(BaseModel):
     text: str = Field(default="", max_length=200_000)
 
@@ -173,6 +188,10 @@ class Experiments:
                 c.execute("ALTER TABLE experiments ADD COLUMN network INTEGER NOT NULL DEFAULT 0")
             if "again_of" not in cols:                # a run of the same code and inputs, to see the result hold
                 c.execute("ALTER TABLE experiments ADD COLUMN again_of TEXT")
+            if "sealed_only" not in cols:             # approved on the promise of no internet: only a runner that keeps it
+                c.execute("ALTER TABLE experiments ADD COLUMN sealed_only INTEGER NOT NULL DEFAULT 0")
+            if "staged" not in cols:                  # the files it was given, by content: what a run again must match
+                c.execute("ALTER TABLE experiments ADD COLUMN staged TEXT")
         self._last_news: dict = {}
 
     # ------------------------------------------------------------ reading
@@ -246,13 +265,15 @@ class Experiments:
             if r["again_of"]:
                 eid = r["again_of"]                   # again of an again: compare with the first run
                 r = self.row(c, eid)
+            now_on = self.lab_runtime(c, r["thread"])
+            if r["runner"] == CLOUD_RUNNER and now_on != CLOUD_RUNNER:
+                raise ExperimentError(f"The first run was on the cloud machine; this lab now runs on {now_on or 'no machine'}, "
+                                      "so it wouldn't be the same run. Switch the lab back to the cloud to run it again.")
         body = ExperimentIn(thread=r["thread"], title=r["title"], code=r["code"], filename=r["filename"], preset=r["preset"],
                             requirements=json.loads(r["requirements"]), inputs=json.loads(r["inputs"]), minutes=r["minutes"],
                             runner=None if r["runner"] in (None, CLOUD_RUNNER) else r["runner"], network=bool(r["network"]),
                             why=f"Again: the same code and inputs as {eid}, to see whether the numbers hold.")
-        x = self.propose(me["handle"], body)
-        with self.hub.store.tx() as c:
-            c.execute("UPDATE experiments SET again_of=? WHERE id=?", (eid, x["id"]))
+        x = self.propose(me["handle"], body, again_of=eid)
         try:
             return self.approve(me, x["id"], None)
         except ExperimentError:
@@ -306,7 +327,7 @@ class Experiments:
         return bool(r) and r["role"] == "agent" and CAPABILITY in json.loads(r["caps"] or "[]")
 
     # ------------------------------------------------------------ proposing
-    def propose(self, me: str, body: ExperimentIn, session: Optional[str] = None) -> dict:
+    def propose(self, me: str, body: ExperimentIn, session: Optional[str] = None, again_of: Optional[str] = None) -> dict:
         title = " ".join(body.title.split())
         if len(body.code) > CODE_MAX:
             raise ExperimentError(f"The code is too long (over {CODE_MAX:,} characters). Split it, or put data in an input file.")
@@ -360,6 +381,8 @@ class Experiments:
                        json.dumps(body.inputs), body.minutes, runner, "proposed", now, now))
             if body.network:
                 c.execute("UPDATE experiments SET network=1 WHERE id=?", (eid,))
+            if again_of:
+                c.execute("UPDATE experiments SET again_of=? WHERE id=?", (again_of, eid))
             if body.task is not None:                 # only a task of the proposer's, in this conversation
                 t = c.execute("SELECT 1 FROM lab_tasks t JOIN labs l ON l.id=t.lab WHERE t.id=? AND t.owner=? AND l.thread=?",
                               (body.task, me, thread)).fetchone() if c.execute(
@@ -480,14 +503,15 @@ class Experiments:
             ended(self.hub, c, self.row(c, r["id"]), "failed", f"stopped because {r['runner']} stopped answering")
             self.hub.news_thread(c, r["thread"])
 
-    def claim(self, me: dict) -> Optional[dict]:
+    def claim(self, me: dict, can: Optional[ClaimIn] = None) -> Optional[dict]:
         hub = self.hub
+        sealed = bool(can and can.docker and (can.release or 0) >= SEALED_RELEASE)
         with hub.store.tx() as c:
             if not self.is_runner(c, me["handle"]):
                 raise ExperimentError("Only a BouncingMoon runner claims experiments (cli.py runner).")
             self.sweep(c)
-            r = c.execute("SELECT * FROM experiments WHERE runner=? AND status='approved' ORDER BY decided LIMIT 1",
-                          (me["handle"],)).fetchone()
+            r = c.execute("SELECT * FROM experiments WHERE runner=? AND status='approved'" + ("" if sealed else " AND sealed_only=0")
+                          + " ORDER BY decided LIMIT 1", (me["handle"],)).fetchone()
             if not r:
                 return None
             now = hub.now()
@@ -497,8 +521,11 @@ class Experiments:
             inputs = []
             for mid in json.loads(r["inputs"]):                 # named inputs: where they always were, and in data/
                 m = hub.media.get(mid)
-                inputs.append({"name": m["name"] or mid, "url": hub.media.link(mid).rstrip("/") + "/original", "dir": "both"})
+                inputs.append({"name": m["name"] or mid, "url": hub.media.link(mid).rstrip("/") + "/original", "dir": "both",
+                               "sha": f"{m['name'] or mid}:{self._artifact(mid)}"})
             inputs += self.lab_files(c, r["thread"], {i["name"] for i in inputs}, me["handle"])
+            c.execute("UPDATE experiments SET staged=? WHERE id=?", (json.dumps(sorted(i.get("sha") or i["name"] for i in inputs)), r["id"]))
+            inputs = [{k: v for k, v in i.items() if k != "sha"} for i in inputs]
             p = PRESETS[r["preset"]]
             return {**self.out(self.row(c, r["id"])), "image": p["image"],
                     "packages": p["packages"] + json.loads(r["requirements"]), "input_files": inputs}
@@ -559,6 +586,10 @@ class Experiments:
             return self.out(self.row(c, eid))
 
     # ------------------------------------------------------------ the cloud's side (sandbox.py runs it)
+    def set_staged(self, eid: str, files: list) -> None:
+        with self.hub.store.tx() as c:
+            c.execute("UPDATE experiments SET staged=? WHERE id=?", (json.dumps(sorted(files)), eid))
+
     def cloud_start(self, eid: str) -> None:
         with self.hub.store.tx() as c:
             now = self.hub.now()
@@ -589,8 +620,15 @@ class Experiments:
             if f["name"] in skip or f.get("status") != "ready" or size > STAGE_FILE_MAX or total + size > STAGE_MAX:
                 continue
             total += size
-            out.append({"name": f["name"], "url": self.hub.media.link(f["id"]).rstrip("/") + "/original", "dir": "data"})
+            out.append({"name": f["name"], "url": self.hub.media.link(f["id"]).rstrip("/") + "/original", "dir": "data",
+                        "sha": f"{f['name']}:{self._artifact(f['id'])}"})
         return out
+
+    def _artifact(self, mid: str) -> str:
+        try:
+            return self.hub.media.row(mid)["artifact"] or mid      # the bytes it holds, by hash
+        except Exception:
+            return mid
 
     def cloud_finish(self, eid: str, exit_code, error, artifacts: list) -> None:
         hub = self.hub
@@ -683,8 +721,8 @@ def mount(app, hub, ex: Experiments) -> None:
         return ex.machines(me["handle"]) if me["role"] == "human" else []
 
     @app.post("/runner/claim")
-    def claim(me: dict = Depends(auth)):
-        return {"experiment": guard(ex.claim, me)}
+    def claim(body: Optional[ClaimIn] = None, me: dict = Depends(auth)):
+        return {"experiment": guard(ex.claim, me, body)}
 
     @app.post("/runner/{eid}/log")
     def log(eid: str, body: LogIn, me: dict = Depends(auth)):

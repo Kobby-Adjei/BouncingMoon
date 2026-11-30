@@ -564,13 +564,20 @@ class Hosted:
         return [(h, role) for h, role in rows if role in fit] or rows
 
     def step_preview(self, me: dict, lab_id: str) -> dict:
-        """Who Run this step would start, so what the head confirms is what happens."""
+        """Who Run this step would start (and who's already on it), so what the head confirms is what happens."""
         with self.hub.store.ro() as c:
             lab = self.hub.labs.find(c, me["handle"], lab_id)
             cur = json.loads(lab["steps"])[lab["step"]]
-            return {"step": cur["name"], "who": [{"handle": h, "role": role} for h, role in self.step_crew(c, lab, cur)]}
+            who, busy = [], []
+            for h, role in self.step_crew(c, lab, cur):
+                (busy if self._on_step(c, lab, h) else who).append({"handle": h, "role": role})
+            return {"step": lab["step"], "name": cur["name"], "about": cur.get("about") or "", "who": who, "busy": busy}
 
-    def run_step(self, me: dict, lab_id: str, what: str) -> dict:
+    def _on_step(self, c, lab, h: str) -> bool:
+        return bool(c.execute("SELECT 1 FROM lab_tasks WHERE lab=? AND owner=? AND step=? AND status IN ('waiting','working')",
+                              (lab["id"], h, lab["step"])).fetchone())
+
+    def run_step(self, me: dict, lab_id: str, what: str, step: Optional[int] = None) -> dict:
         """Give every member BouncingMoon runs a task for the step the lab is on, at once (those already on one are left)."""
         hub = self.hub
         given, busy = [], []
@@ -578,14 +585,15 @@ class Hosted:
             lab = hub.labs.find(c, me["handle"], lab_id)
             if me["role"] != "human" or not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], me["handle"])).fetchone():
                 raise HostedError("A person in the lab runs its step.")
+            if step is not None and step != lab["step"]:
+                raise HostedError("The lab has moved to another step since you opened this. Look again, then run it.")
             steps = json.loads(lab["steps"])
             cur = steps[lab["step"]]
             what = " ".join((what or "").split()) or (f"{cur['name']}: {cur.get('about') or 'do your part of this step'}")
             chosen = self.step_crew(c, lab, cur)
             from .labs import ROLES
             for h, role in chosen:
-                if c.execute("SELECT 1 FROM lab_tasks WHERE lab=? AND owner=? AND step=? AND status IN ('waiting','working')",
-                             (lab["id"], h, lab["step"])).fetchone():
+                if self._on_step(c, lab, h):
                     busy.append(h)
                     continue
                 mine = f"{what} As the {role}: {ROLES[role]}" if role in ROLES and role != "member" else what
@@ -1153,7 +1161,8 @@ def mount(app, hub, hosted: Hosted) -> None:
 
     @app.post("/labs/{lab_id}/run-step")
     def run_step(lab_id: str, body: dict, me: dict = Depends(auth)):
-        return guard(hosted.run_step, me, lab_id, str((body or {}).get("what") or ""))
+        step = (body or {}).get("step")
+        return guard(hosted.run_step, me, lab_id, str((body or {}).get("what") or ""), int(step) if isinstance(step, int) else None)
 
     @app.put("/hosted/agents/{handle}")
     def set_model(handle: str, body: dict, me: dict = Depends(auth)):

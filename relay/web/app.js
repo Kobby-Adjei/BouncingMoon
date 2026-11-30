@@ -4468,12 +4468,15 @@ function taskList(lab, work) {
   const runners = lab.members.filter((m) => ((window.__agentsBy || {})[m.handle] || {}).answers === "relay");
   const cur = lab.steps[lab.step] || {};
   const runStep = ME.role === "human" && runners.length ? h("button", { class: "btn small press", type: "button", onclick: async () => {
-    let who = runners.map((m) => m.handle);
-    try { who = (await api("GET", `/labs/${lab.id}/run-step`)).who.map((x) => x.handle); } catch (_) {}   // the step's roles only
-    await confirmSheet({ title: `Run ${cur.name} now?`, yes: "Run it", busy: "Starting…",
-      body: `${listWords(who)} ${who.length === 1 ? "gets" : "each get"} this as a task and ${who.length === 1 ? "starts" : "start"} at once.`,
-      field: { label: "What should they do", value: cur.about || cur.name, max: "1000", multiline: true, empty: "Say what to do." },
-      run: async (v) => { const x = await api("POST", `/labs/${lab.id}/run-step`, { what: v }); toast(x.said); } });
+    let p;
+    try { p = await api("GET", `/labs/${lab.id}/run-step`); } catch (x) { return toast(x.message); }   // exactly who gets it, from the hub
+    const who = p.who.map((x) => x.handle);
+    if (!who.length) return toast(p.busy.length ? `${listWords(p.busy.map((x) => x.handle))} ${p.busy.length === 1 ? "is" : "are"} already on ${p.name}.` : "No one here works on their own yet.");
+    await confirmSheet({ title: `Run ${p.name} now?`, yes: "Run it", busy: "Starting…",
+      body: `${listWords(who)} ${who.length === 1 ? "gets" : "each get"} this as a task and ${who.length === 1 ? "starts" : "start"} at once.`
+        + (p.busy.length ? ` ${listWords(p.busy.map((x) => x.handle))} ${p.busy.length === 1 ? "is" : "are"} already on it.` : ""),
+      field: { label: "What should they do", value: p.about || p.name, max: "1000", multiline: true, empty: "Say what to do." },
+      run: async (v) => { const x = await api("POST", `/labs/${lab.id}/run-step`, { what: v, step: p.step }); toast(x.said); } });
   } }, "Run this step") : null;
   function draw() {
     box.replaceChildren(...[

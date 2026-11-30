@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 import unicodedata
 import uuid
 from typing import Optional
@@ -165,11 +166,9 @@ class Provenance:
         """Keep what an agent saw. The same thing seen again in the same task is the same evidence."""
         text = (text or "")[:TEXT_MAX]
         sha = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
-        old = c.execute("SELECT id FROM evidence WHERE lab=? AND task IS ? AND kind=? AND ref=? AND sha256=?",
-                        (lab, task, kind, ref, sha)).fetchone()
+        old = c.execute("SELECT id FROM evidence WHERE lab=? AND task IS ? AND kind=? AND ref=? AND sha256=? AND original IS ?",
+                        (lab, task, kind, ref, sha, original)).fetchone()     # the same text from another file is other evidence
         if old:
-            if original:
-                c.execute("UPDATE evidence SET original=? WHERE id=? AND original IS NULL", (original, old["id"]))
             return old["id"]
         eid = "ev_" + uuid.uuid4().hex[:10]
         c.execute("INSERT INTO evidence(id,lab,task,by,kind,ref,title,url,text,sha256,abstract_only,created,retracted,original)"
@@ -194,22 +193,31 @@ class Provenance:
         dest = store.blob_path(aid)
         if not os.path.exists(dest):
             os.makedirs(os.path.dirname(dest), exist_ok=True)
-            tmp = dest + ".part"
-            with open(tmp, "wb") as f:
-                f.write(data)
-            os.replace(tmp, dest)
+            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dest), suffix=".part")   # its own, so two saves never collide
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(data)
+                os.replace(tmp, dest)
+            finally:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
         return aid
 
     def open_source(self, lab: Optional[str], task: Optional[int], by: str, url: str, allow_private: bool = False,
-                    fetch=None) -> tuple:
-        """Open a page or PDF and keep it as evidence (with the PDF itself). (evidence id or None, final, title, text)."""
+                    fetch=None, still=None) -> tuple:
+        """Open a page or PDF and keep it as evidence (with the PDF itself). (evidence id or None, final, title, text).
+        `still(c)`, when given, is checked again where the evidence is written: a download can outlast the right to keep it."""
         from . import literature
         asked = (url or "").strip()[:2000]
         final, title, text, raw = (fetch or literature.fetch_doc)(asked, allow_private=allow_private)
         if not lab or not (text or "").strip():
             return None, final, title, text
         original = self.save_original(raw) if raw else None
-        return self.keep(lab, task, by, "page", final, text, title=title, url=asked, original=original), final, title, text
+        with self.hub.store.tx() as c:
+            if still:
+                still(c)
+            ev = self.record(c, lab, task, by, "page", final, text, title=title, url=asked, original=original)
+        return ev, final, title, text
 
     def original_of(self, c, eid: str):
         """(row, path) of a piece of evidence's own file, or (row, None)."""
