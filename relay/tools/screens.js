@@ -125,6 +125,9 @@ async function seed() {
   await api("POST", "/hosted/keys", { provider: "claude", key: "sk-demo-key-0000" }, K);
   await api("POST", "/hosted/agents", { provider: "claude", name: "opus" }, K);
   await api("POST", `/labs/${lab.id}/members`, { handle: "opus", role: "researcher" }, K);
+  await api("POST", "/hosted/keys", { provider: "gemini", key: "AIza-demo-0000" }, K);
+  await api("POST", "/hosted/agents", { provider: "gemini", name: "gemini" }, K);
+  await api("POST", `/labs/${lab.id}/members`, { handle: "gemini", role: "skeptic" }, K);
   const t3 = (await api("POST", `/labs/${lab.id}/tasks`, { to: "opus", what: "Sum up what the lab knows about gains at small model sizes." }, K)).task;
   await sleep(3000);
   // one conversation muted, one pinned: they show a mark in the list

@@ -79,6 +79,7 @@ class StepIn(BaseModel):
     name: str = Field(min_length=1, max_length=60)
     about: str = Field(default="", max_length=300)
     signoff: bool = False
+    check: Optional[str] = None             # a role that checks each finished task in this step (fact-checker, skeptic…)
 
 
 class MemberIn(BaseModel):
@@ -109,6 +110,7 @@ class LabEdit(BaseModel):
     would_change: Optional[str] = Field(default=None, max_length=300)
     runtime: Optional[str] = Field(default=None, max_length=32)          # the head's runner it runs on; "" for none
     budget: Optional[float] = Field(default=None, ge=0, le=10_000)       # dollars the lab's Relay-run agents may spend
+    web: Optional[bool] = None                                           # may Relay-run agents search the web
 
 
 class TaskIn(BaseModel):
@@ -143,6 +145,8 @@ class Labs:
         return c.execute("SELECT * FROM labs WHERE thread=?", (thread,)).fetchone()
 
     def visible(self, c, me: str, r) -> bool:
+        if me == self.hub.SYSTEM:                 # Relay itself, giving a step's automatic check
+            return True
         return self.hub.can_see(c, me, r["thread"]) or bool(
             c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (r["id"], me)).fetchone())
 
@@ -176,6 +180,7 @@ class Labs:
                 "runtime": self.hub.experiments.machine(c, r["runtime"]) if r["runtime"] else None,
                 "shared": bool(r["share"]) if "share" in r.keys() else False,
                 "budget": r["budget"] if "budget" in r.keys() else None,
+                "web": bool(r["web"]) if "web" in r.keys() else True,
                 "spent": round(c.execute("SELECT COALESCE(SUM(cost), 0) FROM lab_tasks WHERE lab=?", (r["id"],)).fetchone()[0], 4)
                 if "budget" in r.keys() else 0,
                 "method": r["method_name"], "steps": steps, "step": r["step"],
@@ -309,6 +314,9 @@ class Labs:
                 sets.append("method_name=?"); args.append(" ".join(body.method.split()))
             if body.steps is not None:
                 steps = [s.model_dump() for s in body.steps]
+                for st in steps:
+                    if st.get("check") and st["check"] not in ROLES:
+                        raise LabError(f"check: a role, like fact-checker or skeptic ({st['name']}).")
                 old = json.loads(r["steps"])
                 if steps != old:
                     # stay on the same step if it is still there (by name), else as near as the new list allows
@@ -329,6 +337,8 @@ class Labs:
                     note = f"{note} {said}" if note else said
             if body.budget is not None:
                 sets.append("budget=?"); args.append(round(float(body.budget), 2))
+            if body.web is not None:
+                sets.append("web=?"); args.append(1 if body.web else 0)
             for col in ("stance", "would_change"):
                 if getattr(body, col) is not None:
                     sets.append(f"{col}=?"); args.append(" ".join(getattr(body, col).split()))
