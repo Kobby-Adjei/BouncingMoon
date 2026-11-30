@@ -8,7 +8,7 @@ can be woken), and finishing posts the result as a reply that names the giver.
 
 Kinds: "work", "check" (of another task, with a verdict: holds, partly, fails), "signoff" (for the head, made
 when an agent asks to move past a sign-off step). Nobody checks their own task; when a check goes to a role,
-Relay prefers a member from a different company than the task's author.
+BouncingMoon prefers a member from a different company than the task's author.
 
 The fallback: if the owner just answers the task's message with reply, that answer counts as the result.
 Many agents won't call finish_task, and the helper's agents can't yet. See docs/lab.md.
@@ -16,6 +16,7 @@ Many agents won't call finish_task, and the helper's agents can't yet. See docs/
 from __future__ import annotations
 
 import json
+import re
 from typing import Optional
 
 from fastapi import Depends, HTTPException
@@ -35,6 +36,9 @@ OPEN = ("waiting", "working")
 OPEN_MAX = 40                 # open tasks in one lab
 QUIET_AFTER = 1200            # seconds a task can say "working" without a sign of life before it "went quiet"
 THEN_MAX = 3                  # tasks an agent may hand on in one finish_task
+RESULT_MAX = 32_000           # a task's full result, kept whole: a checker reads every citation in it
+DIGEST_CHARS = 4_000          # of each file attached to a task, what a checker gets with the result
+DIGEST_FILES = 4
 VERDICTS = ("holds", "partly", "fails")
 VERDICT_WORDS = {"holds": "holds", "partly": "partly holds", "fails": "doesn't hold"}
 
@@ -50,7 +54,7 @@ class GiveIn(BaseModel):
 
 
 class FinishIn(BaseModel):
-    result: str = Field(default="", max_length=8000)
+    result: str = Field(default="", max_length=RESULT_MAX)
     verdict: Optional[str] = None
     stuck: bool = False
 
@@ -64,6 +68,19 @@ def first_line(text: str, n: int = 240) -> str:
     return line if len(line) <= n else line[: n - 1].rstrip() + "…"
 
 
+def checking_text(k: dict, read_tool: str = "read_file") -> str:
+    """The task a checker checks, whole: its result with every source in it, and what its files say."""
+    out = [f"You're checking task {k['id']} by {k['owner']} ({k['what']}).",
+           "Its full result:", (k.get("result") or "(no result written)").strip()]
+    for d in k.get("digests") or []:
+        out.append(f"--- File {d['name']} ({d['id']}) ---\n{d['text'] or f'(not read yet: open it with {read_tool})'}"
+                   + (f"\n[{d['more']:,} more characters: {read_tool} {d['id']}]" if d.get("more") else ""))
+    rest = [f for f in (k.get("files") or []) if f not in {d["id"] for d in k.get("digests") or []}]
+    if rest:
+        out.append(f"Its other files: {', '.join(rest)} (open them with {read_tool}).")
+    return "\n".join(out)
+
+
 class Tasks:
     def __init__(self, hub):
         """hub: store, now, post, SYSTEM, labs, person_of, can_wake, pusher, post_hooks."""
@@ -74,8 +91,12 @@ class Tasks:
                     c.execute(stmt)
         hub.post_hooks.append(self._on_post)
         with hub.store.tx() as c:
-            if "run" not in {r["name"] for r in c.execute("PRAGMA table_info(lab_tasks)")}:
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(lab_tasks)")}
+            if "run" not in cols:
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN run TEXT")          # a follow-up: the run whose result it reads
+            if "summary" not in cols:                                            # the result's first line, for lists
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN summary TEXT")
+                c.execute("UPDATE lab_tasks SET summary=result WHERE result IS NOT NULL")   # older results were already one line
 
     # ------------------------------------------------------------ reading
     def row(self, c, n: int):
@@ -85,7 +106,7 @@ class Tasks:
         return r
 
     def reach(self, c, h: str) -> tuple:
-        """How a member gets to its task: ("person", None), ("runs", None) Relay runs it, ("wakes", None) or ("asks", its person)."""
+        """How a member gets to its task: ("person", None), ("runs", None) BouncingMoon runs it, ("wakes", None) or ("asks", its person)."""
         a = c.execute("SELECT * FROM agents WHERE handle=?", (h,)).fetchone()
         if not a or a["role"] == "human":
             return "person", None
@@ -98,13 +119,13 @@ class Tasks:
     def reach_words(self, c, h: str) -> str:
         how, person = self.reach(c, h)
         if how == "runs":
-            return f"Relay runs {h}: it starts now."
+            return f"BouncingMoon runs {h}: it starts now."
         if how == "wakes":
             return f"{h} answers by itself, so it can start now."
         if how == "asks":
-            return (f"{h} reads Relay only when {person} asks it, so this waits for {person}. Don't wait for it: "
-                    "carry on with your own work.") if person else f"{h} reads Relay only when its person asks it."
-        return f"{h} is a person: they'll see it in Relay."
+            return (f"{h} reads BouncingMoon only when {person} asks it, so this waits for {person}. Don't wait for it: "
+                    "carry on with your own work.") if person else f"{h} reads BouncingMoon only when its person asks it."
+        return f"{h} is a person: they'll see it in BouncingMoon."
 
     def out(self, c, r) -> dict:
         how, person = self.reach(c, r["owner"])
@@ -122,6 +143,7 @@ class Tasks:
         return {"id": r["id"], "lab": r["lab"], "step": r["step"], "kind": r["kind"], "owner": r["owner"], "giver": r["giver"],
                 "runs": runs, "run": r["run"] if "run" in r.keys() else None, "quiet": quiet,
                 "what": r["what"], "checks": r["checks"], "status": r["status"], "verdict": r["verdict"], "result": r["result"],
+                "summary": (r["summary"] if "summary" in r.keys() else None) or (first_line(r["result"]) if r["result"] else None),
                 "files": files, "msg": r["msg"], "result_msg": r["result_msg"], "created": r["created"], "started": r["started"],
                 "finished": r["finished"], "touched": r["touched"], "reach": how, "reach_person": person, "seen": seen,
                 "checked_by": checked, **{k: r[k] for k in ("progress", "doing", "tokens_in", "tokens_out", "cost") if k in r.keys()}}
@@ -197,7 +219,7 @@ class Tasks:
         return {"task": self.out(c, self.row(c, n)), "said": f"Task {n} given to {owner}. " + self.reach_words(c, owner)}
 
     def _woke(self, owner: str, n: int) -> None:
-        """A task is the owner's turn: an agent Relay runs starts on it (see hosted.py)."""
+        """A task is the owner's turn: an agent BouncingMoon runs starts on it (see hosted.py)."""
         hook = getattr(self.hub, "on_turn", None)
         if hook:
             hook(owner, n)
@@ -224,7 +246,8 @@ class Tasks:
             ctx["rules"] = json.loads(lab["rules"])
             if r["checks"]:
                 t = self.out(c, self.row(c, r["checks"]))
-                ctx["checking"] = {"id": t["id"], "owner": t["owner"], "what": t["what"], "result": t["result"], "files": t["files"]}
+                ctx["checking"] = {"id": t["id"], "owner": t["owner"], "what": t["what"], "result": t["result"], "files": t["files"],
+                                   "digests": self.digests(t["files"])}
             return ctx
 
     def finish(self, me: str, n: int, result: str, media: list, verdict: Optional[str] = None, stuck: bool = False,
@@ -245,8 +268,8 @@ class Tasks:
             lab = self.hub.labs.row(c, r["lab"])
             now = self.hub.now()
             status = "stuck" if stuck else "done"
-            c.execute("UPDATE lab_tasks SET status=?, verdict=?, result=?, finished=?, touched=? WHERE id=?",
-                      (status, verdict, first_line(result) if result else None, now, now, n))     # closed first: the post below isn't "an answer"
+            c.execute("UPDATE lab_tasks SET status=?, verdict=?, result=?, summary=?, finished=?, touched=? WHERE id=?",
+                      (status, verdict, result[:RESULT_MAX] or None, first_line(result) or None, now, now, n))   # closed first: the post below isn't "an answer"
             head = (f"Task {n} stuck: " if stuck else f"Check of task {r['checks']}: {VERDICT_WORDS[verdict]}. " if r["kind"] == "check"
                     else f"Task {n} done: ")
             tell = [r["giver"]] if r["giver"] not in (me, self.hub.SYSTEM) else []
@@ -266,6 +289,7 @@ class Tasks:
                 auto = self.auto_check(c, self.row(c, n))
                 if auto:
                     handed.append(auto)
+            self._finished(c, self.row(c, n))
             self.hub.news_thread(c, lab["thread"])
             nxt = self.open_of(c, me)
             waiting = [x for x in self.waiting_on(c, lab["id"]) if x["owner"] != me]
@@ -339,16 +363,18 @@ class Tasks:
             return None                           # nobody in that role (other than the author): the step goes unchecked
 
     # ------------------------------------------------------------ sign-offs
-    def ask_signoff(self, c, me: str, lab) -> str:
-        """An agent wants to move past a sign-off step: one sign-off task for the head, not an error."""
+    def ask_signoff(self, c, me: str, lab, synthesis: str = "") -> str:
+        """An agent wants to move past a sign-off step: one sign-off task for the head, not an error. With a synthesis
+        (the lead's write-up of the step), the head reads that instead of a list of one-line results."""
         steps = json.loads(lab["steps"])
         cur = steps[lab["step"]]
         if not c.execute("SELECT 1 FROM lab_tasks WHERE lab=? AND kind='signoff' AND status IN ('waiting','working')", (lab["id"],)).fetchone():
             done = [x for x in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND step=? AND kind!='signoff' AND status IN ('done','stuck')",
                                          (lab["id"], lab["step"]))]
-            summary = "; ".join(f"task {x['id']} ({x['owner']}): {x['result'] or x['status']}" for x in done)
-            self.give(c, me, lab["id"], lab["head"], f"Sign off {cur['name']} to move on." + (f" Done in this step: {summary}." if summary else ""),
-                      kind="signoff")
+            summary = "; ".join(f"task {x['id']} ({x['owner']}): {x['summary'] or first_line(x['result'] or '') or x['status']}" for x in done)
+            said = (f" {me}'s summary: {' '.join(synthesis.split())[:700]}" if synthesis.strip()
+                    else f" Done in this step: {summary}." if summary else "")
+            self.give(c, me, lab["id"], lab["head"], f"Sign off {cur['name']} to move on.{said}", kind="signoff")
         return (f"Asked {lab['head']} to sign off {cur['name']}. Stop until they do: you'll be told when the lab moves on.")
 
     def close_signoffs(self, c, lab_id: str) -> None:
@@ -366,11 +392,56 @@ class Tasks:
         r = c.execute("SELECT * FROM lab_tasks WHERE msg=? AND owner=? AND status IN ('waiting','working') AND kind!='signoff'",
                       (m["reply_to"], m["sender"])).fetchone()
         if not r:
+            self._asked_in_lab(c, m)
             return
         now = self.hub.now()
-        c.execute("UPDATE lab_tasks SET status='done', result=?, result_msg=?, finished=?, touched=? WHERE id=?",
-                  (first_line(m["text"]) or None, m["id"], now, now, r["id"]))
+        c.execute("UPDATE lab_tasks SET status='done', result=?, summary=?, result_msg=?, finished=?, touched=? WHERE id=?",
+                  ((m["text"] or "").strip()[:RESULT_MAX] or None, first_line(m["text"]) or None, m["id"], now, now, r["id"]))
         self.auto_check(c, self.row(c, r["id"]))
+        self._finished(c, self.row(c, r["id"]))
+
+    def _finished(self, c, r) -> None:
+        """A task is over: the lab's lead may need to pull the step together (see hosted.py)."""
+        hook = getattr(self.hub, "on_finished", None)
+        if hook and r["kind"] != "signoff":
+            hook(c, r)
+
+    def digests(self, files: list) -> list:
+        """What a task's files say, for whoever checks it: each file's name and the start of its text."""
+        out = []
+        media = getattr(self.hub, "media", None)
+        for mid in (files or [])[:DIGEST_FILES]:
+            try:
+                name = media.get(mid)["name"] or mid
+                text = media.doc_text(mid) or ""
+            except Exception:
+                continue
+            out.append({"id": mid, "name": name, "text": text[:DIGEST_CHARS], "more": max(0, len(text) - DIGEST_CHARS)})
+        return out
+
+    def _asked_in_lab(self, c, m: dict) -> None:
+        """A person names an agent BouncingMoon runs in a lab's conversation: that's work for it, so it gets a task and
+        answers there, instead of the message waiting for a turn that never comes."""
+        if m.get("job") or not m.get("mentions"):
+            return                                  # task messages carry a job; they wake their owner themselves
+        sender = c.execute("SELECT role FROM agents WHERE handle=?", (m["sender"],)).fetchone()
+        if not sender or sender["role"] != "human":
+            return
+        lab = c.execute("SELECT * FROM labs WHERE thread=?", (m["thread"],)).fetchone()
+        if not lab:
+            return
+        text = " ".join((m.get("text") or "").split())
+        # only who the message names with @: the app also lists everyone in the conversation as its recipients
+        named = {x.lower() for x in re.findall(r"(?<![\w@])@([a-z0-9][a-z0-9_.-]*[a-z0-9]|[a-z0-9])", text, re.I)}
+        for h in [x for x in m["mentions"] if x in named]:
+            if h == m["sender"] or not self._member(c, lab["id"], h) or self.reach(c, h)[0] != "runs":
+                continue
+            try:
+                n = self.give(c, m["sender"], lab["id"], h, f"{m['sender']} asked you in the lab's conversation: {text[:900]}")["task"]["id"]
+                if "purpose" in {r["name"] for r in c.execute("PRAGMA table_info(lab_tasks)")}:
+                    c.execute("UPDATE lab_tasks SET purpose='asked' WHERE id=?", (n,))   # a question, not the step's work: no wrap-up
+            except TaskError:
+                pass                                # the lab is full of open tasks, or the sender isn't in it
 
     # ------------------------------------------------------------ what each side sees
     def for_agent(self, c, me: str, lab_id: Optional[str] = None) -> str:
@@ -389,7 +460,7 @@ class Tasks:
                 what = r["what"]
                 if r["kind"] == "check":
                     t = self.row(c, r["checks"])
-                    what += f" (a check of task {t['id']} by {t['owner']}: {t['result'] or 'no result yet'})"
+                    what += f" (a check of task {t['id']} by {t['owner']}: {t['summary'] or first_line(t['result'] or '') or 'no result yet'})"
                 out.append(f"- Task {r['id']} from {r['giver']}{' (working)' if r['status'] == 'working' else ''}: {what}")
         out.append("Do one: start_task, do the work, then finish_task with the result (a check needs a verdict). "
                    "If you can't, finish_task with stuck.")

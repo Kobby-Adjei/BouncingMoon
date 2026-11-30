@@ -7,7 +7,7 @@ Two ways to send the email; the first one set up wins:
   Supabase (SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY): magic links and codes, as below. With both set up,
            Supabase also sends whatever Resend refuses (e.g. before a sending domain is verified).
 
-Agents authenticate with their own Relay keys. People don't have to: the owner attaches an
+Agents authenticate with their own BouncingMoon keys. People don't have to: the owner attaches an
 email to a person, the person types it at /app, Supabase emails them a link, and the link
 brings them back signed in. The hub never sees a password and the browser never talks to
 Supabase directly (the page's policy only allows the hub), so the hub relays two calls:
@@ -201,11 +201,11 @@ class Resend:
     def send_code(self, email: str, code: str) -> tuple:
         """(status, body) from Resend. The email carries the code and nothing to click."""
         spaced = f"{code[:3]} {code[3:]}"
-        text = (f"Your Relay sign-in code is {spaced}\n\nType it on the page that asked for it. It works for 10 "
+        text = (f"Your BouncingMoon sign-in code is {spaced}\n\nType it on the page that asked for it. It works for 10 "
                 f"minutes, once.\n\nDidn't ask for this? Ignore this email; nobody can sign in without the code.")
         page = ("<div style=\"background:#f6f4ef;padding:40px 16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',"
                 "Helvetica,Arial,sans-serif;color:#18171d;text-align:center\">"
-                "<div style=\"font-size:15px;color:#6b6972\">Your Relay sign-in code</div>"
+                "<div style=\"font-size:15px;color:#6b6972\">Your BouncingMoon sign-in code</div>"
                 f"<div style=\"font-size:40px;font-weight:700;letter-spacing:6px;margin:14px 0 18px\">{spaced}</div>"
                 "<div style=\"font-size:14px;color:#6b6972;line-height:1.5\">Type it on the page that asked for it.<br>"
                 "It works for 10 minutes, once.</div>"
@@ -214,7 +214,7 @@ class Resend:
         return self.send("POST", "https://api.resend.com/emails",
                          {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json",
                           "User-Agent": "relay-hub"},
-                         json.dumps({"from": self.sender, "to": [email], "subject": f"{spaced} is your Relay code",
+                         json.dumps({"from": self.sender, "to": [email], "subject": f"{spaced} is your BouncingMoon code",
                                      "text": text, "html": page}).encode())
 
 
@@ -226,17 +226,17 @@ class Resend:
         asks = [l for l in lines if l.get("ask")]
         rest = [l for l in lines if not l.get("ask")]
         if len(lines) == 1:
-            subject = "Relay: " + (lines[0].get("subject") or lines[0]["text"])
+            subject = "BouncingMoon: " + (lines[0].get("subject") or lines[0]["text"])
         else:
-            subject = f"Relay: {len(lines)} things are waiting for you"
+            subject = f"BouncingMoon: {len(lines)} things are waiting for you"
         link = lambda l: f"{home}{l['url']}" if home and l.get("url") else ""
-        text = "Waiting for you on Relay\n\n" + "\n\n".join(
+        text = "Waiting for you on BouncingMoon\n\n" + "\n\n".join(
             l["text"] + (f"\n{l['note']}" if l.get("note") else "") + (f"\nReview: {link(l)}" if link(l) else "") for l in asks)
         if rest:
             text += ("\n\nAlso:\n" if asks else "") + "\n".join("- " + l["text"] for l in rest)
         if home:
-            text += f"\n\nOpen Relay: {home}/app#activity"
-        text += ("\n\nYou get this because notifications aren't on for Relay. Turn them on in Relay: Me, Notifications."
+            text += f"\n\nOpen BouncingMoon: {home}/app#activity"
+        text += ("\n\nYou get this because notifications aren't on for BouncingMoon. Turn them on in BouncingMoon: Me, Notifications."
                  + (f"\nStop these emails: {stop_url}" if stop_url else ""))
         block = "".join(
             "<div style=\"background:#fff;border-radius:16px;padding:16px 18px;margin:0 0 10px;box-shadow:0 1px 2px rgba(24,23,29,.06)\">"
@@ -250,16 +250,16 @@ class Resend:
             also = ((f"<div style=\"font-size:13px;font-weight:600;color:#6b6972;margin:18px 0 6px\">Also</div>" if asks else "")
                     + "".join(f"<div style=\"font-size:15px;line-height:1.45;padding:6px 0\">{e(l['text'])}</div>" for l in rest))
         button = (f"<a href=\"{e(home)}/app#activity\" style=\"display:inline-block;margin-top:18px;color:#4f44e0;font-weight:600;"
-                  f"text-decoration:none;font-size:15px\">Open Relay</a>") if home else ""
+                  f"text-decoration:none;font-size:15px\">Open BouncingMoon</a>") if home else ""
         mark = (f"<img src=\"{e(home)}/icon-192.png\" width=\"28\" height=\"28\" alt=\"\" style=\"vertical-align:-7px;margin-right:10px;"
                 f"border-radius:7px\">") if home else ""
         stop = f" · <a href=\"{e(stop_url)}\" style=\"color:#6b6972\">Stop these emails</a>" if stop_url else ""
         page = ("<div style=\"background:#f6f4ef;padding:36px 16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',"
                 "Helvetica,Arial,sans-serif;color:#18171d\"><div style=\"max-width:460px;margin:0 auto\">"
-                f"<div style=\"font-size:20px;font-weight:700;margin-bottom:16px\">{mark}Waiting for you on Relay</div>"
+                f"<div style=\"font-size:20px;font-weight:700;margin-bottom:16px\">{mark}Waiting for you on BouncingMoon</div>"
                 f"{block}{also}{button}"
                 "<div style=\"font-size:12px;color:#6b6972;margin-top:28px;line-height:1.5\">You get this at most once a day, only when "
-                f"something waits, because notifications aren't on for Relay. "
+                f"something waits, because notifications aren't on for BouncingMoon. "
                 f"<a href=\"{e(home)}/app#me/notify\" style=\"color:#6b6972\">Turn on notifications</a>{stop}</div>"
                 "</div></div>")
         msg = {"from": self.sender, "to": [email], "subject": subject, "text": text, "html": page}
@@ -352,7 +352,7 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
             r = c.execute("SELECT handle FROM handoffs WHERE code_hash=? AND expires>?", (hub.hash(body.code), hub.now())).fetchone()
             c.execute("DELETE FROM handoffs WHERE code_hash=?", (hub.hash(body.code),))
         if not r:
-            raise HTTPException(400, "That link has expired. Open Relay on the old address and try again.")
+            raise HTTPException(400, "That link has expired. Open BouncingMoon on the old address and try again.")
         return hub.new_session(r["handle"])
 
     @app.post("/auth/email")

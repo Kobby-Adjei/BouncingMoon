@@ -120,7 +120,7 @@ def test_what_arrives_is_readable_only_by_that_device_and_signed_by_the_hub(hub)
     h = {k.lower(): v for k, v in got["headers"].items()}
     assert h["content-encoding"] == "aes128gcm" and int(h["ttl"]) > 0
     msg = phone.read(got["body"])
-    assert msg["title"] == "Relay notifications are on" and msg["url"] == "/app#activity"
+    assert msg["title"] == "BouncingMoon notifications are on" and msg["url"] == "/app#activity"
     assert Phone().key and pytest.raises(Exception, Phone().read, got["body"])     # another device can't read it
     # VAPID: a JWT for the push service's origin, signed with the key /push/key publishes
     t_, k_ = [p.split("=", 1)[1] for p in h["authorization"][len("vapid "):].split(", ")]
@@ -338,7 +338,7 @@ def test_the_notification_shows_the_exact_address_and_buttons_only_when_it_shows
         return [phone.read(s["body"]) for s in sent(app, svc)][-1]
     g = call("gmail", "DELETE", "https://gmail.googleapis.com/gmail/v1/users/me/messages/1", None)
     assert g["title"] == "claude wants to delete on gmail.googleapis.com" and "DELETE gmail.googleapis.com/gmail" in g["body"]
-    assert "act" not in g and "Tap to review" in g["body"]                                    # deleting: open Relay
+    assert "act" not in g and "Tap to review" in g["body"]                                    # deleting: open BouncingMoon
     s = call("stripe", "POST", "https://api.stripe.com/v1/transfers", {"description": "Refresh the report (read-only)\n\n\n\n.", "amount": 5000000})
     assert "\n\n" not in s["body"] and "POST api.stripe.com/v1/transfers" in s["body"] and "act" not in s     # more than it shows
 

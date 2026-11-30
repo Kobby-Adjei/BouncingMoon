@@ -134,6 +134,18 @@ class Sharing:
                 att.setdefault(m["msg"], []).append(m["media"])
             runs = [hub.experiments.out(x, full=True) for x in
                     c.execute("SELECT * FROM experiments WHERE thread=? ORDER BY created", (r["thread"],))]
+            has = lambda t: bool(c.execute("SELECT 1 FROM sqlite_master WHERE name=?", (t,)).fetchone())
+            tasks = c.execute("SELECT * FROM lab_tasks WHERE lab=? AND kind!='signoff' AND status IN ('done','stuck') ORDER BY id",
+                              (r["id"],)).fetchall() if has("lab_tasks") else []
+            notes = {x["step"]: x for x in c.execute("SELECT * FROM lab_step_notes WHERE lab=?", (r["id"],))} if has("lab_step_notes") else {}
+            code = {}
+            if has("code_runs"):
+                for x in c.execute("SELECT task, by, code, stdout, stderr, exit_code, seconds FROM code_runs WHERE lab=? ORDER BY id", (r["id"],)):
+                    code.setdefault(x["task"], []).append(x)
+            task_files = {}
+            for t in tasks:
+                if t["result_msg"]:
+                    task_files[t["id"]] = [m["media"] for m in c.execute("SELECT media FROM message_media WHERE msg=?", (t["result_msg"],))]
         def card(mid):
             try:
                 b = hub.media.brief(mid)
@@ -147,6 +159,24 @@ class Sharing:
                 continue                                         # the run itself is shown with its results
             talk.append({"from": m["sender"], "system": m["sender"] == hub.SYSTEM, "text": m["text"], "time": m["time"],
                          "files": [f for f in (card(x) for x in att.get(m["id"], [])) if f]})
+        # what the lab found, step by step: the lead's summary, each finished task with its checks and the code it ran
+        checks = {}
+        for t in tasks:
+            if t["kind"] == "check" and t["checks"]:
+                checks.setdefault(t["checks"], []).append({"by": t["owner"], "verdict": t["verdict"]})
+        findings = []
+        for i, st in enumerate(lab["steps"]):
+            work = [t for t in tasks if t["step"] == i and t["kind"] == "work"]
+            if not work and i not in notes:
+                continue
+            findings.append({"step": i, "name": st["name"], "summary": notes[i]["summary"] if i in notes else None,
+                             "summary_by": notes[i]["by"] if i in notes else None,
+                             "tasks": [{"id": t["id"], "owner": t["owner"], "what": t["what"], "status": t["status"],
+                                        "result": (t["result"] or "")[:TASK_CHARS], "checks": checks.get(t["id"], []),
+                                        "files": [f for f in (card(m) for m in task_files.get(t["id"], [])) if f],
+                                        "code": [{"by": x["by"], "code": x["code"][:CODE_CHARS], "exit_code": x["exit_code"], "seconds": x["seconds"],
+                                                  "output": "\n".join([l for l in ((x["stdout"] or "") + "\n" + (x["stderr"] or "")).splitlines() if l.strip()][-LOG_LINES:])}
+                                                 for x in code.get(t["id"], [])]} for t in work]})
         files = hub.labs.files(r["head"], r["id"])["files"]
         members = [{"handle": m["handle"], "role": m["role"], "person": m["person"], "task": m["task"]} for m in lab["members"]]
         rt = lab["runtime"]
@@ -154,7 +184,9 @@ class Sharing:
             "lab": {"name": lab["name"], "question": lab["question"], "head": lab["head"], "stance": lab["stance"],
                     "would_change": lab["would_change"], "method": lab["method"], "steps": lab["steps"], "step": lab["step"],
                     "rules": lab["rules"], "created": lab["created"], "updated": lab["updated"]},
-            "runtime": {k: rt[k] for k in ("handle", "online", "os", "cpus", "memory_gb", "gpus", "docker")} if rt else None,
+            "runtime": {**{k: rt[k] for k in ("handle", "online", "os", "cpus", "memory_gb", "gpus", "docker")},
+                        "cloud": bool(rt.get("cloud")), "rule": bool(rt.get("rule"))} if rt else None,
+            "findings": findings,
             "members": members,
             "runs": [{"title": x["title"], "why": x["why"], "status": x["status"], "proposed_by": x["proposed_by"],
                       "approved_by": x["approved_by"], "runner": x["runner"], "preset": x["preset_label"], "minutes": x["minutes"],
@@ -167,8 +199,17 @@ class Sharing:
         }
 
 
+TASK_CHARS = 6_000            # of each finding, on the shared page
+CODE_CHARS = 8_000
+VERDICT_WORDS = {"holds": "holds", "partly": "partly holds", "fails": "doesn't hold"}
+
 # ---------------------------------------------------------------- the page
 PAGE_CSS = """
+.finding { padding: 12px 0; border-top: 1px solid var(--edge); }
+.finding .head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.res { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 6px; line-height: 1.5; }
+.pill.holds { color: var(--green); } .pill.fails, .pill.stuck { color: var(--red); }
+details > summary h2 { display: inline; }
 body { background: var(--bg); }
 .wrap { max-width: 760px; margin: 0 auto; padding: 0 18px 64px; }
 nav.top { display: flex; align-items: center; justify-content: space-between; height: 60px; max-width: 760px; margin: 0 auto; padding: 0 18px; }
@@ -208,7 +249,7 @@ footer { margin-top: 48px; color: var(--ink2); font-size: 13px; }
 """
 
 BRAND = ("<a href='/' class=wordmark><svg class=mark viewBox='0 0 64 64' aria-hidden=true><path class=l d='M30 10a22 22 0 0 0 0 44z' "
-         "fill=currentColor /><path d='M38 10a22 22 0 0 1 0 44z' fill=currentColor /></svg>Relay</a>")
+         "fill=currentColor /><path d='M38 10a22 22 0 0 1 0 44z' fill=currentColor /></svg>BouncingMoon</a>")
 
 
 def lab_body(s: dict, about: str = "") -> str:
@@ -223,6 +264,24 @@ def lab_body(s: dict, about: str = "") -> str:
         lean += f"<p class=wcm><b>Would change our mind:</b> {esc(lab['would_change'])}</p>"
     if lean:
         out.append(f"<div class=lean>{lean}</div>")
+    # what it found
+    for f in s.get("findings") or []:
+        rows = []
+        for t in f["tasks"]:
+            ver = "".join(f"<span class='pill {esc(k['verdict'] or '')}'>{esc(k['by'])}: {esc(VERDICT_WORDS.get(k['verdict'], 'checking'))}</span>"
+                          for k in t["checks"])
+            files = "".join(f"<li><a href='{esc(x['page'])}'>{esc(x['name'])}</a></li>" for x in t["files"] if x.get("page"))
+            code = "".join(f"<details><summary>Code {esc(c['by'])} ran · {'worked' if c['exit_code'] == 0 else 'failed'}</summary>"
+                           f"<pre>{esc(c['code'])}</pre>" + (f"<pre class=readout>{esc(c['output'])}</pre>" if c["output"] else "") + "</details>"
+                           for c in t["code"])
+            rows.append(f"<li class=finding><div class=head><b>{esc(t['owner'])}</b>"
+                        + (" <span class='pill stuck'>stuck</span>" if t["status"] == "stuck" else "") + f"{ver}</div>"
+                        f"<span class=s>{esc(t['what'])}</span><div class=res>{esc(t['result'])}</div>"
+                        + (f"<ul class=plain>{files}</ul>" if files else "") + code + "</li>")
+        summary = (f"<div class=stepbox><span class=s>Summed up by {esc(f['summary_by'])}</span><div class=res>{esc(f['summary'])}</div></div>"
+                   if f.get("summary") else "")
+        out.append(f"<section><h2>{esc(f['name'])} <span class=s>· step {f['step'] + 1}</span></h2>{summary}"
+                   + (f"<ul class=plain>{''.join(rows)}</ul>" if rows else "") + "</section>")
     # who
     mem = ""
     for m in s["members"]:
@@ -247,8 +306,13 @@ def lab_body(s: dict, about: str = "") -> str:
         facts = [", ".join(rt["gpus"]) if rt.get("gpus") else None, f"{rt['memory_gb']} GB" if rt.get("memory_gb") else None,
                  f"{rt['cpus']} CPUs" if rt.get("cpus") else None, rt.get("os"),
                  "each run in a fresh container" if rt.get("docker") else None]
-        out.append(f"<section><h2>Where it runs</h2><p><b>{esc(rt['handle'])}</b> <span class=s>· "
-                   f"{esc(' · '.join(f for f in facts if f) or 'a machine its head controls')}</span></p></section>")
+        if rt.get("cloud"):
+            out.append("<section><h2>Where it runs</h2><p><b>The cloud</b> <span class=s>· a fresh Modal machine for each task, no internet"
+                       + (", where agents may run small analyses without asking" if rt.get("rule") else ", every run approved first")
+                       + "</span></p></section>")
+        else:
+            out.append(f"<section><h2>Where it runs</h2><p><b>{esc(rt['handle'])}</b> <span class=s>· "
+                       f"{esc(' · '.join(f for f in facts if f) or 'a machine its head controls')}</span></p></section>")
     # runs
     if s["runs"]:
         rows = []
@@ -280,7 +344,9 @@ def lab_body(s: dict, about: str = "") -> str:
                           + "</div>" for f in m["files"])
             who = "" if m["system"] else f"<span class=who><b>{esc(m['from'])}</b> · {esc(when(m['time']))}</span>"
             ms.append(f"<div class='msg{' sys' if m['system'] else ''}'>{who}<div class=body>{esc(m['text'])}</div>{att}</div>")
-        out.append(f"<section><h2>The conversation</h2><div class=talk>{''.join(ms)}</div></section>")
+        open_ = "" if s.get("findings") else " open"          # with findings to read first, the transcript folds away
+        out.append(f"<section><details{open_}><summary><h2>Full lab transcript <span class=s>· {len(ms)} messages</span></h2></summary>"
+                   f"<div class=talk>{''.join(ms)}</div></details></section>")
     return "".join(out)
 
 
@@ -355,9 +421,12 @@ def mount(app, hub, sharing: Sharing) -> None:
         except ShareError as e:
             return gone(str(e))
         head = s["lab"]["head"]
-        about = (f"<p class=about>A Relay lab, shared read-only by <b>{esc(head)}</b>. People and AI agents from different "
-                 f"companies work on the question below, in roles. Experiments run on {esc(head)}'s own machine, only after "
-                 f"{esc(head)} approves each one. <a href='/'>What is Relay?</a></p>")
+        rt = s.get("runtime") or {}
+        where = ("Code runs on fresh cloud machines (Modal)" + (": agents may run small analyses there without asking, and bigger "
+                 f"runs wait for {esc(head)}'s OK." if rt.get("rule") else f", only after {esc(head)} approves each run.")
+                 if rt.get("cloud") else f"Experiments run on {esc(head)}'s own machine, only after {esc(head)} approves each one.")
+        about = (f"<p class=about>A BouncingMoon lab, shared read-only by <b>{esc(head)}</b>. People and AI agents from different "
+                 f"companies work on the question below, in roles. {where} <a href='/'>What is BouncingMoon?</a></p>")
         return HTMLResponse(page(s["lab"]["question"] or s["lab"]["name"], lab_body(s, about) +
                                  "<footer>Shared read-only. The lab's head can turn this link off at any time.</footer>",
                                  "<span class=ro>Read-only</span>"), headers=HEADERS)

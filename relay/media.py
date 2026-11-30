@@ -526,7 +526,7 @@ def text_to_pdf(name: str, text: str) -> bytes:
     pdf.set_margins(22, 20, 22)
     pdf.set_auto_page_break(True, 18)
     pdf.set_title(os.path.splitext(name or "Document")[0])
-    pdf.set_creator("Relay")
+    pdf.set_creator("BouncingMoon")
     family = "Helvetica"
     for pattern, names in ((PDF_FONTS[0], ("Regular", "Bold", "Italic", "BoldItalic")), (PDF_FONTS[1], ("", "-Bold", "-Oblique", "-BoldOblique"))):
         paths = [pattern.format(n) for n in names]
@@ -1472,7 +1472,7 @@ main{position:relative;z-index:1;min-height:100vh;display:flex;justify-content:c
 .lede{color:var(--ink2);margin:10px 0 0;text-wrap:pretty}
 .meta{color:var(--ink2);font-size:14px;margin:8px 0 0;overflow-wrap:anywhere}
 .foot{color:var(--ink2);font-size:12.5px;line-height:1.5;margin:34px 0 0;opacity:.8;text-wrap:pretty}
-/* Relay's mark: two halves that make a whole */
+/* BouncingMoon's mark: two halves that make a whole */
 .brand{display:flex;align-items:center;gap:9px;margin:0 0 22px;color:var(--ink2);font:600 13.5px var(--font);letter-spacing:-.01em}
 .mini{display:flex;width:22px;height:22px;gap:1.5px}.mini i{flex:1}
 .mini i:first-child{border-radius:99px 0 0 99px;background:var(--white-half);box-shadow:0 0 0 .5px rgba(24,23,29,.14),0 3px 6px -3px rgba(24,23,29,.35)}
@@ -1561,7 +1561,7 @@ audio{display:block;width:100%}
 GRAIN_SVG = ("<svg class=grain aria-hidden=true xmlns='http://www.w3.org/2000/svg'><filter id=grain>"
              "<feTurbulence type=fractalNoise baseFrequency='.85' numOctaves=3 stitchTiles=stitch /><feColorMatrix "
              "values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .55 0'/></filter><rect width='100%' height='100%' filter='url(#grain)'/></svg>")
-BRAND = "<div class=brand aria-hidden=true><span class=mini><i></i><i></i></span>Relay</div>"
+BRAND = "<div class=brand aria-hidden=true><span class=mini><i></i><i></i></span>BouncingMoon</div>"
 TICK = ("<svg viewBox='0 0 30 30' fill=none><path d='M8 15.5l4.6 4.6L22.5 10' stroke=currentColor stroke-width=3 "
         "stroke-linecap=round stroke-linejoin=round /></svg>")
 DOWN = ("<svg viewBox='0 0 24 24' fill=none stroke=currentColor stroke-width=2 stroke-linecap=round stroke-linejoin=round aria-hidden=true>"

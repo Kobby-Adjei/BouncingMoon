@@ -1,4 +1,4 @@
-"""Agents Relay runs itself: a task given to one starts at once, uses the lab's tools, shows its progress and cost,
+"""Agents BouncingMoon runs itself: a task given to one starts at once, uses the lab's tools, shows its progress and cost,
 stops at the lab's limit or when asked, and the person's AI key is never seen or usable by any agent."""
 import threading
 import time
@@ -38,8 +38,9 @@ class FakeChat:
             on_text(piece + " ")
         return HO.Turn(t.get("text", ""), t.get("calls", []), "tools" if t.get("calls") else "end", 1000, 500)
 
-    def results(self, outs):
+    def results(self, outs, pics=None):
         SEEN[self.me]["results"].extend(outs)
+        SEEN[self.me].setdefault("pics", {}).update(pics or {})
 
     @staticmethod
     def check_key(key):
@@ -95,7 +96,7 @@ def test_a_task_runs_at_once_with_the_labs_tools_and_its_cost(lab):
     ]
     labx = setup(c, kobby)
     given = give(c, kobby, labx)
-    assert "Relay runs claude: it starts now." in given["said"]
+    assert "BouncingMoon runs claude: it starts now." in given["said"]
     n = given["task"]["id"]
     t = until(lambda: (lambda x: x if x["status"] == "done" else None)(c.get(f"/tasks/{n}", headers=H(kobby)).json()))
     assert t["result"].startswith("Two papers") and t["tokens_in"] == 3000 and t["tokens_out"] == 1500
@@ -184,7 +185,7 @@ def test_the_claude_and_gpt_adapters_send_what_their_apis_expect():
     assert turn.tokens_in == 100 and turn.tokens_out == 5
     assert sent["model"] == "claude-opus-5-5" and sent["fallbacks"] == "default" and "server-side-fallback-2026-07-01" in sent["betas"]
     assert sent["output_config"] == {"effort": "high"} and sent["cache_control"] == {"type": "ephemeral"} and "thinking" not in sent
-    mine = [t for t in sent["tools"] if "type" not in t]                      # Relay's own tools stream their input; web tools don't
+    mine = [t for t in sent["tools"] if "type" not in t]                      # BouncingMoon's own tools stream their input; web tools don't
     assert mine and all(t["eager_input_streaming"] for t in mine) and {t["name"] for t in mine} >= {"finish_task", "search_lab"}
     chat.results([("tu1", "found", False)])
     assert chat.messages[-1]["content"][0] == {"type": "tool_result", "tool_use_id": "tu1", "content": "found"}
@@ -225,7 +226,7 @@ def test_four_companies_run_a_step_together_and_check_each_other(lab):
     SCRIPT["grok"] = [{"calls": [("b", "finish_task", {"result": "Grok: one preprint at 1B, no gain."})]}]
     SCRIPT["gemini"] = [{"calls": [("c", "finish_task", {"result": "Sources say what was claimed.", "verdict": "holds"})]}] * 4
     out = c.post(f"/labs/{labx['id']}/run-step", headers=H(kobby), json={}).json()
-    assert len(out["given"]) == 3 and "3 agents started on Search alone" in out["said"]
+    assert len(out["given"]) == 2 and "2 agents started on Search alone" in out["said"]       # the researchers: searching is theirs
     def settled():
         work = c.get(f"/labs/{labx['id']}/work", headers=H(kobby)).json()["tasks"]
         checks = [t for t in work if t["kind"] == "check"]
@@ -343,7 +344,7 @@ def test_agents_run_code_in_the_labs_cloud_machine_and_the_results_come_back(lab
     assert rt["cloud"] and rt["rule"] and rt["ready"] and rt["cpus"] == 2
     said = c.post("/mcp", headers=H(c.post("/agents", headers=H(kobby), json={"handle": "codex"}).json()["token"]),
                   json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "saved_keys", "arguments": {}}}).json()
-    assert "cloud-modal" not in said["result"]["content"][0]["text"]                          # the token is Relay's alone
+    assert "cloud-modal" not in said["result"]["content"][0]["text"]                          # the token is BouncingMoon's alone
     SCRIPT["claude"] = [
         {"calls": [("a", "run_code", {"code": "open('nums.txt','w').write('3 4 5')\nprint('saved')"})]},
         {"calls": [("b", "run_code", {"code": "n=[int(x) for x in open('nums.txt').read().split()]\n"

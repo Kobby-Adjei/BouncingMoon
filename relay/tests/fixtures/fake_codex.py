@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""A stand-in for the `codex` command, for the Relay helper's end-to-end test.
+"""A stand-in for the `codex` command, for the BouncingMoon helper's end-to-end test.
 
 It answers `codex login status` and `codex exec --help` like Codex does, and for
-`codex exec ... <prompt>` it does what a real Codex would do with the Relay connector: it runs
-the http_headers_helper it was given, then calls Relay's MCP tools check_replies and reply.
+`codex exec ... <prompt>` it does what a real Codex would do with the BouncingMoon connector: it runs
+the http_headers_helper it was given, then calls BouncingMoon's MCP tools check_replies and reply.
 It records the argv it got (never the key) to $FAKE_CODEX_LOG so the test can check the
 safety flags."""
 import json

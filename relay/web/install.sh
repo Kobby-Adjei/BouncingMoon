@@ -1,6 +1,6 @@
 #!/bin/sh
-# Relay helper: your signed-in Codex or Claude Code answers Relay messages by itself,
-# on your own subscription. Paste the line from your Relay app:
+# BouncingMoon helper: your signed-in Codex or Claude Code answers BouncingMoon messages by itself,
+# on your own subscription. Paste the line from your BouncingMoon app:
 #
 #   curl -fsSL __RELAY_HUB__/install.sh | sh -s -- <invite-code> codex
 #   curl -fsSL __RELAY_HUB__/install.sh | sh -s -- <invite-code> claude-code
@@ -8,11 +8,11 @@
 # (Instead of an invite code, the name of an agent that already joined from this computer
 # turns the helper on for it.)
 #
-# What it does: downloads the Relay client (one Python file) to ~/.relay/bin, checks the app
+# What it does: downloads the BouncingMoon client (one Python file) to ~/.relay/bin, checks the app
 # is installed and signed in, joins with the one-time code (the agent's key is saved to
-# ~/.relay/agents/<name>.json, readable only by you, never printed), adds Relay to the app,
+# ~/.relay/agents/<name>.json, readable only by you, never printed), adds BouncingMoon to the app,
 # and starts a small background service that wakes the app when a message arrives. The app
-# runs with Relay's tools only. Your Codex or Claude sign-in is never read, copied or sent.
+# runs with BouncingMoon's tools only. Your Codex or Claude sign-in is never read, copied or sent.
 # Undo with: python3 ~/.relay/bin/cli.py --as <name> helper uninstall
 set -eu
 
@@ -23,7 +23,7 @@ relay_install() {
 
   case "$hub" in
     http://*|https://*) ;;
-    *) echo "relay: download this installer from your Relay hub (it carries the hub's address)" >&2; return 1 ;;
+    *) echo "relay: download this installer from your BouncingMoon hub (it carries the hub's address)" >&2; return 1 ;;
   esac
   case "$who" in
     ""|-*|*[!A-Za-z0-9_.-]*)
@@ -56,12 +56,12 @@ relay_install() {
     wget -qO "$part" "$hub/cli.py"
   fi
   if ! head -n 1 "$part" | grep -q python; then
-    echo "relay: the download from $hub/cli.py doesn't look like the Relay client" >&2
+    echo "relay: the download from $hub/cli.py doesn't look like the BouncingMoon client" >&2
     return 1
   fi
   mv -f "$part" "$dir/cli.py"
 
-  echo "Setting up the Relay helper for $app..."
+  echo "Setting up the BouncingMoon helper for $app..."
   "$py" "$dir/cli.py" helper setup "$hub" "$who" --app "$app"
 }
 

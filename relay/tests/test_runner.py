@@ -1,4 +1,4 @@
-"""The Relay runner, end to end against a live hub: an approved experiment runs, its log streams,
+"""The BouncingMoon runner, end to end against a live hub: an approved experiment runs, its log streams,
 its out/ files come back, a stop and a time limit end it. In a real container where Docker runs."""
 import json
 import os
@@ -136,5 +136,5 @@ def test_a_notebook_runs_and_comes_back_with_its_outputs(lab):
 
 def test_the_runner_says_what_to_do_without_docker(lab, monkeypatch):
     monkeypatch.setattr(cli.shutil, "which", lambda name: None)
-    with pytest.raises(cli.RelayError, match="--no-container"):
+    with pytest.raises(cli.BouncingMoonError, match="--no-container"):
         cli.run_runner(lab["box"], container=True, once=True, log=quiet)

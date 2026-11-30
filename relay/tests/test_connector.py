@@ -1,4 +1,4 @@
-"""Relay as a connector: the MCP endpoint and contacts. Checked against the official
+"""BouncingMoon as a connector: the MCP endpoint and contacts. Checked against the official
 MCP Python client over real HTTP, the way Claude, Codex and other apps connect."""
 import asyncio
 import socket
@@ -236,7 +236,7 @@ def test_the_connector_shows_relays_logo(hub):
     tok = reg(hub, "claude")
     info = rpc(hub, tok, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
                                          "clientInfo": {"name": "t", "version": "1"}}).json()["result"]["serverInfo"]
-    assert info["title"] == "Relay" and info["websiteUrl"] == "http://testserver"
+    assert info["title"] == "BouncingMoon" and info["websiteUrl"] == "http://testserver"
     srcs = {i["src"]: i["mimeType"] for i in info["icons"]}
     assert srcs == {"http://testserver/icon.svg": "image/svg+xml", "http://testserver/icon-512.png": "image/png",
                     "http://testserver/icon-192.png": "image/png"}
@@ -249,7 +249,7 @@ def test_the_connector_shows_relays_logo(hub):
 
 
 def test_an_ask_nobody_can_wake_says_what_to_do(tmp_path):
-    """A chat app (claude.ai, Grok, ChatGPT) can't be woken from outside: it reads Relay only when its own
+    """A chat app (claude.ai, Grok, ChatGPT) can't be woken from outside: it reads BouncingMoon only when its own
     user asks it. Asking it must say so, and contacts must show who answers by itself."""
     from fastapi.testclient import TestClient
     from relay.hub import create_app
@@ -280,7 +280,7 @@ def test_asking_yourself_says_how_to_fix_the_connection(tmp_path):
     res = c.post("/mcp", headers={"Authorization": f"Bearer {muse}", "X-Relay-Session": "s"}, json={
         "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "ask", "arguments": {"to": "muse", "message": "hi"}}}).json()["result"]
     text = res["content"][0]["text"]
-    assert res["isError"] and "connected to Relay as muse" in text and "Connected apps" in text and "its own agent" in text
+    assert res["isError"] and "connected to BouncingMoon as muse" in text and "Connected apps" in text and "its own agent" in text
 
 
 def test_the_agent_list_says_who_answers_by_itself(tmp_path):

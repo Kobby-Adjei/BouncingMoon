@@ -7,11 +7,11 @@
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#f6f4ef" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#111014" media="(prefers-color-scheme: dark)">
-<title>Relay</title>
+<title>BouncingMoon</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="alternate icon" href="/favicon.ico" sizes="32x32">
 <link rel="manifest" href="/manifest.webmanifest">
-<meta name="apple-mobile-web-app-title" content="Relay">
+<meta name="apple-mobile-web-app-title" content="BouncingMoon">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="stylesheet" href="/static/relay.css">
 <style>
@@ -220,7 +220,7 @@ button.hcheck { appearance: none; border: 0; background: none; width: 100%; text
 .sysmsg { justify-self: center; font-size: 12px; color: var(--ink2); padding: 4px 12px; margin: 12px 0;
   max-width: 92%; text-align: center; overflow-wrap: anywhere; animation: fade .4s var(--ease) both; }
 .sysmsg b { color: var(--ink); font-weight: 600; }
-/* you spoke last to a chat app: it reads Relay when you ask it there. One card, what to say, a copy chip. */
+/* you spoke last to a chat app: it reads BouncingMoon when you ask it there. One card, what to say, a copy chip. */
 .asknudge { justify-self: center; display: flex; align-items: center; gap: 12px; width: min(100%, 420px); margin: 14px 0 4px;
   padding: 12px 12px 12px 14px; border-radius: 18px; background: var(--raise); box-shadow: var(--shadow); text-align: left;
   animation: rise .5s var(--ease) .35s both; }
@@ -458,6 +458,7 @@ body.sheeting { overflow: hidden; }
 .quick .q svg { width: 22px; height: 22px; }
 .pill-tag { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
 .facts { display: grid; gap: 6px; }
+.facts[hidden] { display: none; }
 .danger-row { justify-content: flex-start; gap: 20px; margin-top: -8px; }
 .danger-row .link { padding-inline: 0; }
 .inlineform { display: grid; gap: 10px; padding: 0 0 14px; }
@@ -530,7 +531,7 @@ body.sheeting { overflow: hidden; }
 .morb .mh { flex: 1; display: grid; place-items: center; overflow: hidden; background: var(--card);
   box-shadow: 0 0 0 .5px var(--line), 0 8px 18px -10px rgba(24, 23, 29, .35); transition: transform .55s var(--spring), opacity .4s var(--ease); }
 .morb .mh.l { border-radius: 999px 0 0 999px; } .morb .mh.r { border-radius: 0 999px 999px 0; }
-.morb .mh.dark { background: var(--rh); color: var(--rm); }     /* an icon on Relay's half shows in its light ink */
+.morb .mh.dark { background: var(--rh); color: var(--rm); }     /* an icon on BouncingMoon's half shows in its light ink */
 @media (prefers-color-scheme: dark) { .morb .mh.dark { box-shadow: 0 0 0 1px rgba(255, 255, 255, .12), 0 8px 18px -10px rgba(0, 0, 0, .7); } }
 .morb .mh img, .morb .mh svg { width: calc(var(--s) * .3); height: calc(var(--s) * .3); }
 .morb .mh.l > * { margin-left: calc(var(--s) * .16); } .morb .mh.r > * { margin-right: calc(var(--s) * .16); }
@@ -566,7 +567,7 @@ body.sheeting { overflow: hidden; }
 .steps .copyurl { width: 100%; }
 .copyurl .c { flex: none; background: var(--accent); color: var(--on-accent); font: 600 13px var(--font); padding: 7px 14px; border-radius: 999px; }
 @media (prefers-reduced-motion: reduce) { .pair, .morb .mh, .noapps { animation: none !important; transition: none !important; } }
-/* keys: the website's half meets Relay's dark half, which carries a keyhole */
+/* keys: the website's half meets BouncingMoon's dark half, which carries a keyhole */
 .morb .kh { position: relative; width: calc(var(--s) * .12); height: calc(var(--s) * .12); border-radius: 50%; background: var(--rm);
   margin-right: calc(var(--s) * .16); margin-top: calc(var(--s) * -.07); }
 .morb .kh::after { content: ""; position: absolute; left: 50%; top: 60%; width: calc(var(--s) * .07); height: calc(var(--s) * .15);
@@ -629,7 +630,7 @@ button.callrow { cursor: pointer; } .callrow .grow { min-width: 0; display: flex
 .wsteps .fieldlabel { margin: 0 0 -4px; }
 .btnrow { display: flex; flex-wrap: wrap; gap: 8px; }
 .btnrow .btn { flex: 1 1 auto; text-decoration: none; }
-/* the one thing people miss in Claude: Relay ticked under Connectors */
+/* the one thing people miss in Claude: BouncingMoon ticked under Connectors */
 .needs { display: flex; align-items: center; gap: 12px; padding: 10px 14px 10px 10px; border-radius: var(--r-btn);
   background: var(--sel); box-shadow: inset 0 0 0 1px var(--accent-line); color: var(--ink); font-size: 15px; }
 .needs b { font-weight: 650; }
@@ -686,7 +687,7 @@ pre.block.muted { color: var(--ink2); }
   .mebtn { display: grid; border-radius: 50%; transition: box-shadow .25s var(--ease); }
   .mebtn:hover { box-shadow: 0 0 0 3px var(--fill2); }
 
-  /* the sidebar carries Relay's name and you: no bar above the app */
+  /* the sidebar carries BouncingMoon's name and you: no bar above the app */
   body:has(.shell) #bar { display: none; }
   .shell { display: grid; grid-template-columns: var(--rail) var(--list) minmax(0, 1fr); height: 100vh; height: 100dvh; }
   .rail, .listpane, .detail { display: flex; }
@@ -809,7 +810,7 @@ pre.block.muted { color: var(--ink2); }
   .oline > span { display: inline-flex; align-items: center; gap: 7px; }
   .overview > .btn { margin-top: 6px; }
   .oaddr { margin-top: 28px; opacity: .9; }
-  /* your agents around Relay */
+  /* your agents around BouncingMoon */
   .sky { position: relative; }
   .sky .links { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
   .sky .links line { stroke: var(--ink3); stroke-width: 1.5; stroke-dasharray: 3 5; stroke-linecap: round; }
@@ -1067,9 +1068,27 @@ pre.block.muted { color: var(--ink2); }
 .tdot.stuck { background: color-mix(in srgb, var(--red) 15%, transparent); box-shadow: inset 0 0 0 1.5px var(--red); }
 .twhat.big { -webkit-line-clamp: unset; display: block; font: 600 21px/1.3 var(--display); margin: 0 0 8px; }
 .tres { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.tres.md { white-space: normal; }
+.tres.md > * { margin: 0 0 10px; }
+.tres.md > :last-child { margin-bottom: 0; }
+.tres.md .mdh { font-weight: 650; margin-top: 14px; }
+.tres.md .mdh:first-child { margin-top: 0; }
+.tres.md .mdlist { padding-left: 22px; }
+.tres.md .mdlist li { margin: 3px 0; }
+.tres.md code { font: 500 0.92em var(--mono); padding: 1px 4px; border-radius: 5px; background: var(--fill, rgba(127,127,127,.12)); }
+.tres.md .mcode { padding: 10px 12px; border-radius: 12px; font: 500 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+  background: var(--fill, rgba(127,127,127,.12)); }
+.tres.md .mlink { overflow-wrap: anywhere; }
+.taskfiles { display: grid; gap: 8px; margin-top: 12px; }
+.cmdline { margin: 0; padding: 12px 14px; border-radius: 12px; font: 500 12.5px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+  background: var(--fill); user-select: all; }
+.excard dd.warn { color: var(--red); font-weight: 600; }
+.starter { display: grid; gap: 6px; justify-items: start; margin-bottom: 4px; }
+.starter .hint { margin: 0; }
+.cell .s.muted { color: var(--ghost, var(--ink2)); }
 .taskacts { gap: 12px; align-items: center; flex-wrap: wrap; }
 @media (prefers-reduced-motion: reduce) { .tdot.working { animation: none; } }
-/* agents Relay runs: what they spend, and what they're writing as they work */
+/* agents BouncingMoon runs: what they spend, and what they're writing as they work */
 .spendline { appearance: none; border: 0; background: none; padding: 2px 0; margin: 0; justify-self: start; text-align: left; font: inherit;
   font-size: 13.5px; color: var(--ink2); cursor: pointer; } button.spendline .s { color: var(--accent); }
 p.spendline { cursor: default; }
@@ -1097,9 +1116,9 @@ p.spendline { cursor: default; }
   <div class="bar-in">
     <div><button class="link sm hidden press backbtn" id="back"><svg viewBox="0 0 10 17" aria-hidden="true"><path d="M8.5 1.5L1.5 8.5l7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>Back</button><span class="brandmini" id="brandmini"></span></div>
     <div class="seg topseg" id="topseg" role="group">
-      <button data-go="labs" aria-pressed="false">Labs</button>
+      <button data-go="labs" aria-pressed="true">Labs</button>
       <button data-go="activity" aria-pressed="false">Activity</button>
-      <button data-go="agents" aria-pressed="true">Agents</button>
+      <button data-go="agents" aria-pressed="false">Agents</button>
     </div>
     <div id="bar-right"></div>
   </div>

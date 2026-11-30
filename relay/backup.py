@@ -18,7 +18,7 @@ import time
 import zipfile
 
 KEEP = 7
-NOTE = ("Relay backup.\n\nrelay.db and hub_secret go in the hub's data folder (/data on Railway).\n"
+NOTE = ("BouncingMoon backup.\n\nrelay.db and hub_secret go in the hub's data folder (/data on Railway).\n"
         "Stop the hub, put both files there, start it again.\n"
         "Media files are not included.\n\nKeep this file as private as a password.\n")
 

@@ -25,7 +25,7 @@ from typing import Optional
 SCHEMA = """
 CREATE VIRTUAL TABLE IF NOT EXISTS lab_memory USING fts5(
   text, lab UNINDEXED, kind UNINDEXED, ref UNINDEXED, name UNINDEXED, author UNINDEXED, time UNINDEXED,
-  start UNINDEXED, session UNINDEXED, tokenize='unicode61 remove_diacritics 2');
+  start UNINDEXED, session UNINDEXED, tokenize='porter unicode61 remove_diacritics 2');
 CREATE TABLE IF NOT EXISTS lab_memory_done(lab TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL,
   PRIMARY KEY(lab, kind, ref));
 """
@@ -129,6 +129,11 @@ class Memory:
         """hub: store, now, media, SYSTEM."""
         self.hub = hub
         with hub.store.tx() as c:
+            old = c.execute("SELECT sql FROM sqlite_master WHERE name='lab_memory'").fetchone()
+            if old and "porter" not in (old["sql"] or ""):   # made before stemming: rebuilt, lab by lab, on its next search
+                c.execute("DROP TABLE lab_memory")
+                if c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_memory_done'").fetchone():
+                    c.execute("DELETE FROM lab_memory_done")
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
@@ -204,9 +209,15 @@ class Memory:
                     cands.append(r)
                 if len(cands) >= CANDIDATES:
                     break
+            newer = {}                                  # a document with a later version: its quotes go last, marked
+            for ref in {r["ref"] for r in cands if r["kind"] == "document"}:
+                n = c.execute("SELECT id, version FROM media WHERE prev=? ORDER BY version DESC LIMIT 1", (ref,)).fetchone()
+                if n:
+                    newer[ref] = n["id"]
         cands = cands[:CANDIDATES]
-        cover = lambda r: sum(1 for w in ws if re.search(rf"(?<!\w){re.escape(w)}", r["text"], re.I))
-        short = sorted(cands, key=lambda r: (-cover(r), r["score"]))[:SHORTLIST]
+        stem = lambda w: re.sub(r"(ing|ed|es|s)$", "", w) if len(w) > 4 else w
+        cover = lambda r: sum(1 for w in ws if re.search(rf"(?<!\w){re.escape(stem(w))}", r["text"], re.I))
+        short = sorted(cands, key=lambda r: (r["ref"] in newer, -cover(r), r["score"]))[:SHORTLIST]
         results = []
         for r in short:
             if len(results) >= RESULTS:
@@ -216,11 +227,11 @@ class Memory:
                 continue
             results.append({"quote": q, "kind": r["kind"], "ref": r["ref"], "name": r["name"] or None,
                             "author": r["author"], "time": r["time"], "offset": int(r["start"]) + off,
-                            "matched": cover(r), "of": len(ws)})
+                            "matched": cover(r), "of": len(ws), "superseded_by": newer.get(r["ref"])})
         return {"question": question, "results": results, "searched": len(queries), "candidates": len(cands)}
 
 
-def said(found: dict, lab: dict) -> str:
+def said(found: dict, lab: dict, open_doc: str = "view_media") -> str:
     """Search results as an agent reads them: each quote with where it came from."""
     if not found["results"]:
         return (f"Nothing in lab {lab['id']} matches \"{found['question']}\". Try other words, or it isn't known yet.")
@@ -229,6 +240,8 @@ def said(found: dict, lab: dict) -> str:
         where = {"message": f"message {r['ref']} by {r['author']}",
                  "document": f"{r['name']} ({r['ref']}), character {r['offset']:,}",
                  "experiment": f"experiment {r['ref']}, \"{r['name']}\""}.get(r["kind"], r["ref"])
+        if r.get("superseded_by"):
+            where += f" — an older version: {r['superseded_by']} replaces it, so check the newer one before citing this"
         lines.append(f"{i}. \"{r['quote']}\"\n   — {where}")
-    lines.append("Cite these by where they came from. Open a document with view_media, an experiment with experiment_status.")
+    lines.append(f"Cite these by where they came from. Open a document with {open_doc}, an experiment with experiment_status.")
     return "\n".join(lines)

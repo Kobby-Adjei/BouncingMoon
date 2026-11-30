@@ -160,7 +160,7 @@ def test_listen_runs_the_wake_command_once_per_new_batch(tmp_path, monkeypatch):
         server.should_exit = True; t.join(5)
 
 
-# ------------------------------------------------------------ did the woken agent really reach Relay?
+# ------------------------------------------------------------ did the woken agent really reach BouncingMoon?
 import io
 import sqlite3
 import urllib.error
@@ -255,7 +255,7 @@ def test_woke_but_never_read_is_reported_not_hidden(switch):
         conn.execute("UPDATE wakes SET last_fired=last_fired-? WHERE handle='claude'", (READ_WINDOW + 5,))
     w = c.get("/agents/claude/wake", headers=H(ADMIN)).json()
     assert w["state"] == "no_read" and w["last_status"] == "ok 200"
-    assert w["problem"]["code"] == "no_read" and "turn on Relay under Connectors" in w["problem"]["text"]
+    assert w["problem"]["code"] == "no_read" and "turn on BouncingMoon under Connectors" in w["problem"]["text"]
 
 
 def test_failed_fires_and_a_new_setup_start_clean(switch):

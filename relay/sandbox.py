@@ -3,7 +3,7 @@
 A lab's head saves a Modal token once (sealed in the vault, like the AI keys) and picks "Cloud" as the lab's
 machine. Then:
 
-- Agents Relay runs get `run_code`. Each task gets its own fresh sandbox: no internet, 2 CPUs, 4 GB, the usual
+- Agents BouncingMoon runs get `run_code`. Each task gets its own fresh sandbox: no internet, 2 CPUs, 4 GB, the usual
   data packages. Files the code writes in /work stay for the rest of that task, variables don't, so every
   result comes from code anyone can run again. Each call is recorded under its task (code, output, time).
   Files saved in /work/out come back to the lab as files when the task is finished. The sandbox stops when the
@@ -13,7 +13,7 @@ machine. Then:
   becomes a normal proposed run that waits for an OK.
 - Approved runs (run_experiment, from any agent) also run in the cloud when the lab's machine is the cloud.
 
-Modal bills the head's own account for the time used; Relay shows the time. Provider calls sit behind a small
+Modal bills the head's own account for the time used; BouncingMoon shows the time. Provider calls sit behind a small
 box class so tests and screen tours run without Modal.
 """
 from __future__ import annotations
@@ -37,8 +37,11 @@ CALL_SECONDS = 600                 # one run_code call
 TASK_SECONDS = 1200                # cloud time for one task
 OUT_MAX, FILES_MAX = 20 * 2**20, 12
 OUTPUT_CHARS = 12_000              # what an agent reads back from one call
-PACKAGES = ("numpy", "pandas", "scipy", "matplotlib", "scikit-learn", "statsmodels")
+PACKAGES = ("numpy", "pandas", "scipy", "matplotlib", "seaborn", "scikit-learn", "statsmodels")
 SPEC = {"cpus": 2, "memory_gb": 4, "packages": list(PACKAGES)}
+GPU = "T4"                         # an approved pytorch-gpu run in the cloud: Modal's smallest GPU
+DATA_DIR = "/work/data"            # the lab's files, in every run: data/<name>
+STAGE_MAX, STAGE_FILE_MAX, STAGE_FILES = 200 * 2**20, 50 * 2**20, 40
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS code_runs(
@@ -61,15 +64,21 @@ class KeyIn(BaseModel):
 # ---------------------------------------------------------------- the machines
 class ModalBox:
     """One Modal sandbox for one task (or one approved run)."""
-    def __init__(self, token: str, network: bool = False, seconds: int = TASK_SECONDS):
+    def __init__(self, token: str, network: bool = False, seconds: int = TASK_SECONDS, packages: tuple = (), gpu: Optional[str] = None):
         import modal
         tid, secret = token.split(":", 1)
         self.client = modal.Client.from_credentials(tid, secret)
         app = modal.App.lookup("relay-sandboxes", create_if_missing=True, client=self.client)
-        image = modal.Image.debian_slim(python_version="3.12").pip_install(*PACKAGES)
+        # Modal caches each image by its packages, so a run with the same extras starts as fast as the plain one
+        image = modal.Image.debian_slim(python_version="3.12").pip_install(*PACKAGES, *packages)
         self.sb = modal.Sandbox.create(app=app, image=image, timeout=seconds + 120, workdir="/work", cpu=SPEC["cpus"],
-                                       memory=SPEC["memory_gb"] * 1024, block_network=not network, client=self.client)
+                                       memory=SPEC["memory_gb"] * 1024, block_network=not network, client=self.client,
+                                       **({"gpu": gpu} if gpu else {}))
         self.sb.filesystem.make_directory("/work/out")
+
+    def put(self, name: str, data: bytes) -> None:
+        self.sb.filesystem.make_directory(DATA_DIR)
+        self.sb.filesystem.write_bytes(data, f"{DATA_DIR}/{name}")
 
     def run(self, code: str, seconds: int) -> dict:
         self.sb.filesystem.write_text(code, "/work/cell.py")
@@ -109,9 +118,15 @@ class ModalBox:
 
 class LocalBox:
     """For tests and screen tours only (RELAY_DEMO_MODELS=1): runs the code here, in a temporary folder."""
-    def __init__(self, token: str, network: bool = False, seconds: int = TASK_SECONDS):
+    def __init__(self, token: str, network: bool = False, seconds: int = TASK_SECONDS, packages: tuple = (), gpu: Optional[str] = None):
         self.dir = tempfile.mkdtemp(prefix="relay-box-")
+        self.packages, self.gpu, self.network = tuple(packages), gpu, network
         os.makedirs(os.path.join(self.dir, "out"), exist_ok=True)
+
+    def put(self, name: str, data: bytes) -> None:
+        os.makedirs(os.path.join(self.dir, "data"), exist_ok=True)
+        with open(os.path.join(self.dir, "data", name), "wb") as f:
+            f.write(data)
 
     def run(self, code: str, seconds: int) -> dict:
         path = os.path.join(self.dir, "cell.py")
@@ -155,7 +170,12 @@ class Cloud:
 
     # ------------------------------------------------------------ the key
     def has_key(self, person: str) -> bool:
-        return bool(self.hub.vault.ai_key(person, KEY_NAME))
+        return bool(self.token(person))
+
+    def token(self, person: str) -> Optional[str]:
+        """The person's own Modal token, else the hub's (RELAY_MODAL_TOKEN, "id:secret"): an owner who sets it pays
+        for every lab's cloud time, so nobody they invite needs a Modal account to run a pandas script."""
+        return self.hub.vault.ai_key(person, KEY_NAME) or (os.environ.get("RELAY_MODAL_TOKEN") or "").strip() or None
 
     def save_key(self, me: dict, body: KeyIn) -> dict:
         if me["role"] != "human":
@@ -173,7 +193,46 @@ class Cloud:
                 "rule": bool(lab["cloud_rule"]) if "cloud_rule" in lab.keys() else True,
                 "ready": self.has_key(lab["head"])}
 
-    # ------------------------------------------------------------ run_code, for agents Relay runs
+    # ------------------------------------------------------------ the lab's files, in every run
+    def stage(self, box, lab, extra: tuple = ()) -> list:
+        """Copy the lab's files (the latest version of each) and any run inputs into the box, under data/.
+        Returns the names, for the agent to read from. Big files and anything past the caps stay out."""
+        hub, names, total = self.hub, [], 0
+        try:
+            files = hub.labs.files(lab["head"], lab["id"])["files"]
+        except Exception:
+            files = []
+        want = [(f["id"], f["name"]) for f in files]
+        for mid in extra:
+            if mid not in {i for i, _ in want}:
+                try:
+                    m = hub.media.get(mid)
+                except Exception:
+                    continue
+                if not m["revoked"]:                       # a file its sharer removed stays out
+                    want.append((mid, m["name"] or mid))
+        for mid, name in want[:STAGE_FILES]:
+            try:
+                path = hub.media.blob(hub.media.row(mid)["artifact"])
+            except Exception:
+                continue
+            if not path or os.path.getsize(path) > STAGE_FILE_MAX or total + os.path.getsize(path) > STAGE_MAX:
+                continue
+            safe = os.path.basename(str(name)).replace("/", "_") or mid
+            if safe in names:
+                continue
+            with open(path, "rb") as f:
+                data = f.read()
+            box.put(safe, data)
+            total += len(data)
+            names.append(safe)
+        return names
+
+    def staged_note(self, names: list) -> str:
+        return (f"The lab's files are in data/: {', '.join(names[:20])}" + (f" and {len(names) - 20} more" if len(names) > 20 else "")
+                + ". Read them from there (e.g. pandas.read_csv('data/<name>')).\n") if names else ""
+
+    # ------------------------------------------------------------ run_code, for agents BouncingMoon runs
     def used(self, c, task: int) -> float:
         return c.execute("SELECT COALESCE(SUM(seconds), 0) FROM code_runs WHERE task=?", (task,)).fetchone()[0]
 
@@ -184,7 +243,7 @@ class Cloud:
                                "a person approves it and it runs on the lab's machine.")
         if not lab["cloud_rule"]:
             raise SandboxError(f"{lab['head']} asks to approve each run in this lab. Propose it with run_experiment instead.")
-        token = hub.vault.ai_key(lab["head"], KEY_NAME)
+        token = self.token(lab["head"])
         if not token:
             raise SandboxError(f"{lab['head']} has no Modal token saved any more, so the cloud can't run code.")
         with hub.store.ro() as c:
@@ -194,8 +253,10 @@ class Cloud:
                                "propose a bigger run with run_experiment.")
         with self.lock:
             box = self.open.get(task)
+        staged = None
         if box is None:
             box = self.Box(token, network=False)
+            staged = self.stage(box, lab)
             with self.lock:
                 self.open[task] = box
         started = time.monotonic()
@@ -208,7 +269,8 @@ class Cloud:
         names = [n for n, _ in box.outputs()]
         out = (r["stdout"] or "")[-OUTPUT_CHARS:]
         err = (r["stderr"] or "")[-4000:]
-        return (f"Exit code {r['exit_code']} after {took} s." + (f"\nOutput:\n{out}" if out.strip() else "\n(no output)")
+        return ((self.staged_note(staged) if staged else "")
+                + f"Exit code {r['exit_code']} after {took} s." + (f"\nOutput:\n{out}" if out.strip() else "\n(no output)")
                 + (f"\nErrors:\n{err}" if err.strip() else "")
                 + (f"\nFiles in /work/out (they come back to the lab when you finish): {', '.join(names)}" if names else ""))
 
@@ -255,17 +317,20 @@ class Cloud:
             lab = c.execute("SELECT * FROM labs WHERE thread=?", (x["thread"],)).fetchone() if x else None
         if not x or not lab:
             return
-        token = hub.vault.ai_key(lab["head"], KEY_NAME)
+        token = self.token(lab["head"])
         if not token:
             return ex.cloud_finish(eid, None, f"{lab['head']} has no Modal token saved, so the cloud couldn't run it.", [])
         ex.cloud_start(eid)
         box = None
         try:
-            box = self.Box(token, network=False, seconds=x["minutes"] * 60)
             reqs = json.loads(x["requirements"] or "[]")
-            if reqs:
-                ex.cloud_log(eid, "Cloud runs have " + ", ".join(PACKAGES) + ". Extra packages ("
-                             + ", ".join(reqs) + ") need a machine of your own for now.\n")
+            gpu = GPU if x["preset"] == "pytorch-gpu" else None
+            extra = tuple(reqs) + (("torch",) if gpu and not any(r.lower().startswith("torch") for r in reqs) else ())
+            network = bool(x["network"]) if "network" in x.keys() else False
+            box = self.Box(token, network=network, seconds=x["minutes"] * 60, packages=extra, gpu=gpu)
+            ex.cloud_log(eid, f"Cloud machine: {SPEC['cpus']} CPUs, {SPEC['memory_gb']} GB" + (f", a {gpu} GPU" if gpu else "")
+                         + (", with internet" if network else ", no internet") + (f". Installed: {', '.join(extra)}" if extra else "") + ".\n")
+            ex.cloud_log(eid, self.staged_note(self.stage(box, lab, tuple(json.loads(x["inputs"] or "[]")))))
             code = x["code"]
             if x["filename"].endswith(".ipynb"):          # a notebook: run its code cells in order
                 try:

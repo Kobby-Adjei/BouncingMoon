@@ -1,4 +1,4 @@
-// Relay on this device: it opens at once, and shows what you last saw when there's no signal.
+// BouncingMoon on this device: it opens at once, and shows what you last saw when there's no signal.
 // - The app itself (one page, its script and styles) is kept here, a copy per version of the hub: the hub
 //   stamps that version below, so a new deploy brings a new copy and the old one is dropped.
 // - What the app last loaded for you (conversations, agents) is kept too, and used only when the network can't
@@ -68,7 +68,7 @@ self.addEventListener("push", (e) => {
   // the count on the Home Screen icon, as the hub saw it when it sent this
   if (typeof d.badge === "number" && self.navigator && self.navigator.setAppBadge)
     (d.badge ? self.navigator.setAppBadge(d.badge) : self.navigator.clearAppBadge()).catch(() => {});
-  e.waitUntil(self.registration.showNotification(d.title || "Relay", {
+  e.waitUntil(self.registration.showNotification(d.title || "BouncingMoon", {
     body: d.body || "",
     icon: "/icon-192.png",
     badge: "/icon-192.png",
@@ -95,11 +95,11 @@ self.addEventListener("notificationclick", (e) => {
       } catch {}
       if (r && r.ok) {               // said and done: a quiet note of what happened
         const what = ok ? (j.status === "done" ? `Approved · ${j.agent} went ahead on ${j.site}` : j.status === "failed"
-          ? `Approved, but ${j.site} said no. Open Relay to see why.` : "Approved") : "Declined. Nothing was sent.";
+          ? `Approved, but ${j.site} said no. Open BouncingMoon to see why.` : "Approved") : "Declined. Nothing was sent.";
         return self.registration.showNotification(ok ? "Approved" : "Declined",
           { body: what, icon: "/icon-192.png", badge: "/icon-192.png", tag: data.tag || undefined, data: { url } });
       }
-      return openOrFocus(url);       // expired, already answered, or no signal: open it in Relay
+      return openOrFocus(url);       // expired, already answered, or no signal: open it in BouncingMoon
     })());
     return;
   }
@@ -108,7 +108,7 @@ self.addEventListener("notificationclick", (e) => {
 
 async function openOrFocus(url) {
   const open = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    for (const c of open) {                     // Relay is already open: take it there
+    for (const c of open) {                     // BouncingMoon is already open: take it there
       if (new URL(c.url).origin === self.location.origin && "focus" in c) {
         await c.focus();
         if ("navigate" in c) return c.navigate(url);

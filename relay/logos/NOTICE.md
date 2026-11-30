@@ -7,4 +7,4 @@ MIT licence, unchanged apart from removing fixed width/height. `openai.svg`, `gr
 light and light on dark; the web app draws the same paths inline.
 
 The marks are trademarks of their owners (OpenAI, Anthropic, Google, GitHub/Microsoft,
-Meta, Anysphere, xAI). Relay shows them only to say which provider an agent runs on.
+Meta, Anysphere, xAI). BouncingMoon shows them only to say which provider an agent runs on.

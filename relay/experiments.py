@@ -61,11 +61,12 @@ LOG_MAX = 300_000             # characters of log kept (the end of it)
 MINUTES_MAX = 360
 OUTPUTS_MAX = 20
 ONLINE_FOR = 60               # seconds: a runner asks for work every few seconds, so a minute of quiet means it's off
-CLOUD_RUNNER = "cloud"        # the runner name of runs Relay sends to a lab's cloud machine (sandbox.py)
+CLOUD_RUNNER = "cloud"        # the runner name of runs BouncingMoon sends to a lab's cloud machine (sandbox.py)
 LOST_AFTER = 600              # seconds without a word from a running experiment's machine
 FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.\-]{0,80}\.(py|ipynb)$")
 PACKAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-\[\],<>=!~ ]{0,100}$")
 FINISHED = ("done", "failed", "stopped", "timed_out", "declined")
+STAGE_MAX, STAGE_FILE_MAX, STAGE_FILES = 200 * 2**20, 50 * 2**20, 40     # a lab's files in one run (as in sandbox.py)
 
 
 class ExperimentError(Exception):
@@ -84,6 +85,7 @@ class ExperimentIn(BaseModel):
     runner: Optional[str] = None
     why: Optional[str] = Field(default=None, max_length=1000)
     task: Optional[int] = None                 # the lab task it was proposed for: its result goes back there
+    network: bool = False                      # it needs the internet (to download a public dataset): the approver sees why
 
 
 class MachineIn(BaseModel):
@@ -124,11 +126,22 @@ class Experiments:
             for stmt in SCHEMA.split(";"):            # one statement at a time: executescript would end the transaction
                 if stmt.strip():
                     c.execute(stmt)
-            if "task" not in {r["name"] for r in c.execute("PRAGMA table_info(experiments)")}:
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(experiments)")}
+            if "task" not in cols:
                 c.execute("ALTER TABLE experiments ADD COLUMN task INTEGER")
+            if "network" not in cols:
+                c.execute("ALTER TABLE experiments ADD COLUMN network INTEGER NOT NULL DEFAULT 0")
         self._last_news: dict = {}
 
     # ------------------------------------------------------------ reading
+    def in_lab(self, thread: int, runner: Optional[str]) -> bool:
+        """The run has its lab's files in data/: in the lab's cloud, or on the machine its head chose for the lab."""
+        with self.hub.store.ro() as c:
+            if not c.execute("SELECT 1 FROM sqlite_master WHERE name='labs'").fetchone():
+                return False
+            lab = c.execute("SELECT runtime FROM labs WHERE thread=?", (thread,)).fetchone()
+        return bool(lab and runner and (runner == lab["runtime"] or (runner == CLOUD_RUNNER and lab["runtime"] == "cloud")))
+
     def row(self, c, eid: str):
         r = c.execute("SELECT * FROM experiments WHERE id=?", (eid,)).fetchone()
         if not r:
@@ -145,7 +158,9 @@ class Experiments:
              "started": r["started"], "finished": r["finished"], "exit_code": r["exit_code"], "error": r["error"],
              "stop_requested": bool(r["stop_requested"]), "outputs": json.loads(r["outputs"]),
              "seconds": round((r["finished"] or self.hub.now()) - r["started"], 1) if r["started"] else None,
-             "created": r["created"], "task": r["task"] if "task" in r.keys() else None}
+             "created": r["created"], "task": r["task"] if "task" in r.keys() else None,
+             "network": bool(r["network"]) if "network" in r.keys() else False,
+             "lab_files": self.in_lab(r["thread"], r["runner"])}
         if full:
             d["code"] = r["code"]
             d["log"] = r["log"]
@@ -190,7 +205,7 @@ class Experiments:
     def hello(self, me: dict, body: MachineIn) -> dict:
         with self.hub.store.tx() as c:
             if not self.is_runner(c, me["handle"]):
-                raise ExperimentError("Only a Relay runner reports its machine (cli.py runner).")
+                raise ExperimentError("Only a BouncingMoon runner reports its machine (cli.py runner).")
             info = body.model_dump()
             info["gpus"] = [" ".join(g.split())[:80] for g in body.gpus if g.strip()]
             c.execute("INSERT INTO runner_machines(handle, info, updated) VALUES (?,?,?) ON CONFLICT(handle) DO UPDATE"
@@ -236,15 +251,22 @@ class Experiments:
             if not root or not hub.can_see(c, me, root["thread"] or root["id"]):
                 raise ExperimentError(f"You're not in conversation {body.thread}.")
             thread = root["thread"] or root["id"]
-            for mid in body.inputs:
-                try:
-                    hub.media.check_access(me, mid)
-                except Exception:
-                    raise ExperimentError(f"Input {mid[:40]} isn't a file shared with you (use a media id, m_…).")
             lab_machine = self.lab_runtime(c, body.thread)          # in a lab: its machine, unless the agent named one
             runner = body.runner or (lab_machine if lab_machine and self.is_runner(c, lab_machine) else None)
+            own_machine = lab_machine is not None and (runner is None or runner == lab_machine)
+            for mid in body.inputs:
+                # a lab's file goes to the machine its head chose for the lab, never to someone else's
+                if own_machine and c.execute("SELECT 1 FROM message_media mm JOIN messages x ON x.id=mm.msg JOIN media m ON m.id=mm.media"
+                                             " WHERE mm.media=? AND (x.thread=? OR x.id=?) AND (m.revoked IS NULL OR m.revoked = 0)",
+                                             (mid, thread, thread)).fetchone():
+                    continue
+                try:
+                    if hub.media.check_access(me, mid)["revoked"]:
+                        raise ExperimentError("removed")
+                except Exception:
+                    raise ExperimentError(f"Input {mid[:40]} isn't a file shared with you (use a media id, m_…).")
             if runner and not self.is_runner(c, runner):
-                raise ExperimentError(f"{runner} isn't a Relay runner. Leave runner out to let the approver pick a machine.")
+                raise ExperimentError(f"{runner} isn't a BouncingMoon runner. Leave runner out to let the approver pick a machine.")
             approver = hub.person_of(c, runner) if runner else hub.person_of(c, me)
             if not runner and lab_machine == CLOUD_RUNNER:      # a lab in the cloud: its head approves (their Modal account)
                 head = c.execute("SELECT head FROM labs WHERE thread=?", (body.thread,)).fetchone()
@@ -255,6 +277,8 @@ class Experiments:
                       "minutes,runner,status,created,updated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                       (eid, thread, me, title, body.why, body.filename, body.code, body.preset, json.dumps(reqs),
                        json.dumps(body.inputs), body.minutes, runner, "proposed", now, now))
+            if body.network:
+                c.execute("UPDATE experiments SET network=1 WHERE id=?", (eid,))
             if body.task is not None:                 # only a task of the proposer's, in this conversation
                 t = c.execute("SELECT 1 FROM lab_tasks t JOIN labs l ON l.id=t.lab WHERE t.id=? AND t.owner=? AND l.thread=?",
                               (body.task, me, thread)).fetchone() if c.execute(
@@ -263,6 +287,7 @@ class Experiments:
                     c.execute("UPDATE experiments SET task=? WHERE id=?", (body.task, eid))
             where = f" on {runner}" if runner else ""
             text = (f"Experiment: {title}. {PRESETS[body.preset]['label']}{where}, up to {body.minutes} min."
+                    + (" Needs the internet." if body.network else "")
                     + (f" {body.why}" if body.why else "") + " Waiting for approval.")
             msg = hub.post(c, me, text, reply_to=body.thread, mentions=[approver] if approver and approver != me else [],
                            session=session, job=eid)
@@ -302,10 +327,10 @@ class Experiments:
             if not runner:
                 mine = self.runners_of(c, me["handle"])
                 if not mine:
-                    raise ExperimentError("You have no Relay runner yet. Set one up on a machine you control, then approve.")
+                    raise ExperimentError("You have no BouncingMoon runner yet. Set one up on a machine you control, then approve.")
                 runner = mine[0]
             if not self.is_runner(c, runner):
-                raise ExperimentError(f"{runner} isn't a Relay runner.")
+                raise ExperimentError(f"{runner} isn't a BouncingMoon runner.")
             if hub.person_of(c, runner) != me["handle"]:
                 raise ExperimentError(f"Only the person whose machine runs it can approve: {runner} isn't yours.")
             now = hub.now()
@@ -369,7 +394,7 @@ class Experiments:
         hub = self.hub
         with hub.store.tx() as c:
             if not self.is_runner(c, me["handle"]):
-                raise ExperimentError("Only a Relay runner claims experiments (cli.py runner).")
+                raise ExperimentError("Only a BouncingMoon runner claims experiments (cli.py runner).")
             self.sweep(c)
             r = c.execute("SELECT * FROM experiments WHERE runner=? AND status='approved' ORDER BY decided LIMIT 1",
                           (me["handle"],)).fetchone()
@@ -380,9 +405,10 @@ class Experiments:
                       (now, now, now, r["id"]))
             hub.news_thread(c, r["thread"])
             inputs = []
-            for mid in json.loads(r["inputs"]):
+            for mid in json.loads(r["inputs"]):                 # named inputs: where they always were, and in data/
                 m = hub.media.get(mid)
-                inputs.append({"name": m["name"] or mid, "url": hub.media.link(mid).rstrip("/") + "/original"})
+                inputs.append({"name": m["name"] or mid, "url": hub.media.link(mid).rstrip("/") + "/original", "dir": "both"})
+            inputs += self.lab_files(c, r["thread"], {i["name"] for i in inputs}, me["handle"])
             p = PRESETS[r["preset"]]
             return {**self.out(self.row(c, r["id"])), "image": p["image"],
                     "packages": p["packages"] + json.loads(r["requirements"]), "input_files": inputs}
@@ -455,6 +481,26 @@ class Experiments:
             r = self.row(c, eid)
             c.execute("UPDATE experiments SET log=?, last_beat=?, updated=? WHERE id=?",
                       ((r["log"] + text)[-200_000:], self.hub.now(), self.hub.now(), eid))
+
+    def lab_files(self, c, thread: int, skip: set, runner: str) -> list:
+        """A lab's files (the latest version of each) for a run on a person's own machine, saved under data/ just as
+        the cloud has them, within the same caps."""
+        labs = getattr(self.hub, "labs", None)
+        lab = c.execute("SELECT id, head, runtime FROM labs WHERE thread=?", (thread,)).fetchone() if labs else None
+        if not lab or lab["runtime"] != runner:
+            return []                       # only the machine the head chose for this lab gets its files
+        try:
+            files = labs.files(lab["head"], lab["id"])["files"]
+        except Exception:
+            return []
+        out, total = [], 0
+        for f in files[:STAGE_FILES]:
+            size = f.get("size") or 0
+            if f["name"] in skip or f.get("status") != "ready" or size > STAGE_FILE_MAX or total + size > STAGE_MAX:
+                continue
+            total += size
+            out.append({"name": f["name"], "url": self.hub.media.link(f["id"]).rstrip("/") + "/original", "dir": "data"})
+        return out
 
     def cloud_finish(self, eid: str, exit_code, error, artifacts: list) -> None:
         hub = self.hub

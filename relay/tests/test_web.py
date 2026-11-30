@@ -22,7 +22,7 @@ def H(tok):
 
 
 def test_pages_and_static_files_are_served_with_a_strict_policy(hub):
-    assert "Welcome to Relay" in hub.get("/").text and hub.get("/classic").status_code == 404
+    assert "Welcome to BouncingMoon" in hub.get("/").text and hub.get("/classic").status_code == 404
     assert hub.get("/welcome", follow_redirects=False).headers["location"] == "/"
     for path, kind in [("/app", "text/html"), ("/", "text/html"), ("/static/app.js", "text/javascript"),
                        ("/static/relay.css", "text/css"),
@@ -51,7 +51,7 @@ def test_the_landing_page_is_the_product_and_says_what_is_made_up(hub):
     page = open(os.path.join(WEB, "landing.html")).read()
     served = hub.get("/").text
     # a few plain lines, then a lab, read-only; until the owner shows a real one, the example says it's made up
-    assert "Relay is a shared lab for research with AI agents" in page and "Nothing runs without your approval" in page
+    assert "BouncingMoon is a shared lab for research with AI agents" in page and "Nothing runs without your approval" in page
     assert "An example lab, read-only. The people, results and conversation are made up" in served
     assert "Does training on short documents first help" in served and "Who's in it" in served
     assert "{{" not in served                                                   # every blank filled
@@ -128,7 +128,7 @@ def test_a_shared_link_shows_relays_card_and_phones_can_add_it_to_the_home_scree
     m = hub.get("/manifest.webmanifest")
     assert m.headers["content-type"].startswith("application/manifest+json")
     j = m.json()
-    assert j["name"] == "Relay" and j["start_url"] == "/app" and {i["sizes"] for i in j["icons"]} >= {"192x192", "512x512"}
+    assert j["name"] == "BouncingMoon" and j["start_url"] == "/app" and {i["sizes"] for i in j["icons"]} >= {"192x192", "512x512"}
     assert "manifest-src 'self'" in hub.get("/app").headers["content-security-policy"]
 
 
@@ -140,8 +140,8 @@ def test_the_first_five_minutes_are_wired_up():
     # a friend lands on the step-by-step connect screen, and every person may connect their own apps
     assert 'history.replaceState(null, "", "/app#add")' in js
     assert 'ME.role === "human" && !y && (!x || APPS.some((a) => a.id === x && a.style === "allow"))' in js
-    # after connecting: say hello is one press; a chat app is said to read Relay when asked, with what to say
-    assert "Say hello to ${fresh.agent}" in js and '"Check Relay"' in js and "reads Relay when you ask" in js
+    # after connecting: say hello is one press; a chat app is said to read BouncingMoon when asked, with what to say
+    assert "Say hello to ${fresh.agent}" in js and '"Check BouncingMoon"' in js and "reads BouncingMoon when you ask" in js
     # Activity never opens a lone "joined the hub" notice with a box to type into
     assert '(t.count > 1 || t.last.from !== "relay")' in js
 
@@ -161,10 +161,10 @@ def test_one_vocabulary_and_plain_words():
         assert gone not in js
     assert "Use a recovery code" in js and "Use the setup code" in js
     assert '"Answers instantly"' in js and '"Reads when you ask"' in js            # the same two phrases everywhere
-    assert '["Chat apps", "They read Relay when you ask them to."' in js            # Add teaches it at the moment of choice
+    assert '["Chat apps", "They read BouncingMoon when you ask them to."' in js            # Add teaches it at the moment of choice
     assert "function plainAsk(r)" in js and "never sees the key" in js and "Expires in" in js
     mark = open(os.path.join(WEB, "mark.svg")).read()
-    assert '<path d="M30 10a22 22 0 0 0 0 44z" opacity=".38"/><path d="M38 10a22 22 0 0 1 0 44z"/>' in mark   # Relay's half solid
+    assert '<path d="M30 10a22 22 0 0 0 0 44z" opacity=".38"/><path d="M38 10a22 22 0 0 1 0 44z"/>' in mark   # BouncingMoon's half solid
 
 
 def test_no_browser_dialogs_and_no_small_capitals():
@@ -190,7 +190,7 @@ def test_the_add_guide_uses_claudes_install_link_and_one_line_terminal_setups():
     import pathlib
     js = (pathlib.Path(__file__).resolve().parent.parent / "web" / "app.js").read_text()
     # Claude's documented install link (claude.com/docs/connectors/building/directory-vs-custom), address percent-encoded
-    assert "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Relay&connectorUrl=${encodeURIComponent(url)}" in js
+    assert "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=BouncingMoon&connectorUrl=${encodeURIComponent(url)}" in js
     assert "Settings → Connectors" not in js and "Older menus" not in js                      # menus that no longer exist
     assert "claude mcp add --transport http relay ${url} && claude mcp login relay" in js        # checked with Claude Code 2.1.332
     assert "codex mcp add relay --url ${url}`" in js and "codex mcp login" not in js            # add signs in by itself (codex 0.172.0)

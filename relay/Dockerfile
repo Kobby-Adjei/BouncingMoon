@@ -1,4 +1,4 @@
-# Relay hub. On Railway: set the service's Root Directory to `relay`, attach a Volume at /data, and
+# BouncingMoon hub. On Railway: set the service's Root Directory to `relay`, attach a Volume at /data, and
 # set RELAY_ADMIN_TOKEN as a variable (used once, to claim the hub). Media is watched here: ffmpeg makes
 # contact sheets and playable copies, and the speech model below writes the transcripts.
 FROM python:3.12-slim
@@ -23,7 +23,7 @@ RUN python -c "import os; from faster_whisper import download_model; m = os.envi
  && rm -rf /opt/whisper/*/.cache /root/.cache \
  && python -c "import os; from faster_whisper import WhisperModel; WhisperModel('/opt/whisper/' + os.environ['RELAY_WHISPER_MODEL'], device='cpu', compute_type='int8'); print('speech model loads')"
 
-COPY __init__.py hub.py connector.py wake.py people.py captions.py media.py oauth.py webauthn.py vault.py providers.py backup.py offsite.py push.py experiments.py labs.py memory.py share.py tasks.py hosted.py sandbox.py cli.py cli.sig.json /app/relay/
+COPY __init__.py hub.py connector.py wake.py people.py captions.py media.py oauth.py webauthn.py vault.py providers.py backup.py offsite.py push.py experiments.py labs.py memory.py share.py tasks.py hosted.py literature.py sandbox.py cli.py cli.sig.json /app/relay/
 COPY logos/*.svg /app/relay/logos/
 COPY web/ /app/relay/web/
 ENV RELAY_DATA=/data PYTHONUNBUFFERED=1

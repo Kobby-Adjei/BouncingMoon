@@ -129,7 +129,7 @@ def test_clip_rule_longest_shots_without_overlap():
     assert busy[0]["shot"] == 4 and busy[0]["start"] == 19.5 and busy[0]["activity"] > 3
     for bad in ({"count": 0}, {"count": 6}, {"seconds": 5}, {"seconds": 21}, {"aspect": "1:1"},
                 {"aspect": "9:16,drawtext=x"}, {"count": "three"}):
-        with pytest.raises(cli.RelayError):
+        with pytest.raises(cli.BouncingMoonError):
             cli.clip_params({"artifact": "a", **bad})
 
 
@@ -155,7 +155,7 @@ def test_clip_cuts_vertical_clips_from_the_digest(live_hub, tmp_path, monkeypatc
     # the hub refuses bad requests before any node sees them
     for bad in ({"artifact": "nope"}, {"artifact": art["id"], "count": 9},
                 {"artifact": art["id"], "aspect": "4:3"}):
-        with pytest.raises(cli.RelayError, match="400"):
+        with pytest.raises(cli.BouncingMoonError, match="400"):
             claude.post("/jobs", {"kind": "clip", "params": bad})
 
     claude.post("/jobs", {"kind": "digest", "params": {"artifact": art["id"]}})

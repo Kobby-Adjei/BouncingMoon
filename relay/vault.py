@@ -78,7 +78,7 @@ CREATE TABLE IF NOT EXISTS vault_trust(
 """
 
 
-AI_ONLY = "-relay-runtime-"          # an agent name no one can have: AI keys are for Relay's runtime alone
+AI_ONLY = "-relay-runtime-"          # an agent name no one can have: AI keys are for BouncingMoon's runtime alone
 
 
 class VaultError(Exception):
@@ -244,9 +244,9 @@ class Vault:
                        json.dumps(sorted(set(k.agents))), now))
             return self.key_out(c.execute("SELECT * FROM vault_keys WHERE id=?", (kid,)).fetchone())
 
-    # ------------------------------------------------------------ AI keys, used only by Relay's own runtime
+    # ------------------------------------------------------------ AI keys, used only by BouncingMoon's own runtime
     def ai_key(self, owner: str, name: str) -> Optional[str]:
-        """The secret of the owner's AI key called `name` (ai-claude, ai-openai), for Relay's runtime to call the
+        """The secret of the owner's AI key called `name` (ai-claude, ai-openai), for BouncingMoon's runtime to call the
         model with. No agent can use these through call_api: they're limited to an agent name that can't exist."""
         with self.store.ro() as c:
             r = c.execute("SELECT * FROM vault_keys WHERE owner=? AND name=?", (owner, name)).fetchone()
@@ -319,7 +319,7 @@ class Vault:
         if name not in keys:
             have = ", ".join(sorted(keys)) or "none yet"
             raise VaultError(f"No saved key called '{name}' that you may use (yours: {have}). "
-                             f"Your user adds keys in Relay: Me, Keys.")
+                             f"Your user adds keys in BouncingMoon: Me, Keys.")
         k = keys[name]
         method = str(args.get("method") or "GET").upper()
         if method not in METHODS:
@@ -369,7 +369,7 @@ class Vault:
         return True
 
     # ------------------------------------------------------------ trust that grows
-    TRUST_AFTER = 5                    # yeses in a row, nothing declined, before Relay offers it
+    TRUST_AFTER = 5                    # yeses in a row, nothing declined, before BouncingMoon offers it
     TRUST_DAYS = 7
 
     def trust_offer(self, owner: str, call: dict) -> Optional[dict]:

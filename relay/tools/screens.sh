@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Photograph every screen of Relay: phone (light and dark) and desktop, with sample data.
+# Photograph every screen of BouncingMoon: phone (light and dark) and desktop, with sample data.
 # Run before handing over any UI change:   relay/tools/screens.sh [out-dir]
 # With --heavy: a hub filled up like a real one (dozens of conversations, long links, raw data, code).
 # Needs node with Playwright (and Python with Pillow for the contact sheets).

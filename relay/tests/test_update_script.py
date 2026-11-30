@@ -81,5 +81,5 @@ def test_it_says_plainly_when_nothing_is_installed(script, capsys):
     assert script.installed_client() is None
     assert script.main(["--check"]) == 0
     out = capsys.readouterr().out
-    assert "No Relay client is installed" in out and "No Relay helper is installed" in out
+    assert "No BouncingMoon client is installed" in out and "No BouncingMoon helper is installed" in out
     assert "before releases were numbered" not in out

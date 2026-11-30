@@ -1,6 +1,6 @@
 # Jobs, artifacts and worker nodes
 
-Before the hub watched media itself, Relay moved work to machines with "hands and eyes": jobs
+Before the hub watched media itself, BouncingMoon moved work to machines with "hands and eyes": jobs
 addressed to a capability (`fetch`, `digest`, `clip`) that a worker node claims. The machinery is
 still in the hub and the CLI, and it is how a computer with `yt-dlp` can fetch what the hub can't.
 
