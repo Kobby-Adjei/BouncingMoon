@@ -152,10 +152,13 @@ async function seed() {
     ["add-codex", "/app#add/codex", "K", false], ["add-person", "/app#add/person", "K", false],
     ["activity", "/app#activity", "K", true], ["activity-all", "/app#activity", "K", true], ["thread", `/app#activity/${s.thread}`, "K", true],
     ["thread-menu", `/app#activity/${s.thread}`, "K", true],
+    ["row-menu", "/app#activity", "K", true], ["shortcut-name", `/app#activity/${s.thread}`, "K", true],
     ["thread-doc", `/app#activity/${s.docThread}`, "K", true], ["thread-attach", `/app#activity/${s.docThread}`, "K", true], ["archived", "/app#activity/archived", "K", true], ["new-message", "/app#activity/new", "K", false],
     ["approve", s.approval ? `/app#approve/${s.approval}` : null, "K", true], ["invite-ask", s.ask ? `/app#ask/${s.ask}` : null, "K", false],
     ["me", "/app#me", "K", true], ["apps", "/app#me/apps", "K", false], ["passkeys", "/app#me/passkeys", "K", false], ["notify", "/app#me/notify", "K", true], ["health", "/app#me/health", "K", true], ["account", "/app#me/account", "K", true], ["account-person", "/app#me/account", "AMA", false], ["people", "/app#me/people", "K", true], ["agents-friend", "/app#agents", "AMA", false],
     ["keys", "/app#me/keys", "K", true], ["key-new", "/app#me/keys/new", "K", false], ["key", `/app#me/keys/${s.key}`, "K", false],
+    ["key-remove", `/app#me/keys/${s.key}`, "K", true], ["key-remove-error", `/app#me/keys/${s.key}`, "K", false],
+    ["keys-empty", "/app#me/keys", "AMA", false], ["shortcut-send", "/app#activity/new", "K", false],
     ["me-person", "/app#me", "AMA", false], ["friend", "/app#me/friend", "AMA", false], ["delete", "/app#me/delete", "AMA", false],
     ["allow", auth, "K", true], ["media-page", s.mediaPage, null, true],
     ["labs", "/app#labs", "K", false], ["lab", `/app#labs/${s.lab}`, "K", true], ["lab-members", `/app#labs/${s.lab}`, "K", false],
@@ -176,7 +179,8 @@ async function seed() {
       const page = await browser.newPage({ viewport, colorScheme: scheme, bypassCSP: !!process.env.RELAY_AXE, deviceScaleFactor: Number(process.env.RELAY_DPR || 1),
                                            hasTouch: phone, isMobile: phone });
       page.on("pageerror", (e) => problems.push(`${variant}/${name}: ${e.message}`));
-      page.on("console", (m) => { if (m.type() === "error") problems.push(`${variant}/${name}: console: ${m.text()}`); });
+      page.on("console", (m) => {        // key-remove-error answers 409 on purpose: the sheet must show it, not a browser alert
+        if (m.type() === "error" && !(name === "key-remove-error" && /status of 409/.test(m.text()))) problems.push(`${variant}/${name}: console: ${m.text()}`); });
       await page.goto(HUB + "/app");
       await page.evaluate((k) => { localStorage.clear(); if (k) localStorage.setItem("relay_key", k); }, who ? s[who] : null);
       const [route, mark] = p.startsWith("/#") ? ["/", p.slice(2)] : [p, null];
@@ -201,6 +205,26 @@ async function seed() {
         await page.waitForTimeout(1200);
       }
       if (name === "thread-menu") { await page.locator('[aria-label="Conversation options"]:visible').first().click(); await page.waitForTimeout(700); }
+      // the confirm sheet, before something that can't be undone; and the same sheet when it didn't work
+      if (name === "key-remove" || name === "key-remove-error") {
+        if (name === "key-remove-error") await page.route("**/keys/*", (r) => r.request().method() === "DELETE"
+          ? r.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ detail: "An agent is using this key right now. Try again in a minute." }) })
+          : r.continue());
+        await page.locator("button", { hasText: "Remove key" }).first().click(); await page.waitForTimeout(600);
+        if (name === "key-remove-error") { await page.locator(".sheet .btn.destroy").click(); await page.waitForTimeout(700); }
+      }
+      if (name === "shortcut-name") { await page.locator(".savesc").first().click(); await page.waitForTimeout(600); }
+      if (name === "shortcut-send") { await page.locator(".sclink").first().click(); await page.waitForTimeout(600); }
+      // a row's menu, opened on the lowest row in view: it must open upwards and stay on the screen
+      if (name === "row-menu") {
+        const at = await page.evaluate(() => {
+          const rows = [...document.querySelectorAll(".conv .cell[aria-haspopup=menu]")].map((r) => r.getBoundingClientRect())
+            .filter((r) => r.height && r.bottom < innerHeight - 4);
+          const r = rows.pop();
+          return r && { x: Math.round(r.left + r.width * .6), y: Math.round(r.top + r.height / 2) };
+        });
+        if (at) { await page.mouse.click(at.x, at.y, { button: "right" }); await page.waitForTimeout(600); }
+      }
       // the page must never scroll sideways on a phone
       const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       if (wide > 1) problems.push(`${variant}/${name}: scrolls sideways by ${wide}px`);

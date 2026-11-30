@@ -148,6 +148,17 @@ def test_one_vocabulary_and_plain_words():
     assert '<path d="M30 10a22 22 0 0 0 0 44z" opacity=".38"/><path d="M38 10a22 22 0 0 1 0 44z"/>' in mark   # Relay's half solid
 
 
+def test_no_browser_dialogs_and_no_small_capitals():
+    """A phone shows confirm()/alert()/prompt() as a broken web page: questions go in the app's own sheet, errors in
+    a toast or next to what failed. Group names are sentence case, not small capitals."""
+    js = open(os.path.join(WEB, "app.js")).read()
+    html = open(os.path.join(WEB, "app.html")).read()
+    for native in ("confirm(", "alert(", "prompt("):
+        assert native not in js.replace("confirmSheet(", ""), native
+    assert "function confirmSheet(" in js and 'role: "dialog", "aria-modal": "true"' in js
+    assert "text-transform: uppercase" not in html
+
+
 def test_no_ai_style_icons():
     """Plain icons only: no sparkles, bolts or robots standing in for "AI"."""
     for f in ("app.js", "app.html", "landing.html", "landing.js"):
