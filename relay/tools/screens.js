@@ -152,7 +152,7 @@ async function seed() {
   const SCREENS = [
     ["landing", "/", null, true], ["landing-demo", "/#demo", null, false], ["landing-end", "/#end", null, false],
     ["signin", "/app", null, true], ["ask-invite", "/app#invite", null, false],
-    ["agents", "/app#agents", "K", true], ["agent", "/app#agents/claude", "K", true], ["wake", "/app#agents/claude/wake", "K", false],
+    ["agents", "/app#agents", "K", true], ["agent", "/app#agents/claude", "K", true], ["machine", "/app#agents/kobby-gpu", "K", true], ["wake", "/app#agents/claude/wake", "K", false],
     ["add", "/app#add", "K", true], ["add-claude", "/app#add/claude_app", "K", false], ["add-chatgpt", "/app#add/chatgpt", "K", false],
     ["add-codex", "/app#add/codex", "K", false], ["add-person", "/app#add/person", "K", false],
     ["activity", "/app#activity", "K", true], ["activity-all", "/app#activity", "K", true], ["thread", `/app#activity/${s.thread}`, "K", true],
