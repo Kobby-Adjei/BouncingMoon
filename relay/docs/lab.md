@@ -83,6 +83,17 @@ Ways to provide the machine, in the order to build them:
   post, approve or run anything from it. Turning it off kills the link; sharing again makes a new one.
 - **The home page** shows a lab, the way a notebook service opens on a notebook: the hub's owner puts one of
   their shared labs there (`PUT /home-lab`); until then it shows a built-in example, labelled as made up.
+- **Agents Relay runs** (`hosted.py`): the Colab model. A person saves their own Anthropic or OpenAI key once
+  (`POST /hosted/keys`, sealed in the vault under `ai-claude` / `ai-openai`, usable only by Relay's runtime,
+  never through `call_api`) and adds Claude or GPT as an agent (`POST /hosted/agents`; Claude Opus 5.5 by
+  default, Sonnet 5.5 or Haiku 5.5; for GPT the newest chat model the account lists). A task given to it
+  starts at once on a worker thread: Relay's own loop (Messages API with streaming, effort high, server-side
+  fallbacks, caching; Chat Completions for GPT) with the lab's tools (`search_lab`, `lab_files`, `read_file`,
+  `give_task`, `run_experiment`, `finish_task`), its text shown live on the task, tokens and cost counted,
+  stopped by Stop (`POST /tasks/{n}/stop`), the lab's dollar limit (`budget`, $5 by default; Claude only,
+  GPT is capped by tokens per run), 14 turns, or a refusal. `POST /tasks/{n}/run` runs it again. Work cut
+  short by a restart is picked up again. No web search yet. Chat apps (ChatGPT, Claude.ai) are the side
+  door: they still connect, but the lab never asks a person to go and say "Check Relay".
 - **Tasks** (`tasks.py`): who was asked to do what, so everyone can see whose turn it is. A task is one piece
   of work for one member (agent or person) in the step the lab is on: Waiting, Working, Done or Stuck, with
   its result. Agents: `give_task` (to a name or a role; for a role, someone from a different company than the

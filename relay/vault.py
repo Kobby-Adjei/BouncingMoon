@@ -78,6 +78,9 @@ CREATE TABLE IF NOT EXISTS vault_trust(
 """
 
 
+AI_ONLY = "-relay-runtime-"          # an agent name no one can have: AI keys are for Relay's runtime alone
+
+
 class VaultError(Exception):
     """Something the agent or person can fix; the text says how."""
 
@@ -240,6 +243,19 @@ class Vault:
                        self._seal(kid, owner, secret), secret[-4:] if len(secret) >= 12 else None, k.ask,
                        json.dumps(sorted(set(k.agents))), now))
             return self.key_out(c.execute("SELECT * FROM vault_keys WHERE id=?", (kid,)).fetchone())
+
+    # ------------------------------------------------------------ AI keys, used only by Relay's own runtime
+    def ai_key(self, owner: str, name: str) -> Optional[str]:
+        """The secret of the owner's AI key called `name` (ai-claude, ai-openai), for Relay's runtime to call the
+        model with. No agent can use these through call_api: they're limited to an agent name that can't exist."""
+        with self.store.ro() as c:
+            r = c.execute("SELECT * FROM vault_keys WHERE owner=? AND name=?", (owner, name)).fetchone()
+        return self._open(r) if r else None
+
+    def save_ai_key(self, owner: str, name: str, host: str, secret: str) -> dict:
+        with self.store.tx() as c:
+            c.execute("DELETE FROM vault_keys WHERE owner=? AND name=?", (owner, name))
+        return self.add(owner, KeyIn(name=name, hosts=[host], secret=secret, ask="always", agents=[AI_ONLY]))
 
     def _own(self, c, owner: str, kid: str):
         r = c.execute("SELECT * FROM vault_keys WHERE id=? AND owner=?", (kid, owner)).fetchone()

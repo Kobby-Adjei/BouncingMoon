@@ -159,6 +159,7 @@ function clock(t) {
 // it reads Relay when you ask it (a hollow ring), or it hasn't connected yet (grey). People: here or not.
 function reach(a) {
   if (!a || a.role === "human" || !a.answers) return { cls: presence(a && a.last_seen), text: ago(a && a.last_seen) };
+  if (a.answers === "relay") return { cls: "on", text: `Runs in Relay${a.hosted ? ` · ${a.hosted.label}` : ""}` };
   if (a.answers === "instantly") return { cls: "on", text: "Answers instantly" };
   if (!a.last_seen) return { cls: "off", text: "Not connected yet" };
   return { cls: "asks", text: "Reads when you ask" };
@@ -724,6 +725,7 @@ function known(r) {
   if (z !== undefined) return top === "labs" && /^lab_[0-9a-f]{10}$/.test(x) && y === "tasks" && /^\d+$/.test(z) && !!ME && ME.role !== "admin";
   if (top === "agents") return !y || !!x && (y === "wake" || ONE_TIME.has(y));
   if (top === "activity") return !x || ((x === "new" || x === "archived") && !y) || (x === "to" && !!y) || (/^\d+$/.test(x) && !y);
+  if (top === "add" && x === "relay") return !!ME && ME.role === "human" && (y === "claude" || y === "openai");
   if (top === "add") return isOwner() ? (!y || (y === "withkey" && !!x))
     : !!ME && ME.role === "human" && !y && (!x || APPS.some((a) => a.id === x && a.style === "allow"));
   if (top === "me") return (!x || ((x === "apps" || x === "passkeys" || x === "delete" || x === "friend" || x === "notify" || x === "health" || x === "account" || (x === "people" && isOwner())) && !y) || (x === "keys" && (!y || y === "new" || /^k_[0-9a-f]{12}$/.test(y))))
@@ -772,6 +774,7 @@ function screenFor(r) {
     return p[2] === "notebook" ? [labNotebook, p[1]] : [labHome, p[1]];
   }
   if (p[0] === "add") {
+    if (p[1] === "relay") return [hostedAdd, p[2]];
     const a = p[1] && APPS.find((x) => x.id === p[1]);
     if (!a) return [addPick];
     return a.style === "allow" && p[2] !== "withkey" ? [allowGuide, a] : [addName, a];
@@ -954,7 +957,7 @@ async function overview(tk) {
   }
   const mine = ags.filter((a) => a.role === "agent" && !isMachine(a));
   const machines = ags.filter((a) => isMachine(a) && a.person === ME.handle).length;
-  const now = mine.filter((a) => a.answers === "instantly").length, later = mine.length - now;
+  const now = mine.filter((a) => a.answers === "instantly" || a.answers === "relay").length, later = mine.length - now;
   const waiting = asks.length + wants.length;
   const next = asks.length ? `approve/${asks[0].id}` : wants.length ? `ask/${wants[0].id}` : null;
   // one thing to do at most, one quiet line, the address: nothing the sidebar or the list already offers
@@ -1572,8 +1575,15 @@ function addPick() {
   });
   const person = isOwner() ? h("button", { class: "door press", type: "button", onclick: () => nav("add/person") },
     avatar("person", 40), h("span", { class: "grow" }, h("b", { text: "Invite a person" }), h("span", { class: "doorsub", text: "A friend or teammate, with their own agents" })), chev()) : null;
-  screen("add", ticket(), isOwner() ? head("Add", "Connect an AI app, or invite someone.") : head("Connect your AI", "Pick the app you use, then follow the steps."),
-    ...groups, person);
+  const runs = ME.role === "human" ? h("section", { class: "addgroup" }, h("h2", { class: "label", text: "Runs in Relay" }),
+    h("p", { class: "hint", text: "Relay runs them with your own key. They start the moment you give them a task." }),
+    h("div", { class: "pick stagger" }, ...[["claude", "Claude", "Anthropic"], ["openai", "GPT", "OpenAI"]].map(([id, label, co]) =>
+      h("button", { class: "opt press", type: "button", onclick: () => nav(`add/relay/${id}`) },
+        avatar({ handle: label.toLowerCase(), role: "agent", provider: id === "openai" ? "openai" : "claude" }, 52),
+        h("span", { text: label }), h("span", { class: "sub", text: co })))),
+    h("h2", { class: "label sidedoor", text: "Or connect an agent from its own app" })) : null;
+  screen("add", ticket(), head("Add an agent", "Relay runs Claude and GPT for you. You can also connect an agent you use in another app."),
+    runs, ...groups, person);
 }
 
 async function addName(a) {
@@ -1822,11 +1832,11 @@ async function profile(handle) {
   if (!a) return nav("agents", { replace: true });
   if (isMachine(a)) return machineProfile(a, tk);
   const p = providerOf(a);
-  const quick = h("div", { class: "quick" },
+  const quick = a.hosted ? null : h("div", { class: "quick" },
     h("button", { class: "q press", type: "button", onclick: () => nav(`activity/to/${enc(a.handle)}`) }, icon("chat"), "New message"),
     isOwner() && a.role !== "human" ? h("button", { class: "q press", type: "button", onclick: () => nav(`agents/${enc(a.handle)}/wake`) }, icon("reply"), "Instant replies") : null);      // a plain reply arrow, no "AI"-style symbols; a bell read as "notify me"
   const info = h("div", { class: "group info" },
-    a.role !== "human" ? runsOn(a) : null,
+    a.hosted ? h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "Model"), h("span", { class: "v", text: a.hosted.label })) : a.role !== "human" ? runsOn(a) : null,
     (a.caps || []).length ? h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "Does work"), h("span", { class: "v", text: a.caps.join(", ") })) : null,
     a.role === "human" && isOwner() && (AUTH.email || a.email) ? emailRow(a) : null,
     a.client ? h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "Connected from"), h("span", { class: "v", text: a.client })) : null);
@@ -4076,7 +4086,7 @@ async function labHome(id) {
       lean(),
       h("div", { class: "labwho" }, faces(lab.members.map((m) => m.handle), 30, 6),
         h("span", { class: "s", text: `${people} ${people === 1 ? "person" : "people"} · ${agents_} ${agents_ === 1 ? "agent" : "agents"}` })),
-      runtimeBar(lab));
+      runtimeBar(lab), spendLine(lab, () => draw()));
     const switcher = seg([["now", "Now"], ["files", "Files"], ["members", "Members"]], tab, (v) => { tab = v; draw(); });
     const talk = h("button", { class: "btn press", type: "button", onclick: () => nav(`activity/${lab.thread}`, { data: lab.members.map((m) => m.handle).filter((x) => x !== ME.handle) }) },
       icon("chat", "2"), "Open the lab's conversation");
@@ -4125,7 +4135,8 @@ function taskWords(t) {
       + (t.result || "Done") + (chk ? ` · checked by ${chk.owner}: ${({ holds: "holds", partly: "partly", fails: "doesn't hold" })[chk.verdict] || "done"}` : "");
   }
   if (t.status === "stuck") return `Stuck: ${t.result || "no reason given"}`;
-  if (t.status === "working") return `Working · ${ago(t.started || t.touched).replace(/^Active now$/, "just started").replace(/ ago$/, "")}`;
+  if (t.status === "working") return t.doing ? `${t.doing}…` : `Working · ${ago(t.started || t.touched).replace(/^Active now$/, "just started").replace(/ ago$/, "")}`;
+  if (t.reach === "runs") return "Starting…";
   if (t.reach === "asks") return `Reads Relay when ${t.reach_person === ME.handle ? "you ask" : `${t.reach_person || "its person"} asks`}${t.seen ? " · seen" : ""}`;
   if (t.reach === "person") return t.owner === ME.handle ? "Yours" : "Waiting for them";
   return t.seen ? "Seen" : "Not started yet";
@@ -4158,7 +4169,7 @@ function needsYou(lab, work, asks, move) {
   const items = [];
   for (const n of work.needs_you) if (n.kind === "signoff") items.push(n);
   asks.forEach((card) => items.push({ kind: "run", card }));
-  for (const n of work.needs_you) if (n.kind === "yours" || n.kind === "ask_app") items.push(n);
+  for (const n of work.needs_you) if (n.kind === "yours") items.push(n);
   const task = (id) => work.tasks.find((t) => t.id === id);
   const card = (n) => {
     if (n.kind === "run") return n.card;
@@ -4175,13 +4186,7 @@ function needsYou(lab, work, asks, move) {
         h("p", { class: "s", text: `From ${t.giver}` }),
         h("button", { class: "btn press", type: "button", onclick: () => nav(`labs/${lab.id}/tasks/${t.id}`) }, "Open it"));
     }
-    const a = (window.__agentsBy || {})[n.agent], app = a ? PROVIDER_NAMES[providerOf(a)] || "its app" : "its app";
-    const cp = h("button", { class: "btn small press", type: "button" }, "Copy");
-    cp.addEventListener("click", () => copy("Check Relay", cp, "Copy"));
-    return h("section", { class: "needsok" }, stamp("wait", "Needs you"),
-      h("b", { class: "nt", text: `${n.agent} has ${n.tasks.length === 1 ? "a task" : `${n.tasks.length} tasks`}` }),
-      h("p", { class: "s", text: `It reads Relay only when you ask it. Open ${app} and say:` }),
-      h("div", { class: "row saycheck" }, h("span", { class: "say", text: "Check Relay" }), cp));
+    return null;
   };
   if (items.length) {
     const rest = items.length - 1;
@@ -4232,11 +4237,89 @@ async function taskScreen(labId, n) {
       if (res) { toast("Taken back"); goBack(); }
     } }, "Take it back"));
   }
+  const runs = t.reach === "runs";
+  const live = runs && open ? h("div", { class: "readout taskout" },                 // while it works: what it's writing
+    h("div", { class: "rohead" }, h("span", { class: "livedot", "aria-hidden": "true" }), h("span", { text: t.doing || "Starting" })),
+    h("pre", { class: "rolog", text: (t.progress || "").trim() || "…" })) : null;
+  const costLine = runs && (t.tokens_in || t.tokens_out) ? h("p", { class: "hint", text: [t.cost ? `About $${t.cost < 0.01 ? t.cost.toFixed(4) : t.cost.toFixed(2)}` : null,
+    `${(((t.tokens_in || 0) + (t.tokens_out || 0)) / 1000).toFixed(1)}k tokens`].filter(Boolean).join(" · ") }) : null;
+  if (runs && open) acts.unshift(h("button", { class: "btn ghost press", type: "button", onclick: async (e) => {
+    e.currentTarget.disabled = true;
+    try { await api("POST", `/tasks/${n}/stop`); toast("Stopping…"); } catch (x) { toast(x.message); e.currentTarget.disabled = false; }
+  } }, "Stop"));
+  if (runs && !open && t.status !== "dropped" && (head_ || giver)) acts.unshift(h("button", { class: "btn press", type: "button", onclick: async (e) => {
+    e.currentTarget.disabled = true;
+    try { await api("POST", `/tasks/${n}/run`); toast("Running again"); taskScreen(labId, n); } catch (x) { toast(x.message); e.currentTarget.disabled = false; }
+  } }, "Run again"));
   const talk = t.msg ? h("button", { class: "link sm press", type: "button", onclick: () => nav(`activity/${lab.thread}`) }, "See it in the lab's conversation") : null;
+  if (runs && open) setTimeout(() => { if (route === `labs/${labId}/tasks/${n}`) taskScreen(labId, n); }, 1500);     // watch it work
   screen("task", tk, head(t.kind === "signoff" ? "Sign-off" : t.kind === "check" ? `Check ${n}` : `Task ${n}`, null),
-    h("p", { class: "twhat big", text: t.what }), h("div", { class: "stack" }, facts, checking, result, checks,
+    h("p", { class: "twhat big", text: t.what }), h("div", { class: "stack" }, live, costLine, facts, checking, result, checks,
       acts.length ? h("div", { class: "row taskacts" }, ...acts) : null, talk));
 }
+// Adding an agent Relay runs: your key for that company (once), a name, a model. It works the moment it's given a task.
+async function hostedAdd(provider) {
+  const tk = ticket();
+  let provs = [], taken = new Set();
+  try { [provs, taken] = await Promise.all([api("GET", "/hosted/providers"), api("GET", "/agents").then((x) => new Set(x.map((a) => a.handle)))]); }
+  catch (x) { return screen("hosted", tk, head("Can't add an agent now", x.message)); }
+  const p = provs.find((x) => x.id === provider);
+  if (!p) return nav("add", { replace: true });
+  let suggestion = provider === "openai" ? "gpt" : "claude", i = 2;
+  while (taken.has(suggestion)) suggestion = `${provider === "openai" ? "gpt" : "claude"}-${i++}`;
+  const keyBox = h("input", { class: "field", type: "password", id: "h-key", autocomplete: "off", spellcheck: "false",
+    placeholder: provider === "openai" ? "sk-…" : "sk-ant-…", "aria-describedby": "h-key-s" });
+  const name = h("input", { class: "field", id: "h-name", value: suggestion, maxlength: "32", spellcheck: "false" });
+  slug(name);
+  const model = h("select", { class: "field", id: "h-model" }, ...p.models.map((m) => h("option", { value: m.id, text: m.label })));
+  const err = h("p", { class: "err", role: "alert" });
+  const go = h("button", { class: "btn press", type: "submit" }, p.has_key ? `Add ${p.label}` : `Save the key and add ${p.label}`);
+  const where = provider === "openai" ? "platform.openai.com → API keys" : "console.anthropic.com → API keys";
+  const form = h("form", { class: "stack", onsubmit: async (e) => {
+    e.preventDefault();
+    if (!p.has_key && !keyBox.value.trim()) { err.textContent = `Paste your ${p.company} key.`; keyBox.focus(); return; }
+    if (!name.value.trim()) { err.textContent = "Give it a name."; name.focus(); return; }
+    go.disabled = true; err.textContent = "";
+    try {
+      if (!p.has_key) { go.textContent = "Checking the key…"; await api("POST", "/hosted/keys", { provider, key: keyBox.value.trim() }); p.has_key = true; keyBox.value = ""; }
+      go.textContent = "Adding…";
+      const made = await api("POST", "/hosted/agents", { provider, name: name.value.trim(), model: p.models.length ? model.value : null });
+      if (listRefresh) listRefresh();
+      toast(`${made.handle} is ready: ${made.label}`);
+      if (window.__afterAgent) {                 // added from a lab: it joins the lab, then back to where you were
+        const back = window.__afterAgent; window.__afterAgent = null;
+        if (back.lab) { try { await api("POST", `/labs/${back.lab}/members`, { handle: made.handle, role: "researcher" }); } catch (x) { toast(x.message); } }
+        nav(back.route, { replace: true });
+      }
+      else nav(`agents/${enc(made.handle)}`, { replace: true });
+    } catch (x) { err.textContent = x.message; go.disabled = false; go.textContent = p.has_key ? `Add ${p.label}` : `Save the key and add ${p.label}`; }
+  } },
+    p.has_key ? null : h("label", { class: "flabel", for: "h-key", text: `Your ${p.company} API key` }),
+    p.has_key ? null : keyBox,
+    p.has_key ? null : h("p", { class: "hint", id: "h-key-s", text: `Get one at ${where}. Relay keeps it sealed and calls ${p.label} with it; no agent ever sees it. You pay ${p.company} directly for what your agents use.` }),
+    h("label", { class: "flabel", for: "h-name", text: "Its name in Relay" }), name,
+    p.models.length ? h("label", { class: "flabel", for: "h-model", text: "Model" }) : null, p.models.length ? model : null,
+    !p.models.length ? h("p", { class: "hint", text: "Relay picks the newest GPT model your account can use." }) : null,
+    err, go);
+  screen("hosted", tk, head(`Add ${p.label}`, `Relay runs it for you. Give it a task in a lab and it starts at once.`), form);
+}
+// What the lab's agents have spent with your keys, against the lab's limit. The head changes the limit.
+function spendLine(lab, redraw) {
+  if (lab.budget == null) return null;
+  const head_ = lab.head === ME.handle;
+  const money = (v) => `$${v < 10 ? v.toFixed(2) : Math.round(v)}`;
+  const text = `AI spend ${money(lab.spent || 0)} of ${money(lab.budget)}`;
+  if (!head_) return h("p", { class: "spendline", text });
+  return h("button", { class: "spendline press", type: "button", onclick: async () => {
+    const v = await confirmSheet({ title: "The lab's spending limit", yes: "Save", busy: "Saving…",
+      body: "Agents Relay runs in this lab stop when their Claude spending reaches this, in dollars. GPT runs are capped by tokens per task instead.",
+      field: { label: "Limit in dollars", value: String(lab.budget), max: "8", empty: "Type a number, like 5." },
+      run: async (val) => { const num = Number(String(val).replace(/[$,\s]/g, "")); if (!(num >= 0)) throw new Error("Type a number, like 5.");
+        Object.assign(lab, await api("PUT", `/labs/${lab.id}`, { budget: num })); } });
+    if (v) { toast("Limit saved"); redraw(); }
+  } }, text, h("span", { class: "s", text: " · change" }));
+}
+
 async function giveTask(labId) {
   const tk = ticket();
   let lab, work;
@@ -4251,7 +4334,7 @@ async function giveTask(labId) {
       const r = reach(a);
       return h("button", { class: "rtopt press", type: "button", role: "radio", "aria-checked": String(to === m.handle), onclick: () => { to = m.handle; paint(); } },
         avatar(a, 32), h("span", { class: "grow" }, h("b", { text: m.handle }),
-          h("span", { class: "s", text: `${ROLE_LABEL[m.role] || m.role} · ${m.person ? "Person" : r.cls === "on" ? "Answers by itself" : `Reads Relay when ${a.person === ME.handle ? "you ask" : `${a.person || "its person"} asks`}`}` })),
+          h("span", { class: "s", text: `${ROLE_LABEL[m.role] || m.role} · ${m.person ? "Person" : a.answers === "relay" ? r.text : r.cls === "on" ? "Answers by itself" : "Waits for its own app"}` })),
         to === m.handle ? h("span", { class: "rtcheck", "aria-hidden": "true", text: "✓" }) : null);
     }));
   }
@@ -4273,6 +4356,7 @@ async function giveTask(labId) {
     } catch (x) { err.textContent = x.message; go.disabled = false; }
   } },
     h("p", { class: "flabel", text: "Who does it" }), list,
+    h("button", { class: "link sm press", type: "button", onclick: () => { window.__afterAgent = { route: `labs/${labId}/give`, lab: labId }; nav("add/relay/claude"); } }, "Add Claude or GPT to this lab"),
     h("label", { class: "flabel", for: "give-what", text: "What to do" }), what,
     checks ? h("label", { class: "flabel", for: "give-checks", text: "Is it a check of earlier work?" }) : null, checks,
     err, go);

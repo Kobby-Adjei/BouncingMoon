@@ -1069,6 +1069,12 @@ pre.block.muted { color: var(--ink2); }
 .tres { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
 .taskacts { gap: 12px; align-items: center; flex-wrap: wrap; }
 @media (prefers-reduced-motion: reduce) { .tdot.working { animation: none; } }
+/* agents Relay runs: what they spend, and what they're writing as they work */
+.spendline { appearance: none; border: 0; background: none; padding: 2px 0; margin: 0; justify-self: start; text-align: left; font: inherit;
+  font-size: 13.5px; color: var(--ink2); cursor: pointer; } button.spendline .s { color: var(--accent); }
+p.spendline { cursor: default; }
+.taskout .rolog { max-height: 340px; overflow: auto; }
+.label.sidedoor { margin-top: 26px; }
 </style>
 </head>
 <body>

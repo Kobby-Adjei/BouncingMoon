@@ -563,7 +563,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                session_idle_seconds: Optional[float] = None,
                session_sweep_seconds: Optional[float] = None,
                woken_idle_seconds: Optional[float] = None,
-               media_threads: Optional[bool] = None) -> FastAPI:
+               media_threads: Optional[bool] = None, hosted_chats: Optional[dict] = None,
+               hosted_workers: bool = True) -> FastAPI:
     data_dir = data_dir or os.environ.get("RELAY_DATA", "./relay-data")
     os.makedirs(data_dir, exist_ok=True)
     admin_token = admin_token or os.environ.get("RELAY_ADMIN_TOKEN")
@@ -1689,6 +1690,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 """person, instantly (a wake-up or a listening helper) or when_asked (a chat app)."""
                 if r["role"] == "human":
                     return "person"
+                if "hosted" in r.keys() and r["hosted"]:
+                    return "relay"                   # Relay runs it: it works the moment it's given something
                 listening = r["listener_seen"] and _now() - r["listener_seen"] < 150
                 return "instantly" if r["handle"] in woken or listening else "when_asked"
             rows = c.execute("SELECT * FROM agents ORDER BY handle").fetchall()
@@ -1704,7 +1707,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                      "owner": bool(r["owner"]), "listener": listener_out(r),
                      "email": emails.get(r["handle"]), "answers": answers(r), "person": works_for(r),
                      "files": r["role"] == "human" or bool(r["files_ok"]),
-                     "joined": joined.get(r["handle"])}
+                     "joined": joined.get(r["handle"]),
+                     "hosted": _loads(r["hosted"], None) if "hosted" in r.keys() and r["hosted"] else None}
                     for r in rows]
 
     @app.get("/agents/me")
@@ -2971,6 +2975,16 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     from . import memory as memory_mod
     memory = memory_mod.Memory(SimpleNamespace(store=store, now=_now, media=media_svc, SYSTEM=SYSTEM))
     app.state.memory = memory
+
+    from . import hosted as hosted_mod
+    if hosted_chats is None and os.environ.get("RELAY_DEMO_MODELS") == "1":      # screen tours only: a scripted model
+        hosted_chats = hosted_mod.DEMO_CHATS
+    hosted = hosted_mod.Hosted(SimpleNamespace(store=store, now=_now, vault=vault, tasks=tasks, labs=labs, memory=memory,
+                                               media=media_svc, experiments=experiments, news_thread=news_thread,
+                                               person_of=person_of, SYSTEM=SYSTEM), chats=hosted_chats, start=hosted_workers)
+    app.state.hosted = hosted
+    tasks.hub.on_turn = hosted.on_turn            # a task given to an agent Relay runs: it starts
+    hosted_mod.mount(app, SimpleNamespace(auth=auth), hosted)
 
     @app.get("/labs/{lab_id}/search")
     def search_lab(lab_id: str, q: str = Query(..., min_length=1, max_length=300), me: dict = Depends(auth)):

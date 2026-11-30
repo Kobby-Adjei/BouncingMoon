@@ -12,7 +12,7 @@ data="$(mktemp -d)"
 port="${RELAY_SCREENS_PORT:-$((8800 + RANDOM % 900))}"   # its own port: two runs never collide
 mkdir -p "$out"
 cd "$repo"
-RELAY_DATA="$data" RELAY_BACKUPS=0 python -m uvicorn relay.hub:app --port "$port" >"$out/hub.log" 2>&1 &
+RELAY_DATA="$data" RELAY_BACKUPS=0 RELAY_DEMO_MODELS=1 python -m uvicorn relay.hub:app --port "$port" >"$out/hub.log" 2>&1 &
 pid=$!
 trap 'kill $pid 2>/dev/null; rm -rf "$data"' EXIT
 for _ in $(seq 1 40); do curl -sf "http://localhost:$port/health/live" >/dev/null && break; sleep 0.25; done

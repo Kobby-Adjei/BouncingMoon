@@ -108,6 +108,7 @@ class LabEdit(BaseModel):
     stance: Optional[str] = Field(default=None, max_length=300)
     would_change: Optional[str] = Field(default=None, max_length=300)
     runtime: Optional[str] = Field(default=None, max_length=32)          # the head's runner it runs on; "" for none
+    budget: Optional[float] = Field(default=None, ge=0, le=10_000)       # dollars the lab's Relay-run agents may spend
 
 
 class TaskIn(BaseModel):
@@ -174,6 +175,9 @@ class Labs:
                 "stance": r["stance"], "would_change": r["would_change"],
                 "runtime": self.hub.experiments.machine(c, r["runtime"]) if r["runtime"] else None,
                 "shared": bool(r["share"]) if "share" in r.keys() else False,
+                "budget": r["budget"] if "budget" in r.keys() else None,
+                "spent": round(c.execute("SELECT COALESCE(SUM(cost), 0) FROM lab_tasks WHERE lab=?", (r["id"],)).fetchone()[0], 4)
+                if "budget" in r.keys() else 0,
                 "method": r["method_name"], "steps": steps, "step": r["step"],
                 "current": steps[r["step"]] if 0 <= r["step"] < len(steps) else None,
                 "rules": json.loads(r["rules"]), "members": members, "created": r["created"], "updated": r["updated"]}
@@ -323,6 +327,8 @@ class Labs:
                     said = (f"Experiments in this lab now run on {body.runtime}." if body.runtime
                             else "This lab has no machine now: each experiment waits for one to be picked when it's approved.")
                     note = f"{note} {said}" if note else said
+            if body.budget is not None:
+                sets.append("budget=?"); args.append(round(float(body.budget), 2))
             for col in ("stance", "would_change"):
                 if getattr(body, col) is not None:
                     sets.append(f"{col}=?"); args.append(" ".join(getattr(body, col).split()))
