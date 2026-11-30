@@ -21,7 +21,7 @@
   --accent: #1e3fc4; --accent-hover: #1833a6; --on-accent: #ffffff; --accent-soft: #e2e7fa; --accent-line: #b8c3f0;
   --sun: #ffd84d; --sun-soft: #fff4c4; --on-sun: #3b2b00; --sun-ink: #7a4f00;
   --green: #1f9d5c; --green-ink: #11683c; --green-soft: #dcefe2; --on-green: #ffffff; --green-btn: #11683c;
-  --orange: #c2571f; --red: #b8232c; --red-soft: #f7e3e2;
+  --orange: #c2571f; --red: #b8232c; --red-soft: #f7e3e2; --on-red: var(--on-accent);
   --hl: #fff0a3; --sunwash: #fdf3c9;
   --readout: #111416; --ro-ink: #e4ebe6; --ro-dim: #8f9a96; --ro-live: #6be39b; --ro-amber: #ffc857;
   /* elevation is only for things that float over content: a sticky status, the phone composer */
@@ -62,6 +62,15 @@ a { color: var(--accent); text-decoration: none; }
 button { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .hidden { display: none !important; }
+/* a finger needs 44px: small buttons and text links keep their look, and reach further than they show */
+@media (pointer: coarse) {
+  .btn.small, .link, .way, .inline, .unpair, .appchip, .preset, .seg button, .qopt, .msg .more, .hline, .fchip, .earlier, .copybtn,
+  .saychip, .toastact, .advanced > summary { position: relative; }
+  .btn.small::after, .link::after, .way::after, .inline::after, .unpair::after, .appchip::after, .preset::after, .seg button::after,
+  .qopt::after, .msg .more::after, .hline::after, .fchip::after, .earlier::after, .copybtn::after, .saychip::after, .toastact::after {
+    content: ""; position: absolute; left: 0; right: 0; top: min(0px, calc((100% - 44px) / 2)); bottom: min(0px, calc((100% - 44px) / 2)); }
+  .link, .preset { min-width: 44px; }
+}
 main { overflow-x: clip; }   /* slide-ins must never widen a phone's layout viewport */
 
 /* ---------------------------------------------------------------- brand */
@@ -132,6 +141,22 @@ main { overflow-x: clip; }   /* slide-ins must never widen a phone's layout view
   font: inherit; font-size: 16px; outline: none; box-shadow: inset 0 0 0 1px transparent;
   transition: box-shadow .2s var(--ease), background-color .2s var(--ease); }
 .field::placeholder { color: var(--ink2); }
+/* a box for a few lines: it grows with its rows, and its corners follow the sheet, not a pill */
+textarea.field, .detail textarea.field { height: auto; min-height: 96px; padding: 12px 18px; line-height: 1.45; resize: vertical;
+  border-radius: calc(var(--r) * 2); }
+/* drop-downs: the system's own list opens (a wheel on a phone); the box matches the fields, with a chevron that
+   says it opens, room for it, a finger-sized height, and a long choice cut short instead of spilling out */
+select:not([multiple]):not(.whenpick) { appearance: none; -webkit-appearance: none; cursor: pointer; min-height: 44px; padding-right: 40px;
+  color: var(--ink); text-overflow: ellipsis; white-space: nowrap; overflow: hidden;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8' fill='none' stroke='%2350565e' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 1.5L6 6l4.5-4.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 16px center; background-size: 12px 8px; }
+@media (prefers-color-scheme: dark) {
+  select:not([multiple]):not(.whenpick) { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8' fill='none' stroke='%239ba6a3' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 1.5L6 6l4.5-4.5'/%3E%3C/svg%3E"); }
+}
+select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+select:disabled { opacity: .5; cursor: default; }
+/* a phone zooms into anything smaller than 16px when it's tapped */
+@media (pointer: coarse) { select:not([multiple]) { font-size: 16px; } }
 .field:hover { background: var(--fill2); }
 .field:focus { background: transparent; box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--ring); }
 .err { color: var(--red); font-size: 14px; margin: 8px 0 0; min-height: 1.3em; text-align: center; }
