@@ -177,7 +177,7 @@ class Labs:
             members.append({"handle": m["handle"], "role": m["role"], "task": m["task"], "task_time": m["task_time"],
                             "person": bool(a) and a["role"] == "human", "last_seen": a["last_seen"] if a else None, "runs": runs,
                             "active": runs or bool(a and a["last_seen"] and self.hub.now() - a["last_seen"] < 900)})
-        return {"id": r["id"], "name": r["name"], "question": r["question"], "thread": r["thread"], "head": r["head"],
+        x = {"id": r["id"], "name": r["name"], "question": r["question"], "thread": r["thread"], "head": r["head"],
                 "stance": r["stance"], "would_change": r["would_change"],
                 "runtime": (self.hub.cloud.machine(r) if r["runtime"] == "cloud" and getattr(self.hub, "cloud", None)
                             else self.hub.experiments.machine(c, r["runtime"]) if r["runtime"] else None),
@@ -191,6 +191,62 @@ class Labs:
                 "method": r["method_name"], "steps": steps, "step": r["step"],
                 "current": steps[r["step"]] if 0 <= r["step"] < len(steps) else None,
                 "rules": json.loads(r["rules"]), "members": members, "created": r["created"], "updated": r["updated"]}
+        x["problems"] = self.problems(c, r, x)
+        return x
+
+    def problems(self, c, r, x) -> list:
+        """What is keeping the lab from moving, in plain words: the app shows it on the lab, agents read it in their
+        briefing. Each is {kind, who, text, fix}; fix names the one thing that solves it (key, add_agent, run_step,
+        give_task, machine, budget, open_task)."""
+        out, hub = [], self.hub
+        tk, hosted = getattr(hub, "tasks", None), getattr(hub, "hosted", None)
+        agents = [m for m in x["members"] if not m["person"]]
+        if hosted:                                                    # agents Relay runs that can't run
+            for m in agents:
+                a = c.execute("SELECT * FROM agents WHERE handle=?", (m["handle"],)).fetchone() if m["runs"] else None
+                p = hosted.public(c, a) if a else None
+                if p and p["state"] == "no_key":
+                    out.append({"kind": "key", "who": m["handle"], "fix": "key",
+                                "text": f"{m['handle']} can't work: {p['person']} hasn't saved a {p['company']} key."})
+                elif p and p["state"] == "key_problem":
+                    out.append({"kind": "key", "who": m["handle"], "fix": "key",
+                                "text": f"{m['handle']} can't work: {p['company']} didn't accept {p['person']}'s key."})
+        if tk:
+            for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND step=? AND kind!='signoff' AND status IN ('stuck','working') "
+                               "ORDER BY id", (r["id"], r["step"])):
+                if t["status"] == "stuck":
+                    why = " ".join((t["result"] or "").split())
+                    out.append({"kind": "stuck", "who": t["owner"], "task": t["id"], "fix": "open_task",
+                                "text": f"{t['owner']} is stuck on task {t['id']}" + (f": {why[:160]}" if why else ".")})
+                elif hub.now() - (t["touched"] or 0) > QUIET_AFTER:
+                    out.append({"kind": "quiet", "who": t["owner"], "task": t["id"], "fix": "open_task",
+                                "text": f"{t['owner']} went quiet on task {t['id']}: nothing from it in {ago(hub.now() - t['touched'])}."})
+        if agents and not any(m["runs"] for m in agents):
+            names = [m["handle"] for m in agents]
+            out.append({"kind": "nobody_runs", "who": None, "fix": "add_agent",
+                        "text": f"No one here works on their own. {words(names)} only "
+                                + ("work" if len(names) > 1 else "works") + " when someone opens "
+                                + ("their chat" if len(names) > 1 else "its chat") + ". Add an agent Relay runs and it starts right away."})
+        cur = x["current"]
+        if tk and cur and not tk.open_in_step(c, r):
+            last = max(r["updated"] or 0, c.execute("SELECT COALESCE(MAX(time), 0) FROM messages WHERE thread=? OR id=?",
+                                                     (r["thread"], r["thread"])).fetchone()[0],
+                       c.execute("SELECT COALESCE(MAX(touched), 0) FROM lab_tasks WHERE lab=?", (r["id"],)).fetchone()[0])
+            if hub.now() - last > IDLE_AFTER and not cur["signoff"]:
+                runs = any(m["runs"] for m in agents)
+                out.append({"kind": "idle", "who": None, "fix": "run_step" if runs else "give_task",
+                            "text": f"Nothing has happened in {cur['name']} for {ago(hub.now() - last)}. No one has a task in it."})
+        rt = x["runtime"]
+        if rt and rt.get("cloud") and not rt.get("ready"):
+            out.append({"kind": "machine", "who": None, "fix": "machine",
+                        "text": "The lab runs code in the cloud, but its Modal token isn't saved, so nothing can run."})
+        elif rt and not rt.get("cloud") and not rt.get("online"):
+            out.append({"kind": "machine", "who": None, "fix": "machine",
+                        "text": f"{rt['handle']}, the lab's computer, isn't connected. Runs wait until it is."})
+        if x.get("budget") and x["spent"] >= x["budget"]:
+            out.append({"kind": "budget", "who": None, "fix": "budget",
+                        "text": f"The lab spent its ${x['budget']:.2f} limit. Agents Relay runs stop until it's raised."})
+        return out
 
     def get(self, me: str, ref) -> dict:
         with self.hub.store.ro() as c:
@@ -341,10 +397,12 @@ class Labs:
                     raise LabError(f"{body.runtime} isn't one of your Relay runners. Set one up on a machine you control first.")
                 if body.runtime != r["runtime"]:
                     sets.append("runtime=?"); args.append(body.runtime)
-                    said = ("Code in this lab now runs in the cloud." if body.runtime == "cloud"
+                    said = ("Code in this lab now runs in the cloud: a fresh Modal machine for each task, 2 CPUs, 4 GB, no internet."
+                            if body.runtime == "cloud"
                             else f"Experiments in this lab now run on {body.runtime}." if body.runtime
                             else "This lab has no machine now: each experiment waits for one to be picked when it's approved.")
-                    note = f"{note} {said}" if note else said
+                    said += " Nothing else changed: the plan, the step and your tasks are the same."
+                    note = f"{note} {said}" if note else f"{me['handle']} set where this lab's code runs, in the Relay app. {said}"
             if body.budget is not None:
                 sets.append("budget=?"); args.append(round(float(body.budget), 2))
             if body.web is not None:
@@ -434,7 +492,9 @@ class Labs:
                 hub.tasks.close_signoffs(c, r["id"])
             verb = "signed off" if now_step["signoff"] and to > r["step"] and me["role"] == "human" else "moved the lab"
             who = [m["handle"] for m in c.execute("SELECT handle FROM lab_members WHERE lab=? AND handle!=?", (r["id"], me["handle"]))]
-            hub.post(c, hub.SYSTEM, f"{me['handle']} {verb}: step {to + 1}, {steps[to]['name']}. {steps[to]['about']}".strip(),
+            where = " in the Relay app" if me["role"] == "human" else ""
+            hub.post(c, hub.SYSTEM, f"{me['handle']} {verb}{where}. The lab is now on step {to + 1}, {steps[to]['name']}: "
+                     f"{steps[to]['about']} Your lab tool shows the same.".strip(),
                      reply_to=r["thread"], mentions=who)          # every member hears it, not only those who've spoken
             hub.news_thread(c, r["thread"])
             return self.out(c, self.row(c, r["id"]))
@@ -473,6 +533,8 @@ class Labs:
                                              for i, s in enumerate(steps)))
         if x["rules"]:
             lines.append("Rules: " + " ".join(x["rules"]))
+        if x["problems"]:
+            lines.append("Holding the lab up: " + " ".join(p["text"] for p in x["problems"]))
         lines.append("Runs on: " + (machine_line(x["runtime"]) if x["runtime"] else
                                     "no machine chosen yet. Experiments wait until the head approves them on one."))
         lines.append("Members:")
@@ -485,6 +547,24 @@ class Labs:
                      "be told when something is yours. Check what the lab already knows with search_lab before you research. "
                      "Propose experiments with run_experiment in the lab's conversation.")
         return "\n".join(lines)
+
+
+IDLE_AFTER = 3600            # a step with no task and no message this long is "not moving"
+QUIET_AFTER = 1200           # the same as tasks.QUIET_AFTER: a working task with no sign of life this long went quiet
+
+
+def ago(seconds: float) -> str:
+    m = int(seconds // 60)
+    if m < 60:
+        return f"{max(m, 1)} minute" + ("s" if m != 1 else "")
+    h = m // 60
+    if h < 48:
+        return f"{h} hour" + ("s" if h != 1 else "")
+    return f"{h // 24} days"
+
+
+def words(names: list) -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
 def machine_line(m: dict) -> str:

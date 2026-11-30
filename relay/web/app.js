@@ -4360,9 +4360,33 @@ function needsYou(lab, work, asks, move) {
     const rest = items.length - 1;
     return h("div", { class: "needcard" }, card(items[0]), rest ? h("p", { class: "hint", text: `${rest} more ${rest === 1 ? "thing needs" : "things need"} you after this.` }) : null);
   }
+  const p = (lab.problems || [])[0];
+  if (p) return problemCard(lab, p, (lab.problems || []).length - 1);
   const w = work.waiting_on;
   return h("p", { class: "waitline", text: w.length ? `Waiting on ${w.length > 2 ? `${w.slice(0, 2).join(", ")} and ${w.length - 2} more` : w.join(" and ")}.`
     : work.tasks.length ? "Nothing is in progress. Give a task, or move on." : "" }) ;
+}
+// What is holding the lab up, from the hub's own check: one plain sentence and the one thing that fixes it.
+// Agents read the same sentences in their lab briefing.
+function problemCard(lab, p, rest) {
+  const head_ = lab.head === ME.handle, human = ME.role === "human";
+  const addAgent = () => { window.__afterAgent = { route: `labs/${lab.id}`, lab: lab.id }; nav("add/relay/claude"); };
+  const fix = {
+    add_agent: head_ ? ["Add Claude or GPT to this lab", addAgent] : null,
+    give_task: human ? ["Give a task", () => nav(`labs/${lab.id}/give`)] : null,
+    run_step: human ? [`Run ${(lab.steps[lab.step] || {}).name || "this step"}`, async () => {
+      const x = await api("POST", `/labs/${lab.id}/run-step`, { what: "" }).catch((e) => ({ said: e.message })); toast(x.said); }] : null,
+    open_task: ["Open the task", () => nav(`labs/${lab.id}/tasks/${p.task}`)],
+    key: p.who ? ["Fix the key", () => nav(`agents/${enc(p.who)}`)] : null,
+    machine: head_ ? ["Choose where code runs", () => nav(`labs/${lab.id}/runtime`)] : null,
+    budget: null,
+  }[p.fix];
+  const title = { nobody_runs: "Can't move by itself", idle: "Not moving", stuck: "Stuck", quiet: "Went quiet",
+    key: "Can't work", machine: "Code can't run", budget: "Spending limit reached" }[p.kind] || "Holding the lab up";
+  return h("div", { class: "needcard" }, h("section", { class: "needsok", role: "status" }, stamp("bad", title),
+    h("p", { class: "s", text: p.text }),
+    fix ? h("button", { class: "btn press", type: "button", onclick: fix[1] }, fix[0]) : null),
+    rest > 0 ? h("p", { class: "hint", text: `${rest} more ${rest === 1 ? "thing is" : "things are"} holding the lab up.` }) : null);
 }
 async function taskScreen(labId, n) {
   const tk = ticket();

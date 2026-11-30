@@ -87,7 +87,7 @@ def test_agents_move_the_lab_but_never_past_a_sign_off(hub):
     assert signed["current"]["name"] == "Search alone"
     assert c.get(f"/labs/{lab['id']}/work", headers=H(t["kobby"])).json()["needs_you"] == []        # signing off closes it
     msgs = c.get(f"/messages?thread={lab['thread']}", headers=H(t["kobby"])).json()
-    assert any("kobby signed off: step 2, Search alone" in m["text"] for m in msgs)
+    assert any("kobby signed off in the Relay app. The lab is now on step 2, Search alone" in m["text"] for m in msgs)
     for name in ("Share", "Debate", "Drop weak ideas", "Score", "Deep dive", "Experiment"):
         moved = tool(c, t["claude"], "next_step", {"lab": lab["id"]})
         assert not moved["isError"] and name in moved["content"][0]["text"]
@@ -317,3 +317,45 @@ def test_a_task_for_a_chat_app_says_who_has_to_ask_it(hub):
     assert {"kind": "ask_app", "agent": "grok", "tasks": [out["task"]["id"]]} in work["needs_you"]
     msgs = c.get(f"/messages?thread={lab['thread']}", headers=H(t["kobby"])).json()
     assert any(m.get("job") == f"tk_{out['task']['id']}" for m in msgs)                              # the app draws it as a task
+
+
+def test_the_lab_says_what_is_holding_it_up(tmp_path):
+    """Kobby's real lab sat on step 2 for hours: its agents only work when someone opens their chat, and no one had
+    a task. The lab now says so, in the app and in every agent's briefing, with the one thing that fixes it."""
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False)
+    c = TestClient(app)
+    kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
+    t = {"kobby": kobby}
+    for h in ("claude", "muse"):
+        t[h] = c.post("/agents", headers=H(kobby), json={"handle": h}).json()["token"]
+    lab = c.post("/labs", headers=H(kobby), json={"name": "multimodal models", "question": "Do models hear non-speech sounds?",
+                                                  "members": [{"handle": "claude", "role": "lead"},
+                                                              {"handle": "muse", "role": "skeptic"}]}).json()
+    kinds = [p["kind"] for p in lab["problems"]]
+    assert kinds == ["nobody_runs"]                               # fresh: not idle yet, but nobody works by itself
+    assert lab["problems"][0]["text"].startswith("No one here works on their own. claude and muse only work when someone opens their chat.")
+    assert lab["problems"][0]["fix"] == "add_agent"
+    moved = c.post(f"/labs/{lab['id']}/step", headers=H(kobby), json={"to": 1})
+    assert moved.status_code == 200, moved.text
+    msgs = c.get(f"/messages?thread={lab['thread']}", headers=H(kobby)).json()
+    assert any("kobby signed off in the Relay app. The lab is now on step 2, Search alone" in m["text"]
+               and "Your lab tool shows the same." in m["text"] for m in msgs)
+    hub = app.state.tasks.hub
+    with hub.store.tx() as conn:                                  # nine quiet hours later
+        conn.execute("UPDATE labs SET updated=updated-32400 WHERE id=?", (lab["id"],))
+        conn.execute("UPDATE messages SET time=time-32400 WHERE thread=? OR id=?", (lab["thread"], lab["thread"]))
+    now = c.get(f"/labs/{lab['id']}", headers=H(kobby)).json()
+    idle = next(p for p in now["problems"] if p["kind"] == "idle")
+    assert idle["text"] == "Nothing has happened in Search alone for 9 hours. No one has a task in it."
+    assert idle["fix"] == "give_task"                             # no agent Relay runs: so a task, not "run the step"
+    said = tool(c, t["muse"], "lab", {"lab": lab["id"]})["content"][0]["text"]
+    assert "Holding the lab up: No one here works on their own." in said and "Nothing has happened in Search alone" in said
+    gave = c.post(f"/labs/{lab['id']}/tasks", headers=H(kobby), json={"to": "claude", "what": "Search alone: find tests of audio models on non-speech sounds."})
+    assert gave.status_code == 200, gave.text
+    now = c.get(f"/labs/{lab['id']}", headers=H(kobby)).json()
+    assert "idle" not in [p["kind"] for p in now["problems"]]    # a task in the step: it's moving
+    with hub.store.tx() as conn:
+        conn.execute("UPDATE lab_tasks SET status='stuck', result='The clips are not in the lab files.' WHERE lab=?", (lab["id"],))
+    now = c.get(f"/labs/{lab['id']}", headers=H(kobby)).json()
+    stuck = next(p for p in now["problems"] if p["kind"] == "stuck")
+    assert stuck["text"].endswith("The clips are not in the lab files.") and stuck["fix"] == "open_task"
