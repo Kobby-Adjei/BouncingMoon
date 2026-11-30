@@ -109,7 +109,7 @@ async function api(method, path, body, key = KEY) {
   if (!r.ok) {
     const e = new Error((data && typeof data.detail === "string") ? data.detail
       : [502, 503, 504].includes(r.status) ? (again ? "Relay is restarting for an update. Try again in a moment." : "Relay is restarting for an update. Check whether that went through, then try again in a moment.")
-      : `Something went wrong (${r.status})`);
+      : r.status >= 500 ? "Something went wrong on Relay's side. Try again in a moment." : "That didn't work. Try again.");
     e.status = r.status;
     if (r.status === 401 && key && key === KEY) signOut(key.startsWith("rly_sess_") ? "Your session ended. Sign in again." : undefined);
     throw e;
@@ -343,6 +343,7 @@ function seg(options, value, onChange) {
   const set = (v) => { for (const b of box.children) b.setAttribute("aria-pressed", String(b.dataset.v === v)); };
   for (const [v, label] of options) box.append(h("button", { type: "button", "data-v": v, onclick: () => { set(v); onChange(v); } }, label));
   set(value);
+  box.set = set;          // put it back when a change didn't save
   return box;
 }
 function tick(cls = "tick") {
@@ -433,29 +434,122 @@ function toast(text, undo) {
   t.classList.toggle("withact", !!undo);
   clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove("show"), Math.min(7000, Math.max(2600, 1000 + text.length * 55) + (undo ? 2500 : 0)));
 }
-// A small menu under a button: picks are buttons; a tap outside, Escape or a pick closes it.
-function popMenu(btn, items) {
+// A small menu by a button (or where a row was pressed): picks are buttons. It opens below, or above when
+// there's no room, and never past the screen's edge. Arrow keys move through it; a tap outside, Escape, Tab,
+// a scroll or a pick closes it, and focus goes back to what opened it.
+function popMenu(btn, items, at) {
   const open = document.querySelector(".popmenu");
   if (open) { open._close(); if (open._for === btn) return; }
-  const m = h("div", { class: "popmenu", role: "menu" }, ...items.map((it) => h("button", { class: "popitem press", type: "button", role: "menuitem",
-    onclick: () => { close(); it.run(); } }, it.icon ? icon(it.icon) : null, h("span", { text: it.label }))));
-  const r = btn.getBoundingClientRect();
-  m.style.top = `${Math.round(r.bottom + 6)}px`;
-  m.style.right = `${Math.max(12, Math.round(innerWidth - r.right))}px`;
-  const away = (e) => { if (!m.contains(e.target) && e.target !== btn && !btn.contains(e.target)) close(); };
-  const esc = (e) => { if (e.key === "Escape") { close(); btn.focus(); } };
+  const m = h("div", { class: "popmenu", role: "menu", "aria-label": btn.getAttribute("aria-label") || "Options" },
+    ...items.map((it) => h("button", { class: "popitem press" + (it.danger ? " danger" : ""), type: "button", role: "menuitem", tabindex: "-1",
+      onclick: () => { close(); if (btn.isConnected) btn.focus({ preventScroll: true }); it.run(); } },
+      it.icon ? icon(it.icon) : null, h("span", { text: it.label }))));
+  m.style.visibility = "hidden";
+  app.append(m);                         // inside the page's main landmark, floating over it
+  const r = btn.getBoundingClientRect(), mw = m.offsetWidth, mh = m.offsetHeight, pad = 12;
+  // a row pressed with a finger or a mouse: open where it was pressed; a button: under its right edge
+  const ax = at ? at.x : r.right, below = at ? at.y + 4 : r.bottom + 6, above = at ? at.y - 4 : r.top - 6;
+  const up = below + mh > innerHeight - pad && above - mh >= pad;
+  const top = up ? above - mh : Math.min(below, innerHeight - pad - mh);
+  const want = at && ax + mw <= innerWidth - pad ? ax : ax - mw;        // a press: to its right if it fits
+  const left = Math.min(Math.max(pad, want), innerWidth - pad - mw);
+  m.style.top = `${Math.round(Math.max(pad, top))}px`;
+  m.style.left = `${Math.round(left)}px`;
+  m.style.transformOrigin = `${ax - left > mw / 2 ? "right" : "left"} ${up ? "bottom" : "top"}`;
+  m.style.visibility = "";
+  const picks = () => [...m.querySelectorAll(".popitem")];
+  const away = (e) => { if (!m.isConnected || (!m.contains(e.target) && e.target !== btn && !btn.contains(e.target))) close(); };
+  const keys = (e) => {
+    if (!m.isConnected) return close();          // the screen under it changed
+    if (e.key === "Escape") { e.preventDefault(); close(); btn.focus({ preventScroll: true }); return; }
+    if (e.key === "Tab") { close(); return; }
+    const list = picks(), i = list.indexOf(document.activeElement);
+    const go = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: list.length - 1 }[e.key];
+    if (go === undefined || !list.length) return;
+    e.preventDefault();
+    list[(go + list.length) % list.length].focus({ preventScroll: true });
+  };
+  const scrolled = (e) => { if (!m.contains(e.target)) close(); };
   function close() {
-    (m._wrap || m).remove(); btn.setAttribute("aria-expanded", "false");
-    document.removeEventListener("pointerdown", away, true); document.removeEventListener("keydown", esc, true);
-    removeEventListener("hashchange", close);
+    m.remove(); btn.setAttribute("aria-expanded", "false");
+    document.removeEventListener("pointerdown", away, true); document.removeEventListener("keydown", keys, true);
+    document.removeEventListener("scroll", scrolled, true);
+    removeEventListener("hashchange", close); removeEventListener("resize", close);
   }
   m._close = close; m._for = btn;
-  const wrap = h("div", { role: "region", "aria-label": btn.getAttribute("aria-label") || "Options" }, m);
-  m._wrap = wrap;
-  document.body.append(wrap); btn.setAttribute("aria-expanded", "true");
-  document.addEventListener("pointerdown", away, true); document.addEventListener("keydown", esc, true);
-  addEventListener("hashchange", close);
-  const firstItem = m.querySelector("button"); if (firstItem) firstItem.focus({ preventScroll: true });
+  btn.setAttribute("aria-expanded", "true");
+  document.addEventListener("pointerdown", away, true); document.addEventListener("keydown", keys, true);
+  document.addEventListener("scroll", scrolled, true);
+  addEventListener("hashchange", close); addEventListener("resize", close);
+  const firstItem = picks()[0]; if (firstItem) firstItem.focus({ preventScroll: true });
+}
+
+// A question before something that can't be undone: a sheet from the bottom on a phone, a small dialog in the
+// middle on a computer. A plain question, what happens in one line, the action named on its button (red when it
+// destroys something) and Cancel. Escape, a tap outside or Cancel says no. Focus stays inside while it's open
+// and goes back to what opened it. With `run`, the action happens here: the button says it's working, can't be
+// pressed twice, and a failure shows in the sheet, not in a browser alert. With `field`, it asks for a few words.
+// Resolves to true (or the words typed) once done, false (or null) when cancelled.
+let sheetN = 0;
+function confirmSheet({ title, body, yes = "OK", busy, no = "Cancel", danger = false, field = null, run = null }) {
+  return new Promise((done) => {
+    const opener = document.activeElement;
+    const id = `sheet${++sheetN}`;
+    const input = field ? h("input", { class: "field", type: "text", id: `${id}-f`, value: field.value || "", maxlength: field.max || "80",
+      spellcheck: "false", autocomplete: "off", "aria-label": field.label }) : null;
+    const err = h("p", { class: "err sheeterr", role: "alert" });
+    const yesB = h("button", { class: "btn press" + (danger ? " destroy" : ""), type: "submit" }, yes);
+    const noB = h("button", { class: "btn ghost press", type: "button", onclick: () => close(false) }, no);
+    const form = h("form", { class: "sheetform", novalidate: true, onsubmit: async (e) => {
+        e.preventDefault();
+        if (yesB.disabled) return;
+        const value = input ? input.value.trim() : true;
+        if (input && !value) { err.textContent = field.empty || "Type a few words first."; input.focus(); return; }
+        if (!run) return close(value);
+        yesB.disabled = noB.disabled = true; err.textContent = "";
+        if (busy) yesB.textContent = busy;
+        try { await run(value); close(value, true); }
+        catch (x) { err.textContent = (x && x.message) || "That didn't work. Try again."; yesB.disabled = noB.disabled = false; yesB.textContent = yes; }
+      } },
+      h("h2", { class: "sheettitle", id: `${id}-t`, text: title }),
+      body ? h("p", { class: "sheetbody", id: `${id}-b`, text: body }) : null,
+      input, err, h("div", { class: "sheetacts" }, yesB, noB));
+    const box = h("div", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-labelledby": `${id}-t`, "aria-describedby": body ? `${id}-b` : null },
+      h("span", { class: "sheetgrip", "aria-hidden": "true" }), form);
+    const scrim = h("div", { class: "scrim" }, box);
+    // everything behind it is out of reach (screen readers and the keyboard) while it's open
+    const behind = [...document.body.children].filter((el) => !el.inert);
+    for (const el of behind) el.inert = true;
+    document.body.append(scrim);
+    document.body.classList.add("sheeting");
+    let shut = false;
+    function close(value, ok) {
+      if (shut) return;
+      if (!ok && run && yesB.disabled && noB.disabled) return;          // it's mid-way: let it finish
+      shut = true;
+      document.removeEventListener("keydown", keys, true);
+      for (const el of behind) el.inert = false;
+      document.body.classList.remove("sheeting");
+      scrim.classList.add("out");
+      const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      setTimeout(() => scrim.remove(), still ? 0 : 180);
+      if (opener && opener.isConnected && opener.focus) opener.focus({ preventScroll: true });
+      done(value === false ? (field ? null : false) : value);
+    }
+    const keys = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(false); return; }
+      if (e.key !== "Tab") return;
+      const f = [...box.querySelectorAll("button:not(:disabled), input")];
+      const i = f.indexOf(document.activeElement);
+      if (e.shiftKey && i <= 0) { e.preventDefault(); f[f.length - 1].focus(); }
+      else if (!e.shiftKey && i === f.length - 1) { e.preventDefault(); f[0].focus(); }
+    };
+    document.addEventListener("keydown", keys, true);
+    scrim.addEventListener("pointerdown", (e) => { if (e.target === scrim) close(false); });
+    // the safe choice has focus when it destroys something; otherwise the action, or the words to type
+    (input || (danger ? noB : yesB)).focus({ preventScroll: true });
+    if (input) input.select();
+  });
 }
 
 // ------------------------------------------------------------------ screens + navigation
@@ -849,7 +943,10 @@ async function overview(tk) {
   try {
     [ags, asks, wants] = await Promise.all([api("GET", "/agents"), ME.role === "human" ? api("GET", "/approvals").catch(() => []) : [],
       isOwner() ? api("GET", "/invite-requests").catch(() => []) : []]);
-  } catch {}
+  } catch (x) {           // not "Connect your first AI" when it simply couldn't look
+    if (x.status !== 401) screen("pick", tk, blank(x.offline ? "You're offline" : "Couldn't load your agents", x.message));
+    return;
+  }
   const mine = ags.filter((a) => a.role === "agent");
   const now = mine.filter((a) => a.answers === "instantly").length, later = mine.length - now;
   const waiting = asks.length + wants.length;
@@ -1256,6 +1353,8 @@ function claim(remember) {
 }
 
 // ------------------------------------------------------------------ agents
+// while a list is on its way: nothing for a moment (most loads are quicker than that), then a quiet word
+const loadingNote = () => h("div", { class: "empty loading", role: "status", text: "Loading…" });
 function blank(title, sub, action) {
   return h("div", { class: "blank" },
     h("div", { class: "orbit", "aria-hidden": "true" }, h("span", { class: "ghost g1" }), h("span", { class: "ghost g2" }),
@@ -1264,7 +1363,7 @@ function blank(title, sub, action) {
 }
 async function agents() {
   const tk = ticket();
-  const list = h("div", { class: "group people" }, h("div", { class: "empty", text: "Loading…" }));
+  const list = h("div", { class: "group people" }, loadingNote());
   const add = canAdd() && !WIDE ? h("button", { class: "btn small press", type: "button", onclick: () => nav("add") }, icon("plus", "2.4"), "Add") : null;
   let q = "";
   const find = findBox("Find an agent or person", (v) => { q = v; refresh(); });
@@ -1547,7 +1646,7 @@ function connectGuide(a, created) {
   const done = h("button", { class: "btn ghost press", type: "button", onclick: finish(handle) }, "Done");
   const view = screen("connect", tk, h("div", { class: "hero" }, link, h("h1", { class: "title", text: `Connect ${a.label}` })),
     h("div", { class: "stack" }, status, list, done,
-      h("p", { class: "hint center", style: "margin-top:0", text: "The key shows only here. Lost it? Issue a new one from the agent." })));
+      h("p", { class: "hint center", style: "margin-top:0", text: "These show only here. Lost them? Open the agent and press Reset its connection." })));
   const t = every(view, async () => {
     try {
       const ag = (await api("GET", "/agents")).find((x) => x.handle === handle);
@@ -1651,13 +1750,14 @@ function emailRow(a, label = "Email") {
     wrap.replaceChildren(h("form", { class: "inlineform", onsubmit: async (e) => {
       e.preventDefault();
       const v = input.value.trim(); if (!v.includes("@")) { err.textContent = "That doesn't look like an email."; return; }
-      save.disabled = true;
-      try { const r = await api("PUT", path, { email: v }); a.email = r.email || v; show(); }
+      save.disabled = true; err.textContent = "";
+      try { const r = await api("PUT", path, { email: v }); a.email = r.email || v; show(); toast("Email saved"); }
       catch (x) { err.textContent = x.message; save.disabled = false; }
     } }, h("div", { class: "t plain", style: "padding-top:10px", text: label }), input,
       h("div", { class: "row" }, save,
-        a.email ? h("button", { class: "btn small danger press", type: "button", onclick: async () => {
-          try { await api("DELETE", path); a.email = null; show(); } catch (x) { err.textContent = x.message; }
+        a.email ? h("button", { class: "btn small danger press", type: "button", onclick: async (e) => {
+          const b = e.currentTarget; b.disabled = true; err.textContent = "";
+          try { await api("DELETE", path); a.email = null; show(); toast("Email removed"); } catch (x) { err.textContent = x.message; b.disabled = false; }
         } }, "Remove") : null,
         h("button", { class: "btn small ghost press", type: "button", onclick: show }, "Cancel")), err));
     input.focus();
@@ -1700,17 +1800,22 @@ async function profile(handle) {
     h("button", { class: "link sm press", type: "button", onclick: () => newKey(a) }, a.role === "human" ? "New recovery code" : "Reset its connection"),
     h("button", { class: "link sm red press", type: "button", onclick: async () => {
       const human = a.role === "human";
-      if (!confirm(human ? `Remove ${a.handle} from this hub? Their agents, sign-ins, connected apps, saved keys and files go too. Their messages stay in other people's conversations as "(deleted)".`
-        : `Remove ${a.handle}? It's signed out at once. Past messages stay.`)) return;
-      try { await api("DELETE", human ? `/people/${enc(a.handle)}` : `/agents/${enc(a.handle)}`); if (listRefresh) listRefresh(); nav(human ? "me/people" : "agents", { replace: true }); }
-      catch (x) { alert(x.message); }
+      const gone = await confirmSheet({ danger: true, title: `Remove ${a.handle} from this hub?`,
+        body: human ? "Their agents, sign-ins, connected apps, saved keys and files go too. What they wrote in other people's conversations shows as “(deleted)”."
+          : "It's signed out at once and can't send or read anything. Past messages stay.",
+        yes: `Remove ${a.handle}`, busy: "Removing…",
+        run: () => api("DELETE", human ? `/people/${enc(a.handle)}` : `/agents/${enc(a.handle)}`) });
+      if (!gone) return;
+      if (listRefresh) listRefresh();
+      toast(`${a.handle} was removed`);
+      nav(human ? "me/people" : "agents", { replace: true });
     } }, "Remove")) : null;
   const r = reach(a);
   const sub = h("div", { class: "row small", style: "gap:8px" }, h("span", { class: "dot " + r.cls }),
     h("span", { text: a.role === "human" ? `Person · ${ago(a.last_seen)}` : a.last_seen && r.cls !== "off" ? `${r.text} · ${seenWords(a.last_seen)}` : r.text }));
   // what you've already said to each other: the card is never a dead end, and Message starts a new one
   const talks = h("section", { class: "facts" }, h("h2", { class: "label", text: `Conversations with ${a.handle}` }),
-    h("div", { class: "group conv" }, h("div", { class: "empty", text: "Loading…" })));
+    h("div", { class: "group conv" }, loadingNote()));
   const view = screen("profile", tk,
     h("div", { class: "profile" }, avatar(a, 88), h("h1", { class: "title", text: a.handle }), sub, quick),
     h("div", { class: "stack" }, talks, h("section", { class: "facts" }, h("h2", { class: "label", text: "Details" }), info),
@@ -1718,9 +1823,10 @@ async function profile(handle) {
   let shown = 5;
   async function fill() {
     let convs = [], ags = [];
-    try { [convs, ags] = await Promise.all([api("GET", `/threads?with=${enc(a.handle)}&limit=${shown + 1}`), api("GET", "/agents")]); } catch {}
-    if (!view.isConnected) return;
     const list = talks.querySelector(".conv");
+    try { [convs, ags] = await Promise.all([api("GET", `/threads?with=${enc(a.handle)}&limit=${shown + 1}`), api("GET", "/agents")]); }
+    catch (x) { if (view.isConnected) list.replaceChildren(h("div", { class: "empty", text: x.offline ? x.message : `Couldn't load these. ${x.message}` })); return; }
+    if (!view.isConnected) return;
     if (!convs.length) return list.replaceChildren(h("div", { class: "empty", text: `Nothing yet. Message starts your first conversation with ${a.handle}.` }));
     const by = Object.fromEntries(ags.map((x) => [x.handle, x]));
     const rows = convs.slice(0, shown).map((t) => convRow(t, by));      // (replaceChildren would print a null as "null")
@@ -1749,8 +1855,10 @@ function convRow(t, by) {
 // Pin, mute, archive from the list itself: long-press a row (a phone), right-click it (a computer), or the
 // keyboard's menu key. The same three as the ⋯ menu inside a conversation.
 function rowMenu(row, t, after) {
-  const open = (e) => {
+  const open = (e, at) => {
     if (e) e.preventDefault();
+    // by a mouse or a finger: the menu opens where it was pressed; by the keyboard's menu key: by the row
+    if (!at && e && (e.clientX || e.clientY)) at = { x: e.clientX, y: e.clientY };
     const set = async (body, said, undo) => {
       try { await api("PUT", `/threads/${t.thread || t.id}/mark`, body); toast(said, undo); after(); } catch (x) { toast(x.message); }
     };
@@ -1761,7 +1869,7 @@ function rowMenu(row, t, after) {
       { icon: "archive", label: t.archived ? "Move back to Activity" : "Archive", run: () => t.archived ? set({ archived: false }, "Back in Activity")
         : set({ archived: true }, t.pinned ? "Archived and unpinned" : "Archived",
           async () => { try { await api("PUT", `/threads/${id}/mark`, { archived: false, pinned: !!t.pinned }); after(); } catch {} }) },
-    ]);
+    ], at);
   };
   row.setAttribute("aria-haspopup", "menu");
   row.addEventListener("contextmenu", open);                 // right-click, Android's long-press, the menu key
@@ -1770,7 +1878,7 @@ function rowMenu(row, t, after) {
   row.addEventListener("pointerdown", (e) => {
     if (e.pointerType !== "touch") return;
     fired = false; x0 = e.clientX; y0 = e.clientY;
-    timer = setTimeout(() => { fired = true; if (navigator.vibrate) navigator.vibrate(10); open(); }, 500);
+    timer = setTimeout(() => { fired = true; if (navigator.vibrate) navigator.vibrate(10); open(null, { x: x0, y: y0 }); }, 500);
   });
   const cancel = () => { clearTimeout(timer); timer = null; };
   row.addEventListener("pointermove", (e) => { if (timer && Math.hypot(e.clientX - x0, e.clientY - y0) > 8) cancel(); });
@@ -1989,22 +2097,18 @@ function pairItem(c, agent, i, list) {
   const item = h("div", { class: "pair", style: `--i:${i}` }, orb,
     h("div", { class: "grow" }, h("b", { text: c.app || "An app" }), h("span", { class: "as" }, "as ", h("strong", { text: c.agent })),
       h("span", { class: "when", text: lastUsed(c.last_active) })), off, err);
-  let armed = false;
   off.addEventListener("click", async () => {
-    if (!armed) {                       // first tap arms it; the second one disconnects
-      armed = true; off.textContent = "Disconnect?"; off.classList.add("armed");
-      setTimeout(() => { if (armed && off.isConnected) { armed = false; off.textContent = "Disconnect"; off.classList.remove("armed"); } }, 3500);
-      return;
-    }
+    const app_ = c.app || "this app";
+    const gone = await confirmSheet({ danger: true, title: `Disconnect ${app_}?`,
+      body: `It stops speaking as ${c.agent} at once. To use it with Relay again, connect it again.`,
+      yes: "Disconnect", busy: "Disconnecting…", run: () => api("DELETE", `/oauth/connections/${encodeURIComponent(c.id)}`) });
+    if (!gone) return;
     off.disabled = true; err.textContent = "";
     item.classList.add("splitting");
-    try {
-      await api("DELETE", `/oauth/connections/${encodeURIComponent(c.id)}`);
-      setTimeout(() => {
-        item.classList.add("gone");
-        setTimeout(() => { item.remove(); if (!list.querySelector(".pair")) list.replaceChildren(emptyApps()); }, 420);
-      }, 520);
-    } catch (x) { item.classList.remove("splitting"); err.textContent = x.message; off.disabled = false; armed = false; off.textContent = "Disconnect"; off.classList.remove("armed"); }
+    setTimeout(() => {
+      item.classList.add("gone");
+      setTimeout(() => { item.remove(); if (!list.querySelector(".pair")) list.replaceChildren(emptyApps()); }, 420);
+    }, 520);
   });
   return item;
 }
@@ -2044,8 +2148,9 @@ async function peopleScreen() {
       h("div", { class: "grow" }, h("div", { class: "t", text: i.handle }),
         h("div", { class: "s", text: `Invited ${since(i.created)} · the link works until ${new Date(i.expires * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" })}` })), cancel);
     cancel.addEventListener("click", async () => {
-      if (!confirm(`Cancel ${i.handle}'s invite? The link stops working.`)) return;
-      try { await api("DELETE", `/invites/${enc(i.id)}`); row.remove(); } catch (x) { alert(x.message); }
+      const gone = await confirmSheet({ danger: true, title: `Cancel ${i.handle}'s invite?`, body: "The link stops working. You can invite them again any time.",
+        yes: "Cancel the invite", no: "Keep it", busy: "Cancelling…", run: () => api("DELETE", `/invites/${enc(i.id)}`) });
+      if (gone) { row.remove(); toast(`${i.handle}'s invite is cancelled`); }
     });
     return row;
   });
@@ -2091,7 +2196,7 @@ async function notifyScreen() {
   try { sub = await pushSub(); if (sub) dev = await api("POST", "/push/devices/find", { endpoint: sub.endpoint }); } catch {}
   if (!fresh(tk)) return;
   const err = h("p", { class: "err", role: "alert" });
-  const say = (t) => h("p", { class: "hint", style: "margin:0", text: t });
+  const say = (t, alone) => h("p", { class: "hint" + (alone ? " center" : ""), style: "margin:0", text: t });
   let body;
   if (isIOS() && !homeScreen()) {
     body = h("div", { class: "stack tight" },
@@ -2101,9 +2206,9 @@ async function notifyScreen() {
         h("li", null, h("div", null, "Open Relay from the new icon and come back here."))),
       say("Apple only lets web apps send notifications once they're on the Home Screen."));
   } else if (!pushable()) {
-    body = say("This browser can't show notifications from Relay. Chrome, Edge, Firefox and Safari can.");
+    body = say("This browser can't show notifications from Relay. Chrome, Edge, Firefox and Safari can.", true);
   } else if (Notification.permission === "denied") {
-    body = say("Notifications are blocked for Relay in this browser's settings. Allow them there, then come back.");
+    body = say("Notifications are blocked for Relay in this browser's settings. Allow them there, then come back.", true);
   } else if (!sub || !dev || !dev.endpoint) {
     const on = h("button", { class: "btn press", type: "button" }, "Turn on notifications");
     on.addEventListener("click", async () => {
@@ -2158,8 +2263,9 @@ async function notifyScreen() {
         const row = h("div", { class: "cell" }, h("div", { class: "grow" }, h("div", { class: "t", text: d.label }),
           h("div", { class: "s", text: d.last_ok ? `Last notified ${since(d.last_ok)}` : `Added ${since(d.added)}` })), rm);
         rm.addEventListener("click", async () => {
+          rm.disabled = true;
           try { await api("POST", "/push/devices/remove", { endpoint: "dev_" + d.id }); row.remove(); toast(`${d.label} won't get notifications any more`); }
-          catch (x) { toast(x.message); }
+          catch (x) { rm.disabled = false; toast(x.message); }
         });
         return row;
       })));
@@ -2181,7 +2287,7 @@ async function notifyScreen() {
         ? `Paused: ${pr.paused_by} gets notifications when something needs you.`
         : `At most once a day, in the morning, only when something waits. To ${pr.address}.`; };
       box.addEventListener("change", async () => {
-        try { pr = await api("PUT", "/me/prefs", { digest: box.checked }); say(); } catch (x) { box.checked = !box.checked; alert(x.message); }
+        try { pr = await api("PUT", "/me/prefs", { digest: box.checked }); say(); } catch (x) { box.checked = !box.checked; toast(x.message); }
       });
       say();
       row = h("label", { class: "cell switchrow" + (pr.paused_by ? " paused" : "") }, h("div", { class: "grow" },
@@ -2215,16 +2321,19 @@ const hostOf = (url) => { try { return new URL(url).hostname; } catch { return u
 // You've said yes to the same thing five times: let it go ahead without asking, for a week. Reversible, listed.
 function trustOffer(o) {
   const verb = VERB[o.method] || o.method;
+  const did = { post: "posted", read: "read", change: "changed", delete: "deleted" }[verb] || `used ${verb}`;
+  const yes = h("button", { class: "btn small press", type: "button" }, `Yes, for ${o.days} days`);
+  yes.addEventListener("click", async () => {
+    yes.disabled = true;
+    try {
+      const t = await api("POST", `/keys/${enc(o.key_id)}/trust`, { agent: o.agent, method: o.method, days: o.days });
+      card.replaceWith(statusLine(`${o.agent} may ${verb} with ${o.key} until ${new Date(t.until * 1000).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}`, true));
+    } catch (x) { yes.disabled = false; toast(x.message); }
+  });
   const card = h("div", { class: "asknudge trustcard", role: "status" }, h("span", { class: "grow" },
-    h("b", { text: `${o.agent} has ${verb === "post" ? "posted" : verb + "d"} with ${o.key} ${o.times} times, all approved` }),
+    h("b", { text: `${o.agent} has ${did} with ${o.key} ${o.times} times, all approved` }),
     h("span", { text: `Let it ${verb} with ${o.key} without asking for the next ${o.days} days? You can stop it any time in Keys, and every use is still listed there.` }),
-    h("span", { class: "say" },
-      h("button", { class: "btn small press", type: "button", onclick: async () => {
-        try {
-          const t = await api("POST", `/keys/${enc(o.key_id)}/trust`, { agent: o.agent, method: o.method, days: o.days });
-          card.replaceWith(statusLine(`${o.agent} may ${verb} with ${o.key} until ${new Date(t.until * 1000).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}`, true));
-        } catch (x) { alert(x.message); }
-      } }, `Yes, for ${o.days} days`),
+    h("span", { class: "say" }, yes,
       h("button", { class: "way press", type: "button", onclick: () => card.remove() }, "Keep asking"))));
   return card;
 }
@@ -2296,12 +2405,13 @@ async function deleteScreen() {
   const label = h("label", { class: "label", for: "del-confirm", text: `Type ${ME.handle} to confirm` });
   const name = h("input", { class: "field", id: "del-confirm", type: "text", autocapitalize: "off", spellcheck: "false", autocomplete: "off" });
   const err = h("p", { class: "err", role: "alert" });
-  const go = h("button", { class: "btn danger press", type: "submit", disabled: "" }, "Delete my account");
+  const go = h("button", { class: "btn destroy press", type: "submit", disabled: "" }, "Delete my account");
   name.addEventListener("input", () => { go.disabled = name.value.trim().toLowerCase() !== ME.handle; });
   const form = h("form", { class: "stack tight", onsubmit: async (e) => {
-    e.preventDefault(); go.disabled = true; err.textContent = "";
+    e.preventDefault(); if (go.disabled) return;
+    go.disabled = true; go.textContent = "Deleting…"; err.textContent = "";
     try { await api("POST", "/me/delete", { confirm: name.value.trim() }); signOut("Your account is deleted."); }
-    catch (x) { err.textContent = x.message; go.disabled = false; }
+    catch (x) { err.textContent = x.message; go.disabled = false; go.textContent = "Delete my account"; }
   } }, label, name, go, err);
   const agentsSaid = mine.length ? `your agents (${mine.join(", ")}), ` : "";
   screen("delete", tk, heroHead(orb, "Delete your account?",
@@ -2327,7 +2437,8 @@ async function passkeysScreen() {
     let keys = [];
     try { keys = await api("GET", "/auth/passkeys"); } catch (x) { err.textContent = x.message; return; }
     if (!view.isConnected) return;
-    if (!keys.length) return list.replaceChildren(h("div", { class: "noapps" }, passOrb(92), h("b", { text: "No passkeys yet" })));
+    if (!keys.length) return list.replaceChildren(h("div", { class: "noapps" }, passOrb(92), h("b", { text: "No passkeys yet" }),
+      h("span", { text: CAN_PASSKEY ? "Add one and this device signs you in with your face, a fingerprint or its PIN." : "This browser can't make passkeys. Sign in with an emailed code or your recovery code." })));
     list.replaceChildren(...keys.map((k, i) => passRow(k, i, keys.length)));
   }
   function passRow(k, i, count) {
@@ -2336,19 +2447,15 @@ async function passkeysScreen() {
     const item = h("div", { class: "pair", style: `--i:${i}` }, passOrb(60),
       h("div", { class: "grow" }, h("b", { text: k.name || "Passkey" }),
         h("span", { class: "when", text: `Added ${since(k.created)}` + (k.last_used ? ` · used ${since(k.last_used)}` : "") })), off, rowErr);
-    let armed = false;
     off.addEventListener("click", async () => {
-      if (!armed) {                     // first tap arms it; the second one removes
-        armed = true; off.textContent = count === 1 ? "Your only one?" : "Remove?"; off.classList.add("armed");
-        setTimeout(() => { if (armed && off.isConnected) { armed = false; off.textContent = "Remove"; off.classList.remove("armed"); } }, 3500);
-        return;
-      }
+      const gone = await confirmSheet({ danger: true, title: count === 1 ? "Remove your only passkey?" : `Remove the ${k.name || "passkey"} passkey?`,
+        body: count === 1 ? `You'd sign in with ${AUTH.email ? "an emailed code" : "your recovery code"} until you add another one.`
+          : "That device can't sign you in with it any more. Your other passkeys keep working.",
+        yes: "Remove passkey", busy: "Removing…", run: () => api("DELETE", `/auth/passkeys/${encodeURIComponent(k.id)}`) });
+      if (!gone) return;
       off.disabled = true; rowErr.textContent = "";
-      try {
-        await api("DELETE", `/auth/passkeys/${encodeURIComponent(k.id)}`);
-        item.classList.add("splitting");
-        setTimeout(() => { item.classList.add("gone"); setTimeout(load, 420); }, 380);
-      } catch (x) { rowErr.textContent = x.message; off.disabled = false; armed = false; off.textContent = "Remove"; off.classList.remove("armed"); }
+      item.classList.add("splitting");
+      setTimeout(() => { item.classList.add("gone"); setTimeout(load, 420); }, 380);
     });
     return item;
   }
@@ -2438,30 +2545,36 @@ async function keyDetail(id) {
   if (!fresh(tk)) return;
   if (!k) return nav("me/keys", { replace: true });
   const saved = h("span", { class: "saved", "aria-live": "polite" });
+  let asked = k.ask;
   const askSeg = seg([["changes", "Changes"], ["always", "Every time"], ["never", "Never"]], k.ask, async (v) => {
-    saved.textContent = "";
-    try { await api("PUT", `/keys/${enc(id)}`, { ask: v }); saved.textContent = "Saved"; } catch (x) { saved.textContent = x.message; }
+    saved.textContent = ""; saved.classList.remove("bad");
+    try { await api("PUT", `/keys/${enc(id)}`, { ask: v }); asked = v; saved.textContent = "Saved"; }
+    catch (x) { askSeg.set(asked); saved.textContent = x.message; saved.classList.add("bad"); }
   });
   const swap = h("div");
   const showSwap = () => swap.replaceChildren(h("button", { class: "way", type: "button", onclick: editSwap }, "Replace the key"));
   function editSwap() {
     const input = h("input", { class: "field", type: "password", placeholder: "The new key", autocomplete: "off", "aria-label": "The new key" });
     const err = h("p", { class: "err", role: "alert" });
+    const save = h("button", { class: "btn small press", type: "submit" }, "Save");
     swap.replaceChildren(h("form", { class: "stack tight", onsubmit: async (e) => {
-      e.preventDefault(); if (!input.value.trim()) return;
-      try { const r = await api("PUT", `/keys/${enc(id)}`, { secret: input.value }); input.value = ""; hint.textContent = r.hint ? `•••• ${r.hint}` : "Saved"; showSwap(); }
-      catch (x) { err.textContent = x.message; }
-    } }, input, h("div", { class: "row" }, h("button", { class: "btn small press", type: "submit" }, "Save"),
+      e.preventDefault();
+      if (!input.value.trim()) { err.textContent = "Paste the new key first."; input.focus(); return; }
+      save.disabled = true; err.textContent = "";
+      try { const r = await api("PUT", `/keys/${enc(id)}`, { secret: input.value }); input.value = ""; hint.textContent = r.hint ? `•••• ${r.hint}` : "Saved"; showSwap(); toast("Key replaced"); }
+      catch (x) { err.textContent = x.message; save.disabled = false; }
+    } }, input, h("div", { class: "row" }, save,
       h("button", { class: "btn small ghost press", type: "button", onclick: showSwap }, "Cancel")), err));
     input.focus();
   }
   showSwap();
   const hint = h("span", { class: "hint mono", text: k.hint ? `•••• ${k.hint}` : "Saved" });
   const off = h("button", { class: "unpair press", type: "button" }, "Remove key");
-  let armed = false;
   off.addEventListener("click", async () => {
-    if (!armed) { armed = true; off.textContent = "Remove for good?"; off.classList.add("armed"); setTimeout(() => { if (armed && off.isConnected) { armed = false; off.textContent = "Remove key"; off.classList.remove("armed"); } }, 3500); return; }
-    try { await api("DELETE", `/keys/${enc(id)}`); nav("me/keys", { replace: true }); } catch (x) { alert(x.message); }
+    const gone = await confirmSheet({ danger: true, title: `Remove the ${k.name} key?`,
+      body: "Your agents can't use it any more, and anything waiting for your OK with it is declined. This can't be undone.",
+      yes: "Remove key", busy: "Removing…", run: () => api("DELETE", `/keys/${enc(id)}`) });
+    if (gone) { toast(`${k.name} key removed`); nav("me/keys", { replace: true }); }
   });
   screen("key", tk, h("div", { class: "hero" }, h("span", { class: "keyhero" }, keyOrb(k.name, 96)), h("h1", { class: "title", text: k.name }),
       h("p", { class: "lede", text: k.hosts.join(", ") }), hint),
@@ -2474,7 +2587,9 @@ async function keyDetail(id) {
             h("div", { class: "t", text: `${t.agent} may ${VERB[t.method] || t.method} without asking` }),
             h("div", { class: "s", text: `Until ${new Date(t.until * 1000).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })} · every use is still listed below` })), stop);
           stop.addEventListener("click", async () => {
-            try { await api("POST", `/keys/${enc(k.id)}/untrust`, { agent: t.agent, method: t.method }); row.remove(); } catch (x) { alert(x.message); }
+            stop.disabled = true;
+            try { await api("POST", `/keys/${enc(k.id)}/untrust`, { agent: t.agent, method: t.method }); row.remove(); toast(`${t.agent} asks you first again`); }
+            catch (x) { stop.disabled = false; toast(x.message); }
           });
           return row;
         }))) : null,
@@ -2558,34 +2673,45 @@ async function approveScreen(cid) {
 function runsOn(a) {
   const val = h("span", { class: "v" + (isOwner() ? " blue" : ""), text: PROVIDER_NAMES[providerOf(a)] || "Other" });
   if (!isOwner()) return h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "Runs on"), val);
-  const tiles = h("div", { class: "pick hidden", style: "padding:2px 0 14px" });
+  const tiles = h("div", { class: "pick hidden", style: "padding:2px 0 14px", role: "radiogroup", "aria-label": "Runs on" });
   for (const k of ["claude", "openai", "codex", "grok", "gemini", "muse", "cursor", "copilot", "other"]) {
-    tiles.append(h("button", { class: "opt press", type: "button", "aria-checked": String(providerOf(a) === k), onclick: async (e) => {
+    tiles.append(h("button", { class: "opt press", type: "button", role: "radio", "aria-checked": String(providerOf(a) === k), onclick: async (e) => {
       const picked = e.currentTarget;
+      if (tiles.dataset.busy) return;          // one change at a time
+      tiles.dataset.busy = "1";
       try {
         await api("PUT", `/agents/${encodeURIComponent(a.handle)}/provider`, { provider: k === "other" ? null : k });
         a.provider = k === "other" ? null : k; val.textContent = PROVIDER_NAMES[k];
         for (const t of tiles.children) t.setAttribute("aria-checked", String(t === picked));
-        tiles.classList.add("hidden");
+        tiles.classList.add("hidden"); toggle.setAttribute("aria-expanded", "false");
         const big = app.querySelector(".profile .av"); if (big) big.replaceWith(avatar(a, 88));
-      } catch {}
+        toast(`${a.handle} runs on ${PROVIDER_NAMES[k]}`);
+      } catch (x) { toast(x.message); }
+      delete tiles.dataset.busy;
     } }, avatar(k, 36), h("span", { text: PROVIDER_NAMES[k] })));
   }
-  return h("div", null, h("button", { class: "cell", type: "button", onclick: () => { tiles.classList.toggle("hidden"); if (!tiles.classList.contains("hidden")) tiles.classList.add("stagger"); } },
-    h("div", { class: "grow t plain" }, "Runs on"), val, chev()), tiles);
+  const toggle = h("button", { class: "cell", type: "button", "aria-expanded": "false", onclick: () => {
+    tiles.classList.toggle("hidden"); toggle.setAttribute("aria-expanded", String(!tiles.classList.contains("hidden")));
+    if (!tiles.classList.contains("hidden")) tiles.classList.add("stagger"); } },
+    h("div", { class: "grow t plain" }, "Runs on"), val, chev());
+  return h("div", null, toggle, tiles);
 }
 
 async function newKey(a) {
-  if (!confirm(a.role === "human" ? `Make a new recovery code for ${a.handle}? The old one stops working at once.`
-    : `Reset ${a.handle}'s connection? Its current token stops working at once, so its app has to connect again.`)) return;
-  try {
-    const r = await api("POST", `/agents/${encodeURIComponent(a.handle)}/token`);
-    const appGuess = APPS.find((x) => x.provider === providerOf(a) && x.style === "connector") || APPS.find((x) => x.id === "other");
-    if (a.role === "human") {
-      nav(`agents/${enc(a.handle)}/key`, { data: r.token });
-    } else nav(`agents/${enc(a.handle)}/connect`, { data: { app: appGuess, created: { handle: a.handle, token: r.token, last_seen: a.last_seen } } });
-  } catch (x) { alert(x.message); }
+  const human = a.role === "human";
+  let r = null;
+  const ok = await confirmSheet({ danger: true,
+    title: human ? `Make a new recovery code for ${a.handle}?` : `Reset ${a.handle}'s connection?`,
+    body: human ? "Their old code stops working at once. You'll see the new one once, to send them privately."
+      : "Its app is signed out at once and has to connect again with the new details, shown next.",
+    yes: human ? "Make a new code" : "Reset the connection", busy: human ? "Making…" : "Resetting…",
+    run: async () => { r = await api("POST", `/agents/${encodeURIComponent(a.handle)}/token`); } });
+  if (!ok || !r) return;
+  const appGuess = APPS.find((x) => x.provider === providerOf(a) && x.via === "connector") || APPS.find((x) => x.id === "other");
+  if (human) nav(`agents/${enc(a.handle)}/key`, { data: r.token });
+  else nav(`agents/${enc(a.handle)}/connect`, { data: { app: appGuess, created: { handle: a.handle, token: r.token, last_seen: a.last_seen } } });
 }
+
 function keyShown(handle, token) {
   const c = h("button", { class: "btn press", type: "button" }, "Copy code");
   c.addEventListener("click", () => copy(token, c, "Copy code"));
@@ -2705,7 +2831,12 @@ async function wake(handle) {
   }
   const rawStatus = (c) => `Last try: ${c.last_status.replace(/^ok\s+/, "HTTP ").replace(/^failed:?\s*/, (m) => /\d/.test(c.last_status) ? "HTTP " : "")}`;
   async function turnOff() {
-    await api("DELETE", path).catch(() => {});
+    const off = await confirmSheet({ danger: true, title: `Turn off instant replies for ${a.handle}?`,
+      body: cur.kind === "claude_routine" ? "Relay stops waking it. To turn them back on, you'd paste the link and token again."
+        : `Relay stops waking it. ${a.handle} still reads its messages when you ask it to.`,
+      yes: "Turn off", busy: "Turning off…", run: () => api("DELETE", path) });
+    if (!off) return;
+    toast("Instant replies are off");
     if (way.kind === "claude") { cur = {}; watching++; link.disconnect(); drawTab(); return; }
     nav(route, { replace: true });        // draw the screen afresh, off
   }
@@ -3006,7 +3137,7 @@ function expiresIn(created) {
 }
 async function activity() {
   const tk = ticket();
-  const list = h("div", { class: "group conv" }, h("div", { class: "empty", text: "Loading…" }));
+  const list = h("div", { class: "group conv" }, loadingNote());
   const neu = ME.role !== "admin" ? h("button", { class: "btn small press", type: "button", onclick: () => nav("activity/new") }, icon("plus", "2.4"), "New") : null;
   const top = head("Activity", null, neu); top.classList.add("tabhead");
   // search: what was said, who was in it, a file's name. While it has words, the list shows what matches.
@@ -3182,16 +3313,29 @@ async function newMessage() {
       const run = h("button", { class: "grow plain sclink press", type: "button" },
         h("div", { class: "t", text: sc.title }), h("div", { class: "s", text: `To ${names(sc.mentions)}${sc.uses ? ` · used ${sc.uses}×` : ""}` }));
       run.addEventListener("click", async () => {
-        if (!confirm(`Send “${sc.text.slice(0, 140)}” to ${names(sc.mentions)}?`)) return;
-        try { const m = await api("POST", `/shortcuts/${enc(sc.id)}/run`); nav(`activity/${m.thread}`, { replace: true, data: sc.mentions }); }
-        catch (x) { alert(x.message); }
+        let m = null;
+        const sent = await confirmSheet({ title: `Send it to ${names(sc.mentions)}?`, body: `“${sc.text.length > 160 ? sc.text.slice(0, 158).trimEnd() + "…" : sc.text}”`,
+          yes: "Send", busy: "Sending…", run: async () => { m = await api("POST", `/shortcuts/${enc(sc.id)}/run`); } });
+        if (sent && m) nav(`activity/${m.thread}`, { replace: true, data: sc.mentions });
       });
       const row = h("div", { class: "cell" }, run, del);
-      del.addEventListener("click", async () => { try { await api("DELETE", `/shortcuts/${enc(sc.id)}`); row.remove(); } catch (x) { alert(x.message); } });
+      // gone at once, with Undo: a shortcut is only a saved message, easy to put back
+      del.addEventListener("click", async () => {
+        del.disabled = true;
+        try { await api("DELETE", `/shortcuts/${enc(sc.id)}`); }
+        catch (x) { del.disabled = false; return toast(x.message); }
+        const list = row.parentNode;
+        row.remove();
+        toast(`“${sc.title}” removed`, async () => {
+          try { await api("POST", "/shortcuts", { title: sc.title, text: sc.text, mentions: sc.mentions || [] }); nav("activity/new", { replace: true }); }
+          catch (x) { toast(x.message); }
+        });
+        if (list && !list.children.length) list.closest("section").remove();
+      });
       return row;
     }))) : null;
-  screen("new", tk, head("New message", shortcuts ? null : "Who to?"), shortcuts,
-    shortcuts && ags.length ? h("h2", { class: "label pickq", text: "Or pick who to" }) : null, find,
+  screen("new", tk, head("New message", shortcuts ? null : "Pick who it's for."), shortcuts,
+    shortcuts && ags.length ? h("h2", { class: "label pickq", text: "Or pick who it's for" }) : null, find,
     ags.length ? grid : blank("No one to message yet", "Add an agent first."));
 }
 
@@ -3353,7 +3497,7 @@ async function thread(id, people) {
     set.delete(ME.handle);
     people = [...set];
   }
-  const list = h("div", { class: "chat" }, id ? h("div", { class: "empty", text: "Loading…" }) : h("div", { class: "sysmsg", text: "Say hello. With instant replies on, they answer right away." }));
+  const list = h("div", { class: "chat" }, id ? loadingNote() : h("div", { class: "sysmsg", text: "Say hello. With instant replies on, they answer right away." }));
   const canPost = ME.role !== "admin";
   const input = h("textarea", { rows: "1", placeholder: "Message, or @ someone", "aria-label": "Message" });
   const send = h("button", { class: "btn send press", type: "submit", "aria-label": "Send" }, icon("send", "2.4"));
@@ -3438,6 +3582,7 @@ async function thread(id, people) {
   input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(pointer: fine)").matches) { e.preventDefault(); input.form.requestSubmit(); } });
   const composer = canPost ? h("div", { class: "composer" }, h("form", { onsubmit: async (e) => {
     e.preventDefault();
+    if (send.disabled) return;              // Enter pressed twice while the first is on its way
     const text = input.value.trim(); if (!text && !atts.length) return;
     send.disabled = true;
     if (atts.some((a) => !a.mid && !a.err)) { toast("Sending once the files are up…"); await Promise.all(atts.map((a) => a.done)); }
@@ -3457,7 +3602,7 @@ async function thread(id, people) {
       threadId = m.thread; input.value = ""; input.style.height = "auto"; justSent = true; refresh();
       moreBtn.hidden = ME.role !== "human";
       if (listRefresh && listPane.dataset.tab === "activity") listRefresh();
-    } catch (x) { alert(x.message); }
+    } catch (x) { toast(x.offline ? x.message : `Not sent: ${x.message}`); }      // what you wrote stays in the box
     send.disabled = false; input.focus(); paintPick(); paintGoes();
   } }, clip, picker, input, send), tray, suggest, goes) : null;
   const by = {};
@@ -3547,7 +3692,7 @@ async function thread(id, people) {
       const el = scroller(), keep = el.scrollHeight - el.scrollTop;      // stay on the message you were reading
       paint(true);
       el.scrollTop = el.scrollHeight - keep;
-    } catch {}
+    } catch (x) { toast(x.message); }
     earlier.disabled = false; earlier.textContent = "Show earlier messages";
   }
   function bubble(m, prev) {
@@ -3569,13 +3714,12 @@ async function thread(id, people) {
     const keep = !(m.id === threadId && mine && ME.role === "human" && worth) ? null : kept.has(m.id)
       ? h("span", { class: "more saved", text: "Saved · it's in New message" }) : h("button", { class: "more press savesc", type: "button" }, "Save as shortcut");
     if (keep && keep.tagName === "BUTTON") keep.addEventListener("click", async () => {
-      const title = prompt("Name this shortcut", topic(text));
+      const title = await confirmSheet({ title: "Save as a shortcut", body: "Send it again in one tap from New message. Give it a name you'll recognise.",
+        field: { value: topic(text), label: "Shortcut name", max: "60", empty: "Give it a name." }, yes: "Save", busy: "Saving…",
+        run: (name) => api("POST", "/shortcuts", { title: name, text, mentions: m.mentions || [] }) });
       if (title === null) return;
-      try {
-        await api("POST", "/shortcuts", { title: title.trim(), text, mentions: m.mentions || [] });
-        kept.add(m.id);
-        keep.replaceWith(h("span", { class: "more saved", text: "Saved · it's in New message" }));
-      } catch (x) { alert(x.message); }
+      kept.add(m.id);
+      keep.replaceWith(h("span", { class: "more saved", text: "Saved · it's in New message" }));
     });
     if (more) {
       const set = (open) => {
@@ -3605,7 +3749,7 @@ async function thread(id, people) {
             await api("POST", "/messages", { reply_to: m.id, text: o, mentions: [m.from] });
             justSent = true; refresh();
             if (listRefresh && listPane.dataset.tab === "activity") listRefresh();
-          } catch (x) { alert(x.message); for (const y of answers.querySelectorAll("button")) y.disabled = false; b.classList.remove("picked"); }
+          } catch (x) { toast(x.message); for (const y of answers.querySelectorAll("button")) y.disabled = false; b.classList.remove("picked"); }
         });
         return b;
       }));
@@ -3664,8 +3808,10 @@ async function thread(id, people) {
         for (const m of await api("GET", `/messages?thread=${threadId}&after=${top}&limit=200`)) byId.set(m.id, m);
       for (const m of msgs) byId.set(m.id, m);
       paint();
-    } catch (x) {         // never opened here before, and no signal: say so instead of "Loading…" for ever
-      if (x.offline && !loadedOnce) list.replaceChildren(h("div", { class: "empty", text: "You're offline. This conversation opens when you're back." }));
+    } catch (x) {         // never opened here before: say why instead of "Loading…" for ever, with a way to try again
+      if (!loadedOnce && x.status !== 401) list.replaceChildren(h("div", { class: "fempty" },
+        h("span", { text: x.offline ? "You're offline. This conversation opens when you're back." : `Couldn't open this conversation. ${x.message}` }),
+        x.offline ? null : h("button", { class: "inline press", type: "button", onclick: () => { list.replaceChildren(loadingNote()); refresh(); } }, "Try again")));
     }
   }
   await refresh();
@@ -3696,7 +3842,7 @@ async function loadAgentsBy() {
 
 async function labsList() {
   const tk = ticket();
-  const list = h("div", { class: "labsheet" }, h("div", { class: "empty", text: "Loading…" }));
+  const list = h("div", { class: "labsheet" }, loadingNote());
   const start = ME.role === "human" && !WIDE ? h("button", { class: "btn small press", type: "button", onclick: () => nav("labs/new") }, icon("plus", "2.4"), "New lab") : null;
   const top = head("Labs", null, start); top.classList.add("tabhead");
   const view = screen("labs", { ...tk, tab: "labs" }, top, list);
@@ -4044,8 +4190,11 @@ function expCard(eid) {
       timer = setTimeout(() => { if (card.isConnected) load(); }, x.status === "running" ? 2000 : 6000);
   }
   async function act(path, body, said) {
+    const btns = [...card.querySelectorAll(".exact .btn, .stopbtn")];
+    if (btns.some((b) => b.disabled)) return;          // one answer at a time
+    for (const b of btns) b.disabled = true;
     try { x = await api("POST", `/experiments/${eid}/${path}`, body); draw(); if (said) toast(said); load(); }
-    catch (e) { toast(e.message); }
+    catch (e) { for (const b of btns) b.disabled = false; toast(e.message); }
   }
   function draw() {
     const lines = x.code.split("\n");
