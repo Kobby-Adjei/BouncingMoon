@@ -718,8 +718,12 @@ class Hosted:
             with hub.store.ro() as c:                  # every task's spending so far, this one's included, against today's limit
                 limit = hub.labs.row(c, lab["id"])["budget"]
                 total = self.spent(c, lab["id"])
+                nights = getattr(hub, "nights", None)
+                night_left = nights.budget_left(c, lab["id"]) if nights else None
             if total >= limit:
                 return self._stuck(n, f"Stopped: the lab reached its spending limit (${limit:.2f}).")
+            if night_left is not None and night_left <= 0:
+                return self._stuck(n, "Stopped: tonight's overnight run reached its AI budget.")
             if turn.stop == "paused":                  # a long web search paused on Anthropic's side: carry on
                 self._set(n, doing="Searching the web")
                 continue

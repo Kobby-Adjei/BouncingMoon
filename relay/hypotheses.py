@@ -69,14 +69,25 @@ class DecideIn(BaseModel):
 WORDS_SKIP = set("a an the of on in at to for with and or is are be by from that this it its as than more less".split())
 
 
+def _stem(w: str) -> str:
+    return re.sub(r"(ings|ing|ed|es|s)$", "", w) if len(w) > 4 else w
+
+
 def similar(a: str, b: str) -> bool:
-    """Two hypotheses say much the same thing: most of their words in common, or nearly the same sentence."""
+    """Two hypotheses say much the same thing, in the same order: most of their words (in simple forms) in common and
+    nearly the same sentence. The same words in another order ("A beats B" against "B beats A") is a different claim.
+    A rewording with other words (synonyms) isn't caught here: the proposer is handed every dead end to avoid that."""
     import difflib
-    wa = {w for w in re.findall(r"[a-z0-9]+", a.lower()) if w not in WORDS_SKIP}
-    wb = {w for w in re.findall(r"[a-z0-9]+", b.lower()) if w not in WORDS_SKIP}
-    if wa and wb and len(wa & wb) / len(wa | wb) >= 0.75:
-        return True
-    return difflib.SequenceMatcher(None, " ".join(sorted(wa)), " ".join(sorted(wb))).ratio() >= 0.88
+    sa = [_stem(w) for w in re.findall(r"[a-z0-9]+", a.lower()) if w not in WORDS_SKIP]
+    sb = [_stem(w) for w in re.findall(r"[a-z0-9]+", b.lower()) if w not in WORDS_SKIP]
+    if not sa or not sb:
+        return False
+    if sorted(sa) == sorted(sb) and sa != sb:
+        return False                              # the same words, rearranged: likely the opposite claim
+    wa, wb = set(sa), set(sb)
+    overlap = len(wa & wb) / len(wa | wb)
+    ordered = difflib.SequenceMatcher(None, sa, sb).ratio()
+    return overlap >= 0.75 and ordered >= 0.75 or ordered >= 0.9
 
 
 def parse_metrics(text: str) -> list:

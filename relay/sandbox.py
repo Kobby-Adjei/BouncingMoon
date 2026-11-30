@@ -264,6 +264,12 @@ class Cloud:
         with hub.store.ro() as c:
             left = TASK_SECONDS - self.used(c, task)
             lab_left = self.lab_left(c, lab)
+            nights = getattr(hub, "nights", None)
+            night_left = nights.cloud_left(c, lab["id"]) if nights else None
+        if night_left is not None:                   # an overnight run's lease: its cloud minutes bound every call too
+            if night_left < 5:
+                raise SandboxError("Tonight's overnight run used its cloud minutes. Finish with what you have.")
+            lab_left = min(lab_left, night_left)
         if lab_left < 5:
             raise SandboxError(f"The lab used its {lab['cloud_limit']} minutes of cloud time. Its head can raise the limit.")
         left = min(left, lab_left)

@@ -5184,7 +5184,7 @@ async function nightSetup(labId) {
   catch (x) { return screen("night", tk, head("Can't open this lab", labTrouble(x))); }
   // the three limits everyone sets; the rest folded away with sensible defaults
   const now = new Date();
-  const endAt = (h_) => { const d = new Date(now); d.setHours(h_, 0, 0, 0); if (d <= now) d.setDate(d.getDate() + 1); return d.getTime() / 1000; };   // the next h:00
+  const endAt = (h_) => { const at = new Date(), d = new Date(at); d.setHours(h_, 0, 0, 0); if (d <= at) d.setDate(d.getDate() + 1); return d.getTime() / 1000; };   // the next h:00, as of pressing Start
   const until = h("select", { class: "field", id: "nt-until" }, ...[6, 7, 8, 9, 10].map((x) => h("option", { value: String(x), text: `${x}:00 AM` })));
   until.value = "8";
   const left = Math.max(0, (lab.budget || 0) - (lab.spent || 0));

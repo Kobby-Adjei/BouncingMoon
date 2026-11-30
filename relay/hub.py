@@ -3121,6 +3121,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                                      pusher=pusher, news_thread=news_thread), start=hosted_workers)
     app.state.nights = nights
     experiments.hub.on_proposed = nights.on_proposed     # a run that fits tonight's lease is approved without waking the head
+    hosted.hub.nights = cloud.hub.nights = nights        # every turn and every cloud call also stays inside tonight's limits
     campaigns_mod.mount(app, SimpleNamespace(auth=auth), nights)
     experiments.hub.on_cloud_run = cloud.run_experiment
     sandbox_mod.mount(app, SimpleNamespace(auth=auth, tasks=tasks), cloud)

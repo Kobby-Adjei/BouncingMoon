@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import threading
+import weakref
 import time
 import uuid
 from typing import Optional
@@ -33,12 +34,12 @@ CREATE TABLE IF NOT EXISTS campaigns(
   id TEXT PRIMARY KEY, lab TEXT NOT NULL, head TEXT NOT NULL, status TEXT NOT NULL, started REAL NOT NULL, ends REAL NOT NULL,
   budget REAL NOT NULL, cloud_min REAL NOT NULL, gpu_min REAL NOT NULL, run_min INTEGER NOT NULL, rounds INTEGER NOT NULL,
   per_round INTEGER NOT NULL, round INTEGER NOT NULL DEFAULT 0, round_started REAL, idle INTEGER NOT NULL DEFAULT 0,
-  proposing INTEGER, cloud0 REAL NOT NULL DEFAULT 0, stop_reason TEXT, finished REAL, report TEXT);
+  proposing INTEGER, cloud0 REAL NOT NULL DEFAULT 0, spent0 REAL NOT NULL DEFAULT 0, stop_reason TEXT, finished REAL, report TEXT);
 CREATE INDEX IF NOT EXISTS campaigns_by_lab ON campaigns(lab, status);
 CREATE TABLE IF NOT EXISTS campaign_hyps(campaign TEXT NOT NULL, hypothesis TEXT NOT NULL, round INTEGER NOT NULL,
   PRIMARY KEY(campaign, hypothesis));
 CREATE TABLE IF NOT EXISTS campaign_runs(campaign TEXT NOT NULL, experiment TEXT NOT NULL, gpu INTEGER NOT NULL, minutes INTEGER NOT NULL,
-  PRIMARY KEY(campaign, experiment));
+  cloud INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(campaign, experiment));
 """
 FINAL = ("survived", "falsified", "inconclusive")
 TICK = 20                         # seconds between looks at running nights
@@ -62,6 +63,19 @@ class CampaignIn(BaseModel):
     per_round: int = Field(default=4, ge=1, le=PER_ROUND_MAX)
 
 
+_LIVE: "weakref.WeakSet" = weakref.WeakSet()
+_LOOP_LOCK = threading.Lock()
+_LOOP_STARTED = False
+
+
+def _start_loop() -> None:
+    global _LOOP_STARTED
+    with _LOOP_LOCK:
+        if not _LOOP_STARTED:
+            _LOOP_STARTED = True
+            threading.Thread(target=Campaigns._loop, daemon=True, name="relay-nights").start()
+
+
 class Campaigns:
     def __init__(self, hub, start: bool = True):
         """hub: store, now, post, SYSTEM, labs, tasks, hypotheses, hosted, experiments, cloud, pusher, news_thread."""
@@ -71,16 +85,23 @@ class Campaigns:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
+            for t, col, kind in (("campaigns", "spent0", "REAL NOT NULL DEFAULT 0"), ("campaign_runs", "cloud", "INTEGER NOT NULL DEFAULT 0")):
+                if col not in {r["name"] for r in c.execute(f"PRAGMA table_info({t})")}:
+                    c.execute(f"ALTER TABLE {t} ADD COLUMN {col} {kind}")
         if start:
-            threading.Thread(target=self._loop, daemon=True, name="relay-nights").start()
+            _LIVE.add(self)
+            _start_loop()
 
-    def _loop(self) -> None:
+    @staticmethod
+    def _loop() -> None:
+        """One thread for the process ticks every hub, so hubs made and dropped (tests, reloads) never pile up threads."""
         while True:
             time.sleep(TICK)
-            try:
-                self.tick()
-            except Exception:
-                pass                              # a bad night never takes the loop down; the next tick tries again
+            for nights in list(_LIVE):
+                try:
+                    nights.tick()
+                except Exception:
+                    pass                          # a bad night never takes the loop down; the next tick tries again
 
     # ------------------------------------------------------------ reading
     def row(self, c, cid: str):
@@ -93,7 +114,26 @@ class Campaigns:
         return c.execute("SELECT * FROM campaigns WHERE lab=? AND status='running'", (lab_id,)).fetchone()
 
     def spent(self, c, k) -> float:
-        return c.execute("SELECT COALESCE(SUM(cost), 0) FROM lab_tasks WHERE lab=? AND created>=?", (k["lab"], k["started"])).fetchone()[0]
+        """AI spend since the night began: everything the lab spent minus what it had spent before, so a task that
+        started earlier and keeps working still counts."""
+        total = c.execute("SELECT COALESCE(SUM(cost), 0) FROM lab_tasks WHERE lab=?", (k["lab"],)).fetchone()[0]
+        return max(0.0, total - k["spent0"])
+
+    def budget_left(self, c, lab_id: str) -> Optional[float]:
+        """For an agent's every turn: dollars the running night still allows (None when no night runs)."""
+        k = self.running(c, lab_id)
+        return None if not k else k["budget"] - self.spent(c, k)
+
+    def cloud_left(self, c, lab_id: str) -> Optional[float]:
+        """For run_code: seconds of cloud time the running night still allows, reservations included."""
+        k = self.running(c, lab_id)
+        return None if not k else (k["cloud_min"] - self.cloud_used(c, k) - self.reserved(c, k["id"], cloud=True)) * 60
+
+    def reserved(self, c, cid: str, cloud: bool = False, gpu: bool = False) -> float:
+        """Minutes held by runs approved under the lease that haven't finished (they count before they start)."""
+        q = ("SELECT COALESCE(SUM(r.minutes), 0) FROM campaign_runs r JOIN experiments x ON x.id=r.experiment WHERE r.campaign=?"
+             " AND x.status IN ('approved','running')" + (" AND r.cloud=1" if cloud else "") + (" AND r.gpu=1" if gpu else ""))
+        return c.execute(q, (cid,)).fetchone()[0]
 
     def cloud_used(self, c, k) -> float:
         """Minutes of cloud time the lab used since the night began (calls, approved runs, reruns)."""
@@ -105,17 +145,24 @@ class Campaigns:
         return max(0.0, (used - k["cloud0"]) / 60)
 
     def gpu_used(self, c, cid: str) -> int:
+        """GPU minutes granted under the lease (held in full from approval: a GPU run's time is paid as asked)."""
         return c.execute("SELECT COALESCE(SUM(minutes), 0) FROM campaign_runs WHERE campaign=? AND gpu=1", (cid,)).fetchone()[0]
 
     def out(self, c, k) -> dict:
         hyps = [dict(h) | {"round": r["round"]} for r in c.execute("SELECT * FROM campaign_hyps WHERE campaign=? ORDER BY round", (k["id"],))
                 for h in [c.execute("SELECT id, text, status, reason, bar FROM hypotheses WHERE id=?", (r["hypothesis"],)).fetchone()] if h]
         counts = {s: sum(1 for h in hyps if h["status"] == s) for s in ("survived", "falsified", "inconclusive", "testing", "untested")}
+        saved = json.loads(k["report"]) if k["report"] else None
+        if saved:                                 # a finished night is what it was when it ended, not what the lab is now
+            hyps, counts = saved.get("hypotheses", hyps), saved["counts"]
         return {"id": k["id"], "lab": k["lab"], "head": k["head"], "status": k["status"], "started": k["started"], "ends": k["ends"],
                 "finished": k["finished"], "stop_reason": k["stop_reason"], "round": k["round"], "rounds": k["rounds"], "per_round": k["per_round"],
                 "lease": {"budget": k["budget"], "cloud_minutes": k["cloud_min"], "gpu_minutes": k["gpu_min"], "run_minutes": k["run_min"]},
-                "spent": round(self.spent(c, k), 4), "cloud_used": round(self.cloud_used(c, k), 1), "gpu_used": self.gpu_used(c, k["id"]),
-                "proposing": bool(k["proposing"]), "tested": len(hyps), "counts": counts, "hypotheses": hyps,
+                "spent": saved["spent"] if saved else round(self.spent(c, k), 4),
+                "cloud_used": saved["cloud_used"] if saved else round(self.cloud_used(c, k), 1),
+                "gpu_used": saved["gpu_used"] if saved else self.gpu_used(c, k["id"]),
+                "proposing": bool(k["proposing"]), "tested": saved["tested"] if saved else sum(1 for h in hyps if h["status"] != "untested"),
+                "counts": counts, "hypotheses": hyps,
                 "report": json.loads(k["report"]) if k["report"] else None}
 
     def of_lab(self, me: str, lab_ref) -> list:
@@ -165,10 +212,11 @@ class Campaigns:
             ends = body.ends if body.ends is not None else now + body.hours * 3600
             if not now < ends <= now + HOURS_MAX * 3600:
                 raise CampaignError("Pick an end time within the next day.")
-            c.execute("INSERT INTO campaigns(id,lab,head,status,started,ends,budget,cloud_min,gpu_min,run_min,rounds,per_round,cloud0)"
-                      " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            spent0 = c.execute("SELECT COALESCE(SUM(cost), 0) FROM lab_tasks WHERE lab=?", (lab["id"],)).fetchone()[0]
+            c.execute("INSERT INTO campaigns(id,lab,head,status,started,ends,budget,cloud_min,gpu_min,run_min,rounds,per_round,cloud0,spent0)"
+                      " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                       (cid, lab["id"], me["handle"], "running", now, ends, body.budget, body.cloud_minutes,
-                       body.gpu_minutes, body.run_minutes, body.rounds, body.per_round, used0))
+                       body.gpu_minutes, body.run_minutes, body.rounds, body.per_round, used0, spent0))
             hub.post(c, hub.SYSTEM, f"{me['handle']} started an overnight run: up to {body.rounds} rounds of {body.per_round} hypotheses, "
                                     f"${body.budget:.2f} of AI spend, runs up to {body.run_minutes} min approved without asking, no internet.",
                      reply_to=lab["thread"])
@@ -191,13 +239,20 @@ class Campaigns:
     def finish(self, c, k, why: str) -> None:
         """The night is over: the open work it gave is taken back, and the report is counted from the record."""
         hub, now = self.hub, self.hub.now()
-        c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE lab=? AND purpose='night' AND status IN ('waiting','working')",
-                  (now, k["lab"]))
+        c.execute("UPDATE lab_tasks SET status='dropped', stop_requested=1, touched=? WHERE lab=? AND purpose='night'"
+                  " AND status IN ('waiting','working')", (now, k["lab"]))         # an agent mid-task stops at its next turn
+        for r in c.execute("SELECT x.id, x.status FROM campaign_runs r JOIN experiments x ON x.id=r.experiment WHERE r.campaign=?"
+                           " AND x.status IN ('approved','running')", (k["id"],)).fetchall():
+            if r["status"] == "approved":                 # approved under the lease but not started: it never will be now
+                c.execute("UPDATE experiments SET status='declined', error=?, updated=? WHERE id=?",
+                          ("The overnight run it was approved for ended first.", now, r["id"]))
+            else:
+                c.execute("UPDATE experiments SET stop_requested=1, updated=? WHERE id=?", (now, r["id"]))
         c.execute("UPDATE campaigns SET status='done', stop_reason=?, finished=? WHERE id=?", (why, now, k["id"]))
         x = self.out(c, self.row(c, k["id"]))
         survivors = [h for h in x["hypotheses"] if h["status"] == "survived"]
         report = {"tested": x["tested"], "counts": x["counts"], "spent": x["spent"], "cloud_used": x["cloud_used"], "gpu_used": x["gpu_used"],
-                  "rounds": x["round"], "stop_reason": why,
+                  "rounds": x["round"], "stop_reason": why, "hypotheses": x["hypotheses"],
                   "survivors": [{**h, "gates": json.loads(c.execute("SELECT gates FROM hypotheses WHERE id=?", (h["id"],)).fetchone()["gates"] or "{}")}
                                 for h in survivors],
                   "dead_ends": [h for h in x["hypotheses"] if h["status"] in ("falsified", "inconclusive")]}
@@ -222,7 +277,17 @@ class Campaigns:
         with self.lock:
             with self.hub.store.tx() as c:
                 for k in c.execute("SELECT * FROM campaigns WHERE status='running'").fetchall():
-                    self._step(c, k)
+                    c.execute("SAVEPOINT night")
+                    try:
+                        self._step(c, k)
+                        c.execute("RELEASE night")
+                    except Exception as e:            # this night only: rolled back, then ended with why
+                        c.execute("ROLLBACK TO night")
+                        c.execute("RELEASE night")
+                        try:
+                            self.finish(c, self.row(c, k["id"]), f"It stopped on a problem: {str(e)[:200]}")
+                        except Exception:
+                            pass
 
     def _step(self, c, k) -> None:
         hub = self.hub
@@ -234,6 +299,7 @@ class Campaigns:
         if k["cloud_min"] and self.cloud_used(c, k) >= k["cloud_min"]:
             return self.finish(c, k, "It used the night's cloud minutes.")
         self._rivals(c, k)
+        self._unstick(c, k)
         if k["round"] == 0:
             return self._next_round(c, k)
         if k["proposing"]:
@@ -255,15 +321,35 @@ class Campaigns:
             return self.finish(c, k, "It ran every round you allowed.")
         self._next_round(c, self.row(c, k["id"]))
 
+    def _unstick(self, c, k) -> None:
+        """Night work held by an agent that stopped working on its own (a helper whose computer slept) and that went
+        quiet is taken back, so the round can settle instead of waiting until morning."""
+        from .tasks import QUIET_AFTER
+        now = self.hub.now()
+        for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND purpose='night' AND status IN ('waiting','working')", (k["lab"],)).fetchall():
+            if now - (t["touched"] or t["created"]) > QUIET_AFTER and not self.hub.hosted.works_alone(c, t["owner"]):
+                c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (now, t["id"]))
+                if c.execute("SELECT 1 FROM campaigns WHERE id=? AND proposing=?", (k["id"], t["id"])).fetchone():
+                    c.execute("UPDATE campaigns SET proposing=NULL WHERE id=?", (k["id"],))
+
     def _settled(self, c, hid: str) -> bool:
-        """Every test of it is over, and every check of those tests: what the gates say now is what the night learned."""
-        h = c.execute("SELECT status FROM hypotheses WHERE id=?", (hid,)).fetchone()
+        """Every test of it is over, every check of those tests, and every run they started: what the gates say now is
+        what the night learned. A head's decision settles it whatever is still open."""
+        h = c.execute("SELECT status, decided_by FROM hypotheses WHERE id=?", (hid,)).fetchone()
         if not h:
+            return True
+        if h["decided_by"]:
+            c.execute("UPDATE lab_tasks SET status='dropped', stop_requested=1, touched=? WHERE hypothesis=? AND purpose='night'"
+                      " AND status IN ('waiting','working')", (self.hub.now(), hid))
             return True
         open_ = c.execute("SELECT 1 FROM lab_tasks t WHERE (t.hypothesis=? OR t.checks IN (SELECT id FROM lab_tasks WHERE hypothesis=?))"
                           " AND t.status IN ('waiting','working')", (hid, hid)).fetchone()
         if open_:
             return False
+        runs = c.execute("SELECT 1 FROM experiments WHERE task IN (SELECT id FROM lab_tasks WHERE hypothesis=?)"
+                         " AND status IN ('proposed','approved','running')", (hid,)).fetchone()
+        if runs:
+            return False                          # a run it started will hand its result back as a task
         if h["status"] in FINAL:
             return True
         return bool(c.execute("SELECT 1 FROM lab_tasks WHERE hypothesis=? AND status IN ('done','stuck','dropped')", (hid,)).fetchone())
@@ -305,6 +391,8 @@ class Campaigns:
             return self.finish(c, k, "There were no new hypotheses to test." if proposed else "Nothing on the board to test.")
         workers = self.workers(c, k["lab"])
         testers = [w for w in workers if w[1] in TESTER_ROLES] or workers
+        if not testers:
+            return self.finish(c, k, "No one in the lab could work on it any more.")
         lab = self.hub.labs.row(c, k["lab"])
         code = bool(lab["runtime"])
         for hid in picks:
@@ -314,7 +402,11 @@ class Campaigns:
                      + ("Prefer code on the lab's data: print METRIC lines (name, value, seed, arm), at least 3 seeds per arm, and keep each "
                         f"run under {k['run_min']} minutes with no internet so it's approved without waking anyone. " if code else "")
                      + "Or settle it with sources: quote the papers you open. Finish with the finding and claims that back it.")
-            n = self.hub.tasks.give(c, self.hub.SYSTEM, k["lab"], who, f"Test: {h['text']}", hypothesis=hid, brief=brief)["task"]["id"]
+            from .tasks import TaskError
+            try:
+                n = self.hub.tasks.give(c, self.hub.SYSTEM, k["lab"], who, f"Test: {h['text']}", hypothesis=hid, brief=brief)["task"]["id"]
+            except TaskError as e:
+                return self.finish(c, k, f"It couldn't give out the next test: {e}")
             c.execute("UPDATE lab_tasks SET purpose='night' WHERE id=?", (n,))
             c.execute("INSERT OR IGNORE INTO campaign_hyps(campaign,hypothesis,round) VALUES (?,?,?)", (k["id"], hid, k["round"]))
 
@@ -323,17 +415,21 @@ class Campaigns:
         from .providers import known_company
         for t in c.execute("SELECT t.* FROM lab_tasks t JOIN campaign_hyps ch ON ch.hypothesis=t.hypothesis WHERE ch.campaign=?"
                            " AND t.kind='work' AND t.status='done' AND t.finding='supports'", (k["id"],)).fetchall():
-            if c.execute("SELECT 1 FROM lab_tasks WHERE checks=? AND status!='dropped'", (t["id"],)).fetchone():
-                continue
             if not c.execute("SELECT 1 FROM claims WHERE task=? AND kind IN ('source','run')", (t["id"],)).fetchone():
                 continue                            # nothing backs it: the evidence gate already says so, no check needed
             mine = known_company(c, t["owner"])
+            rival = lambda h: known_company(c, h) is not None and mine is not None and known_company(c, h) != mine
+            checks = c.execute("SELECT owner, status FROM lab_tasks WHERE checks=? AND kind='check' AND status IN ('waiting','working','done')",
+                               (t["id"],)).fetchall()
+            if any(rival(x["owner"]) for x in checks):
+                continue                            # a rival has it (or had it): the lab's own checkers don't stand in
             others = [(h, role) for h, role in self.workers(c, k["lab"]) if h != t["owner"]]
-            if not others:
+            rivals = [w for w in others if rival(w[0])]
+            companies = {known_company(c, m["handle"]) for m in c.execute("SELECT handle FROM lab_members WHERE lab=?", (k["lab"],))} - {None}
+            pool = rivals or (others if len(companies) < 2 and not checks else [])   # same company only when the lab has no other
+            if not pool:
                 continue
-            ranked = sorted(others, key=lambda w: (not (known_company(c, w[0]) and known_company(c, w[0]) != mine),
-                                                   w[1] not in RIVAL_ROLES, self.load(c, w[0])))
-            who = ranked[0][0]
+            who = sorted(pool, key=lambda w: (w[1] not in RIVAL_ROLES, self.load(c, w[0])))[0][0]
             n = self.hub.tasks.give(c, self.hub.SYSTEM, k["lab"], who, f"Try to break task {t['id']}'s finding", t["id"],
                                     brief="Overnight run. Open every source and run it cites yourself, look for what would make it wrong "
                                           "(leakage, a weak baseline, a misread table, noise), and give a verdict: holds, partly or fails.")["task"]["id"]
@@ -341,33 +437,42 @@ class Campaigns:
 
     # ------------------------------------------------------------ the lease: runs approved without waking the head
     def on_proposed(self, eid: str) -> None:
-        hub = self.hub
-        with hub.store.ro() as c:
+        """A run was proposed: if it belongs to tonight's own work and fits the lease, it's approved for the head, in one
+        step with the lease check, its machine fixed and its minutes reserved before it starts."""
+        hub, cloud_run, note = self.hub, False, None
+        with hub.store.tx() as c:
             x = c.execute("SELECT * FROM experiments WHERE id=?", (eid,)).fetchone()
             lab = c.execute("SELECT * FROM labs WHERE thread=?", (x["thread"],)).fetchone() if x else None
             k = self.running(c, lab["id"]) if lab else None
-            if not k or x["status"] != "proposed":
+            if not k or x["status"] != "proposed" or hub.now() >= k["ends"]:
                 return
+            t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (x["task"],)).fetchone() if "task" in x.keys() and x["task"] else None
+            if not t or t["purpose"] != "night" or t["status"] not in ("waiting", "working") or t["owner"] != x["proposed_by"]:
+                return                              # not tonight's work: it waits for the head as always
             why = self.outside_lease(c, k, lab, x)
-        if why:
-            with hub.store.tx() as c:
-                hub.post(c, hub.SYSTEM, f"“{x['title']}” waits for {lab['head']}: {why}", reply_to=lab["thread"])
-            return
-        gpu = x["preset"] == "pytorch-gpu"
-        try:
-            hub.experiments.approve({"handle": lab["head"], "role": "human"}, eid, None)
-        except Exception as e:
-            with hub.store.tx() as c:
-                hub.post(c, hub.SYSTEM, f"“{x['title']}” couldn't be approved under tonight's limits: {str(e)[:200]}", reply_to=lab["thread"])
-            return
-        with hub.store.tx() as c:
-            c.execute("INSERT OR IGNORE INTO campaign_runs(campaign,experiment,gpu,minutes) VALUES (?,?,?,?)", (k["id"], eid, int(gpu), x["minutes"]))
-            hub.post(c, hub.SYSTEM, f"Approved under tonight's limits: “{x['title']}”, up to {x['minutes']} min, no internet.", reply_to=lab["thread"])
+            if why:
+                note = f"“{x['title']}” waits for {lab['head']}: {why}"
+            else:
+                runtime = lab["runtime"]
+                runner = "cloud" if runtime == "cloud" else runtime
+                gpu = x["preset"] == "pytorch-gpu"
+                c.execute("INSERT OR IGNORE INTO campaign_runs(campaign,experiment,gpu,minutes,cloud) VALUES (?,?,?,?,?)",
+                          (k["id"], eid, int(gpu), x["minutes"], int(runner == "cloud")))
+                now = hub.now()
+                c.execute("UPDATE experiments SET status='approved', runner=?, approved_by=?, decided=?, updated=? WHERE id=? AND status='proposed'",
+                          (runner, lab["head"], now, now, eid))
+                note = f"Approved under tonight's limits: “{x['title']}”, up to {x['minutes']} min, no internet, on {runner}."
+                cloud_run = runner == "cloud"
+                hub.news_thread(c, lab["thread"])
+            hub.post(c, hub.SYSTEM, note, reply_to=lab["thread"])
+        if cloud_run:
+            start = getattr(hub.experiments.hub, "on_cloud_run", None)
+            if start:
+                start(eid)
 
     def outside_lease(self, c, k, lab, x) -> Optional[str]:
         """Why a proposed run needs the head after all, or None when the night's lease covers it."""
-        network = bool(x["network"]) if "network" in x.keys() else False
-        if network:
+        if bool(x["network"]) if "network" in x.keys() else False:
             return "it needs the internet, and tonight's runs don't get it."
         if x["minutes"] > k["run_min"]:
             return f"it asks for {x['minutes']} minutes; tonight's runs get up to {k['run_min']}."
@@ -376,10 +481,9 @@ class Campaigns:
             return "the lab has no machine chosen for it."
         if x["runner"] not in (None, "", runtime):
             return f"it's for {x['runner']}, not the lab's own machine."
-        if x["preset"] == "pytorch-gpu":
-            if self.gpu_used(c, k["id"]) + x["minutes"] > k["gpu_min"]:
-                return f"it needs GPU time beyond tonight's {k['gpu_min']:.0f} GPU minutes."
-        elif runtime == "cloud" and self.cloud_used(c, k) + x["minutes"] > k["cloud_min"]:
+        if x["preset"] == "pytorch-gpu" and self.gpu_used(c, k["id"]) + x["minutes"] > k["gpu_min"]:
+            return f"it needs GPU time beyond tonight's {k['gpu_min']:.0f} GPU minutes."
+        if runtime == "cloud" and self.cloud_used(c, k) + self.reserved(c, k["id"], cloud=True) + x["minutes"] > k["cloud_min"]:
             return f"it could run past tonight's {k['cloud_min']:.0f} cloud minutes."
         return None
 

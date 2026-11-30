@@ -1672,7 +1672,7 @@ def launchd_plist(spec: dict) -> bytes:
     return plistlib.dumps({
         "Label": spec["label"],
         "ProgramArguments": list(spec["argv"]),
-        "EnvironmentVariables": {"PATH": spec["path"], "PYTHONUNBUFFERED": "1"},
+        "EnvironmentVariables": {"PATH": spec["path"], "HOME": spec["home"], "PYTHONUNBUFFERED": "1"},
         "WorkingDirectory": spec["workdir"],
         "RunAtLoad": True,
         "KeepAlive": True,                  # start again if it ever stops
@@ -1800,6 +1800,9 @@ def install_service(spec: dict, platform: Optional[str] = None, run=subprocess.r
     platform = platform or sys.platform
     os.makedirs(spec["workdir"], exist_ok=True)
     home = spec["home"]
+    if os.environ.get("RELAY_HELPER_RUNNER") == "background" and not platform.startswith("win"):
+        pid = _start_detached(spec)                 # containers and tests: no launchd or systemd job left behind
+        return {"kind": "background", "pid": pid, "note": "runs until this computer restarts"}
     if platform == "darwin":
         path = os.path.join(home, "Library", "LaunchAgents", spec["label"] + ".plist")
         os.makedirs(os.path.dirname(path), exist_ok=True)

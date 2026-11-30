@@ -119,3 +119,71 @@ def test_only_the_head_starts_a_night_and_it_stops_at_the_budget(board):
     assert not [t for t in open_tasks(app, labx["id"]) if t["purpose"] == "night"]                        # its open work taken back
     assert "kobby" not in [m for x in c.get(f"/messages?thread={labx['thread']}&limit=80", headers=H(kobby)).json()
                            if x["text"].startswith("Overnight run ended") for m in x["mentions"]]           # nothing survived: no ping
+
+
+def test_the_lease_covers_only_tonights_work_and_reserves_its_minutes(board):
+    c, app, kobby, labx = board
+    c.post("/cloud/key", headers=H(kobby), json={"token_id": "ak-1", "token_secret": "as-2"})
+    c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"runtime": "cloud"})
+    hyp(c, kobby, labx, "Short-first helps at 1B")
+    k = night(c, kobby, labx, run_minutes=15, cloud_minutes=60, gpu_minutes=10)
+    n = open_tasks(app, labx["id"], "claude")[0]["id"]
+    ex = app.state.experiments
+    with app.state.store.tx() as cx:                                                # a task that isn't the night's
+        other = app.state.tasks.give(cx, "kobby", labx["id"], "claude", "Something else.")["task"]["id"]
+    off = ex.propose("claude", ExperimentIn(thread=labx["thread"], title="Off night", code="print(1)", minutes=5, task=other))
+    assert off["status"] == "proposed"                                              # not tonight's work: waits for the head
+    g1 = ex.propose("claude", ExperimentIn(thread=labx["thread"], title="GPU a", code="print(1)", minutes=6, task=n, preset="pytorch-gpu"))
+    g2 = ex.propose("claude", ExperimentIn(thread=labx["thread"], title="GPU b", code="print(1)", minutes=6, task=n, preset="pytorch-gpu"))
+    assert g1["approved_by"] == "kobby" and g2["status"] == "proposed"              # the first one's minutes were held
+    c.post(f"/nights/{k['id']}/stop", headers=H(kobby))
+    with app.state.store.ro() as cx:
+        st = cx.execute("SELECT status, stop_requested FROM experiments WHERE id=?", (g1["id"],)).fetchone()
+        t = cx.execute("SELECT status, stop_requested FROM lab_tasks WHERE id=?", (n,)).fetchone()
+    assert st["status"] in ("declined", "done", "failed", "stopped") or st["stop_requested"] == 1   # not started: declined; running: told to stop
+    assert t["status"] == "dropped" and t["stop_requested"] == 1
+    late = ex.propose("claude", ExperimentIn(thread=labx["thread"], title="After", code="print(1)", minutes=5, task=n))
+    assert late["status"] == "proposed"                                             # the night is over: nothing more under it
+
+
+def test_spend_counts_every_task_and_a_finished_night_stays_as_it_ended(board):
+    c, app, kobby, labx = board
+    with app.state.store.tx() as cx:                                                # a task from before the night, still spending
+        early = app.state.tasks.give(cx, "kobby", labx["id"], "claude", "Long job.")["task"]["id"]
+        cx.execute("UPDATE lab_tasks SET cost=0.5 WHERE id=?", (early,))
+    h = hyp(c, kobby, labx, "Short-first helps at 1B")
+    k = night(c, kobby, labx, budget=1)
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE lab_tasks SET cost=1.6 WHERE id=?", (early,))           # +$1.10 during the night
+    app.state.nights.tick()
+    k = c.get(f"/nights/{k['id']}", headers=H(kobby)).json()
+    assert k["status"] == "done" and k["stop_reason"] == "It used the night's AI budget." and abs(k["spent"] - 1.1) < 1e-6
+    c.post(f"/hypotheses/{h['id']}/decide", headers=H(kobby), json={"status": "survived", "reason": "Head's call later."})
+    again = c.get(f"/nights/{k['id']}", headers=H(kobby)).json()
+    assert again["counts"] == k["counts"] and again["spent"] == k["spent"]           # the report doesn't drift with the lab
+
+
+def test_a_heads_decision_settles_the_round_and_the_labs_own_checker_isnt_the_rival(board):
+    c, app, kobby, labx = board
+    c.post("/hosted/agents", headers=H(kobby), json={"provider": "claude", "name": "claude-2"})
+    c.post(f"/labs/{labx['id']}/members", headers=H(kobby), json={"handle": "claude-2", "role": "fact-checker"})
+    a = hyp(c, kobby, labx, "Short-first helps at 1B")
+    b = hyp(c, kobby, labx, "Warmup explains the gain")
+    k = night(c, kobby, labx, rounds=1)
+    tests = {t["hypothesis"]: t["id"] for t in open_tasks(app, labx["id"], "claude")}
+    back(app, labx, tests[a["id"]], "supports")
+    with app.state.store.tx() as cx:                                                # the lab's own same-company checker gets there first
+        app.state.tasks.give(cx, "kobby", labx["id"], "claude-2", "Check it.", tests[a["id"]])
+    app.state.nights.tick()
+    assert any(t["checks"] == tests[a["id"]] for t in open_tasks(app, labx["id"], "gpt"))   # the rival is still given
+    c.post(f"/hypotheses/{b['id']}/decide", headers=H(kobby), json={"status": "falsified", "reason": "Known artifact."})
+    with app.state.store.ro() as cx:
+        assert app.state.nights._settled(cx, b["id"])                               # the head decided: settled, its test taken back
+
+
+def test_the_duplicate_check_reads_word_order():
+    from relay.hypotheses import similar
+    assert not similar("Treatment A improves accuracy more than treatment B", "Treatment B improves accuracy more than treatment A")
+    assert similar("Short-first ordering hurts at 7B", "Short-first ordering hurts at the 7B scale")
+    from relay import push
+    assert "night" in push.KINDS

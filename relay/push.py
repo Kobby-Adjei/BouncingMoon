@@ -26,7 +26,7 @@ from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDFExpand
 
-KINDS = ("approvals", "answers", "invites")
+KINDS = ("approvals", "answers", "invites", "night")
 TTL = 24 * 3600            # an approval waits a day; a notice older than that isn't worth showing
 TIMEOUT = 10
 FAILS_BEFORE_FORGET = 10   # a device that keeps failing (not 404/410) is dropped after this many in a row
@@ -171,7 +171,7 @@ class Pusher:
             self.last_answer[key] = now
         with self.store.ro() as c:
             subs = [dict(r) for r in c.execute("SELECT * FROM push_subs WHERE handle=?", (handle,))
-                    if kind in json.loads(r["kinds"])]
+                    if kind in json.loads(r["kinds"]) or (kind == "night" and "answers" in json.loads(r["kinds"]))]
         if self.alive:                           # a device whose sign-in ended is forgotten, not told
             gone = [s for s in subs if s.get("cred") and not self.alive(s)]
             if gone:
