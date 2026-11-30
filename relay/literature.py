@@ -23,6 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+import zlib
 from typing import Callable, Optional
 
 UA = "BouncingMoon/1.0 (research lab)"
@@ -63,18 +64,30 @@ def _peer_is_public(sock) -> None:
         raise FetchError("That address leads to a private network, so BouncingMoon won't open it.")
 
 
+def _connect_public(conn) -> None:
+    """Look the name up once, keep only public addresses, and connect to one of them: the socket never reaches a private
+    address, not even to find out whether a port is open."""
+    try:
+        infos = socket.getaddrinfo(conn.host, conn.port, type=socket.SOCK_STREAM)
+    except OSError as e:
+        raise FetchError(f"Couldn't find {conn.host}: {e}") from None
+    for fam, kind, proto, _, addr in infos:
+        if ipaddress.ip_address(addr[0].split("%")[0]).is_global:
+            conn.sock = socket.create_connection(addr[:2], conn.timeout)
+            _peer_is_public(conn.sock)
+            return
+    raise FetchError("That address leads to a private network, so BouncingMoon won't open it.")
+
+
 class _PublicHTTP(http.client.HTTPConnection):
     def connect(self):
-        super().connect()
-        _peer_is_public(self.sock)
+        _connect_public(self)
 
 
 class _PublicHTTPS(http.client.HTTPSConnection):
     def connect(self):
-        http.client.HTTPConnection.connect(self)      # the plain connection first: checked before the TLS handshake
-        _peer_is_public(self.sock)
-        host = self._tunnel_host or self.host
-        self.sock = self._context.wrap_socket(self.sock, server_hostname=host)
+        _connect_public(self)                         # the plain connection first: checked before the TLS handshake
+        self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host)
 
 
 class _PublicHandler(urllib.request.HTTPHandler):
@@ -253,7 +266,8 @@ def _europepmc(query: str, year_from: Optional[int], n: int, fetch: Callable) ->
                     "venue": (p.get("journalInfo") or {}).get("journal", {}).get("title") or p.get("journalTitle"),
                     "doi": p.get("doi"), "arxiv_id": None, "pmid": p.get("pmid"),
                     "url": f"https://doi.org/{p['doi']}" if p.get("doi") else (urls[0] if urls else None), "pdf_url": pdf,
-                    "citation_count": p.get("citedByCount"), "is_retracted": "retract" in json.dumps(p.get("pubTypeList") or {}).lower(),
+                    "citation_count": p.get("citedByCount"),
+                    "is_retracted": "retracted publication" in [str(t).lower() for t in ((p.get("pubTypeList") or {}).get("pubType") or [])],
                     "abstract": re.sub(r"<[^>]+>", "", p.get("abstractText") or "")[:1500] or None, "source": "Europe PMC"})
     return out
 
@@ -294,6 +308,8 @@ def search_papers(query: str, year_from: Optional[int] = None, limit: int = 8, f
 
 
 # ---------------------------------------------------------------- a paper's LaTeX, and its retraction status
+TEX_MAX = 8 * 2 ** 20          # characters of LaTeX read from one paper's source, all files together
+TAR_MEMBERS = 2000             # entries looked at in one paper's source archive
 ARXIV_ID = re.compile(r"^(\d{4}\.\d{4,5}|[a-z\-]+(\.[A-Z]{2})?/\d{7})(v\d+)?$")
 
 
@@ -307,27 +323,36 @@ def arxiv_source(arxiv_id: str, fetch: Optional[Callable] = None) -> tuple:
         raise FetchError("Give an arXiv id, like 2401.00001 or 2401.00001v2.")
     fetch = fetch or (lambda u, accept="*/*", max_bytes=READ_MAX: get(u, accept=accept, max_bytes=max_bytes))
     _, ctype, data = fetch(f"https://arxiv.org/e-print/{aid}", accept="*/*", max_bytes=40 * 2 ** 20)
-    files = {}
+    files, total, seen = {}, 0, 0
     try:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tar:
-            for m in tar.getmembers():
-                if m.isfile() and m.name.endswith((".tex", ".bbl")) and m.size < 5 * 2 ** 20:
-                    files[m.name] = tar.extractfile(m).read().decode("utf-8", "replace")
-    except tarfile.TarError:
-        raw = gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data
+            for m in tar:                              # one member at a time: never the whole list of a huge archive
+                seen += 1
+                if seen > TAR_MEMBERS:
+                    break
+                if m.isfile() and m.name.endswith((".tex", ".bbl")) and m.size < 5 * 2 ** 20 and total + m.size <= TEX_MAX:
+                    files[m.name] = tar.extractfile(m).read(m.size).decode("utf-8", "replace")
+                    total += m.size
+    except (tarfile.TarError, EOFError, OSError, zlib.error):
+        raw = data
+        if data[:2] == b"\x1f\x8b":                  # one gzipped file: unpacked only up to the limit
+            d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            raw = d.decompress(data, TEX_MAX)
         if raw[:5] == b"%PDF-":
             raise FetchError("arXiv has only a PDF for this paper, no LaTeX source: read it with fetch_url.")
-        files["main.tex"] = raw.decode("utf-8", "replace")
+        files["main.tex"] = raw[:TEX_MAX].decode("utf-8", "replace")
     main = next((n for n, t in files.items() if "\\documentclass" in t), None) or next(iter(files), None)
     if not main:
         raise FetchError("No LaTeX in this paper's source.")
     strip = lambda t: re.sub(r"(?<!\\)%.*", "", t)
+    budget = [TEX_MAX]                                 # what inlining may add in all: repeated \input can't multiply it
     def inline(text: str, depth: int = 0) -> str:
         def sub(m):
             name = m.group(2).strip()
             for cand in (name, name + ".tex"):
                 hit = next((n for n in files if n == cand or n.endswith("/" + cand)), None)
-                if hit and depth < 8:
+                if hit and depth < 8 and budget[0] > len(files[hit]):
+                    budget[0] -= len(files[hit])
                     return inline(strip(files[hit]), depth + 1)
             return ""
         return re.sub(r"\\(input|include)\{([^}]+)\}", sub, text)

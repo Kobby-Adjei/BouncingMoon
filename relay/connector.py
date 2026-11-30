@@ -1156,8 +1156,9 @@ def mount(app, hub) -> None:
             raise ToolError("task: the task number.")
         with store.ro() as c:
             t = c.execute("SELECT id, lab, owner, status FROM lab_tasks WHERE id=?", (n,)).fetchone()
-        if not t or t["owner"] != me or t["status"] not in ("waiting", "working"):
-            raise ToolError(f"Task {n} isn't an open task of yours.")
+            member = t and c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (t["lab"], me)).fetchone()
+        if not t or t["owner"] != me or t["status"] not in ("waiting", "working") or not member:
+            raise ToolError(f"Task {n} isn't an open task of yours in a lab you're in.")
         return t
 
     def tool_propose_hypothesis(me, args, session=None):

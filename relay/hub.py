@@ -3112,7 +3112,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     cloud.hub.hypotheses = hypotheses            # and its METRIC lines are data the gates read
     from . import research as research_mod
     research = research_mod.Research(SimpleNamespace(store=store, now=_now, media=media_svc, post=post, provenance=provenance,
-                                                     save_bytes=save_bytes, allow_private=allow_private))
+                                                     save_bytes=save_bytes, allow_private=allow_private, files_ok=files_ok))
     app.state.research = research
     hosted.hub.research = research
     experiments.hub.on_cloud_run = cloud.run_experiment

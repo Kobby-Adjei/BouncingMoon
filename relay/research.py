@@ -23,10 +23,12 @@ from typing import Callable, Optional
 
 from . import literature as L
 
-DATASET_MAX = 100 * 2 ** 20          # bytes of one dataset file fetched
+DATASET_MAX = 50 * 2 ** 20           # bytes of one dataset file: what a run can have in data/ (sandbox STAGE_FILE_MAX)
+DATASET_TOTAL = 200 * 2 ** 20        # all the files of one import together (sandbox STAGE_MAX)
 DATASET_FILES = 4                    # files of one dataset fetched at once
-PROFILE_ROWS = 2_000_000
-PROFILE_UNIQUE = 50_000              # distinct values tracked per column before it's called "many"
+PROFILE_ROWS = 500_000
+PROFILE_UNIQUE = 10_000              # distinct values tracked per column before it's called "many"
+PROFILE_COLUMNS = 500
 DATA_EXT = (".csv", ".tsv", ".jsonl", ".json", ".parquet", ".txt", ".arff", ".zip", ".gz")
 
 TOOLS = [
@@ -89,51 +91,58 @@ def resolve(source: str, ident: str, file: Optional[str], fetch: Callable) -> li
 
 
 # ---------------------------------------------------------------- profiling a table
-def rows_of(data: bytes, name: str):
-    """(header, iterator of rows) of a CSV, TSV or JSON-lines file."""
-    text = data.decode("utf-8-sig", "replace")
+def records(data: bytes, name: str):
+    """Each row of a CSV, TSV or JSON-lines file as a dict, read one at a time (never the whole file parsed at once)."""
+    text = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8-sig", errors="replace", newline="")
     if name.lower().endswith((".jsonl", ".json")):
-        recs = []
-        for line in text.splitlines():
-            line = line.strip()
-            if line:
+        def jl():
+            for line in text:
+                line = line.strip()
+                if not line:
+                    continue
                 try:
                     r = json.loads(line)
                 except ValueError:
                     raise ResearchError(f"{name} isn't JSON lines (one JSON object per line).")
                 if isinstance(r, dict):
-                    recs.append(r)
-        header = list(dict.fromkeys(k for r in recs[:1000] for k in r))
-        return header, ([("" if r.get(k) is None else str(r.get(k))) for k in header] for r in recs)
+                    yield {str(k): ("" if v is None else v if isinstance(v, str) else json.dumps(v)) for k, v in r.items()}
+        return jl()
+    sample = data[:20000].decode("utf-8-sig", "replace")
     try:
-        dialect = csv.Sniffer().sniff(text[:20000], delimiters=",\t;|")
+        dialect = csv.Sniffer().sniff(sample, delimiters=",\t;|")
     except csv.Error:
         dialect = csv.excel_tab if name.lower().endswith(".tsv") else csv.excel
-    reader = csv.reader(io.StringIO(text), dialect)
+    reader = csv.reader(text, dialect)
     header = next(reader, None)
     if not header:
         raise ResearchError(f"{name} is empty.")
-    return header, reader
+    return ({h: (row[i] if i < len(row) else "") for i, h in enumerate(header)} for row in reader)
+
+
+def row_key(rec: dict, cols: list) -> bytes:
+    """A row's identity: its values by column, encoded so no value can blur into the next."""
+    return hashlib.blake2b(json.dumps([rec.get(k, "") for k in cols], ensure_ascii=False).encode(), digest_size=12).digest()
 
 
 def profile(data: bytes, name: str, against: Optional[tuple] = None, target: Optional[str] = None) -> dict:
-    header, rows = rows_of(data, name)
-    n, seen, dup = 0, set(), 0
-    cols = [{"name": h, "missing": 0, "numeric": 0, "values": set(), "many": False} for h in header]
-    tvals = []
-    ti = header.index(target) if target in header else None
-    agree = [0] * len(header)
-    for row in rows:
+    n, seen, dup, order = 0, set(), 0, []
+    cols, agree = {}, {}
+    for rec in records(data, name):
         if n >= PROFILE_ROWS:
             break
+        for k in rec:                              # a column first seen late counts as missing in the rows before it
+            if k not in cols and len(cols) < PROFILE_COLUMNS:
+                cols[k] = {"name": k, "missing": n, "numeric": 0, "values": set(), "many": False}
+                agree[k] = 0
+                order.append(k)
         n += 1
-        row = (row + [""] * len(header))[:len(header)]
-        key = hashlib.blake2b("\x1f".join(row).encode(), digest_size=12).digest()
+        key = row_key(rec, order)
         dup += key in seen
-        seen.add(key)
-        for i, v in enumerate(row):
-            c = cols[i]
-            v = v.strip()
+        if len(seen) < PROFILE_ROWS:
+            seen.add(key)
+        tv = str(rec.get(target, "")).strip() if target else None
+        for k, c in cols.items():
+            v = str(rec.get(k, "")).strip()
             if v == "" or v.lower() in ("na", "nan", "null", "none"):
                 c["missing"] += 1
                 continue
@@ -142,17 +151,20 @@ def profile(data: bytes, name: str, against: Optional[tuple] = None, target: Opt
             if not c["many"]:
                 c["values"].add(v)
                 if len(c["values"]) > PROFILE_UNIQUE:
-                    c["many"] = True
-            if ti is not None and i != ti and v == row[ti].strip():
-                agree[i] += 1
-    shared = None
+                    c["many"], c["values"] = True, set()
+            if target and k != target and v == tv:
+                agree[k] += 1
+    header = order
+    ti = target if target in cols else None
+    shared, compared = None, False
     if against:
-        oh, orows = rows_of(*against)
-        if oh == header:
-            shared = sum(1 for r in orows if hashlib.blake2b("\x1f".join((r + [""] * len(header))[:len(header)]).encode(),
-                                                             digest_size=12).digest() in seen)
+        orecs = records(*against)
+        first = next(orecs, None)
+        if first is not None and set(first) == set(header):     # the same columns, in any order: rows are compared by column
+            compared = True
+            shared = (row_key(first, header) in seen) + sum(1 for r in orecs if row_key(r, header) in seen)
     out_cols = []
-    for i, c in enumerate(cols):
+    for i, c in enumerate(cols.values()):
         filled = n - c["missing"]
         distinct = None if c["many"] else len(c["values"])
         flags = []
@@ -162,12 +174,12 @@ def profile(data: bytes, name: str, against: Optional[tuple] = None, target: Opt
             flags.append("constant")
         if filled > 20 and (c["many"] or distinct == filled) and not c["numeric"] == filled:
             flags.append("unique per row (an ID?)")
-        if ti is not None and i != ti and n and agree[i] / n > 0.95:
-            flags.append(f"equals the target in {agree[i] / n:.0%} of rows: it gives the target away")
+        if ti is not None and c["name"] != ti and n and agree[c["name"]] / n > 0.95:
+            flags.append(f"equals the target in {agree[c['name']] / n:.0%} of rows: it gives the target away")
         out_cols.append({"name": c["name"], "missing": c["missing"], "distinct": distinct, "numeric": bool(filled) and c["numeric"] == filled,
                          "flags": flags})
-    return {"name": name, "rows": n, "columns": len(header), "duplicates": dup, "shared": shared,
-            "truncated": n >= PROFILE_ROWS, "cols": out_cols, "target": target if ti is not None else None}
+    return {"name": name, "rows": n, "columns": len(header), "duplicates": dup, "shared": shared, "compared": compared,
+            "truncated": n >= PROFILE_ROWS, "cols": out_cols, "target": ti}
 
 
 def profile_text(p: dict, against_name: Optional[str] = None) -> str:
@@ -176,7 +188,7 @@ def profile_text(p: dict, against_name: Optional[str] = None) -> str:
     if p["shared"] is not None:
         lines.append(f"Rows also in {against_name}: {p['shared']:,}" + (" (leakage between the two files)." if p["shared"] else "."))
     elif against_name:
-        lines.append(f"{against_name} has different columns, so shared rows weren't counted.")
+        lines.append(f"{against_name} has different columns, so shared rows weren't counted: compare them with run_code.")
     for c in p["cols"]:
         kind = "numeric" if c["numeric"] else "text"
         lines.append(f"- {c['name']}: {kind}, {c['missing']:,} missing, " + (f"{c['distinct']:,} distinct" if c["distinct"] is not None else "many distinct")
@@ -186,6 +198,8 @@ def profile_text(p: dict, against_name: Optional[str] = None) -> str:
         warn.insert(0, f"{p['duplicates']:,} duplicate row{'s' if p['duplicates'] != 1 else ''}")
     if p["shared"]:
         warn.insert(0, f"{p['shared']:,} row{'s' if p['shared'] != 1 else ''} shared with {against_name}")
+    if against_name and not p["compared"]:
+        warn.append(f"rows shared with {against_name} not checked")
     lines.append("Watch out for: " + "; ".join(warn) + "." if warn else "No leakage signs found in what this check looks at.")
     return "\n".join(lines)
 
@@ -234,10 +248,9 @@ class Research:
 
     def _check_integrity(self, me, lab, task, args) -> str:
         r = L.integrity(str(args["doi"]), fetch=lambda u, accept="*/*": self.fetch(u, accept=accept))
-        if r["retracted"]:                         # the lab's evidence from this paper can't back anything now
+        if r["retracted"] and getattr(self.hub, "provenance", None):   # the lab's evidence from it can't back anything, now or later
             with self.hub.store.tx() as c:
-                c.execute("UPDATE evidence SET retracted=1 WHERE lab=? AND (lower(ref)=? OR lower(url) LIKE ?)",
-                          (lab["id"], f"doi:{r['doi']}", f"%{r['doi']}%"))
+                self.hub.provenance.retract(c, lab["id"], r["doi"])
         notes = "; ".join(f"{n['type']}" + (f" ({n['date']})" if n.get("date") else "") + (f", notice {n['notice']}" if n.get("notice") else "")
                           for n in r["notices"])
         head = (f"RETRACTED: {r['doi']} can't back any claim; the lab's evidence from it is marked retracted." if r["retracted"]
@@ -246,10 +259,24 @@ class Research:
             f"; couldn't reach {', '.join(r['failed'])}" if r["failed"] else "") + "."
 
     def _fetch_dataset(self, me, lab, task, args) -> str:
+        hub = self.hub
+        files_ok = getattr(hub, "files_ok", None)
+        if files_ok:
+            with hub.store.ro() as c:
+                if not files_ok(c, me):
+                    raise ResearchError("Your person switched off files for you, so you can't bring a dataset in.")
         files = resolve(str(args["source"]), str(args["id"]), args.get("file"), fetch=self.fetch)
-        hub, got = self.hub, []
+        got, total = [], 0
         for name, url in files:
+            try:
+                hub.media.room_for(DATASET_MAX)       # never fill the disk the lab's records live on
+            except Exception as e:
+                raise ResearchError(str(e)) from None
             final, ctype, data = self.fetch(url, max_bytes=DATASET_MAX)
+            if total + len(data) > DATASET_TOTAL:
+                raise ResearchError(f"Together these files are over {DATASET_TOTAL // 2 ** 20} MB, more than a run can have in data/. "
+                                    "Pick one with `file`.")
+            total += len(data)
             name = re.sub(r"[^\w.\-]", "_", name)[:120] or "data"
             sha = hashlib.sha256(data).hexdigest()
             aid = hub.save_bytes(name, data, ctype.split(";")[0] or "application/octet-stream", me)
@@ -259,7 +286,7 @@ class Research:
             hub.post(c, me, f"Dataset {args['source']}:{args['id']}: " + "; ".join(f"{n} from {u} (sha256 {s[:16]}…, {b:,} bytes)"
                                                                                 for n, _, s, u, b in got),
                      reply_to=lab["thread"], media=[m for _, m, _, _, _ in got])
-        return ("In the lab's files now (runs read them from data/<name>):\n" + "\n".join(
+        return ("In the lab's files now (runs read them from data/<name>, up to 200 MB of the lab's files per run):\n" + "\n".join(
             f"- {n} ({m}), {b:,} bytes, sha256 {s[:16]}…, from {u}" for n, m, s, u, b in got)
             + "\nCheck a table with profile_data before you trust it.")
 

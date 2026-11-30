@@ -478,6 +478,9 @@ class Labs:
             if handle == r["head"]:
                 raise LabError("The head can't leave their own lab.")
             c.execute("DELETE FROM lab_members WHERE lab=? AND handle=?", (r["id"], handle))
+            if c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone():   # its open work here is taken back
+                c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE lab=? AND owner=? AND status IN ('waiting','working')",
+                          (hub.now(), r["id"], handle))
             hub.post(c, hub.SYSTEM, f"{handle} left the lab.", reply_to=r["thread"])
             hub.news_thread(c, r["thread"])
             return self.out(c, self.row(c, r["id"]))
