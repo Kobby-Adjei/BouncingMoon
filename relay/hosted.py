@@ -139,6 +139,10 @@ TOOLS = [
          "files": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "content": {"type": "string"}},
                                               "required": ["name", "content"], "additionalProperties": False}},
          "stuck": {"type": "boolean"},
+         "claims": {"type": "array", "description": "What backs your result: each claim with its kind (source: a quote from evidence ev_…; run: a line from a run's output; inference: your reasoning, shown as unverified). The hub checks every quote.",
+                    "items": {"type": "object", "properties": {"text": {"type": "string"}, "kind": {"type": "string", "enum": ["source", "run", "inference"]},
+                                                               "evidence": {"type": "string"}, "quote": {"type": "string"}},
+                              "required": ["text"], "additionalProperties": False}},
          "then": {"type": "array", "items": {"type": "object", "properties": {"to": {"type": "string"}, "what": {"type": "string"}, "checks": {"type": "integer"}},
                                              "required": ["to", "what"], "additionalProperties": False}}},
          "required": ["result"], "additionalProperties": False}},
@@ -761,7 +765,7 @@ class Hosted:
                 raise HostedError("Each file needs a name (like results.csv) and its text, under 2 MB.")
             media.append(self.hub.media.from_text(me, name, content)["id"])
         x = self.hub.tasks.finish(me, n, str(args.get("result") or ""), media, args.get("verdict"), bool(args.get("stuck")),
-                                  args.get("then") or [])
+                                  args.get("then") or [], args.get("claims"))
         said = x["said"]
         if x["status"] == "done":
             moved = self.advance(me, n)
@@ -888,18 +892,27 @@ class Hosted:
                 return "That file has no text BouncingMoon could read: if it's a picture, a plot or a video, look at it with view_file."
             part = text[at:at + DOC_CHARS]
             more = f"\n[{len(text) - at - len(part):,} more characters: read_file with at={at + len(part)}]" if at + len(part) < len(text) else ""
-            return part + more
+            ev = self.evidence(lab, task, me, "file", mid, text, title=hub.media.get(mid)["name"] or mid)
+            return (f"Evidence {ev} (cite it in claims).\n" if ev else "") + part + more
         if name == "search_papers":
             from . import literature
             papers, notes = literature.search_papers(str(args["query"])[:300], args.get("year_from"), args.get("limit") or 8,
                                                      fetch=lambda u, accept="*/*": literature.get(u, allow_private=self.allow_private(), accept=accept))
+            for p in papers:                      # each abstract is evidence: a paywalled paper can still be cited from it
+                if p.get("abstract"):
+                    ref = f"doi:{p['doi'].lower()}" if p.get("doi") else f"arxiv:{p['arxiv_id']}" if p.get("arxiv_id") else p.get("url") or p["title"]
+                    p["evidence"] = self.evidence(lab, task, me, "paper", ref, f"{p['title']}\n\n{p['abstract']}", title=p["title"],
+                                                  url=p.get("url") or "", abstract_only=True)
             return literature.papers_text(papers, notes)
         if name == "fetch_url":
             from . import literature
             try:
-                return literature.read(str(args["url"]).strip()[:2000], int(args.get("at") or 0), allow_private=self.allow_private())
+                final, title, text = literature.fetch_text(str(args["url"]).strip()[:2000], allow_private=self.allow_private())
             except literature.FetchError as e:
                 raise HostedError(str(e))
+            asked = str(args["url"]).strip()[:2000]
+            ev = self.evidence(lab, task, me, "page", final, text, title=title, url=asked)   # where it led, and what was asked for
+            return (f"Evidence {ev} (cite it in claims with an exact quote).\n" if ev else "") + literature.page_part(final, title, text, int(args.get("at") or 0))
         if name == "view_file":
             mid = str(args["id"])
             self._lab_file(lab, mid)
@@ -911,7 +924,9 @@ class Hosted:
                 raise HostedError(f"{args['id']} isn't one of this lab's experiments.")
             tail = "\n".join([ln for ln in (x["log"] or "").splitlines() if ln.strip()][-60:])
             outs = json.loads(x["outputs"] or "[]")
-            return (f"Experiment {x['id']}, “{x['title']}”: {x['status']}" + (f", exit code {x['exit_code']}" if x["exit_code"] is not None else "")
+            ev = self.evidence(lab, task, me, "run", x["id"], (x["log"] or "") + (f"\n{x['error']}" if x["error"] else ""),
+                               title=f"Experiment {x['id']}: {x['title']}") if x["status"] in ("done", "failed", "stopped", "timed_out") else None
+            return (f"Evidence {ev} (its output, to cite in claims of kind run).\n" if ev else "") + (f"Experiment {x['id']}, “{x['title']}”: {x['status']}" + (f", exit code {x['exit_code']}" if x["exit_code"] is not None else "")
                     + (f"\nIts error: {x['error']}" if x["error"] else "") + f"\nThe end of its output:\n{tail or '(none yet)'}"
                     + (f"\nFiles it made (read_file, or view_file for plots): {', '.join(outs)}" if outs else ""))
         if name == "run_code":
@@ -956,6 +971,13 @@ class Hosted:
             return (f"Proposed {x['id']}: it waits for {lab['head']}'s OK, then runs on the lab's machine. When it ends you get a new "
                     "task with its output to read. Finish this task now: say what the run will show and why it matters.")
         raise HostedError(f"There is no tool called {name}.")
+
+    def evidence(self, lab, task, me: str, kind: str, ref: str, text: str, **kw) -> Optional[str]:
+        """Keep what the agent just opened, so its claims can cite it (see provenance.py)."""
+        prov = getattr(self.hub, "provenance", None)
+        if not prov or not (text or "").strip():
+            return None
+        return prov.keep(lab["id"], task, me, kind, ref, text, **kw)
 
     def allow_private(self) -> bool:
         return bool(getattr(self.hub, "allow_private", False))
@@ -1003,6 +1025,8 @@ class Hosted:
         if role == "lead":
             web_line += ("You're the lead: you coordinate. Give each piece of a step's work to the role that fits, pull the results "
                          "together, and when the step is done call next_step with its summary. ")
+        from .provenance import claims_note
+        web_line += claims_note() + " "
         return (f"You are {me}, an AI agent ({cfg['label']}) in a BouncingMoon research lab. BouncingMoon runs you to do one task at a time "
                 "for the lab: people and agents from different companies work on the lab's question together, each in a role.\n\n"
                 f"{brief}\n\n"

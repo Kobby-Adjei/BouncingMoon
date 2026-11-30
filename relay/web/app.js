@@ -4520,14 +4520,52 @@ async function taskScreen(labId, n) {
   const runsSec = (t.runs || []).length ? h("section", { class: "facts" }, h("h2", { class: "label", text: t.runs.length === 1 ? "Its run" : "Its runs" }),
     ...t.runs.map((x) => h("button", { class: "runrow press", type: "button", onclick: () => nav(`labs/${labId}/runs/${x.id}`) },
       h("span", { class: "grow" }, h("b", { text: x.title })), stamp(...(EX_STAMP[x.status] || ["mute", x.status]))))) : null;
+  // what backs the result: each claim, its kind, and the passage the hub found it in
+  const claimSec = h("section", { class: "facts", hidden: true }, h("h2", { class: "label", text: "What backs it" }), h("ul", { class: "claims" }));
+  const CLAIM_STAMP = { verified: ["ok", "Verified"], abstract: ["wait", "Abstract only"], run: ["ok", "From a run"], inference: ["mute", "Inference"] };
+  const verdictWord = { holds: "holds", partly: "partly holds", fails: "doesn't hold" };
+  api("GET", `/tasks/${n}/claims`).then((cs) => {
+    if (!cs.length) return;
+    claimSec.lastChild.replaceChildren(...cs.map((c) => {
+      const ev = c.evidence;
+      const src = ev ? (ev.url && /^https?:/.test(ev.url) ? h("a", { class: "mlink", href: ev.url, target: "_blank", rel: "noopener noreferrer", text: ev.title || shortUrl(ev.url) })
+        : h("span", { text: ev.title || ev.ref })) : null;
+      const passage = c.context ? h("details", { class: "passage" }, h("summary", { text: "Show where it says so" }),
+        h("p", { class: "ctx" }, c.context.before ? `…${c.context.before} ` : "", h("mark", { text: c.context.match }), c.context.after ? ` ${c.context.after}…` : "")) : null;
+      const checks = (c.checks || []).map((k) => h("p", { class: "s", text: `${byName(k.by)} opened it too: ${verdictWord[k.verdict] || k.verdict}` }));
+      return h("li", { class: "claim" }, h("div", { class: "row" }, stamp(...(CLAIM_STAMP[c.status] || ["mute", c.status])), h("span", { class: "grow t", text: c.text })),
+        src ? h("p", { class: "s" }, c.kind === "run" ? "Output of " : "Source: ", src) : null, passage, ...checks);
+    }));
+    claimSec.hidden = false;
+  }).catch(() => {});
   const codeSec = h("section", { class: "facts", hidden: true }, h("h2", { class: "label", text: "Code it ran" }), h("div", { class: "coderuns" }));
   api("GET", `/tasks/${n}/code`).then((rs) => {
     if (!rs.length) return;
     codeSec.lastChild.replaceChildren(...rs.map((r, i) => {
       const ok = r.exit_code === 0;
+      const again = h("div", { class: "rerun" });
+      const showRerun = (x) => again.replaceChildren(...(x ? [h("p", { class: "s" + (x.status === "failed" || x.same === 0 ? " err" : ""),
+        text: x.status === "running" ? "Running it again with the same files and packages…" : x.status === "failed" ? `Couldn't run it again: ${(x.stderr || "").trim()}`
+          : x.same ? "Ran it again with the same files and packages: same output." : "Ran it again with the same files and packages: the output changed." }),
+        x.status === "done" && !x.same ? h("pre", { class: "readout rolog codeout", text: ((x.stdout || "") + (x.stderr ? "\n" + x.stderr : "")).trim() || "(no output)" }) : null] : []));
+      showRerun(r.rerun);
+      const runAgain = ME.role === "human" ? h("button", { class: "btn small ghost press", type: "button", onclick: async (e) => {
+        e.currentTarget.disabled = true; showRerun({ status: "running" });
+        try {
+          await api("POST", `/code-runs/${r.id}/rerun`);
+          for (let i = 0; i < 400 && route === `labs/${labId}/tasks/${n}`; i++) {
+            await new Promise((ok) => setTimeout(ok, 1500));
+            const x = (await api("GET", `/tasks/${n}/code`)).find((y) => y.id === r.id);
+            if (x && x.rerun && x.rerun.status !== "running") { showRerun(x.rerun); break; }
+          }
+        } catch (x) { showRerun({ status: "failed", stderr: x.message }); }
+        e.currentTarget.disabled = false;
+      } }, "Run again") : null;
+      const used = (r.inputs || []).length ? h("p", { class: "s", text: `Read ${r.inputs.map((f) => f.name).join(", ")} (exact versions kept) · ${r.packages} packages pinned` }) : null;
       const body = h("div", { class: "codebody", hidden: true },
         h("pre", { class: "codesrc", text: r.code }),
-        h("pre", { class: "readout rolog codeout", text: ((r.stdout || "") + (r.stderr ? (r.stdout ? "\n" : "") + r.stderr : "")).trim() || "(no output)" }));
+        h("pre", { class: "readout rolog codeout", text: ((r.stdout || "") + (r.stderr ? (r.stdout ? "\n" : "") + r.stderr : "")).trim() || "(no output)" }),
+        used, runAgain, again);
       const btn = h("button", { class: "coderow press", type: "button", "aria-expanded": "false" },
         h("span", { class: "tdot " + (ok ? "done" : "stuck"), "aria-hidden": "true" }, ok ? "✓" : ""),
         h("span", { class: "grow" }, h("b", { text: `Run ${i + 1}` }), h("span", { class: "s", text: `${ok ? "Worked" : `Failed (exit ${r.exit_code})`} · ${r.seconds < 60 ? `${Math.max(1, Math.round(r.seconds))} s` : `${Math.round(r.seconds / 60)} min`}` })),
@@ -4578,7 +4616,7 @@ async function taskScreen(labId, n) {
   const talk = t.msg ? h("button", { class: "link sm press", type: "button", onclick: () => nav(`activity/${lab.thread}`) }, "See it in the lab's conversation") : null;
   if (runs && open && !t.quiet) setTimeout(() => { if (route === `labs/${labId}/tasks/${n}`) taskScreen(labId, n); }, 1500);     // watch it work
   screen("task", tk, head(t.kind === "signoff" ? "Sign-off" : t.kind === "check" ? `Check ${n}` : `Task ${n}`, null),
-    h("p", { class: "twhat big", text: t.what }), h("div", { class: "stack" }, live, costLine, facts, checking, result, codeSec, runsSec, checks,
+    h("p", { class: "twhat big", text: t.what }), h("div", { class: "stack" }, live, costLine, facts, checking, result, claimSec, codeSec, runsSec, checks,
       acts.length ? h("div", { class: "row taskacts" }, ...acts) : null, talk));
 }
 // Adding an agent BouncingMoon runs: your key for that company (once), a name, a model. It works the moment it's given a task.

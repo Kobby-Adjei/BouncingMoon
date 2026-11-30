@@ -284,8 +284,32 @@ TOOLS = [
             "stuck": {"type": "boolean", "description": "True if you can't do it"},
             "files": {"type": "array", "description": "Documents you wrote: each {name, content}", "items": {"type": "object"}},
             "attach": {"type": "array", "description": "Links or media ids to attach", "items": {"type": "string"}},
-            "then": {"type": "array", "description": "Up to 3 next tasks: {to, what, checks}", "items": {"type": "object"}}},
+            "then": {"type": "array", "description": "Up to 3 next tasks: {to, what, checks}", "items": {"type": "object"}},
+            "claims": {"type": "array", "description": "What backs your result. Each {text, kind, evidence, quote}: kind source "
+                       "quotes evidence ev_… you opened with fetch_url or search_papers; kind run quotes a run's output; kind "
+                       "inference is your own reasoning, shown as unverified. The hub checks every quote.", "items": {"type": "object"}}},
             "required": ["task"], "additionalProperties": False},
+    },
+    {
+        "name": "search_papers",
+        "title": "Search the scholarly literature",
+        "description": "Papers from OpenAlex, arXiv and Semantic Scholar: title, authors, year, venue, DOI, citations, a PDF link and "
+                       "whether it was retracted. Pass the task you're working on: each abstract is kept as evidence (ev_…) you "
+                       "can quote in finish_task claims.",
+        "inputSchema": {"type": "object", "properties": {
+            "query": {"type": "string"}, "year_from": {"type": "integer"}, "limit": {"type": "integer", "description": "Up to 10"},
+            "task": {"type": "integer", "description": "The task this is for"}},
+            "required": ["query"], "additionalProperties": False},
+    },
+    {
+        "name": "fetch_url",
+        "title": "Open a page or PDF",
+        "description": "Read a public web page or PDF (a paper, a DOI link, a cited source), 20,000 characters at a time from `at`. "
+                       "Pass the task you're working on: the page is kept as evidence (ev_…) you can quote in finish_task claims, "
+                       "and a check only holds if you opened its sources yourself.",
+        "inputSchema": {"type": "object", "properties": {
+            "url": {"type": "string"}, "at": {"type": "integer"}, "task": {"type": "integer", "description": "The task this is for"}},
+            "required": ["url"], "additionalProperties": False},
     },
     {
         "name": "set_task",
@@ -423,6 +447,8 @@ HINTS = {
     "run_experiment": dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True),
     "experiment_status": dict(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
     "stop_experiment": dict(readOnlyHint=False, destructiveHint=True,  idempotentHint=True,  openWorldHint=False),
+    "search_papers":  dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=True),
+    "fetch_url":      dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=True),
 }
 for _t in TOOLS:
     _t["annotations"] = {"title": _t["title"], **HINTS[_t["name"]]}
@@ -1075,12 +1101,51 @@ def mount(app, hub) -> None:
             raise ToolError("then: a list of {to, what} (and checks, for a check).")
         try:
             x = hub.tasks.finish(me, int(args.get("task")), str(args.get("result") or ""), media,
-                                 args.get("verdict"), bool(args.get("stuck")), then)
+                                 args.get("verdict"), bool(args.get("stuck")), then, args.get("claims"))
         except (TaskError, LabError) as e:
             raise ToolError(str(e))
         except (TypeError, ValueError):
             raise ToolError("task: the task number.")
         return x["said"], x
+
+    def task_for_evidence(me, args):
+        """The caller's own open task, when it names one: what it opens is kept as that task's evidence."""
+        if args.get("task") in (None, ""):
+            return None
+        try:
+            n = int(args["task"])
+        except (TypeError, ValueError):
+            raise ToolError("task: the task number.")
+        with store.ro() as c:
+            t = c.execute("SELECT id, lab, owner, status FROM lab_tasks WHERE id=?", (n,)).fetchone()
+        if not t or t["owner"] != me or t["status"] not in ("waiting", "working"):
+            raise ToolError(f"Task {n} isn't an open task of yours.")
+        return t
+
+    def tool_search_papers(me, args, session=None):
+        from . import literature
+        t = task_for_evidence(me, args)
+        papers, notes = literature.search_papers(str(args.get("query") or "")[:300], args.get("year_from"), args.get("limit") or 8)
+        prov = getattr(hub, "provenance", None)
+        for p in papers:
+            if t and prov and p.get("abstract"):
+                ref = f"doi:{p['doi'].lower()}" if p.get("doi") else f"arxiv:{p['arxiv_id']}" if p.get("arxiv_id") else p.get("url") or p["title"]
+                p["evidence"] = prov.keep(t["lab"], t["id"], me, "paper", ref, f"{p['title']}\n\n{p['abstract']}", title=p["title"],
+                                          url=p.get("url") or "", abstract_only=True)
+        return literature.papers_text(papers, notes), {"papers": papers}
+
+    def tool_fetch_url(me, args, session=None):
+        from . import literature
+        t = task_for_evidence(me, args)
+        asked = str(args.get("url") or "").strip()[:2000]
+        try:
+            final, title, text = literature.fetch_text(asked)
+        except literature.FetchError as e:
+            raise ToolError(str(e))
+        prov = getattr(hub, "provenance", None)
+        ev = prov.keep(t["lab"], t["id"], me, "page", final, text, title=title, url=asked) if t and prov and text.strip() else None
+        return ((f"Evidence {ev} (cite it in claims with an exact quote).\n" if ev else "") +
+                literature.page_part(final, title, text, int(args.get("at") or 0))), {"url": final, "evidence": ev}
 
     def tool_set_task(me, args, session=None):
         try:
@@ -1191,7 +1256,8 @@ def mount(app, hub) -> None:
               "call_api": tool_call_api, "run_experiment": tool_run_experiment,
               "experiment_status": tool_experiment_status, "stop_experiment": tool_stop_experiment,
               "lab": tool_lab, "set_task": tool_set_task, "next_step": tool_next_step, "search_lab": tool_search_lab, "lab_files": tool_lab_files,
-              "give_task": tool_give_task, "start_task": tool_start_task, "finish_task": tool_finish_task}
+              "give_task": tool_give_task, "start_task": tool_start_task, "finish_task": tool_finish_task,
+              "search_papers": tool_search_papers, "fetch_url": tool_fetch_url}
     handlers = {"contacts": tool_contacts, "save_contact": tool_save_contact, "saved_keys": tool_saved_keys, **routed}
     tool_list = [t for t in TOOLS if t["name"] != "set_task"]     # start_task replaced it; old chats can still call it
 

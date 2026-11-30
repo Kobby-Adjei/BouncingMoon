@@ -57,6 +57,7 @@ class FinishIn(BaseModel):
     result: str = Field(default="", max_length=RESULT_MAX)
     verdict: Optional[str] = None
     stuck: bool = False
+    claims: Optional[list] = None
 
 
 class BackIn(BaseModel):
@@ -75,6 +76,16 @@ def checking_text(k: dict, read_tool: str = "read_file") -> str:
     for d in k.get("digests") or []:
         out.append(f"--- File {d['name']} ({d['id']}) ---\n{d['text'] or f'(not read yet: open it with {read_tool})'}"
                    + (f"\n[{d['more']:,} more characters: {read_tool} {d['id']}]" if d.get("more") else ""))
+    cl = k.get("claims") or []
+    if cl:
+        out.append("Its claims, each with what backs it:")
+        for i, x in enumerate(cl, 1):
+            ev = x.get("evidence") or {}
+            out.append(f"{i}. {x['text']} [{x['status_words']}]" + (f" — {ev.get('title') or ev.get('ref')} ({ev.get('url') or ev.get('ref')})"
+                                                                    + (f", quoted: “{x['quote']}”" if x.get("quote") else "") if ev else ""))
+        if any(x["kind"] == "source" for x in cl):
+            out.append("To say it holds, open each cited source yourself first (fetch_url for a page or DOI, search_papers for an "
+                       "abstract, read_file for a lab file).")
     rest = [f for f in (k.get("files") or []) if f not in {d["id"] for d in k.get("digests") or []}]
     if rest:
         out.append(f"Its other files: {', '.join(rest)} (open them with {read_tool}).")
@@ -246,12 +257,13 @@ class Tasks:
             ctx["rules"] = json.loads(lab["rules"])
             if r["checks"]:
                 t = self.out(c, self.row(c, r["checks"]))
+                prov = getattr(self.hub, "provenance", None)
                 ctx["checking"] = {"id": t["id"], "owner": t["owner"], "what": t["what"], "result": t["result"], "files": t["files"],
-                                   "digests": self.digests(t["files"])}
+                                   "digests": self.digests(t["files"]), "claims": prov.of_task(c, t["id"]) if prov else []}
             return ctx
 
     def finish(self, me: str, n: int, result: str, media: list, verdict: Optional[str] = None, stuck: bool = False,
-               then: Optional[list] = None) -> dict:
+               then: Optional[list] = None, claims: Optional[list] = None) -> dict:
         then = then or []
         if len(then) > THEN_MAX:
             raise TaskError(f"Hand on at most {THEN_MAX} tasks at once.")
@@ -266,6 +278,16 @@ class Tasks:
             elif verdict is not None and r["kind"] != "check":
                 verdict = None
             lab = self.hub.labs.row(c, r["lab"])
+            prov = getattr(self.hub, "provenance", None)
+            backed = []
+            if prov and not stuck:                     # every claim checked against what was opened, before anything is saved
+                from .provenance import ClaimError
+                try:
+                    backed = prov.check_claims(c, lab["id"], claims)
+                    if r["kind"] == "check" and r["checks"]:
+                        prov.check_verdict(c, n, r["checks"], me, verdict)
+                except ClaimError as e:
+                    raise TaskError(str(e)) from None
             now = self.hub.now()
             status = "stuck" if stuck else "done"
             c.execute("UPDATE lab_tasks SET status=?, verdict=?, result=?, summary=?, finished=?, touched=? WHERE id=?",
@@ -275,6 +297,8 @@ class Tasks:
             tell = [r["giver"]] if r["giver"] not in (me, self.hub.SYSTEM) else []
             msg = self.hub.post(c, me, head + (result or "Files attached."), reply_to=r["msg"] or lab["thread"], mentions=tell, media=media)
             c.execute("UPDATE lab_tasks SET result_msg=? WHERE id=?", (msg["id"], n))
+            if prov and not stuck:
+                prov.save_claims(c, lab["id"], n, r["step"], me, backed)
             handed = []
             if r["kind"] == "check" and verdict == "fails":      # the author gets the fix, from the checker
                 orig = self.row(c, r["checks"])
@@ -538,7 +562,7 @@ def mount(app, hub, tasks: Tasks) -> None:
 
     @app.post("/tasks/{n}/finish")
     def finish(n: int, body: FinishIn, me: dict = Depends(auth)):
-        return guard(tasks.finish, who(me)["handle"], n, body.result, [], body.verdict, body.stuck)
+        return guard(tasks.finish, who(me)["handle"], n, body.result, [], body.verdict, body.stuck, None, body.claims)
 
     @app.post("/tasks/{n}/back")
     def back(n: int, body: BackIn, me: dict = Depends(auth)):

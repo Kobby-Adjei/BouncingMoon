@@ -140,6 +140,11 @@ def pdf_text(data: bytes) -> str:
 
 def read(url: str, at: int = 0, **kw) -> str:
     """A page or PDF as an agent reads it: where it ended up, its title, and TEXT_MAX characters from `at`."""
+    return page_part(*fetch_text(url, **kw), at)
+
+
+def fetch_text(url: str, **kw) -> tuple:
+    """(final url, title, the whole text) of a page or PDF: what the hub keeps as evidence."""
     final, ctype, data = get(url, **kw)
     ctype = ctype.lower()
     if "pdf" in ctype or data[:5] == b"%PDF-":
@@ -150,6 +155,10 @@ def read(url: str, at: int = 0, **kw) -> str:
         title, text = "", data.decode("utf-8", "replace")
     else:
         raise FetchError(f"That address is a {ctype.split(';')[0]} file, not a page or a PDF.")
+    return final, title, text
+
+
+def page_part(final: str, title: str, text: str, at: int = 0) -> str:
     at = max(0, int(at or 0))
     part = text[at:at + TEXT_MAX]
     more = len(text) - at - len(part)
@@ -279,6 +288,8 @@ def papers_text(papers: list, notes: list) -> str:
             line.append("   " + " · ".join(x for x in (p.get("url"), f"PDF: {p['pdf_url']}" if p.get("pdf_url") else None) if x))
         if p.get("abstract"):
             line.append(f"   Abstract: {p['abstract'][:600]}" + ("…" if len(p["abstract"]) > 600 else ""))
+        if p.get("evidence"):
+            line.append(f"   Evidence {p['evidence']}: its abstract, to quote in claims (open the full text with fetch_url when you can)")
         out.append("\n".join(line))
     tail = "\n\nOpen a paper with fetch_url (its PDF link when there is one) before you cite what it says."
     return "\n\n".join(out) + (f"\n\n({'; '.join(notes)})" if notes else "") + tail
