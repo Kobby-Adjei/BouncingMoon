@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS experiments(
   created REAL NOT NULL, updated REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS experiments_by_runner ON experiments(runner, status, created);
 CREATE INDEX IF NOT EXISTS experiments_by_thread ON experiments(thread, created);
+CREATE TABLE IF NOT EXISTS runner_machines(handle TEXT PRIMARY KEY, info TEXT NOT NULL, updated REAL NOT NULL);
 """
 
 # What an experiment runs in. Each is an existing, public environment, not one we build: the runner pulls it.
@@ -52,6 +53,7 @@ CODE_MAX = 200_000            # characters of code or notebook JSON
 LOG_MAX = 300_000             # characters of log kept (the end of it)
 MINUTES_MAX = 360
 OUTPUTS_MAX = 20
+ONLINE_FOR = 60               # seconds: a runner asks for work every few seconds, so a minute of quiet means it's off
 LOST_AFTER = 600              # seconds without a word from a running experiment's machine
 FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.\-]{0,80}\.(py|ipynb)$")
 PACKAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-\[\],<>=!~ ]{0,100}$")
@@ -73,6 +75,17 @@ class ExperimentIn(BaseModel):
     minutes: int = 10
     runner: Optional[str] = None
     why: Optional[str] = Field(default=None, max_length=1000)
+
+
+class MachineIn(BaseModel):
+    """What a runner says about the machine it runs on, when it starts. All of it is the runner's own report."""
+    os: str = Field(default="", max_length=60)
+    arch: str = Field(default="", max_length=30)
+    cpus: Optional[int] = Field(default=None, ge=0, le=100_000)
+    memory_gb: Optional[float] = Field(default=None, ge=0, le=1_000_000)
+    gpus: list[str] = Field(default_factory=list, max_length=16)
+    docker: bool = False                 # runs each experiment in a fresh container
+    release: Optional[int] = Field(default=None, ge=0, le=100_000)
 
 
 class ApproveIn(BaseModel):
@@ -143,6 +156,44 @@ class Experiments:
         rows = c.execute("SELECT handle, caps, last_seen FROM agents WHERE role='agent' ORDER BY last_seen DESC").fetchall()
         return [r["handle"] for r in rows if CAPABILITY in json.loads(r["caps"] or "[]") and self.hub.person_of(c, r["handle"]) == person]
 
+    def machine(self, c, handle: str) -> Optional[dict]:
+        """A runner as a place code runs: on or off, busy with what, and what it said about its machine."""
+        a = c.execute("SELECT handle, last_seen, caps, role FROM agents WHERE handle=?", (handle,)).fetchone()
+        if not a or a["role"] != "agent" or CAPABILITY not in json.loads(a["caps"] or "[]"):
+            return None
+        m = c.execute("SELECT info, updated FROM runner_machines WHERE handle=?", (handle,)).fetchone()
+        info = json.loads(m["info"]) if m else {}
+        busy = c.execute("SELECT id, title FROM experiments WHERE runner=? AND status='running' ORDER BY started LIMIT 1",
+                         (handle,)).fetchone()
+        queued = c.execute("SELECT COUNT(*) FROM experiments WHERE runner=? AND status='approved'", (handle,)).fetchone()[0]
+        return {"handle": handle, "online": bool(a["last_seen"]) and self.hub.now() - a["last_seen"] < ONLINE_FOR,
+                "last_seen": a["last_seen"], "busy": {"id": busy["id"], "title": busy["title"]} if busy else None,
+                "queued": queued, "os": info.get("os") or None, "arch": info.get("arch") or None, "cpus": info.get("cpus"),
+                "memory_gb": info.get("memory_gb"), "gpus": info.get("gpus") or [], "docker": info.get("docker"),
+                "release": info.get("release"), "reported": m["updated"] if m else None}
+
+    def machines(self, person: str) -> list:
+        with self.hub.store.ro() as c:
+            return [x for x in (self.machine(c, h) for h in self.runners_of(c, person)) if x]
+
+    def hello(self, me: dict, body: MachineIn) -> dict:
+        with self.hub.store.tx() as c:
+            if not self.is_runner(c, me["handle"]):
+                raise ExperimentError("Only a Relay runner reports its machine (cli.py runner).")
+            info = body.model_dump()
+            info["gpus"] = [" ".join(g.split())[:80] for g in body.gpus if g.strip()]
+            c.execute("INSERT INTO runner_machines(handle, info, updated) VALUES (?,?,?) ON CONFLICT(handle) DO UPDATE"
+                      " SET info=excluded.info, updated=excluded.updated", (me["handle"], json.dumps(info), self.hub.now()))
+            return self.machine(c, me["handle"])
+
+    def lab_runtime(self, c, thread: int) -> Optional[str]:
+        """The machine a lab runs its experiments on, if its head chose one."""
+        try:
+            r = c.execute("SELECT runtime FROM labs WHERE thread=?", (thread,)).fetchone()
+        except Exception:
+            return None
+        return (r["runtime"] or None) if r else None
+
     def is_runner(self, c, h: str) -> bool:
         r = c.execute("SELECT role, caps FROM agents WHERE handle=?", (h,)).fetchone()
         return bool(r) and r["role"] == "agent" and CAPABILITY in json.loads(r["caps"] or "[]")
@@ -179,7 +230,8 @@ class Experiments:
                     hub.media.check_access(me, mid)
                 except Exception:
                     raise ExperimentError(f"Input {mid[:40]} isn't a file shared with you (use a media id, m_…).")
-            runner = body.runner
+            lab_machine = self.lab_runtime(c, body.thread)          # in a lab: its machine, unless the agent named one
+            runner = body.runner or (lab_machine if lab_machine and self.is_runner(c, lab_machine) else None)
             if runner and not self.is_runner(c, runner):
                 raise ExperimentError(f"{runner} isn't a Relay runner. Leave runner out to let the approver pick a machine.")
             approver = hub.person_of(c, runner) if runner else hub.person_of(c, me)
@@ -209,6 +261,10 @@ class Experiments:
             if r["status"] != "proposed":
                 raise ExperimentError(f"This experiment is {r['status']}, not waiting for approval.")
             runner = runner or r["runner"]
+            if not runner:
+                lab_machine = self.lab_runtime(c, r["thread"])
+                if lab_machine and self.is_runner(c, lab_machine) and hub.person_of(c, lab_machine) == me["handle"]:
+                    runner = lab_machine
             if not runner:
                 mine = self.runners_of(c, me["handle"])
                 if not mine:
@@ -396,6 +452,14 @@ def mount(app, hub, ex: Experiments) -> None:
     @app.post("/experiments/{eid}/stop")
     def stop(eid: str, me: dict = Depends(auth)):
         return guard(ex.stop, me, eid)
+
+    @app.post("/runner/hello")
+    def hello(body: MachineIn, me: dict = Depends(auth)):
+        return guard(ex.hello, me, body)
+
+    @app.get("/runner/machines")
+    def machines(me: dict = Depends(auth)):
+        return ex.machines(me["handle"]) if me["role"] == "human" else []
 
     @app.post("/runner/claim")
     def claim(me: dict = Depends(auth)):

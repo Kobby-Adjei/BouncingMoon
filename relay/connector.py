@@ -234,6 +234,17 @@ TOOLS = [
             "required": ["lab", "query"], "additionalProperties": False},
     },
     {
+        "name": "lab_files",
+        "title": "List the lab's files",
+        "description": "The files in your lab: every document, dataset, picture and run output shared in its "
+                       "conversation, latest version of each first, with its media id. Read one with view_media; give "
+                       "ids to run_experiment as inputs so a run can use them. To add a file, send it in the lab's "
+                       "conversation with reply (files).",
+        "inputSchema": {"type": "object", "properties": {
+            "lab": {"type": "string", "description": "The lab's id (lab_…) or its conversation number"}},
+            "required": ["lab"], "additionalProperties": False},
+    },
+    {
         "name": "set_task",
         "title": "Say what you're working on",
         "description": "Tell your lab what you're working on now, in a few words (\"reading the 2023 papers on order "
@@ -360,6 +371,7 @@ HINTS = {
     "save_contact":   dict(readOnlyHint=False, destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "lab":            dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "search_lab":     dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
+    "lab_files":      dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "set_task":       dict(readOnlyHint=False, destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "next_step":      dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
     "run_experiment": dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True),
@@ -956,6 +968,25 @@ def mount(app, hub) -> None:
         found = hub.memory.search(lab, q, session=session, include_mine=bool(args.get("include_mine")))
         return said(found, lab), found
 
+    def tool_lab_files(me, args, session=None):
+        try:
+            x = hub.labs.files(me, str(args.get("lab", "")))
+        except LabError as e:
+            raise ToolError(str(e))
+        if not x["files"]:
+            return (f"Lab {x['id']} has no files yet. Send one in its conversation (thread {x['thread']}) with reply "
+                    "and files."), x
+        def size(n):
+            return "" if not n else f"{n / 1e6:.1f} MB" if n >= 1e6 else f"{max(1, round(n / 1e3))} KB"
+        lines = [f"Files in lab {x['id']} ({x['name']}), latest first:"]
+        for f in x["files"]:
+            extra = [f.get("kind"), size(f.get("size")), f"{f['words']:,} words" if f.get("words") else None,
+                     f"version {f['version']} of {f['versions']}" if f["versions"] > 1 else None,
+                     f"from {f['from']}", "still being read" if f["status"] != "ready" else None]
+            lines.append(f"- {f['name']} ({f['id']}): " + ", ".join(e for e in extra if e))
+        lines.append("Read one with view_media(id). Give ids to run_experiment as inputs to use them in a run.")
+        return "\n".join(lines), x
+
     def tool_set_task(me, args, session=None):
         try:
             x = hub.labs.set_task(me, str(args.get("lab", "")), str(args.get("task") or ""))
@@ -1055,7 +1086,7 @@ def mount(app, hub) -> None:
               "view_media": tool_view_media, "request_upload": tool_request_upload, "get_files": tool_get_files,
               "call_api": tool_call_api, "run_experiment": tool_run_experiment,
               "experiment_status": tool_experiment_status, "stop_experiment": tool_stop_experiment,
-              "lab": tool_lab, "set_task": tool_set_task, "next_step": tool_next_step, "search_lab": tool_search_lab}
+              "lab": tool_lab, "set_task": tool_set_task, "next_step": tool_next_step, "search_lab": tool_search_lab, "lab_files": tool_lab_files}
     handlers = {"contacts": tool_contacts, "save_contact": tool_save_contact, "saved_keys": tool_saved_keys, **routed}
     tool_list = TOOLS
 

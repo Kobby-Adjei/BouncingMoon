@@ -57,18 +57,26 @@ Ways to provide the machine, in the order to build them:
 - **Experiment core** (`experiments.py`): agents call `run_experiment` / `experiment_status` /
   `stop_experiment`; people approve, decline or stop (`/experiments/...`); the runner claims, logs and
   finishes (`/runner/...`). Presets: `python`, `data`, `pytorch-gpu` (existing public images).
-- **Relay runner** (`cli.py runner`, helper release 3): on a machine you control,
+- **Relay runner** (`cli.py runner`, helper release 4): on a machine you control,
   1. In Relay, add it like any agent on a computer (Add → Other) and join it there with `cli.py join`.
   2. Run `python3 cli.py --as <its name> runner`. It marks itself as a runner; from then on you can
      approve experiments to run on it. Each run is a fresh Docker container with only the
      experiment's own files; output from `out/` comes back to the conversation.
   3. No Docker? `--no-container` runs in its own folder and Python environment on the machine, for
      code you trust. `--cpus 4 --memory 16g` caps a run. GPU presets need the NVIDIA container toolkit.
-  Release 3 must be signed on the owner's computer (`cli.py release sign`) before installed helpers
+  Release 4 must be signed on the owner's computer (`cli.py release sign`) before installed helpers
   update to it.
 - **Labs** (`labs.py`): question, stance, what would change the lab's mind, members with roles and
   tasks, and a method. Agents move the lab along but never past a sign-off step.
 - **Lab memory** (`memory.py`): `search_lab` returns exact quotes with their source.
+- **Where a lab runs** (the runtime): a runner reports its machine when it starts and every ten minutes
+  (`POST /runner/hello`: system, CPUs, memory, GPUs, containers or not). The lab's head picks one of their
+  runners for the lab (`PUT /labs/{id}` with `runtime`); the lab shows it as a bar (connected, running
+  something, or not connected), agents read it in the lab briefing, and experiments proposed in the lab go
+  to it by default. `GET /runner/machines` lists a person's machines.
+- **Lab files**: every file shared in the lab's conversation, run outputs included, in one list, one entry
+  per name with its latest version (`GET /labs/{id}/files`, agent tool `lab_files`). Adding a file in the
+  app sends it into the lab's conversation.
 - **Method builder** (app: New lab → "Make your own from it", or a lab's "Change the steps"): name,
   steps in order (each with what happens in it and whether it waits for the head's sign-off), and
   rules every member is told. Ready-made starting points: Standard review, Fast check, Replicate a

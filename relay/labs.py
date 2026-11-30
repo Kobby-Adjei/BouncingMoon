@@ -107,6 +107,7 @@ class LabEdit(BaseModel):
     rules: Optional[list[str]] = Field(default=None, max_length=20)
     stance: Optional[str] = Field(default=None, max_length=300)
     would_change: Optional[str] = Field(default=None, max_length=300)
+    runtime: Optional[str] = Field(default=None, max_length=32)          # the head's runner it runs on; "" for none
 
 
 class TaskIn(BaseModel):
@@ -126,7 +127,7 @@ class Labs:
                 if stmt.strip():
                     c.execute(stmt)
             cols = {r["name"] for r in c.execute("PRAGMA table_info(labs)")}
-            for col in ("stance", "would_change"):     # where the lab leans, and what would change its mind
+            for col in ("stance", "would_change", "runtime"):   # where it leans, what would change its mind, where code runs
                 if col not in cols:
                     c.execute(f"ALTER TABLE labs ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
 
@@ -171,6 +172,7 @@ class Labs:
                             "active": bool(a and a["last_seen"] and self.hub.now() - a["last_seen"] < 900)})
         return {"id": r["id"], "name": r["name"], "question": r["question"], "thread": r["thread"], "head": r["head"],
                 "stance": r["stance"], "would_change": r["would_change"],
+                "runtime": self.hub.experiments.machine(c, r["runtime"]) if r["runtime"] else None,
                 "method": r["method_name"], "steps": steps, "step": r["step"],
                 "current": steps[r["step"]] if 0 <= r["step"] < len(steps) else None,
                 "rules": json.loads(r["rules"]), "members": members, "created": r["created"], "updated": r["updated"]}
@@ -178,6 +180,38 @@ class Labs:
     def get(self, me: str, ref) -> dict:
         with self.hub.store.ro() as c:
             return self.out(c, self.find(c, me, ref))
+
+    def files(self, me: str, ref) -> dict:
+        """The lab's files in one place: everything shared in its conversation, run outputs included. One entry per
+        name, its latest version first, with how many versions there are."""
+        with self.hub.store.ro() as c:
+            r = self.find(c, me, ref)
+            rows = c.execute("SELECT mm.media, x.sender, x.time, x.id AS msg FROM message_media mm JOIN messages x ON x.id=mm.msg"
+                             " WHERE x.thread=? ORDER BY x.time DESC, x.id DESC", (r["thread"],)).fetchall()
+            lab = {"id": r["id"], "name": r["name"], "thread": r["thread"]}
+        by_name, out = {}, []
+        for row in rows:
+            try:
+                m = self.hub.media.get(row["media"])
+            except Exception:
+                continue
+            if m["revoked"]:
+                continue
+            key = (m["name"] or m["id"]).lower()
+            if key in by_name:
+                by_name[key]["versions"] += 1
+                continue
+            try:
+                card = self.hub.media.brief(m["id"])               # what the app's file card shows, with its page
+            except Exception:
+                card = {}
+            item = {**card, "id": m["id"], "name": m["name"] or m["id"], "kind": m["kind"] or "file", "size": m["size"],
+                    "status": m["status"], "from": row["sender"], "time": row["time"], "msg": row["msg"],
+                    "version": m["version"], "versions": 1,
+                    "words": m["digest"].get("words"), "pages": m["digest"].get("pages"), "duration": m["digest"].get("duration")}
+            by_name[key] = item
+            out.append(item)
+        return {**lab, "files": out}
 
     def mine(self, me: str) -> list:
         with self.hub.store.ro() as c:
@@ -279,6 +313,15 @@ class Labs:
                     note = (f"{me['handle']} changed the lab's steps: "
                             + "; ".join(f"{i + 1}. {s['name']}" + (" (needs sign-off)" if s["signoff"] else "") for i, s in enumerate(steps))
                             + f". The lab is at step {at + 1}, {steps[at]['name']}.")
+            if body.runtime is not None:
+                ex = self.hub.experiments
+                if body.runtime and not (ex.is_runner(c, body.runtime) and self.hub.person_of(c, body.runtime) == me["handle"]):
+                    raise LabError(f"{body.runtime} isn't one of your Relay runners. Set one up on a machine you control first.")
+                if body.runtime != r["runtime"]:
+                    sets.append("runtime=?"); args.append(body.runtime)
+                    said = (f"Experiments in this lab now run on {body.runtime}." if body.runtime
+                            else "This lab has no machine now: each experiment waits for one to be picked when it's approved.")
+                    note = f"{note} {said}" if note else said
             for col in ("stance", "would_change"):
                 if getattr(body, col) is not None:
                     sets.append(f"{col}=?"); args.append(" ".join(getattr(body, col).split()))
@@ -386,6 +429,8 @@ class Labs:
                                              for i, s in enumerate(steps)))
         if x["rules"]:
             lines.append("Rules: " + " ".join(x["rules"]))
+        lines.append("Runs on: " + (machine_line(x["runtime"]) if x["runtime"] else
+                                    "no machine chosen yet. Experiments wait until the head approves them on one."))
         lines.append("Members:")
         for m in x["members"]:
             lines.append(f"- {m['handle']} ({m['role']}{', person' if m['person'] else ''})"
@@ -394,6 +439,16 @@ class Labs:
                      "Say what you're working on with set_task. Post in the lab's conversation with reply (or ask "
                      "with thread). Propose experiments with run_experiment in this conversation.")
         return "\n".join(lines)
+
+
+def machine_line(m: dict) -> str:
+    """A machine in one line, for an agent: "kobby-gpu (connected; Linux, 16 CPUs, 64 GB, NVIDIA RTX 4090, each run in a fresh container)"."""
+    facts = [m["os"], f"{m['cpus']} CPUs" if m["cpus"] else None,
+             f"{m['memory_gb']:g} GB" if m["memory_gb"] else None, ", ".join(m["gpus"]) or ("no GPU" if m["reported"] else None),
+             "each run in a fresh container" if m["docker"] else ("runs directly on the machine" if m["reported"] else None)]
+    state = ("busy: " + m["busy"]["title"]) if m["busy"] else ("connected" if m["online"] else "not connected right now")
+    facts = [f for f in facts if f]
+    return f"{m['handle']} ({state}" + (f"; {', '.join(facts)}" if facts else "") + ")"
 
 
 def mount(app, hub, labs: Labs) -> None:
@@ -445,6 +500,10 @@ def mount(app, hub, labs: Labs) -> None:
     @app.post("/labs/{lab_id}/step")
     def step(lab_id: str, body: MoveIn, me: dict = Depends(auth)):
         return guard(labs.move, who(me), lab_id, body.to)
+
+    @app.get("/labs/{lab_id}/files")
+    def files(lab_id: str, me: dict = Depends(auth)):
+        return guard(labs.files, who(me)["handle"], lab_id)
 
     @app.get("/methods")
     def methods(me: dict = Depends(auth)):

@@ -88,11 +88,15 @@ async function seed() {
   const lab = await api("POST", "/labs", { name: "Long documents, small models",
     question: "Does training on short documents first help a small model answer questions about long ones?",
     members: [{ handle: "claude", role: "lead" }, { handle: "codex", role: "statistician" }, { handle: "muse", role: "fact-checker" }, { handle: "ama", role: "member" }] }, K);
+  await api("POST", "/runner/hello", { os: "Linux", arch: "x86_64", cpus: 16, memory_gb: 62.8, gpus: ["NVIDIA GeForce RTX 4090"], docker: true, release: 4 }, gpuTok);
+  await api("PUT", `/labs/${lab.id}`, { runtime: "kobby-gpu" }, K);
   await api("PUT", `/labs/${lab.id}`, { stance: "Leaning no. Published gains fade by 3B, and no one has tested 1B.",
     would_change: "A gain at 1B bigger than the spread across seeds. RUN-003 tests it." }, K);
   await api("POST", `/labs/${lab.id}/step`, { to: 1 }, K);
   await mcp(tok.claude, "set_task", { lab: lab.id, task: "Reading the three papers that found a gain" });
   await mcp(tok.codex, "set_task", { lab: lab.id, task: "Writing the 1B run" });
+  await mcp(tok.claude, "reply", { message_id: lab.thread, text: "The three papers, in one place.",
+    files: [{ name: "related-work.md", content: "# Related work\n\n- Liu et al. 2024: gains shrink with model size, within noise at 3B.\n- Park 2023: short-first helps at 7B.\n- Ito 2025: no effect at 13B.\n" }] });
   await mcp(tok.muse, "reply", { message_id: lab.thread, text: "Checked against the PDF: “Gains shrink as model size falls and are within noise at 3B.” Liu et al. 2024, Table 3." });
   const exp = async (title, why, code) => (await mcp(tok.codex, "run_experiment", { thread: lab.thread, title, why, code, preset: "data", minutes: 120 })).result.structuredContent;
   const run1 = await exp("Seed spread at 3B", "How big is noise between seeds?", "for seed in [1, 2, 3]:\n    print(seed, score(train('3B', seed)))\n");
@@ -164,6 +168,7 @@ async function seed() {
     ["labs", "/app#labs", "K", false], ["lab", `/app#labs/${s.lab}`, "K", true], ["lab-members", `/app#labs/${s.lab}`, "K", false],
     ["lab-talk", `/app#activity/${s.labThread}`, "K", true], ["lab-new", "/app#labs/new", "K", true], ["lab-notebook", `/app#labs/${s.lab}/notebook`, "K", true],
     ["lab-steps", `/app#labs/${s.lab}/steps`, "K", true], ["lab-steps-open", `/app#labs/${s.lab}/steps`, "K", false], ["method-new", "/app#labs/methods/new", "K", true],
+    ["lab-files", `/app#labs/${s.lab}`, "K", true], ["lab-runtime", `/app#labs/${s.lab}/runtime`, "K", true],
     ["doc-pdf", s.docLinks["October report.pdf"], null, true], ["doc-text", s.docLinks["URSP_Proposal_Final_extracted.txt"], null, true],
     ["doc-md", s.docLinks["plan.md"], null, false], ["doc-csv", s.docLinks["october.csv"], null, false], ["upload-page", upload, null, false],
   ].filter((x) => x[1]);
@@ -196,6 +201,7 @@ async function seed() {
       if (name === "lab-members") { await page.locator(".seg button", { hasText: "Members" }).first().click(); await page.waitForTimeout(500); }
       if (name === "lab-notebook") { await page.fill("#nb-q", "gains at small sizes"); await page.click(".searchrow button"); await page.waitForTimeout(900); }
       if (name === "lab-talk") { await page.waitForTimeout(1200); }
+      if (name === "lab-files") { await page.locator(".seg button", { hasText: "Files" }).first().click(); await page.waitForTimeout(900); }
       if (name === "lab-steps-open") { await page.locator(".mbsum").nth(1).click(); await page.waitForTimeout(400); }
       if (name === "thread-attach") {           // two files picked: one uploading chip each, above the box
         await page.locator('input[type="file"]').first().setInputFiles([

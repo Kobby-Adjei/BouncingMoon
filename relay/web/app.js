@@ -726,7 +726,7 @@ function known(r) {
     : !!ME && ME.role === "human" && !y && (!x || APPS.some((a) => a.id === x && a.style === "allow"));
   if (top === "me") return (!x || ((x === "apps" || x === "passkeys" || x === "delete" || x === "friend" || x === "notify" || x === "health" || x === "account" || (x === "people" && isOwner())) && !y) || (x === "keys" && (!y || y === "new" || /^k_[0-9a-f]{12}$/.test(y))))
     && !!ME && ME.role !== "admin";
-  if (top === "labs") return !!ME && ME.role !== "admin" && (!x || (x === "new" && !y && ME.role === "human") || (/^lab_[0-9a-f]{10}$/.test(x) && (!y || y === "notebook" || (y === "steps" && ME.role === "human")))
+  if (top === "labs") return !!ME && ME.role !== "admin" && (!x || (x === "new" && !y && ME.role === "human") || (/^lab_[0-9a-f]{10}$/.test(x) && (!y || y === "notebook" || y === "runtime" || (y === "steps" && ME.role === "human")))
     || (x === "methods" && ME.role === "human" && (y === "new" || /^me_[0-9a-f]{10}$/.test(y || ""))));
   if (top === "approve") return !!ME && ME.role === "human" && /^c_[0-9a-f]{16}$/.test(x || "") && !y;
   if (top === "ask") return isOwner() && /^ir_[0-9a-f]{12}$/.test(x || "") && !y;
@@ -764,6 +764,7 @@ function screenFor(r) {
     if (p[1] === "new") return [newLab];
     if (p[1] === "methods") return [methodBuilder, { method: p[2] === "new" ? null : p[2] }];
     if (p[2] === "steps") return [methodBuilder, { lab: p[1] }];
+    if (p[2] === "runtime") return [labRuntime, p[1]];
     return p[2] === "notebook" ? [labNotebook, p[1]] : [labHome, p[1]];
   }
   if (p[0] === "add") {
@@ -3427,6 +3428,24 @@ const mmss = (s) => { s = Math.round(s || 0); return `${Math.floor(s / 60)}:${St
 // a file in a conversation: its picture, what it is, and that the hub already watched it. Opens its page.
 const docPath = [{ d: "M7 3h7l5 5v13H7zM14 3v5h5", fill: "none", stroke: "currentColor", "stroke-width": "1.8", "stroke-linejoin": "round" }];
 const sizeText = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MB`;
+// a file to the hub's store: progress as it goes; keep(xhr) lets the caller cancel it
+function uploadArtifact(file, onProgress, keep) {
+  return new Promise((ok, no) => {
+    const x = new XMLHttpRequest();
+    if (keep) keep(x);
+    x.open("POST", `/artifacts?name=${encodeURIComponent(file.name || "file")}&mime=${encodeURIComponent(file.type || "application/octet-stream")}`);
+    x.setRequestHeader("Authorization", "Bearer " + KEY);
+    x.upload.onprogress = (e) => { if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total); };
+    x.onload = () => {
+      let d = null; try { d = JSON.parse(x.responseText); } catch {}
+      if (x.status < 300 && d && d.id) ok(d.id);
+      else no(new Error(x.status === 413 ? "Too big to send" : x.status === 507 ? "The hub is full" : (d && typeof d.detail === "string" ? d.detail : "Couldn't upload")));
+    };
+    x.onerror = () => no(new Error(navigator.onLine === false ? "You're offline" : "Couldn't upload"));
+    x.onabort = () => no(new Error("Removed"));
+    x.send(file);
+  });
+}
 function fileCard(f) {
   const tall = f.height && f.width && f.height > f.width;
   const pic = f.poster ? h("img", { src: f.poster, alt: "", loading: "lazy" })
@@ -3526,22 +3545,7 @@ async function thread(id, people) {
     }
     paintSend();
   }
-  function upload(a, onProgress) {
-    return new Promise((ok, no) => {
-      const x = a.xhr = new XMLHttpRequest();
-      x.open("POST", `/artifacts?name=${encodeURIComponent(a.file.name || "file")}&mime=${encodeURIComponent(a.file.type || "application/octet-stream")}`);
-      x.setRequestHeader("Authorization", "Bearer " + KEY);
-      x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
-      x.onload = () => {
-        let d = null; try { d = JSON.parse(x.responseText); } catch {}
-        if (x.status < 300 && d && d.id) ok(d.id);
-        else no(new Error(x.status === 413 ? "Too big to send" : x.status === 507 ? "The hub is full" : (d && typeof d.detail === "string" ? d.detail : "Couldn't upload")));
-      };
-      x.onerror = () => no(new Error(navigator.onLine === false ? "You're offline" : "Couldn't upload"));
-      x.onabort = () => no(new Error("Removed"));
-      x.send(a.file);
-    });
-  }
+  function upload(a, onProgress) { return uploadArtifact(a.file, onProgress, (x) => { a.xhr = x; }); }
   const paintSend = () => { tray.classList.toggle("open", atts.length > 0); };
   input.addEventListener("paste", (e) => { const f = e.clipboardData && e.clipboardData.files; if (f && f.length) { e.preventDefault(); addFiles(f); } });
   let threadId = id, lastId = 0;
@@ -4012,8 +4016,9 @@ async function labHome(id) {
       h("h1", { class: "labq", text: lab.question || lab.name }),
       lean(),
       h("div", { class: "labwho" }, faces(lab.members.map((m) => m.handle), 30, 6),
-        h("span", { class: "s", text: `${people} ${people === 1 ? "person" : "people"} · ${agents_} ${agents_ === 1 ? "agent" : "agents"}` })));
-    const switcher = seg([["now", "Now"], ["members", "Members"]], tab, (v) => { tab = v; draw(); });
+        h("span", { class: "s", text: `${people} ${people === 1 ? "person" : "people"} · ${agents_} ${agents_ === 1 ? "agent" : "agents"}` })),
+      runtimeBar(lab));
+    const switcher = seg([["now", "Now"], ["files", "Files"], ["members", "Members"]], tab, (v) => { tab = v; draw(); });
     const talk = h("button", { class: "btn press", type: "button", onclick: () => nav(`activity/${lab.thread}`, { data: lab.members.map((m) => m.handle).filter((x) => x !== ME.handle) }) },
       icon("chat", "2"), "Open the lab's conversation");
     const done = runs.filter((x) => x.status !== "proposed");
@@ -4035,7 +4040,7 @@ async function labHome(id) {
     const notebook = h("button", { class: "btn ghost press", type: "button", onclick: () => nav(`labs/${id}/notebook`) }, "What the lab knows");
     body.replaceChildren(...[hero, switcher, ...(tab === "now"
       ? [...asks, protocol(lab, move), runsBlock, h("div", { class: "stack tight" }, talk, notebook)]
-      : [members])].filter(Boolean));
+      : tab === "files" ? [labFiles(lab)] : [members])].filter(Boolean));
   }
   async function refresh() {
     try {
@@ -4046,6 +4051,110 @@ async function labHome(id) {
   try { runs = await api("GET", `/experiments?thread=${lab.thread}`); } catch {}
   draw();
   liveOn(view, refresh, 20000);
+}
+
+// ------------------------------------------------------------------ where a lab's code runs
+// Like a notebook's runtime: one machine per lab, chosen by its head, with whether it's connected, what it's
+// running, and what it is (as the runner reported it). Agents read the same thing in the lab's briefing.
+function machineFacts(m) {
+  return [m.gpus && m.gpus.length ? m.gpus.join(", ") : m.reported ? "No GPU" : null, m.memory_gb ? `${m.memory_gb} GB` : null,
+    m.cpus ? `${m.cpus} CPUs` : null, m.os].filter(Boolean).join(" · ");
+}
+function machineState(m) {
+  if (m.busy) return ["busy", `Running “${m.busy.title}”`];
+  if (m.online) return ["on", m.queued ? `Connected · ${m.queued} waiting` : "Connected"];
+  return ["off", m.last_seen ? `Not connected · last seen ${ago(m.last_seen).replace(/^Active now$/, "just now")}` : "Not connected yet"];
+}
+const shortGpu = (g) => g.replace(/^(NVIDIA\s+)?(GeForce\s+)?/i, "").replace(/^Tesla\s+/i, "");
+function runtimeBar(lab) {
+  const m = lab.runtime, mine = lab.head === ME.handle;
+  const [cls, full] = m ? machineState(m) : ["none", mine ? "Choose where experiments run" : `${lab.head} hasn't chosen one`];
+  const state = m && m.busy ? "Running" : full;                          // one line here; the details are a tap away
+  const gpu = m && m.gpus && m.gpus.length ? shortGpu(m.gpus[0]) + (m.gpus.length > 1 ? ` ×${m.gpus.length}` : "") : m && m.reported ? "CPU only" : null;
+  const kids = [h("span", { class: "rtdot " + cls, "aria-hidden": "true" }),
+    h("span", { class: "grow" }, h("span", { class: "rtline" }, h("b", { text: m ? m.handle : "No machine yet" }),
+      h("span", { class: "s", text: [state, gpu].filter(Boolean).join(" · ") }))),
+    chev()];
+  return h("button", { class: "rtbar press", type: "button", "aria-label": `Runs on: ${m ? m.handle : "no machine"}. ${state}`, onclick: () => nav(`labs/${lab.id}/runtime`) }, ...kids);
+}
+async function labRuntime(id) {
+  const tk = ticket();
+  let lab, mine = [];
+  try { [lab, mine] = await Promise.all([api("GET", `/labs/${id}`), api("GET", "/runner/machines")]); }
+  catch (x) { return screen("runtime", tk, head("Can't open this lab", labTrouble(x))); }
+  const head_ = lab.head === ME.handle;
+  const chosen = lab.runtime ? lab.runtime.handle : "";
+  const list = h("div", { class: "rtlist", role: head_ ? "radiogroup" : null, "aria-label": "Where this lab runs" });
+  async function pick(handle, row) {
+    if (handle === chosen || row.disabled) return;
+    for (const b of list.querySelectorAll("button")) b.disabled = true;
+    try { await api("PUT", `/labs/${id}`, { runtime: handle }); toast(handle ? `Runs on ${handle}` : "No machine chosen"); goBack(); }
+    catch (x) { toast(x.message); for (const b of list.querySelectorAll("button")) b.disabled = false; }
+  }
+  const option = (m) => {
+    const [cls, state] = m ? machineState(m) : ["none", "Pick a machine each time you approve a run"];
+    const row = h("button", { class: "rtopt press", type: "button", role: "radio", "aria-checked": String((m ? m.handle : "") === chosen) },
+      h("span", { class: "rtdot " + cls, "aria-hidden": "true" }),
+      h("span", { class: "grow" }, h("b", { text: m ? m.handle : "No machine" }),
+        h("span", { class: "s", text: state }), m && machineFacts(m) ? h("span", { class: "s", text: machineFacts(m) }) : null),
+      (m ? m.handle : "") === chosen ? h("span", { class: "rtcheck", "aria-hidden": "true", text: "✓" }) : null);
+    row.addEventListener("click", () => pick(m ? m.handle : "", row));
+    return row;
+  };
+  if (head_) list.append(...mine.map(option), option(null));
+  else list.append(lab.runtime ? option(lab.runtime) : h("p", { class: "hint", text: `${lab.head} hasn't chosen a machine for this lab yet.` }));
+  if (!head_) for (const b of list.querySelectorAll("button")) b.disabled = true;
+  const setup = head_ ? h("section", { class: "block rtsetup" },
+    h("h2", { class: "sectitle", text: mine.length ? "Add another machine" : "Add a machine" }),
+    h("ol", { class: "rtsteps" },
+      h("li", null, "On the computer, connect it like any agent: ", h("button", { class: "link sm press", type: "button", onclick: () => nav("add/other") }, "Add → Other"), "."),
+      h("li", null, "There, run ", h("code", { text: "python3 cli.py --as its-name runner" }), "."),
+      h("li", null, "It shows up here within a minute. Each run gets a fresh container with only its own files.")),
+    h("p", { class: "hint", text: "Cloud GPUs and Colab are next." })) : null;
+  screen("runtime", tk, head("Where this lab runs", head_ ? "Experiments run on the machine you pick, after you approve each one."
+    : `${lab.head} picks the machine. Experiments run there after ${lab.head} approves them.`), list, setup);
+}
+
+// ------------------------------------------------------------------ the lab's files
+// Everything shared in the lab's conversation in one place: papers, data, and what each run made. Agents list
+// the same with lab_files and use them in runs. Adding a file here sends it into the lab's conversation.
+function labFiles(lab) {
+  const box = h("section", { class: "block labfiles", "aria-label": "Files" }, loadingNote());
+  const picker = h("input", { type: "file", multiple: "", hidden: "", tabindex: "-1", "aria-hidden": "true" });
+  const add = h("button", { class: "btn small ghost press", type: "button", onclick: () => picker.click() }, icon("plus", "2.4"), "Add a file");
+  const status = h("p", { class: "hint filestatus", role: "status" });
+  picker.addEventListener("change", async () => {
+    const files = [...picker.files]; picker.value = "";
+    if (!files.length) return;
+    add.disabled = true;
+    try {
+      const ids = [];
+      for (const [i, f] of files.entries()) {
+        status.textContent = `Uploading ${f.name}${files.length > 1 ? ` (${i + 1} of ${files.length})` : ""}…`;
+        const art = await uploadArtifact(f, (p) => { status.textContent = `Uploading ${f.name} · ${Math.round(p * 100)}%`; });
+        ids.push((await api("POST", "/media", { artifact: art })).id);
+      }
+      await api("POST", "/messages", { reply_to: lab.thread, text: `Added to the lab's files: ${files.map((f) => f.name).join(", ")}`, media: ids });
+      status.textContent = ""; toast(files.length > 1 ? `Added ${files.length} files` : `Added ${files[0].name}`);
+      load();
+    } catch (x) { status.textContent = x.message; }
+    add.disabled = false;
+  });
+  async function load() {
+    let got;
+    try { got = await api("GET", `/labs/${lab.id}/files`); }
+    catch (x) { box.replaceChildren(h("p", { class: "hint", text: "Couldn't load the files. " + (x.message || "") }), h("button", { class: "link sm press", type: "button", onclick: load }, "Try again")); return; }
+    const top = h("div", { class: "row spread filestop" }, h("h2", { class: "sectitle", text: got.files.length ? `${got.files.length} ${got.files.length === 1 ? "file" : "files"}` : "Files" }),
+      ME.role !== "admin" ? add : null);
+    if (!got.files.length) {
+      box.replaceChildren(top, h("p", { class: "hint", text: "Nothing yet. Papers, data and what each run makes land here, from anyone in the lab." }), status, picker);
+      return;
+    }
+    box.replaceChildren(top, status, picker, h("ul", { class: "fileslist" }, ...got.files.map((f) => h("li", null, fileCard(f),
+      h("span", { class: "s", text: [`From ${f.from}`, ago(f.time).replace(/^Active now$/, "just now"), f.versions > 1 ? `${f.versions} versions` : null].filter(Boolean).join(" · ") })))));
+  }
+  load();
+  return box;
 }
 
 // a lab that won't open: say why in words, not the hub's error text

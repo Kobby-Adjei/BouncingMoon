@@ -2941,7 +2941,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     experiments_mod.mount(app, SimpleNamespace(auth=auth), experiments)
     from . import labs as labs_mod
     labs = labs_mod.Labs(SimpleNamespace(store=store, now=_now, post=post, SYSTEM=SYSTEM, can_see=can_see,
-                                         person_of=person_of, news_thread=news_thread))
+                                         person_of=person_of, news_thread=news_thread, experiments=experiments,
+                                         media=media_svc))
     app.state.labs = labs
     labs_mod.mount(app, SimpleNamespace(auth=auth), labs)
     from . import memory as memory_mod
