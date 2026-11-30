@@ -3579,6 +3579,7 @@ async function thread(id, people) {
   input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(pointer: fine)").matches) { e.preventDefault(); input.form.requestSubmit(); } });
   const composer = canPost ? h("div", { class: "composer" }, h("form", { onsubmit: async (e) => {
     e.preventDefault();
+    if (send.disabled) return;              // Enter pressed twice while the first is on its way
     const text = input.value.trim(); if (!text && !atts.length) return;
     send.disabled = true;
     if (atts.some((a) => !a.mid && !a.err)) { toast("Sending once the files are up…"); await Promise.all(atts.map((a) => a.done)); }
@@ -4054,8 +4055,11 @@ function expCard(eid) {
       timer = setTimeout(() => { if (card.isConnected) load(); }, x.status === "running" ? 2000 : 6000);
   }
   async function act(path, body, said) {
+    const btns = [...card.querySelectorAll(".exact .btn, .stopbtn")];
+    if (btns.some((b) => b.disabled)) return;          // one answer at a time
+    for (const b of btns) b.disabled = true;
     try { x = await api("POST", `/experiments/${eid}/${path}`, body); draw(); if (said) toast(said); load(); }
-    catch (e) { toast(e.message); }
+    catch (e) { for (const b of btns) b.disabled = false; toast(e.message); }
   }
   function draw() {
     const lines = x.code.split("\n");
