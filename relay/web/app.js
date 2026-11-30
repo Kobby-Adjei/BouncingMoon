@@ -159,7 +159,12 @@ function clock(t) {
 // it reads Relay when you ask it (a hollow ring), or it hasn't connected yet (grey). People: here or not.
 function reach(a) {
   if (!a || a.role === "human" || !a.answers) return { cls: presence(a && a.last_seen), text: ago(a && a.last_seen) };
-  if (a.answers === "relay") return { cls: "on", text: `Runs in Relay${a.hosted ? ` · ${a.hosted.label}` : ""}` };
+  if (a.answers === "relay") {
+    const st = a.hosted && a.hosted.state;
+    if (st === "no_key") return { cls: "off", text: `Needs a ${a.hosted.company} key` };
+    if (st === "key_problem") return { cls: "off", text: "Key problem: tap to fix" };
+    return { cls: "on", text: `Ready · ${a.hosted ? a.hosted.label : "runs in Relay"}` };
+  }
   if (a.answers === "instantly") return { cls: "on", text: "Answers instantly" };
   if (!a.last_seen) return { cls: "off", text: "Not connected yet" };
   return { cls: "asks", text: "Reads when you ask" };
@@ -486,6 +491,124 @@ function popMenu(btn, items, at) {
   addEventListener("hashchange", close); addEventListener("resize", close);
   const firstItem = picks()[0]; if (firstItem) firstItem.focus({ preventScroll: true });
 }
+
+// Every dropdown is Relay's own. The <select> stays (its value, its change event, the label pointing at it) but
+// is hidden; a button shows the choice. Pressing it opens the choices as a sheet from the bottom on a phone, or a
+// list under the field on a computer, the current one ticked. Arrow keys, Home/End, Enter, Escape and typing a
+// letter work; focus comes back to the button. New selects anywhere in the app are swapped automatically.
+let ddN = 0;
+const valueOf = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
+function enhanceSelect(sel) {
+  if (sel._dd || sel.multiple) return;
+  sel._dd = true;
+  const id = sel.id || `dd${++ddN}`;
+  const btn = h("button", { type: "button", class: `ddbtn ${sel.className}`, id: `${id}-btn`, "aria-haspopup": "listbox", "aria-expanded": "false" });
+  const label = sel.id ? document.querySelector(`label[for="${CSS.escape(sel.id)}"]`) : null;
+  if (label) label.htmlFor = btn.id;                 // tapping the label opens the new one
+  const named = sel.getAttribute("aria-label");
+  const paint = () => {
+    const o = sel.options[sel.selectedIndex];
+    btn.className = ["ddbtn", ...[...sel.classList].filter((c) => c !== "ddnative")].join(" ");   // its look follows the select's
+    btn.textContent = o ? o.text : "";
+    btn.disabled = sel.disabled;
+    if (named) btn.setAttribute("aria-label", `${named}: ${o ? o.text : ""}`);
+  };
+  Object.defineProperty(sel, "value", { configurable: true, get() { return valueOf.get.call(sel); },
+    set(v) { valueOf.set.call(sel, v); paint(); } });
+  sel.classList.add("ddnative");
+  sel.tabIndex = -1;
+  sel.setAttribute("aria-hidden", "true");
+  sel.after(btn);
+  paint();
+  sel.addEventListener("change", paint);
+  new MutationObserver(paint).observe(sel, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled", "selected", "class"] });
+  btn.addEventListener("click", () => openChoices(sel, btn, label ? label.textContent : named || ""));
+  btn.addEventListener("keydown", (e) => { if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); btn.click(); } });
+}
+function openChoices(sel, btn, title) {
+  if (document.querySelector(".ddlist")) return;
+  const phone = matchMedia("(pointer: coarse) and (max-width: 720px)").matches;
+  const opts = [...sel.options];
+  const list = h("div", { class: "ddlist", role: "listbox", "aria-label": title || "Choices" },
+    ...opts.map((o, i) => h("button", { type: "button", class: "ddopt press", role: "option", tabindex: "-1", disabled: o.disabled,
+      "aria-selected": String(o.selected), onclick: () => choose(i) },
+      h("span", { class: "grow", text: o.text }), o.selected ? h("span", { class: "ddtick", "aria-hidden": "true", text: "✓" }) : null)));
+  let holder;
+  if (phone) {
+    holder = h("div", { class: "scrim ddscrim" }, h("div", { class: "sheet ddsheet", role: "dialog", "aria-modal": "true", "aria-label": title || "Choices" }, h("span", { class: "sheetgrip", "aria-hidden": "true" }),
+      title ? h("p", { class: "ddtitle", text: title }) : null, list));
+    document.body.append(holder);
+    document.body.classList.add("sheeting");
+    holder.addEventListener("pointerdown", (e) => { if (e.target === holder) close(); });
+  } else {
+    holder = list;
+    list.classList.add("ddpop");
+    list.style.visibility = "hidden";
+    app.append(list);                                 // inside the page's main region, floating over it
+    const r = btn.getBoundingClientRect(), pad = 12;
+    list.style.minWidth = `${Math.max(200, Math.round(r.width))}px`;
+    const mh = Math.min(list.scrollHeight, 340), mw = list.offsetWidth;
+    const up = r.bottom + 6 + mh > innerHeight - pad && r.top - 6 - mh >= pad;
+    list.style.top = `${Math.round(up ? r.top - 6 - mh : Math.min(r.bottom + 6, innerHeight - pad - mh))}px`;
+    list.style.left = `${Math.round(Math.min(Math.max(pad, r.left), innerWidth - pad - mw))}px`;
+    list.style.transformOrigin = up ? "bottom left" : "top left";
+    list.style.visibility = "";
+  }
+  btn.setAttribute("aria-expanded", "true");
+  const items = () => [...list.querySelectorAll(".ddopt:not(:disabled)")];
+  let typed = "", typedAt = 0;
+  const keys = (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); return; }
+    if (e.key === "Tab") { e.preventDefault(); close(); return; }
+    const all = items(), i = all.indexOf(document.activeElement);
+    const go = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: all.length - 1 }[e.key];
+    if (go !== undefined && all.length) { e.preventDefault(); all[(go + all.length) % all.length].focus({ preventScroll: false }); return; }
+    if (e.key.length === 1 && /\S/.test(e.key)) {          // typing a letter jumps to the first choice that starts with it
+      const now = Date.now(); typed = (now - typedAt < 700 ? typed : "") + e.key.toLowerCase(); typedAt = now;
+      const hit = all.find((b) => b.textContent.trim().toLowerCase().startsWith(typed));
+      if (hit) hit.focus();
+    }
+  };
+  const away = (e) => { if (!phone && !list.contains(e.target) && e.target !== btn) close(); };
+  const moved = (e) => { if (!phone && !list.contains(e.target)) close(); };
+  document.addEventListener("keydown", keys, true);
+  document.addEventListener("pointerdown", away, true);
+  document.addEventListener("scroll", moved, true);
+  addEventListener("resize", close); addEventListener("hashchange", close);
+  (list.querySelector('.ddopt[aria-selected="true"]') || items()[0] || btn).focus({ preventScroll: true });
+  const cur = list.querySelector('.ddopt[aria-selected="true"]');
+  if (cur && !phone) cur.scrollIntoView({ block: "nearest" });
+  let shut = false;
+  function close() {
+    if (shut) return;
+    shut = true;
+    document.removeEventListener("keydown", keys, true);
+    document.removeEventListener("pointerdown", away, true);
+    document.removeEventListener("scroll", moved, true);
+    removeEventListener("resize", close); removeEventListener("hashchange", close);
+    btn.setAttribute("aria-expanded", "false");
+    if (phone) {
+      document.body.classList.remove("sheeting");
+      holder.classList.add("out");
+      setTimeout(() => holder.remove(), matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 180);
+    } else holder.remove();
+    if (btn.isConnected) btn.focus({ preventScroll: true });
+  }
+  function choose(i) {
+    const changed = sel.selectedIndex !== i;
+    sel.selectedIndex = i;
+    btn.textContent = opts[i].text;
+    close();
+    if (changed) { sel.dispatchEvent(new Event("input", { bubbles: true })); sel.dispatchEvent(new Event("change", { bubbles: true })); }
+  }
+}
+new MutationObserver((ms) => {
+  for (const m of ms) for (const n of m.addedNodes) {
+    if (n.nodeType !== 1) continue;
+    if (n.tagName === "SELECT") enhanceSelect(n);
+    else if (n.querySelectorAll) n.querySelectorAll("select").forEach(enhanceSelect);
+  }
+}).observe(document.documentElement, { childList: true, subtree: true });
 
 // A question before something that can't be undone: a sheet from the bottom on a phone, a small dialog in the
 // middle on a computer. A plain question, what happens in one line, the action named on its button (red when it
@@ -1794,6 +1917,38 @@ function emailRow(a, label = "Email") {
   return wrap;
 }
 
+// An agent Relay runs that can't run: say why in one line and fix it right there.
+function hostedTrouble(a, after) {
+  const hz = a.hosted, mine = hz.person === ME.handle;
+  const why = hz.state === "no_key" ? `There's no ${hz.company} key saved, so Relay can't run ${a.handle}.`
+    : hz.problem || `${hz.company} didn't accept the key.`;
+  const fix = mine ? h("button", { class: "btn small press", type: "button", onclick: async () => {
+    const ok = await confirmSheet({ title: `New ${hz.company} key`, yes: "Save the key", busy: "Checking it…",
+      body: `Paste a key from ${hz.company}. Relay checks it, keeps it sealed, and ${a.handle} can run again.`,
+      field: { label: `${hz.company} API key`, max: "400", empty: "Paste the key." },
+      run: (v) => api("POST", "/hosted/keys", { provider: hz.provider, key: v }) });
+    if (ok) { toast("Key saved. It can run again."); after(); }
+  } }, "Update the key") : null;
+  return h("section", { class: "needsok keytrouble", role: "status" }, stamp("bad", hz.state === "no_key" ? "Needs a key" : "Key problem"),
+    h("p", { class: "s", text: why + (mine ? "" : ` Ask ${hz.person} to update it.`) }), fix);
+}
+// Which model an agent Relay runs uses. Its person can switch it any time; the next task uses the new one.
+function modelRow(a) {
+  const hz = a.hosted;
+  if (hz.person !== ME.handle) return h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "Model"), h("span", { class: "v", text: hz.label }));
+  const sel = h("select", { class: "field", id: `model-${a.handle}` }, h("option", { value: hz.model, text: hz.label }));
+  api("GET", `/hosted/models?provider=${hz.provider}`).then((ms) => {
+    sel.replaceChildren(...ms.map((m) => h("option", { value: m.id, text: m.label })));
+    sel.value = hz.model;
+  }).catch(() => {});
+  sel.addEventListener("change", async () => {
+    try { const x = await api("PUT", `/hosted/agents/${enc(a.handle)}`, { model: sel.value }); hz.model = x.model; hz.label = x.label;
+      toast(`${a.handle} now uses ${x.label}. Its next task runs on it.`); }
+    catch (e) { toast(e.message); sel.value = hz.model; }
+  });
+  return h("div", { class: "cell modelcell" }, h("label", { class: "grow t plain", for: sel.id, text: "Model" }), sel);
+}
+
 // A machine's page: what it is, whether it's on, what it's running, which labs run there. No chat buttons.
 async function machineProfile(a, tk) {
   let m = null, labs = [];
@@ -1837,7 +1992,7 @@ async function profile(handle) {
     h("button", { class: "q press", type: "button", onclick: () => nav(`activity/to/${enc(a.handle)}`) }, icon("chat"), "New message"),
     isOwner() && a.role !== "human" ? h("button", { class: "q press", type: "button", onclick: () => nav(`agents/${enc(a.handle)}/wake`) }, icon("reply"), "Instant replies") : null);      // a plain reply arrow, no "AI"-style symbols; a bell read as "notify me"
   const info = h("div", { class: "group info" },
-    a.hosted ? h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "Model"), h("span", { class: "v", text: a.hosted.label })) : a.role !== "human" ? runsOn(a) : null,
+    a.hosted ? modelRow(a) : a.role !== "human" ? runsOn(a) : null,
     (a.caps || []).length ? h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "Does work"), h("span", { class: "v", text: a.caps.join(", ") })) : null,
     a.role === "human" && isOwner() && (AUTH.email || a.email) ? emailRow(a) : null,
     a.client ? h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "Connected from"), h("span", { class: "v", text: a.client })) : null);
@@ -1874,6 +2029,7 @@ async function profile(handle) {
   const sub = h("div", { class: "row small", style: "gap:8px" }, h("span", { class: "dot " + r.cls }),
     h("span", { text: a.role === "human" ? `Person · ${ago(a.last_seen)}`
       : r.cls === "asks" ? `Reads Relay when you ask it in ${PROVIDER_NAMES[p] || "its app"} · ${seenWords(a.last_seen)}`
+      : a.hosted ? r.text
       : r.cls === "on" ? `Answers on its own · ${seenWords(a.last_seen)}` : r.text }));
   const labsSec = h("section", { class: "facts", hidden: true }, h("h2", { class: "label", text: "Labs" }), h("div", { class: "group" }));
   api("GET", "/labs").then((labs) => {
@@ -1887,8 +2043,9 @@ async function profile(handle) {
   // what you've already said to each other: the card is never a dead end, and Message starts a new one
   const talks = h("section", { class: "facts" }, h("h2", { class: "label", text: `Conversations with ${a.handle}` }),
     h("div", { class: "group conv" }, loadingNote()));
+  const keyCard = a.hosted && a.hosted.state !== "ready" ? hostedTrouble(a, () => profile(handle)) : null;
   const view = screen("profile", tk,
-    h("div", { class: "profile" }, avatar(a, 88), h("h1", { class: "title", text: a.handle }), sub, quick),
+    h("div", { class: "profile" }, avatar(a, 88), h("h1", { class: "title", text: a.handle }), sub, quick), keyCard,
     h("div", { class: "stack" }, labsSec, talks, h("section", { class: "facts" }, h("h2", { class: "label", text: "Details" }), info),
       filesRow ? h("section", { class: "facts" }, h("h2", { class: "label", text: "Allowed" }), filesRow) : null, danger));
   let shown = 5;
@@ -4106,7 +4263,7 @@ async function labHome(id) {
       avatar((window.__agentsBy || {})[m.handle] || { handle: m.handle, role: m.person ? "human" : "agent" }, 36),
       h("span", { class: "grow" }, h("span", { class: "mname" }, h("b", { text: m.handle }), h("span", { class: "role", text: ROLE_LABEL[m.role] || m.role })),
         h("span", { class: "s", text: (() => { const t = work.tasks.find((x) => x.owner === m.handle && (x.status === "working" || x.status === "waiting") && x.kind !== "signoff");
-          return t ? `${t.status === "working" ? "Working on" : "Has"} task ${t.id}: ${t.what}` : m.task || (m.active ? "No task now" : "Not active lately"); })() })),
+          return t ? `${t.status === "working" ? "Working on" : "Has"} task ${t.id}: ${t.what}` : m.runs ? "Runs in Relay · ready for a task" : m.task || (m.active ? "No task now" : "Not active lately"); })() })),
       h("span", { class: "dot " + (m.active ? "on" : "off"), title: m.active ? "Active" : "Not active lately" }))));
     const notebook = h("button", { class: "btn ghost press", type: "button", onclick: () => nav(`labs/${id}/notebook`) }, "What the lab knows");
     const needs = needsYou(lab, work, asks, move);

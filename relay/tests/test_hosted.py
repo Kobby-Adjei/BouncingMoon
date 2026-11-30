@@ -387,3 +387,36 @@ def test_an_approved_run_goes_to_the_cloud_and_back_to_its_proposer(lab):
     t = until(lambda: next((y for y in c.get(f"/labs/{labx['id']}/work", headers=H(kobby)).json()["tasks"]
                             if y.get("run") == ex and y["status"] == "done"), None))
     assert t["result"].startswith("The sum of squares is 14")
+
+
+def test_switch_the_model_and_a_rejected_key_says_what_to_do(lab):
+    c, app, kobby = lab
+    labx = setup(c, kobby)
+    ags = {a["handle"]: a for a in c.get("/agents", headers=H(kobby)).json()}
+    assert ags["claude"]["hosted"]["state"] == "ready" and ags["claude"]["hosted"]["label"] == "Claude Opus 5.5"
+    members = {m["handle"]: m for m in c.get(f"/labs/{labx['id']}", headers=H(kobby)).json()["members"]}
+    assert members["claude"]["active"] and members["claude"]["runs"]                      # never "not active lately"
+    # switch to Sonnet after the lab exists: the next task runs on it
+    out = c.put("/hosted/agents/claude", headers=H(kobby), json={"model": "claude-sonnet-5-5"}).json()
+    assert out["label"] == "Claude Sonnet 5.5"
+    assert c.put("/hosted/agents/claude", headers=H(kobby), json={"model": "gpt-5"}).status_code == 400
+    SCRIPT["claude"] = [{"text": "Fine."}]
+    n = give(c, kobby, labx)["task"]["id"]
+    until(lambda: c.get(f"/tasks/{n}", headers=H(kobby)).json()["status"] == "done")
+    assert SEEN["claude"]["model"] == "claude-sonnet-5-5"
+    # the company rejects the key during a run: the task and the agent both say so, and a new key clears it
+    class Rejected(Exception):
+        pass
+    Rejected.__name__ = "AuthenticationError"
+    original = FakeChat.step
+    FakeChat.step = lambda self, on_text, stopping: (_ for _ in ()).throw(Rejected("Error code: 401 - invalid x-api-key"))
+    try:
+        m = give(c, kobby, labx, "Again.")["task"]["id"]
+        t = until(lambda: (lambda x: x if x["status"] == "stuck" else None)(c.get(f"/tasks/{m}", headers=H(kobby)).json()))
+    finally:
+        FakeChat.step = original
+    assert "didn't accept kobby's key" in t["result"] and "Update the key" in t["result"]
+    hz = {a["handle"]: a for a in c.get("/agents", headers=H(kobby)).json()}["claude"]["hosted"]
+    assert hz["state"] == "key_problem" and "console.anthropic.com" in hz["problem"]
+    c.post("/hosted/keys", headers=H(kobby), json={"provider": "claude", "key": "sk-ant-new-key-999"})
+    assert {a["handle"]: a for a in c.get("/agents", headers=H(kobby)).json()}["claude"]["hosted"]["state"] == "ready"

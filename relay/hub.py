@@ -1708,7 +1708,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                      "email": emails.get(r["handle"]), "answers": answers(r), "person": works_for(r),
                      "files": r["role"] == "human" or bool(r["files_ok"]),
                      "joined": joined.get(r["handle"]),
-                     "hosted": _loads(r["hosted"], None) if "hosted" in r.keys() and r["hosted"] else None}
+                     "hosted": hosted.public(c, r) if "hosted" in r.keys() and r["hosted"] else None}
                     for r in rows]
 
     @app.get("/agents/me")

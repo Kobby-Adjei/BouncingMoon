@@ -169,13 +169,14 @@ class Labs:
 
     def out(self, c, r) -> dict:
         steps = json.loads(r["steps"])
-        people = {x["handle"]: x for x in c.execute("SELECT handle, role, last_seen FROM agents")}
+        people = {x["handle"]: x for x in c.execute("SELECT * FROM agents")}
         members = []
         for m in c.execute("SELECT * FROM lab_members WHERE lab=? ORDER BY joined, rowid", (r["id"],)):
             a = people.get(m["handle"])
+            runs = bool(a) and "hosted" in a.keys() and bool(a["hosted"])          # Relay runs it: always there to work
             members.append({"handle": m["handle"], "role": m["role"], "task": m["task"], "task_time": m["task_time"],
-                            "person": bool(a) and a["role"] == "human", "last_seen": a["last_seen"] if a else None,
-                            "active": bool(a and a["last_seen"] and self.hub.now() - a["last_seen"] < 900)})
+                            "person": bool(a) and a["role"] == "human", "last_seen": a["last_seen"] if a else None, "runs": runs,
+                            "active": runs or bool(a and a["last_seen"] and self.hub.now() - a["last_seen"] < 900)})
         return {"id": r["id"], "name": r["name"], "question": r["question"], "thread": r["thread"], "head": r["head"],
                 "stance": r["stance"], "would_change": r["would_change"],
                 "runtime": (self.hub.cloud.machine(r) if r["runtime"] == "cloud" and getattr(self.hub, "cloud", None)

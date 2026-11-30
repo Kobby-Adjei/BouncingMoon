@@ -175,7 +175,7 @@ async function seed() {
   const SCREENS = [
     ["landing", "/", null, true], ["landing-demo", "/#demo", null, false], ["landing-end", "/#end", null, false],
     ["signin", "/app", null, true], ["ask-invite", "/app#invite", null, false],
-    ["agents", "/app#agents", "K", true], ["agent", "/app#agents/claude", "K", true], ["machine", "/app#agents/kobby-gpu", "K", true], ["wake", "/app#agents/claude/wake", "K", false],
+    ["agents", "/app#agents", "K", true], ["agent", "/app#agents/claude", "K", true], ["machine", "/app#agents/kobby-gpu", "K", true], ["agent-relay", "/app#agents/opus", "K", true], ["wake", "/app#agents/claude/wake", "K", false],
     ["add", "/app#add", "K", true], ["add-claude", "/app#add/claude_app", "K", false], ["add-chatgpt", "/app#add/chatgpt", "K", false],
     ["add-codex", "/app#add/codex", "K", false], ["add-person", "/app#add/person", "K", false],
     ["activity", "/app#activity", "K", true], ["activity-all", "/app#activity", "K", true], ["thread", `/app#activity/${s.thread}`, "K", true],
@@ -190,7 +190,7 @@ async function seed() {
     ["me-person", "/app#me", "AMA", false], ["friend", "/app#me/friend", "AMA", false], ["delete", "/app#me/delete", "AMA", false],
     ["allow", auth, "K", true], ["media-page", s.mediaPage, null, true],
     ["labs", "/app#labs", "K", false], ["lab", `/app#labs/${s.lab}`, "K", true], ["lab-members", `/app#labs/${s.lab}`, "K", false],
-    ["lab-talk", `/app#activity/${s.labThread}`, "K", true], ["lab-new", "/app#labs/new", "K", true], ["lab-notebook", `/app#labs/${s.lab}/notebook`, "K", true],
+    ["lab-talk", `/app#activity/${s.labThread}`, "K", true], ["lab-new", "/app#labs/new", "K", true], ["dropdown-open", "/app#labs/new", "K", true], ["lab-notebook", `/app#labs/${s.lab}/notebook`, "K", true],
     ["lab-steps", `/app#labs/${s.lab}/steps`, "K", true], ["lab-steps-open", `/app#labs/${s.lab}/steps`, "K", false], ["method-new", "/app#labs/methods/new", "K", true],
     ["lab-files", `/app#labs/${s.lab}`, "K", true], ["lab-task", `/app#labs/${s.lab}/tasks/${s.task}`, "K", true], ["lab-tasks", `/app#labs/${s.lab}`, "K", true], ["lab-task-relay", `/app#labs/${s.lab}/tasks/${s.hostedTask}`, "K", true],
     ["add-relay", "/app#add/relay/openai", "AMA", false],
@@ -229,6 +229,7 @@ async function seed() {
       if (name === "lab-notebook") { await page.fill("#nb-q", "gains at small sizes"); await page.click(".searchrow button"); await page.waitForTimeout(900); }
       if (name === "lab-talk") { await page.waitForTimeout(1200); }
       if (name === "lab-cloud-task") { await page.locator(".coderow").first().click().catch(() => {}); await page.waitForTimeout(400); }
+      if (name === "dropdown-open") { await page.locator("#lab-method-btn").click(); await page.waitForTimeout(500); }
       if (name === "lab-tasks") { await page.evaluate(() => { const e = document.querySelector(".needcard, .waitline"); if (e) e.scrollIntoView({ block: "start" }); }); await page.waitForTimeout(400); }
       if (name === "lab-files") { await page.locator(".seg button", { hasText: "Files" }).first().click(); await page.waitForTimeout(900); }
       if (name === "lab-steps-open") { await page.locator(".mbsum").nth(1).click(); await page.waitForTimeout(400); }
