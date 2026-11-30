@@ -61,6 +61,7 @@ LOG_MAX = 300_000             # characters of log kept (the end of it)
 MINUTES_MAX = 360
 OUTPUTS_MAX = 20
 ONLINE_FOR = 60               # seconds: a runner asks for work every few seconds, so a minute of quiet means it's off
+CLOUD_RUNNER = "cloud"        # the runner name of runs Relay sends to a lab's cloud machine (sandbox.py)
 LOST_AFTER = 600              # seconds without a word from a running experiment's machine
 FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.\-]{0,80}\.(py|ipynb)$")
 PACKAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-\[\],<>=!~ ]{0,100}$")
@@ -245,6 +246,9 @@ class Experiments:
             if runner and not self.is_runner(c, runner):
                 raise ExperimentError(f"{runner} isn't a Relay runner. Leave runner out to let the approver pick a machine.")
             approver = hub.person_of(c, runner) if runner else hub.person_of(c, me)
+            if not runner and lab_machine == CLOUD_RUNNER:      # a lab in the cloud: its head approves (their Modal account)
+                head = c.execute("SELECT head FROM labs WHERE thread=?", (body.thread,)).fetchone()
+                approver = head["head"] if head else approver
             eid = "ex_" + uuid.uuid4().hex[:10]
             now = hub.now()
             c.execute("INSERT INTO experiments(id,thread,proposed_by,title,why,filename,code,preset,requirements,inputs,"
@@ -277,6 +281,20 @@ class Experiments:
             if r["status"] != "proposed":
                 raise ExperimentError(f"This experiment is {r['status']}, not waiting for approval.")
             runner = runner or r["runner"]
+            if not runner and self.lab_runtime(c, r["thread"]) == CLOUD_RUNNER:
+                head = c.execute("SELECT head FROM labs WHERE thread=?", (r["thread"],)).fetchone()
+                if not head or head["head"] != me["handle"]:
+                    raise ExperimentError(f"This lab runs in {head['head'] if head else 'its head'}'s cloud account, so only they can approve.")
+                now = hub.now()
+                c.execute("UPDATE experiments SET status='approved', runner=?, approved_by=?, decided=?, updated=? WHERE id=?",
+                          (CLOUD_RUNNER, me["handle"], now, now, eid))
+                hub.post(c, hub.SYSTEM, f"{me['handle']} approved “{r['title']}”: it runs in the cloud.", reply_to=r["thread"],
+                         mentions=[r["proposed_by"]] if r["proposed_by"] != me["handle"] else [])
+                hub.news_thread(c, r["thread"])
+                hook = getattr(hub, "on_cloud_run", None)
+                if hook:
+                    hook(eid)
+                return self.out(self.row(c, eid))
             if not runner:
                 lab_machine = self.lab_runtime(c, r["thread"])
                 if lab_machine and self.is_runner(c, lab_machine) and hub.person_of(c, lab_machine) == me["handle"]:
@@ -338,7 +356,7 @@ class Experiments:
     def sweep(self, c) -> None:
         """A running experiment whose machine went quiet has failed: say so, once."""
         cutoff = self.hub.now() - LOST_AFTER
-        for r in c.execute("SELECT * FROM experiments WHERE status='running' AND last_beat<?", (cutoff,)).fetchall():
+        for r in c.execute("SELECT * FROM experiments WHERE status='running' AND last_beat<? AND runner!=?", (cutoff, CLOUD_RUNNER)).fetchall():
             now = self.hub.now()
             c.execute("UPDATE experiments SET status='failed', error=?, finished=?, updated=? WHERE id=?",
                       (f"{r['runner']} stopped answering.", now, now, r["id"]))
@@ -423,6 +441,50 @@ class Experiments:
             ended(hub, c, self.row(c, eid), status, said)
             hub.news_thread(c, r["thread"])
             return self.out(self.row(c, eid))
+
+    # ------------------------------------------------------------ the cloud's side (sandbox.py runs it)
+    def cloud_start(self, eid: str) -> None:
+        with self.hub.store.tx() as c:
+            now = self.hub.now()
+            c.execute("UPDATE experiments SET status='running', started=?, last_beat=?, updated=? WHERE id=? AND status='approved'",
+                      (now, now, now, eid))
+            self.hub.news_thread(c, self.row(c, eid)["thread"])
+
+    def cloud_log(self, eid: str, text: str) -> None:
+        with self.hub.store.tx() as c:
+            r = self.row(c, eid)
+            c.execute("UPDATE experiments SET log=?, last_beat=?, updated=? WHERE id=?",
+                      ((r["log"] + text)[-200_000:], self.hub.now(), self.hub.now(), eid))
+
+    def cloud_finish(self, eid: str, exit_code, error, artifacts: list) -> None:
+        hub = self.hub
+        media = []
+        for aid in artifacts[:OUTPUTS_MAX]:
+            try:
+                media.append(hub.media.from_artifact(hub.SYSTEM, aid, check=False)["id"])
+            except Exception:
+                pass
+        with hub.store.tx() as c:
+            r = self.row(c, eid)
+            if r["status"] not in ("approved", "running"):
+                return
+            now = hub.now()
+            took = clock(now - (r["started"] or now))
+            if r["stop_requested"]:
+                status, said = "stopped", f"stopped after {took}"
+            elif exit_code == 0 and not error:
+                status, said = "done", f"finished in {took} in the cloud"
+            elif exit_code == 124:
+                status, said = "timed_out", f"hit its {r['minutes']}-minute limit"
+            else:
+                status, said = "failed", f"failed after {took}" + (f" (exit {exit_code})" if exit_code not in (None, 0) else "")
+            c.execute("UPDATE experiments SET status=?, exit_code=?, error=?, outputs=?, finished=?, updated=? WHERE id=?",
+                      (status, exit_code, error, json.dumps(media), now, now, eid))
+            files = f" {len(media)} file{'s' if len(media) != 1 else ''} came back." if media else ""
+            hub.post(c, hub.SYSTEM, f"“{r['title']}” {said}.{files}" + (f" {error}" if error and status == "failed" else ""),
+                     reply_to=r["thread"], mentions=[r["proposed_by"]], media=media, job=eid)
+            ended(hub, c, self.row(c, eid), status, said)
+            hub.news_thread(c, r["thread"])
 
     def in_thread(self, me: dict, thread: int) -> list:
         with self.hub.store.tx() as c:

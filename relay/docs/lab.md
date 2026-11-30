@@ -103,6 +103,16 @@ Ways to provide the machine, in the order to build them:
   statistician): each finished task in that step gets a check task automatically, from a member of a
   different company when there is one, given by Relay itself. A fallback that takes over mid-answer has the
   replaced model's thinking and calls left out of what's sent back.
+- **The cloud machine** (`sandbox.py`): a lab's head saves a Modal token once (`POST /cloud/key`, sealed in
+  the vault as `cloud-modal`, Relay's alone) and picks "Cloud" as the lab's machine (`runtime: "cloud"`).
+  Agents Relay runs get `run_code`: each task gets its own fresh Modal sandbox (2 CPUs, 4 GB, no internet,
+  numpy/pandas/scipy/matplotlib/scikit-learn/statsmodels); files in /work stay for the task, variables
+  don't; each call is recorded under its task (`code_runs`, `GET /tasks/{n}/code`) so a checker can re-run
+  it; files saved in /work/out become lab files when the task is finished; the sandbox stops when the task
+  ends. The standing rule (`cloud_rule`, on by default): calls run without asking, up to 10 minutes each and
+  20 minutes per task; with it off, agents are told to propose a run. Approved runs in a cloud lab run there
+  too (runner `cloud`), their output and files coming back like a runner's. Modal bills the head's account;
+  Relay shows the minutes. Tours and tests use a local stand-in (`LocalBox`).
 - **The experiment loop closes:** a run proposed from a task remembers it (`experiments.task`) and shows under
   it. When the run ends (done, failed, timed out, stopped, lost or declined), its proposer gets a follow-up
   task (`lab_tasks.run`) to read the result; a Relay-run agent is given the run's code, the end of its output,

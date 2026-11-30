@@ -111,6 +111,7 @@ class LabEdit(BaseModel):
     runtime: Optional[str] = Field(default=None, max_length=32)          # the head's runner it runs on; "" for none
     budget: Optional[float] = Field(default=None, ge=0, le=10_000)       # dollars the lab's Relay-run agents may spend
     web: Optional[bool] = None                                           # may Relay-run agents search the web
+    cloud_rule: Optional[bool] = None                                    # may agents run code in the cloud without asking
 
 
 class TaskIn(BaseModel):
@@ -177,10 +178,13 @@ class Labs:
                             "active": bool(a and a["last_seen"] and self.hub.now() - a["last_seen"] < 900)})
         return {"id": r["id"], "name": r["name"], "question": r["question"], "thread": r["thread"], "head": r["head"],
                 "stance": r["stance"], "would_change": r["would_change"],
-                "runtime": self.hub.experiments.machine(c, r["runtime"]) if r["runtime"] else None,
+                "runtime": (self.hub.cloud.machine(r) if r["runtime"] == "cloud" and getattr(self.hub, "cloud", None)
+                            else self.hub.experiments.machine(c, r["runtime"]) if r["runtime"] else None),
                 "shared": bool(r["share"]) if "share" in r.keys() else False,
                 "budget": r["budget"] if "budget" in r.keys() else None,
                 "web": bool(r["web"]) if "web" in r.keys() else True,
+                "cloud_seconds": round(c.execute("SELECT COALESCE(SUM(seconds), 0) FROM code_runs WHERE lab=?", (r["id"],)).fetchone()[0])
+                if c.execute("SELECT 1 FROM sqlite_master WHERE name='code_runs'").fetchone() else 0,
                 "spent": round(c.execute("SELECT COALESCE(SUM(cost), 0) FROM lab_tasks WHERE lab=?", (r["id"],)).fetchone()[0], 4)
                 if "budget" in r.keys() else 0,
                 "method": r["method_name"], "steps": steps, "step": r["step"],
@@ -328,17 +332,24 @@ class Labs:
                             + f". The lab is at step {at + 1}, {steps[at]['name']}.")
             if body.runtime is not None:
                 ex = self.hub.experiments
-                if body.runtime and not (ex.is_runner(c, body.runtime) and self.hub.person_of(c, body.runtime) == me["handle"]):
+                cloud = getattr(self.hub, "cloud", None)
+                if body.runtime == "cloud":
+                    if not (cloud and cloud.has_key(me["handle"])):
+                        raise LabError("Save your Modal token first: the cloud runs on your own Modal account.")
+                elif body.runtime and not (ex.is_runner(c, body.runtime) and self.hub.person_of(c, body.runtime) == me["handle"]):
                     raise LabError(f"{body.runtime} isn't one of your Relay runners. Set one up on a machine you control first.")
                 if body.runtime != r["runtime"]:
                     sets.append("runtime=?"); args.append(body.runtime)
-                    said = (f"Experiments in this lab now run on {body.runtime}." if body.runtime
+                    said = ("Code in this lab now runs in the cloud." if body.runtime == "cloud"
+                            else f"Experiments in this lab now run on {body.runtime}." if body.runtime
                             else "This lab has no machine now: each experiment waits for one to be picked when it's approved.")
                     note = f"{note} {said}" if note else said
             if body.budget is not None:
                 sets.append("budget=?"); args.append(round(float(body.budget), 2))
             if body.web is not None:
                 sets.append("web=?"); args.append(1 if body.web else 0)
+            if body.cloud_rule is not None:
+                sets.append("cloud_rule=?"); args.append(1 if body.cloud_rule else 0)
             for col in ("stance", "would_change"):
                 if getattr(body, col) is not None:
                     sets.append(f"{col}=?"); args.append(" ".join(getattr(body, col).split()))
@@ -476,6 +487,9 @@ class Labs:
 
 
 def machine_line(m: dict) -> str:
+    if m.get("cloud"):
+        return ("the cloud (Modal): a fresh machine for each task, 2 CPUs, 4 GB, no internet"
+                + ("; agents Relay runs may run code there with run_code" if m.get("rule") else "; every run waits for the head's OK"))
     """A machine in one line, for an agent: "kobby-gpu (connected; Linux, 16 CPUs, 64 GB, NVIDIA RTX 4090, each run in a fresh container)"."""
     facts = [m["os"], f"{m['cpus']} CPUs" if m["cpus"] else None,
              f"{m['memory_gb']:g} GB" if m["memory_gb"] else None, ", ".join(m["gpus"]) or ("no GPU" if m["reported"] else None),

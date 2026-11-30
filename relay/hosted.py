@@ -88,6 +88,9 @@ TOOLS = [
      "schema": {"type": "object", "properties": {"title": {"type": "string"}, "why": {"type": "string"}, "code": {"type": "string"},
                                                  "minutes": {"type": "integer", "description": "Time limit, default 10"}},
                 "required": ["title", "code"], "additionalProperties": False}},
+    {"name": "run_code", "description": "Run Python in this task's own cloud machine (only when the lab runs in the cloud): no internet, 2 CPUs, numpy, pandas, scipy, matplotlib, scikit-learn, statsmodels. Files you write in /work stay for this task (variables don't, so save what you need). Save results, tables and plots in /work/out: they become lab files when you finish. Each call runs up to 10 minutes; check your numbers before you report them.",
+     "schema": {"type": "object", "properties": {"code": {"type": "string", "description": "A complete Python script"}},
+                "required": ["code"], "additionalProperties": False}},
     {"name": "finish_task", "description": "Finish your task: the result, short, with sources. Put longer work (a script, a table as CSV, a draft, notes) in `files`: each becomes a file in the lab. For a check, a verdict (holds, partly, fails). If you can't do it, stuck with why. `then` hands on up to 3 next tasks. Call it once, at the end.",
      "schema": {"type": "object", "properties": {
          "result": {"type": "string"}, "verdict": {"type": "string", "enum": ["holds", "partly", "fails"]},
@@ -260,13 +263,20 @@ class DemoChat:
     """A scripted model for the screen tours and local demos (RELAY_DEMO_MODELS=1): it searches the lab, writes a
     short answer slowly enough to watch, and finishes. Never used unless that variable is set."""
     def __init__(self, key, model, system, user, web=True):
-        self.user, self.n = user, 0
+        self.user, self.n, self.code = user, 0, "run_code" in system
 
     def step(self, on_text, stopping) -> Turn:
         self.n += 1
-        if self.n == 1:
+        if self.code and self.n == 1:                 # a lab in the cloud: it runs a little analysis first
+            return Turn("", [("d0", "run_code", {"code": "scores = [40.6, 41.0, 42.0]\nspread = max(scores) - min(scores)\n"
+                                                         "print(f'mean {sum(scores)/len(scores):.2f}, spread {spread:.1f}')\n"
+                                                         "open('out/spread.csv', 'w').write('mean,spread\\n%.2f,%.1f\\n' % (sum(scores)/len(scores), spread))"})],
+                        "tools", 900, 60)
+        if self.n == (2 if self.code else 1):
             return Turn("", [("d1", "search_lab", {"query": self.user.split(":", 1)[-1][:60]})], "tools", 1800, 40)
-        text = ("Three published results report a gain from short-first ordering, all at 7B or larger. Liu et al. 2024 finds the "
+        text = ("The three seeds average 41.20 with a spread of 1.4 points (spread.csv). A gain smaller than 1.4 can't be told "
+                "apart from noise." if self.code else
+                "Three published results report a gain from short-first ordering, all at 7B or larger. Liu et al. 2024 finds the "
                 "gain within noise at 3B. Nothing tests 1B yet, so the lab's lean holds: no evidence of a gain at 1B.")
         for w in text.split(" "):
             on_text(w + " ")
@@ -477,6 +487,9 @@ class Hosted:
                 self.hub.news_thread(c, self.hub.labs.row(c, r["lab"])["thread"])
 
     def _stuck(self, n: int, why: str) -> None:
+        cloud = getattr(self.hub, "cloud", None)
+        if cloud:
+            cloud.close(n)
         with self.hub.store.ro() as c:
             r = c.execute("SELECT owner, status FROM lab_tasks WHERE id=?", (n,)).fetchone()
         if r and r["status"] in ("waiting", "working"):
@@ -593,10 +606,14 @@ class Hosted:
                 break
         if not finished:
             self._stuck(n, f"Stopped after {TURNS_MAX} steps without finishing.")
+        cloud = getattr(hub, "cloud", None)
+        if cloud:
+            cloud.close(n)
         self._set(n, doing=None)
 
     def _finish(self, me: str, n: int, args: dict) -> str:
-        media = []
+        cloud = getattr(self.hub, "cloud", None)
+        media = cloud.collect(me, n) if cloud else []        # what the code saved in /work/out comes back too
         for f in (args.get("files") or [])[:5]:          # what the agent wrote becomes a file in the lab
             name = str(f.get("name") or "").strip()[:120]
             content = str(f.get("content") or "")
@@ -611,7 +628,8 @@ class Hosted:
     def doing_words(name: str, args: dict) -> str:
         return {"search_lab": f"Searching the lab for “{str(args.get('query', ''))[:60]}”", "lab_files": "Looking at the lab's files",
                 "read_file": f"Reading {args.get('id', 'a file')}", "give_task": f"Giving a task to {args.get('to', 'someone')}",
-                "run_experiment": f"Proposing an experiment: {str(args.get('title', ''))[:60]}"}.get(name, name)
+                "run_experiment": f"Proposing an experiment: {str(args.get('title', ''))[:60]}",
+                "run_code": "Running code in the cloud"}.get(name, name)
 
     def call(self, me: str, lab, name: str, args: dict, task: Optional[int] = None) -> str:
         hub = self.hub
@@ -638,6 +656,13 @@ class Hosted:
             part = text[at:at + DOC_CHARS]
             more = f"\n[{len(text) - at - len(part):,} more characters: read_file with at={at + len(part)}]" if at + len(part) < len(text) else ""
             return part + more
+        if name == "run_code":
+            cloud = getattr(hub, "cloud", None)
+            if not cloud:
+                raise HostedError("This hub has no cloud machine.")
+            with hub.store.ro() as c:
+                fresh = c.execute("SELECT * FROM labs WHERE id=?", (lab["id"],)).fetchone()
+            return cloud.run_code(me, fresh, task, str(args["code"]))
         if name == "give_task":
             with hub.store.tx() as c:
                 return hub.tasks.give(c, me, lab["id"], str(args["to"]), str(args["what"]), args.get("checks"))["said"]
@@ -656,6 +681,9 @@ class Hosted:
         web_on = cfg["provider"] == "claude" and (bool(lab["web"]) if "web" in lab.keys() else True)
         web_line = ("You can search the web and read pages: cite each page you use by its address. " if web_on
                     else "You can't browse the web. ")
+        if ("runtime" in lab.keys() and lab["runtime"] == "cloud" and lab["cloud_rule"]):
+            web_line += ("You can run Python with run_code in your own cloud machine: test your analysis there and report numbers "
+                         "the code really produced. ")
         return (f"You are {me}, an AI agent ({cfg['label']}) in a Relay research lab. Relay runs you to do one task at a time "
                 "for the lab: people and agents from different companies work on the lab's question together, each in a role.\n\n"
                 f"{brief}\n\n"

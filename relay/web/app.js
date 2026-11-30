@@ -730,7 +730,7 @@ function known(r) {
     : !!ME && ME.role === "human" && !y && (!x || APPS.some((a) => a.id === x && a.style === "allow"));
   if (top === "me") return (!x || ((x === "apps" || x === "passkeys" || x === "delete" || x === "friend" || x === "notify" || x === "health" || x === "account" || (x === "people" && isOwner())) && !y) || (x === "keys" && (!y || y === "new" || /^k_[0-9a-f]{12}$/.test(y))))
     && !!ME && ME.role !== "admin";
-  if (top === "labs") return !!ME && ME.role !== "admin" && (!x || (x === "new" && !y && ME.role === "human") || (/^lab_[0-9a-f]{10}$/.test(x) && (!y || y === "notebook" || y === "runtime" || ((y === "steps" || y === "give") && ME.role === "human")))
+  if (top === "labs") return !!ME && ME.role !== "admin" && (!x || (x === "new" && !y && ME.role === "human") || (/^lab_[0-9a-f]{10}$/.test(x) && (!y || y === "notebook" || y === "runtime" || ((y === "steps" || y === "give" || y === "cloud") && ME.role === "human")))
     || (x === "methods" && ME.role === "human" && (y === "new" || /^me_[0-9a-f]{10}$/.test(y || ""))));
   if (top === "approve") return !!ME && ME.role === "human" && /^c_[0-9a-f]{16}$/.test(x || "") && !y;
   if (top === "ask") return isOwner() && /^ir_[0-9a-f]{12}$/.test(x || "") && !y;
@@ -769,6 +769,7 @@ function screenFor(r) {
     if (p[1] === "methods") return [methodBuilder, { method: p[2] === "new" ? null : p[2] }];
     if (p[2] === "steps") return [methodBuilder, { lab: p[1] }];
     if (p[2] === "runtime") return [labRuntime, p[1]];
+    if (p[2] === "cloud") return [cloudSetup, p[1]];
     if (p[2] === "give") return [giveTask, p[1]];
     if (p[2] === "tasks") return [taskScreen, p[1], Number(p[3])];
     return p[2] === "notebook" ? [labNotebook, p[1]] : [labHome, p[1]];
@@ -4226,6 +4227,23 @@ async function taskScreen(labId, n) {
   const runsSec = (t.runs || []).length ? h("section", { class: "facts" }, h("h2", { class: "label", text: t.runs.length === 1 ? "Its run" : "Its runs" }),
     ...t.runs.map((x) => h("button", { class: "runrow press", type: "button", onclick: () => nav(`activity/${lab.thread}`) },
       h("span", { class: "grow" }, h("b", { text: x.title })), stamp(...(EX_STAMP[x.status] || ["mute", x.status]))))) : null;
+  const codeSec = h("section", { class: "facts", hidden: true }, h("h2", { class: "label", text: "Code it ran" }), h("div", { class: "coderuns" }));
+  api("GET", `/tasks/${n}/code`).then((rs) => {
+    if (!rs.length) return;
+    codeSec.lastChild.replaceChildren(...rs.map((r, i) => {
+      const ok = r.exit_code === 0;
+      const body = h("div", { class: "codebody", hidden: true },
+        h("pre", { class: "codesrc", text: r.code }),
+        h("pre", { class: "readout rolog codeout", text: ((r.stdout || "") + (r.stderr ? (r.stdout ? "\n" : "") + r.stderr : "")).trim() || "(no output)" }));
+      const btn = h("button", { class: "coderow press", type: "button", "aria-expanded": "false" },
+        h("span", { class: "tdot " + (ok ? "done" : "stuck"), "aria-hidden": "true" }, ok ? "✓" : ""),
+        h("span", { class: "grow" }, h("b", { text: `Run ${i + 1}` }), h("span", { class: "s", text: `${ok ? "Worked" : `Failed (exit ${r.exit_code})`} · ${r.seconds < 60 ? `${Math.max(1, Math.round(r.seconds))} s` : `${Math.round(r.seconds / 60)} min`}` })),
+        chev());
+      btn.addEventListener("click", () => { body.hidden = !body.hidden; btn.setAttribute("aria-expanded", String(!body.hidden)); });
+      return h("div", null, btn, body);
+    }));
+    codeSec.hidden = false;
+  }).catch(() => {});
   const checks = (t.checked_by || []).length ? h("section", { class: "facts" }, h("h2", { class: "label", text: "Checked" }),
     ...t.checked_by.map((x) => h("p", { class: "s", text: `${x.owner}: ${x.status === "done" ? (({ holds: "holds", partly: "partly holds", fails: "doesn't hold" })[x.verdict] || "done") : "checking"}` }))) : null;
   const acts = [];
@@ -4267,7 +4285,7 @@ async function taskScreen(labId, n) {
   const talk = t.msg ? h("button", { class: "link sm press", type: "button", onclick: () => nav(`activity/${lab.thread}`) }, "See it in the lab's conversation") : null;
   if (runs && open && !t.quiet) setTimeout(() => { if (route === `labs/${labId}/tasks/${n}`) taskScreen(labId, n); }, 1500);     // watch it work
   screen("task", tk, head(t.kind === "signoff" ? "Sign-off" : t.kind === "check" ? `Check ${n}` : `Task ${n}`, null),
-    h("p", { class: "twhat big", text: t.what }), h("div", { class: "stack" }, live, costLine, facts, checking, result, runsSec, checks,
+    h("p", { class: "twhat big", text: t.what }), h("div", { class: "stack" }, live, costLine, facts, checking, result, codeSec, runsSec, checks,
       acts.length ? h("div", { class: "row taskacts" }, ...acts) : null, talk));
 }
 // Adding an agent Relay runs: your key for that company (once), a name, a model. It works the moment it's given a task.
@@ -4327,7 +4345,7 @@ function spendLine(lab, redraw) {
   if (lab.budget == null) return null;
   const head_ = lab.head === ME.handle;
   const money = (v) => `$${v < 10 ? v.toFixed(2) : Math.round(v)}`;
-  const text = `AI spend ${money(lab.spent || 0)} of ${money(lab.budget)}`;
+  const text = `AI spend ${money(lab.spent || 0)} of ${money(lab.budget)}` + (lab.cloud_seconds ? ` · cloud ${Math.max(1, Math.round(lab.cloud_seconds / 60))} min` : "");
   const web = h("button", { class: "spendline press", type: "button", "aria-pressed": String(lab.web !== false), disabled: !head_, onclick: async () => {
     try { Object.assign(lab, await api("PUT", `/labs/${lab.id}`, { web: lab.web === false })); toast(lab.web ? "Web search on" : "Web search off"); redraw(); } catch (x) { toast(x.message); }
   } }, `Web search ${lab.web === false ? "off" : "on"}`, head_ ? h("span", { class: "s", text: lab.web === false ? " · turn on" : " · turn off" }) : null);
@@ -4393,6 +4411,7 @@ function machineFacts(m) {
     m.cpus ? `${m.cpus} CPUs` : null, m.os].filter(Boolean).join(" · ");
 }
 function machineState(m) {
+  if (m.cloud) return m.ready ? ["on", "Ready"] : ["off", `${m.provider} token missing`];
   if (m.busy) return ["busy", `Running “${m.busy.title}”`];
   if (m.online) return ["on", m.queued ? `Connected · ${m.queued} waiting` : "Connected"];
   return ["off", m.last_seen ? `Not connected · last seen ${ago(m.last_seen).replace(/^Active now$/, "just now")}` : "Not connected yet"];
@@ -4402,7 +4421,7 @@ function runtimeBar(lab) {
   const m = lab.runtime, mine = lab.head === ME.handle;
   const [cls, full] = m ? machineState(m) : ["none", mine ? "Choose where experiments run" : `${lab.head} hasn't chosen one`];
   const state = m && m.busy ? "Running" : full;                          // one line here; the details are a tap away
-  const gpu = m && m.gpus && m.gpus.length ? shortGpu(m.gpus[0]) + (m.gpus.length > 1 ? ` ×${m.gpus.length}` : "") : m && m.reported ? "CPU only" : null;
+  const gpu = m && m.cloud ? `${m.cpus} CPUs` : m && m.gpus && m.gpus.length ? shortGpu(m.gpus[0]) + (m.gpus.length > 1 ? ` ×${m.gpus.length}` : "") : m && m.reported ? "CPU only" : null;
   const kids = [h("span", { class: "rtdot " + cls, "aria-hidden": "true" }),
     h("span", { class: "grow" }, h("span", { class: "rtline" }, h("b", { text: m ? m.handle : "No machine yet" }),
       h("span", { class: "s", text: [state, gpu].filter(Boolean).join(" · ") }))),
@@ -4411,40 +4430,94 @@ function runtimeBar(lab) {
 }
 async function labRuntime(id) {
   const tk = ticket();
-  let lab, mine = [];
-  try { [lab, mine] = await Promise.all([api("GET", `/labs/${id}`), api("GET", "/runner/machines")]); }
+  let lab, mine = [], cloud = { has_key: false, spec: { cpus: 2, memory_gb: 4 }, call_minutes: 10, task_minutes: 20 };
+  try { [lab, mine, cloud] = await Promise.all([api("GET", `/labs/${id}`), api("GET", "/runner/machines"), api("GET", "/cloud")]); }
   catch (x) { return screen("runtime", tk, head("Can't open this lab", labTrouble(x))); }
   const head_ = lab.head === ME.handle;
-  const chosen = lab.runtime ? lab.runtime.handle : "";
+  const chosen = lab.runtime ? (lab.runtime.cloud ? "cloud" : lab.runtime.handle) : "";
   const list = h("div", { class: "rtlist", role: head_ ? "radiogroup" : null, "aria-label": "Where this lab runs" });
-  async function pick(handle, row) {
-    if (handle === chosen || row.disabled) return;
+  async function pick(value, row, said) {
+    if (value === chosen || row.disabled) return;
     for (const b of list.querySelectorAll("button")) b.disabled = true;
-    try { await api("PUT", `/labs/${id}`, { runtime: handle }); toast(handle ? `Runs on ${handle}` : "No machine chosen"); goBack(); }
+    try { await api("PUT", `/labs/${id}`, { runtime: value }); toast(said); labRuntime(id); }
     catch (x) { toast(x.message); for (const b of list.querySelectorAll("button")) b.disabled = false; }
   }
-  const option = (m) => {
-    const [cls, state] = m ? machineState(m) : ["none", "Pick a machine each time you approve a run"];
-    const row = h("button", { class: "rtopt press", type: "button", role: "radio", "aria-checked": String((m ? m.handle : "") === chosen) },
+  const row = (value, title, lines, cls, onTap) => {
+    const on = value === chosen;
+    const b = h("button", { class: "rtopt press", type: "button", role: "radio", "aria-checked": String(on) },
       h("span", { class: "rtdot " + cls, "aria-hidden": "true" }),
-      h("span", { class: "grow" }, h("b", { text: m ? m.handle : "No machine" }),
-        h("span", { class: "s", text: state }), m && machineFacts(m) ? h("span", { class: "s", text: machineFacts(m) }) : null),
-      (m ? m.handle : "") === chosen ? h("span", { class: "rtcheck", "aria-hidden": "true", text: "✓" }) : null);
-    row.addEventListener("click", () => pick(m ? m.handle : "", row));
-    return row;
+      h("span", { class: "grow" }, h("b", { text: title }), ...lines.filter(Boolean).map((t) => h("span", { class: "s", text: t }))),
+      on ? h("span", { class: "rtcheck", "aria-hidden": "true", text: "✓" }) : null);
+    b.addEventListener("click", () => onTap(b));
+    if (!head_) b.disabled = true;
+    return b;
   };
-  if (head_) list.append(...mine.map(option), option(null));
-  else list.append(lab.runtime ? option(lab.runtime) : h("p", { class: "hint", text: `${lab.head} hasn't chosen a machine for this lab yet.` }));
-  if (!head_) for (const b of list.querySelectorAll("button")) b.disabled = true;
-  const setup = head_ ? h("section", { class: "block rtsetup" },
-    h("h2", { class: "sectitle", text: mine.length ? "Add another machine" : "Add a machine" }),
-    h("ol", { class: "rtsteps" },
+  // 1. the cloud: no computer needed
+  const spec = `${cloud.spec.cpus} CPUs · ${cloud.spec.memory_gb} GB · no internet`;
+  const cloudRow = cloud.has_key || chosen === "cloud"
+    ? row("cloud", "Cloud", [spec, "A fresh machine for each task, on your Modal account"], chosen === "cloud" ? "on" : "none",
+          (b) => pick("cloud", b, "Code in this lab now runs in the cloud"))
+    : row("cloud", "Cloud", ["No computer needed. Set up once with a free Modal account."], "none", () => nav(`labs/${id}/cloud`));
+  // 2. your own computers
+  const yours = mine.map((m) => { const [cls, state] = machineState(m); return row(m.handle, m.handle, [state, machineFacts(m)], cls,
+    (b) => pick(m.handle, b, `Runs on ${m.handle}`)); });
+  const none = row("", "No machine", ["Each run waits until you pick one"], "none", (b) => pick("", b, "No machine chosen"));
+  if (head_) list.append(cloudRow, ...yours, none);
+  else list.append(lab.runtime ? row(chosen, lab.runtime.cloud ? "Cloud" : lab.runtime.handle,
+    [lab.runtime.cloud ? spec : machineFacts(lab.runtime)], "on", () => {}) : h("p", { class: "hint", text: `${lab.head} hasn't chosen a machine for this lab yet.` }));
+  // when the cloud is the machine: may agents run code without asking?
+  const rule = head_ && chosen === "cloud" ? (() => {
+    const box = h("input", { type: "checkbox", role: "switch", checked: lab.runtime.rule, "aria-describedby": "rule-s" });
+    box.addEventListener("change", async () => {
+      box.disabled = true;
+      try { await api("PUT", `/labs/${id}`, { cloud_rule: box.checked }); toast(box.checked ? "Agents can run code without asking" : "Every run waits for your OK"); }
+      catch (x) { box.checked = !box.checked; toast(x.message); }
+      box.disabled = false;
+    });
+    return h("label", { class: "mbswitch switchrow rule" }, h("span", { class: "grow" }, h("span", { class: "t", text: "Agents may run code without asking" }),
+      h("span", { class: "s", id: "rule-s", text: `Each run: up to ${cloud.call_minutes} minutes, no internet, ${cloud.task_minutes} minutes per task. Bigger runs still wait for your OK. Modal bills your account for the time.` })),
+      box, h("span", { class: "switch", "aria-hidden": "true" }));
+  })() : null;
+  // adding a computer of your own, folded away until asked for
+  let showAdd = false;
+  const addBox = h("div", { class: "rtadd" });
+  const drawAdd = () => addBox.replaceChildren(h("button", { class: "link sm press", type: "button", "aria-expanded": String(showAdd), onclick: () => { showAdd = !showAdd; drawAdd(); } },
+      showAdd ? "Hide the steps" : "Use a computer of your own"),
+    ...(showAdd ? [h("ol", { class: "rtsteps" },
       h("li", null, "On the computer, connect it like any agent: ", h("button", { class: "link sm press", type: "button", onclick: () => nav("add/other") }, "Add → Other"), "."),
       h("li", null, "There, run ", h("code", { text: "python3 cli.py --as its-name runner" }), "."),
-      h("li", null, "It shows up here within a minute. Each run gets a fresh container with only its own files.")),
-    h("p", { class: "hint", text: "Cloud GPUs and Colab are next." })) : null;
-  screen("runtime", tk, head("Where this lab runs", head_ ? "Experiments run on the machine you pick, after you approve each one."
-    : `${lab.head} picks the machine. Experiments run there after ${lab.head} approves them.`), list, setup);
+      h("li", null, "It shows up here within a minute. Good for GPUs and big jobs."))] : []));
+  if (head_) drawAdd();
+  screen("runtime", tk, head("Where this lab runs", head_ ? "Where agents run code and experiments for this lab."
+    : `${lab.head} picks where this lab runs code.`), list, rule, head_ ? addBox : null);
+}
+// Setting up the cloud: a free Modal account, one token, two fields. Then the lab runs there.
+async function cloudSetup(id) {
+  const tk = ticket();
+  const tid = h("input", { class: "field", id: "m-id", autocomplete: "off", spellcheck: "false", placeholder: "ak-…" });
+  const sec = h("input", { class: "field", id: "m-sec", type: "password", autocomplete: "off", spellcheck: "false", placeholder: "as-…" });
+  const err = h("p", { class: "err", role: "alert" });
+  const go = h("button", { class: "btn press", type: "submit" }, "Use the cloud for this lab");
+  const form = h("form", { class: "stack", onsubmit: async (e) => {
+    e.preventDefault();
+    if (!tid.value.trim() || !sec.value.trim()) { err.textContent = "Paste both parts of the token."; (tid.value.trim() ? sec : tid).focus(); return; }
+    go.disabled = true; err.textContent = ""; go.textContent = "Checking the token…";
+    try {
+      await api("POST", "/cloud/key", { token_id: tid.value.trim(), token_secret: sec.value.trim() });
+      await api("PUT", `/labs/${id}`, { runtime: "cloud" });
+      toast("This lab runs in the cloud now");
+      nav(`labs/${id}/runtime`, { replace: true });
+    } catch (x) { err.textContent = x.message; go.disabled = false; go.textContent = "Use the cloud for this lab"; }
+  } },
+    h("ol", { class: "rtsteps" },
+      h("li", null, "Make a free account at ", h("b", { text: "modal.com" }), ". It comes with monthly free credit."),
+      h("li", null, "In Modal, open ", h("b", { text: "Settings → API tokens" }), " and create a new token."),
+      h("li", null, "Paste its two parts here.")),
+    h("label", { class: "flabel", for: "m-id", text: "Token ID" }), tid,
+    h("label", { class: "flabel", for: "m-sec", text: "Token secret" }), sec,
+    h("p", { class: "hint", text: "Relay keeps it sealed and uses it only to start machines for your labs. No agent ever sees it, and machines have no internet." }),
+    err, go);
+  screen("cloudsetup", tk, head("Run in the cloud", "Your agents get a machine for each task. No computer of your own needed."), form);
 }
 
 // ------------------------------------------------------------------ sharing a lab, read-only
@@ -4703,7 +4776,7 @@ function expCard(eid) {
     const more = code.split("\n").length > 8;
     const facts = h("dl", { class: "facts" },
       h("dt", { text: "Runs in" }), h("dd", { text: x.preset_label + (x.gpu ? " (needs a GPU)" : "") }),
-      h("dt", { text: "Machine" }), h("dd", { text: x.runner || "The approver's own runner" }),
+      h("dt", { text: "Machine" }), h("dd", { text: x.runner === "cloud" ? "The lab's cloud machine (no internet)" : x.runner || "The approver's own runner" }),
       h("dt", { text: "Limit" }), h("dd", { text: `${x.minutes} min` }),
       h("dt", { text: "Can see" }), h("dd", { text: x.inputs.length ? `${x.inputs.length} file${x.inputs.length > 1 ? "s" : ""} from the lab, nothing else` : "Only its own code" }),
       x.requirements.length ? h("dt", { text: "Installs" }) : null, x.requirements.length ? h("dd", { class: "mono", text: x.requirements.join(", ") }) : null);
@@ -4727,7 +4800,7 @@ function expCard(eid) {
       const pct = x.seconds ? Math.min(100, Math.round(x.seconds / (x.minutes * 60) * 100)) : 0;
       parts.push(h("div", { class: "readout" },
         h("div", { class: "rohead" }, x.status === "running" ? h("span", { class: "livedot", "aria-hidden": "true" }) : null,
-          h("span", { text: x.status === "running" ? `Running on ${x.runner}` : `Ran on ${x.runner}` }),
+          h("span", { text: x.runner === "cloud" ? (x.status === "running" ? "Running in the cloud" : "Ran in the cloud") : x.status === "running" ? `Running on ${x.runner}` : `Ran on ${x.runner}` }),
           h("span", { class: "grow" }), h("span", { text: x.seconds ? `${clockTime(x.seconds)} / ${x.minutes} min` : "" })),
         x.status === "running" ? h("div", { class: "rbar", role: "progressbar", "aria-label": "Time used", "aria-valuenow": String(pct), "aria-valuemin": "0", "aria-valuemax": "100" },
           h("i", { style: `width:${pct}%` })) : null,

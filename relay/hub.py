@@ -564,7 +564,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                session_sweep_seconds: Optional[float] = None,
                woken_idle_seconds: Optional[float] = None,
                media_threads: Optional[bool] = None, hosted_chats: Optional[dict] = None,
-               hosted_workers: bool = True) -> FastAPI:
+               hosted_workers: bool = True, cloud_box=None) -> FastAPI:
     data_dir = data_dir or os.environ.get("RELAY_DATA", "./relay-data")
     os.makedirs(data_dir, exist_ok=True)
     admin_token = admin_token or os.environ.get("RELAY_ADMIN_TOKEN")
@@ -2776,6 +2776,21 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                       (aid, name, mime, size, me["handle"], _now(), parent, kind))
             return art_out(c.execute("SELECT * FROM artifacts WHERE id=?", (aid,)).fetchone())
 
+    def save_bytes(name: str, data: bytes, mime: str, by: str) -> str:
+        """Store bytes made inside Relay (a cloud run's output) as an artifact, like an upload; returns its id."""
+        aid = hashlib.sha256(data).hexdigest()
+        dest = store.blob_path(aid)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        if not os.path.exists(dest):
+            fd, tmp = tempfile.mkstemp(dir=store.tmp)
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            os.replace(tmp, dest)
+        with store.tx() as c:
+            c.execute("INSERT OR IGNORE INTO artifacts(id,name,mime,size,created_by,created,parent,kind) VALUES (?,?,?,?,?,?,?,?)",
+                      (aid, name, mime, len(data), by, _now(), None, "file"))
+        return aid
+
     def artifact_seen(c, me: dict, aid: str) -> bool:
         """Its maker's circle; anyone in a conversation it was shared in; a node working on a job that
         uses it; and, for a file made from another (a digest, a clip), whoever may see the original."""
@@ -2985,6 +3000,16 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                                person_of=person_of, SYSTEM=SYSTEM), chats=hosted_chats, start=hosted_workers)
     app.state.hosted = hosted
     tasks.hub.on_turn = hosted.on_turn            # a task given to an agent Relay runs: it starts
+    from . import sandbox as sandbox_mod
+    box = cloud_box or (sandbox_mod.LocalBox if os.environ.get("RELAY_DEMO_MODELS") == "1" else None)
+    cloud = sandbox_mod.Cloud(SimpleNamespace(store=store, now=_now, vault=vault, labs=labs, tasks=tasks, experiments=experiments,
+                                              media=media_svc, save_bytes=save_bytes, post=post, SYSTEM=SYSTEM,
+                                              news_thread=news_thread), box=box)
+    app.state.cloud = cloud
+    labs.hub.cloud = cloud
+    hosted.hub.cloud = cloud
+    experiments.hub.on_cloud_run = cloud.run_experiment
+    sandbox_mod.mount(app, SimpleNamespace(auth=auth, tasks=tasks), cloud)
     hosted_mod.mount(app, SimpleNamespace(auth=auth), hosted)
 
     @app.get("/labs/{lab_id}/search")
