@@ -1961,7 +1961,7 @@ function hostedTrouble(a, after) {
       run: (v) => api("POST", "/hosted/keys", { provider: hz.provider, key: v }) });
     if (ok) { toast("Key saved. It can run again."); after(); }
   } }, "Update the key") : null;
-  return h("section", { class: "needsok keytrouble", role: "status" }, stamp("bad", hz.state === "no_key" ? "Needs a key" : "Key problem"),
+  return h("section", { class: "needsok keytrouble", role: "status" }, stamp("wait", hz.state === "no_key" ? "Needs a key" : "Key problem"),
     h("p", { class: "s", text: why + (mine ? "" : ` Ask ${hz.person} to update it.`) }), fix);
 }
 // Which model an agent BouncingMoon runs uses. Its person can switch it any time; the next task uses the new one.
@@ -4127,7 +4127,7 @@ async function loadAgentsBy() {
 async function labsList() {
   const tk = ticket();
   const list = h("div", { class: "labsheet" }, loadingNote());
-  const start = ME.role === "human" ? h("button", { class: "btn small press", type: "button", onclick: () => nav("labs/new") }, icon("plus", "2.4"), "New lab") : null;
+  const start = ME.role === "human" ? h("button", { class: "btn small quiet press", type: "button", onclick: () => nav("labs/new") }, icon("plus", "2.4"), "New lab") : null;
   const top = head("Labs", null, start); top.classList.add("tabhead");
   const view = screen("labs", { ...tk, tab: "labs" }, top, list);
   async function refresh() {
