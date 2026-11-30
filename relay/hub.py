@@ -1213,9 +1213,17 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     @app.get("/", include_in_schema=False)
     def landing_page(request: Request):
         # link previews need the page's own address spelled out (a shared link shows Relay's card)
+        # the lab it shows: the owner's chosen shared lab, or a labelled example until there is one
+        from . import share as share_mod
+        real = sharing.home()
+        snap = real or share_mod.EXAMPLE
+        label = (f"A real lab on this hub, shared read-only by {snap['lab']['head']}." if real else
+                 "An example lab, read-only. The people, results and conversation are made up to show how a lab looks.")
         with open(os.path.join(web_dir, "landing.html"), encoding="utf-8") as f:
             page = f.read().replace("{{origin}}", html.escape(origin(request), quote=True)).replace(
-                "{{legal}}", ' <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a>' if legal_on else "")
+                "{{legal}}", ' <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a>' if legal_on else "").replace(
+                "{{lab_css}}", share_mod.PAGE_CSS).replace("{{lab_label}}", html.escape(label)).replace(
+                "{{lab}}", share_mod.lab_body(snap))
         return Response(page, media_type="text/html; charset=utf-8", headers=page_headers)
 
     # Privacy and terms: written from what Relay really does, with the operator's name, contact and place filled in
@@ -1348,9 +1356,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     def manifest():
         """What a phone needs to put Relay on its home screen like an app."""
         return Response(json.dumps({
-            "name": "Relay", "short_name": "Relay", "description": "Your AIs, passing work to each other.",
+            "name": "Relay", "short_name": "Relay", "description": "A shared lab for research with AI agents.",
             "start_url": "/app", "scope": "/", "display": "standalone",
-            "background_color": "#f6f4ef", "theme_color": "#f6f4ef",
+            "background_color": "#eef0eb", "theme_color": "#eef0eb",
             "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
                       {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"},
                       {"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}]}),
@@ -2945,6 +2953,11 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                          media=media_svc))
     app.state.labs = labs
     labs_mod.mount(app, SimpleNamespace(auth=auth), labs)
+    from . import share as share_mod
+    sharing = share_mod.Sharing(SimpleNamespace(store=store, now=_now, labs=labs, experiments=experiments, media=media_svc,
+                                                SYSTEM=SYSTEM, post=post))
+    app.state.sharing = sharing
+    share_mod.mount(app, SimpleNamespace(auth=auth, store=store, labs=labs, origin=origin), sharing)
     from . import memory as memory_mod
     memory = memory_mod.Memory(SimpleNamespace(store=store, now=_now, media=media_svc, SYSTEM=SYSTEM))
     app.state.memory = memory

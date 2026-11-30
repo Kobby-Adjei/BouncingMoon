@@ -93,6 +93,7 @@ async function seed() {
   await api("PUT", `/labs/${lab.id}`, { stance: "Leaning no. Published gains fade by 3B, and no one has tested 1B.",
     would_change: "A gain at 1B bigger than the spread across seeds. RUN-003 tests it." }, K);
   await api("POST", `/labs/${lab.id}/step`, { to: 1 }, K);
+  const shared = await api("POST", `/labs/${lab.id}/share`, undefined, K);
   await mcp(tok.claude, "set_task", { lab: lab.id, task: "Reading the three papers that found a gain" });
   await mcp(tok.codex, "set_task", { lab: lab.id, task: "Writing the 1B run" });
   await mcp(tok.claude, "reply", { message_id: lab.thread, text: "The three papers, in one place.",
@@ -139,7 +140,7 @@ async function seed() {
   const card = msgs.flatMap((m) => m.media || [])[0];
   return { K, AMA, thread: first.thread, docThread: doc.thread, key: key.id, approval: approval && approval.id, ask: asks[0] && asks[0].id,
     client: client.client_id, upload: up && up.result && up.result.structuredContent && up.result.structuredContent.upload_url,
-    mediaPage: card && card.page, docLinks, lab: lab.id, labThread: lab.thread };
+    mediaPage: card && card.page, docLinks, lab: lab.id, labThread: lab.thread, sharedPage: new URL(shared.url).pathname };
 }
 
 (async () => {
@@ -151,7 +152,7 @@ async function seed() {
   const SCREENS = [
     ["landing", "/", null, true], ["landing-demo", "/#demo", null, false], ["landing-end", "/#end", null, false],
     ["signin", "/app", null, true], ["ask-invite", "/app#invite", null, false],
-    ["agents", "/app#agents", "K", true], ["agent", "/app#agents/claude", "K", true], ["wake", "/app#agents/claude/wake", "K", false],
+    ["agents", "/app#agents", "K", true], ["agent", "/app#agents/claude", "K", true], ["machine", "/app#agents/kobby-gpu", "K", true], ["wake", "/app#agents/claude/wake", "K", false],
     ["add", "/app#add", "K", true], ["add-claude", "/app#add/claude_app", "K", false], ["add-chatgpt", "/app#add/chatgpt", "K", false],
     ["add-codex", "/app#add/codex", "K", false], ["add-person", "/app#add/person", "K", false],
     ["activity", "/app#activity", "K", true], ["activity-all", "/app#activity", "K", true], ["thread", `/app#activity/${s.thread}`, "K", true],
@@ -168,7 +169,7 @@ async function seed() {
     ["labs", "/app#labs", "K", false], ["lab", `/app#labs/${s.lab}`, "K", true], ["lab-members", `/app#labs/${s.lab}`, "K", false],
     ["lab-talk", `/app#activity/${s.labThread}`, "K", true], ["lab-new", "/app#labs/new", "K", true], ["lab-notebook", `/app#labs/${s.lab}/notebook`, "K", true],
     ["lab-steps", `/app#labs/${s.lab}/steps`, "K", true], ["lab-steps-open", `/app#labs/${s.lab}/steps`, "K", false], ["method-new", "/app#labs/methods/new", "K", true],
-    ["lab-files", `/app#labs/${s.lab}`, "K", true], ["lab-runtime", `/app#labs/${s.lab}/runtime`, "K", true],
+    ["lab-files", `/app#labs/${s.lab}`, "K", true], ["lab-shared-page", s.sharedPage, null, true], ["lab-runtime", `/app#labs/${s.lab}/runtime`, "K", true],
     ["doc-pdf", s.docLinks["October report.pdf"], null, true], ["doc-text", s.docLinks["URSP_Proposal_Final_extracted.txt"], null, true],
     ["doc-md", s.docLinks["plan.md"], null, false], ["doc-csv", s.docLinks["october.csv"], null, false], ["upload-page", upload, null, false],
   ].filter((x) => x[1]);
@@ -191,7 +192,7 @@ async function seed() {
       const [route, mark] = p.startsWith("/#") ? ["/", p.slice(2)] : [p, null];
       await page.goto(HUB + route, { waitUntil: "load" });
       if (route.includes("#")) await page.reload({ waitUntil: "load" });    // a #change alone doesn't reload the app
-      if (mark === "demo") { await page.evaluate(() => document.getElementById("chat").scrollIntoView({ block: "start" })); await page.waitForTimeout(6500); }
+      if (mark === "demo") { await page.evaluate(() => document.getElementById("example").scrollIntoView({ block: "start" })); await page.waitForTimeout(600); }
       else if (mark === "end") { await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight)); await page.waitForTimeout(1200); }
       else await page.waitForTimeout(route === "/" ? 3500 : 1800);
       if (name === "activity-all") {          // with few conversations there are no chips: All is what's shown

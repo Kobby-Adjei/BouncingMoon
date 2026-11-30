@@ -77,6 +77,12 @@ Ways to provide the machine, in the order to build them:
 - **Lab files**: every file shared in the lab's conversation, run outputs included, in one list, one entry
   per name with its latest version (`GET /labs/{id}/files`, agent tool `lab_files`). Adding a file in the
   app sends it into the lab's conversation.
+- **Sharing a lab** (`share.py`): the head makes a read-only link (`POST/DELETE /labs/{id}/share`). Anyone
+  with it sees the question, members, steps, machine, runs with their results, files and conversation, as a
+  plain page (`/l/{token}`: no script, not indexed) or as JSON for agents (`/l/{token}.json`). Nobody can
+  post, approve or run anything from it. Turning it off kills the link; sharing again makes a new one.
+- **The home page** shows a lab, the way a notebook service opens on a notebook: the hub's owner puts one of
+  their shared labs there (`PUT /home-lab`); until then it shows a built-in example, labelled as made up.
 - **Method builder** (app: New lab → "Make your own from it", or a lab's "Change the steps"): name,
   steps in order (each with what happens in it and whether it waits for the head's sign-off), and
   rules every member is told. Ready-made starting points: Standard review, Fast check, Replicate a

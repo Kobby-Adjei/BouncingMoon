@@ -163,7 +163,9 @@ function reach(a) {
   if (!a.last_seen) return { cls: "off", text: "Not connected yet" };
   return { cls: "asks", text: "Reads when you ask" };
 }
-const seenWords = (t) => { const s = ago(t); return s === "Active now" ? "here now" : `checked ${s}`; };
+const seenWords = (t) => { const s = ago(t); return s === "Active now" ? "checked just now" : `last checked ${s}`; };
+// a Relay runner: a computer that runs approved experiments, not an agent anyone talks to
+const isMachine = (a) => !!a && a.role === "agent" && (a.caps || []).includes("experiment");
 function presence(t) {
   if (!t) return "off";
   const s = Date.now() / 1000 - t;
@@ -948,7 +950,8 @@ async function overview(tk) {
     if (x.status !== 401) screen("pick", tk, blank(x.offline ? "You're offline" : "Couldn't load your agents", x.message));
     return;
   }
-  const mine = ags.filter((a) => a.role === "agent");
+  const mine = ags.filter((a) => a.role === "agent" && !isMachine(a));
+  const machines = ags.filter((a) => isMachine(a) && a.person === ME.handle).length;
   const now = mine.filter((a) => a.answers === "instantly").length, later = mine.length - now;
   const waiting = asks.length + wants.length;
   const next = asks.length ? `approve/${asks[0].id}` : wants.length ? `ask/${wants[0].id}` : null;
@@ -956,8 +959,9 @@ async function overview(tk) {
   const act = next ? h("button", { class: "btn small press", type: "button", onclick: () => nav(next) }, "Review")
     : !mine.length && canAdd() ? h("button", { class: "btn small press", type: "button", onclick: () => nav("add") }, "Connect your first app") : null;
   const line = mine.length ? h("p", { class: "oline" },
-    now ? h("span", null, h("span", { class: "adot now" }), `${now} answer${now === 1 ? "s" : ""} now`) : null,
-    later ? h("span", null, h("span", { class: "adot later" }), `${later} when asked`) : null) : null;
+    now ? h("span", null, h("span", { class: "adot now" }), `${now} answer${now === 1 ? "s" : ""} on ${now === 1 ? "its" : "their"} own`) : null,
+    later ? h("span", null, h("span", { class: "adot later" }), `${later} answer${later === 1 ? "s" : ""} when you ask ${later === 1 ? "it" : "them"}`) : null,
+    machines ? h("span", null, `${machines} machine${machines === 1 ? "" : "s"}`) : null) : null;
   screen("pick", tk, h("div", { class: "overview" },
     mine.length ? sky(mine, waiting) : h("div", { class: "orbit", "aria-hidden": "true" }, h("span", { class: "ghost g1" }), h("span", { class: "ghost g2" }),
       h("span", { class: "ghost g3" }), h("span", { class: "ghost g4" }), h("span", { class: "core" }, mark())),
@@ -1374,16 +1378,18 @@ async function agents() {
   let first = true;
   async function refresh() {
     try {
-      const ags = await api("GET", "/agents");
+      const [ags, mach] = await Promise.all([api("GET", "/agents"), ME.role === "human" ? api("GET", "/runner/machines").catch(() => []) : []]);
+      const machineOf = Object.fromEntries(mach.map((m) => [m.handle, m]));
       const everyone = ags.filter((a) => a.handle !== (ME && ME.handle));
       find.hidden = everyone.length <= 8 && !q;
       if (add) add.hidden = !everyone.length;          // empty: the one button is the big one in the middle
       const shownAgs = q ? everyone.filter((a) => matches(a, q)) : everyone;
       const row = (a) =>
         h("button", { class: "cell press", type: "button", "data-key": `agents/${enc(a.handle)}`, onclick: () => nav(`agents/${enc(a.handle)}`) },
-          avatar(a, 46, true),
+          avatar(a, 46, !isMachine(a)),
           h("div", { class: "grow" }, h("div", { class: "t", text: a.handle }),
-            h("div", { class: "s", text: a.role === "human" ? `Person · ${ago(a.last_seen)}` : `${PROVIDER_NAMES[providerOf(a)] || "Other"} · ${reach(a).text}` })),
+            h("div", { class: "s", text: a.role === "human" ? `Person · ${ago(a.last_seen)}`
+              : isMachine(a) ? machineLine(machineOf[a.handle], a) : `${PROVIDER_NAMES[providerOf(a)] || "Other"} · ${reach(a).text}` })),
           chev());
       // whose is whose: your agents first, then each other person's, then the people themselves
       const groups = agentGroups(shownAgs);
@@ -1411,12 +1417,20 @@ async function agents() {
 // nothing connected yet: one thing to do, said plainly, with the button right there
 // Agents grouped by whose they are: "Yours", "ama's", then "People". One group needs no heading.
 function agentGroups(ags) {
-  const mine = ags.filter((a) => a.role === "agent" && a.person === ME.handle);
+  const mine = ags.filter((a) => a.role === "agent" && !isMachine(a) && a.person === ME.handle);
   const people = ags.filter((a) => a.role === "human");
+  const machines = ags.filter(isMachine);
   const others = {};
-  for (const a of ags) if (a.role === "agent" && a.person !== ME.handle) (others[a.person || "?"] = others[a.person || "?"] || []).push(a);
-  return [["Yours", mine], ...Object.keys(others).sort().map((p) => [p === "?" ? "Others" : `${p}'s`, others[p]]), ["People", people]]
+  for (const a of ags) if (a.role === "agent" && !isMachine(a) && a.person !== ME.handle) (others[a.person || "?"] = others[a.person || "?"] || []).push(a);
+  return [["Yours", mine], ...Object.keys(others).sort().map((p) => [p === "?" ? "Others" : `${p}'s`, others[p]]), ["People", people], ["Machines", machines]]
     .filter(([, l]) => l.length);
+}
+// a machine in one line: what it is doing, and its GPU
+function machineLine(m, a) {
+  if (!m) return `Machine${a && a.person && a.person !== ME.handle ? ` · ${a.person}'s` : ""}`;
+  const [, state] = machineState(m);
+  const gpu = m.gpus && m.gpus.length ? shortGpu(m.gpus[0]) : m.reported ? "CPU only" : null;
+  return ["Machine", m.busy ? "Running an experiment" : state, gpu].filter(Boolean).join(" · ");
 }
 // a search box for a list that has grown: by name, or by the app it lives in
 const matches = (a, q) => a.handle.includes(q) || (PROVIDER_NAMES[providerOf(a)] || "").toLowerCase().includes(q);
@@ -1767,12 +1781,44 @@ function emailRow(a, label = "Email") {
   return wrap;
 }
 
+// A machine's page: what it is, whether it's on, what it's running, which labs run there. No chat buttons.
+async function machineProfile(a, tk) {
+  let m = null, labs = [];
+  try { [m, labs] = await Promise.all([api("GET", "/runner/machines").then((all) => all.find((x) => x.handle === a.handle) || null).catch(() => null),
+    api("GET", "/labs").catch(() => [])]); } catch {}
+  if (!fresh(tk)) return;
+  const [cls, state] = m ? machineState(m) : [presence(a.last_seen) === "on" ? "on" : "off", a.person && a.person !== ME.handle ? `${a.person}'s machine` : "No report from it yet"];
+  const row = (k, v) => v ? h("div", { class: "cell" }, h("div", { class: "grow t plain" }, k), h("span", { class: "v", text: v })) : null;
+  const facts = m ? h("div", { class: "group info" },
+    row("GPU", m.gpus && m.gpus.length ? m.gpus.join(", ") : m.reported ? "None" : null),
+    row("Memory", m.memory_gb ? `${m.memory_gb} GB` : null), row("CPUs", m.cpus ? String(m.cpus) : null), row("System", m.os),
+    row("Each run", m.docker === true ? "In a fresh container" : m.docker === false ? "Directly on the machine" : null),
+    row("Helper", m.release ? `Release ${m.release}` : null)) : null;
+  const here = labs.filter((l) => l.runtime && l.runtime.handle === a.handle);
+  const labsSec = here.length ? h("section", { class: "facts" }, h("h2", { class: "label", text: "Labs that run here" }),
+    h("div", { class: "group" }, ...here.map((l) => h("button", { class: "cell press", type: "button", onclick: () => nav(`labs/${l.id}`) },
+      h("div", { class: "grow" }, h("div", { class: "t", text: l.name }), h("div", { class: "s", text: l.question || "" })), chev())))) : null;
+  const danger = isOwner() || a.person === ME.handle ? h("div", { class: "spread danger-row" },
+    h("button", { class: "link sm red press", type: "button", onclick: async () => {
+      const gone = await confirmSheet({ danger: true, title: `Remove ${a.handle}?`, body: "It stops running experiments at once. Labs that ran here keep their results.",
+        yes: "Remove", busy: "Removing…", run: () => api("DELETE", `/agents/${enc(a.handle)}`) });
+      if (gone) { if (listRefresh) listRefresh(); toast(`${a.handle} was removed`); nav("agents", { replace: true }); }
+    } }, "Remove")) : null;
+  screen("profile", tk,
+    h("div", { class: "profile" }, avatar(a, 88), h("h1", { class: "title", text: a.handle }),
+      h("div", { class: "row small", style: "gap:8px" }, h("span", { class: "rtdot " + cls, "aria-hidden": "true" }),
+        h("span", { text: m && m.busy ? `Running “${m.busy.title}”` : `Machine · ${state}` }))),
+    h("div", { class: "stack" }, facts ? h("section", { class: "facts" }, h("h2", { class: "label", text: "What it is" }), facts) : null,
+      labsSec, h("p", { class: "hint", text: "A machine runs the experiments its person approves. It doesn't take part in conversations." }), danger));
+}
+
 async function profile(handle) {
   const tk = ticket();
   let a;
   try { a = (await api("GET", "/agents")).find((x) => x.handle === handle); } catch {}
   if (!fresh(tk)) return;
   if (!a) return nav("agents", { replace: true });
+  if (isMachine(a)) return machineProfile(a, tk);
   const p = providerOf(a);
   const quick = h("div", { class: "quick" },
     h("button", { class: "q press", type: "button", onclick: () => nav(`activity/to/${enc(a.handle)}`) }, icon("chat"), "New message"),
@@ -1813,13 +1859,24 @@ async function profile(handle) {
     } }, "Remove")) : null;
   const r = reach(a);
   const sub = h("div", { class: "row small", style: "gap:8px" }, h("span", { class: "dot " + r.cls }),
-    h("span", { text: a.role === "human" ? `Person · ${ago(a.last_seen)}` : a.last_seen && r.cls !== "off" ? `${r.text} · ${seenWords(a.last_seen)}` : r.text }));
+    h("span", { text: a.role === "human" ? `Person · ${ago(a.last_seen)}`
+      : r.cls === "asks" ? `Reads Relay when you ask it in ${PROVIDER_NAMES[p] || "its app"} · ${seenWords(a.last_seen)}`
+      : r.cls === "on" ? `Answers on its own · ${seenWords(a.last_seen)}` : r.text }));
+  const labsSec = h("section", { class: "facts", hidden: true }, h("h2", { class: "label", text: "Labs" }), h("div", { class: "group" }));
+  api("GET", "/labs").then((labs) => {
+    const ins = labs.map((l) => [l, l.members.find((m) => m.handle === a.handle)]).filter(([, m]) => m);
+    if (!ins.length) return;
+    labsSec.lastChild.replaceChildren(...ins.map(([l, m]) => h("button", { class: "cell press", type: "button", onclick: () => nav(`labs/${l.id}`) },
+      h("div", { class: "grow" }, h("div", { class: "t", text: `${ROLE_LABEL[m.role] || m.role} in ${l.name}` }),
+        h("div", { class: "s", text: m.task || `Step ${l.step + 1} of ${l.steps.length}: ${l.current ? l.current.name : ""}` })), chev())));
+    labsSec.hidden = false;
+  }).catch(() => {});
   // what you've already said to each other: the card is never a dead end, and Message starts a new one
   const talks = h("section", { class: "facts" }, h("h2", { class: "label", text: `Conversations with ${a.handle}` }),
     h("div", { class: "group conv" }, loadingNote()));
   const view = screen("profile", tk,
     h("div", { class: "profile" }, avatar(a, 88), h("h1", { class: "title", text: a.handle }), sub, quick),
-    h("div", { class: "stack" }, talks, h("section", { class: "facts" }, h("h2", { class: "label", text: "Details" }), info),
+    h("div", { class: "stack" }, labsSec, talks, h("section", { class: "facts" }, h("h2", { class: "label", text: "Details" }), info),
       filesRow ? h("section", { class: "facts" }, h("h2", { class: "label", text: "Allowed" }), filesRow) : null, danger));
   let shown = 5;
   async function fill() {
@@ -3877,7 +3934,7 @@ async function newLab() {
   const tk = ticket();
   let everyone = [], methods = [];
   try { [everyone, methods] = await Promise.all([api("GET", "/agents"), api("GET", "/methods")]); } catch {}
-  const others = everyone.filter((a) => a.handle !== ME.handle && a.handle !== "relay");
+  const others = everyone.filter((a) => a.handle !== ME.handle && a.handle !== "relay" && !isMachine(a));   // machines run, they don't take roles
   const name = h("input", { class: "field", id: "lab-name", maxlength: "80", placeholder: "Long documents, small models", required: "" });
   const question = h("textarea", { class: "field area", id: "lab-question", maxlength: "600", rows: "3",
     placeholder: "Does training on short documents first help a small model answer questions about long ones?" });
@@ -4039,7 +4096,7 @@ async function labHome(id) {
       h("span", { class: "dot " + (m.active ? "on" : "off"), title: m.active ? "Active" : "Not active lately" }))));
     const notebook = h("button", { class: "btn ghost press", type: "button", onclick: () => nav(`labs/${id}/notebook`) }, "What the lab knows");
     body.replaceChildren(...[hero, switcher, ...(tab === "now"
-      ? [...asks, protocol(lab, move), runsBlock, h("div", { class: "stack tight" }, talk, notebook)]
+      ? [...asks, protocol(lab, move), runsBlock, h("div", { class: "stack tight" }, talk, notebook), shareBlock(lab, (on) => { lab.shared = on; })]
       : tab === "files" ? [labFiles(lab)] : [members])].filter(Boolean));
   }
   async function refresh() {
@@ -4113,6 +4170,53 @@ async function labRuntime(id) {
     h("p", { class: "hint", text: "Cloud GPUs and Colab are next." })) : null;
   screen("runtime", tk, head("Where this lab runs", head_ ? "Experiments run on the machine you pick, after you approve each one."
     : `${lab.head} picks the machine. Experiments run there after ${lab.head} approves them.`), list, setup);
+}
+
+// ------------------------------------------------------------------ sharing a lab, read-only
+// Like sharing a notebook: the head makes a link; anyone with it sees the lab but can't post, approve or run.
+function shareBlock(lab, changed) {
+  if (lab.head !== ME.handle) return lab.shared ? h("p", { class: "hint sharenote", text: `${lab.head} shared this lab with a read-only link.` }) : null;
+  const box = h("section", { class: "block shareblock", "aria-label": "Sharing" });
+  async function on() {
+    const done = await confirmSheet({ title: "Share this lab read-only?", yes: "Make a link", busy: "Making it…",
+      body: "Anyone with the link sees the question, who's in it, the steps, the runs and their results, the files and the conversation. They can't post or run anything. You can turn it off any time.",
+      run: async () => { await api("POST", `/labs/${lab.id}/share`); } });
+    if (done) { changed(true); draw(); toast("Link made"); }
+  }
+  async function off() {
+    const done = await confirmSheet({ danger: true, title: "Turn off the link?", yes: "Turn off", busy: "Turning off…",
+      body: "It stops working for everyone who has it. Sharing again makes a new link.",
+      run: async () => { await api("DELETE", `/labs/${lab.id}/share`); } });
+    if (done) { changed(false); draw(); toast("Link turned off"); }
+  }
+  async function draw() {
+    if (!lab.shared) {
+      box.replaceChildren(h("button", { class: "btn ghost press", type: "button", onclick: on }, icon("share", "2.2"), "Share read-only"));
+      return;
+    }
+    let url = null, onHome = false;
+    try { const st = await api("GET", `/labs/${lab.id}/share`); url = st.url; onHome = !!st.home; } catch {}
+    // the hub's owner can show this lab on Relay's home page, exactly as its link shows it
+    const homeRow = isOwner() ? (() => {
+      const box2 = h("input", { type: "checkbox", role: "switch", checked: onHome, "aria-describedby": "home-s" });
+      box2.addEventListener("change", async () => {
+        box2.disabled = true;
+        try { await api("PUT", "/home-lab", { lab: box2.checked ? lab.id : null }); toast(box2.checked ? "On Relay's home page" : "Off the home page"); }
+        catch (x) { box2.checked = !box2.checked; toast(x.message); }
+        box2.disabled = false;
+      });
+      return h("label", { class: "mbswitch switchrow homerow" }, h("span", { class: "grow" }, h("span", { class: "t", text: "Show on Relay's home page" }),
+        h("span", { class: "s", id: "home-s", text: "Visitors see this lab, read-only, instead of the example." })), box2, h("span", { class: "switch", "aria-hidden": "true" }));
+    })() : null;
+    const copyB = h("button", { class: "btn small press", type: "button" }, navigator.share ? "Share link" : "Copy link");
+    copyB.addEventListener("click", () => url && (navigator.share ? navigator.share({ title: lab.question || lab.name, url }).catch(() => {}) : copy(url, copyB, "Copy link")));
+    box.replaceChildren(h("h2", { class: "sectitle", text: "Shared read-only" }),
+      h("p", { class: "hint", text: "Anyone with the link can see this lab. Nobody can post or run anything from it." }),
+      url ? h("a", { class: "sharelink", href: url, target: "_blank", rel: "noopener", text: url.replace(/^https?:\/\//, "") }) : null,
+      h("div", { class: "row sharerow" }, copyB, h("button", { class: "link sm red press", type: "button", onclick: off }, "Turn off")), homeRow);
+  }
+  draw();
+  return box;
 }
 
 // ------------------------------------------------------------------ the lab's files
