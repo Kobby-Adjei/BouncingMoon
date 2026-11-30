@@ -129,6 +129,12 @@ async function seed() {
   await api("POST", "/hosted/agents", { provider: "gemini", name: "gemini" }, K);
   await api("POST", `/labs/${lab.id}/members`, { handle: "gemini", role: "skeptic" }, K);
   const t3 = (await api("POST", `/labs/${lab.id}/tasks`, { to: "opus", what: "Sum up what the lab knows about gains at small model sizes." }, K)).task;
+  // a second lab, in the cloud: opus runs a little analysis there and hands in a file
+  await api("POST", "/cloud/key", { token_id: "ak-demo", token_secret: "as-demo" }, K);
+  const lab2 = await api("POST", "/labs", { name: "Seed noise", question: "How much do scores move between seeds?",
+    members: [{ handle: "opus", role: "statistician" }] }, K);
+  await api("PUT", `/labs/${lab2.id}`, { runtime: "cloud" }, K);
+  const t4 = (await api("POST", `/labs/${lab2.id}/tasks`, { to: "opus", what: "Work out the mean and the spread of the three seed scores." }, K)).task;
   await sleep(3000);
   // one conversation muted, one pinned: they show a mark in the list
   const noisy = await api("POST", "/messages", { channel: "direct", text: "@muse three caption ideas for the cut", mentions: ["muse"] }, K);
@@ -157,7 +163,7 @@ async function seed() {
   const card = msgs.flatMap((m) => m.media || [])[0];
   return { K, AMA, thread: first.thread, docThread: doc.thread, key: key.id, approval: approval && approval.id, ask: asks[0] && asks[0].id,
     client: client.client_id, upload: up && up.result && up.result.structuredContent && up.result.structuredContent.upload_url,
-    mediaPage: card && card.page, docLinks, lab: lab.id, labThread: lab.thread, sharedPage: new URL(shared.url).pathname, task: taskId, hostedTask: t3.id };
+    mediaPage: card && card.page, docLinks, lab: lab.id, labThread: lab.thread, sharedPage: new URL(shared.url).pathname, task: taskId, hostedTask: t3.id, lab2: lab2.id, cloudTask: t4.id };
 }
 
 (async () => {
@@ -187,7 +193,9 @@ async function seed() {
     ["lab-talk", `/app#activity/${s.labThread}`, "K", true], ["lab-new", "/app#labs/new", "K", true], ["lab-notebook", `/app#labs/${s.lab}/notebook`, "K", true],
     ["lab-steps", `/app#labs/${s.lab}/steps`, "K", true], ["lab-steps-open", `/app#labs/${s.lab}/steps`, "K", false], ["method-new", "/app#labs/methods/new", "K", true],
     ["lab-files", `/app#labs/${s.lab}`, "K", true], ["lab-task", `/app#labs/${s.lab}/tasks/${s.task}`, "K", true], ["lab-tasks", `/app#labs/${s.lab}`, "K", true], ["lab-task-relay", `/app#labs/${s.lab}/tasks/${s.hostedTask}`, "K", true],
-    ["add-relay", "/app#add/relay/openai", "AMA", false], ["lab-give", `/app#labs/${s.lab}/give`, "K", false], ["lab-shared-page", s.sharedPage, null, true], ["lab-runtime", `/app#labs/${s.lab}/runtime`, "K", true],
+    ["add-relay", "/app#add/relay/openai", "AMA", false],
+    ["lab-cloud-runtime", `/app#labs/${s.lab2}/runtime`, "K", true], ["cloud-setup", `/app#labs/${s.lab}/cloud`, "K", false],
+    ["lab-cloud-task", `/app#labs/${s.lab2}/tasks/${s.cloudTask}`, "K", true], ["lab-give", `/app#labs/${s.lab}/give`, "K", false], ["lab-shared-page", s.sharedPage, null, true], ["lab-runtime", `/app#labs/${s.lab}/runtime`, "K", true],
     ["doc-pdf", s.docLinks["October report.pdf"], null, true], ["doc-text", s.docLinks["URSP_Proposal_Final_extracted.txt"], null, true],
     ["doc-md", s.docLinks["plan.md"], null, false], ["doc-csv", s.docLinks["october.csv"], null, false], ["upload-page", upload, null, false],
   ].filter((x) => x[1]);
@@ -220,6 +228,7 @@ async function seed() {
       if (name === "lab-members") { await page.locator(".seg button", { hasText: "Members" }).first().click(); await page.waitForTimeout(500); }
       if (name === "lab-notebook") { await page.fill("#nb-q", "gains at small sizes"); await page.click(".searchrow button"); await page.waitForTimeout(900); }
       if (name === "lab-talk") { await page.waitForTimeout(1200); }
+      if (name === "lab-cloud-task") { await page.locator(".coderow").first().click().catch(() => {}); await page.waitForTimeout(400); }
       if (name === "lab-tasks") { await page.evaluate(() => { const e = document.querySelector(".needcard, .waitline"); if (e) e.scrollIntoView({ block: "start" }); }); await page.waitForTimeout(400); }
       if (name === "lab-files") { await page.locator(".seg button", { hasText: "Files" }).first().click(); await page.waitForTimeout(900); }
       if (name === "lab-steps-open") { await page.locator(".mbsum").nth(1).click(); await page.waitForTimeout(400); }

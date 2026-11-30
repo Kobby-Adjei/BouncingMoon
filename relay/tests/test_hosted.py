@@ -55,7 +55,8 @@ class FakeChat:
 def lab(tmp_path):
     SCRIPT.clear(); SEEN.clear()
     app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False,
-                     hosted_chats={"claude": FakeChat, "openai": FakeChat, "gemini": FakeChat, "grok": FakeChat})
+                     hosted_chats={"claude": FakeChat, "openai": FakeChat, "gemini": FakeChat, "grok": FakeChat},
+                     cloud_box=__import__("relay.sandbox", fromlist=["LocalBox"]).LocalBox)
     c = TestClient(app)
     kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
     return c, app, kobby
@@ -329,3 +330,60 @@ def test_a_declined_run_says_so_and_a_stalled_task_can_run_again(lab):
     assert stalled["quiet"] is True
     SCRIPT["claude"] = [{"text": "Done again."}]
     assert c.post(f"/tasks/{n}/run", headers=H(kobby)).json()["running"]
+
+
+
+def test_agents_run_code_in_the_labs_cloud_machine_and_the_results_come_back(lab):
+    c, app, kobby = lab
+    labx = setup(c, kobby)
+    assert c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"runtime": "cloud"}).status_code == 400    # no token yet
+    assert c.post("/cloud/key", headers=H(kobby), json={"token_id": "bad-id", "token_secret": "x-secret"}).status_code == 400
+    assert c.post("/cloud/key", headers=H(kobby), json={"token_id": "ak-123", "token_secret": "as-456"}).json()["saved"]
+    rt = c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"runtime": "cloud"}).json()["runtime"]
+    assert rt["cloud"] and rt["rule"] and rt["ready"] and rt["cpus"] == 2
+    said = c.post("/mcp", headers=H(c.post("/agents", headers=H(kobby), json={"handle": "codex"}).json()["token"]),
+                  json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "saved_keys", "arguments": {}}}).json()
+    assert "cloud-modal" not in said["result"]["content"][0]["text"]                          # the token is Relay's alone
+    SCRIPT["claude"] = [
+        {"calls": [("a", "run_code", {"code": "open('nums.txt','w').write('3 4 5')\nprint('saved')"})]},
+        {"calls": [("b", "run_code", {"code": "n=[int(x) for x in open('nums.txt').read().split()]\n"
+                                                 "open('out/mean.csv','w').write('mean\\n%s\\n' % (sum(n)/len(n)))\nprint(sum(n)/len(n))"})]},
+        {"calls": [("f", "finish_task", {"result": "The mean is 4.0 (from mean.csv)."})]},
+    ]
+    n = give(c, kobby, labx, "Find the mean.")["task"]["id"]
+    t = until(lambda: (lambda x: x if x["status"] == "done" else None)(c.get(f"/tasks/{n}", headers=H(kobby)).json()))
+    res = {i: text for i, text, err in SEEN["claude"]["results"]}
+    assert "saved" in res["a"] and "4.0" in res["b"] and "mean.csv" in res["b"]               # files stay between calls
+    runs = c.get(f"/tasks/{n}/code", headers=H(kobby)).json()
+    assert [r["exit_code"] for r in runs] == [0, 0] and "nums.txt" in runs[0]["code"]           # every call recorded
+    assert len(t["files"]) == 1
+    assert "mean.csv" in [f["name"] for f in c.get(f"/labs/{labx['id']}/files", headers=H(kobby)).json()["files"]]
+    assert "run_code" in SEEN["claude"]["system"] or "run code" in SEEN["claude"]["system"]
+    # the head turns off "without asking": agents are told to propose a run instead
+    c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"cloud_rule": False})
+    SCRIPT["claude"] = [{"calls": [("a", "run_code", {"code": "print(1)"})]}, {"calls": [("f", "finish_task", {"result": "ok"})]}]
+    m = give(c, kobby, labx, "Again.")["task"]["id"]
+    until(lambda: c.get(f"/tasks/{m}", headers=H(kobby)).json()["status"] == "done")
+    err = {i: (text, e) for i, text, e in SEEN["claude"]["results"]}["a"]
+    assert err[1] and "approve each run" in err[0]
+
+
+def test_an_approved_run_goes_to_the_cloud_and_back_to_its_proposer(lab):
+    c, app, kobby = lab
+    labx = setup(c, kobby)
+    c.post("/cloud/key", headers=H(kobby), json={"token_id": "ak-1", "token_secret": "as-2"})
+    c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"runtime": "cloud"})
+    SCRIPT["claude"] = [{"calls": [("p", "run_experiment", {"title": "Squares", "code": "import os\nprint(sum(i*i for i in range(4)))\n"
+                                                                                         "open('out/sq.txt','w').write('14')"})]},
+                        {"calls": [("f", "finish_task", {"result": "Proposed."})]}]
+    n = give(c, kobby, labx, "Sum the squares.")["task"]["id"]
+    first = until(lambda: (lambda x: x if x["status"] == "done" else None)(c.get(f"/tasks/{n}", headers=H(kobby)).json()))
+    ex = first["runs"][0]["id"]
+    SCRIPT["claude"] = [{"calls": [("r", "finish_task", {"result": "The sum of squares is 14."})]}]
+    out = c.post(f"/experiments/{ex}/approve", headers=H(kobby), json={}).json()
+    assert out["runner"] == "cloud" and out["status"] == "approved"
+    x = until(lambda: (lambda e: e if e["status"] in ("done", "failed") else None)(c.get(f"/experiments/{ex}", headers=H(kobby)).json()))
+    assert x["status"] == "done" and "14" in x["log"] and len(x["outputs"]) == 1
+    t = until(lambda: next((y for y in c.get(f"/labs/{labx['id']}/work", headers=H(kobby)).json()["tasks"]
+                            if y.get("run") == ex and y["status"] == "done"), None))
+    assert t["result"].startswith("The sum of squares is 14")
