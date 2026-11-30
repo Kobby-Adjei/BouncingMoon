@@ -1618,6 +1618,34 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         out["code"] = code          # the only time the code is ever returned
         return out
 
+    @app.post("/helpers/invite")
+    def helper_invite(body: dict, me: dict = Depends(auth)):
+        """Any person adds Claude Code or Codex on their own computer, on their own plan: a one-time code for a new agent
+        that becomes theirs when the computer joins, and the one command to run there."""
+        if me["role"] != "human":
+            raise HTTPException(403, "a person adds their own helpers")
+        app_ = str((body or {}).get("app") or "").strip().lower()
+        app_ = {"claude": "claude-code"}.get(app_, app_)
+        if app_ not in ("codex", "claude-code"):
+            raise HTTPException(400, "app: codex or claude-code")
+        handle = str((body or {}).get("name") or "").strip().lower()
+        check_new_agent(handle, "agent")
+        provider = {"codex": "codex", "claude-code": "claude"}[app_]
+        code = "inv_" + secrets.token_urlsafe(24)
+        iid, now = "i_" + uuid.uuid4().hex[:12], _now()
+        with store.tx() as c:
+            if c.execute("SELECT 1 FROM agents WHERE handle=?", (handle,)).fetchone():
+                raise HTTPException(409, f"There's already someone called {handle}. Pick another name.")
+            c.execute("UPDATE invites SET revoked=? WHERE handle=? AND person=? AND claimed IS NULL AND revoked IS NULL",
+                      (now, handle, me["handle"]))
+            if c.execute("SELECT 1 FROM invites WHERE handle=? AND claimed IS NULL AND revoked IS NULL AND expires>?",
+                         (handle, now)).fetchone():
+                raise HTTPException(409, f"Someone is already adding {handle}. Pick another name.")
+            c.execute("INSERT INTO invites(id,code_hash,handle,role,caps,provider,note,created,expires,person)"
+                      " VALUES (?,?,?,?,?,?,?,?,?,?)", (iid, _hash(code), handle, "agent", "[]", provider,
+                                                       f"{app_} on a person's own computer", now, now + 24 * 3600, me["handle"]))
+        return {"name": handle, "app": app_, "code": code, "expires": now + 24 * 3600}
+
     @app.post("/machines/invite")
     def machine_invite(body: dict, me: dict = Depends(auth)):
         """Any person adds a computer of their own to run their labs' experiments: a one-time code for that machine,

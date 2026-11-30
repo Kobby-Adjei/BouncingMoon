@@ -251,7 +251,8 @@ class Hypotheses:
         if not sup:
             g["rival"] = {"state": "waiting", "says": "Nothing to check yet."}
         else:
-            prov = lambda h: (c.execute("SELECT provider FROM agents WHERE handle=?", (h,)).fetchone() or {"provider": None})["provider"]
+            from .providers import company
+            prov = lambda h: company((c.execute("SELECT provider FROM agents WHERE handle=?", (h,)).fetchone() or {"provider": None})["provider"])
             companies = {prov(m["handle"]) for m in c.execute("SELECT handle FROM lab_members WHERE lab=?", (lab["id"],))} - {None}
             best = None
             for t in sup:

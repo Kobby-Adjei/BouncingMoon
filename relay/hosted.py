@@ -562,7 +562,7 @@ class Hosted:
             cur = steps[lab["step"]]
             what = " ".join((what or "").split()) or (f"{cur['name']}: {cur.get('about') or 'do your part of this step'}")
             rows = [(r["handle"], r["role"]) for r in c.execute("SELECT handle, role FROM lab_members WHERE lab=? ORDER BY joined, rowid", (lab["id"],))
-                    if self.config(c, r["handle"])]
+                    if self.config(c, r["handle"]) or self.works_alone(c, r["handle"])]      # run here, or a helper listening
             fit = step_roles(cur)
             chosen = [(h, role) for h, role in rows if role in fit] or rows      # nobody in the roles that fit: everyone works on it
             from .labs import ROLES
@@ -574,7 +574,8 @@ class Hosted:
                 mine = f"{what} As the {role}: {ROLES[role]}" if role in ROLES and role != "member" else what
                 given.append(hub.tasks.give(c, me["handle"], lab["id"], h, mine)["task"]["id"])
         if not given and not busy:
-            raise HostedError("No one in this lab is run by BouncingMoon yet. Add Claude, GPT, Gemini or Grok to it first.")
+            raise HostedError("No one in this lab works on their own yet. Add Claude, GPT, Gemini or Grok, or Claude Code or Codex "
+                              "on your computer.")
         return {"given": given, "busy": busy, "said": (f"{len(given)} agent{'s' if len(given) != 1 else ''} started on {cur['name']}."
                                                         + (f" Already working: {', '.join(busy)}." if busy else ""))}
 
@@ -802,13 +803,19 @@ class Hosted:
         return f"The lab is now on step {x['step'] + 1}, {x['current']['name']}."
 
     def _lead(self, c, lab) -> Optional[str]:
-        """The lab's lead, when BouncingMoon runs it and it can run now."""
+        """The lab's lead, when it works on its own now: BouncingMoon runs it (with a working key), or it's a Claude Code
+        or Codex helper listening on its person's computer (a task's message wakes it)."""
         for m in c.execute("SELECT handle FROM lab_members WHERE lab=? AND role='lead' ORDER BY joined, rowid", (lab["id"],)):
-            a = c.execute("SELECT * FROM agents WHERE handle=?", (m["handle"],)).fetchone()
-            p = self.public(c, a) if a else None
-            if p and p["state"] == "ready":
+            if self.works_alone(c, m["handle"]):
                 return m["handle"]
         return None
+
+    def works_alone(self, c, h: str) -> bool:
+        a = c.execute("SELECT * FROM agents WHERE handle=?", (h,)).fetchone()
+        p = self.public(c, a) if a else None
+        if p:
+            return p["state"] == "ready"
+        return self.hub.tasks.reach(c, h)[0] == "wakes"
 
     def _coordinate(self, c, lab, lead: str, purpose: str, what: str) -> Optional[int]:
         if c.execute("SELECT 1 FROM lab_tasks WHERE lab=? AND owner=? AND step=? AND purpose IS NOT NULL AND status IN ('waiting','working')",

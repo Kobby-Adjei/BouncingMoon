@@ -191,9 +191,10 @@ class Tasks:
         cands = [h for h in cands if h != avoid]
         if not cands:
             raise TaskError(f"Nobody in this lab is a {role}" + (" other than the task's author." if avoid else "."))
-        theirs = self._provider(c, avoid) if avoid else None
+        from .providers import company
+        theirs = company(self._provider(c, avoid)) if avoid else None
         load = lambda h: c.execute("SELECT COUNT(*) FROM lab_tasks WHERE owner=? AND status IN ('waiting','working')", (h,)).fetchone()[0]
-        return sorted(cands, key=lambda h: (theirs is not None and self._provider(c, h) == theirs, load(h)))[0]
+        return sorted(cands, key=lambda h: (theirs is not None and company(self._provider(c, h)) == theirs, load(h)))[0]
 
     def give(self, c, me: str, lab_ref, to: str, what: str, checks: Optional[int] = None, kind: str = "work",
              run: Optional[str] = None, hypothesis: Optional[str] = None) -> dict:

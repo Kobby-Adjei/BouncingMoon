@@ -63,7 +63,8 @@ def test_codex_runs_with_relay_tools_only_and_no_shell(home, fake_bin):
     assert conf["features.shell_tool"] == "false" and conf["features.apps"] == "false"
     assert conf["web_search"] == "'disabled'" and conf["plugins._default.enabled"] == "false"
     assert conf["mcp_servers.relay.url"] == "'https://hub.example.com/mcp'"
-    assert conf["mcp_servers.relay.enabled_tools"] == "['check_replies','reply','contacts']"
+    assert conf["mcp_servers.relay.enabled_tools"] == "[" + ",".join(f"'{t}'" for t in cli.HELPER_TOOLS) + "]"
+    assert {"start_task", "finish_task", "fetch_url"} <= set(cli.HELPER_TOOLS) and "call_api" not in cli.HELPER_TOOLS
     assert conf["mcp_servers.relay.default_tools_approval_mode"] == "'approve'"
     assert "mcp-headers" in conf["mcp_servers.relay.http_headers_helper"] and "--as codex" in conf["mcp_servers.relay.http_headers_helper"]
     assert os.path.isdir(cwd) and not os.listdir(cwd)      # an empty folder: nothing to read
@@ -78,7 +79,8 @@ def test_claude_code_runs_with_relay_tools_only_and_the_key_stays_put(home, fake
     assert argv[i + 1] == ""                                  # no built-in tools at all
     assert "--strict-mcp-config" in argv
     assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
-    assert argv[argv.index("--allowedTools") + 1] == "mcp__relay__check_replies,mcp__relay__reply,mcp__relay__contacts"
+    assert argv[argv.index("--allowedTools") + 1] == ",".join(f"mcp__relay__{t}" for t in cli.HELPER_TOOLS)
+    assert "mcp__relay__call_api" in argv[argv.index("--disallowedTools") + 1]
     assert "mcp__relay__ask" in argv[argv.index("--disallowedTools") + 1]
     with open(argv[argv.index("--mcp-config") + 1]) as f:
         conf = json.load(f)

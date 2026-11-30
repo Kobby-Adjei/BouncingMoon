@@ -25,6 +25,16 @@ PROVIDERS = (
     ("copilot", "Copilot", "copilot", ("copilot", "visual studio code", "vscode")),
     ("muse", "Muse", "muse", ("muse", "meta ai", "meta")),
 )
+# The company behind each kind of agent: two agents from the same company share a model family, so one checking the
+# other isn't a rival's check (Codex and GPT are both OpenAI; Claude Code and Claude are both Anthropic).
+COMPANY = {"claude": "anthropic", "claude-code": "anthropic", "codex": "openai", "openai": "openai", "gemini": "google",
+           "grok": "xai", "copilot": "microsoft", "muse": "meta", "cursor": "cursor"}
+
+
+def company(provider: Optional[str]) -> Optional[str]:
+    return COMPANY.get(provider, provider) if provider else None
+
+
 LOGOS = ("claude", "codex", "gemini", "copilot", "muse", "openai", "grok", "cursor")     # files in relay/logos
 _RX = [(pid, re.compile(r"(?<![a-z0-9])(" + "|".join(re.escape(w) for w in words) + r")(?![a-z0-9])"))
        for pid, _label, _handle, words in PROVIDERS]
