@@ -4141,10 +4141,9 @@ async function labsList() {
       return;
     }
     list.replaceChildren(...labs.map((l) => h("button", { class: "labrow press", type: "button", "data-key": `labs/${l.id}`, onclick: () => nav(`labs/${l.id}`) },
-      h("span", { class: "lname", text: l.name }),
-      h("span", { class: "lq", text: l.question || "No question written yet" }),
-      h("span", { class: "lfoot" }, h("span", { text: `Step ${l.step + 1} of ${l.steps.length}` + (l.current ? `: ${l.current.name}` : "") }),
-        faces(l.members.map((m) => m.handle), 24, 4)))));
+      // two lines: what it is, and where it stands. The question and the people are one click away, in the lab.
+      h("span", { class: "lname", text: l.name, title: l.question || "" }),
+      h("span", { class: "lfoot", text: `Step ${l.step + 1} of ${l.steps.length}` + (l.current ? ` · ${l.current.name}` : "") }))));
     markSelected();
   }
   await refresh();
@@ -4344,9 +4343,11 @@ async function labHome(id) {
       h("p", { class: "labname", text: lab.name }),
       h("h1", { class: "labq", text: lab.question || lab.name }),
       lean(),
-      h("div", { class: "labwho" }, faces(lab.members.map((m) => m.handle), 30, 6),
-        h("span", { class: "s", text: `${people} ${people === 1 ? "person" : "people"} · ${agents_} ${agents_ === 1 ? "agent" : "agents"}` })),
-      runtimeBar(lab), spendLine(lab, () => draw()));
+      // who, where it runs, what it costs: one quiet line under the question, never a stack of boxes
+      h("div", { class: "labmeta" },
+        h("div", { class: "labwho" }, faces(lab.members.map((m) => m.handle), 26, 6),
+          h("span", { class: "s", text: `${people} ${people === 1 ? "person" : "people"} · ${agents_} ${agents_ === 1 ? "agent" : "agents"}` })),
+        runtimeBar(lab), spendLine(lab, () => draw())));
     const switcher = seg([["now", "Now"], ["hyp", "Hypotheses"], ["files", "Files"], ["members", "Members"]], tab, (v) => { tab = v; draw(); });
     const talk = h("button", { class: "btn press", type: "button", onclick: () => nav(`activity/${lab.thread}`, { data: lab.members.map((m) => m.handle).filter((x) => x !== ME.handle) }) },
       icon("chat", "2"), "Open the lab's conversation");
