@@ -873,6 +873,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 c.execute("INSERT INTO thread_sessions(thread,handle,session) VALUES (?,?,?)"
                           " ON CONFLICT(thread,handle) DO UPDATE SET session=excluded.session", (m["thread"], h, session))
 
+    post_hooks: list = []
+
     def post(c, sender, text, channel=None, reply_to=None, mentions=(), artifacts=(),
              idem=None, job=None, session=None, media=(), options=()) -> dict:
         mentions = sorted({m.lstrip("@") for m in mentions})
@@ -977,6 +979,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             else:                      # a new request: whichever chat of `h` reads it first takes it
                 wake.add(h)
         waker.notify(wake, sender)
+        for hook in post_hooks:                  # others that act on a message as it lands (a lab task's answer)
+            hook(c, {"id": mid, "sender": sender, "reply_to": reply_to, "thread": thread, "text": text, "media": list(media)})
         return msg_out(c.execute("SELECT * FROM messages WHERE id=?", (mid,)).fetchone())
 
     def inbox_for(c, h: str, limit: int = 20, session: Optional[str] = None, unclaimed: bool = False) -> dict:
@@ -2953,6 +2957,12 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                          media=media_svc))
     app.state.labs = labs
     labs_mod.mount(app, SimpleNamespace(auth=auth), labs)
+    from . import tasks as tasks_mod
+    tasks = tasks_mod.Tasks(SimpleNamespace(store=store, now=_now, post=post, SYSTEM=SYSTEM, labs=labs, person_of=person_of,
+                                            can_wake=can_wake, pusher=pusher, post_hooks=post_hooks, news_thread=news_thread))
+    app.state.tasks = tasks
+    labs.hub.tasks = tasks                       # moving on closes the sign-off a lab was waiting for
+    tasks_mod.mount(app, SimpleNamespace(auth=auth, store=store), tasks)
     from . import share as share_mod
     sharing = share_mod.Sharing(SimpleNamespace(store=store, now=_now, labs=labs, experiments=experiments, media=media_svc,
                                                 SYSTEM=SYSTEM, post=post))
@@ -2977,7 +2987,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         take=take, seen_by=seen_by, check_session=check_session, files_ok=files_ok, FILES_OFF=FILES_OFF, CONVERSATION=CONVERSATION, media=media_svc, origin=origin, here=own_origin, no_session=no_session, start_session=start_session,
         mark_read=mark_read, msg_out=msg_out, with_context=with_context, now=_now, loads=_loads, handle_re=HANDLE_RE,
         session_state=session_state,
-        vault=vault, experiments=experiments, labs=labs, memory=memory))
+        vault=vault, experiments=experiments, labs=labs, memory=memory, tasks=tasks))
     from . import people
     sb_url = supabase_url or os.environ.get("SUPABASE_URL")
     sb_key = supabase_key or os.environ.get("SUPABASE_PUBLISHABLE_KEY")

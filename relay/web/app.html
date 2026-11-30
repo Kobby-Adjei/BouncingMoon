@@ -1046,6 +1046,29 @@ pre.block.muted { color: var(--ink2); }
 .shareblock { margin-top: 8px; } .shareblock > .btn { justify-self: start; }
 .sharelink { font: 13px var(--mono); color: var(--ink2); overflow-wrap: anywhere; } .sharerow { gap: 14px; align-items: center; }
 .sharenote { margin: 4px 0 0; }
+/* tasks: who was asked to do what; one row each, the state in plain words */
+.needcard { display: grid; gap: 6px; } .needcard .hint { margin: 0 2px; }
+.needsok .link { justify-self: start; padding-inline: 0; }
+.saycheck { align-items: center; gap: 10px; } .saycheck .say { font: 600 15px var(--font); padding: 8px 14px; border-radius: 999px; background: var(--fill2); }
+.waitline { margin: 0; color: var(--ink2); font-size: 14.5px; }
+.tasks { gap: 8px; } .tasks > .btn, .tasks > .link { justify-self: start; }
+.tasklist { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.taskrow { appearance: none; border: 0; background: none; width: calc(100% + 24px); margin-inline: -12px; display: flex; align-items: flex-start; gap: 12px;
+  padding: 10px 12px; border-radius: var(--r); text-align: left; color: var(--ink); font: inherit; cursor: pointer; }
+.taskrow:hover { background: var(--fill); } .taskrow .chev { flex: none; align-self: center; width: 8px; height: 14px; color: var(--ink3); }
+.taskrow .grow { flex: 1; display: grid; gap: 2px; min-width: 0; }
+.tline { display: flex; gap: 8px; align-items: baseline; } .tline b { font-weight: 600; }
+.twhat { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.taskrow .s { font-size: 13.5px; color: var(--ink2); overflow-wrap: anywhere; } .taskrow .s.err { color: var(--red); }
+.tdot { flex: none; width: 18px; height: 18px; margin-top: 2px; border-radius: 50%; display: grid; place-items: center; font: 700 11px/1 var(--font); }
+.tdot.waiting { box-shadow: inset 0 0 0 1.5px var(--ink3); }
+.tdot.working { background: var(--green); animation: breathe 2.4s ease-in-out infinite; transform: scale(.6); }
+.tdot.done { background: var(--green-soft); color: var(--green-ink); }
+.tdot.stuck { background: color-mix(in srgb, var(--red) 15%, transparent); box-shadow: inset 0 0 0 1.5px var(--red); }
+.twhat.big { -webkit-line-clamp: unset; display: block; font: 600 21px/1.3 var(--display); margin: 0 0 8px; }
+.tres { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.taskacts { gap: 12px; align-items: center; flex-wrap: wrap; }
+@media (prefers-reduced-motion: reduce) { .tdot.working { animation: none; } }
 </style>
 </head>
 <body>

@@ -721,14 +721,14 @@ function scrollEnd(view, smooth = true) {
 const ONE_TIME = new Set(["connect", "invite", "key"]);
 function known(r) {
   const [top, x, y, z] = r.split("/");
-  if (z !== undefined) return false;
+  if (z !== undefined) return top === "labs" && /^lab_[0-9a-f]{10}$/.test(x) && y === "tasks" && /^\d+$/.test(z) && !!ME && ME.role !== "admin";
   if (top === "agents") return !y || !!x && (y === "wake" || ONE_TIME.has(y));
   if (top === "activity") return !x || ((x === "new" || x === "archived") && !y) || (x === "to" && !!y) || (/^\d+$/.test(x) && !y);
   if (top === "add") return isOwner() ? (!y || (y === "withkey" && !!x))
     : !!ME && ME.role === "human" && !y && (!x || APPS.some((a) => a.id === x && a.style === "allow"));
   if (top === "me") return (!x || ((x === "apps" || x === "passkeys" || x === "delete" || x === "friend" || x === "notify" || x === "health" || x === "account" || (x === "people" && isOwner())) && !y) || (x === "keys" && (!y || y === "new" || /^k_[0-9a-f]{12}$/.test(y))))
     && !!ME && ME.role !== "admin";
-  if (top === "labs") return !!ME && ME.role !== "admin" && (!x || (x === "new" && !y && ME.role === "human") || (/^lab_[0-9a-f]{10}$/.test(x) && (!y || y === "notebook" || y === "runtime" || (y === "steps" && ME.role === "human")))
+  if (top === "labs") return !!ME && ME.role !== "admin" && (!x || (x === "new" && !y && ME.role === "human") || (/^lab_[0-9a-f]{10}$/.test(x) && (!y || y === "notebook" || y === "runtime" || ((y === "steps" || y === "give") && ME.role === "human")))
     || (x === "methods" && ME.role === "human" && (y === "new" || /^me_[0-9a-f]{10}$/.test(y || ""))));
   if (top === "approve") return !!ME && ME.role === "human" && /^c_[0-9a-f]{16}$/.test(x || "") && !y;
   if (top === "ask") return isOwner() && /^ir_[0-9a-f]{12}$/.test(x || "") && !y;
@@ -767,6 +767,8 @@ function screenFor(r) {
     if (p[1] === "methods") return [methodBuilder, { method: p[2] === "new" ? null : p[2] }];
     if (p[2] === "steps") return [methodBuilder, { lab: p[1] }];
     if (p[2] === "runtime") return [labRuntime, p[1]];
+    if (p[2] === "give") return [giveTask, p[1]];
+    if (p[2] === "tasks") return [taskScreen, p[1], Number(p[3])];
     return p[2] === "notebook" ? [labNotebook, p[1]] : [labHome, p[1]];
   }
   if (p[0] === "add") {
@@ -4031,7 +4033,7 @@ function protocol(lab, onMove) {
 
 async function labHome(id) {
   const tk = ticket();
-  let lab, runs = [];
+  let lab, runs = [], work = { tasks: [], needs_you: [], waiting_on: [] };
   try { [lab] = await Promise.all([api("GET", `/labs/${id}`), loadAgentsBy()]); } catch (x) { return screen("lab", tk, head("Can't open this lab", labTrouble(x))); }
   const body = h("div", { class: "labbody" });
   const view = screen("lab", tk, body);
@@ -4092,22 +4094,189 @@ async function labHome(id) {
     const members = h("ul", { class: "memlist" }, ...lab.members.map((m) => h("li", null,
       avatar((window.__agentsBy || {})[m.handle] || { handle: m.handle, role: m.person ? "human" : "agent" }, 36),
       h("span", { class: "grow" }, h("span", { class: "mname" }, h("b", { text: m.handle }), h("span", { class: "role", text: ROLE_LABEL[m.role] || m.role })),
-        h("span", { class: "s", text: m.task || (m.active ? "Here, on nothing in particular" : "Not active lately") })),
+        h("span", { class: "s", text: (() => { const t = work.tasks.find((x) => x.owner === m.handle && (x.status === "working" || x.status === "waiting") && x.kind !== "signoff");
+          return t ? `${t.status === "working" ? "Working on" : "Has"} task ${t.id}: ${t.what}` : m.task || (m.active ? "No task now" : "Not active lately"); })() })),
       h("span", { class: "dot " + (m.active ? "on" : "off"), title: m.active ? "Active" : "Not active lately" }))));
     const notebook = h("button", { class: "btn ghost press", type: "button", onclick: () => nav(`labs/${id}/notebook`) }, "What the lab knows");
+    const needs = needsYou(lab, work, asks, move);
     body.replaceChildren(...[hero, switcher, ...(tab === "now"
-      ? [...asks, protocol(lab, move), runsBlock, h("div", { class: "stack tight" }, talk, notebook), shareBlock(lab, (on) => { lab.shared = on; })]
+      ? [needs, protocol(lab, move), taskList(lab, work), runsBlock, h("div", { class: "stack tight" }, talk, notebook), shareBlock(lab, (on) => { lab.shared = on; })]
       : tab === "files" ? [labFiles(lab)] : [members])].filter(Boolean));
   }
   async function refresh() {
     try {
-      [lab, runs] = await Promise.all([api("GET", `/labs/${id}`), api("GET", `/experiments?thread=${lab.thread}`)]);
+      [lab, runs, work] = await Promise.all([api("GET", `/labs/${id}`), api("GET", `/experiments?thread=${lab.thread}`), api("GET", `/labs/${id}/work`)]);
       if (!editing) draw();
     } catch {}
   }
-  try { runs = await api("GET", `/experiments?thread=${lab.thread}`); } catch {}
+  try { [runs, work] = await Promise.all([api("GET", `/experiments?thread=${lab.thread}`), api("GET", `/labs/${id}/work`)]); } catch {}
   draw();
   liveOn(view, refresh, 20000);
+}
+
+// ------------------------------------------------------------------ tasks: who was asked to do what
+// The lab's work as a list, like a notebook's cells: each task has one owner, a state and its result. One card
+// says what needs you; the rows say whose turn it is. Agents see the same list in check_replies and lab.
+const TASK_STATE = { waiting: "waiting", working: "working", done: "done", stuck: "stuck" };
+function taskWords(t) {
+  if (t.status === "done") {
+    const chk = (t.checked_by || []).find((x) => x.status === "done");
+    return (t.kind === "check" ? `Checked: ${({ holds: "holds", partly: "partly holds", fails: "doesn't hold" })[t.verdict] || "done"}. ` : "")
+      + (t.result || "Done") + (chk ? ` · checked by ${chk.owner}: ${({ holds: "holds", partly: "partly", fails: "doesn't hold" })[chk.verdict] || "done"}` : "");
+  }
+  if (t.status === "stuck") return `Stuck: ${t.result || "no reason given"}`;
+  if (t.status === "working") return `Working · ${ago(t.started || t.touched).replace(/^Active now$/, "just started").replace(/ ago$/, "")}`;
+  if (t.reach === "asks") return `Reads Relay when ${t.reach_person === ME.handle ? "you ask" : `${t.reach_person || "its person"} asks`}${t.seen ? " · seen" : ""}`;
+  if (t.reach === "person") return t.owner === ME.handle ? "Yours" : "Waiting for them";
+  return t.seen ? "Seen" : "Not started yet";
+}
+function taskRow(lab, t) {
+  return h("li", null, h("button", { class: "taskrow press", type: "button", onclick: () => nav(`labs/${lab.id}/tasks/${t.id}`) },
+    h("span", { class: "tdot " + (TASK_STATE[t.status] || "waiting"), "aria-hidden": "true" }, t.status === "done" ? "✓" : ""),
+    h("span", { class: "grow" }, h("span", { class: "tline" }, h("b", { text: t.owner }), t.kind === "check" ? h("span", { class: "s", text: `checks task ${t.checks}` }) : null),
+      h("span", { class: "twhat", text: t.what }), h("span", { class: "s" + (t.status === "stuck" ? " err" : ""), text: taskWords(t) })), chev()));
+}
+function taskList(lab, work) {
+  const here = work.tasks.filter((t) => t.kind !== "signoff" && (t.step === lab.step || t.status === "waiting" || t.status === "working"));
+  const earlier = work.tasks.filter((t) => t.kind !== "signoff" && !here.includes(t));
+  let open = false;
+  const box = h("section", { class: "block tasks", "aria-label": "Tasks" });
+  const give = ME.role === "human" ? h("button", { class: "btn small ghost press", type: "button", onclick: () => nav(`labs/${lab.id}/give`) }, icon("plus", "2.4"), "Give a task") : null;
+  function draw() {
+    box.replaceChildren(...[
+      here.length ? h("ul", { class: "tasklist" }, ...here.map((t) => taskRow(lab, t))) : h("p", { class: "hint", text: "No tasks in this step yet. Give one to an agent, or let the lead hand them out." }),
+      give,
+      earlier.length ? h("button", { class: "link sm press", type: "button", "aria-expanded": String(open), onclick: () => { open = !open; draw(); } },
+        open ? "Hide earlier tasks" : `${earlier.length} earlier ${earlier.length === 1 ? "task" : "tasks"}`) : null,
+      open ? h("ul", { class: "tasklist earlier" }, ...earlier.map((t) => taskRow(lab, t))) : null].filter(Boolean));
+  }
+  draw();
+  return box;
+}
+// One card: the most important thing waiting for the person looking. If nothing is, who the lab waits on.
+function needsYou(lab, work, asks, move) {
+  const items = [];
+  for (const n of work.needs_you) if (n.kind === "signoff") items.push(n);
+  asks.forEach((card) => items.push({ kind: "run", card }));
+  for (const n of work.needs_you) if (n.kind === "yours" || n.kind === "ask_app") items.push(n);
+  const task = (id) => work.tasks.find((t) => t.id === id);
+  const card = (n) => {
+    if (n.kind === "run") return n.card;
+    if (n.kind === "signoff") {
+      const t = task(n.task), cur = lab.steps[lab.step], next = lab.steps[lab.step + 1];
+      return h("section", { class: "needsok" }, stamp("wait", "Needs your sign-off"), h("b", { class: "nt", text: `Sign off ${cur.name}` }),
+        h("p", { class: "s", text: `${t.giver} asked to move on${next ? ` to ${next.name}` : ""}.` }),
+        next ? h("button", { class: "btn press", type: "button", onclick: () => move(lab.step + 1) }, `Sign off and go to ${next.name}`) : null,
+        h("button", { class: "link sm press", type: "button", onclick: () => nav(`labs/${lab.id}/tasks/${t.id}`) }, "See what was done"));
+    }
+    if (n.kind === "yours") {
+      const t = task(n.task);
+      return h("section", { class: "needsok" }, stamp("wait", "Your task"), h("b", { class: "nt", text: t.what }),
+        h("p", { class: "s", text: `From ${t.giver}` }),
+        h("button", { class: "btn press", type: "button", onclick: () => nav(`labs/${lab.id}/tasks/${t.id}`) }, "Open it"));
+    }
+    const a = (window.__agentsBy || {})[n.agent], app = a ? PROVIDER_NAMES[providerOf(a)] || "its app" : "its app";
+    const cp = h("button", { class: "btn small press", type: "button" }, "Copy");
+    cp.addEventListener("click", () => copy("Check Relay", cp, "Copy"));
+    return h("section", { class: "needsok" }, stamp("wait", "Needs you"),
+      h("b", { class: "nt", text: `${n.agent} has ${n.tasks.length === 1 ? "a task" : `${n.tasks.length} tasks`}` }),
+      h("p", { class: "s", text: `It reads Relay only when you ask it. Open ${app} and say:` }),
+      h("div", { class: "row saycheck" }, h("span", { class: "say", text: "Check Relay" }), cp));
+  };
+  if (items.length) {
+    const rest = items.length - 1;
+    return h("div", { class: "needcard" }, card(items[0]), rest ? h("p", { class: "hint", text: `${rest} more ${rest === 1 ? "thing needs" : "things need"} you after this.` }) : null);
+  }
+  const w = work.waiting_on;
+  return h("p", { class: "waitline", text: w.length ? `Waiting on ${w.length > 2 ? `${w.slice(0, 2).join(", ")} and ${w.length - 2} more` : w.join(" and ")}.`
+    : work.tasks.length ? "Nothing is in progress. Give a task, or move on." : "" }) ;
+}
+async function taskScreen(labId, n) {
+  const tk = ticket();
+  let t, lab;
+  try { [t, lab] = await Promise.all([api("GET", `/tasks/${n}`), api("GET", `/labs/${labId}`)]); }
+  catch (x) { return screen("task", tk, head("Can't open this task", labTrouble(x))); }
+  const head_ = lab.head === ME.handle, giver = t.giver === ME.handle, mine = t.owner === ME.handle;
+  const open = t.status === "waiting" || t.status === "working";
+  const facts = h("div", { class: "group info" },
+    h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "For"), h("span", { class: "v", text: t.owner })),
+    h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "From"), h("span", { class: "v", text: t.giver })),
+    h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "Step"), h("span", { class: "v", text: (lab.steps[t.step] || {}).name || "" })),
+    h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "State"), h("span", { class: "v",
+      text: t.status === "done" ? "Done" : t.status === "stuck" ? "Stuck" : t.status === "dropped" ? "Taken back" : taskWords(t) })));
+  const checking = t.checking ? h("section", { class: "facts" }, h("h2", { class: "label", text: `Checks task ${t.checking.id} by ${t.checking.owner}` }),
+    h("p", { class: "tres", text: t.checking.result || "No result yet." })) : null;
+  const result = !open && t.result ? h("section", { class: "facts" }, h("h2", { class: "label", text: t.status === "stuck" ? "Why it's stuck" : "Result" }),
+    h("p", { class: "tres", text: t.result }), t.files.length ? h("p", { class: "hint", text: `${t.files.length} ${t.files.length === 1 ? "file" : "files"} with it, in the lab's Files.` }) : null) : null;
+  const checks = (t.checked_by || []).length ? h("section", { class: "facts" }, h("h2", { class: "label", text: "Checked" }),
+    ...t.checked_by.map((x) => h("p", { class: "s", text: `${x.owner}: ${x.status === "done" ? (({ holds: "holds", partly: "partly holds", fails: "doesn't hold" })[x.verdict] || "done") : "checking"}` }))) : null;
+  const acts = [];
+  if (mine && open) {
+    acts.push(h("button", { class: "btn press", type: "button", onclick: async () => {
+      const res = await confirmSheet({ title: "Mark it done", yes: "Done", busy: "Saving…", field: { label: "What you found", empty: "Say what you found, in a line." },
+        run: (v) => api("POST", `/tasks/${n}/finish`, { result: v, verdict: t.kind === "check" ? "holds" : null }) });
+      if (res) { toast("Done"); goBack(); }
+    } }, "Mark it done"));
+  }
+  if ((head_ || giver) && !open && t.status !== "dropped") {
+    acts.push(h("button", { class: "btn ghost press", type: "button", onclick: async () => {
+      const res = await confirmSheet({ title: `Send task ${n} back to ${t.owner}?`, yes: "Send back", busy: "Sending…", field: { label: "What to change", empty: "Say what to change." },
+        run: (v) => api("POST", `/tasks/${n}/back`, { note: v }) });
+      if (res) { toast("Sent back"); goBack(); }
+    } }, "Send back"));
+  }
+  if ((head_ || giver) && open) {
+    acts.push(h("button", { class: "link sm red press", type: "button", onclick: async () => {
+      const res = await confirmSheet({ danger: true, title: `Take task ${n} back?`, body: `${t.owner} is told it's no longer needed.`, yes: "Take back", busy: "Taking back…",
+        run: () => api("POST", `/tasks/${n}/drop`) });
+      if (res) { toast("Taken back"); goBack(); }
+    } }, "Take it back"));
+  }
+  const talk = t.msg ? h("button", { class: "link sm press", type: "button", onclick: () => nav(`activity/${lab.thread}`) }, "See it in the lab's conversation") : null;
+  screen("task", tk, head(t.kind === "signoff" ? "Sign-off" : t.kind === "check" ? `Check ${n}` : `Task ${n}`, null),
+    h("p", { class: "twhat big", text: t.what }), h("div", { class: "stack" }, facts, checking, result, checks,
+      acts.length ? h("div", { class: "row taskacts" }, ...acts) : null, talk));
+}
+async function giveTask(labId) {
+  const tk = ticket();
+  let lab, work;
+  try { [lab, work] = await Promise.all([api("GET", `/labs/${labId}`), api("GET", `/labs/${labId}/work`), loadAgentsBy()]); }
+  catch (x) { return screen("give", tk, head("Can't open this lab", labTrouble(x))); }
+  let to = "";
+  const people = lab.members.filter((m) => m.handle !== ME.handle);
+  const list = h("div", { class: "rtlist", role: "radiogroup", "aria-label": "Who does it" });
+  function paint() {
+    list.replaceChildren(...people.map((m) => {
+      const a = (window.__agentsBy || {})[m.handle] || { handle: m.handle, role: m.person ? "human" : "agent" };
+      const r = reach(a);
+      return h("button", { class: "rtopt press", type: "button", role: "radio", "aria-checked": String(to === m.handle), onclick: () => { to = m.handle; paint(); } },
+        avatar(a, 32), h("span", { class: "grow" }, h("b", { text: m.handle }),
+          h("span", { class: "s", text: `${ROLE_LABEL[m.role] || m.role} · ${m.person ? "Person" : r.cls === "on" ? "Answers by itself" : `Reads Relay when ${a.person === ME.handle ? "you ask" : `${a.person || "its person"} asks`}`}` })),
+        to === m.handle ? h("span", { class: "rtcheck", "aria-hidden": "true", text: "✓" }) : null);
+    }));
+  }
+  paint();
+  const what = h("textarea", { class: "field area", id: "give-what", rows: "3", maxlength: "1000", placeholder: "Find papers since 2023 on order effects." });
+  const done = work.tasks.filter((t) => t.status === "done" && t.kind !== "signoff");
+  const checks = done.length ? h("select", { class: "field", id: "give-checks" }, h("option", { value: "", text: "No, it's new work" }),
+    ...done.map((t) => h("option", { value: String(t.id), text: `Check task ${t.id} by ${t.owner}` }))) : null;
+  const err = h("p", { class: "err", role: "alert" });
+  const go = h("button", { class: "btn press", type: "submit" }, "Give the task");
+  const form = h("form", { class: "stack", onsubmit: async (e) => {
+    e.preventDefault();
+    if (!to) { err.textContent = "Pick who does it."; return; }
+    if (!what.value.trim()) { err.textContent = "Say what to do."; what.focus(); return; }
+    go.disabled = true; err.textContent = "";
+    try {
+      const x = await api("POST", `/labs/${labId}/tasks`, { to, what: what.value.trim(), checks: checks && checks.value ? Number(checks.value) : null });
+      toast(x.said.split(". ")[0]); goBack();
+    } catch (x) { err.textContent = x.message; go.disabled = false; }
+  } },
+    h("p", { class: "flabel", text: "Who does it" }), list,
+    h("label", { class: "flabel", for: "give-what", text: "What to do" }), what,
+    checks ? h("label", { class: "flabel", for: "give-checks", text: "Is it a check of earlier work?" }) : null, checks,
+    err, go);
+  screen("give", tk, head("Give a task", "One piece of work, for one member. They're told right away, or their person is."), form);
 }
 
 // ------------------------------------------------------------------ where a lab's code runs

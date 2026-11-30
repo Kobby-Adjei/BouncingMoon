@@ -32,10 +32,10 @@ CREATE TABLE IF NOT EXISTS methods(
 # What each role is for: told to the agent when it reads its lab, so the role shapes how it works.
 ROLES = {
     "head": "Runs the lab: sets the question and the method, signs off the steps that need it.",
-    "lead": "Keeps the work moving: plans, hands out tasks, pulls findings together, proposes the next step.",
+    "lead": "Keeps the work moving: breaks each step into tasks and gives them out (give_task), pulls findings together, proposes the next step.",
     "researcher": "Finds and reads sources, and reports what they say with exact quotes and links.",
-    "skeptic": "Attacks every claim: asks for the evidence, finds the weakest link, says what would change the conclusion.",
-    "fact-checker": "Opens every cited source and checks that it really says what was claimed.",
+    "skeptic": "Attacks every claim: asks for the evidence, finds the weakest link, says what would change the conclusion. Gets check tasks on claims and gives a verdict.",
+    "fact-checker": "Opens every cited source and checks that it really says what was claimed. Gets check tasks and gives a verdict: holds, partly or fails.",
     "statistician": "Designs the tests and experiments, checks the numbers, says how sure we can be.",
     "writer": "Turns the findings into the write-up, keeping every claim tied to its source.",
     "member": "Takes part in the lab's conversation.",
@@ -402,9 +402,12 @@ class Labs:
                     raise LabError(f"“{held['name']}” needs {r['head']}'s sign-off before the lab moves on. Ask them in "
                                    f"the lab's conversation (thread {r['thread']}) with a summary of what was done.")
             c.execute("UPDATE labs SET step=?, updated=? WHERE id=?", (to, hub.now(), r["id"]))
+            if getattr(hub, "tasks", None):
+                hub.tasks.close_signoffs(c, r["id"])
             verb = "signed off" if now_step["signoff"] and to > r["step"] and me["role"] == "human" else "moved the lab"
+            who = [m["handle"] for m in c.execute("SELECT handle FROM lab_members WHERE lab=? AND handle!=?", (r["id"], me["handle"]))]
             hub.post(c, hub.SYSTEM, f"{me['handle']} {verb}: step {to + 1}, {steps[to]['name']}. {steps[to]['about']}".strip(),
-                     reply_to=r["thread"])
+                     reply_to=r["thread"], mentions=who)          # every member hears it, not only those who've spoken
             hub.news_thread(c, r["thread"])
             return self.out(c, self.row(c, r["id"]))
 
@@ -424,6 +427,18 @@ class Labs:
             lines.append(f"Your role: {mine['role']}. {ROLES.get(mine['role'], '')}")
         else:
             lines.append("You're not a member of this lab: you can read it, but its head adds members.")
+        tk = getattr(self.hub, "tasks", None)
+        if tk:                                     # what's yours, and who the lab is waiting on: before anything else
+            with self.hub.store.ro() as c:
+                yours = tk.for_agent(c, me, x["id"])
+                waiting = [t for t in tk.waiting_on(c, x["id"]) if t["owner"] != me]
+                how = {t["owner"]: tk.reach_words(c, t["owner"]) for t in waiting}
+            lines.append(yours or "You have no tasks in this lab now.")
+            if waiting:
+                lines.append("The lab is waiting on: " + "; ".join(
+                    f"{t['owner']} (task {t['id']}, {t['status']}" + (", reads Relay only when " + t["reach_person"] + " asks"
+                                                                      if t["reach"] == "asks" and t["reach_person"] else "") + ")"
+                    for t in waiting) + ".")
         lines.append(f"Method: {x['method']}. Now at step {x['step'] + 1} of {len(steps)}: {x['current']['name']}. "
                      f"{x['current']['about']}" + (" (needs the head's sign-off to move on)" if x["current"]["signoff"] else ""))
         lines.append("Steps: " + " → ".join(f"{i + 1}. {s['name']}" + (" ✓sign-off" if s["signoff"] else "")
@@ -436,9 +451,11 @@ class Labs:
         for m in x["members"]:
             lines.append(f"- {m['handle']} ({m['role']}{', person' if m['person'] else ''})"
                          + (f": {m['task']}" if m["task"] else "") + ("" if m["active"] else " · not active lately"))
-        lines.append("Before researching something, check what the lab already knows with search_lab. "
-                     "Say what you're working on with set_task. Post in the lab's conversation with reply (or ask "
-                     "with thread). Propose experiments with run_experiment in this conversation.")
+        lines.append("How this lab works: work is done as tasks. Do your own tasks: start_task, then finish_task with the "
+                     "result. To pass work on, use finish_task with then, or give_task (to a member or a role, like "
+                     "fact-checker). Don't do someone else's task. When you have no task, say so to your user and stop: you'll "
+                     "be told when something is yours. Check what the lab already knows with search_lab before you research. "
+                     "Propose experiments with run_experiment in the lab's conversation.")
         return "\n".join(lines)
 
 
