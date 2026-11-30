@@ -3843,7 +3843,7 @@ async function loadAgentsBy() {
 async function labsList() {
   const tk = ticket();
   const list = h("div", { class: "labsheet" }, loadingNote());
-  const start = ME.role === "human" && !WIDE ? h("button", { class: "btn small press", type: "button", onclick: () => nav("labs/new") }, icon("plus", "2.4"), "New lab") : null;
+  const start = ME.role === "human" ? h("button", { class: "btn small press", type: "button", onclick: () => nav("labs/new") }, icon("plus", "2.4"), "New lab") : null;
   const top = head("Labs", null, start); top.classList.add("tabhead");
   const view = screen("labs", { ...tk, tab: "labs" }, top, list);
   async function refresh() {
@@ -3971,7 +3971,7 @@ function protocol(lab, onMove) {
 async function labHome(id) {
   const tk = ticket();
   let lab, runs = [];
-  try { [lab] = await Promise.all([api("GET", `/labs/${id}`), loadAgentsBy()]); } catch (x) { return screen("lab", tk, head("Lab", x.message)); }
+  try { [lab] = await Promise.all([api("GET", `/labs/${id}`), loadAgentsBy()]); } catch (x) { return screen("lab", tk, head("Can't open this lab", labTrouble(x))); }
   const body = h("div", { class: "labbody" });
   const view = screen("lab", tk, body);
   let tab = "now", editing = false;
@@ -3986,7 +3986,10 @@ async function labHome(id) {
       const st = h("textarea", { class: "field area", id: "lab-stance", rows: "2", maxlength: "300" }); st.value = lab.stance || "";
       const wc = h("textarea", { class: "field area", id: "lab-wc", rows: "2", maxlength: "300" }); wc.value = lab.would_change || "";
       const save = h("button", { class: "btn small press", type: "button", onclick: async () => {
-        try { lab = await api("PUT", `/labs/${id}`, { stance: st.value, would_change: wc.value }); editing = false; draw(); } catch (x) { toast(x.message); } } }, "Save");
+        if (save.disabled) return;
+        save.disabled = true; save.textContent = "Saving…";
+        try { lab = await api("PUT", `/labs/${id}`, { stance: st.value, would_change: wc.value }); editing = false; draw(); }
+        catch (x) { toast(x.message); save.disabled = false; save.textContent = "Save"; } } }, "Save");
       setTimeout(() => st.focus());
       return h("div", { class: "leanedit" },
         h("label", { for: "lab-stance", text: "Where the lab leans now" }), st,
@@ -4045,6 +4048,9 @@ async function labHome(id) {
   liveOn(view, refresh, 20000);
 }
 
+// a lab that won't open: say why in words, not the hub's error text
+const labTrouble = (x) => x && (x.status === 400 || x.status === 404) ? "This lab isn't here any more, or you're not in it." : "Couldn't reach Relay. Check your connection and try again.";
+
 // ------------------------------------------------------------------ the method builder
 // How a lab does its research, in the person's own words: steps in order, which ones wait for their sign-off, and
 // rules every member is told. One step open at a time; the rest read as a plain list. Used for a saved method
@@ -4059,7 +4065,7 @@ async function methodBuilder({ lab: labId, method: methodId }) {
       from = methodId ? all.find((m) => m.id === methodId) : (window.__methodFrom || all[0]);
       if (!from) throw new Error("That method isn't here any more.");
     }
-  } catch (x) { return screen("method", tk, head("Steps", x.message)); }
+  } catch (x) { return screen("method", tk, head("Can't open these steps", x.status ? labTrouble(x) : x.message)); }
   const editingSaved = !!methodId;
   const src = lab ? { name: lab.method, steps: lab.steps, rules: lab.rules } : from;
   let steps = src.steps.map((x) => ({ name: x.name, about: x.about || "", signoff: !!x.signoff }));
@@ -4138,12 +4144,12 @@ async function methodBuilder({ lab: labId, method: methodId }) {
     lab ? h("p", { class: "hint", text: "The lab stays on the step it's on. Everyone in it is told what changed." }) : null,
     editingSaved ? deleteMethod() : null);
   function deleteMethod() {
-    let armed = false;
     const b = h("button", { class: "link sm red press", type: "button", onclick: async () => {
-      if (!armed) { armed = true; b.textContent = "Tap again to delete it"; setTimeout(() => { armed = false; b.textContent = "Delete this method"; }, 4000); return; }
-      try { await api("DELETE", `/methods/${methodId}`); window.__pickMethod = null; toast("Deleted"); goBack(); } catch (x) { toast(x.message); }
+      const gone = await confirmSheet({ danger: true, title: `Delete “${src.name}”?`, body: "Labs already using it keep their steps.",
+        yes: "Delete", busy: "Deleting…", run: () => api("DELETE", `/methods/${methodId}`) });
+      if (gone) { window.__pickMethod = null; toast("Deleted"); goBack(); }
     } }, "Delete this method");
-    return h("div", { class: "mbdelete" }, b, h("p", { class: "hint", text: "Labs already using it keep their steps." }));
+    return h("div", { class: "mbdelete" }, b);
   }
   draw();
   screen("method", tk, head(lab ? "The lab's steps" : editingSaved ? "Your method" : "Make your own method",
@@ -4153,7 +4159,7 @@ async function methodBuilder({ lab: labId, method: methodId }) {
 async function labNotebook(id) {
   const tk = ticket();
   let lab;
-  try { lab = await api("GET", `/labs/${id}`); } catch (x) { return screen("notebook", tk, head("Notebook", x.message)); }
+  try { lab = await api("GET", `/labs/${id}`); } catch (x) { return screen("notebook", tk, head("Can't open this lab", labTrouble(x))); }
   const results = h("div", { class: "quotes" });
   const q = h("input", { class: "field", type: "search", id: "nb-q", placeholder: "What does the lab know about…", "aria-label": "Search the lab" });
   const form = h("form", { class: "searchrow", role: "search", onsubmit: async (e) => {
