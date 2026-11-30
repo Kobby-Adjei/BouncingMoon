@@ -1,0 +1,134 @@
+"""Labs: a question, members with roles and tasks, a method whose sign-off steps only a person passes."""
+import pytest
+from fastapi.testclient import TestClient
+
+from relay.hub import create_app
+
+ADMIN = "lab-admin"
+
+
+def H(tok):
+    return {"Authorization": f"Bearer {tok}"}
+
+
+def tool(c, tok, name, args):
+    r = c.post("/mcp", headers=H(tok), json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                             "params": {"name": name, "arguments": args}})
+    return r.json()["result"]
+
+
+@pytest.fixture
+def hub(tmp_path):
+    c = TestClient(create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False))
+    kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
+    t = {"kobby": kobby}
+    for h in ("claude", "grok", "codex"):
+        t[h] = c.post("/agents", headers=H(kobby), json={"handle": h}).json()["token"]
+    inv = c.post("/invites", headers=H(kobby), json={"handle": "ama", "role": "human"}).json()
+    t["ama"] = c.post("/invites/claim", json={"code": inv["code"]}).json()["token"]
+    inv = c.post("/invites", headers=H(kobby), json={"handle": "kofi", "role": "human"}).json()
+    t["kofi"] = c.post("/invites/claim", json={"code": inv["code"]}).json()["token"]
+    return c, t
+
+
+def new_lab(c, t, **kw):
+    body = {"name": "Long documents, small models", "question": "Does training on short documents first help?",
+            "members": [{"handle": "claude", "role": "lead"}, {"handle": "grok", "role": "skeptic"},
+                        {"handle": "ama", "role": "member"}], **kw}
+    r = c.post("/labs", headers=H(t["kobby"]), json=body)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_a_lab_and_how_an_agent_sees_it(hub):
+    c, t = hub
+    lab = new_lab(c, t)
+    assert lab["head"] == "kobby" and lab["step"] == 0 and lab["current"]["name"] == "Plan"
+    assert [(m["handle"], m["role"]) for m in lab["members"]] == [("kobby", "head"), ("claude", "lead"),
+                                                                   ("grok", "skeptic"), ("ama", "member")]
+    said = tool(c, t["grok"], "lab", {"lab": lab["id"]})["content"][0]["text"]
+    assert "Your role: skeptic. Attacks every claim" in said and "Now at step 1 of 9: Plan" in said
+    assert "Cite every claim with a source" in said and "claude (lead)" in said
+    listed = tool(c, t["claude"], "lab", {})["content"][0]["text"]
+    assert lab["id"] in listed and "step 1: Plan" in listed
+    by_thread = tool(c, t["claude"], "lab", {"lab": str(lab["thread"])})
+    assert not by_thread["isError"]                                           # a lab by its conversation number
+    seen = tool(c, t["codex"], "lab", {"lab": lab["id"]})["content"][0]["text"]  # Kobby's own agent: sees his lab,
+    assert "You're not a member of this lab" in seen                          # but isn't in it
+    assert tool(c, t["codex"], "set_task", {"lab": lab["id"], "task": "x"})["isError"]
+    assert c.get(f"/labs/{lab['id']}", headers=H(t["kofi"])).status_code == 400
+    assert lab["id"] in [x["id"] for x in c.get("/labs", headers=H(t["ama"])).json()]   # people in it see it
+
+
+def test_tasks_show_who_is_doing_what(hub):
+    c, t = hub
+    lab = new_lab(c, t)
+    assert not tool(c, t["claude"], "set_task", {"lab": lab["id"], "task": "Reading the 2023 papers"})["isError"]
+    shown = c.get(f"/labs/{lab['id']}", headers=H(t["kobby"])).json()
+    claude = next(m for m in shown["members"] if m["handle"] == "claude")
+    assert claude["task"] == "Reading the 2023 papers" and claude["active"]
+    assert "claude (lead): Reading the 2023 papers" in tool(c, t["grok"], "lab", {"lab": lab["id"]})["content"][0]["text"]
+    tool(c, t["claude"], "set_task", {"lab": lab["id"], "task": ""})
+    assert next(m for m in c.get(f"/labs/{lab['id']}", headers=H(t["kobby"])).json()["members"]
+                if m["handle"] == "claude")["task"] is None
+
+
+def test_agents_move_the_lab_but_never_past_a_sign_off(hub):
+    c, t = hub
+    lab = new_lab(c, t)
+    held = tool(c, t["claude"], "next_step", {"lab": lab["id"]})
+    assert held["isError"] and "needs kobby's sign-off" in held["content"][0]["text"]     # Plan needs sign-off
+    signed = c.post(f"/labs/{lab['id']}/step", headers=H(t["kobby"]), json={"to": 1}).json()
+    assert signed["current"]["name"] == "Search alone"
+    msgs = c.get(f"/messages?thread={lab['thread']}", headers=H(t["kobby"])).json()
+    assert any("kobby signed off: step 2, Search alone" in m["text"] for m in msgs)
+    for name in ("Share", "Debate", "Drop weak ideas", "Score", "Deep dive", "Experiment"):
+        moved = tool(c, t["claude"], "next_step", {"lab": lab["id"]})
+        assert not moved["isError"] and name in moved["content"][0]["text"]
+    stuck = tool(c, t["grok"], "next_step", {"lab": lab["id"]})
+    assert stuck["isError"] and "Experiment" in stuck["content"][0]["text"]               # Experiment needs sign-off
+    r = c.post(f"/labs/{lab['id']}/step", headers=H(t["claude"]), json={"to": 2})          # going back is fine
+    assert r.status_code == 200 and r.json()["current"]["name"] == "Share"
+    jump = c.post(f"/labs/{lab['id']}/step", headers=H(t["claude"]), json={"to": 8})
+    assert jump.status_code == 400 and "Experiment" in jump.json()["detail"]               # can't skip past one
+
+
+def test_members_and_who_may_change_the_lab(hub):
+    c, t = hub
+    lab = new_lab(c, t)
+    assert c.post(f"/labs/{lab['id']}/members", headers=H(t["ama"]), json={"handle": "codex", "role": "statistician"}).status_code == 400
+    added = c.post(f"/labs/{lab['id']}/members", headers=H(t["kobby"]), json={"handle": "codex", "role": "statistician"}).json()
+    assert ("codex", "statistician") in [(m["handle"], m["role"]) for m in added["members"]]
+    said = tool(c, t["codex"], "check_replies", {})["content"][0]["text"]
+    assert "codex joined the lab as statistician" in said                                 # introduced, and told its role
+    assert c.post(f"/labs/{lab['id']}/members", headers=H(t["kobby"]), json={"handle": "nobody", "role": "lead"}).status_code == 400
+    assert c.post(f"/labs/{lab['id']}/members", headers=H(t["kobby"]), json={"handle": "codex", "role": "boss"}).status_code == 400
+    assert c.put(f"/labs/{lab['id']}", headers=H(t["ama"]), json={"name": "Mine now"}).status_code == 400
+    out = c.delete(f"/labs/{lab['id']}/members/ama", headers=H(t["ama"])).json()            # anyone may leave
+    assert "ama" not in [m["handle"] for m in out["members"]]
+    assert c.post("/labs", headers=H(t["claude"]), json={"name": "x"}).status_code == 400   # agents don't start labs
+
+
+def test_a_saved_method_shapes_a_new_lab(hub):
+    c, t = hub
+    m = c.post("/methods", headers=H(t["kobby"]), json={"name": "Quick check", "rules": ["Two sources per claim."],
+                                                          "steps": [{"name": "Search", "about": "Find sources"},
+                                                                    {"name": "Check", "signoff": True},
+                                                                    {"name": "Report"}]}).json()
+    names = [x["name"] for x in c.get("/methods", headers=H(t["kobby"])).json()]
+    assert names == ["Standard review", "Quick check"]
+    lab = new_lab(c, t, method=m["id"])
+    assert lab["method"] == "Quick check" and [s["name"] for s in lab["steps"]] == ["Search", "Check", "Report"]
+    assert lab["rules"] == ["Two sources per claim."]
+    assert c.post("/labs", headers=H(t["ama"]), json={"name": "x", "method": m["id"]}).status_code == 400   # not hers
+    edited = c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"steps": [{"name": "Only step"}]}).json()
+    assert edited["step"] == 0 and edited["current"]["name"] == "Only step"
+
+
+def test_experiments_live_in_a_lab(hub):
+    c, t = hub
+    lab = new_lab(c, t)
+    x = tool(c, t["claude"], "run_experiment", {"thread": lab["thread"], "title": "Pilot", "code": "print(1)"})
+    assert not x["isError"]
+    status = tool(c, t["grok"], "experiment_status", {"thread": lab["thread"]})["content"][0]["text"]
+    assert "Pilot" in status and "waiting for approval" in status

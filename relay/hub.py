@@ -2939,6 +2939,11 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         news_thread=news_thread, media=media_svc))
     app.state.experiments = experiments
     experiments_mod.mount(app, SimpleNamespace(auth=auth), experiments)
+    from . import labs as labs_mod
+    labs = labs_mod.Labs(SimpleNamespace(store=store, now=_now, post=post, SYSTEM=SYSTEM, can_see=can_see,
+                                         person_of=person_of, news_thread=news_thread))
+    app.state.labs = labs
+    labs_mod.mount(app, SimpleNamespace(auth=auth), labs)
 
     # ---------------------------------------------------------------- contacts + connector
     from . import connector
@@ -2947,7 +2952,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         take=take, seen_by=seen_by, check_session=check_session, files_ok=files_ok, FILES_OFF=FILES_OFF, CONVERSATION=CONVERSATION, media=media_svc, origin=origin, here=own_origin, no_session=no_session, start_session=start_session,
         mark_read=mark_read, msg_out=msg_out, with_context=with_context, now=_now, loads=_loads, handle_re=HANDLE_RE,
         session_state=session_state,
-        vault=vault, experiments=experiments))
+        vault=vault, experiments=experiments, labs=labs))
     from . import people
     sb_url = supabase_url or os.environ.get("SUPABASE_URL")
     sb_key = supabase_key or os.environ.get("SUPABASE_PUBLISHABLE_KEY")
