@@ -186,7 +186,7 @@ def connect_app(app: str, url: str, handle: str, token: str) -> str:
 # still cannot put code on anyone's computer. Each release has a number that only goes up, so an old
 # signed version with a known bug cannot be pushed back either. Bump HELPER_RELEASE whenever this
 # file changes, then sign it (`release sign`) and commit cli.sig.json next to it.
-HELPER_RELEASE = 5
+HELPER_RELEASE = 6
 RELEASE_KEYS: tuple = (     # Ed25519 public keys (hex) whose signature a new helper must carry
     "bfe767af03a2b83e89160bccebbea800ae836d55c62dac42e1c571eedc5c9708",   # the owner's release key (Nov 2026)
 )
@@ -1155,11 +1155,17 @@ finally:                                   # the notebook comes back with every 
 """
 
 
-def runner_script(x: dict, python: str = "python") -> str:
-    """The shell steps inside the run: install packages, then run the script or the notebook."""
-    pkgs = list(x["packages"]) + (["nbclient", "nbformat", "ipykernel"] if x["filename"].endswith(".ipynb") else [])
+def runner_packages(x: dict) -> list:
+    return list(x["packages"]) + (["nbclient", "nbformat", "ipykernel"] if x["filename"].endswith(".ipynb") else [])
+
+
+def runner_script(x: dict, python: str = "python", install: bool = True) -> str:
+    """The shell steps inside the run: install packages (unless that was done first, online), then run the script or notebook."""
+    pkgs = runner_packages(x)
     steps = ["set -e", "mkdir -p out"]
-    if pkgs:
+    if not install and pkgs:
+        steps.append('export PATH="/pkgs/bin:$PATH"')   # the commands those packages bring (pytest, jupyter), as pip would put them
+    if pkgs and install:
         steps.append(f"{python} -m pip install --quiet --disable-pip-version-check --no-input " + " ".join(shlex.quote(p) for p in pkgs))
     if x["filename"].endswith(".ipynb"):
         done = "out/" + os.path.splitext(x["filename"])[0] + ".executed.ipynb"
@@ -1169,19 +1175,45 @@ def runner_script(x: dict, python: str = "python") -> str:
     return "\n".join(steps)
 
 
-def runner_command(x: dict, work: str, container: bool, cpus: Optional[float], memory: Optional[str]) -> tuple:
-    """(argv, how to stop it). In a container: the experiment's folder is the only thing mounted."""
+# Packages a run kept off the internet gets: installed first, online, into their own folder. The folder then goes into
+# the run read-only, and a sitecustomize there makes it a real site directory (so .pth files work, as after pip install).
+SITE_HOOK = "import site\nsite.addsitedir('/pkgs')\n"
+
+
+def _limits(cpus: Optional[float], memory: Optional[str]) -> list:
+    return ["--pids-limit", "512"] + (["--cpus", str(cpus)] if cpus else []) + (["--memory", memory] if memory else [])
+
+
+def runner_install(x: dict, pkgs_dir: str, cpus: Optional[float] = None, memory: Optional[str] = None) -> Optional[tuple]:
+    """(argv, how to stop it) for a run kept off the internet: its packages, installed online into pkgs_dir, and nothing
+    else mounted. The run's code and data aren't there yet, and python -I ignores the folder it starts in, so nothing
+    the run brings can stand in for pip. None when there's nothing to install or the run may use the internet anyway."""
+    pkgs = runner_packages(x)
+    if x.get("network") or not pkgs:
+        return None
+    name = "relay-" + x["id"] + "-pkgs"
+    script = ("python -I -m pip install --quiet --disable-pip-version-check --no-input --target /pkgs "
+              + " ".join(shlex.quote(p) for p in pkgs) + f" && printf %s {shlex.quote(SITE_HOOK)} > /pkgs/sitecustomize.py")
+    return (["docker", "run", "--rm", "--name", name, "--init", "-v", f"{os.path.abspath(pkgs_dir)}:/pkgs", "-w", "/tmp"]
+            + _limits(cpus, memory) + [x["image"], "sh", "-c", script], ["docker", "kill", name])
+
+
+def runner_command(x: dict, work: str, container: bool, cpus: Optional[float], memory: Optional[str],
+                   pkgs_dir: Optional[str] = None) -> tuple:
+    """(argv, how to stop it). In a container: the experiment's folder is the only thing mounted, and unless the run
+    said it needs the internet (and its approver saw why), it has no network at all."""
     name = "relay-" + x["id"]
     if container:
+        offline = not x.get("network")
         argv = ["docker", "run", "--rm", "--name", name, "--init", "-v", f"{os.path.abspath(work)}:/work", "-w", "/work",
-                "-e", "PYTHONUNBUFFERED=1", "-e", "MPLBACKEND=Agg", "--pids-limit", "512"]
+                "-e", "PYTHONUNBUFFERED=1", "-e", "MPLBACKEND=Agg"]
+        if offline:
+            argv += ["--network", "none"]
+            if pkgs_dir and runner_packages(x):
+                argv += ["-v", f"{os.path.abspath(pkgs_dir)}:/pkgs:ro", "-e", "PYTHONPATH=/pkgs"]
         if x.get("gpu"):
             argv += ["--gpus", "all"]
-        if cpus:
-            argv += ["--cpus", str(cpus)]
-        if memory:
-            argv += ["--memory", memory]
-        argv += [x["image"], "sh", "-c", runner_script(x)]
+        argv += _limits(cpus, memory) + [x["image"], "sh", "-c", runner_script(x, install=not offline)]
         return argv, ["docker", "kill", name]
     venv = os.path.join(work, ".venv")
     _run([sys.executable, "-m", "venv", "--system-site-packages", venv], timeout=300)
@@ -1220,56 +1252,72 @@ def run_experiment_here(hub: Hub, x: dict, base: str, container: bool, cpus=None
                     if e.code != 409 or not wait:
                         raise BouncingMoonError(f"couldn't get {name}: HTTP {e.code}") from None
                     time.sleep(wait)
-        argv, kill = runner_command(x, work, container, cpus, memory)
+        pkgs_dir = os.path.join(base, x["id"] + "-pkgs")
+        shutil.rmtree(pkgs_dir, ignore_errors=True)
+        os.makedirs(pkgs_dir)
+        first = runner_install(x, pkgs_dir, cpus, memory) if container else None
+        argv, kill = runner_command(x, work, container, cpus, memory, pkgs_dir)
     except Exception as e:
         hub.post(f"/runner/{x['id']}/log", {"text": f"[relay runner] couldn't set up: {e}\n"})
         return hub.post(f"/runner/{x['id']}/finish", {"exit_code": None, "error": f"Setup failed: {str(e)[:500]}"})
     log(f"[runner] {x['id']} {x['title']!r}: starting ({'container ' + x['image'] if container else 'no container'})")
     hub.post(f"/runner/{x['id']}/log", {"text": f"[relay runner] {'container: ' + x['image'] if container else 'no container'}, "
                                                  f"limit {x['minutes']} min\n"})
-    proc = subprocess.Popen(argv, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                            errors="replace", start_new_session=True)
-    buf, lock = [], threading.Lock()
-
-    def read():
-        for line in proc.stdout:
-            with lock:
-                buf.append(line)
-    reader = threading.Thread(target=read, daemon=True)
-    reader.start()
-    deadline = time.monotonic() + x["minutes"] * 60
+    deadline = time.monotonic() + x["minutes"] * 60      # installing counts against the run's time, as in the cloud
     stopping = None
 
-    def stop_it():
-        if kill:
-            subprocess.run(kill, capture_output=True, timeout=60)
-        try:
-            os.killpg(proc.pid, 9)
-        except (ProcessLookupError, PermissionError, AttributeError):
-            proc.kill()
-    while True:
-        finished = proc.poll() is not None
-        if finished:
-            reader.join(timeout=5)
-        with lock:
-            chunk, buf[:] = "".join(buf), []
-        try:
-            said = hub.post(f"/runner/{x['id']}/log", {"text": chunk[-190_000:]})
-        except BouncingMoonError as e:
-            said = {}
-            log(f"[runner] couldn't send the log: {e}")
-        if chunk:
-            log(chunk.rstrip("\n"))
-        if finished:
-            break
-        if stopping is None and said.get("stop"):
-            stopping = "Stopped by a person in the lab."
-            stop_it()
-        elif stopping is None and time.monotonic() > deadline:
-            stopping = f"Stopped: time limit ({x['minutes']} min)."
-            stop_it()
-        time.sleep(flush_every)
-    code = proc.returncode
+    def watch(argv, kill):
+        """Run one phase, sending its output, heartbeat and all, until it ends, is stopped, or runs out of time."""
+        nonlocal stopping
+        proc = subprocess.Popen(argv, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                errors="replace", start_new_session=True)
+        buf, lock = [], threading.Lock()
+
+        def read():
+            for line in proc.stdout:
+                with lock:
+                    buf.append(line)
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+
+        def stop_it():
+            if kill:
+                subprocess.run(kill, capture_output=True, timeout=60)
+            try:
+                os.killpg(proc.pid, 9)
+            except (ProcessLookupError, PermissionError, AttributeError):
+                proc.kill()
+        while True:
+            finished = proc.poll() is not None
+            if finished:
+                reader.join(timeout=5)
+            with lock:
+                chunk, buf[:] = "".join(buf), []
+            try:
+                said = hub.post(f"/runner/{x['id']}/log", {"text": chunk[-190_000:]})
+            except BouncingMoonError as e:
+                said = {}
+                log(f"[runner] couldn't send the log: {e}")
+            if chunk:
+                log(chunk.rstrip("\n"))
+            if finished:
+                return proc.returncode
+            if stopping is None and said.get("stop"):
+                stopping = "Stopped by a person in the lab."
+                stop_it()
+            elif stopping is None and time.monotonic() > deadline:
+                stopping = f"Stopped: time limit ({x['minutes']} min)."
+                stop_it()
+            time.sleep(flush_every)
+
+    code = None
+    if first:                                     # packages in while it's online; the run itself then has no network
+        hub.post(f"/runner/{x['id']}/log", {"text": "[relay runner] installing packages, then running with no internet\n"})
+        code = watch(*first)
+        if code != 0 and not stopping:
+            error = f"Installing packages failed (exit {code}). The run didn't start."
+    if not error and not stopping:
+        code = watch(argv, kill)
     if stopping:
         error = stopping
     outputs = []
@@ -1289,6 +1337,7 @@ def run_experiment_here(hub: Hub, x: dict, base: str, container: bool, cpus=None
     out = hub.post(f"/runner/{x['id']}/finish", body)
     log(f"[runner] {x['id']}: {out.get('status')} (exit {code})")
     shutil.rmtree(work, ignore_errors=True)
+    shutil.rmtree(pkgs_dir, ignore_errors=True)
     return out
 
 
@@ -1352,7 +1401,7 @@ def run_runner(hub: Hub, container=True, once=False, poll=5.0, work=None, cpus=N
                 pass                                       # an older hub: it just won't show the details
             told = time.time()
         try:
-            x = hub.post("/runner/claim").get("experiment")
+            x = hub.post("/runner/claim", {"docker": bool(container), "release": HELPER_RELEASE}).get("experiment")
         except BouncingMoonError as e:
             log(f"[runner] couldn't reach BouncingMoon: {e}")
             x = None

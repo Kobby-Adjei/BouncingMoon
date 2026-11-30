@@ -22,6 +22,7 @@ mind tells the head the moment it survives.
 from __future__ import annotations
 
 import json
+import math
 import re
 import statistics
 import uuid
@@ -98,6 +99,8 @@ def parse_metrics(text: str) -> list:
         try:
             value = float(kv.get("value", ""))
         except ValueError:
+            continue
+        if not math.isfinite(value):              # nan and inf aren't measurements, and can't be compared or sent
             continue
         if kv.get("name"):
             out.append({"name": kv["name"][:80], "value": value, "seed": (kv.get("seed") or None), "arm": (kv.get("arm") or None)})

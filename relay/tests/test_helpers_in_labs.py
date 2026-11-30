@@ -67,4 +67,4 @@ def test_the_helper_may_do_lab_work_but_nothing_else():
     tools = set(cli.HELPER_TOOLS)
     assert {"start_task", "finish_task", "give_task", "next_step", "search_papers", "fetch_url", "propose_hypothesis"} <= tools
     assert not tools & {"ask", "save_contact", "call_api", "saved_keys", "request_upload", "stop_experiment"}
-    assert "finish_task with your result and claims" in cli.HELPER_PROMPT and cli.HELPER_RELEASE == 5
+    assert "finish_task with your result and claims" in cli.HELPER_PROMPT and cli.HELPER_RELEASE >= 5

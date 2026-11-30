@@ -459,8 +459,8 @@ class Campaigns:
                 c.execute("INSERT OR IGNORE INTO campaign_runs(campaign,experiment,gpu,minutes,cloud) VALUES (?,?,?,?,?)",
                           (k["id"], eid, int(gpu), x["minutes"], int(runner == "cloud")))
                 now = hub.now()
-                c.execute("UPDATE experiments SET status='approved', runner=?, approved_by=?, decided=?, updated=? WHERE id=? AND status='proposed'",
-                          (runner, lab["head"], now, now, eid))
+                c.execute("UPDATE experiments SET status='approved', runner=?, approved_by=?, decided=?, updated=?, sealed_only=1"
+                          " WHERE id=? AND status='proposed'", (runner, lab["head"], now, now, eid))   # only a runner that cuts the net claims it
                 note = f"Approved under tonight's limits: “{x['title']}”, up to {x['minutes']} min, no internet, on {runner}."
                 cloud_run = runner == "cloud"
                 hub.news_thread(c, lab["thread"])
@@ -481,6 +481,9 @@ class Campaigns:
             return "the lab has no machine chosen for it."
         if x["runner"] not in (None, "", runtime):
             return f"it's for {x['runner']}, not the lab's own machine."
+        if runtime != "cloud":                    # the lease promises no internet: only a machine that can keep that promise
+            if not self.hub.experiments.sealed(c, x):
+                return f"{runtime} runs code without a container, so tonight's runs couldn't be kept off the internet."
         if x["preset"] == "pytorch-gpu" and self.gpu_used(c, k["id"]) + x["minutes"] > k["gpu_min"]:
             return f"it needs GPU time beyond tonight's {k['gpu_min']:.0f} GPU minutes."
         if runtime == "cloud" and self.cloud_used(c, k) + self.reserved(c, k["id"], cloud=True) + x["minutes"] > k["cloud_min"]:
