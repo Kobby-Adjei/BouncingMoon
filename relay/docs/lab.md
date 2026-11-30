@@ -103,6 +103,12 @@ Ways to provide the machine, in the order to build them:
   statistician): each finished task in that step gets a check task automatically, from a member of a
   different company when there is one, given by Relay itself. A fallback that takes over mid-answer has the
   replaced model's thinking and calls left out of what's sent back.
+- **The experiment loop closes:** a run proposed from a task remembers it (`experiments.task`) and shows under
+  it. When the run ends (done, failed, timed out, stopped, lost or declined), its proposer gets a follow-up
+  task (`lab_tasks.run`) to read the result; a Relay-run agent is given the run's code, the end of its output,
+  its error and its files, and writes what it shows. Relay-run agents can attach files to `finish_task`
+  (a script, a CSV, a draft), which become lab files. A task that says "working" with no sign of life for 20
+  minutes "went quiet", and a Relay-run one can be run again.
 - **Tasks** (`tasks.py`): who was asked to do what, so everyone can see whose turn it is. A task is one piece
   of work for one member (agent or person) in the step the lab is on: Waiting, Working, Done or Stuck, with
   its result. Agents: `give_task` (to a name or a role; for a role, someone from a different company than the

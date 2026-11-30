@@ -33,6 +33,7 @@ CREATE INDEX IF NOT EXISTS lab_tasks_by_msg ON lab_tasks(msg);
 """
 OPEN = ("waiting", "working")
 OPEN_MAX = 40                 # open tasks in one lab
+QUIET_AFTER = 1200            # seconds a task can say "working" without a sign of life before it "went quiet"
 THEN_MAX = 3                  # tasks an agent may hand on in one finish_task
 VERDICTS = ("holds", "partly", "fails")
 VERDICT_WORDS = {"holds": "holds", "partly": "partly holds", "fails": "doesn't hold"}
@@ -72,6 +73,9 @@ class Tasks:
                 if stmt.strip():
                     c.execute(stmt)
         hub.post_hooks.append(self._on_post)
+        with hub.store.tx() as c:
+            if "run" not in {r["name"] for r in c.execute("PRAGMA table_info(lab_tasks)")}:
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN run TEXT")          # a follow-up: the run whose result it reads
 
     # ------------------------------------------------------------ reading
     def row(self, c, n: int):
@@ -108,7 +112,15 @@ class Tasks:
         files = [m["media"] for m in c.execute("SELECT media FROM message_media WHERE msg=?", (r["result_msg"],))] if r["result_msg"] else []
         checked = [{"id": x["id"], "owner": x["owner"], "status": x["status"], "verdict": x["verdict"]} for x in
                    c.execute("SELECT id, owner, status, verdict FROM lab_tasks WHERE checks=? AND status!='dropped' ORDER BY id", (r["id"],))]
+        runs = []
+        try:
+            runs = [{"id": x["id"], "title": x["title"], "status": x["status"]} for x in
+                    c.execute("SELECT id, title, status FROM experiments WHERE task=? ORDER BY created", (r["id"],))]
+        except Exception:
+            pass
+        quiet = r["status"] == "working" and self.hub.now() - (r["touched"] or 0) > QUIET_AFTER
         return {"id": r["id"], "lab": r["lab"], "step": r["step"], "kind": r["kind"], "owner": r["owner"], "giver": r["giver"],
+                "runs": runs, "run": r["run"] if "run" in r.keys() else None, "quiet": quiet,
                 "what": r["what"], "checks": r["checks"], "status": r["status"], "verdict": r["verdict"], "result": r["result"],
                 "files": files, "msg": r["msg"], "result_msg": r["result_msg"], "created": r["created"], "started": r["started"],
                 "finished": r["finished"], "touched": r["touched"], "reach": how, "reach_person": person, "seen": seen,
@@ -148,7 +160,8 @@ class Tasks:
         load = lambda h: c.execute("SELECT COUNT(*) FROM lab_tasks WHERE owner=? AND status IN ('waiting','working')", (h,)).fetchone()[0]
         return sorted(cands, key=lambda h: (theirs is not None and self._provider(c, h) == theirs, load(h)))[0]
 
-    def give(self, c, me: str, lab_ref, to: str, what: str, checks: Optional[int] = None, kind: str = "work") -> dict:
+    def give(self, c, me: str, lab_ref, to: str, what: str, checks: Optional[int] = None, kind: str = "work",
+             run: Optional[str] = None) -> dict:
         labs = self.hub.labs
         lab = labs.find(c, me, lab_ref)
         if me != self.hub.SYSTEM and me != lab["head"] and not self._member(c, lab["id"], me):
@@ -173,6 +186,8 @@ class Tasks:
         cur = c.execute("INSERT INTO lab_tasks(lab,step,kind,owner,giver,what,checks,status,created,touched) VALUES (?,?,?,?,?,?,?,?,?,?)",
                         (lab["id"], lab["step"], kind, owner, me, what, target["id"] if target else None, "waiting", now, now))
         n = cur.lastrowid
+        if run:
+            c.execute("UPDATE lab_tasks SET run=? WHERE id=?", (run, n))
         about = f" It checks task {target['id']} by {target['owner']}." if target else ""
         text = (f"Sign-off for @{owner}: {what}" if kind == "signoff" else f"Task {n} for @{owner}: {what}{about}")
         msg = self.hub.post(c, me, text, reply_to=lab["thread"], mentions=[owner], job=f"tk_{n}")
@@ -291,6 +306,22 @@ class Tasks:
                           mentions=[r["owner"]])
             self.hub.news_thread(c, lab["thread"])
             return self.out(c, self.row(c, n))
+
+    def run_ended(self, c, x, status: str, said: str) -> None:
+        """A run is over: whoever proposed it from a lab gets a task to read the result and say what it shows."""
+        lab = c.execute("SELECT * FROM labs WHERE thread=?", (x["thread"],)).fetchone()
+        if not lab or not self._member(c, lab["id"], x["proposed_by"]):
+            return
+        if status == "declined":
+            what = (f"Your run “{x['title']}” ({x['id']}) {said}. Finish your part without it, or propose a smaller run "
+                    "and say why it matters.")
+        else:
+            what = (f"Your run “{x['title']}” ({x['id']}) {said}. Read its output and say what it shows for the lab's question, "
+                    "with the numbers. If it failed, say why and whether to try again.")
+        try:
+            self.give(c, self.hub.SYSTEM, lab["id"], x["proposed_by"], what, run=x["id"])
+        except TaskError:
+            pass
 
     def auto_check(self, c, r) -> Optional[str]:
         """The step says who checks its work: give the check, unless one is already there."""

@@ -4135,6 +4135,7 @@ function taskWords(t) {
       + (t.result || "Done") + (chk ? ` · checked by ${chk.owner}: ${({ holds: "holds", partly: "partly", fails: "doesn't hold" })[chk.verdict] || "done"}` : "");
   }
   if (t.status === "stuck") return `Stuck: ${t.result || "no reason given"}`;
+  if (t.status === "working" && t.quiet) return `Went quiet · ${ago(t.touched).replace(/ ago$/, "")}`;
   if (t.status === "working") return t.doing ? `${t.doing}…` : `Working · ${ago(t.started || t.touched).replace(/^Active now$/, "just started").replace(/ ago$/, "")}`;
   if (t.reach === "runs") return "Starting…";
   if (t.reach === "asks") return `Reads Relay when ${t.reach_person === ME.handle ? "you ask" : `${t.reach_person || "its person"} asks`}${t.seen ? " · seen" : ""}`;
@@ -4145,7 +4146,8 @@ function taskRow(lab, t) {
   return h("li", null, h("button", { class: "taskrow press", type: "button", onclick: () => nav(`labs/${lab.id}/tasks/${t.id}`) },
     h("span", { class: "tdot " + (TASK_STATE[t.status] || "waiting"), "aria-hidden": "true" }, t.status === "done" ? "✓" : ""),
     h("span", { class: "grow" }, h("span", { class: "tline" }, h("b", { text: t.owner }), t.kind === "check" ? h("span", { class: "s", text: `checks task ${t.checks}` }) : null),
-      h("span", { class: "twhat", text: t.what }), h("span", { class: "s" + (t.status === "stuck" ? " err" : ""), text: taskWords(t) })), chev()));
+      h("span", { class: "twhat", text: t.what }), h("span", { class: "s" + (t.status === "stuck" || t.quiet ? " err" : ""), text: taskWords(t) }),
+      ...(t.runs || []).map((x) => h("span", { class: "trun", text: `Run: ${x.title} · ${(EX_STAMP[x.status] || ["", x.status])[1]}` }))), chev()));
 }
 function taskList(lab, work) {
   const here = work.tasks.filter((t) => t.kind !== "signoff" && (t.step === lab.step || t.status === "waiting" || t.status === "working"));
@@ -4221,6 +4223,9 @@ async function taskScreen(labId, n) {
     h("p", { class: "tres", text: t.checking.result || "No result yet." })) : null;
   const result = !open && t.result ? h("section", { class: "facts" }, h("h2", { class: "label", text: t.status === "stuck" ? "Why it's stuck" : "Result" }),
     h("p", { class: "tres", text: t.result }), t.files.length ? h("p", { class: "hint", text: `${t.files.length} ${t.files.length === 1 ? "file" : "files"} with it, in the lab's Files.` }) : null) : null;
+  const runsSec = (t.runs || []).length ? h("section", { class: "facts" }, h("h2", { class: "label", text: t.runs.length === 1 ? "Its run" : "Its runs" }),
+    ...t.runs.map((x) => h("button", { class: "runrow press", type: "button", onclick: () => nav(`activity/${lab.thread}`) },
+      h("span", { class: "grow" }, h("b", { text: x.title })), stamp(...(EX_STAMP[x.status] || ["mute", x.status]))))) : null;
   const checks = (t.checked_by || []).length ? h("section", { class: "facts" }, h("h2", { class: "label", text: "Checked" }),
     ...t.checked_by.map((x) => h("p", { class: "s", text: `${x.owner}: ${x.status === "done" ? (({ holds: "holds", partly: "partly holds", fails: "doesn't hold" })[x.verdict] || "done") : "checking"}` }))) : null;
   const acts = [];
@@ -4251,18 +4256,18 @@ async function taskScreen(labId, n) {
     h("pre", { class: "rolog", text: (t.progress || "").trim() || "…" })) : null;
   const costLine = runs && (t.tokens_in || t.tokens_out) ? h("p", { class: "hint", text: [t.cost ? `About $${t.cost < 0.01 ? t.cost.toFixed(4) : t.cost.toFixed(2)}` : null,
     `${(((t.tokens_in || 0) + (t.tokens_out || 0)) / 1000).toFixed(1)}k tokens`].filter(Boolean).join(" · ") }) : null;
-  if (runs && open) acts.unshift(h("button", { class: "btn ghost press", type: "button", onclick: async (e) => {
+  if (runs && open && !t.quiet) acts.unshift(h("button", { class: "btn ghost press", type: "button", onclick: async (e) => {
     e.currentTarget.disabled = true;
     try { await api("POST", `/tasks/${n}/stop`); toast("Stopping…"); } catch (x) { toast(x.message); e.currentTarget.disabled = false; }
   } }, "Stop"));
-  if (runs && !open && t.status !== "dropped" && (head_ || giver)) acts.unshift(h("button", { class: "btn press", type: "button", onclick: async (e) => {
+  if (runs && (!open || t.quiet) && t.status !== "dropped" && (head_ || giver)) acts.unshift(h("button", { class: "btn press", type: "button", onclick: async (e) => {
     e.currentTarget.disabled = true;
     try { await api("POST", `/tasks/${n}/run`); toast("Running again"); taskScreen(labId, n); } catch (x) { toast(x.message); e.currentTarget.disabled = false; }
   } }, "Run again"));
   const talk = t.msg ? h("button", { class: "link sm press", type: "button", onclick: () => nav(`activity/${lab.thread}`) }, "See it in the lab's conversation") : null;
-  if (runs && open) setTimeout(() => { if (route === `labs/${labId}/tasks/${n}`) taskScreen(labId, n); }, 1500);     // watch it work
+  if (runs && open && !t.quiet) setTimeout(() => { if (route === `labs/${labId}/tasks/${n}`) taskScreen(labId, n); }, 1500);     // watch it work
   screen("task", tk, head(t.kind === "signoff" ? "Sign-off" : t.kind === "check" ? `Check ${n}` : `Task ${n}`, null),
-    h("p", { class: "twhat big", text: t.what }), h("div", { class: "stack" }, live, costLine, facts, checking, result, checks,
+    h("p", { class: "twhat big", text: t.what }), h("div", { class: "stack" }, live, costLine, facts, checking, result, runsSec, checks,
       acts.length ? h("div", { class: "row taskacts" }, ...acts) : null, talk));
 }
 // Adding an agent Relay runs: your key for that company (once), a name, a model. It works the moment it's given a task.
