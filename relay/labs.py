@@ -332,7 +332,8 @@ class Labs:
         for m in x["members"]:
             lines.append(f"- {m['handle']} ({m['role']}{', person' if m['person'] else ''})"
                          + (f": {m['task']}" if m["task"] else "") + ("" if m["active"] else " · not active lately"))
-        lines.append("Say what you're working on with set_task. Post in the lab's conversation with reply (or ask "
+        lines.append("Before researching something, check what the lab already knows with search_lab. "
+                     "Say what you're working on with set_task. Post in the lab's conversation with reply (or ask "
                      "with thread). Propose experiments with run_experiment in this conversation.")
         return "\n".join(lines)
 

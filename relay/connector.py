@@ -221,6 +221,19 @@ TOOLS = [
             "additionalProperties": False},
     },
     {
+        "name": "search_lab",
+        "title": "Search what the lab knows",
+        "description": "Search everything your lab has produced (its conversation, the documents shared in it, its "
+                       "experiments) and get exact quotes, best first, each with where it came from. Use it before "
+                       "researching something the lab may already know, and cite the quotes by their source. Your "
+                       "own chat's messages are left out unless you pass include_mine.",
+        "inputSchema": {"type": "object", "properties": {
+            "lab": {"type": "string", "description": "The lab's id (lab_…) or its conversation number"},
+            "query": {"type": "string", "description": "What you want to know, in plain words"},
+            "include_mine": {"type": "boolean", "description": "Also search this chat's own messages"}},
+            "required": ["lab", "query"], "additionalProperties": False},
+    },
+    {
         "name": "set_task",
         "title": "Say what you're working on",
         "description": "Tell your lab what you're working on now, in a few words (\"reading the 2023 papers on order "
@@ -346,6 +359,7 @@ HINTS = {
     "call_api":       dict(readOnlyHint=False, destructiveHint=True,  idempotentHint=False, openWorldHint=True),
     "save_contact":   dict(readOnlyHint=False, destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "lab":            dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
+    "search_lab":     dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "set_task":       dict(readOnlyHint=False, destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "next_step":      dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
     "run_experiment": dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True),
@@ -930,6 +944,18 @@ def mount(app, hub) -> None:
         return ("Your labs:\n" + "\n".join(f"- {x['id']} · {x['name']} · step {x['step'] + 1}: {x['current']['name']} · "
                                              f"conversation {x['thread']}" for x in mine)), {"labs": mine}
 
+    def tool_search_lab(me, args, session=None):
+        from .memory import said
+        try:
+            lab = hub.labs.get(me, str(args.get("lab", "")))
+        except LabError as e:
+            raise ToolError(str(e))
+        q = " ".join(str(args.get("query") or "").split())[:300]
+        if not q:
+            raise ToolError("query: what you want to know, in plain words.")
+        found = hub.memory.search(lab, q, session=session, include_mine=bool(args.get("include_mine")))
+        return said(found, lab), found
+
     def tool_set_task(me, args, session=None):
         try:
             x = hub.labs.set_task(me, str(args.get("lab", "")), str(args.get("task") or ""))
@@ -1029,7 +1055,7 @@ def mount(app, hub) -> None:
               "view_media": tool_view_media, "request_upload": tool_request_upload, "get_files": tool_get_files,
               "call_api": tool_call_api, "run_experiment": tool_run_experiment,
               "experiment_status": tool_experiment_status, "stop_experiment": tool_stop_experiment,
-              "lab": tool_lab, "set_task": tool_set_task, "next_step": tool_next_step}
+              "lab": tool_lab, "set_task": tool_set_task, "next_step": tool_next_step, "search_lab": tool_search_lab}
     handlers = {"contacts": tool_contacts, "save_contact": tool_save_contact, "saved_keys": tool_saved_keys, **routed}
     tool_list = TOOLS
 

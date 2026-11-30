@@ -2944,6 +2944,17 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                          person_of=person_of, news_thread=news_thread))
     app.state.labs = labs
     labs_mod.mount(app, SimpleNamespace(auth=auth), labs)
+    from . import memory as memory_mod
+    memory = memory_mod.Memory(SimpleNamespace(store=store, now=_now, media=media_svc, SYSTEM=SYSTEM))
+    app.state.memory = memory
+
+    @app.get("/labs/{lab_id}/search")
+    def search_lab(lab_id: str, q: str = Query(..., min_length=1, max_length=300), me: dict = Depends(auth)):
+        try:
+            lab = labs.get(me["handle"], lab_id)
+        except labs_mod.LabError as e:
+            raise HTTPException(400, str(e)) from None
+        return memory.search(lab, q)
 
     # ---------------------------------------------------------------- contacts + connector
     from . import connector
@@ -2952,7 +2963,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         take=take, seen_by=seen_by, check_session=check_session, files_ok=files_ok, FILES_OFF=FILES_OFF, CONVERSATION=CONVERSATION, media=media_svc, origin=origin, here=own_origin, no_session=no_session, start_session=start_session,
         mark_read=mark_read, msg_out=msg_out, with_context=with_context, now=_now, loads=_loads, handle_re=HANDLE_RE,
         session_state=session_state,
-        vault=vault, experiments=experiments, labs=labs))
+        vault=vault, experiments=experiments, labs=labs, memory=memory))
     from . import people
     sb_url = supabase_url or os.environ.get("SUPABASE_URL")
     sb_key = supabase_key or os.environ.get("SUPABASE_PUBLISHABLE_KEY")
