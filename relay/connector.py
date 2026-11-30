@@ -1203,12 +1203,14 @@ def mount(app, hub) -> None:
         from . import literature
         t = task_for_evidence(me, args)
         asked = str(args.get("url") or "").strip()[:2000]
+        prov = getattr(hub, "provenance", None)
         try:
-            final, title, text = literature.fetch_text(asked)
+            if prov:                                  # kept as evidence in the task's lab, with a PDF's own file
+                ev, final, title, text = prov.open_source(t["lab"] if t else None, t["id"] if t else None, me, asked)
+            else:
+                (final, title, text), ev = literature.fetch_text(asked), None
         except literature.FetchError as e:
             raise ToolError(str(e))
-        prov = getattr(hub, "provenance", None)
-        ev = prov.keep(t["lab"], t["id"], me, "page", final, text, title=title, url=asked) if t and prov and text.strip() else None
         return ((f"Evidence {ev} (cite it in claims with an exact quote).\n" if ev else "") +
                 literature.page_part(final, title, text, int(args.get("at") or 0))), {"url": final, "evidence": ev}
 

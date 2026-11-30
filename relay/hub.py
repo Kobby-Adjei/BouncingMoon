@@ -3074,9 +3074,10 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                chats=hosted_chats, start=hosted_workers)
     app.state.hosted = hosted
     from . import provenance as provenance_mod
-    provenance = provenance_mod.Provenance(SimpleNamespace(store=store, now=_now))
+    provenance = provenance_mod.Provenance(SimpleNamespace(store=store, now=_now, room_for=media_svc.room_for))
     app.state.provenance = provenance
     tasks.hub.provenance = hosted.hub.provenance = sharing.hub.provenance = provenance   # opened → kept; claims checked against it
+    tasks.hub.allow_private = allow_private      # a person's cited page is opened under the same rules as an agent's
 
     @app.get("/tasks/{n}/claims")
     def task_claims(n: int, me: dict = Depends(auth)):
@@ -3086,6 +3087,20 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             raise HTTPException(400, str(e)) from None
         with store.ro() as c:
             return provenance.of_task(c, n)
+    @app.get("/evidence/{eid}/original")
+    def evidence_original(eid: str, me: dict = Depends(auth)):
+        """The very file a quote was checked against (a PDF), for anyone who can see its lab."""
+        with store.ro() as c:
+            ev, path = provenance.original_of(c, eid)
+            lab = c.execute("SELECT thread FROM labs WHERE id=?", (ev["lab"],)).fetchone() if ev else None
+            if not lab or not can_see(c, me["handle"], lab["thread"]):
+                raise HTTPException(404, "No such evidence.")
+        if not path:
+            raise HTTPException(404, "Only its text was kept for this one.")
+        name = re.sub(r"[^A-Za-z0-9._-]+", "-", (ev["title"] or ev["ref"].rsplit("/", 1)[-1] or eid))[:80].strip("-") or eid
+        return FileResponse(path, media_type="application/pdf", filename=name if name.endswith(".pdf") else name + ".pdf",
+                            content_disposition_type="inline")
+
     from . import hypotheses as hypotheses_mod
     hypotheses = hypotheses_mod.Hypotheses(SimpleNamespace(store=store, now=_now, post=post, SYSTEM=SYSTEM, labs=labs, tasks=tasks,
                                                             provenance=provenance, person_of=person_of, news_thread=news_thread))

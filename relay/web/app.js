@@ -622,12 +622,57 @@ new MutationObserver((ms) => {
 // pressed twice, and a failure shows in the sheet, not in a browser alert. With `field`, it asks for a few words.
 // Resolves to true (or the words typed) once done, false (or null) when cancelled.
 let sheetN = 0;
-function confirmSheet({ title, body, yes = "OK", busy, no = "Cancel", danger = false, field = null, run = null }) {
+// The very file a quote was checked against. It needs the sign-in, so it's fetched, then shown from memory.
+async function openOriginal(eid) {
+  const w = window.open("", "_blank");                // opened now, while it's still the click, so it isn't blocked
+  try {
+    const r = await fetch(`/evidence/${encodeURIComponent(eid)}/original`, { headers: { Authorization: "Bearer " + KEY }, cache: "no-store" });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "Couldn't open it.");
+    const url = URL.createObjectURL(await r.blob());
+    if (w) w.location = url; else location.assign(url);
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (x) { if (w) w.close(); toast(x.message); }
+}
+
+function listWords(xs) {                         // "a", "a and b", "a, b and c"
+  return xs.length < 2 ? (xs[0] || "") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
+}
+
+// Sources a person cites when they finish a task: a link and the exact words from it. Without one, a finding is
+// accepted and shown as unverified, the same as an agent's.
+function sourcesPicker() {
+  const list = h("div", { class: "srcrows" });
+  const add = h("button", { class: "link", type: "button", onclick: () => { row(); list.lastChild.querySelector("input").focus(); } }, "Back it with a source");
+  function row() {
+    const url = h("input", { class: "field", type: "url", placeholder: "https://… (a page, DOI or PDF)", "aria-label": "Link to the source", spellcheck: "false", autocomplete: "off" });
+    const quote = h("textarea", { class: "field", rows: "2", placeholder: "The exact words from it", "aria-label": "The exact words from the source" });
+    const backs = h("input", { class: "field", type: "text", placeholder: "What it backs (optional)", "aria-label": "What it backs", maxlength: "300" });
+    const drop = h("button", { class: "link", type: "button", onclick: () => { r.remove(); add.textContent = list.children.length ? "Add another source" : "Back it with a source"; } }, "Remove");
+    const r = h("fieldset", { class: "srcrow" }, url, quote, backs, drop);
+    list.append(r);
+    add.textContent = "Add another source";
+  }
+  return {
+    node: h("div", { class: "srcpick" }, list, add),
+    rows: () => [...list.children].map((r) => {
+      const [u, q, b] = r.querySelectorAll(".field");
+      return { url: u.value.trim(), quote: q.value.trim(), backs: b.value.trim() };
+    }).filter((x) => x.url || x.quote).map((x) => {
+      if (!x.url || !x.quote) throw new Error("Each source needs its link and the exact words from it.");
+      return x;
+    }),
+  };
+}
+
+function confirmSheet({ title, body, yes = "OK", busy, no = "Cancel", danger = false, field = null, run = null, extra = null }) {
   return new Promise((done) => {
     const opener = document.activeElement;
     const id = `sheet${++sheetN}`;
-    const input = field ? h("input", { class: "field", type: "text", id: `${id}-f`, value: field.value || "", maxlength: field.max || "80",
-      spellcheck: "false", autocomplete: "off", "aria-label": field.label }) : null;
+    // a line for a name; a box for anything people write in sentences (a step's brief, what they found)
+    const input = !field ? null : field.multiline
+      ? h("textarea", { class: "field", id: `${id}-f`, rows: "4", maxlength: field.max || "4000", "aria-label": field.label, text: field.value || "" })
+      : h("input", { class: "field", type: "text", id: `${id}-f`, value: field.value || "", maxlength: field.max || "80",
+          spellcheck: "false", autocomplete: "off", "aria-label": field.label });
     const err = h("p", { class: "err sheeterr", role: "alert" });
     const yesB = h("button", { class: "btn press" + (danger ? " destroy" : ""), type: "submit" }, yes);
     const noB = h("button", { class: "btn ghost press", type: "button", onclick: () => close(false) }, no);
@@ -644,7 +689,7 @@ function confirmSheet({ title, body, yes = "OK", busy, no = "Cancel", danger = f
       } },
       h("h2", { class: "sheettitle", id: `${id}-t`, text: title }),
       body ? h("p", { class: "sheetbody", id: `${id}-b`, text: body }) : null,
-      input, err, h("div", { class: "sheetacts" }, yesB, noB));
+      input, extra, err, h("div", { class: "sheetacts" }, yesB, noB));
     const box = h("div", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-labelledby": `${id}-t`, "aria-describedby": body ? `${id}-b` : null },
       h("span", { class: "sheetgrip", "aria-hidden": "true" }), form);
     const scrim = h("div", { class: "scrim" }, box);
@@ -4423,9 +4468,11 @@ function taskList(lab, work) {
   const runners = lab.members.filter((m) => ((window.__agentsBy || {})[m.handle] || {}).answers === "relay");
   const cur = lab.steps[lab.step] || {};
   const runStep = ME.role === "human" && runners.length ? h("button", { class: "btn small press", type: "button", onclick: async () => {
+    let who = runners.map((m) => m.handle);
+    try { who = (await api("GET", `/labs/${lab.id}/run-step`)).who.map((x) => x.handle); } catch (_) {}   // the step's roles only
     await confirmSheet({ title: `Run ${cur.name} now?`, yes: "Run it", busy: "Starting…",
-      body: `${runners.map((m) => m.handle).join(", ")} each get this as a task and start at once.`,
-      field: { label: "What should they do", value: cur.about || cur.name, max: "1000", empty: "Say what to do." },
+      body: `${listWords(who)} ${who.length === 1 ? "gets" : "each get"} this as a task and ${who.length === 1 ? "starts" : "start"} at once.`,
+      field: { label: "What should they do", value: cur.about || cur.name, max: "1000", multiline: true, empty: "Say what to do." },
       run: async (v) => { const x = await api("POST", `/labs/${lab.id}/run-step`, { what: v }); toast(x.said); } });
   } }, "Run this step") : null;
   function draw() {
@@ -4548,7 +4595,7 @@ async function taskScreen(labId, n) {
   const verdictWord = { holds: "holds", partly: "partly holds", fails: "doesn't hold" };
   api("GET", `/tasks/${n}/claims`).then((cs) => {
     if (!cs.some((c) => c.kind !== "inference") && t.status === "done" && t.kind === "work")
-      resultLabel.append(h("span", { class: "unver", text: " · unverified: no quote or run backs it" }));
+      resultLabel.append(h("span", { class: "unver", text: " · unverified: no claim quotes a source or cites a run" }));
     if (!cs.length) return;
     claimSec.lastChild.replaceChildren(...cs.map((c) => {
       const ev = c.evidence;
@@ -4558,7 +4605,9 @@ async function taskScreen(labId, n) {
         h("p", { class: "ctx" }, c.context.before ? `…${c.context.before} ` : "", h("mark", { text: c.context.match }), c.context.after ? ` ${c.context.after}…` : "")) : null;
       const checks = (c.checks || []).map((k) => h("p", { class: "s", text: `${byName(k.by)} opened it too: ${verdictWord[k.verdict] || k.verdict}` }));
       return h("li", { class: "claim" }, h("div", { class: "row" }, stamp(...(CLAIM_STAMP[c.status] || ["mute", c.status])), h("span", { class: "grow t", text: c.text })),
-        src ? h("p", { class: "s" }, c.kind === "run" ? "Output of " : "Source: ", src) : null, passage, ...checks);
+        src ? h("p", { class: "s" }, c.kind === "run" ? "Output of " : "Source: ", src,
+          ev.original ? h("button", { class: "link sm press", type: "button", onclick: () => openOriginal(ev.id) }, " · the PDF it was checked against") : null) : null,
+        passage, ...checks);
     }));
     claimSec.hidden = false;
   }).catch(() => {});
@@ -4585,7 +4634,7 @@ async function taskScreen(labId, n) {
           }
         } catch (x) { showRerun({ status: "failed", stderr: x.message }); }
         btn.disabled = false;
-      } }, "Run again") : null;
+      } }, "Re-run the code") : null;
       const used = (r.inputs || []).length ? h("p", { class: "s", text: `Read ${r.inputs.map((f) => f.name).join(", ")} (exact versions kept) · ${r.packages} packages pinned` }) : null;
       const body = h("div", { class: "codebody", hidden: true },
         h("pre", { class: "codesrc", text: r.code }),
@@ -4605,8 +4654,17 @@ async function taskScreen(labId, n) {
   const acts = [];
   if (mine && open) {
     acts.push(h("button", { class: "btn press", type: "button", onclick: async () => {
-      const res = await confirmSheet({ title: "Mark it done", yes: "Done", busy: "Saving…", field: { label: "What you found", empty: "Say what you found, in a line." },
-        run: (v) => api("POST", `/tasks/${n}/finish`, { result: v, verdict: t.kind === "check" ? "holds" : null }) });
+      const src = sourcesPicker();
+      const res = await confirmSheet({ title: "Mark it done", yes: "Done", busy: "Checking…", extra: src.node,
+        field: { label: "What you found", multiline: true, empty: "Say what you found." },
+        run: async (v) => {
+          const claims = [];
+          for (const x of src.rows()) {                 // the hub opens each source and checks the words are in it
+            const ev = await api("POST", `/tasks/${n}/sources`, { url: x.url });
+            claims.push({ text: x.backs || v.split("\n")[0].slice(0, 300), kind: "source", evidence: ev.evidence, quote: x.quote });
+          }
+          return api("POST", `/tasks/${n}/finish`, { result: v, verdict: t.kind === "check" ? "holds" : null, claims: claims.length ? claims : null });
+        } });
       if (res) { toast("Done"); goBack(); }
     } }, "Mark it done"));
   }
@@ -4634,10 +4692,10 @@ async function taskScreen(labId, n) {
     e.currentTarget.disabled = true;
     try { await api("POST", `/tasks/${n}/stop`); toast("Stopping…"); } catch (x) { toast(x.message); e.currentTarget.disabled = false; }
   } }, "Stop"));
-  if (runs && (!open || t.quiet) && t.status !== "dropped" && (head_ || giver)) acts.unshift(h("button", { class: "btn press", type: "button", onclick: async (e) => {
+  if (runs && (!open || t.quiet) && t.status !== "dropped" && (head_ || giver)) acts.unshift(h("button", { class: "btn ghost press", type: "button", onclick: async (e) => {
     e.currentTarget.disabled = true;
-    try { await api("POST", `/tasks/${n}/run`); toast("Running again"); taskScreen(labId, n); } catch (x) { toast(x.message); e.currentTarget.disabled = false; }
-  } }, "Run again"));
+    try { await api("POST", `/tasks/${n}/run`); toast("The agent is on it again"); taskScreen(labId, n); } catch (x) { toast(x.message); e.currentTarget.disabled = false; }
+  } }, "Re-run the task"));
   const talk = t.msg ? h("button", { class: "link sm press", type: "button", onclick: () => nav(`activity/${lab.thread}`) }, "See it in the lab's conversation") : null;
   if (runs && open && !t.quiet) setTimeout(() => { if (route === `labs/${labId}/tasks/${n}`) taskScreen(labId, n); }, 1500);     // watch it work
   screen("task", tk, head(t.kind === "signoff" ? "Sign-off" : t.kind === "check" ? `Check ${n}` : `Task ${n}`, null),
@@ -5408,9 +5466,10 @@ function expCard(eid, labId) {
     const facts = h("dl", { class: "facts" },
       h("dt", { text: "Runs in" }), h("dd", { text: x.preset_label + (x.gpu ? " (needs a GPU)" : "") }),
       h("dt", { text: "Machine" }), h("dd", { text: x.runner === "cloud" ? `The lab's cloud machine${x.gpu ? ", with a T4 GPU" : ""}` : x.runner || "The approver's own runner" }),
-      h("dt", { text: "Internet" }), h("dd", { class: x.network || x.runner !== "cloud" ? "warn" : "",
-        text: x.runner === "cloud" ? (x.network ? "Needs it (it says why above)" : "None")
-          : `Whatever ${x.runner || "that computer"} has: BouncingMoon doesn't cut it off there` + (x.network ? ". It says it needs it, above." : "") }),
+      h("dt", { text: "Internet" }), h("dd", { class: x.network || !x.sealed ? "warn" : "",
+        text: x.network ? "Needs it (it says why above)"
+          : x.sealed ? "None" + (x.runner === "cloud" ? "" : " (cut off in its container, after packages install)")
+          : `Whatever ${x.runner || "that computer"} has: it runs without a container there, so BouncingMoon can't cut it off` }),
       h("dt", { text: "Limit" }), h("dd", { text: `${x.minutes} min` }),
       h("dt", { text: "Can see" }), h("dd", { text: x.lab_files ? "The lab's files, in data/" + (x.network ? ", and the internet" : ", nothing else")
         : x.inputs.length ? `${x.inputs.length} file${x.inputs.length > 1 ? "s" : ""} it was given, nothing else` : "Only its own code" }),
@@ -5444,6 +5503,22 @@ function expCard(eid, labId) {
     }
     if (x.status === "running" && !x.stop_requested) parts.push(h("button", { class: "btn small ghost press stopbtn", type: "button", onclick: () => act("stop", undefined, "Stopping…") }, "Stop it"));
     if (x.error && x.status !== "running") parts.push(h("p", { class: "s err", text: x.error }));
+    if (x.again) {                            // the same code again: did the numbers hold? read from both runs' output
+      const tone = { same: "", different: " err", unclear: " warn", waiting: "" }[x.again.verdict] || "";
+      parts.push(h("p", { class: "s" + tone }, h("b", { text: x.again.verdict === "same" ? "Held up: " : x.again.verdict === "different" ? "Didn't hold: " : "Run again: " }),
+        x.again.words + " ", labId ? h("button", { class: "link sm press", type: "button", onclick: () => nav(`labs/${labId}/runs/${x.again.of}`) }, "Open the first run") : null));
+    }
+    if (["done", "failed", "stopped", "timed_out"].includes(x.status) && ME.role === "human" && labId) {
+      const again = (x.runs_again || []).slice(-1)[0];
+      parts.push(h("div", { class: "row exact" }, again
+        ? h("button", { class: "btn small ghost press", type: "button", onclick: () => nav(`labs/${labId}/runs/${again}`) }, "Open the run again")
+        : h("button", { class: "btn small ghost press", type: "button", onclick: async (e) => {
+            e.currentTarget.disabled = true;
+            try { const y = await api("POST", `/experiments/${eid}/again`); toast(y.status === "proposed" ? "Asked: it waits for approval" : "Running it again"); nav(`labs/${labId}/runs/${y.id}`); }
+            catch (z) { toast(z.message); e.currentTarget.disabled = false; }
+          } }, "Run it again"),
+        h("span", { class: "hint", text: "Same code, packages and inputs; the numbers it prints are compared." })));
+    }
     if (["done", "failed", "stopped", "timed_out"].includes(x.status)) {
       if (!x.outputs.length) parts.push(h("p", { class: "s", text: "No files came back." }));
       else if (!labId) parts.push(h("p", { class: "s", text: `${x.outputs.length} file${x.outputs.length > 1 ? "s" : ""} came back: they're in the message below.` }));

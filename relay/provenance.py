@@ -22,6 +22,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import os
 import re
 import unicodedata
 import uuid
@@ -153,24 +154,70 @@ class Provenance:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
-            if "retracted" not in {r["name"] for r in c.execute("PRAGMA table_info(evidence)")}:
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(evidence)")}
+            if "retracted" not in cols:
                 c.execute("ALTER TABLE evidence ADD COLUMN retracted INTEGER NOT NULL DEFAULT 0")
+            if "original" not in cols:                # the sha256 of the file itself (a PDF), kept as a blob
+                c.execute("ALTER TABLE evidence ADD COLUMN original TEXT")
 
     def record(self, c, lab: str, task: Optional[int], by: str, kind: str, ref: str, text: str, title: str = "",
-               url: str = "", abstract_only: bool = False, retracted: bool = False) -> str:
+               url: str = "", abstract_only: bool = False, retracted: bool = False, original: Optional[str] = None) -> str:
         """Keep what an agent saw. The same thing seen again in the same task is the same evidence."""
         text = (text or "")[:TEXT_MAX]
         sha = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
         old = c.execute("SELECT id FROM evidence WHERE lab=? AND task IS ? AND kind=? AND ref=? AND sha256=?",
                         (lab, task, kind, ref, sha)).fetchone()
         if old:
+            if original:
+                c.execute("UPDATE evidence SET original=? WHERE id=? AND original IS NULL", (original, old["id"]))
             return old["id"]
         eid = "ev_" + uuid.uuid4().hex[:10]
-        c.execute("INSERT INTO evidence(id,lab,task,by,kind,ref,title,url,text,sha256,abstract_only,created,retracted)"
-                  " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        c.execute("INSERT INTO evidence(id,lab,task,by,kind,ref,title,url,text,sha256,abstract_only,created,retracted,original)"
+                  " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                   (eid, lab, task, by, kind, ref, (title or "")[:300], (url or "")[:2000], text, sha, 1 if abstract_only else 0,
-                   self.hub.now(), 1 if retracted else 0))
+                   self.hub.now(), 1 if retracted else 0, original))
         return eid
+
+    # ------------------------------------------------------------ opening a source, for agents and people alike
+    def save_original(self, data: bytes) -> Optional[str]:
+        """Keep a file's own bytes, addressed by their hash. None when the hub has no room (the text is still kept)."""
+        store = self.hub.store
+        if not data or not hasattr(store, "blob_path"):
+            return None
+        room = getattr(self.hub, "room_for", None)
+        try:
+            if room:
+                room(len(data))
+        except Exception:
+            return None
+        aid = hashlib.sha256(data).hexdigest()
+        dest = store.blob_path(aid)
+        if not os.path.exists(dest):
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            tmp = dest + ".part"
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, dest)
+        return aid
+
+    def open_source(self, lab: Optional[str], task: Optional[int], by: str, url: str, allow_private: bool = False,
+                    fetch=None) -> tuple:
+        """Open a page or PDF and keep it as evidence (with the PDF itself). (evidence id or None, final, title, text)."""
+        from . import literature
+        asked = (url or "").strip()[:2000]
+        final, title, text, raw = (fetch or literature.fetch_doc)(asked, allow_private=allow_private)
+        if not lab or not (text or "").strip():
+            return None, final, title, text
+        original = self.save_original(raw) if raw else None
+        return self.keep(lab, task, by, "page", final, text, title=title, url=asked, original=original), final, title, text
+
+    def original_of(self, c, eid: str):
+        """(row, path) of a piece of evidence's own file, or (row, None)."""
+        ev = c.execute("SELECT id, lab, ref, title, original FROM evidence WHERE id=?", (eid,)).fetchone()
+        if not ev or not ev["original"]:
+            return ev, None
+        p = self.hub.store.blob_path(ev["original"])
+        return ev, (p if os.path.exists(p) else None)
 
     # ------------------------------------------------------------ retractions, for the whole lab
     def retract(self, c, lab: str, doi: str) -> int:
@@ -321,7 +368,7 @@ class Provenance:
     def of_task(self, c, task: int) -> list:
         out = []
         for cl in c.execute("SELECT * FROM claims WHERE task=? ORDER BY rowid", (task,)):
-            ev = c.execute("SELECT id, kind, ref, title, url, text, abstract_only, created FROM evidence WHERE id=?",
+            ev = c.execute("SELECT id, kind, ref, title, url, text, abstract_only, created, original FROM evidence WHERE id=?",
                            (cl["evidence"],)).fetchone() if cl["evidence"] else None
             ctx = None
             if ev and cl["start"] is not None:
@@ -334,7 +381,8 @@ class Provenance:
             out.append({"id": cl["id"], "text": cl["text"], "kind": cl["kind"], "status": cl["status"],
                         "status_words": STATUS_WORDS.get(cl["status"], cl["status"]), "quote": cl["quote"], "score": cl["score"],
                         "evidence": {"id": ev["id"], "kind": ev["kind"], "ref": ev["ref"], "title": ev["title"], "url": ev["url"],
-                                     "opened": ev["created"], "abstract_only": bool(ev["abstract_only"])} if ev else None,
+                                     "opened": ev["created"], "abstract_only": bool(ev["abstract_only"]),
+                                     "original": bool(ev["original"])} if ev else None,
                         "context": ctx, "checks": checks})
         return out
 

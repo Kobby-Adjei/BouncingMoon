@@ -186,7 +186,7 @@ def connect_app(app: str, url: str, handle: str, token: str) -> str:
 # still cannot put code on anyone's computer. Each release has a number that only goes up, so an old
 # signed version with a known bug cannot be pushed back either. Bump HELPER_RELEASE whenever this
 # file changes, then sign it (`release sign`) and commit cli.sig.json next to it.
-HELPER_RELEASE = 5
+HELPER_RELEASE = 6
 RELEASE_KEYS: tuple = (     # Ed25519 public keys (hex) whose signature a new helper must carry
     "bfe767af03a2b83e89160bccebbea800ae836d55c62dac42e1c571eedc5c9708",   # the owner's release key (Nov 2026)
 )
@@ -1155,11 +1155,15 @@ finally:                                   # the notebook comes back with every 
 """
 
 
-def runner_script(x: dict, python: str = "python") -> str:
-    """The shell steps inside the run: install packages, then run the script or the notebook."""
-    pkgs = list(x["packages"]) + (["nbclient", "nbformat", "ipykernel"] if x["filename"].endswith(".ipynb") else [])
+def runner_packages(x: dict) -> list:
+    return list(x["packages"]) + (["nbclient", "nbformat", "ipykernel"] if x["filename"].endswith(".ipynb") else [])
+
+
+def runner_script(x: dict, python: str = "python", install: bool = True) -> str:
+    """The shell steps inside the run: install packages (unless that was done first, online), then run the script or notebook."""
+    pkgs = runner_packages(x)
     steps = ["set -e", "mkdir -p out"]
-    if pkgs:
+    if pkgs and install:
         steps.append(f"{python} -m pip install --quiet --disable-pip-version-check --no-input " + " ".join(shlex.quote(p) for p in pkgs))
     if x["filename"].endswith(".ipynb"):
         done = "out/" + os.path.splitext(x["filename"])[0] + ".executed.ipynb"
@@ -1169,19 +1173,34 @@ def runner_script(x: dict, python: str = "python") -> str:
     return "\n".join(steps)
 
 
+def runner_install(x: dict, work: str) -> Optional[list]:
+    """For a run kept off the internet: install its packages first, online, into the run's folder (.pkgs). None when
+    there's nothing to install or the run may use the internet anyway."""
+    pkgs = runner_packages(x)
+    if x.get("network") or not pkgs:
+        return None
+    return ["docker", "run", "--rm", "--name", "relay-" + x["id"] + "-pkgs", "-v", f"{os.path.abspath(work)}:/work", "-w", "/work",
+            x["image"], "sh", "-c", "python -m pip install --quiet --disable-pip-version-check --no-input --target /work/.pkgs "
+            + " ".join(shlex.quote(p) for p in pkgs)]
+
+
 def runner_command(x: dict, work: str, container: bool, cpus: Optional[float], memory: Optional[str]) -> tuple:
-    """(argv, how to stop it). In a container: the experiment's folder is the only thing mounted."""
+    """(argv, how to stop it). In a container: the experiment's folder is the only thing mounted, and unless the run
+    said it needs the internet (and its approver saw why), it has no network at all."""
     name = "relay-" + x["id"]
     if container:
+        offline = not x.get("network")
         argv = ["docker", "run", "--rm", "--name", name, "--init", "-v", f"{os.path.abspath(work)}:/work", "-w", "/work",
                 "-e", "PYTHONUNBUFFERED=1", "-e", "MPLBACKEND=Agg", "--pids-limit", "512"]
+        if offline:
+            argv += ["--network", "none", "-e", "PYTHONPATH=/work/.pkgs"]
         if x.get("gpu"):
             argv += ["--gpus", "all"]
         if cpus:
             argv += ["--cpus", str(cpus)]
         if memory:
             argv += ["--memory", memory]
-        argv += [x["image"], "sh", "-c", runner_script(x)]
+        argv += [x["image"], "sh", "-c", runner_script(x, install=not offline)]
         return argv, ["docker", "kill", name]
     venv = os.path.join(work, ".venv")
     _run([sys.executable, "-m", "venv", "--system-site-packages", venv], timeout=300)
@@ -1220,6 +1239,13 @@ def run_experiment_here(hub: Hub, x: dict, base: str, container: bool, cpus=None
                     if e.code != 409 or not wait:
                         raise BouncingMoonError(f"couldn't get {name}: HTTP {e.code}") from None
                     time.sleep(wait)
+        if container:
+            first = runner_install(x, work)
+            if first:                                 # packages in while it's online; the run itself then has no network
+                hub.post(f"/runner/{x['id']}/log", {"text": "[relay runner] installing packages, then running with no internet\n"})
+                r = subprocess.run(first, capture_output=True, text=True, timeout=900)
+                if r.returncode != 0:
+                    raise BouncingMoonError("installing packages failed: " + (r.stderr or r.stdout).strip()[-400:])
         argv, kill = runner_command(x, work, container, cpus, memory)
     except Exception as e:
         hub.post(f"/runner/{x['id']}/log", {"text": f"[relay runner] couldn't set up: {e}\n"})

@@ -161,17 +161,23 @@ def read(url: str, at: int = 0, **kw) -> str:
 
 def fetch_text(url: str, **kw) -> tuple:
     """(final url, title, the whole text) of a page or PDF: what the hub keeps as evidence."""
+    return fetch_doc(url, **kw)[:3]
+
+
+def fetch_doc(url: str, **kw) -> tuple:
+    """(final url, title, the whole text, the PDF's own bytes or None). A PDF's bytes are kept beside its text, so anyone
+    can open the very file a quote was checked against, not only what pdftotext made of it."""
     final, ctype, data = get(url, **kw)
     ctype = ctype.lower()
     if "pdf" in ctype or data[:5] == b"%PDF-":
-        title, text = "", pdf_text(data)
+        return final, "", pdf_text(data), data
     elif "html" in ctype or re.match(rb"\s*<(!doctype|html)", data[:200], re.I):
         title, text = html_text(data.decode("utf-8", "replace"))
     elif ctype.startswith(("text/", "application/json", "application/xml")) or not ctype:
         title, text = "", data.decode("utf-8", "replace")
     else:
         raise FetchError(f"That address is a {ctype.split(';')[0]} file, not a page or a PDF.")
-    return final, title, text
+    return final, title, text, None
 
 
 def page_part(final: str, title: str, text: str, at: int = 0) -> str:

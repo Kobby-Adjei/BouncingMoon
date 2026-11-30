@@ -62,6 +62,10 @@ class FinishIn(BaseModel):
     finding: Optional[str] = None
 
 
+class SourceIn(BaseModel):
+    url: str = Field(min_length=1, max_length=2000)
+
+
 class BackIn(BaseModel):
     note: str = Field(default="", max_length=1000)
 
@@ -548,6 +552,27 @@ class Tasks:
         waiting = sorted({t["owner"] for t in tasks if t["status"] in OPEN and t["owner"] != me["handle"]})
         return {"lab": lab["id"], "step": lab["step"], "tasks": tasks, "needs_you": needs, "waiting_on": waiting}
 
+    def open_source(self, me: str, n: int, url: str) -> dict:
+        """A person backing their own task: the hub opens the page or PDF they cite and keeps it as evidence, exactly as it
+        does for an agent, so their quotes are checked against the same snapshot."""
+        prov = getattr(self.hub, "provenance", None)
+        if not prov:
+            raise TaskError("This hub doesn't keep evidence.")
+        with self.hub.store.ro() as c:
+            r = self.row(c, n)
+            if r["owner"] != me:
+                raise TaskError(f"Task {n} is {r['owner']}'s.")
+            if r["status"] not in ("waiting", "working"):
+                raise TaskError(f"Task {n} is already {r['status']}.")
+        from . import literature
+        try:
+            ev, final, title, text = prov.open_source(r["lab"], n, me, url, allow_private=bool(getattr(self.hub, "allow_private", False)))
+        except literature.FetchError as e:
+            raise TaskError(str(e)) from None
+        if not ev:
+            raise TaskError("That address has no text to quote.")
+        return {"evidence": ev, "url": final, "title": title, "chars": len(text)}
+
     def get(self, me: dict, n: int) -> dict:
         with self.hub.store.ro() as c:
             r = self.row(c, n)
@@ -598,6 +623,10 @@ def mount(app, hub, tasks: Tasks) -> None:
     @app.post("/tasks/{n}/finish")
     def finish(n: int, body: FinishIn, me: dict = Depends(auth)):
         return guard(tasks.finish, who(me)["handle"], n, body.result, [], body.verdict, body.stuck, None, body.claims, body.finding)
+
+    @app.post("/tasks/{n}/sources")
+    def open_source(n: int, body: SourceIn, me: dict = Depends(auth)):
+        return guard(tasks.open_source, who(me)["handle"], n, body.url)
 
     @app.post("/tasks/{n}/back")
     def back(n: int, body: BackIn, me: dict = Depends(auth)):

@@ -176,7 +176,7 @@ def test_the_shared_page_shows_survivors_dead_ends_and_unbacked_write_ups(board)
     token = c.post(f"/labs/{labx['id']}/share", headers=H(kobby)).json()["url"].rsplit("/l/", 1)[1]
     page = c.get(f"/l/{token}").text
     assert "<h2>Hypotheses</h2>" in page and "Dead ends" in page and "Short-first hurts at 7B" in page
-    assert "Unverified: no quote or run backs this write-up." in page
+    assert "Unverified: no claim in it quotes a source or cites a run." in page
     assert c.get(f"/l/{token}.json").json()["hypotheses"][0]["status"] == "falsified"
 
 

@@ -46,6 +46,45 @@ def ended(hub, c, row, status: str, said: str) -> None:
     hook = getattr(hub, "on_run_end", None)
     if hook:
         hook(c, row, status, said)
+    if "again_of" in row.keys() and row["again_of"]:     # a run again: say plainly whether it came out the same
+        verdict = compare(c, c.execute("SELECT * FROM experiments WHERE id=?", (row["id"],)).fetchone())
+        if verdict and verdict["verdict"] != "waiting":
+            hub.post(c, hub.SYSTEM, f"Run again of “{row['title']}”: {verdict['words']}", reply_to=row["thread"])
+
+
+def compare(c, r) -> Optional[dict]:
+    """Did running the same code on the same inputs again give the same numbers? Read from both runs' METRIC lines,
+    never from what anyone says about them."""
+    if not r or "again_of" not in r.keys() or not r["again_of"]:
+        return None
+    o = c.execute("SELECT * FROM experiments WHERE id=?", (r["again_of"],)).fetchone()
+    if not o:
+        return None
+    base = {"of": o["id"]}
+    if r["status"] in ("proposed", "approved", "running"):
+        return {**base, "verdict": "waiting", "words": "still running."}
+    if r["status"] != "done" or o["status"] != "done":
+        bad = r if r["status"] != "done" else o
+        return {**base, "verdict": "unclear", "words": f"can't compare: {'this run' if bad is r else 'the first run'} {bad['status'].replace('_', ' ')}."}
+    from .hypotheses import parse_metrics
+    key = lambda m: (m["name"], m["seed"], m["arm"])
+    a = {key(m): m["value"] for m in parse_metrics(o["log"])}
+    b = {key(m): m["value"] for m in parse_metrics(r["log"])}
+    if not a and not b:
+        return {**base, "verdict": "unclear", "words": "both finished, but neither printed METRIC lines, so there are no numbers to compare."}
+    diffs = []
+    for k in sorted(set(a) | set(b), key=str):
+        x, y = a.get(k), b.get(k)
+        if x is None or y is None or abs(x - y) > 1e-9 * max(1.0, abs(x), abs(y)):
+            diffs.append({"name": k[0], "seed": k[1], "arm": k[2], "first": x, "again": y})
+    if not diffs:
+        return {**base, "verdict": "same", "words": f"the same {len(a)} number{'s' if len(a) != 1 else ''}, exactly.", "diffs": []}
+    d = diffs[0]
+    first = "missing" if d["first"] is None else f"{d['first']:g}"
+    again = "missing" if d["again"] is None else f"{d['again']:g}"
+    return {**base, "verdict": "different", "diffs": diffs[:20],
+            "words": f"{len(diffs)} of {len(set(a) | set(b))} numbers differ (first: {d['name']}" + (f" seed {d['seed']}" if d["seed"] else "")
+                     + f", {first} then {again})."}
 
 # What an experiment runs in. Each is an existing, public environment, not one we build: the runner pulls it.
 PRESETS = {
@@ -61,6 +100,7 @@ LOG_MAX = 300_000             # characters of log kept (the end of it)
 MINUTES_MAX = 360
 OUTPUTS_MAX = 20
 ONLINE_FOR = 60               # seconds: a runner asks for work every few seconds, so a minute of quiet means it's off
+SEALED_RELEASE = 6            # the first helper that runs containers with no network unless a run needs it (cli.py)
 CLOUD_RUNNER = "cloud"        # the runner name of runs BouncingMoon sends to a lab's cloud machine (sandbox.py)
 LOST_AFTER = 600              # seconds without a word from a running experiment's machine
 FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.\-]{0,80}\.(py|ipynb)$")
@@ -131,6 +171,8 @@ class Experiments:
                 c.execute("ALTER TABLE experiments ADD COLUMN task INTEGER")
             if "network" not in cols:
                 c.execute("ALTER TABLE experiments ADD COLUMN network INTEGER NOT NULL DEFAULT 0")
+            if "again_of" not in cols:                # a run of the same code and inputs, to see the result hold
+                c.execute("ALTER TABLE experiments ADD COLUMN again_of TEXT")
         self._last_news: dict = {}
 
     # ------------------------------------------------------------ reading
@@ -175,7 +217,46 @@ class Experiments:
             r = self.row(c, eid)
             if not self.may_see(c, me, r):
                 raise ExperimentError(f"No experiment {eid}.")
-            return self.out(r)
+            d = self.out(r)
+            d["sealed"] = self.sealed(c, r)
+            d["again"] = compare(c, r)
+            d["runs_again"] = [x["id"] for x in c.execute("SELECT id FROM experiments WHERE again_of=? ORDER BY created", (eid,))]
+            return d
+
+    def sealed(self, c, r) -> bool:
+        """Can this run be kept off the internet where it runs? The cloud machine: always. Someone's own computer: only
+        when its runner uses containers (then the code runs with no network once its packages are in)."""
+        rn = r["runner"] or self.lab_runtime(c, r["thread"])
+        if rn == CLOUD_RUNNER:
+            return True
+        m = self.machine(c, rn) if rn else None
+        return bool(m and m.get("docker") and (m.get("release") or 0) >= SEALED_RELEASE)
+
+    def again(self, me: dict, eid: str) -> dict:
+        """Run a finished experiment again: the same code, packages, inputs, limits and machine. It's proposed like any
+        run, and approved at once when the person asking is the one who approves runs there."""
+        if me["role"] != "human":
+            raise ExperimentError("A person asks for a run again.")
+        with self.hub.store.ro() as c:
+            r = self.row(c, eid)
+            if not self.may_see(c, me, r):
+                raise ExperimentError(f"No experiment {eid}.")
+            if r["status"] in ("proposed", "approved", "running"):
+                raise ExperimentError("It hasn't finished yet.")
+            if r["again_of"]:
+                eid = r["again_of"]                   # again of an again: compare with the first run
+                r = self.row(c, eid)
+        body = ExperimentIn(thread=r["thread"], title=r["title"], code=r["code"], filename=r["filename"], preset=r["preset"],
+                            requirements=json.loads(r["requirements"]), inputs=json.loads(r["inputs"]), minutes=r["minutes"],
+                            runner=None if r["runner"] in (None, CLOUD_RUNNER) else r["runner"], network=bool(r["network"]),
+                            why=f"Again: the same code and inputs as {eid}, to see whether the numbers hold.")
+        x = self.propose(me["handle"], body)
+        with self.hub.store.tx() as c:
+            c.execute("UPDATE experiments SET again_of=? WHERE id=?", (eid, x["id"]))
+        try:
+            return self.approve(me, x["id"], None)
+        except ExperimentError:
+            return self.get(me, x["id"])           # someone else approves where it runs: it waits for them
 
     def runners_of(self, c, person: str) -> list:
         """The machines a person's runners run on: agents with the experiment capability that work for them."""
@@ -580,6 +661,10 @@ def mount(app, hub, ex: Experiments) -> None:
     @app.post("/experiments/{eid}/approve")
     def approve(eid: str, body: ApproveIn, me: dict = Depends(auth)):
         return guard(ex.approve, me, eid, body.runner)
+
+    @app.post("/experiments/{eid}/again")
+    def again(eid: str, me: dict = Depends(auth)):
+        return guard(ex.again, me, eid)
 
     @app.post("/experiments/{eid}/decline")
     def decline(eid: str, me: dict = Depends(auth)):

@@ -556,6 +556,20 @@ class Hosted:
                 with self.lock:
                     self.running.discard(n)
 
+    def step_crew(self, c, lab, cur: dict) -> list:
+        """Who a step goes to: the members whose role fits it, among those who work on their own; everyone, if none fit."""
+        rows = [(r["handle"], r["role"]) for r in c.execute("SELECT handle, role FROM lab_members WHERE lab=? ORDER BY joined, rowid", (lab["id"],))
+                if self.config(c, r["handle"]) or self.works_alone(c, r["handle"])]      # run here, or a helper listening
+        fit = step_roles(cur)
+        return [(h, role) for h, role in rows if role in fit] or rows
+
+    def step_preview(self, me: dict, lab_id: str) -> dict:
+        """Who Run this step would start, so what the head confirms is what happens."""
+        with self.hub.store.ro() as c:
+            lab = self.hub.labs.find(c, me["handle"], lab_id)
+            cur = json.loads(lab["steps"])[lab["step"]]
+            return {"step": cur["name"], "who": [{"handle": h, "role": role} for h, role in self.step_crew(c, lab, cur)]}
+
     def run_step(self, me: dict, lab_id: str, what: str) -> dict:
         """Give every member BouncingMoon runs a task for the step the lab is on, at once (those already on one are left)."""
         hub = self.hub
@@ -567,10 +581,7 @@ class Hosted:
             steps = json.loads(lab["steps"])
             cur = steps[lab["step"]]
             what = " ".join((what or "").split()) or (f"{cur['name']}: {cur.get('about') or 'do your part of this step'}")
-            rows = [(r["handle"], r["role"]) for r in c.execute("SELECT handle, role FROM lab_members WHERE lab=? ORDER BY joined, rowid", (lab["id"],))
-                    if self.config(c, r["handle"]) or self.works_alone(c, r["handle"])]      # run here, or a helper listening
-            fit = step_roles(cur)
-            chosen = [(h, role) for h, role in rows if role in fit] or rows      # nobody in the roles that fit: everyone works on it
+            chosen = self.step_crew(c, lab, cur)
             from .labs import ROLES
             for h, role in chosen:
                 if c.execute("SELECT 1 FROM lab_tasks WHERE lab=? AND owner=? AND step=? AND status IN ('waiting','working')",
@@ -920,12 +931,14 @@ class Hosted:
             return literature.papers_text(papers, notes)
         if name == "fetch_url":
             from . import literature
+            prov = getattr(hub, "provenance", None)
             try:
-                final, title, text = literature.fetch_text(str(args["url"]).strip()[:2000], allow_private=self.allow_private())
+                if prov:                              # where it led, what was asked for, and a PDF's own file
+                    ev, final, title, text = prov.open_source(lab["id"], task, me, str(args["url"]), allow_private=self.allow_private())
+                else:
+                    (final, title, text), ev = literature.fetch_text(str(args["url"]).strip()[:2000], allow_private=self.allow_private()), None
             except literature.FetchError as e:
                 raise HostedError(str(e))
-            asked = str(args["url"]).strip()[:2000]
-            ev = self.evidence(lab, task, me, "page", final, text, title=title, url=asked)   # where it led, and what was asked for
             return (f"Evidence {ev} (cite it in claims with an exact quote).\n" if ev else "") + literature.page_part(final, title, text, int(args.get("at") or 0))
         if name == "view_file":
             mid = str(args["id"])
@@ -1133,6 +1146,10 @@ def mount(app, hub, hosted: Hosted) -> None:
     @app.post("/hosted/agents")
     def create(body: HostedIn, me: dict = Depends(auth)):
         return guard(hosted.create, person(me), body)
+
+    @app.get("/labs/{lab_id}/run-step")
+    def step_preview(lab_id: str, me: dict = Depends(auth)):
+        return guard(hosted.step_preview, me, lab_id)
 
     @app.post("/labs/{lab_id}/run-step")
     def run_step(lab_id: str, body: dict, me: dict = Depends(auth)):

@@ -314,7 +314,7 @@ def lab_body(s: dict, about: str = "") -> str:
                         f"<span class=s>{esc(t['what'])}</span><div class=res>{esc(t['result'])}</div>"
                         + (f"<ul class='plain claims'>{cl}</ul>" if cl else "")
                         + ("" if any(x["kind"] != "inference" for x in t.get("claims") or []) or t["status"] != "done"
-                           else "<span class='s unver'>Unverified: no quote or run backs this write-up.</span>")
+                           else "<span class='s unver'>Unverified: no claim in it quotes a source or cites a run.</span>")
                         + (f"<ul class=plain>{files}</ul>" if files else "") + code + "</li>")
         summary = (f"<div class=stepbox><span class=s>Summed up by {esc(f['summary_by'])}</span><div class=res>{esc(f['summary'])}</div></div>"
                    if f.get("summary") else "")
