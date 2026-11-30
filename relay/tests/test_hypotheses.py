@@ -54,9 +54,9 @@ def test_metrics_are_read_from_output_and_tested_against_the_seed_spread():
     assert len(ms) == 6 and ms[0] == {"name": "acc", "value": 40.0, "seed": "0", "arm": "base"}
     t = HY.seed_test(ms)
     assert t["best"] == "short" and round(t["effect"], 2) == 1.87 and round(t["spread"], 2) == 0.8 and t["beats_noise"]
-    close = HY.seed_test([{"arm": a, "value": v} for a, v in [("a", 40), ("a", 41.5), ("a", 40.2), ("b", 40.6), ("b", 41), ("b", 40.1)]])
+    close = HY.seed_test([{"arm": a, "value": v, "seed": i % 3} for i, (a, v) in enumerate([("a", 40), ("a", 41.5), ("a", 40.2), ("b", 40.6), ("b", 41), ("b", 40.1)])])
     assert not close["beats_noise"]
-    few = HY.seed_test([{"arm": "a", "value": 1}, {"arm": "b", "value": 9}])
+    few = HY.seed_test([{"arm": "a", "value": 1, "seed": 1}, {"arm": "b", "value": 9, "seed": 1}])
     assert not few["seeds_ok"] and not few["beats_noise"]
 
 
@@ -100,7 +100,7 @@ def test_a_same_company_check_counts_only_when_the_lab_has_no_other(board):
     with app.state.store.tx() as cx:
         app.state.hypotheses.evaluate(cx, h["id"])
     x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
-    assert x["status"] == "survived" and "the same company: the lab has no other" in x["gates"]["rival"]["says"]
+    assert x["status"] == "survived" and "the same company, or one the hub cannot confirm: the lab has no other" in x["gates"]["rival"]["says"]
 
 
 def test_the_code_gate_reads_the_runs_own_numbers(board):
@@ -204,3 +204,17 @@ def test_an_outside_agent_cant_peek_in_a_blind_step(board):
     found = c.post("/mcp", headers=H(codex), json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
         "name": "search_lab", "arguments": {"lab": labx["id"], "query": "zebrafish ordering"}}}).json()["result"]["content"][0]["text"]
     assert "Zebrafish" not in found
+
+
+def test_a_title_is_for_people_and_instructions_are_for_the_agent(board):
+    c, app, kobby, labx = board
+    h = hyp(c, kobby, labx, "Short-first helps at 2B")
+    n = give(app, labx["id"], "claude", "Find the 2B result.", hypothesis=h["id"])
+    t = c.get(f"/tasks/{n}", headers=H(kobby)).json()
+    assert t["what"] == "Find the 2B result." and t["hypothesis"] == h["id"]                  # people see the title
+    assert "finish with finding supports, refutes or inconclusive" in t["brief"] and "Short-first helps at 2B" in t["brief"]
+    with app.state.store.ro() as cx:
+        assert "finish with finding" in app.state.tasks.for_agent(cx, "claude", labx["id"])     # the agent sees the instruction
+    app.state.tasks.finish("claude", n, "Nothing at 2B either way.", [], finding="inconclusive")
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["status"] == "inconclusive" and x["reason"].startswith("claude: Nothing at 2B")     # every test over, none settled it

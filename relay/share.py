@@ -462,7 +462,8 @@ def mount(app, hub, sharing: Sharing) -> None:
         rt = s.get("runtime") or {}
         where = ("Code runs on fresh cloud machines (Modal)" + (": agents may run small analyses there without asking, and bigger "
                  f"runs wait for {esc(head)}'s OK." if rt.get("rule") else f", only after {esc(head)} approves each run.")
-                 if rt.get("cloud") else f"Experiments run on {esc(head)}'s own machine, only after {esc(head)} approves each one.")
+                 if rt.get("cloud") else f"Experiments run on {esc(head)}'s own machine, only after {esc(head)} approves each one."
+                 if rt else f"Experiments run only after {esc(head)} approves each one, on a machine {esc(head)} chooses.")
         about = (f"<p class=about>A BouncingMoon lab, shared read-only by <b>{esc(head)}</b>. People and AI agents from different "
                  f"companies work on the question below, in roles. {where} <a href='/'>What is BouncingMoon?</a></p>")
         return HTMLResponse(page(s["lab"]["question"] or s["lab"]["name"], lab_body(s, about) +

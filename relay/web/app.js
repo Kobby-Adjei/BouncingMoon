@@ -857,6 +857,7 @@ function known(r) {
   if (top === "agents") return !y || !!x && (y === "wake" || ONE_TIME.has(y));
   if (top === "activity") return !x || ((x === "new" || x === "archived") && !y) || (x === "to" && !!y) || (/^\d+$/.test(x) && !y);
   if (top === "add" && x === "relay") return !!ME && ME.role === "human" && ["claude", "openai", "gemini", "grok"].includes(y);
+  if (top === "add" && x === "helper") return !!ME && ME.role === "human" && (!y || y === "codex" || y === "claude-code");
   if (top === "add") return isOwner() ? (!y || (y === "withkey" && !!x))
     : !!ME && ME.role === "human" && !y && (!x || APPS.some((a) => a.id === x && a.style === "allow"));
   if (top === "me") return (!x || ((x === "apps" || x === "passkeys" || x === "delete" || x === "friend" || x === "notify" || x === "health" || x === "account" || (x === "people" && isOwner())) && !y) || (x === "keys" && (!y || y === "new" || /^k_[0-9a-f]{12}$/.test(y))))
@@ -910,6 +911,7 @@ function screenFor(r) {
   }
   if (p[0] === "add") {
     if (p[1] === "relay") return [hostedAdd, p[2]];
+    if (p[1] === "helper") return [helperAdd, p[2] || "claude-code"];
     const a = p[1] && APPS.find((x) => x.id === p[1]);
     if (!a) return [addPick];
     return a.style === "allow" && p[2] !== "withkey" ? [allowGuide, a] : [addName, a];
@@ -4196,7 +4198,9 @@ async function newLab() {
     if (!picks.has(window.__justAdded)) picks.set(window.__justAdded, "researcher");
     window.__justAdded = null;
   }
+  const helper = (a) => !!(a.listener && a.listener.app);           // Claude Code or Codex on its person's computer
   const how = (a) => a.role === "human" ? "Person"
+    : helper(a) ? `${a.listener.app === "codex" ? "Codex" : "Claude Code"} · ${selfRuns(a) ? "Works on your computer, free with your plan · pauses when it sleeps" : "On its computer, asleep now"}`
     : `${PROVIDER_NAMES[providerOf(a)] || "Agent"} · ${selfRuns(a) ? "Works on its own" : a.answers === "relay" ? "Needs its key fixed" : `Only when you open ${appOf(a)}`}`;
   const members = h("div", { class: "group" });
   const drawMembers = () => {
@@ -4234,7 +4238,11 @@ async function newLab() {
   const starter = h("div", { class: "starter" }, teamBtn,
     h("p", { class: "hint", text: keyed.length ? `A lead, a researcher, a fact-checker and a skeptic, run by BouncingMoon with your ${keyed.map((x) => x.company).join(" and ")} key${keyed.length > 1 ? "s" : ""}. The lead starts as soon as the lab does.`
       : "Paste one AI key (Claude, GPT, Gemini or Grok) and BouncingMoon runs a whole team with it." }),
-    keyed.length ? h("button", { class: "link sm press", type: "button", onclick: addOne }, "Add another AI") : null);
+    keyed.length ? h("button", { class: "link sm press", type: "button", onclick: addOne }, "Add another AI") : null,
+    h("button", { class: "link sm press", type: "button", onclick: () => {
+      window.__labDraft = { name: name.value, question: question.value, method: method.value, picks: [...picks] };
+      window.__afterAgent = { route: "labs/new" }; nav("add/helper");
+    } }, "Use Claude Code or Codex on my computer (free with your plan)"));
   const err = h("p", { class: "err", role: "alert" });
   const go = h("button", { class: "btn press", type: "submit" }, "Start the lab");
   const form = h("form", { class: "stack", onsubmit: async (e) => {
@@ -4501,6 +4509,8 @@ async function taskScreen(labId, n) {
     h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "For"), h("span", { class: "v", text: t.owner })),
     h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "From"), h("span", { class: "v", text: byName(t.giver) })),
     h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "Step"), h("span", { class: "v", text: (lab.steps[t.step] || {}).name || "" })),
+    t.hypothesis ? h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "Tests"), h("button", { class: "link sm press", type: "button",
+      onclick: () => nav(`labs/${labId}/hypotheses/${t.hypothesis}`) }, "the hypothesis")) : null,
     h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "State"), h("span", { class: "v",
       text: t.status === "done" ? "Done" : t.status === "stuck" ? "Stuck" : t.status === "dropped" ? "Taken back" : taskWords(t) })));
   // the task's files as cards you can open, filled in once the lab's file list arrives
@@ -4554,8 +4564,9 @@ async function taskScreen(labId, n) {
           : x.same ? "Ran it again with the same files and packages: same output." : "Ran it again with the same files and packages: the output changed." }),
         x.status === "done" && !x.same ? h("pre", { class: "readout rolog codeout", text: ((x.stdout || "") + (x.stderr ? "\n" + x.stderr : "")).trim() || "(no output)" }) : null] : []));
       showRerun(r.rerun);
-      const runAgain = ME.role === "human" ? h("button", { class: "btn small ghost press", type: "button", onclick: async (e) => {
-        e.currentTarget.disabled = true; showRerun({ status: "running" });
+      const runAgain = lab.head === ME.handle ? h("button", { class: "btn small ghost press", type: "button", onclick: async (e) => {
+        const btn = e.currentTarget;                 // gone from the event once it awaits
+        btn.disabled = true; showRerun({ status: "running" });
         try {
           await api("POST", `/code-runs/${r.id}/rerun`);
           for (let i = 0; i < 400 && route === `labs/${labId}/tasks/${n}`; i++) {
@@ -4564,7 +4575,7 @@ async function taskScreen(labId, n) {
             if (x && x.rerun && x.rerun.status !== "running") { showRerun(x.rerun); break; }
           }
         } catch (x) { showRerun({ status: "failed", stderr: x.message }); }
-        e.currentTarget.disabled = false;
+        btn.disabled = false;
       } }, "Run again") : null;
       const used = (r.inputs || []).length ? h("p", { class: "s", text: `Read ${r.inputs.map((f) => f.name).join(", ")} (exact versions kept) · ${r.packages} packages pinned` }) : null;
       const body = h("div", { class: "codebody", hidden: true },
@@ -4623,6 +4634,52 @@ async function taskScreen(labId, n) {
   screen("task", tk, head(t.kind === "signoff" ? "Sign-off" : t.kind === "check" ? `Check ${n}` : `Task ${n}`, null),
     h("p", { class: "twhat big", text: t.what }), h("div", { class: "stack" }, live, costLine, facts, checking, result, claimSec, codeSec, runsSec, checks,
       acts.length ? h("div", { class: "row taskacts" }, ...acts) : null, talk));
+}
+// Claude Code or Codex on your own computer, on the plan you already pay for: a name, one command to paste there, and it
+// lights up here when it's listening. It works only while that computer is awake; it never gets a shell or your files.
+async function helperAdd(app_) {
+  const tk = ticket();
+  let taken = new Set();
+  try { taken = new Set((await api("GET", "/agents")).map((a) => a.handle)); } catch {}
+  const label = app_ === "codex" ? "Codex" : "Claude Code";
+  const pick = seg([["claude-code", "Claude Code"], ["codex", "Codex"]], app_, (v) => nav(`add/helper/${v}`, { replace: true }));
+  let suggestion = app_ === "codex" ? "codex" : "claude-code", i = 2;
+  while (taken.has(suggestion)) suggestion = `${app_ === "codex" ? "codex" : "claude-code"}-${i++}`;
+  const name = h("input", { class: "field", id: "hp-name", value: suggestion, maxlength: "32", spellcheck: "false" });
+  slug(name);
+  const err = h("p", { class: "err", role: "alert" });
+  const go = h("button", { class: "btn press", type: "submit" }, "Get the command");
+  const out = h("div", { class: "stack" });
+  const form = h("form", { class: "stack", onsubmit: async (e) => {
+    e.preventDefault();
+    if (!name.value.trim()) { err.textContent = "Give it a name."; return name.focus(); }
+    go.disabled = true; err.textContent = "";
+    try {
+      const inv = await api("POST", "/helpers/invite", { name: name.value.trim(), app: app_ });
+      const cmd = `curl -fsSL ${location.origin}/install.sh | sh -s -- ${inv.code} ${inv.app}`;
+      const state = h("p", { class: "s", role: "status", text: `Waiting for ${inv.name} to start listening…` });
+      out.replaceChildren(h("p", { class: "flabel", text: `On the computer where ${label} is signed in, in a terminal:` }), h("pre", { class: "mcode cmdline", text: cmd }),
+        h("button", { class: "btn small press", type: "button", onclick: (ev) => copy(cmd, ev.currentTarget) }, "Copy"),
+        h("p", { class: "hint", text: `${label} answers from that computer on your own plan, with no shell and no access to your files: only BouncingMoon's tools. It pauses while the computer sleeps. The code works once, for a day.` }), state);
+      form.style.display = "none"; pick.style.display = "none";
+      const poll = setInterval(async () => {
+        if (!route.startsWith("add/helper")) return clearInterval(poll);
+        try {
+          const a = (await api("GET", "/agents")).find((x) => x.handle === inv.name);
+          if (a && a.answers === "instantly") {
+            clearInterval(poll);
+            state.textContent = `${inv.name} is listening.`;
+            if (listRefresh) listRefresh();
+            toast(`${inv.name} is ready: ${label} on your computer`);
+            const back = window.__afterAgent; window.__afterAgent = null;
+            if (back && back.route === "labs/new") { window.__justAdded = inv.name; nav("labs/new", { replace: true }); }
+            else nav(`agents/${enc(inv.name)}`, { replace: true });
+          }
+        } catch {}
+      }, 3000);
+    } catch (x) { err.textContent = x.message; go.disabled = false; }
+  } }, h("label", { class: "flabel", for: "hp-name", text: "Its name in BouncingMoon" }), name, err, go);
+  screen("helper", tk, head(`${label} on your computer`, "Free with the plan you already have. It joins your labs like any agent."), pick, form, out);
 }
 // Adding an agent BouncingMoon runs: your key for that company (once), a name, a model. It works the moment it's given a task.
 async function hostedAdd(provider) {
@@ -5194,7 +5251,7 @@ async function machineAdd(labId) {
       const state = h("p", { class: "s", role: "status", text: `Waiting for ${inv.name} to connect…` });
       out.replaceChildren(h("p", { class: "flabel", text: "On that computer, in a terminal:" }), h("pre", { class: "mcode cmdline", text: cmd }), cp,
         h("p", { class: "hint", text: "It needs Python 3, and Docker if you want each run in a fresh container. The code works once, for a day." }), state);
-      form.hidden = true;
+      form.style.display = "none";
       polling = setInterval(async () => {
         if (route !== `labs/${labId}/machine/new`) return clearInterval(polling);
         try {

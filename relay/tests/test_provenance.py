@@ -134,7 +134,7 @@ def test_a_check_holds_only_on_sources_the_checker_opened(lab, monkeypatch):
     with app.state.store.tx() as cx:
         k = tasks.give(cx, "kobby", lid, "gpt", "Check it.", checks=n)["task"]["id"]
     from relay.tasks import TaskError
-    with pytest.raises(TaskError, match="Open each cited source in this task first"):
+    with pytest.raises(TaskError, match="Open each cited source and run in this task first"):
         tasks.finish("gpt", k, "Looks right.", [], "holds")                          # it didn't open anything
     hosted.call("gpt", lab_row, "fetch_url", {"url": "https://doi.org/10.1000/len.2024"}, k)
     tasks.finish("gpt", k, "Opened it: it says 0.3, within the spread.", [], "holds")

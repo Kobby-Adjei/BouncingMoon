@@ -177,9 +177,12 @@ class Labs:
         for m in c.execute("SELECT * FROM lab_members WHERE lab=? ORDER BY joined, rowid", (r["id"],)):
             a = people.get(m["handle"])
             runs = bool(a) and "hosted" in a.keys() and bool(a["hosted"])          # BouncingMoon runs it: always there to work
+            tk = getattr(self.hub, "tasks", None)
+            listening = bool(a) and not runs and a["role"] == "agent" and bool(tk) and tk.reach(c, m["handle"])[0] == "wakes"
             members.append({"handle": m["handle"], "role": m["role"], "task": m["task"], "task_time": m["task_time"],
                             "person": bool(a) and a["role"] == "human", "last_seen": a["last_seen"] if a else None, "runs": runs,
-                            "active": runs or bool(a and a["last_seen"] and self.hub.now() - a["last_seen"] < 900)})
+                            "listening": listening,                 # a Claude Code or Codex helper, on its person's computer now
+                            "active": runs or listening or bool(a and a["last_seen"] and self.hub.now() - a["last_seen"] < 900)})
         x = {"id": r["id"], "name": r["name"], "question": r["question"], "thread": r["thread"], "head": r["head"],
                 "stance": r["stance"], "would_change": r["would_change"],
                 "runtime": (self.hub.cloud.machine(r) if r["runtime"] == "cloud" and getattr(self.hub, "cloud", None)
@@ -225,7 +228,7 @@ class Labs:
                 elif hub.now() - (t["touched"] or 0) > QUIET_AFTER:
                     out.append({"kind": "quiet", "who": t["owner"], "task": t["id"], "fix": "open_task",
                                 "text": f"{t['owner']} went quiet on task {t['id']}: nothing from it in {ago(hub.now() - t['touched'])}."})
-        if agents and not any(m["runs"] for m in agents):
+        if agents and not any(m["runs"] or m.get("listening") for m in agents):
             names = [m["handle"] for m in agents]
             out.append({"kind": "nobody_runs", "who": None, "fix": "add_agent",
                         "text": f"No one here works on their own. {words(names)} only "
@@ -237,7 +240,7 @@ class Labs:
                                                      (r["thread"], r["thread"])).fetchone()[0],
                        c.execute("SELECT COALESCE(MAX(touched), 0) FROM lab_tasks WHERE lab=?", (r["id"],)).fetchone()[0])
             if hub.now() - last > IDLE_AFTER and not cur["signoff"]:
-                runs = any(m["runs"] for m in agents)
+                runs = any(m["runs"] or m.get("listening") for m in agents)
                 out.append({"kind": "idle", "who": None, "fix": "run_step" if runs else "give_task",
                             "text": f"Nothing has happened in {cur['name']} for {ago(hub.now() - last)}. No one has a task in it."})
         rt = x["runtime"]

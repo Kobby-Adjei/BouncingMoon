@@ -107,6 +107,8 @@ class Tasks:
             cols = {r["name"] for r in c.execute("PRAGMA table_info(lab_tasks)")}
             if "run" not in cols:
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN run TEXT")          # a follow-up: the run whose result it reads
+            if "brief" not in cols:                                              # instructions for the agent only, not its title
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN brief TEXT")
             if "summary" not in cols:                                            # the result's first line, for lists
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN summary TEXT")
                 c.execute("UPDATE lab_tasks SET summary=result WHERE result IS NOT NULL")   # older results were already one line
@@ -157,6 +159,7 @@ class Tasks:
                 "runs": runs, "run": r["run"] if "run" in r.keys() else None, "quiet": quiet,
                 "what": r["what"], "checks": r["checks"], "status": r["status"], "verdict": r["verdict"], "result": r["result"],
                 "summary": (r["summary"] if "summary" in r.keys() else None) or (first_line(r["result"]) if r["result"] else None),
+                "brief": r["brief"] if "brief" in r.keys() else None, "hypothesis": r["hypothesis"] if "hypothesis" in r.keys() else None,
                 "files": files, "msg": r["msg"], "result_msg": r["result_msg"], "created": r["created"], "started": r["started"],
                 "finished": r["finished"], "touched": r["touched"], "reach": how, "reach_person": person, "seen": seen,
                 "checked_by": checked, **{k: r[k] for k in ("progress", "doing", "tokens_in", "tokens_out", "cost") if k in r.keys()}}
@@ -191,12 +194,13 @@ class Tasks:
         cands = [h for h in cands if h != avoid]
         if not cands:
             raise TaskError(f"Nobody in this lab is a {role}" + (" other than the task's author." if avoid else "."))
-        theirs = self._provider(c, avoid) if avoid else None
+        from .providers import company
+        theirs = company(self._provider(c, avoid)) if avoid else None
         load = lambda h: c.execute("SELECT COUNT(*) FROM lab_tasks WHERE owner=? AND status IN ('waiting','working')", (h,)).fetchone()[0]
-        return sorted(cands, key=lambda h: (theirs is not None and self._provider(c, h) == theirs, load(h)))[0]
+        return sorted(cands, key=lambda h: (theirs is not None and company(self._provider(c, h)) == theirs, load(h)))[0]
 
     def give(self, c, me: str, lab_ref, to: str, what: str, checks: Optional[int] = None, kind: str = "work",
-             run: Optional[str] = None, hypothesis: Optional[str] = None) -> dict:
+             run: Optional[str] = None, hypothesis: Optional[str] = None, brief: Optional[str] = None) -> dict:
         labs = self.hub.labs
         lab = labs.find(c, me, lab_ref)
         if me != self.hub.SYSTEM and me != lab["head"] and not self._member(c, lab["id"], me):
@@ -229,8 +233,10 @@ class Tasks:
                 hy.link(c, n, str(hypothesis))
             except Exception as e:
                 raise TaskError(str(e)) from None
-            what = f"{what} (It tests {hypothesis}: finish with finding supports, refutes or inconclusive.)"
-            c.execute("UPDATE lab_tasks SET what=? WHERE id=?", (what[:1100], n))
+            hy_text = c.execute("SELECT text FROM hypotheses WHERE id=?", (str(hypothesis),)).fetchone()["text"]
+            brief = (f"It tests {hypothesis} ({hy_text}): finish with finding supports, refutes or inconclusive. " + (brief or "")).strip()
+        if brief:
+            c.execute("UPDATE lab_tasks SET brief=? WHERE id=?", (brief[:2000], n))
         about = f" It checks task {target['id']} by {target['owner']}." if target else ""
         text = (f"Sign-off for @{owner}: {what}" if kind == "signoff" else f"Task {n} for @{owner}: {what}{about}")
         msg = self.hub.post(c, me, text, reply_to=lab["thread"], mentions=[owner], job=f"tk_{n}")
@@ -357,6 +363,9 @@ class Tasks:
             if r["status"] in OPEN:
                 raise TaskError(f"Task {n} isn't finished yet.")
             c.execute("UPDATE lab_tasks SET status='waiting', verdict=NULL, touched=? WHERE id=?", (self.hub.now(), n))
+            hy = getattr(self.hub, "hypotheses", None)
+            if hy:
+                hy.on_finished(c, self.row(c, n))          # what it decided is open again
             self._woke(r["owner"], n)
             self.hub.post(c, me, f"Task {n} sent back to @{r['owner']}" + (f": {' '.join(note.split())}" if note.strip() else "."),
                           reply_to=r["msg"] or lab["thread"], mentions=[r["owner"]])
@@ -370,6 +379,9 @@ class Tasks:
             if me not in (lab["head"], r["giver"]):
                 raise TaskError("Only the lab's head or whoever gave the task can take it back.")
             c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (self.hub.now(), n))
+            hy = getattr(self.hub, "hypotheses", None)
+            if hy:
+                hy.on_finished(c, self.row(c, n))
             self.hub.post(c, me, f"Task {n} taken back from @{r['owner']}: it's no longer needed.", reply_to=r["msg"] or lab["thread"],
                           mentions=[r["owner"]])
             self.hub.news_thread(c, lab["thread"])
@@ -386,8 +398,10 @@ class Tasks:
         else:
             what = (f"Your run “{x['title']}” ({x['id']}) {said}. Read its output and say what it shows for the lab's question, "
                     "with the numbers. If it failed, say why and whether to try again.")
+        orig = c.execute("SELECT hypothesis FROM lab_tasks WHERE id=?", (x["task"],)).fetchone() if "task" in x.keys() and x["task"] else None
         try:
-            self.give(c, self.hub.SYSTEM, lab["id"], x["proposed_by"], what, run=x["id"])
+            self.give(c, self.hub.SYSTEM, lab["id"], x["proposed_by"], what, run=x["id"],
+                      hypothesis=orig["hypothesis"] if orig and "hypothesis" in orig.keys() else None)
         except TaskError:
             pass
 
@@ -505,7 +519,8 @@ class Tasks:
                 if r["kind"] == "check":
                     t = self.row(c, r["checks"])
                     what += f" (a check of task {t['id']} by {t['owner']}: {t['summary'] or first_line(t['result'] or '') or 'no result yet'})"
-                out.append(f"- Task {r['id']} from {r['giver']}{' (working)' if r['status'] == 'working' else ''}: {what}")
+                brief = r["brief"] if "brief" in r.keys() and r["brief"] else ""
+                out.append(f"- Task {r['id']} from {r['giver']}{' (working)' if r['status'] == 'working' else ''}: {what}" + (f" {brief}" if brief else ""))
         out.append("Do one: start_task, do the work, then finish_task with the result (a check needs a verdict). "
                    "If you can't, finish_task with stuck.")
         return "\n".join(out)
