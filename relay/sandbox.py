@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import mimetypes
+import uuid
 import os
 import subprocess
 import sys
@@ -278,7 +279,8 @@ class Cloud:
             frozen = box.run(FREEZE, 120)
             with self.lock:
                 self.open[task] = box
-                self.manifests[task] = {"files": staged, "packages": [l for l in (frozen.get("stdout") or "").splitlines() if "==" in l][:400]}
+                self.manifests[task] = {"box": uuid.uuid4().hex[:12], "files": staged,   # which sandbox: Run again replays only its cells
+                                        "packages": [l for l in (frozen.get("stdout") or "").splitlines() if "==" in l][:400]}
         started = time.monotonic()
         r = box.run(code, int(min(CALL_SECONDS, left)))
         took = round(time.monotonic() - started, 1)
@@ -347,20 +349,28 @@ class Cloud:
         order (files written in /work carry over), the very file versions it read (by content, even if the lab has
         newer ones), and the package versions it had. Then whether the output came out the same."""
         hub = self.hub
-        with hub.store.ro() as c:
+        with hub.store.tx() as c:
             r = c.execute("SELECT * FROM code_runs WHERE id=?", (run_id,)).fetchone()
             if not r:
                 raise SandboxError(f"No run {run_id}.")
             lab = hub.labs.find(c, me["handle"], r["lab"])
-            if me["role"] != "human":
-                raise SandboxError("A person runs it again.")
-            cells = [x["code"] for x in c.execute("SELECT code FROM code_runs WHERE task=? AND id<=? ORDER BY id", (r["task"], run_id))]
+            if me["handle"] != lab["head"]:              # it runs on the head's Modal account: the head decides
+                raise SandboxError(f"Only the lab's head ({lab['head']}) can run it again: it uses their cloud account.")
+            m = json.loads(r["manifest"] or "{}")
+            if not m.get("box"):
+                raise SandboxError("This run was recorded before BouncingMoon kept what each run used, so it can't be run again exactly.")
+            if c.execute("SELECT 1 FROM code_reruns WHERE run=? AND status='running'", (run_id,)).fetchone():
+                raise SandboxError("It's already running again.")
+            if self.lab_left(c, lab) < 5:
+                raise SandboxError(f"The lab used its {lab['cloud_limit']} minutes of cloud time. Its head can raise the limit.")
+            cells = [x["code"] for x in c.execute("SELECT code, manifest FROM code_runs WHERE task=? AND id<=? ORDER BY id", (r["task"], run_id))
+                     if json.loads(x["manifest"] or "{}").get("box") == m["box"]]          # only what ran in the same sandbox
+            rid = c.execute("INSERT INTO code_reruns(run,by,status,created) VALUES (?,?,?,?)", (run_id, me["handle"], "running", hub.now())).lastrowid
         token = self.token(lab["head"])
         if not token:
+            with hub.store.tx() as c:
+                c.execute("UPDATE code_reruns SET status='failed', stderr=? WHERE id=?", ("No Modal token saved.", rid))
             raise SandboxError(f"{lab['head']} has no Modal token saved, so the cloud can't run it again.")
-        m = json.loads(r["manifest"] or "{}")
-        with hub.store.tx() as c:
-            rid = c.execute("INSERT INTO code_reruns(run,by,status,created) VALUES (?,?,?,?)", (run_id, me["handle"], "running", hub.now())).lastrowid
         threading.Thread(target=self._rerun, args=(rid, r, cells, m, token), daemon=True, name="relay-rerun").start()
         return {"rerun": rid, "status": "running"}
 
@@ -368,7 +378,7 @@ class Cloud:
         hub, box, started = self.hub, None, time.monotonic()
         result = {"stdout": "", "stderr": "", "exit_code": None}
         try:
-            pinned = tuple(p for p in m.get("packages") or [] if p.split("==")[0].lower().replace("_", "-") in PACKAGES)
+            pinned = tuple(m.get("packages") or ())        # every version it had, its dependencies included
             box = self.Box(token, network=False, packages=pinned)
             for f in m.get("files") or []:
                 path = hub.media.blob(hub.media.row(f["media"])["artifact"])
@@ -399,7 +409,9 @@ class Cloud:
         limit = (lab["cloud_limit"] if "cloud_limit" in lab.keys() else LAB_MINUTES) * 60
         runs = c.execute("SELECT COALESCE(SUM(COALESCE(finished, ?) - started), 0) FROM experiments WHERE thread=? AND runner='cloud'"
                          " AND started IS NOT NULL", (self.hub.now(), lab["thread"])).fetchone()[0]
-        return limit - self.lab_seconds(c, lab["id"]) - runs
+        again = c.execute("SELECT COALESCE(SUM(COALESCE(x.seconds, ? - x.created)), 0) FROM code_reruns x JOIN code_runs r ON r.id=x.run"
+                          " WHERE r.lab=?", (self.hub.now(), lab["id"])).fetchone()[0]
+        return limit - self.lab_seconds(c, lab["id"]) - runs - again
 
     def lab_seconds(self, c, lab_id: str) -> float:
         return c.execute("SELECT COALESCE(SUM(seconds), 0) FROM code_runs WHERE lab=?", (lab_id,)).fetchone()[0]

@@ -83,10 +83,13 @@ def parse_metrics(text: str) -> list:
 def seed_test(rows: list) -> Optional[dict]:
     """For one metric with two or more arms: each arm's mean and seed spread, the effect (best arm minus the other
     arms' best), and whether the effect is bigger than the spread with enough seeds. None if there's nothing to test."""
-    arms = {}
+    by = {}                                       # one value per (arm, seed): the last one reported; no seed, no count
     for r in rows:
-        if r["arm"]:
-            arms.setdefault(r["arm"], []).append(r["value"])
+        if r["arm"] and r.get("seed") not in (None, ""):
+            by[(r["arm"], str(r["seed"]))] = r["value"]
+    arms = {}
+    for (arm, _), v in by.items():
+        arms.setdefault(arm, []).append(v)
     if len(arms) < 2:
         return None
     stats = {a: {"n": len(v), "mean": statistics.fmean(v), "spread": (max(v) - min(v)) if len(v) > 1 else None} for a, v in arms.items()}
@@ -142,9 +145,11 @@ class Hypotheses:
             x["metrics"] = self.metrics_of(c, hid)
             return x
 
-    def metrics_of(self, c, hid: str) -> dict:
+    def metrics_of(self, c, hid: str, supporting: bool = False) -> dict:
+        """Its metrics, from the tasks that tested it (only those that support it, for the code gate)."""
         rows = [dict(m) for m in c.execute("SELECT m.name, m.value, m.seed, m.arm, m.run FROM metrics m JOIN lab_tasks t ON t.id=m.task"
-                                          " WHERE t.hypothesis=? ORDER BY m.id", (hid,))]
+                                          " WHERE t.hypothesis=?" + (" AND t.finding='supports' AND t.status='done'" if supporting else "")
+                                          + " ORDER BY m.id", (hid,))]
         by = {}
         for m in rows:
             by.setdefault(m["name"], []).append(m)
@@ -201,8 +206,13 @@ class Hypotheses:
     def on_run_end(self, c, x, status: str, said: str) -> None:
         """An experiment is over: its METRIC lines count for the task (and so the hypothesis) it was proposed for."""
         lab = c.execute("SELECT id FROM labs WHERE thread=?", (x["thread"],)).fetchone()
+        task = x["task"] if "task" in x.keys() else None
         if lab and status == "done":
-            self.record_metrics(c, lab["id"], x["task"] if "task" in x.keys() else None, x["id"], x["log"] or "")
+            self.record_metrics(c, lab["id"], task, x["id"], x["log"] or "")
+        if task:
+            t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (task,)).fetchone()
+            if t:
+                self.on_finished(c, t)
 
     # ------------------------------------------------------------ the gates
     def gates(self, c, r) -> dict:
@@ -228,16 +238,20 @@ class Hypotheses:
         else:
             g["evidence"] = {"state": "waiting", "says": "No task has supported it with backed claims yet."}
         # code
-        runs = [t for t in sup if c.execute("SELECT 1 FROM claims WHERE task=? AND kind='run'", (t["id"],)).fetchone()
-                or c.execute("SELECT 1 FROM metrics WHERE task=?", (t["id"],)).fetchone()]
-        if not runs:
+        cited = [cl for t in sup for cl in c.execute("SELECT * FROM claims WHERE task=? AND kind='run'", (t["id"],))]
+        has_metrics = any(c.execute("SELECT 1 FROM metrics WHERE task=?", (t["id"],)).fetchone() for t in sup)
+        if not cited and not has_metrics:
             g["code"] = {"state": "n/a", "says": "Not tested with code."}
         else:
-            bad = c.execute(f"SELECT COUNT(*) FROM code_runs WHERE task IN ({','.join('?' * len(runs))}) AND exit_code!=0",
-                            [t["id"] for t in runs]).fetchone()[0] if c.execute("SELECT 1 FROM sqlite_master WHERE name='code_runs'").fetchone() else 0
-            tests = [m["test"] for m in self.metrics_of(c, r["id"]).values() if m["test"]]
-            if tests and not all(t["seeds_ok"] for t in tests):
-                g["code"] = {"state": "fail", "says": f"Each arm needs at least {SEEDS_MIN} seeds before the effect can be told from noise."}
+            prov = getattr(self.hub, "provenance", None)
+            refs = [c.execute("SELECT ref FROM evidence WHERE id=?", (cl["evidence"],)).fetchone() for cl in cited]
+            failed = [why for x in refs if x and prov for why in [prov.run_failed(c, x["ref"])] if why]
+            bad = 0
+            tests = [m["test"] for m in self.metrics_of(c, r["id"], supporting=True).values() if m["test"]]
+            if failed:
+                g["code"] = {"state": "fail", "says": f"A run it cites {failed[0]}."}
+            elif tests and not all(t["seeds_ok"] for t in tests):
+                g["code"] = {"state": "fail", "says": f"Each arm needs at least {SEEDS_MIN} different seeds before the effect can be told from noise."}
             elif tests and not all(t["beats_noise"] for t in tests):
                 t = next(t for t in tests if not t["beats_noise"])
                 g["code"] = {"state": "fail", "says": f"The effect ({t['effect']:+.3g}) is within the seed spread ({t['spread']:.3g})."}
@@ -251,20 +265,25 @@ class Hypotheses:
         if not sup:
             g["rival"] = {"state": "waiting", "says": "Nothing to check yet."}
         else:
-            from .providers import company
-            prov = lambda h: company((c.execute("SELECT provider FROM agents WHERE handle=?", (h,)).fetchone() or {"provider": None})["provider"])
+            from .providers import known_company
+            prov = lambda h: known_company(c, h)
             companies = {prov(m["handle"]) for m in c.execute("SELECT handle FROM lab_members WHERE lab=?", (lab["id"],))} - {None}
             best = None
             for t in sup:
+                backed = [x["id"] for x in c.execute("SELECT id FROM claims WHERE task=? AND kind IN ('source','run')", (t["id"],))]
                 for k in c.execute("SELECT * FROM lab_tasks WHERE checks=? AND kind='check' AND status='done'", (t["id"],)):
                     if k["owner"] == t["owner"]:
                         continue
-                    rival = prov(k["owner"]) != prov(t["owner"])
+                    covered = {x["claim"] for x in c.execute("SELECT claim FROM claim_checks WHERE task=?", (k["id"],))}
+                    if k["verdict"] in ("holds", "partly") and not set(backed) <= covered:
+                        continue                  # it checked an earlier version of the work, not the claims it makes now
+                    mine, theirs = prov(k["owner"]), prov(t["owner"])
+                    rival = mine is not None and theirs is not None and mine != theirs
                     if k["verdict"] == "fails":
                         best = ("fail", f"{k['owner']}'s check didn't hold.")
                         break
                     if k["verdict"] == "holds" and (rival or len(companies) < 2):
-                        best = best or ("pass", f"{k['owner']} ({'another company' if rival else 'the same company: the lab has no other'}) "
+                        best = best or ("pass", f"{k['owner']} ({'another company' if rival else 'the same company, or one the hub cannot confirm: the lab has no other'}) "
                                                 "checked it, opening the sources itself.")
                     elif k["verdict"] in ("holds", "partly") and not best:
                         best = ("waiting", "Checked only by the same company, or only partly. A check by another company's agent is needed.")

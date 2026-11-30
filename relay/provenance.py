@@ -114,13 +114,17 @@ def match(quote: str, text: str) -> tuple:
 
 
 NEGATIONS = {"not", "no", "never", "none", "neither", "nor", "cannot", "without", "nothing", "nobody", "t"}   # "t" from "don't"
-NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+NUMBER = re.compile(r"(?<![\w.])[-+]?\d+(?:[.,]\d+)*")          # with its sign: −2 isn't +2
+
+
+def numbers_in(x: str) -> set:
+    return {n.replace(",", "").lstrip("+") for n in NUMBER.findall(unicodedata.normalize("NFKC", x or "").replace("\u2212", "-"))}
 
 
 def faithful(quote: str, passage: str) -> Optional[str]:
     """A close match can still change what the source says. Two things must be exactly as the source has them: the
     numbers, and whether it's negated. Returns what's wrong, or None."""
-    nums = lambda x: {n.replace(",", "") for n in NUMBER.findall(unicodedata.normalize("NFKC", x))}
+    nums = lambda x: {n.replace(",", "").lstrip("+") for n in NUMBER.findall(unicodedata.normalize("NFKC", x).replace("\u2212", "-"))}
     extra = nums(quote) - nums(passage)
     if extra:
         return f"the source doesn't have {', '.join(sorted(extra))} there"
@@ -198,6 +202,12 @@ class Provenance:
                 continue
             if kind == "source" and ev["kind"] == "run":
                 kind = "run"
+            if kind == "run":
+                failed = self.run_failed(c, ev["ref"])
+                if failed:
+                    problems.append(f"Claim {i}: {ev_id} is the output of a run that {failed}, so it can't back a claim. "
+                                    "Fix the code and cite a run that finished cleanly.")
+                    continue
             if not quote:
                 problems.append(f"Claim {i}: quote the exact words from {ev_id} that back it.")
                 continue
@@ -212,6 +222,10 @@ class Provenance:
                                 + ". Quote it as the source says it, or make it an inference.")
                 continue
             wrong = faithful(quote, ev["text"][s:e])
+            if not wrong:
+                stray = numbers_in(text) - numbers_in(ev["text"])          # context from the same source is fine; invented numbers aren't
+                if stray:
+                    wrong = f"the claim says {', '.join(sorted(stray))}, which the source doesn't"
             if wrong:
                 problems.append(f"Claim {i}: close to {ev_id}, but {wrong}: “{' '.join(ev['text'][s:e].split())[:240]}”. "
                                 "Quote it as the source says it.")
@@ -222,6 +236,19 @@ class Provenance:
         if problems:
             raise ClaimError("Not finished: some claims don't hold up against their evidence.\n" + "\n".join(problems))
         return out
+
+    def run_failed(self, c, ref: str) -> Optional[str]:
+        """Why a run's output can't count (it failed, or hasn't finished), or None."""
+        if ref.startswith("code_run:"):
+            r = c.execute("SELECT exit_code FROM code_runs WHERE id=?", (int(ref.split(":", 1)[1]),)).fetchone() \
+                if c.execute("SELECT 1 FROM sqlite_master WHERE name='code_runs'").fetchone() else None
+            return None if r and r["exit_code"] == 0 else f"exited with code {r['exit_code']}" if r else "isn't recorded"
+        x = c.execute("SELECT status, exit_code FROM experiments WHERE id=?", (ref,)).fetchone() \
+            if c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone() else None
+        if not x:
+            return None
+        return None if x["status"] == "done" and x["exit_code"] == 0 else f"ended {x['status']}" + (
+            f" with code {x['exit_code']}" if x["exit_code"] not in (None, 0) else "")
 
     def save_claims(self, c, lab: str, task: int, step: int, by: str, claims: list) -> list:
         c.execute("DELETE FROM claims WHERE task=?", (task,))           # sent back and finished again: the new claims stand
@@ -242,7 +269,10 @@ class Provenance:
     def check_verdict(self, c, check_task: int, checked_task: int, checker: str, verdict: str) -> None:
         """A check that says the work holds (or partly holds) must stand on sources the checker opened itself, in this
         check: for each source the checked task cites, the same page, paper or file. Records which claims it checked."""
-        claims = c.execute("SELECT * FROM claims WHERE task=? AND kind='source'", (checked_task,)).fetchall()
+        target = c.execute("SELECT status FROM lab_tasks WHERE id=?", (checked_task,)).fetchone()
+        if verdict in ("holds", "partly") and (not target or target["status"] != "done"):
+            raise ClaimError(f"Task {checked_task} isn't finished yet: check it once it is.")
+        claims = c.execute("SELECT * FROM claims WHERE task=? AND kind IN ('source','run')", (checked_task,)).fetchall()
         mine = self.opened_in(c, check_task)
         missing, checked = [], []
         for cl in claims:
@@ -253,8 +283,8 @@ class Provenance:
             else:
                 checked.append((cl["id"], same["id"]))
         if verdict in ("holds", "partly") and missing:
-            raise ClaimError("A check stands on what you opened yourself. Open each cited source in this task first "
-                             "(fetch_url, search_papers or read_file), then give the verdict. Not opened yet: "
+            raise ClaimError("A check stands on what you opened yourself. Open each cited source and run in this task first "
+                             "(fetch_url, search_papers, read_file, or experiment_status for a run), then give the verdict. Not opened yet: "
                              + "; ".join(dict.fromkeys(missing)) + ".")
         for cid, eid in checked:
             c.execute("INSERT OR REPLACE INTO claim_checks(claim,task,by,verdict,evidence,created) VALUES (?,?,?,?,?,?)",

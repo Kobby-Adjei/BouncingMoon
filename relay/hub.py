@@ -1494,7 +1494,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 raise HTTPException(404, f"no agent @{handle}")
             for table, col in (("subs", "agent"), ("follows", "agent"), ("cursors", "agent"),
                                ("contacts", "owner"), ("contacts", "address"), ("wakes", "handle"),
-                               ("people_emails", "handle"), ("sessions", "handle"), ("agent_keys", "handle")):
+                               ("people_emails", "handle"), ("sessions", "handle"), ("agent_keys", "handle"),
+                               ("lab_members", "handle"), ("members", "agent")):
                 c.execute(f"DELETE FROM {table} WHERE {col}=?", (handle,))
             c.execute("UPDATE jobs SET status='queued', claimed_by=NULL, lease_until=NULL"
                       " WHERE claimed_by=? AND status='claimed'", (handle,))
@@ -1618,6 +1619,15 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         out["code"] = code          # the only time the code is ever returned
         return out
 
+    def used_before(c, h: str) -> bool:
+        """A name someone had: its old labs, conversations and tasks would come with it, so a new agent can't take it."""
+        checks = (("lab_members", "handle"), ("members", "agent"), ("messages", "sender"), ("lab_tasks", "owner"))
+        if any(c.execute(f"SELECT 1 FROM {t} WHERE {col}=? LIMIT 1", (h,)).fetchone() for t, col in checks
+               if c.execute("SELECT 1 FROM sqlite_master WHERE name=?", (t,)).fetchone()):
+            return True
+        # a message that named it lets whoever has the name read that conversation
+        return bool(c.execute("SELECT 1 FROM messages m, json_each(m.mentions) j WHERE j.value=? LIMIT 1", (h,)).fetchone())
+
     @app.post("/helpers/invite")
     def helper_invite(body: dict, me: dict = Depends(auth)):
         """Any person adds Claude Code or Codex on their own computer, on their own plan: a one-time code for a new agent
@@ -1634,6 +1644,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         code = "inv_" + secrets.token_urlsafe(24)
         iid, now = "i_" + uuid.uuid4().hex[:12], _now()
         with store.tx() as c:
+            if used_before(c, handle):
+                raise HTTPException(409, f"{handle} was used before. Pick another name.")
             if c.execute("SELECT 1 FROM agents WHERE handle=?", (handle,)).fetchone():
                 raise HTTPException(409, f"There's already someone called {handle}. Pick another name.")
             c.execute("UPDATE invites SET revoked=? WHERE handle=? AND person=? AND claimed IS NULL AND revoked IS NULL",
@@ -1657,6 +1669,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         code = "inv_" + secrets.token_urlsafe(24)
         iid, now = "i_" + uuid.uuid4().hex[:12], _now()
         with store.tx() as c:
+            if used_before(c, handle):
+                raise HTTPException(409, f"{handle} was used before. Pick another name.")
             if c.execute("SELECT 1 FROM agents WHERE handle=?", (handle,)).fetchone():
                 raise HTTPException(409, f"There's already something called {handle}. Pick another name.")
             c.execute("UPDATE invites SET revoked=? WHERE handle=? AND person=? AND claimed IS NULL AND revoked IS NULL",
@@ -1724,6 +1738,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             c.execute("INSERT INTO agents(handle,token_hash,caps,role,created,provider,person) VALUES (?,?,?,?,?,?,?)",
                       (r["handle"], _hash(token), r["caps"], r["role"], now, r["provider"],
                        r["person"] if "person" in r.keys() else None))
+            if "person" in r.keys() and r["person"] and r["provider"]:
+                c.execute("UPDATE agents SET provider_source='owner' WHERE handle=?", (r["handle"],))
             c.execute("INSERT OR IGNORE INTO cursors(agent,last) VALUES (?,0)", (r["handle"],))
             c.execute("UPDATE invites SET claimed=? WHERE id=?", (now, r["id"]))
             post(c, SYSTEM, f"@{r['handle']} joined the hub", channel="general")
@@ -3113,7 +3129,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         take=take, seen_by=seen_by, check_session=check_session, files_ok=files_ok, FILES_OFF=FILES_OFF, CONVERSATION=CONVERSATION, media=media_svc, origin=origin, here=own_origin, no_session=no_session, start_session=start_session,
         mark_read=mark_read, msg_out=msg_out, with_context=with_context, now=_now, loads=_loads, handle_re=HANDLE_RE,
         session_state=session_state,
-        vault=vault, experiments=experiments, labs=labs, memory=memory, tasks=tasks, provenance=provenance, hypotheses=hypotheses))
+        vault=vault, experiments=experiments, labs=labs, memory=memory, tasks=tasks, provenance=provenance, hypotheses=hypotheses,
+        hosted=hosted))
     from . import people
     sb_url = supabase_url or os.environ.get("SUPABASE_URL")
     sb_key = supabase_key or os.environ.get("SUPABASE_PUBLISHABLE_KEY")

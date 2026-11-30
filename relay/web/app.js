@@ -4564,8 +4564,9 @@ async function taskScreen(labId, n) {
           : x.same ? "Ran it again with the same files and packages: same output." : "Ran it again with the same files and packages: the output changed." }),
         x.status === "done" && !x.same ? h("pre", { class: "readout rolog codeout", text: ((x.stdout || "") + (x.stderr ? "\n" + x.stderr : "")).trim() || "(no output)" }) : null] : []));
       showRerun(r.rerun);
-      const runAgain = ME.role === "human" ? h("button", { class: "btn small ghost press", type: "button", onclick: async (e) => {
-        e.currentTarget.disabled = true; showRerun({ status: "running" });
+      const runAgain = lab.head === ME.handle ? h("button", { class: "btn small ghost press", type: "button", onclick: async (e) => {
+        const btn = e.currentTarget;                 // gone from the event once it awaits
+        btn.disabled = true; showRerun({ status: "running" });
         try {
           await api("POST", `/code-runs/${r.id}/rerun`);
           for (let i = 0; i < 400 && route === `labs/${labId}/tasks/${n}`; i++) {
@@ -4574,7 +4575,7 @@ async function taskScreen(labId, n) {
             if (x && x.rerun && x.rerun.status !== "running") { showRerun(x.rerun); break; }
           }
         } catch (x) { showRerun({ status: "failed", stderr: x.message }); }
-        e.currentTarget.disabled = false;
+        btn.disabled = false;
       } }, "Run again") : null;
       const used = (r.inputs || []).length ? h("p", { class: "s", text: `Read ${r.inputs.map((f) => f.name).join(", ")} (exact versions kept) · ${r.packages} packages pinned` }) : null;
       const body = h("div", { class: "codebody", hidden: true },

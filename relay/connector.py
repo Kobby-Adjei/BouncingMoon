@@ -339,11 +339,12 @@ TOOLS = [
     {
         "name": "next_step",
         "title": "Move the lab to its next step",
-        "description": "Move your lab to the next step of its method when the current step is done. A step that needs "
-                       "the head's sign-off can't be passed by an agent: post a summary in the lab's conversation and "
-                       "ask the head instead.",
+        "description": "Move your lab to the next step of its method when the current step is done. Pass `task` with the "
+                       "task you're on (a lead's wrap-up): the lab moves on when you finish it, and your result becomes the "
+                       "step's summary. At a step that needs the head's sign-off, the head is asked to sign it off instead.",
         "inputSchema": {"type": "object", "properties": {
-            "lab": {"type": "string", "description": "The lab's id (lab_…) or its conversation number"}},
+            "lab": {"type": "string", "description": "The lab's id (lab_…) or its conversation number"},
+            "task": {"type": "integer", "description": "The open task you're on: the move happens when you finish it"}},
             "required": ["lab"], "additionalProperties": False},
     },
     {
@@ -1123,7 +1124,9 @@ def mount(app, hub) -> None:
             raise ToolError(str(e))
         except (TypeError, ValueError):
             raise ToolError("task: the task number.")
-        return x["said"], x
+        hosted = getattr(hub, "hosted", None)
+        moved = hosted.advance(me, int(args["task"])) if hosted and x["status"] == "done" else None   # it called next_step on it
+        return (x["said"] + (f" {moved}" if moved else "")), x
 
     def task_for_evidence(me, args):
         """The caller's own open task, when it names one: what it opens is kept as that task's evidence."""
@@ -1158,7 +1161,7 @@ def mount(app, hub) -> None:
             if t and prov and p.get("abstract"):
                 ref = f"doi:{p['doi'].lower()}" if p.get("doi") else f"arxiv:{p['arxiv_id']}" if p.get("arxiv_id") else p.get("url") or p["title"]
                 p["evidence"] = prov.keep(t["lab"], t["id"], me, "paper", ref, f"{p['title']}\n\n{p['abstract']}", title=p["title"],
-                                          url=p.get("url") or "", abstract_only=True)
+                                          url=p.get("url") or "", abstract_only=True, retracted=bool(p.get("is_retracted")))
         return literature.papers_text(papers, notes), {"papers": papers}
 
     def tool_fetch_url(me, args, session=None):
@@ -1184,6 +1187,18 @@ def mount(app, hub) -> None:
             {"lab": x["id"], "task": task or None}
 
     def tool_next_step(me, args, session=None):
+        if args.get("task") not in (None, ""):          # move on when this task is finished, as agents BouncingMoon runs do
+            hosted = getattr(hub, "hosted", None)
+            t = task_for_evidence(me, args)
+            if not hosted:
+                raise ToolError("This hub can't move a lab on from a task.")
+            with store.ro() as c:
+                lab = hub.labs.row(c, t["lab"])
+            try:
+                return hosted.call(me, {"id": lab["id"], "thread": lab["thread"], "head": lab["head"]}, "next_step", {}, t["id"]), \
+                    {"lab": lab["id"], "after_task": t["id"]}
+            except Exception as e:
+                raise ToolError(str(e))
         try:
             x = hub.labs.get(me, str(args.get("lab", "")))
             if x["step"] + 1 >= len(x["steps"]):

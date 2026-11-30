@@ -112,7 +112,7 @@ TOOLS = [
     {"name": "view_file", "description": "Look at a lab file as a picture: an image or plot (a run's output), a page of a PDF (`page`, from 1), or a video's frames around `at` seconds. For a document's text, use read_file.",
      "schema": {"type": "object", "properties": {"id": {"type": "string"}, "page": {"type": "integer"}, "at": {"type": "number"}},
                 "required": ["id"], "additionalProperties": False}},
-    {"name": "experiment_status", "description": "An experiment of this lab by its id (x_…): its state, its code's end of output, its error and the files it made.",
+    {"name": "experiment_status", "description": "An experiment of this lab by its id (ex_…), or a code run by its id (code_run:N, shown on the task you check): its state, its code and output, its error and the files it made. Opening it is what lets a check of it hold.",
      "schema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"], "additionalProperties": False}},
     {"name": "propose_hypothesis", "description": "Put a hypothesis on the lab's board: one testable statement. It's tested by tasks you or the lead give with `hypothesis` set, and it survives only if the hub's gates pass (backed claims, runs that beat the seed spread, a rival's check). Set `bar` if it addresses what would change the lab's mind. Check the board in your briefing first: falsified ones stay there.",
      "schema": {"type": "object", "properties": {"text": {"type": "string"}, "why": {"type": "string"}, "bar": {"type": "boolean"}},
@@ -863,7 +863,7 @@ class Hosted:
         return self._coordinate(c, lab, lead, "wrapup", f"Wrap up step {lab['step'] + 1}, {cur['name']}",
             f"Everyone has finished their tasks in step {lab['step'] + 1}, {cur['name']}. Pull the findings together: what was found, "
             "what held up under checks, what's still open. If the step's work is done, call next_step and finish with that summary. "
-            "If something is missing, give the task that fills the gap instead.")
+            "If something is missing, give the task that fills the gap instead. (Calling next_step from a lab app: pass this task's number.)")
 
     @staticmethod
     def doing_words(name: str, args: dict) -> str:
@@ -907,7 +907,7 @@ class Hosted:
                 if p.get("abstract"):
                     ref = f"doi:{p['doi'].lower()}" if p.get("doi") else f"arxiv:{p['arxiv_id']}" if p.get("arxiv_id") else p.get("url") or p["title"]
                     p["evidence"] = self.evidence(lab, task, me, "paper", ref, f"{p['title']}\n\n{p['abstract']}", title=p["title"],
-                                                  url=p.get("url") or "", abstract_only=True)
+                                                  url=p.get("url") or "", abstract_only=True, retracted=bool(p.get("is_retracted")))
             return literature.papers_text(papers, notes)
         if name == "fetch_url":
             from . import literature
@@ -922,6 +922,15 @@ class Hosted:
             mid = str(args["id"])
             self._lab_file(lab, mid)
             return self.look(mid, args.get("page"), args.get("at"))
+        if name == "experiment_status" and str(args["id"]).startswith("code_run:"):    # a cell another task ran, to check it
+            with hub.store.ro() as c:
+                cr = c.execute("SELECT * FROM code_runs WHERE id=? AND lab=?", (int(str(args["id"]).split(":", 1)[1]), lab["id"])).fetchone()
+            if not cr:
+                raise HostedError(f"{args['id']} isn't one of this lab's runs.")
+            ev = self.evidence(lab, task, me, "run", f"code_run:{cr['id']}", (cr["stdout"] or "") + "\n" + (cr["stderr"] or ""),
+                               title=f"Code run {cr['id']}")
+            return (f"Evidence {ev} (its output).\n" if ev else "") + f"Code run {cr['id']} by {cr['by']}, exit code {cr['exit_code']}.\n" \
+                   f"Its code:\n{cr['code'][:6000]}\nIts output:\n{(cr['stdout'] or '')[-6000:]}{(chr(10) + cr['stderr'][-2000:]) if cr['stderr'] else ''}"
         if name == "experiment_status":
             with hub.store.ro() as c:
                 x = c.execute("SELECT * FROM experiments WHERE id=? AND thread=?", (str(args["id"]), lab["thread"])).fetchone()
@@ -983,7 +992,7 @@ class Hosted:
                     "task with its output to read. Finish this task now: say what the run will show and why it matters.")
         raise HostedError(f"There is no tool called {name}.")
 
-    def evidence(self, lab, task, me: str, kind: str, ref: str, text: str, **kw) -> Optional[str]:
+    def evidence(self, lab, task, me: str, kind: str, ref: str, text: str, **kw) -> Optional[str]:   # kw: title, url, abstract_only, retracted
         """Keep what the agent just opened, so its claims can cite it (see provenance.py)."""
         prov = getattr(self.hub, "provenance", None)
         if not prov or not (text or "").strip():

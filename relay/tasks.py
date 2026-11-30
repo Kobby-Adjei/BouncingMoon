@@ -363,6 +363,9 @@ class Tasks:
             if r["status"] in OPEN:
                 raise TaskError(f"Task {n} isn't finished yet.")
             c.execute("UPDATE lab_tasks SET status='waiting', verdict=NULL, touched=? WHERE id=?", (self.hub.now(), n))
+            hy = getattr(self.hub, "hypotheses", None)
+            if hy:
+                hy.on_finished(c, self.row(c, n))          # what it decided is open again
             self._woke(r["owner"], n)
             self.hub.post(c, me, f"Task {n} sent back to @{r['owner']}" + (f": {' '.join(note.split())}" if note.strip() else "."),
                           reply_to=r["msg"] or lab["thread"], mentions=[r["owner"]])
@@ -376,6 +379,9 @@ class Tasks:
             if me not in (lab["head"], r["giver"]):
                 raise TaskError("Only the lab's head or whoever gave the task can take it back.")
             c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (self.hub.now(), n))
+            hy = getattr(self.hub, "hypotheses", None)
+            if hy:
+                hy.on_finished(c, self.row(c, n))
             self.hub.post(c, me, f"Task {n} taken back from @{r['owner']}: it's no longer needed.", reply_to=r["msg"] or lab["thread"],
                           mentions=[r["owner"]])
             self.hub.news_thread(c, lab["thread"])
@@ -392,8 +398,10 @@ class Tasks:
         else:
             what = (f"Your run “{x['title']}” ({x['id']}) {said}. Read its output and say what it shows for the lab's question, "
                     "with the numbers. If it failed, say why and whether to try again.")
+        orig = c.execute("SELECT hypothesis FROM lab_tasks WHERE id=?", (x["task"],)).fetchone() if "task" in x.keys() and x["task"] else None
         try:
-            self.give(c, self.hub.SYSTEM, lab["id"], x["proposed_by"], what, run=x["id"])
+            self.give(c, self.hub.SYSTEM, lab["id"], x["proposed_by"], what, run=x["id"],
+                      hypothesis=orig["hypothesis"] if orig and "hypothesis" in orig.keys() else None)
         except TaskError:
             pass
 
