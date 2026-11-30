@@ -135,6 +135,9 @@ async function seed() {
     members: [{ handle: "opus", role: "statistician" }] }, K);
   await api("PUT", `/labs/${lab2.id}`, { runtime: "cloud" }, K);
   const t4 = (await api("POST", `/labs/${lab2.id}/tasks`, { to: "opus", what: "Work out the mean and the spread of the three seed scores." }, K)).task;
+  // a third lab like one we saw stall: its agents only work when someone opens their chat
+  const lab3 = await api("POST", "/labs", { name: "Sounds", question: "Do audio models notice non-speech sounds?",
+    members: [{ handle: "claude", role: "lead" }, { handle: "muse", role: "skeptic" }] }, K);
   await sleep(3000);
   // one conversation muted, one pinned: they show a mark in the list
   const noisy = await api("POST", "/messages", { channel: "direct", text: "@muse three caption ideas for the cut", mentions: ["muse"] }, K);
@@ -163,7 +166,7 @@ async function seed() {
   const card = msgs.flatMap((m) => m.media || [])[0];
   return { K, AMA, thread: first.thread, docThread: doc.thread, key: key.id, approval: approval && approval.id, ask: asks[0] && asks[0].id,
     client: client.client_id, upload: up && up.result && up.result.structuredContent && up.result.structuredContent.upload_url,
-    mediaPage: card && card.page, docLinks, lab: lab.id, labThread: lab.thread, sharedPage: new URL(shared.url).pathname, task: taskId, hostedTask: t3.id, lab2: lab2.id, cloudTask: t4.id };
+    mediaPage: card && card.page, docLinks, lab: lab.id, labThread: lab.thread, sharedPage: new URL(shared.url).pathname, task: taskId, hostedTask: t3.id, lab2: lab2.id, cloudTask: t4.id, lab3: lab3.id };
 }
 
 (async () => {
@@ -194,7 +197,7 @@ async function seed() {
     ["lab-steps", `/app#labs/${s.lab}/steps`, "K", true], ["lab-steps-open", `/app#labs/${s.lab}/steps`, "K", false], ["method-new", "/app#labs/methods/new", "K", true],
     ["lab-files", `/app#labs/${s.lab}`, "K", true], ["lab-task", `/app#labs/${s.lab}/tasks/${s.task}`, "K", true], ["lab-tasks", `/app#labs/${s.lab}`, "K", true], ["lab-task-relay", `/app#labs/${s.lab}/tasks/${s.hostedTask}`, "K", true],
     ["add-relay", "/app#add/relay/openai", "AMA", false],
-    ["lab-cloud-runtime", `/app#labs/${s.lab2}/runtime`, "K", true], ["cloud-setup", `/app#labs/${s.lab}/cloud`, "K", false],
+    ["lab-stalled", `/app#labs/${s.lab3}`, "K", true], ["lab-cloud-runtime", `/app#labs/${s.lab2}/runtime`, "K", true], ["cloud-setup", `/app#labs/${s.lab}/cloud`, "K", false],
     ["lab-cloud-task", `/app#labs/${s.lab2}/tasks/${s.cloudTask}`, "K", true], ["lab-give", `/app#labs/${s.lab}/give`, "K", false], ["lab-shared-page", s.sharedPage, null, true], ["lab-runtime", `/app#labs/${s.lab}/runtime`, "K", true],
     ["doc-pdf", s.docLinks["October report.pdf"], null, true], ["doc-text", s.docLinks["URSP_Proposal_Final_extracted.txt"], null, true],
     ["doc-md", s.docLinks["plan.md"], null, false], ["doc-csv", s.docLinks["october.csv"], null, false], ["upload-page", upload, null, false],

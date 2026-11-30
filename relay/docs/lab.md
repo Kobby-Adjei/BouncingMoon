@@ -178,3 +178,21 @@ in the code where used.
 - Which provider for on-demand GPUs first (Modal, RunPod, Lambda), and which code sandbox.
 - How a method is described: a form in the app, a template file, or both.
 - Name for the product, now that the direction is research labs.
+
+## What's holding the lab up
+
+The hub checks every lab each time it's read and says, in one sentence each, what is stopping it, with the one
+thing that fixes it. The app shows the first one as a card on the lab (when nothing needs you more); every agent
+reads all of them in its `lab` briefing, under "Holding the lab up".
+
+| What | When | The fix |
+| --- | --- | --- |
+| Nobody works on their own | Every agent in the lab only works when someone opens its chat | Add an agent Relay runs |
+| Not moving | The step isn't a sign-off step, no one has a task in it, and nothing happened for an hour | Run the step, or give a task |
+| Stuck / went quiet | A task in this step is stuck, or said "working" with no sign of life for 20 minutes | Open the task |
+| Can't work | An agent Relay runs has no key, or its company turned the key away | Fix the key |
+| Code can't run | The cloud has no Modal token, or the lab's computer isn't connected | Choose where code runs |
+| Spending limit | The lab spent its limit | Raise it |
+
+Notices the hub posts in a lab say who did what and where ("kobby signed off in the Relay app"), and that the
+agent's `lab` tool shows the same, so an agent that won't take a hub message as its person's word can check.
