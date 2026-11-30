@@ -18,3 +18,6 @@ relay.db*
 # screen tours write their screenshots here
 relay-screens/
 relay-firstrun/
+
+# temporary working copies made by helper agents
+.claude/worktrees/
