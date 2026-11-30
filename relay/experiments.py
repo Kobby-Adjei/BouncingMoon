@@ -40,6 +40,13 @@ CREATE INDEX IF NOT EXISTS experiments_by_thread ON experiments(thread, created)
 CREATE TABLE IF NOT EXISTS runner_machines(handle TEXT PRIMARY KEY, info TEXT NOT NULL, updated REAL NOT NULL);
 """
 
+
+def ended(hub, c, row, status: str, said: str) -> None:
+    """Tell whoever listens (tasks.py) that a run is over, so its proposer gets to read the result."""
+    hook = getattr(hub, "on_run_end", None)
+    if hook:
+        hook(c, row, status, said)
+
 # What an experiment runs in. Each is an existing, public environment, not one we build: the runner pulls it.
 PRESETS = {
     "python": {"label": "Python", "image": "python:3.12-slim", "gpu": False, "packages": []},
@@ -75,6 +82,7 @@ class ExperimentIn(BaseModel):
     minutes: int = 10
     runner: Optional[str] = None
     why: Optional[str] = Field(default=None, max_length=1000)
+    task: Optional[int] = None                 # the lab task it was proposed for: its result goes back there
 
 
 class MachineIn(BaseModel):
@@ -115,6 +123,8 @@ class Experiments:
             for stmt in SCHEMA.split(";"):            # one statement at a time: executescript would end the transaction
                 if stmt.strip():
                     c.execute(stmt)
+            if "task" not in {r["name"] for r in c.execute("PRAGMA table_info(experiments)")}:
+                c.execute("ALTER TABLE experiments ADD COLUMN task INTEGER")
         self._last_news: dict = {}
 
     # ------------------------------------------------------------ reading
@@ -134,7 +144,7 @@ class Experiments:
              "started": r["started"], "finished": r["finished"], "exit_code": r["exit_code"], "error": r["error"],
              "stop_requested": bool(r["stop_requested"]), "outputs": json.loads(r["outputs"]),
              "seconds": round((r["finished"] or self.hub.now()) - r["started"], 1) if r["started"] else None,
-             "created": r["created"]}
+             "created": r["created"], "task": r["task"] if "task" in r.keys() else None}
         if full:
             d["code"] = r["code"]
             d["log"] = r["log"]
@@ -241,6 +251,12 @@ class Experiments:
                       "minutes,runner,status,created,updated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                       (eid, thread, me, title, body.why, body.filename, body.code, body.preset, json.dumps(reqs),
                        json.dumps(body.inputs), body.minutes, runner, "proposed", now, now))
+            if body.task is not None:                 # only a task of the proposer's, in this conversation
+                t = c.execute("SELECT 1 FROM lab_tasks t JOIN labs l ON l.id=t.lab WHERE t.id=? AND t.owner=? AND l.thread=?",
+                              (body.task, me, thread)).fetchone() if c.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone() else None
+                if t:
+                    c.execute("UPDATE experiments SET task=? WHERE id=?", (body.task, eid))
             where = f" on {runner}" if runner else ""
             text = (f"Experiment: {title}. {PRESETS[body.preset]['label']}{where}, up to {body.minutes} min."
                     + (f" {body.why}" if body.why else "") + " Waiting for approval.")
@@ -297,6 +313,7 @@ class Experiments:
                       (me["handle"], now, now, now, eid))
             hub.post(c, hub.SYSTEM, f"{me['handle']} declined “{r['title']}”.", reply_to=r["thread"],
                      mentions=[r["proposed_by"]] if r["proposed_by"] != me["handle"] else [])
+            ended(hub, c, self.row(c, eid), "declined", f"was declined by {me['handle']}")
             hub.news_thread(c, r["thread"])
             return self.out(self.row(c, eid))
 
@@ -327,6 +344,7 @@ class Experiments:
                       (f"{r['runner']} stopped answering.", now, now, r["id"]))
             self.hub.post(c, self.hub.SYSTEM, f"“{r['title']}” stopped: {r['runner']} stopped answering.",
                           reply_to=r["thread"], mentions=[r["proposed_by"]])
+            ended(self.hub, c, self.row(c, r["id"]), "failed", f"stopped because {r['runner']} stopped answering")
             self.hub.news_thread(c, r["thread"])
 
     def claim(self, me: dict) -> Optional[dict]:
@@ -402,6 +420,7 @@ class Experiments:
             except HTTPException:                               # the runner may not send files: say so without them
                 hub.post(c, hub.SYSTEM, text + " (Its files were kept back: sending files is off for this runner.)",
                          reply_to=r["thread"], mentions=[r["proposed_by"]], job=eid)
+            ended(hub, c, self.row(c, eid), status, said)
             hub.news_thread(c, r["thread"])
             return self.out(self.row(c, eid))
 

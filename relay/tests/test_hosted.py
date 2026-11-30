@@ -273,3 +273,59 @@ def test_claude_searches_the_web_resumes_a_paused_turn_and_drops_what_a_fallback
     assert not any(t.get("type", "").startswith("web_") for t in off.tools)
     basic = HO.ClaudeChat("sk", "claude-haiku-5-5", "S", "T")
     assert {t["type"] for t in basic.tools if "type" in t} == {"web_search_20250305", "web_fetch_20250910"}
+
+
+def test_a_run_comes_back_to_the_agent_that_proposed_it(lab):
+    c, app, kobby = lab
+    box = c.post("/agents", headers=H(kobby), json={"handle": "kobby-gpu"}).json()["token"]
+    c.put("/agents/me/caps", headers=H(box), json={"caps": ["experiment"]})
+    SCRIPT["claude"] = [
+        {"calls": [("p", "run_experiment", {"title": "Seed spread", "code": "print('spread 1.4')", "why": "How noisy are seeds?"})]},
+        {"calls": [("f", "finish_task", {"result": "Proposed a run to measure the seed spread.",
+                                         "files": [{"name": "plan.md", "content": "# Plan\n\nMeasure the spread."}]})]},
+    ]
+    labx = setup(c, kobby)
+    c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"runtime": "kobby-gpu"})
+    n = give(c, kobby, labx, "Measure how noisy seeds are.")["task"]["id"]
+    first = until(lambda: (lambda x: x if x["status"] == "done" else None)(c.get(f"/tasks/{n}", headers=H(kobby)).json()))
+    assert len(first["files"]) == 1 and first["runs"][0]["title"] == "Seed spread"          # the run shows under its task
+    names = [f["name"] for f in c.get(f"/labs/{labx['id']}/files", headers=H(kobby)).json()["files"]]
+    assert "plan.md" in names                                                                # what it wrote is a lab file
+    ex = first["runs"][0]["id"]
+    # kobby approves; the machine runs it; when it ends, claude gets a task to read the result, with the output
+    SCRIPT["claude"] = [{"calls": [("r", "finish_task", {"result": "Seeds differ by 1.4 points: a gain must beat that."})]}]
+    c.post(f"/experiments/{ex}/approve", headers=H(kobby), json={})
+    c.post("/runner/claim", headers=H(box))
+    c.post(f"/runner/{ex}/log", headers=H(box), json={"text": "seed 1: 40.6\nseed 2: 42.0\nspread 1.4\n"})
+    c.post(f"/runner/{ex}/finish", headers=H(box), json={"exit_code": 0})
+    def follow():
+        work = c.get(f"/labs/{labx['id']}/work", headers=H(kobby)).json()["tasks"]
+        t = next((x for x in work if x.get("run") == ex), None)
+        return t if t and t["status"] == "done" else None
+    t = until(follow)
+    assert t["owner"] == "claude" and t["giver"] == "relay" and "Seed spread" in t["what"] and t["result"].startswith("Seeds differ")
+    told = SEEN["claude"]["task"]
+    assert "spread 1.4" in told and "print('spread 1.4')" in told                           # it read the real output and code
+
+
+def test_a_declined_run_says_so_and_a_stalled_task_can_run_again(lab):
+    c, app, kobby = lab
+    box = c.post("/agents", headers=H(kobby), json={"handle": "kobby-gpu"}).json()["token"]
+    c.put("/agents/me/caps", headers=H(box), json={"caps": ["experiment"]})
+    SCRIPT["claude"] = [{"calls": [("p", "run_experiment", {"title": "Big run", "code": "print(1)"})]},
+                        {"calls": [("f", "finish_task", {"result": "Proposed."})]}]
+    labx = setup(c, kobby)
+    n = give(c, kobby, labx)["task"]["id"]
+    first = until(lambda: (lambda x: x if x["status"] == "done" else None)(c.get(f"/tasks/{n}", headers=H(kobby)).json()))
+    SCRIPT["claude"] = [{"text": "Fine, I'll do without it."}]
+    c.post(f"/experiments/{first['runs'][0]['id']}/decline", headers=H(kobby))
+    t = until(lambda: next((x for x in c.get(f"/labs/{labx['id']}/work", headers=H(kobby)).json()["tasks"]
+                            if x.get("run") and x["status"] == "done"), None))
+    assert "was declined by kobby" in t["what"]
+    # a task that says "working" with no sign of life for 20 minutes went quiet, and can be run again
+    with app.state.tasks.hub.store.tx() as conn:
+        conn.execute("UPDATE lab_tasks SET status='working', touched=touched-5000 WHERE id=?", (n,))
+    stalled = c.get(f"/tasks/{n}", headers=H(kobby)).json()
+    assert stalled["quiet"] is True
+    SCRIPT["claude"] = [{"text": "Done again."}]
+    assert c.post(f"/tasks/{n}/run", headers=H(kobby)).json()["running"]

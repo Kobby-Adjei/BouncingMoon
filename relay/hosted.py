@@ -1,4 +1,4 @@
-"""Agents Relay runs itself: Claude and GPT, with the person's own AI keys.
+"""Agents Relay runs itself: Claude, GPT, Gemini and Grok, with the person's own AI keys.
 
 This is what makes a lab work like a notebook on a runtime. A task given to a Relay-run agent starts at once:
 Relay calls the model's API with the agent's role and the lab's briefing, gives it the lab's tools (search what
@@ -88,9 +88,11 @@ TOOLS = [
      "schema": {"type": "object", "properties": {"title": {"type": "string"}, "why": {"type": "string"}, "code": {"type": "string"},
                                                  "minutes": {"type": "integer", "description": "Time limit, default 10"}},
                 "required": ["title", "code"], "additionalProperties": False}},
-    {"name": "finish_task", "description": "Finish your task: the result, short, with sources. For a check, a verdict (holds, partly, fails). If you can't do it, stuck with why. `then` hands on up to 3 next tasks. Call it once, at the end.",
+    {"name": "finish_task", "description": "Finish your task: the result, short, with sources. Put longer work (a script, a table as CSV, a draft, notes) in `files`: each becomes a file in the lab. For a check, a verdict (holds, partly, fails). If you can't do it, stuck with why. `then` hands on up to 3 next tasks. Call it once, at the end.",
      "schema": {"type": "object", "properties": {
          "result": {"type": "string"}, "verdict": {"type": "string", "enum": ["holds", "partly", "fails"]},
+         "files": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "content": {"type": "string"}},
+                                              "required": ["name", "content"], "additionalProperties": False}},
          "stuck": {"type": "boolean"},
          "then": {"type": "array", "items": {"type": "object", "properties": {"to": {"type": "string"}, "what": {"type": "string"}, "checks": {"type": "integer"}},
                                              "required": ["to", "what"], "additionalProperties": False}}},
@@ -457,7 +459,8 @@ class Hosted:
                 raise HostedError("Only the lab's head or whoever gave the task can run it again.")
             if not self.config(c, r["owner"]):
                 raise HostedError(f"{r['owner']} isn't run by Relay.")
-            if r["status"] in ("waiting", "working"):
+            stalled = r["status"] == "working" and self.hub.now() - (r["touched"] or 0) > 1200 and n not in self.running
+            if r["status"] in ("waiting", "working") and not stalled:
                 raise HostedError(f"Task {n} is already running.")
             c.execute("UPDATE lab_tasks SET status='waiting', verdict=NULL, result=NULL, progress=NULL, doing=NULL, stop_requested=0,"
                       " touched=? WHERE id=?", (self.hub.now(), n))
@@ -582,7 +585,7 @@ class Hosted:
                     continue
                 self._set(n, doing=self.doing_words(name, args))
                 try:
-                    outs.append((cid, self.call(me, lab, name, args), False))
+                    outs.append((cid, self.call(me, lab, name, args, n), False))
                 except Exception as e:
                     outs.append((cid, str(e)[:500], True))
             chat.results(outs)
@@ -593,7 +596,14 @@ class Hosted:
         self._set(n, doing=None)
 
     def _finish(self, me: str, n: int, args: dict) -> str:
-        x = self.hub.tasks.finish(me, n, str(args.get("result") or ""), [], args.get("verdict"), bool(args.get("stuck")),
+        media = []
+        for f in (args.get("files") or [])[:5]:          # what the agent wrote becomes a file in the lab
+            name = str(f.get("name") or "").strip()[:120]
+            content = str(f.get("content") or "")
+            if not name or not content or len(content.encode()) > 2_000_000:
+                raise HostedError("Each file needs a name (like results.csv) and its text, under 2 MB.")
+            media.append(self.hub.media.from_text(me, name, content)["id"])
+        x = self.hub.tasks.finish(me, n, str(args.get("result") or ""), media, args.get("verdict"), bool(args.get("stuck")),
                                   args.get("then") or [])
         return x["said"]
 
@@ -603,7 +613,7 @@ class Hosted:
                 "read_file": f"Reading {args.get('id', 'a file')}", "give_task": f"Giving a task to {args.get('to', 'someone')}",
                 "run_experiment": f"Proposing an experiment: {str(args.get('title', ''))[:60]}"}.get(name, name)
 
-    def call(self, me: str, lab, name: str, args: dict) -> str:
+    def call(self, me: str, lab, name: str, args: dict, task: Optional[int] = None) -> str:
         hub = self.hub
         if name == "search_lab":
             from .memory import said
@@ -634,9 +644,10 @@ class Hosted:
         if name == "run_experiment":
             from .experiments import ExperimentIn
             x = hub.experiments.propose(me, ExperimentIn(thread=lab["thread"], title=str(args["title"])[:120], code=str(args["code"]),
-                                                          why=(str(args.get("why") or "")[:1000] or None), minutes=int(args.get("minutes") or 10)))
-            return (f"Proposed {x['id']}: it waits for {lab['head']}'s OK, then runs on the lab's machine. Its result comes back to the "
-                    "lab; finish your task now and say what the run is for.")
+                                                          why=(str(args.get("why") or "")[:1000] or None), minutes=int(args.get("minutes") or 10),
+                                                          task=task))
+            return (f"Proposed {x['id']}: it waits for {lab['head']}'s OK, then runs on the lab's machine. When it ends you get a new "
+                    "task with its output to read. Finish this task now: say what the run will show and why it matters.")
         raise HostedError(f"There is no tool called {name}.")
 
     # ------------------------------------------------------------ what the model is told
@@ -654,10 +665,21 @@ class Hosted:
                 "result; for a check, give a verdict. If you can't do it, call finish_task with stuck and say why. Hand on work only "
                 "when the step needs it.")
 
-    @staticmethod
-    def task_text(ctx: dict) -> str:
+    def task_text(self, ctx: dict) -> str:
         t = ctx["task"]
         lines = [f"Your task (task {t['id']}, from {t['giver']}): {t['what']}"]
+        if t.get("run"):                               # a follow-up: the run's own output, so the agent reads the real numbers
+            with self.hub.store.ro() as c:
+                x = c.execute("SELECT * FROM experiments WHERE id=?", (t["run"],)).fetchone()
+            if x:
+                tail = "\n".join([ln for ln in (x["log"] or "").splitlines() if ln.strip()][-80:])
+                outs = json.loads(x["outputs"] or "[]")
+                lines.append(f"The run's code ({x['filename']}):\n{x['code'][:6000]}")
+                lines.append(f"The end of its output:\n{tail or '(no output)'}")
+                if x["error"]:
+                    lines.append(f"Its error: {x['error']}")
+                if outs:
+                    lines.append(f"Files it made (read them with read_file): {', '.join(outs)}")
         if ctx.get("step"):
             lines.append(f"The lab is at step: {ctx['step']['name']}. {ctx['step'].get('about', '')}")
         if ctx.get("checking"):

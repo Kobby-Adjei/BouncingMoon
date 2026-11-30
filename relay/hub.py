@@ -2966,6 +2966,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                             can_wake=can_wake, pusher=pusher, post_hooks=post_hooks, news_thread=news_thread))
     app.state.tasks = tasks
     labs.hub.tasks = tasks                       # moving on closes the sign-off a lab was waiting for
+    experiments.hub.on_run_end = tasks.run_ended  # a run that ends goes back to whoever proposed it, as a task
     tasks_mod.mount(app, SimpleNamespace(auth=auth, store=store), tasks)
     from . import share as share_mod
     sharing = share_mod.Sharing(SimpleNamespace(store=store, now=_now, labs=labs, experiments=experiments, media=media_svc,
