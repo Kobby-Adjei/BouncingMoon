@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#f6f4ef" media="(prefers-color-scheme: light)">
@@ -56,6 +56,7 @@
 .orbwrap .morb { animation: rise .7s var(--ease) both; }
 
 /* empty states */
+.empty.loading { animation: fade .3s var(--ease) .45s both; }
 .blank { display: grid; justify-items: center; gap: 12px; padding: 36px 16px 24px; text-align: center; color: var(--ink2); font-size: 15px; }
 .blank .t { font: 650 18px/1.2 var(--display); color: var(--ink); letter-spacing: -.02em; }
 .orbit { position: relative; width: 168px; height: 120px; }
@@ -101,9 +102,11 @@
 .msg .more[aria-expanded=true] .chev { transform: rotate(-90deg); }                                             /* up: folds back */
 .msg.mine .more { justify-self: end; margin: 4px 8px 0 0; }
 /* Activity on a busy hub: sections, one-line titles */
-.secthead { font: 650 12px var(--font); letter-spacing: .04em; text-transform: uppercase; color: var(--ink2); padding: 18px 16px 6px; }
+/* a group's name in plain sentence case: space above it does the separating, no small capitals, no rule */
+.secthead { font: 600 14px/1.3 var(--font); letter-spacing: 0; color: var(--ink2); padding: 20px 16px 6px; }
 .group.conv > .secthead:first-child { padding-top: 4px; }
 .secthead + .cell::before { display: none; }
+.listpane .secthead { font-size: 13px; padding: 16px 10px 4px; }
 .one { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 /* the AI apps someone uses: chips with logos */
 .chipq { margin: 6px 0 -2px; font-size: 14px; color: var(--ink2); text-align: center; }
@@ -198,7 +201,7 @@ button.hcheck { appearance: none; border: 0; background: none; width: 100%; text
   text-decoration: none; white-space: normal; background: color-mix(in srgb, var(--card) 70%, transparent); max-width: 320px; }
 .msg.mine .filecard { background: color-mix(in srgb, var(--on-accent) 16%, transparent); }
 .filecard .poster { width: 72px; height: 48px; border-radius: 11px; flex: none; overflow: hidden; display: grid; place-items: center;
-  background: linear-gradient(160deg, #ff9a6b, #7a5cff 55%, #20233a); color: #fff; }
+  background: var(--fill2); color: var(--ink2); }
 .filecard .poster.tall { width: 44px; height: 70px; }
 /* a document's first page: a small portrait page, its top showing */
 .filecard .poster.docpage { width: 50px; height: 64px; border-radius: 6px; background: #fff; box-shadow: 0 0 0 .5px var(--line); }
@@ -295,8 +298,45 @@ button.hcheck { appearance: none; border: 0; background: none; width: 100%; text
 @keyframes popin { from { opacity: 0; transform: scale(.96) translateY(-4px); } }
 .popitem { appearance: none; border: 0; background: transparent; width: 100%; display: flex; align-items: center; gap: 12px;
   min-height: 44px; padding: 0 12px; border-radius: 10px; font: inherit; font-size: 15px; color: var(--ink); cursor: pointer; text-align: left; }
-.popitem:hover, .popitem:focus-visible { background: var(--fill); outline: none; }
+.popitem:hover { background: var(--fill); }
+.popitem:focus-visible { background: var(--fill2); outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
+.popitem:active { background: var(--fill2); }
 .popitem svg { width: 20px; height: 20px; color: var(--ink2); flex: none; }
+.popitem.danger, .popitem.danger svg { color: var(--red); }
+/* the confirm sheet: up from the bottom on a phone, a small dialog in the middle on a computer */
+body.sheeting { overflow: hidden; }
+.scrim { position: fixed; inset: 0; z-index: 80; display: flex; align-items: flex-end; justify-content: center;
+  background: rgba(8, 10, 12, .36); animation: fade .2s var(--ease) both; }
+.scrim.out { animation: fadeaway .18s var(--ease) both; pointer-events: none; }
+.sheetform { display: grid; gap: 8px; margin: 0; }
+.sheet { width: 100%; max-width: 560px; display: grid; margin: 0; padding: 10px 20px calc(18px + env(safe-area-inset-bottom));
+  border-radius: calc(var(--r) * 2) calc(var(--r) * 2) 0 0; background: var(--card); color: var(--ink); box-shadow: var(--shadow);
+  animation: sheetup .32s var(--ease) both; }
+.scrim.out .sheet { animation: sheetdown .18s var(--ease) both; }
+.sheetgrip { justify-self: center; width: 36px; height: 4px; border-radius: 2px; background: var(--fill2); margin: 0 0 10px; }
+.sheettitle { margin: 0; font: 600 20px/1.25 var(--display); letter-spacing: -.01em; text-wrap: balance; overflow-wrap: anywhere; }
+.sheetbody { margin: 0; color: var(--ink2); font-size: 15px; line-height: 1.45; overflow-wrap: anywhere; }
+.sheet .field { margin-top: 6px; }
+.sheet .sheeterr { text-align: left; margin: 2px 0 0; }
+.sheetacts { display: grid; gap: 8px; margin-top: 14px; }
+.btn.destroy { background: var(--red); color: var(--on-red); }
+.btn.destroy:hover { background: color-mix(in srgb, var(--red) 86%, var(--ink)); }
+@keyframes sheetup { from { transform: translateY(100%); } }
+@keyframes sheetdown { to { transform: translateY(100%); } }
+@keyframes fadeaway { to { opacity: 0; } }
+@keyframes dialogin { from { opacity: 0; transform: translateY(8px) scale(.97); } }
+@keyframes dialogout { to { opacity: 0; transform: scale(.98); } }
+@media (prefers-color-scheme: dark) { .scrim { background: rgba(0, 0, 0, .58); } }
+@media (min-width: 600px) and (pointer: fine), (min-width: 960px) {
+  .scrim { align-items: center; padding: 24px; }
+  .sheet { max-width: 420px; padding: 22px 22px 18px; border-radius: calc(var(--r) * 1.5); animation: dialogin .2s var(--ease) both; }
+  .scrim.out .sheet { animation: dialogout .14s var(--ease) both; }
+  .sheetgrip { display: none; }
+  .sheettitle { font-size: 18px; }
+  .sheetbody { font-size: 14px; }
+  .sheetacts { display: flex; flex-direction: row-reverse; gap: 8px; margin-top: 16px; }
+  .sheetacts .btn { width: auto; height: 40px; padding: 0 18px; font-size: 14px; }
+}
 .toast { position: fixed; z-index: 70; left: 50%; bottom: calc(96px + env(safe-area-inset-bottom)); transform: translate(-50%, 12px);
   max-width: min(420px, calc(100vw - 32px)); min-height: 44px; padding: 10px 16px; border-radius: 16px; background: var(--ink); color: var(--bg);
   display: flex; align-items: center; gap: 14px; font-size: 14px; line-height: 1.35; opacity: 0; pointer-events: none;
@@ -305,7 +345,7 @@ button.hcheck { appearance: none; border: 0; background: none; width: 100%; text
 .toast.inpane { position: absolute; bottom: 96px; }
 .toastact { appearance: none; border: 0; background: none; color: var(--accent-line); font: 700 14px var(--font); padding: 6px 2px; margin: -6px 0;
   cursor: pointer; flex: none; min-height: 32px; }
-@media (prefers-color-scheme: dark) { .toast { background: #2c2b33; color: var(--ink); box-shadow: 0 0 0 1px var(--line), 0 12px 30px -10px rgba(0, 0, 0, .6); }
+@media (prefers-color-scheme: dark) { .toast { background: var(--thumb); color: var(--ink); box-shadow: 0 0 0 1px var(--line), 0 12px 30px -10px rgba(0, 0, 0, .6); }
   .toastact { color: var(--accent); } }
 @media (prefers-reduced-motion: reduce) { .popmenu { animation: none; } .toast { transition: none; } }
 .newdot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--accent); vertical-align: 1px;
@@ -354,8 +394,8 @@ button.hcheck { appearance: none; border: 0; background: none; width: 100%; text
 .searchbox .field::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; width: 20px; height: 20px; margin-right: 2px; cursor: pointer;
   background: var(--ink3) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='white' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M7 7l6 6M13 7l-6 6'/%3E%3C/svg%3E") center / 20px no-repeat;
   border-radius: 50%; }
-@media (prefers-color-scheme: dark) { .searchbox .field { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a6a4ae' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='6.5'/%3E%3Cpath d='M16 16l4 4'/%3E%3C/svg%3E"); } }
-.searchbox .field { padding-left: 40px; background: var(--fill) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2364626b' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='6.5'/%3E%3Cpath d='M16 16l4 4'/%3E%3C/svg%3E") no-repeat 14px 50% / 18px; }
+@media (prefers-color-scheme: dark) { .searchbox .field { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239ba6a3' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='6.5'/%3E%3Cpath d='M16 16l4 4'/%3E%3C/svg%3E"); } }
+.searchbox .field { padding-left: 40px; background: var(--fill) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2350565e' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='6.5'/%3E%3Cpath d='M16 16l4 4'/%3E%3C/svg%3E") no-repeat 14px 50% / 18px; }
 /* the words a search found */
 .preview mark, .conv mark { background: var(--accent-soft); color: var(--ink); border-radius: 4px; padding: 0 2px; font-weight: 600; }
 .morerow:hover { background: var(--fill); } .morerow:disabled { color: var(--ink2); }
@@ -428,8 +468,8 @@ button.hcheck { appearance: none; border: 0; background: none; width: 100%; text
 .welcome::before { content: ""; position: fixed; inset: 0; pointer-events: none; opacity: .07; z-index: 0;
   background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .55 0'/></filter><rect width='100%25' height='100%25' filter='url(%23n)'/></svg>"); }
 .welcome .glow { position: fixed; left: 50%; top: -150px; width: 720px; height: 560px; margin-left: -360px; pointer-events: none; z-index: 0;
-  background: radial-gradient(closest-side, rgba(79, 68, 224, .16), transparent); }
-@media (prefers-color-scheme: dark) { .welcome::before { opacity: .05; } .welcome .glow { background: radial-gradient(closest-side, rgba(154, 147, 255, .14), transparent); } }
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--accent) 16%, transparent), transparent); }
+@media (prefers-color-scheme: dark) { .welcome::before { opacity: .05; } }
 .welcome-in { position: relative; z-index: 1; width: 100%; max-width: 360px; display: grid; gap: 22px; }
 .w-rise { animation: rise .65s var(--ease) both; animation-delay: calc(var(--i, 0) * 70ms + .15s); }
 .brandline { display: grid; justify-items: center; gap: 8px; text-align: center; }
@@ -512,7 +552,6 @@ button.hcheck { appearance: none; border: 0; background: none; width: 100%; text
 .unpair { appearance: none; border: 0; background: var(--fill); color: var(--ink2); font: 600 14px var(--font); height: 36px; padding: 0 14px; border-radius: 999px;
   cursor: pointer; transition: background-color .2s var(--ease), color .2s var(--ease), transform .4s var(--spring); }
 .unpair:hover { background: var(--fill2); color: var(--ink); }
-.unpair.armed { background: var(--red-soft); color: var(--red); transform: scale(1.04); }
 .pair.splitting .morb .mh.l { transform: translateX(-10px) rotate(-22deg); }
 .pair.splitting .morb .mh.r { transform: translateX(10px) rotate(22deg); opacity: .25; }
 .pair.gone { opacity: 0; transform: translateX(24px); max-height: 0; margin: -13px 0; }
@@ -866,6 +905,14 @@ pre.block.muted { color: var(--ink2); }
   .railitem[aria-current] .ic { color: var(--accent); }
 }
 @media (min-width: 1280px) { :root { --rail: 216px; --list: 360px; } }
+
+/* the small round things a finger taps reach 44px without looking any bigger */
+@media (pointer: coarse) {
+  .mebtn { padding: 6px; margin: -6px; }
+  .attx { width: 44px; height: 44px; margin: -4px -4px -4px 0; }
+  .composer .clip { width: 44px; margin-right: -8px; }
+  .jump { min-width: 44px; height: 44px; }
+}
 
 /* ================================================================ labs */
 /* Plain words in sentence case, space instead of rules: one thing in view at a time. */
