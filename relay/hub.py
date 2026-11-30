@@ -2932,6 +2932,14 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     if not os.environ.get("RELAY_VAULT_KEY"):
         vault.rekey(admin_token)                    # saved keys sealed with the admin token move to the hub's own
 
+    # ---------------------------------------------------------------- experiments: agents propose, a person approves, a runner runs
+    from . import experiments as experiments_mod
+    experiments = experiments_mod.Experiments(SimpleNamespace(
+        store=store, now=_now, post=post, SYSTEM=SYSTEM, can_see=can_see, person_of=person_of,
+        news_thread=news_thread, media=media_svc))
+    app.state.experiments = experiments
+    experiments_mod.mount(app, SimpleNamespace(auth=auth), experiments)
+
     # ---------------------------------------------------------------- contacts + connector
     from . import connector
     connector.mount(app, SimpleNamespace(
@@ -2939,7 +2947,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         take=take, seen_by=seen_by, check_session=check_session, files_ok=files_ok, FILES_OFF=FILES_OFF, CONVERSATION=CONVERSATION, media=media_svc, origin=origin, here=own_origin, no_session=no_session, start_session=start_session,
         mark_read=mark_read, msg_out=msg_out, with_context=with_context, now=_now, loads=_loads, handle_re=HANDLE_RE,
         session_state=session_state,
-        vault=vault))
+        vault=vault, experiments=experiments))
     from . import people
     sb_url = supabase_url or os.environ.get("SUPABASE_URL")
     sb_key = supabase_key or os.environ.get("SUPABASE_PUBLISHABLE_KEY")

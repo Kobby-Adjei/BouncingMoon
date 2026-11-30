@@ -1,0 +1,410 @@
+"""Experiments: agents propose code, a person approves it, a machine the person controls runs it.
+
+The flow, all inside a conversation (the lab):
+
+    proposed ──approve──▶ approved ──claim──▶ running ──finish──▶ done | failed | stopped | timed_out
+        └──decline──▶ declined          (a runner that goes quiet for LOST_AFTER: failed, "lost")
+
+Rules that keep it safe to run other people's agents' code:
+- Nothing runs without approval, and **only the person whose machine runs it can approve it**
+  (the runner's person). Approving names the machine; a runner only ever claims experiments aimed at it.
+- Every experiment has a time limit (minutes) the runner enforces, and a stop button anyone in the
+  conversation can press. The runner learns of a stop on its next log call.
+- The hub never runs code. It stores the code, hands it to the named runner, and keeps the record:
+  who proposed, who approved, which machine, how long, the log, the files that came back.
+
+Runners are agents with the "experiment" capability (`cli.py runner` sets it). See docs/lab.md.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+import uuid
+from typing import Optional
+
+from fastapi import Depends, HTTPException
+from pydantic import BaseModel, Field
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS experiments(
+  id TEXT PRIMARY KEY, thread INTEGER NOT NULL, msg INTEGER, proposed_by TEXT NOT NULL, title TEXT NOT NULL,
+  why TEXT, filename TEXT NOT NULL, code TEXT NOT NULL, preset TEXT NOT NULL, requirements TEXT NOT NULL DEFAULT '[]',
+  inputs TEXT NOT NULL DEFAULT '[]', minutes INTEGER NOT NULL, runner TEXT, status TEXT NOT NULL,
+  approved_by TEXT, decided REAL, started REAL, finished REAL, last_beat REAL, stop_requested INTEGER NOT NULL DEFAULT 0,
+  exit_code INTEGER, error TEXT, log TEXT NOT NULL DEFAULT '', outputs TEXT NOT NULL DEFAULT '[]',
+  created REAL NOT NULL, updated REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS experiments_by_runner ON experiments(runner, status, created);
+CREATE INDEX IF NOT EXISTS experiments_by_thread ON experiments(thread, created);
+"""
+
+# What an experiment runs in. Each is an existing, public environment, not one we build: the runner pulls it.
+PRESETS = {
+    "python": {"label": "Python", "image": "python:3.12-slim", "gpu": False, "packages": []},
+    "data": {"label": "Data analysis", "image": "python:3.12-slim", "gpu": False,
+             "packages": ["numpy", "pandas", "scipy", "matplotlib", "seaborn", "scikit-learn", "statsmodels"]},
+    "pytorch-gpu": {"label": "PyTorch on a GPU", "image": "pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime", "gpu": True,
+                    "packages": ["numpy", "pandas", "matplotlib"]},
+}
+CAPABILITY = "experiment"
+CODE_MAX = 200_000            # characters of code or notebook JSON
+LOG_MAX = 300_000             # characters of log kept (the end of it)
+MINUTES_MAX = 360
+OUTPUTS_MAX = 20
+LOST_AFTER = 600              # seconds without a word from a running experiment's machine
+FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.\-]{0,80}\.(py|ipynb)$")
+PACKAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-\[\],<>=!~ ]{0,100}$")
+FINISHED = ("done", "failed", "stopped", "timed_out", "declined")
+
+
+class ExperimentError(Exception):
+    pass
+
+
+class ExperimentIn(BaseModel):
+    thread: int
+    title: str = Field(min_length=1, max_length=120)
+    code: str = Field(min_length=1)
+    filename: str = "main.py"
+    preset: str = "python"
+    requirements: list[str] = Field(default_factory=list, max_length=40)
+    inputs: list[str] = Field(default_factory=list, max_length=10)
+    minutes: int = 10
+    runner: Optional[str] = None
+    why: Optional[str] = Field(default=None, max_length=1000)
+
+
+class ApproveIn(BaseModel):
+    runner: Optional[str] = None
+
+
+class LogIn(BaseModel):
+    text: str = Field(default="", max_length=200_000)
+
+
+class FinishIn(BaseModel):
+    exit_code: Optional[int] = None
+    error: Optional[str] = Field(default=None, max_length=2000)
+    outputs: list[str] = Field(default_factory=list, max_length=OUTPUTS_MAX)
+
+
+def clock(seconds: float) -> str:
+    s = int(round(seconds))
+    return f"{s // 3600}h {s % 3600 // 60}m" if s >= 3600 else f"{s // 60}m {s % 60}s" if s >= 60 else f"{s}s"
+
+
+class Experiments:
+    def __init__(self, hub):
+        """hub: store, now, post, SYSTEM, can_see, person_of, news_thread, media."""
+        self.hub = hub
+        with hub.store.tx() as c:
+            for stmt in SCHEMA.split(";"):            # one statement at a time: executescript would end the transaction
+                if stmt.strip():
+                    c.execute(stmt)
+        self._last_news: dict = {}
+
+    # ------------------------------------------------------------ reading
+    def row(self, c, eid: str):
+        r = c.execute("SELECT * FROM experiments WHERE id=?", (eid,)).fetchone()
+        if not r:
+            raise ExperimentError(f"No experiment {eid}.")
+        return r
+
+    def out(self, r, full: bool = True) -> dict:
+        p = PRESETS.get(r["preset"], {})
+        d = {"id": r["id"], "thread": r["thread"], "message": r["msg"], "title": r["title"], "why": r["why"],
+             "proposed_by": r["proposed_by"], "filename": r["filename"], "preset": r["preset"],
+             "preset_label": p.get("label", r["preset"]), "gpu": bool(p.get("gpu")),
+             "requirements": json.loads(r["requirements"]), "inputs": json.loads(r["inputs"]), "minutes": r["minutes"],
+             "runner": r["runner"], "status": r["status"], "approved_by": r["approved_by"],
+             "started": r["started"], "finished": r["finished"], "exit_code": r["exit_code"], "error": r["error"],
+             "stop_requested": bool(r["stop_requested"]), "outputs": json.loads(r["outputs"]),
+             "seconds": round((r["finished"] or self.hub.now()) - r["started"], 1) if r["started"] else None,
+             "created": r["created"]}
+        if full:
+            d["code"] = r["code"]
+            d["log"] = r["log"]
+        return d
+
+    def may_see(self, c, me: dict, r) -> bool:
+        return r["runner"] == me["handle"] or self.hub.can_see(c, me["handle"], r["thread"])
+
+    def get(self, me: dict, eid: str) -> dict:
+        with self.hub.store.tx() as c:
+            self.sweep(c)
+            r = self.row(c, eid)
+            if not self.may_see(c, me, r):
+                raise ExperimentError(f"No experiment {eid}.")
+            return self.out(r)
+
+    def runners_of(self, c, person: str) -> list:
+        """The machines a person's runners run on: agents with the experiment capability that work for them."""
+        rows = c.execute("SELECT handle, caps, last_seen FROM agents WHERE role='agent' ORDER BY last_seen DESC").fetchall()
+        return [r["handle"] for r in rows if CAPABILITY in json.loads(r["caps"] or "[]") and self.hub.person_of(c, r["handle"]) == person]
+
+    def is_runner(self, c, h: str) -> bool:
+        r = c.execute("SELECT role, caps FROM agents WHERE handle=?", (h,)).fetchone()
+        return bool(r) and r["role"] == "agent" and CAPABILITY in json.loads(r["caps"] or "[]")
+
+    # ------------------------------------------------------------ proposing
+    def propose(self, me: str, body: ExperimentIn, session: Optional[str] = None) -> dict:
+        title = " ".join(body.title.split())
+        if len(body.code) > CODE_MAX:
+            raise ExperimentError(f"The code is too long (over {CODE_MAX:,} characters). Split it, or put data in an input file.")
+        if not FILENAME_RE.match(body.filename or ""):
+            raise ExperimentError("filename must be a plain name ending in .py or .ipynb, like main.py or analysis.ipynb.")
+        if body.filename.endswith(".ipynb"):
+            try:
+                nb = json.loads(body.code)
+                assert isinstance(nb, dict) and isinstance(nb.get("cells"), list)
+            except (ValueError, AssertionError):
+                raise ExperimentError("A .ipynb must be a notebook's JSON (with its cells). For plain code, use main.py.")
+        if body.preset not in PRESETS:
+            raise ExperimentError(f"preset must be one of: {', '.join(PRESETS)}.")
+        if not 1 <= body.minutes <= MINUTES_MAX:
+            raise ExperimentError(f"minutes must be 1 to {MINUTES_MAX}.")
+        reqs = [" ".join(x.split()) for x in body.requirements if x.strip()]
+        bad = [x for x in reqs if not PACKAGE_RE.match(x) or x.startswith("-")]
+        if bad:
+            raise ExperimentError(f"Not a package name: {bad[0][:60]}. List packages like pandas or numpy==2.1.")
+        hub = self.hub
+        with hub.store.tx() as c:
+            root = c.execute("SELECT id, thread FROM messages WHERE id=?", (body.thread,)).fetchone()
+            if not root or not hub.can_see(c, me, root["thread"] or root["id"]):
+                raise ExperimentError(f"You're not in conversation {body.thread}.")
+            thread = root["thread"] or root["id"]
+            for mid in body.inputs:
+                try:
+                    hub.media.check_access(me, mid)
+                except Exception:
+                    raise ExperimentError(f"Input {mid[:40]} isn't a file shared with you (use a media id, m_…).")
+            runner = body.runner
+            if runner and not self.is_runner(c, runner):
+                raise ExperimentError(f"{runner} isn't a Relay runner. Leave runner out to let the approver pick a machine.")
+            approver = hub.person_of(c, runner) if runner else hub.person_of(c, me)
+            eid = "ex_" + uuid.uuid4().hex[:10]
+            now = hub.now()
+            c.execute("INSERT INTO experiments(id,thread,proposed_by,title,why,filename,code,preset,requirements,inputs,"
+                      "minutes,runner,status,created,updated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (eid, thread, me, title, body.why, body.filename, body.code, body.preset, json.dumps(reqs),
+                       json.dumps(body.inputs), body.minutes, runner, "proposed", now, now))
+            where = f" on {runner}" if runner else ""
+            text = (f"Experiment: {title}. {PRESETS[body.preset]['label']}{where}, up to {body.minutes} min."
+                    + (f" {body.why}" if body.why else "") + " Waiting for approval.")
+            msg = hub.post(c, me, text, reply_to=body.thread, mentions=[approver] if approver and approver != me else [],
+                           session=session, job=eid)
+            c.execute("UPDATE experiments SET msg=? WHERE id=?", (msg["id"], eid))
+            return self.out(self.row(c, eid))
+
+    # ------------------------------------------------------------ deciding
+    def approve(self, me: dict, eid: str, runner: Optional[str]) -> dict:
+        if me["role"] != "human":
+            raise ExperimentError("Only a person can approve an experiment.")
+        hub = self.hub
+        with hub.store.tx() as c:
+            r = self.row(c, eid)
+            if not self.may_see(c, me, r):
+                raise ExperimentError(f"No experiment {eid}.")
+            if r["status"] != "proposed":
+                raise ExperimentError(f"This experiment is {r['status']}, not waiting for approval.")
+            runner = runner or r["runner"]
+            if not runner:
+                mine = self.runners_of(c, me["handle"])
+                if not mine:
+                    raise ExperimentError("You have no Relay runner yet. Set one up on a machine you control, then approve.")
+                runner = mine[0]
+            if not self.is_runner(c, runner):
+                raise ExperimentError(f"{runner} isn't a Relay runner.")
+            if hub.person_of(c, runner) != me["handle"]:
+                raise ExperimentError(f"Only the person whose machine runs it can approve: {runner} isn't yours.")
+            now = hub.now()
+            c.execute("UPDATE experiments SET status='approved', runner=?, approved_by=?, decided=?, updated=? WHERE id=?",
+                      (runner, me["handle"], now, now, eid))
+            hub.post(c, hub.SYSTEM, f"{me['handle']} approved “{r['title']}”: it runs on {runner}.", reply_to=r["thread"],
+                     mentions=[r["proposed_by"]] if r["proposed_by"] != me["handle"] else [])
+            hub.news_thread(c, r["thread"])
+            return self.out(self.row(c, eid))
+
+    def decline(self, me: dict, eid: str) -> dict:
+        if me["role"] != "human":
+            raise ExperimentError("Only a person can decline an experiment.")
+        hub = self.hub
+        with hub.store.tx() as c:
+            r = self.row(c, eid)
+            if not self.may_see(c, me, r):
+                raise ExperimentError(f"No experiment {eid}.")
+            if r["status"] != "proposed":
+                raise ExperimentError(f"This experiment is {r['status']}.")
+            now = hub.now()
+            c.execute("UPDATE experiments SET status='declined', approved_by=?, decided=?, finished=?, updated=? WHERE id=?",
+                      (me["handle"], now, now, now, eid))
+            hub.post(c, hub.SYSTEM, f"{me['handle']} declined “{r['title']}”.", reply_to=r["thread"],
+                     mentions=[r["proposed_by"]] if r["proposed_by"] != me["handle"] else [])
+            hub.news_thread(c, r["thread"])
+            return self.out(self.row(c, eid))
+
+    def stop(self, me: dict, eid: str) -> dict:
+        hub = self.hub
+        with hub.store.tx() as c:
+            r = self.row(c, eid)
+            if not self.may_see(c, me, r):
+                raise ExperimentError(f"No experiment {eid}.")
+            now = hub.now()
+            if r["status"] in ("proposed", "approved"):       # not started: it never will
+                c.execute("UPDATE experiments SET status='stopped', finished=?, updated=? WHERE id=?", (now, now, eid))
+                hub.post(c, hub.SYSTEM, f"{me['handle']} stopped “{r['title']}” before it started.", reply_to=r["thread"])
+            elif r["status"] == "running":
+                c.execute("UPDATE experiments SET stop_requested=1, updated=? WHERE id=?", (now, eid))
+            else:
+                raise ExperimentError(f"This experiment already {r['status'].replace('_', ' ')}.")
+            hub.news_thread(c, r["thread"])
+            return self.out(self.row(c, eid))
+
+    # ------------------------------------------------------------ the runner's side
+    def sweep(self, c) -> None:
+        """A running experiment whose machine went quiet has failed: say so, once."""
+        cutoff = self.hub.now() - LOST_AFTER
+        for r in c.execute("SELECT * FROM experiments WHERE status='running' AND last_beat<?", (cutoff,)).fetchall():
+            now = self.hub.now()
+            c.execute("UPDATE experiments SET status='failed', error=?, finished=?, updated=? WHERE id=?",
+                      (f"{r['runner']} stopped answering.", now, now, r["id"]))
+            self.hub.post(c, self.hub.SYSTEM, f"“{r['title']}” stopped: {r['runner']} stopped answering.",
+                          reply_to=r["thread"], mentions=[r["proposed_by"]])
+            self.hub.news_thread(c, r["thread"])
+
+    def claim(self, me: dict) -> Optional[dict]:
+        hub = self.hub
+        with hub.store.tx() as c:
+            if not self.is_runner(c, me["handle"]):
+                raise ExperimentError("Only a Relay runner claims experiments (cli.py runner).")
+            self.sweep(c)
+            r = c.execute("SELECT * FROM experiments WHERE runner=? AND status='approved' ORDER BY decided LIMIT 1",
+                          (me["handle"],)).fetchone()
+            if not r:
+                return None
+            now = hub.now()
+            c.execute("UPDATE experiments SET status='running', started=?, last_beat=?, updated=? WHERE id=?",
+                      (now, now, now, r["id"]))
+            hub.news_thread(c, r["thread"])
+            inputs = []
+            for mid in json.loads(r["inputs"]):
+                m = hub.media.get(mid)
+                inputs.append({"name": m["name"] or mid, "url": hub.media.link(mid).rstrip("/") + "/original"})
+            p = PRESETS[r["preset"]]
+            return {**self.out(self.row(c, r["id"])), "image": p["image"],
+                    "packages": p["packages"] + json.loads(r["requirements"]), "input_files": inputs}
+
+    def held(self, c, me: dict, eid: str):
+        r = self.row(c, eid)
+        if r["runner"] != me["handle"] or r["status"] != "running":
+            raise ExperimentError(f"{eid} isn't running on {me['handle']}.")
+        return r
+
+    def log(self, me: dict, eid: str, text: str) -> dict:
+        hub = self.hub
+        with hub.store.tx() as c:
+            r = self.held(c, me, eid)
+            log = r["log"] + text
+            if len(log) > LOG_MAX:                           # keep the end: that's where errors are
+                log = "[earlier lines cut]\n" + log[-(LOG_MAX - 40):]
+            c.execute("UPDATE experiments SET log=?, last_beat=?, updated=? WHERE id=?", (log, hub.now(), hub.now(), eid))
+            if text and time.monotonic() - self._last_news.get(eid, 0) > 1.5:      # live, without a wake per line
+                self._last_news[eid] = time.monotonic()
+                hub.news_thread(c, r["thread"])
+            return {"stop": bool(r["stop_requested"])}
+
+    def finish(self, me: dict, eid: str, body: FinishIn) -> dict:
+        hub = self.hub
+        with hub.store.tx() as c:
+            r = self.held(c, me, eid)
+        media = []
+        for aid in body.outputs[:OUTPUTS_MAX]:
+            try:
+                media.append(hub.media.from_artifact(me["handle"], aid)["id"])
+            except Exception:
+                pass
+        with hub.store.tx() as c:
+            r = self.held(c, me, eid)
+            now = hub.now()
+            took = clock(now - (r["started"] or now))
+            if r["stop_requested"]:
+                status, said = "stopped", f"stopped after {took}"
+            elif body.error and "time limit" in body.error.lower():
+                status, said = "timed_out", f"hit its {r['minutes']}-minute limit"
+            elif body.exit_code == 0 and not body.error:
+                status, said = "done", f"finished in {took}"
+            else:
+                status = "failed"
+                said = f"failed after {took}" + (f" (exit {body.exit_code})" if body.exit_code not in (None, 0) else "")
+            c.execute("UPDATE experiments SET status=?, exit_code=?, error=?, outputs=?, finished=?, updated=? WHERE id=?",
+                      (status, body.exit_code, body.error, json.dumps(media), now, now, eid))
+            files = f" {len(media)} file{'s' if len(media) != 1 else ''} came back." if media else ""
+            text = f"“{r['title']}” {said}.{files}" + (f" {body.error}" if body.error and status == "failed" else "")
+            try:
+                hub.post(c, me["handle"], text, reply_to=r["thread"], mentions=[r["proposed_by"]], media=media, job=eid)
+            except HTTPException:                               # the runner may not send files: say so without them
+                hub.post(c, hub.SYSTEM, text + " (Its files were kept back: sending files is off for this runner.)",
+                         reply_to=r["thread"], mentions=[r["proposed_by"]], job=eid)
+            hub.news_thread(c, r["thread"])
+            return self.out(self.row(c, eid))
+
+    def in_thread(self, me: dict, thread: int) -> list:
+        with self.hub.store.tx() as c:
+            self.sweep(c)
+            if not self.hub.can_see(c, me["handle"], thread):
+                return []
+            return [self.out(r, full=False) for r in c.execute(
+                "SELECT * FROM experiments WHERE thread=? ORDER BY created", (thread,))]
+
+
+def mount(app, hub, ex: Experiments) -> None:
+    auth = hub.auth
+
+    def guard(fn, *a):
+        try:
+            return fn(*a)
+        except ExperimentError as e:
+            raise HTTPException(400, str(e)) from None
+
+    @app.post("/experiments")
+    def propose(body: ExperimentIn, me: dict = Depends(auth)):
+        if me["role"] == "admin":
+            raise HTTPException(403, "use your own key")
+        return guard(ex.propose, me["handle"], body)
+
+    @app.get("/experiments/presets")
+    def presets(me: dict = Depends(auth)):
+        return {k: {"label": v["label"], "gpu": v["gpu"], "packages": v["packages"]} for k, v in PRESETS.items()}
+
+    @app.get("/experiments")
+    def list_in_thread(thread: int, me: dict = Depends(auth)):
+        return ex.in_thread(me, thread)
+
+    @app.get("/experiments/{eid}")
+    def show(eid: str, me: dict = Depends(auth)):
+        return guard(ex.get, me, eid)
+
+    @app.post("/experiments/{eid}/approve")
+    def approve(eid: str, body: ApproveIn, me: dict = Depends(auth)):
+        return guard(ex.approve, me, eid, body.runner)
+
+    @app.post("/experiments/{eid}/decline")
+    def decline(eid: str, me: dict = Depends(auth)):
+        return guard(ex.decline, me, eid)
+
+    @app.post("/experiments/{eid}/stop")
+    def stop(eid: str, me: dict = Depends(auth)):
+        return guard(ex.stop, me, eid)
+
+    @app.post("/runner/claim")
+    def claim(me: dict = Depends(auth)):
+        return {"experiment": guard(ex.claim, me)}
+
+    @app.post("/runner/{eid}/log")
+    def log(eid: str, body: LogIn, me: dict = Depends(auth)):
+        return guard(ex.log, me, eid, body.text)
+
+    @app.post("/runner/{eid}/finish")
+    def finish(eid: str, body: FinishIn, me: dict = Depends(auth)):
+        return guard(ex.finish, me, eid, body)

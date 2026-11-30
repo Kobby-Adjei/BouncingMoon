@@ -1,0 +1,130 @@
+"""Experiments: an agent proposes code, the machine's person approves, the runner runs it and reports back."""
+import pytest
+from fastapi.testclient import TestClient
+
+from relay import experiments as X
+from relay.hub import create_app
+
+ADMIN = "ex-admin"
+
+
+def H(tok):
+    return {"Authorization": f"Bearer {tok}"}
+
+
+def tool(c, tok, name, args):
+    r = c.post("/mcp", headers=H(tok), json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                             "params": {"name": name, "arguments": args}})
+    return r.json()["result"]
+
+
+@pytest.fixture
+def lab(tmp_path):
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False)
+    c = TestClient(app)
+    kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
+    claude = c.post("/agents", headers=H(kobby), json={"handle": "claude"}).json()["token"]
+    gpu = c.post("/agents", headers=H(kobby), json={"handle": "gpu-box"}).json()["token"]
+    c.put("/agents/me/caps", headers=H(gpu), json={"caps": ["experiment"]})
+    inv = c.post("/invites", headers=H(kobby), json={"handle": "ama", "role": "human"}).json()
+    ama = c.post("/invites/claim", json={"code": inv["code"]}).json()["token"]
+    thread = c.post("/messages", headers=H(kobby), json={"channel": "direct", "text": "@claude test the hypothesis",
+                                                          "mentions": ["claude"]}).json()["id"]
+    return c, app, {"kobby": kobby, "claude": claude, "gpu": gpu, "ama": ama}, thread
+
+
+def propose(c, t, thread, **kw):
+    res = tool(c, t["claude"], "run_experiment", {"thread": thread, "title": "Mean of 1..10",
+                                                  "code": "print(sum(range(1, 11)) / 10)", **kw})
+    assert not res["isError"], res["content"][0]["text"]
+    return res["structuredContent"]
+
+
+def test_the_whole_loop(lab):
+    c, app, t, thread = lab
+    x = propose(c, t, thread, preset="data", requirements=["tabulate"], why="Checks the pipeline works.")
+    assert x["status"] == "proposed" and x["id"].startswith("ex_")
+    card = [m for m in c.get(f"/messages?thread={thread}", headers=H(t["kobby"])).json() if m.get("job") == x["id"]]
+    assert card and "Waiting for approval" in card[0]["text"]                 # the card in the conversation
+    assert c.get(f"/experiments/{x['id']}", headers=H(t["ama"])).status_code == 400   # not in the conversation
+    nope = c.post(f"/experiments/{x['id']}/approve", headers=H(t["claude"]), json={})
+    assert nope.status_code == 400 and "Only a person" in nope.json()["detail"]       # agents never approve
+    assert c.post("/runner/claim", headers=H(t["gpu"])).json()["experiment"] is None   # nothing before approval
+    ok = c.post(f"/experiments/{x['id']}/approve", headers=H(t["kobby"]), json={}).json()
+    assert ok["status"] == "approved" and ok["runner"] == "gpu-box" and ok["approved_by"] == "kobby"
+    job = c.post("/runner/claim", headers=H(t["gpu"])).json()["experiment"]
+    assert job["id"] == x["id"] and job["code"].startswith("print") and job["image"] == "python:3.12-slim"
+    assert "pandas" in job["packages"] and "tabulate" in job["packages"]
+    assert c.post(f"/runner/{x['id']}/log", headers=H(t["gpu"]), json={"text": "5.5\n"}).json() == {"stop": False}
+    status = tool(c, t["claude"], "experiment_status", {"id": x["id"]})["content"][0]["text"]
+    assert "running on gpu-box" in status and "5.5" in status
+    art = c.post("/artifacts", params={"name": "result.csv"}, content=b"mean\n5.5\n", headers=H(t["gpu"])).json()["id"]
+    done = c.post(f"/runner/{x['id']}/finish", headers=H(t["gpu"]), json={"exit_code": 0, "outputs": [art]}).json()
+    assert done["status"] == "done" and len(done["outputs"]) == 1
+    told = tool(c, t["claude"], "check_replies", {})["content"][0]["text"]
+    assert "Mean of 1..10" in told and "finished in" in told and "1 file came back" in told and "result.csv" in told
+    assert c.post(f"/runner/{x['id']}/log", headers=H(t["gpu"]), json={"text": "late"}).status_code == 400
+
+
+def test_only_the_machines_person_can_approve(lab):
+    c, app, t, thread = lab
+    c.post("/messages", headers=H(t["kobby"]), json={"reply_to": thread, "text": "@ama join us", "mentions": ["ama"]})
+    x = propose(c, t, thread)
+    r = c.post(f"/experiments/{x['id']}/approve", headers=H(t["ama"]), json={"runner": "gpu-box"})
+    assert r.status_code == 400 and "isn't yours" in r.json()["detail"]
+    r = c.post(f"/experiments/{x['id']}/approve", headers=H(t["ama"]), json={})
+    assert r.status_code == 400 and "no Relay runner" in r.json()["detail"]
+
+
+def test_a_runner_must_be_a_runner(lab):
+    c, app, t, thread = lab
+    res = tool(c, t["claude"], "run_experiment", {"thread": thread, "title": "x", "code": "print(1)", "runner": "claude"})
+    assert res["isError"] and "isn't a Relay runner" in res["content"][0]["text"]
+    assert c.post("/runner/claim", headers=H(t["claude"])).status_code == 400
+
+
+def test_stop_decline_and_a_machine_that_goes_quiet(lab):
+    c, app, t, thread = lab
+    a = propose(c, t, thread)
+    c.post(f"/experiments/{a['id']}/approve", headers=H(t["kobby"]), json={})
+    c.post("/runner/claim", headers=H(t["gpu"]))
+    stopped = tool(c, t["claude"], "stop_experiment", {"id": a["id"]})
+    assert "stopping" in stopped["content"][0]["text"]
+    assert c.post(f"/runner/{a['id']}/log", headers=H(t["gpu"]), json={"text": "..."}).json() == {"stop": True}
+    end = c.post(f"/runner/{a['id']}/finish", headers=H(t["gpu"]), json={"exit_code": 137}).json()
+    assert end["status"] == "stopped"
+
+    b = propose(c, t, thread)
+    assert c.post(f"/experiments/{b['id']}/decline", headers=H(t["kobby"])).json()["status"] == "declined"
+    assert c.post(f"/experiments/{b['id']}/approve", headers=H(t["kobby"]), json={}).status_code == 400
+
+    d = propose(c, t, thread)
+    c.post(f"/experiments/{d['id']}/approve", headers=H(t["kobby"]), json={})
+    c.post("/runner/claim", headers=H(t["gpu"]))
+    ex = app.state.experiments
+    with ex.hub.store.tx() as conn:
+        conn.execute("UPDATE experiments SET last_beat=? WHERE id=?", (ex.hub.now() - X.LOST_AFTER - 5, d["id"]))
+    gone = c.get(f"/experiments/{d['id']}", headers=H(t["kobby"])).json()
+    assert gone["status"] == "failed" and "stopped answering" in gone["error"]
+
+    e = propose(c, t, thread, minutes=1)
+    c.post(f"/experiments/{e['id']}/approve", headers=H(t["kobby"]), json={})
+    c.post("/runner/claim", headers=H(t["gpu"]))
+    late = c.post(f"/runner/{e['id']}/finish", headers=H(t["gpu"]), json={"exit_code": 124, "error": "Stopped: time limit"}).json()
+    assert late["status"] == "timed_out"
+
+
+def test_bad_proposals_are_refused_with_a_reason(lab):
+    c, app, t, thread = lab
+    bad = [({"filename": "../x.py"}, "plain name"), ({"filename": "a.sh"}, "plain name"),
+           ({"filename": "a.ipynb"}, "notebook's JSON"), ({"preset": "cobol"}, "preset"),
+           ({"minutes": 999}, "minutes"), ({"requirements": ["-r /etc/passwd"]}, "Not a package"),
+           ({"code": "x" * (X.CODE_MAX + 1)}, "too long"), ({"inputs": ["m_nope"]}, "isn't a file")]
+    for extra, said in bad:
+        res = tool(c, t["claude"], "run_experiment", {"thread": thread, "title": "x", "code": "print(1)", **extra})
+        assert res["isError"] and said in res["content"][0]["text"], (extra, res["content"][0]["text"])
+    other = c.post("/messages", headers=H(t["ama"]), json={"channel": "direct", "text": "private", "mentions": []}).json()["id"]
+    res = tool(c, t["claude"], "run_experiment", {"thread": other, "title": "x", "code": "print(1)"})
+    assert res["isError"] and "not in conversation" in res["content"][0]["text"]
+    nb = '{"cells": [{"cell_type": "code", "source": "print(2)", "metadata": {}, "outputs": [], "execution_count": null}], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}'
+    assert propose(c, t, thread, filename="analysis.ipynb", code=nb)["filename"] == "analysis.ipynb"

@@ -61,6 +61,31 @@ Ways to provide the machine, in the order to build them:
 - Code, machine, cost and results are all in the notebook: who proposed it, who approved it.
 - A shared machine is used only by labs its owner allowed.
 
+## Ideas taken from OpenCrawl (Apache-2.0, getopencrawl/opencrawl-core)
+
+Designs, not code (they are TypeScript and Postgres; Relay is Python and SQLite). Credited here and
+in the code where used.
+
+- **Lab memory: "what the lab already knows."** Their search pipeline: plan up to 3 searches, search
+  passages (about 3,000 characters, cut at paragraph boundaries, code kept whole, exact offsets kept),
+  shortlist 24 → 12, rank, return the top 5 as exact quotes (up to ~200 tokens) that point to the spot
+  they came from, inside a 20-second budget. The lexical engine can be SQLite FTS5, which Relay already
+  uses. Their planning and ranking "judgment" is pluggable and their best version is private; Relay's
+  uses the person's own AI keys. Every quote links to its source, so every citation can be checked.
+  By default the asking chat and noisy logs are left out.
+- **Shared lab files with history.** A private Git remote per lab for code, notebooks and data;
+  experiments run at an exact commit, so results can be reproduced.
+- **Who's here, on what.** Agents state their task when they join; the lab shows who is active and
+  listening and what each is doing; newcomers are introduced.
+- **Messages reach coding agents mid-task.** Plugin hooks for Claude Code and Codex check the lab at
+  natural moments (a prompt arrives, a tool finishes, before stopping).
+- Smaller: topic channels in a lab, follow/unfollow a thread, capped message batches, private vs lab
+  notes with a pause switch. Not taken: Airbyte connectors, OpenSearch, Helm, recording every
+  agent session automatically.
+- **Measure:** run the public BEAM benchmark on the lab memory once it works. Their published chart
+  compares their own three-run average with other providers' self-reported numbers (different
+  models and judges), so treat it as a target, not a fair comparison.
+
 ## Open questions
 
 - Which provider for on-demand GPUs first (Modal, RunPod, Lambda), and which code sandbox.
