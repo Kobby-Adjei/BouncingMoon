@@ -20,7 +20,7 @@ def H(tok):
 
 class FakeChat:
     """Stands in for a company's API: plays SCRIPT[agent] turn by turn and records what it was given."""
-    def __init__(self, key, model, system, user):
+    def __init__(self, key, model, system, user, web=True):
         self.me = next(n for n in SCRIPT if f"You are {n}," in system)
         self.key, self.turns = key, list(SCRIPT[self.me])
         SEEN[self.me] = {"system": system, "task": user, "results": [], "model": model}
@@ -55,7 +55,7 @@ class FakeChat:
 def lab(tmp_path):
     SCRIPT.clear(); SEEN.clear()
     app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False,
-                     hosted_chats={"claude": FakeChat, "openai": FakeChat})
+                     hosted_chats={"claude": FakeChat, "openai": FakeChat, "gemini": FakeChat, "grok": FakeChat})
     c = TestClient(app)
     kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
     return c, app, kobby
@@ -183,7 +183,8 @@ def test_the_claude_and_gpt_adapters_send_what_their_apis_expect():
     assert turn.tokens_in == 100 and turn.tokens_out == 5
     assert sent["model"] == "claude-opus-5-5" and sent["fallbacks"] == "default" and "server-side-fallback-2026-07-01" in sent["betas"]
     assert sent["output_config"] == {"effort": "high"} and sent["cache_control"] == {"type": "ephemeral"} and "thinking" not in sent
-    assert all(t["eager_input_streaming"] for t in sent["tools"]) and {t["name"] for t in sent["tools"]} >= {"finish_task", "search_lab"}
+    mine = [t for t in sent["tools"] if "type" not in t]                      # Relay's own tools stream their input; web tools don't
+    assert mine and all(t["eager_input_streaming"] for t in mine) and {t["name"] for t in mine} >= {"finish_task", "search_lab"}
     chat.results([("tu1", "found", False)])
     assert chat.messages[-1]["content"][0] == {"type": "tool_result", "tool_use_id": "tu1", "content": "found"}
     assert chat.messages[1]["role"] == "assistant"                          # the whole reply goes back, unchanged
@@ -202,3 +203,73 @@ def test_the_claude_and_gpt_adapters_send_what_their_apis_expect():
     assert gsent["messages"][0] == {"role": "system", "content": "SYS"} and gsent["tools"][0]["type"] == "function"
     gpt.results([("c1", "done", False)])
     assert gpt.messages[-1] == {"role": "tool", "tool_call_id": "c1", "content": "done"}
+
+
+def test_four_companies_run_a_step_together_and_check_each_other(lab):
+    c, app, kobby = lab
+    for prov, key in (("claude", "sk-ant-a1b2c3"), ("gemini", "AIza-gem-123"), ("grok", "xai-grok-123")):
+        assert c.post("/hosted/keys", headers=H(kobby), json={"provider": prov, "key": key}).json()["saved"]
+    c.post("/hosted/agents", headers=H(kobby), json={"provider": "claude", "name": "claude"})
+    gem = c.post("/hosted/agents", headers=H(kobby), json={"provider": "gemini", "name": "gemini"}).json()
+    c.post("/hosted/agents", headers=H(kobby), json={"provider": "grok", "name": "grok"})
+    assert gem["model"] == "gpt-test"                                         # the fake lists one model; the real one asks Google
+    steps = [{"name": "Search alone", "about": "Each researcher searches on their own.", "check": "fact-checker"},
+             {"name": "Write-up", "signoff": True}]
+    m = c.post("/methods", headers=H(kobby), json={"name": "Checked", "steps": steps}).json()
+    labx = c.post("/labs", headers=H(kobby), json={"name": "Order", "question": "Does short-first help?", "method": m["id"],
+                                                   "members": [{"handle": "claude", "role": "researcher"}, {"handle": "grok", "role": "researcher"},
+                                                               {"handle": "gemini", "role": "fact-checker"}]}).json()
+    assert c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"steps": [{"name": "x", "check": "boss"}]}).status_code == 400
+    SCRIPT["claude"] = [{"calls": [("a", "finish_task", {"result": "Claude: three papers, all 7B+."})]}]
+    SCRIPT["grok"] = [{"calls": [("b", "finish_task", {"result": "Grok: one preprint at 1B, no gain."})]}]
+    SCRIPT["gemini"] = [{"calls": [("c", "finish_task", {"result": "Sources say what was claimed.", "verdict": "holds"})]}] * 4
+    out = c.post(f"/labs/{labx['id']}/run-step", headers=H(kobby), json={}).json()
+    assert len(out["given"]) == 3 and "3 agents started on Search alone" in out["said"]
+    def settled():
+        work = c.get(f"/labs/{labx['id']}/work", headers=H(kobby)).json()["tasks"]
+        checks = [t for t in work if t["kind"] == "check"]
+        return work if len(checks) == 2 and all(t["status"] == "done" for t in work) else None
+    work = until(settled, 10)
+    checks = {t["checks"]: t for t in work if t["kind"] == "check"}
+    authors = {t["id"]: t["owner"] for t in work if t["kind"] == "work"}
+    assert sorted(authors[n] for n in checks) == ["claude", "grok"]           # each finding checked, automatically
+    assert all(t["owner"] == "gemini" and t["giver"] == "relay" and t["verdict"] == "holds" for t in checks.values())
+    assert "gemini" not in [authors[n] for n in checks]                     # gemini's own work isn't checked by itself
+    again = c.post(f"/labs/{labx['id']}/run-step", headers=H(kobby), json={"what": "Look again."})
+    assert again.status_code == 200
+    labs_web = c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"web": False}).json()
+    assert labs_web["web"] is False
+
+
+def test_claude_searches_the_web_resumes_a_paused_turn_and_drops_what_a_fallback_replaced():
+    from types import SimpleNamespace as NS
+    replies = [
+        NS(content=[NS(type="server_tool_use", id="s1", name="web_search", input={"query": "x"})], stop_reason="pause_turn",
+           usage=NS(input_tokens=5, output_tokens=1, server_tool_use=NS(web_search_requests=2))),
+        NS(content=[NS(type="thinking", thinking=""), NS(type="tool_use", id="old", name="lab_files", input={}),
+                    NS(type="fallback", from_=NS(model="claude-opus-5-5"), to=NS(model="claude-opus-4-8")),
+                    NS(type="text", text="Answer"), NS(type="tool_use", id="new", name="finish_task", input={"result": "ok"})],
+           stop_reason="tool_use", usage=NS(input_tokens=5, output_tokens=1, server_tool_use=None)),
+    ]
+    sent = []
+
+    class Stream:
+        def __init__(self, r): self.r, self.text_stream = r, iter([])
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def get_final_message(self): return self.r
+
+    chat = HO.ClaudeChat("sk", "claude-opus-5-5", "S", "T")
+    chat.client = NS(beta=NS(messages=NS(stream=lambda **kw: (sent.append(kw), Stream(replies[len(sent) - 1]))[1])))
+    t1 = chat.step(lambda s: None, lambda: False)
+    assert t1.stop == "paused" and t1.searches == 2 and not t1.calls
+    tools = {t.get("type", "custom"): t for t in sent[0]["tools"]}
+    assert "web_search_20260209" in tools and "web_fetch_20260209" in tools and "eager_input_streaming" not in tools["web_search_20260209"]
+    t2 = chat.step(lambda s: None, lambda: False)
+    assert t2.calls == [("new", "finish_task", {"result": "ok"})]              # only what the model that answered asked for
+    echoed = [b.type for b in chat.messages[-1]["content"]]
+    assert echoed == ["fallback", "text", "tool_use"]                        # the replaced model's thinking and call aren't sent back
+    off = HO.ClaudeChat("sk", "claude-haiku-5-5", "S", "T", web=False)
+    assert not any(t.get("type", "").startswith("web_") for t in off.tools)
+    basic = HO.ClaudeChat("sk", "claude-haiku-5-5", "S", "T")
+    assert {t["type"] for t in basic.tools if "type" in t} == {"web_search_20250305", "web_fetch_20250910"}

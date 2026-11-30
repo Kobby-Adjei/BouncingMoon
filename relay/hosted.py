@@ -29,8 +29,16 @@ PROVIDERS = {
                "models": [{"id": "claude-opus-5-5", "label": "Claude Opus 5.5"},
                           {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5"},
                           {"id": "claude-haiku-5-5", "label": "Claude Haiku 5.5"}]},
-    "openai": {"label": "GPT", "company": "OpenAI", "host": "api.openai.com", "key": "ai-openai", "default": None, "models": []},
+    "openai": {"label": "GPT", "company": "OpenAI", "host": "api.openai.com", "key": "ai-openai", "default": None, "models": [],
+               "base_url": None, "pattern": r"^(gpt-|o\d)", "where": "platform.openai.com → API keys"},
+    "gemini": {"label": "Gemini", "company": "Google", "host": "generativelanguage.googleapis.com", "key": "ai-gemini", "default": None,
+               "models": [], "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/", "pattern": r"^gemini-",
+               "where": "aistudio.google.com → Get API key"},
+    "grok": {"label": "Grok", "company": "xAI", "host": "api.x.ai", "key": "ai-grok", "default": None, "models": [],
+             "base_url": "https://api.x.ai/v1", "pattern": r"^grok-", "where": "console.x.ai → API keys"},
 }
+PROVIDERS["claude"]["where"] = "console.anthropic.com → API keys"
+SEARCH_PRICE = 0.01           # dollars per web search Claude runs (Anthropic's price: $10 per 1,000)
 # dollars per million tokens (input, output), for the cost shown on each task and the lab's limit
 PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.10, 0.50)}
 TURNS_MAX = 14                 # model turns in one run of a task
@@ -56,9 +64,11 @@ class HostedIn(BaseModel):
 
 
 class Turn:
-    """One model turn, the same shape whatever the company: what it wrote, the tools it called, why it stopped."""
-    def __init__(self, text="", calls=None, stop="end", tokens_in=0, tokens_out=0):
+    """One model turn, the same shape whatever the company: what it wrote, the tools it called, why it stopped,
+    and how many web searches it ran (Claude searches on Anthropic's side)."""
+    def __init__(self, text="", calls=None, stop="end", tokens_in=0, tokens_out=0, searches=0):
         self.text, self.calls, self.stop, self.tokens_in, self.tokens_out = text, calls or [], stop, tokens_in, tokens_out
+        self.searches = searches
 
 
 # ---------------------------------------------------------------- the tools a Relay-run agent gets
@@ -113,7 +123,7 @@ def valid(name: str, args) -> Optional[str]:
 
 # ---------------------------------------------------------------- the two companies' APIs, behind one shape
 class ClaudeChat:
-    def __init__(self, key: str, model: str, system: str, user: str):
+    def __init__(self, key: str, model: str, system: str, user: str, web: bool = True):
         import anthropic
         self.anthropic = anthropic
         self.client = anthropic.Anthropic(api_key=key, max_retries=2, timeout=600)
@@ -121,6 +131,10 @@ class ClaudeChat:
         self.messages = [{"role": "user", "content": user}]
         self.tools = [{"name": t["name"], "description": t["description"], "input_schema": t["schema"], "eager_input_streaming": True}
                       for t in TOOLS]
+        if web:                                   # searched and read on Anthropic's side; results come back in the reply
+            new = model in ("claude-opus-5-5", "claude-sonnet-5-5")
+            self.tools += [{"type": "web_search_20260209" if new else "web_search_20250305", "name": "web_search", "max_uses": 6},
+                           {"type": "web_fetch_20260209" if new else "web_fetch_20250910", "name": "web_fetch", "max_uses": 6}]
 
     def step(self, on_text: Callable[[str], None], stopping: Callable[[], bool]) -> Turn:
         extra = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"} if self.model in ("claude-opus-5-5", "claude-sonnet-5-5") else {}
@@ -133,17 +147,25 @@ class ClaudeChat:
                 if stopping():
                     break
             final = stream.get_final_message()
-        self.messages.append({"role": "assistant", "content": final.content})     # whole content, thinking blocks too
+        content = list(final.content)
+        cut = max((i for i, b in enumerate(content) if b.type == "fallback"), default=-1)
+        if cut >= 0:                              # another model took over mid-answer: what came before isn't echoed back
+            keep_before = {"text", "fallback"}
+            content = [b for i, b in enumerate(content) if i >= cut or b.type in keep_before]
+            cut = max(i for i, b in enumerate(content) if b.type == "fallback")
+        self.messages.append({"role": "assistant", "content": content})          # whole content, thinking blocks too
         calls, text = [], ""
-        for b in final.content:
+        for b in content[cut + 1:] if cut >= 0 else content:
             if b.type == "text":
                 text += b.text
             elif b.type == "tool_use":
                 calls.append((b.id, b.name, b.input))
-        stop = {"tool_use": "tools", "end_turn": "end", "max_tokens": "long", "refusal": "refused"}.get(final.stop_reason, "end")
+        stop = {"tool_use": "tools", "end_turn": "end", "max_tokens": "long", "refusal": "refused", "pause_turn": "paused"}.get(final.stop_reason, "end")
         u = final.usage
         tin = (u.input_tokens or 0) + (getattr(u, "cache_read_input_tokens", 0) or 0) + (getattr(u, "cache_creation_input_tokens", 0) or 0)
-        return Turn(text, calls, stop, tin, u.output_tokens or 0)
+        stu = getattr(u, "server_tool_use", None)
+        searches = (getattr(stu, "web_search_requests", 0) or 0) if stu else 0
+        return Turn(text, calls, stop, tin, u.output_tokens or 0, searches)
 
     def results(self, outs: list) -> None:
         self.messages.append({"role": "user", "content": [
@@ -161,9 +183,12 @@ class ClaudeChat:
 
 
 class OpenAIChat:
-    def __init__(self, key: str, model: str, system: str, user: str):
+    """GPT, and Gemini and Grok through their companies' OpenAI-compatible endpoints."""
+    provider = "openai"
+
+    def __init__(self, key: str, model: str, system: str, user: str, web: bool = True):
         import openai
-        self.client = openai.OpenAI(api_key=key, max_retries=2, timeout=600)
+        self.client = openai.OpenAI(api_key=key, max_retries=2, timeout=600, base_url=PROVIDERS[self.provider]["base_url"])
         self.model = model
         self.messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         self.tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["schema"]}} for t in TOOLS]
@@ -192,31 +217,47 @@ class OpenAIChat:
         for i, text, err in outs:
             self.messages.append({"role": "tool", "tool_call_id": i, "content": ("Error: " if err else "") + text})
 
-    @staticmethod
-    def models(key: str) -> list:
+    @classmethod
+    def models(cls, key: str) -> list:
         import openai
+        p = PROVIDERS[cls.provider]
         try:
-            ids = [m.id for m in openai.OpenAI(api_key=key, max_retries=1, timeout=20).models.list()]
+            ids = [m.id.split("/")[-1] for m in openai.OpenAI(api_key=key, max_retries=1, timeout=20, base_url=p["base_url"]).models.list()]
         except openai.AuthenticationError:
-            raise HostedError("OpenAI didn't accept that key. Copy it again from platform.openai.com.")
+            raise HostedError(f"{p['company']} didn't accept that key. Copy it again from {p['where'].split(' ')[0]}.")
+        except (openai.PermissionDeniedError, openai.BadRequestError):
+            raise HostedError(f"{p['company']} didn't accept that key for its API. Check it at {p['where'].split(' ')[0]}.")
         except openai.APIConnectionError:
-            raise HostedError("Couldn't reach OpenAI to check the key. Try again in a moment.")
-        skip = ("audio", "realtime", "search", "transcribe", "tts", "image", "embedding", "moderation", "instruct", "codex", "dall", "whisper")
-        chat = [i for i in ids if re.match(r"^(gpt-|o\d)", i) and not any(s in i for s in skip)]
-        return sorted(chat, key=lambda i: (not i.startswith("gpt-"), "mini" in i or "nano" in i, [-int(n) for n in re.findall(r"\d+", i)][:3], i))
+            raise HostedError(f"Couldn't reach {p['company']} to check the key. Try again in a moment.")
+        skip = ("audio", "realtime", "search", "transcribe", "tts", "image", "embedding", "moderation", "instruct", "codex", "dall",
+                "whisper", "vision", "live", "lite", "nano", "aqa", "learnlm", "gemma")
+        chat = sorted({i for i in ids if re.match(p["pattern"], i) and not any(s in i for s in skip)})
+        def rank(i):                              # newest version first, the bigger model before the smaller one
+            nums = [-int(n) for n in re.findall(r"\d+", i)][:3]
+            return (not i.startswith(("gpt-", "gemini-", "grok-")), "mini" in i or "flash" in i or "fast" in i, nums,
+                    "preview" in i or "exp" in i, i)
+        return sorted(chat, key=rank)
 
-    @staticmethod
-    def check_key(key: str) -> None:
-        OpenAIChat.models(key)
+    @classmethod
+    def check_key(cls, key: str) -> None:
+        cls.models(key)
 
 
-CHATS = {"claude": ClaudeChat, "openai": OpenAIChat}
+class GeminiChat(OpenAIChat):
+    provider = "gemini"
+
+
+class GrokChat(OpenAIChat):
+    provider = "grok"
+
+
+CHATS = {"claude": ClaudeChat, "openai": OpenAIChat, "gemini": GeminiChat, "grok": GrokChat}
 
 
 class DemoChat:
     """A scripted model for the screen tours and local demos (RELAY_DEMO_MODELS=1): it searches the lab, writes a
     short answer slowly enough to watch, and finishes. Never used unless that variable is set."""
-    def __init__(self, key, model, system, user):
+    def __init__(self, key, model, system, user, web=True):
         self.user, self.n = user, 0
 
     def step(self, on_text, stopping) -> Turn:
@@ -242,7 +283,7 @@ class DemoChat:
         return ["gpt-demo"]
 
 
-DEMO_CHATS = {"claude": DemoChat, "openai": DemoChat}
+DEMO_CHATS = {"claude": DemoChat, "openai": DemoChat, "gemini": DemoChat, "grok": DemoChat}
 
 
 # ---------------------------------------------------------------- running agents
@@ -267,6 +308,8 @@ class Hosted:
             lcols = {r["name"] for r in c.execute("PRAGMA table_info(labs)")}
             if "budget" not in lcols:
                 c.execute(f"ALTER TABLE labs ADD COLUMN budget REAL NOT NULL DEFAULT {BUDGET_DEFAULT}")
+            if "web" not in lcols:                      # Relay-run agents may search the web (Claude, for now)
+                c.execute("ALTER TABLE labs ADD COLUMN web INTEGER NOT NULL DEFAULT 1")
             again = [r["id"] for r in c.execute(
                 "SELECT t.id FROM lab_tasks t JOIN agents a ON a.handle=t.owner WHERE a.hosted IS NOT NULL AND t.status IN ('waiting','working') ORDER BY t.id")]
         self.start_workers, self.started = start, False
@@ -282,7 +325,7 @@ class Hosted:
         out = []
         for pid, p in PROVIDERS.items():
             out.append({"id": pid, "label": p["label"], "company": p["company"], "models": p["models"], "default": p["default"],
-                        "has_key": bool(self.hub.vault.ai_key(me, p["key"]))})
+                        "where": p["where"], "web": pid == "claude", "has_key": bool(self.hub.vault.ai_key(me, p["key"]))})
         return out
 
     def save_key(self, me: dict, body: KeyIn) -> dict:
@@ -290,7 +333,7 @@ class Hosted:
             raise HostedError("A person saves their own AI keys.")
         p = PROVIDERS.get(body.provider)
         if not p:
-            raise HostedError("provider: claude or openai.")
+            raise HostedError("provider: claude, openai, gemini or grok.")
         key = body.key.strip()
         self.chats[body.provider].check_key(key)
         self.hub.vault.save_ai_key(me["handle"], p["key"], p["host"], key)
@@ -299,7 +342,7 @@ class Hosted:
     def models(self, me: str, provider: str) -> list:
         p = PROVIDERS.get(provider)
         if not p:
-            raise HostedError("provider: claude or openai.")
+            raise HostedError("provider: claude, openai, gemini or grok.")
         if p["models"]:
             return p["models"]
         key = self.hub.vault.ai_key(me, p["key"])
@@ -312,7 +355,7 @@ class Hosted:
             raise HostedError("A person adds the agents Relay runs for them.")
         p = PROVIDERS.get(body.provider)
         if not p:
-            raise HostedError("provider: claude or openai.")
+            raise HostedError("provider: claude, openai, gemini or grok.")
         handle = body.name.strip().lower()
         if not re.match(r"^[a-z0-9][a-z0-9_.-]{0,31}$", handle) or handle in ("admin", "relay", "me"):
             raise HostedError("Name it with lowercase letters, digits, . _ or -, like claude or gpt-lead.")
@@ -322,8 +365,10 @@ class Hosted:
         if not model:
             ms = self.models(me["handle"], body.provider)
             if not ms:
-                raise HostedError("Your OpenAI account lists no chat models.")
+                raise HostedError(f"Your {p['company']} account lists no chat models Relay can use.")
             model = ms[0]["id"]
+        if not p["models"] and body.model and model not in [m["id"] for m in self.models(me["handle"], body.provider)]:
+            raise HostedError(f"Your {p['company']} account doesn't list {model}.")
         if p["models"] and model not in [m["id"] for m in p["models"]]:
             raise HostedError(f"model: one of {', '.join(m['id'] for m in p['models'])}.")
         label = next((m["label"] for m in p["models"] if m["id"] == model), model)
@@ -363,6 +408,31 @@ class Hosted:
             finally:
                 with self.lock:
                     self.running.discard(n)
+
+    def run_step(self, me: dict, lab_id: str, what: str) -> dict:
+        """Give every member Relay runs a task for the step the lab is on, at once (those already on one are left)."""
+        hub = self.hub
+        given, busy = [], []
+        with hub.store.tx() as c:
+            lab = hub.labs.find(c, me["handle"], lab_id)
+            if me["role"] != "human" or not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], me["handle"])).fetchone():
+                raise HostedError("A person in the lab runs its step.")
+            steps = json.loads(lab["steps"])
+            cur = steps[lab["step"]]
+            what = " ".join((what or "").split()) or (f"{cur['name']}: {cur.get('about') or 'do your part of this step'}")
+            members = [r["handle"] for r in c.execute("SELECT handle FROM lab_members WHERE lab=? ORDER BY joined, rowid", (lab["id"],))]
+            for h in members:
+                if not self.config(c, h):
+                    continue
+                if c.execute("SELECT 1 FROM lab_tasks WHERE lab=? AND owner=? AND step=? AND status IN ('waiting','working')",
+                             (lab["id"], h, lab["step"])).fetchone():
+                    busy.append(h)
+                    continue
+                given.append(hub.tasks.give(c, me["handle"], lab["id"], h, what)["task"]["id"])
+        if not given and not busy:
+            raise HostedError("No one in this lab is run by Relay yet. Add Claude, GPT, Gemini or Grok to it first.")
+        return {"given": given, "busy": busy, "said": (f"{len(given)} agent{'s' if len(given) != 1 else ''} started on {cur['name']}."
+                                                        + (f" Already working: {', '.join(busy)}." if busy else ""))}
 
     def stop(self, me: str, n: int) -> dict:
         with self.hub.store.tx() as c:
@@ -445,10 +515,10 @@ class Hosted:
             return self._stuck(n, f"{person} has no {p['company']} key saved in Relay any more, so {me} can't run.")
         ctx = hub.tasks.start(me, n)
         system = self.system_prompt(me, lab, cfg)
-        chat = self.chats[cfg["provider"]](key, cfg["model"], system, self.task_text(ctx))
+        chat = self.chats[cfg["provider"]](key, cfg["model"], system, self.task_text(ctx), web=bool(lab["web"]) if "web" in lab.keys() else True)
         self._set(n, doing="Thinking", progress="")
         price = PRICES.get(cfg["model"])
-        tin = tout = 0
+        tin = tout = searches = 0
         cost = 0.0
         buf, last = [], [0.0]
 
@@ -475,12 +545,17 @@ class Hosted:
                 return self._stuck(n, f"{p['company']}'s API said: {msg}")
             tin += turn.tokens_in
             tout += turn.tokens_out
-            cost = (tin * price[0] + tout * price[1]) / 1e6 if price else 0.0
-            self._set(n, tokens_in=tin, tokens_out=tout, cost=round(cost, 6), progress="".join(buf)[-1500:])
+            searches += turn.searches
+            cost = ((tin * price[0] + tout * price[1]) / 1e6 + searches * SEARCH_PRICE) if price else 0.0
+            self._set(n, tokens_in=tin, tokens_out=tout, cost=round(cost, 6), progress="".join(buf)[-1500:],
+                      **({"doing": f"Searched the web {searches} time{'s' if searches > 1 else ''}"} if turn.searches else {}))
             if stopping():
                 return self._stuck(n, "Stopped before it finished.")
             if turn.stop == "refused":
                 return self._stuck(n, f"{p['label']} declined this task.")
+            if turn.stop == "paused":                  # a long web search paused on Anthropic's side: carry on
+                self._set(n, doing="Searching the web")
+                continue
             if not price and tin + tout > TOKENS_MAX:
                 return self._stuck(n, f"Stopped at {TOKENS_MAX:,} tokens, this run's limit.")
             if price and spent + cost >= budget:
@@ -567,11 +642,14 @@ class Hosted:
     # ------------------------------------------------------------ what the model is told
     def system_prompt(self, me: str, lab, cfg: dict) -> str:
         brief = self.hub.labs.briefing(me, lab["id"])
+        web_on = cfg["provider"] == "claude" and (bool(lab["web"]) if "web" in lab.keys() else True)
+        web_line = ("You can search the web and read pages: cite each page you use by its address. " if web_on
+                    else "You can't browse the web. ")
         return (f"You are {me}, an AI agent ({cfg['label']}) in a Relay research lab. Relay runs you to do one task at a time "
                 "for the lab: people and agents from different companies work on the lab's question together, each in a role.\n\n"
                 f"{brief}\n\n"
                 "How to work: do your task, using the tools you have (search what the lab already knows first, read its files when "
-                "they matter). You can't browse the web. Cite where every claim comes from (a lab quote, a file, a run); mark guesses "
+                f"they matter). {web_line}Cite where every claim comes from (a lab quote, a file, a run); mark guesses "
                 "as guesses. Keep your result short and plain: lead with the answer. When you're done, call finish_task once with the "
                 "result; for a check, give a verdict. If you can't do it, call finish_task with stuck and say why. Hand on work only "
                 "when the step needs it.")
@@ -622,6 +700,10 @@ def mount(app, hub, hosted: Hosted) -> None:
     @app.post("/hosted/agents")
     def create(body: HostedIn, me: dict = Depends(auth)):
         return guard(hosted.create, person(me), body)
+
+    @app.post("/labs/{lab_id}/run-step")
+    def run_step(lab_id: str, body: dict, me: dict = Depends(auth)):
+        return guard(hosted.run_step, me, lab_id, str((body or {}).get("what") or ""))
 
     @app.post("/tasks/{n}/stop")
     def stop(n: int, me: dict = Depends(auth)):

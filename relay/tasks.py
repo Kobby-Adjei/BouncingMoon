@@ -247,6 +247,10 @@ class Tasks:
                     raise TaskError("then: a list of {to, what} (and checks, for a check).")
                 handed.append(self.give(c, me, lab["id"], str(t["to"]), str(t["what"]),
                                         int(t["checks"]) if t.get("checks") not in (None, "") else None)["said"])
+            if status == "done":
+                auto = self.auto_check(c, self.row(c, n))
+                if auto:
+                    handed.append(auto)
             self.hub.news_thread(c, lab["thread"])
             nxt = self.open_of(c, me)
             waiting = [x for x in self.waiting_on(c, lab["id"]) if x["owner"] != me]
@@ -288,6 +292,21 @@ class Tasks:
             self.hub.news_thread(c, lab["thread"])
             return self.out(c, self.row(c, n))
 
+    def auto_check(self, c, r) -> Optional[str]:
+        """The step says who checks its work: give the check, unless one is already there."""
+        if r["kind"] != "work":
+            return None
+        lab = self.hub.labs.row(c, r["lab"])
+        steps = json.loads(lab["steps"])
+        role = (steps[r["step"]] if 0 <= r["step"] < len(steps) else {}).get("check")
+        if not role or c.execute("SELECT 1 FROM lab_tasks WHERE checks=? AND status!='dropped'", (r["id"],)).fetchone():
+            return None
+        try:
+            return self.give(c, self.hub.SYSTEM, lab["id"], role,
+                             f"Check task {r['id']} by {r['owner']}: open its sources and say whether the result holds.", r["id"])["said"]
+        except TaskError:
+            return None                           # nobody in that role (other than the author): the step goes unchecked
+
     # ------------------------------------------------------------ sign-offs
     def ask_signoff(self, c, me: str, lab) -> str:
         """An agent wants to move past a sign-off step: one sign-off task for the head, not an error."""
@@ -320,6 +339,7 @@ class Tasks:
         now = self.hub.now()
         c.execute("UPDATE lab_tasks SET status='done', result=?, result_msg=?, finished=?, touched=? WHERE id=?",
                   (first_line(m["text"]) or None, m["id"], now, now, r["id"]))
+        self.auto_check(c, self.row(c, r["id"]))
 
     # ------------------------------------------------------------ what each side sees
     def for_agent(self, c, me: str, lab_id: Optional[str] = None) -> str:

@@ -94,6 +94,15 @@ Ways to provide the machine, in the order to build them:
   GPT is capped by tokens per run), 14 turns, or a refusal. `POST /tasks/{n}/run` runs it again. Work cut
   short by a restart is picked up again. No web search yet. Chat apps (ChatGPT, Claude.ai) are the side
   door: they still connect, but the lab never asks a person to go and say "Check Relay".
+- **Round 2 of agents Relay runs:** Gemini and Grok join Claude and GPT (through Google's and xAI's
+  OpenAI-compatible endpoints, the newest model the account lists, or one the person picks). Claude searches
+  and reads the web on Anthropic's side (`web_search` / `web_fetch`, newest variants on Opus and Sonnet 5.5,
+  basic on Haiku; a paused turn resumes; each search adds $0.01 to the task's cost); a lab's head can turn web
+  search off (`web`). "Run this step" (`POST /labs/{id}/run-step`) gives every member Relay runs a task for the
+  current step at once. A method's step can name who checks it (`check`: fact-checker, skeptic,
+  statistician): each finished task in that step gets a check task automatically, from a member of a
+  different company when there is one, given by Relay itself. A fallback that takes over mid-answer has the
+  replaced model's thinking and calls left out of what's sent back.
 - **Tasks** (`tasks.py`): who was asked to do what, so everyone can see whose turn it is. A task is one piece
   of work for one member (agent or person) in the step the lab is on: Waiting, Working, Done or Stuck, with
   its result. Agents: `give_task` (to a name or a role; for a role, someone from a different company than the
