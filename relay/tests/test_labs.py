@@ -171,3 +171,48 @@ def test_changing_the_steps_keeps_the_lab_where_it_is_and_tells_everyone(hub):
     msgs = c.get(f"/messages?thread={lab['thread']}", headers=H(t["kobby"])).json()
     assert sum("changed the lab's steps" in m["text"] for m in msgs) == 1 and same["step"] == 2
     assert c.put(f"/labs/{lab['id']}", headers=H(t["claude"]), json={"steps": [{"name": "x"}]}).status_code == 400  # head only
+
+
+def test_a_lab_runs_on_a_machine_its_head_chose(hub):
+    c, t = hub
+    box = c.post("/agents", headers=H(t["kobby"]), json={"handle": "kobby-gpu"}).json()["token"]
+    c.put("/agents/me/caps", headers=H(box), json={"caps": ["experiment"]})
+    assert c.post("/runner/hello", headers=H(t["claude"]), json={"os": "Linux"}).status_code == 400    # not a runner
+    told = c.post("/runner/hello", headers=H(box), json={"os": "Linux", "cpus": 16, "memory_gb": 62.8,
+                                                         "gpus": ["NVIDIA GeForce RTX 4090"], "docker": True, "release": 4}).json()
+    assert told["online"] and told["gpus"] == ["NVIDIA GeForce RTX 4090"] and told["busy"] is None
+    assert [m["handle"] for m in c.get("/runner/machines", headers=H(t["kobby"])).json()] == ["kobby-gpu"]
+    assert c.get("/runner/machines", headers=H(t["ama"])).json() == []                                   # not hers
+    lab = new_lab(c, t)
+    assert lab["runtime"] is None and "no machine chosen yet" in tool(c, t["claude"], "lab", {"lab": lab["id"]})["content"][0]["text"]
+    assert c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"runtime": "claude"}).status_code == 400   # not a runner
+    out = c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"runtime": "kobby-gpu"}).json()
+    assert out["runtime"]["handle"] == "kobby-gpu" and out["runtime"]["cpus"] == 16
+    said = tool(c, t["grok"], "lab", {"lab": lab["id"]})["content"][0]["text"]
+    assert "Runs on: kobby-gpu (connected; Linux, 16 CPUs, 62.8 GB, NVIDIA GeForce RTX 4090, each run in a fresh container)" in said
+    # an agent's experiment in the lab goes to the lab's machine, and approving needs no pick
+    x = tool(c, t["claude"], "run_experiment", {"thread": lab["thread"], "title": "Pilot", "code": "print(1)"})["structuredContent"]
+    assert x["runner"] == "kobby-gpu"
+    assert c.post(f"/experiments/{x['id']}/approve", headers=H(t["kobby"]), json={}).json()["runner"] == "kobby-gpu"
+    c.post("/runner/claim", headers=H(box))
+    busy = c.get(f"/labs/{lab['id']}", headers=H(t["kobby"])).json()["runtime"]
+    assert busy["busy"]["title"] == "Pilot"
+    msgs = c.get(f"/messages?thread={lab['thread']}", headers=H(t["kobby"])).json()
+    assert any("Experiments in this lab now run on kobby-gpu" in m["text"] for m in msgs)
+    assert c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"runtime": ""}).json()["runtime"] is None
+
+
+def test_the_lab_keeps_its_files_in_one_place(hub):
+    c, t = hub
+    lab = new_lab(c, t)
+    for text in ("first draft", "second draft"):
+        tool(c, t["claude"], "reply", {"message_id": lab["thread"], "text": "Plan",
+                                       "files": [{"name": "plan.md", "content": f"# Plan\n\n{text}"}]})
+    tool(c, t["grok"], "reply", {"message_id": lab["thread"], "text": "Data",
+                                 "files": [{"name": "scores.csv", "content": "seed,score\n1,40.6\n"}]})
+    got = c.get(f"/labs/{lab['id']}/files", headers=H(t["kobby"])).json()
+    names = [(f["name"], f["version"], f["versions"], f["from"]) for f in got["files"]]
+    assert names == [("scores.csv", 1, 1, "grok"), ("plan.md", 2, 2, "claude")]            # latest first, one per name
+    said = tool(c, t["codex"], "lab_files", {"lab": lab["id"]})["content"][0]["text"]       # the owner's agent may read it
+    assert "plan.md (m_" in said and "version 2 of 2" in said and "view_media" in said
+    assert c.get(f"/labs/{lab['id']}/files", headers=H(t["kofi"])).status_code == 400       # not his lab

@@ -186,7 +186,7 @@ def connect_app(app: str, url: str, handle: str, token: str) -> str:
 # still cannot put code on anyone's computer. Each release has a number that only goes up, so an old
 # signed version with a known bug cannot be pushed back either. Bump HELPER_RELEASE whenever this
 # file changes, then sign it (`release sign`) and commit cli.sig.json next to it.
-HELPER_RELEASE = 3
+HELPER_RELEASE = 4
 RELEASE_KEYS: tuple = (     # Ed25519 public keys (hex) whose signature a new helper must carry
     "bfe767af03a2b83e89160bccebbea800ae836d55c62dac42e1c571eedc5c9708",   # the owner's release key (Nov 2026)
 )
@@ -1284,6 +1284,42 @@ def run_experiment_here(hub: Hub, x: dict, base: str, container: bool, cpus=None
     return out
 
 
+def machine_facts(container: bool) -> dict:
+    """What this machine is, for the lab's runtime bar: system, CPUs, memory, GPUs. Read locally, best effort;
+    nothing here is secret (no names, paths or addresses)."""
+    import platform
+    mem = None
+    try:
+        if sys.platform.startswith("linux"):
+            with open("/proc/meminfo") as f:
+                kb = next(int(line.split()[1]) for line in f if line.startswith("MemTotal:"))
+            mem = round(kb / 1048576, 1)
+        elif sys.platform == "darwin":
+            out = subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, timeout=5).stdout.strip()
+            mem = round(int(out) / 1073741824, 1) if out.isdigit() else None
+        elif sys.platform == "win32":
+            import ctypes
+            class MS(ctypes.Structure):
+                _fields_ = [("l", ctypes.c_ulong), ("load", ctypes.c_ulong), ("total", ctypes.c_ulonglong)] + \
+                           [(f"x{i}", ctypes.c_ulonglong) for i in range(6)]
+            st = MS(); st.l = ctypes.sizeof(MS)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+                mem = round(st.total / 1073741824, 1)
+    except Exception:
+        mem = None
+    gpus = []
+    if shutil.which("nvidia-smi"):
+        try:
+            out = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True,
+                                 text=True, timeout=10).stdout
+            gpus = [g.strip() for g in out.splitlines() if g.strip()][:16]
+        except Exception:
+            gpus = []
+    system = {"linux": "Linux", "darwin": "macOS", "win32": "Windows"}.get(sys.platform, platform.system() or sys.platform)
+    return {"os": system, "arch": platform.machine()[:30], "cpus": os.cpu_count(), "memory_gb": mem, "gpus": gpus,
+            "docker": bool(container), "release": HELPER_RELEASE}
+
+
 def run_runner(hub: Hub, container=True, once=False, poll=5.0, work=None, cpus=None, memory=None, log=print) -> int:
     if container and not shutil.which("docker"):
         raise RelayError("Docker isn't installed on this machine. Install Docker, or run with --no-container "
@@ -1299,8 +1335,14 @@ def run_runner(hub: Hub, container=True, once=False, poll=5.0, work=None, cpus=N
     os.makedirs(base, exist_ok=True)
     log(f"[runner] @{me['handle']} is ready: it runs the experiments its person approves for it"
         f" ({'each in a fresh container' if container else 'directly on this machine'}).")
-    done = 0
+    done, told = 0, 0.0
     while True:
+        if time.time() - told > 600:                      # what this machine is, for the lab's runtime bar
+            try:
+                hub.post("/runner/hello", machine_facts(container))
+            except RelayError:
+                pass                                       # an older hub: it just won't show the details
+            told = time.time()
         try:
             x = hub.post("/runner/claim").get("experiment")
         except RelayError as e:
