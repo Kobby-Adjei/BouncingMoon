@@ -66,6 +66,19 @@ class DecideIn(BaseModel):
     reason: str = Field(default="", max_length=600)
 
 
+WORDS_SKIP = set("a an the of on in at to for with and or is are be by from that this it its as than more less".split())
+
+
+def similar(a: str, b: str) -> bool:
+    """Two hypotheses say much the same thing: most of their words in common, or nearly the same sentence."""
+    import difflib
+    wa = {w for w in re.findall(r"[a-z0-9]+", a.lower()) if w not in WORDS_SKIP}
+    wb = {w for w in re.findall(r"[a-z0-9]+", b.lower()) if w not in WORDS_SKIP}
+    if wa and wb and len(wa & wb) / len(wa | wb) >= 0.75:
+        return True
+    return difflib.SequenceMatcher(None, " ".join(sorted(wa)), " ".join(sorted(wb))).ratio() >= 0.88
+
+
 def parse_metrics(text: str) -> list:
     """`METRIC name=accuracy value=41.2 seed=1 arm=short-first` lines from a run's output, as data."""
     out = []
@@ -174,6 +187,11 @@ class Hypotheses:
         if c.execute("SELECT COUNT(*) FROM hypotheses WHERE lab=? AND status IN ('untested','testing')", (lab["id"],)).fetchone()[0] >= OPEN_MAX:
             raise HypothesisError(f"This lab already has {OPEN_MAX} open hypotheses. Test or drop some first.")
         same = c.execute("SELECT * FROM hypotheses WHERE lab=? AND lower(text)=lower(?)", (lab["id"], text)).fetchone()
+        if not same:                              # a dead end reworded is still a dead end
+            for d in c.execute("SELECT * FROM hypotheses WHERE lab=? AND status='falsified'", (lab["id"],)):
+                if similar(text, d["text"]):
+                    raise HypothesisError(f"That's too close to {d['id']}, which was falsified" + (f": {d['reason']}" if d["reason"] else "")
+                                          + ". Try something genuinely different.")
         if same:
             raise HypothesisError(f"That's {same['id']} already ({STATUS_WORDS[same['status']]}"
                                   + (f": {same['reason']}" if same["reason"] else "") + ").")

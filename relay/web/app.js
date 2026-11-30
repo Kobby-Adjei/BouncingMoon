@@ -47,6 +47,7 @@ function mark(cls = "mark") {      // the BouncingMoon mark: one half passing to
 const stroke = { fill: "none", stroke: "currentColor", "stroke-width": "1.9", "stroke-linecap": "round", "stroke-linejoin": "round" };
 const ICONS = {
   plus: "M12 5v14M5 12h14",
+  moon: "M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z",
   share: "M12 3.5v11M8 7l4-3.5L16 7M7 11H6a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2h-1",
   chat: "M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 3.5V17H6.5A2.5 2.5 0 0 1 4 14.5z",
   bell: "M12 3a6 6 0 0 0-6 6v3.5L4.5 15h15L18 12.5V9a6 6 0 0 0-6-6zM9.5 18a2.5 2.5 0 0 0 5 0",
@@ -853,7 +854,7 @@ function known(r) {
   const [top, x, y, z] = r.split("/");
   if (z !== undefined) return top === "labs" && /^lab_[0-9a-f]{10}$/.test(x) && !!ME && ME.role !== "admin"
     && ((y === "tasks" && /^\d+$/.test(z)) || (y === "runs" && /^ex_[0-9a-f]{10}$/.test(z)) || (y === "machine" && z === "new" && ME.role === "human")
-      || (y === "hypotheses" && /^hy_[0-9a-f]{10}$/.test(z)));
+      || (y === "hypotheses" && /^hy_[0-9a-f]{10}$/.test(z)) || (y === "night" && /^nt_[0-9a-f]{10}$/.test(z)));
   if (top === "agents") return !y || !!x && (y === "wake" || ONE_TIME.has(y));
   if (top === "activity") return !x || ((x === "new" || x === "archived") && !y) || (x === "to" && !!y) || (/^\d+$/.test(x) && !y);
   if (top === "add" && x === "relay") return !!ME && ME.role === "human" && ["claude", "openai", "gemini", "grok"].includes(y);
@@ -862,7 +863,7 @@ function known(r) {
     : !!ME && ME.role === "human" && !y && (!x || APPS.some((a) => a.id === x && a.style === "allow"));
   if (top === "me") return (!x || ((x === "apps" || x === "passkeys" || x === "delete" || x === "friend" || x === "notify" || x === "health" || x === "account" || (x === "people" && isOwner())) && !y) || (x === "keys" && (!y || y === "new" || /^k_[0-9a-f]{12}$/.test(y))))
     && !!ME && ME.role !== "admin";
-  if (top === "labs") return !!ME && ME.role !== "admin" && (!x || (x === "new" && !y && ME.role === "human") || (/^lab_[0-9a-f]{10}$/.test(x) && (!y || y === "notebook" || y === "runtime" || ((y === "steps" || y === "give" || y === "cloud") && ME.role === "human")))
+  if (top === "labs") return !!ME && ME.role !== "admin" && (!x || (x === "new" && !y && ME.role === "human") || (/^lab_[0-9a-f]{10}$/.test(x) && (!y || y === "notebook" || y === "runtime" || ((y === "steps" || y === "give" || y === "cloud" || y === "night") && ME.role === "human")))
     || (x === "methods" && ME.role === "human" && (y === "new" || /^me_[0-9a-f]{10}$/.test(y || ""))));
   if (top === "approve") return !!ME && ME.role === "human" && /^c_[0-9a-f]{16}$/.test(x || "") && !y;
   if (top === "ask") return isOwner() && /^ir_[0-9a-f]{12}$/.test(x || "") && !y;
@@ -906,6 +907,7 @@ function screenFor(r) {
     if (p[2] === "tasks") return [taskScreen, p[1], Number(p[3])];
     if (p[2] === "runs") return [runScreen, p[1], p[3]];
     if (p[2] === "hypotheses") return [hypothesisScreen, p[1], p[3]];
+    if (p[2] === "night") return p[3] ? [nightScreen, p[1], p[3]] : [nightSetup, p[1]];
     if (p[2] === "machine") return [machineAdd, p[1]];
     return p[2] === "notebook" ? [labNotebook, p[1]] : [labHome, p[1]];
   }
@@ -4299,7 +4301,7 @@ function protocol(lab, onMove) {
 
 async function labHome(id) {
   const tk = ticket();
-  let lab, runs = [], work = { tasks: [], needs_you: [], waiting_on: [] };
+  let lab, runs = [], nights = [], work = { tasks: [], needs_you: [], waiting_on: [] };
   try { [lab] = await Promise.all([api("GET", `/labs/${id}`), loadAgentsBy()]); } catch (x) { return screen("lab", tk, head("Can't open this lab", labTrouble(x))); }
   const body = h("div", { class: "labbody" });
   const view = screen("lab", tk, body);
@@ -4364,18 +4366,25 @@ async function labHome(id) {
           return t ? `${t.status === "working" ? "Working on" : "Has"} task ${t.id}: ${t.what}` : m.runs ? "Runs in BouncingMoon · ready for a task" : m.task || (m.active ? "No task now" : "Not active lately"); })() })),
       h("span", { class: "dot " + (m.active ? "on" : "off"), title: m.active ? "Active" : "Not active lately" }))));
     const notebook = h("button", { class: "btn ghost press", type: "button", onclick: () => nav(`labs/${id}/notebook`) }, "What the lab knows");
+    const tonight = nightCard(lab, nights);
+    const canNight = lab.head === ME.handle && !nights.some((k) => k.status === "running") && lab.members.some((m) => m.runs || m.listening);
+    const runNight = canNight ? h("button", { class: "btn ghost press", type: "button", onclick: () => nav(`labs/${id}/night`) }, icon("moon", "2"), "Run overnight") : null;
     const needs = needsYou(lab, work, asks, move);
+    // while the night works, "nothing is in progress" would contradict the card right below it
+    const shown = tonight && nights[0].status === "running" && needs && needs.classList && needs.classList.contains("waitline") ? null : needs;
     body.replaceChildren(...[hero, switcher, ...(tab === "now"
-      ? [needs, protocol(lab, move), taskList(lab, work), runsBlock, h("div", { class: "stack tight" }, talk, notebook), shareBlock(lab, (on) => { lab.shared = on; })]
+      ? [shown, tonight, protocol(lab, move), taskList(lab, work), runsBlock, h("div", { class: "stack tight" }, talk, notebook, runNight), shareBlock(lab, (on) => { lab.shared = on; })]
       : tab === "hyp" ? [hypothesisBoard(lab)] : tab === "files" ? [labFiles(lab)] : [members])].filter(Boolean));
   }
   async function refresh() {
     try {
-      [lab, runs, work] = await Promise.all([api("GET", `/labs/${id}`), api("GET", `/experiments?thread=${lab.thread}`), api("GET", `/labs/${id}/work`)]);
+      [lab, runs, work, nights] = await Promise.all([api("GET", `/labs/${id}`), api("GET", `/experiments?thread=${lab.thread}`), api("GET", `/labs/${id}/work`),
+        api("GET", `/labs/${id}/nights`).catch(() => [])]);
       if (!editing) draw();
     } catch {}
   }
-  try { [runs, work] = await Promise.all([api("GET", `/experiments?thread=${lab.thread}`), api("GET", `/labs/${id}/work`)]); } catch {}
+  try { [runs, work, nights] = await Promise.all([api("GET", `/experiments?thread=${lab.thread}`), api("GET", `/labs/${id}/work`),
+    api("GET", `/labs/${id}/nights`).catch(() => [])]); } catch {}
   draw();
   liveOn(view, refresh, 20000);
 }
@@ -5149,6 +5158,112 @@ async function labNotebook(id) {
 const EX_STAMP = { proposed: ["wait", "Needs OK"], approved: ["wait", "Approved"], running: ["live", "Running"], done: ["ok", "Done"],
   failed: ["bad", "Failed"], stopped: ["mute", "Stopped"], timed_out: ["bad", "Time limit"], declined: ["mute", "Declined"] };
 const clockTime = (s) => (s = Math.round(s), s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`);
+// ------------------------------------------------------------------ overnight runs
+// The hub runs the night; this only shows it. Running: one line of where it stands (information, so a live dot).
+// Morning: one line of what came of it, and the way to the report. Nothing else competes with the lab's own work.
+const clockAt = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const nightTally = (k) => `${k.tested} tested · ${k.counts.survived} survived · ${k.counts.falsified + k.counts.inconclusive} dead end${k.counts.falsified + k.counts.inconclusive === 1 ? "" : "s"}`;
+function nightCard(lab, nights) {
+  const k = nights[0];
+  if (!k) return null;
+  const go = () => nav(`labs/${lab.id}/night/${k.id}`);
+  if (k.status === "running")
+    return h("section", { class: "nightcard live" }, h("div", { class: "row" }, h("span", { class: "livedot", "aria-hidden": "true" }),
+      h("b", { class: "grow", text: `Running overnight · round ${k.round} of ${k.rounds}` })),
+      h("p", { class: "s", text: `$${k.spent.toFixed(2)} of $${k.lease.budget.toFixed(2)} · until ${clockAt(k.ends)}` }),
+      h("button", { class: "link sm press", type: "button", onclick: go }, "See it"));
+  if (k.finished && Date.now() / 1000 - k.finished < 18 * 3600)       // the morning after, not forever
+    return h("section", { class: "nightcard" + (k.counts.survived ? " won" : "") }, h("b", { text: `Overnight: ${nightTally(k)}` }),
+      h("p", { class: "s", text: k.stop_reason || "" }), h("button", { class: "link sm press", type: "button", onclick: go }, "Read the report"));
+  return null;
+}
+async function nightSetup(labId) {
+  const tk = ticket();
+  let lab, hyps = [];
+  try { [lab, hyps] = await Promise.all([api("GET", `/labs/${labId}`), api("GET", `/labs/${labId}/hypotheses`).then((x) => x.hypotheses).catch(() => [])]); }
+  catch (x) { return screen("night", tk, head("Can't open this lab", labTrouble(x))); }
+  // the three limits everyone sets; the rest folded away with sensible defaults
+  const now = new Date();
+  const endAt = (h_) => { const d = new Date(now); d.setHours(h_, 0, 0, 0); if (d <= now) d.setDate(d.getDate() + 1); return d.getTime() / 1000; };   // the next h:00
+  const until = h("select", { class: "field", id: "nt-until" }, ...[6, 7, 8, 9, 10].map((x) => h("option", { value: String(x), text: `${x}:00 AM` })));
+  until.value = "8";
+  const left = Math.max(0, (lab.budget || 0) - (lab.spent || 0));
+  const budget = h("input", { class: "field", id: "nt-budget", inputmode: "decimal", value: String(Math.min(8, Math.floor(left * 100) / 100)) });
+  const runMin = h("select", { class: "field", id: "nt-run" }, ...[5, 10, 15, 30, 60].map((x) => h("option", { value: String(x), text: `${x} minutes` })));
+  runMin.value = "15";
+  const num = (v, d) => { const n = Number(String(v).replace(/[$,\s]/g, "")); return Number.isFinite(n) && n >= 0 ? n : d; };
+  const cloud = h("input", { class: "field", id: "nt-cloud", inputmode: "numeric", value: "60" });
+  const gpu = h("input", { class: "field", id: "nt-gpu", inputmode: "numeric", value: "0" });
+  const rounds = h("select", { class: "field", id: "nt-rounds" }, ...[1, 2, 3, 4, 5, 6].map((x) => h("option", { value: String(x), text: String(x) })));
+  rounds.value = "3";
+  const per = h("select", { class: "field", id: "nt-per" }, ...[2, 3, 4, 5, 6, 8].map((x) => h("option", { value: String(x), text: String(x) })));
+  per.value = "4";
+  const more = h("details", { class: "nightmore" }, h("summary", { text: "More limits" }),
+    h("label", { class: "flabel", for: "nt-cloud", text: "Cloud minutes" }), cloud,
+    h("label", { class: "flabel", for: "nt-gpu", text: "GPU minutes" }), gpu,
+    h("div", { class: "row two" }, h("div", null, h("label", { class: "flabel", for: "nt-rounds", text: "Rounds" }), rounds),
+      h("div", null, h("label", { class: "flabel", for: "nt-per", text: "Hypotheses per round" }), per)));
+  // the contract, in one sentence, kept current: what the night may do, when it stops, when it wakes you
+  const untested = hyps.filter((x) => x.status === "untested").length;
+  const contract = h("p", { class: "contract" });
+  const say = () => {
+    const r = Number(rounds.value), k = Number(per.value);
+    contract.textContent = `Until ${until.value}:00 AM, agents test up to ${r * k} hypotheses in ${r} round${r === 1 ? "" : "s"}`
+      + (untested ? `, starting with the ${Math.min(untested, k)} on your board` : ", proposing them first") + `. Runs of up to ${runMin.value} minutes without internet are approved for you; `
+      + `anything else waits for you. It stops at $${num(budget.value, 0).toFixed(2)}, after two rounds where nothing survives, or as soon as a hypothesis that would change your mind survives. `
+      + "You get one notification, and only if something survives.";
+  };
+  [until, budget, runMin, rounds, per].forEach((el) => el.addEventListener("input", say));
+  say();
+  const err = h("p", { class: "err", role: "alert" });
+  const go = h("button", { class: "btn press", type: "submit" }, "Start the night");
+  const form = h("form", { class: "stack", onsubmit: async (e) => {
+    e.preventDefault();
+    go.disabled = true; err.textContent = "";
+    try {
+      const k = await api("POST", `/labs/${labId}/nights`, { ends: endAt(Number(until.value)), budget: num(budget.value, 0), run_minutes: Number(runMin.value),
+        cloud_minutes: Math.round(num(cloud.value, 0)), gpu_minutes: Math.round(num(gpu.value, 0)), rounds: Number(rounds.value), per_round: Number(per.value) });
+      nav(`labs/${labId}/night/${k.id}`, { replace: true });
+    } catch (x) { err.textContent = x.message; go.disabled = false; }
+  } },
+    h("div", { class: "row two" }, h("div", null, h("label", { class: "flabel", for: "nt-until", text: "Until" }), until),
+      h("div", null, h("label", { class: "flabel", for: "nt-budget", text: "AI spend ($)" }), budget)),
+    h("label", { class: "flabel", for: "nt-run", text: "Longest run without asking you" }), runMin,
+    more, contract, err, go);
+  screen("night", tk, head("Run overnight", lab.name), form);
+}
+async function nightScreen(labId, cid) {
+  const tk = ticket();
+  let k, lab;
+  try { [k, lab] = await Promise.all([api("GET", `/nights/${cid}`), api("GET", `/labs/${labId}`)]); }
+  catch (x) { return screen("night", tk, head("Can't open this night", labTrouble(x))); }
+  const live = k.status === "running";
+  const n = (v, label) => h("div", { class: "tally" }, h("b", { text: String(v) }), h("span", { text: label }));
+  const tally = h("div", { class: "tallies" }, n(k.tested, "tested"), n(k.counts.survived, "survived"), n(k.counts.falsified, "falsified"),
+    n(k.counts.inconclusive, "inconclusive"));
+  const spend = h("p", { class: "s", text: `$${k.spent.toFixed(2)} of $${k.lease.budget.toFixed(2)} AI spend · ${Math.round(k.cloud_used)} of ${k.lease.cloud_minutes} cloud min`
+    + (k.lease.gpu_minutes ? ` · ${k.gpu_used} of ${k.lease.gpu_minutes} GPU min` : "") + ` · ${live ? `round ${k.round} of ${k.rounds}, until ${clockAt(k.ends)}` : `${k.round} round${k.round === 1 ? "" : "s"}`}` });
+  const row = (x) => h("li", null, h("button", { class: "taskrow press", type: "button", onclick: () => nav(`labs/${labId}/hypotheses/${x.id}`) },
+    h("span", { class: "grow" }, h("span", { class: "tline" }, stamp(...HY_STAMP[x.status]), h("span", { class: "s", text: `round ${x.round}` })),
+      h("span", { class: "twhat", text: x.text }), x.reason && x.status !== "survived" ? h("span", { class: "s", text: x.reason }) : null), chev()));
+  const survivors = k.hypotheses.filter((x) => x.status === "survived");
+  const dead = k.hypotheses.filter((x) => x.status === "falsified" || x.status === "inconclusive");
+  const open = k.hypotheses.filter((x) => x.status === "testing" || x.status === "untested");
+  const sec = (title, xs, extra) => xs.length ? h("section", { class: "facts" }, h("h2", { class: "label", text: title }), extra || null, h("ul", { class: "tasklist nightlist" }, ...xs.map(row))) : null;
+  const stop = live && lab.head === ME.handle ? h("button", { class: "btn ghost press", type: "button", onclick: async () => {
+    const res = await confirmSheet({ danger: true, title: "Stop the night?", body: "Work in progress is taken back. What already finished stays, and you get the report now.",
+      yes: "Stop it", busy: "Stopping…", run: () => api("POST", `/nights/${cid}/stop`) });
+    if (res) nightScreen(labId, cid);
+  } }, "Stop the night") : null;
+  const ending = !live ? h("p", { class: "nightend", text: k.stop_reason || "" }) : null;
+  if (live) setTimeout(() => { if (route === `labs/${labId}/night/${cid}`) nightScreen(labId, cid); }, 20000);
+  screen("night", tk, head(live ? "Running overnight" : "Overnight report", lab.name),
+    h("div", { class: "stack" }, live ? h("div", { class: "row nightlive" }, h("span", { class: "livedot", "aria-hidden": "true" }), h("span", { class: "s", text: k.proposing ? "An agent is proposing this round's hypotheses." : "Testing." })) : ending,
+      tally, spend, sec("Survived", survivors, survivors.length ? h("p", { class: "hint", text: "Each passed every gate: backed claims, runs beyond the seed spread, and a rival's check." }) : null),
+      sec("Being tested", open), sec("Dead ends, kept so nobody repeats them", dead), stop,
+      !live ? h("button", { class: "btn press", type: "button", onclick: () => nav(`labs/${labId}`) }, "Back to the lab") : null));
+}
+
 // The lab's hypotheses: what survived its gates, what's being tested, and every dead end with why.
 const HY_STAMP = { survived: ["ok", "Survived"], testing: ["wait", "Testing"], untested: ["mute", "Untested"], falsified: ["bad", "Falsified"], inconclusive: ["mute", "Inconclusive"] };
 const GATE_ICON = { pass: "✓", fail: "✕", waiting: "…", "n/a": "–" };

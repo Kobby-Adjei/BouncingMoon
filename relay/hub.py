@@ -3115,6 +3115,13 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                                      save_bytes=save_bytes, allow_private=allow_private, files_ok=files_ok))
     app.state.research = research
     hosted.hub.research = research
+    from . import campaigns as campaigns_mod
+    nights = campaigns_mod.Campaigns(SimpleNamespace(store=store, now=_now, post=post, SYSTEM=SYSTEM, labs=labs, tasks=tasks,
+                                                     hypotheses=hypotheses, hosted=hosted, experiments=experiments, cloud=cloud,
+                                                     pusher=pusher, news_thread=news_thread), start=hosted_workers)
+    app.state.nights = nights
+    experiments.hub.on_proposed = nights.on_proposed     # a run that fits tonight's lease is approved without waking the head
+    campaigns_mod.mount(app, SimpleNamespace(auth=auth), nights)
     experiments.hub.on_cloud_run = cloud.run_experiment
     sandbox_mod.mount(app, SimpleNamespace(auth=auth, tasks=tasks), cloud)
     hosted_mod.mount(app, SimpleNamespace(auth=auth), hosted)

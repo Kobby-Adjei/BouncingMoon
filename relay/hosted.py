@@ -849,8 +849,8 @@ class Hosted:
 
     def wrapup(self, c, t) -> Optional[int]:
         """The last open task in a step is over: the lead pulls the step together and moves the lab on, or fills the gap."""
-        if t["advance"] or t["purpose"] in ("wrapup", "asked"):
-            return None                              # already moving the lab, the lead's own wrap-up, or a question
+        if t["advance"] or (t["purpose"] and t["purpose"] != "kickoff"):
+            return None                              # moving the lab, the lead's own wrap-up, a question, or an overnight run's work
         if t["purpose"] == "kickoff" and not c.execute(
                 "SELECT 1 FROM lab_tasks WHERE lab=? AND step=? AND id!=? AND purpose IS NULL AND kind='work'",
                 (t["lab"], t["step"], t["id"])).fetchone():

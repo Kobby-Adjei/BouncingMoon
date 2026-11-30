@@ -292,7 +292,16 @@ class Experiments:
             msg = hub.post(c, me, text, reply_to=body.thread, mentions=[approver] if approver and approver != me else [],
                            session=session, job=eid)
             c.execute("UPDATE experiments SET msg=? WHERE id=?", (msg["id"], eid))
-            return self.out(self.row(c, eid))
+            out = self.out(self.row(c, eid))
+        hook = getattr(hub, "on_proposed", None)      # an overnight run may approve it under its lease (campaigns.py)
+        if hook:
+            try:
+                hook(eid)
+            except Exception:
+                pass
+            with hub.store.ro() as c:
+                out = self.out(self.row(c, eid))
+        return out
 
     # ------------------------------------------------------------ deciding
     def approve(self, me: dict, eid: str, runner: Optional[str]) -> dict:
