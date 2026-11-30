@@ -13,7 +13,7 @@ RUN apt-get update \
  && test -f /usr/share/fonts/opentype/montserrat/Montserrat-ExtraBold.otf \
  && test -f /usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf
 
-RUN pip install --no-cache-dir fastapi==0.164.0 uvicorn==0.54.0 cryptography==50.0.1 faster-whisper==1.2.1 fpdf2==2.9.0
+RUN pip install --no-cache-dir fastapi==0.164.0 uvicorn==0.54.0 cryptography==50.0.1 faster-whisper==1.2.1 fpdf2==2.9.0 anthropic==2.14.0 openai==3.60.0
 
 # The English speech model, baked into the image outside /data (the volume would hide it) so the first
 # transcript isn't slow and nothing is downloaded at run time. The build stops if it doesn't load.
@@ -23,7 +23,7 @@ RUN python -c "import os; from faster_whisper import download_model; m = os.envi
  && rm -rf /opt/whisper/*/.cache /root/.cache \
  && python -c "import os; from faster_whisper import WhisperModel; WhisperModel('/opt/whisper/' + os.environ['RELAY_WHISPER_MODEL'], device='cpu', compute_type='int8'); print('speech model loads')"
 
-COPY __init__.py hub.py connector.py wake.py people.py captions.py media.py oauth.py webauthn.py vault.py providers.py backup.py offsite.py push.py experiments.py labs.py memory.py share.py tasks.py cli.py cli.sig.json /app/relay/
+COPY __init__.py hub.py connector.py wake.py people.py captions.py media.py oauth.py webauthn.py vault.py providers.py backup.py offsite.py push.py experiments.py labs.py memory.py share.py tasks.py hosted.py cli.py cli.sig.json /app/relay/
 COPY logos/*.svg /app/relay/logos/
 COPY web/ /app/relay/web/
 ENV RELAY_DATA=/data PYTHONUNBUFFERED=1

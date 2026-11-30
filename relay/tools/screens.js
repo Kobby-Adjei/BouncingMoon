@@ -121,6 +121,12 @@ async function seed() {
   const t2 = (await api("POST", `/labs/${lab.id}/tasks`, { to: "codex", what: "Write the 1B run: both orders, three seeds each." }, K)).task;
   await mcp(tok.codex, "start_task", { task: t2.id });
   const taskId = t1.id;
+  // an agent Relay runs (a scripted model in tours): it takes a task and finishes it on its own
+  await api("POST", "/hosted/keys", { provider: "claude", key: "sk-demo-key-0000" }, K);
+  await api("POST", "/hosted/agents", { provider: "claude", name: "opus" }, K);
+  await api("POST", `/labs/${lab.id}/members`, { handle: "opus", role: "researcher" }, K);
+  const t3 = (await api("POST", `/labs/${lab.id}/tasks`, { to: "opus", what: "Sum up what the lab knows about gains at small model sizes." }, K)).task;
+  await sleep(3000);
   // one conversation muted, one pinned: they show a mark in the list
   const noisy = await api("POST", "/messages", { channel: "direct", text: "@muse three caption ideas for the cut", mentions: ["muse"] }, K);
   await api("POST", "/messages", { reply_to: noisy.id, text: "1. New drop. 2. Out now. 3. Link in bio." }, tok.muse);
@@ -148,7 +154,7 @@ async function seed() {
   const card = msgs.flatMap((m) => m.media || [])[0];
   return { K, AMA, thread: first.thread, docThread: doc.thread, key: key.id, approval: approval && approval.id, ask: asks[0] && asks[0].id,
     client: client.client_id, upload: up && up.result && up.result.structuredContent && up.result.structuredContent.upload_url,
-    mediaPage: card && card.page, docLinks, lab: lab.id, labThread: lab.thread, sharedPage: new URL(shared.url).pathname, task: taskId };
+    mediaPage: card && card.page, docLinks, lab: lab.id, labThread: lab.thread, sharedPage: new URL(shared.url).pathname, task: taskId, hostedTask: t3.id };
 }
 
 (async () => {
@@ -177,7 +183,8 @@ async function seed() {
     ["labs", "/app#labs", "K", false], ["lab", `/app#labs/${s.lab}`, "K", true], ["lab-members", `/app#labs/${s.lab}`, "K", false],
     ["lab-talk", `/app#activity/${s.labThread}`, "K", true], ["lab-new", "/app#labs/new", "K", true], ["lab-notebook", `/app#labs/${s.lab}/notebook`, "K", true],
     ["lab-steps", `/app#labs/${s.lab}/steps`, "K", true], ["lab-steps-open", `/app#labs/${s.lab}/steps`, "K", false], ["method-new", "/app#labs/methods/new", "K", true],
-    ["lab-files", `/app#labs/${s.lab}`, "K", true], ["lab-task", `/app#labs/${s.lab}/tasks/${s.task}`, "K", true], ["lab-tasks", `/app#labs/${s.lab}`, "K", true], ["lab-give", `/app#labs/${s.lab}/give`, "K", false], ["lab-shared-page", s.sharedPage, null, true], ["lab-runtime", `/app#labs/${s.lab}/runtime`, "K", true],
+    ["lab-files", `/app#labs/${s.lab}`, "K", true], ["lab-task", `/app#labs/${s.lab}/tasks/${s.task}`, "K", true], ["lab-tasks", `/app#labs/${s.lab}`, "K", true], ["lab-task-relay", `/app#labs/${s.lab}/tasks/${s.hostedTask}`, "K", true],
+    ["add-relay", "/app#add/relay/openai", "AMA", false], ["lab-give", `/app#labs/${s.lab}/give`, "K", false], ["lab-shared-page", s.sharedPage, null, true], ["lab-runtime", `/app#labs/${s.lab}/runtime`, "K", true],
     ["doc-pdf", s.docLinks["October report.pdf"], null, true], ["doc-text", s.docLinks["URSP_Proposal_Final_extracted.txt"], null, true],
     ["doc-md", s.docLinks["plan.md"], null, false], ["doc-csv", s.docLinks["october.csv"], null, false], ["upload-page", upload, null, false],
   ].filter((x) => x[1]);

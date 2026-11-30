@@ -81,16 +81,20 @@ class Tasks:
         return r
 
     def reach(self, c, h: str) -> tuple:
-        """How a member gets to its task: ("person", None), ("wakes", None) or ("asks", its person)."""
-        a = c.execute("SELECT role FROM agents WHERE handle=?", (h,)).fetchone()
+        """How a member gets to its task: ("person", None), ("runs", None) Relay runs it, ("wakes", None) or ("asks", its person)."""
+        a = c.execute("SELECT * FROM agents WHERE handle=?", (h,)).fetchone()
         if not a or a["role"] == "human":
             return "person", None
+        if "hosted" in a.keys() and a["hosted"]:
+            return "runs", None
         if self.hub.can_wake(c, h):
             return "wakes", None
         return "asks", self.hub.person_of(c, h)
 
     def reach_words(self, c, h: str) -> str:
         how, person = self.reach(c, h)
+        if how == "runs":
+            return f"Relay runs {h}: it starts now."
         if how == "wakes":
             return f"{h} answers by itself, so it can start now."
         if how == "asks":
@@ -108,7 +112,7 @@ class Tasks:
                 "what": r["what"], "checks": r["checks"], "status": r["status"], "verdict": r["verdict"], "result": r["result"],
                 "files": files, "msg": r["msg"], "result_msg": r["result_msg"], "created": r["created"], "started": r["started"],
                 "finished": r["finished"], "touched": r["touched"], "reach": how, "reach_person": person, "seen": seen,
-                "checked_by": checked}
+                "checked_by": checked, **{k: r[k] for k in ("progress", "doing", "tokens_in", "tokens_out", "cost") if k in r.keys()}}
 
     def open_of(self, c, owner: str, lab: Optional[str] = None) -> list:
         q = "SELECT * FROM lab_tasks WHERE owner=? AND status IN ('waiting','working')" + (" AND lab=?" if lab else "") + " ORDER BY id"
@@ -173,15 +177,15 @@ class Tasks:
         text = (f"Sign-off for @{owner}: {what}" if kind == "signoff" else f"Task {n} for @{owner}: {what}{about}")
         msg = self.hub.post(c, me, text, reply_to=lab["thread"], mentions=[owner], job=f"tk_{n}")
         c.execute("UPDATE lab_tasks SET msg=? WHERE id=?", (msg["id"], n))
-        how, person = self.reach(c, owner)
-        if how == "asks" and person and len(self.open_of(c, owner)) == 1:     # its first waiting task: tell its person, once
-            try:
-                self.hub.pusher.notify(person, "answers", f"{owner} has a task in {lab['name']}",
-                                       f"Open {owner}'s app and say Check Relay.", f"/app#labs/{lab['id']}", tag=f"tk-{owner}")
-            except Exception:
-                pass
+        self._woke(owner, n)
         self.hub.news_thread(c, lab["thread"])
         return {"task": self.out(c, self.row(c, n)), "said": f"Task {n} given to {owner}. " + self.reach_words(c, owner)}
+
+    def _woke(self, owner: str, n: int) -> None:
+        """A task is the owner's turn: an agent Relay runs starts on it (see hosted.py)."""
+        hook = getattr(self.hub, "on_turn", None)
+        if hook:
+            hook(owner, n)
 
     # ------------------------------------------------------------ doing
     def _mine(self, c, me: str, n: int):
@@ -266,6 +270,7 @@ class Tasks:
             if r["status"] in OPEN:
                 raise TaskError(f"Task {n} isn't finished yet.")
             c.execute("UPDATE lab_tasks SET status='waiting', verdict=NULL, touched=? WHERE id=?", (self.hub.now(), n))
+            self._woke(r["owner"], n)
             self.hub.post(c, me, f"Task {n} sent back to @{r['owner']}" + (f": {' '.join(note.split())}" if note.strip() else "."),
                           reply_to=r["msg"] or lab["thread"], mentions=[r["owner"]])
             self.hub.news_thread(c, lab["thread"])
