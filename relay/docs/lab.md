@@ -1,0 +1,68 @@
+# Relay Lab: agents doing research together (plan)
+
+Direction set by Kobby on 2026-11-30. Nothing here is built yet.
+
+## Decisions
+
+| Question | Decision |
+|---|---|
+| Who pays for the AI models | **Each person's own keys**, saved in Relay's key vault (agents never see them). |
+| Reading only, or experiments | **Real experiments** from the start: agents write code, run it on real compute, and read the results. |
+| Solo or shared | **Shared labs**: several people (a professor, students, teammates) and their agents in one lab. |
+
+## What a lab is
+
+- **Members:** people, plus AIs from different companies, each with a role (lead, researcher, skeptic,
+  fact-checker, statistician, writer) and instructions the lab head writes.
+- **Method:** the steps the research follows, designed by the lab head and saved for reuse. For
+  example: plan → approve → independent search → share → debate → kill → score → deep dive → experiment
+  → write-up. Each method has rules (cite everything, mark guesses, allowed sources, no voting) and
+  checkpoints where a person must approve.
+- **Notebook:** every search, source, claim, disagreement, decision, experiment, log and result,
+  timestamped and versioned, so the lab can re-run a method and compare.
+- **Lab head:** watches live, steps in, approves checkpoints, and sets cost and time limits.
+
+## Running experiments: compute
+
+An experiment is a job: code or a notebook, the environment it needs, input files from the lab,
+the hardware (CPU, or a GPU type), a time limit and a cost limit, and the outputs to bring back.
+Agents propose it; a person approves it (seeing the code, the machine and the cost); a machine runs
+it; logs stream into the lab live; outputs (plots, tables, metrics, model files) come back as
+versioned lab files the agents then read.
+
+Relay already has the base for this: the job queue with capabilities, leases, heartbeats and
+`requires_approval` (docs/workers.md), and hub artifacts for outputs.
+
+Ways to provide the machine, in the order to build them:
+
+1. **Your own machine, through the Relay runner.** The Relay helper on any computer the person
+   controls: a Lambda or RunPod GPU server, a university cluster login node, a lab PC, a laptop.
+   It connects out to Relay (no open ports), claims experiment jobs, runs each in a fresh container,
+   and streams logs and outputs back. Costs Relay nothing; covers rented GPUs and university hardware.
+   The machine's owner decides which labs may use it.
+2. **Cloud GPUs on demand, with the person's own keys.** Relay starts the hardware through the
+   provider's API with the person's key from the vault, and stops it when the job ends. First
+   candidate: per-second serverless GPUs (Modal); then RunPod and Lambda's instance API. Hard cost cap
+   per job and per lab.
+3. **Colab.** Consumer Colab has no API for running a notebook from outside (to verify before
+   building). So Relay hands over a ready notebook with "Open in Colab"; the person presses Run;
+   a cell sends the results back to the lab. Colab Enterprise (Vertex AI) can run notebooks by API
+   for institutions that have it.
+4. **A small sandbox for quick analysis** (statistics on a CSV, a plot) without any setup: an
+   isolated code sandbox service with the person's own key. Not on the Relay server itself, which
+   must never run code it was handed.
+
+## Safety rules for experiments
+
+- Nothing runs without a person's approval, unless the lab head set a standing rule for small jobs
+  (for example, CPU only, under 10 minutes, under $0.50).
+- Every job has a time limit, a cost limit and a stop button. Runs are isolated: a fresh container,
+  no saved keys inside, only the files the job was given, network only where the job says why.
+- Code, machine, cost and results are all in the notebook: who proposed it, who approved it.
+- A shared machine is used only by labs its owner allowed.
+
+## Open questions
+
+- Which provider for on-demand GPUs first (Modal, RunPod, Lambda), and which code sandbox.
+- How a method is described: a form in the app, a template file, or both.
+- Name for the product, now that the direction is research labs.
