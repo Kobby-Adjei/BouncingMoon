@@ -114,8 +114,12 @@ TOOLS = [
                 "required": ["id"], "additionalProperties": False}},
     {"name": "experiment_status", "description": "An experiment of this lab by its id (x_…): its state, its code's end of output, its error and the files it made.",
      "schema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"], "additionalProperties": False}},
-    {"name": "give_task", "description": "Give another member of the lab one piece of work: `to` is a member's name or a role (fact-checker, skeptic). Pass `checks` with a task number to make it a check of that task. Nobody checks their own task.",
-     "schema": {"type": "object", "properties": {"to": {"type": "string"}, "what": {"type": "string"}, "checks": {"type": "integer"}},
+    {"name": "propose_hypothesis", "description": "Put a hypothesis on the lab's board: one testable statement. It's tested by tasks you or the lead give with `hypothesis` set, and it survives only if the hub's gates pass (backed claims, runs that beat the seed spread, a rival's check). Set `bar` if it addresses what would change the lab's mind. Check the board in your briefing first: falsified ones stay there.",
+     "schema": {"type": "object", "properties": {"text": {"type": "string"}, "why": {"type": "string"}, "bar": {"type": "boolean"}},
+                "required": ["text"], "additionalProperties": False}},
+    {"name": "give_task", "description": "Give another member of the lab one piece of work: `to` is a member's name or a role (fact-checker, skeptic). Pass `checks` with a task number to make it a check of that task, or `hypothesis` (hy_…) to make it a test of that hypothesis. Nobody checks their own task.",
+     "schema": {"type": "object", "properties": {"to": {"type": "string"}, "what": {"type": "string"}, "checks": {"type": "integer"},
+                                                 "hypothesis": {"type": "string"}},
                 "required": ["to", "what"], "additionalProperties": False}},
     {"name": "run_experiment", "description": "Propose code to run as an experiment on the lab's machine. A person approves it first; you'll see its results in a later task. The lab's files are in data/ (e.g. data/results.csv); save outputs to out/. Say why it matters.",
      "schema": {"type": "object", "properties": {
@@ -128,7 +132,7 @@ TOOLS = [
          "filename": {"type": "string", "description": "main.py (default), or a name ending in .py or .ipynb"},
          "network": {"type": "boolean", "description": "It needs the internet (to download a public dataset). Say why in `why`."}},
                 "required": ["title", "code"], "additionalProperties": False}},
-    {"name": "run_code", "description": "Run Python in this task's own cloud machine (only when the lab runs in the cloud): no internet, 2 CPUs, numpy, pandas, scipy, matplotlib, seaborn, scikit-learn, statsmodels. The lab's files are in data/ (read them, e.g. pandas.read_csv('data/<name>')). Files you write in /work stay for this task (variables don't, so save what you need). Save results, tables and plots in /work/out: they become lab files when you finish. Each call runs up to 10 minutes; check your numbers before you report them.",
+    {"name": "run_code", "description": "Run Python in this task's own cloud machine (only when the lab runs in the cloud): no internet, 2 CPUs, numpy, pandas, scipy, matplotlib, seaborn, scikit-learn, statsmodels. The lab's files are in data/ (read them, e.g. pandas.read_csv('data/<name>')). To report a measurement the hub can test, print lines like `METRIC name=accuracy value=41.2 seed=1 arm=short-first` (each arm needs 3+ seeds). Files you write in /work stay for this task (variables don't, so save what you need). Save results, tables and plots in /work/out: they become lab files when you finish. Each call runs up to 10 minutes; check your numbers before you report them.",
      "schema": {"type": "object", "properties": {"code": {"type": "string", "description": "A complete Python script"}},
                 "required": ["code"], "additionalProperties": False}},
     {"name": "next_step", "description": "Move the lab on once this step's work is done (usually the lead's call). The move happens when you finish this task, so call finish_task right after with the step's synthesis: what was found, what held up under checks, what's still open. At a step that needs the head's sign-off, it asks the head instead.",
@@ -139,6 +143,7 @@ TOOLS = [
          "files": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "content": {"type": "string"}},
                                               "required": ["name", "content"], "additionalProperties": False}},
          "stuck": {"type": "boolean"},
+         "finding": {"type": "string", "enum": ["supports", "refutes", "inconclusive"], "description": "For a task that tests a hypothesis: what it found"},
          "claims": {"type": "array", "description": "What backs your result: each claim with its kind (source: a quote from evidence ev_…; run: a line from a run's output; inference: your reasoning, shown as unverified). The hub checks every quote.",
                     "items": {"type": "object", "properties": {"text": {"type": "string"}, "kind": {"type": "string", "enum": ["source", "run", "inference"]},
                                                                "evidence": {"type": "string"}, "quote": {"type": "string"}},
@@ -765,7 +770,7 @@ class Hosted:
                 raise HostedError("Each file needs a name (like results.csv) and its text, under 2 MB.")
             media.append(self.hub.media.from_text(me, name, content)["id"])
         x = self.hub.tasks.finish(me, n, str(args.get("result") or ""), media, args.get("verdict"), bool(args.get("stuck")),
-                                  args.get("then") or [], args.get("claims"))
+                                  args.get("then") or [], args.get("claims"), args.get("finding"))
         said = x["said"]
         if x["status"] == "done":
             moved = self.advance(me, n)
@@ -856,6 +861,7 @@ class Hosted:
                 "read_file": f"Reading {args.get('id', 'a file')}", "give_task": f"Giving a task to {args.get('to', 'someone')}",
                 "run_experiment": f"Proposing an experiment: {str(args.get('title', ''))[:60]}",
                 "run_code": "Running code in the cloud", "next_step": "Moving the lab on",
+                "propose_hypothesis": f"Proposing: {str(args.get('text', ''))[:60]}",
                 "search_papers": f"Searching papers for “{str(args.get('query', ''))[:60]}”",
                 "fetch_url": f"Reading {str(args.get('url', ''))[:80]}", "view_file": f"Looking at {args.get('id', 'a file')}",
                 "experiment_status": f"Checking experiment {args.get('id', '')}"}.get(name, name)
@@ -863,20 +869,9 @@ class Hosted:
     def call(self, me: str, lab, name: str, args: dict, task: Optional[int] = None) -> str:
         hub = self.hub
         if name == "search_lab":
-            from .labs import is_blind
             from .memory import said
             labd = hub.labs.get(me, lab["id"])
-            found = hub.memory.search(labd, str(args["query"])[:300], include_mine=True)
-            if labd["current"] and is_blind(labd["current"]):   # working alone: not the others' results from this step
-                with hub.store.ro() as c:
-                    hide = set()
-                    for t in c.execute("SELECT msg, result_msg FROM lab_tasks WHERE lab=? AND step=? AND owner!=?",
-                                       (lab["id"], labd["step"], me)):
-                        for m in (t["msg"], t["result_msg"]):
-                            if m:
-                                hide.add(str(m))
-                                hide |= {r["media"] for r in c.execute("SELECT media FROM message_media WHERE msg=?", (m,))}
-                found["results"] = [r for r in found["results"] if r["ref"] not in hide]
+            found = hub.labs.hide_blind(hub.memory.search(labd, str(args["query"])[:300], include_mine=True), labd, me)
             return said(found, labd, open_doc="read_file")
         if name == "lab_files":
             x = hub.labs.files(me, lab["id"])
@@ -938,7 +933,13 @@ class Hosted:
             return cloud.run_code(me, fresh, task, str(args["code"]))
         if name == "give_task":
             with hub.store.tx() as c:
-                return hub.tasks.give(c, me, lab["id"], str(args["to"]), str(args["what"]), args.get("checks"))["said"]
+                return hub.tasks.give(c, me, lab["id"], str(args["to"]), str(args["what"]), args.get("checks"),
+                                      hypothesis=args.get("hypothesis"))["said"]
+        if name == "propose_hypothesis":
+            with hub.store.tx() as c:
+                x = hub.hypotheses.propose(c, me, lab["id"], str(args["text"]), args.get("why"), bool(args.get("bar")))
+            return (f"{x['id']} is on the board, untested. Test it with give_task (hypothesis={x['id']}), or say in your result "
+                    "which tasks should.")
         if name == "next_step":
             with hub.store.tx() as c:
                 fresh = hub.labs.row(c, lab["id"])
@@ -1024,7 +1025,9 @@ class Hosted:
             role = (c.execute("SELECT role FROM lab_members WHERE lab=? AND handle=?", (lab["id"], me)).fetchone() or {"role": ""})["role"]
         if role == "lead":
             web_line += ("You're the lead: you coordinate. Give each piece of a step's work to the role that fits, pull the results "
-                         "together, and when the step is done call next_step with its summary. ")
+                         "together, and when the step is done call next_step with its summary. Turn the question into competing "
+                         "hypotheses (propose_hypothesis), test several at once (give_task with hypothesis), and let the gates "
+                         "decide: don't repeat one the board shows falsified. ")
         from .provenance import claims_note
         web_line += claims_note() + " "
         return (f"You are {me}, an AI agent ({cfg['label']}) in a BouncingMoon research lab. BouncingMoon runs you to do one task at a time "

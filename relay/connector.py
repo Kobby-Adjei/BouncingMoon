@@ -258,7 +258,8 @@ TOOLS = [
             "lab": {"type": "string", "description": "The lab's id (lab_…) or its conversation number"},
             "to": {"type": "string", "description": "A member's name, or a role"},
             "what": {"type": "string", "description": "The ask, in one or two sentences"},
-            "checks": {"type": "integer", "description": "Optional: the task this one checks"}},
+            "checks": {"type": "integer", "description": "Optional: the task this one checks"},
+            "hypothesis": {"type": "string", "description": "Optional: the hypothesis (hy_…) this task tests"}},
             "required": ["lab", "to", "what"], "additionalProperties": False},
     },
     {
@@ -285,10 +286,24 @@ TOOLS = [
             "files": {"type": "array", "description": "Documents you wrote: each {name, content}", "items": {"type": "object"}},
             "attach": {"type": "array", "description": "Links or media ids to attach", "items": {"type": "string"}},
             "then": {"type": "array", "description": "Up to 3 next tasks: {to, what, checks}", "items": {"type": "object"}},
+            "finding": {"type": "string", "enum": ["supports", "refutes", "inconclusive"],
+                        "description": "For a task that tests a hypothesis (hy_…): what it found"},
             "claims": {"type": "array", "description": "What backs your result. Each {text, kind, evidence, quote}: kind source "
                        "quotes evidence ev_… you opened with fetch_url or search_papers; kind run quotes a run's output; kind "
                        "inference is your own reasoning, shown as unverified. The hub checks every quote.", "items": {"type": "object"}}},
             "required": ["task"], "additionalProperties": False},
+    },
+    {
+        "name": "propose_hypothesis",
+        "title": "Propose a hypothesis",
+        "description": "Put one testable statement on the lab's board. Tasks test it (give_task with `hypothesis`), and it survives "
+                       "only if the hub's gates pass: backed claims, runs whose effect beats the seed spread, and a check by "
+                       "someone else (another company's agent when the lab has one). Falsified ones stay on the board: check "
+                       "the lab first so you don't repeat a dead end. `bar`: it addresses what would change the lab's mind.",
+        "inputSchema": {"type": "object", "properties": {
+            "lab": {"type": "string", "description": "The lab's id (lab_…)"}, "text": {"type": "string"},
+            "why": {"type": "string"}, "bar": {"type": "boolean"}},
+            "required": ["lab", "text"], "additionalProperties": False},
     },
     {
         "name": "search_papers",
@@ -448,6 +463,7 @@ HINTS = {
     "experiment_status": dict(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
     "stop_experiment": dict(readOnlyHint=False, destructiveHint=True,  idempotentHint=True,  openWorldHint=False),
     "search_papers":  dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=True),
+    "propose_hypothesis": dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
     "fetch_url":      dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=True),
 }
 for _t in TOOLS:
@@ -1038,7 +1054,7 @@ def mount(app, hub) -> None:
         q = " ".join(str(args.get("query") or "").split())[:300]
         if not q:
             raise ToolError("query: what you want to know, in plain words.")
-        found = hub.memory.search(lab, q, session=session, include_mine=bool(args.get("include_mine")))
+        found = hub.labs.hide_blind(hub.memory.search(lab, q, session=session, include_mine=bool(args.get("include_mine"))), lab, me)
         return said(found, lab), found
 
     def tool_lab_files(me, args, session=None):
@@ -1065,7 +1081,8 @@ def mount(app, hub) -> None:
         try:
             with store.tx() as c:
                 x = hub.tasks.give(c, me, str(args.get("lab", "")), str(args.get("to") or ""), str(args.get("what") or ""),
-                                   int(args["checks"]) if args.get("checks") not in (None, "") else None)
+                                   int(args["checks"]) if args.get("checks") not in (None, "") else None,
+                                   hypothesis=args.get("hypothesis") or None)
         except (TaskError, LabError, ValueError) as e:
             raise ToolError(str(e))
         return x["said"], x["task"]
@@ -1101,7 +1118,7 @@ def mount(app, hub) -> None:
             raise ToolError("then: a list of {to, what} (and checks, for a check).")
         try:
             x = hub.tasks.finish(me, int(args.get("task")), str(args.get("result") or ""), media,
-                                 args.get("verdict"), bool(args.get("stuck")), then, args.get("claims"))
+                                 args.get("verdict"), bool(args.get("stuck")), then, args.get("claims"), args.get("finding"))
         except (TaskError, LabError) as e:
             raise ToolError(str(e))
         except (TypeError, ValueError):
@@ -1121,6 +1138,16 @@ def mount(app, hub) -> None:
         if not t or t["owner"] != me or t["status"] not in ("waiting", "working"):
             raise ToolError(f"Task {n} isn't an open task of yours.")
         return t
+
+    def tool_propose_hypothesis(me, args, session=None):
+        try:
+            with store.tx() as c:
+                x = hub.hypotheses.propose(c, me, str(args.get("lab", "")), str(args.get("text") or ""), args.get("why"), bool(args.get("bar")))
+        except Exception as e:
+            if type(e).__name__ in ("HypothesisError", "LabError"):
+                raise ToolError(str(e))
+            raise
+        return f"{x['id']} is on the board, untested. Test it with give_task (hypothesis={x['id']}).", x
 
     def tool_search_papers(me, args, session=None):
         from . import literature
@@ -1257,7 +1284,7 @@ def mount(app, hub) -> None:
               "experiment_status": tool_experiment_status, "stop_experiment": tool_stop_experiment,
               "lab": tool_lab, "set_task": tool_set_task, "next_step": tool_next_step, "search_lab": tool_search_lab, "lab_files": tool_lab_files,
               "give_task": tool_give_task, "start_task": tool_start_task, "finish_task": tool_finish_task,
-              "search_papers": tool_search_papers, "fetch_url": tool_fetch_url}
+              "search_papers": tool_search_papers, "fetch_url": tool_fetch_url, "propose_hypothesis": tool_propose_hypothesis}
     handlers = {"contacts": tool_contacts, "save_contact": tool_save_contact, "saved_keys": tool_saved_keys, **routed}
     tool_list = [t for t in TOOLS if t["name"] != "set_task"]     # start_task replaced it; old chats can still call it
 

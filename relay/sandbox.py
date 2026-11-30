@@ -41,6 +41,7 @@ OUTPUT_CHARS = 12_000              # what an agent reads back from one call
 PACKAGES = ("numpy", "pandas", "scipy", "matplotlib", "seaborn", "scikit-learn", "statsmodels")
 SPEC = {"cpus": 2, "memory_gb": 4, "packages": list(PACKAGES)}
 GPU = "T4"                         # an approved pytorch-gpu run in the cloud: Modal's smallest GPU
+LAB_MINUTES = 300                  # a lab's cloud time, all tasks and runs together, until its head changes it
 DATA_DIR = "/work/data"            # the lab's files, in every run: data/<name>
 STAGE_MAX, STAGE_FILE_MAX, STAGE_FILES = 200 * 2**20, 50 * 2**20, 40
 
@@ -172,6 +173,8 @@ class Cloud:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
+            if "cloud_limit" not in {r["name"] for r in c.execute("PRAGMA table_info(labs)")}:   # minutes of cloud time a lab may use
+                c.execute(f"ALTER TABLE labs ADD COLUMN cloud_limit INTEGER NOT NULL DEFAULT {LAB_MINUTES}")
             if "cloud_rule" not in {r["name"] for r in c.execute("PRAGMA table_info(labs)")}:
                 c.execute("ALTER TABLE labs ADD COLUMN cloud_rule INTEGER NOT NULL DEFAULT 1")
             if "manifest" not in {r["name"] for r in c.execute("PRAGMA table_info(code_runs)")}:
@@ -259,6 +262,10 @@ class Cloud:
             raise SandboxError(f"{lab['head']} has no Modal token saved any more, so the cloud can't run code.")
         with hub.store.ro() as c:
             left = TASK_SECONDS - self.used(c, task)
+            lab_left = self.lab_left(c, lab)
+        if lab_left < 5:
+            raise SandboxError(f"The lab used its {lab['cloud_limit']} minutes of cloud time. Its head can raise the limit.")
+        left = min(left, lab_left)
         if left < 5:
             raise SandboxError(f"This task used its {TASK_SECONDS // 60} minutes of cloud time. Finish with what you have, or "
                                "propose a bigger run with run_experiment.")
@@ -282,6 +289,9 @@ class Cloud:
             prov = getattr(hub, "provenance", None)
             ev = prov.record(c, lab["id"], task, me, "run", f"code_run:{cur.lastrowid}", (r["stdout"] or "") + "\n" + (r["stderr"] or ""),
                              title=f"Code run {cur.lastrowid}") if prov else None
+            hy = getattr(hub, "hypotheses", None)
+            if hy and r["exit_code"] == 0:
+                hy.record_metrics(c, lab["id"], task, f"code_run:{cur.lastrowid}", r["stdout"] or "")
             hub.news_thread(c, lab["thread"])
         names = [n for n, _ in box.outputs()]
         out = (r["stdout"] or "")[-OUTPUT_CHARS:]
@@ -384,6 +394,13 @@ class Cloud:
             if lab:
                 hub.news_thread(c, lab["thread"])
 
+    def lab_left(self, c, lab) -> float:
+        """Seconds of cloud time the lab has left: its limit minus every task's calls and every cloud run so far."""
+        limit = (lab["cloud_limit"] if "cloud_limit" in lab.keys() else LAB_MINUTES) * 60
+        runs = c.execute("SELECT COALESCE(SUM(COALESCE(finished, ?) - started), 0) FROM experiments WHERE thread=? AND runner='cloud'"
+                         " AND started IS NOT NULL", (self.hub.now(), lab["thread"])).fetchone()[0]
+        return limit - self.lab_seconds(c, lab["id"]) - runs
+
     def lab_seconds(self, c, lab_id: str) -> float:
         return c.execute("SELECT COALESCE(SUM(seconds), 0) FROM code_runs WHERE lab=?", (lab_id,)).fetchone()[0]
 
@@ -401,6 +418,11 @@ class Cloud:
         token = self.token(lab["head"])
         if not token:
             return ex.cloud_finish(eid, None, f"{lab['head']} has no Modal token saved, so the cloud couldn't run it.", [])
+        with hub.store.ro() as c:
+            lab_left = self.lab_left(c, lab)
+        if lab_left < x["minutes"] * 60:
+            return ex.cloud_finish(eid, None, f"It could run past the lab's cloud time ({lab['cloud_limit']} min, "
+                                               f"{max(0, int(lab_left // 60))} left). The head can raise the limit, then run it again.", [])
         ex.cloud_start(eid)
         box = None
         try:

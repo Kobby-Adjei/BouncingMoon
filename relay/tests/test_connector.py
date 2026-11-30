@@ -67,7 +67,7 @@ def test_handshake_auth_and_tool_list(hub):
     assert names == {"contacts", "ask", "check_replies", "reply", "save_contact", "view_media", "request_upload",
                      "get_files", "saved_keys", "call_api", "run_experiment", "experiment_status", "stop_experiment",
                      "lab", "next_step", "search_lab", "lab_files", "give_task", "start_task", "finish_task",
-                     "search_papers", "fetch_url"}
+                     "search_papers", "fetch_url", "propose_hypothesis"}
     assert rpc(hub, tok, "nope/nope").json()["error"]["code"] == -32601
     assert hub.get("/mcp", headers=H(tok)).status_code == 405
 
