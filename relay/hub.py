@@ -1221,17 +1221,18 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     @app.get("/", include_in_schema=False)
     def landing_page(request: Request):
         # link previews need the page's own address spelled out (a shared link shows BouncingMoon's card)
-        # the lab it shows: the owner's chosen shared lab, or a labelled example until there is one
-        from . import share as share_mod
+        # a real lab, when the owner chose one to show: a quiet link to its read-only page, never a made-up example
         real = sharing.home()
-        snap = real or share_mod.EXAMPLE
-        label = (f"A real lab on this hub, shared read-only by {snap['lab']['head']}." if real else
-                 "An example lab, read-only. The people, results and conversation are made up to show how a lab looks.")
+        token = None
+        if real:
+            with store.ro() as c:
+                token = sharing.token_of(c, sharing.home_id())
+        link = (f'<p class="real">{html.escape(real["lab"]["head"])} has opened one lab for reading.'
+                f'<a href="/l/{html.escape(token, quote=True)}">{html.escape(real["lab"]["question"] or real["lab"]["name"])}</a></p>') if real and token else ""
         with open(os.path.join(web_dir, "landing.html"), encoding="utf-8") as f:
             page = f.read().replace("{{origin}}", html.escape(origin(request), quote=True)).replace(
-                "{{legal}}", ' <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a>' if legal_on else "").replace(
-                "{{lab_css}}", share_mod.PAGE_CSS).replace("{{lab_label}}", html.escape(label)).replace(
-                "{{lab}}", share_mod.lab_body(snap))
+                "{{legal}}", '<span><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a></span>' if legal_on else "").replace(
+                "{{real}}", link)
         return Response(page, media_type="text/html; charset=utf-8", headers=page_headers)
 
     # Privacy and terms: written from what BouncingMoon really does, with the operator's name, contact and place filled in

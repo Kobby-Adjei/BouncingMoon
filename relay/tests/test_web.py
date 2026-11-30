@@ -22,7 +22,7 @@ def H(tok):
 
 
 def test_pages_and_static_files_are_served_with_a_strict_policy(hub):
-    assert "Welcome to BouncingMoon" in hub.get("/").text and hub.get("/classic").status_code == 404
+    assert "We have only seen one side." in hub.get("/").text and hub.get("/classic").status_code == 404
     assert hub.get("/welcome", follow_redirects=False).headers["location"] == "/"
     for path, kind in [("/app", "text/html"), ("/", "text/html"), ("/static/app.js", "text/javascript"),
                        ("/static/relay.css", "text/css"),
@@ -47,23 +47,18 @@ def test_media_files_stream_in_byte_ranges(hub):
     assert "media-src 'self'" in r.headers["content-security-policy"]
 
 
-def test_the_landing_page_is_the_product_and_says_what_is_made_up(hub):
+def test_the_landing_page_says_one_thing_plainly(hub):
     page = open(os.path.join(WEB, "landing.html")).read()
     served = hub.get("/").text
-    # a few plain lines, then a lab, read-only; until the owner shows a real one, the example says it's made up
-    assert "BouncingMoon is a shared lab for research with AI agents" in page and "Nothing runs without your approval" in page
-    assert "An example lab, read-only. The people, results and conversation are made up" in served
-    assert "Does training on short documents first help" in served and "Who's in it" in served
-    assert "{{" not in served                                                   # every blank filled
-    # no script at all, no autoplay, and the promise it can keep: ask for an invite
-    assert "<script" not in page.lower() and "autoplay" not in page.lower() and "Ask for an invite" in page
-    assert "No keys" not in page
+    # one thought and one action: no made-up lab, no pictures of the app, no script
+    assert "We have only seen one side." in page and "Nobody had seen the far side of the Moon until October 1959" in page
+    assert "Every run needs your approval, given one at a time or as limits you set in advance." in page and "Invite-only for now." in page
+    assert "made up" not in served and "{{" not in served and "<script" not in page.lower() and "autoplay" not in page.lower()
+    assert page.count("Ask for an invite") == 3
     for words in ("working as one", "It just happens", "any MCP app", "instantly", "seamless", "open source", "any AI",
-                  "revolution", "supercharge", "unlock"):
+                  "revolution", "supercharge", "unlock", "comes back"):
         assert words.lower() not in served.lower(), words
-    for name in ("Claude", "ChatGPT", "Grok", "Gemini", "Codex"):
-        assert name in page, name
-    assert "Cloud GPUs and Colab are next" in page                              # what it doesn't do yet, said plainly
+    assert "/static/serif-400-latin.woff2" in page and hub.get("/static/serif-400-latin.woff2").status_code == 200
 
 
 def test_the_home_page_shows_the_owners_shared_lab(hub):
@@ -78,10 +73,10 @@ def test_the_home_page_shows_the_owners_shared_lab(hub):
     assert hub.put("/home-lab", headers=H(ama), json={"lab": lab["id"]}).status_code == 400     # the owner chooses
     assert hub.put("/home-lab", headers=H(owner), json={"lab": lab["id"]}).json() == {"home": lab["id"]}
     page = hub.get("/").text
-    assert "Do byte tokenizers help small models?" in page and "A real lab on this hub, shared read-only by kobby" in page
-    assert "made up" not in page
-    hub.delete(f"/labs/{lab['id']}/share", headers=H(owner))                                   # unshared: back to the example
-    assert "made up to show how a lab looks" in hub.get("/").text
+    assert "kobby has opened one lab for reading." in page and ">Do byte tokenizers help small models?</a>" in page
+    assert 'href="/l/' in page                                                                # its read-only page
+    hub.delete(f"/labs/{lab['id']}/share", headers=H(owner))                                   # unshared: the link goes
+    assert "opened one lab for reading" not in hub.get("/").text
 
 
 def test_no_script_writes_html():

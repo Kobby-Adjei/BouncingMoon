@@ -5575,7 +5575,7 @@ brandmini.append(mark(), h("span", { class: "word", text: "BouncingMoon" }));
     const saved = store.get();
     let code = null;
     if (saved) { try { code = (await api("POST", "/auth/handoff", undefined, saved)).code; } catch {} }
-    location.replace(AUTH.home + "/app" + (code ? "#handoff=" + encodeURIComponent(code) : location.hash));
+    location.replace(AUTH.home + "/app" + (code ? "#handoff=" + encodeURIComponent(code) : wantInvite ? "#invite" : location.hash));   // the invite ask survives the move
     return;
   }
   if (link && (link.token || link.hash)) return finishLink(link);

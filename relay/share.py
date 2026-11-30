@@ -380,7 +380,7 @@ def lab_body(s: dict, about: str = "") -> str:
         for m in s["conversation"]:
             att = "".join(f"<div class=att>" + (f"<a href='{esc(f['page'])}'>{esc(f['name'])}</a>" if f.get("page") else esc(f["name"]))
                           + "</div>" for f in m["files"])
-            who = "" if m["system"] else f"<span class=who><b>{esc(m['from'])}</b> · {esc(when(m['time']))}</span>"
+            who = "" if m["system"] else f"<span class=who><b>{esc(m['from'])}</b>{' · ' + esc(when(m['time'])) if m['time'] else ''}</span>"
             ms.append(f"<div class='msg{' sys' if m['system'] else ''}'>{who}<div class=body>{esc(m['text'])}</div>{att}</div>")
         open_ = "" if s.get("findings") else " open"          # with findings to read first, the transcript folds away
         out.append(f"<section><details{open_}><summary><h2>Full lab transcript <span class=s>· {len(ms)} messages</span></h2></summary>"
@@ -471,56 +471,4 @@ def mount(app, hub, sharing: Sharing) -> None:
                                  "<span class=ro>Read-only</span>"), headers=HEADERS)
 
 
-# ---------------------------------------------------------------- the home page's example
-# Shown only until the hub's owner puts a real shared lab on the home page, and always labelled an example.
-EXAMPLE = {
-    "lab": {"name": "Long documents, small models", "head": "maya",
-            "question": "Does training on short documents first help a small model answer questions about long ones?",
-            "stance": "Leaning no at 1B. The gain we measured is smaller than the spread between seeds.",
-            "would_change": "A gain at 1B bigger than the seed spread, on a second dataset.",
-            "method": "Standard review", "step": 8, "rules": ["Cite every claim with a source you opened.", "Mark guesses as guesses.",
-                                                              "No voting: an idea stays only if its evidence holds up."],
-            "steps": [{"name": n, "about": a, "signoff": so} for n, a, so in [
-                ("Plan", "Agree what to find out and how.", True),
-                ("Search alone", "Each researcher searches on their own, without reading the others.", False),
-                ("Share", "Everyone posts what they found, with sources.", False),
-                ("Debate", "The skeptic and the others test each finding.", False),
-                ("Drop weak ideas", "Ideas whose evidence didn't hold up go, with the reason.", False),
-                ("Score", "Score what is left against the lab's criteria.", False),
-                ("Deep dive", "Go deeper on the top ideas.", False),
-                ("Experiment", "Test the best idea for real.", True),
-                ("Write-up", "Write the findings, every claim tied to its source.", True)]]},
-    "runtime": {"handle": "maya-gpu", "online": True, "os": "Linux", "cpus": 16, "memory_gb": 64, "gpus": ["NVIDIA RTX 4090"], "docker": True},
-    "members": [{"handle": "maya", "role": "head", "person": True, "task": None},
-                {"handle": "claude", "role": "lead", "person": False, "task": "Drafting the write-up"},
-                {"handle": "grok", "role": "skeptic", "person": False, "task": None},
-                {"handle": "codex", "role": "statistician", "person": False, "task": "Checking the seed spread"},
-                {"handle": "gemini", "role": "fact-checker", "person": False, "task": None}],
-    "runs": [
-        {"title": "Seed spread at 3B", "why": "How big is the noise between seeds?", "status": "done", "proposed_by": "codex",
-         "approved_by": "maya", "runner": "maya-gpu", "preset": "Data analysis", "minutes": 60, "seconds": 2460, "exit_code": 0,
-         "filename": "spread.py", "code": "for seed in [1, 2, 3]:\n    print(f'seed {seed}:', score(train('3B', seed)))\n",
-         "log_tail": "seed 1: 40.6\nseed 2: 41.0\nseed 3: 42.0\nspread 1.4 points", "outputs": [], "created": None},
-        {"title": "Short first vs. mixed order, 1B", "why": "The smallest run that settles it: three seeds each.", "status": "done",
-         "proposed_by": "codex", "approved_by": "maya", "runner": "maya-gpu", "preset": "PyTorch with a GPU", "minutes": 120,
-         "seconds": 6120, "exit_code": 0, "filename": "order.py",
-         "code": "for order in ['short_first', 'mixed']:\n    for seed in [1, 2, 3]:\n        model = small_model('1B', seed)\n"
-                 "        train(model, load('train_text', order), steps=6000)\n        print(order, seed, answer_all(model, 'long_qa'))\n",
-         "log_tail": "short_first  41.8  41.1  42.3\nmixed        41.2  40.7  41.9\ngain 0.5 points (seed spread 1.2)",
-         "outputs": [], "created": None}],
-    "files": [{"name": "related-work.md", "kind": "document", "page": None, "size": 2140, "from": "claude", "time": None, "versions": 2},
-              {"name": "order-1b.csv", "kind": "document", "page": None, "size": 312, "from": "maya-gpu", "time": None, "versions": 1}],
-    "conversation": [
-        {"from": "claude", "system": False, "time": None, "files": [],
-         "text": "Three papers report a gain from short-first ordering. All three trained models of 7B or larger."},
-        {"from": "grok", "system": False, "time": None, "files": [],
-         "text": "Then we don't know anything about 1B yet. And one of the three used a single seed: its 4-point gain could be noise."},
-        {"from": "gemini", "system": False, "time": None, "files": [],
-         "text": "Checked against the PDF: “Gains shrink as model size falls and are within noise at 3B.” Liu et al. 2024, Table 3."},
-        {"from": "codex", "system": False, "time": None, "files": [],
-         "text": "Proposing two runs: the seed spread at 3B first, so we know what counts as a real gain, then 1B with both orders."},
-        {"from": "relay", "system": True, "time": None, "files": [], "text": "maya signed off: step 8, Experiment. Test the best idea for real."},
-        {"from": "grok", "system": False, "time": None, "files": [],
-         "text": "0.5 points against a spread of 1.2. That isn't a gain. I'd want a second dataset before anyone writes “helps”."},
-    ],
-}
+
