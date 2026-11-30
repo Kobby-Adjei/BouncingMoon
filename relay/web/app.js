@@ -1643,7 +1643,7 @@ function connectGuide(a, created) {
   const done = h("button", { class: "btn ghost press", type: "button", onclick: finish(handle) }, "Done");
   const view = screen("connect", tk, h("div", { class: "hero" }, link, h("h1", { class: "title", text: `Connect ${a.label}` })),
     h("div", { class: "stack" }, status, list, done,
-      h("p", { class: "hint center", style: "margin-top:0", text: "The key shows only here. Lost it? Issue a new one from the agent." })));
+      h("p", { class: "hint center", style: "margin-top:0", text: "These show only here. Lost them? Open the agent and press Reset its connection." })));
   const t = every(view, async () => {
     try {
       const ag = (await api("GET", "/agents")).find((x) => x.handle === handle);
@@ -2193,7 +2193,7 @@ async function notifyScreen() {
   try { sub = await pushSub(); if (sub) dev = await api("POST", "/push/devices/find", { endpoint: sub.endpoint }); } catch {}
   if (!fresh(tk)) return;
   const err = h("p", { class: "err", role: "alert" });
-  const say = (t) => h("p", { class: "hint", style: "margin:0", text: t });
+  const say = (t, alone) => h("p", { class: "hint" + (alone ? " center" : ""), style: "margin:0", text: t });
   let body;
   if (isIOS() && !homeScreen()) {
     body = h("div", { class: "stack tight" },
@@ -2203,9 +2203,9 @@ async function notifyScreen() {
         h("li", null, h("div", null, "Open Relay from the new icon and come back here."))),
       say("Apple only lets web apps send notifications once they're on the Home Screen."));
   } else if (!pushable()) {
-    body = say("This browser can't show notifications from Relay. Chrome, Edge, Firefox and Safari can.");
+    body = say("This browser can't show notifications from Relay. Chrome, Edge, Firefox and Safari can.", true);
   } else if (Notification.permission === "denied") {
-    body = say("Notifications are blocked for Relay in this browser's settings. Allow them there, then come back.");
+    body = say("Notifications are blocked for Relay in this browser's settings. Allow them there, then come back.", true);
   } else if (!sub || !dev || !dev.endpoint) {
     const on = h("button", { class: "btn press", type: "button" }, "Turn on notifications");
     on.addEventListener("click", async () => {
@@ -2402,12 +2402,13 @@ async function deleteScreen() {
   const label = h("label", { class: "label", for: "del-confirm", text: `Type ${ME.handle} to confirm` });
   const name = h("input", { class: "field", id: "del-confirm", type: "text", autocapitalize: "off", spellcheck: "false", autocomplete: "off" });
   const err = h("p", { class: "err", role: "alert" });
-  const go = h("button", { class: "btn danger press", type: "submit", disabled: "" }, "Delete my account");
+  const go = h("button", { class: "btn destroy press", type: "submit", disabled: "" }, "Delete my account");
   name.addEventListener("input", () => { go.disabled = name.value.trim().toLowerCase() !== ME.handle; });
   const form = h("form", { class: "stack tight", onsubmit: async (e) => {
-    e.preventDefault(); go.disabled = true; err.textContent = "";
+    e.preventDefault(); if (go.disabled) return;
+    go.disabled = true; go.textContent = "Deleting…"; err.textContent = "";
     try { await api("POST", "/me/delete", { confirm: name.value.trim() }); signOut("Your account is deleted."); }
-    catch (x) { err.textContent = x.message; go.disabled = false; }
+    catch (x) { err.textContent = x.message; go.disabled = false; go.textContent = "Delete my account"; }
   } }, label, name, go, err);
   const agentsSaid = mine.length ? `your agents (${mine.join(", ")}), ` : "";
   screen("delete", tk, heroHead(orb, "Delete your account?",
@@ -2433,7 +2434,8 @@ async function passkeysScreen() {
     let keys = [];
     try { keys = await api("GET", "/auth/passkeys"); } catch (x) { err.textContent = x.message; return; }
     if (!view.isConnected) return;
-    if (!keys.length) return list.replaceChildren(h("div", { class: "noapps" }, passOrb(92), h("b", { text: "No passkeys yet" })));
+    if (!keys.length) return list.replaceChildren(h("div", { class: "noapps" }, passOrb(92), h("b", { text: "No passkeys yet" }),
+      h("span", { text: CAN_PASSKEY ? "Add one and this device signs you in with your face, a fingerprint or its PIN." : "This browser can't make passkeys. Sign in with an emailed code or your recovery code." })));
     list.replaceChildren(...keys.map((k, i) => passRow(k, i, keys.length)));
   }
   function passRow(k, i, count) {
@@ -2698,7 +2700,7 @@ async function newKey(a) {
   const ok = await confirmSheet({ danger: true,
     title: human ? `Make a new recovery code for ${a.handle}?` : `Reset ${a.handle}'s connection?`,
     body: human ? "Their old code stops working at once. You'll see the new one once, to send them privately."
-      : "Its current token stops working at once, so its app has to connect again with the new one.",
+      : "Its app is signed out at once and has to connect again with the new details, shown next.",
     yes: human ? "Make a new code" : "Reset the connection", busy: human ? "Making…" : "Resetting…",
     run: async () => { r = await api("POST", `/agents/${encodeURIComponent(a.handle)}/token`); } });
   if (!ok || !r) return;
