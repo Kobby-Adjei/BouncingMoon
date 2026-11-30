@@ -116,8 +116,12 @@ TOOLS = [
                 "required": ["id"], "additionalProperties": False}},
     {"name": "experiment_status", "description": "An experiment of this lab by its id (ex_…), or a code run by its id (code_run:N, shown on the task you check): its state, its code and output, its error and the files it made. Opening it is what lets a check of it hold.",
      "schema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"], "additionalProperties": False}},
-    {"name": "propose_hypothesis", "description": "Put a hypothesis on the lab's board: one testable statement. It's tested by tasks you or the lead give with `hypothesis` set, and it survives only if the hub's gates pass (backed claims, runs that beat the seed spread, a rival's check). Set `bar` if it addresses what would change the lab's mind. Check the board in your briefing first: falsified ones stay there.",
-     "schema": {"type": "object", "properties": {"text": {"type": "string"}, "why": {"type": "string"}, "bar": {"type": "boolean"}},
+    {"name": "propose_hypothesis", "description": "Put a hypothesis on the lab's board: one testable statement. It's tested by tasks you or the lead give with `hypothesis` set, and it survives only if the hub's gates pass (backed claims, runs that beat the seed spread, a rival's check). Set `bar` if it addresses what would change the lab's mind. Say its test now (metric, arm, baseline, higher): a run only counts toward a hypothesis whose test was declared before its numbers, and only in that direction. Check the board in your briefing first: falsified ones stay there.",
+     "schema": {"type": "object", "properties": {"text": {"type": "string"}, "why": {"type": "string"}, "bar": {"type": "boolean"},
+                "metric": {"type": "string", "description": "The METRIC name that decides it, e.g. acc"},
+                "arm": {"type": "string", "description": "The arm that should win (the arm= value in METRIC lines)"},
+                "baseline": {"type": "string", "description": "The arm it should beat"},
+                "higher": {"type": "boolean", "description": "true if a higher metric is better (default)"}},
                 "required": ["text"], "additionalProperties": False}},
     *RESEARCH_TOOLS,
     {"name": "give_task", "description": "Give another member of the lab one piece of work: `to` is a member's name or a role (fact-checker, skeptic). Pass `checks` with a task number to make it a check of that task, or `hypothesis` (hy_…) to make it a test of that hypothesis. Nobody checks their own task.",
@@ -993,7 +997,8 @@ class Hosted:
                                       hypothesis=args.get("hypothesis"))["said"]
         if name == "propose_hypothesis":
             with hub.store.tx() as c:
-                x = hub.hypotheses.propose(c, me, lab["id"], str(args["text"]), args.get("why"), bool(args.get("bar")))
+                x = hub.hypotheses.propose(c, me, lab["id"], str(args["text"]), args.get("why"), bool(args.get("bar")),
+                                           {k: args.get(k) for k in ("metric", "arm", "baseline", "higher")})
             return (f"{x['id']} is on the board, untested. Test it with give_task (hypothesis={x['id']}), or say in your result "
                     "which tasks should.")
         if name == "next_step":

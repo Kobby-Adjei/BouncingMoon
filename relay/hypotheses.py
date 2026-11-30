@@ -60,6 +60,18 @@ class HypothesisIn(BaseModel):
     text: str = Field(min_length=3, max_length=600)
     why: Optional[str] = Field(default=None, max_length=1000)
     bar: bool = False                            # it addresses what would change the lab's mind
+    # the test, said before any result: which METRIC, which arm should win, against which, and whether higher is better
+    metric: Optional[str] = Field(default=None, max_length=80)
+    arm: Optional[str] = Field(default=None, max_length=80)
+    baseline: Optional[str] = Field(default=None, max_length=80)
+    higher: bool = True
+
+
+class TestIn(BaseModel):
+    metric: str = Field(min_length=1, max_length=80)
+    arm: str = Field(min_length=1, max_length=80)
+    baseline: str = Field(min_length=1, max_length=80)
+    higher: bool = True
 
 
 class DecideIn(BaseModel):
@@ -129,6 +141,43 @@ def seed_test(rows: list) -> Optional[dict]:
             "beats_noise": bool(enough and spread is not None and abs(effect) > spread)}
 
 
+def clean_test(t: Optional[dict]) -> Optional[dict]:
+    """A declared test, or None. Half a test is refused: a metric without arms can't be judged."""
+    if not t or not any(t.get(k) for k in ("metric", "arm", "baseline")):
+        return None
+    m, a, b = (" ".join(str(t.get(k) or "").split())[:80] for k in ("metric", "arm", "baseline"))
+    if not (m and a and b):
+        raise HypothesisError("A test needs all three: the metric, the arm that should win, and the baseline it should beat.")
+    if a == b:
+        raise HypothesisError("The arm and the baseline must be different.")
+    return {"metric": m, "arm": a, "baseline": b, "higher": t.get("higher") is not False}
+
+
+def directed_test(rows: list, arm: str, baseline: str, higher: bool) -> dict:
+    """The declared test: does `arm` beat `baseline` on this metric, in the declared direction, by more than the seed
+    spread? A win the other way is a loss, not a pass. Repeats of the same (arm, seed) are counted, not hidden: the last
+    value is the one that counts, and how many were reported is said."""
+    by, reported = {}, {}
+    for r in rows:
+        if r["arm"] in (arm, baseline) and r.get("seed") not in (None, ""):
+            k = (r["arm"], str(r["seed"]))
+            by[k] = r["value"]
+            reported[k] = reported.get(k, 0) + 1
+    vals = {a: [v for (x, _), v in by.items() if x == a] for a in (arm, baseline)}
+    stats = {a: {"n": len(v), "mean": statistics.fmean(v) if v else None, "spread": (max(v) - min(v)) if len(v) > 1 else None}
+             for a, v in vals.items()}
+    enough = all(stats[a]["n"] >= SEEDS_MIN for a in (arm, baseline))
+    spreads = [stats[a]["spread"] for a in (arm, baseline) if stats[a]["spread"] is not None]
+    spread = max(spreads) if spreads else None
+    effect = None
+    if stats[arm]["mean"] is not None and stats[baseline]["mean"] is not None:
+        effect = (stats[arm]["mean"] - stats[baseline]["mean"]) * (1 if higher else -1)
+    return {"arms": stats, "arm": arm, "baseline": baseline, "higher": higher, "effect": effect, "spread": spread, "seeds_ok": enough,
+            "repeats": sum(n - 1 for n in reported.values()),
+            "beats_noise": bool(enough and spread is not None and effect is not None and effect > spread),
+            "wrong_way": bool(enough and spread is not None and effect is not None and effect < -spread)}
+
+
 class Hypotheses:
     def __init__(self, hub):
         """hub: store, now, post, SYSTEM, labs, tasks, provenance, person_of, news_thread."""
@@ -137,6 +186,10 @@ class Hypotheses:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
+            hcols = {r["name"] for r in c.execute("PRAGMA table_info(hypotheses)")}
+            for col, kind in (("metric", "TEXT"), ("arm", "TEXT"), ("baseline", "TEXT"), ("higher", "INTEGER NOT NULL DEFAULT 1")):
+                if col not in hcols:                   # the declared test (directed_test)
+                    c.execute(f"ALTER TABLE hypotheses ADD COLUMN {col} {kind}")
             tcols = {r["name"] for r in c.execute("PRAGMA table_info(lab_tasks)")}
             for col, kind in (("hypothesis", "TEXT"), ("finding", "TEXT")):
                 if col not in tcols:
@@ -155,7 +208,9 @@ class Hypotheses:
                  for t in c.execute("SELECT * FROM lab_tasks WHERE hypothesis=? AND status!='dropped' ORDER BY id", (r["id"],))]
         return {"id": r["id"], "lab": r["lab"], "text": r["text"], "why": r["why"], "by": r["by"], "status": r["status"],
                 "status_words": STATUS_WORDS[r["status"]], "reason": r["reason"], "bar": bool(r["bar"]), "decided_by": r["decided_by"],
-                "gates": json.loads(r["gates"] or "{}"), "tasks": tasks, "created": r["created"], "updated": r["updated"]}
+                "gates": json.loads(r["gates"] or "{}"), "tasks": tasks, "created": r["created"], "updated": r["updated"],
+                "test": ({"metric": r["metric"], "arm": r["arm"], "baseline": r["baseline"], "higher": bool(r["higher"])}
+                         if "metric" in r.keys() and r["metric"] else None)}
 
     def of_lab(self, me: str, lab_ref) -> dict:
         with self.hub.store.ro() as c:
@@ -190,7 +245,7 @@ class Hypotheses:
         return (["Hypotheses (tested ones stay, so nobody repeats a dead end):"] + lines) if lines else []
 
     # ------------------------------------------------------------ proposing and linking
-    def propose(self, c, me: str, lab_ref, text: str, why: Optional[str] = None, bar: bool = False) -> dict:
+    def propose(self, c, me: str, lab_ref, text: str, why: Optional[str] = None, bar: bool = False, test: Optional[dict] = None) -> dict:
         lab = self.hub.labs.find(c, me, lab_ref)
         if me != self.hub.SYSTEM and me != lab["head"] and not c.execute(
                 "SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], me)).fetchone():
@@ -209,9 +264,13 @@ class Hypotheses:
         if same:
             raise HypothesisError(f"That's {same['id']} already ({STATUS_WORDS[same['status']]}"
                                   + (f": {same['reason']}" if same["reason"] else "") + ").")
+        test = clean_test(test)
         hid, now = "hy_" + uuid.uuid4().hex[:10], self.hub.now()
         c.execute("INSERT INTO hypotheses(id,lab,text,why,by,status,bar,created,updated) VALUES (?,?,?,?,?,?,?,?,?)",
                   (hid, lab["id"], text, (" ".join((why or "").split())[:1000] or None), me, "untested", 1 if bar else 0, now, now))
+        if test:
+            c.execute("UPDATE hypotheses SET metric=?, arm=?, baseline=?, higher=? WHERE id=?",
+                      (test["metric"], test["arm"], test["baseline"], 1 if test["higher"] else 0, hid))
         self.hub.post(c, me, f"Hypothesis {hid}: {text}" + (" (it addresses what would change the lab's mind)" if bar else ""),
                       reply_to=lab["thread"])
         self.hub.news_thread(c, lab["thread"])
@@ -279,18 +338,46 @@ class Hypotheses:
             refs = [c.execute("SELECT ref FROM evidence WHERE id=?", (cl["evidence"],)).fetchone() for cl in cited]
             failed = [why for x in refs if x and prov for why in [prov.run_failed(c, x["ref"])] if why]
             bad = 0
-            tests = [m["test"] for m in self.metrics_of(c, r["id"], supporting=True).values() if m["test"]]
-            if failed:
+            declared = r["metric"] if "metric" in r.keys() else None
+            ms = self.metrics_of(c, r["id"], supporting=True)
+            runs_ok = sum(c.execute("SELECT COUNT(*) FROM code_runs WHERE task=? AND exit_code=0", (t["id"],)).fetchone()[0]
+                          for t in sup) if c.execute("SELECT 1 FROM sqlite_master WHERE name='code_runs'").fetchone() else 0
+            tried = f" It took {runs_ok} runs." if runs_ok > 1 else ""
+            if declared:
+                d = directed_test(ms.get(declared, {}).get("rows", []), r["arm"], r["baseline"], bool(r["higher"]))
+                better = "higher" if r["higher"] else "lower"
+                if failed:
+                    g["code"] = {"state": "fail", "says": f"A run it cites {failed[0]}."}
+                elif d["arms"][r["arm"]]["n"] == 0 or d["arms"][r["baseline"]]["n"] == 0:
+                    g["code"] = {"state": "waiting" if not (cited or ms) else "fail",
+                                 "says": f"No METRIC {declared} lines for both {r['arm']} and {r['baseline']} yet."}
+                elif not d["seeds_ok"]:
+                    g["code"] = {"state": "fail", "says": f"Each arm needs at least {SEEDS_MIN} different seeds before the effect can be told from noise."}
+                elif d["wrong_way"]:
+                    g["code"] = {"state": "fail", "says": f"It went the other way: {r['baseline']} beat {r['arm']} by {abs(d['effect']):.3g} "
+                                                          f"({better} {declared} is better), beyond the seed spread ({d['spread']:.3g})." + tried}
+                elif not d["beats_noise"]:
+                    g["code"] = {"state": "fail", "says": f"The effect ({d['effect']:+.3g} {declared}) is within the seed spread ({d['spread']:.3g})." + tried}
+                else:
+                    g["code"] = {"state": "pass", "says": f"{r['arm']} beat {r['baseline']} by {d['effect']:.3g} {declared}, more than the seed spread "
+                                                          f"({d['spread']:.3g})." + tried
+                                                          + (f" {d['repeats']} value{'s were' if d['repeats'] != 1 else ' was'} reported again; the last counted." if d["repeats"] else "")}
+                g["code"]["test"] = d
+                tests = []
+            else:
+                tests = [m["test"] for m in ms.values() if m["test"]]
+            if declared:
+                pass
+            elif failed:
                 g["code"] = {"state": "fail", "says": f"A run it cites {failed[0]}."}
             elif tests and not all(t["seeds_ok"] for t in tests):
                 g["code"] = {"state": "fail", "says": f"Each arm needs at least {SEEDS_MIN} different seeds before the effect can be told from noise."}
             elif tests and not all(t["beats_noise"] for t in tests):
                 t = next(t for t in tests if not t["beats_noise"])
                 g["code"] = {"state": "fail", "says": f"The effect ({t['effect']:+.3g}) is within the seed spread ({t['spread']:.3g})."}
-            elif tests:
-                t = tests[0]
-                g["code"] = {"state": "pass", "says": f"The effect ({t['effect']:+.3g}) is bigger than the seed spread ({t['spread']:.3g})"
-                                                      + (f"; {bad} run{'s' if bad != 1 else ''} failed along the way." if bad else ".")}
+            elif tests:                                # numbers that beat noise, but nobody said which way they should go
+                g["code"] = {"state": "waiting", "says": "Declare the test before it counts: which metric, which arm should win, "
+                                                         "against which baseline, and whether higher is better."}
             else:
                 g["code"] = {"state": "pass", "says": "Backed by run output" + (f"; {bad} run{'s' if bad != 1 else ''} failed along the way." if bad else ".")}
         # rival
@@ -370,6 +457,23 @@ class Hypotheses:
         if hid:
             self.evaluate(c, hid)
 
+    def declare(self, me: str, hid: str, test: dict) -> dict:
+        """Say the test of a hypothesis that has none yet, before any of its numbers are in: after would be fitting."""
+        with self.hub.store.tx() as c:
+            r = self.row(c, hid)
+            lab = self.hub.labs.find(c, me, r["lab"])
+            if me not in (lab["head"], r["by"]):
+                raise HypothesisError("Its proposer or the lab's head declares its test.")
+            if r["metric"]:
+                raise HypothesisError("Its test is already declared.")
+            if c.execute("SELECT 1 FROM metrics m JOIN lab_tasks t ON t.id=m.task WHERE t.hypothesis=?", (hid,)).fetchone():
+                raise HypothesisError("Its runs have already printed numbers: a test declared now would be fitted to them. Propose it again with the test.")
+            t = clean_test(test)
+            c.execute("UPDATE hypotheses SET metric=?, arm=?, baseline=?, higher=? WHERE id=?",
+                      (t["metric"], t["arm"], t["baseline"], 1 if t["higher"] else 0, hid))
+            self.evaluate(c, hid)
+            return self.out(c, self.row(c, hid))
+
     # ------------------------------------------------------------ the head's call
     def decide(self, me: dict, hid: str, body: DecideIn) -> dict:
         with self.hub.store.tx() as c:
@@ -414,8 +518,13 @@ def mount(app, hub, hy: Hypotheses) -> None:
     def new(lab_id: str, body: HypothesisIn, me: dict = Depends(auth)):
         def run():
             with hub.store.tx() as c:
-                return hy.propose(c, me["handle"], lab_id, body.text, body.why, body.bar)
+                return hy.propose(c, me["handle"], lab_id, body.text, body.why, body.bar,
+                                  {"metric": body.metric, "arm": body.arm, "baseline": body.baseline, "higher": body.higher})
         return guard(run)
+
+    @app.post("/hypotheses/{hid}/test")
+    def declare(hid: str, body: TestIn, me: dict = Depends(auth)):
+        return guard(hy.declare, me["handle"], hid, body.model_dump())
 
     @app.get("/hypotheses/{hid}")
     def show(hid: str, me: dict = Depends(auth)):
