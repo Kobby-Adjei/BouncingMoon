@@ -1,24 +1,39 @@
-/* Relay design system: two halves make a whole. Warm paper, one iris accent, a green seal for "done".
-   Pills and circles, no boxes or hairlines: space and type weight separate things. Motion plays once or
+/* Relay design system: two halves make a whole, in a research lab. Grid paper and ink, a blue pen that signs,
+   a yellow flag that waits for you, green for a run that's alive. Ruled lines separate data. Motion plays once or
    on touch, never loops. Shared by the app and the landing page. */
+/* IBM Plex (SIL Open Font License 1.1, see plex-OFL.txt), served from Relay itself: no request to any font host. */
+@font-face { font-family: 'IBM Plex Mono'; font-style: normal; font-weight: 400; font-display: swap; src: url(/static/plex-mono-400-latin-ext.woff2) format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'IBM Plex Mono'; font-style: normal; font-weight: 400; font-display: swap; src: url(/static/plex-mono-400-latin.woff2) format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'IBM Plex Mono'; font-style: normal; font-weight: 500; font-display: swap; src: url(/static/plex-mono-500-latin-ext.woff2) format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'IBM Plex Mono'; font-style: normal; font-weight: 500; font-display: swap; src: url(/static/plex-mono-500-latin.woff2) format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'IBM Plex Sans'; font-style: normal; font-weight: 400 700; font-display: swap; src: url(/static/plex-sans-var-latin-ext.woff2) format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'IBM Plex Sans'; font-style: normal; font-weight: 400 700; font-display: swap; src: url(/static/plex-sans-var-latin.woff2) format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'IBM Plex Sans Condensed'; font-style: normal; font-weight: 500; font-display: swap; src: url(/static/plex-cond-500-latin-ext.woff2) format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'IBM Plex Sans Condensed'; font-style: normal; font-weight: 500; font-display: swap; src: url(/static/plex-cond-500-latin.woff2) format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'IBM Plex Sans Condensed'; font-style: normal; font-weight: 600; font-display: swap; src: url(/static/plex-cond-600-latin-ext.woff2) format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'IBM Plex Sans Condensed'; font-style: normal; font-weight: 600; font-display: swap; src: url(/static/plex-cond-600-latin.woff2) format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
 :root {
-  --bg: #f6f4ef; --bg2: #eeebe4; --card: #ffffff; --ink: #18171d; --ink2: #64626b; --ink3: #bdbac2;
-  --sep: rgba(24, 23, 29, .08); --line: rgba(24, 23, 29, .1); --fill: rgba(24, 23, 29, .05); --fill2: rgba(24, 23, 29, .08);
-  --raise: #ebe8e1; --thumb: #ffffff; --sel: rgba(79, 68, 224, .08); --ring: rgba(79, 68, 224, .22);
-  --accent: #4f44e0; --accent-hover: #4338d0; --on-accent: #ffffff; --accent-soft: #edecfc; --accent-line: #c9c5f6;
-  --sun: #ff8a5b; --sun-soft: #ffe9df; --on-sun: #18171d;
-  --green: #22a565; --green-ink: #117a45; --green-soft: #e3f2ea; --on-green: #ffffff; --green-btn: #117a45;
-  --orange: #e8a23a; --red: #c42838; --red-soft: #f9e6e7;
+  /* the lab: grid paper by day, an instrument panel by night. Blue is the pen that signs, yellow the flag that
+     waits for you, green a run that's alive. Ruled lines separate data; sheets have square-ish corners. */
+  --bg: #eef0eb; --bg2: #e3e6df; --card: #fbfbf8; --ink: #14171c; --ink2: #50565e; --ink3: #8b918f;
+  --sep: rgba(40, 60, 50, .12); --line: rgba(40, 60, 50, .16); --fill: rgba(30, 45, 40, .055); --fill2: rgba(30, 45, 40, .09);
+  --raise: #e3e6df; --thumb: #ffffff; --sel: rgba(30, 63, 196, .08); --ring: rgba(30, 63, 196, .22);
+  --accent: #1e3fc4; --accent-hover: #1833a6; --on-accent: #ffffff; --accent-soft: #e2e7fa; --accent-line: #b8c3f0;
+  --sun: #ffd84d; --sun-soft: #fff4c4; --on-sun: #3b2b00; --sun-ink: #7a4f00;
+  --green: #1f9d5c; --green-ink: #11683c; --green-soft: #dcefe2; --on-green: #ffffff; --green-btn: #11683c;
+  --orange: #c2571f; --red: #b8232c; --red-soft: #f7e3e2;
+  --hl: #fff0a3; --sunwash: #fdf3c9;
+  --readout: #111416; --ro-ink: #e4ebe6; --ro-dim: #8f9a96; --ro-live: #6be39b; --ro-amber: #ffc857;
   /* elevation is only for things that float over content: a sticky status, the phone composer */
-  --shadow: 0 1px 2px rgba(24, 23, 29, .05), 0 4px 14px rgba(24, 23, 29, .07);
+  --shadow: 0 0 0 1px rgba(20, 23, 28, .06), 0 10px 26px -14px rgba(20, 23, 28, .35);
   --shadow-lift: var(--shadow);
-  --r: 20px; --r-sm: 14px; --r-btn: 999px;
+  --r: 8px; --r-sm: 6px; --r-btn: 999px;
   --ease: cubic-bezier(.22, .8, .24, 1);
   --spring: cubic-bezier(.34, 1.45, .55, 1);   /* older browsers; below, a real spring where linear() works */
-  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
-  --display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Segoe UI", system-ui, sans-serif;
-  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
-  --rh: #18171d; --rm: #f4f3f6;    /* Relay's own half and its mark: the contrast half, in both themes */
+  --font: "IBM Plex Sans", -apple-system, "Segoe UI", system-ui, sans-serif;
+  --display: "IBM Plex Sans Condensed", "IBM Plex Sans", "Arial Narrow", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --rh: #14171c; --rm: #eef0eb;    /* Relay's own half and its mark: the contrast half, in both themes */
   color-scheme: light dark;
 }
 /* a damped spring (damping ratio .45), solved and sampled: it overshoots once, then settles, like a real one */
@@ -27,20 +42,22 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #111014; --bg2: #17161b; --card: #1c1b21; --ink: #f4f3f6; --ink2: #a6a4ae; --ink3: #4a4851;
-    --sep: rgba(255, 255, 255, .07); --line: rgba(255, 255, 255, .09); --fill: rgba(255, 255, 255, .06); --fill2: rgba(255, 255, 255, .09);
-    --raise: #212026; --thumb: #34333b; --sel: rgba(154, 147, 255, .11); --ring: rgba(154, 147, 255, .3);
-    --accent: #9a93ff; --accent-hover: #aba5ff; --on-accent: #0e0d12; --accent-soft: #29273f; --accent-line: #3d3a63;
-    --sun: #ff9a70; --sun-soft: #3a2a24; --on-sun: #0e0d12;
-    --green: #46d58b; --green-ink: #46d58b; --green-soft: #1e3529; --on-green: #0e0d12; --green-btn: #46d58b;
-    --orange: #f0b25a; --red: #ff7076; --red-soft: #33191d;
-    --shadow: 0 1px 2px rgba(0, 0, 0, .35), 0 6px 18px rgba(0, 0, 0, .3);
-    --rh: #f4f3f6; --rm: #18171d;  /* in the dark, Relay's half turns light so the two halves never melt into one */
+    --bg: #0d1011; --bg2: #141819; --card: #141819; --ink: #e6ebe8; --ink2: #9ba6a3; --ink3: #5a6563;
+    --sep: rgba(160, 210, 190, .1); --line: rgba(160, 210, 190, .14); --fill: rgba(200, 230, 215, .06); --fill2: rgba(200, 230, 215, .1);
+    --raise: #1a1f20; --thumb: #2a3133; --sel: rgba(143, 164, 255, .12); --ring: rgba(143, 164, 255, .3);
+    --accent: #8fa4ff; --accent-hover: #a9b8ff; --on-accent: #0a0d18; --accent-soft: #1b2340; --accent-line: #2f3a66;
+    --sun: #ffc94a; --sun-soft: #2c2410; --on-sun: #241a00; --sun-ink: #ffd36b;
+    --green: #4fd88c; --green-ink: #63e09a; --green-soft: #13291d; --on-green: #0a1510; --green-btn: #4fd88c;
+    --orange: #d9733a; --red: #ff7c7c; --red-soft: #2e1617;
+    --hl: rgba(255, 214, 10, .26); --sunwash: #24261c;
+    --readout: #050707; --ro-ink: #e4ebe6; --ro-dim: #8a9692; --ro-live: #6be39b; --ro-amber: #ffc857;
+    --shadow: 0 0 0 1px rgba(255, 255, 255, .07), 0 14px 34px -14px rgba(0, 0, 0, .8);
+    --rh: #e6ebe8; --rm: #0d1011;  /* in the dark, Relay's half turns light so the two halves never melt into one */
   }
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; background: var(--bg); color: var(--ink); }
-body { font: 16px/1.45 var(--font); -webkit-font-smoothing: antialiased; letter-spacing: -.011em; overflow-x: hidden; }
+body { font: 16px/1.45 var(--font); -webkit-font-smoothing: antialiased; letter-spacing: -.003em; overflow-x: hidden; }
 a { color: var(--accent); text-decoration: none; }
 button { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

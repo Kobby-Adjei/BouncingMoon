@@ -18,7 +18,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS labs(
   id TEXT PRIMARY KEY, name TEXT NOT NULL, question TEXT NOT NULL DEFAULT '', thread INTEGER NOT NULL UNIQUE,
   head TEXT NOT NULL, method_name TEXT NOT NULL, steps TEXT NOT NULL, rules TEXT NOT NULL DEFAULT '[]',
-  step INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL, updated REAL NOT NULL);
+  step INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL, updated REAL NOT NULL,
+  stance TEXT NOT NULL DEFAULT '', would_change TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS lab_members(
   lab TEXT NOT NULL, handle TEXT NOT NULL, role TEXT NOT NULL, task TEXT, task_time REAL, joined REAL NOT NULL,
   PRIMARY KEY(lab, handle));
@@ -88,6 +89,8 @@ class LabEdit(BaseModel):
     question: Optional[str] = Field(default=None, max_length=600)
     steps: Optional[list[StepIn]] = Field(default=None, min_length=1, max_length=STEPS_MAX)
     rules: Optional[list[str]] = Field(default=None, max_length=20)
+    stance: Optional[str] = Field(default=None, max_length=300)
+    would_change: Optional[str] = Field(default=None, max_length=300)
 
 
 class TaskIn(BaseModel):
@@ -106,6 +109,10 @@ class Labs:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(labs)")}
+            for col in ("stance", "would_change"):     # where the lab leans, and what would change its mind
+                if col not in cols:
+                    c.execute(f"ALTER TABLE labs ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
 
     # ------------------------------------------------------------ reading
     def row(self, c, lab_id: str):
@@ -147,6 +154,7 @@ class Labs:
                             "person": bool(a) and a["role"] == "human", "last_seen": a["last_seen"] if a else None,
                             "active": bool(a and a["last_seen"] and self.hub.now() - a["last_seen"] < 900)})
         return {"id": r["id"], "name": r["name"], "question": r["question"], "thread": r["thread"], "head": r["head"],
+                "stance": r["stance"], "would_change": r["would_change"],
                 "method": r["method_name"], "steps": steps, "step": r["step"],
                 "current": steps[r["step"]] if 0 <= r["step"] < len(steps) else None,
                 "rules": json.loads(r["rules"]), "members": members, "created": r["created"], "updated": r["updated"]}
@@ -235,6 +243,9 @@ class Labs:
             if body.steps is not None:
                 steps = [s.model_dump() for s in body.steps]
                 sets += ["steps=?", "step=?"]; args += [json.dumps(steps), min(r["step"], len(steps) - 1)]
+            for col in ("stance", "would_change"):
+                if getattr(body, col) is not None:
+                    sets.append(f"{col}=?"); args.append(" ".join(getattr(body, col).split()))
             if body.rules is not None:
                 sets.append("rules=?"); args.append(json.dumps([" ".join(x.split())[:200] for x in body.rules if x.strip()]))
             if sets:
@@ -318,6 +329,10 @@ class Labs:
         lines = [f"Lab {x['id']}: {x['name']} (conversation {x['thread']}, head: {x['head']})"]
         if x["question"]:
             lines.append(f"Question: {x['question']}")
+        if x["stance"]:
+            lines.append(f"Where the lab leans now: {x['stance']}")
+        if x["would_change"]:
+            lines.append(f"What would change the lab's mind: {x['would_change']}")
         if mine:
             lines.append(f"Your role: {mine['role']}. {ROLES.get(mine['role'], '')}")
         else:

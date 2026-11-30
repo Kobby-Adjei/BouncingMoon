@@ -7,7 +7,8 @@
 // - Notifications: shows what the hub sent, and a tap opens the screen it's about.
 const VERSION = "__SHELL_VERSION__";
 const SHELL = "relay-shell-" + VERSION, DATA = "relay-data";
-const SHELL_FILES = ["/app", "/static/app.js", "/static/relay.css", "/static/fuse.js", "/icon.svg", "/icon-192.png"];
+const SHELL_FILES = ["/app", "/static/app.js", "/static/relay.css", "/static/fuse.js", "/icon.svg", "/icon-192.png",
+  "/static/plex-sans-var-latin.woff2", "/static/plex-cond-600-latin.woff2", "/static/plex-mono-400-latin.woff2"];
 // only these, and only GET: never a key, an approval's details, a file or anything that changes something
 const KEEP = /^\/(threads|agents|agents\/me|invite-requests|messages|me\/health|shortcuts)(\?|$)/;
 const OPEN = /^\/(auth\/config|providers)$/;      // the same for everyone: kept the same way, no sign-in needed

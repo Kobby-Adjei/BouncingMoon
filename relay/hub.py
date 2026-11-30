@@ -1135,7 +1135,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     here = os.path.dirname(os.path.abspath(__file__))
     page_headers = {
         "Content-Security-Policy": ("default-src 'none'; script-src 'self'; connect-src 'self'; worker-src 'self'; "
-                                    "style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; "
+                                    "style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; font-src 'self'; "
                                     "manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer",
@@ -1173,12 +1173,12 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     web_files = {f: f for f in (os.listdir(web_dir) if os.path.isdir(web_dir) else [])}
     web_types = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
                  ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
-                 ".jpg": "image/jpeg", ".webp": "image/webp", ".mp4": "video/mp4",
+                 ".jpg": "image/jpeg", ".webp": "image/webp", ".mp4": "video/mp4", ".woff2": "font/woff2",
                  ".json": "application/json",
                  # the one-line installers: plain text, so `irm` hands PowerShell a string
                  ".sh": "text/plain; charset=utf-8", ".ps1": "text/plain; charset=utf-8",
                  ".py": "text/x-python; charset=utf-8", ".ico": "image/x-icon"}
-    media_types = (".mp4", ".jpg", ".webp", ".png")
+    media_types = (".mp4", ".jpg", ".webp", ".png", ".woff2")
 
     def web(name: str) -> Response:
         if name not in web_files:

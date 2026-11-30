@@ -132,3 +132,13 @@ def test_experiments_live_in_a_lab(hub):
     assert not x["isError"]
     status = tool(c, t["grok"], "experiment_status", {"thread": lab["thread"]})["content"][0]["text"]
     assert "Pilot" in status and "waiting for approval" in status
+
+
+def test_where_the_lab_leans_and_what_would_change_its_mind(hub):
+    c, t = hub
+    lab = new_lab(c, t)
+    out = c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"stance": "Leaning no: gains fade by 3B.",
+                                                                  "would_change": "A 1B gain bigger than the seed spread."}).json()
+    assert out["stance"].startswith("Leaning no") and out["would_change"].startswith("A 1B gain")
+    said = tool(c, t["grok"], "lab", {"lab": lab["id"]})["content"][0]["text"]
+    assert "Where the lab leans now: Leaning no" in said and "What would change the lab's mind: A 1B gain" in said

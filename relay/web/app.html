@@ -866,6 +866,93 @@ pre.block.muted { color: var(--ink2); }
   .railitem[aria-current] .ic { color: var(--accent); }
 }
 @media (min-width: 1280px) { :root { --rail: 216px; --list: 360px; } }
+
+/* ================================================================ labs */
+/* Plain words in sentence case, space instead of rules: one thing in view at a time. */
+.stamp { display: inline-flex; align-items: center; flex: none; height: 24px; padding: 0 10px; border-radius: 999px;
+  font: 600 12.5px/1 var(--font); white-space: nowrap; background: var(--fill2); color: var(--ink2); }
+.stamp.s-ok, .stamp.s-live { background: color-mix(in srgb, var(--green) 16%, transparent); color: var(--green-ink); }
+.stamp.s-wait { background: var(--sun); color: var(--on-sun); } .stamp.s-bad { background: color-mix(in srgb, var(--red) 13%, transparent); color: var(--red); }
+.sectitle { margin: 0 0 2px; font: 600 17px/1.3 var(--display); } .sectitle .s { font: 400 14px var(--font); color: var(--ink2); }
+/* the list of labs: the question in full */
+.labsheet { display: grid; gap: 6px; }
+.labrow { appearance: none; border: 0; background: none; text-align: left; display: grid; gap: 4px; padding: 14px 12px; border-radius: var(--r); cursor: pointer; color: var(--ink); margin-inline: -12px; }
+.labrow:hover { background: var(--fill); } .labrow[aria-current] { background: var(--sel); }
+.labrow .lname { font-size: 13.5px; color: var(--ink2); }
+.labrow .lq { font: 600 18px/1.3 var(--display); text-wrap: pretty; }
+.labrow .lfoot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 4px; font-size: 13px; color: var(--ink2); }
+.labempty { display: grid; gap: 10px; padding: 28px 0; }
+.labempty .big { margin: 0; font: 600 26px/1.15 var(--display); text-wrap: balance; }
+.labempty .s { margin: 0 0 6px; color: var(--ink2); max-width: 46ch; }
+.labempty .btn { justify-self: start; }
+.labfaces { display: inline-flex; } .labfaces .av { box-shadow: 0 0 0 2px var(--bg); } .labfaces .av + .av { margin-left: calc(var(--s) * -.28); }
+.labfaces .av.more { display: grid; place-items: center; font: 600 11px var(--font); color: var(--ink2); background: var(--fill2); width: var(--s); height: var(--s); border-radius: 50%; }
+/* the lab: the open question is the hero */
+.labbody { display: grid; gap: 22px; }
+.labhero { display: grid; gap: 10px; padding-top: 4px; }
+.labname { margin: 0; font-size: 14px; color: var(--ink2); }
+.labq { margin: 0; font: 600 29px/1.12 var(--display); letter-spacing: -.005em; text-wrap: balance; }
+.lean { display: grid; gap: 6px; } .lean p { margin: 0; } .lean .wcm { color: var(--ink2); } .lean .wcm b { color: var(--ink); font-weight: 600; }
+.lean .dim { color: var(--ink2); } .lean .link { justify-self: start; }
+.leanedit { display: grid; gap: 8px; } .leanedit label { font-weight: 600; font-size: 14px; }
+.labwho { display: flex; align-items: center; gap: 10px; } .labwho .s { color: var(--ink2); font-size: 14px; }
+.block { display: grid; gap: 10px; }
+/* where the lab is in its method: the step it's on, the rest on request */
+.stepnow { display: grid; gap: 4px; padding: 14px 16px; border-radius: var(--r); background: var(--sunwash); }
+.stepnow b { font: 600 18px/1.3 var(--display); } .stepnow .s { margin: 0; color: var(--ink); font-size: 14.5px; } .stepnow .who { color: var(--ink2); font-size: 13px; }
+.steptrack { display: flex; gap: 4px; } .steptrack i { flex: 1; height: 4px; border-radius: 2px; background: var(--fill2); }
+.steptrack i.done { background: var(--ink2); } .steptrack i.now { background: var(--sun); }
+.protocol { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.prow { display: grid; grid-template-columns: 24px 1fr auto; align-items: center; gap: 8px; min-height: 40px; padding: 4px 0; }
+.prow .pno { color: var(--ink2); font-size: 13px; }
+.prow .pname { min-width: 0; } .prow.done .pname { color: var(--ink2); } .prow.now .pname { font-weight: 650; }
+.prow .so { font-size: 13px; color: var(--ink2); }
+.block > .btn, .block > .link { justify-self: start; }
+.needsok { display: grid; gap: 8px; padding: 16px; border-radius: var(--r); background: var(--card); }
+.needsok .stamp { justify-self: start; } .needsok .nt { font: 600 19px/1.25 var(--display); } .needsok .s { margin: 0; color: var(--ink2); font-size: 13.5px; }
+.runs { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.runrow { appearance: none; border: 0; background: none; width: calc(100% + 24px); margin-inline: -12px; text-align: left; display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: var(--r); cursor: pointer; color: var(--ink); }
+.runrow:hover { background: var(--fill); }
+.runrow .grow { display: grid; gap: 1px; min-width: 0; } .runrow .s { font-size: 13px; color: var(--ink2); }
+.memlist { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.memlist li { display: flex; align-items: center; gap: 12px; padding: 8px 0; }
+.memlist .grow { display: grid; gap: 2px; min-width: 0; } .memlist .mname { display: flex; gap: 8px; align-items: baseline; }
+.memlist .role { font-size: 13.5px; color: var(--ink2); }
+.memlist .s { font-size: 13.5px; color: var(--ink2); }
+.memlist .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; } .memlist .dot.on { background: var(--green); } .memlist .dot.off { box-shadow: inset 0 0 0 1.5px var(--ink3); }
+.flabel { font-weight: 600; font-size: 14px; margin: 6px 0 -4px; }
+.field.area { resize: vertical; min-height: 72px; font: inherit; line-height: 1.45; padding: 10px 14px; }
+.rolesel { font: 500 14px var(--font); color: var(--ink); background: var(--fill); border: 0; border-radius: 999px; padding: 8px 12px; min-height: 40px; max-width: 46%; }
+/* what the lab knows: exact quotes, highlighted, each with its source */
+.searchrow { display: flex; gap: 8px; margin: 4px 0 14px; } .searchrow .field { flex: 1; min-width: 0; }
+.quotes { display: grid; gap: 18px; }
+.quote { margin: 0; display: grid; gap: 6px; }
+.quote blockquote { margin: 0; font-size: 16px; line-height: 1.55; }
+.quote mark { background: var(--hl); color: var(--ink); padding: 0 2px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.quote figcaption { font-size: 13px; color: var(--ink2); }
+/* the run sheet in a conversation */
+.exbub { padding: 0 !important; background: none !important; box-shadow: none !important; width: 100%; max-width: 560px; }
+.excard { display: grid; gap: 10px; padding: 16px; background: var(--card); border-radius: var(--r); color: var(--ink); text-align: left; }
+.excard .exhead { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.excard .extitle { font: 600 19px/1.25 var(--display); }
+.excard .s { margin: 0; font-size: 13.5px; color: var(--ink2); }
+.excard .code { display: grid; gap: 6px; }
+.excard pre { margin: 0; padding: 12px; background: var(--fill); border-radius: 6px; font: 12.5px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow: auto; }
+.excard .code .link { justify-self: start; }
+.excard .facts { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0; padding: 2px 0; font-size: 14px; }
+.excard .facts dt { color: var(--ink2); font-size: 13.5px; } .excard .facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.excard .exact { gap: 8px; } .excard .exact .btn { flex: 1; }
+.excard .hint { margin: 0; font-size: 13px; color: var(--ink2); }
+.excard .err { color: var(--red); }
+.readout { background: var(--readout); color: var(--ro-ink); border-radius: 6px; padding: 12px 14px; display: grid; gap: 8px; }
+.readout .rohead { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ro-dim); }
+.readout .rohead .grow { flex: 1; }
+.readout .livedot { width: 7px; height: 7px; border-radius: 50%; background: var(--ro-live); animation: breathe 2.4s ease-in-out infinite; }
+@keyframes breathe { 50% { opacity: .3; } }
+.readout .rbar { height: 3px; background: #2a3335; border-radius: 2px; overflow: hidden; } .readout .rbar i { display: block; height: 100%; background: var(--ro-live); transition: width .6s var(--ease); }
+.readout .rolog { margin: 0; padding: 0; background: none; color: var(--ro-ink); font: 12px/1.6 var(--mono); max-height: none; white-space: pre-wrap; }
+.excard .stopbtn { justify-self: start; }
+@media (prefers-reduced-motion: reduce) { .readout .livedot { animation: none; } }
 </style>
 </head>
 <body>
@@ -873,8 +960,9 @@ pre.block.muted { color: var(--ink2); }
   <div class="bar-in">
     <div><button class="link sm hidden press backbtn" id="back"><svg viewBox="0 0 10 17" aria-hidden="true"><path d="M8.5 1.5L1.5 8.5l7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>Back</button><span class="brandmini" id="brandmini"></span></div>
     <div class="seg topseg" id="topseg" role="group">
-      <button data-go="agents" aria-pressed="true">Agents</button>
+      <button data-go="labs" aria-pressed="false">Labs</button>
       <button data-go="activity" aria-pressed="false">Activity</button>
+      <button data-go="agents" aria-pressed="true">Agents</button>
     </div>
     <div id="bar-right"></div>
   </div>
