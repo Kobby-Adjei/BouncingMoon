@@ -142,6 +142,8 @@ class Sharing:
             if has("code_runs"):
                 for x in c.execute("SELECT task, by, code, stdout, stderr, exit_code, seconds FROM code_runs WHERE lab=? ORDER BY id", (r["id"],)):
                     code.setdefault(x["task"], []).append(x)
+            prov = getattr(hub, "provenance", None)
+            claims = {t["id"]: prov.of_task(c, t["id"]) for t in tasks} if prov and has("claims") else {}
             task_files = {}
             for t in tasks:
                 if t["result_msg"]:
@@ -174,6 +176,9 @@ class Sharing:
                              "tasks": [{"id": t["id"], "owner": t["owner"], "what": t["what"], "status": t["status"],
                                         "result": (t["result"] or "")[:TASK_CHARS], "checks": checks.get(t["id"], []),
                                         "files": [f for f in (card(m) for m in task_files.get(t["id"], [])) if f],
+                                        "claims": [{k: x[k] for k in ("text", "kind", "status", "status_words", "quote", "checks")}
+                                                   | {"source": ({k: x["evidence"][k] for k in ("title", "url", "ref", "opened")} if x["evidence"] else None)}
+                                                   for x in claims.get(t["id"], [])],
                                         "code": [{"by": x["by"], "code": x["code"][:CODE_CHARS], "exit_code": x["exit_code"], "seconds": x["seconds"],
                                                   "output": "\n".join([l for l in ((x["stdout"] or "") + "\n" + (x["stderr"] or "")).splitlines() if l.strip()][-LOG_LINES:])}
                                                  for x in code.get(t["id"], [])]} for t in work]})
@@ -210,6 +215,9 @@ PAGE_CSS = """
 .res { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 6px; line-height: 1.5; }
 .pill.holds { color: var(--green); } .pill.fails, .pill.stuck { color: var(--red); }
 details > summary h2 { display: inline; }
+.claims { margin: 8px 0 0; } .claims li { margin: 8px 0; }
+.claims blockquote { margin: 4px 0 2px; padding-left: 10px; border-left: 2px solid var(--edge); color: var(--ink2); }
+.pill.verified, .pill.run { color: var(--green); } .pill.inference { color: var(--ink2); }
 body { background: var(--bg); }
 .wrap { max-width: 760px; margin: 0 auto; padding: 0 18px 64px; }
 nav.top { display: flex; align-items: center; justify-content: space-between; height: 60px; max-width: 760px; margin: 0 auto; padding: 0 18px; }
@@ -274,9 +282,19 @@ def lab_body(s: dict, about: str = "") -> str:
             code = "".join(f"<details><summary>Code {esc(c['by'])} ran · {'worked' if c['exit_code'] == 0 else 'failed'}</summary>"
                            f"<pre>{esc(c['code'])}</pre>" + (f"<pre class=readout>{esc(c['output'])}</pre>" if c["output"] else "") + "</details>"
                            for c in t["code"])
+            cl = ""
+            for x in t.get("claims") or []:
+                src = x["source"] or {}
+                link = (f"<a href='{esc(src['url'])}'>{esc(src.get('title') or src['url'])}</a>" if (src.get("url") or "").startswith("http")
+                        else esc(src.get("title") or src.get("ref") or ""))
+                who = "".join(f" · {esc(k['by'])} opened it too: {esc(VERDICT_WORDS.get(k['verdict'], k['verdict']))}" for k in x["checks"])
+                cl += (f"<li class='claim {esc(x['status'])}'><span class='pill {esc(x['status'])}'>{esc(x['status_words'])}</span> {esc(x['text'])}"
+                       + (f"<blockquote>“{esc(x['quote'])}”</blockquote>" if x.get("quote") else "")
+                       + (f"<span class=s>{link}{who}</span>" if link or who else "") + "</li>")
             rows.append(f"<li class=finding><div class=head><b>{esc(t['owner'])}</b>"
                         + (" <span class='pill stuck'>stuck</span>" if t["status"] == "stuck" else "") + f"{ver}</div>"
                         f"<span class=s>{esc(t['what'])}</span><div class=res>{esc(t['result'])}</div>"
+                        + (f"<ul class='plain claims'>{cl}</ul>" if cl else "")
                         + (f"<ul class=plain>{files}</ul>" if files else "") + code + "</li>")
         summary = (f"<div class=stepbox><span class=s>Summed up by {esc(f['summary_by'])}</span><div class=res>{esc(f['summary'])}</div></div>"
                    if f.get("summary") else "")

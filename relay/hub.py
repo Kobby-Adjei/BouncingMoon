@@ -3029,6 +3029,19 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                                person_of=person_of, SYSTEM=SYSTEM, allow_private=allow_private),
                                chats=hosted_chats, start=hosted_workers)
     app.state.hosted = hosted
+    from . import provenance as provenance_mod
+    provenance = provenance_mod.Provenance(SimpleNamespace(store=store, now=_now))
+    app.state.provenance = provenance
+    tasks.hub.provenance = hosted.hub.provenance = sharing.hub.provenance = provenance   # opened → kept; claims checked against it
+
+    @app.get("/tasks/{n}/claims")
+    def task_claims(n: int, me: dict = Depends(auth)):
+        try:
+            tasks.get(me, n)                          # may this person see the task?
+        except Exception as e:
+            raise HTTPException(400, str(e)) from None
+        with store.ro() as c:
+            return provenance.of_task(c, n)
     tasks.hub.on_turn = hosted.on_turn            # a task given to an agent BouncingMoon runs: it starts
     tasks.hub.on_finished = hosted.wrapup         # the step's last task is over: its lead pulls the step together
     labs.hub.on_step = hosted.kickoff             # a new step: its lead hands out the work
@@ -3040,6 +3053,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     app.state.cloud = cloud
     labs.hub.cloud = cloud
     hosted.hub.cloud = cloud
+    cloud.hub.provenance = provenance            # a run's output is evidence a claim can cite
     experiments.hub.on_cloud_run = cloud.run_experiment
     sandbox_mod.mount(app, SimpleNamespace(auth=auth, tasks=tasks), cloud)
     hosted_mod.mount(app, SimpleNamespace(auth=auth), hosted)
@@ -3059,7 +3073,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         take=take, seen_by=seen_by, check_session=check_session, files_ok=files_ok, FILES_OFF=FILES_OFF, CONVERSATION=CONVERSATION, media=media_svc, origin=origin, here=own_origin, no_session=no_session, start_session=start_session,
         mark_read=mark_read, msg_out=msg_out, with_context=with_context, now=_now, loads=_loads, handle_re=HANDLE_RE,
         session_state=session_state,
-        vault=vault, experiments=experiments, labs=labs, memory=memory, tasks=tasks))
+        vault=vault, experiments=experiments, labs=labs, memory=memory, tasks=tasks, provenance=provenance))
     from . import people
     sb_url = supabase_url or os.environ.get("SUPABASE_URL")
     sb_key = supabase_key or os.environ.get("SUPABASE_PUBLISHABLE_KEY")

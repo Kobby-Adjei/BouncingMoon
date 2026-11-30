@@ -1,0 +1,288 @@
+"""Provenance: every finding in a lab leaves a trail back to where it came from, and the hub checks the trail is real.
+
+Models propose; the hub verifies and records. When an agent opens something (a page or PDF with fetch_url, a paper's
+abstract with search_papers, a lab file with read_file, a run's output with run_code or experiment_status), the hub
+keeps what it saw as *evidence*: a snapshot with its text, its address, when, and a hash. Agents can't edit evidence,
+only cite it.
+
+A finished task carries *claims*, each one of three kinds:
+
+- source: a quote from a piece of evidence. The hub finds the quote in the evidence's text, allowing for what PDFs do
+  to text (words split across lines, ligatures, spacing), and keeps where it matched. A quote that isn't there is
+  refused, so the agent fixes it. A quote found only in a paper's abstract (full text paywalled) is accepted and
+  marked so.
+- run: a line from a run's output, matched the same way, so a number in a finding points at the run that printed it.
+- inference: the agent's own reasoning. Allowed, and shown as unverified.
+
+A check of a task can only say "holds" (or "partly") if the checker opened each cited source itself, in that check:
+one model agreeing with another isn't a check. Prose without claims is still accepted; it just isn't evidence.
+"""
+from __future__ import annotations
+
+import difflib
+import hashlib
+import json
+import re
+import unicodedata
+import uuid
+from typing import Optional
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS evidence(
+  id TEXT PRIMARY KEY, lab TEXT NOT NULL, task INTEGER, by TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL,
+  title TEXT, url TEXT, text TEXT NOT NULL, sha256 TEXT NOT NULL, abstract_only INTEGER NOT NULL DEFAULT 0,
+  created REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS evidence_by_task ON evidence(task);
+CREATE INDEX IF NOT EXISTS evidence_by_lab ON evidence(lab, ref);
+CREATE TABLE IF NOT EXISTS claims(
+  id TEXT PRIMARY KEY, lab TEXT NOT NULL, task INTEGER NOT NULL, step INTEGER NOT NULL, by TEXT NOT NULL, text TEXT NOT NULL,
+  kind TEXT NOT NULL, evidence TEXT, quote TEXT, start INTEGER, end INTEGER, score REAL, status TEXT NOT NULL,
+  created REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS claims_by_task ON claims(task);
+CREATE TABLE IF NOT EXISTS claim_checks(
+  claim TEXT NOT NULL, task INTEGER NOT NULL, by TEXT NOT NULL, verdict TEXT NOT NULL, evidence TEXT, created REAL NOT NULL,
+  PRIMARY KEY(claim, task));
+"""
+KINDS = ("source", "run", "inference")
+TEXT_MAX = 2_000_000           # characters of one piece of evidence kept
+CLAIMS_MAX = 30
+MATCH_MIN = 0.9                # share of the quote's words found in order in the evidence
+SHORT = 4                      # a quote this short (a number, a name) must match exactly
+CONTEXT = 220                  # characters around a match, shown with it
+STATUS_WORDS = {"verified": "Verified against the source", "abstract": "Checked against the abstract (full text paywalled)",
+                "run": "From a run's output", "inference": "Inference: not verified"}
+
+
+class ClaimError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- matching a quote, the way PDFs mangle text
+_JOIN = re.compile(r"(?<=\w)[-­‐‑]\s*\n\s*(?=\w)")      # "curric-\nulum" → "curriculum"
+
+
+def tokens(text: str) -> list:
+    """[(word, start, end)] with offsets into the original text: case, ligatures (ﬁ), accents' forms and words split
+    across lines are evened out first."""
+    chars, where = [], []
+    for i, ch in enumerate(text):
+        for n in unicodedata.normalize("NFKC", ch).lower():
+            chars.append(n)
+            where.append(i)
+    s = "".join(chars)
+    keep = [True] * len(s)
+    for m in _JOIN.finditer(s):
+        for k in range(m.start(), m.end()):
+            keep[k] = False
+    s2 = "".join(c for c, k in zip(s, keep) if k)
+    idx = [w for w, k in zip(where, keep) if k]
+    return [(m.group(), idx[m.start()], idx[m.end() - 1] + 1) for m in re.finditer(r"\w+", s2)]
+
+
+def match(quote: str, text: str) -> tuple:
+    """(score 0..1, start, end) of the quote's best place in the text. Exact word order first; else the window around
+    the quote's rarest word that holds most of its words in order."""
+    q = [w for w, _, _ in tokens(quote)]
+    t = tokens(text)
+    if not q or not t:
+        return 0.0, None, None
+    words = [w for w, _, _ in t]
+    n = len(q)
+    first = [i for i, w in enumerate(words) if w == q[0]]
+    for i in first:
+        if words[i:i + n] == q:
+            return 1.0, t[i][1], t[i + n - 1][2]
+    if n < SHORT:
+        return 0.0, None, None
+    count = {}
+    for w in words:
+        count[w] = count.get(w, 0) + 1
+    k = min(range(n), key=lambda j: (count.get(q[j], 0) or 10**9, -len(q[j])))
+    anchors = [i for i, w in enumerate(words) if w == q[k]][:300]
+    best = (0.0, None, None)
+    slack = max(2, n // 5)
+    for a in anchors:
+        lo = max(0, a - k - slack)
+        hi = min(len(words), a - k + n + slack)
+        sm = difflib.SequenceMatcher(None, q, words[lo:hi], autojunk=False)
+        blocks = [b for b in sm.get_matching_blocks() if b.size]
+        score = sum(b.size for b in blocks) / n
+        if score > best[0] and blocks:
+            s, e = lo + blocks[0].b, lo + blocks[-1].b + blocks[-1].size - 1
+            best = (score, t[s][1], t[e][2])
+    return best
+
+
+NEGATIONS = {"not", "no", "never", "none", "neither", "nor", "cannot", "without", "nothing", "nobody", "t"}   # "t" from "don't"
+NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+
+
+def faithful(quote: str, passage: str) -> Optional[str]:
+    """A close match can still change what the source says. Two things must be exactly as the source has them: the
+    numbers, and whether it's negated. Returns what's wrong, or None."""
+    nums = lambda x: {n.replace(",", "") for n in NUMBER.findall(unicodedata.normalize("NFKC", x))}
+    extra = nums(quote) - nums(passage)
+    if extra:
+        return f"the source doesn't have {', '.join(sorted(extra))} there"
+    neg = lambda x: sum(1 for w, _, _ in tokens(x) if w in NEGATIONS)
+    if neg(quote) != neg(passage):
+        return "the quote's negation (not, no, never…) doesn't match the source"
+    return None
+
+
+# ---------------------------------------------------------------- the hub's record
+class Provenance:
+    def __init__(self, hub):
+        """hub: store, now."""
+        self.hub = hub
+        with hub.store.tx() as c:
+            for stmt in SCHEMA.split(";"):
+                if stmt.strip():
+                    c.execute(stmt)
+
+    def record(self, c, lab: str, task: Optional[int], by: str, kind: str, ref: str, text: str, title: str = "",
+               url: str = "", abstract_only: bool = False) -> str:
+        """Keep what an agent saw. The same thing seen again in the same task is the same evidence."""
+        text = (text or "")[:TEXT_MAX]
+        sha = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+        old = c.execute("SELECT id FROM evidence WHERE lab=? AND task IS ? AND kind=? AND ref=? AND sha256=?",
+                        (lab, task, kind, ref, sha)).fetchone()
+        if old:
+            return old["id"]
+        eid = "ev_" + uuid.uuid4().hex[:10]
+        c.execute("INSERT INTO evidence(id,lab,task,by,kind,ref,title,url,text,sha256,abstract_only,created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                  (eid, lab, task, by, kind, ref, (title or "")[:300], (url or "")[:2000], text, sha, 1 if abstract_only else 0,
+                   self.hub.now()))
+        return eid
+
+    def keep(self, lab: str, task: Optional[int], by: str, kind: str, ref: str, text: str, **kw) -> str:
+        with self.hub.store.tx() as c:
+            return self.record(c, lab, task, by, kind, ref, text, **kw)
+
+    # ------------------------------------------------------------ claims, checked as a task finishes
+    def check_claims(self, c, lab: str, raw) -> list:
+        """The claims a finishing task makes, each verified against its evidence. Raises ClaimError listing every
+        claim that doesn't hold up, so the agent can fix them all at once."""
+        if raw in (None, ""):
+            return []
+        if not isinstance(raw, list):
+            raise ClaimError("claims: a list of {text, kind, evidence, quote}.")
+        if len(raw) > CLAIMS_MAX:
+            raise ClaimError(f"At most {CLAIMS_MAX} claims in one task.")
+        out, problems = [], []
+        for i, x in enumerate(raw, 1):
+            if not isinstance(x, dict) or not str(x.get("text") or "").strip():
+                problems.append(f"Claim {i}: say what's claimed, in `text`.")
+                continue
+            text = " ".join(str(x["text"]).split())[:1000]
+            ev_id = str(x.get("evidence") or "").strip() or None
+            kind = str(x.get("kind") or ("source" if ev_id else "inference")).strip().lower()
+            if kind not in KINDS:
+                problems.append(f"Claim {i}: kind is source, run or inference.")
+                continue
+            if kind == "inference":
+                out.append({"text": text, "kind": kind, "evidence": None, "quote": None, "start": None, "end": None,
+                            "score": None, "status": "inference"})
+                continue
+            quote = " ".join(str(x.get("quote") or "").split())
+            ev = c.execute("SELECT * FROM evidence WHERE id=? AND lab=?", (ev_id, lab)).fetchone() if ev_id else None
+            if not ev:
+                problems.append(f"Claim {i}: {ev_id or 'no evidence id'} isn't evidence in this lab. Cite the ev_… id a tool gave "
+                                "you when you opened the source (fetch_url, search_papers, read_file, run_code, experiment_status).")
+                continue
+            if kind == "run" and ev["kind"] != "run":
+                problems.append(f"Claim {i}: {ev_id} is a {ev['kind']}, not a run's output. Use kind source, or cite the run.")
+                continue
+            if kind == "source" and ev["kind"] == "run":
+                kind = "run"
+            if not quote:
+                problems.append(f"Claim {i}: quote the exact words from {ev_id} that back it.")
+                continue
+            score, s, e = match(quote, ev["text"])
+            if score < MATCH_MIN:
+                near = ev["text"][max(0, s - 40):e + 40].strip() if s is not None else ""
+                problems.append(f"Claim {i}: the quote isn't in {ev_id} ({ev['title'] or ev['ref']})"
+                                + (f"; the closest passage is “{' '.join(near.split())[:240]}”" if near else "")
+                                + ". Quote it as the source says it, or make it an inference.")
+                continue
+            wrong = faithful(quote, ev["text"][s:e])
+            if wrong:
+                problems.append(f"Claim {i}: close to {ev_id}, but {wrong}: “{' '.join(ev['text'][s:e].split())[:240]}”. "
+                                "Quote it as the source says it.")
+                continue
+            status = "run" if kind == "run" else "abstract" if ev["abstract_only"] else "verified"
+            out.append({"text": text, "kind": kind, "evidence": ev_id, "quote": quote, "start": s, "end": e,
+                        "score": round(score, 3), "status": status})
+        if problems:
+            raise ClaimError("Not finished: some claims don't hold up against their evidence.\n" + "\n".join(problems))
+        return out
+
+    def save_claims(self, c, lab: str, task: int, step: int, by: str, claims: list) -> list:
+        c.execute("DELETE FROM claims WHERE task=?", (task,))           # sent back and finished again: the new claims stand
+        ids = []
+        for x in claims:
+            cid = "cl_" + uuid.uuid4().hex[:10]
+            c.execute("INSERT INTO claims(id,lab,task,step,by,text,kind,evidence,quote,start,end,score,status,created)"
+                      " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (cid, lab, task, step, by, x["text"], x["kind"], x["evidence"], x["quote"], x["start"], x["end"],
+                       x["score"], x["status"], self.hub.now()))
+            ids.append(cid)
+        return ids
+
+    # ------------------------------------------------------------ a check stands on what the checker opened
+    def opened_in(self, c, task: int) -> list:
+        return c.execute("SELECT * FROM evidence WHERE task=?", (task,)).fetchall()
+
+    def check_verdict(self, c, check_task: int, checked_task: int, checker: str, verdict: str) -> None:
+        """A check that says the work holds (or partly holds) must stand on sources the checker opened itself, in this
+        check: for each source the checked task cites, the same page, paper or file. Records which claims it checked."""
+        claims = c.execute("SELECT * FROM claims WHERE task=? AND kind='source'", (checked_task,)).fetchall()
+        mine = self.opened_in(c, check_task)
+        missing, checked = [], []
+        for cl in claims:
+            ev = c.execute("SELECT * FROM evidence WHERE id=?", (cl["evidence"],)).fetchone()
+            same = next((m for m in mine if ev and ({m["ref"], m["url"]} - {"", None}) & ({ev["ref"], ev["url"]} - {"", None})), None)
+            if same is None:
+                missing.append(f"{ev['title'] or ev['ref']} ({cl['evidence']})" if ev else cl["evidence"])
+            else:
+                checked.append((cl["id"], same["id"]))
+        if verdict in ("holds", "partly") and missing:
+            raise ClaimError("A check stands on what you opened yourself. Open each cited source in this task first "
+                             "(fetch_url, search_papers or read_file), then give the verdict. Not opened yet: "
+                             + "; ".join(dict.fromkeys(missing)) + ".")
+        for cid, eid in checked:
+            c.execute("INSERT OR REPLACE INTO claim_checks(claim,task,by,verdict,evidence,created) VALUES (?,?,?,?,?,?)",
+                      (cid, check_task, checker, verdict, eid, self.hub.now()))
+
+    # ------------------------------------------------------------ what people and pages see
+    def of_task(self, c, task: int) -> list:
+        out = []
+        for cl in c.execute("SELECT * FROM claims WHERE task=? ORDER BY rowid", (task,)):
+            ev = c.execute("SELECT id, kind, ref, title, url, text, abstract_only, created FROM evidence WHERE id=?",
+                           (cl["evidence"],)).fetchone() if cl["evidence"] else None
+            ctx = None
+            if ev and cl["start"] is not None:
+                t = ev["text"]
+                ctx = {"before": " ".join(t[max(0, cl["start"] - CONTEXT):cl["start"]].split()),
+                       "match": " ".join(t[cl["start"]:cl["end"]].split()),
+                       "after": " ".join(t[cl["end"]:cl["end"] + CONTEXT].split())}
+            checks = [{"by": k["by"], "verdict": k["verdict"], "task": k["task"], "evidence": k["evidence"]}
+                      for k in c.execute("SELECT * FROM claim_checks WHERE claim=? ORDER BY created", (cl["id"],))]
+            out.append({"id": cl["id"], "text": cl["text"], "kind": cl["kind"], "status": cl["status"],
+                        "status_words": STATUS_WORDS.get(cl["status"], cl["status"]), "quote": cl["quote"], "score": cl["score"],
+                        "evidence": {"id": ev["id"], "kind": ev["kind"], "ref": ev["ref"], "title": ev["title"], "url": ev["url"],
+                                     "opened": ev["created"], "abstract_only": bool(ev["abstract_only"])} if ev else None,
+                        "context": ctx, "checks": checks})
+        return out
+
+
+def claims_note() -> str:
+    """How an agent backs its findings, for its instructions."""
+    return ("Back what you find with claims in finish_task: kind source with the evidence id (ev_…) a tool gave you and the "
+            "exact words from it, kind run with a run's evidence id and the output line, or kind inference for your own "
+            "reasoning (shown as unverified). The hub checks every quote against what was opened and sends back any that "
+            "aren't there. To say a check holds, open each cited source yourself in the check first.")
+
+
+def as_json(x) -> str:
+    return json.dumps(x, ensure_ascii=False)

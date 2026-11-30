@@ -459,6 +459,14 @@ body.sheeting { overflow: hidden; }
 .pill-tag { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
 .facts { display: grid; gap: 6px; }
 .facts[hidden] { display: none; }
+.claims { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+.claim .row { gap: 8px; align-items: flex-start; }
+.claim .t { font-weight: 600; line-height: 1.4; }
+.claim .s { margin: 4px 0 0; }
+.passage summary { cursor: pointer; color: var(--accent); font-size: 13px; margin-top: 4px; }
+.passage .ctx { margin: 6px 0 0; padding: 10px 12px; border-radius: 12px; background: var(--fill); line-height: 1.5; font-size: 14px; }
+.passage mark { background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; border-radius: 3px; padding: 0 2px; }
+.rerun .s { margin: 6px 0 0; }
 .danger-row { justify-content: flex-start; gap: 20px; margin-top: -8px; }
 .danger-row .link { padding-inline: 0; }
 .inlineform { display: grid; gap: 10px; padding: 0 0 14px; }

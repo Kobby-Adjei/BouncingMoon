@@ -18,6 +18,7 @@ box class so tests and screen tours run without Modal.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import mimetypes
 import os
@@ -49,7 +50,12 @@ CREATE TABLE IF NOT EXISTS code_runs(
   stdout TEXT NOT NULL DEFAULT '', stderr TEXT NOT NULL DEFAULT '', exit_code INTEGER, seconds REAL NOT NULL DEFAULT 0,
   created REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS code_runs_by_task ON code_runs(task, id);
+CREATE TABLE IF NOT EXISTS code_reruns(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, run INTEGER NOT NULL, by TEXT NOT NULL, status TEXT NOT NULL,
+  stdout TEXT NOT NULL DEFAULT '', stderr TEXT NOT NULL DEFAULT '', exit_code INTEGER, same INTEGER, seconds REAL,
+  created REAL NOT NULL, finished REAL);
 """
+FREEZE = "import subprocess, sys\nprint(subprocess.run([sys.executable, '-m', 'pip', 'freeze'], capture_output=True, text=True).stdout)"
 
 
 class SandboxError(Exception):
@@ -160,6 +166,7 @@ class Cloud:
         self.hub = hub
         self.Box = box or ModalBox
         self.open: dict = {}               # task -> its sandbox, while the task runs
+        self.manifests: dict = {}          # task -> the exact files and packages its sandbox has (for Run again)
         self.lock = threading.Lock()
         with hub.store.tx() as c:
             for stmt in SCHEMA.split(";"):
@@ -167,6 +174,8 @@ class Cloud:
                     c.execute(stmt)
             if "cloud_rule" not in {r["name"] for r in c.execute("PRAGMA table_info(labs)")}:
                 c.execute("ALTER TABLE labs ADD COLUMN cloud_rule INTEGER NOT NULL DEFAULT 1")
+            if "manifest" not in {r["name"] for r in c.execute("PRAGMA table_info(code_runs)")}:
+                c.execute("ALTER TABLE code_runs ADD COLUMN manifest TEXT")   # exact inputs (by content) and packages
 
     # ------------------------------------------------------------ the key
     def has_key(self, person: str) -> bool:
@@ -196,8 +205,8 @@ class Cloud:
     # ------------------------------------------------------------ the lab's files, in every run
     def stage(self, box, lab, extra: tuple = ()) -> list:
         """Copy the lab's files (the latest version of each) and any run inputs into the box, under data/.
-        Returns the names, for the agent to read from. Big files and anything past the caps stay out."""
-        hub, names, total = self.hub, [], 0
+        Returns what went in: [{media, name, sha256}]. Big files and anything past the caps stay out."""
+        hub, names, total, staged = self.hub, [], 0, []
         try:
             files = hub.labs.files(lab["head"], lab["id"])["files"]
         except Exception:
@@ -226,9 +235,11 @@ class Cloud:
             box.put(safe, data)
             total += len(data)
             names.append(safe)
-        return names
+            staged.append({"media": mid, "name": safe, "sha256": hashlib.sha256(data).hexdigest()})
+        return staged
 
-    def staged_note(self, names: list) -> str:
+    def staged_note(self, staged: list) -> str:
+        names = [x["name"] if isinstance(x, dict) else x for x in staged]
         return (f"The lab's files are in data/: {', '.join(names[:20])}" + (f" and {len(names) - 20} more" if len(names) > 20 else "")
                 + ". Read them from there (e.g. pandas.read_csv('data/<name>')).\n") if names else ""
 
@@ -257,19 +268,25 @@ class Cloud:
         if box is None:
             box = self.Box(token, network=False)
             staged = self.stage(box, lab)
+            frozen = box.run(FREEZE, 120)
             with self.lock:
                 self.open[task] = box
+                self.manifests[task] = {"files": staged, "packages": [l for l in (frozen.get("stdout") or "").splitlines() if "==" in l][:400]}
         started = time.monotonic()
         r = box.run(code, int(min(CALL_SECONDS, left)))
         took = round(time.monotonic() - started, 1)
         with hub.store.tx() as c:
-            c.execute("INSERT INTO code_runs(task,lab,by,code,stdout,stderr,exit_code,seconds,created) VALUES (?,?,?,?,?,?,?,?,?)",
-                      (task, lab["id"], me, code, r["stdout"][-50_000:], r["stderr"][-20_000:], r["exit_code"], took, hub.now()))
+            cur = c.execute("INSERT INTO code_runs(task,lab,by,code,stdout,stderr,exit_code,seconds,created,manifest) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                            (task, lab["id"], me, code, r["stdout"][-50_000:], r["stderr"][-20_000:], r["exit_code"], took, hub.now(),
+                             json.dumps(self.manifests.get(task) or {})))
+            prov = getattr(hub, "provenance", None)
+            ev = prov.record(c, lab["id"], task, me, "run", f"code_run:{cur.lastrowid}", (r["stdout"] or "") + "\n" + (r["stderr"] or ""),
+                             title=f"Code run {cur.lastrowid}") if prov else None
             hub.news_thread(c, lab["thread"])
         names = [n for n, _ in box.outputs()]
         out = (r["stdout"] or "")[-OUTPUT_CHARS:]
         err = (r["stderr"] or "")[-4000:]
-        return ((self.staged_note(staged) if staged else "")
+        return ((self.staged_note(staged) if staged else "") + (f"Evidence {ev} (this run's output, to cite in claims of kind run).\n" if ev else "")
                 + f"Exit code {r['exit_code']} after {took} s." + (f"\nOutput:\n{out}" if out.strip() else "\n(no output)")
                 + (f"\nErrors:\n{err}" if err.strip() else "")
                 + (f"\nFiles in /work/out (they come back to the lab when you finish): {', '.join(names)}" if names else ""))
@@ -278,6 +295,7 @@ class Cloud:
         """The task is ending: files in /work/out become lab files (media ids), and its sandbox stops."""
         with self.lock:
             box = self.open.pop(task, None)
+            self.manifests.pop(task, None)
         if not box:
             return []
         ids = []
@@ -295,13 +313,76 @@ class Cloud:
     def close(self, task: int) -> None:
         with self.lock:
             box = self.open.pop(task, None)
+            self.manifests.pop(task, None)
         if box:
             box.close()
 
     def runs_of(self, task: int) -> list:
         with self.hub.store.ro() as c:
-            return [dict(r) for r in c.execute("SELECT id, by, code, stdout, stderr, exit_code, seconds, created FROM code_runs"
-                                                " WHERE task=? ORDER BY id", (task,))]
+            out = []
+            for r in c.execute("SELECT id, by, code, stdout, stderr, exit_code, seconds, created, manifest FROM code_runs"
+                               " WHERE task=? ORDER BY id", (task,)):
+                x = dict(r)
+                m = json.loads(x.pop("manifest") or "{}")
+                x["inputs"] = m.get("files") or []
+                x["packages"] = len(m.get("packages") or [])
+                last = c.execute("SELECT * FROM code_reruns WHERE run=? ORDER BY id DESC LIMIT 1", (r["id"],)).fetchone()
+                x["rerun"] = {k: last[k] for k in ("id", "status", "same", "exit_code", "stdout", "stderr", "seconds", "by")} if last else None
+                out.append(x)
+            return out
+
+    # ------------------------------------------------------------ Run again: the same code, the same files, the same packages
+    def rerun(self, me: dict, run_id: int) -> dict:
+        """A person in the lab runs a recorded run again exactly as it was: every earlier call of its task replayed in
+        order (files written in /work carry over), the very file versions it read (by content, even if the lab has
+        newer ones), and the package versions it had. Then whether the output came out the same."""
+        hub = self.hub
+        with hub.store.ro() as c:
+            r = c.execute("SELECT * FROM code_runs WHERE id=?", (run_id,)).fetchone()
+            if not r:
+                raise SandboxError(f"No run {run_id}.")
+            lab = hub.labs.find(c, me["handle"], r["lab"])
+            if me["role"] != "human":
+                raise SandboxError("A person runs it again.")
+            cells = [x["code"] for x in c.execute("SELECT code FROM code_runs WHERE task=? AND id<=? ORDER BY id", (r["task"], run_id))]
+        token = self.token(lab["head"])
+        if not token:
+            raise SandboxError(f"{lab['head']} has no Modal token saved, so the cloud can't run it again.")
+        m = json.loads(r["manifest"] or "{}")
+        with hub.store.tx() as c:
+            rid = c.execute("INSERT INTO code_reruns(run,by,status,created) VALUES (?,?,?,?)", (run_id, me["handle"], "running", hub.now())).lastrowid
+        threading.Thread(target=self._rerun, args=(rid, r, cells, m, token), daemon=True, name="relay-rerun").start()
+        return {"rerun": rid, "status": "running"}
+
+    def _rerun(self, rid: int, r, cells: list, m: dict, token: str) -> None:
+        hub, box, started = self.hub, None, time.monotonic()
+        result = {"stdout": "", "stderr": "", "exit_code": None}
+        try:
+            pinned = tuple(p for p in m.get("packages") or [] if p.split("==")[0].lower().replace("_", "-") in PACKAGES)
+            box = self.Box(token, network=False, packages=pinned)
+            for f in m.get("files") or []:
+                path = hub.media.blob(hub.media.row(f["media"])["artifact"])
+                data = open(path, "rb").read() if path else b""
+                if hashlib.sha256(data).hexdigest() != f["sha256"]:
+                    raise SandboxError(f"{f['name']} isn't the file it read any more (its content changed), so it can't be run again exactly.")
+                box.put(f["name"], data)
+            for code in cells:
+                result = box.run(code, CALL_SECONDS)
+            same = (result["stdout"] or "").strip() == (r["stdout"] or "").strip() and result["exit_code"] == r["exit_code"]
+            status = "done"
+        except Exception as e:
+            same, status = None, "failed"
+            result = {"stdout": "", "stderr": str(e)[:500], "exit_code": None}
+        finally:
+            if box:
+                box.close()
+        with hub.store.tx() as c:
+            c.execute("UPDATE code_reruns SET status=?, stdout=?, stderr=?, exit_code=?, same=?, seconds=?, finished=? WHERE id=?",
+                      (status, (result["stdout"] or "")[-50_000:], (result["stderr"] or "")[-20_000:], result["exit_code"],
+                       None if same is None else int(same), round(time.monotonic() - started, 1), hub.now(), rid))
+            lab = c.execute("SELECT thread FROM labs WHERE id=?", (r["lab"],)).fetchone()
+            if lab:
+                hub.news_thread(c, lab["thread"])
 
     def lab_seconds(self, c, lab_id: str) -> float:
         return c.execute("SELECT COALESCE(SUM(seconds), 0) FROM code_runs WHERE lab=?", (lab_id,)).fetchone()[0]
@@ -371,6 +452,17 @@ def mount(app, hub, cloud: Cloud) -> None:
     def state(me: dict = Depends(auth)):
         return {"has_key": cloud.has_key(me["handle"]), "spec": SPEC, "call_minutes": CALL_SECONDS // 60,
                 "task_minutes": TASK_SECONDS // 60}
+
+    @app.post("/code-runs/{run_id}/rerun")
+    def rerun(run_id: int, me: dict = Depends(auth)):
+        try:
+            return cloud.rerun(me, run_id)
+        except SandboxError as e:
+            raise HTTPException(400, str(e)) from None
+        except Exception as e:
+            if type(e).__name__ == "LabError":
+                raise HTTPException(400, str(e)) from None
+            raise
 
     @app.get("/tasks/{n}/code")
     def runs(n: int, me: dict = Depends(auth)):
