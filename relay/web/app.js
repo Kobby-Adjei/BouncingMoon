@@ -4349,7 +4349,7 @@ async function labHome(id) {
           h("span", { class: "s", text: `${people} ${people === 1 ? "person" : "people"} · ${agents_} ${agents_ === 1 ? "agent" : "agents"}` })),
         runtimeBar(lab), spendLine(lab, () => draw())));
     const switcher = seg([["now", "Now"], ["hyp", "Hypotheses"], ["files", "Files"], ["members", "Members"]], tab, (v) => { tab = v; draw(); });
-    const talk = h("button", { class: "btn press", type: "button", onclick: () => nav(`activity/${lab.thread}`, { data: lab.members.map((m) => m.handle).filter((x) => x !== ME.handle) }) },
+    const talk = h("button", { class: "link press talklink", type: "button", onclick: () => nav(`activity/${lab.thread}`, { data: lab.members.map((m) => m.handle).filter((x) => x !== ME.handle) }) },
       icon("chat", "2"), "Open the lab's conversation");
     const done = runs.filter((x) => x.status !== "proposed");
     const runsBlock = done.length ? h("section", { class: "block" }, h("h2", { class: "sectitle", text: "Runs" }),
@@ -4425,7 +4425,7 @@ function taskList(lab, work) {
   const give = ME.role === "human" ? h("button", { class: "btn small ghost press", type: "button", onclick: () => nav(`labs/${lab.id}/give`) }, icon("plus", "2.4"), "Give a task") : null;
   const runners = lab.members.filter((m) => ((window.__agentsBy || {})[m.handle] || {}).answers === "relay");
   const cur = lab.steps[lab.step] || {};
-  const runStep = ME.role === "human" && runners.length ? h("button", { class: "btn small press", type: "button", onclick: async () => {
+  const runStep = ME.role === "human" && runners.length ? h("button", { class: "btn small ghost press", type: "button", onclick: async () => {
     let p;
     try { p = await api("GET", `/labs/${lab.id}/run-step`); } catch (x) { return toast(x.message); }   // exactly who gets it, from the hub
     const who = p.who.map((x) => x.handle);
@@ -4657,7 +4657,7 @@ async function taskScreen(labId, n) {
     e.currentTarget.disabled = true;
     try { await api("POST", `/tasks/${n}/run`); toast("The agent is on it again"); taskScreen(labId, n); } catch (x) { toast(x.message); e.currentTarget.disabled = false; }
   } }, "Re-run the task"));
-  const talk = t.msg ? h("button", { class: "link sm press", type: "button", onclick: () => nav(`activity/${lab.thread}`) }, "See it in the lab's conversation") : null;
+  const talk = t.msg ? h("button", { class: "link sm press talklink", type: "button", onclick: () => nav(`activity/${lab.thread}`) }, "See it in the lab's conversation") : null;
   if (runs && open && !t.quiet) setTimeout(() => { if (route === `labs/${labId}/tasks/${n}`) taskScreen(labId, n); }, 1500);     // watch it work
   screen("task", tk, head(t.kind === "signoff" ? "Sign-off" : t.kind === "check" ? `Check ${n}` : `Task ${n}`, null),
     h("p", { class: "twhat big", text: t.what }), h("div", { class: "stack" }, live, costLine, facts, checking, result, claimSec, codeSec, runsSec, checks,
@@ -4780,10 +4780,10 @@ function spendLine(lab, redraw) {
   const text = `${est ? "Est. AI spend" : "AI spend"} ${money(lab.spent || 0)} of ${money(lab.budget)}` + (lab.cloud_seconds ? ` · cloud ${Math.max(1, Math.round(lab.cloud_seconds / 60))} min` : "");
   const web = h("button", { class: "spendline press", type: "button", "aria-pressed": String(lab.web !== false), disabled: !head_, onclick: async () => {
     try { Object.assign(lab, await api("PUT", `/labs/${lab.id}`, { web: lab.web === false })); toast(lab.web ? "Web search on" : "Web search off"); redraw(); } catch (x) { toast(x.message); }
-  } }, `Web search ${lab.web === false ? "off" : "on"}`, head_ ? h("span", { class: "s", text: lab.web === false ? " · turn on" : " · turn off" }) : null);
+  } }, `Web search ${lab.web === false ? "off" : "on"}`, head_ ? h("span", { class: "s" }, " · ", h("span", { class: "act", text: lab.web === false ? "turn on" : "turn off" })) : null);
   if (!head_) return h("div", { class: "row spendrow" }, h("p", { class: "spendline", text }), web);
   return h("div", { class: "row spendrow" }, h("button", { class: "spendline press", type: "button", onclick: () => editBudget(lab, redraw) },
-    text, h("span", { class: "s", text: " · change" })), web);
+    text, h("span", { class: "s" }, " · ", h("span", { class: "act", text: "change" }))), web);
 }
 
 async function giveTask(labId) {
@@ -5358,7 +5358,7 @@ async function runScreen(labId, eid) {
   const tk = ticket();
   let lab;
   try { lab = await api("GET", `/labs/${labId}`); } catch (x) { return screen("run", tk, head("Can't open this run", labTrouble(x))); }
-  const talk = h("button", { class: "link sm press", type: "button", onclick: () => nav(`activity/${lab.thread}`) }, "See it in the lab's conversation");
+  const talk = h("button", { class: "link sm press talklink", type: "button", onclick: () => nav(`activity/${lab.thread}`) }, "See it in the lab's conversation");
   screen("run", tk, head("Run", lab.name), h("div", { class: "stack" }, expCard(eid, labId), talk));
 }
 // A computer of your own for this lab's experiments: name it, paste one command there, it lights up here.
