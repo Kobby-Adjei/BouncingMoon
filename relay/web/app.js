@@ -632,7 +632,8 @@ function known(r) {
     : !!ME && ME.role === "human" && !y && (!x || APPS.some((a) => a.id === x && a.style === "allow"));
   if (top === "me") return (!x || ((x === "apps" || x === "passkeys" || x === "delete" || x === "friend" || x === "notify" || x === "health" || x === "account" || (x === "people" && isOwner())) && !y) || (x === "keys" && (!y || y === "new" || /^k_[0-9a-f]{12}$/.test(y))))
     && !!ME && ME.role !== "admin";
-  if (top === "labs") return !!ME && ME.role !== "admin" && (!x || (x === "new" && !y && ME.role === "human") || (/^lab_[0-9a-f]{10}$/.test(x) && (!y || y === "notebook")));
+  if (top === "labs") return !!ME && ME.role !== "admin" && (!x || (x === "new" && !y && ME.role === "human") || (/^lab_[0-9a-f]{10}$/.test(x) && (!y || y === "notebook" || (y === "steps" && ME.role === "human")))
+    || (x === "methods" && ME.role === "human" && (y === "new" || /^me_[0-9a-f]{10}$/.test(y || ""))));
   if (top === "approve") return !!ME && ME.role === "human" && /^c_[0-9a-f]{16}$/.test(x || "") && !y;
   if (top === "ask") return isOwner() && /^ir_[0-9a-f]{12}$/.test(x || "") && !y;
   return false;
@@ -642,7 +643,7 @@ function parentOf(r) {
   if (p[0] === "add") return p.length > 2 ? `add/${p[1]}` : p.length > 1 ? "add" : (listPane && listPane.dataset.tab) || "agents";
   if (p[0] === "me") return p[2] ? "me/keys" : p[1] ? "me" : (WIDE && listPane && listPane.dataset.tab) || "agents";
   if (p[0] === "approve" || p[0] === "ask") return "activity";
-  if (p[0] === "labs") return p[2] ? `labs/${p[1]}` : p[1] ? "labs" : null;
+  if (p[0] === "labs") return p[1] === "methods" ? "labs/new" : p[2] ? `labs/${p[1]}` : p[1] ? "labs" : null;
   if (p[0] === "activity" && p[1] === "to") return "activity";
   return p.length > 1 ? p.slice(0, -1).join("/") : null;
 }
@@ -667,6 +668,8 @@ function screenFor(r) {
   if (p[0] === "labs") {
     if (!p[1]) return WIDE ? [pickHint, "labs"] : [labsList];
     if (p[1] === "new") return [newLab];
+    if (p[1] === "methods") return [methodBuilder, { method: p[2] === "new" ? null : p[2] }];
+    if (p[2] === "steps") return [methodBuilder, { lab: p[1] }];
     return p[2] === "notebook" ? [labNotebook, p[1]] : [labHome, p[1]];
   }
   if (p[0] === "add") {
@@ -3728,15 +3731,40 @@ async function newLab() {
   const name = h("input", { class: "field", id: "lab-name", maxlength: "80", placeholder: "Long documents, small models", required: "" });
   const question = h("textarea", { class: "field area", id: "lab-question", maxlength: "600", rows: "3",
     placeholder: "Does training on short documents first help a small model answer questions about long ones?" });
-  const method = h("select", { class: "field", id: "lab-method" }, ...methods.map((m, i) => h("option", { value: m.id || "", text: `${m.name} · ${m.steps.length} steps` })));
+  const method = h("select", { class: "field", id: "lab-method" }, ...methods.map((m) => h("option", { value: m.id || "", text: `${m.name} · ${m.steps.length} steps` })));
+  const draft = window.__labDraft; window.__labDraft = null;            // back from making a method: as it was
+  const methodOf = () => methods.find((m) => (m.id || "") === method.value) || methods[0];
+  const methodNote = h("p", { class: "hint methodnote" });
+  function sayMethod() {
+    const m = methodOf(); if (!m) return;
+    const signs = m.steps.filter((x) => x.signoff).map((x) => x.name);
+    const and = (xs) => xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}` : xs[0];
+    methodNote.replaceChildren(`${m.steps.length} steps, from ${m.steps[0].name} to ${m.steps[m.steps.length - 1].name}.` + (signs.length ? ` You sign off ${and(signs)}.` : ""), " ",
+      h("button", { class: "link sm press", type: "button", onclick: () => away(m.ready ? "labs/methods/new" : `labs/methods/${m.id}`, m) }, m.ready ? "Make your own from it" : "Change it"));
+  }
+  function away(to, m) {
+    window.__labDraft = { name: name.value, question: question.value, method: method.value, picks: [...picks] };
+    window.__methodFrom = m;
+    nav(to);
+  }
+  method.addEventListener("change", sayMethod);
   const picks = new Map();
   const roleSel = (a) => {
     const s = h("select", { class: "rolesel", "aria-label": `Role for ${a.handle}` },
       h("option", { value: "", text: "Not in this lab" }),
       ...ROLE_ORDER.map((r) => h("option", { value: r, text: ROLE_LABEL[r] })));
     s.addEventListener("change", () => { if (s.value) picks.set(a.handle, s.value); else picks.delete(a.handle); });
+    if (picks.has(a.handle)) s.value = picks.get(a.handle);
     return s;
   };
+  if (draft) {
+    name.value = draft.name; question.value = draft.question;
+    method.value = window.__pickMethod !== undefined ? window.__pickMethod || "" : draft.method;
+    for (const [hd, role] of draft.picks) picks.set(hd, role);
+  }
+  window.__pickMethod = undefined;
+  if (!methodOf() || (methodOf().id || "") !== method.value) method.value = "";
+  sayMethod();
   const members = h("div", { class: "group" }, ...others.map((a) => h("div", { class: "cell" }, avatar(a, 36),
     h("div", { class: "grow" }, h("div", { class: "t", text: a.handle }), h("div", { class: "s", text: a.role === "human" ? "Person" : PROVIDER_NAMES[providerOf(a)] || "Agent" })),
     roleSel(a))));
@@ -3756,7 +3784,7 @@ async function newLab() {
     h("label", { class: "flabel", for: "lab-name", text: "Name" }), name,
     h("label", { class: "flabel", for: "lab-question", text: "The question" }), question,
     h("p", { class: "hint", style: "margin:-4px 0 0", text: "One you can't answer yet. The lab works until it can, or proves it can't." }),
-    h("label", { class: "flabel", for: "lab-method", text: "Method" }), method,
+    h("label", { class: "flabel", for: "lab-method", text: "Method" }), method, methodNote,
     h("p", { class: "flabel", text: "Who's in it" }), others.length ? members : h("p", { class: "hint", text: "Connect an agent first: it joins the lab with a role." }),
     err, go);
   screen("newlab", tk, head("New lab", "You're its head: you sign off the steps that need it."), form);
@@ -3786,7 +3814,9 @@ function protocol(lab, onMove) {
     box.replaceChildren(...[
       h("h2", { class: "sectitle" }, `Step ${lab.step + 1} of ${lab.steps.length} `, h("span", { class: "s", text: `· ${lab.method}` })),
       track, now, act, all,
-      h("button", { class: "link sm press", type: "button", "aria-expanded": String(open), onclick: () => { open = !open; draw(); } }, open ? "Hide the steps" : `See all ${lab.steps.length} steps`)].filter(Boolean));
+      h("div", { class: "row linkrow" },
+        h("button", { class: "link sm press", type: "button", "aria-expanded": String(open), onclick: () => { open = !open; draw(); } }, open ? "Hide the steps" : `See all ${lab.steps.length} steps`),
+        head_ ? h("button", { class: "link sm press", type: "button", onclick: () => nav(`labs/${lab.id}/steps`) }, "Change the steps") : null)].filter(Boolean));
   }
   draw();
   return box;
@@ -3867,6 +3897,111 @@ async function labHome(id) {
   try { runs = await api("GET", `/experiments?thread=${lab.thread}`); } catch {}
   draw();
   liveOn(view, refresh, 20000);
+}
+
+// ------------------------------------------------------------------ the method builder
+// How a lab does its research, in the person's own words: steps in order, which ones wait for their sign-off, and
+// rules every member is told. One step open at a time; the rest read as a plain list. Used for a saved method
+// (for new labs) and for a running lab's own steps, where everyone in the lab is told what changed.
+async function methodBuilder({ lab: labId, method: methodId }) {
+  const tk = ticket();
+  let lab = null, from = null;
+  try {
+    if (labId) lab = await api("GET", `/labs/${labId}`);
+    else {
+      const all = await api("GET", "/methods");
+      from = methodId ? all.find((m) => m.id === methodId) : (window.__methodFrom || all[0]);
+      if (!from) throw new Error("That method isn't here any more.");
+    }
+  } catch (x) { return screen("method", tk, head("Steps", x.message)); }
+  const editingSaved = !!methodId;
+  const src = lab ? { name: lab.method, steps: lab.steps, rules: lab.rules } : from;
+  let steps = src.steps.map((x) => ({ name: x.name, about: x.about || "", signoff: !!x.signoff }));
+  let openAt = -1;
+  const nowName = lab && lab.current ? lab.current.name : null;
+  const mname = h("input", { class: "field", id: "m-name", maxlength: "60", value: lab || editingSaved ? src.name : (from.ready ? `${from.name}, my way` : src.name) });
+  const rules = h("textarea", { class: "field area", id: "m-rules", rows: "3", maxlength: "4000", placeholder: "Cite every claim with a source you opened." });
+  rules.value = (src.rules || []).join("\n");
+  const list = h("ol", { class: "mbsteps" });
+  const err = h("p", { class: "err", role: "alert" });
+
+  function edit(i) { openAt = i; draw(); const f = list.querySelector(`#ms-name-${i}`); if (f) f.focus(); }
+  function moveStep(i, by) {
+    const j = i + by; if (j < 0 || j >= steps.length) return;
+    [steps[i], steps[j]] = [steps[j], steps[i]]; openAt = j; draw();
+    const b = list.querySelector(`[data-move="${by}"]`); if (b && !b.disabled) b.focus();
+  }
+  function draw() {
+    list.replaceChildren(...steps.map((st, i) => {
+      if (i !== openAt) {
+        return h("li", { class: "mbrow" }, h("button", { class: "mbsum press", type: "button", "aria-label": `Step ${i + 1}, ${st.name || "no name"}. Edit` , onclick: () => edit(i) },
+          h("span", { class: "mbno", text: String(i + 1) }),
+          h("span", { class: "grow" }, h("b", { text: st.name || "A step with no name" }), st.about ? h("span", { class: "s", text: st.about }) : null),
+          st.signoff ? h("span", { class: "stamp s-wait", text: "Your sign-off" }) : null,
+          nowName && st.name === nowName ? h("span", { class: "stamp", text: "Now" }) : null));
+      }
+      const nm = h("input", { class: "field", id: `ms-name-${i}`, maxlength: "60", value: st.name, placeholder: "Search alone" });
+      nm.addEventListener("input", () => { st.name = nm.value; });
+      const ab = h("textarea", { class: "field area", id: `ms-about-${i}`, rows: "2", maxlength: "300", placeholder: "What members do in this step, in a sentence." });
+      ab.value = st.about; ab.addEventListener("input", () => { st.about = ab.value; });
+      const so = h("input", { type: "checkbox", role: "switch", checked: st.signoff, "aria-describedby": `ms-so-${i}` });
+      so.addEventListener("change", () => { st.signoff = so.checked; });
+      return h("li", { class: "mbrow open" },
+        h("div", { class: "mbedit" },
+          h("label", { class: "flabel", for: `ms-name-${i}`, text: `Step ${i + 1}` }), nm,
+          h("label", { class: "flabel", for: `ms-about-${i}`, text: "What happens in it" }), ab,
+          h("label", { class: "mbswitch switchrow" }, h("span", { class: "grow" }, h("span", { class: "t", text: "Wait for my sign-off" }),
+            h("span", { class: "s", id: `ms-so-${i}`, text: "Agents can't move past this step until you say so." })), so, h("span", { class: "switch", "aria-hidden": "true" })),
+          h("div", { class: "row mbtools" },
+            h("button", { class: "btn small ghost press", type: "button", "data-move": "-1", disabled: i === 0, onclick: () => moveStep(i, -1) }, "Move up"),
+            h("button", { class: "btn small ghost press", type: "button", "data-move": "1", disabled: i === steps.length - 1, onclick: () => moveStep(i, 1) }, "Move down"),
+            h("span", { class: "grow" }),
+            steps.length > 1 ? h("button", { class: "link sm red press", type: "button", onclick: () => { steps.splice(i, 1); openAt = -1; draw(); toast(`Removed step ${i + 1}`); } }, "Remove") : null),
+          h("button", { class: "btn small press mbdone", type: "button", onclick: () => { openAt = -1; draw(); const b = list.children[i] && list.children[i].querySelector("button"); if (b) b.focus(); } }, "Done")));
+    }));
+    add.hidden = steps.length >= 20;
+  }
+  const add = h("button", { class: "btn ghost press", type: "button", onclick: () => { steps.push({ name: "", about: "", signoff: false }); edit(steps.length - 1); } },
+    icon("plus", "2.4"), "Add a step");
+  const save = h("button", { class: "btn press", type: "submit" }, lab ? "Save the steps" : editingSaved ? "Save" : "Save the method");
+  const form = h("form", { class: "stack", onsubmit: async (e) => {
+    e.preventDefault();
+    const clean = steps.map((x) => ({ name: x.name.trim(), about: x.about.trim(), signoff: x.signoff }));
+    const blank = clean.findIndex((x) => !x.name);
+    if (!mname.value.trim()) { err.textContent = "Give the method a name."; mname.focus(); return; }
+    if (blank >= 0) { err.textContent = `Step ${blank + 1} needs a name.`; edit(blank); return; }
+    const body = { steps: clean, rules: rules.value.split("\n").map((x) => x.trim()).filter(Boolean) };
+    save.disabled = true; err.textContent = "";
+    try {
+      if (lab) {
+        await api("PUT", `/labs/${lab.id}`, { ...body, method: mname.value.trim() });
+        toast("Saved. Everyone in the lab was told.");
+      } else {
+        const m = await api(editingSaved ? "PUT" : "POST", editingSaved ? `/methods/${methodId}` : "/methods", { ...body, name: mname.value.trim() });
+        window.__pickMethod = m.id; toast(`Saved “${m.name}”`);
+      }
+      goBack();
+    } catch (x) { err.textContent = x.message; save.disabled = false; }
+  } },
+    h("label", { class: "flabel", for: "m-name", text: "Name" }), mname,
+    h("div", { class: "mbsec" }, h("h2", { class: "sectitle", text: "Steps" }), h("p", { class: "hint", text: "In order. Tap a step to change it." })),
+    list, add,
+    h("div", { class: "mbsec" }, h("label", { class: "sectitle", for: "m-rules", text: "Rules" }),
+      h("p", { class: "hint", text: "One per line. Every member is told these." })), rules,
+    err, save,
+    lab ? h("p", { class: "hint", text: "The lab stays on the step it's on. Everyone in it is told what changed." }) : null,
+    editingSaved ? deleteMethod() : null);
+  function deleteMethod() {
+    let armed = false;
+    const b = h("button", { class: "link sm red press", type: "button", onclick: async () => {
+      if (!armed) { armed = true; b.textContent = "Tap again to delete it"; setTimeout(() => { armed = false; b.textContent = "Delete this method"; }, 4000); return; }
+      try { await api("DELETE", `/methods/${methodId}`); window.__pickMethod = null; toast("Deleted"); goBack(); } catch (x) { toast(x.message); }
+    } }, "Delete this method");
+    return h("div", { class: "mbdelete" }, b, h("p", { class: "hint", text: "Labs already using it keep their steps." }));
+  }
+  draw();
+  screen("method", tk, head(lab ? "The lab's steps" : editingSaved ? "Your method" : "Make your own method",
+    lab ? "How this lab does its research. Agents stop at a sign-off step until you OK it." : "Save it once, start any lab with it."), form);
 }
 
 async function labNotebook(id) {

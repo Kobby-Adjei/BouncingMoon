@@ -54,6 +54,21 @@ DEFAULT_STEPS = [
     {"name": "Write-up", "about": "Write the findings, every claim tied to its source.", "signoff": True},
 ]
 STEPS_MAX = 20
+# Ready-made methods to start from; a person copies one and makes it their own.
+READY = [
+    {"id": None, "name": "Standard review", "steps": DEFAULT_STEPS, "rules": DEFAULT_RULES},
+    {"id": "ready_fast", "name": "Fast check", "rules": ["Cite every claim with a source you opened.", "Say how sure you are."],
+     "steps": [{"name": "Search", "about": "Find the best sources on the question.", "signoff": False},
+               {"name": "Cross-check", "about": "A second member checks each claim against its source.", "signoff": False},
+               {"name": "Answer", "about": "A short answer, every claim tied to its source.", "signoff": True}]},
+    {"id": "ready_replicate", "name": "Replicate a result", "rules": ["Change one thing at a time.", "Report the result even if it fails.",
+                                                                      "Run every setup with at least three seeds."],
+     "steps": [{"name": "Read the claim", "about": "Find exactly what was claimed, and under which setup.", "signoff": False},
+               {"name": "Plan the rerun", "about": "Code, data, seeds and what would count as a match.", "signoff": True},
+               {"name": "Rerun", "about": "Run it as close to the original as possible.", "signoff": True},
+               {"name": "Compare", "about": "Put our numbers next to theirs, with the spread across seeds.", "signoff": False},
+               {"name": "Write-up", "about": "Did it replicate? What differed, and why it might matter.", "signoff": True}]},
+]
 
 
 class LabError(Exception):
@@ -86,6 +101,7 @@ class MethodIn(BaseModel):
 
 class LabEdit(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    method: Optional[str] = Field(default=None, min_length=1, max_length=60)      # the name of the lab's method
     question: Optional[str] = Field(default=None, max_length=600)
     steps: Optional[list[StepIn]] = Field(default=None, min_length=1, max_length=STEPS_MAX)
     rules: Optional[list[str]] = Field(default=None, max_length=20)
@@ -173,6 +189,9 @@ class Labs:
     def method_of(self, c, me: str, mid: Optional[str]) -> tuple:
         if not mid:
             return "Standard review", DEFAULT_STEPS, DEFAULT_RULES
+        ready = next((m for m in READY if m["id"] == mid), None)
+        if ready:
+            return ready["name"], ready["steps"], ready["rules"]
         r = c.execute("SELECT * FROM methods WHERE id=? AND owner=?", (mid, me)).fetchone()
         if not r:
             raise LabError(f"No saved method {mid}.")
@@ -197,7 +216,13 @@ class Labs:
         with self.hub.store.ro() as c:
             saved = [{"id": r["id"], "name": r["name"], "steps": json.loads(r["steps"]), "rules": json.loads(r["rules"])}
                      for r in c.execute("SELECT * FROM methods WHERE owner=? ORDER BY updated DESC", (me,))]
-        return [{"id": None, "name": "Standard review", "steps": DEFAULT_STEPS, "rules": DEFAULT_RULES}] + saved
+        return [dict(m, ready=True) for m in READY] + saved
+
+    def delete_method(self, me: str, mid: str) -> dict:
+        with self.hub.store.tx() as c:
+            if not c.execute("DELETE FROM methods WHERE id=? AND owner=?", (mid, me)).rowcount:
+                raise LabError(f"No saved method {mid}.")
+        return {"deleted": mid}
 
     # ------------------------------------------------------------ making and changing a lab
     def create(self, me: dict, body: LabIn) -> dict:
@@ -240,14 +265,32 @@ class Labs:
                 sets.append("name=?"); args.append(body.name)
             if body.question is not None:
                 sets.append("question=?"); args.append(" ".join(body.question.split()))
+            note = None
+            if body.method is not None:
+                sets.append("method_name=?"); args.append(" ".join(body.method.split()))
             if body.steps is not None:
                 steps = [s.model_dump() for s in body.steps]
-                sets += ["steps=?", "step=?"]; args += [json.dumps(steps), min(r["step"], len(steps) - 1)]
+                old = json.loads(r["steps"])
+                if steps != old:
+                    # stay on the same step if it is still there (by name), else as near as the new list allows
+                    here = old[r["step"]]["name"] if 0 <= r["step"] < len(old) else None
+                    at = next((i for i, s in enumerate(steps) if s["name"] == here), min(r["step"], len(steps) - 1))
+                    sets += ["steps=?", "step=?"]; args += [json.dumps(steps), at]
+                    note = (f"{me['handle']} changed the lab's steps: "
+                            + "; ".join(f"{i + 1}. {s['name']}" + (" (needs sign-off)" if s["signoff"] else "") for i, s in enumerate(steps))
+                            + f". The lab is at step {at + 1}, {steps[at]['name']}.")
             for col in ("stance", "would_change"):
                 if getattr(body, col) is not None:
                     sets.append(f"{col}=?"); args.append(" ".join(getattr(body, col).split()))
             if body.rules is not None:
-                sets.append("rules=?"); args.append(json.dumps([" ".join(x.split())[:200] for x in body.rules if x.strip()]))
+                rules = [" ".join(x.split())[:200] for x in body.rules if x.strip()]
+                if rules != json.loads(r["rules"]):
+                    said = ("Rules now: " + " ".join(x if x.endswith((".", "!", "?")) else x + "." for x in rules)) if rules else "No rules now."
+                    note = f"{note} {said}" if note else f"{me['handle']} changed the lab's rules. {said}"
+                sets.append("rules=?"); args.append(json.dumps(rules))
+            if note:
+                who = [m["handle"] for m in c.execute("SELECT handle FROM lab_members WHERE lab=? AND handle!=?", (r["id"], me["handle"]))]
+                self.hub.post(c, self.hub.SYSTEM, note.strip(), reply_to=r["thread"], mentions=who)   # each member's agent hears it
             if sets:
                 c.execute(f"UPDATE labs SET {', '.join(sets)}, updated=? WHERE id=?", (*args, self.hub.now(), r["id"]))
                 self.hub.news_thread(c, r["thread"])
@@ -414,3 +457,7 @@ def mount(app, hub, labs: Labs) -> None:
     @app.put("/methods/{mid}")
     def edit_method(mid: str, body: MethodIn, me: dict = Depends(auth)):
         return guard(labs.save_method, who(me)["handle"], body, mid)
+
+    @app.delete("/methods/{mid}")
+    def delete_method(mid: str, me: dict = Depends(auth)):
+        return guard(labs.delete_method, who(me)["handle"], mid)

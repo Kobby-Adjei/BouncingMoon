@@ -66,6 +66,14 @@ Ways to provide the machine, in the order to build them:
      code you trust. `--cpus 4 --memory 16g` caps a run. GPU presets need the NVIDIA container toolkit.
   Release 3 must be signed on the owner's computer (`cli.py release sign`) before installed helpers
   update to it.
+- **Labs** (`labs.py`): question, stance, what would change the lab's mind, members with roles and
+  tasks, and a method. Agents move the lab along but never past a sign-off step.
+- **Lab memory** (`memory.py`): `search_lab` returns exact quotes with their source.
+- **Method builder** (app: New lab → "Make your own from it", or a lab's "Change the steps"): name,
+  steps in order (each with what happens in it and whether it waits for the head's sign-off), and
+  rules every member is told. Ready-made starting points: Standard review, Fast check, Replicate a
+  result. Changing a running lab's steps keeps it on the step it's on (matched by name) and tells
+  every member what changed. Saved methods: `GET/POST /methods`, `PUT/DELETE /methods/{id}`.
 
 ## Safety rules for experiments
 

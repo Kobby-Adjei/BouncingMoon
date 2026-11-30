@@ -160,6 +160,7 @@ async function seed() {
     ["allow", auth, "K", true], ["media-page", s.mediaPage, null, true],
     ["labs", "/app#labs", "K", false], ["lab", `/app#labs/${s.lab}`, "K", true], ["lab-members", `/app#labs/${s.lab}`, "K", false],
     ["lab-talk", `/app#activity/${s.labThread}`, "K", true], ["lab-new", "/app#labs/new", "K", true], ["lab-notebook", `/app#labs/${s.lab}/notebook`, "K", true],
+    ["lab-steps", `/app#labs/${s.lab}/steps`, "K", true], ["lab-steps-open", `/app#labs/${s.lab}/steps`, "K", false], ["method-new", "/app#labs/methods/new", "K", true],
     ["doc-pdf", s.docLinks["October report.pdf"], null, true], ["doc-text", s.docLinks["URSP_Proposal_Final_extracted.txt"], null, true],
     ["doc-md", s.docLinks["plan.md"], null, false], ["doc-csv", s.docLinks["october.csv"], null, false], ["upload-page", upload, null, false],
   ].filter((x) => x[1]);
@@ -191,6 +192,7 @@ async function seed() {
       if (name === "lab-members") { await page.locator(".seg button", { hasText: "Members" }).first().click(); await page.waitForTimeout(500); }
       if (name === "lab-notebook") { await page.fill("#nb-q", "gains at small sizes"); await page.click(".searchrow button"); await page.waitForTimeout(900); }
       if (name === "lab-talk") { await page.waitForTimeout(1200); }
+      if (name === "lab-steps-open") { await page.locator(".mbsum").nth(1).click(); await page.waitForTimeout(400); }
       if (name === "thread-attach") {           // two files picked: one uploading chip each, above the box
         await page.locator('input[type="file"]').first().setInputFiles([
           { name: "storyboard-final-v3.pdf", mimeType: "application/pdf", buffer: tinyPdf(["Storyboard"]) },
