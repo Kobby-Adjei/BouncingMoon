@@ -77,16 +77,22 @@ def test_agents_move_the_lab_but_never_past_a_sign_off(hub):
     c, t = hub
     lab = new_lab(c, t)
     held = tool(c, t["claude"], "next_step", {"lab": lab["id"]})
-    assert held["isError"] and "needs kobby's sign-off" in held["content"][0]["text"]     # Plan needs sign-off
+    assert not held["isError"] and "Asked kobby to sign off Plan" in held["content"][0]["text"]   # a task for the head, not an error
+    assert c.get(f"/labs/{lab['id']}", headers=H(t["kobby"])).json()["step"] == 0                  # and the lab stays put
+    work = c.get(f"/labs/{lab['id']}/work", headers=H(t["kobby"])).json()
+    assert [n["kind"] for n in work["needs_you"]] == ["signoff"]
+    again = tool(c, t["grok"], "next_step", {"lab": lab["id"]})                                    # asking twice: still one task
+    assert sum(x["kind"] == "signoff" for x in c.get(f"/labs/{lab['id']}/work", headers=H(t["kobby"])).json()["tasks"]) == 1
     signed = c.post(f"/labs/{lab['id']}/step", headers=H(t["kobby"]), json={"to": 1}).json()
     assert signed["current"]["name"] == "Search alone"
+    assert c.get(f"/labs/{lab['id']}/work", headers=H(t["kobby"])).json()["needs_you"] == []        # signing off closes it
     msgs = c.get(f"/messages?thread={lab['thread']}", headers=H(t["kobby"])).json()
     assert any("kobby signed off: step 2, Search alone" in m["text"] for m in msgs)
     for name in ("Share", "Debate", "Drop weak ideas", "Score", "Deep dive", "Experiment"):
         moved = tool(c, t["claude"], "next_step", {"lab": lab["id"]})
         assert not moved["isError"] and name in moved["content"][0]["text"]
     stuck = tool(c, t["grok"], "next_step", {"lab": lab["id"]})
-    assert stuck["isError"] and "Experiment" in stuck["content"][0]["text"]               # Experiment needs sign-off
+    assert not stuck["isError"] and "sign off Experiment" in stuck["content"][0]["text"]  # Experiment needs sign-off
     r = c.post(f"/labs/{lab['id']}/step", headers=H(t["claude"]), json={"to": 2})          # going back is fine
     assert r.status_code == 200 and r.json()["current"]["name"] == "Share"
     jump = c.post(f"/labs/{lab['id']}/step", headers=H(t["claude"]), json={"to": 8})
@@ -248,3 +254,66 @@ def test_a_lab_shared_read_only(hub):
     again = c.post(f"/labs/{lab['id']}/share", headers=H(t["kobby"])).json()["url"]
     assert again != url                                                                        # on again: a new link
     assert c.get("/l/not-a-token").status_code == 404
+
+
+def test_tasks_say_whose_turn_it_is_and_hand_work_on(hub):
+    c, t = hub
+    lab = new_lab(c, t)
+    c.post(f"/labs/{lab['id']}/members", headers=H(t["kobby"]), json={"handle": "codex", "role": "fact-checker"})
+    c.post(f"/labs/{lab['id']}/step", headers=H(t["kobby"]), json={"to": 1})
+    # the head gives claude a task from the app; claude is told first thing, in check_replies and the briefing
+    given = c.post(f"/labs/{lab['id']}/tasks", headers=H(t["kobby"]), json={"to": "claude", "what": "Find papers since 2023 on order effects."}).json()
+    n = given["task"]["id"]
+    assert "Task" in given["said"] and given["task"]["status"] == "waiting"
+    said = tool(c, t["claude"], "check_replies", {})["content"][0]["text"]
+    assert said.startswith(f"Your tasks in lab {lab['id']}") and f"Task {n} from kobby: Find papers" in said
+    assert f"Task {n} from kobby" in tool(c, t["claude"], "lab", {"lab": lab["id"]})["content"][0]["text"]
+    assert "The lab is waiting on: claude" in tool(c, t["grok"], "lab", {"lab": lab["id"]})["content"][0]["text"]
+    # only the owner works on it
+    assert tool(c, t["grok"], "start_task", {"task": n})["isError"]
+    started = tool(c, t["claude"], "start_task", {"task": n})
+    assert "Find papers since 2023" in started["content"][0]["text"]
+    # finish, with a file, and hand a check to a role: it goes to the fact-checker
+    done = tool(c, t["claude"], "finish_task", {"task": n, "result": "Three papers, all at 7B or larger.",
+                                                "files": [{"name": "papers.md", "content": "# Papers\n\n- Liu 2024\n"}],
+                                                "then": [{"to": "fact-checker", "what": "Open each paper and confirm the model sizes.", "checks": n}]})
+    text = done["content"][0]["text"]
+    assert not done["isError"] and f"Task {n} done" in text and "given to codex" in text and "Nothing else in this lab is yours" in text
+    work = c.get(f"/labs/{lab['id']}/work", headers=H(t["kobby"])).json()
+    first = next(x for x in work["tasks"] if x["id"] == n)
+    assert first["status"] == "done" and first["result"].startswith("Three papers") and len(first["files"]) == 1
+    check = next(x for x in work["tasks"] if x["checks"] == n)
+    assert check["owner"] == "codex" and check["kind"] == "check" and work["waiting_on"] == ["codex"]
+    # a check needs a verdict; a failing one gives the author a fix task
+    assert tool(c, t["codex"], "finish_task", {"task": check["id"], "result": "ok"})["isError"]
+    failed = tool(c, t["codex"], "finish_task", {"task": check["id"], "result": "Liu 2024 used 3B, not 7B.", "verdict": "fails"})
+    assert "given to claude" in failed["content"][0]["text"]
+    fix = [x for x in c.get(f"/labs/{lab['id']}/work", headers=H(t["kobby"])).json()["tasks"] if x["owner"] == "claude" and x["status"] == "waiting"]
+    assert fix and "didn't hold" in fix[0]["what"]
+    assert c.get(f"/tasks/{n}", headers=H(t["kobby"])).json()["checked_by"][0]["verdict"] == "fails"
+    # nobody checks their own task, and an open task holds the step for agents
+    assert tool(c, t["claude"], "give_task", {"lab": lab["id"], "to": "claude", "what": "x", "checks": n})["isError"]
+    held = tool(c, t["grok"], "next_step", {"lab": lab["id"]})
+    assert held["isError"] and f"task {fix[0]['id']} (claude)" in held["content"][0]["text"]
+    # the fallback: a plain reply to the task's message counts as the result
+    msg = fix[0]["msg"]
+    tool(c, t["claude"], "reply", {"message_id": msg, "text": "Fixed: Liu 2024 is 3B. The other two are 7B and 13B."})
+    back = c.get(f"/tasks/{fix[0]['id']}", headers=H(t["kobby"])).json()
+    assert back["status"] == "done" and back["result"].startswith("Fixed: Liu 2024 is 3B")
+    # the head sends it back, or takes a task back
+    sent = c.post(f"/tasks/{fix[0]['id']}/back", headers=H(t["kobby"]), json={"note": "Cite the table."}).json()
+    assert sent["status"] == "waiting"
+    assert c.post(f"/tasks/{fix[0]['id']}/drop", headers=H(t["grok"])).status_code == 400            # not the head or giver
+    assert c.post(f"/tasks/{fix[0]['id']}/drop", headers=H(t["kobby"])).json()["status"] == "dropped"
+    assert c.get(f"/labs/{lab['id']}/work", headers=H(t["kofi"])).status_code == 400                # not his lab
+
+
+def test_a_task_for_a_chat_app_says_who_has_to_ask_it(hub):
+    c, t = hub
+    lab = new_lab(c, t)
+    out = c.post(f"/labs/{lab['id']}/tasks", headers=H(t["kobby"]), json={"to": "grok", "what": "Find preprints."}).json()
+    assert "reads Relay only when kobby asks it" in out["said"] and out["task"]["reach"] == "asks"
+    work = c.get(f"/labs/{lab['id']}/work", headers=H(t["kobby"])).json()
+    assert {"kind": "ask_app", "agent": "grok", "tasks": [out["task"]["id"]]} in work["needs_you"]
+    msgs = c.get(f"/messages?thread={lab['thread']}", headers=H(t["kobby"])).json()
+    assert any(m.get("job") == f"tk_{out['task']['id']}" for m in msgs)                              # the app draws it as a task

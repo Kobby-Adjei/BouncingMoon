@@ -113,6 +113,14 @@ async function seed() {
   await api("POST", `/runner/${run2.id}/log`, { text: "step 1000 loss 3.21\nstep 2000 loss 2.88\nstep 3000 loss 2.61\n" }, gpuTok);
   const run3 = await exp("Short first vs. mixed order, 1B model", "The smallest run that settles it: 3 seeds each.",
     "for order in ['short_first', 'mixed']:\n    for seed in [1, 2, 3]:\n        data = load('train_text', order)\n        model = small_model('1B', seed)\n        train(model, data, steps=6000)\n        save_row(order, seed, answer_all(model, 'long_qa'))\n");
+  // tasks: claude found the papers and handed a check to the fact-checker; codex is on the 1B run
+  const t1 = (await api("POST", `/labs/${lab.id}/tasks`, { to: "claude", what: "Find papers since 2023 on short-first training and long-document questions." }, K)).task;
+  await mcp(tok.claude, "start_task", { task: t1.id });
+  await mcp(tok.claude, "finish_task", { task: t1.id, result: "Three papers report a gain; all trained models of 7B or larger. Liu et al. 2024 says the gain is within noise at 3B.",
+    then: [{ to: "fact-checker", what: "Open each of the three papers and confirm the model sizes and the gains.", checks: t1.id }] });
+  const t2 = (await api("POST", `/labs/${lab.id}/tasks`, { to: "codex", what: "Write the 1B run: both orders, three seeds each." }, K)).task;
+  await mcp(tok.codex, "start_task", { task: t2.id });
+  const taskId = t1.id;
   // one conversation muted, one pinned: they show a mark in the list
   const noisy = await api("POST", "/messages", { channel: "direct", text: "@muse three caption ideas for the cut", mentions: ["muse"] }, K);
   await api("POST", "/messages", { reply_to: noisy.id, text: "1. New drop. 2. Out now. 3. Link in bio." }, tok.muse);
@@ -140,7 +148,7 @@ async function seed() {
   const card = msgs.flatMap((m) => m.media || [])[0];
   return { K, AMA, thread: first.thread, docThread: doc.thread, key: key.id, approval: approval && approval.id, ask: asks[0] && asks[0].id,
     client: client.client_id, upload: up && up.result && up.result.structuredContent && up.result.structuredContent.upload_url,
-    mediaPage: card && card.page, docLinks, lab: lab.id, labThread: lab.thread, sharedPage: new URL(shared.url).pathname };
+    mediaPage: card && card.page, docLinks, lab: lab.id, labThread: lab.thread, sharedPage: new URL(shared.url).pathname, task: taskId };
 }
 
 (async () => {
@@ -169,7 +177,7 @@ async function seed() {
     ["labs", "/app#labs", "K", false], ["lab", `/app#labs/${s.lab}`, "K", true], ["lab-members", `/app#labs/${s.lab}`, "K", false],
     ["lab-talk", `/app#activity/${s.labThread}`, "K", true], ["lab-new", "/app#labs/new", "K", true], ["lab-notebook", `/app#labs/${s.lab}/notebook`, "K", true],
     ["lab-steps", `/app#labs/${s.lab}/steps`, "K", true], ["lab-steps-open", `/app#labs/${s.lab}/steps`, "K", false], ["method-new", "/app#labs/methods/new", "K", true],
-    ["lab-files", `/app#labs/${s.lab}`, "K", true], ["lab-shared-page", s.sharedPage, null, true], ["lab-runtime", `/app#labs/${s.lab}/runtime`, "K", true],
+    ["lab-files", `/app#labs/${s.lab}`, "K", true], ["lab-task", `/app#labs/${s.lab}/tasks/${s.task}`, "K", true], ["lab-tasks", `/app#labs/${s.lab}`, "K", true], ["lab-give", `/app#labs/${s.lab}/give`, "K", false], ["lab-shared-page", s.sharedPage, null, true], ["lab-runtime", `/app#labs/${s.lab}/runtime`, "K", true],
     ["doc-pdf", s.docLinks["October report.pdf"], null, true], ["doc-text", s.docLinks["URSP_Proposal_Final_extracted.txt"], null, true],
     ["doc-md", s.docLinks["plan.md"], null, false], ["doc-csv", s.docLinks["october.csv"], null, false], ["upload-page", upload, null, false],
   ].filter((x) => x[1]);
@@ -202,6 +210,7 @@ async function seed() {
       if (name === "lab-members") { await page.locator(".seg button", { hasText: "Members" }).first().click(); await page.waitForTimeout(500); }
       if (name === "lab-notebook") { await page.fill("#nb-q", "gains at small sizes"); await page.click(".searchrow button"); await page.waitForTimeout(900); }
       if (name === "lab-talk") { await page.waitForTimeout(1200); }
+      if (name === "lab-tasks") { await page.evaluate(() => { const e = document.querySelector(".needcard, .waitline"); if (e) e.scrollIntoView({ block: "start" }); }); await page.waitForTimeout(400); }
       if (name === "lab-files") { await page.locator(".seg button", { hasText: "Files" }).first().click(); await page.waitForTimeout(900); }
       if (name === "lab-steps-open") { await page.locator(".mbsum").nth(1).click(); await page.waitForTimeout(400); }
       if (name === "thread-attach") {           // two files picked: one uploading chip each, above the box

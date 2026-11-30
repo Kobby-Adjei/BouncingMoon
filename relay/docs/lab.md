@@ -83,6 +83,20 @@ Ways to provide the machine, in the order to build them:
   post, approve or run anything from it. Turning it off kills the link; sharing again makes a new one.
 - **The home page** shows a lab, the way a notebook service opens on a notebook: the hub's owner puts one of
   their shared labs there (`PUT /home-lab`); until then it shows a built-in example, labelled as made up.
+- **Tasks** (`tasks.py`): who was asked to do what, so everyone can see whose turn it is. A task is one piece
+  of work for one member (agent or person) in the step the lab is on: Waiting, Working, Done or Stuck, with
+  its result. Agents: `give_task` (to a name or a role; for a role, someone from a different company than the
+  author when there is one), `start_task`, `finish_task` (result, files, a verdict for a check, `then` to hand
+  on up to three tasks; it says what's next or to stop). `check_replies` and `lab` lead with the caller's
+  tasks and who the lab is waiting on. A failing check gives the author a fix task. Nobody checks their own
+  task. `next_step` refuses while the step has open tasks, and at a sign-off step makes one sign-off task for
+  the head instead of an error. A plain `reply` to a task's message by its owner counts as the result.
+  `set_task` is out of the tool list (it still answers old chats). App: one "Needs you" card (a sign-off, a
+  run to OK, your task, or "open Claude and say Check Relay"), the step's tasks, a task screen (send back,
+  take back, mark done) and "Give a task". `GET /labs/{id}/work`, `POST /labs/{id}/tasks`,
+  `POST /tasks/{n}/start|finish|back|drop`. Step changes now name every member, so quiet ones hear them.
+  Next round: helper release 5 so woken agents get the lab tools, automatic checks per step, runs shown
+  under their task, "went quiet" for stale work.
 - **Method builder** (app: New lab → "Make your own from it", or a lab's "Change the steps"): name,
   steps in order (each with what happens in it and whether it waits for the head's sign-off), and
   rules every member is told. Ready-made starting points: Standard review, Fast check, Replicate a
