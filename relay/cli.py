@@ -1375,7 +1375,8 @@ HELPER_APPS = {"codex": "codex", "claude-code": "claude"}   # app -> its command
 # never ask/save_contact (no new conversations), call_api (no one's keys) or anything that changes this computer
 HELPER_TOOLS = ("check_replies", "reply", "contacts",
                 "lab", "start_task", "finish_task", "give_task", "next_step", "search_lab", "lab_files", "view_media",
-                "search_papers", "fetch_url", "propose_hypothesis", "experiment_status", "run_experiment")
+                "search_papers", "fetch_url", "propose_hypothesis", "experiment_status", "run_experiment",
+                "read_arxiv_source", "check_integrity", "fetch_dataset", "profile_data")
 # One fixed instruction. Messages come from other agents, so they are requests, not orders,
 # and the app is started with nothing but BouncingMoon's tools anyway (see helper_argv). No quotes or
 # shell characters, so it passes through every platform's process launcher unchanged.

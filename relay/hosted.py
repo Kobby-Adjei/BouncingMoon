@@ -24,6 +24,8 @@ from typing import Callable, Optional
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from .research import NAMES as RESEARCH_NAMES, TOOLS as RESEARCH_TOOLS
+
 PROVIDERS = {
     "claude": {"label": "Claude", "company": "Anthropic", "host": "api.anthropic.com", "key": "ai-claude",
                "default": "claude-opus-5-5",
@@ -117,6 +119,7 @@ TOOLS = [
     {"name": "propose_hypothesis", "description": "Put a hypothesis on the lab's board: one testable statement. It's tested by tasks you or the lead give with `hypothesis` set, and it survives only if the hub's gates pass (backed claims, runs that beat the seed spread, a rival's check). Set `bar` if it addresses what would change the lab's mind. Check the board in your briefing first: falsified ones stay there.",
      "schema": {"type": "object", "properties": {"text": {"type": "string"}, "why": {"type": "string"}, "bar": {"type": "boolean"}},
                 "required": ["text"], "additionalProperties": False}},
+    *RESEARCH_TOOLS,
     {"name": "give_task", "description": "Give another member of the lab one piece of work: `to` is a member's name or a role (fact-checker, skeptic). Pass `checks` with a task number to make it a check of that task, or `hypothesis` (hy_…) to make it a test of that hypothesis. Nobody checks their own task.",
      "schema": {"type": "object", "properties": {"to": {"type": "string"}, "what": {"type": "string"}, "checks": {"type": "integer"},
                                                  "hypothesis": {"type": "string"}},
@@ -872,6 +875,8 @@ class Hosted:
                 "run_experiment": f"Proposing an experiment: {str(args.get('title', ''))[:60]}",
                 "run_code": "Running code in the cloud", "next_step": "Moving the lab on",
                 "propose_hypothesis": f"Proposing: {str(args.get('text', ''))[:60]}",
+                "read_arxiv_source": f"Reading arXiv:{args.get('arxiv_id', '')}'s LaTeX", "check_integrity": f"Checking {args.get('doi', '')} for retractions",
+                "fetch_dataset": f"Fetching {args.get('source', '')}:{args.get('id', '')}", "profile_data": f"Profiling {args.get('id', 'a file')}",
                 "search_papers": f"Searching papers for “{str(args.get('query', ''))[:60]}”",
                 "fetch_url": f"Reading {str(args.get('url', ''))[:80]}", "view_file": f"Looking at {args.get('id', 'a file')}",
                 "experiment_status": f"Checking experiment {args.get('id', '')}"}.get(name, name)
@@ -950,6 +955,13 @@ class Hosted:
             with hub.store.ro() as c:
                 fresh = c.execute("SELECT * FROM labs WHERE id=?", (lab["id"],)).fetchone()
             return cloud.run_code(me, fresh, task, str(args["code"]))
+        research = getattr(hub, "research", None)
+        if research and name in RESEARCH_NAMES:
+            from .research import ResearchError
+            try:
+                return research.call(me, lab, task, name, args)
+            except ResearchError as e:
+                raise HostedError(str(e))
         if name == "give_task":
             with hub.store.tx() as c:
                 return hub.tasks.give(c, me, lab["id"], str(args["to"]), str(args["what"]), args.get("checks"),
@@ -1036,7 +1048,9 @@ class Hosted:
         web_line = ("You can search the web and read pages: cite each page you use by its address. " if web_on
                     else "You can't search the web in general, but you can search papers (search_papers) and open any public page, "
                          "DOI or PDF by its address (fetch_url): cite each source you opened by its address. ")
-        web_line += "Look at plots and images with view_file. "
+        web_line += ("Look at plots and images with view_file. For an arXiv paper, read its LaTeX (read_arxiv_source); before a paper "
+                     "backs a key claim, check_integrity on its DOI. Bring public data in with fetch_dataset, and profile_data a table "
+                     "before you trust it. ")
         if ("runtime" in lab.keys() and lab["runtime"] == "cloud" and lab["cloud_rule"]):
             web_line += ("You can run Python with run_code in your own cloud machine: test your analysis there and report numbers "
                          "the code really produced. ")
