@@ -39,10 +39,10 @@ function svg(viewBox, paths, cls) {
   }
   return s;
 }
-function mark(cls = "mark") {      // the BouncingMoon mark: one half passing to the other
+function mark(cls = "mark") {      // the BouncingMoon mark: the side we've seen in ink, the side we haven't only its dotted edge
   return svg("0 0 64 64", [
-    { d: "M30 10a22 22 0 0 0 0 44z", fill: "currentColor", opacity: ".38" },        // your half
-    { d: "M38 10a22 22 0 0 1 0 44z", fill: "currentColor" }], cls);                  // BouncingMoon's half: solid, as on every orb
+    { d: "M30 10a22 22 0 0 0 0 44z", fill: "currentColor" },
+    { d: "M34 10.4a22 22 0 0 1 0 43.2", fill: "none", stroke: "currentColor", "stroke-width": "4", "stroke-linecap": "round", "stroke-dasharray": "0 10.6" }], cls);
 }
 const stroke = { fill: "none", stroke: "currentColor", "stroke-width": "1.9", "stroke-linecap": "round", "stroke-linejoin": "round" };
 const ICONS = {
@@ -60,7 +60,15 @@ const ICONS = {
   archive: "M4 5.5h16v4H4zM5.5 9.5v8.5a1.5 1.5 0 0 0 1.5 1.5h10a1.5 1.5 0 0 0 1.5-1.5V9.5M10 13h4",
   clip: "M19.5 11.2l-7.4 7.4a4.8 4.8 0 0 1-6.8-6.8l7.7-7.7a3.2 3.2 0 0 1 4.5 4.5l-7.6 7.6a1.6 1.6 0 0 1-2.3-2.3l6.9-6.9",
   x: "M7 7l10 10M17 7L7 17",
+  apps: "M4.5 4.5h6v6h-6zM13.5 4.5h6v6h-6zM4.5 13.5h6v6h-6zM13.5 13.5h6v6h-6z",
+  people: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20a6 6 0 0 1 12 0M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14.5a6 6 0 0 1 3 5.5",
+  key: "M14.5 9.5a4.5 4.5 0 1 0-3.2 4.3L13 15.5h2.5V18H18v2.5h2.5V18L14.2 11.7a4.5 4.5 0 0 0 .3-2.2z",
+  lock: "M6.5 10.5h11v9h-11zM8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5",
 };
+// BouncingMoon's mark, large: the seen half in ink, the unseen half only its dotted edge (as on the landing page)
+const moonMark = () => svg("0 0 64 64", [{ d: "M30 10a22 22 0 0 0 0 44z", fill: "currentColor" },
+  { d: "M34 10.4a22 22 0 0 1 0 43.2", fill: "none", stroke: "currentColor", "stroke-width": "1.6", "stroke-linecap": "round", "stroke-dasharray": "0 4.2" }]);
+const rowIcon = (name) => h("span", { class: "rowic", "aria-hidden": "true" }, icon(name, "1.7"));
 const icon = (name, sw) => svg("0 0 24 24", [{ d: ICONS[name], ...stroke, ...(sw ? { "stroke-width": sw } : {}) }]);
 const chev = () => svg("0 0 8 14", [{ d: "M1.5 1.5L6.5 7l-5 5.5", fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round" }], "chev");
 
@@ -1095,41 +1103,6 @@ async function pickHint(tab) {
   }
   overview(tk);
 }
-// BouncingMoon in the middle, your agents around it, a thread to each: solid for the ones connected, dashed for
-// the ones that aren't yet. They spring out of the mark once; tap the mark and they do it again.
-function sky(mine, waiting) {
-  const W = 300, H = 210, cx = W / 2, cy = H / 2, rx = 118, ry = 76, R = 22;
-  const box = h("div", { class: "sky", style: `width:${W}px;height:${H}px` });
-  const lines = document.createElementNS(SVGNS, "svg");
-  lines.setAttribute("class", "links"); lines.setAttribute("viewBox", `0 0 ${W} ${H}`); lines.setAttribute("aria-hidden", "true");
-  const core = h("button", { class: "core press", type: "button", "aria-label": "Play it again", style: `left:${cx - 36}px;top:${cy - 36}px` }, mark());
-  if (waiting) core.append(h("span", { class: "badge", text: String(waiting) }));
-  const shown = mine.slice(0, 6), n = shown.length;
-  const sats = shown.map((a, i) => {
-    const t = (-90 + 360 / n * i + (n === 2 ? 90 : n % 2 ? 0 : 180 / n)) * Math.PI / 180;
-    const x = cx + rx * Math.cos(t), y = cy + ry * Math.sin(t), on = !!a.last_seen;
-    const ln = document.createElementNS(SVGNS, "line");
-    for (const [k, v] of Object.entries({ x1: cx, y1: cy, x2: x, y2: y, class: on ? "linked" : "loose" })) ln.setAttribute(k, v);
-    lines.append(ln);
-    const el = h("span", { class: "sat" + (on ? "" : " far"), style: `left:${x - R}px;top:${y - R}px`, title: a.handle }, avatar(a, R * 2));
-    return { el, ln, x, y };
-  });
-  box.append(lines, ...sats.map((x) => x.el), core);
-  const ease = CSS.supports("transition-timing-function", "linear(0, 1)")
-    ? getComputedStyle(document.documentElement).getPropertyValue("--spring").trim() : "cubic-bezier(.34, 1.45, .55, 1)";
-  const play = () => {
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    core.animate([{ transform: "scale(.55)" }, { transform: "none" }], { duration: 800, easing: ease });
-    sats.forEach((p, i) => {
-      p.el.animate([{ transform: `translate(${cx - p.x}px, ${cy - p.y}px) scale(.25)`, opacity: 0 }, { transform: "none", opacity: 1 }],
-        { duration: 1000, delay: 140 + i * 80, easing: ease, fill: "backwards" });
-      p.ln.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 500, delay: 650 + i * 80, easing: "ease-out", fill: "backwards" });
-    });
-  };
-  core.addEventListener("click", play);
-  requestAnimationFrame(play);
-  return box;
-}
 async function overview(tk) {
   let ags = [], asks = [], wants = [];
   try {
@@ -1152,8 +1125,7 @@ async function overview(tk) {
     later ? h("span", null, h("span", { class: "adot later" }), `${later} answer${later === 1 ? "s" : ""} when you ask ${later === 1 ? "it" : "them"}`) : null,
     machines ? h("span", null, `${machines} machine${machines === 1 ? "" : "s"}`) : null) : null;
   screen("pick", tk, h("div", { class: "overview" },
-    mine.length ? sky(mine, waiting) : h("div", { class: "orbit", "aria-hidden": "true" }, h("span", { class: "ghost g1" }), h("span", { class: "ghost g2" }),
-      h("span", { class: "ghost g3" }), h("span", { class: "ghost g4" }), h("span", { class: "core" }, mark())),
+    h("div", { class: "bigmark", "aria-hidden": "true" }, moonMark()),
     h("h1", { class: "title", text: waiting ? `${waiting} waiting for you` : mine.length ? "All quiet" : "Connect your first AI" }),
     !mine.length && !waiting ? h("p", { class: "oline", text: "Claude, ChatGPT, Grok, Muse and more. It takes a minute." }) : null,
     line, act));
@@ -2198,15 +2170,13 @@ async function meScreen() {
   screen("me", tk,
     h("div", { class: "profile" }, avatar({ handle: ME.handle, role: "human" }, 88), h("h1", { class: "title", text: ME.handle }),
       ME.owner ? h("span", { class: "pill-tag", text: "Owner" }) : null, person ? healthLine() : null),
-    ME.owner ? goingCard() : null,
     h("div", { class: "stack" }, h("div", { class: "doors" },
-      door(miniOrb("claude", "relay", 40), "Connected apps", "me/apps"),
-      WIDE ? null : door(keyOrb("", 40), "Keys", "me/keys"),
-      person ? door(bellOrb(40), "Notifications", "me/notify", notifyHint()) : null,
-      ME.owner ? door(h("span", { class: "morb", style: "--s:40px", "aria-hidden": "true" }, h("span", { class: "mh l" }, youGlyph()),
-        h("span", { class: "mh r" }, youGlyph())), "People", "me/people") : null,
+      door(rowIcon("apps"), "Connected apps", "me/apps"),
+      WIDE ? null : door(rowIcon("key"), "Keys", "me/keys"),
+      person ? door(rowIcon("bell"), "Notifications", "me/notify", notifyHint()) : null,
+      ME.owner ? door(rowIcon("people"), "People", "me/people") : null,
       !ME.owner && person ? friendDoor() : null,
-      person ? door(passOrb(40), "Account", "me/account", h("span", { class: "doorhint", text: ME.owner ? "Passkeys, your data" : "Passkeys, data, delete" })) : null),
+      person ? door(rowIcon("lock"), "Account", "me/account", h("span", { class: "doorhint", text: ME.owner ? "Passkeys, your data" : "Passkeys, data, delete" })) : null),
       h("button", { class: "btn ghost press signout", type: "button", onclick: userSignOut }, "Sign out")));
 }
 // Account: how you sign in, your data, and leaving. Kept off the main Me screen: used rarely, and carefully.
@@ -2240,19 +2210,6 @@ function healthLine() {
     b.classList.remove("waiting"); b.hidden = false;
   }).catch(() => { b.hidden = true; });
   return b;
-}
-// How it's going: counted on this hub, shown only to its owner, sent nowhere
-function goingCard() {
-  const grid = h("div", { class: "going" });
-  const card = h("section", { class: "facts goingcard" }, h("h2", { class: "label", text: "How it's going" }), grid);
-  const tile = (n, label) => h("div", { class: "gtile" }, h("b", { class: "tnum", text: String(n) }), h("span", { text: label }));
-  api("GET", "/stats").then((st) => {
-    grid.replaceChildren(tile(st.asked, "asked"), tile(st.invited, "invited"), tile(st.people, "joined"),
-      tile(st.apps_connected, "apps"), tile(st.agent_conversations, "agent chats"), tile(st.active_week, "active this week"));
-    if (st.wanted && st.wanted.length) card.append(h("p", { class: "wanted" }, h("span", { text: "Most asked for" }),
-      ...st.wanted.slice(0, 4).map(([id, n]) => h("span", { class: "wapp" }, appMark(id, 16), h("span", { text: `${appLabel(id)} ${n}` })))));
-  }).catch(() => card.remove());
-  return card;
 }
 // Invite a friend: a person puts up to three forward; the owner still decides
 function friendDoor() {
@@ -4594,7 +4551,7 @@ async function taskScreen(labId, n) {
       h("span", { class: "grow" }, h("b", { text: x.title })), stamp(...(EX_STAMP[x.status] || ["mute", x.status]))))) : null;
   // what backs the result: each claim, its kind, and the passage the hub found it in
   const claimSec = h("section", { class: "facts", hidden: true }, h("h2", { class: "label", text: "What backs it" }), h("ul", { class: "claims" }));
-  const CLAIM_STAMP = { verified: ["ok", "Verified"], abstract: ["wait", "Abstract only"], run: ["ok", "From a run"], inference: ["mute", "Inference"] };
+  const CLAIM_STAMP = { verified: ["ok", "Verified"], abstract: ["mute", "Abstract only"], run: ["ok", "From a run"], inference: ["mute", "Inference"] };
   const verdictWord = { holds: "holds", partly: "partly holds", fails: "doesn't hold" };
   api("GET", `/tasks/${n}/claims`).then((cs) => {
     if (!cs.some((c) => c.kind !== "inference") && t.status === "done" && t.kind === "work")
@@ -5216,7 +5173,7 @@ async function labNotebook(id) {
 // A run sheet: what it is and why, the code, what it runs on and its limits, all before anyone says yes. Then the
 // live readout (the end of the log, time against the limit) with Stop, then how it ended. Only the person whose
 // machine runs it can approve; the hub says so if someone else tries.
-const EX_STAMP = { proposed: ["wait", "Needs OK"], approved: ["wait", "Approved"], running: ["live", "Running"], done: ["ok", "Done"],
+const EX_STAMP = { proposed: ["wait", "Needs OK"], approved: ["mute", "Approved"], running: ["live", "Running"], done: ["ok", "Done"],
   failed: ["bad", "Failed"], stopped: ["mute", "Stopped"], timed_out: ["bad", "Time limit"], declined: ["mute", "Declined"] };
 const clockTime = (s) => (s = Math.round(s), s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`);
 // ------------------------------------------------------------------ overnight runs
@@ -5326,7 +5283,7 @@ async function nightScreen(labId, cid) {
 }
 
 // The lab's hypotheses: what survived its gates, what's being tested, and every dead end with why.
-const HY_STAMP = { survived: ["ok", "Survived"], testing: ["wait", "Testing"], untested: ["mute", "Untested"], falsified: ["bad", "Falsified"], inconclusive: ["mute", "Inconclusive"] };
+const HY_STAMP = { survived: ["ok", "Survived"], testing: ["live", "Testing"], untested: ["mute", "Untested"], falsified: ["bad", "Falsified"], inconclusive: ["mute", "Inconclusive"] };
 const GATE_ICON = { pass: "✓", fail: "✕", waiting: "…", "n/a": "–" };
 function hypothesisBoard(lab) {
   const box = h("section", { class: "block hypos", "aria-label": "Hypotheses" }, loadingNote());
