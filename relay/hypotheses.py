@@ -350,6 +350,8 @@ class Hypotheses:
                 status, reason = "testing", None
         was = r["status"]
         c.execute("UPDATE hypotheses SET gates=?, status=?, reason=?, updated=? WHERE id=?", (json.dumps(g), status, reason, self.hub.now(), hid))
+        from . import record
+        record.event(c, hid, r["lab"], was, status, None, reason, self.hub.now())     # the gates moved it: kept, never overwritten
         if status != was and status in ("survived", "falsified"):
             lab = self.hub.labs.row(c, r["lab"])
             bar = status == "survived" and r["bar"]
@@ -381,6 +383,8 @@ class Hypotheses:
             elif body.status in ("survived", "falsified", "inconclusive"):
                 c.execute("UPDATE hypotheses SET status=?, reason=?, decided_by=?, updated=? WHERE id=?",
                           (body.status, " ".join(body.reason.split()) or f"{me['handle']} decided.", me["handle"], self.hub.now(), hid))
+                from . import record
+                record.event(c, hid, r["lab"], r["status"], body.status, me["handle"], body.reason, self.hub.now())
                 self.hub.post(c, me["handle"], f"Hypothesis {hid} marked {body.status} by the head" + (f": {body.reason}" if body.reason else "."),
                               reply_to=lab["thread"])
             else:

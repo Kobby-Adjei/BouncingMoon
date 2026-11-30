@@ -43,6 +43,13 @@ VERDICTS = ("holds", "partly", "fails")
 VERDICT_WORDS = {"holds": "holds", "partly": "partly holds", "fails": "doesn't hold"}
 
 
+class _Refused(Exception):
+    """A finish whose claims didn't hold up: rolled back, then recorded."""
+    def __init__(self, lab: str, problems: str, offered: int):
+        super().__init__(problems)
+        self.lab, self.problems, self.offered = lab, problems, offered
+
+
 class TaskError(Exception):
     pass
 
@@ -288,6 +295,15 @@ class Tasks:
         if len(then) > THEN_MAX:
             raise TaskError(f"Hand on at most {THEN_MAX} tasks at once.")
         result = (result or "").strip()
+        try:
+            return self._finish(me, n, result, media, verdict, stuck, then, claims, finding)
+        except _Refused as x:                         # the finish is undone; what the gate refused is kept (record.py)
+            from . import record
+            with self.hub.store.tx() as c:
+                record.refused(c, x.lab, n, me, x.offered, x.problems, self.hub.now())
+            raise TaskError(x.problems) from None
+
+    def _finish(self, me, n, result, media, verdict, stuck, then, claims, finding) -> dict:
         with self.hub.store.tx() as c:
             r = self._mine(c, me, n)
             if not result and not media:
@@ -304,7 +320,7 @@ class Tasks:
                 if finding not in ("supports", "refutes", "inconclusive"):
                     raise TaskError(f"This task tests {tests}: say what it found with finding supports, refutes or inconclusive.")
             prov = getattr(self.hub, "provenance", None)
-            backed = []
+            backed, refusal = [], None
             if prov and not stuck:                     # every claim checked against what was opened, before anything is saved
                 from .provenance import ClaimError
                 try:
@@ -312,7 +328,9 @@ class Tasks:
                     if r["kind"] == "check" and r["checks"]:
                         prov.check_verdict(c, n, r["checks"], me, verdict)
                 except ClaimError as e:
-                    raise TaskError(str(e)) from None
+                    refusal = (lab["id"], str(e), len(claims) if isinstance(claims, list) else 0)
+            if refusal:
+                raise _Refused(*refusal)
             now = self.hub.now()
             status = "stuck" if stuck else "done"
             c.execute("UPDATE lab_tasks SET status=?, verdict=?, result=?, summary=?, finished=?, touched=? WHERE id=?",

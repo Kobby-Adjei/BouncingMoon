@@ -3102,6 +3102,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         return FileResponse(path, media_type="application/pdf", filename=name if name.endswith(".pdf") else name + ".pdf",
                             content_disposition_type="inline")
 
+    from . import record as record_mod               # what the gates caught, counted (record.py)
+    record_mod.setup(store)
+    record_mod.mount(app, SimpleNamespace(auth=auth, store=store, labs=labs))
     from . import hypotheses as hypotheses_mod
     hypotheses = hypotheses_mod.Hypotheses(SimpleNamespace(store=store, now=_now, post=post, SYSTEM=SYSTEM, labs=labs, tasks=tasks,
                                                             provenance=provenance, person_of=person_of, news_thread=news_thread))
