@@ -23,6 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+import zlib
 from typing import Callable, Optional
 
 UA = "BouncingMoon/1.0 (research lab)"
@@ -63,18 +64,30 @@ def _peer_is_public(sock) -> None:
         raise FetchError("That address leads to a private network, so BouncingMoon won't open it.")
 
 
+def _connect_public(conn) -> None:
+    """Look the name up once, keep only public addresses, and connect to one of them: the socket never reaches a private
+    address, not even to find out whether a port is open."""
+    try:
+        infos = socket.getaddrinfo(conn.host, conn.port, type=socket.SOCK_STREAM)
+    except OSError as e:
+        raise FetchError(f"Couldn't find {conn.host}: {e}") from None
+    for fam, kind, proto, _, addr in infos:
+        if ipaddress.ip_address(addr[0].split("%")[0]).is_global:
+            conn.sock = socket.create_connection(addr[:2], conn.timeout)
+            _peer_is_public(conn.sock)
+            return
+    raise FetchError("That address leads to a private network, so BouncingMoon won't open it.")
+
+
 class _PublicHTTP(http.client.HTTPConnection):
     def connect(self):
-        super().connect()
-        _peer_is_public(self.sock)
+        _connect_public(self)
 
 
 class _PublicHTTPS(http.client.HTTPSConnection):
     def connect(self):
-        http.client.HTTPConnection.connect(self)      # the plain connection first: checked before the TLS handshake
-        _peer_is_public(self.sock)
-        host = self._tunnel_host or self.host
-        self.sock = self._context.wrap_socket(self.sock, server_hostname=host)
+        _connect_public(self)                         # the plain connection first: checked before the TLS handshake
+        self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host)
 
 
 class _PublicHandler(urllib.request.HTTPHandler):
@@ -88,7 +101,7 @@ class _PublicHTTPSHandler(urllib.request.HTTPSHandler):
 
 
 def get(url: str, allow_private: bool = False, resolve: Callable = socket.getaddrinfo, accept: str = "*/*",
-        timeout: float = 25) -> tuple:
+        timeout: float = 25, max_bytes: int = READ_MAX) -> tuple:
     """(final url, content type, bytes) of a public http(s) address, following up to HOPS redirects."""
     opener = urllib.request.build_opener(_Hop) if allow_private else urllib.request.build_opener(_Hop, _PublicHandler, _PublicHTTPSHandler)
     for _ in range(HOPS + 1):
@@ -100,7 +113,10 @@ def get(url: str, allow_private: bool = False, resolve: Callable = socket.getadd
         req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": accept})
         try:
             with opener.open(req, timeout=timeout) as r:
-                return r.geturl(), r.headers.get("Content-Type", ""), r.read(READ_MAX)
+                data = r.read(max_bytes + 1)
+                if len(data) > max_bytes:
+                    raise FetchError(f"It's over {max_bytes // 2 ** 20} MB, more than BouncingMoon fetches in one go.")
+                return r.geturl(), r.headers.get("Content-Type", ""), data
         except urllib.error.HTTPError as e:
             if e.code in (301, 302, 303, 307, 308) and e.headers.get("Location"):
                 url = urllib.parse.urljoin(url, e.headers["Location"])
@@ -236,6 +252,26 @@ def _semantic(query: str, year_from: Optional[int], n: int, fetch: Callable) -> 
     return out
 
 
+def _europepmc(query: str, year_from: Optional[int], n: int, fetch: Callable) -> list:
+    """Europe PMC: PubMed and the life-sciences literature, with abstracts and open-access full text links."""
+    q = query + (f" AND PUB_YEAR:[{int(year_from)} TO 3000]" if year_from else "")
+    _, _, data = fetch("https://www.ebi.ac.uk/europepmc/webservices/rest/search?" + urllib.parse.urlencode(
+        {"query": q, "format": "json", "resultType": "core", "pageSize": str(n)}), accept="application/json")
+    out = []
+    for p in (json.loads(data).get("resultList") or {}).get("result", []):
+        urls = [u.get("url") for u in ((p.get("fullTextUrlList") or {}).get("fullTextUrl") or []) if u.get("url")]
+        pdf = next((u.get("url") for u in ((p.get("fullTextUrlList") or {}).get("fullTextUrl") or []) if u.get("documentStyle") == "pdf"), None)
+        out.append({"title": (p.get("title") or "").rstrip("."), "year": int(p["pubYear"]) if str(p.get("pubYear", "")).isdigit() else None,
+                    "authors": [a.get("fullName") for a in ((p.get("authorList") or {}).get("author") or [])[:6] if a.get("fullName")],
+                    "venue": (p.get("journalInfo") or {}).get("journal", {}).get("title") or p.get("journalTitle"),
+                    "doi": p.get("doi"), "arxiv_id": None, "pmid": p.get("pmid"),
+                    "url": f"https://doi.org/{p['doi']}" if p.get("doi") else (urls[0] if urls else None), "pdf_url": pdf,
+                    "citation_count": p.get("citedByCount"),
+                    "is_retracted": "retracted publication" in [str(t).lower() for t in ((p.get("pubTypeList") or {}).get("pubType") or [])],
+                    "abstract": re.sub(r"<[^>]+>", "", p.get("abstractText") or "")[:1500] or None, "source": "Europe PMC"})
+    return out
+
+
 def _key(p: dict) -> str:
     if p.get("doi"):
         return "doi:" + p["doi"].lower()
@@ -250,7 +286,7 @@ def search_papers(query: str, year_from: Optional[int] = None, limit: int = 8, f
     fetch = fetch or (lambda u, accept="*/*": get(u, accept=accept))
     n = max(1, min(int(limit or 8), PAPERS_MAX))
     merged, notes = {}, []
-    for name, fn in (("OpenAlex", _openalex), ("arXiv", _arxiv), ("Semantic Scholar", _semantic)):
+    for name, fn in (("OpenAlex", _openalex), ("arXiv", _arxiv), ("Semantic Scholar", _semantic), ("Europe PMC", _europepmc)):
         try:
             found = fn(query, year_from, n, fetch)
         except Exception as e:                   # one source down never stops the others
@@ -269,6 +305,94 @@ def search_papers(query: str, year_from: Optional[int] = None, limit: int = 8, f
                 merged[k] = {**p, "sources": [p["source"]]}
     papers = sorted(merged.values(), key=lambda p: (-len(p["sources"]), -(p.get("citation_count") or 0)))[:n]
     return papers, notes
+
+
+# ---------------------------------------------------------------- a paper's LaTeX, and its retraction status
+TEX_MAX = 8 * 2 ** 20          # characters of LaTeX read from one paper's source, all files together
+TAR_MEMBERS = 2000             # entries looked at in one paper's source archive
+ARXIV_ID = re.compile(r"^(\d{4}\.\d{4,5}|[a-z\-]+(\.[A-Z]{2})?/\d{7})(v\d+)?$")
+
+
+def arxiv_source(arxiv_id: str, fetch: Optional[Callable] = None) -> tuple:
+    """(title, text) of an arXiv paper's LaTeX source: the main .tex with its \\input files inlined and comments
+    dropped. Lossless where a PDF isn't: equations, tables and numbers as the authors typed them."""
+    import gzip, io, tarfile
+    aid = arxiv_id.strip().removeprefix("arXiv:").removeprefix("arxiv:")
+    aid = re.sub(r"^https?://arxiv\.org/(abs|pdf|e-print)/", "", aid).removesuffix(".pdf")
+    if not ARXIV_ID.match(aid):
+        raise FetchError("Give an arXiv id, like 2401.00001 or 2401.00001v2.")
+    fetch = fetch or (lambda u, accept="*/*", max_bytes=READ_MAX: get(u, accept=accept, max_bytes=max_bytes))
+    _, ctype, data = fetch(f"https://arxiv.org/e-print/{aid}", accept="*/*", max_bytes=40 * 2 ** 20)
+    files, total, seen = {}, 0, 0
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tar:
+            for m in tar:                              # one member at a time: never the whole list of a huge archive
+                seen += 1
+                if seen > TAR_MEMBERS:
+                    break
+                if m.isfile() and m.name.endswith((".tex", ".bbl")) and m.size < 5 * 2 ** 20 and total + m.size <= TEX_MAX:
+                    files[m.name] = tar.extractfile(m).read(m.size).decode("utf-8", "replace")
+                    total += m.size
+    except (tarfile.TarError, EOFError, OSError, zlib.error):
+        raw = data
+        if data[:2] == b"\x1f\x8b":                  # one gzipped file: unpacked only up to the limit
+            d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            raw = d.decompress(data, TEX_MAX)
+        if raw[:5] == b"%PDF-":
+            raise FetchError("arXiv has only a PDF for this paper, no LaTeX source: read it with fetch_url.")
+        files["main.tex"] = raw[:TEX_MAX].decode("utf-8", "replace")
+    main = next((n for n, t in files.items() if "\\documentclass" in t), None) or next(iter(files), None)
+    if not main:
+        raise FetchError("No LaTeX in this paper's source.")
+    strip = lambda t: re.sub(r"(?<!\\)%.*", "", t)
+    budget = [TEX_MAX]                                 # what inlining may add in all: repeated \input can't multiply it
+    def inline(text: str, depth: int = 0) -> str:
+        def sub(m):
+            name = m.group(2).strip()
+            for cand in (name, name + ".tex"):
+                hit = next((n for n in files if n == cand or n.endswith("/" + cand)), None)
+                if hit and depth < 8 and budget[0] > len(files[hit]):
+                    budget[0] -= len(files[hit])
+                    return inline(strip(files[hit]), depth + 1)
+            return ""
+        return re.sub(r"\\(input|include)\{([^}]+)\}", sub, text)
+    text = inline(strip(files[main]))
+    title = re.search(r"\\title(?:\[[^\]]*\])?\{([^}]*)\}", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return (" ".join(title.group(1).split()) if title else aid), text[:2_000_000]
+
+
+def integrity(doi: str, fetch: Optional[Callable] = None) -> dict:
+    """Is the paper retracted, corrected, or under an expression of concern? From Crossref's update notices (which
+    include Retraction Watch's) and OpenAlex's retraction flag. Sources that don't answer are named, not guessed."""
+    doi = re.sub(r"^(https?://(dx\.)?doi\.org/|doi:)", "", doi.strip(), flags=re.I).lower()
+    if not re.match(r"^10\.\d{4,9}/\S+$", doi):
+        raise FetchError("Give a DOI, like 10.1000/xyz123.")
+    fetch = fetch or (lambda u, accept="*/*": get(u, accept=accept))
+    out = {"doi": doi, "retracted": False, "notices": [], "checked": [], "failed": []}
+    try:
+        _, _, data = fetch("https://api.crossref.org/works?" + urllib.parse.urlencode({"filter": f"updates:{doi}", "rows": "20"}),
+                           accept="application/json")
+        for item in (json.loads(data).get("message") or {}).get("items", []):
+            for u in item.get("update-to") or []:
+                if (u.get("DOI") or "").lower() == doi:
+                    kind = (u.get("type") or "update").lower()
+                    out["notices"].append({"type": kind, "notice": item.get("DOI"),
+                                           "date": "-".join(str(x) for x in ((u.get("updated") or {}).get("date-parts") or [[None]])[0] if x)})
+                    out["retracted"] |= "retract" in kind
+        out["checked"].append("Crossref")
+    except Exception as e:
+        out["failed"].append(f"Crossref ({str(e)[:60]})")
+    try:
+        _, _, data = fetch(f"https://api.openalex.org/works/doi:{urllib.parse.quote(doi)}", accept="application/json")
+        if json.loads(data).get("is_retracted"):
+            out["retracted"] = True
+            if not any(n["type"].startswith("retract") for n in out["notices"]):
+                out["notices"].append({"type": "retraction", "notice": None, "date": None})
+        out["checked"].append("OpenAlex")
+    except Exception as e:
+        out["failed"].append(f"OpenAlex ({str(e)[:60]})")
+    return out
 
 
 def papers_text(papers: list, notes: list) -> str:

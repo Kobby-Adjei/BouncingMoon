@@ -465,8 +465,26 @@ HINTS = {
     "stop_experiment": dict(readOnlyHint=False, destructiveHint=True,  idempotentHint=True,  openWorldHint=False),
     "search_papers":  dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=True),
     "propose_hypothesis": dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
+    "read_arxiv_source": dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=True),
+    "check_integrity":   dict(readOnlyHint=False, destructiveHint=False, idempotentHint=True,  openWorldHint=True),
+    "fetch_dataset":     dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True),
+    "profile_data":      dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "fetch_url":      dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=True),
 }
+def _research_tools() -> list:
+    """The research tools (research.py), as MCP tools: each needs the open task it's for, which says which lab."""
+    from .research import TOOLS as R
+    titles = {"read_arxiv_source": "Read an arXiv paper's LaTeX", "check_integrity": "Check a paper for retraction",
+              "fetch_dataset": "Bring a public dataset into the lab", "profile_data": "Check a data table before trusting it"}
+    out = []
+    for t in R:
+        props = {**t["schema"]["properties"], "task": {"type": "integer", "description": "The open task this is for (says which lab)"}}
+        out.append({"name": t["name"], "title": titles[t["name"]], "description": t["description"],
+                    "inputSchema": {**t["schema"], "properties": props, "required": t["schema"]["required"] + ["task"]}})
+    return out
+
+
+TOOLS += _research_tools()
 for _t in TOOLS:
     _t["annotations"] = {"title": _t["title"], **HINTS[_t["name"]]}
 
@@ -1138,8 +1156,9 @@ def mount(app, hub) -> None:
             raise ToolError("task: the task number.")
         with store.ro() as c:
             t = c.execute("SELECT id, lab, owner, status FROM lab_tasks WHERE id=?", (n,)).fetchone()
-        if not t or t["owner"] != me or t["status"] not in ("waiting", "working"):
-            raise ToolError(f"Task {n} isn't an open task of yours.")
+            member = t and c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (t["lab"], me)).fetchone()
+        if not t or t["owner"] != me or t["status"] not in ("waiting", "working") or not member:
+            raise ToolError(f"Task {n} isn't an open task of yours in a lab you're in.")
         return t
 
     def tool_propose_hypothesis(me, args, session=None):
@@ -1151,6 +1170,22 @@ def mount(app, hub) -> None:
                 raise ToolError(str(e))
             raise
         return f"{x['id']} is on the board, untested. Test it with give_task (hypothesis={x['id']}).", x
+
+    def research_tool(name):
+        def run(me, args, session=None):
+            from .research import ResearchError
+            t = task_for_evidence(me, args)
+            if not t:
+                raise ToolError("task: the open task this is for.")
+            with store.ro() as c:
+                lab = hub.labs.row(c, t["lab"])
+            try:
+                text = hub.research.call(me, {"id": lab["id"], "thread": lab["thread"], "head": lab["head"]}, t["id"], name,
+                                         {k: v for k, v in args.items() if k != "task"})
+            except ResearchError as e:
+                raise ToolError(str(e))
+            return text, {"task": t["id"]}
+        return run
 
     def tool_search_papers(me, args, session=None):
         from . import literature
@@ -1299,7 +1334,8 @@ def mount(app, hub) -> None:
               "experiment_status": tool_experiment_status, "stop_experiment": tool_stop_experiment,
               "lab": tool_lab, "set_task": tool_set_task, "next_step": tool_next_step, "search_lab": tool_search_lab, "lab_files": tool_lab_files,
               "give_task": tool_give_task, "start_task": tool_start_task, "finish_task": tool_finish_task,
-              "search_papers": tool_search_papers, "fetch_url": tool_fetch_url, "propose_hypothesis": tool_propose_hypothesis}
+              "search_papers": tool_search_papers, "fetch_url": tool_fetch_url, "propose_hypothesis": tool_propose_hypothesis,
+              **{n: research_tool(n) for n in ("read_arxiv_source", "check_integrity", "fetch_dataset", "profile_data")}}
     handlers = {"contacts": tool_contacts, "save_contact": tool_save_contact, "saved_keys": tool_saved_keys, **routed}
     tool_list = [t for t in TOOLS if t["name"] != "set_task"]     # start_task replaced it; old chats can still call it
 

@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS claims(
   kind TEXT NOT NULL, evidence TEXT, quote TEXT, start INTEGER, end INTEGER, score REAL, status TEXT NOT NULL,
   created REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS claims_by_task ON claims(task);
+CREATE TABLE IF NOT EXISTS retracted_dois(lab TEXT NOT NULL, doi TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY(lab, doi));
 CREATE TABLE IF NOT EXISTS claim_checks(
   claim TEXT NOT NULL, task INTEGER NOT NULL, by TEXT NOT NULL, verdict TEXT NOT NULL, evidence TEXT, created REAL NOT NULL,
   PRIMARY KEY(claim, task));
@@ -134,6 +135,15 @@ def faithful(quote: str, passage: str) -> Optional[str]:
     return None
 
 
+def cites_doi(ev, doi: str) -> bool:
+    """This evidence is the paper with that DOI: its ref, its address, or the DOI printed near the top of its text, matched
+    as a whole DOI (10.1/paper isn't 10.1/paper2)."""
+    doi = re.escape(doi.lower())
+    whole = re.compile(rf"(?<![\w./-]){doi}(?![\w/-])|(?<=doi\.org/){doi}(?![\w/-])|(?<=doi:){doi}(?![\w/-])")
+    ref, url = (ev["ref"] or "").lower(), (ev["url"] or "").lower()
+    return ref == f"doi:{doi.replace(chr(92), '')}" or bool(whole.search(url)) or bool(whole.search((ev["text"] or "")[:5000].lower()))
+
+
 # ---------------------------------------------------------------- the hub's record
 class Provenance:
     def __init__(self, hub):
@@ -161,6 +171,23 @@ class Provenance:
                   (eid, lab, task, by, kind, ref, (title or "")[:300], (url or "")[:2000], text, sha, 1 if abstract_only else 0,
                    self.hub.now(), 1 if retracted else 0))
         return eid
+
+    # ------------------------------------------------------------ retractions, for the whole lab
+    def retract(self, c, lab: str, doi: str) -> int:
+        """A paper the lab learned is retracted: remembered, and every piece of the lab's evidence from it is marked."""
+        doi = doi.lower()
+        c.execute("INSERT OR IGNORE INTO retracted_dois(lab,doi,created) VALUES (?,?,?)", (lab, doi, self.hub.now()))
+        n = 0
+        for ev in c.execute("SELECT id, ref, url, text FROM evidence WHERE lab=? AND retracted=0", (lab,)).fetchall():
+            if cites_doi(ev, doi):
+                c.execute("UPDATE evidence SET retracted=1 WHERE id=?", (ev["id"],))
+                n += 1
+        return n
+
+    def is_retracted(self, c, lab: str, ev) -> bool:
+        if ev["retracted"]:
+            return True
+        return any(cites_doi(ev, r["doi"]) for r in c.execute("SELECT doi FROM retracted_dois WHERE lab=?", (lab,)))
 
     def keep(self, lab: str, task: Optional[int], by: str, kind: str, ref: str, text: str, **kw) -> str:
         with self.hub.store.tx() as c:
@@ -211,7 +238,7 @@ class Provenance:
             if not quote:
                 problems.append(f"Claim {i}: quote the exact words from {ev_id} that back it.")
                 continue
-            if ev["retracted"] if "retracted" in ev.keys() else False:
+            if self.is_retracted(c, lab, ev):
                 problems.append(f"Claim {i}: {ev['title'] or ev_id} was retracted, so it can't back a claim. Find another source.")
                 continue
             score, s, e = match(quote, ev["text"])

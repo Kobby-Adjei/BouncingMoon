@@ -3110,6 +3110,11 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     hosted.hub.cloud = cloud
     cloud.hub.provenance = provenance            # a run's output is evidence a claim can cite
     cloud.hub.hypotheses = hypotheses            # and its METRIC lines are data the gates read
+    from . import research as research_mod
+    research = research_mod.Research(SimpleNamespace(store=store, now=_now, media=media_svc, post=post, provenance=provenance,
+                                                     save_bytes=save_bytes, allow_private=allow_private, files_ok=files_ok))
+    app.state.research = research
+    hosted.hub.research = research
     experiments.hub.on_cloud_run = cloud.run_experiment
     sandbox_mod.mount(app, SimpleNamespace(auth=auth, tasks=tasks), cloud)
     hosted_mod.mount(app, SimpleNamespace(auth=auth), hosted)
@@ -3130,7 +3135,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         mark_read=mark_read, msg_out=msg_out, with_context=with_context, now=_now, loads=_loads, handle_re=HANDLE_RE,
         session_state=session_state,
         vault=vault, experiments=experiments, labs=labs, memory=memory, tasks=tasks, provenance=provenance, hypotheses=hypotheses,
-        hosted=hosted))
+        hosted=hosted, research=research))
     from . import people
     sb_url = supabase_url or os.environ.get("SUPABASE_URL")
     sb_key = supabase_key or os.environ.get("SUPABASE_PUBLISHABLE_KEY")
