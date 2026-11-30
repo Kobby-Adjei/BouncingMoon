@@ -144,6 +144,9 @@ class Sharing:
                     code.setdefault(x["task"], []).append(x)
             prov = getattr(hub, "provenance", None)
             claims = {t["id"]: prov.of_task(c, t["id"]) for t in tasks} if prov and has("claims") else {}
+            hy = getattr(hub, "hypotheses", None)
+            board = [{k: v for k, v in hy.out(c, x).items() if k in ("id", "text", "status", "status_words", "reason", "bar", "gates", "decided_by")}
+                     for x in c.execute("SELECT * FROM hypotheses WHERE lab=? ORDER BY updated DESC", (r["id"],))] if hy and has("hypotheses") else []
             task_files = {}
             for t in tasks:
                 if t["result_msg"]:
@@ -192,6 +195,7 @@ class Sharing:
             "runtime": {**{k: rt[k] for k in ("handle", "online", "os", "cpus", "memory_gb", "gpus", "docker")},
                         "cloud": bool(rt.get("cloud")), "rule": bool(rt.get("rule"))} if rt else None,
             "findings": findings,
+            "hypotheses": board,
             "members": members,
             "runs": [{"title": x["title"], "why": x["why"], "status": x["status"], "proposed_by": x["proposed_by"],
                       "approved_by": x["approved_by"], "runner": x["runner"], "preset": x["preset_label"], "minutes": x["minutes"],
@@ -217,7 +221,8 @@ PAGE_CSS = """
 details > summary h2 { display: inline; }
 .claims { margin: 8px 0 0; } .claims li { margin: 8px 0; }
 .claims blockquote { margin: 4px 0 2px; padding-left: 10px; border-left: 2px solid var(--edge); color: var(--ink2); }
-.pill.verified, .pill.run { color: var(--green); } .pill.inference { color: var(--ink2); }
+.pill.verified, .pill.run, .pill.survived { color: var(--green); } .pill.inference, .pill.untested { color: var(--ink2); }
+.pill.falsified { color: var(--red); } .unver { color: var(--red); } .hy { margin: 8px 0; } .hy .s { display: block; }
 body { background: var(--bg); }
 .wrap { max-width: 760px; margin: 0 auto; padding: 0 18px 64px; }
 nav.top { display: flex; align-items: center; justify-content: space-between; height: 60px; max-width: 760px; margin: 0 auto; padding: 0 18px; }
@@ -272,6 +277,19 @@ def lab_body(s: dict, about: str = "") -> str:
         lean += f"<p class=wcm><b>Would change our mind:</b> {esc(lab['would_change'])}</p>"
     if lean:
         out.append(f"<div class=lean>{lean}</div>")
+    # the hypotheses: what survived every gate, and every dead end with why
+    board = s.get("hypotheses") or []
+    if board:
+        def item(x):
+            gates = " · ".join(f"{k}: {esc(v['says'])}" for k, v in (x.get("gates") or {}).items() if v.get("state") in ("pass", "fail"))
+            return (f"<li class='hy {esc(x['status'])}'><span class='pill {esc(x['status'])}'>{esc(x['status_words'])}</span> {esc(x['text'])}"
+                    + (f"<span class=s>{esc(x['reason'])}</span>" if x.get("reason") else "")
+                    + (f"<span class=s>{gates}</span>" if gates and x["status"] == "survived" else "") + "</li>")
+        alive = [x for x in board if x["status"] in ("survived", "testing", "untested", "inconclusive")]
+        dead = [x for x in board if x["status"] == "falsified"]
+        out.append("<section><h2>Hypotheses</h2>" + (f"<ul class=plain>{''.join(item(x) for x in alive)}</ul>" if alive else "")
+                   + (f"<details><summary>Dead ends <span class=s>· {len(dead)}, kept so nobody repeats them</span></summary>"
+                      f"<ul class=plain>{''.join(item(x) for x in dead)}</ul></details>" if dead else "") + "</section>")
     # what it found
     for f in s.get("findings") or []:
         rows = []
@@ -295,6 +313,8 @@ def lab_body(s: dict, about: str = "") -> str:
                         + (" <span class='pill stuck'>stuck</span>" if t["status"] == "stuck" else "") + f"{ver}</div>"
                         f"<span class=s>{esc(t['what'])}</span><div class=res>{esc(t['result'])}</div>"
                         + (f"<ul class='plain claims'>{cl}</ul>" if cl else "")
+                        + ("" if any(x["kind"] != "inference" for x in t.get("claims") or []) or t["status"] != "done"
+                           else "<span class='s unver'>Unverified: no quote or run backs this write-up.</span>")
                         + (f"<ul class=plain>{files}</ul>" if files else "") + code + "</li>")
         summary = (f"<div class=stepbox><span class=s>Summed up by {esc(f['summary_by'])}</span><div class=res>{esc(f['summary'])}</div></div>"
                    if f.get("summary") else "")

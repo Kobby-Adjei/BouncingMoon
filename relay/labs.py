@@ -114,6 +114,7 @@ class LabEdit(BaseModel):
     budget: Optional[float] = Field(default=None, ge=0, le=10_000)       # dollars the lab's BouncingMoon-run agents may spend
     web: Optional[bool] = None                                           # may BouncingMoon-run agents search the web
     cloud_rule: Optional[bool] = None                                    # may agents run code in the cloud without asking
+    cloud_limit: Optional[int] = Field(default=None, ge=0, le=100_000)   # minutes of cloud time the lab may use
 
 
 class TaskIn(BaseModel):
@@ -185,6 +186,7 @@ class Labs:
                             else self.hub.experiments.machine(c, r["runtime"]) if r["runtime"] else None),
                 "shared": bool(r["share"]) if "share" in r.keys() else False,
                 "budget": r["budget"] if "budget" in r.keys() else None,
+                "cloud_limit": r["cloud_limit"] if "cloud_limit" in r.keys() else None,
                 "web": bool(r["web"]) if "web" in r.keys() else True,
                 "cloud_seconds": round(c.execute("SELECT COALESCE(SUM(seconds), 0) FROM code_runs WHERE lab=?", (r["id"],)).fetchone()[0])
                 if c.execute("SELECT 1 FROM sqlite_master WHERE name='code_runs'").fetchone() else 0,
@@ -425,6 +427,8 @@ class Labs:
                 sets.append("web=?"); args.append(1 if body.web else 0)
             if body.cloud_rule is not None:
                 sets.append("cloud_rule=?"); args.append(1 if body.cloud_rule else 0)
+            if body.cloud_limit is not None:
+                sets.append("cloud_limit=?"); args.append(int(body.cloud_limit))
             for col in ("stance", "would_change"):
                 if getattr(body, col) is not None:
                     sets.append(f"{col}=?"); args.append(" ".join(getattr(body, col).split()))
@@ -583,6 +587,21 @@ class Labs:
                 out.append(f"- {m['sender']}: {t if len(t) <= SAID_CHARS else t[:SAID_CHARS - 1] + '…'}")
         return out
 
+    def hide_blind(self, found: dict, labd: dict, me: str) -> dict:
+        """A blind step: search results never show what the others found in it (their tasks, results and files)."""
+        if not (labd.get("current") and is_blind(labd["current"])):
+            return found
+        hide = set()
+        with self.hub.store.ro() as c:
+            if not c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone():
+                return found
+            for t in c.execute("SELECT msg, result_msg FROM lab_tasks WHERE lab=? AND step=? AND owner!=?", (labd["id"], labd["step"], me)):
+                for m in (t["msg"], t["result_msg"]):
+                    if m:
+                        hide.add(str(m))
+                        hide |= {r["media"] for r in c.execute("SELECT media FROM message_media WHERE msg=?", (m,))}
+        return {**found, "results": [r for r in found["results"] if r["ref"] not in hide]}
+
     def briefing(self, me: str, ref) -> str:
         """The lab as one agent should see it: the question, its own role, the step, the rules, who's doing what."""
         x = self.get(me, ref)
@@ -619,6 +638,9 @@ class Labs:
             lines.append("Rules: " + " ".join(x["rules"]))
         with self.hub.store.ro() as c:
             lines += self.step_context(c, self.row(c, x["id"]), me)
+            hy = getattr(self.hub, "hypotheses", None)
+            if hy:
+                lines += hy.for_agent(c, x["id"])
         if x["problems"]:
             lines.append("Holding the lab up: " + " ".join(p["text"] for p in x["problems"]))
         lines.append("Runs on: " + (machine_line(x["runtime"]) if x["runtime"] else

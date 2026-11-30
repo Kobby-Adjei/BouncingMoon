@@ -31,7 +31,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS evidence(
   id TEXT PRIMARY KEY, lab TEXT NOT NULL, task INTEGER, by TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL,
   title TEXT, url TEXT, text TEXT NOT NULL, sha256 TEXT NOT NULL, abstract_only INTEGER NOT NULL DEFAULT 0,
-  created REAL NOT NULL);
+  created REAL NOT NULL, retracted INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS evidence_by_task ON evidence(task);
 CREATE INDEX IF NOT EXISTS evidence_by_lab ON evidence(lab, ref);
 CREATE TABLE IF NOT EXISTS claims(
@@ -139,9 +139,11 @@ class Provenance:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
+            if "retracted" not in {r["name"] for r in c.execute("PRAGMA table_info(evidence)")}:
+                c.execute("ALTER TABLE evidence ADD COLUMN retracted INTEGER NOT NULL DEFAULT 0")
 
     def record(self, c, lab: str, task: Optional[int], by: str, kind: str, ref: str, text: str, title: str = "",
-               url: str = "", abstract_only: bool = False) -> str:
+               url: str = "", abstract_only: bool = False, retracted: bool = False) -> str:
         """Keep what an agent saw. The same thing seen again in the same task is the same evidence."""
         text = (text or "")[:TEXT_MAX]
         sha = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
@@ -150,9 +152,10 @@ class Provenance:
         if old:
             return old["id"]
         eid = "ev_" + uuid.uuid4().hex[:10]
-        c.execute("INSERT INTO evidence(id,lab,task,by,kind,ref,title,url,text,sha256,abstract_only,created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        c.execute("INSERT INTO evidence(id,lab,task,by,kind,ref,title,url,text,sha256,abstract_only,created,retracted)"
+                  " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                   (eid, lab, task, by, kind, ref, (title or "")[:300], (url or "")[:2000], text, sha, 1 if abstract_only else 0,
-                   self.hub.now()))
+                   self.hub.now(), 1 if retracted else 0))
         return eid
 
     def keep(self, lab: str, task: Optional[int], by: str, kind: str, ref: str, text: str, **kw) -> str:
@@ -197,6 +200,9 @@ class Provenance:
                 kind = "run"
             if not quote:
                 problems.append(f"Claim {i}: quote the exact words from {ev_id} that back it.")
+                continue
+            if ev["retracted"] if "retracted" in ev.keys() else False:
+                problems.append(f"Claim {i}: {ev['title'] or ev_id} was retracted, so it can't back a claim. Find another source.")
                 continue
             score, s, e = match(quote, ev["text"])
             if score < MATCH_MIN:

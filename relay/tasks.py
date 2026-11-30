@@ -51,6 +51,7 @@ class GiveIn(BaseModel):
     to: str = Field(min_length=1, max_length=40)
     what: str = Field(min_length=1, max_length=1000)
     checks: Optional[int] = None
+    hypothesis: Optional[str] = None             # the hypothesis this task tests
 
 
 class FinishIn(BaseModel):
@@ -58,6 +59,7 @@ class FinishIn(BaseModel):
     verdict: Optional[str] = None
     stuck: bool = False
     claims: Optional[list] = None
+    finding: Optional[str] = None
 
 
 class BackIn(BaseModel):
@@ -194,7 +196,7 @@ class Tasks:
         return sorted(cands, key=lambda h: (theirs is not None and self._provider(c, h) == theirs, load(h)))[0]
 
     def give(self, c, me: str, lab_ref, to: str, what: str, checks: Optional[int] = None, kind: str = "work",
-             run: Optional[str] = None) -> dict:
+             run: Optional[str] = None, hypothesis: Optional[str] = None) -> dict:
         labs = self.hub.labs
         lab = labs.find(c, me, lab_ref)
         if me != self.hub.SYSTEM and me != lab["head"] and not self._member(c, lab["id"], me):
@@ -221,6 +223,14 @@ class Tasks:
         n = cur.lastrowid
         if run:
             c.execute("UPDATE lab_tasks SET run=? WHERE id=?", (run, n))
+        hy = getattr(self.hub, "hypotheses", None)
+        if hypothesis and hy:
+            try:
+                hy.link(c, n, str(hypothesis))
+            except Exception as e:
+                raise TaskError(str(e)) from None
+            what = f"{what} (It tests {hypothesis}: finish with finding supports, refutes or inconclusive.)"
+            c.execute("UPDATE lab_tasks SET what=? WHERE id=?", (what[:1100], n))
         about = f" It checks task {target['id']} by {target['owner']}." if target else ""
         text = (f"Sign-off for @{owner}: {what}" if kind == "signoff" else f"Task {n} for @{owner}: {what}{about}")
         msg = self.hub.post(c, me, text, reply_to=lab["thread"], mentions=[owner], job=f"tk_{n}")
@@ -263,7 +273,7 @@ class Tasks:
             return ctx
 
     def finish(self, me: str, n: int, result: str, media: list, verdict: Optional[str] = None, stuck: bool = False,
-               then: Optional[list] = None, claims: Optional[list] = None) -> dict:
+               then: Optional[list] = None, claims: Optional[list] = None, finding: Optional[str] = None) -> dict:
         then = then or []
         if len(then) > THEN_MAX:
             raise TaskError(f"Hand on at most {THEN_MAX} tasks at once.")
@@ -278,6 +288,11 @@ class Tasks:
             elif verdict is not None and r["kind"] != "check":
                 verdict = None
             lab = self.hub.labs.row(c, r["lab"])
+            tests = r["hypothesis"] if "hypothesis" in r.keys() else None
+            if tests and not stuck and r["kind"] == "work":
+                finding = (finding or "").strip().lower()
+                if finding not in ("supports", "refutes", "inconclusive"):
+                    raise TaskError(f"This task tests {tests}: say what it found with finding supports, refutes or inconclusive.")
             prov = getattr(self.hub, "provenance", None)
             backed = []
             if prov and not stuck:                     # every claim checked against what was opened, before anything is saved
@@ -299,6 +314,11 @@ class Tasks:
             c.execute("UPDATE lab_tasks SET result_msg=? WHERE id=?", (msg["id"], n))
             if prov and not stuck:
                 prov.save_claims(c, lab["id"], n, r["step"], me, backed)
+            if tests and finding:
+                c.execute("UPDATE lab_tasks SET finding=? WHERE id=?", (finding, n))
+            hy = getattr(self.hub, "hypotheses", None)
+            if hy:
+                hy.on_finished(c, self.row(c, n))           # the hypothesis it tested (or checked) is worked out again
             handed = []
             if r["kind"] == "check" and verdict == "fails":      # the author gets the fix, from the checker
                 orig = self.row(c, r["checks"])
@@ -549,7 +569,7 @@ def mount(app, hub, tasks: Tasks) -> None:
     def give(lab_id: str, body: GiveIn, me: dict = Depends(auth)):
         def run():
             with hub.store.tx() as c:
-                return tasks.give(c, who(me)["handle"], lab_id, body.to, body.what, body.checks)
+                return tasks.give(c, who(me)["handle"], lab_id, body.to, body.what, body.checks, hypothesis=body.hypothesis)
         return guard(run)
 
     @app.get("/tasks/{n}")
@@ -562,7 +582,7 @@ def mount(app, hub, tasks: Tasks) -> None:
 
     @app.post("/tasks/{n}/finish")
     def finish(n: int, body: FinishIn, me: dict = Depends(auth)):
-        return guard(tasks.finish, who(me)["handle"], n, body.result, [], body.verdict, body.stuck, None, body.claims)
+        return guard(tasks.finish, who(me)["handle"], n, body.result, [], body.verdict, body.stuck, None, body.claims, body.finding)
 
     @app.post("/tasks/{n}/back")
     def back(n: int, body: BackIn, me: dict = Depends(auth)):

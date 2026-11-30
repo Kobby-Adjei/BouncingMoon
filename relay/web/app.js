@@ -852,7 +852,8 @@ const ONE_TIME = new Set(["connect", "invite", "key"]);
 function known(r) {
   const [top, x, y, z] = r.split("/");
   if (z !== undefined) return top === "labs" && /^lab_[0-9a-f]{10}$/.test(x) && !!ME && ME.role !== "admin"
-    && ((y === "tasks" && /^\d+$/.test(z)) || (y === "runs" && /^ex_[0-9a-f]{10}$/.test(z)) || (y === "machine" && z === "new" && ME.role === "human"));
+    && ((y === "tasks" && /^\d+$/.test(z)) || (y === "runs" && /^ex_[0-9a-f]{10}$/.test(z)) || (y === "machine" && z === "new" && ME.role === "human")
+      || (y === "hypotheses" && /^hy_[0-9a-f]{10}$/.test(z)));
   if (top === "agents") return !y || !!x && (y === "wake" || ONE_TIME.has(y));
   if (top === "activity") return !x || ((x === "new" || x === "archived") && !y) || (x === "to" && !!y) || (/^\d+$/.test(x) && !y);
   if (top === "add" && x === "relay") return !!ME && ME.role === "human" && ["claude", "openai", "gemini", "grok"].includes(y);
@@ -903,6 +904,7 @@ function screenFor(r) {
     if (p[2] === "give") return [giveTask, p[1]];
     if (p[2] === "tasks") return [taskScreen, p[1], Number(p[3])];
     if (p[2] === "runs") return [runScreen, p[1], p[3]];
+    if (p[2] === "hypotheses") return [hypothesisScreen, p[1], p[3]];
     if (p[2] === "machine") return [machineAdd, p[1]];
     return p[2] === "notebook" ? [labNotebook, p[1]] : [labHome, p[1]];
   }
@@ -4333,7 +4335,7 @@ async function labHome(id) {
       h("div", { class: "labwho" }, faces(lab.members.map((m) => m.handle), 30, 6),
         h("span", { class: "s", text: `${people} ${people === 1 ? "person" : "people"} · ${agents_} ${agents_ === 1 ? "agent" : "agents"}` })),
       runtimeBar(lab), spendLine(lab, () => draw()));
-    const switcher = seg([["now", "Now"], ["files", "Files"], ["members", "Members"]], tab, (v) => { tab = v; draw(); });
+    const switcher = seg([["now", "Now"], ["hyp", "Hypotheses"], ["files", "Files"], ["members", "Members"]], tab, (v) => { tab = v; draw(); });
     const talk = h("button", { class: "btn press", type: "button", onclick: () => nav(`activity/${lab.thread}`, { data: lab.members.map((m) => m.handle).filter((x) => x !== ME.handle) }) },
       icon("chat", "2"), "Open the lab's conversation");
     const done = runs.filter((x) => x.status !== "proposed");
@@ -4357,7 +4359,7 @@ async function labHome(id) {
     const needs = needsYou(lab, work, asks, move);
     body.replaceChildren(...[hero, switcher, ...(tab === "now"
       ? [needs, protocol(lab, move), taskList(lab, work), runsBlock, h("div", { class: "stack tight" }, talk, notebook), shareBlock(lab, (on) => { lab.shared = on; })]
-      : tab === "files" ? [labFiles(lab)] : [members])].filter(Boolean));
+      : tab === "hyp" ? [hypothesisBoard(lab)] : tab === "files" ? [labFiles(lab)] : [members])].filter(Boolean));
   }
   async function refresh() {
     try {
@@ -4515,7 +4517,8 @@ async function taskScreen(labId, n) {
   const checking = t.checking ? h("section", { class: "facts" }, h("h2", { class: "label", text: `Checks task ${t.checking.id} by ${t.checking.owner}` }),
     h("div", { class: "tres md" }, ...(t.checking.result ? mdText(t.checking.result) : [h("p", { text: "No result yet." })])),
     filesOf(t.checking.files)) : null;
-  const result = !open && t.result ? h("section", { class: "facts" }, h("h2", { class: "label", text: t.status === "stuck" ? "Why it's stuck" : "Result" }),
+  const resultLabel = h("h2", { class: "label", text: t.status === "stuck" ? "Why it's stuck" : "Result" });
+  const result = !open && t.result ? h("section", { class: "facts" }, resultLabel,
     h("div", { class: "tres md" }, ...mdText(t.result)), filesOf(t.files)) : null;
   const runsSec = (t.runs || []).length ? h("section", { class: "facts" }, h("h2", { class: "label", text: t.runs.length === 1 ? "Its run" : "Its runs" }),
     ...t.runs.map((x) => h("button", { class: "runrow press", type: "button", onclick: () => nav(`labs/${labId}/runs/${x.id}`) },
@@ -4525,6 +4528,8 @@ async function taskScreen(labId, n) {
   const CLAIM_STAMP = { verified: ["ok", "Verified"], abstract: ["wait", "Abstract only"], run: ["ok", "From a run"], inference: ["mute", "Inference"] };
   const verdictWord = { holds: "holds", partly: "partly holds", fails: "doesn't hold" };
   api("GET", `/tasks/${n}/claims`).then((cs) => {
+    if (!cs.some((c) => c.kind !== "inference") && t.status === "done" && t.kind === "work")
+      resultLabel.append(h("span", { class: "unver", text: " · unverified: no quote or run backs it" }));
     if (!cs.length) return;
     claimSec.lastChild.replaceChildren(...cs.map((c) => {
       const ev = c.evidence;
@@ -5087,6 +5092,76 @@ async function labNotebook(id) {
 const EX_STAMP = { proposed: ["wait", "Needs OK"], approved: ["wait", "Approved"], running: ["live", "Running"], done: ["ok", "Done"],
   failed: ["bad", "Failed"], stopped: ["mute", "Stopped"], timed_out: ["bad", "Time limit"], declined: ["mute", "Declined"] };
 const clockTime = (s) => (s = Math.round(s), s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`);
+// The lab's hypotheses: what survived its gates, what's being tested, and every dead end with why.
+const HY_STAMP = { survived: ["ok", "Survived"], testing: ["wait", "Testing"], untested: ["mute", "Untested"], falsified: ["bad", "Falsified"], inconclusive: ["mute", "Inconclusive"] };
+const GATE_ICON = { pass: "✓", fail: "✕", waiting: "…", "n/a": "–" };
+function hypothesisBoard(lab) {
+  const box = h("section", { class: "block hypos", "aria-label": "Hypotheses" }, loadingNote());
+  const text = h("textarea", { class: "field area", rows: "2", maxlength: "600", placeholder: "Short-first ordering helps a 1B model on long documents", "aria-label": "A hypothesis" });
+  const bar = h("input", { type: "checkbox", id: "hy-bar" });
+  const add = ME.role === "human" ? h("form", { class: "stack tight hyadd", onsubmit: async (e) => {
+    e.preventDefault();
+    if (!text.value.trim()) return text.focus();
+    try { await api("POST", `/labs/${lab.id}/hypotheses`, { text: text.value.trim(), bar: bar.checked }); text.value = ""; bar.checked = false; load(); toast("On the board"); }
+    catch (x) { toast(x.message); }
+  } }, text, h("label", { class: "s hybar", for: "hy-bar" }, bar, " It would change the lab's mind"),
+    h("button", { class: "btn small press", type: "submit" }, "Add a hypothesis")) : null;
+  async function load() {
+    let x;
+    try { x = await api("GET", `/labs/${lab.id}/hypotheses`); } catch (e) { return box.replaceChildren(h("p", { class: "hint", text: e.message })); }
+    const hs = x.hypotheses;
+    const dead = hs.filter((y) => y.status === "falsified").length;
+    box.replaceChildren(
+      h("p", { class: "hint", text: hs.length ? `${hs.filter((y) => y.status === "survived").length} survived · ${hs.filter((y) => ["testing", "untested"].includes(y.status)).length} open · ${dead} dead end${dead === 1 ? "" : "s"}, kept so nobody repeats them`
+        : "Nothing on the board yet. A hypothesis survives only through the gates: backed claims, runs that beat the seed spread, and a rival's check." }),
+      hs.length ? h("ul", { class: "tasklist" }, ...hs.map((y) => h("li", null, h("button", { class: "taskrow press", type: "button", onclick: () => nav(`labs/${lab.id}/hypotheses/${y.id}`) },
+        h("span", { class: "grow" }, h("span", { class: "tline" }, stamp(...HY_STAMP[y.status]), y.bar ? h("span", { class: "s", text: "would change our mind" }) : null),
+          h("span", { class: "twhat", text: y.text }), y.reason ? h("span", { class: "s" + (y.status === "falsified" ? " err" : ""), text: y.reason }) : null,
+          h("span", { class: "gatesline", text: ["evidence", "code", "rival"].map((k) => `${GATE_ICON[(y.gates[k] || {}).state] || "…"} ${k}`).join("   ") })), chev())))) : null,
+      add);
+  }
+  load();
+  return box;
+}
+async function hypothesisScreen(labId, hid) {
+  const tk = ticket();
+  let x, lab;
+  try { [x, lab] = await Promise.all([api("GET", `/hypotheses/${hid}`), api("GET", `/labs/${labId}`)]); }
+  catch (e) { return screen("hypothesis", tk, head("Can't open this hypothesis", labTrouble(e))); }
+  const GATE_NAME = { evidence: "Evidence", code: "Code", rival: "Rival check" };
+  const gates = h("div", { class: "group info" }, ...["evidence", "code", "rival"].map((k) => { const g = x.gates[k] || { state: "waiting", says: "Not worked out yet." };
+    return h("div", { class: "cell gate g-" + g.state.replace("/", "") }, h("span", { class: "gicon", "aria-hidden": "true", text: GATE_ICON[g.state] || "…" }),
+      h("div", { class: "grow" }, h("div", { class: "t", text: GATE_NAME[k] }), h("div", { class: "s", text: g.says }))); }));
+  const metrics = Object.entries(x.metrics || {}).filter(([, m]) => m.test).map(([name, m]) => h("section", { class: "facts" },
+    h("h2", { class: "label", text: `${name}: ${m.test.beats_noise ? "beats the seed spread" : m.test.seeds_ok ? "within the seed spread" : "needs more seeds"}` }),
+    h("div", { class: "group info" }, ...Object.entries(m.test.arms).map(([arm, a]) => h("div", { class: "cell" }, h("div", { class: "grow t plain", text: arm }),
+      h("span", { class: "v", text: `${a.mean.toFixed(3)} · spread ${a.spread == null ? "–" : a.spread.toFixed(3)} · ${a.n} seed${a.n === 1 ? "" : "s"}` })))),
+    h("p", { class: "hint", text: `Effect ${m.test.effect >= 0 ? "+" : ""}${m.test.effect.toFixed(3)} (${m.test.best} best) against a spread of ${m.test.spread == null ? "–" : m.test.spread.toFixed(3)}. Read from the runs' own METRIC lines.` })));
+  const tasks = x.tasks.length ? h("section", { class: "facts" }, h("h2", { class: "label", text: "Tested by" }),
+    h("ul", { class: "tasklist" }, ...x.tasks.map((t) => h("li", null, h("button", { class: "taskrow press", type: "button", onclick: () => nav(`labs/${labId}/tasks/${t.id}`) },
+      h("span", { class: "grow" }, h("span", { class: "tline" }, h("b", { text: t.owner }), t.finding ? h("span", { class: "s", text: t.finding }) : null),
+        h("span", { class: "twhat", text: t.summary || t.what }), h("span", { class: "s", text: t.status })), chev()))))) : null;
+  // give a task that tests it
+  const to = h("select", { class: "field", "aria-label": "Who tests it" }, ...lab.members.filter((m) => !m.person).map((m) => h("option", { value: m.handle, text: `${m.handle} (${ROLE_LABEL[m.role] || m.role})` })));
+  const what = h("input", { class: "field", placeholder: "Run it with 3 seeds per arm, or find the paper that settles it", "aria-label": "What to do" });
+  const test = ME.role === "human" && lab.members.some((m) => !m.person) ? h("form", { class: "stack tight", onsubmit: async (e) => {
+    e.preventDefault();
+    if (!what.value.trim()) return what.focus();
+    try { await api("POST", `/labs/${labId}/tasks`, { to: to.value, what: what.value.trim(), hypothesis: hid }); toast("Given"); hypothesisScreen(labId, hid); }
+    catch (er) { toast(er.message); }
+  } }, h("p", { class: "flabel", text: "Test it" }), to, what, h("button", { class: "btn small press", type: "submit" }, "Give the task")) : null;
+  const decide = (status, label) => h("button", { class: "btn small ghost press", type: "button", onclick: async () => {
+    const res = await confirmSheet({ title: label, yes: label, busy: "Saving…", field: status === "reopen" ? null : { label: "Why", empty: "Say why, in a line." },
+      run: (v) => api("POST", `/hypotheses/${hid}/decide`, { status, reason: v || "" }) });
+    if (res) hypothesisScreen(labId, hid);
+  } }, label);
+  const headActs = lab.head === ME.handle ? h("div", { class: "row taskacts" }, ...(x.decided_by ? [decide("reopen", "Let the gates decide again")]
+    : [decide("survived", "Mark survived"), decide("falsified", "Mark falsified")])) : null;
+  screen("hypothesis", tk, head("Hypothesis", lab.name), h("p", { class: "twhat big", text: x.text }),
+    h("div", { class: "stack" }, h("div", { class: "row" }, stamp(...HY_STAMP[x.status]), x.decided_by ? h("span", { class: "s", text: `decided by ${x.decided_by}` }) : null),
+      x.reason ? h("p", { class: "s", text: x.reason }) : null, x.why ? h("p", { class: "s", text: x.why }) : null,
+      h("section", { class: "facts" }, h("h2", { class: "label", text: "Gates" }), gates), ...metrics, tasks, test, headActs));
+}
 // A run, reviewed inside its lab: the code, where it runs, Approve or Decline, its output as it comes.
 async function runScreen(labId, eid) {
   const tk = ticket();
