@@ -718,8 +718,12 @@ class Hosted:
             with hub.store.ro() as c:                  # every task's spending so far, this one's included, against today's limit
                 limit = hub.labs.row(c, lab["id"])["budget"]
                 total = self.spent(c, lab["id"])
+                nights = getattr(hub, "nights", None)
+                night_left = nights.budget_left(c, lab["id"]) if nights else None
             if total >= limit:
                 return self._stuck(n, f"Stopped: the lab reached its spending limit (${limit:.2f}).")
+            if night_left is not None and night_left <= 0:
+                return self._stuck(n, "Stopped: tonight's overnight run reached its AI budget.")
             if turn.stop == "paused":                  # a long web search paused on Anthropic's side: carry on
                 self._set(n, doing="Searching the web")
                 continue
@@ -849,8 +853,8 @@ class Hosted:
 
     def wrapup(self, c, t) -> Optional[int]:
         """The last open task in a step is over: the lead pulls the step together and moves the lab on, or fills the gap."""
-        if t["advance"] or t["purpose"] in ("wrapup", "asked"):
-            return None                              # already moving the lab, the lead's own wrap-up, or a question
+        if t["advance"] or (t["purpose"] and t["purpose"] != "kickoff"):
+            return None                              # moving the lab, the lead's own wrap-up, a question, or an overnight run's work
         if t["purpose"] == "kickoff" and not c.execute(
                 "SELECT 1 FROM lab_tasks WHERE lab=? AND step=? AND id!=? AND purpose IS NULL AND kind='work'",
                 (t["lab"], t["step"], t["id"])).fetchone():

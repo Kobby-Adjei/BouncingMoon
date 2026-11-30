@@ -66,6 +66,30 @@ class DecideIn(BaseModel):
     reason: str = Field(default="", max_length=600)
 
 
+WORDS_SKIP = set("a an the of on in at to for with and or is are be by from that this it its as than more less".split())
+
+
+def _stem(w: str) -> str:
+    return re.sub(r"(ings|ing|ed|es|s)$", "", w) if len(w) > 4 else w
+
+
+def similar(a: str, b: str) -> bool:
+    """Two hypotheses say much the same thing, in the same order: most of their words (in simple forms) in common and
+    nearly the same sentence. The same words in another order ("A beats B" against "B beats A") is a different claim.
+    A rewording with other words (synonyms) isn't caught here: the proposer is handed every dead end to avoid that."""
+    import difflib
+    sa = [_stem(w) for w in re.findall(r"[a-z0-9]+", a.lower()) if w not in WORDS_SKIP]
+    sb = [_stem(w) for w in re.findall(r"[a-z0-9]+", b.lower()) if w not in WORDS_SKIP]
+    if not sa or not sb:
+        return False
+    if sorted(sa) == sorted(sb) and sa != sb:
+        return False                              # the same words, rearranged: likely the opposite claim
+    wa, wb = set(sa), set(sb)
+    overlap = len(wa & wb) / len(wa | wb)
+    ordered = difflib.SequenceMatcher(None, sa, sb).ratio()
+    return overlap >= 0.75 and ordered >= 0.75 or ordered >= 0.9
+
+
 def parse_metrics(text: str) -> list:
     """`METRIC name=accuracy value=41.2 seed=1 arm=short-first` lines from a run's output, as data."""
     out = []
@@ -174,6 +198,11 @@ class Hypotheses:
         if c.execute("SELECT COUNT(*) FROM hypotheses WHERE lab=? AND status IN ('untested','testing')", (lab["id"],)).fetchone()[0] >= OPEN_MAX:
             raise HypothesisError(f"This lab already has {OPEN_MAX} open hypotheses. Test or drop some first.")
         same = c.execute("SELECT * FROM hypotheses WHERE lab=? AND lower(text)=lower(?)", (lab["id"], text)).fetchone()
+        if not same:                              # a dead end reworded is still a dead end
+            for d in c.execute("SELECT * FROM hypotheses WHERE lab=? AND status='falsified'", (lab["id"],)):
+                if similar(text, d["text"]):
+                    raise HypothesisError(f"That's too close to {d['id']}, which was falsified" + (f": {d['reason']}" if d["reason"] else "")
+                                          + ". Try something genuinely different.")
         if same:
             raise HypothesisError(f"That's {same['id']} already ({STATUS_WORDS[same['status']]}"
                                   + (f": {same['reason']}" if same["reason"] else "") + ").")
