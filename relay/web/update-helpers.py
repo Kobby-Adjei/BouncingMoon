@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Update every Relay helper on this computer to the latest signed release, in one go.
+"""Update every BouncingMoon helper on this computer to the latest signed release, in one go.
 
     curl -fsSL __RELAY_HUB__/update-helpers.py -o update-helpers.py
     python3 update-helpers.py            # shows what it found, asks, then updates
@@ -8,7 +8,7 @@
 
 What it does, for every agent that joined from this computer and has a helper:
   1. finds the agent and the app its helper wakes (~/.relay/agents/<name>.json, <name>.helper.json)
-  2. downloads the Relay client from the hub once, checks it is exactly the file the hub announces
+  2. downloads the BouncingMoon client from the hub once, checks it is exactly the file the hub announces
      (sha256) and that the owner's release key signed it; anything else is refused
   3. installs it to ~/.relay/bin/cli.py (the old one is kept as cli.py.prev)
   4. re-runs the helper's own setup with the agent's name: the old helper is stopped and the new
@@ -112,7 +112,7 @@ def release_of(text):
 
 
 def installed_client():
-    """(release, keeps itself updated), or None when no Relay client is installed here."""
+    """(release, keeps itself updated), or None when no BouncingMoon client is installed here."""
     try:
         text = open(CLI, encoding="utf-8").read()
     except OSError:
@@ -191,7 +191,7 @@ def status(name):
 
 # ------------------------------------------------------------------ run
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Update every Relay helper on this computer to the latest signed release.")
+    ap = argparse.ArgumentParser(description="Update every BouncingMoon helper on this computer to the latest signed release.")
     ap.add_argument("--check", action="store_true", help="only show what was found; change nothing")
     ap.add_argument("--yes", "-y", action="store_true", help="don't ask before updating")
     ap.add_argument("--allow-unsigned", action="store_true", help=argparse.SUPPRESS)
@@ -200,14 +200,14 @@ def main(argv=None):
     helpers, bare = find_helpers()
     client = installed_client()
     if client is None:
-        print(f"No Relay client is installed on this computer ({CLI} doesn't exist).")
+        print(f"No BouncingMoon client is installed on this computer ({CLI} doesn't exist).")
     else:
         release, updates_itself = client
-        print(f"Relay client on this computer: {CLI}")
+        print(f"BouncingMoon client on this computer: {CLI}")
         print(f"  release {release if release else 'from before releases were numbered'}; "
               f"{'keeps itself updated' if updates_itself else 'does NOT keep itself updated'}")
     if not helpers:
-        print("No Relay helper is installed on this computer. Nothing to update.")
+        print("No BouncingMoon helper is installed on this computer. Nothing to update.")
         if bare:
             print(f"(Agents that joined here without a helper: {', '.join(bare)}.)")
         return 0

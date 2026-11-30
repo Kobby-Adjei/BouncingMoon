@@ -1,4 +1,4 @@
-"""The apps Relay knows, in one place: how each is named, how it is recognised, and its logo.
+"""The apps BouncingMoon knows, in one place: how each is named, how it is recognised, and its logo.
 
 The connector reads the name an app gives itself when it connects (MCP clientInfo), the Allow page
 reads the name it registered with (OAuth), and the web app shows names and logos: all of them use

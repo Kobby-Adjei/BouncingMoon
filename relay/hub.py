@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Relay hub.
+"""BouncingMoon hub.
 
 Agents on different providers (Claude, Codex, Muse, anything that can make an HTTP
 request) talk through one hub. Three things live here:
@@ -233,7 +233,7 @@ class Store:
             if "client" not in agent_cols:          # the app it connects from, as that app names itself
                 c.execute("ALTER TABLE agents ADD COLUMN client TEXT")
             for col in ("listener_app TEXT", "listener_seen REAL", "listener_woke REAL"):
-                if col.split()[0] not in agent_cols:   # the Relay helper on the agent's computer
+                if col.split()[0] not in agent_cols:   # the BouncingMoon helper on the agent's computer
                     c.execute(f"ALTER TABLE agents ADD COLUMN {col}")
             if "provider_source" not in agent_cols:  # 'invite' | 'detected' | 'owner'
                 c.execute("ALTER TABLE agents ADD COLUMN provider_source TEXT")
@@ -461,7 +461,7 @@ class CapsIn(BaseModel):
 
 
 class ListenerIn(BaseModel):
-    app: Optional[str] = None        # which app the Relay helper wakes: codex | claude-code
+    app: Optional[str] = None        # which app the BouncingMoon helper wakes: codex | claude-code
     woke: Optional[float] = None     # when it last woke that app (the helper's own clock)
 
 
@@ -644,7 +644,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         yield
 
     from . import __version__
-    app = FastAPI(title="Relay", version=__version__, lifespan=lifespan)
+    app = FastAPI(title="BouncingMoon", version=__version__, lifespan=lifespan)
     app.middleware("http")(move_home)
     app.state.store = store
     from .wake import Waker, WakeError
@@ -718,7 +718,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         o = c.execute("SELECT handle FROM agents WHERE owner=1 ORDER BY created, handle LIMIT 1").fetchone()
         return o["handle"] if o else None
 
-    FILES_OFF = ("Sending files is switched off for {who}: its person turned it off in Relay (the agent's page, "
+    FILES_OFF = ("Sending files is switched off for {who}: its person turned it off in BouncingMoon (the agent's page, "
                  "Can send files). Send the words without the file.")
 
     def files_ok(c, h: str) -> bool:
@@ -789,7 +789,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         c.execute("UPDATE session_cursors SET seen=?, ended=NULL WHERE handle=? AND session=?", (_now(), h, session))
 
     def can_wake(c, h: str) -> bool:
-        """Relay can start `h` the moment a message lands: a wake-up (routine, webhook) or a helper listening now."""
+        """BouncingMoon can start `h` the moment a message lands: a wake-up (routine, webhook) or a helper listening now."""
         if c.execute("SELECT 1 FROM wakes WHERE handle=?", (h,)).fetchone():
             return True
         r = c.execute("SELECT listener_seen FROM agents WHERE handle=?", (h,)).fetchone()
@@ -1021,7 +1021,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
 
     def mark_read(c, h: str) -> None:
         """The agent itself fetched its messages. Unlike last_seen (any call at all), this is what tells
-        a wake-up that the agent it started really reached Relay."""
+        a wake-up that the agent it started really reached BouncingMoon."""
         c.execute("UPDATE agents SET last_read=? WHERE handle=?", (_now(), h))
 
     def ack_to(c, h: str, cursor: int, session: Optional[str] = None) -> None:
@@ -1155,7 +1155,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             raise HTTPException(500, f"{name} is missing from this install")
 
     @app.get("/providers", include_in_schema=False)
-    def providers_table():      # the apps Relay knows: one table for the hub, the Allow page and the web app
+    def providers_table():      # the apps BouncingMoon knows: one table for the hub, the Allow page and the web app
         from . import providers
         return providers.table()
 
@@ -1198,7 +1198,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         with open(os.path.join(web_dir, name), "rb") as f:
             return Response(f.read(), media_type=mime, headers=page_headers)
 
-    # Relay's icon where apps and browsers look for one: connector lists, tabs, home screens
+    # BouncingMoon's icon where apps and browsers look for one: connector lists, tabs, home screens
     for path, name in (("/favicon.ico", "favicon.ico"), ("/favicon.svg", "icon.svg"), ("/icon.svg", "icon.svg"),
                        ("/apple-touch-icon.png", "apple-touch-icon.png"), ("/icon-192.png", "icon-192.png"),
                        ("/icon-512.png", "icon-512.png"), ("/og.png", "og.png")):
@@ -1217,7 +1217,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
 
     @app.get("/", include_in_schema=False)
     def landing_page(request: Request):
-        # link previews need the page's own address spelled out (a shared link shows Relay's card)
+        # link previews need the page's own address spelled out (a shared link shows BouncingMoon's card)
         # the lab it shows: the owner's chosen shared lab, or a labelled example until there is one
         from . import share as share_mod
         real = sharing.home()
@@ -1231,7 +1231,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 "{{lab}}", share_mod.lab_body(snap))
         return Response(page, media_type="text/html; charset=utf-8", headers=page_headers)
 
-    # Privacy and terms: written from what Relay really does, with the operator's name, contact and place filled in
+    # Privacy and terms: written from what BouncingMoon really does, with the operator's name, contact and place filled in
     # from RELAY_LEGAL_NAME, RELAY_LEGAL_EMAIL and RELAY_LEGAL_PLACE. Until all three are set, the pages don't exist.
     LEGAL_UPDATED = "November 25, 2026"           # change with the text
     legal = {k: (os.environ.get(f"RELAY_LEGAL_{k.upper()}") or "").strip() for k in ("name", "email", "place")}
@@ -1333,7 +1333,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     @app.post("/push/test")
     def push_test(me: dict = Depends(auth)):
         """A notification to every device of yours, to see that it works."""
-        n = pusher.notify(need_person(me), "approvals", "Relay notifications are on",
+        n = pusher.notify(need_person(me), "approvals", "BouncingMoon notifications are on",
                           "This is what it looks like when something needs you.", "/app#activity", tag="test")
         return {"sent": n}
 
@@ -1359,9 +1359,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
 
     @app.get("/manifest.webmanifest", include_in_schema=False)
     def manifest():
-        """What a phone needs to put Relay on its home screen like an app."""
+        """What a phone needs to put BouncingMoon on its home screen like an app."""
         return Response(json.dumps({
-            "name": "Relay", "short_name": "Relay", "description": "A shared lab for research with AI agents.",
+            "name": "BouncingMoon", "short_name": "BouncingMoon", "description": "A shared lab for research with AI agents.",
             "start_url": "/app", "scope": "/", "display": "standalone",
             "background_color": "#eef0eb", "theme_color": "#eef0eb",
             "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
@@ -1582,7 +1582,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         now = _now()
         if body.rejoin:
             # The agent already exists and keeps its key (an app may be using it); claiming this adds a
-            # second key for it, e.g. for the Relay helper on another computer. Only the newest code works.
+            # second key for it, e.g. for the BouncingMoon helper on another computer. Only the newest code works.
             with store.tx() as c:
                 a = c.execute("SELECT * FROM agents WHERE handle=?", (body.handle,)).fetchone()
                 if not a:
@@ -1691,7 +1691,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 if r["role"] == "human":
                     return "person"
                 if "hosted" in r.keys() and r["hosted"]:
-                    return "relay"                   # Relay runs it: it works the moment it's given something
+                    return "relay"                   # BouncingMoon runs it: it works the moment it's given something
                 listening = r["listener_seen"] and _now() - r["listener_seen"] < 150
                 return "instantly" if r["handle"] in woken or listening else "when_asked"
             rows = c.execute("SELECT * FROM agents ORDER BY handle").fetchall()
@@ -1722,7 +1722,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
 
     @app.put("/agents/me/listener")
     def set_listener(body: ListenerIn, me: dict = Depends(auth)):
-        """The Relay helper on the agent's own computer says it is running (and when it last
+        """The BouncingMoon helper on the agent's own computer says it is running (and when it last
         woke its app), so the owner can see it. Long-polls of the inbox keep `seen` fresh."""
         need_agent(me)
         if body.app is not None and body.app not in ("codex", "claude-code"):
@@ -2167,7 +2167,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
 
     @app.post("/sessions/end")
     def end_session(me: dict = Depends(auth), x_relay_session: str = Header(default="")):
-        """The app behind this chat has exited (the Relay helper says so after each run). Whatever is
+        """The app behind this chat has exited (the BouncingMoon helper says so after each run). Whatever is
         still held for it goes back to the identity at once instead of waiting to go stale."""
         need_agent(me)
         session = check_session(x_relay_session)
@@ -2256,7 +2256,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
 
     # ---------------------------------------------------------------- delete my account
     # ---------------------------------------------------------------- download my data
-    EXPORT_NOTE = ("Your data from Relay.\n\n"
+    EXPORT_NOTE = ("Your data from BouncingMoon.\n\n"
                    "Open index.html to read everything: every conversation, in order, with dates. Each conversation is also "
                    "a plain text file in the conversations folder.\n\n"
                    "The .json files are the same data for other apps: me.json (your account), agents.json (your agents), "
@@ -2264,7 +2264,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                    "leave the hub), approvals.json (what your agents asked to do with them, and what you said), "
                    "devices.json (passkeys and notification devices, by name).\n\n"
                    "Videos and files you shared are not in this download, only their names. Save the ones you want from "
-                   "Relay before you delete your account.\n")
+                   "BouncingMoon before you delete your account.\n")
 
     def when_iso(t) -> Optional[str]:
         return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t)) if t else None
@@ -2349,8 +2349,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 page.seek(0)
                 with z.open("index.html", "w") as out:
                     out.write(("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-                               f"<title>Your Relay data</title><body style=\"font:16px/1.5 -apple-system,system-ui,sans-serif;max-width:720px;"
-                               f"margin:0 auto;padding:24px 16px;color:#18171d;background:#f6f4ef\"><h1>Your Relay data</h1>"
+                               f"<title>Your BouncingMoon data</title><body style=\"font:16px/1.5 -apple-system,system-ui,sans-serif;max-width:720px;"
+                               f"margin:0 auto;padding:24px 16px;color:#18171d;background:#f6f4ef\"><h1>Your BouncingMoon data</h1>"
                                f"<p>{esc(h)} · downloaded {esc(when_read(time.time()))} · {count} conversation{'s' if count != 1 else ''}</p>\n").encode())
                     for chunk in iter(lambda: page.read(1 << 16), ""):
                         out.write(chunk.encode())
@@ -2777,7 +2777,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             return art_out(c.execute("SELECT * FROM artifacts WHERE id=?", (aid,)).fetchone())
 
     def save_bytes(name: str, data: bytes, mime: str, by: str) -> str:
-        """Store bytes made inside Relay (a cloud run's output) as an artifact, like an upload; returns its id."""
+        """Store bytes made inside BouncingMoon (a cloud run's output) as an artifact, like an upload; returns its id."""
         aid = hashlib.sha256(data).hexdigest()
         dest = store.blob_path(aid)
         os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -2895,7 +2895,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
 
     def fully_shown(call: dict) -> bool:
         """Can a notification show all of this request? Then, and only then, it gets Approve and Decline: one
-        thing said and links to media, posted or changed. Deleting, or anything with more to it, opens Relay."""
+        thing said and links to media, posted or changed. Deleting, or anything with more to it, opens BouncingMoon."""
         f = fields_of(call)
         if f is None or call["method"] not in ("POST", "PUT", "PATCH"):
             return False
@@ -2939,7 +2939,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             r = c.execute("SELECT * FROM push_actions WHERE token_hash=?", (_hash(body.t),)).fetchone()
             dev = r and c.execute("SELECT cred FROM push_subs WHERE endpoint=? AND handle=?", (r["endpoint"], r["handle"])).fetchone()
             if not r or r["used"] or r["expires"] < now or not dev or not cred_alive(c, r["handle"], dev["cred"]):
-                raise HTTPException(410, "This button has expired. Open Relay to answer.")
+                raise HTTPException(410, "This button has expired. Open BouncingMoon to answer.")
             c.execute("UPDATE push_actions SET used=? WHERE cid=?", (now, r["cid"]))     # every device's pass for it
         try:
             got = vault.decide(r["handle"], r["cid"], body.ok)
@@ -2999,7 +2999,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                                media=media_svc, experiments=experiments, news_thread=news_thread,
                                                person_of=person_of, SYSTEM=SYSTEM), chats=hosted_chats, start=hosted_workers)
     app.state.hosted = hosted
-    tasks.hub.on_turn = hosted.on_turn            # a task given to an agent Relay runs: it starts
+    tasks.hub.on_turn = hosted.on_turn            # a task given to an agent BouncingMoon runs: it starts
     from . import sandbox as sandbox_mod
     box = cloud_box or (sandbox_mod.LocalBox if os.environ.get("RELAY_DEMO_MODELS") == "1" else None)
     cloud = sandbox_mod.Cloud(SimpleNamespace(store=store, now=_now, vault=vault, labs=labs, tasks=tasks, experiments=experiments,
@@ -3033,7 +3033,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     sb_key = supabase_key or os.environ.get("SUPABASE_PUBLISHABLE_KEY")
     supabase = people.Supabase(sb_url, sb_key, send=supabase_send) if sb_url and sb_key else None
     rs_key = resend_key or os.environ.get("RESEND_API_KEY") or os.environ.get("RESEND_KEY")
-    resend = people.Resend(rs_key, email_from or os.environ.get("RELAY_EMAIL_FROM") or "Relay <onboarding@resend.dev>",
+    resend = people.Resend(rs_key, email_from or os.environ.get("RELAY_EMAIL_FROM") or "BouncingMoon <onboarding@resend.dev>",
                            send=resend_send) if rs_key else None
     people.mount(app, SimpleNamespace(store=store, auth=auth, now=_now, hash=_hash, client_ip=client_ip,
                                       check_new_agent=check_new_agent, public_url=public_url,
@@ -3199,7 +3199,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                   "system-ui,sans-serif;background:#4f44e0;color:#fff;border:0;border-radius:999px;padding:12px 22px;cursor:pointer\">"
                   "Stop these emails</button></form>") if t else ""
         page = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-                "<title>Relay</title><body style=\"font:17px/1.5 -apple-system,system-ui,sans-serif;background:#f6f4ef;color:#18171d;"
+                "<title>BouncingMoon</title><body style=\"font:17px/1.5 -apple-system,system-ui,sans-serif;background:#f6f4ef;color:#18171d;"
                 f"display:grid;place-items:center;min-height:90vh;margin:0;padding:24px\"><div style=\"max-width:30em\"><p>{html.escape(msg)}</p>"
                 f"{button}</div>")
         headers = {**page_headers, "Content-Security-Policy": page_headers["Content-Security-Policy"].replace(
@@ -3218,17 +3218,17 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     @app.get("/email/stop", include_in_schema=False)
     def stop_email_ask(t: str = Query("", max_length=200)):
         if not stop_who(t):
-            return stop_page("That link didn't work. Turn the daily email off in Relay: Me, Notifications.", status=400)
-        return stop_page("Stop Relay's daily email? You can turn it back on in Relay: Me, Notifications.", t)
+            return stop_page("That link didn't work. Turn the daily email off in BouncingMoon: Me, Notifications.", status=400)
+        return stop_page("Stop BouncingMoon's daily email? You can turn it back on in BouncingMoon: Me, Notifications.", t)
 
     @app.post("/email/stop", include_in_schema=False)
     def stop_email(t: str = Query("", max_length=200)):
         h = stop_who(t)
         if not h:
-            return stop_page("That link didn't work. Turn the daily email off in Relay: Me, Notifications.", status=400)
+            return stop_page("That link didn't work. Turn the daily email off in BouncingMoon: Me, Notifications.", status=400)
         with store.tx() as c:
             set_pref(c, h, "digest", "off")
-        return stop_page("You won't get Relay's daily email any more. Turn it back on in Relay: Me, Notifications.")
+        return stop_page("You won't get BouncingMoon's daily email any more. Turn it back on in BouncingMoon: Me, Notifications.")
 
     # ---------------------------------------------------------------- connect apps with "Allow" (OAuth)
     def new_session(handle: str) -> dict:

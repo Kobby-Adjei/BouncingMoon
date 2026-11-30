@@ -1,4 +1,4 @@
-// Renders og.html to relay/web/og.png, the picture a shared Relay link shows.
+// Renders og.html to relay/web/og.png, the picture a shared BouncingMoon link shows.
 const path = require("path");
 const { chromium } = require("playwright");
 (async () => {

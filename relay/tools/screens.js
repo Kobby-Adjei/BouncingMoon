@@ -1,4 +1,4 @@
-// Every screen of Relay, with sample data, on a phone (light and dark) and a desktop.
+// Every screen of BouncingMoon, with sample data, on a phone (light and dark) and a desktop.
 // Usage: node screens.js <hub url> <hub data dir> <out dir>   (screens.sh starts a throwaway hub for it)
 const fs = require("fs");
 const path = require("path");
@@ -121,7 +121,7 @@ async function seed() {
   const t2 = (await api("POST", `/labs/${lab.id}/tasks`, { to: "codex", what: "Write the 1B run: both orders, three seeds each." }, K)).task;
   await mcp(tok.codex, "start_task", { task: t2.id });
   const taskId = t1.id;
-  // an agent Relay runs (a scripted model in tours): it takes a task and finishes it on its own
+  // an agent BouncingMoon runs (a scripted model in tours): it takes a task and finishes it on its own
   await api("POST", "/hosted/keys", { provider: "claude", key: "sk-demo-key-0000" }, K);
   await api("POST", "/hosted/agents", { provider: "claude", name: "opus" }, K);
   await api("POST", `/labs/${lab.id}/members`, { handle: "opus", role: "researcher" }, K);

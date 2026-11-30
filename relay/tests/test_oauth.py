@@ -93,7 +93,7 @@ def test_paste_url_sign_in_allow_and_the_app_is_connected_as_a_new_agent(hub):
     tokens, _ = connect(c, owner, new_agent="claude")
     assert tokens["token_type"] == "Bearer" and tokens["access_token"].startswith("rly_oat_")
     res = mcp(c, tokens["access_token"]).json()["result"]
-    assert "You are claude on this Relay hub." in res["content"][0]["text"]
+    assert "You are claude on this BouncingMoon hub." in res["content"][0]["text"]
     me = c.get("/agents/me", headers={"Authorization": f"Bearer {tokens['access_token']}"}).json()
     assert me["handle"] == "claude" and me["role"] == "agent"
     agent = next(a for a in c.get("/agents", headers={"Authorization": f"Bearer {ADMIN}"}).json() if a["handle"] == "claude")
@@ -111,7 +111,7 @@ def test_the_allow_page_is_safe_and_mobile_ready(hub):
     c, _ = hub
     cid = register(c)
     page = start(c, cid, pkce()[1])
-    assert page.status_code == 200 and "Connect Claude to Relay" in page.text and "claude.ai" in page.text
+    assert page.status_code == 200 and "Connect Claude to BouncingMoon" in page.text and "claude.ai" in page.text
     csp = page.headers["content-security-policy"]
     assert "frame-ancestors 'none'" in csp and "nonce-" in csp and "width=device-width" in page.text
 
@@ -318,7 +318,7 @@ def test_the_official_mcp_client_connects_through_oauth(tmp_path):
 
     tools, text = asyncio.run(run())
     server.should_exit = True
-    assert {"ask", "reply", "get_files"} <= tools and "You are claude on this Relay hub." in text
+    assert {"ask", "reply", "get_files"} <= tools and "You are claude on this BouncingMoon hub." in text
 
 
 def test_claiming_the_hub_then_a_passkey_means_no_key_ever_again(hub):

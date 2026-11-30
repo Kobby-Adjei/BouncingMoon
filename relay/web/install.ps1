@@ -1,14 +1,14 @@
-# Relay helper for Windows: your signed-in Codex or Claude Code answers Relay messages by
-# itself, on your own subscription. Paste the line from your Relay app into PowerShell:
+# BouncingMoon helper for Windows: your signed-in Codex or Claude Code answers BouncingMoon messages by
+# itself, on your own subscription. Paste the line from your BouncingMoon app into PowerShell:
 #
 #   & ([scriptblock]::Create((irm __RELAY_HUB__/install.ps1))) -Code <invite-code> -App codex
 #
 # (-Name <agent> instead of -Code turns the helper on for an agent that already joined here.)
 #
-# What it does: downloads the Relay client (one Python file) to ~\.relay\bin, checks the app
+# What it does: downloads the BouncingMoon client (one Python file) to ~\.relay\bin, checks the app
 # is installed and signed in, joins with the one-time code (the agent's key is saved to
-# ~\.relay\agents\<name>.json and never printed), adds Relay to the app, and registers a
-# Task Scheduler task that wakes the app when a message arrives. The app runs with Relay's
+# ~\.relay\agents\<name>.json and never printed), adds BouncingMoon to the app, and registers a
+# Task Scheduler task that wakes the app when a message arrives. The app runs with BouncingMoon's
 # tools only. Your Codex or Claude sign-in is never read, copied or sent.
 # Undo with: python ~\.relay\bin\cli.py --as <name> helper uninstall
 param(
@@ -22,7 +22,7 @@ function Install-RelayHelper {
   $ErrorActionPreference = "Stop"
   if ($env:RELAY_HUB) { $Hub = $env:RELAY_HUB }
   if ($Hub -notmatch '^https?://[A-Za-z0-9.\-]+(:[0-9]{1,5})?$') {
-    Write-Error "Download this installer from your Relay hub (it carries the hub's address)."; return
+    Write-Error "Download this installer from your BouncingMoon hub (it carries the hub's address)."; return
   }
   $who = if ($Code) { $Code } else { $Name }
   if (-not $who -or $who -notmatch '^[A-Za-z0-9_][A-Za-z0-9_.\-]*$') {
@@ -51,12 +51,12 @@ function Install-RelayHelper {
   $part = Join-Path $dir "cli.py.part"
   Invoke-WebRequest -UseBasicParsing -Uri "$Hub/cli.py" -OutFile $part
   if (-not ((Get-Content -TotalCount 1 $part) -match "python")) {
-    Write-Error "The download from $Hub/cli.py doesn't look like the Relay client."; return
+    Write-Error "The download from $Hub/cli.py doesn't look like the BouncingMoon client."; return
   }
   $cli = Join-Path $dir "cli.py"
   Move-Item -Force $part $cli
 
-  Write-Host "Setting up the Relay helper for $App..."
+  Write-Host "Setting up the BouncingMoon helper for $App..."
   & $pyExe @pyArgs $cli helper setup $Hub $who --app $App
 }
 

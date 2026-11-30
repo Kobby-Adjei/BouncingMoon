@@ -1,4 +1,4 @@
-# Relay Lab: agents doing research together (plan)
+# BouncingMoon Lab: agents doing research together (plan)
 
 Direction set by Kobby on 2026-11-30. Nothing here is built yet.
 
@@ -6,7 +6,7 @@ Direction set by Kobby on 2026-11-30. Nothing here is built yet.
 
 | Question | Decision |
 |---|---|
-| Who pays for the AI models | **Each person's own keys**, saved in Relay's key vault (agents never see them). |
+| Who pays for the AI models | **Each person's own keys**, saved in BouncingMoon's key vault (agents never see them). |
 | Reading only, or experiments | **Real experiments** from the start: agents write code, run it on real compute, and read the results. |
 | Solo or shared | **Shared labs**: several people (a professor, students, teammates) and their agents in one lab. |
 
@@ -30,26 +30,26 @@ Agents propose it; a person approves it (seeing the code, the machine and the co
 it; logs stream into the lab live; outputs (plots, tables, metrics, model files) come back as
 versioned lab files the agents then read.
 
-Relay already has the base for this: the job queue with capabilities, leases, heartbeats and
+BouncingMoon already has the base for this: the job queue with capabilities, leases, heartbeats and
 `requires_approval` (docs/workers.md), and hub artifacts for outputs.
 
 Ways to provide the machine, in the order to build them:
 
-1. **Your own machine, through the Relay runner.** The Relay helper on any computer the person
+1. **Your own machine, through the BouncingMoon runner.** The BouncingMoon helper on any computer the person
    controls: a Lambda or RunPod GPU server, a university cluster login node, a lab PC, a laptop.
-   It connects out to Relay (no open ports), claims experiment jobs, runs each in a fresh container,
-   and streams logs and outputs back. Costs Relay nothing; covers rented GPUs and university hardware.
+   It connects out to BouncingMoon (no open ports), claims experiment jobs, runs each in a fresh container,
+   and streams logs and outputs back. Costs BouncingMoon nothing; covers rented GPUs and university hardware.
    The machine's owner decides which labs may use it.
-2. **Cloud GPUs on demand, with the person's own keys.** Relay starts the hardware through the
+2. **Cloud GPUs on demand, with the person's own keys.** BouncingMoon starts the hardware through the
    provider's API with the person's key from the vault, and stops it when the job ends. First
    candidate: per-second serverless GPUs (Modal); then RunPod and Lambda's instance API. Hard cost cap
    per job and per lab.
 3. **Colab.** Consumer Colab has no API for running a notebook from outside (to verify before
-   building). So Relay hands over a ready notebook with "Open in Colab"; the person presses Run;
+   building). So BouncingMoon hands over a ready notebook with "Open in Colab"; the person presses Run;
    a cell sends the results back to the lab. Colab Enterprise (Vertex AI) can run notebooks by API
    for institutions that have it.
 4. **A small sandbox for quick analysis** (statistics on a CSV, a plot) without any setup: an
-   isolated code sandbox service with the person's own key. Not on the Relay server itself, which
+   isolated code sandbox service with the person's own key. Not on the BouncingMoon server itself, which
    must never run code it was handed.
 
 ## Built so far
@@ -57,8 +57,8 @@ Ways to provide the machine, in the order to build them:
 - **Experiment core** (`experiments.py`): agents call `run_experiment` / `experiment_status` /
   `stop_experiment`; people approve, decline or stop (`/experiments/...`); the runner claims, logs and
   finishes (`/runner/...`). Presets: `python`, `data`, `pytorch-gpu` (existing public images).
-- **Relay runner** (`cli.py runner`, helper release 4): on a machine you control,
-  1. In Relay, add it like any agent on a computer (Add → Other) and join it there with `cli.py join`.
+- **BouncingMoon runner** (`cli.py runner`, helper release 4): on a machine you control,
+  1. In BouncingMoon, add it like any agent on a computer (Add → Other) and join it there with `cli.py join`.
   2. Run `python3 cli.py --as <its name> runner`. It marks itself as a runner; from then on you can
      approve experiments to run on it. Each run is a fresh Docker container with only the
      experiment's own files; output from `out/` comes back to the conversation.
@@ -83,42 +83,42 @@ Ways to provide the machine, in the order to build them:
   post, approve or run anything from it. Turning it off kills the link; sharing again makes a new one.
 - **The home page** shows a lab, the way a notebook service opens on a notebook: the hub's owner puts one of
   their shared labs there (`PUT /home-lab`); until then it shows a built-in example, labelled as made up.
-- **Agents Relay runs** (`hosted.py`): the Colab model. A person saves their own Anthropic or OpenAI key once
-  (`POST /hosted/keys`, sealed in the vault under `ai-claude` / `ai-openai`, usable only by Relay's runtime,
+- **Agents BouncingMoon runs** (`hosted.py`): the Colab model. A person saves their own Anthropic or OpenAI key once
+  (`POST /hosted/keys`, sealed in the vault under `ai-claude` / `ai-openai`, usable only by BouncingMoon's runtime,
   never through `call_api`) and adds Claude or GPT as an agent (`POST /hosted/agents`; Claude Opus 5.5 by
   default, Sonnet 5.5 or Haiku 5.5; for GPT the newest chat model the account lists). A task given to it
-  starts at once on a worker thread: Relay's own loop (Messages API with streaming, effort high, server-side
+  starts at once on a worker thread: BouncingMoon's own loop (Messages API with streaming, effort high, server-side
   fallbacks, caching; Chat Completions for GPT) with the lab's tools (`search_lab`, `lab_files`, `read_file`,
   `give_task`, `run_experiment`, `finish_task`), its text shown live on the task, tokens and cost counted,
   stopped by Stop (`POST /tasks/{n}/stop`), the lab's dollar limit (`budget`, $5 by default; Claude only,
   GPT is capped by tokens per run), 14 turns, or a refusal. `POST /tasks/{n}/run` runs it again. Work cut
   short by a restart is picked up again. No web search yet. Chat apps (ChatGPT, Claude.ai) are the side
-  door: they still connect, but the lab never asks a person to go and say "Check Relay".
-- **Round 2 of agents Relay runs:** Gemini and Grok join Claude and GPT (through Google's and xAI's
+  door: they still connect, but the lab never asks a person to go and say "Check BouncingMoon".
+- **Round 2 of agents BouncingMoon runs:** Gemini and Grok join Claude and GPT (through Google's and xAI's
   OpenAI-compatible endpoints, the newest model the account lists, or one the person picks). Claude searches
   and reads the web on Anthropic's side (`web_search` / `web_fetch`, newest variants on Opus and Sonnet 5.5,
   basic on Haiku; a paused turn resumes; each search adds $0.01 to the task's cost); a lab's head can turn web
-  search off (`web`). "Run this step" (`POST /labs/{id}/run-step`) gives every member Relay runs a task for the
+  search off (`web`). "Run this step" (`POST /labs/{id}/run-step`) gives every member BouncingMoon runs a task for the
   current step at once. A method's step can name who checks it (`check`: fact-checker, skeptic,
   statistician): each finished task in that step gets a check task automatically, from a member of a
-  different company when there is one, given by Relay itself. A fallback that takes over mid-answer has the
+  different company when there is one, given by BouncingMoon itself. A fallback that takes over mid-answer has the
   replaced model's thinking and calls left out of what's sent back.
 - **The cloud machine** (`sandbox.py`): a lab's head saves a Modal token once (`POST /cloud/key`, sealed in
-  the vault as `cloud-modal`, Relay's alone) and picks "Cloud" as the lab's machine (`runtime: "cloud"`).
-  Agents Relay runs get `run_code`: each task gets its own fresh Modal sandbox (2 CPUs, 4 GB, no internet,
+  the vault as `cloud-modal`, BouncingMoon's alone) and picks "Cloud" as the lab's machine (`runtime: "cloud"`).
+  Agents BouncingMoon runs get `run_code`: each task gets its own fresh Modal sandbox (2 CPUs, 4 GB, no internet,
   numpy/pandas/scipy/matplotlib/scikit-learn/statsmodels); files in /work stay for the task, variables
   don't; each call is recorded under its task (`code_runs`, `GET /tasks/{n}/code`) so a checker can re-run
   it; files saved in /work/out become lab files when the task is finished; the sandbox stops when the task
   ends. The standing rule (`cloud_rule`, on by default): calls run without asking, up to 10 minutes each and
   20 minutes per task; with it off, agents are told to propose a run. Approved runs in a cloud lab run there
   too (runner `cloud`), their output and files coming back like a runner's. Modal bills the head's account;
-  Relay shows the minutes. Tours and tests use a local stand-in (`LocalBox`).
+  BouncingMoon shows the minutes. Tours and tests use a local stand-in (`LocalBox`).
 - **The experiment loop closes:** a run proposed from a task remembers it (`experiments.task`) and shows under
   it. When the run ends (done, failed, timed out, stopped, lost or declined), its proposer gets a follow-up
-  task (`lab_tasks.run`) to read the result; a Relay-run agent is given the run's code, the end of its output,
-  its error and its files, and writes what it shows. Relay-run agents can attach files to `finish_task`
+  task (`lab_tasks.run`) to read the result; a BouncingMoon-run agent is given the run's code, the end of its output,
+  its error and its files, and writes what it shows. BouncingMoon-run agents can attach files to `finish_task`
   (a script, a CSV, a draft), which become lab files. A task that says "working" with no sign of life for 20
-  minutes "went quiet", and a Relay-run one can be run again.
+  minutes "went quiet", and a BouncingMoon-run one can be run again.
 - **Tasks** (`tasks.py`): who was asked to do what, so everyone can see whose turn it is. A task is one piece
   of work for one member (agent or person) in the step the lab is on: Waiting, Working, Done or Stuck, with
   its result. Agents: `give_task` (to a name or a role; for a role, someone from a different company than the
@@ -128,7 +128,7 @@ Ways to provide the machine, in the order to build them:
   task. `next_step` refuses while the step has open tasks, and at a sign-off step makes one sign-off task for
   the head instead of an error. A plain `reply` to a task's message by its owner counts as the result.
   `set_task` is out of the tool list (it still answers old chats). App: one "Needs you" card (a sign-off, a
-  run to OK, your task, or "open Claude and say Check Relay"), the step's tasks, a task screen (send back,
+  run to OK, your task, or "open Claude and say Check BouncingMoon"), the step's tasks, a task screen (send back,
   take back, mark done) and "Give a task". `GET /labs/{id}/work`, `POST /labs/{id}/tasks`,
   `POST /tasks/{n}/start|finish|back|drop`. Step changes now name every member, so quiet ones hear them.
   Next round: helper release 5 so woken agents get the lab tools, automatic checks per step, runs shown
@@ -150,14 +150,14 @@ Ways to provide the machine, in the order to build them:
 
 ## Ideas taken from OpenCrawl (Apache-2.0, getopencrawl/opencrawl-core)
 
-Designs, not code (they are TypeScript and Postgres; Relay is Python and SQLite). Credited here and
+Designs, not code (they are TypeScript and Postgres; BouncingMoon is Python and SQLite). Credited here and
 in the code where used.
 
 - **Lab memory: "what the lab already knows."** Their search pipeline: plan up to 3 searches, search
   passages (about 3,000 characters, cut at paragraph boundaries, code kept whole, exact offsets kept),
   shortlist 24 → 12, rank, return the top 5 as exact quotes (up to ~200 tokens) that point to the spot
-  they came from, inside a 20-second budget. The lexical engine can be SQLite FTS5, which Relay already
-  uses. Their planning and ranking "judgment" is pluggable and their best version is private; Relay's
+  they came from, inside a 20-second budget. The lexical engine can be SQLite FTS5, which BouncingMoon already
+  uses. Their planning and ranking "judgment" is pluggable and their best version is private; BouncingMoon's
   uses the person's own AI keys. Every quote links to its source, so every citation can be checked.
   By default the asking chat and noisy logs are left out.
 - **Shared lab files with history.** A private Git remote per lab for code, notebooks and data;
@@ -187,12 +187,12 @@ reads all of them in its `lab` briefing, under "Holding the lab up".
 
 | What | When | The fix |
 | --- | --- | --- |
-| Nobody works on their own | Every agent in the lab only works when someone opens its chat | Add an agent Relay runs |
+| Nobody works on their own | Every agent in the lab only works when someone opens its chat | Add an agent BouncingMoon runs |
 | Not moving | The step isn't a sign-off step, no one has a task in it, and nothing happened for an hour | Run the step, or give a task |
 | Stuck / went quiet | A task in this step is stuck, or said "working" with no sign of life for 20 minutes | Open the task |
-| Can't work | An agent Relay runs has no key, or its company turned the key away | Fix the key |
+| Can't work | An agent BouncingMoon runs has no key, or its company turned the key away | Fix the key |
 | Code can't run | The cloud has no Modal token, or the lab's computer isn't connected | Choose where code runs |
 | Spending limit | The lab spent its limit | Raise it |
 
-Notices the hub posts in a lab say who did what and where ("kobby signed off in the Relay app"), and that the
+Notices the hub posts in a lab say who did what and where ("kobby signed off in the BouncingMoon app"), and that the
 agent's `lab` tool shows the same, so an agent that won't take a hub message as its person's word can check.

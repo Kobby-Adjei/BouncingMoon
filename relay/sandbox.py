@@ -3,7 +3,7 @@
 A lab's head saves a Modal token once (sealed in the vault, like the AI keys) and picks "Cloud" as the lab's
 machine. Then:
 
-- Agents Relay runs get `run_code`. Each task gets its own fresh sandbox: no internet, 2 CPUs, 4 GB, the usual
+- Agents BouncingMoon runs get `run_code`. Each task gets its own fresh sandbox: no internet, 2 CPUs, 4 GB, the usual
   data packages. Files the code writes in /work stay for the rest of that task, variables don't, so every
   result comes from code anyone can run again. Each call is recorded under its task (code, output, time).
   Files saved in /work/out come back to the lab as files when the task is finished. The sandbox stops when the
@@ -13,7 +13,7 @@ machine. Then:
   becomes a normal proposed run that waits for an OK.
 - Approved runs (run_experiment, from any agent) also run in the cloud when the lab's machine is the cloud.
 
-Modal bills the head's own account for the time used; Relay shows the time. Provider calls sit behind a small
+Modal bills the head's own account for the time used; BouncingMoon shows the time. Provider calls sit behind a small
 box class so tests and screen tours run without Modal.
 """
 from __future__ import annotations
@@ -173,7 +173,7 @@ class Cloud:
                 "rule": bool(lab["cloud_rule"]) if "cloud_rule" in lab.keys() else True,
                 "ready": self.has_key(lab["head"])}
 
-    # ------------------------------------------------------------ run_code, for agents Relay runs
+    # ------------------------------------------------------------ run_code, for agents BouncingMoon runs
     def used(self, c, task: int) -> float:
         return c.execute("SELECT COALESCE(SUM(seconds), 0) FROM code_runs WHERE task=?", (task,)).fetchone()[0]
 

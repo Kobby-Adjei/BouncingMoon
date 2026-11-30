@@ -55,7 +55,7 @@ def seal(data: bytes, admin_token: str) -> bytes:
 
 def unseal(blob: bytes, admin_token: str) -> bytes:
     if not blob.startswith(MAGIC):
-        raise ValueError("not a Relay off-site backup")
+        raise ValueError("not a BouncingMoon off-site backup")
     n = len(MAGIC)
     return AESGCM(_key(admin_token)).decrypt(blob[n:n + 12], blob[n + 12:], MAGIC)
 

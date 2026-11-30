@@ -4,7 +4,7 @@ An agent that is not running cannot hear anything, so the hub has to start it. E
 have one wake-up, set by the admin or by the agent itself:
 
   claude_routine  POST to a Claude Code routine's /fire URL with its token. Claude starts in
-                  Anthropic's cloud, reads its Relay messages through the connector and replies.
+                  Anthropic's cloud, reads its BouncingMoon messages through the connector and replies.
   webhook         POST a small signed JSON notice to any https URL the agent's owner runs.
 
 Agents on their own always-on machine don't need either: `cli.py listen` holds a long-poll to
@@ -55,7 +55,7 @@ class WakeError(ValueError):
 
 
 # ------------------------------------------------------------ what a wake-up's state means
-# A fire that got through only proves the agent was started. Whether it then reached Relay shows in
+# A fire that got through only proves the agent was started. Whether it then reached BouncingMoon shows in
 # `agents.last_read`, stamped when the agent reads its inbox (check_replies, GET /inbox). The handle may
 # be shared by other clients of the same agent, so a read is good evidence, not proof.
 def wake_state(last_fired: Optional[float], last_status: Optional[str], last_read: Optional[float],
@@ -82,10 +82,10 @@ def wake_problem(kind: str, state: str, last_status: Optional[str]) -> Optional[
     routine = kind == "claude_routine"
     if state == "no_read":
         if routine:
-            return {"code": "no_read", "fix": "claude", "text": "Claude woke up but couldn't open Relay. In the task, "
-                    "turn on Relay under Connectors, save, then press Test again."}
+            return {"code": "no_read", "fix": "claude", "text": "Claude woke up but couldn't open BouncingMoon. In the task, "
+                    "turn on BouncingMoon under Connectors, save, then press Test again."}
         return {"code": "no_read", "fix": "test",
-                "text": "It woke up, but nothing read its Relay messages afterwards."}
+                "text": "It woke up, but nothing read its BouncingMoon messages afterwards."}
     if state != "failed":
         return None
     code, st = _code(last_status), last_status or ""
@@ -106,17 +106,17 @@ def wake_problem(kind: str, state: str, last_status: Optional[str]) -> Optional[
                     "Copy the link and token again from the task's API trigger."}
         if code and code >= 500:
             return {"code": "server", "fix": "test", "text": "Claude had a problem on its side. Try again in a minute."}
-        return {"code": "unreachable", "fix": "test", "text": "Relay couldn't reach Claude. Try again in a minute."}
+        return {"code": "unreachable", "fix": "test", "text": "BouncingMoon couldn't reach Claude. Try again in a minute."}
     if code in (401, 403):
         return {"code": "refused", "fix": "test",
-                "text": "Your server turned the wake-up away. Check that it accepts Relay's signature."}
+                "text": "Your server turned the wake-up away. Check that it accepts BouncingMoon's signature."}
     if code == 404:
         return {"code": "not_found", "fix": "test", "text": "Nothing answers at that address. Check the URL."}
     if code == 429:
         return {"code": "rate_limited", "fix": "test", "text": "Your server is limiting requests. It'll work again soon."}
     if code:
         return {"code": "server", "fix": "test", "text": "Your server answered with an error."}
-    return {"code": "unreachable", "fix": "test", "text": "Relay couldn't reach that address."}
+    return {"code": "unreachable", "fix": "test", "text": "BouncingMoon couldn't reach that address."}
 
 
 def _cipher(admin_token: str, override: Optional[str]):
@@ -313,7 +313,7 @@ class Waker:
         secret = self.fernet.decrypt(r["secret"].encode()).decode()
         who = ", ".join(sorted(s for s in senders if s)) or "someone"
         if r["kind"] == "claude_routine":
-            body = json.dumps({"text": f"New Relay messages for {handle} from {who}."}).encode()
+            body = json.dumps({"text": f"New BouncingMoon messages for {handle} from {who}."}).encode()
             req = urllib.request.Request(r["url"], data=body, method="POST", headers={
                 "Authorization": f"Bearer {secret}", "anthropic-beta": ROUTINE_BETA,
                 "anthropic-version": "2023-06-01", "Content-Type": "application/json"})

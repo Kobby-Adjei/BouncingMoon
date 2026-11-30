@@ -109,8 +109,8 @@ class LabEdit(BaseModel):
     stance: Optional[str] = Field(default=None, max_length=300)
     would_change: Optional[str] = Field(default=None, max_length=300)
     runtime: Optional[str] = Field(default=None, max_length=32)          # the head's runner it runs on; "" for none
-    budget: Optional[float] = Field(default=None, ge=0, le=10_000)       # dollars the lab's Relay-run agents may spend
-    web: Optional[bool] = None                                           # may Relay-run agents search the web
+    budget: Optional[float] = Field(default=None, ge=0, le=10_000)       # dollars the lab's BouncingMoon-run agents may spend
+    web: Optional[bool] = None                                           # may BouncingMoon-run agents search the web
     cloud_rule: Optional[bool] = None                                    # may agents run code in the cloud without asking
 
 
@@ -146,7 +146,7 @@ class Labs:
         return c.execute("SELECT * FROM labs WHERE thread=?", (thread,)).fetchone()
 
     def visible(self, c, me: str, r) -> bool:
-        if me == self.hub.SYSTEM:                 # Relay itself, giving a step's automatic check
+        if me == self.hub.SYSTEM:                 # BouncingMoon itself, giving a step's automatic check
             return True
         return self.hub.can_see(c, me, r["thread"]) or bool(
             c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (r["id"], me)).fetchone())
@@ -173,7 +173,7 @@ class Labs:
         members = []
         for m in c.execute("SELECT * FROM lab_members WHERE lab=? ORDER BY joined, rowid", (r["id"],)):
             a = people.get(m["handle"])
-            runs = bool(a) and "hosted" in a.keys() and bool(a["hosted"])          # Relay runs it: always there to work
+            runs = bool(a) and "hosted" in a.keys() and bool(a["hosted"])          # BouncingMoon runs it: always there to work
             members.append({"handle": m["handle"], "role": m["role"], "task": m["task"], "task_time": m["task_time"],
                             "person": bool(a) and a["role"] == "human", "last_seen": a["last_seen"] if a else None, "runs": runs,
                             "active": runs or bool(a and a["last_seen"] and self.hub.now() - a["last_seen"] < 900)})
@@ -201,7 +201,7 @@ class Labs:
         out, hub = [], self.hub
         tk, hosted = getattr(hub, "tasks", None), getattr(hub, "hosted", None)
         agents = [m for m in x["members"] if not m["person"]]
-        if hosted:                                                    # agents Relay runs that can't run
+        if hosted:                                                    # agents BouncingMoon runs that can't run
             for m in agents:
                 a = c.execute("SELECT * FROM agents WHERE handle=?", (m["handle"],)).fetchone() if m["runs"] else None
                 p = hosted.public(c, a) if a else None
@@ -226,7 +226,7 @@ class Labs:
             out.append({"kind": "nobody_runs", "who": None, "fix": "add_agent",
                         "text": f"No one here works on their own. {words(names)} only "
                                 + ("work" if len(names) > 1 else "works") + " when someone opens "
-                                + ("their chat" if len(names) > 1 else "its chat") + ". Add an agent Relay runs and it starts right away."})
+                                + ("their chat" if len(names) > 1 else "its chat") + ". Add an agent BouncingMoon runs and it starts right away."})
         cur = x["current"]
         if tk and cur and not tk.open_in_step(c, r):
             last = max(r["updated"] or 0, c.execute("SELECT COALESCE(MAX(time), 0) FROM messages WHERE thread=? OR id=?",
@@ -245,7 +245,7 @@ class Labs:
                         "text": f"{rt['handle']}, the lab's computer, isn't connected. Runs wait until it is."})
         if x.get("budget") and x["spent"] >= x["budget"]:
             out.append({"kind": "budget", "who": None, "fix": "budget",
-                        "text": f"The lab spent its ${x['budget']:.2f} limit. Agents Relay runs stop until it's raised."})
+                        "text": f"The lab spent its ${x['budget']:.2f} limit. Agents BouncingMoon runs stop until it's raised."})
         return out
 
     def get(self, me: str, ref) -> dict:
@@ -394,7 +394,7 @@ class Labs:
                     if not (cloud and cloud.has_key(me["handle"])):
                         raise LabError("Save your Modal token first: the cloud runs on your own Modal account.")
                 elif body.runtime and not (ex.is_runner(c, body.runtime) and self.hub.person_of(c, body.runtime) == me["handle"]):
-                    raise LabError(f"{body.runtime} isn't one of your Relay runners. Set one up on a machine you control first.")
+                    raise LabError(f"{body.runtime} isn't one of your BouncingMoon runners. Set one up on a machine you control first.")
                 if body.runtime != r["runtime"]:
                     sets.append("runtime=?"); args.append(body.runtime)
                     said = ("Code in this lab now runs in the cloud: a fresh Modal machine for each task, 2 CPUs, 4 GB, no internet."
@@ -402,7 +402,7 @@ class Labs:
                             else f"Experiments in this lab now run on {body.runtime}." if body.runtime
                             else "This lab has no machine now: each experiment waits for one to be picked when it's approved.")
                     said += " Nothing else changed: the plan, the step and your tasks are the same."
-                    note = f"{note} {said}" if note else f"{me['handle']} set where this lab's code runs, in the Relay app. {said}"
+                    note = f"{note} {said}" if note else f"{me['handle']} set where this lab's code runs, in the BouncingMoon app. {said}"
             if body.budget is not None:
                 sets.append("budget=?"); args.append(round(float(body.budget), 2))
             if body.web is not None:
@@ -492,7 +492,7 @@ class Labs:
                 hub.tasks.close_signoffs(c, r["id"])
             verb = "signed off" if now_step["signoff"] and to > r["step"] and me["role"] == "human" else "moved the lab"
             who = [m["handle"] for m in c.execute("SELECT handle FROM lab_members WHERE lab=? AND handle!=?", (r["id"], me["handle"]))]
-            where = " in the Relay app" if me["role"] == "human" else ""
+            where = " in the BouncingMoon app" if me["role"] == "human" else ""
             hub.post(c, hub.SYSTEM, f"{me['handle']} {verb}{where}. The lab is now on step {to + 1}, {steps[to]['name']}: "
                      f"{steps[to]['about']} Your lab tool shows the same.".strip(),
                      reply_to=r["thread"], mentions=who)          # every member hears it, not only those who've spoken
@@ -524,7 +524,7 @@ class Labs:
             lines.append(yours or "You have no tasks in this lab now.")
             if waiting:
                 lines.append("The lab is waiting on: " + "; ".join(
-                    f"{t['owner']} (task {t['id']}, {t['status']}" + (", reads Relay only when " + t["reach_person"] + " asks"
+                    f"{t['owner']} (task {t['id']}, {t['status']}" + (", reads BouncingMoon only when " + t["reach_person"] + " asks"
                                                                       if t["reach"] == "asks" and t["reach_person"] else "") + ")"
                     for t in waiting) + ".")
         lines.append(f"Method: {x['method']}. Now at step {x['step'] + 1} of {len(steps)}: {x['current']['name']}. "
@@ -570,7 +570,7 @@ def words(names: list) -> str:
 def machine_line(m: dict) -> str:
     if m.get("cloud"):
         return ("the cloud (Modal): a fresh machine for each task, 2 CPUs, 4 GB, no internet"
-                + ("; agents Relay runs may run code there with run_code" if m.get("rule") else "; every run waits for the head's OK"))
+                + ("; agents BouncingMoon runs may run code there with run_code" if m.get("rule") else "; every run waits for the head's OK"))
     """A machine in one line, for an agent: "kobby-gpu (connected; Linux, 16 CPUs, 64 GB, NVIDIA RTX 4090, each run in a fresh container)"."""
     facts = [m["os"], f"{m['cpus']} CPUs" if m["cpus"] else None,
              f"{m['memory_gb']:g} GB" if m["memory_gb"] else None, ", ".join(m["gpus"]) or ("no GPU" if m["reported"] else None),

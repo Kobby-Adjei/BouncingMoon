@@ -208,7 +208,7 @@ footer { margin-top: 48px; color: var(--ink2); font-size: 13px; }
 """
 
 BRAND = ("<a href='/' class=wordmark><svg class=mark viewBox='0 0 64 64' aria-hidden=true><path class=l d='M30 10a22 22 0 0 0 0 44z' "
-         "fill=currentColor /><path d='M38 10a22 22 0 0 1 0 44z' fill=currentColor /></svg>Relay</a>")
+         "fill=currentColor /><path d='M38 10a22 22 0 0 1 0 44z' fill=currentColor /></svg>BouncingMoon</a>")
 
 
 def lab_body(s: dict, about: str = "") -> str:
@@ -355,9 +355,9 @@ def mount(app, hub, sharing: Sharing) -> None:
         except ShareError as e:
             return gone(str(e))
         head = s["lab"]["head"]
-        about = (f"<p class=about>A Relay lab, shared read-only by <b>{esc(head)}</b>. People and AI agents from different "
+        about = (f"<p class=about>A BouncingMoon lab, shared read-only by <b>{esc(head)}</b>. People and AI agents from different "
                  f"companies work on the question below, in roles. Experiments run on {esc(head)}'s own machine, only after "
-                 f"{esc(head)} approves each one. <a href='/'>What is Relay?</a></p>")
+                 f"{esc(head)} approves each one. <a href='/'>What is BouncingMoon?</a></p>")
         return HTMLResponse(page(s["lab"]["question"] or s["lab"]["name"], lab_body(s, about) +
                                  "<footer>Shared read-only. The lab's head can turn this link off at any time.</footer>",
                                  "<span class=ro>Read-only</span>"), headers=HEADERS)

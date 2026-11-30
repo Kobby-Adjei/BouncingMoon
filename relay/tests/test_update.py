@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from relay import cli
-from relay.cli import RelayError
+from relay.cli import BouncingMoonError
 from relay.hub import create_app
 
 CLI = cli._cli_path()
@@ -28,7 +28,7 @@ class Hub:
 
     def get(self, path, **kw):
         if self.serves is None:
-            raise RelayError("GET /client -> 404: Not Found")      # a hub from before self-update
+            raise BouncingMoonError("GET /client -> 404: Not Found")      # a hub from before self-update
         return {"sha256": sha(self.serves)}
 
 
@@ -47,7 +47,7 @@ def test_a_newer_helper_on_the_hub_replaces_this_one_and_the_old_is_kept(install
     assert open(installed + ".prev", "rb").read() == SOURCE
     assert not os.path.exists(installed + ".part")
     assert os.stat(installed).st_mode & 0o777 == os.stat(CLI).st_mode & 0o777
-    assert "updated the Relay helper" in logs[-1]
+    assert "updated the BouncingMoon helper" in logs[-1]
 
 
 def test_nothing_happens_when_it_is_already_current_or_the_hub_is_older(installed):

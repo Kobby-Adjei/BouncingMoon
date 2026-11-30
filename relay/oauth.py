@@ -1,6 +1,6 @@
-"""Connect any app to Relay the way you connect Gmail: paste the URL, sign in, press Allow.
+"""Connect any app to BouncingMoon the way you connect Gmail: paste the URL, sign in, press Allow.
 
-Relay is its own OAuth 2.1 authorization server, the way the MCP spec expects a remote MCP server
+BouncingMoon is its own OAuth 2.1 authorization server, the way the MCP spec expects a remote MCP server
 to be. Claude, ChatGPT, Cursor or any MCP client finds it by itself:
 
   /mcp answers 401 with   WWW-Authenticate: Bearer resource_metadata=".../.well-known/oauth-protected-resource"
@@ -8,8 +8,8 @@ to be. Claude, ChatGPT, Cursor or any MCP client finds it by itself:
   /.well-known/oauth-authorization-server   the endpoints (RFC 8414)
   /oauth/register                           the app registers itself (RFC 7591), or its client_id is
                                             a URL to its own metadata (client ID metadata documents)
-  /oauth/authorize                          a page: sign in (passkey, email code, or a Relay key),
-                                            then "Allow <app> to use Relay as <agent>"
+  /oauth/authorize                          a page: sign in (passkey, email code, or a BouncingMoon key),
+                                            then "Allow <app> to use BouncingMoon as <agent>"
   /oauth/token                              code + PKCE (S256 only) -> an access token and a refresh
                                             token; refresh tokens rotate, and a reused one ends the
                                             whole connection (it was copied)
@@ -175,7 +175,7 @@ def mount(app, hub) -> None:
     def resource_meta(request: Request):
         iss = issuer(request)
         return js({"resource": iss + "/mcp", "authorization_servers": [iss], "scopes_supported": [SCOPE],
-                   "bearer_methods_supported": ["header"], "resource_name": "Relay"})
+                   "bearer_methods_supported": ["header"], "resource_name": "BouncingMoon"})
 
     def server_meta(request: Request):
         iss = issuer(request)
@@ -239,7 +239,7 @@ def mount(app, hub) -> None:
             raise ValueError("client_id must be a public https URL")
         from .captions import guarded_opener
         opener = guarded_opener(hub.private_host)
-        req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "Relay/1.0 (oauth)"})
+        req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "BouncingMoon/1.0 (oauth)"})
         with opener.open(req, timeout=6) as r:
             raw = r.read(65537)
         if len(raw) > 65536:
@@ -281,7 +281,7 @@ def mount(app, hub) -> None:
         cid, redirect = q.get("client_id", ""), q.get("redirect_uri")
         cl = client(cid) if cid else None
         if not cl:
-            return error_page("This app isn't registered with Relay. Remove the connector and add it again.")
+            return error_page("This app isn't registered with BouncingMoon. Remove the connector and add it again.")
         regs = json.loads(cl["redirect_uris"])
         if not redirect and len(regs) == 1:
             redirect = regs[0]
@@ -315,8 +315,8 @@ def mount(app, hub) -> None:
         body = (f"<div class=glow aria-hidden=true></div><div class=shell>"
                 f"<div class=orb id=orb aria-hidden=true><span class='half l'>{left}</span>"
                 f"<span class='half r' id=rhalf><i class=mk></i></span><span class=seal id=seal></span></div>"
-                f"<h1 class=title id=title>Connect {html.escape(cl['name'])} to Relay</h1>"
-                f"<p class=lede id=lede>Choose the name it goes by on Relay.</p>"
+                f"<h1 class=title id=title>Connect {html.escape(cl['name'])} to BouncingMoon</h1>"
+                f"<p class=lede id=lede>Choose the name it goes by on BouncingMoon.</p>"
                 f"<section class=step id=step aria-live=polite></section>"
                 f"<p class=foot id=foot>Returns to {html.escape(host)}</p></div>"
                 f"<script nonce='{nonce}'>const BOOT={script_json(boot)};{PAGE_JS}</script>")
@@ -567,7 +567,7 @@ def mount(app, hub) -> None:
         iss, rp = site(request)
         with store.ro() as c:
             have = [r["cred_id"] for r in c.execute("SELECT cred_id FROM passkeys WHERE handle=?", (handle,))]
-        return {"challenge": new_challenge("create", handle), "rp": {"id": rp, "name": "Relay"},
+        return {"challenge": new_challenge("create", handle), "rp": {"id": rp, "name": "BouncingMoon"},
                 "user": {"id": W.b64u(handle.encode()), "name": handle, "displayName": handle},
                 "pubKeyCredParams": [{"type": "public-key", "alg": a} for a in W.ALGS],
                 "authenticatorSelection": {"residentKey": "required", "userVerification": "required"},
@@ -700,7 +700,7 @@ main{position:relative;z-index:1;min-height:100vh;display:flex;justify-content:c
 @keyframes seal{0%{opacity:0;transform:scale(.2)}65%{opacity:1;transform:scale(1.12)}100%{opacity:1;transform:none}}
 @keyframes nudge{0%,100%{transform:none}40%{transform:translateY(-5px) scale(1.06)}}
 .rise{animation:rise .65s var(--ease) both;animation-delay:calc(var(--i,0)*60ms + .25s)}
-/* the orb: two halves of Relay's mark. Left is the app; right is who it will be */
+/* the orb: two halves of BouncingMoon's mark. Left is the app; right is who it will be */
 .orb{position:relative;width:176px;height:176px;display:flex;gap:7px;margin-bottom:30px;transition:gap .5s var(--glide)}
 .half{flex:1;display:grid;place-items:center;overflow:hidden;position:relative;
  box-shadow:0 1px 0 rgba(255,255,255,.6) inset,0 18px 40px -18px rgba(24,23,29,.35),0 0 0 .5px rgba(24,23,29,.08)}
@@ -789,7 +789,7 @@ const G={print:'<svg viewBox="0 0 26 26" fill="none" stroke="currentColor" strok
  tick:'<svg viewBox="0 0 30 30" fill="none"><path d="M8 15.5l4.6 4.6L22.5 10" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>'};
 const LOGOS=['claude','codex','gemini','copilot','muse','openai','grok','cursor'];
 const mark=(p,name)=>LOGOS.includes(p)?$('img',{src:'/logos/'+p+'.svg',alt:''}):$('b',{text:(name||'?')[0].toUpperCase()});
-// the right half is always Relay's: the app joins Relay. The chosen name shows in the picker, not in the orb
+// the right half is always BouncingMoon's: the app joins BouncingMoon. The chosen name shows in the picker, not in the orb
 function right(){}
 function keep(on){return $('label',{class:'keep'},$('input',{type:'checkbox',id:'keep',...(on?{checked:''}:{})}),'Keep me signed in')}
 function signedIn(tok,stay){cred=tok;const k=document.getElementById('keep');store.set(tok,k?k.checked:stay!==false);consent()}
@@ -801,7 +801,7 @@ function signIn(msg){const err=$('p',{class:'err',role:'alert',text:msg||''});co
 async function passkey(err){try{const o=await api('POST','/auth/passkey/options',{});
   const c=await navigator.credentials.get({publicKey:{challenge:dec(o.challenge),rpId:o.rpId,userVerification:o.userVerification,timeout:o.timeout,allowCredentials:[]}});
   const r=c.response;const s=await api('POST','/auth/passkey/signin',{id:c.id,rawId:enc(c.rawId),type:c.type,response:{clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(r.authenticatorData),signature:enc(r.signature),userHandle:r.userHandle?enc(r.userHandle):null}});
-  signedIn(s.token,true)}catch(e){err.textContent=e.name==='NotAllowedError'?'No Relay passkey on this device yet.':e.message}}
+  signedIn(s.token,true)}catch(e){err.textContent=e.name==='NotAllowedError'?'No BouncingMoon passkey on this device yet.':e.message}}
 async function emailCode(email,err){if(!email.includes('@')){err.textContent='Type your email first.';return}
  try{await api('POST','/auth/email',{email})}catch(e){err.textContent=e.message;return}
  const code=$('input',{class:'field',type:'text',id:'code',inputmode:'numeric',autocomplete:'one-time-code',placeholder:'Code from the email','aria-label':'Code from the email'});const e2=$('p',{class:'err',role:'alert'});
@@ -824,7 +824,7 @@ async function consent(){let d;try{d=await api('GET','/oauth/request/'+BOOT.requ
  const showOthers=others.some(a=>a.handle===d.preselect);
  extra.hidden=!showOthers;
  const moreBtn=others.length&&!showOthers?$('button',{class:'tl morebtn',on:{click:()=>{extra.hidden=false;moreBtn.remove()}}},'Use another agent\u2019s name'):null;
- const group=$('div',{role:'radiogroup','aria-label':BOOT.app+'\u2019s name on Relay'},
+ const group=$('div',{role:'radiogroup','aria-label':BOOT.app+'\u2019s name on BouncingMoon'},
    $('div',{class:'coins'},...coins.slice(0,ownCoins.length+1)),extra);
  const pick=()=>{const c=coins.find(x=>x.querySelector('input').checked);coins.forEach(x=>x.classList.toggle('on',x===c));
   const v=c.querySelector('input').value,a=d.agents.find(x=>x.handle===v);box.classList.toggle('open',v==='__new__');
@@ -841,14 +841,14 @@ async function consent(){let d;try{d=await api('GET','/oauth/request/'+BOOT.requ
  me.querySelector('b').textContent=d.you;
  nn.addEventListener('input',()=>pick());
  // what Allow lets it do, said before the button, in plain words
- const grants=$('p',{class:'grants',text:BOOT.app+' can read and send Relay messages under this name, and ask to use your saved keys. You approve each use. It never sees the keys, or anyone else\u2019s conversations.'});
+ const grants=$('p',{class:'grants',text:BOOT.app+' can read and send BouncingMoon messages under this name, and ask to use your saved keys. You approve each use. It never sees the keys, or anyone else\u2019s conversations.'});
  show(group,moreBtn,box,warn,grants,err,$('button',{class:'btn',id:'allow',on:{click:()=>allow(nn,err)}},'Allow'),me,$('button',{class:'tl',on:{click:deny}},'Cancel'));pick()}
 async function allow(nn,err){const v=(document.querySelector('input[name=who]:checked')||{}).value;
  const body=v==='__new__'?{request:BOOT.request,new_agent:nn.value.trim()}:{request:BOOT.request,agent:v};
  const b=document.getElementById('allow');b.disabled=true;err.textContent='';
  try{const r=await api('POST','/oauth/decide',body,cred);await offerPasskey();
   document.getElementById('seal').innerHTML=G.tick;orb.classList.add('fused');
-  document.getElementById('title').textContent='Connected';document.getElementById('lede').textContent='It\u2019s '+r.agent+' on Relay. In '+BOOT.app+', say \u201cCheck Relay\u201d to try it.';
+  document.getElementById('title').textContent='Connected';document.getElementById('lede').textContent='It\u2019s '+r.agent+' on BouncingMoon. In '+BOOT.app+', say \u201cCheck BouncingMoon\u201d to try it.';
   step.replaceChildren();document.getElementById('foot').textContent='Back to '+BOOT.host+'…';setTimeout(()=>{location.href=r.redirect},1700)}
  catch(e){err.textContent=e.message;b.disabled=false}}
 async function deny(){try{const r=await api('POST','/oauth/deny',{request:BOOT.request});location.href=r.redirect}catch(e){show($('p',{class:'err',text:e.message}))}}

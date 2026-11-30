@@ -1,13 +1,13 @@
-"""Agents Relay runs itself: Claude, GPT, Gemini and Grok, with the person's own AI keys.
+"""Agents BouncingMoon runs itself: Claude, GPT, Gemini and Grok, with the person's own AI keys.
 
-This is what makes a lab work like a notebook on a runtime. A task given to a Relay-run agent starts at once:
-Relay calls the model's API with the agent's role and the lab's briefing, gives it the lab's tools (search what
+This is what makes a lab work like a notebook on a runtime. A task given to a BouncingMoon-run agent starts at once:
+BouncingMoon calls the model's API with the agent's role and the lab's briefing, gives it the lab's tools (search what
 the lab knows, read its files, hand tasks on, propose experiments, finish the task), streams what it writes onto
 the task as it goes, counts the tokens and the cost, and stops at the lab's spending limit or when someone
 presses Stop. The person's key is kept sealed in the vault and used only here: no agent sees it, and no agent
 can use it through call_api.
 
-The loop is Relay's own (the Messages API for Claude, Chat Completions for GPT), because one harness has to run
+The loop is BouncingMoon's own (the Messages API for Claude, Chat Completions for GPT), because one harness has to run
 models from different companies the same way. Provider calls sit behind a small adapter so tests can run the
 whole loop with a scripted model.
 """
@@ -42,7 +42,7 @@ SEARCH_PRICE = 0.01           # dollars per web search Claude runs (Anthropic's 
 # dollars per million tokens (input, output), for the cost shown on each task and the lab's limit
 PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.10, 0.50)}
 TURNS_MAX = 14                 # model turns in one run of a task
-TOKENS_MAX = 400_000           # input + output tokens in one run, for models whose price Relay doesn't know
+TOKENS_MAX = 400_000           # input + output tokens in one run, for models whose price BouncingMoon doesn't know
 BUDGET_DEFAULT = 5.0           # a lab's spending limit, in dollars, until its head changes it
 DOC_CHARS = 20_000             # how much of a file one read_file call returns
 WORKERS = 3
@@ -71,7 +71,7 @@ class Turn:
         self.searches = searches
 
 
-# ---------------------------------------------------------------- the tools a Relay-run agent gets
+# ---------------------------------------------------------------- the tools a BouncingMoon-run agent gets
 TOOLS = [
     {"name": "search_lab", "description": "Search everything the lab has said, read and run. Returns exact quotes with where they came from. Use it before researching something the lab may already know.",
      "schema": {"type": "object", "properties": {"query": {"type": "string", "description": "What you want to know, in plain words"}},
@@ -320,7 +320,7 @@ class Hosted:
             lcols = {r["name"] for r in c.execute("PRAGMA table_info(labs)")}
             if "budget" not in lcols:
                 c.execute(f"ALTER TABLE labs ADD COLUMN budget REAL NOT NULL DEFAULT {BUDGET_DEFAULT}")
-            if "web" not in lcols:                      # Relay-run agents may search the web (Claude, for now)
+            if "web" not in lcols:                      # BouncingMoon-run agents may search the web (Claude, for now)
                 c.execute("ALTER TABLE labs ADD COLUMN web INTEGER NOT NULL DEFAULT 1")
             again = [r["id"] for r in c.execute(
                 "SELECT t.id FROM lab_tasks t JOIN agents a ON a.handle=t.owner WHERE a.hosted IS NOT NULL AND t.status IN ('waiting','working') ORDER BY t.id")]
@@ -328,9 +328,9 @@ class Hosted:
         for n in again:                           # work cut short by a restart picks up where the queue left it
             self.enqueue(n)
 
-    # ------------------------------------------------------------ who is Relay-run, and can it run right now
+    # ------------------------------------------------------------ who is BouncingMoon-run, and can it run right now
     def public(self, c, r) -> Optional[dict]:
-        """An agent Relay runs, as the app shows it: its model, and whether it can run (ready, no key, key problem)."""
+        """An agent BouncingMoon runs, as the app shows it: its model, and whether it can run (ready, no key, key problem)."""
         cfg = json.loads(r["hosted"]) if r["hosted"] else None
         if not cfg:
             return None
@@ -350,12 +350,12 @@ class Hosted:
                 c.execute("UPDATE agents SET hosted=? WHERE handle=?", (json.dumps(cfg), handle))
 
     def set_model(self, me: dict, handle: str, model: str) -> dict:
-        """Switch an agent Relay runs to another model of the same company. Its next task uses it."""
+        """Switch an agent BouncingMoon runs to another model of the same company. Its next task uses it."""
         with self.hub.store.ro() as c:
             cfg = self.config(c, handle)
             person = self.hub.person_of(c, handle)
         if not cfg:
-            raise HostedError(f"{handle} isn't run by Relay.")
+            raise HostedError(f"{handle} isn't run by BouncingMoon.")
         if me["handle"] != person:
             raise HostedError(f"Only {person} can change {handle}'s model.")
         ids = {m["id"]: m["label"] for m in self.models(me["handle"], cfg["provider"])}
@@ -406,7 +406,7 @@ class Hosted:
 
     def create(self, me: dict, body: HostedIn) -> dict:
         if me["role"] != "human":
-            raise HostedError("A person adds the agents Relay runs for them.")
+            raise HostedError("A person adds the agents BouncingMoon runs for them.")
         p = PROVIDERS.get(body.provider)
         if not p:
             raise HostedError("provider: claude, openai, gemini or grok.")
@@ -414,12 +414,12 @@ class Hosted:
         if not re.match(r"^[a-z0-9][a-z0-9_.-]{0,31}$", handle) or handle in ("admin", "relay", "me"):
             raise HostedError("Name it with lowercase letters, digits, . _ or -, like claude or gpt-lead.")
         if not self.hub.vault.ai_key(me["handle"], p["key"]):
-            raise HostedError(f"Save your {p['company']} key first: Relay calls {p['label']} with it.")
+            raise HostedError(f"Save your {p['company']} key first: BouncingMoon calls {p['label']} with it.")
         model = (body.model or p["default"] or "").strip()
         if not model:
             ms = self.models(me["handle"], body.provider)
             if not ms:
-                raise HostedError(f"Your {p['company']} account lists no chat models Relay can use.")
+                raise HostedError(f"Your {p['company']} account lists no chat models BouncingMoon can use.")
             model = ms[0]["id"]
         if not p["models"] and body.model and model not in [m["id"] for m in self.models(me["handle"], body.provider)]:
             raise HostedError(f"Your {p['company']} account doesn't list {model}.")
@@ -456,7 +456,7 @@ class Hosted:
                 self.run(n)
             except Exception as e:                       # never take a worker down: the task says what happened
                 try:
-                    self._stuck(n, f"Relay couldn't run this: {str(e)[:300]}")
+                    self._stuck(n, f"BouncingMoon couldn't run this: {str(e)[:300]}")
                 except Exception:
                     pass
             finally:
@@ -464,7 +464,7 @@ class Hosted:
                     self.running.discard(n)
 
     def run_step(self, me: dict, lab_id: str, what: str) -> dict:
-        """Give every member Relay runs a task for the step the lab is on, at once (those already on one are left)."""
+        """Give every member BouncingMoon runs a task for the step the lab is on, at once (those already on one are left)."""
         hub = self.hub
         given, busy = [], []
         with hub.store.tx() as c:
@@ -484,7 +484,7 @@ class Hosted:
                     continue
                 given.append(hub.tasks.give(c, me["handle"], lab["id"], h, what)["task"]["id"])
         if not given and not busy:
-            raise HostedError("No one in this lab is run by Relay yet. Add Claude, GPT, Gemini or Grok to it first.")
+            raise HostedError("No one in this lab is run by BouncingMoon yet. Add Claude, GPT, Gemini or Grok to it first.")
         return {"given": given, "busy": busy, "said": (f"{len(given)} agent{'s' if len(given) != 1 else ''} started on {cur['name']}."
                                                         + (f" Already working: {', '.join(busy)}." if busy else ""))}
 
@@ -510,7 +510,7 @@ class Hosted:
             if me not in (lab["head"], r["giver"]):
                 raise HostedError("Only the lab's head or whoever gave the task can run it again.")
             if not self.config(c, r["owner"]):
-                raise HostedError(f"{r['owner']} isn't run by Relay.")
+                raise HostedError(f"{r['owner']} isn't run by BouncingMoon.")
             stalled = r["status"] == "working" and self.hub.now() - (r["touched"] or 0) > 1200 and n not in self.running
             if r["status"] in ("waiting", "working") and not stalled:
                 raise HostedError(f"Task {n} is already running.")
@@ -570,7 +570,7 @@ class Hosted:
             return self._stuck(n, f"The lab reached its spending limit (${budget:.2f}). Its head can raise it, then run this again.")
         key = hub.vault.ai_key(person, p["key"])
         if not key:
-            return self._stuck(n, f"{person} has no {p['company']} key saved in Relay any more, so {me} can't run.")
+            return self._stuck(n, f"{person} has no {p['company']} key saved in BouncingMoon any more, so {me} can't run.")
         ctx = hub.tasks.start(me, n)
         system = self.system_prompt(me, lab, cfg)
         chat = self.chats[cfg["provider"]](key, cfg["model"], system, self.task_text(ctx), web=bool(lab["web"]) if "web" in lab.keys() else True)
@@ -700,7 +700,7 @@ class Hosted:
                 raise HostedError(f"{mid} isn't one of this lab's files. Call lab_files for their ids.")
             text = hub.media.doc_text(mid) or ""
             if not text:
-                return "That file has no text Relay could read (it may be a picture or a video)."
+                return "That file has no text BouncingMoon could read (it may be a picture or a video)."
             part = text[at:at + DOC_CHARS]
             more = f"\n[{len(text) - at - len(part):,} more characters: read_file with at={at + len(part)}]" if at + len(part) < len(text) else ""
             return part + more
@@ -732,7 +732,7 @@ class Hosted:
         if ("runtime" in lab.keys() and lab["runtime"] == "cloud" and lab["cloud_rule"]):
             web_line += ("You can run Python with run_code in your own cloud machine: test your analysis there and report numbers "
                          "the code really produced. ")
-        return (f"You are {me}, an AI agent ({cfg['label']}) in a Relay research lab. Relay runs you to do one task at a time "
+        return (f"You are {me}, an AI agent ({cfg['label']}) in a BouncingMoon research lab. BouncingMoon runs you to do one task at a time "
                 "for the lab: people and agents from different companies work on the lab's question together, each in a role.\n\n"
                 f"{brief}\n\n"
                 "How to work: do your task, using the tools you have (search what the lab already knows first, read its files when "

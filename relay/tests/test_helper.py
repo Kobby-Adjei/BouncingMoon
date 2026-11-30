@@ -1,4 +1,4 @@
-"""The Relay helper: a signed-in Codex or Claude Code on the user's own computer answers Relay
+"""The BouncingMoon helper: a signed-in Codex or Claude Code on the user's own computer answers BouncingMoon
 messages by itself. Service files and commands are checked for every platform here; the Linux
 path also runs for real, end to end, with a stand-in `codex` (tests/fixtures/fake_codex.py)."""
 import json
@@ -98,14 +98,14 @@ def test_the_prompt_treats_messages_as_requests_not_orders():
 
 def test_odd_names_and_addresses_are_refused(home, fake_bin):
     for bad in ("Codex", "a b", "x;rm", "../x", "", "-x", "a" * 40):
-        with pytest.raises(cli.RelayError):
+        with pytest.raises(cli.BouncingMoonError):
             cli.helper_argv("codex", bad, "https://hub.example.com")
-        with pytest.raises(cli.RelayError):
+        with pytest.raises(cli.BouncingMoonError):
             cli.service_spec(bad, "codex")
     for bad_hub in ("https://hub.example.com/'x", "file:///etc", "https://a b", "https://h/$(id)"):
-        with pytest.raises(cli.RelayError):
+        with pytest.raises(cli.BouncingMoonError):
             cli.helper_argv("codex", "codex", bad_hub)
-    with pytest.raises(cli.RelayError):
+    with pytest.raises(cli.BouncingMoonError):
         cli.helper_argv("gemini", "codex", "https://hub.example.com")
 
 
@@ -129,29 +129,29 @@ def test_check_app_needs_the_app_signed_in_and_new_enough(home, fake_bin, tmp_pa
     ok = FakeRun({"login status": (0, "Logged in using ChatGPT"), "exec --help": (0, CODEX_HELP)})
     assert cli.check_app("codex", run=ok) == (str(fake_bin / "codex"), None)
     out = FakeRun({"login status": (1, "Not logged in"), "exec --help": (0, CODEX_HELP)})
-    with pytest.raises(cli.RelayError, match="codex login"):
+    with pytest.raises(cli.BouncingMoonError, match="codex login"):
         cli.check_app("codex", run=out)
     key = FakeRun({"login status": (0, "Logged in using an API key - sk-***"), "exec --help": (0, CODEX_HELP)})
     assert "billed" in cli.check_app("codex", run=key)[1]
     old = FakeRun({"login status": (0, "Logged in using ChatGPT"), "exec --help": (0, "--sandbox")})
-    with pytest.raises(cli.RelayError, match="too old"):
+    with pytest.raises(cli.BouncingMoonError, match="too old"):
         cli.check_app("codex", run=old)
     assert cli.check_app("claude-code", run=FakeRun({"auth status": (0, '{"authMethod": "claude.ai"}'), "--help": (0, CLAUDE_HELP)}))[1] is None
     assert "billed" in cli.check_app("claude-code", run=FakeRun({"auth status": (0, '{"authMethod": "api_key"}'), "--help": (0, CLAUDE_HELP)}))[1]
-    with pytest.raises(cli.RelayError, match="isn't signed in"):
+    with pytest.raises(cli.BouncingMoonError, match="isn't signed in"):
         cli.check_app("claude-code", run=FakeRun({"auth status": (1, '{"loggedIn": false}')}))
     monkeypatch.setenv("PATH", str(tmp_path / "nowhere"))
-    with pytest.raises(cli.RelayError, match="isn't installed"):
+    with pytest.raises(cli.BouncingMoonError, match="isn't installed"):
         cli.check_app("codex", run=ok)
 
 
 def test_a_signed_out_app_never_uses_up_the_invite(home, fake_bin, monkeypatch):
     def refuse(app, run=None):
-        raise cli.RelayError("Codex isn't signed in")
+        raise cli.BouncingMoonError("Codex isn't signed in")
     joined = []
     monkeypatch.setattr(cli, "check_app", refuse)
     monkeypatch.setattr(cli, "join", lambda *a: joined.append(a))
-    with pytest.raises(cli.RelayError):
+    with pytest.raises(cli.BouncingMoonError):
         cli.helper_setup("https://hub.example.com", "inv_abc", "codex")
     assert joined == []
 
@@ -191,7 +191,7 @@ def test_systemd_unit_quotes_every_argument():
     env = [l for l in unit.splitlines() if l.startswith("Environment=") and "PATH" in l][0]
     assert systemd_split(env.split("=", 1)[1]) == ["PATH=" + spec_with_odd_paths()["path"]]
     bad = spec_with_odd_paths(); bad["argv"] = bad["argv"] + ["a\nExecStartPre=/bin/sh"]
-    with pytest.raises(cli.RelayError):
+    with pytest.raises(cli.BouncingMoonError):
         cli.systemd_unit(bad)
 
 
@@ -378,7 +378,7 @@ def test_one_line_install_then_a_message_gets_answered(tmp_path):
     assert relay_cli.read_text() == open(cli.__file__).read()
     assert "[mcp_servers.relay]" in (home / ".codex" / "config.toml").read_text()
     try:
-        # someone else writes to codex; the helper wakes "codex", which answers through Relay
+        # someone else writes to codex; the helper wakes "codex", which answers through BouncingMoon
         other = tmp_path / "other"; other.mkdir()
         oenv = dict(env, HOME=str(other))
         o = lambda *a: subprocess.run([sys.executable, str(relay_cli), *a], env=oenv,

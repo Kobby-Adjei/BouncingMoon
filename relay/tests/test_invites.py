@@ -197,7 +197,7 @@ def test_admin_removes_an_agent_and_its_key_dies(hub):
 
 
 def test_a_rejoin_code_adds_a_key_and_the_old_one_keeps_working(hub):
-    """The Relay helper on another computer, for an agent whose key is already in use elsewhere
+    """The BouncingMoon helper on another computer, for an agent whose key is already in use elsewhere
     (say, Claude's connector): a one-time code that adds a key instead of replacing it."""
     old = hub.post("/agents", headers=H(ADMIN), json={"handle": "claude", "provider": "claude"}).json()["token"]
     person = hub.post("/agents", headers=H(ADMIN), json={"handle": "kobby", "role": "human"}).json()["token"]

@@ -1,4 +1,4 @@
-# Relay hub. On Railway: set the service's Root Directory to `relay`, attach a Volume at /data, and
+# BouncingMoon hub. On Railway: set the service's Root Directory to `relay`, attach a Volume at /data, and
 # set RELAY_ADMIN_TOKEN as a variable (used once, to claim the hub). Media is watched here: ffmpeg makes
 # contact sheets and playable copies, and the speech model below writes the transcripts.
 FROM python:3.12-slim

@@ -73,13 +73,13 @@ def test_only_the_machines_person_can_approve(lab):
     r = c.post(f"/experiments/{x['id']}/approve", headers=H(t["ama"]), json={"runner": "gpu-box"})
     assert r.status_code == 400 and "isn't yours" in r.json()["detail"]
     r = c.post(f"/experiments/{x['id']}/approve", headers=H(t["ama"]), json={})
-    assert r.status_code == 400 and "no Relay runner" in r.json()["detail"]
+    assert r.status_code == 400 and "no BouncingMoon runner" in r.json()["detail"]
 
 
 def test_a_runner_must_be_a_runner(lab):
     c, app, t, thread = lab
     res = tool(c, t["claude"], "run_experiment", {"thread": thread, "title": "x", "code": "print(1)", "runner": "claude"})
-    assert res["isError"] and "isn't a Relay runner" in res["content"][0]["text"]
+    assert res["isError"] and "isn't a BouncingMoon runner" in res["content"][0]["text"]
     assert c.post("/runner/claim", headers=H(t["claude"])).status_code == 400
 
 

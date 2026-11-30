@@ -6,7 +6,7 @@ random challenge with the private half, which never leaves the device. There is 
 steal or phish: a passkey only works on the site it was made for, which the browser enforces and
 this module checks (the origin and the site's hash are in what is signed).
 
-Only what Relay needs: "none" attestation (we don't need to know the device's maker), discoverable
+Only what BouncingMoon needs: "none" attestation (we don't need to know the device's maker), discoverable
 credentials (the person picks their passkey; no username to type), and the three signature types
 browsers use: ES256, EdDSA and RS256.
 """

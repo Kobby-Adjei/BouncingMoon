@@ -216,7 +216,7 @@ class FakeResend:
 @pytest.fixture
 def rs(tmp_path):
     fake = FakeResend()
-    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, resend_key="re_test", email_from="Relay <in@relay.test>",
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, resend_key="re_test", email_from="BouncingMoon <in@relay.test>",
                      resend_send=fake)
     c = TestClient(app, base_url="https://hub.example")
     owner = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
@@ -230,7 +230,7 @@ def test_resend_emails_a_code_with_nothing_to_click_and_it_signs_in_once(rs):
     assert c.post("/auth/email", json={"email": "kobby@example.com"}).json() == {"sent": True}
     m = fake.sent[-1]
     assert m["url"] == "https://api.resend.com/emails" and m["auth"] == "Bearer re_test"
-    assert m["to"] == ["kobby@example.com"] and m["from"] == "Relay <in@relay.test>"
+    assert m["to"] == ["kobby@example.com"] and m["from"] == "BouncingMoon <in@relay.test>"
     assert "http" not in m["text"] and "href" not in m["html"]          # a mail scanner has nothing to open
     code = fake.code()
     assert code in m["subject"].replace(" ", "")
@@ -303,7 +303,7 @@ def test_the_daily_email_goes_only_when_something_waits_and_only_without_notific
     assert app.state.send_digests() == 0 and sent == []                   # nothing waits: nothing sent
     c.post("/invite-requests", json={"name": "Abena", "contact": "abena@example.com"})
     assert app.state.send_digests() == 1
-    assert sent[0]["to"] == ["kobby@example.com"] and sent[0]["subject"] == "Relay: Abena would like an invite"
+    assert sent[0]["to"] == ["kobby@example.com"] and sent[0]["subject"] == "BouncingMoon: Abena would like an invite"
     c.post("/invite-requests", json={"name": "Kofi", "contact": "kofi@example.com"})
     assert app.state.send_digests() == 0                                  # once a day at most
     assert c.put("/me/prefs", headers=H(owner), json={"digest": False}).json()["digest"] is False
@@ -347,7 +347,7 @@ def test_the_daily_email_comes_in_the_morning_says_what_and_where_and_stops_in_o
     clock["t"] += 6 * 3600                                                # 9 am
     assert app.state.send_digests() == 1
     m = sent[0]
-    assert m["subject"] == "Relay: codex is waiting for your OK to post on Instagram"
+    assert m["subject"] == "BouncingMoon: codex is waiting for your OK to post on Instagram"
     assert "graph.facebook.com" not in m["text"] and "“New drop”" in m["text"] and "Expires in" in m["text"]
     assert "https://relay.example/app#approve/" in m["html"] and "IGQV" not in _json.dumps(m)
     stop = m["headers"]["List-Unsubscribe"][1:-1]
@@ -405,6 +405,6 @@ def test_download_my_data_is_everything_of_mine_and_nothing_of_anyone_elses(tmp_
     assert "my plan" in z.read("index.html").decode() and "ama's private note" not in z.read("index.html").decode()
     [txt] = [n for n in names if n.endswith(".txt") and n.startswith("conversations/")]
     assert "my plan" in txt and "(claude, kobby)" in txt and " UTC · kobby:" in z.read(txt).decode()
-    assert convo[0]["when"].endswith("Z") and z.read("README.txt").decode().startswith("Your data from Relay.\n\nOpen index.html")
+    assert convo[0]["when"].endswith("Z") and z.read("README.txt").decode().startswith("Your data from BouncingMoon.\n\nOpen index.html")
     assert not any("ama's private note" in z.read(n).decode() for n in names if n.startswith("conversations/"))
     assert c.get("/me/export", headers=H(claude)).status_code == 403

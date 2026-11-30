@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Relay acceptance demo, CLI only.
+# BouncingMoon acceptance demo, CLI only.
 #   An agent that cannot download asks for media by CAPABILITY.
 #   A node that can (here: simulated; for real: Muse's machine) fetches and digests it.
 #   The requester is told in its inbox and can now see the video without watching it.

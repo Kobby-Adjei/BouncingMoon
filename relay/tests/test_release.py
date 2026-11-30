@@ -9,7 +9,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 from fastapi.testclient import TestClient
 
 from relay import cli
-from relay.cli import RelayError
+from relay.cli import BouncingMoonError
 from relay.hub import create_app
 
 CLI = cli._cli_path()
@@ -56,7 +56,7 @@ def key(tmp_path):
 def test_the_key_is_made_private_and_never_overwritten(key):
     path, pub = key
     assert os.stat(path).st_mode & 0o777 == 0o600 and len(pub) == 64
-    with pytest.raises(RelayError, match="already exists"):
+    with pytest.raises(BouncingMoonError, match="already exists"):
         cli.release_keygen(path)
 
 
@@ -66,13 +66,13 @@ def test_a_signed_release_checks_out_and_anything_else_does_not(key):
     sig = cli.release_sign(data, path)
     assert cli.check_signed(data, sig, (pub,)) == 2
     other = cli.release_keygen(path + "-other")
-    with pytest.raises(RelayError, match="not from the release key"):
+    with pytest.raises(BouncingMoonError, match="not from the release key"):
         cli.check_signed(data, sig, (other,))
-    with pytest.raises(RelayError, match="exact file"):
+    with pytest.raises(BouncingMoonError, match="exact file"):
         cli.check_signed(data + b"#", sig, (pub,))
-    with pytest.raises(RelayError, match="release number"):
+    with pytest.raises(BouncingMoonError, match="release number"):
         cli.check_signed(data, {**sig, "release": 3}, (pub,))      # the number is part of what is signed
-    with pytest.raises(RelayError, match="exact file"):
+    with pytest.raises(BouncingMoonError, match="exact file"):
         cli.check_signed(data, None, (pub,))
 
 

@@ -181,7 +181,7 @@ def download(url: str, dest: str, private_host: Callable[[str], bool], allow_pri
     if not allow_private:
         check_host(_host(url), private_host)
     opener = opener or guarded_opener(private_host, allow_private)
-    req = urllib.request.Request(url, headers={"User-Agent": "Relay/1.0 (caption clip)", "Accept": "video/*,*/*;q=0.5"})
+    req = urllib.request.Request(url, headers={"User-Agent": "BouncingMoon/1.0 (caption clip)", "Accept": "video/*,*/*;q=0.5"})
     deadline = time.monotonic() + budget
     drive = "drive.usercontent.google.com" in url
     try:

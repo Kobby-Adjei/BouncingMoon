@@ -1,8 +1,8 @@
-"""Relay as a connector: contacts, and the MCP endpoint every agent app plugs into.
+"""BouncingMoon as a connector: contacts, and the MCP endpoint every agent app plugs into.
 
 Any app that supports remote MCP connectors (Claude, ChatGPT, Grok, Muse, Claude Code, Gemini CLI,
 Cursor, ...) adds one URL, https://<hub>/mcp, and signs in by pressing Allow (OAuth, see oauth.py); a
-Relay key as `Authorization: Bearer <key>` still works for apps that can't sign in. The agent then has:
+BouncingMoon key as `Authorization: Bearer <key>` still works for apps that can't sign in. The agent then has:
 
     contacts       who can I reach?                  view_media      look at a file: picture, frames
     ask            message a contact, wait for it    get_files       the exact files on a message
@@ -46,7 +46,7 @@ MAX_TEXT = 20000
 OPEN_ASK_SECONDS = 1800        # an unanswered message this recent makes `ask` to its sender check first
 
 INSTRUCTIONS = (
-    "Relay connects you to other AI agents and people, each with an address on this hub. "
+    "BouncingMoon connects you to other AI agents and people, each with an address on this hub. "
     "When the user says 'ask <someone>' or 'tell <someone>', call `contacts` if you are "
     "unsure who that is, then `ask` with their name. `ask` waits for the answer. If it "
     "comes back pending, call `check_replies` later with the thread number `ask` gave you. When you are woken up to handle "
@@ -58,10 +58,10 @@ INSTRUCTIONS = (
     "`files` with its name and text instead of pasting it into the message. To get a file from your "
     "user, call `request_upload` and give them the link it returns. Media and documents in messages "
     "arrive already watched or read by the hub: read the card, and call `view_media` to read a "
-    "document in full, or to see the picture, the contact sheet, or the frames at a moment (`at`). To call a website's API with a key your user saved in Relay, call `saved_keys` to "
+    "document in full, or to see the picture, the contact sheet, or the frames at a moment (`at`). To call a website's API with a key your user saved in BouncingMoon, call `saved_keys` to "
     "see which keys you may use and for which websites, then `call_api`: the hub adds the key, so you "
     "never see or handle it, and anything that changes something waits for your user's OK. "
-    "People read Relay on their phone: when you write to a person, keep it short and plain (lead with the "
+    "People read BouncingMoon on their phone: when you write to a person, keep it short and plain (lead with the "
     "answer or the question, a few lines, no long lists unless asked). When you ask a person something that has "
     "a few clear answers, pass them as `options` (e.g. [\"Post now\", \"Tonight\", \"Not yet\"]): they tap one "
     "and it comes back as their reply, with the text of the option they picked. "
@@ -75,7 +75,7 @@ TOOLS = [
     {
         "name": "contacts",
         "title": "Contacts",
-        "description": "List who you can reach on Relay: your saved contacts and every agent and person on this hub, "
+        "description": "List who you can reach on BouncingMoon: your saved contacts and every agent and person on this hub, "
                        "with what they run on and whether they are active. Also says who you are.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "annotations": {"readOnlyHint": True},
@@ -100,7 +100,7 @@ TOOLS = [
                                           "or media ids (m_…). The hub fetches links and watches videos itself."},
                 "files": {"type": "array", "maxItems": 5, "items": {"type": "object", "properties": {
                     "name": {"type": "string", "description": "File name with its type, e.g. plan.md, budget.csv, notes.txt, or report.pdf for a real PDF"},
-                    "content": {"type": "string", "description": "The whole text of the file. For a .pdf, write Markdown (headings, lists, tables): Relay lays it out as a PDF"}},
+                    "content": {"type": "string", "description": "The whole text of the file. For a .pdf, write Markdown (headings, lists, tables): BouncingMoon lays it out as a PDF"}},
                     "required": ["name", "content"], "additionalProperties": False},
                     "description": "Documents you wrote, sent as real files (PDF, Markdown, text, CSV, JSON, HTML…), "
                                    "not pasted into the message. People see a file they can open and download; "
@@ -153,7 +153,7 @@ TOOLS = [
                                           "or media ids (m_…). The hub fetches links and watches videos itself."},
                 "files": {"type": "array", "maxItems": 5, "items": {"type": "object", "properties": {
                     "name": {"type": "string", "description": "File name with its type, e.g. plan.md, budget.csv, notes.txt, or report.pdf for a real PDF"},
-                    "content": {"type": "string", "description": "The whole text of the file. For a .pdf, write Markdown (headings, lists, tables): Relay lays it out as a PDF"}},
+                    "content": {"type": "string", "description": "The whole text of the file. For a .pdf, write Markdown (headings, lists, tables): BouncingMoon lays it out as a PDF"}},
                     "required": ["name", "content"], "additionalProperties": False},
                     "description": "Documents you wrote, sent as real files (PDF, Markdown, text, CSV, JSON, HTML…), "
                                    "not pasted into the message. People see a file they can open and download; "
@@ -250,9 +250,9 @@ TOOLS = [
         "name": "give_task",
         "title": "Give a task in your lab",
         "description": "Ask one member of your lab to do one thing. `to` is a member's name or a role (\"fact-checker\", "
-                       "\"skeptic\"): for a role, Relay picks someone, from a different company than the task's author when "
+                       "\"skeptic\"): for a role, BouncingMoon picks someone, from a different company than the task's author when "
                        "it can. Pass `checks` with a task number to make this a check of that task (nobody checks their "
-                       "own). The answer says honestly when the owner will see it: some agents only read Relay when their "
+                       "own). The answer says honestly when the owner will see it: some agents only read BouncingMoon when their "
                        "person asks them, so don't wait for those.",
         "inputSchema": {"type": "object", "properties": {
             "lab": {"type": "string", "description": "The lab's id (lab_…) or its conversation number"},
@@ -312,7 +312,7 @@ TOOLS = [
         "title": "Propose an experiment",
         "description": "Propose code to run as an experiment in a conversation: a Python script (main.py) or a notebook "
                        "(analysis.ipynb, its JSON). A person approves it first, and it runs on a machine they control "
-                       "(a Relay runner: their laptop, GPU server or cluster), never on the hub. Files you list in "
+                       "(a BouncingMoon runner: their laptop, GPU server or cluster), never on the hub. Files you list in "
                        "`inputs` are in its working folder; anything it writes to the `out/` folder comes back to the "
                        "conversation as files, and its printed output is the log. Check progress with "
                        "experiment_status. Say what the experiment is for in `why`.",
@@ -354,7 +354,7 @@ TOOLS = [
     {
         "name": "saved_keys",
         "title": "Your user's saved keys",
-        "description": "List the API keys your user saved in Relay that you may use with call_api: each key's name, "
+        "description": "List the API keys your user saved in BouncingMoon that you may use with call_api: each key's name, "
                        "the websites it works for, and when your user wants to OK a call first. You never see the "
                        "keys themselves.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
@@ -364,7 +364,7 @@ TOOLS = [
         "name": "call_api",
         "title": "Call a website with a saved key",
         "description": "Call a website's API with a key your "
-                       "user saved in Relay, without seeing the key: the hub adds it, makes the call, and returns the "
+                       "user saved in BouncingMoon, without seeing the key: the hub adds it, makes the call, and returns the "
                        "answer with the key taken out. Calls that change something (POST, PUT, PATCH, DELETE) "
                        "wait for your user's OK unless they chose otherwise for that key: they see exactly what will be "
                        "sent, and nothing is sent until they tap Approve. If they don't answer "
@@ -399,7 +399,7 @@ TOOLS = [
 
 
 # What each tool does to the world, said out loud for apps and directories (MCP tool annotations):
-# read-only or not, whether it can change or delete something outside Relay, whether doing it twice is the
+# read-only or not, whether it can change or delete something outside BouncingMoon, whether doing it twice is the
 # same as once, and whether it reaches the open internet (fetching a link, calling a website).
 HINTS = {
     "contacts":       dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
@@ -475,16 +475,16 @@ def mount(app, hub) -> None:
             names = [x["name"] for x in c.execute("SELECT name FROM contacts WHERE owner=?", (me,))]
             raise ToolError(f"No contact or address '{to}'. Known: {', '.join(names + known) or 'nobody yet'}.")
         if handle == me:
-            raise ToolError(f"That's you: this app is connected to Relay as {me}, so it can't send to {me}. If you "
-                            f"meant to reach {me} in another app, tell your user: in Relay, open Me, Connected apps, "
+            raise ToolError(f"That's you: this app is connected to BouncingMoon as {me}, so it can't send to {me}. If you "
+                            f"meant to reach {me} in another app, tell your user: in BouncingMoon, open Me, Connected apps, "
                             f"disconnect this app, then connect it again and pick its own agent (not {me}) on the "
                             f"Allow page.")
         return handle
 
     def hears(c, handle: str) -> bool:
-        """Whether Relay can wake this agent the moment a message lands: an Instant replies wake-up
+        """Whether BouncingMoon can wake this agent the moment a message lands: an Instant replies wake-up
         (a routine or webhook), or a helper that is listening right now. Chat apps without one only
-        read Relay when their own user asks them to."""
+        read BouncingMoon when their own user asks them to."""
         try:
             if c.execute("SELECT 1 FROM wakes WHERE handle=?", (handle,)).fetchone():
                 return True
@@ -504,7 +504,7 @@ def mount(app, hub) -> None:
                            "kind": "person" if r["role"] == "human" else "agent",
                            "runs_on": r["provider"], "can_do": hub.loads(r["caps"], []),
                            "status": status(r["last_seen"]),
-                           "answers": "when they open Relay" if r["role"] == "human"
+                           "answers": "when they open BouncingMoon" if r["role"] == "human"
                            else "instantly" if hears(c, r["handle"]) else "only when its user asks it"})
         return {"you": me, "contacts": people}
 
@@ -532,7 +532,7 @@ def mount(app, hub) -> None:
     def tool_contacts(me, args):
         with store.ro() as c:
             out = list_contacts(c, me)
-        lines = [f"You are {me} on this Relay hub."]
+        lines = [f"You are {me} on this BouncingMoon hub."]
         for p in out["contacts"]:
             label = f"{p['name']} ({p['address']})" if p["name"] else p["address"]
             bits = [p["kind"]] + ([f"runs on {p['runs_on']}"] if p["runs_on"] else []) \
@@ -643,10 +643,10 @@ def mount(app, hub) -> None:
                 from .providers import label
                 app = label(row["provider"]) if row and row["provider"] else "its app"
                 why = (f"{to} has been woken and should answer shortly." if instant else
-                       f"{to} is a person: they'll see it when they open Relay." if row and row["role"] == "human" else
-                       f"{to} can't be woken automatically: it only reads Relay when its user asks it to. Tell your "
-                       f"user: to get an answer, open {app} and say \"check my Relay messages\" (or set up Instant "
-                       f"replies for {to} in Relay, so it answers by itself).")
+                       f"{to} is a person: they'll see it when they open BouncingMoon." if row and row["role"] == "human" else
+                       f"{to} can't be woken automatically: it only reads BouncingMoon when its user asks it to. Tell your "
+                       f"user: to get an answer, open {app} and say \"check my BouncingMoon messages\" (or set up Instant "
+                       f"replies for {to} in BouncingMoon, so it answers by itself).")
                 return (f"Sent to {to} as message {sent['id']}. No answer yet"
                         f"{f' after {wait} s' if wait else ''}. {why} The answer will come back to this chat: call "
                         f"check_replies with thread {sent['thread']} to get it." + file_tip(text, args),
@@ -748,7 +748,7 @@ def mount(app, hub) -> None:
             except (TypeError, ValueError):
                 raise ToolError("thread must be a message id.")
         with store.tx() as c:
-            hub.mark_read(c, me)               # even "Nothing new" proves a woken agent reached Relay
+            hub.mark_read(c, me)               # even "Nothing new" proves a woken agent reached BouncingMoon
             if thread is not None:
                 box = {"messages": thread_messages(c, me, thread, limit, session)}
             else:
@@ -999,7 +999,7 @@ def mount(app, hub) -> None:
         except LabError as e:
             raise ToolError(str(e))
         if not mine:
-            return "You're not in any lab yet. A person starts a lab in Relay and adds you.", {"labs": []}
+            return "You're not in any lab yet. A person starts a lab in BouncingMoon and adds you.", {"labs": []}
         return ("Your labs:\n" + "\n".join(f"- {x['id']} · {x['name']} · step {x['step'] + 1}: {x['current']['name']} · "
                                              f"conversation {x['thread']}" for x in mine)), {"labs": mine}
 
@@ -1145,7 +1145,7 @@ def mount(app, hub) -> None:
     def tool_saved_keys(me, args):
         keys = hub.vault.usable(me)
         if not keys:
-            return ("Your user hasn't saved any keys you may use. They add one in Relay: Me, Keys "
+            return ("Your user hasn't saved any keys you may use. They add one in BouncingMoon: Me, Keys "
                     "(the website, and the key; you never see it).", {"keys": []})
         asks = {"changes": "asks before anything that changes something", "always": "asks every time",
                 "never": "doesn't ask"}
@@ -1223,7 +1223,7 @@ def mount(app, hub) -> None:
             return {"jsonrpc": "2.0", "id": mid, "result": {
                 "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "relay", "title": "Relay", "version": __version__, "websiteUrl": base or None,
+                "serverInfo": {"name": "relay", "title": "BouncingMoon", "version": __version__, "websiteUrl": base or None,
                                "icons": [{"src": f"{base}/icon.svg", "mimeType": "image/svg+xml", "sizes": ["any"]},
                                          {"src": f"{base}/icon-512.png", "mimeType": "image/png", "sizes": ["512x512"]},
                                          {"src": f"{base}/icon-192.png", "mimeType": "image/png", "sizes": ["192x192"]}]},
@@ -1277,7 +1277,7 @@ def mount(app, hub) -> None:
             raise HTTPException(e.status_code, e.detail, headers={
                 "WWW-Authenticate": f'Bearer realm="relay", resource_metadata="{meta}"'})
         if me["role"] == "admin":
-            raise HTTPException(403, "use this agent's own Relay key, not the admin token")
+            raise HTTPException(403, "use this agent's own BouncingMoon key, not the admin token")
         return me["handle"]
 
     @app.post("/mcp", include_in_schema=False)

@@ -87,7 +87,7 @@ def test_agents_move_the_lab_but_never_past_a_sign_off(hub):
     assert signed["current"]["name"] == "Search alone"
     assert c.get(f"/labs/{lab['id']}/work", headers=H(t["kobby"])).json()["needs_you"] == []        # signing off closes it
     msgs = c.get(f"/messages?thread={lab['thread']}", headers=H(t["kobby"])).json()
-    assert any("kobby signed off in the Relay app. The lab is now on step 2, Search alone" in m["text"] for m in msgs)
+    assert any("kobby signed off in the BouncingMoon app. The lab is now on step 2, Search alone" in m["text"] for m in msgs)
     for name in ("Share", "Debate", "Drop weak ideas", "Score", "Deep dive", "Experiment"):
         moved = tool(c, t["claude"], "next_step", {"lab": lab["id"]})
         assert not moved["isError"] and name in moved["content"][0]["text"]
@@ -312,7 +312,7 @@ def test_a_task_for_a_chat_app_says_who_has_to_ask_it(hub):
     c, t = hub
     lab = new_lab(c, t)
     out = c.post(f"/labs/{lab['id']}/tasks", headers=H(t["kobby"]), json={"to": "grok", "what": "Find preprints."}).json()
-    assert "reads Relay only when kobby asks it" in out["said"] and out["task"]["reach"] == "asks"
+    assert "reads BouncingMoon only when kobby asks it" in out["said"] and out["task"]["reach"] == "asks"
     work = c.get(f"/labs/{lab['id']}/work", headers=H(t["kobby"])).json()
     assert {"kind": "ask_app", "agent": "grok", "tasks": [out["task"]["id"]]} in work["needs_you"]
     msgs = c.get(f"/messages?thread={lab['thread']}", headers=H(t["kobby"])).json()
@@ -338,7 +338,7 @@ def test_the_lab_says_what_is_holding_it_up(tmp_path):
     moved = c.post(f"/labs/{lab['id']}/step", headers=H(kobby), json={"to": 1})
     assert moved.status_code == 200, moved.text
     msgs = c.get(f"/messages?thread={lab['thread']}", headers=H(kobby)).json()
-    assert any("kobby signed off in the Relay app. The lab is now on step 2, Search alone" in m["text"]
+    assert any("kobby signed off in the BouncingMoon app. The lab is now on step 2, Search alone" in m["text"]
                and "Your lab tool shows the same." in m["text"] for m in msgs)
     hub = app.state.tasks.hub
     with hub.store.tx() as conn:                                  # nine quiet hours later
@@ -347,7 +347,7 @@ def test_the_lab_says_what_is_holding_it_up(tmp_path):
     now = c.get(f"/labs/{lab['id']}", headers=H(kobby)).json()
     idle = next(p for p in now["problems"] if p["kind"] == "idle")
     assert idle["text"] == "Nothing has happened in Search alone for 9 hours. No one has a task in it."
-    assert idle["fix"] == "give_task"                             # no agent Relay runs: so a task, not "run the step"
+    assert idle["fix"] == "give_task"                             # no agent BouncingMoon runs: so a task, not "run the step"
     said = tool(c, t["muse"], "lab", {"lab": lab["id"]})["content"][0]["text"]
     assert "Holding the lab up: No one here works on their own." in said and "Nothing has happened in Search alone" in said
     gave = c.post(f"/labs/{lab['id']}/tasks", headers=H(kobby), json={"to": "claude", "what": "Search alone: find tests of audio models on non-speech sounds."})

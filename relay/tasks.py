@@ -8,7 +8,7 @@ can be woken), and finishing posts the result as a reply that names the giver.
 
 Kinds: "work", "check" (of another task, with a verdict: holds, partly, fails), "signoff" (for the head, made
 when an agent asks to move past a sign-off step). Nobody checks their own task; when a check goes to a role,
-Relay prefers a member from a different company than the task's author.
+BouncingMoon prefers a member from a different company than the task's author.
 
 The fallback: if the owner just answers the task's message with reply, that answer counts as the result.
 Many agents won't call finish_task, and the helper's agents can't yet. See docs/lab.md.
@@ -85,7 +85,7 @@ class Tasks:
         return r
 
     def reach(self, c, h: str) -> tuple:
-        """How a member gets to its task: ("person", None), ("runs", None) Relay runs it, ("wakes", None) or ("asks", its person)."""
+        """How a member gets to its task: ("person", None), ("runs", None) BouncingMoon runs it, ("wakes", None) or ("asks", its person)."""
         a = c.execute("SELECT * FROM agents WHERE handle=?", (h,)).fetchone()
         if not a or a["role"] == "human":
             return "person", None
@@ -98,13 +98,13 @@ class Tasks:
     def reach_words(self, c, h: str) -> str:
         how, person = self.reach(c, h)
         if how == "runs":
-            return f"Relay runs {h}: it starts now."
+            return f"BouncingMoon runs {h}: it starts now."
         if how == "wakes":
             return f"{h} answers by itself, so it can start now."
         if how == "asks":
-            return (f"{h} reads Relay only when {person} asks it, so this waits for {person}. Don't wait for it: "
-                    "carry on with your own work.") if person else f"{h} reads Relay only when its person asks it."
-        return f"{h} is a person: they'll see it in Relay."
+            return (f"{h} reads BouncingMoon only when {person} asks it, so this waits for {person}. Don't wait for it: "
+                    "carry on with your own work.") if person else f"{h} reads BouncingMoon only when its person asks it."
+        return f"{h} is a person: they'll see it in BouncingMoon."
 
     def out(self, c, r) -> dict:
         how, person = self.reach(c, r["owner"])
@@ -197,7 +197,7 @@ class Tasks:
         return {"task": self.out(c, self.row(c, n)), "said": f"Task {n} given to {owner}. " + self.reach_words(c, owner)}
 
     def _woke(self, owner: str, n: int) -> None:
-        """A task is the owner's turn: an agent Relay runs starts on it (see hosted.py)."""
+        """A task is the owner's turn: an agent BouncingMoon runs starts on it (see hosted.py)."""
         hook = getattr(self.hub, "on_turn", None)
         if hook:
             hook(owner, n)

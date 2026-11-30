@@ -61,7 +61,7 @@ LOG_MAX = 300_000             # characters of log kept (the end of it)
 MINUTES_MAX = 360
 OUTPUTS_MAX = 20
 ONLINE_FOR = 60               # seconds: a runner asks for work every few seconds, so a minute of quiet means it's off
-CLOUD_RUNNER = "cloud"        # the runner name of runs Relay sends to a lab's cloud machine (sandbox.py)
+CLOUD_RUNNER = "cloud"        # the runner name of runs BouncingMoon sends to a lab's cloud machine (sandbox.py)
 LOST_AFTER = 600              # seconds without a word from a running experiment's machine
 FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.\-]{0,80}\.(py|ipynb)$")
 PACKAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-\[\],<>=!~ ]{0,100}$")
@@ -190,7 +190,7 @@ class Experiments:
     def hello(self, me: dict, body: MachineIn) -> dict:
         with self.hub.store.tx() as c:
             if not self.is_runner(c, me["handle"]):
-                raise ExperimentError("Only a Relay runner reports its machine (cli.py runner).")
+                raise ExperimentError("Only a BouncingMoon runner reports its machine (cli.py runner).")
             info = body.model_dump()
             info["gpus"] = [" ".join(g.split())[:80] for g in body.gpus if g.strip()]
             c.execute("INSERT INTO runner_machines(handle, info, updated) VALUES (?,?,?) ON CONFLICT(handle) DO UPDATE"
@@ -244,7 +244,7 @@ class Experiments:
             lab_machine = self.lab_runtime(c, body.thread)          # in a lab: its machine, unless the agent named one
             runner = body.runner or (lab_machine if lab_machine and self.is_runner(c, lab_machine) else None)
             if runner and not self.is_runner(c, runner):
-                raise ExperimentError(f"{runner} isn't a Relay runner. Leave runner out to let the approver pick a machine.")
+                raise ExperimentError(f"{runner} isn't a BouncingMoon runner. Leave runner out to let the approver pick a machine.")
             approver = hub.person_of(c, runner) if runner else hub.person_of(c, me)
             if not runner and lab_machine == CLOUD_RUNNER:      # a lab in the cloud: its head approves (their Modal account)
                 head = c.execute("SELECT head FROM labs WHERE thread=?", (body.thread,)).fetchone()
@@ -302,10 +302,10 @@ class Experiments:
             if not runner:
                 mine = self.runners_of(c, me["handle"])
                 if not mine:
-                    raise ExperimentError("You have no Relay runner yet. Set one up on a machine you control, then approve.")
+                    raise ExperimentError("You have no BouncingMoon runner yet. Set one up on a machine you control, then approve.")
                 runner = mine[0]
             if not self.is_runner(c, runner):
-                raise ExperimentError(f"{runner} isn't a Relay runner.")
+                raise ExperimentError(f"{runner} isn't a BouncingMoon runner.")
             if hub.person_of(c, runner) != me["handle"]:
                 raise ExperimentError(f"Only the person whose machine runs it can approve: {runner} isn't yours.")
             now = hub.now()
@@ -369,7 +369,7 @@ class Experiments:
         hub = self.hub
         with hub.store.tx() as c:
             if not self.is_runner(c, me["handle"]):
-                raise ExperimentError("Only a Relay runner claims experiments (cli.py runner).")
+                raise ExperimentError("Only a BouncingMoon runner claims experiments (cli.py runner).")
             self.sweep(c)
             r = c.execute("SELECT * FROM experiments WHERE runner=? AND status='approved' ORDER BY decided LIMIT 1",
                           (me["handle"],)).fetchone()
