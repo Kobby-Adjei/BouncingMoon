@@ -186,7 +186,7 @@ def connect_app(app: str, url: str, handle: str, token: str) -> str:
 # still cannot put code on anyone's computer. Each release has a number that only goes up, so an old
 # signed version with a known bug cannot be pushed back either. Bump HELPER_RELEASE whenever this
 # file changes, then sign it (`release sign`) and commit cli.sig.json next to it.
-HELPER_RELEASE = 2
+HELPER_RELEASE = 3
 RELEASE_KEYS: tuple = (     # Ed25519 public keys (hex) whose signature a new helper must carry
     "bfe767af03a2b83e89160bccebbea800ae836d55c62dac42e1c571eedc5c9708",   # the owner's release key (Nov 2026)
 )
@@ -1136,6 +1136,185 @@ def run_node(hub: Hub, caps: list[str], once=False, poll=5.0, work=None, log=pri
                 log(f"[node] could not report failure: {e2}")
 
 
+# --------------------------------------------------------------------------- the Relay runner
+# Turns a machine you control (a GPU server, a university cluster node, a lab PC, a laptop) into a
+# lab computer: it runs experiments your agents proposed, and only those you approved for it. Each
+# run is a fresh container from a public image, with only the experiment's files in its folder;
+# nothing from this machine's home, keys or other files goes in. It streams the printed output to
+# the lab, stops on the time limit or when someone presses Stop, and sends back what the code wrote
+# to out/. `--no-container` runs directly on this machine (in its own folder and Python environment)
+# for machines without Docker: only for code you trust as much as your own.
+RUNNER_OUT_MAX = 200 * 2**20      # bytes per result file sent back
+RUNNER_OUTPUTS = 20
+NOTEBOOK_RUNNER = """import sys, nbformat, nbclient
+nb = nbformat.read(sys.argv[1], as_version=4)
+try:
+    nbclient.NotebookClient(nb, timeout=None, kernel_name="python3").execute()
+finally:                                   # the notebook comes back with every output so far, even after an error
+    nbformat.write(nb, sys.argv[2])
+"""
+
+
+def runner_script(x: dict, python: str = "python") -> str:
+    """The shell steps inside the run: install packages, then run the script or the notebook."""
+    pkgs = list(x["packages"]) + (["nbclient", "nbformat", "ipykernel"] if x["filename"].endswith(".ipynb") else [])
+    steps = ["set -e", "mkdir -p out"]
+    if pkgs:
+        steps.append(f"{python} -m pip install --quiet --disable-pip-version-check --no-input " + " ".join(shlex.quote(p) for p in pkgs))
+    if x["filename"].endswith(".ipynb"):
+        done = "out/" + os.path.splitext(x["filename"])[0] + ".executed.ipynb"
+        steps.append(f"{python} .relay_notebook.py {shlex.quote(x['filename'])} {shlex.quote(done)}")
+    else:
+        steps.append(f"{python} -u {shlex.quote(x['filename'])}")
+    return "\n".join(steps)
+
+
+def runner_command(x: dict, work: str, container: bool, cpus: Optional[float], memory: Optional[str]) -> tuple:
+    """(argv, how to stop it). In a container: the experiment's folder is the only thing mounted."""
+    name = "relay-" + x["id"]
+    if container:
+        argv = ["docker", "run", "--rm", "--name", name, "--init", "-v", f"{os.path.abspath(work)}:/work", "-w", "/work",
+                "-e", "PYTHONUNBUFFERED=1", "-e", "MPLBACKEND=Agg", "--pids-limit", "512"]
+        if x.get("gpu"):
+            argv += ["--gpus", "all"]
+        if cpus:
+            argv += ["--cpus", str(cpus)]
+        if memory:
+            argv += ["--memory", memory]
+        argv += [x["image"], "sh", "-c", runner_script(x)]
+        return argv, ["docker", "kill", name]
+    venv = os.path.join(work, ".venv")
+    _run([sys.executable, "-m", "venv", "--system-site-packages", venv], timeout=300)
+    py = os.path.join(venv, "Scripts" if os.name == "nt" else "bin", "python")
+    return ["sh", "-c", runner_script(x, shlex.quote(py))], None
+
+
+def run_experiment_here(hub: Hub, x: dict, base: str, container: bool, cpus=None, memory=None, log=print,
+                        flush_every: float = 2.0) -> dict:
+    """Run one claimed experiment start to finish and report it. Returns what was sent to finish."""
+    work = os.path.join(base, x["id"])
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(os.path.join(work, "out"))
+    error, code = None, None
+    try:
+        with open(os.path.join(work, x["filename"]), "w", encoding="utf-8") as f:
+            f.write(x["code"])
+        if x["filename"].endswith(".ipynb"):
+            with open(os.path.join(work, ".relay_notebook.py"), "w", encoding="utf-8") as f:
+                f.write(NOTEBOOK_RUNNER)
+        for n, i in enumerate(x.get("input_files", []), 1):
+            name = re.sub(r"[^A-Za-z0-9._ -]", "_", os.path.basename(i["name"]))[:100].lstrip(".") or f"input{n}"
+            for wait in (1, 2, 3, 5, 8, 13, 21, 0):          # a file the hub is still reading answers 409: wait for it
+                try:
+                    urllib.request.urlretrieve(i["url"], os.path.join(work, name))
+                    break
+                except urllib.error.HTTPError as e:
+                    if e.code != 409 or not wait:
+                        raise RelayError(f"couldn't get {name}: HTTP {e.code}") from None
+                    time.sleep(wait)
+        argv, kill = runner_command(x, work, container, cpus, memory)
+    except Exception as e:
+        hub.post(f"/runner/{x['id']}/log", {"text": f"[relay runner] couldn't set up: {e}\n"})
+        return hub.post(f"/runner/{x['id']}/finish", {"exit_code": None, "error": f"Setup failed: {str(e)[:500]}"})
+    log(f"[runner] {x['id']} {x['title']!r}: starting ({'container ' + x['image'] if container else 'no container'})")
+    hub.post(f"/runner/{x['id']}/log", {"text": f"[relay runner] {'container: ' + x['image'] if container else 'no container'}, "
+                                                 f"limit {x['minutes']} min\n"})
+    proc = subprocess.Popen(argv, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            errors="replace", start_new_session=True)
+    buf, lock = [], threading.Lock()
+
+    def read():
+        for line in proc.stdout:
+            with lock:
+                buf.append(line)
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    deadline = time.monotonic() + x["minutes"] * 60
+    stopping = None
+
+    def stop_it():
+        if kill:
+            subprocess.run(kill, capture_output=True, timeout=60)
+        try:
+            os.killpg(proc.pid, 9)
+        except (ProcessLookupError, PermissionError, AttributeError):
+            proc.kill()
+    while True:
+        finished = proc.poll() is not None
+        if finished:
+            reader.join(timeout=5)
+        with lock:
+            chunk, buf[:] = "".join(buf), []
+        try:
+            said = hub.post(f"/runner/{x['id']}/log", {"text": chunk[-190_000:]})
+        except RelayError as e:
+            said = {}
+            log(f"[runner] couldn't send the log: {e}")
+        if chunk:
+            log(chunk.rstrip("\n"))
+        if finished:
+            break
+        if stopping is None and said.get("stop"):
+            stopping = "Stopped by a person in the lab."
+            stop_it()
+        elif stopping is None and time.monotonic() > deadline:
+            stopping = f"Stopped: time limit ({x['minutes']} min)."
+            stop_it()
+        time.sleep(flush_every)
+    code = proc.returncode
+    if stopping:
+        error = stopping
+    outputs = []
+    found = sorted(glob.glob(os.path.join(work, "out", "**", "*"), recursive=True))
+    files = [p for p in found if os.path.isfile(p)]
+    for path in files[:RUNNER_OUTPUTS]:
+        if os.path.getsize(path) > RUNNER_OUT_MAX:
+            hub.post(f"/runner/{x['id']}/log", {"text": f"[relay runner] {os.path.relpath(path, work)} is too big to send back\n"})
+            continue
+        try:
+            outputs.append(hub.upload(path, name=os.path.relpath(path, os.path.join(work, "out")).replace(os.sep, "_"))["id"])
+        except RelayError as e:
+            log(f"[runner] couldn't send {path}: {e}")
+    if len(files) > RUNNER_OUTPUTS:
+        hub.post(f"/runner/{x['id']}/log", {"text": f"[relay runner] sent the first {RUNNER_OUTPUTS} of {len(files)} files in out/\n"})
+    body = {"exit_code": code, "error": error, "outputs": outputs}
+    out = hub.post(f"/runner/{x['id']}/finish", body)
+    log(f"[runner] {x['id']}: {out.get('status')} (exit {code})")
+    shutil.rmtree(work, ignore_errors=True)
+    return out
+
+
+def run_runner(hub: Hub, container=True, once=False, poll=5.0, work=None, cpus=None, memory=None, log=print) -> int:
+    if container and not shutil.which("docker"):
+        raise RelayError("Docker isn't installed on this machine. Install Docker, or run with --no-container "
+                         "(runs experiments directly here: only for code you trust).")
+    if container:
+        probe = subprocess.run(["docker", "info"], capture_output=True, text=True)
+        if probe.returncode != 0:
+            raise RelayError("Docker is installed but not running. Start Docker, then run this again.")
+    me = hub.get("/agents/me")
+    caps = sorted(set(me.get("caps") or []) | {"experiment"})
+    hub.put("/agents/me/caps", {"caps": caps})
+    base = work or os.path.join(relay_dir(), "runs")
+    os.makedirs(base, exist_ok=True)
+    log(f"[runner] @{me['handle']} is ready: it runs the experiments its person approves for it"
+        f" ({'each in a fresh container' if container else 'directly on this machine'}).")
+    done = 0
+    while True:
+        try:
+            x = hub.post("/runner/claim").get("experiment")
+        except RelayError as e:
+            log(f"[runner] couldn't reach Relay: {e}")
+            x = None
+        if x:
+            run_experiment_here(hub, x, base, container, cpus, memory, log)
+            done += 1
+            continue
+        if once:
+            return done
+        time.sleep(poll)
+
+
 # --------------------------------------------------------------------------- the Relay helper
 # Lets an agent app the user is already signed in to on this computer (Codex with ChatGPT,
 # Claude Code with a Claude plan) answer Relay messages by itself, on the user's own
@@ -1871,6 +2050,13 @@ def main(argv=None):
     p = sub.add_parser("download"); p.add_argument("id"); p.add_argument("-o", "--out", required=True)
     p = sub.add_parser("meta"); p.add_argument("id")
 
+    p = sub.add_parser("runner", help="run the experiments you approve for this machine")
+    p.add_argument("--no-container", action="store_true",
+                   help="run directly on this machine instead of in Docker (only for code you trust)")
+    p.add_argument("--cpus", type=float, default=None, help="CPUs an experiment may use (default: all)")
+    p.add_argument("--memory", default=None, help="memory an experiment may use, e.g. 16g (default: all)")
+    p.add_argument("--work", default=None, help="folder for running experiments (default ~/.relay/runs)")
+    p.add_argument("--once", action="store_true"); p.add_argument("--poll", type=float, default=5.0)
     p = sub.add_parser("node", help="serve capabilities for other agents")
     p.add_argument("--cap", action="append", required=True)
     p.add_argument("--once", action="store_true"); p.add_argument("--poll", type=float, default=5.0)
@@ -1972,6 +2158,9 @@ def main(argv=None):
             show(hub.get(f"/artifacts/{a.id}/meta"))
         elif a.cmd == "node":
             run_node(hub, a.cap, once=a.once, poll=a.poll)
+        elif a.cmd == "runner":
+            run_runner(hub, container=not a.no_container, once=a.once, poll=a.poll, work=a.work,
+                       cpus=a.cpus, memory=a.memory)
     except RelayError as e:
         print(f"relay: {e}", file=sys.stderr)
         return 1

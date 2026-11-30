@@ -1135,7 +1135,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     here = os.path.dirname(os.path.abspath(__file__))
     page_headers = {
         "Content-Security-Policy": ("default-src 'none'; script-src 'self'; connect-src 'self'; worker-src 'self'; "
-                                    "style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; "
+                                    "style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; font-src 'self'; "
                                     "manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer",
@@ -1173,12 +1173,12 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     web_files = {f: f for f in (os.listdir(web_dir) if os.path.isdir(web_dir) else [])}
     web_types = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
                  ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
-                 ".jpg": "image/jpeg", ".webp": "image/webp", ".mp4": "video/mp4",
+                 ".jpg": "image/jpeg", ".webp": "image/webp", ".mp4": "video/mp4", ".woff2": "font/woff2",
                  ".json": "application/json",
                  # the one-line installers: plain text, so `irm` hands PowerShell a string
                  ".sh": "text/plain; charset=utf-8", ".ps1": "text/plain; charset=utf-8",
                  ".py": "text/x-python; charset=utf-8", ".ico": "image/x-icon"}
-    media_types = (".mp4", ".jpg", ".webp", ".png")
+    media_types = (".mp4", ".jpg", ".webp", ".png", ".woff2")
 
     def web(name: str) -> Response:
         if name not in web_files:
@@ -2932,6 +2932,30 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     if not os.environ.get("RELAY_VAULT_KEY"):
         vault.rekey(admin_token)                    # saved keys sealed with the admin token move to the hub's own
 
+    # ---------------------------------------------------------------- experiments: agents propose, a person approves, a runner runs
+    from . import experiments as experiments_mod
+    experiments = experiments_mod.Experiments(SimpleNamespace(
+        store=store, now=_now, post=post, SYSTEM=SYSTEM, can_see=can_see, person_of=person_of,
+        news_thread=news_thread, media=media_svc))
+    app.state.experiments = experiments
+    experiments_mod.mount(app, SimpleNamespace(auth=auth), experiments)
+    from . import labs as labs_mod
+    labs = labs_mod.Labs(SimpleNamespace(store=store, now=_now, post=post, SYSTEM=SYSTEM, can_see=can_see,
+                                         person_of=person_of, news_thread=news_thread))
+    app.state.labs = labs
+    labs_mod.mount(app, SimpleNamespace(auth=auth), labs)
+    from . import memory as memory_mod
+    memory = memory_mod.Memory(SimpleNamespace(store=store, now=_now, media=media_svc, SYSTEM=SYSTEM))
+    app.state.memory = memory
+
+    @app.get("/labs/{lab_id}/search")
+    def search_lab(lab_id: str, q: str = Query(..., min_length=1, max_length=300), me: dict = Depends(auth)):
+        try:
+            lab = labs.get(me["handle"], lab_id)
+        except labs_mod.LabError as e:
+            raise HTTPException(400, str(e)) from None
+        return memory.search(lab, q)
+
     # ---------------------------------------------------------------- contacts + connector
     from . import connector
     connector.mount(app, SimpleNamespace(
@@ -2939,7 +2963,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         take=take, seen_by=seen_by, check_session=check_session, files_ok=files_ok, FILES_OFF=FILES_OFF, CONVERSATION=CONVERSATION, media=media_svc, origin=origin, here=own_origin, no_session=no_session, start_session=start_session,
         mark_read=mark_read, msg_out=msg_out, with_context=with_context, now=_now, loads=_loads, handle_re=HANDLE_RE,
         session_state=session_state,
-        vault=vault))
+        vault=vault, experiments=experiments, labs=labs, memory=memory))
     from . import people
     sb_url = supabase_url or os.environ.get("SUPABASE_URL")
     sb_key = supabase_key or os.environ.get("SUPABASE_PUBLISHABLE_KEY")

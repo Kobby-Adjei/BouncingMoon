@@ -1,0 +1,416 @@
+"""Labs: people and their agents from different companies doing research together.
+
+A lab is a research question, a conversation, its members (people and agents, each with a role and what
+they are working on now), and a method: the steps the research follows, its rules, and the steps that
+need a person's sign-off. Agents move the lab along; they can never move it past a sign-off step.
+Experiments (experiments.py) belong to the lab's conversation. See docs/lab.md.
+"""
+from __future__ import annotations
+
+import json
+import uuid
+from typing import Optional
+
+from fastapi import Depends, HTTPException
+from pydantic import BaseModel, Field
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS labs(
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, question TEXT NOT NULL DEFAULT '', thread INTEGER NOT NULL UNIQUE,
+  head TEXT NOT NULL, method_name TEXT NOT NULL, steps TEXT NOT NULL, rules TEXT NOT NULL DEFAULT '[]',
+  step INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL, updated REAL NOT NULL,
+  stance TEXT NOT NULL DEFAULT '', would_change TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS lab_members(
+  lab TEXT NOT NULL, handle TEXT NOT NULL, role TEXT NOT NULL, task TEXT, task_time REAL, joined REAL NOT NULL,
+  PRIMARY KEY(lab, handle));
+CREATE INDEX IF NOT EXISTS lab_members_by_handle ON lab_members(handle);
+CREATE TABLE IF NOT EXISTS methods(
+  id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, steps TEXT NOT NULL, rules TEXT NOT NULL DEFAULT '[]',
+  created REAL NOT NULL, updated REAL NOT NULL);
+"""
+
+# What each role is for: told to the agent when it reads its lab, so the role shapes how it works.
+ROLES = {
+    "head": "Runs the lab: sets the question and the method, signs off the steps that need it.",
+    "lead": "Keeps the work moving: plans, hands out tasks, pulls findings together, proposes the next step.",
+    "researcher": "Finds and reads sources, and reports what they say with exact quotes and links.",
+    "skeptic": "Attacks every claim: asks for the evidence, finds the weakest link, says what would change the conclusion.",
+    "fact-checker": "Opens every cited source and checks that it really says what was claimed.",
+    "statistician": "Designs the tests and experiments, checks the numbers, says how sure we can be.",
+    "writer": "Turns the findings into the write-up, keeping every claim tied to its source.",
+    "member": "Takes part in the lab's conversation.",
+}
+DEFAULT_RULES = ["Cite every claim with a source you opened.", "Mark guesses as guesses.",
+                 "No voting: an idea stays only if its evidence holds up."]
+DEFAULT_STEPS = [
+    {"name": "Plan", "about": "Agree what to find out and how.", "signoff": True},
+    {"name": "Search alone", "about": "Each researcher searches on their own, without reading the others.", "signoff": False},
+    {"name": "Share", "about": "Everyone posts what they found, with sources.", "signoff": False},
+    {"name": "Debate", "about": "The skeptic and the others test each finding.", "signoff": False},
+    {"name": "Drop weak ideas", "about": "Ideas whose evidence didn't hold up go, with the reason.", "signoff": False},
+    {"name": "Score", "about": "Score what is left against the lab's criteria.", "signoff": False},
+    {"name": "Deep dive", "about": "Go deeper on the top ideas.", "signoff": False},
+    {"name": "Experiment", "about": "Test the best idea for real.", "signoff": True},
+    {"name": "Write-up", "about": "Write the findings, every claim tied to its source.", "signoff": True},
+]
+STEPS_MAX = 20
+
+
+class LabError(Exception):
+    pass
+
+
+class StepIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    about: str = Field(default="", max_length=300)
+    signoff: bool = False
+
+
+class MemberIn(BaseModel):
+    handle: str = Field(min_length=1, max_length=32)
+    role: str = "member"
+
+
+class LabIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    question: str = Field(default="", max_length=600)
+    method: Optional[str] = None                          # a saved method's id; the default method otherwise
+    members: list[MemberIn] = Field(default_factory=list, max_length=30)
+
+
+class MethodIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    steps: list[StepIn] = Field(min_length=1, max_length=STEPS_MAX)
+    rules: list[str] = Field(default_factory=list, max_length=20)
+
+
+class LabEdit(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    question: Optional[str] = Field(default=None, max_length=600)
+    steps: Optional[list[StepIn]] = Field(default=None, min_length=1, max_length=STEPS_MAX)
+    rules: Optional[list[str]] = Field(default=None, max_length=20)
+    stance: Optional[str] = Field(default=None, max_length=300)
+    would_change: Optional[str] = Field(default=None, max_length=300)
+
+
+class TaskIn(BaseModel):
+    task: str = Field(default="", max_length=200)
+
+
+class MoveIn(BaseModel):
+    to: int
+
+
+class Labs:
+    def __init__(self, hub):
+        """hub: store, now, post, SYSTEM, can_see, person_of, news_thread, experiments."""
+        self.hub = hub
+        with hub.store.tx() as c:
+            for stmt in SCHEMA.split(";"):
+                if stmt.strip():
+                    c.execute(stmt)
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(labs)")}
+            for col in ("stance", "would_change"):     # where the lab leans, and what would change its mind
+                if col not in cols:
+                    c.execute(f"ALTER TABLE labs ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+
+    # ------------------------------------------------------------ reading
+    def row(self, c, lab_id: str):
+        r = c.execute("SELECT * FROM labs WHERE id=?", (lab_id,)).fetchone()
+        if not r:
+            raise LabError(f"No lab {lab_id}.")
+        return r
+
+    def of_thread(self, c, thread: int):
+        return c.execute("SELECT * FROM labs WHERE thread=?", (thread,)).fetchone()
+
+    def visible(self, c, me: str, r) -> bool:
+        return self.hub.can_see(c, me, r["thread"]) or bool(
+            c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (r["id"], me)).fetchone())
+
+    def find(self, c, me: str, ref) -> "sqlite3.Row":
+        """A lab by its id (lab_…) or by its conversation's number."""
+        r = None
+        if isinstance(ref, str) and ref.startswith("lab_"):
+            r = c.execute("SELECT * FROM labs WHERE id=?", (ref,)).fetchone()
+        else:
+            try:
+                m = c.execute("SELECT id, thread FROM messages WHERE id=?", (int(ref),)).fetchone()
+            except (TypeError, ValueError):
+                m = None
+            if m:
+                r = self.of_thread(c, m["thread"] or m["id"])
+        if not r or not self.visible(c, me, r):
+            raise LabError(f"No lab {ref} that you're in.")
+        return r
+
+    def out(self, c, r) -> dict:
+        steps = json.loads(r["steps"])
+        people = {x["handle"]: x for x in c.execute("SELECT handle, role, last_seen FROM agents")}
+        members = []
+        for m in c.execute("SELECT * FROM lab_members WHERE lab=? ORDER BY joined, rowid", (r["id"],)):
+            a = people.get(m["handle"])
+            members.append({"handle": m["handle"], "role": m["role"], "task": m["task"], "task_time": m["task_time"],
+                            "person": bool(a) and a["role"] == "human", "last_seen": a["last_seen"] if a else None,
+                            "active": bool(a and a["last_seen"] and self.hub.now() - a["last_seen"] < 900)})
+        return {"id": r["id"], "name": r["name"], "question": r["question"], "thread": r["thread"], "head": r["head"],
+                "stance": r["stance"], "would_change": r["would_change"],
+                "method": r["method_name"], "steps": steps, "step": r["step"],
+                "current": steps[r["step"]] if 0 <= r["step"] < len(steps) else None,
+                "rules": json.loads(r["rules"]), "members": members, "created": r["created"], "updated": r["updated"]}
+
+    def get(self, me: str, ref) -> dict:
+        with self.hub.store.ro() as c:
+            return self.out(c, self.find(c, me, ref))
+
+    def mine(self, me: str) -> list:
+        with self.hub.store.ro() as c:
+            rows = c.execute("SELECT l.* FROM labs l WHERE l.id IN (SELECT lab FROM lab_members WHERE handle=?)"
+                             " OR l.head=? ORDER BY l.updated DESC", (me, me)).fetchall()
+            return [self.out(c, r) for r in rows if self.visible(c, me, r)]
+
+    # ------------------------------------------------------------ methods
+    def method_of(self, c, me: str, mid: Optional[str]) -> tuple:
+        if not mid:
+            return "Standard review", DEFAULT_STEPS, DEFAULT_RULES
+        r = c.execute("SELECT * FROM methods WHERE id=? AND owner=?", (mid, me)).fetchone()
+        if not r:
+            raise LabError(f"No saved method {mid}.")
+        return r["name"], json.loads(r["steps"]), json.loads(r["rules"])
+
+    def save_method(self, me: str, body: MethodIn, mid: Optional[str] = None) -> dict:
+        steps = [s.model_dump() for s in body.steps]
+        rules = [" ".join(x.split())[:200] for x in body.rules if x.strip()]
+        now = self.hub.now()
+        with self.hub.store.tx() as c:
+            if mid:
+                if not c.execute("UPDATE methods SET name=?, steps=?, rules=?, updated=? WHERE id=? AND owner=?",
+                                 (body.name, json.dumps(steps), json.dumps(rules), now, mid, me)).rowcount:
+                    raise LabError(f"No saved method {mid}.")
+            else:
+                mid = "me_" + uuid.uuid4().hex[:10]
+                c.execute("INSERT INTO methods(id,owner,name,steps,rules,created,updated) VALUES (?,?,?,?,?,?,?)",
+                          (mid, me, body.name, json.dumps(steps), json.dumps(rules), now, now))
+        return {"id": mid, "name": body.name, "steps": steps, "rules": rules}
+
+    def methods(self, me: str) -> list:
+        with self.hub.store.ro() as c:
+            saved = [{"id": r["id"], "name": r["name"], "steps": json.loads(r["steps"]), "rules": json.loads(r["rules"])}
+                     for r in c.execute("SELECT * FROM methods WHERE owner=? ORDER BY updated DESC", (me,))]
+        return [{"id": None, "name": "Standard review", "steps": DEFAULT_STEPS, "rules": DEFAULT_RULES}] + saved
+
+    # ------------------------------------------------------------ making and changing a lab
+    def create(self, me: dict, body: LabIn) -> dict:
+        if me["role"] != "human":
+            raise LabError("A person starts a lab; agents join one.")
+        hub = self.hub
+        with hub.store.tx() as c:
+            name, steps, rules = self.method_of(c, me["handle"], body.method)
+            members = {}
+            for m in body.members:
+                if m.role not in ROLES or m.role == "head":
+                    raise LabError(f"role must be one of: {', '.join(r for r in ROLES if r != 'head')}.")
+                if not c.execute("SELECT 1 FROM agents WHERE handle=?", (m.handle,)).fetchone():
+                    raise LabError(f"No one called {m.handle} on this hub.")
+                members[m.handle] = m.role
+            members.pop(me["handle"], None)
+            question = " ".join(body.question.split())
+            text = f"Lab: {body.name}." + (f" Question: {question}" if question else "")
+            root = hub.post(c, me["handle"], text, channel="direct", mentions=list(members))
+            lab_id = "lab_" + uuid.uuid4().hex[:10]
+            now = hub.now()
+            c.execute("INSERT INTO labs(id,name,question,thread,head,method_name,steps,rules,step,created,updated)"
+                      " VALUES (?,?,?,?,?,?,?,?,0,?,?)", (lab_id, body.name, question, root["thread"], me["handle"], name,
+                                                          json.dumps(steps), json.dumps(rules), now, now))
+            c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?)", (lab_id, me["handle"], "head", now))
+            for h, role in members.items():
+                c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?)", (lab_id, h, role, now))
+            if members:
+                hub.post(c, hub.SYSTEM, "In this lab: " + ", ".join(f"{h} ({role})" for h, role in members.items())
+                         + f". Method: {name}, starting at step 1, {steps[0]['name']}.", reply_to=root["id"])
+            return self.out(c, self.row(c, lab_id))
+
+    def edit(self, me: dict, lab_id: str, body: LabEdit) -> dict:
+        with self.hub.store.tx() as c:
+            r = self.find(c, me["handle"], lab_id)
+            if r["head"] != me["handle"]:
+                raise LabError(f"Only the lab's head ({r['head']}) can change the lab.")
+            sets, args = [], []
+            if body.name is not None:
+                sets.append("name=?"); args.append(body.name)
+            if body.question is not None:
+                sets.append("question=?"); args.append(" ".join(body.question.split()))
+            if body.steps is not None:
+                steps = [s.model_dump() for s in body.steps]
+                sets += ["steps=?", "step=?"]; args += [json.dumps(steps), min(r["step"], len(steps) - 1)]
+            for col in ("stance", "would_change"):
+                if getattr(body, col) is not None:
+                    sets.append(f"{col}=?"); args.append(" ".join(getattr(body, col).split()))
+            if body.rules is not None:
+                sets.append("rules=?"); args.append(json.dumps([" ".join(x.split())[:200] for x in body.rules if x.strip()]))
+            if sets:
+                c.execute(f"UPDATE labs SET {', '.join(sets)}, updated=? WHERE id=?", (*args, self.hub.now(), r["id"]))
+                self.hub.news_thread(c, r["thread"])
+            return self.out(c, self.row(c, r["id"]))
+
+    def add_member(self, me: dict, lab_id: str, body: MemberIn) -> dict:
+        hub = self.hub
+        with hub.store.tx() as c:
+            r = self.find(c, me["handle"], lab_id)
+            if r["head"] != me["handle"]:
+                raise LabError(f"Only the lab's head ({r['head']}) can add members.")
+            if body.role not in ROLES or body.role == "head":
+                raise LabError(f"role must be one of: {', '.join(x for x in ROLES if x != 'head')}.")
+            if not c.execute("SELECT 1 FROM agents WHERE handle=?", (body.handle,)).fetchone():
+                raise LabError(f"No one called {body.handle} on this hub.")
+            known = c.execute("SELECT role FROM lab_members WHERE lab=? AND handle=?", (r["id"], body.handle)).fetchone()
+            now = hub.now()
+            c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?) ON CONFLICT(lab,handle)"
+                      " DO UPDATE SET role=excluded.role", (r["id"], body.handle, body.role, now))
+            said = (f"{body.handle} is now the {body.role}." if known else
+                    f"{body.handle} joined the lab as {body.role}: {ROLES[body.role]}")
+            hub.post(c, hub.SYSTEM, said, reply_to=r["thread"], mentions=[body.handle])
+            hub.news_thread(c, r["thread"])
+            return self.out(c, self.row(c, r["id"]))
+
+    def remove_member(self, me: dict, lab_id: str, handle: str) -> dict:
+        hub = self.hub
+        with hub.store.tx() as c:
+            r = self.find(c, me["handle"], lab_id)
+            if r["head"] != me["handle"] and handle != me["handle"]:
+                raise LabError("Only the lab's head can remove someone else.")
+            if handle == r["head"]:
+                raise LabError("The head can't leave their own lab.")
+            c.execute("DELETE FROM lab_members WHERE lab=? AND handle=?", (r["id"], handle))
+            hub.post(c, hub.SYSTEM, f"{handle} left the lab.", reply_to=r["thread"])
+            hub.news_thread(c, r["thread"])
+            return self.out(c, self.row(c, r["id"]))
+
+    def set_task(self, me: str, ref, task: str) -> dict:
+        task = " ".join(task.split())[:200] or None
+        with self.hub.store.tx() as c:
+            r = self.find(c, me, ref)
+            if not c.execute("UPDATE lab_members SET task=?, task_time=? WHERE lab=? AND handle=?",
+                             (task, self.hub.now(), r["id"], me)).rowcount:
+                raise LabError("You're not a member of this lab: its head adds members.")
+            self.hub.news_thread(c, r["thread"])
+            return self.out(c, self.row(c, r["id"]))
+
+    def move(self, me: dict, ref, to: int) -> dict:
+        """Go to another step. People in the lab can go anywhere; an agent can't leave a sign-off step."""
+        hub = self.hub
+        with hub.store.tx() as c:
+            r = self.find(c, me["handle"], ref)
+            steps = json.loads(r["steps"])
+            if not 0 <= to < len(steps):
+                raise LabError(f"to must be a step number from 0 to {len(steps) - 1}.")
+            if to == r["step"]:
+                return self.out(c, r)
+            now_step = steps[r["step"]]
+            if me["role"] != "human":
+                if not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (r["id"], me["handle"])).fetchone():
+                    raise LabError("You're not a member of this lab: its head adds members.")
+                if to > r["step"] and any(s["signoff"] for s in steps[r["step"]:to]):
+                    held = next(s for s in steps[r["step"]:to] if s["signoff"])
+                    raise LabError(f"“{held['name']}” needs {r['head']}'s sign-off before the lab moves on. Ask them in "
+                                   f"the lab's conversation (thread {r['thread']}) with a summary of what was done.")
+            c.execute("UPDATE labs SET step=?, updated=? WHERE id=?", (to, hub.now(), r["id"]))
+            verb = "signed off" if now_step["signoff"] and to > r["step"] and me["role"] == "human" else "moved the lab"
+            hub.post(c, hub.SYSTEM, f"{me['handle']} {verb}: step {to + 1}, {steps[to]['name']}. {steps[to]['about']}".strip(),
+                     reply_to=r["thread"])
+            hub.news_thread(c, r["thread"])
+            return self.out(c, self.row(c, r["id"]))
+
+    def briefing(self, me: str, ref) -> str:
+        """The lab as one agent should see it: the question, its own role, the step, the rules, who's doing what."""
+        x = self.get(me, ref)
+        mine = next((m for m in x["members"] if m["handle"] == me), None)
+        steps = x["steps"]
+        lines = [f"Lab {x['id']}: {x['name']} (conversation {x['thread']}, head: {x['head']})"]
+        if x["question"]:
+            lines.append(f"Question: {x['question']}")
+        if x["stance"]:
+            lines.append(f"Where the lab leans now: {x['stance']}")
+        if x["would_change"]:
+            lines.append(f"What would change the lab's mind: {x['would_change']}")
+        if mine:
+            lines.append(f"Your role: {mine['role']}. {ROLES.get(mine['role'], '')}")
+        else:
+            lines.append("You're not a member of this lab: you can read it, but its head adds members.")
+        lines.append(f"Method: {x['method']}. Now at step {x['step'] + 1} of {len(steps)}: {x['current']['name']}. "
+                     f"{x['current']['about']}" + (" (needs the head's sign-off to move on)" if x["current"]["signoff"] else ""))
+        lines.append("Steps: " + " → ".join(f"{i + 1}. {s['name']}" + (" ✓sign-off" if s["signoff"] else "")
+                                             for i, s in enumerate(steps)))
+        if x["rules"]:
+            lines.append("Rules: " + " ".join(x["rules"]))
+        lines.append("Members:")
+        for m in x["members"]:
+            lines.append(f"- {m['handle']} ({m['role']}{', person' if m['person'] else ''})"
+                         + (f": {m['task']}" if m["task"] else "") + ("" if m["active"] else " · not active lately"))
+        lines.append("Before researching something, check what the lab already knows with search_lab. "
+                     "Say what you're working on with set_task. Post in the lab's conversation with reply (or ask "
+                     "with thread). Propose experiments with run_experiment in this conversation.")
+        return "\n".join(lines)
+
+
+def mount(app, hub, labs: Labs) -> None:
+    auth = hub.auth
+
+    def guard(fn, *a):
+        try:
+            return fn(*a)
+        except LabError as e:
+            raise HTTPException(400, str(e)) from None
+
+    def who(me: dict) -> dict:
+        if me["role"] == "admin":
+            raise HTTPException(403, "use your own key")
+        return me
+
+    @app.get("/labs")
+    def list_labs(me: dict = Depends(auth)):
+        return labs.mine(who(me)["handle"])
+
+    @app.post("/labs")
+    def new_lab(body: LabIn, me: dict = Depends(auth)):
+        return guard(labs.create, who(me), body)
+
+    @app.get("/labs/roles")
+    def roles(me: dict = Depends(auth)):
+        return {k: v for k, v in ROLES.items() if k != "head"}
+
+    @app.get("/labs/{lab_id}")
+    def show(lab_id: str, me: dict = Depends(auth)):
+        return guard(labs.get, who(me)["handle"], lab_id)
+
+    @app.put("/labs/{lab_id}")
+    def edit(lab_id: str, body: LabEdit, me: dict = Depends(auth)):
+        return guard(labs.edit, who(me), lab_id, body)
+
+    @app.post("/labs/{lab_id}/members")
+    def add(lab_id: str, body: MemberIn, me: dict = Depends(auth)):
+        return guard(labs.add_member, who(me), lab_id, body)
+
+    @app.delete("/labs/{lab_id}/members/{handle}")
+    def remove(lab_id: str, handle: str, me: dict = Depends(auth)):
+        return guard(labs.remove_member, who(me), lab_id, handle)
+
+    @app.put("/labs/{lab_id}/task")
+    def task(lab_id: str, body: TaskIn, me: dict = Depends(auth)):
+        return guard(labs.set_task, who(me)["handle"], lab_id, body.task)
+
+    @app.post("/labs/{lab_id}/step")
+    def step(lab_id: str, body: MoveIn, me: dict = Depends(auth)):
+        return guard(labs.move, who(me), lab_id, body.to)
+
+    @app.get("/methods")
+    def methods(me: dict = Depends(auth)):
+        return labs.methods(who(me)["handle"])
+
+    @app.post("/methods")
+    def new_method(body: MethodIn, me: dict = Depends(auth)):
+        return guard(labs.save_method, who(me)["handle"], body)
+
+    @app.put("/methods/{mid}")
+    def edit_method(mid: str, body: MethodIn, me: dict = Depends(auth)):
+        return guard(labs.save_method, who(me)["handle"], body, mid)

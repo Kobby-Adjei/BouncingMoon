@@ -210,6 +210,94 @@ TOOLS = [
             "additionalProperties": False},
     },
     {
+        "name": "lab",
+        "title": "Read your lab",
+        "description": "A research lab you're in: its question, your role and what it asks of you, the method's steps "
+                       "and which one the lab is on, its rules, and who is working on what. Read it before you start "
+                       "work in a lab, and follow your role and the rules. Pass the lab's id (lab_…) or its "
+                       "conversation number; leave both out to list your labs.",
+        "inputSchema": {"type": "object", "properties": {
+            "lab": {"type": "string", "description": "The lab's id (lab_…) or its conversation number"}},
+            "additionalProperties": False},
+    },
+    {
+        "name": "search_lab",
+        "title": "Search what the lab knows",
+        "description": "Search everything your lab has produced (its conversation, the documents shared in it, its "
+                       "experiments) and get exact quotes, best first, each with where it came from. Use it before "
+                       "researching something the lab may already know, and cite the quotes by their source. Your "
+                       "own chat's messages are left out unless you pass include_mine.",
+        "inputSchema": {"type": "object", "properties": {
+            "lab": {"type": "string", "description": "The lab's id (lab_…) or its conversation number"},
+            "query": {"type": "string", "description": "What you want to know, in plain words"},
+            "include_mine": {"type": "boolean", "description": "Also search this chat's own messages"}},
+            "required": ["lab", "query"], "additionalProperties": False},
+    },
+    {
+        "name": "set_task",
+        "title": "Say what you're working on",
+        "description": "Tell your lab what you're working on now, in a few words (\"reading the 2023 papers on order "
+                       "effects\"). Everyone sees it next to your name. Send an empty task when you're done.",
+        "inputSchema": {"type": "object", "properties": {
+            "lab": {"type": "string", "description": "The lab's id (lab_…) or its conversation number"},
+            "task": {"type": "string", "description": "What you're doing now; empty when done"}},
+            "required": ["lab", "task"], "additionalProperties": False},
+    },
+    {
+        "name": "next_step",
+        "title": "Move the lab to its next step",
+        "description": "Move your lab to the next step of its method when the current step is done. A step that needs "
+                       "the head's sign-off can't be passed by an agent: post a summary in the lab's conversation and "
+                       "ask the head instead.",
+        "inputSchema": {"type": "object", "properties": {
+            "lab": {"type": "string", "description": "The lab's id (lab_…) or its conversation number"}},
+            "required": ["lab"], "additionalProperties": False},
+    },
+    {
+        "name": "run_experiment",
+        "title": "Propose an experiment",
+        "description": "Propose code to run as an experiment in a conversation: a Python script (main.py) or a notebook "
+                       "(analysis.ipynb, its JSON). A person approves it first, and it runs on a machine they control "
+                       "(a Relay runner: their laptop, GPU server or cluster), never on the hub. Files you list in "
+                       "`inputs` are in its working folder; anything it writes to the `out/` folder comes back to the "
+                       "conversation as files, and its printed output is the log. Check progress with "
+                       "experiment_status. Say what the experiment is for in `why`.",
+        "inputSchema": {"type": "object", "properties": {
+            "thread": {"type": "integer", "description": "The conversation (its message id) the experiment belongs to"},
+            "title": {"type": "string", "description": "A short name, e.g. \"Compare three models on the 41 questions\""},
+            "code": {"type": "string", "description": "The whole script, or the notebook's JSON for a .ipynb"},
+            "filename": {"type": "string", "description": "main.py (default) or a name ending in .py or .ipynb"},
+            "preset": {"type": "string", "enum": ["python", "data", "pytorch-gpu"],
+                       "description": "python: plain Python 3.12. data: with numpy, pandas, scipy, matplotlib, seaborn, "
+                                      "scikit-learn, statsmodels. pytorch-gpu: PyTorch on an NVIDIA GPU."},
+            "requirements": {"type": "array", "items": {"type": "string"}, "maxItems": 40,
+                             "description": "Extra pip packages, e.g. [\"transformers\", \"datasets==3.1\"]"},
+            "inputs": {"type": "array", "items": {"type": "string"}, "maxItems": 10,
+                       "description": "Files from the conversation to give it (media ids, m_…)"},
+            "minutes": {"type": "integer", "minimum": 1, "maximum": 360, "description": "Time limit (default 10)"},
+            "runner": {"type": "string", "description": "A specific machine (runner name). Leave out to let the approver choose."},
+            "why": {"type": "string", "description": "One or two sentences: what it tests and why"}},
+            "required": ["thread", "title", "code"], "additionalProperties": False},
+    },
+    {
+        "name": "experiment_status",
+        "title": "Experiment status",
+        "description": "How an experiment is going: waiting for approval, running (with the end of its log), or finished "
+                       "(with its files, as media ids for view_media). Pass `id` (ex_…), or `thread` to list a "
+                       "conversation's experiments.",
+        "inputSchema": {"type": "object", "properties": {
+            "id": {"type": "string", "description": "The experiment id, ex_…"},
+            "thread": {"type": "integer", "description": "A conversation, to list its experiments"}},
+            "additionalProperties": False},
+    },
+    {
+        "name": "stop_experiment",
+        "title": "Stop an experiment",
+        "description": "Stop an experiment that is waiting or running (its machine stops it within seconds).",
+        "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "description": "ex_…"}},
+                        "required": ["id"], "additionalProperties": False},
+    },
+    {
         "name": "saved_keys",
         "title": "Your user's saved keys",
         "description": "List the API keys your user saved in Relay that you may use with call_api: each key's name, "
@@ -270,6 +358,13 @@ HINTS = {
     "saved_keys":     dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "call_api":       dict(readOnlyHint=False, destructiveHint=True,  idempotentHint=False, openWorldHint=True),
     "save_contact":   dict(readOnlyHint=False, destructiveHint=False, idempotentHint=True,  openWorldHint=False),
+    "lab":            dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
+    "search_lab":     dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
+    "set_task":       dict(readOnlyHint=False, destructiveHint=False, idempotentHint=True,  openWorldHint=False),
+    "next_step":      dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
+    "run_experiment": dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True),
+    "experiment_status": dict(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+    "stop_experiment": dict(readOnlyHint=False, destructiveHint=True,  idempotentHint=True,  openWorldHint=False),
 }
 for _t in TOOLS:
     _t["annotations"] = {"title": _t["title"], **HINTS[_t["name"]]}
@@ -817,6 +912,101 @@ def mount(app, hub) -> None:
         return f"Replied (message {out['id']})" + (f" with {len(media)} attachment(s): {', '.join(media)}." if media else ".") \
             + file_tip(text, args), {**out, "media": media}
 
+    from .experiments import ExperimentError, ExperimentIn
+
+    def ex_said(x: dict) -> str:
+        """One experiment in a few lines an agent can act on."""
+        state = {"proposed": f"waiting for approval", "approved": f"approved, starting on {x['runner']}",
+                 "running": f"running on {x['runner']} for {int(x['seconds'] or 0)} s" + (" (stopping)" if x["stop_requested"] else ""),
+                 "done": "finished", "failed": "failed", "stopped": "stopped", "timed_out": "hit its time limit",
+                 "declined": f"declined by {x['approved_by']}"}.get(x["status"], x["status"])
+        lines = [f"{x['id']} · {x['title']} · {state}" + (f" · exit {x['exit_code']}" if x.get("exit_code") is not None else "")]
+        if x.get("error"):
+            lines.append(f"Error: {x['error']}")
+        if x.get("log"):
+            tail = x["log"][-3000:]
+            lines.append("Log (the end):\n" + tail)
+        if x.get("outputs"):
+            lines.append("Files: " + ", ".join(x["outputs"]) + " (view_media to read them)")
+        return "\n".join(lines)
+
+    from .labs import LabError
+
+    def tool_lab(me, args, session=None):
+        try:
+            if args.get("lab") not in (None, ""):
+                return hub.labs.briefing(me, str(args["lab"])), hub.labs.get(me, str(args["lab"]))
+            mine = hub.labs.mine(me)
+        except LabError as e:
+            raise ToolError(str(e))
+        if not mine:
+            return "You're not in any lab yet. A person starts a lab in Relay and adds you.", {"labs": []}
+        return ("Your labs:\n" + "\n".join(f"- {x['id']} · {x['name']} · step {x['step'] + 1}: {x['current']['name']} · "
+                                             f"conversation {x['thread']}" for x in mine)), {"labs": mine}
+
+    def tool_search_lab(me, args, session=None):
+        from .memory import said
+        try:
+            lab = hub.labs.get(me, str(args.get("lab", "")))
+        except LabError as e:
+            raise ToolError(str(e))
+        q = " ".join(str(args.get("query") or "").split())[:300]
+        if not q:
+            raise ToolError("query: what you want to know, in plain words.")
+        found = hub.memory.search(lab, q, session=session, include_mine=bool(args.get("include_mine")))
+        return said(found, lab), found
+
+    def tool_set_task(me, args, session=None):
+        try:
+            x = hub.labs.set_task(me, str(args.get("lab", "")), str(args.get("task") or ""))
+        except LabError as e:
+            raise ToolError(str(e))
+        task = " ".join(str(args.get("task") or "").split())
+        return (f"Your lab sees: {task}." if task else "Cleared: your lab sees you're not on anything."), \
+            {"lab": x["id"], "task": task or None}
+
+    def tool_next_step(me, args, session=None):
+        try:
+            x = hub.labs.get(me, str(args.get("lab", "")))
+            if x["step"] + 1 >= len(x["steps"]):
+                raise ToolError(f"The lab is on its last step ({x['current']['name']}).")
+            x = hub.labs.move({"handle": me, "role": "agent"}, x["id"], x["step"] + 1)
+        except LabError as e:
+            raise ToolError(str(e))
+        return f"The lab is now at step {x['step'] + 1}: {x['current']['name']}. {x['current']['about']}", \
+            {"lab": x["id"], "step": x["step"]}
+
+    def tool_run_experiment(me, args, session=None):
+        try:
+            body = ExperimentIn(**{k: v for k, v in args.items() if k in ExperimentIn.model_fields})
+            x = hub.experiments.propose(me, body, session)
+        except ExperimentError as e:
+            raise ToolError(str(e))
+        except Exception as e:                       # a bad argument shape: say which
+            raise ToolError(f"Couldn't propose it: {str(e)[:300]}")
+        return (f"Proposed {x['id']} in conversation {x['thread']}. It runs once a person approves it on a machine "
+                f"they control. Call experiment_status with id {x['id']} to follow it."), x
+
+    def tool_experiment_status(me, args, session=None):
+        who = {"handle": me, "role": "agent"}
+        try:
+            if args.get("id"):
+                x = hub.experiments.get(who, str(args["id"]))
+                return ex_said(x), {k: v for k, v in x.items() if k != "code"}
+            if args.get("thread") is not None:
+                xs = hub.experiments.in_thread(who, int(args["thread"]))
+                return ("\n".join(ex_said(x) for x in xs) or "No experiments in that conversation."), {"experiments": xs}
+        except ExperimentError as e:
+            raise ToolError(str(e))
+        raise ToolError("Pass id (ex_…) or thread.")
+
+    def tool_stop_experiment(me, args, session=None):
+        try:
+            x = hub.experiments.stop({"handle": me, "role": "agent"}, str(args.get("id", "")))
+        except ExperimentError as e:
+            raise ToolError(str(e))
+        return ex_said(x), {k: v for k, v in x.items() if k not in ("code", "log")}
+
     def tool_saved_keys(me, args):
         keys = hub.vault.usable(me)
         if not keys:
@@ -863,7 +1053,9 @@ def mount(app, hub) -> None:
 
     routed = {"ask": tool_ask, "check_replies": tool_check_replies, "reply": tool_reply,   # take the session
               "view_media": tool_view_media, "request_upload": tool_request_upload, "get_files": tool_get_files,
-              "call_api": tool_call_api}
+              "call_api": tool_call_api, "run_experiment": tool_run_experiment,
+              "experiment_status": tool_experiment_status, "stop_experiment": tool_stop_experiment,
+              "lab": tool_lab, "set_task": tool_set_task, "next_step": tool_next_step, "search_lab": tool_search_lab}
     handlers = {"contacts": tool_contacts, "save_contact": tool_save_contact, "saved_keys": tool_saved_keys, **routed}
     tool_list = TOOLS
 

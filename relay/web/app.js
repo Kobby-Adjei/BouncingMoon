@@ -561,7 +561,7 @@ function ensureShell() {
     h("div", { class: "railbrand" }, mark(), h("span", { class: "word", text: "Relay" })),
     canAdd() ? h("button", { class: "railadd press", type: "button", title: isOwner() ? "Add an agent or person" : "Connect an app", onclick: () => nav("add") },
       icon("plus", "2.4"), h("span", { class: "lbl", text: isOwner() ? "Add" : "Connect an app" })) : null,
-    railItem("agents", "Agents"), railItem("activity", "Activity", waiting), person ? railItem("me/keys", "Keys") : null,
+    railItem("labs", "Labs"), railItem("activity", "Activity", waiting), railItem("agents", "Agents"), person ? railItem("me/keys", "Keys") : null,
     h("div", { class: "railgap" }),
     ME && ME.role !== "admin" ? h("button", { class: "railme press", type: "button", "data-tab": "me", title: ME.handle, onclick: () => nav("me") },
       avatar({ handle: ME.handle, role: "human" }, 32),
@@ -632,6 +632,7 @@ function known(r) {
     : !!ME && ME.role === "human" && !y && (!x || APPS.some((a) => a.id === x && a.style === "allow"));
   if (top === "me") return (!x || ((x === "apps" || x === "passkeys" || x === "delete" || x === "friend" || x === "notify" || x === "health" || x === "account" || (x === "people" && isOwner())) && !y) || (x === "keys" && (!y || y === "new" || /^k_[0-9a-f]{12}$/.test(y))))
     && !!ME && ME.role !== "admin";
+  if (top === "labs") return !!ME && ME.role !== "admin" && (!x || (x === "new" && !y && ME.role === "human") || (/^lab_[0-9a-f]{10}$/.test(x) && (!y || y === "notebook")));
   if (top === "approve") return !!ME && ME.role === "human" && /^c_[0-9a-f]{16}$/.test(x || "") && !y;
   if (top === "ask") return isOwner() && /^ir_[0-9a-f]{12}$/.test(x || "") && !y;
   return false;
@@ -641,6 +642,7 @@ function parentOf(r) {
   if (p[0] === "add") return p.length > 2 ? `add/${p[1]}` : p.length > 1 ? "add" : (listPane && listPane.dataset.tab) || "agents";
   if (p[0] === "me") return p[2] ? "me/keys" : p[1] ? "me" : (WIDE && listPane && listPane.dataset.tab) || "agents";
   if (p[0] === "approve" || p[0] === "ask") return "activity";
+  if (p[0] === "labs") return p[2] ? `labs/${p[1]}` : p[1] ? "labs" : null;
   if (p[0] === "activity" && p[1] === "to") return "activity";
   return p.length > 1 ? p.slice(0, -1).join("/") : null;
 }
@@ -661,6 +663,11 @@ function screenFor(r) {
     if (p[1] === "archived") return [archivedScreen];
     if (p[1] === "to") return [thread, null, [p[2]]];
     return [thread, Number(p[1]), payloads.get(r)];
+  }
+  if (p[0] === "labs") {
+    if (!p[1]) return WIDE ? [pickHint, "labs"] : [labsList];
+    if (p[1] === "new") return [newLab];
+    return p[2] === "notebook" ? [labNotebook, p[1]] : [labHome, p[1]];
   }
   if (p[0] === "add") {
     const a = p[1] && APPS.find((x) => x.id === p[1]);
@@ -694,10 +701,10 @@ function render(r) {
   drawMe();
   if (WIDE) {
     ensureShell();
-    const tab = p[0] === "activity" || p[0] === "agents" ? p[0] : p[0] === "approve" || p[0] === "ask" ? "activity" : (listPane.dataset.tab || "agents");
+    const tab = p[0] === "activity" || p[0] === "agents" || p[0] === "labs" ? p[0] : p[0] === "approve" || p[0] === "ask" ? "activity" : (listPane.dataset.tab || "agents");
     if (listPane.dataset.tab !== tab || !listPane.firstChild) {
       listPane.dataset.tab = tab; listRefresh = null;
-      call("list", tab === "activity" ? activity : agents);
+      call("list", TAB_FN[tab] || agents);
     }
     call("detail", ...screenFor(r));
     markSelected(); markRail();
@@ -745,8 +752,9 @@ wideQ.addEventListener("change", () => {
   if (!WIDE) app.replaceChildren();
   render(route);
 });
+const TAB_FN = { activity: (...a) => activity(...a), agents: (...a) => agents(...a), labs: (...a) => labsList(...a) };
 function goTab(fn) {
-  const tab = fn === activity ? "activity" : "agents";
+  const tab = fn === activity ? "activity" : fn === labsList ? "labs" : "agents";
   if (!booted) {
     booted = true;
     const st = history.state, r = location.hash.slice(1);
@@ -765,7 +773,7 @@ back.addEventListener("click", goBack);
 if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", (e) => {
   if (e.data && e.data.relay === "open" && typeof e.data.url === "string" && e.data.url.startsWith(location.origin)) location.href = e.data.url;
 });
-for (const b of topseg.children) b.addEventListener("click", () => goTab(b.dataset.go === "activity" ? activity : agents));
+for (const b of topseg.children) b.addEventListener("click", () => goTab(b.dataset.go === "activity" ? activity : b.dataset.go === "labs" ? labsList : agents));
 window.addEventListener("scroll", () => bar.classList.toggle("scrolled", window.scrollY > 8), { passive: true });
 function drawMe() {
   watchWaiting();
@@ -778,6 +786,13 @@ function drawMe() {
 const autoOpened = new Set();
 async function pickHint(tab) {
   const tk = ticket();
+  if (tab === "labs") {                      // a desktop opens your most recent lab, or the way to start one
+    try {
+      const labs = await api("GET", "/labs");
+      if (labs.length) return nav(`labs/${labs[0].id}`, { replace: true });
+    } catch {}
+    if (ME.role === "human") return nav("labs/new", { replace: true });
+  }
   if (tab === "activity" && !autoOpened.has("activity")) {
     autoOpened.add("activity");
     try {
@@ -3540,6 +3555,9 @@ async function thread(id, people) {
     const text = plain(m.text);
     const bub = h("div", { class: "bub" }, ...richText(text));
     if (m.media && m.media.length) bub.append(...m.media.map(fileCard));
+    if (m.job && /^ex_[0-9a-f]{10}$/.test(m.job) && /^Experiment: /.test(m.text || "")) {
+      bub.replaceChildren(expCard(m.job)); bub.classList.add("exbub");
+    }
     // a long message folds: the conversation stays readable, the whole thing is one tap away
     const long = text.length > 700 || text.split("\n").length > 14;
     const more = long ? h("button", { class: "more press", type: "button", "aria-expanded": "false" }) : null;
@@ -3651,6 +3669,294 @@ async function thread(id, people) {
   if (!view.isConnected) return;
   liveOn(view, refresh);
   if (composer && WIDE) input.focus();
+}
+
+// ------------------------------------------------------------------ labs: a question your agents work on together
+// A lab is an open question, its people and agents (each with a role and what they're doing now), and a method:
+// a protocol of steps, some of which wait for the head's sign-off. The question is the hero; every answer has to
+// earn its place, so findings and runs carry a stamp saying how sure the lab is.
+RAIL_ICONS.labs = "M9 3h6M10 3v6.5L4.8 18.2A1.8 1.8 0 0 0 6.3 21h11.4a1.8 1.8 0 0 0 1.5-2.8L14 9.5V3M7.5 14.5h9";
+const ROLE_LABEL = { head: "Head", lead: "Lead", researcher: "Researcher", skeptic: "Skeptic", "fact-checker": "Fact-checker",
+  statistician: "Statistician", writer: "Writer", member: "Member" };
+const ROLE_ORDER = ["lead", "researcher", "skeptic", "fact-checker", "statistician", "writer", "member"];
+const stamp = (kind, text) => h("span", { class: "stamp s-" + kind, text });
+const initials = (x) => (x || "?").split(/[-_.\s]+/).filter(Boolean).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
+function faces(handles, size = 28, max = 5) {
+  const by = window.__agentsBy || {};
+  const shown = handles.slice(0, max).map((x) => avatar(by[x] || { handle: x, role: "agent" }, size));
+  return h("span", { class: "stackav labfaces" }, ...shown, handles.length > max ? h("span", { class: "av more", style: `--s:${size}px`, text: `+${handles.length - max}` }) : null);
+}
+async function loadAgentsBy() {
+  try { const all = await api("GET", "/agents"); window.__agentsBy = Object.fromEntries(all.map((a) => [a.handle, a])); } catch {}
+  return window.__agentsBy || {};
+}
+
+async function labsList() {
+  const tk = ticket();
+  const list = h("div", { class: "labsheet" }, h("div", { class: "empty", text: "Loading…" }));
+  const start = ME.role === "human" && !WIDE ? h("button", { class: "btn small press", type: "button", onclick: () => nav("labs/new") }, icon("plus", "2.4"), "New lab") : null;
+  const top = head("Labs", null, start); top.classList.add("tabhead");
+  const view = screen("labs", { ...tk, tab: "labs" }, top, list);
+  async function refresh() {
+    let labs = [];
+    try { [labs] = await Promise.all([api("GET", "/labs"), loadAgentsBy()]); } catch (x) { if (x.status !== 401) list.replaceChildren(h("div", { class: "empty", text: x.message })); return; }
+    if (!labs.length) {
+      list.replaceChildren(h("div", { class: "labempty" },
+                h("p", { class: "big", text: "Bring a question you can't answer yet." }),
+        h("p", { class: "s", text: "A lab puts your agents on it together: one leads, one plays skeptic, one checks every source. You sign off the steps that matter." }),
+        ME.role === "human" ? h("button", { class: "btn press", type: "button", onclick: () => nav("labs/new") }, "Start a lab") : null));
+      return;
+    }
+    list.replaceChildren(...labs.map((l) => h("button", { class: "labrow press", type: "button", "data-key": `labs/${l.id}`, onclick: () => nav(`labs/${l.id}`) },
+      h("span", { class: "lname", text: l.name }),
+      h("span", { class: "lq", text: l.question || "No question written yet" }),
+      h("span", { class: "lfoot" }, h("span", { text: `Step ${l.step + 1} of ${l.steps.length}` + (l.current ? `: ${l.current.name}` : "") }),
+        faces(l.members.map((m) => m.handle), 24, 4)))));
+    markSelected();
+  }
+  await refresh();
+  if (!view.isConnected) return;
+  if (WIDE) listRefresh = refresh;
+  liveOn(view, refresh, 30000);
+}
+
+async function newLab() {
+  const tk = ticket();
+  let everyone = [], methods = [];
+  try { [everyone, methods] = await Promise.all([api("GET", "/agents"), api("GET", "/methods")]); } catch {}
+  const others = everyone.filter((a) => a.handle !== ME.handle && a.handle !== "relay");
+  const name = h("input", { class: "field", id: "lab-name", maxlength: "80", placeholder: "Long documents, small models", required: "" });
+  const question = h("textarea", { class: "field area", id: "lab-question", maxlength: "600", rows: "3",
+    placeholder: "Does training on short documents first help a small model answer questions about long ones?" });
+  const method = h("select", { class: "field", id: "lab-method" }, ...methods.map((m, i) => h("option", { value: m.id || "", text: `${m.name} · ${m.steps.length} steps` })));
+  const picks = new Map();
+  const roleSel = (a) => {
+    const s = h("select", { class: "rolesel", "aria-label": `Role for ${a.handle}` },
+      h("option", { value: "", text: "Not in this lab" }),
+      ...ROLE_ORDER.map((r) => h("option", { value: r, text: ROLE_LABEL[r] })));
+    s.addEventListener("change", () => { if (s.value) picks.set(a.handle, s.value); else picks.delete(a.handle); });
+    return s;
+  };
+  const members = h("div", { class: "group" }, ...others.map((a) => h("div", { class: "cell" }, avatar(a, 36),
+    h("div", { class: "grow" }, h("div", { class: "t", text: a.handle }), h("div", { class: "s", text: a.role === "human" ? "Person" : PROVIDER_NAMES[providerOf(a)] || "Agent" })),
+    roleSel(a))));
+  const err = h("p", { class: "err", role: "alert" });
+  const go = h("button", { class: "btn press", type: "submit" }, "Start the lab");
+  const form = h("form", { class: "stack", onsubmit: async (e) => {
+    e.preventDefault();
+    if (!name.value.trim()) { err.textContent = "Give the lab a name."; name.focus(); return; }
+    go.disabled = true; err.textContent = "";
+    try {
+      const lab = await api("POST", "/labs", { name: name.value.trim(), question: question.value.trim(), method: method.value || null,
+        members: [...picks].map(([handle, role]) => ({ handle, role })) });
+      if (listRefresh) listRefresh();
+      nav(`labs/${lab.id}`, { replace: true });
+    } catch (x) { err.textContent = x.message; go.disabled = false; }
+  } },
+    h("label", { class: "flabel", for: "lab-name", text: "Name" }), name,
+    h("label", { class: "flabel", for: "lab-question", text: "The question" }), question,
+    h("p", { class: "hint", style: "margin:-4px 0 0", text: "One you can't answer yet. The lab works until it can, or proves it can't." }),
+    h("label", { class: "flabel", for: "lab-method", text: "Method" }), method,
+    h("p", { class: "flabel", text: "Who's in it" }), others.length ? members : h("p", { class: "hint", text: "Connect an agent first: it joins the lab with a role." }),
+    err, go);
+  screen("newlab", tk, head("New lab", "You're its head: you sign off the steps that need it."), form);
+}
+
+// the protocol: one ruled row per step; the sign-off box says who signed, or that it waits for you
+// Where the lab is in its method: the step it's on and who must sign it off; every step only when asked for.
+function protocol(lab, onMove) {
+  const head_ = lab.head === ME.handle;
+  const cur = lab.steps[lab.step], next = lab.steps[lab.step + 1];
+  const ok = (s) => (head_ ? "Your sign-off" : `${lab.head}'s sign-off`);
+  let open = false;
+  const box = h("section", { class: "block", "aria-label": "Steps" });
+  function draw() {
+    const track = h("div", { class: "steptrack", "aria-hidden": "true" }, ...lab.steps.map((_, i) => h("i", { class: i < lab.step ? "done" : i === lab.step ? "now" : "" })));
+    const now = h("div", { class: "stepnow" },
+      h("b", { text: cur.name }),
+      cur.about ? h("p", { class: "s", text: cur.about }) : null,
+      cur.signoff ? h("span", { class: "who", text: `Needs ${head_ ? "your" : lab.head + "'s"} sign-off to move on` }) : null);
+    const person = ME.role === "human" && lab.members.some((m) => m.handle === ME.handle);
+    const act = next && person && (!cur.signoff || head_)
+      ? h("button", { class: cur.signoff ? "btn small press" : "btn small ghost press", type: "button", onclick: () => onMove(lab.step + 1) },
+        cur.signoff ? `Sign off: go to ${next.name}` : `Move on to ${next.name}`) : null;
+    const all = open ? h("ol", { class: "protocol" }, ...lab.steps.map((s, i) => h("li", { class: "prow" + (i < lab.step ? " done" : "") + (i === lab.step ? " now" : ""), "aria-current": i === lab.step ? "step" : null },
+      h("span", { class: "pno", text: String(i + 1) }), h("span", { class: "pname", text: s.name }),
+      s.signoff ? h("span", { class: "so", text: i < lab.step ? "Signed off" : ok(s) }) : h("span")))) : null;
+    box.replaceChildren(...[
+      h("h2", { class: "sectitle" }, `Step ${lab.step + 1} of ${lab.steps.length} `, h("span", { class: "s", text: `· ${lab.method}` })),
+      track, now, act, all,
+      h("button", { class: "link sm press", type: "button", "aria-expanded": String(open), onclick: () => { open = !open; draw(); } }, open ? "Hide the steps" : `See all ${lab.steps.length} steps`)].filter(Boolean));
+  }
+  draw();
+  return box;
+}
+
+async function labHome(id) {
+  const tk = ticket();
+  let lab, runs = [];
+  try { [lab] = await Promise.all([api("GET", `/labs/${id}`), loadAgentsBy()]); } catch (x) { return screen("lab", tk, head("Lab", x.message)); }
+  const body = h("div", { class: "labbody" });
+  const view = screen("lab", tk, body);
+  let tab = "now", editing = false;
+  async function move(to) {
+    try { lab = await api("POST", `/labs/${id}/step`, { to }); draw(); toast(`Now at ${lab.current.name}`); if (listRefresh) listRefresh(); }
+    catch (x) { toast(x.message); }
+  }
+  // where the lab leans, and what would change its mind: two plain sentences, one Edit for both
+  function lean() {
+    const head_ = lab.head === ME.handle;
+    if (editing) {
+      const st = h("textarea", { class: "field area", id: "lab-stance", rows: "2", maxlength: "300" }); st.value = lab.stance || "";
+      const wc = h("textarea", { class: "field area", id: "lab-wc", rows: "2", maxlength: "300" }); wc.value = lab.would_change || "";
+      const save = h("button", { class: "btn small press", type: "button", onclick: async () => {
+        try { lab = await api("PUT", `/labs/${id}`, { stance: st.value, would_change: wc.value }); editing = false; draw(); } catch (x) { toast(x.message); } } }, "Save");
+      setTimeout(() => st.focus());
+      return h("div", { class: "leanedit" },
+        h("label", { for: "lab-stance", text: "Where the lab leans now" }), st,
+        h("label", { for: "lab-wc", text: "What would change its mind" }), wc,
+        h("div", { class: "row" }, save, h("button", { class: "btn small ghost press", type: "button", onclick: () => { editing = false; draw(); } }, "Cancel")));
+    }
+    if (!lab.stance && !lab.would_change)
+      return head_ ? h("div", { class: "lean" }, h("p", { class: "dim", text: "No stance yet. Say where the lab leans, and what would change its mind." }),
+        h("button", { class: "link sm press", type: "button", onclick: () => { editing = true; draw(); } }, "Write it")) : null;
+    return h("div", { class: "lean" },
+      lab.stance ? h("p", { text: lab.stance }) : null,
+      lab.would_change ? h("p", { class: "wcm" }, h("b", { text: "Would change our mind: " }), lab.would_change) : null,
+      head_ ? h("button", { class: "link sm press", type: "button", onclick: () => { editing = true; draw(); } }, "Edit") : null);
+  }
+  function draw() {
+    const people = lab.members.filter((m) => m.person).length, agents_ = lab.members.length - people;
+    const waiting = runs.filter((x) => x.status === "proposed");
+    const hero = h("header", { class: "labhero" },
+      h("p", { class: "labname", text: lab.name }),
+      h("h1", { class: "labq", text: lab.question || lab.name }),
+      lean(),
+      h("div", { class: "labwho" }, faces(lab.members.map((m) => m.handle), 30, 6),
+        h("span", { class: "s", text: `${people} ${people === 1 ? "person" : "people"} · ${agents_} ${agents_ === 1 ? "agent" : "agents"}` })));
+    const switcher = seg([["now", "Now"], ["members", "Members"]], tab, (v) => { tab = v; draw(); });
+    const talk = h("button", { class: "btn press", type: "button", onclick: () => nav(`activity/${lab.thread}`, { data: lab.members.map((m) => m.handle).filter((x) => x !== ME.handle) }) },
+      icon("chat", "2"), "Open the lab's conversation");
+    const done = runs.filter((x) => x.status !== "proposed");
+    const runsBlock = done.length ? h("section", { class: "block" }, h("h2", { class: "sectitle", text: "Runs" }),
+      h("ul", { class: "runs" }, ...done.slice().reverse().slice(0, 5).map((x) => h("li", null,
+        h("button", { class: "runrow press", type: "button", onclick: () => nav(`activity/${lab.thread}`) },
+          h("span", { class: "grow" }, h("b", { text: x.title }), h("span", { class: "s", text: [x.runner, x.seconds ? clockTime(x.seconds) : null].filter(Boolean).join(" · ") })),
+          stamp(...(EX_STAMP[x.status] || ["mute", x.status]))))))) : null;
+    const asks = waiting.map((x) => h("section", { class: "needsok" },
+      stamp("wait", lab.head === ME.handle ? "Needs your OK" : "Waiting for an OK"),
+      h("b", { class: "nt", text: x.title }),
+      h("p", { class: "s", text: `${x.proposed_by} wants to run it · up to ${x.minutes} min` }),
+      h("button", { class: "btn press", type: "button", onclick: () => nav(`activity/${lab.thread}`) }, "Review it")));
+    const members = h("ul", { class: "memlist" }, ...lab.members.map((m) => h("li", null,
+      avatar((window.__agentsBy || {})[m.handle] || { handle: m.handle, role: m.person ? "human" : "agent" }, 36),
+      h("span", { class: "grow" }, h("span", { class: "mname" }, h("b", { text: m.handle }), h("span", { class: "role", text: ROLE_LABEL[m.role] || m.role })),
+        h("span", { class: "s", text: m.task || (m.active ? "Here, on nothing in particular" : "Not active lately") })),
+      h("span", { class: "dot " + (m.active ? "on" : "off"), title: m.active ? "Active" : "Not active lately" }))));
+    const notebook = h("button", { class: "btn ghost press", type: "button", onclick: () => nav(`labs/${id}/notebook`) }, "What the lab knows");
+    body.replaceChildren(...[hero, switcher, ...(tab === "now"
+      ? [...asks, protocol(lab, move), runsBlock, h("div", { class: "stack tight" }, talk, notebook)]
+      : [members])].filter(Boolean));
+  }
+  async function refresh() {
+    try {
+      [lab, runs] = await Promise.all([api("GET", `/labs/${id}`), api("GET", `/experiments?thread=${lab.thread}`)]);
+      if (!editing) draw();
+    } catch {}
+  }
+  try { runs = await api("GET", `/experiments?thread=${lab.thread}`); } catch {}
+  draw();
+  liveOn(view, refresh, 20000);
+}
+
+async function labNotebook(id) {
+  const tk = ticket();
+  let lab;
+  try { lab = await api("GET", `/labs/${id}`); } catch (x) { return screen("notebook", tk, head("Notebook", x.message)); }
+  const results = h("div", { class: "quotes" });
+  const q = h("input", { class: "field", type: "search", id: "nb-q", placeholder: "What does the lab know about…", "aria-label": "Search the lab" });
+  const form = h("form", { class: "searchrow", role: "search", onsubmit: async (e) => {
+    e.preventDefault();
+    const text = q.value.trim(); if (!text) return;
+    results.replaceChildren(h("div", { class: "empty", text: "Searching…" }));
+    try {
+      const found = await api("GET", `/labs/${id}/search?q=${enc(text)}`);
+      if (!found.results.length) { results.replaceChildren(h("div", { class: "empty", text: "Nothing the lab has said, read or run matches that yet." })); return; }
+      results.replaceChildren(...found.results.map((r, i) => h("figure", { class: "quote" },
+        h("blockquote", null, h("mark", { text: r.quote })),
+        h("figcaption", { text: r.kind === "message" ? `${r.author}, in the conversation` : r.kind === "document" ? `${r.name}, by ${r.author}` : `From the run “${r.name}”` }))));
+    } catch (x) { results.replaceChildren(h("div", { class: "empty", text: x.message })); }
+  } }, q, h("button", { class: "btn small press", type: "submit" }, "Search"));
+  screen("notebook", tk, h("div", { class: "head" }, h("div", null, h("h1", { class: "title", text: "What the lab knows" }),
+    h("p", { class: "lede", text: `Exact quotes from everything “${lab.name}” has said, read and run.` }))),
+    form, results);
+}
+
+// ------------------------------------------------------------------ the experiment card, in the conversation
+// A run sheet: what it is and why, the code, what it runs on and its limits, all before anyone says yes. Then the
+// live readout (the end of the log, time against the limit) with Stop, then how it ended. Only the person whose
+// machine runs it can approve; the hub says so if someone else tries.
+const EX_STAMP = { proposed: ["wait", "Needs OK"], approved: ["wait", "Approved"], running: ["live", "Running"], done: ["ok", "Done"],
+  failed: ["bad", "Failed"], stopped: ["mute", "Stopped"], timed_out: ["bad", "Time limit"], declined: ["mute", "Declined"] };
+const clockTime = (s) => (s = Math.round(s), s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`);
+function expCard(eid) {
+  const card = h("div", { class: "excard", "aria-live": "polite" }, h("div", { class: "empty", text: "Loading the run sheet…" }));
+  let x = null, openCode = false, timer = null;
+  async function load() {
+    try { x = await api("GET", `/experiments/${eid}`); draw(); } catch (e) { card.replaceChildren(h("div", { class: "empty", text: e.message })); }
+    clearTimeout(timer);
+    if (x && ["proposed", "approved", "running"].includes(x.status) && card.isConnected !== false)
+      timer = setTimeout(() => { if (card.isConnected) load(); }, x.status === "running" ? 2000 : 6000);
+  }
+  async function act(path, body, said) {
+    try { x = await api("POST", `/experiments/${eid}/${path}`, body); draw(); if (said) toast(said); load(); }
+    catch (e) { toast(e.message); }
+  }
+  function draw() {
+    const lines = x.code.split("\n");
+    const code = x.filename.endsWith(".ipynb") ? (() => { try { return JSON.parse(x.code).cells.map((c) => (Array.isArray(c.source) ? c.source.join("") : c.source)).join("\n\n# ---\n"); } catch { return x.code; } })() : x.code;
+    const shown = openCode ? code : code.split("\n").slice(0, 8).join("\n");
+    const more = code.split("\n").length > 8;
+    const facts = h("dl", { class: "facts" },
+      h("dt", { text: "Runs in" }), h("dd", { text: x.preset_label + (x.gpu ? " (needs a GPU)" : "") }),
+      h("dt", { text: "Machine" }), h("dd", { text: x.runner || "The approver's own runner" }),
+      h("dt", { text: "Limit" }), h("dd", { text: `${x.minutes} min` }),
+      h("dt", { text: "Can see" }), h("dd", { text: x.inputs.length ? `${x.inputs.length} file${x.inputs.length > 1 ? "s" : ""} from the lab, nothing else` : "Only its own code" }),
+      x.requirements.length ? h("dt", { text: "Installs" }) : null, x.requirements.length ? h("dd", { class: "mono", text: x.requirements.join(", ") }) : null);
+    const top = h("div", { class: "exhead" }, h("b", { class: "extitle", text: x.title }), stamp(...(EX_STAMP[x.status] || ["mute", x.status])));
+    const parts = [top,
+      x.why ? h("p", { class: "s", text: x.why }) : null,
+      h("p", { class: "s", text: `Proposed by ${x.proposed_by}` + (x.approved_by ? ` · ${x.status === "declined" ? "declined" : "approved"} by ${x.approved_by}` : "") })];
+    if (["proposed", "approved"].includes(x.status) || openCode) {
+      parts.push(h("div", { class: "code" }, h("pre", null, h("code", { text: shown })),
+        more ? h("button", { class: "link sm press", type: "button", onclick: () => { openCode = !openCode; draw(); } }, openCode ? "Show less" : `Show all ${lines.length} lines`) : null));
+    }
+    parts.push(facts);
+    if (x.status === "proposed" && ME.role === "human") {
+      parts.push(h("div", { class: "row exact" },
+        h("button", { class: "btn press", type: "button", onclick: () => act("approve", {}, "Approved: it runs on your machine") }, "Approve and run"),
+        h("button", { class: "btn ghost press", type: "button", onclick: () => act("decline", undefined, "Declined") }, "Decline")),
+        h("p", { class: "hint", text: "Only the person whose machine runs it can approve. It runs in a fresh, empty container there, never on Relay." }));
+    }
+    if (x.status === "running" || (x.log && !["proposed", "approved"].includes(x.status))) {
+      const tail = (x.log || "").split("\n").filter((l) => l.trim()).slice(-12).join("\n");
+      const pct = x.seconds ? Math.min(100, Math.round(x.seconds / (x.minutes * 60) * 100)) : 0;
+      parts.push(h("div", { class: "readout" },
+        h("div", { class: "rohead" }, x.status === "running" ? h("span", { class: "livedot", "aria-hidden": "true" }) : null,
+          h("span", { text: x.status === "running" ? `Running on ${x.runner}` : `Ran on ${x.runner}` }),
+          h("span", { class: "grow" }), h("span", { text: x.seconds ? `${clockTime(x.seconds)} / ${x.minutes} min` : "" })),
+        x.status === "running" ? h("div", { class: "rbar", role: "progressbar", "aria-label": "Time used", "aria-valuenow": String(pct), "aria-valuemin": "0", "aria-valuemax": "100" },
+          h("i", { style: `width:${pct}%` })) : null,
+        h("pre", { class: "rolog", text: tail || "Waiting for its first output…" })));
+    }
+    if (x.status === "running" && !x.stop_requested) parts.push(h("button", { class: "btn small ghost press stopbtn", type: "button", onclick: () => act("stop", undefined, "Stopping…") }, "Stop it"));
+    if (x.error && x.status !== "running") parts.push(h("p", { class: "s err", text: x.error }));
+    if (["done", "failed", "stopped", "timed_out"].includes(x.status))
+      parts.push(h("p", { class: "s", text: x.outputs.length ? `${x.outputs.length} file${x.outputs.length > 1 ? "s" : ""} came back: they're in the message below.` : "No files came back." }));
+    card.replaceChildren(...parts.filter(Boolean));
+  }
+  load();
+  return card;
 }
 
 // ------------------------------------------------------------------ start

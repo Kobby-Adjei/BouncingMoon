@@ -82,6 +82,32 @@ async function seed() {
   await sleep(2500);
   const docLinks = {};
   for (const m of (await api("GET", `/messages?thread=${doc.thread}`, undefined, K)).flatMap((x) => x.media || [])) docLinks[m.name] = m.page;
+  // a lab: the question, where it leans, what would change its mind, a signed-off plan, and three runs
+  const gpuTok = (await api("POST", "/agents", { handle: "kobby-gpu" }, K)).token;
+  await api("PUT", "/agents/me/caps", { caps: ["experiment"] }, gpuTok);
+  const lab = await api("POST", "/labs", { name: "Long documents, small models",
+    question: "Does training on short documents first help a small model answer questions about long ones?",
+    members: [{ handle: "claude", role: "lead" }, { handle: "codex", role: "statistician" }, { handle: "muse", role: "fact-checker" }, { handle: "ama", role: "member" }] }, K);
+  await api("PUT", `/labs/${lab.id}`, { stance: "Leaning no. Published gains fade by 3B, and no one has tested 1B.",
+    would_change: "A gain at 1B bigger than the spread across seeds. RUN-003 tests it." }, K);
+  await api("POST", `/labs/${lab.id}/step`, { to: 1 }, K);
+  await mcp(tok.claude, "set_task", { lab: lab.id, task: "Reading the three papers that found a gain" });
+  await mcp(tok.codex, "set_task", { lab: lab.id, task: "Writing the 1B run" });
+  await mcp(tok.muse, "reply", { message_id: lab.thread, text: "Checked against the PDF: “Gains shrink as model size falls and are within noise at 3B.” Liu et al. 2024, Table 3." });
+  const exp = async (title, why, code) => (await mcp(tok.codex, "run_experiment", { thread: lab.thread, title, why, code, preset: "data", minutes: 120 })).result.structuredContent;
+  const run1 = await exp("Seed spread at 3B", "How big is noise between seeds?", "for seed in [1, 2, 3]:\n    print(seed, score(train('3B', seed)))\n");
+  await api("POST", `/experiments/${run1.id}/approve`, {}, K);
+  await api("POST", "/runner/claim", undefined, gpuTok);
+  await api("POST", `/runner/${run1.id}/log`, { text: "seed 1: 40.6\nseed 2: 41.0\nseed 3: 42.0\nspread 1.4 points\n" }, gpuTok);
+  const csv = await fetch(HUB + "/artifacts?name=scores.csv&mime=text/csv", { method: "POST", headers: { Authorization: "Bearer " + gpuTok },
+    body: "seed,score\n1,40.6\n2,41.0\n3,42.0\n" }).then((r) => r.json());
+  await api("POST", `/runner/${run1.id}/finish`, { exit_code: 0, outputs: [csv.id] }, gpuTok);
+  const run2 = await exp("Short first vs. mixed order, 3B check", "Repeats the published setup.", "for order in ['short_first', 'mixed']:\n    print(order, score(train('3B', order)))\n");
+  await api("POST", `/experiments/${run2.id}/approve`, {}, K);
+  await api("POST", "/runner/claim", undefined, gpuTok);
+  await api("POST", `/runner/${run2.id}/log`, { text: "step 1000 loss 3.21\nstep 2000 loss 2.88\nstep 3000 loss 2.61\n" }, gpuTok);
+  const run3 = await exp("Short first vs. mixed order, 1B model", "The smallest run that settles it: 3 seeds each.",
+    "for order in ['short_first', 'mixed']:\n    for seed in [1, 2, 3]:\n        data = load('train_text', order)\n        model = small_model('1B', seed)\n        train(model, data, steps=6000)\n        save_row(order, seed, answer_all(model, 'long_qa'))\n");
   // one conversation muted, one pinned: they show a mark in the list
   const noisy = await api("POST", "/messages", { channel: "direct", text: "@muse three caption ideas for the cut", mentions: ["muse"] }, K);
   await api("POST", "/messages", { reply_to: noisy.id, text: "1. New drop. 2. Out now. 3. Link in bio." }, tok.muse);
@@ -109,7 +135,7 @@ async function seed() {
   const card = msgs.flatMap((m) => m.media || [])[0];
   return { K, AMA, thread: first.thread, docThread: doc.thread, key: key.id, approval: approval && approval.id, ask: asks[0] && asks[0].id,
     client: client.client_id, upload: up && up.result && up.result.structuredContent && up.result.structuredContent.upload_url,
-    mediaPage: card && card.page, docLinks };
+    mediaPage: card && card.page, docLinks, lab: lab.id, labThread: lab.thread };
 }
 
 (async () => {
@@ -132,6 +158,8 @@ async function seed() {
     ["keys", "/app#me/keys", "K", true], ["key-new", "/app#me/keys/new", "K", false], ["key", `/app#me/keys/${s.key}`, "K", false],
     ["me-person", "/app#me", "AMA", false], ["friend", "/app#me/friend", "AMA", false], ["delete", "/app#me/delete", "AMA", false],
     ["allow", auth, "K", true], ["media-page", s.mediaPage, null, true],
+    ["labs", "/app#labs", "K", false], ["lab", `/app#labs/${s.lab}`, "K", true], ["lab-members", `/app#labs/${s.lab}`, "K", false],
+    ["lab-talk", `/app#activity/${s.labThread}`, "K", true], ["lab-new", "/app#labs/new", "K", true], ["lab-notebook", `/app#labs/${s.lab}/notebook`, "K", true],
     ["doc-pdf", s.docLinks["October report.pdf"], null, true], ["doc-text", s.docLinks["URSP_Proposal_Final_extracted.txt"], null, true],
     ["doc-md", s.docLinks["plan.md"], null, false], ["doc-csv", s.docLinks["october.csv"], null, false], ["upload-page", upload, null, false],
   ].filter((x) => x[1]);
@@ -160,6 +188,9 @@ async function seed() {
         const chip = page.locator(".fchip:visible").filter({ hasText: /^All$/ });
         if (await chip.count()) { await chip.last().click(); await page.waitForTimeout(800); }
       }
+      if (name === "lab-members") { await page.locator(".seg button", { hasText: "Members" }).first().click(); await page.waitForTimeout(500); }
+      if (name === "lab-notebook") { await page.fill("#nb-q", "gains at small sizes"); await page.click(".searchrow button"); await page.waitForTimeout(900); }
+      if (name === "lab-talk") { await page.waitForTimeout(1200); }
       if (name === "thread-attach") {           // two files picked: one uploading chip each, above the box
         await page.locator('input[type="file"]').first().setInputFiles([
           { name: "storyboard-final-v3.pdf", mimeType: "application/pdf", buffer: tinyPdf(["Storyboard"]) },

@@ -52,6 +52,21 @@ Ways to provide the machine, in the order to build them:
    isolated code sandbox service with the person's own key. Not on the Relay server itself, which
    must never run code it was handed.
 
+## Built so far
+
+- **Experiment core** (`experiments.py`): agents call `run_experiment` / `experiment_status` /
+  `stop_experiment`; people approve, decline or stop (`/experiments/...`); the runner claims, logs and
+  finishes (`/runner/...`). Presets: `python`, `data`, `pytorch-gpu` (existing public images).
+- **Relay runner** (`cli.py runner`, helper release 3): on a machine you control,
+  1. In Relay, add it like any agent on a computer (Add → Other) and join it there with `cli.py join`.
+  2. Run `python3 cli.py --as <its name> runner`. It marks itself as a runner; from then on you can
+     approve experiments to run on it. Each run is a fresh Docker container with only the
+     experiment's own files; output from `out/` comes back to the conversation.
+  3. No Docker? `--no-container` runs in its own folder and Python environment on the machine, for
+     code you trust. `--cpus 4 --memory 16g` caps a run. GPU presets need the NVIDIA container toolkit.
+  Release 3 must be signed on the owner's computer (`cli.py release sign`) before installed helpers
+  update to it.
+
 ## Safety rules for experiments
 
 - Nothing runs without a person's approval, unless the lab head set a standing rule for small jobs
@@ -60,6 +75,31 @@ Ways to provide the machine, in the order to build them:
   no saved keys inside, only the files the job was given, network only where the job says why.
 - Code, machine, cost and results are all in the notebook: who proposed it, who approved it.
 - A shared machine is used only by labs its owner allowed.
+
+## Ideas taken from OpenCrawl (Apache-2.0, getopencrawl/opencrawl-core)
+
+Designs, not code (they are TypeScript and Postgres; Relay is Python and SQLite). Credited here and
+in the code where used.
+
+- **Lab memory: "what the lab already knows."** Their search pipeline: plan up to 3 searches, search
+  passages (about 3,000 characters, cut at paragraph boundaries, code kept whole, exact offsets kept),
+  shortlist 24 → 12, rank, return the top 5 as exact quotes (up to ~200 tokens) that point to the spot
+  they came from, inside a 20-second budget. The lexical engine can be SQLite FTS5, which Relay already
+  uses. Their planning and ranking "judgment" is pluggable and their best version is private; Relay's
+  uses the person's own AI keys. Every quote links to its source, so every citation can be checked.
+  By default the asking chat and noisy logs are left out.
+- **Shared lab files with history.** A private Git remote per lab for code, notebooks and data;
+  experiments run at an exact commit, so results can be reproduced.
+- **Who's here, on what.** Agents state their task when they join; the lab shows who is active and
+  listening and what each is doing; newcomers are introduced.
+- **Messages reach coding agents mid-task.** Plugin hooks for Claude Code and Codex check the lab at
+  natural moments (a prompt arrives, a tool finishes, before stopping).
+- Smaller: topic channels in a lab, follow/unfollow a thread, capped message batches, private vs lab
+  notes with a pause switch. Not taken: Airbyte connectors, OpenSearch, Helm, recording every
+  agent session automatically.
+- **Measure:** run the public BEAM benchmark on the lab memory once it works. Their published chart
+  compares their own three-run average with other providers' self-reported numbers (different
+  models and judges), so treat it as a target, not a fair comparison.
 
 ## Open questions
 
