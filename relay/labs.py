@@ -173,6 +173,7 @@ class Labs:
         return {"id": r["id"], "name": r["name"], "question": r["question"], "thread": r["thread"], "head": r["head"],
                 "stance": r["stance"], "would_change": r["would_change"],
                 "runtime": self.hub.experiments.machine(c, r["runtime"]) if r["runtime"] else None,
+                "shared": bool(r["share"]) if "share" in r.keys() else False,
                 "method": r["method_name"], "steps": steps, "step": r["step"],
                 "current": steps[r["step"]] if 0 <= r["step"] < len(steps) else None,
                 "rules": json.loads(r["rules"]), "members": members, "created": r["created"], "updated": r["updated"]}

@@ -216,3 +216,35 @@ def test_the_lab_keeps_its_files_in_one_place(hub):
     said = tool(c, t["codex"], "lab_files", {"lab": lab["id"]})["content"][0]["text"]       # the owner's agent may read it
     assert "plan.md (m_" in said and "version 2 of 2" in said and "view_media" in said
     assert c.get(f"/labs/{lab['id']}/files", headers=H(t["kofi"])).status_code == 400       # not his lab
+
+
+def test_a_lab_shared_read_only(hub):
+    c, t = hub
+    lab = new_lab(c, t)
+    c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"stance": "Leaning <b>no</b>."})
+    tool(c, t["claude"], "reply", {"message_id": lab["thread"], "text": "Found <script>alert(1)</script> three papers.",
+                                   "files": [{"name": "notes.md", "content": "# Notes\n\nThree papers."}]})
+    x = tool(c, t["claude"], "run_experiment", {"thread": lab["thread"], "title": "Pilot", "code": "print(1)"})["structuredContent"]
+    assert c.post(f"/labs/{lab['id']}/share", headers=H(t["claude"])).status_code == 400            # only the head
+    assert c.get(f"/labs/{lab['id']}/share", headers=H(t["kobby"])).json()["url"] is None
+    url = c.post(f"/labs/{lab['id']}/share", headers=H(t["kobby"])).json()["url"]
+    assert url.startswith("http://testserver/l/s_")
+    assert c.post(f"/labs/{lab['id']}/share", headers=H(t["kobby"])).json()["url"] == url          # the same link again
+    assert c.get(f"/labs/{lab['id']}", headers=H(t["kobby"])).json()["shared"] is True
+    path = url[len("http://testserver"):]
+    page = c.get(path)                                                                         # no sign-in needed
+    assert page.status_code == 200 and "noindex" in page.headers["x-robots-tag"] and "script-src 'none'" in page.headers["content-security-policy"]
+    body = page.text
+    assert "Does training on short documents first help?" in body and "shared read-only by <b>kobby</b>" in body
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body and "<script>alert" not in body       # escaped, never run
+    assert "Leaning &lt;b&gt;no&lt;/b&gt;." in body and "Pilot" in body and "notes.md" in body and "Who's in it" in body
+    data = c.get(path + ".json").json()
+    assert data["lab"]["head"] == "kobby" and data["runs"][0]["title"] == "Pilot" and data["files"][0]["name"] == "notes.md"
+    assert any("three papers" in m["text"] for m in data["conversation"])
+    assert not any(m["text"].startswith("Experiment: ") for m in data["conversation"])          # the run is shown as a run
+    assert path.split("/")[-1] not in page.text and path.split("/")[-1] not in str(data)        # the link itself isn't in it
+    c.delete(f"/labs/{lab['id']}/share", headers=H(t["kobby"]))
+    assert c.get(path).status_code == 404 and c.get(path + ".json").status_code == 404           # off: the link is dead
+    again = c.post(f"/labs/{lab['id']}/share", headers=H(t["kobby"])).json()["url"]
+    assert again != url                                                                        # on again: a new link
+    assert c.get("/l/not-a-token").status_code == 404

@@ -22,10 +22,10 @@ def H(tok):
 
 
 def test_pages_and_static_files_are_served_with_a_strict_policy(hub):
-    assert "Feel connected." in hub.get("/").text and hub.get("/classic").status_code == 404
+    assert "Welcome to Relay" in hub.get("/").text and hub.get("/classic").status_code == 404
     assert hub.get("/welcome", follow_redirects=False).headers["location"] == "/"
     for path, kind in [("/app", "text/html"), ("/", "text/html"), ("/static/app.js", "text/javascript"),
-                       ("/static/landing.js", "text/javascript"), ("/static/relay.css", "text/css"),
+                       ("/static/relay.css", "text/css"),
                        ("/static/mark.svg", "image/svg+xml"), ("/static/icon-512.png", "image/png")]:
         r = hub.get(path)
         assert r.status_code == 200 and r.headers["content-type"].startswith(kind), path
@@ -47,22 +47,41 @@ def test_media_files_stream_in_byte_ranges(hub):
     assert "media-src 'self'" in r.headers["content-security-policy"]
 
 
-def test_the_landing_demo_is_honest_and_light():
+def test_the_landing_page_is_the_product_and_says_what_is_made_up(hub):
     page = open(os.path.join(WEB, "landing.html")).read()
-    js = open(os.path.join(WEB, "landing.js")).read()
-    # it says it's a demo, plays once (no loop, no autoplay video) and ships no video at all
-    assert "A demo · nothing is sent" in page and "nothing was sent" in js
-    assert "loop" not in (page + js).lower() and "autoplay" not in (page + js).lower()
-    assert not glob.glob(os.path.join(WEB, "*.mp4")) and "hero-run" not in page
-    # no promise the product doesn't keep: strangers are asked to ask for an invite, and no "No keys"
-    assert "Ask for an invite" in page and "No keys" not in page
-    # the brand team's never-say words stay out of the landing page
-    for words in ("working as one", "It just happens", "any MCP app", "instantly", "seamless", "open source", "any AI"):
-        assert words.lower() not in (page + js).lower(), words
-    # the demo's agent that answers by itself is one that can (Codex with the helper), not a chat app
-    assert 'from: "codex", text: "Watched it.' in js and 'from: "muse"' not in js
-    for name in ("ChatGPT", "Grok", "Muse", "Claude"):
+    served = hub.get("/").text
+    # a few plain lines, then a lab, read-only; until the owner shows a real one, the example says it's made up
+    assert "Relay is a shared lab for research with AI agents" in page and "Nothing runs without your approval" in page
+    assert "An example lab, read-only. The people, results and conversation are made up" in served
+    assert "Does training on short documents first help" in served and "Who's in it" in served
+    assert "{{" not in served                                                   # every blank filled
+    # no script at all, no autoplay, and the promise it can keep: ask for an invite
+    assert "<script" not in page.lower() and "autoplay" not in page.lower() and "Ask for an invite" in page
+    assert "No keys" not in page
+    for words in ("working as one", "It just happens", "any MCP app", "instantly", "seamless", "open source", "any AI",
+                  "revolution", "supercharge", "unlock"):
+        assert words.lower() not in served.lower(), words
+    for name in ("Claude", "ChatGPT", "Grok", "Gemini", "Codex"):
         assert name in page, name
+    assert "Cloud GPUs and Colab are next" in page                              # what it doesn't do yet, said plainly
+
+
+def test_the_home_page_shows_the_owners_shared_lab(hub):
+    owner = hub.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
+    hub.post("/agents", headers=H(owner), json={"handle": "claude"})
+    inv = hub.post("/invites", headers=H(owner), json={"handle": "ama", "role": "human"}).json()
+    ama = hub.post("/invites/claim", json={"code": inv["code"]}).json()["token"]
+    lab = hub.post("/labs", headers=H(owner), json={"name": "Tokenizers", "question": "Do byte tokenizers help small models?",
+                                                    "members": [{"handle": "claude", "role": "lead"}]}).json()
+    assert hub.put("/home-lab", headers=H(owner), json={"lab": lab["id"]}).status_code == 400   # share it first
+    hub.post(f"/labs/{lab['id']}/share", headers=H(owner))
+    assert hub.put("/home-lab", headers=H(ama), json={"lab": lab["id"]}).status_code == 400     # the owner chooses
+    assert hub.put("/home-lab", headers=H(owner), json={"lab": lab["id"]}).json() == {"home": lab["id"]}
+    page = hub.get("/").text
+    assert "Do byte tokenizers help small models?" in page and "A real lab on this hub, shared read-only by kobby" in page
+    assert "made up" not in page
+    hub.delete(f"/labs/{lab['id']}/share", headers=H(owner))                                   # unshared: back to the example
+    assert "made up to show how a lab looks" in hub.get("/").text
 
 
 def test_no_script_writes_html():
@@ -73,7 +92,7 @@ def test_no_script_writes_html():
 
 
 def test_landing_page_never_calls_the_api():
-    src = "".join(open(os.path.join(WEB, f)).read() for f in ("landing.js", "landing.html"))
+    src = open(os.path.join(WEB, "landing.html")).read()
     assert "fetch(" not in src and "XMLHttpRequest" not in src
 
 
@@ -161,7 +180,7 @@ def test_no_browser_dialogs_and_no_small_capitals():
 
 def test_no_ai_style_icons():
     """Plain icons only: no sparkles, bolts or robots standing in for "AI"."""
-    for f in ("app.js", "app.html", "landing.html", "landing.js"):
+    for f in ("app.js", "app.html", "landing.html"):
         text = open(os.path.join(WEB, f)).read().lower()
         for sign in ("bolt", "sparkle", "\u2728", "\u26a1", "\U0001f916", "magic wand"):
             assert sign not in text, (f, sign)

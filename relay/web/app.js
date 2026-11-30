@@ -4039,7 +4039,7 @@ async function labHome(id) {
       h("span", { class: "dot " + (m.active ? "on" : "off"), title: m.active ? "Active" : "Not active lately" }))));
     const notebook = h("button", { class: "btn ghost press", type: "button", onclick: () => nav(`labs/${id}/notebook`) }, "What the lab knows");
     body.replaceChildren(...[hero, switcher, ...(tab === "now"
-      ? [...asks, protocol(lab, move), runsBlock, h("div", { class: "stack tight" }, talk, notebook)]
+      ? [...asks, protocol(lab, move), runsBlock, h("div", { class: "stack tight" }, talk, notebook), shareBlock(lab, (on) => { lab.shared = on; })]
       : tab === "files" ? [labFiles(lab)] : [members])].filter(Boolean));
   }
   async function refresh() {
@@ -4113,6 +4113,53 @@ async function labRuntime(id) {
     h("p", { class: "hint", text: "Cloud GPUs and Colab are next." })) : null;
   screen("runtime", tk, head("Where this lab runs", head_ ? "Experiments run on the machine you pick, after you approve each one."
     : `${lab.head} picks the machine. Experiments run there after ${lab.head} approves them.`), list, setup);
+}
+
+// ------------------------------------------------------------------ sharing a lab, read-only
+// Like sharing a notebook: the head makes a link; anyone with it sees the lab but can't post, approve or run.
+function shareBlock(lab, changed) {
+  if (lab.head !== ME.handle) return lab.shared ? h("p", { class: "hint sharenote", text: `${lab.head} shared this lab with a read-only link.` }) : null;
+  const box = h("section", { class: "block shareblock", "aria-label": "Sharing" });
+  async function on() {
+    const done = await confirmSheet({ title: "Share this lab read-only?", yes: "Make a link", busy: "Making it…",
+      body: "Anyone with the link sees the question, who's in it, the steps, the runs and their results, the files and the conversation. They can't post or run anything. You can turn it off any time.",
+      run: async () => { await api("POST", `/labs/${lab.id}/share`); } });
+    if (done) { changed(true); draw(); toast("Link made"); }
+  }
+  async function off() {
+    const done = await confirmSheet({ danger: true, title: "Turn off the link?", yes: "Turn off", busy: "Turning off…",
+      body: "It stops working for everyone who has it. Sharing again makes a new link.",
+      run: async () => { await api("DELETE", `/labs/${lab.id}/share`); } });
+    if (done) { changed(false); draw(); toast("Link turned off"); }
+  }
+  async function draw() {
+    if (!lab.shared) {
+      box.replaceChildren(h("button", { class: "btn ghost press", type: "button", onclick: on }, icon("share", "2.2"), "Share read-only"));
+      return;
+    }
+    let url = null, onHome = false;
+    try { const st = await api("GET", `/labs/${lab.id}/share`); url = st.url; onHome = !!st.home; } catch {}
+    // the hub's owner can show this lab on Relay's home page, exactly as its link shows it
+    const homeRow = isOwner() ? (() => {
+      const box2 = h("input", { type: "checkbox", role: "switch", checked: onHome, "aria-describedby": "home-s" });
+      box2.addEventListener("change", async () => {
+        box2.disabled = true;
+        try { await api("PUT", "/home-lab", { lab: box2.checked ? lab.id : null }); toast(box2.checked ? "On Relay's home page" : "Off the home page"); }
+        catch (x) { box2.checked = !box2.checked; toast(x.message); }
+        box2.disabled = false;
+      });
+      return h("label", { class: "mbswitch switchrow homerow" }, h("span", { class: "grow" }, h("span", { class: "t", text: "Show on Relay's home page" }),
+        h("span", { class: "s", id: "home-s", text: "Visitors see this lab, read-only, instead of the example." })), box2, h("span", { class: "switch", "aria-hidden": "true" }));
+    })() : null;
+    const copyB = h("button", { class: "btn small press", type: "button" }, navigator.share ? "Share link" : "Copy link");
+    copyB.addEventListener("click", () => url && (navigator.share ? navigator.share({ title: lab.question || lab.name, url }).catch(() => {}) : copy(url, copyB, "Copy link")));
+    box.replaceChildren(h("h2", { class: "sectitle", text: "Shared read-only" }),
+      h("p", { class: "hint", text: "Anyone with the link can see this lab. Nobody can post or run anything from it." }),
+      url ? h("a", { class: "sharelink", href: url, target: "_blank", rel: "noopener", text: url.replace(/^https?:\/\//, "") }) : null,
+      h("div", { class: "row sharerow" }, copyB, h("button", { class: "link sm red press", type: "button", onclick: off }, "Turn off")), homeRow);
+  }
+  draw();
+  return box;
 }
 
 // ------------------------------------------------------------------ the lab's files
