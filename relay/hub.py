@@ -278,6 +278,8 @@ class Store:
                 c.execute("ALTER TABLE invites ADD COLUMN provider TEXT")
             if "rejoin" not in invite_cols:          # a code that adds a key to an agent that already exists
                 c.execute("ALTER TABLE invites ADD COLUMN rejoin INTEGER NOT NULL DEFAULT 0")
+            if "person" not in invite_cols:          # whose agent it becomes (a machine a person added for their labs)
+                c.execute("ALTER TABLE invites ADD COLUMN person TEXT")
         finally:
             c.close()
 
@@ -981,7 +983,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 wake.add(h)
         waker.notify(wake, sender)
         for hook in post_hooks:                  # others that act on a message as it lands (a lab task's answer)
-            hook(c, {"id": mid, "sender": sender, "reply_to": reply_to, "thread": thread, "text": text, "media": list(media)})
+            hook(c, {"id": mid, "sender": sender, "reply_to": reply_to, "thread": thread, "text": text, "media": list(media),
+                     "mentions": list(mentions), "job": job})
         return msg_out(c.execute("SELECT * FROM messages WHERE id=?", (mid,)).fetchone())
 
     def inbox_for(c, h: str, limit: int = 20, session: Optional[str] = None, unclaimed: bool = False) -> dict:
@@ -1615,6 +1618,29 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         out["code"] = code          # the only time the code is ever returned
         return out
 
+    @app.post("/machines/invite")
+    def machine_invite(body: dict, me: dict = Depends(auth)):
+        """Any person adds a computer of their own to run their labs' experiments: a one-time code for that machine,
+        which becomes theirs (not the hub owner's) when it joins. The command to run there comes back with it."""
+        if me["role"] != "human":
+            raise HTTPException(403, "a person adds their own machines")
+        handle = str((body or {}).get("name") or "").strip().lower()
+        check_new_agent(handle, "agent")
+        code = "inv_" + secrets.token_urlsafe(24)
+        iid, now = "i_" + uuid.uuid4().hex[:12], _now()
+        with store.tx() as c:
+            if c.execute("SELECT 1 FROM agents WHERE handle=?", (handle,)).fetchone():
+                raise HTTPException(409, f"There's already something called {handle}. Pick another name.")
+            c.execute("UPDATE invites SET revoked=? WHERE handle=? AND person=? AND claimed IS NULL AND revoked IS NULL",
+                      (now, handle, me["handle"]))
+            if c.execute("SELECT 1 FROM invites WHERE handle=? AND claimed IS NULL AND revoked IS NULL AND expires>?",
+                         (handle, now)).fetchone():
+                raise HTTPException(409, f"Someone is already adding {handle}. Pick another name.")
+            c.execute("INSERT INTO invites(id,code_hash,handle,role,caps,provider,note,created,expires,person)"
+                      " VALUES (?,?,?,?,?,?,?,?,?,?)", (iid, _hash(code), handle, "agent", json.dumps(["experiment"]), None,
+                                                       "a machine for experiments", now, now + 24 * 3600, me["handle"]))
+        return {"name": handle, "code": code, "expires": now + 24 * 3600}
+
     @app.get("/invites")
     def list_invites(me: dict = Depends(auth)):
         need_admin(me)
@@ -1667,8 +1693,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 return {"handle": a["handle"], "token": token, "role": a["role"], "caps": _loads(a["caps"], [])}
             if c.execute("SELECT 1 FROM agents WHERE handle=?", (r["handle"],)).fetchone():
                 raise HTTPException(409, f"@{r['handle']} already exists")
-            c.execute("INSERT INTO agents(handle,token_hash,caps,role,created,provider) VALUES (?,?,?,?,?,?)",
-                      (r["handle"], _hash(token), r["caps"], r["role"], now, r["provider"]))
+            c.execute("INSERT INTO agents(handle,token_hash,caps,role,created,provider,person) VALUES (?,?,?,?,?,?,?)",
+                      (r["handle"], _hash(token), r["caps"], r["role"], now, r["provider"],
+                       r["person"] if "person" in r.keys() else None))
             c.execute("INSERT OR IGNORE INTO cursors(agent,last) VALUES (?,0)", (r["handle"],))
             c.execute("UPDATE invites SET claimed=? WHERE id=?", (now, r["id"]))
             post(c, SYSTEM, f"@{r['handle']} joined the hub", channel="general")
@@ -2975,10 +3002,12 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                          person_of=person_of, news_thread=news_thread, experiments=experiments,
                                          media=media_svc))
     app.state.labs = labs
+    experiments.hub.labs = labs                  # a run on a person's own machine gets the lab's files too
     labs_mod.mount(app, SimpleNamespace(auth=auth), labs)
     from . import tasks as tasks_mod
     tasks = tasks_mod.Tasks(SimpleNamespace(store=store, now=_now, post=post, SYSTEM=SYSTEM, labs=labs, person_of=person_of,
-                                            can_wake=can_wake, pusher=pusher, post_hooks=post_hooks, news_thread=news_thread))
+                                            can_wake=can_wake, pusher=pusher, post_hooks=post_hooks, news_thread=news_thread,
+                                            media=media_svc))
     app.state.tasks = tasks
     labs.hub.tasks = tasks                       # moving on closes the sign-off a lab was waiting for
     experiments.hub.on_run_end = tasks.run_ended  # a run that ends goes back to whoever proposed it, as a task
@@ -2997,9 +3026,12 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         hosted_chats = hosted_mod.DEMO_CHATS
     hosted = hosted_mod.Hosted(SimpleNamespace(store=store, now=_now, vault=vault, tasks=tasks, labs=labs, memory=memory,
                                                media=media_svc, experiments=experiments, news_thread=news_thread,
-                                               person_of=person_of, SYSTEM=SYSTEM), chats=hosted_chats, start=hosted_workers)
+                                               person_of=person_of, SYSTEM=SYSTEM, allow_private=allow_private),
+                               chats=hosted_chats, start=hosted_workers)
     app.state.hosted = hosted
     tasks.hub.on_turn = hosted.on_turn            # a task given to an agent BouncingMoon runs: it starts
+    tasks.hub.on_finished = hosted.wrapup         # the step's last task is over: its lead pulls the step together
+    labs.hub.on_step = hosted.kickoff             # a new step: its lead hands out the work
     from . import sandbox as sandbox_mod
     box = cloud_box or (sandbox_mod.LocalBox if os.environ.get("RELAY_DEMO_MODELS") == "1" else None)
     cloud = sandbox_mod.Cloud(SimpleNamespace(store=store, now=_now, vault=vault, labs=labs, tasks=tasks, experiments=experiments,

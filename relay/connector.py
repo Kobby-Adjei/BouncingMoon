@@ -1060,8 +1060,8 @@ def mount(app, hub) -> None:
             lines.append("Rules: " + " ".join(x["rules"]))
         if x.get("checking"):
             k = x["checking"]
-            lines.append(f"You're checking task {k['id']} by {k['owner']} ({k['what']}). Its result: {k['result'] or 'none yet'}"
-                         + (f" Files: {', '.join(k['files'])} (read them with view_media)." if k["files"] else ""))
+            from .tasks import checking_text
+            lines.append(checking_text(k, "view_media"))
             lines.append("Finish with finish_task and a verdict: holds, partly or fails, saying why.")
         else:
             lines.append("When it's done, call finish_task with the result.")

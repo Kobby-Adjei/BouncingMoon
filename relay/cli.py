@@ -1202,11 +1202,19 @@ def run_experiment_here(hub: Hub, x: dict, base: str, container: bool, cpus=None
         if x["filename"].endswith(".ipynb"):
             with open(os.path.join(work, ".relay_notebook.py"), "w", encoding="utf-8") as f:
                 f.write(NOTEBOOK_RUNNER)
+        os.makedirs(os.path.join(work, "data"), exist_ok=True)
         for n, i in enumerate(x.get("input_files", []), 1):
             name = re.sub(r"[^A-Za-z0-9._ -]", "_", os.path.basename(i["name"]))[:100].lstrip(".") or f"input{n}"
+            # the lab's files go in data/<name>, as in the cloud; a run's named inputs also where they always were
+            where = [os.path.join(work, "data", name)]
+            if i.get("dir") != "data" and name != x["filename"] and not name.startswith("."):
+                where.append(os.path.join(work, name))       # never over the approved code (or the notebook runner)
+            url = urllib.parse.urljoin(hub.url + "/", i["url"])     # a hub without a public address sends /m/… links
             for wait in (1, 2, 3, 5, 8, 13, 21, 0):          # a file the hub is still reading answers 409: wait for it
                 try:
-                    urllib.request.urlretrieve(i["url"], os.path.join(work, name))
+                    urllib.request.urlretrieve(url, where[0])
+                    for extra in where[1:]:
+                        shutil.copyfile(where[0], extra)
                     break
                 except urllib.error.HTTPError as e:
                     if e.code != 409 or not wait:

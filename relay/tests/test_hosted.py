@@ -38,8 +38,9 @@ class FakeChat:
             on_text(piece + " ")
         return HO.Turn(t.get("text", ""), t.get("calls", []), "tools" if t.get("calls") else "end", 1000, 500)
 
-    def results(self, outs):
+    def results(self, outs, pics=None):
         SEEN[self.me]["results"].extend(outs)
+        SEEN[self.me].setdefault("pics", {}).update(pics or {})
 
     @staticmethod
     def check_key(key):
@@ -225,7 +226,7 @@ def test_four_companies_run_a_step_together_and_check_each_other(lab):
     SCRIPT["grok"] = [{"calls": [("b", "finish_task", {"result": "Grok: one preprint at 1B, no gain."})]}]
     SCRIPT["gemini"] = [{"calls": [("c", "finish_task", {"result": "Sources say what was claimed.", "verdict": "holds"})]}] * 4
     out = c.post(f"/labs/{labx['id']}/run-step", headers=H(kobby), json={}).json()
-    assert len(out["given"]) == 3 and "3 agents started on Search alone" in out["said"]
+    assert len(out["given"]) == 2 and "2 agents started on Search alone" in out["said"]       # the researchers: searching is theirs
     def settled():
         work = c.get(f"/labs/{labx['id']}/work", headers=H(kobby)).json()["tasks"]
         checks = [t for t in work if t["kind"] == "check"]

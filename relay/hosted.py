@@ -13,6 +13,7 @@ whole loop with a scripted model.
 """
 from __future__ import annotations
 
+import base64
 import json
 import queue
 import re
@@ -41,8 +42,28 @@ PROVIDERS["claude"]["where"] = "console.anthropic.com → API keys"
 SEARCH_PRICE = 0.01           # dollars per web search Claude runs (Anthropic's price: $10 per 1,000)
 # dollars per million tokens (input, output), for the cost shown on each task and the lab's limit
 PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.10, 0.50)}
-TURNS_MAX = 14                 # model turns in one run of a task
-TOKENS_MAX = 400_000           # input + output tokens in one run, for models whose price BouncingMoon doesn't know
+# Other companies list many models and change prices often: a rate per family, on the high side, so a lab's limit
+# stops every agent before it overspends. The first pattern that matches a model's id is its rate.
+FAMILY_PRICES = [
+    (r"^gpt-.*nano", (0.10, 0.40)), (r"^gpt-.*mini", (0.50, 2.50)), (r"^gpt-", (2.50, 15.0)),
+    (r"^o\d.*mini", (1.10, 4.40)), (r"^o\d", (10.0, 40.0)),
+    (r"^gemini-.*lite", (0.10, 0.40)), (r"^gemini-.*flash", (0.50, 3.0)), (r"^gemini-", (2.50, 15.0)),
+    (r"^grok-.*(mini|fast)", (0.30, 1.0)), (r"^grok-", (3.0, 15.0)),
+    (r"^claude-.*haiku", (1.0, 5.0)), (r"^claude-", (5.0, 25.0)),
+]
+PRICE_UNKNOWN = (5.0, 25.0)    # a model no pattern knows: counted at a high rate rather than as free
+TURNS_MAX = 32                 # model turns in one run of a task
+REPEATS_MAX = 3                # the same tool calls this many turns in a row: it's going in circles, so it stops
+
+
+def price_of(model: str) -> tuple:
+    """Dollars per million tokens (input, output) for a model, and whether that's its listed price or an estimate."""
+    if model in PRICES:
+        return PRICES[model], True
+    for pat, rate in FAMILY_PRICES:
+        if re.match(pat, model or ""):
+            return rate, False
+    return PRICE_UNKNOWN, False
 BUDGET_DEFAULT = 5.0           # a lab's spending limit, in dollars, until its head changes it
 DOC_CHARS = 20_000             # how much of a file one read_file call returns
 WORKERS = 3
@@ -81,16 +102,37 @@ TOOLS = [
     {"name": "read_file", "description": "Read a lab file's text by its id (m_…), 20,000 characters at a time from `at`.",
      "schema": {"type": "object", "properties": {"id": {"type": "string"}, "at": {"type": "integer", "description": "Character to start at, default 0"}},
                 "required": ["id"], "additionalProperties": False}},
+    {"name": "search_papers", "description": "Search the scholarly literature (OpenAlex, arXiv, Semantic Scholar): each paper's title, authors, year, venue, DOI or arXiv id, citations, a PDF link when there's one, and whether it was retracted. Open a paper with fetch_url before you cite what it says.",
+     "schema": {"type": "object", "properties": {"query": {"type": "string"}, "year_from": {"type": "integer"},
+                                                 "limit": {"type": "integer", "description": "Up to 10, default 8"}},
+                "required": ["query"], "additionalProperties": False}},
+    {"name": "fetch_url", "description": "Open a public web page or PDF (a paper, a cited source, a DOI link) and read its text, 20,000 characters at a time from `at`. Use it to check that a source really says what was claimed.",
+     "schema": {"type": "object", "properties": {"url": {"type": "string"}, "at": {"type": "integer"}},
+                "required": ["url"], "additionalProperties": False}},
+    {"name": "view_file", "description": "Look at a lab file as a picture: an image or plot (a run's output), a page of a PDF (`page`, from 1), or a video's frames around `at` seconds. For a document's text, use read_file.",
+     "schema": {"type": "object", "properties": {"id": {"type": "string"}, "page": {"type": "integer"}, "at": {"type": "number"}},
+                "required": ["id"], "additionalProperties": False}},
+    {"name": "experiment_status", "description": "An experiment of this lab by its id (x_…): its state, its code's end of output, its error and the files it made.",
+     "schema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"], "additionalProperties": False}},
     {"name": "give_task", "description": "Give another member of the lab one piece of work: `to` is a member's name or a role (fact-checker, skeptic). Pass `checks` with a task number to make it a check of that task. Nobody checks their own task.",
      "schema": {"type": "object", "properties": {"to": {"type": "string"}, "what": {"type": "string"}, "checks": {"type": "integer"}},
                 "required": ["to", "what"], "additionalProperties": False}},
-    {"name": "run_experiment", "description": "Propose Python code to run as an experiment on the lab's machine. A person approves it first; you'll see its results in a later task. Keep it small and say why.",
-     "schema": {"type": "object", "properties": {"title": {"type": "string"}, "why": {"type": "string"}, "code": {"type": "string"},
-                                                 "minutes": {"type": "integer", "description": "Time limit, default 10"}},
+    {"name": "run_experiment", "description": "Propose code to run as an experiment on the lab's machine. A person approves it first; you'll see its results in a later task. The lab's files are in data/ (e.g. data/results.csv); save outputs to out/. Say why it matters.",
+     "schema": {"type": "object", "properties": {
+         "title": {"type": "string"}, "why": {"type": "string"}, "code": {"type": "string"},
+         "minutes": {"type": "integer", "description": "Time limit, default 10"},
+         "preset": {"type": "string", "enum": ["data", "python", "pytorch-gpu"],
+                    "description": "data (default): numpy, pandas, scipy, matplotlib, seaborn, scikit-learn, statsmodels. python: bare. pytorch-gpu: PyTorch on a GPU."},
+         "requirements": {"type": "array", "items": {"type": "string"}, "description": "Extra pip packages, like transformers==4.46"},
+         "inputs": {"type": "array", "items": {"type": "string"}, "description": "Lab file ids (m_…) the code reads; the lab's files are there anyway"},
+         "filename": {"type": "string", "description": "main.py (default), or a name ending in .py or .ipynb"},
+         "network": {"type": "boolean", "description": "It needs the internet (to download a public dataset). Say why in `why`."}},
                 "required": ["title", "code"], "additionalProperties": False}},
-    {"name": "run_code", "description": "Run Python in this task's own cloud machine (only when the lab runs in the cloud): no internet, 2 CPUs, numpy, pandas, scipy, matplotlib, scikit-learn, statsmodels. Files you write in /work stay for this task (variables don't, so save what you need). Save results, tables and plots in /work/out: they become lab files when you finish. Each call runs up to 10 minutes; check your numbers before you report them.",
+    {"name": "run_code", "description": "Run Python in this task's own cloud machine (only when the lab runs in the cloud): no internet, 2 CPUs, numpy, pandas, scipy, matplotlib, seaborn, scikit-learn, statsmodels. The lab's files are in data/ (read them, e.g. pandas.read_csv('data/<name>')). Files you write in /work stay for this task (variables don't, so save what you need). Save results, tables and plots in /work/out: they become lab files when you finish. Each call runs up to 10 minutes; check your numbers before you report them.",
      "schema": {"type": "object", "properties": {"code": {"type": "string", "description": "A complete Python script"}},
                 "required": ["code"], "additionalProperties": False}},
+    {"name": "next_step", "description": "Move the lab on once this step's work is done (usually the lead's call). The move happens when you finish this task, so call finish_task right after with the step's synthesis: what was found, what held up under checks, what's still open. At a step that needs the head's sign-off, it asks the head instead.",
+     "schema": {"type": "object", "properties": {}, "additionalProperties": False}},
     {"name": "finish_task", "description": "Finish your task: the result, short, with sources. Put longer work (a script, a table as CSV, a draft, notes) in `files`: each becomes a file in the lab. For a check, a verdict (holds, partly, fails). If you can't do it, stuck with why. `then` hands on up to 3 next tasks. Call it once, at the end.",
      "schema": {"type": "object", "properties": {
          "result": {"type": "string"}, "verdict": {"type": "string", "enum": ["holds", "partly", "fails"]},
@@ -101,6 +143,27 @@ TOOLS = [
                                              "required": ["to", "what"], "additionalProperties": False}}},
          "required": ["result"], "additionalProperties": False}},
 ]
+
+
+# Which roles a step's work fits, read from its name and what it's about. A step that names none: everyone works on it.
+STEP_ROLES = [
+    (("search", "find", "read the claim", "share", "deep dive", "sources"), {"researcher"}),
+    (("debate", "attack", "test each", "drop weak", "weak ideas"), {"skeptic", "researcher"}),
+    (("cross-check", "fact", "check each", "verify"), {"fact-checker"}),
+    (("score", "compare", "numbers", "statistic"), {"statistician", "skeptic"}),
+    (("experiment", "rerun", "plan the rerun", "replicat", "run it"), {"statistician", "lead"}),
+    (("write", "answer", "report", "draft"), {"writer", "lead"}),
+    (("plan",), {"lead", "statistician"}),
+]
+
+
+def step_roles(step: dict) -> set:
+    """The step's name says it best ("Debate", "Write-up"); what it's about only when the name says nothing."""
+    for text in (str(step.get("name") or "").lower(), str(step.get("about") or "").lower()):
+        for words, roles in STEP_ROLES:
+            if any(w in text for w in words):
+                return roles
+    return set()
 
 
 def valid(name: str, args) -> Optional[str]:
@@ -114,7 +177,7 @@ def valid(name: str, args) -> Optional[str]:
     for k in spec["schema"].get("required", []):
         if k not in args:
             return f"{k} is required."
-    kinds = {"string": str, "integer": int, "boolean": bool, "array": list, "object": dict}
+    kinds = {"string": str, "integer": int, "boolean": bool, "array": list, "object": dict, "number": (int, float)}
     for k, v in args.items():
         if k not in props:
             return f"{name} has no input called {k}."
@@ -172,9 +235,15 @@ class ClaudeChat:
         searches = (getattr(stu, "web_search_requests", 0) or 0) if stu else 0
         return Turn(text, calls, stop, tin, u.output_tokens or 0, searches)
 
-    def results(self, outs: list) -> None:
+    def results(self, outs: list, pics: Optional[dict] = None) -> None:
+        pics = pics or {}
+        def content(i, text):
+            if not pics.get(i):
+                return text
+            return [{"type": "text", "text": text}] + [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                                                    "data": base64.b64encode(b).decode()}} for b in pics[i]]
         self.messages.append({"role": "user", "content": [
-            {"type": "tool_result", "tool_use_id": i, "content": text, **({"is_error": True} if err else {})} for i, text, err in outs]})
+            {"type": "tool_result", "tool_use_id": i, "content": content(i, text), **({"is_error": True} if err else {})} for i, text, err in outs]})
 
     @staticmethod
     def check_key(key: str) -> None:
@@ -218,9 +287,13 @@ class OpenAIChat:
         u = r.usage
         return Turn(m.content or "", calls, stop, getattr(u, "prompt_tokens", 0) or 0, getattr(u, "completion_tokens", 0) or 0)
 
-    def results(self, outs: list) -> None:
+    def results(self, outs: list, pics: Optional[dict] = None) -> None:
         for i, text, err in outs:
             self.messages.append({"role": "tool", "tool_call_id": i, "content": ("Error: " if err else "") + text})
+        shown = [b for i, _, _ in outs for b in (pics or {}).get(i, [])]
+        if shown:                                     # a tool's answer can't hold pictures here: they follow as the next message
+            self.messages.append({"role": "user", "content": [{"type": "text", "text": "The pictures view_file returned:"}] + [
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(b).decode()}} for b in shown]})
 
     @classmethod
     def models(cls, key: str) -> list:
@@ -314,7 +387,9 @@ class Hosted:
             tcols = {r["name"] for r in c.execute("PRAGMA table_info(lab_tasks)")}
             for col, kind in (("progress", "TEXT"), ("doing", "TEXT"), ("tokens_in", "INTEGER NOT NULL DEFAULT 0"),
                               ("tokens_out", "INTEGER NOT NULL DEFAULT 0"), ("cost", "REAL NOT NULL DEFAULT 0"),
-                              ("stop_requested", "INTEGER NOT NULL DEFAULT 0")):
+                              ("stop_requested", "INTEGER NOT NULL DEFAULT 0"),
+                              ("purpose", "TEXT"),                          # kickoff or wrapup: the lead's own coordinating tasks
+                              ("advance", "INTEGER NOT NULL DEFAULT 0")):   # it called next_step: the lab moves on when it finishes
                 if col not in tcols:
                     c.execute(f"ALTER TABLE lab_tasks ADD COLUMN {col} {kind}")
             lcols = {r["name"] for r in c.execute("PRAGMA table_info(labs)")}
@@ -322,6 +397,8 @@ class Hosted:
                 c.execute(f"ALTER TABLE labs ADD COLUMN budget REAL NOT NULL DEFAULT {BUDGET_DEFAULT}")
             if "web" not in lcols:                      # BouncingMoon-run agents may search the web (Claude, for now)
                 c.execute("ALTER TABLE labs ADD COLUMN web INTEGER NOT NULL DEFAULT 1")
+            c.execute("CREATE TABLE IF NOT EXISTS lab_step_notes(lab TEXT NOT NULL, step INTEGER NOT NULL, summary TEXT NOT NULL,"
+                      " by TEXT NOT NULL, updated REAL NOT NULL, PRIMARY KEY(lab, step))")
             again = [r["id"] for r in c.execute(
                 "SELECT t.id FROM lab_tasks t JOIN agents a ON a.handle=t.owner WHERE a.hosted IS NOT NULL AND t.status IN ('waiting','working') ORDER BY t.id")]
         self.start_workers, self.started = start, False
@@ -374,7 +451,8 @@ class Hosted:
         out = []
         for pid, p in PROVIDERS.items():
             out.append({"id": pid, "label": p["label"], "company": p["company"], "models": p["models"], "default": p["default"],
-                        "where": p["where"], "web": pid == "claude", "has_key": bool(self.hub.vault.ai_key(me, p["key"]))})
+                        "where": p["where"], "web": pid == "claude", "papers": True, "fetch": True, "vision": True,
+                        "has_key": bool(self.hub.vault.ai_key(me, p["key"]))})
         return out
 
     def save_key(self, me: dict, body: KeyIn) -> dict:
@@ -474,15 +552,18 @@ class Hosted:
             steps = json.loads(lab["steps"])
             cur = steps[lab["step"]]
             what = " ".join((what or "").split()) or (f"{cur['name']}: {cur.get('about') or 'do your part of this step'}")
-            members = [r["handle"] for r in c.execute("SELECT handle FROM lab_members WHERE lab=? ORDER BY joined, rowid", (lab["id"],))]
-            for h in members:
-                if not self.config(c, h):
-                    continue
+            rows = [(r["handle"], r["role"]) for r in c.execute("SELECT handle, role FROM lab_members WHERE lab=? ORDER BY joined, rowid", (lab["id"],))
+                    if self.config(c, r["handle"])]
+            fit = step_roles(cur)
+            chosen = [(h, role) for h, role in rows if role in fit] or rows      # nobody in the roles that fit: everyone works on it
+            from .labs import ROLES
+            for h, role in chosen:
                 if c.execute("SELECT 1 FROM lab_tasks WHERE lab=? AND owner=? AND step=? AND status IN ('waiting','working')",
                              (lab["id"], h, lab["step"])).fetchone():
                     busy.append(h)
                     continue
-                given.append(hub.tasks.give(c, me["handle"], lab["id"], h, what)["task"]["id"])
+                mine = f"{what} As the {role}: {ROLES[role]}" if role in ROLES and role != "member" else what
+                given.append(hub.tasks.give(c, me["handle"], lab["id"], h, mine)["task"]["id"])
         if not given and not busy:
             raise HostedError("No one in this lab is run by BouncingMoon yet. Add Claude, GPT, Gemini or Grok to it first.")
         return {"given": given, "busy": busy, "said": (f"{len(given)} agent{'s' if len(given) != 1 else ''} started on {cur['name']}."
@@ -548,7 +629,7 @@ class Hosted:
 
     def run(self, n: int) -> None:
         hub = self.hub
-        for _ in range(40):                            # the giver's transaction may not have landed yet
+        for _ in range(300):                           # the giver's transaction may not have landed yet (up to 30 s)
             with hub.store.ro() as c:
                 t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
             if t:
@@ -575,7 +656,8 @@ class Hosted:
         system = self.system_prompt(me, lab, cfg)
         chat = self.chats[cfg["provider"]](key, cfg["model"], system, self.task_text(ctx), web=bool(lab["web"]) if "web" in lab.keys() else True)
         self._set(n, doing="Thinking", progress="")
-        price = PRICES.get(cfg["model"])
+        price, _ = price_of(cfg["model"])
+        seen_calls: list = []
         tin = tout = searches = 0
         cost = 0.0
         buf, last = [], [0.0]
@@ -610,27 +692,34 @@ class Hosted:
             tin += turn.tokens_in
             tout += turn.tokens_out
             searches += turn.searches
-            cost = ((tin * price[0] + tout * price[1]) / 1e6 + searches * SEARCH_PRICE) if price else 0.0
+            cost = (tin * price[0] + tout * price[1]) / 1e6 + searches * SEARCH_PRICE
             self._set(n, tokens_in=tin, tokens_out=tout, cost=round(cost, 6), progress="".join(buf)[-1500:],
                       **({"doing": f"Searched the web {searches} time{'s' if searches > 1 else ''}"} if turn.searches else {}))
             if stopping():
                 return self._stuck(n, "Stopped before it finished.")
             if turn.stop == "refused":
                 return self._stuck(n, f"{p['label']} declined this task.")
+            with hub.store.ro() as c:                  # every task's spending so far, this one's included, against today's limit
+                limit = hub.labs.row(c, lab["id"])["budget"]
+                total = self.spent(c, lab["id"])
+            if total >= limit:
+                return self._stuck(n, f"Stopped: the lab reached its spending limit (${limit:.2f}).")
             if turn.stop == "paused":                  # a long web search paused on Anthropic's side: carry on
                 self._set(n, doing="Searching the web")
                 continue
-            if not price and tin + tout > TOKENS_MAX:
-                return self._stuck(n, f"Stopped at {TOKENS_MAX:,} tokens, this run's limit.")
-            if price and spent + cost >= budget:
-                return self._stuck(n, f"Stopped: the lab reached its spending limit (${budget:.2f}).")
             if not turn.calls:
                 # it ended without finish_task: what it wrote is the result
                 text = (turn.text or "".join(buf)).strip()
                 self._finish(me, n, {"result": text or "It finished without saying anything."})
                 finished = True
                 break
-            outs = []
+            sig = json.dumps(sorted((name, json.dumps(args, sort_keys=True, default=str)) for _, name, args in turn.calls))
+            seen_calls.append(sig)
+            if len(seen_calls) >= REPEATS_MAX and len(set(seen_calls[-REPEATS_MAX:])) == 1 and not any(
+                    name == "finish_task" for _, name, _ in turn.calls):
+                return self._stuck(n, f"Stopped: it made the same call {REPEATS_MAX} times in a row "
+                                      f"({', '.join(sorted({name for _, name, _ in turn.calls}))}) without getting further.")
+            outs, pics = [], {}
             for cid, name, args in turn.calls:
                 err = valid(name, args)
                 if err:
@@ -646,10 +735,13 @@ class Hosted:
                     continue
                 self._set(n, doing=self.doing_words(name, args))
                 try:
-                    outs.append((cid, self.call(me, lab, name, args, n), False))
+                    got = self.call(me, lab, name, args, n)
+                    if isinstance(got, tuple):                 # (text, pictures): view_file
+                        got, pics[cid] = got
+                    outs.append((cid, got, False))
                 except Exception as e:
                     outs.append((cid, str(e)[:500], True))
-            chat.results(outs)
+            chat.results(outs, pics) if pics else chat.results(outs)
             if finished:
                 break
         if not finished:
@@ -670,21 +762,118 @@ class Hosted:
             media.append(self.hub.media.from_text(me, name, content)["id"])
         x = self.hub.tasks.finish(me, n, str(args.get("result") or ""), media, args.get("verdict"), bool(args.get("stuck")),
                                   args.get("then") or [])
-        return x["said"]
+        said = x["said"]
+        if x["status"] == "done":
+            moved = self.advance(me, n)
+            if moved:
+                said = f"{said} {moved}"
+        return said
+
+    # ------------------------------------------------------------ the lab moving: its lead coordinates each step
+    def advance(self, me: str, n: int) -> Optional[str]:
+        """The task asked to move the lab on (next_step) and is done: its result becomes the step's summary, then the lab
+        goes to the next step, or the head is asked to sign this one off."""
+        hub = self.hub
+        with hub.store.tx() as c:
+            t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
+            if not t or not t["advance"]:
+                return None
+            lab = hub.labs.row(c, t["lab"])
+            if lab["step"] != t["step"] or hub.tasks.open_in_step(c, lab):
+                return None                           # someone moved it already, or new work came in meanwhile
+            c.execute("INSERT INTO lab_step_notes(lab,step,summary,by,updated) VALUES (?,?,?,?,?) ON CONFLICT(lab,step)"
+                      " DO UPDATE SET summary=excluded.summary, by=excluded.by, updated=excluded.updated",
+                      (lab["id"], lab["step"], (t["result"] or "").strip() or "(no summary)", me, hub.now()))
+            cur = json.loads(lab["steps"])[lab["step"]]
+            if cur["signoff"]:
+                return hub.tasks.ask_signoff(c, me, lab, t["result"] or "")
+        x = hub.labs.move({"handle": me, "role": "agent"}, lab["id"], lab["step"] + 1, expect=lab["step"])
+        if x["step"] != lab["step"] + 1:
+            return "The lab didn't move on: someone moved it, or new work came in, while you were finishing."
+        return f"The lab is now on step {x['step'] + 1}, {x['current']['name']}."
+
+    def _lead(self, c, lab) -> Optional[str]:
+        """The lab's lead, when BouncingMoon runs it and it can run now."""
+        for m in c.execute("SELECT handle FROM lab_members WHERE lab=? AND role='lead' ORDER BY joined, rowid", (lab["id"],)):
+            a = c.execute("SELECT * FROM agents WHERE handle=?", (m["handle"],)).fetchone()
+            p = self.public(c, a) if a else None
+            if p and p["state"] == "ready":
+                return m["handle"]
+        return None
+
+    def _coordinate(self, c, lab, lead: str, purpose: str, what: str) -> Optional[int]:
+        if c.execute("SELECT 1 FROM lab_tasks WHERE lab=? AND owner=? AND step=? AND purpose IS NOT NULL AND status IN ('waiting','working')",
+                     (lab["id"], lead, lab["step"])).fetchone():
+            return None                              # it's already coordinating this step
+        try:
+            n = self.hub.tasks.give(c, self.hub.SYSTEM, lab["id"], lead, what)["task"]["id"]
+        except Exception:
+            return None
+        c.execute("UPDATE lab_tasks SET purpose=? WHERE id=?", (purpose, n))
+        return n
+
+    def kickoff(self, c, lab) -> Optional[int]:
+        """The lab is on a new step: its lead (if BouncingMoon runs one) gets a task to hand out the step's work."""
+        lead = self._lead(c, lab)
+        steps = json.loads(lab["steps"])
+        if not lead or not 0 <= lab["step"] < len(steps):
+            return None
+        cur = steps[lab["step"]]
+        roles = sorted({r["role"] for r in c.execute("SELECT role FROM lab_members WHERE lab=? AND role NOT IN ('head','lead')", (lab["id"],))})
+        return self._coordinate(c, lab, lead, "kickoff",
+            f"Coordinate step {lab['step'] + 1}, {cur['name']}: {cur.get('about') or ''} Read what the lab has found so far (in your briefing). "
+            f"Then hand out this step's work with give_task, each piece to the role that fits ({', '.join(roles) or 'the members'}). "
+            "If the step needs nothing more, write its summary and call next_step instead. Finish this task saying who does what.")
+
+    def wrapup(self, c, t) -> Optional[int]:
+        """The last open task in a step is over: the lead pulls the step together and moves the lab on, or fills the gap."""
+        if t["advance"] or t["purpose"] in ("wrapup", "asked"):
+            return None                              # already moving the lab, the lead's own wrap-up, or a question
+        if t["purpose"] == "kickoff" and not c.execute(
+                "SELECT 1 FROM lab_tasks WHERE lab=? AND step=? AND id!=? AND purpose IS NULL AND kind='work'",
+                (t["lab"], t["step"], t["id"])).fetchone():
+            return None                              # it handed nothing out: nothing to pull together
+        lab = self.hub.labs.row(c, t["lab"])
+        if t["step"] != lab["step"] or self.hub.tasks.open_in_step(c, lab):
+            return None
+        lead = self._lead(c, lab)
+        if not lead or not c.execute("SELECT 1 FROM lab_tasks WHERE lab=? AND step=? AND owner=? AND purpose='kickoff'",
+                                     (lab["id"], lab["step"], lead)).fetchone():
+            return None                              # the lead coordinates the steps it started; people run the rest by hand
+        cur = json.loads(lab["steps"])[lab["step"]]
+        return self._coordinate(c, lab, lead, "wrapup",
+            f"Everyone has finished their tasks in step {lab['step'] + 1}, {cur['name']}. Pull the findings together: what was found, "
+            "what held up under checks, what's still open. If the step's work is done, call next_step and finish with that summary. "
+            "If something is missing, give the task that fills the gap instead.")
 
     @staticmethod
     def doing_words(name: str, args: dict) -> str:
         return {"search_lab": f"Searching the lab for “{str(args.get('query', ''))[:60]}”", "lab_files": "Looking at the lab's files",
                 "read_file": f"Reading {args.get('id', 'a file')}", "give_task": f"Giving a task to {args.get('to', 'someone')}",
                 "run_experiment": f"Proposing an experiment: {str(args.get('title', ''))[:60]}",
-                "run_code": "Running code in the cloud"}.get(name, name)
+                "run_code": "Running code in the cloud", "next_step": "Moving the lab on",
+                "search_papers": f"Searching papers for “{str(args.get('query', ''))[:60]}”",
+                "fetch_url": f"Reading {str(args.get('url', ''))[:80]}", "view_file": f"Looking at {args.get('id', 'a file')}",
+                "experiment_status": f"Checking experiment {args.get('id', '')}"}.get(name, name)
 
     def call(self, me: str, lab, name: str, args: dict, task: Optional[int] = None) -> str:
         hub = self.hub
         if name == "search_lab":
+            from .labs import is_blind
             from .memory import said
             labd = hub.labs.get(me, lab["id"])
-            return said(hub.memory.search(labd, str(args["query"])[:300], include_mine=True), labd)
+            found = hub.memory.search(labd, str(args["query"])[:300], include_mine=True)
+            if labd["current"] and is_blind(labd["current"]):   # working alone: not the others' results from this step
+                with hub.store.ro() as c:
+                    hide = set()
+                    for t in c.execute("SELECT msg, result_msg FROM lab_tasks WHERE lab=? AND step=? AND owner!=?",
+                                       (lab["id"], labd["step"], me)):
+                        for m in (t["msg"], t["result_msg"]):
+                            if m:
+                                hide.add(str(m))
+                                hide |= {r["media"] for r in c.execute("SELECT media FROM message_media WHERE msg=?", (m,))}
+                found["results"] = [r for r in found["results"] if r["ref"] not in hide]
+            return said(found, labd, open_doc="read_file")
         if name == "lab_files":
             x = hub.labs.files(me, lab["id"])
             if not x["files"]:
@@ -693,17 +882,38 @@ class Hosted:
                              for f in x["files"])
         if name == "read_file":
             mid, at = str(args["id"]), max(0, int(args.get("at") or 0))
-            with hub.store.ro() as c:                   # only files shared in this lab's conversation
-                ok = c.execute("SELECT 1 FROM message_media mm JOIN messages x ON x.id=mm.msg WHERE x.thread=? AND mm.media=?",
-                               (lab["thread"], mid)).fetchone()
-            if not ok:
-                raise HostedError(f"{mid} isn't one of this lab's files. Call lab_files for their ids.")
+            self._lab_file(lab, mid)
             text = hub.media.doc_text(mid) or ""
             if not text:
-                return "That file has no text BouncingMoon could read (it may be a picture or a video)."
+                return "That file has no text BouncingMoon could read: if it's a picture, a plot or a video, look at it with view_file."
             part = text[at:at + DOC_CHARS]
             more = f"\n[{len(text) - at - len(part):,} more characters: read_file with at={at + len(part)}]" if at + len(part) < len(text) else ""
             return part + more
+        if name == "search_papers":
+            from . import literature
+            papers, notes = literature.search_papers(str(args["query"])[:300], args.get("year_from"), args.get("limit") or 8,
+                                                     fetch=lambda u, accept="*/*": literature.get(u, allow_private=self.allow_private(), accept=accept))
+            return literature.papers_text(papers, notes)
+        if name == "fetch_url":
+            from . import literature
+            try:
+                return literature.read(str(args["url"]).strip()[:2000], int(args.get("at") or 0), allow_private=self.allow_private())
+            except literature.FetchError as e:
+                raise HostedError(str(e))
+        if name == "view_file":
+            mid = str(args["id"])
+            self._lab_file(lab, mid)
+            return self.look(mid, args.get("page"), args.get("at"))
+        if name == "experiment_status":
+            with hub.store.ro() as c:
+                x = c.execute("SELECT * FROM experiments WHERE id=? AND thread=?", (str(args["id"]), lab["thread"])).fetchone()
+            if not x:
+                raise HostedError(f"{args['id']} isn't one of this lab's experiments.")
+            tail = "\n".join([ln for ln in (x["log"] or "").splitlines() if ln.strip()][-60:])
+            outs = json.loads(x["outputs"] or "[]")
+            return (f"Experiment {x['id']}, “{x['title']}”: {x['status']}" + (f", exit code {x['exit_code']}" if x["exit_code"] is not None else "")
+                    + (f"\nIts error: {x['error']}" if x["error"] else "") + f"\nThe end of its output:\n{tail or '(none yet)'}"
+                    + (f"\nFiles it made (read_file, or view_file for plots): {', '.join(outs)}" if outs else ""))
         if name == "run_code":
             cloud = getattr(hub, "cloud", None)
             if not cloud:
@@ -714,24 +924,85 @@ class Hosted:
         if name == "give_task":
             with hub.store.tx() as c:
                 return hub.tasks.give(c, me, lab["id"], str(args["to"]), str(args["what"]), args.get("checks"))["said"]
+        if name == "next_step":
+            with hub.store.tx() as c:
+                fresh = hub.labs.row(c, lab["id"])
+                steps = json.loads(fresh["steps"])
+                cur = steps[fresh["step"]]
+                t = c.execute("SELECT step FROM lab_tasks WHERE id=?", (task,)).fetchone() if task else None
+                if t and t["step"] != fresh["step"]:
+                    raise HostedError("The lab already moved on since this task began. Finish your task.")
+                if fresh["step"] + 1 >= len(steps) and not cur["signoff"]:
+                    raise HostedError(f"The lab is on its last step ({cur['name']}). Finish your task with the write-up.")
+                left = [x for x in hub.tasks.open_in_step(c, fresh) if x["id"] != task]
+                if left:
+                    raise HostedError("This step still has open tasks: " + "; ".join(f"task {x['id']} ({x['owner']})" for x in left)
+                                      + ". Wait for them, or finish your task without moving on.")
+                if task:
+                    c.execute("UPDATE lab_tasks SET advance=1 WHERE id=?", (task,))
+            if cur["signoff"]:
+                return (f"{cur['name']} needs {fresh['head']}'s sign-off: when you finish this task, they're asked to sign it off, with "
+                        "your result as the step's summary. Call finish_task now with that summary.")
+            return (f"When you finish this task the lab moves on to step {fresh['step'] + 2}, {steps[fresh['step'] + 1]['name']}. "
+                    "Call finish_task now: your result is this step's summary, so say what was found, what held up and what's open.")
         if name == "run_experiment":
             from .experiments import ExperimentIn
-            x = hub.experiments.propose(me, ExperimentIn(thread=lab["thread"], title=str(args["title"])[:120], code=str(args["code"]),
-                                                          why=(str(args.get("why") or "")[:1000] or None), minutes=int(args.get("minutes") or 10),
-                                                          task=task))
+            x = hub.experiments.propose(me, ExperimentIn(
+                thread=lab["thread"], title=str(args["title"])[:120], code=str(args["code"]),
+                why=(str(args.get("why") or "")[:1000] or None), minutes=int(args.get("minutes") or 10), task=task,
+                preset=str(args.get("preset") or "data"), requirements=[str(r) for r in (args.get("requirements") or [])][:40],
+                inputs=[str(i) for i in (args.get("inputs") or [])][:10], filename=str(args.get("filename") or "main.py"),
+                network=bool(args.get("network"))))
             return (f"Proposed {x['id']}: it waits for {lab['head']}'s OK, then runs on the lab's machine. When it ends you get a new "
                     "task with its output to read. Finish this task now: say what the run will show and why it matters.")
         raise HostedError(f"There is no tool called {name}.")
+
+    def allow_private(self) -> bool:
+        return bool(getattr(self.hub, "allow_private", False))
+
+    def _lab_file(self, lab, mid: str) -> None:
+        with self.hub.store.ro() as c:                  # only files shared in this lab's conversation
+            ok = c.execute("SELECT m.revoked FROM message_media mm JOIN messages x ON x.id=mm.msg JOIN media m ON m.id=mm.media"
+                           " WHERE x.thread=? AND mm.media=?", (lab["thread"], mid)).fetchone()
+        if not ok:
+            raise HostedError(f"{mid} isn't one of this lab's files. Call lab_files for their ids.")
+        if ok["revoked"]:
+            raise HostedError(f"{mid} was removed by whoever shared it.")
+
+    def look(self, mid: str, page=None, at=None) -> tuple:
+        """(what it is, JPEG pictures) of a lab file: the image or plot itself, a PDF page, or a video's frames."""
+        media = self.hub.media
+        m = media.get(mid)
+        if m["status"] != "ready":
+            return (f"{m['name']} isn't ready yet (BouncingMoon is still reading it). Try again in a moment.", [])
+        pics = []
+        if page and (m["digest"] or {}).get("doc") == "pdf":
+            from . import literature
+            src = media.blob(media.row(mid)["artifact"])
+            pics = literature.pdf_page(src, int(page)) if src else []
+        else:
+            pics = media.pictures(mid, float(at) if at is not None else None)
+        if not pics:
+            return (f"{m['name']} has no picture BouncingMoon can show (it's a {m['kind'] or 'file'}). Read its text with read_file.", [])
+        what = f"{m['name']} ({m['kind']}" + (f", page {page}" if page else f", around {at} s" if at is not None else "") + ")"
+        return (f"Here is {what}: {len(pics)} picture{'s' if len(pics) > 1 else ''}.", pics[:4])
 
     # ------------------------------------------------------------ what the model is told
     def system_prompt(self, me: str, lab, cfg: dict) -> str:
         brief = self.hub.labs.briefing(me, lab["id"])
         web_on = cfg["provider"] == "claude" and (bool(lab["web"]) if "web" in lab.keys() else True)
         web_line = ("You can search the web and read pages: cite each page you use by its address. " if web_on
-                    else "You can't browse the web. ")
+                    else "You can't search the web in general, but you can search papers (search_papers) and open any public page, "
+                         "DOI or PDF by its address (fetch_url): cite each source you opened by its address. ")
+        web_line += "Look at plots and images with view_file. "
         if ("runtime" in lab.keys() and lab["runtime"] == "cloud" and lab["cloud_rule"]):
             web_line += ("You can run Python with run_code in your own cloud machine: test your analysis there and report numbers "
                          "the code really produced. ")
+        with self.hub.store.ro() as c:
+            role = (c.execute("SELECT role FROM lab_members WHERE lab=? AND handle=?", (lab["id"], me)).fetchone() or {"role": ""})["role"]
+        if role == "lead":
+            web_line += ("You're the lead: you coordinate. Give each piece of a step's work to the role that fits, pull the results "
+                         "together, and when the step is done call next_step with its summary. ")
         return (f"You are {me}, an AI agent ({cfg['label']}) in a BouncingMoon research lab. BouncingMoon runs you to do one task at a time "
                 "for the lab: people and agents from different companies work on the lab's question together, each in a role.\n\n"
                 f"{brief}\n\n"
@@ -760,8 +1031,8 @@ class Hosted:
             lines.append(f"The lab is at step: {ctx['step']['name']}. {ctx['step'].get('about', '')}")
         if ctx.get("checking"):
             k = ctx["checking"]
-            lines.append(f"You're checking task {k['id']} by {k['owner']} ({k['what']}). Its result: {k['result'] or 'none'}"
-                         + (f" Its files: {', '.join(k['files'])}." if k["files"] else ""))
+            from .tasks import checking_text
+            lines.append(checking_text(k, "read_file"))
         return "\n".join(lines)
 
 

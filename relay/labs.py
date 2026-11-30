@@ -44,7 +44,7 @@ DEFAULT_RULES = ["Cite every claim with a source you opened.", "Mark guesses as 
                  "No voting: an idea stays only if its evidence holds up."]
 DEFAULT_STEPS = [
     {"name": "Plan", "about": "Agree what to find out and how.", "signoff": True},
-    {"name": "Search alone", "about": "Each researcher searches on their own, without reading the others.", "signoff": False},
+    {"name": "Search alone", "about": "Each researcher searches on their own, without reading the others.", "signoff": False, "blind": True},
     {"name": "Share", "about": "Everyone posts what they found, with sources.", "signoff": False},
     {"name": "Debate", "about": "The skeptic and the others test each finding.", "signoff": False},
     {"name": "Drop weak ideas", "about": "Ideas whose evidence didn't hold up go, with the reason.", "signoff": False},
@@ -80,6 +80,7 @@ class StepIn(BaseModel):
     about: str = Field(default="", max_length=300)
     signoff: bool = False
     check: Optional[str] = None             # a role that checks each finished task in this step (fact-checker, skeptic…)
+    blind: Optional[bool] = None            # members work alone: no one sees the others' results until the step ends
 
 
 class MemberIn(BaseModel):
@@ -92,6 +93,7 @@ class LabIn(BaseModel):
     question: str = Field(default="", max_length=600)
     method: Optional[str] = None                          # a saved method's id; the default method otherwise
     members: list[MemberIn] = Field(default_factory=list, max_length=30)
+    start: bool = False                                   # its lead (if BouncingMoon runs one) starts on the first step now
 
 
 class MethodIn(BaseModel):
@@ -252,9 +254,10 @@ class Labs:
         with self.hub.store.ro() as c:
             return self.out(c, self.find(c, me, ref))
 
-    def files(self, me: str, ref) -> dict:
+    def files(self, me: str, ref, ids: Optional[set] = None) -> dict:
         """The lab's files in one place: everything shared in its conversation, run outputs included. One entry per
-        name, its latest version first, with how many versions there are."""
+        name, its latest version first, with how many versions there are. With `ids`: exactly those files, older
+        versions too (a task or a run shows the very file it made)."""
         with self.hub.store.ro() as c:
             r = self.find(c, me, ref)
             rows = c.execute("SELECT mm.media, x.sender, x.time, x.id AS msg FROM message_media mm JOIN messages x ON x.id=mm.msg"
@@ -268,7 +271,12 @@ class Labs:
                 continue
             if m["revoked"]:
                 continue
-            key = (m["name"] or m["id"]).lower()
+            if ids is not None:
+                if m["id"] not in ids or m["id"] in by_name:
+                    continue
+                key = m["id"]
+            else:
+                key = (m["name"] or m["id"]).lower()
             if key in by_name:
                 by_name[key]["versions"] += 1
                 continue
@@ -358,7 +366,15 @@ class Labs:
             if members:
                 hub.post(c, hub.SYSTEM, "In this lab: " + ", ".join(f"{h} ({role})" for h, role in members.items())
                          + f". Method: {name}, starting at step 1, {steps[0]['name']}.", reply_to=root["id"])
+            if body.start and question:
+                self._entered(c, self.row(c, lab_id))
             return self.out(c, self.row(c, lab_id))
+
+    def _entered(self, c, r) -> None:
+        """The lab is on a new step (or just started): whoever runs it gets to work (see hosted.kickoff)."""
+        hook = getattr(self.hub, "on_step", None)
+        if hook:
+            hook(c, r)
 
     def edit(self, me: dict, lab_id: str, body: LabEdit) -> dict:
         with self.hub.store.tx() as c:
@@ -469,8 +485,9 @@ class Labs:
             self.hub.news_thread(c, r["thread"])
             return self.out(c, self.row(c, r["id"]))
 
-    def move(self, me: dict, ref, to: int) -> dict:
-        """Go to another step. People in the lab can go anywhere; an agent can't leave a sign-off step."""
+    def move(self, me: dict, ref, to: int, expect: Optional[int] = None) -> dict:
+        """Go to another step. People in the lab can go anywhere; an agent can't leave a sign-off step. With `expect`,
+        only from that step and with nothing open in it (a lead moving on after its summary: no stale moves)."""
         hub = self.hub
         with hub.store.tx() as c:
             r = self.find(c, me["handle"], ref)
@@ -478,6 +495,8 @@ class Labs:
             if not 0 <= to < len(steps):
                 raise LabError(f"to must be a step number from 0 to {len(steps) - 1}.")
             if to == r["step"]:
+                return self.out(c, r)
+            if expect is not None and (r["step"] != expect or (getattr(hub, "tasks", None) and hub.tasks.open_in_step(c, r))):
                 return self.out(c, r)
             now_step = steps[r["step"]]
             if me["role"] != "human":
@@ -496,8 +515,73 @@ class Labs:
             hub.post(c, hub.SYSTEM, f"{me['handle']} {verb}{where}. The lab is now on step {to + 1}, {steps[to]['name']}: "
                      f"{steps[to]['about']} Your lab tool shows the same.".strip(),
                      reply_to=r["thread"], mentions=who)          # every member hears it, not only those who've spoken
+            if to > r["step"]:
+                self._entered(c, self.row(c, r["id"]))
             hub.news_thread(c, r["thread"])
             return self.out(c, self.row(c, r["id"]))
+
+    def step_context(self, c, r, me: str) -> list:
+        """What the lab has found so far, so an agent never starts from nothing: the results finished in this step
+        (none in a blind step), one line per finding from each earlier step, and what people said lately."""
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone():
+            return []
+        steps, at, out = json.loads(r["steps"]), r["step"], []
+        cols = {x["name"] for x in c.execute("PRAGMA table_info(lab_tasks)")}
+        short = lambda t: (t["summary"] if "summary" in cols and t["summary"] else
+                           next((l.strip() for l in (t["result"] or "").splitlines() if l.strip()), ""))[:240]
+        verdict = lambda t: f", {t['verdict']}" if t["verdict"] else ""
+        done = c.execute("SELECT * FROM lab_tasks WHERE lab=? AND kind!='signoff' AND status IN ('done','stuck') ORDER BY id",
+                         (r["id"],)).fetchall()
+        here = [t for t in done if t["step"] == at]
+        if here and 0 <= at < len(steps) and is_blind(steps[at]):
+            mine = [t for t in here if t["owner"] == me]
+            out.append(f"This step is blind: you don't see the others' work until it ends ({len(here) - len(mine)} finished so far)."
+                       + (f" Yours: " + " ".join(f"task {t['id']}: {short(t)}" for t in mine) if mine else ""))
+        elif here:
+            out.append(f"Done so far in this step ({steps[at]['name'] if 0 <= at < len(steps) else 'this step'}):")
+            room = NOW_TOTAL
+            for t in reversed(here):                       # the newest first, so the latest work always fits
+                text = (t["result"] or "").strip() or t["status"]
+                text = text if len(text) <= NOW_CHARS else text[:NOW_CHARS].rstrip() + f" […more in task {t['id']}]"
+                if len(text) > room:
+                    out.append(f"- Task {t['id']} ({t['owner']}{verdict(t)}): {short(t)}")
+                    continue
+                room -= len(text)
+                kind = f"check of task {t['checks']}" if t["kind"] == "check" else t["status"]
+                out.append(f"- Task {t['id']} by {t['owner']} ({kind}{verdict(t)}):\n{text}")
+        earlier = [t for t in done if t["step"] < at]
+        notes = {}
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_step_notes'").fetchone():
+            notes = {x["step"]: x for x in c.execute("SELECT * FROM lab_step_notes WHERE lab=? AND step<?", (r["id"], at))}
+        if earlier or notes:
+            out.append("Found in earlier steps:")
+            room = EARLIER_TOTAL
+            for i in sorted({t["step"] for t in earlier} | set(notes)):
+                name = steps[i]["name"] if 0 <= i < len(steps) else f"step {i + 1}"
+                if i in notes:                         # the lead pulled the step together: its synthesis stands for it
+                    s = notes[i]["summary"].strip()
+                    s = s if len(s) <= NOTE_CHARS else s[:NOTE_CHARS].rstrip() + "…"
+                    out.append(f"- {name}, summed up by {notes[i]['by']}:\n{s}")
+                    room -= len(s)
+                    continue
+                for t in [t for t in earlier if t["step"] == i]:
+                    line = f"- {name}, task {t['id']} ({t['owner']}{verdict(t)}): {short(t) or t['status']}"
+                    if len(line) > room:
+                        out.append(f"- …and more: search_lab finds them.")
+                        room = -1
+                        break
+                    room -= len(line)
+                    out.append(line)
+                if room < 0:
+                    break
+        said = c.execute("SELECT m.sender, m.text FROM messages m JOIN agents a ON a.handle=m.sender WHERE (m.thread=? OR m.id=?) "
+                         "AND a.role='human' AND m.job IS NULL ORDER BY m.id DESC LIMIT ?", (r["thread"], r["thread"], SAID_MAX)).fetchall()
+        if said:
+            out.append("What people in the lab said lately (newest last):")
+            for m in reversed(said):
+                t = " ".join((m["text"] or "").split())
+                out.append(f"- {m['sender']}: {t if len(t) <= SAID_CHARS else t[:SAID_CHARS - 1] + '…'}")
+        return out
 
     def briefing(self, me: str, ref) -> str:
         """The lab as one agent should see it: the question, its own role, the step, the rules, who's doing what."""
@@ -533,6 +617,8 @@ class Labs:
                                              for i, s in enumerate(steps)))
         if x["rules"]:
             lines.append("Rules: " + " ".join(x["rules"]))
+        with self.hub.store.ro() as c:
+            lines += self.step_context(c, self.row(c, x["id"]), me)
         if x["problems"]:
             lines.append("Holding the lab up: " + " ".join(p["text"] for p in x["problems"]))
         lines.append("Runs on: " + (machine_line(x["runtime"]) if x["runtime"] else
@@ -545,11 +631,24 @@ class Labs:
                      "result. To pass work on, use finish_task with then, or give_task (to a member or a role, like "
                      "fact-checker). Don't do someone else's task. When you have no task, say so to your user and stop: you'll "
                      "be told when something is yours. Check what the lab already knows with search_lab before you research. "
-                     "Propose experiments with run_experiment in the lab's conversation.")
+                     "Propose experiments with run_experiment in the lab's conversation. When a step's work is done, its lead "
+                     "sums it up and calls next_step (at a sign-off step, that asks the head).")
         return "\n".join(lines)
 
 
 IDLE_AFTER = 3600            # a step with no task and no message this long is "not moving"
+NOW_CHARS = 3_000            # of each result finished in the current step, what an agent's briefing carries
+NOW_TOTAL = 14_000           # all of the current step's results together
+EARLIER_TOTAL = 6_000        # every earlier step's findings, one line per task
+NOTE_CHARS = 2_000           # a step's synthesis, as later steps read it
+SAID_MAX = 10                # recent messages from people in the lab's conversation
+SAID_CHARS = 500
+
+
+def is_blind(step: dict) -> bool:
+    """A step where members work alone. Labs made before the flag existed: their "Search alone" step is one."""
+    b = step.get("blind")
+    return bool(b) if b is not None else step.get("name") == "Search alone"
 QUIET_AFTER = 1200           # the same as tasks.QUIET_AFTER: a working task with no sign of life this long went quiet
 
 
@@ -631,8 +730,8 @@ def mount(app, hub, labs: Labs) -> None:
         return guard(labs.move, who(me), lab_id, body.to)
 
     @app.get("/labs/{lab_id}/files")
-    def files(lab_id: str, me: dict = Depends(auth)):
-        return guard(labs.files, who(me)["handle"], lab_id)
+    def files(lab_id: str, ids: Optional[str] = None, me: dict = Depends(auth)):
+        return guard(labs.files, who(me)["handle"], lab_id, set(ids.split(",")[:40]) if ids else None)
 
     @app.get("/methods")
     def methods(me: dict = Depends(auth)):

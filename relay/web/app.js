@@ -169,7 +169,11 @@ function reach(a) {
   if (!a.last_seen) return { cls: "off", text: "Not connected yet" };
   return { cls: "asks", text: "Reads when you ask" };
 }
+// the hub itself sends some messages and tasks under the name "relay": people see its product name
+const byName = (h) => (h === "relay" ? "BouncingMoon" : h);
 const seenWords = (t) => { const s = ago(t); return s === "Active now" ? "checked just now" : `last checked ${s}`; };
+// Answers as soon as it's named: instant replies on, or an agent BouncingMoon runs (with a working key) in a lab's conversation
+const answersNow = (a, inLab) => !!a && (a.answers === "instantly" || (inLab && a.answers === "relay" && (!a.hosted || a.hosted.state === "ready")));
 // a BouncingMoon runner: a computer that runs approved experiments, not an agent anyone talks to
 const isMachine = (a) => !!a && a.role === "agent" && (a.caps || []).includes("experiment");
 function presence(t) {
@@ -436,8 +440,8 @@ function toast(text, undo) {
   const home = WIDE && detailPane && detailPane.isConnected ? detailPane : document.body;
   if (t.parentNode !== home) home.append(t);
   t.classList.toggle("inpane", home !== document.body);
-  t.replaceChildren(h("span", { text }), undo ? h("button", { class: "toastact press", type: "button", onclick: () => {
-    t.classList.remove("show"); undo(); } }, "Undo") : null);
+  t.replaceChildren(...[h("span", { text }), undo ? h("button", { class: "toastact press", type: "button", onclick: () => {
+    t.classList.remove("show"); undo(); } }, "Undo") : null].filter(Boolean));
   t.classList.remove("show"); void t.offsetWidth; t.classList.add("show");
   t.classList.toggle("withact", !!undo);
   clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove("show"), Math.min(7000, Math.max(2600, 1000 + text.length * 55) + (undo ? 2500 : 0)));
@@ -692,7 +696,9 @@ function heroHead(pic, title, lede) {
 const wideQ = matchMedia("(min-width: 960px)");   // three columns only where three columns fit
 let WIDE = wideQ.matches;
 let shell = null, rail = null, listPane = null, detailPane = null, listRefresh = null;
-let route = "agents", depth = 0, booted = false, dir = "fade", traversing = false;
+let route = "labs", depth = 0, booted = false, dir = "fade", traversing = false;
+// Where you land after signing in: your labs (what BouncingMoon is for). The admin token has no labs, so its Agents.
+const home = () => (ME && ME.role !== "admin" ? labsList : agents);
 const payloads = new Map();          // one-time details a route can't carry (new keys, invite codes), memory only
 const seq = { app: 0, list: 0, detail: 0 };
 let pendingTk = null;
@@ -845,7 +851,8 @@ function scrollEnd(view, smooth = true) {
 const ONE_TIME = new Set(["connect", "invite", "key"]);
 function known(r) {
   const [top, x, y, z] = r.split("/");
-  if (z !== undefined) return top === "labs" && /^lab_[0-9a-f]{10}$/.test(x) && y === "tasks" && /^\d+$/.test(z) && !!ME && ME.role !== "admin";
+  if (z !== undefined) return top === "labs" && /^lab_[0-9a-f]{10}$/.test(x) && !!ME && ME.role !== "admin"
+    && ((y === "tasks" && /^\d+$/.test(z)) || (y === "runs" && /^ex_[0-9a-f]{10}$/.test(z)) || (y === "machine" && z === "new" && ME.role === "human"));
   if (top === "agents") return !y || !!x && (y === "wake" || ONE_TIME.has(y));
   if (top === "activity") return !x || ((x === "new" || x === "archived") && !y) || (x === "to" && !!y) || (/^\d+$/.test(x) && !y);
   if (top === "add" && x === "relay") return !!ME && ME.role === "human" && ["claude", "openai", "gemini", "grok"].includes(y);
@@ -895,6 +902,8 @@ function screenFor(r) {
     if (p[2] === "cloud") return [cloudSetup, p[1]];
     if (p[2] === "give") return [giveTask, p[1]];
     if (p[2] === "tasks") return [taskScreen, p[1], Number(p[3])];
+    if (p[2] === "runs") return [runScreen, p[1], p[3]];
+    if (p[2] === "machine") return [machineAdd, p[1]];
     return p[2] === "notebook" ? [labNotebook, p[1]] : [labHome, p[1]];
   }
   if (p[0] === "add") {
@@ -921,7 +930,7 @@ function call(slot, fn, ...args) {
   try { fn(...args); } finally { pendingTk = null; }
 }
 function render(r) {
-  if (!known(r)) { r = "agents"; history.replaceState({ relay: 1, depth }, "", "#agents"); }
+  if (!known(r)) { r = home() === labsList ? "labs" : "agents"; history.replaceState({ relay: 1, depth }, "", "#" + r); }
   const p = r.split("/");
   if (ONE_TIME.has(p[2]) && !payloads.has(r)) {         // after a reload: the one-time details are gone
     r = p.slice(0, 2).join("/"); history.replaceState({ relay: 1, depth }, "", "#" + r);
@@ -1297,7 +1306,7 @@ function keySignin(message) {
       const me = await api("GET", "/agents/me", undefined, k);
       store.remember(remember.checked);
       if (me.role === "admin") { KEY = k; ME = me; return claim(remember.checked); }   // first-time setup
-      KEY = k; ME = me; store.set(k, remember.checked); fuse(() => goTab(agents));
+      KEY = k; ME = me; store.set(k, remember.checked); fuse(() => goTab(home()));
     } catch (x) { err.textContent = x.status === 401 ? "That key isn't recognised." : x.message; btn.disabled = false; }
   } }, input, btn, h("label", { class: "check" }, remember, "Keep me signed in"), err);
   welcomeView(brand("BouncingMoon", AUTH.claimed ? "The recovery code you saved when you joined." : "The setup code is RELAY_ADMIN_TOKEN on your server. You need it once."), form,
@@ -1358,9 +1367,9 @@ async function signedIn(r, byPasskey) {      // a hub session from /auth/session
   if (!byPasskey && CAN_PASSKEY && ME.role === "human") {
     let have = [];
     try { have = await api("GET", "/auth/passkeys"); } catch {}
-    if (!have.length) return offerPasskey(`Hi, ${ME.handle}`, "Skip the email next time: add a passkey.", () => goTab(agents));
+    if (!have.length) return offerPasskey(`Hi, ${ME.handle}`, "Skip the email next time: add a passkey.", () => goTab(home()));
   }
-  fuse(() => goTab(agents));
+  fuse(() => goTab(home()));
 }
 // Mail scanners open links (and run this page) before people do, so a link only signs in on a press.
 function finishLink(link) {
@@ -1440,7 +1449,7 @@ async function joinView(code) {
       KEY = s.token; ME = await api("GET", "/agents/me", undefined, s.token);
       store.set(s.token, true);
       history.replaceState(null, "", "/app#add");               // first stop: connect your own AI, step by step
-      const into = () => goTab(agents);
+      const into = () => goTab(home());
       const backup = way("Copy a recovery code", null);
       backup.addEventListener("click", () => copy(r.token, backup, "Copy a recovery code"));
       if (CAN_PASSKEY) return offerPasskey(`Welcome, ${r.handle}`, "Add a passkey. It's how you'll sign in.", into, [backup]);
@@ -1474,9 +1483,9 @@ function claim(remember) {
       const c = way("Copy a recovery code", null);
       c.addEventListener("click", () => copy(r.token, c, "Copy a recovery code"));
       if (CAN_PASSKEY) return offerPasskey(`Welcome, ${r.handle}`, "The hub is yours. Add a passkey and you won't need a key again.",
-        () => goTab(agents), [c]);
+        () => goTab(home()), [c]);
       welcomeView(brand(`Welcome, ${r.handle}`, "The hub is yours. Keep your key somewhere safe.", r.handle),
-        h("div", { class: "stack tight" }, h("button", { class: "btn press", type: "button", onclick: () => fuse(() => goTab(agents)) }, "Open BouncingMoon")),
+        h("div", { class: "stack tight" }, h("button", { class: "btn press", type: "button", onclick: () => fuse(() => goTab(home())) }, "Open BouncingMoon")),
         ways(c));
     } catch (x) { err.textContent = x.message; btn.disabled = false; }
   } }, name, btn, err);
@@ -3646,6 +3655,40 @@ function linked(text) {
       : /^https?:\/\//.test(p) ? h("a", { class: "mlink", href: p, target: "_blank", rel: "noopener noreferrer", title: p, text: shortUrl(p) })
       : document.createTextNode(p));
 }
+// An agent's write-up as people read it: headings, lists, bold, code and links, built as elements (never as HTML).
+function inlineMd(text) {
+  return String(text).split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/).filter(Boolean).flatMap((p) =>
+    /^\*\*[^*]+\*\*$/.test(p) ? [h("b", null, ...linked(p.slice(2, -2)))]
+      : /^`[^`]+`$/.test(p) ? [h("code", { text: p.slice(1, -1) })] : linked(p));
+}
+function mdText(text) {
+  const out = [];
+  let list = null, para = [];
+  const flush = () => { if (para.length) { out.push(h("p", null, ...inlineMd(para.join(" ")))); para = []; } };
+  const lines = String(text || "").replace(/\r/g, "").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    if (/^```/.test(ln.trim())) {                               // a code block, kept as written
+      flush(); list = null;
+      const code = [];
+      for (i++; i < lines.length && !/^```/.test(lines[i].trim()); i++) code.push(lines[i]);
+      out.push(h("pre", { class: "mcode", text: code.join("\n") }));
+      continue;
+    }
+    const hd = ln.match(/^\s{0,3}#{1,4}\s+(.*)$/), li = ln.match(/^\s*(?:[-*•]|(\d+)[.)])\s+(.*)$/);
+    if (!ln.trim()) { flush(); list = null; }
+    else if (hd) { flush(); list = null; out.push(h("p", { class: "mdh" }, ...inlineMd(hd[1]))); }
+    else if (li) {
+      flush();
+      const kind = li[1] ? "ol" : "ul";
+      if (!list || list.tagName.toLowerCase() !== kind) { list = h(kind, { class: "mdlist" }); out.push(list); }
+      list.append(h("li", null, ...inlineMd(li[2])));
+    }
+    else { list = null; para.push(ln.trim()); }
+  }
+  flush();
+  return out;
+}
 // "@claude" in a bubble reads as a name: a little heavier, like the landing page's demo
 function withAts(text) {
   return String(text || "").split(/(@[a-z0-9][a-z0-9_.-]*)/).filter(Boolean)
@@ -3699,8 +3742,8 @@ function fileCard(f) {
 
 // A chat app (Claude, ChatGPT, Grok, Muse) can't be woken: it reads BouncingMoon when its person asks it to.
 const appOf = (a) => PROVIDER_NAMES[providerOf(a)] || "its app";
-function helloNote(to) {
-  const later = to.filter((a) => a.answers === "when_asked"), now = to.filter((a) => a.answers === "instantly");
+function helloNote(to, inLab) {
+  const later = to.filter((a) => a.answers === "when_asked"), now = to.filter((a) => answersNow(a, inLab));
   if (later.length) return [`Say hello. Then, in ${appOf(later[0])}, say `, h("b", { text: "Check BouncingMoon" }), ` and ${later[0].handle} answers here.`];
   if (now.length) return [`Say hello. ${now[0].handle} answers right away.`];
   return ["Say hello."];
@@ -3781,11 +3824,13 @@ async function thread(id, people) {
   const suggest = h("div", { class: "atpick", role: "listbox", "aria-label": "Bring someone in" });
   const goes = h("div", { class: "goesto", "aria-live": "polite" });
   const named = () => [...new Set([...input.value.matchAll(/@([a-z0-9._-]+)/g)].map((x) => x[1]).filter((x) => by[x] && x !== ME.handle))];
-  const answersDot = (a) => h("span", { class: "adot " + (a && a.answers === "instantly" ? "now" : a && a.answers === "person" ? "person" : "later") });
+  let inLab = false;                       // a lab's conversation: agents BouncingMoon runs answer when they're named
+  if (id) api("GET", "/labs").then((ls) => { inLab = ls.some((l) => l.thread === Number(id)); if (composer) paintGoes(); }).catch(() => {});
+  const answersDot = (a) => h("span", { class: "adot " + (answersNow(a, inLab) ? "now" : a && a.answers === "person" ? "person" : "later") });
   function paintGoes() {
     const to = [...new Set([...people, ...named()])];
     if (!to.length) { goes.replaceChildren(); return; }
-    const now = to.filter((x) => by[x] && by[x].answers === "instantly");
+    const now = to.filter((x) => answersNow(by[x], inLab));
     const later = to.filter((x) => !now.includes(x) && by[x] && by[x].answers !== "person");
     const adding = named().some((x) => !people.includes(x));       // the header already names the people in it
     goes.replaceChildren(...(adding ? [h("span", { class: "k", text: "Goes to" }),
@@ -3799,13 +3844,13 @@ async function thread(id, people) {
     if (!m) { suggest.replaceChildren(); suggest.classList.remove("open"); return; }
     const q = m[1];
     const list = Object.values(by).filter((a) => a.handle !== ME.handle && a.handle.startsWith(q))
-      .sort((x, y) => (y.answers === "instantly") - (x.answers === "instantly") || x.handle.localeCompare(y.handle)).slice(0, 8);
+      .sort((x, y) => answersNow(y, inLab) - answersNow(x, inLab) || x.handle.localeCompare(y.handle)).slice(0, 8);
     suggest.replaceChildren(...list.map((a) => h("button", { class: "atopt press", type: "button", role: "option", onmousedown: (e) => e.preventDefault(), onclick: () => {
       const start = before.length - q.length - 1;
       input.value = input.value.slice(0, start) + "@" + a.handle + " " + input.value.slice(input.selectionStart);
       const at = start + a.handle.length + 2; input.setSelectionRange(at, at); input.focus(); paintPick(); paintGoes();
     } }, avatar(a, 26), h("span", { class: "nm", text: a.handle }), answersDot(a),
-      a.answers === "instantly" ? h("span", { class: "hint", text: "answers now" }) : null)));   // only what's worth knowing: the rest wrap two to a row
+      answersNow(a, inLab) ? h("span", { class: "hint", text: "answers now" }) : null)));   // only what's worth knowing: the rest wrap two to a row
     suggest.classList.toggle("open", list.length > 0);
   }
   input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 140) + "px"; paintPick(); paintGoes(); });
@@ -3887,7 +3932,7 @@ async function thread(id, people) {
   try { for (const a of await api("GET", "/agents")) by[a.handle] = a; } catch {}
   if (composer) paintGoes();
   const blankNote = list.querySelector(".sysmsg");
-  if (!id && blankNote) blankNote.replaceChildren(...helloNote(people.map((x) => by[x]).filter(Boolean)));
+  if (!id && blankNote) blankNote.replaceChildren(...helloNote(people.map((x) => by[x]).filter(Boolean), inLab));
   faces.append(...people.slice(0, 2).map((x) => avatar(by[x] || { handle: x }, WIDE ? 36 : 44, true)));
   // A conversation can run to thousands of messages. It opens on the newest page; older pages come on request
   // and keep your place. New messages never pull you away from what you're reading: a pill says they came.
@@ -4102,9 +4147,12 @@ async function labsList() {
 
 async function newLab() {
   const tk = ticket();
-  let everyone = [], methods = [];
-  try { [everyone, methods] = await Promise.all([api("GET", "/agents"), api("GET", "/methods")]); } catch {}
-  const others = everyone.filter((a) => a.handle !== ME.handle && a.handle !== "relay" && !isMachine(a));   // machines run, they don't take roles
+  let everyone = [], methods = [], provs = [];
+  try { [everyone, methods, provs] = await Promise.all([api("GET", "/agents"), api("GET", "/methods"), api("GET", "/hosted/providers").catch(() => [])]); } catch {}
+  // machines run, they don't take roles; agents that work on their own come first
+  const selfRuns = (a) => answersNow(a, true);
+  const others = everyone.filter((a) => a.handle !== ME.handle && a.handle !== "relay" && !isMachine(a))
+    .sort((x, y) => selfRuns(y) - selfRuns(x) || (x.role === "human") - (y.role === "human") || x.handle.localeCompare(y.handle));
   const name = h("input", { class: "field", id: "lab-name", maxlength: "80", placeholder: "Long documents, small models", required: "" });
   const question = h("textarea", { class: "field area", id: "lab-question", maxlength: "600", rows: "3",
     placeholder: "Does training on short documents first help a small model answer questions about long ones?" });
@@ -4142,9 +4190,49 @@ async function newLab() {
   window.__pickMethod = undefined;
   if (!methodOf() || (methodOf().id || "") !== method.value) method.value = "";
   sayMethod();
-  const members = h("div", { class: "group" }, ...others.map((a) => h("div", { class: "cell" }, avatar(a, 36),
-    h("div", { class: "grow" }, h("div", { class: "t", text: a.handle }), h("div", { class: "s", text: a.role === "human" ? "Person" : PROVIDER_NAMES[providerOf(a)] || "Agent" })),
-    roleSel(a))));
+  if (window.__justAdded) {                          // back from adding an agent here: it's in, as a researcher
+    if (!picks.has(window.__justAdded)) picks.set(window.__justAdded, "researcher");
+    window.__justAdded = null;
+  }
+  const how = (a) => a.role === "human" ? "Person"
+    : `${PROVIDER_NAMES[providerOf(a)] || "Agent"} · ${selfRuns(a) ? "Works on its own" : a.answers === "relay" ? "Needs its key fixed" : `Only when you open ${appOf(a)}`}`;
+  const members = h("div", { class: "group" });
+  const drawMembers = () => {
+    members.style.display = others.length ? "" : "none";       // empty until an agent exists (the team button adds them here)
+    members.replaceChildren(...others.map((a) => h("div", { class: "cell" }, avatar(a, 36),
+      h("div", { class: "grow" }, h("div", { class: "t", text: a.handle }), h("div", { class: "s" + (a.role !== "human" && !selfRuns(a) ? " muted" : ""), text: how(a) })),
+      roleSel(a))));
+  };
+  drawMembers();
+  // a team in one tap, from the AI keys already saved: each checker from another company when there's more than one
+  const keyed = provs.filter((x) => x.has_key);
+  const TEAM = [["lead", "lead"], ["researcher", "researcher"], ["fact-checker", "checker"], ["skeptic", "skeptic"]];
+  const addOne = () => { window.__labDraft = { name: name.value, question: question.value, method: method.value, picks: [...picks] };
+    window.__afterAgent = { route: "labs/new" }; nav("add/relay/claude"); };
+  const teamBtn = h("button", { class: "btn small press", type: "button", onclick: async () => {
+    if (!keyed.length) return addOne();
+    teamBtn.disabled = true; teamBtn.textContent = "Setting up the team…";
+    try {
+      for (const [i, [role, short]] of TEAM.entries()) {
+        const pv = keyed[i < 2 ? 0 : (i - 1) % keyed.length];
+        const base = { openai: "gpt", claude: "claude", gemini: "gemini", grok: "grok" }[pv.id] || pv.id;
+        let a = others.find((x) => x.handle === `${base}-${short}`);
+        if (!a) {
+          const made = await api("POST", "/hosted/agents", { provider: pv.id, name: `${base}-${short}` });
+          a = { handle: made.handle, role: "agent", provider: pv.id, answers: "relay", hosted: { state: "ready", label: made.label, company: pv.company } };
+          others.unshift(a); everyone.push(a);
+        }
+        picks.set(a.handle, role);
+      }
+      if (listRefresh) listRefresh();
+      drawMembers(); toast("Your team is in: a lead, a researcher, a fact-checker and a skeptic");
+    } catch (x) { toast(x.message); }
+    teamBtn.disabled = false; teamBtn.textContent = "Quick research team";
+  } }, keyed.length ? "Quick research team" : "Add an AI to start");
+  const starter = h("div", { class: "starter" }, teamBtn,
+    h("p", { class: "hint", text: keyed.length ? `A lead, a researcher, a fact-checker and a skeptic, run by BouncingMoon with your ${keyed.map((x) => x.company).join(" and ")} key${keyed.length > 1 ? "s" : ""}. The lead starts as soon as the lab does.`
+      : "Paste one AI key (Claude, GPT, Gemini or Grok) and BouncingMoon runs a whole team with it." }),
+    keyed.length ? h("button", { class: "link sm press", type: "button", onclick: addOne }, "Add another AI") : null);
   const err = h("p", { class: "err", role: "alert" });
   const go = h("button", { class: "btn press", type: "submit" }, "Start the lab");
   const form = h("form", { class: "stack", onsubmit: async (e) => {
@@ -4153,7 +4241,7 @@ async function newLab() {
     go.disabled = true; err.textContent = "";
     try {
       const lab = await api("POST", "/labs", { name: name.value.trim(), question: question.value.trim(), method: method.value || null,
-        members: [...picks].map(([handle, role]) => ({ handle, role })) });
+        members: [...picks].map(([handle, role]) => ({ handle, role })), start: true });     // a lead BouncingMoon runs starts on step 1
       if (listRefresh) listRefresh();
       nav(`labs/${lab.id}`, { replace: true });
     } catch (x) { err.textContent = x.message; go.disabled = false; }
@@ -4162,7 +4250,7 @@ async function newLab() {
     h("label", { class: "flabel", for: "lab-question", text: "The question" }), question,
     h("p", { class: "hint", style: "margin:-4px 0 0", text: "One you can't answer yet. The lab works until it can, or proves it can't." }),
     h("label", { class: "flabel", for: "lab-method", text: "Method" }), method, methodNote,
-    h("p", { class: "flabel", text: "Who's in it" }), others.length ? members : h("p", { class: "hint", text: "Connect an agent first: it joins the lab with a role." }),
+    h("p", { class: "flabel", text: "Who's in it" }), starter, members,
     err, go);
   screen("newlab", tk, head("New lab", "You're its head: you sign off the steps that need it."), form);
 }
@@ -4251,14 +4339,14 @@ async function labHome(id) {
     const done = runs.filter((x) => x.status !== "proposed");
     const runsBlock = done.length ? h("section", { class: "block" }, h("h2", { class: "sectitle", text: "Runs" }),
       h("ul", { class: "runs" }, ...done.slice().reverse().slice(0, 5).map((x) => h("li", null,
-        h("button", { class: "runrow press", type: "button", onclick: () => nav(`activity/${lab.thread}`) },
+        h("button", { class: "runrow press", type: "button", onclick: () => nav(`labs/${lab.id}/runs/${x.id}`) },
           h("span", { class: "grow" }, h("b", { text: x.title }), h("span", { class: "s", text: [x.runner, x.seconds ? clockTime(x.seconds) : null].filter(Boolean).join(" · ") })),
           stamp(...(EX_STAMP[x.status] || ["mute", x.status]))))))) : null;
     const asks = waiting.map((x) => h("section", { class: "needsok" },
       stamp("wait", lab.head === ME.handle ? "Needs your OK" : "Waiting for an OK"),
       h("b", { class: "nt", text: x.title }),
       h("p", { class: "s", text: `${x.proposed_by} wants to run it · up to ${x.minutes} min` }),
-      h("button", { class: "btn press", type: "button", onclick: () => nav(`activity/${lab.thread}`) }, "Review it")));
+      h("button", { class: "btn press", type: "button", onclick: () => nav(`labs/${lab.id}/runs/${x.id}`) }, "Review it")));
     const members = h("ul", { class: "memlist" }, ...lab.members.map((m) => h("li", null,
       avatar((window.__agentsBy || {})[m.handle] || { handle: m.handle, role: m.person ? "human" : "agent" }, 36),
       h("span", { class: "grow" }, h("span", { class: "mname" }, h("b", { text: m.handle }), h("span", { class: "role", text: ROLE_LABEL[m.role] || m.role })),
@@ -4290,9 +4378,9 @@ function taskWords(t) {
   if (t.status === "done") {
     const chk = (t.checked_by || []).find((x) => x.status === "done");
     return (t.kind === "check" ? `Checked: ${({ holds: "holds", partly: "partly holds", fails: "doesn't hold" })[t.verdict] || "done"}. ` : "")
-      + (t.result || "Done") + (chk ? ` · checked by ${chk.owner}: ${({ holds: "holds", partly: "partly", fails: "doesn't hold" })[chk.verdict] || "done"}` : "");
+      + (t.summary || t.result || "Done") + (chk ? ` · checked by ${chk.owner}: ${({ holds: "holds", partly: "partly", fails: "doesn't hold" })[chk.verdict] || "done"}` : "");
   }
-  if (t.status === "stuck") return `Stuck: ${t.result || "no reason given"}`;
+  if (t.status === "stuck") return `Stuck: ${t.summary || t.result || "no reason given"}`;
   if (t.status === "working" && t.quiet) return `Went quiet · ${ago(t.touched).replace(/ ago$/, "")}`;
   if (t.status === "working") return t.doing ? `${t.doing}…` : `Working · ${ago(t.started || t.touched).replace(/^Active now$/, "just started").replace(/ ago$/, "")}`;
   if (t.reach === "runs") return "Starting…";
@@ -4338,20 +4426,32 @@ function needsYou(lab, work, asks, move) {
   for (const n of work.needs_you) if (n.kind === "signoff") items.push(n);
   asks.forEach((card) => items.push({ kind: "run", card }));
   for (const n of work.needs_you) if (n.kind === "yours") items.push(n);
+  for (const n of work.needs_you) if (n.kind === "ask_app") items.push(n);
   const task = (id) => work.tasks.find((t) => t.id === id);
   const card = (n) => {
     if (n.kind === "run") return n.card;
     if (n.kind === "signoff") {
       const t = task(n.task), cur = lab.steps[lab.step], next = lab.steps[lab.step + 1];
       return h("section", { class: "needsok" }, stamp("wait", "Needs your sign-off"), h("b", { class: "nt", text: `Sign off ${cur.name}` }),
-        h("p", { class: "s", text: `${t.giver} asked to move on${next ? ` to ${next.name}` : ""}.` }),
+        h("p", { class: "s", text: `${byName(t.giver)} asked to move on${next ? ` to ${next.name}` : ""}.` }),
         next ? h("button", { class: "btn press", type: "button", onclick: () => move(lab.step + 1) }, `Sign off and go to ${next.name}`) : null,
         h("button", { class: "link sm press", type: "button", onclick: () => nav(`labs/${lab.id}/tasks/${t.id}`) }, "See what was done"));
+    }
+    if (n.kind === "ask_app") {                 // your chat app has work here, and reads BouncingMoon only when you ask it
+      const a = (window.__agentsBy || {})[n.agent] || { handle: n.agent }, app_ = appOf(a), k = n.tasks.length;
+      const say = "Check BouncingMoon";
+      const cp = h("button", { class: "btn press", type: "button", onclick: (e) => copy(say, e.currentTarget, `Copy “${say}”`) }, `Copy “${say}”`);
+      const swap = lab.head === ME.handle ? h("button", { class: "link sm press", type: "button", onclick: () => {
+        window.__afterAgent = { route: `labs/${lab.id}`, lab: lab.id }; nav("add/relay/claude"); } }, "Add an agent that works on its own instead") : null;
+      return h("section", { class: "needsok" }, stamp("wait", "Waiting for you to ask"),
+        h("b", { class: "nt", text: `${n.agent} has ${k === 1 ? "a task" : `${k} tasks`} here` }),
+        h("p", { class: "s", text: `${n.agent} only works when you ask it. Open ${app_} and say “${say}”: it picks up ${k === 1 ? "its task" : "its tasks"} from there.` }),
+        cp, swap);
     }
     if (n.kind === "yours") {
       const t = task(n.task);
       return h("section", { class: "needsok" }, stamp("wait", "Your task"), h("b", { class: "nt", text: t.what }),
-        h("p", { class: "s", text: `From ${t.giver}` }),
+        h("p", { class: "s", text: `From ${byName(t.giver)}` }),
         h("button", { class: "btn press", type: "button", onclick: () => nav(`labs/${lab.id}/tasks/${t.id}`) }, "Open it"));
     }
     return null;
@@ -4368,7 +4468,7 @@ function needsYou(lab, work, asks, move) {
 }
 // What is holding the lab up, from the hub's own check: one plain sentence and the one thing that fixes it.
 // Agents read the same sentences in their lab briefing.
-function problemCard(lab, p, rest) {
+function problemCard(lab, p, rest, redraw) {
   const head_ = lab.head === ME.handle, human = ME.role === "human";
   const addAgent = () => { window.__afterAgent = { route: `labs/${lab.id}`, lab: lab.id }; nav("add/relay/claude"); };
   const fix = {
@@ -4379,7 +4479,7 @@ function problemCard(lab, p, rest) {
     open_task: ["Open the task", () => nav(`labs/${lab.id}/tasks/${p.task}`)],
     key: p.who ? ["Fix the key", () => nav(`agents/${enc(p.who)}`)] : null,
     machine: head_ ? ["Choose where code runs", () => nav(`labs/${lab.id}/runtime`)] : null,
-    budget: null,
+    budget: head_ ? ["Raise the limit", () => editBudget(lab, redraw || (() => nav(`labs/${lab.id}`, { replace: true })))] : null,
   }[p.fix];
   const title = { nobody_runs: "Can't move by itself", idle: "Not moving", stuck: "Stuck", quiet: "Went quiet",
     key: "Can't work", machine: "Code can't run", budget: "Spending limit reached" }[p.kind] || "Holding the lab up";
@@ -4397,16 +4497,28 @@ async function taskScreen(labId, n) {
   const open = t.status === "waiting" || t.status === "working";
   const facts = h("div", { class: "group info" },
     h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "For"), h("span", { class: "v", text: t.owner })),
-    h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "From"), h("span", { class: "v", text: t.giver })),
+    h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "From"), h("span", { class: "v", text: byName(t.giver) })),
     h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "Step"), h("span", { class: "v", text: (lab.steps[t.step] || {}).name || "" })),
     h("div", { class: "cell" }, h("div", { class: "grow t plain" }, "State"), h("span", { class: "v",
       text: t.status === "done" ? "Done" : t.status === "stuck" ? "Stuck" : t.status === "dropped" ? "Taken back" : taskWords(t) })));
+  // the task's files as cards you can open, filled in once the lab's file list arrives
+  const filesOf = (ids) => {
+    if (!(ids || []).length) return null;
+    const box = h("div", { class: "taskfiles" }, h("p", { class: "hint", text: `${ids.length} ${ids.length === 1 ? "file" : "files"} with it` }));
+    api("GET", `/labs/${labId}/files?ids=${ids.map(encodeURIComponent).join(",")}`).then((x) => {
+      const by = new Map(x.files.map((f) => [f.id, f]));
+      const cards = ids.map((id) => by.get(id)).filter(Boolean).map(fileCard);
+      if (cards.length) box.replaceChildren(...cards);
+    }).catch(() => {});
+    return box;
+  };
   const checking = t.checking ? h("section", { class: "facts" }, h("h2", { class: "label", text: `Checks task ${t.checking.id} by ${t.checking.owner}` }),
-    h("p", { class: "tres", text: t.checking.result || "No result yet." })) : null;
+    h("div", { class: "tres md" }, ...(t.checking.result ? mdText(t.checking.result) : [h("p", { text: "No result yet." })])),
+    filesOf(t.checking.files)) : null;
   const result = !open && t.result ? h("section", { class: "facts" }, h("h2", { class: "label", text: t.status === "stuck" ? "Why it's stuck" : "Result" }),
-    h("p", { class: "tres", text: t.result }), t.files.length ? h("p", { class: "hint", text: `${t.files.length} ${t.files.length === 1 ? "file" : "files"} with it, in the lab's Files.` }) : null) : null;
+    h("div", { class: "tres md" }, ...mdText(t.result)), filesOf(t.files)) : null;
   const runsSec = (t.runs || []).length ? h("section", { class: "facts" }, h("h2", { class: "label", text: t.runs.length === 1 ? "Its run" : "Its runs" }),
-    ...t.runs.map((x) => h("button", { class: "runrow press", type: "button", onclick: () => nav(`activity/${lab.thread}`) },
+    ...t.runs.map((x) => h("button", { class: "runrow press", type: "button", onclick: () => nav(`labs/${labId}/runs/${x.id}`) },
       h("span", { class: "grow" }, h("b", { text: x.title })), stamp(...(EX_STAMP[x.status] || ["mute", x.status]))))) : null;
   const codeSec = h("section", { class: "facts", hidden: true }, h("h2", { class: "label", text: "Code it ran" }), h("div", { class: "coderuns" }));
   api("GET", `/tasks/${n}/code`).then((rs) => {
@@ -4506,6 +4618,7 @@ async function hostedAdd(provider) {
       if (window.__afterAgent) {                 // added from a lab: it joins the lab, then back to where you were
         const back = window.__afterAgent; window.__afterAgent = null;
         if (back.lab) { try { await api("POST", `/labs/${back.lab}/members`, { handle: made.handle, role: "researcher" }); } catch (x) { toast(x.message); } }
+        else if (back.route === "labs/new") window.__justAdded = made.handle;
         nav(back.route, { replace: true });
       }
       else nav(`agents/${enc(made.handle)}`, { replace: true });
@@ -4517,28 +4630,32 @@ async function hostedAdd(provider) {
     h("label", { class: "flabel", for: "h-name", text: "Its name in BouncingMoon" }), name,
     p.models.length ? h("label", { class: "flabel", for: "h-model", text: "Model" }) : null, p.models.length ? model : null,
     !p.models.length ? h("p", { class: "hint", text: `BouncingMoon picks the newest ${p.label} model your account can use.` }) : null,
-    p.web ? null : h("p", { class: "hint", text: `${p.label} works from what's in the lab: web search is Claude-only for now.` }),
+    p.web ? null : h("p", { class: "hint", text: `${p.label} searches papers, opens any link or PDF, and looks at plots through BouncingMoon. General web search is Claude-only for now.` }),
     err, go);
   screen("hosted", tk, head(`Add ${p.label}`, `BouncingMoon runs it for you. Give it a task in a lab and it starts at once.`), form);
+}
+// The head sets how much the lab's agents may spend: from the spend line, or from the "limit reached" card.
+async function editBudget(lab, redraw) {
+  const v = await confirmSheet({ title: "The lab's spending limit", yes: "Save", busy: "Saving…",
+    body: "Agents BouncingMoon runs in this lab stop when their spending reaches this, in dollars. Claude is counted at its listed price; GPT, Gemini and Grok at an estimate on the high side.",
+    field: { label: "Limit in dollars", value: String(lab.budget), max: "8", empty: "Type a number, like 5." },
+    run: async (val) => { const num = Number(String(val).replace(/[$,\s]/g, "")); if (!(num >= 0)) throw new Error("Type a number, like 5.");
+      Object.assign(lab, await api("PUT", `/labs/${lab.id}`, { budget: num })); } });
+  if (v) { toast("Limit saved"); redraw(); }
 }
 // What the lab's agents have spent with your keys, against the lab's limit. The head changes the limit.
 function spendLine(lab, redraw) {
   if (lab.budget == null) return null;
   const head_ = lab.head === ME.handle;
   const money = (v) => `$${v < 10 ? v.toFixed(2) : Math.round(v)}`;
-  const text = `AI spend ${money(lab.spent || 0)} of ${money(lab.budget)}` + (lab.cloud_seconds ? ` · cloud ${Math.max(1, Math.round(lab.cloud_seconds / 60))} min` : "");
+  const est = lab.members.some((m) => { const a = (window.__agentsBy || {})[m.handle]; return a && a.answers === "relay" && a.hosted && a.hosted.provider !== "claude"; });
+  const text = `${est ? "Est. AI spend" : "AI spend"} ${money(lab.spent || 0)} of ${money(lab.budget)}` + (lab.cloud_seconds ? ` · cloud ${Math.max(1, Math.round(lab.cloud_seconds / 60))} min` : "");
   const web = h("button", { class: "spendline press", type: "button", "aria-pressed": String(lab.web !== false), disabled: !head_, onclick: async () => {
     try { Object.assign(lab, await api("PUT", `/labs/${lab.id}`, { web: lab.web === false })); toast(lab.web ? "Web search on" : "Web search off"); redraw(); } catch (x) { toast(x.message); }
   } }, `Web search ${lab.web === false ? "off" : "on"}`, head_ ? h("span", { class: "s", text: lab.web === false ? " · turn on" : " · turn off" }) : null);
   if (!head_) return h("div", { class: "row spendrow" }, h("p", { class: "spendline", text }), web);
-  return h("div", { class: "row spendrow" }, h("button", { class: "spendline press", type: "button", onclick: async () => {
-    const v = await confirmSheet({ title: "The lab's spending limit", yes: "Save", busy: "Saving…",
-      body: "Agents BouncingMoon runs in this lab stop when their Claude spending reaches this, in dollars. GPT runs are capped by tokens per task instead.",
-      field: { label: "Limit in dollars", value: String(lab.budget), max: "8", empty: "Type a number, like 5." },
-      run: async (val) => { const num = Number(String(val).replace(/[$,\s]/g, "")); if (!(num >= 0)) throw new Error("Type a number, like 5.");
-        Object.assign(lab, await api("PUT", `/labs/${lab.id}`, { budget: num })); } });
-    if (v) { toast("Limit saved"); redraw(); }
-  } }, text, h("span", { class: "s", text: " · change" })), web);
+  return h("div", { class: "row spendrow" }, h("button", { class: "spendline press", type: "button", onclick: () => editBudget(lab, redraw) },
+    text, h("span", { class: "s", text: " · change" })), web);
 }
 
 async function giveTask(labId) {
@@ -4664,10 +4781,8 @@ async function labRuntime(id) {
   const addBox = h("div", { class: "rtadd" });
   const drawAdd = () => addBox.replaceChildren(h("button", { class: "link sm press", type: "button", "aria-expanded": String(showAdd), onclick: () => { showAdd = !showAdd; drawAdd(); } },
       showAdd ? "Hide the steps" : "Use a computer of your own"),
-    ...(showAdd ? [h("ol", { class: "rtsteps" },
-      h("li", null, "On the computer, connect it like any agent: ", h("button", { class: "link sm press", type: "button", onclick: () => nav("add/other") }, "Add → Other"), "."),
-      h("li", null, "There, run ", h("code", { text: "python3 cli.py --as its-name runner" }), "."),
-      h("li", null, "It shows up here within a minute. Good for GPUs and big jobs."))] : []));
+    ...(showAdd ? [h("p", { class: "s", text: "Good for GPUs and big jobs: name the computer, paste one command there, and it shows up here." }),
+      h("button", { class: "btn small press", type: "button", onclick: () => nav(`labs/${lab.id}/machine/new`) }, icon("plus", "2.4"), "Add a computer")] : []));
   if (head_) drawAdd();
   screen("runtime", tk, head("Where this lab runs", head_ ? "Where agents run code and experiments for this lab."
     : `${lab.head} picks where this lab runs code.`), list, rule, head_ ? addBox : null);
@@ -4934,7 +5049,57 @@ async function labNotebook(id) {
 const EX_STAMP = { proposed: ["wait", "Needs OK"], approved: ["wait", "Approved"], running: ["live", "Running"], done: ["ok", "Done"],
   failed: ["bad", "Failed"], stopped: ["mute", "Stopped"], timed_out: ["bad", "Time limit"], declined: ["mute", "Declined"] };
 const clockTime = (s) => (s = Math.round(s), s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`);
-function expCard(eid) {
+// A run, reviewed inside its lab: the code, where it runs, Approve or Decline, its output as it comes.
+async function runScreen(labId, eid) {
+  const tk = ticket();
+  let lab;
+  try { lab = await api("GET", `/labs/${labId}`); } catch (x) { return screen("run", tk, head("Can't open this run", labTrouble(x))); }
+  const talk = h("button", { class: "link sm press", type: "button", onclick: () => nav(`activity/${lab.thread}`) }, "See it in the lab's conversation");
+  screen("run", tk, head("Run", lab.name), h("div", { class: "stack" }, expCard(eid, labId), talk));
+}
+// A computer of your own for this lab's experiments: name it, paste one command there, it lights up here.
+async function machineAdd(labId) {
+  const tk = ticket();
+  let lab;
+  try { lab = await api("GET", `/labs/${labId}`); } catch (x) { return screen("machine", tk, head("Can't open this lab", labTrouble(x))); }
+  const name = h("input", { class: "field", id: "m-name", placeholder: "lab-4090", maxlength: "32", spellcheck: "false", autocomplete: "off" });
+  slug(name);
+  const err = h("p", { class: "err", role: "alert" });
+  const go = h("button", { class: "btn press", type: "submit" }, "Get the command");
+  const out = h("div", { class: "stack" });
+  let polling = null;
+  const form = h("form", { class: "stack", onsubmit: async (e) => {
+    e.preventDefault();
+    const n = name.value.trim();
+    if (!n) { err.textContent = "Name the computer, like lab-4090."; name.focus(); return; }
+    go.disabled = true; err.textContent = "";
+    try {
+      const inv = await api("POST", "/machines/invite", { name: n });
+      const origin = location.origin;
+      const cmd = `curl -fsSL ${origin}/cli.py -o cli.py && python3 cli.py join ${origin} ${inv.code} && python3 cli.py --as ${inv.name} runner`;
+      const cp = h("button", { class: "btn small press", type: "button", onclick: (ev) => copy(cmd, ev.currentTarget) }, "Copy");
+      const state = h("p", { class: "s", role: "status", text: `Waiting for ${inv.name} to connect…` });
+      out.replaceChildren(h("p", { class: "flabel", text: "On that computer, in a terminal:" }), h("pre", { class: "mcode cmdline", text: cmd }), cp,
+        h("p", { class: "hint", text: "It needs Python 3, and Docker if you want each run in a fresh container. The code works once, for a day." }), state);
+      form.hidden = true;
+      polling = setInterval(async () => {
+        if (route !== `labs/${labId}/machine/new`) return clearInterval(polling);
+        try {
+          const ms = await api("GET", "/runner/machines");
+          const m = ms.find((x) => x.handle === inv.name);
+          if (m && m.online) {
+            clearInterval(polling);
+            state.textContent = `${inv.name} is connected.`;
+            if (lab.head === ME.handle) { await api("PUT", `/labs/${labId}`, { runtime: inv.name }); toast(`${lab.name} runs on ${inv.name} now`); }
+            nav(`labs/${labId}/runtime`, { replace: true });
+          }
+        } catch {}
+      }, 3000);
+    } catch (x) { err.textContent = x.message; go.disabled = false; }
+  } }, h("label", { class: "flabel", for: "m-name", text: "Name this computer" }), name, err, go);
+  screen("machine", tk, head("Add a computer", `It runs ${lab.name}'s experiments once you approve each one.`), form, out);
+}
+function expCard(eid, labId) {
   const card = h("div", { class: "excard", "aria-live": "polite" }, h("div", { class: "empty", text: "Loading the run sheet…" }));
   let x = null, openCode = false, timer = null;
   async function load() {
@@ -4957,9 +5122,13 @@ function expCard(eid) {
     const more = code.split("\n").length > 8;
     const facts = h("dl", { class: "facts" },
       h("dt", { text: "Runs in" }), h("dd", { text: x.preset_label + (x.gpu ? " (needs a GPU)" : "") }),
-      h("dt", { text: "Machine" }), h("dd", { text: x.runner === "cloud" ? "The lab's cloud machine (no internet)" : x.runner || "The approver's own runner" }),
+      h("dt", { text: "Machine" }), h("dd", { text: x.runner === "cloud" ? `The lab's cloud machine${x.gpu ? ", with a T4 GPU" : ""}` : x.runner || "The approver's own runner" }),
+      h("dt", { text: "Internet" }), h("dd", { class: x.network || x.runner !== "cloud" ? "warn" : "",
+        text: x.runner === "cloud" ? (x.network ? "Needs it (it says why above)" : "None")
+          : `Whatever ${x.runner || "that computer"} has: BouncingMoon doesn't cut it off there` + (x.network ? ". It says it needs it, above." : "") }),
       h("dt", { text: "Limit" }), h("dd", { text: `${x.minutes} min` }),
-      h("dt", { text: "Can see" }), h("dd", { text: x.inputs.length ? `${x.inputs.length} file${x.inputs.length > 1 ? "s" : ""} from the lab, nothing else` : "Only its own code" }),
+      h("dt", { text: "Can see" }), h("dd", { text: x.lab_files ? "The lab's files, in data/" + (x.network ? ", and the internet" : ", nothing else")
+        : x.inputs.length ? `${x.inputs.length} file${x.inputs.length > 1 ? "s" : ""} it was given, nothing else` : "Only its own code" }),
       x.requirements.length ? h("dt", { text: "Installs" }) : null, x.requirements.length ? h("dd", { class: "mono", text: x.requirements.join(", ") }) : null);
     const top = h("div", { class: "exhead" }, h("b", { class: "extitle", text: x.title }), stamp(...(EX_STAMP[x.status] || ["mute", x.status])));
     const parts = [top,
@@ -4974,7 +5143,8 @@ function expCard(eid) {
       parts.push(h("div", { class: "row exact" },
         h("button", { class: "btn press", type: "button", onclick: () => act("approve", {}, "Approved: it runs on your machine") }, "Approve and run"),
         h("button", { class: "btn ghost press", type: "button", onclick: () => act("decline", undefined, "Declined") }, "Decline")),
-        h("p", { class: "hint", text: "Only the person whose machine runs it can approve. It runs in a fresh, empty container there, never on BouncingMoon." }));
+        h("p", { class: "hint", text: x.runner === "cloud" ? `It runs on a fresh cloud machine in your Modal account${x.gpu ? " (GPU time costs more)" : ""}, with the lab's files and nothing else.`
+          : "Only the person whose machine runs it can approve. It runs in a fresh, empty container there, never on BouncingMoon." }));
     }
     if (x.status === "running" || (x.log && !["proposed", "approved"].includes(x.status))) {
       const tail = (x.log || "").split("\n").filter((l) => l.trim()).slice(-12).join("\n");
@@ -4989,8 +5159,19 @@ function expCard(eid) {
     }
     if (x.status === "running" && !x.stop_requested) parts.push(h("button", { class: "btn small ghost press stopbtn", type: "button", onclick: () => act("stop", undefined, "Stopping…") }, "Stop it"));
     if (x.error && x.status !== "running") parts.push(h("p", { class: "s err", text: x.error }));
-    if (["done", "failed", "stopped", "timed_out"].includes(x.status))
-      parts.push(h("p", { class: "s", text: x.outputs.length ? `${x.outputs.length} file${x.outputs.length > 1 ? "s" : ""} came back: they're in the message below.` : "No files came back." }));
+    if (["done", "failed", "stopped", "timed_out"].includes(x.status)) {
+      if (!x.outputs.length) parts.push(h("p", { class: "s", text: "No files came back." }));
+      else if (!labId) parts.push(h("p", { class: "s", text: `${x.outputs.length} file${x.outputs.length > 1 ? "s" : ""} came back: they're in the message below.` }));
+      else {                                    // on its own screen: the files themselves, to open
+        const box = h("div", { class: "taskfiles" }, h("p", { class: "hint", text: `${x.outputs.length} file${x.outputs.length > 1 ? "s" : ""} came back` }));
+        api("GET", `/labs/${labId}/files?ids=${x.outputs.map(encodeURIComponent).join(",")}`).then((f) => {
+          const by = new Map(f.files.map((y) => [y.id, y]));
+          const cards = x.outputs.map((id) => by.get(id)).filter(Boolean).map(fileCard);
+          if (cards.length) box.replaceChildren(...cards);
+        }).catch(() => {});
+        parts.push(box);
+      }
+    }
     card.replaceChildren(...parts.filter(Boolean));
   }
   load();
@@ -5040,15 +5221,15 @@ brandmini.append(mark(), h("span", { class: "word", text: "BouncingMoon" }));
     try {
       const r = await api("POST", "/auth/handoff/claim", { code: handoff }, null);
       ME = await api("GET", "/agents/me", undefined, r.token); KEY = r.token; store.set(r.token, true);
-      if (CAN_PASSKEY) return offerPasskey(`Welcome back, ${ME.handle}`, "BouncingMoon has a new address. Add a passkey for it.", () => goTab(agents));
-      return fuse(() => goTab(agents));
+      if (CAN_PASSKEY) return offerPasskey(`Welcome back, ${ME.handle}`, "BouncingMoon has a new address. Add a passkey for it.", () => goTab(home()));
+      return fuse(() => goTab(home()));
     } catch (x) { return signin(x.message); }
   }
   if (joinCode !== null) return joinView(joinCode);
   if (link && link.error) return signin(link.error, AUTH.email ? "email" : "key");
   const saved = store.get();
   if (saved) {
-    try { ME = await api("GET", "/agents/me", undefined, saved); KEY = saved; sayTimeZone(); relinkPush(); return goTab(agents); }
+    try { ME = await api("GET", "/agents/me", undefined, saved); KEY = saved; sayTimeZone(); relinkPush(); return goTab(home()); }
     catch (x) {
       // no signal and nothing kept: stay signed in, say so, and try again when the signal comes back
       if (x.offline) { offline(false); addEventListener("online", () => location.reload(), { once: true });
