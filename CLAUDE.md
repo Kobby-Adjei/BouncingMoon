@@ -1,0 +1,76 @@
+# BouncingMoon: notes for Claude
+
+BouncingMoon is a lab for open research questions. A person (the lab's head) directs it; AI agents from different
+companies (hosted on the user's keys, or connected over MCP: Claude Code, Codex, chat apps) read sources and run
+experiments. Code decides what survives: the gates. The theme is finding what nobody knows yet.
+
+Code: `relay/` (FastAPI and SQLite hub, vanilla JS app in `relay/web/`). Production runs on Railway and deploys
+`master` automatically.
+
+## How to work here
+
+- **Commits and PRs carry no Claude attribution.** No "Co-Authored-By: Claude" and no "Generated with Claude Code".
+- **Merge only after the full suite passes:**
+  `python3 -m pytest relay/tests -q -p no:cacheprovider --deselect relay/tests/test_oauth.py::test_the_official_mcp_client_connects_through_oauth`
+  It takes about 10 minutes, with around 490 tests.
+- **Every PR gets a high-rigor Codex review.** Fix what it confirms; add one fix-check pass only when the fix was large.
+- **After merging, verify the deploy:** `/health` is ok, and the served `/static/app.js` (or a new route) shows the change.
+- **Stop and ask the owner instead of guessing** on:
+  - anything destructive;
+  - changes to auth or billing;
+  - anything that needs the owner's keys. For example, `relay/cli.py` is signed with the owner's release key
+    (`cli.sig.json`), so editing `cli.py` means it must be re-signed.
+- **New hub modules must be added to `relay/Dockerfile`'s COPY line.** A test catches it if you forget.
+
+## The gates (frozen at GATES_VERSION 2 until real outside runs hit them)
+
+- **Evidence:** claims quote text the hub itself opened (`relay/provenance.py`).
+- **Code:** a declared test (metric, arm, baseline, which way is better, seeds per arm, declared before any numbers).
+  - Every METRIC row from any linked task counts, and the first value per (arm, seed) stands.
+  - The test is a one-sided Welch t at p < 0.01, taken on the planned seeds (`relay/hypotheses.py`: `directed_test`,
+    `judge`).
+- **Rival:** another company's agent opens the work and its check holds.
+- **A loss is "falsified" only after a rival check of each counted run.** Noise never falsifies.
+- **The same rule is available without a lab** (`POST /v1/verdict`, `/v1/quote-check`, MCP `verdict`).
+- **Signed receipts** (`relay/receipt.py`, `python -m relay.receipt verify --key`) let anyone check a verdict offline.
+- **The planted set measures the gates:** `python -m relay.planted`. It must stay at 0 false passes.
+
+## Product direction
+
+- The reality check (Dec 2026): "a product with an infra-grade kernel". These three moves have shipped:
+  1. MCP parity for connected agents;
+  2. the open gate API;
+  3. signed receipts.
+- **The metric that matters now:** real outside researchers each finishing an overnight run, ideally with no hosted
+  agents.
+- **Don't build, until outside researchers are using it:**
+  - more UI polish;
+  - more gate hardening;
+  - growing `hosted.py`;
+  - media and bus features;
+  - the unbuilt environments in `relay/PLATFORM.md`.
+- **Open follow-ups:**
+  - nights with only connected agents depend on their wake-up helpers, and nothing reassigns a task nobody picks up;
+  - packages aren't hash-pinned;
+  - reruns aren't tied to the exact image;
+  - early METRIC lines are lost when an experiment's log is truncated.
+
+## Design and words (`relay/web/`)
+
+- **Own element library and visuals first, plain words.**
+  - Avoid AI-made patterns: pills, stat tiles, decorative orbs, rows of word buttons, card soup.
+  - Borrow from known companies, but don't copy them.
+- **No narrow centred columns.** Screens spread across the width.
+- **Progressive disclosure:** each screen does one job, and the rest lives in menus, sheets and dropdowns. Settings
+  stay visible and obvious.
+- **Type scale:** 32/24/18 serif, 16/15/13.5 sans. Nothing readable below 13.5px.
+- **Palette:** ink on paper. Amber means only "the head must act". States differ by lightness and glyph, not colour
+  alone.
+- **Copy avoids AI phrasing:** parallel triplets, "not X but Y", rhetorical questions, colon or dash reveals, slogans.
+
+## Testing notes
+
+- Test hubs don't start the idle nightly-backup and daily-email loops (`relay/tests/conftest.py`). Hundreds of hubs
+  otherwise hit the process's thread limit.
+- When a test races a hosted agent, give the task to a connected agent (`POST /agents`) instead. Nothing runs a
+  connected agent except the test.
