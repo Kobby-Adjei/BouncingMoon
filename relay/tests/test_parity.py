@@ -119,7 +119,7 @@ def test_a_cell_isnt_kept_for_a_task_that_closed(lab):
         r = call(c, toks["cc"], "run_code", {"task": n, "code": "print('marker')"})
     finally:
         app.state.cloud.Box.run = real
-    assert r.get("isError") and "wasn't kept" in text(r)
+    assert r.get("isError") and "wasn't kept" in text(r) and "taken back" in text(r)
     with app.state.store.ro() as cx:
         assert not cx.execute("SELECT 1 FROM code_runs WHERE task=?", (n,)).fetchone()
     assert n not in app.state.cloud.open                                              # its sandbox stopped

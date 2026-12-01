@@ -253,10 +253,12 @@ class Cloud:
     def used(self, c, task: int) -> float:
         return c.execute("SELECT COALESCE(SUM(seconds), 0) FROM code_runs WHERE task=?", (task,)).fetchone()[0]
 
-    def task_open(self, c, me: str, task: int, lab_id: str) -> bool:
-        """The task is still the caller's, open, in a lab the caller is still in."""
+    def task_open(self, c, me: str, task: int, lab_id: str, ended_ok: bool = False) -> bool:
+        """The task is still the caller's, open (or, with ended_ok, ended by its owner rather than taken back), in a lab
+        the caller is still in."""
         t = c.execute("SELECT owner, status, lab FROM lab_tasks WHERE id=?", (task,)).fetchone()
-        if not t or t["owner"] != me or t["status"] not in ("waiting", "working") or t["lab"] != lab_id:
+        ok = ("waiting", "working") + (("done", "stuck") if ended_ok else ())
+        if not t or t["owner"] != me or t["status"] not in ok or t["lab"] != lab_id:
             return False
         return bool(c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab_id, me)).fetchone()
                     or c.execute("SELECT 1 FROM labs WHERE id=? AND head=?", (lab_id, me)).fetchone())
@@ -340,13 +342,13 @@ class Cloud:
             with self.lock:
                 self.reserved[lab["id"]] = max(0, self.reserved.get(lab["id"], 0) - secs)
         with hub.store.tx() as c:
-            if not self.task_open(c, me, task, lab["id"]):      # closed or taken away while it ran: nothing of it is kept
+            if not self.task_open(c, me, task, lab["id"], ended_ok=True):   # taken back, or its owner left, while it ran: nothing kept
                 kept = False
             else:
                 kept = True
         if not kept:
             self.close(task)
-            raise SandboxError(f"Task {task} was closed (or you left the lab) while the cell ran, so its result wasn't kept.")
+            raise SandboxError(f"Task {task} was taken back (or you left the lab) while the cell ran, so its result wasn't kept.")
         with hub.store.tx() as c:
             cur = c.execute("INSERT INTO code_runs(task,lab,by,code,stdout,stderr,exit_code,seconds,created,manifest) VALUES (?,?,?,?,?,?,?,?,?,?)",
                             (task, lab["id"], me, code, r["stdout"][-50_000:], r["stderr"][-20_000:], r["exit_code"], took, hub.now(),
