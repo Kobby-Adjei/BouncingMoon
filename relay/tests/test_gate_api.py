@@ -72,3 +72,16 @@ def test_any_agent_gets_the_same_verdict_over_mcp(hub):
             "params": {"name": "verdict", "arguments": {"test": TEST, "rows": rows([44.0, 44.2, 43.9], [41.0, 41.3, 40.8])}}}
     r = c.post("/mcp", headers=H(agent), json=body).json()["result"]
     assert not r.get("isError") and r["content"][0]["text"].startswith("wrong_way:") and r["structuredContent"]["verdict"] == "wrong_way"
+
+
+def test_the_open_gates_are_bounded(hub):
+    c, tok = hub
+    from relay.hypotheses import seed_key
+    assert seed_key("1e999999999") == "1e999999999" and seed_key(" 007.0 ") == "7"          # no huge conversion, exact ints
+    assert c.post("/v1/verdict", headers=H(tok), json={"test": ["metric"], "rows": rows([1, 2, 3], [4, 5, 6])}).status_code == 400
+    r = c.post("/v1/quote-check", headers=H(tok), json={"quote": "improved long-document accuracy by 9.1 points at 1B", "text": P.PAGE}).json()
+    assert not r["found"] and "9.1" in r["problem"]                                     # a changed number isn't the source's words
+    assert c.post("/v1/quote-check", headers=H(tok), json={"quote": "x " * 300, "text": P.PAGE}).status_code == 400
+    assert c.post("/v1/quote-check", headers=H(tok), json={"quote": "a b", "text": "y" * 600_000}).status_code in (400, 413)
+    codes = [c.post("/v1/verdict", headers=H(tok), json={"test": TEST, "rows": rows([1, 2, 3], [4, 5, 6])}).status_code for _ in range(70)]
+    assert 429 in codes                                                                  # 60 a minute a caller

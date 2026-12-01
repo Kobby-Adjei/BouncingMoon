@@ -33,7 +33,7 @@ import statistics
 import uuid
 from typing import Optional
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 SCHEMA = """
@@ -269,16 +269,13 @@ def clean_test(t: Optional[dict]) -> Optional[dict]:
 
 def seed_key(seed) -> Optional[str]:
     """One seed, however it was printed: ` 1`, `1` and `1.0` are the same seed; blank is no seed."""
-    s = " ".join(str(seed if seed is not None else "").split()).lower()
+    s = " ".join(str(seed if seed is not None else "")[:200].split()).lower()[:80]
     if not s:
         return None
-    from decimal import Decimal, InvalidOperation
-    try:
-        d = Decimal(s)
-        if d.is_finite() and d == d.to_integral_value():
-            return str(int(d))                 # exact: 2**53 + 1 stays itself
-    except (InvalidOperation, ValueError, OverflowError):
-        pass
+    m = re.fullmatch(r"([+-]?)0*(\d{1,40})(?:\.0*)?", s)  # a whole number, however written: exact, never through a float
+    if m:
+        n = m.group(2).lstrip("0") or "0"
+        return ("-" if m.group(1) == "-" and n != "0" else "") + n
     return s
 
 
@@ -403,6 +400,8 @@ def judge(d: dict, metric: str, bar: bool = False, planned: Optional[int] = None
 def verdict(test: dict, rows: list) -> dict:
     """The open verdict: a declared test and the numbers, in; the gate's verdict and everything it was taken on, out.
     No lab, no account data, nothing stored. Rows: {arm, seed, value, run?} in the order they were produced."""
+    if not isinstance(test, dict):
+        raise HypothesisError("test: an object with metric, arm, baseline and higher (and seeds per arm, default 3).")
     t = clean_test(test)
     if not t:
         raise HypothesisError("test: metric, arm, baseline and higher (and seeds per arm, default 3).")
@@ -664,6 +663,9 @@ class Hypotheses:
             d = directed_test(rows, r["arm"], r["baseline"], bool(r["higher"]), planned)
             if failed:
                 g["code"] = {"state": "fail", "why": "run_failed", "says": f"A run it cites {failed[0]}."}
+                if d["extra"]:
+                    g["code"]["says"] += (f" {d['extra']} more seed value{'s' if d['extra'] != 1 else ''} came in after the planned "
+                                          f"{planned} per arm; they don't move the verdict.")
             else:
                 g["code"] = judge(d, declared, bool(r["bar"]), planned)
             g["code"]["test"] = d
@@ -939,8 +941,11 @@ def mount(app, hub, hy: Hypotheses) -> None:
         return guard(run)
 
     @app.post("/v1/verdict")
-    def open_verdict(body: dict, me: dict = Depends(auth)):
+    def open_verdict(request: Request, body: dict, me: dict = Depends(auth)):
         """The gate, without a lab: a declared test and its measurements in, the verdict out. Stateless."""
+        gate = getattr(hub, "open_gate", None)
+        if gate:
+            gate(request, me, 600_000)
         try:
             return verdict((body or {}).get("test") or {}, (body or {}).get("rows"))
         except HypothesisError as e:

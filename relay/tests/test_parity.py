@@ -155,3 +155,21 @@ def test_a_cell_can_ask_for_packages_and_write_audio(lab):
     files = c.get(f"/tasks/{n}", headers=H(head)).json()["files"]
     names = [(app.state.media.get(m if isinstance(m, str) else m["id"]) or {}).get("name") for m in files]
     assert "tone.wav" in names                                                          # the audio came back to the lab
+
+
+def test_a_machine_that_wont_build_doesnt_strand_the_labs_minutes(lab):
+    c, app, head, toks, x = lab
+    n = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "cc", "what": "Run it."}).json()["task"]["id"]
+    real = app.state.cloud.Box
+    class Broken(real):
+        def __init__(self, *a, **k):
+            raise RuntimeError("pip: no such package")
+    app.state.cloud.Box = Broken
+    try:
+        r = call(c, toks["cc"], "run_code", {"task": n, "code": "print(1)", "packages": ["nosuchpackage-xyz"]})
+    finally:
+        app.state.cloud.Box = real
+    assert r.get("isError") and "couldn't be set up" in text(r) and "pip" not in text(r)
+    assert app.state.cloud.reserved.get(x["id"], 0) == 0                               # nothing held
+    r = call(c, toks["cc"], "run_code", {"task": n, "code": "print('again')"})
+    assert not r.get("isError") and "again" in text(r)

@@ -3105,12 +3105,33 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     from . import record as record_mod               # what the gates caught, counted (record.py)
     record_mod.setup(store)
     record_mod.mount(app, SimpleNamespace(auth=auth, store=store, labs=labs))
+    open_calls: dict = {}                            # caller -> recent calls to the open gates (/v1/...)
+    open_lock = threading.Lock()
+
+    def open_gate(request: Request, me: dict, max_bytes: int) -> None:
+        """The open gates are for any key: each call is bounded in size, and each caller in rate (60 a minute)."""
+        n = int(request.headers.get("content-length") or 0)
+        if n > max_bytes:
+            raise HTTPException(413, f"At most {max_bytes // 1000:,} KB a call.")
+        now_ = time.monotonic()
+        with open_lock:
+            recent = [t for t in open_calls.get(me["handle"], []) if now_ - t < 60]
+            if len(recent) >= 60:
+                raise HTTPException(429, "60 calls a minute to the open gates. Try again shortly.")
+            open_calls[me["handle"]] = recent + [now_]
+
     @app.post("/v1/quote-check")
-    def open_quote_check(body: dict, me: dict = Depends(auth)):
+    async def open_quote_check(request: Request, me: dict = Depends(auth)):
         """The quote gate, without a lab: a quote and the text it should be in. Stateless."""
         from .provenance import quote_check
+        open_gate(request, me, 1_200_000)
         try:
-            return quote_check((body or {}).get("quote"), (body or {}).get("text"))
+            body = await request.json()
+        except Exception:
+            raise HTTPException(400, "A JSON body: {quote, text}.") from None
+        body = body if isinstance(body, dict) else {}
+        try:
+            return await asyncio.to_thread(quote_check, body.get("quote"), body.get("text"))
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
 
@@ -3118,7 +3139,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     hypotheses = hypotheses_mod.Hypotheses(SimpleNamespace(store=store, now=_now, post=post, SYSTEM=SYSTEM, labs=labs, tasks=tasks,
                                                             provenance=provenance, person_of=person_of, news_thread=news_thread))
     app.state.hypotheses = hypotheses
-    hypotheses_mod.mount(app, SimpleNamespace(auth=auth, store=store), hypotheses)
+    hypotheses_mod.mount(app, SimpleNamespace(auth=auth, store=store, open_gate=open_gate), hypotheses)
     tasks.hub.hypotheses = hosted.hub.hypotheses = labs.hub.hypotheses = sharing.hub.hypotheses = hypotheses
     _run_ended = tasks.run_ended
     def run_ended(c, x, status, said):            # its proposer is given the result to read, then its METRIC lines count:

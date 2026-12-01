@@ -338,15 +338,27 @@ class Cloud:
             box = self.open.get(task)
         staged = None
         late = bool(box is not None and packages and tuple(packages) != tuple((self.manifests.get(task) or {}).get("asked") or ()))
-        if box is None:
-            box = self.Box(token, network=False, packages=packages)
-            staged = self.stage(box, lab)
-            frozen = box.run(FREEZE, 120)
-            with self.lock:
-                self.open[task] = box
-                self.manifests[task] = {"box": uuid.uuid4().hex[:12], "files": staged, "asked": list(packages),   # which sandbox: Run again replays only its cells
-                                        "packages": [l for l in (frozen.get("stdout") or "").splitlines() if "==" in l][:400]}
         try:
+            if box is None:
+                fresh = None
+                try:
+                    fresh = self.Box(token, network=False, packages=packages)
+                    staged = self.stage(fresh, lab)
+                    frozen = fresh.run(FREEZE, 120)
+                except Exception as e:                 # the machine couldn't be built (a package that won't install, say)
+                    if fresh is not None:
+                        try:
+                            fresh.close()
+                        except Exception:
+                            pass
+                    print(f"[relay] cloud machine for task {task} failed to start: {e}", flush=True)
+                    raise SandboxError("The cloud machine couldn't be set up" + (f" with {', '.join(packages)}" if packages else "")
+                                       + ". Check the package names and versions, or try again in a minute.") from None
+                box = fresh
+                with self.lock:
+                    self.open[task] = box
+                    self.manifests[task] = {"box": uuid.uuid4().hex[:12], "files": staged, "asked": list(packages),   # which sandbox: Run again replays only its cells
+                                            "packages": [l for l in (frozen.get("stdout") or "").splitlines() if "==" in l][:400]}
             started = time.monotonic()
             r = box.run(code, secs)
             took = round(time.monotonic() - started, 1)
