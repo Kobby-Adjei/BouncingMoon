@@ -280,7 +280,7 @@ button.cell:hover::before, button.cell:hover + .cell::before { opacity: 0; }
 .msgcard .top { order: 2; display: flex; margin-left: auto; }
 .msgcard .top .link { padding: 8px 2px; }
 pre.block { flex: 1 1 100%; min-width: 0; margin: 0; padding: 16px 18px; border-radius: 20px; background: var(--fill); white-space: pre-wrap;
-  word-break: break-word; font: 13px/1.6 var(--mono); letter-spacing: 0; color: var(--ink); }
+  word-break: break-word; font: 13.5px/1.6 var(--mono); letter-spacing: 0; color: var(--ink); }
 /* its own width never pushes the page wider (contain), so the line scrolls inside the card */
 pre.block.oneline { white-space: pre; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
   contain: inline-size; width: 100%; }
