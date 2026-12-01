@@ -35,7 +35,7 @@ def test_a_test_is_declared_whole_and_before_the_numbers(board):
     h = c.post(f"/labs/{labx['id']}/hypotheses", headers=H(kobby), json={"text": "Declared later"}).json()
     ok = c.post(f"/hypotheses/{h['id']}/test", headers=H(kobby), json={"metric": "acc", "arm": "new", "baseline": "base", "higher": False})
     assert ok.status_code == 200 and ok.json()["test"] == {"metric": "acc", "arm": "new", "baseline": "base", "higher": False}
-    assert c.post(f"/hypotheses/{h['id']}/test", headers=H(kobby), json={"metric": "f1", "arm": "a", "baseline": "b"}).status_code == 400
+    assert c.post(f"/hypotheses/{h['id']}/test", headers=H(kobby), json={"metric": "f1", "arm": "a", "baseline": "b", "higher": True}).status_code == 400
 
 
 def test_lower_is_better_and_repeats_are_counted():
@@ -44,3 +44,68 @@ def test_lower_is_better_and_repeats_are_counted():
     from relay.hypotheses import directed_test
     d = directed_test(rows, "new", "base", higher=False)
     assert d["beats_noise"] and not d["wrong_way"] and d["repeats"] == 1
+
+
+def _declared(c, kobby, labx, text, **kw):
+    body = {"text": text, "metric": "acc", "arm": "new", "baseline": "base", "higher": True, **kw}
+    return c.post(f"/labs/{labx['id']}/hypotheses", headers=H(kobby), json=body)
+
+
+def test_a_direction_is_said_outright(board):
+    c, app, kobby, labx = board
+    r = c.post(f"/labs/{labx['id']}/hypotheses", headers=H(kobby), json={"text": "No direction", "metric": "acc", "arm": "new", "baseline": "base"})
+    assert r.status_code == 400 and "which way is better" in r.text
+
+
+def test_retries_and_relabels_cant_replace_a_counted_seed(board):
+    from relay.hypotheses import directed_test
+    rows = [{"arm": "base", "seed": s, "value": v, "run": "code_run:1"} for s, v in ((0, 44.0), (1, 44.2), (2, 43.9))] + \
+           [{"arm": "new", "seed": s, "value": v, "run": "code_run:1"} for s, v in ((0, 41.0), (1, 41.3), (2, 40.8))] + \
+           [{"arm": "new", "seed": s, "value": 50.0, "run": "code_run:2"} for s in (0, 1, 2)]    # a later run "retries" the losers
+    d = directed_test(rows, "new", "base", higher=True)
+    assert d["wrong_way"] and not d["beats_noise"] and d["repeats"] == 3 and d["runs"] == ["code_run:1"]
+
+
+def test_a_declared_test_must_run_before_it_passes(board):
+    c, app, kobby, labx = board
+    import re
+    from relay.tests.test_hypotheses import give, opened
+    h = _declared(c, kobby, labx, "Short-first ordering helps at 1B").json()
+    n = give(app, labx["id"], "claude", "Find the paper.", hypothesis=h["id"])
+    ev = opened(app, labx, "claude", n)
+    app.state.tasks.finish("claude", n, "A paper says so.", [], finding="supports",
+                           claims=[{"text": "gain", "evidence": ev, "quote": "improved long-document accuracy by 2.1 points"}])
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["gates"]["evidence"]["state"] == "pass" and x["gates"]["code"]["state"] == "waiting" and x["status"] != "survived"
+
+
+def test_a_test_cant_be_declared_once_work_has_started_but_can_be_restated(board):
+    c, app, kobby, labx = board
+    from relay.tests.test_hypotheses import give
+    h = c.post(f"/labs/{labx['id']}/hypotheses", headers=H(kobby), json={"text": "Warmup helps"}).json()
+    n = give(app, labx["id"], "claude", "Try it.", hypothesis=h["id"])
+    app.state.tasks.start("claude", n)
+    late = c.post(f"/hypotheses/{h['id']}/test", headers=H(kobby), json={"metric": "acc", "arm": "new", "baseline": "base", "higher": True})
+    assert late.status_code == 400 and "started" in late.text
+    again = _declared(c, kobby, labx, "Warmup helps")                                   # the same idea, with its test said first
+    assert again.status_code == 200
+    old = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert old["status"] == "inconclusive" and again.json()["id"] in old["reason"]
+
+
+def test_numbers_from_before_the_declaration_dont_count(board):
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    from relay.tests.test_hypotheses import give
+    h = _declared(c, kobby, labx, "Dropout helps").json()
+    n = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    with app.state.store.tx() as cx:                    # numbers stamped before the test was said
+        cx.execute("UPDATE hypotheses SET declared_at=? WHERE id=?", (app.state.store and 10**12, h["id"]))
+    with app.state.store.ro() as cx:
+        row = cx.execute("SELECT * FROM labs WHERE id=?", (labx["id"],)).fetchone()
+    import re
+    ev = re.search(r"ev_[0-9a-f]{10}", app.state.cloud.run_code("claude", row, n, P._code([40.0, 40.4, 40.8], [42.0, 42.3, 42.5]))).group()
+    app.state.cloud.close(n)
+    app.state.tasks.finish("claude", n, "Ran it.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["gates"]["code"]["state"] == "waiting"                                   # every number predates the declaration

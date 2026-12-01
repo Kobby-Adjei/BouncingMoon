@@ -57,7 +57,11 @@ STATUS_WORDS = {"verified": "Verified against the source", "abstract": "Checked 
 
 
 class ClaimError(Exception):
-    pass
+    """Claims that didn't hold up. `quotes` counts words not found in (or changed from) their source; `offered` counts the
+    claims that cited a source or a run; `check` marks a check's verdict refused (not a quote)."""
+    def __init__(self, msg: str, quotes: int = 0, offered: int = 0, check: bool = False):
+        super().__init__(msg)
+        self.quotes, self.offered, self.check = quotes, offered, check
 
 
 # ---------------------------------------------------------------- matching a quote, the way PDFs mangle text
@@ -316,7 +320,9 @@ class Provenance:
             out.append({"text": text, "kind": kind, "evidence": ev_id, "quote": quote, "start": s, "end": e,
                         "score": round(score, 3), "status": status})
         if problems:
-            raise ClaimError("Not finished: some claims don't hold up against their evidence.\n" + "\n".join(problems))
+            quotes = sum(1 for x in problems if "the quote isn't in" in x or ": close to " in x)
+            offered = sum(1 for x in raw if isinstance(x, dict) and (x.get("evidence") or str(x.get("kind") or "") in ("source", "run")))
+            raise ClaimError("Not finished: some claims don't hold up against their evidence.\n" + "\n".join(problems), quotes, offered)
         return out
 
     def run_failed(self, c, ref: str) -> Optional[str]:
@@ -353,7 +359,7 @@ class Provenance:
         check: for each source the checked task cites, the same page, paper or file. Records which claims it checked."""
         target = c.execute("SELECT status FROM lab_tasks WHERE id=?", (checked_task,)).fetchone()
         if verdict in ("holds", "partly") and (not target or target["status"] != "done"):
-            raise ClaimError(f"Task {checked_task} isn't finished yet: check it once it is.")
+            raise ClaimError(f"Task {checked_task} isn't finished yet: check it once it is.", check=True)
         claims = c.execute("SELECT * FROM claims WHERE task=? AND kind IN ('source','run')", (checked_task,)).fetchall()
         mine = self.opened_in(c, check_task)
         missing, checked = [], []
@@ -367,7 +373,7 @@ class Provenance:
         if verdict in ("holds", "partly") and missing:
             raise ClaimError("A check stands on what you opened yourself. Open each cited source and run in this task first "
                              "(fetch_url, search_papers, read_file, or experiment_status for a run), then give the verdict. Not opened yet: "
-                             + "; ".join(dict.fromkeys(missing)) + ".")
+                             + "; ".join(dict.fromkeys(missing)) + ".", check=True)
         for cid, eid in checked:
             c.execute("INSERT OR REPLACE INTO claim_checks(claim,task,by,verdict,evidence,created) VALUES (?,?,?,?,?,?)",
                       (cid, check_task, checker, verdict, eid, self.hub.now()))

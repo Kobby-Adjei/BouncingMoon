@@ -121,7 +121,7 @@ TOOLS = [
                 "metric": {"type": "string", "description": "The METRIC name that decides it, e.g. acc"},
                 "arm": {"type": "string", "description": "The arm that should win (the arm= value in METRIC lines)"},
                 "baseline": {"type": "string", "description": "The arm it should beat"},
-                "higher": {"type": "boolean", "description": "true if a higher metric is better (default)"}},
+                "higher": {"type": "boolean", "description": "Required with a test: true if a higher metric is better, false if lower"}},
                 "required": ["text"], "additionalProperties": False}},
     *RESEARCH_TOOLS,
     {"name": "give_task", "description": "Give another member of the lab one piece of work: `to` is a member's name or a role (fact-checker, skeptic). Pass `checks` with a task number to make it a check of that task, or `hypothesis` (hy_…) to make it a test of that hypothesis. Nobody checks their own task.",

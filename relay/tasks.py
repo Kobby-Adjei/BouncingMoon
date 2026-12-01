@@ -295,13 +295,10 @@ class Tasks:
         if len(then) > THEN_MAX:
             raise TaskError(f"Hand on at most {THEN_MAX} tasks at once.")
         result = (result or "").strip()
-        try:
-            return self._finish(me, n, result, media, verdict, stuck, then, claims, finding)
-        except _Refused as x:                         # the finish is undone; what the gate refused is kept (record.py)
-            from . import record
-            with self.hub.store.tx() as c:
-                record.refused(c, x.lab, n, me, x.offered, x.problems, self.hub.now())
-            raise TaskError(x.problems) from None
+        out = self._finish(me, n, result, media, verdict, stuck, then, claims, finding)
+        if isinstance(out, _Refused):                 # nothing of the finish was written; the refusal was, in the same transaction
+            raise TaskError(out.problems)
+        return out
 
     def _finish(self, me, n, result, media, verdict, stuck, then, claims, finding) -> dict:
         with self.hub.store.tx() as c:
@@ -328,9 +325,9 @@ class Tasks:
                     if r["kind"] == "check" and r["checks"]:
                         prov.check_verdict(c, n, r["checks"], me, verdict)
                 except ClaimError as e:
-                    refusal = (lab["id"], str(e), len(claims) if isinstance(claims, list) else 0)
-            if refusal:
-                raise _Refused(*refusal)
+                    from . import record              # checked before anything is written: keep what the gate refused, commit, then say no
+                    record.refused(c, lab["id"], n, me, e, self.hub.now())
+                    return _Refused(lab["id"], str(e), 0)
             now = self.hub.now()
             status = "stuck" if stuck else "done"
             c.execute("UPDATE lab_tasks SET status=?, verdict=?, result=?, summary=?, finished=?, touched=? WHERE id=?",

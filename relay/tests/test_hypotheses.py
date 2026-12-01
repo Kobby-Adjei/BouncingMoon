@@ -111,7 +111,7 @@ def test_the_code_gate_reads_the_runs_own_numbers(board):
         lab_row = cx.execute("SELECT * FROM labs WHERE id=?", (labx["id"],)).fetchone()
     def tested(text, base, short):
         h = c.post(f"/labs/{labx['id']}/hypotheses", headers=H(kobby),     # its test, said before any numbers
-                   json={"text": text, "metric": "acc", "arm": "short", "baseline": "base"}).json()
+                   json={"text": text, "metric": "acc", "arm": "short", "baseline": "base", "higher": True}).json()
         n = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
         code = "\n".join([f"print('METRIC name=acc value={v} seed={i} arm=base')" for i, v in enumerate(base)]
                          + [f"print('METRIC name=acc value={v} seed={i} arm=short')" for i, v in enumerate(short)] + ["print('done')"])

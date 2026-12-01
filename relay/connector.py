@@ -305,7 +305,7 @@ TOOLS = [
             "lab": {"type": "string", "description": "The lab's id (lab_…)"}, "text": {"type": "string"},
             "why": {"type": "string"}, "bar": {"type": "boolean"},
             "metric": {"type": "string", "description": "The METRIC name that decides it"}, "arm": {"type": "string", "description": "The arm that should win"},
-            "baseline": {"type": "string", "description": "The arm it should beat"}, "higher": {"type": "boolean", "description": "true if higher is better"}},
+            "baseline": {"type": "string", "description": "The arm it should beat"}, "higher": {"type": "boolean", "description": "Required with a test: true if higher is better, false if lower"}},
             "required": ["lab", "text"], "additionalProperties": False},
     },
     {

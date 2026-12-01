@@ -21,7 +21,7 @@ from typing import Optional
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS claim_refusals(
   id INTEGER PRIMARY KEY AUTOINCREMENT, lab TEXT NOT NULL, task INTEGER NOT NULL, by TEXT NOT NULL, refused INTEGER NOT NULL,
-  offered INTEGER NOT NULL, problems TEXT NOT NULL, created REAL NOT NULL);
+  offered INTEGER NOT NULL, problems TEXT NOT NULL, created REAL NOT NULL, kind TEXT NOT NULL DEFAULT 'quote');
 CREATE INDEX IF NOT EXISTS claim_refusals_by_lab ON claim_refusals(lab);
 CREATE TABLE IF NOT EXISTS hypothesis_events(
   id INTEGER PRIMARY KEY AUTOINCREMENT, hypothesis TEXT NOT NULL, lab TEXT NOT NULL, was TEXT, now TEXT NOT NULL,
@@ -36,13 +36,21 @@ def setup(store) -> None:
         for stmt in SCHEMA.split(";"):
             if stmt.strip():
                 c.execute(stmt)
+        if "kind" not in {r["name"] for r in c.execute("PRAGMA table_info(claim_refusals)")}:
+            c.execute("ALTER TABLE claim_refusals ADD COLUMN kind TEXT NOT NULL DEFAULT 'quote'")
 
 
-def refused(c, lab: str, task: int, by: str, offered: int, problems: str, now: float) -> None:
-    """A finish the hub turned down because its quotes or runs didn't hold up. Kept: it's the best proof the gate works."""
-    n = len(re.findall(r"^Claim \d+:", problems, re.M)) or 1
-    c.execute("INSERT INTO claim_refusals(lab,task,by,refused,offered,problems,created) VALUES (?,?,?,?,?,?,?)",
-              (lab, task, by, n, max(offered, n), problems[:4000], now))
+def refused(c, lab: str, task: int, by: str, err, now: float) -> None:
+    """A finish the hub turned down. Kept: it's the best proof the gate works. Only quotes the hub couldn't find (or found
+    changed) count as refused quotes; a refused check verdict or a malformed claim is kept under its own kind. The same
+    refusal sent again is kept once."""
+    kind = "check" if getattr(err, "check", False) else ("quote" if getattr(err, "quotes", 0) else "other")
+    problems = str(err)[:4000]
+    last = c.execute("SELECT problems FROM claim_refusals WHERE task=? AND by=? ORDER BY id DESC LIMIT 1", (task, by)).fetchone()
+    if last and last["problems"] == problems:
+        return
+    c.execute("INSERT INTO claim_refusals(lab,task,by,refused,offered,problems,created,kind) VALUES (?,?,?,?,?,?,?,?)",
+              (lab, task, by, getattr(err, "quotes", 0), getattr(err, "offered", 0), problems, now, kind))
 
 
 def event(c, hid: str, lab: str, was: Optional[str], now: str, by: Optional[str], reason: Optional[str], at: float) -> None:
@@ -62,57 +70,77 @@ def _has(c, table: str) -> bool:
 
 
 def lab_record(c, lab: str) -> dict:
-    """The five numbers for one lab, with what each is counted from."""
+    """The five numbers for one lab, with what each is counted from. Call it inside one transaction, so every count is
+    taken from the same moment."""
     out: dict = {"lab": lab}
     # Backed: finished work tasks, and the claims they carry
-    done = [r["id"] for r in c.execute("SELECT id FROM lab_tasks WHERE lab=? AND kind='work' AND status='done'", (lab,))]
+    done = {r["id"] for r in c.execute("SELECT id FROM lab_tasks WHERE lab=? AND kind='work' AND status='done'", (lab,))}
     claims = c.execute("SELECT task, status, kind FROM claims WHERE lab=?", (lab,)).fetchall() if _has(c, "claims") else []
-    in_done = [x for x in claims if x["task"] in set(done)]
+    in_done = [x for x in claims if x["task"] in done]
     backed = sum(1 for x in in_done if x["status"] in ("verified", "abstract", "run"))
-    claimless = len(set(done) - {x["task"] for x in in_done})
+    claimless = len(done - {x["task"] for x in in_done})
     out["backed"] = {"tasks": len(done), "claims": len(in_done), "backed": backed, "claimless": claimless,
                      "share": _share(backed, len(in_done)), "claimless_share": _share(claimless, len(done))}
-    # Caught: refused quotes, checks that didn't hold, hypotheses the gates stopped
-    ref = c.execute("SELECT COALESCE(SUM(refused),0) AS n, COUNT(*) AS times FROM claim_refusals WHERE lab=?", (lab,)).fetchone()
-    sourced = sum(1 for x in claims if x["kind"] in ("source", "run"))
-    checks = c.execute("SELECT verdict FROM lab_tasks WHERE lab=? AND kind='check' AND status='done'", (lab,)).fetchall()
+    # Caught: quotes refused out of quotes offered; explicit check verdicts; hypotheses the gates (not the head) stopped
+    ref = c.execute("SELECT COALESCE(SUM(refused),0) AS n, COALESCE(SUM(offered),0) AS offered, COUNT(*) AS times "
+                    "FROM claim_refusals WHERE lab=? AND kind='quote'", (lab,)).fetchone()
+    accepted = sum(1 for x in in_done if x["kind"] in ("source", "run"))
+    checks = c.execute("SELECT verdict FROM lab_tasks WHERE lab=? AND kind='check' AND status='done' AND verdict IS NOT NULL", (lab,)).fetchall()
     held_not = sum(1 for x in checks if x["verdict"] in ("fails", "partly"))
     hy = c.execute("SELECT id, status, decided_by FROM hypotheses WHERE lab=?", (lab,)).fetchall() if _has(c, "hypotheses") else []
-    settled = [h for h in hy if h["status"] in ("survived", "falsified", "inconclusive") and not h["decided_by"]]
-    stopped = sum(1 for h in settled if h["status"] in ("falsified", "inconclusive"))
-    out["caught"] = {"refused": ref["n"], "refusals": ref["times"], "accepted": sourced,
-                     "refused_share": _share(ref["n"], ref["n"] + sourced),
+    last = {}                                       # each hypothesis's latest move, and who made it
+    for e in c.execute("SELECT hypothesis, now, by FROM hypothesis_events WHERE lab=? ORDER BY id", (lab,)):
+        last[e["hypothesis"]] = e
+    by_gates = [h for h in hy if not h["decided_by"] and h["status"] in ("survived", "falsified", "inconclusive")
+                and h["id"] in last and last[h["id"]]["by"] is None and last[h["id"]]["now"] == h["status"]]
+    stopped = sum(1 for h in by_gates if h["status"] in ("falsified", "inconclusive"))
+    out["caught"] = {"refused": ref["n"], "offered": ref["offered"], "refusals": ref["times"], "accepted": accepted,
+                     "refused_share": _share(ref["n"], ref["n"] + accepted),
                      "checks": len(checks), "not_held": held_not, "not_held_share": _share(held_not, len(checks)),
-                     "settled": len(settled), "stopped": stopped, "stopped_share": _share(stopped, len(settled)),
+                     "unverdicted": c.execute("SELECT COUNT(*) FROM lab_tasks WHERE lab=? AND kind='check' AND status='done' AND verdict IS NULL",
+                                              (lab,)).fetchone()[0],
+                     "settled": len(by_gates), "stopped": stopped, "stopped_share": _share(stopped, len(by_gates)),
                      "head_decided": sum(1 for h in hy if h["decided_by"])}
-    # Reproduced: survivors resting on runs, and whether every cited run was run again with the same result
-    survivors = [h["id"] for h in hy if h["status"] == "survived"]
+    # Reproduced: survivors the gates passed on a declared test, judged on the exact runs whose numbers decided it
     on_runs, reproduced = 0, 0
-    for hid in survivors:
-        refs = [r["ref"] for r in c.execute(
-            "SELECT DISTINCT e.ref FROM claims cl JOIN evidence e ON e.id=cl.evidence JOIN lab_tasks t ON t.id=cl.task "
-            "WHERE t.hypothesis=? AND cl.kind='run'", (hid,))] if _has(c, "evidence") else []
-        if not refs:
+    for h in hy:
+        if h["status"] != "survived" or h["decided_by"]:
+            continue
+        g = json.loads((c.execute("SELECT gates FROM hypotheses WHERE id=?", (h["id"],)).fetchone() or {"gates": "{}"})["gates"] or "{}")
+        runs = ((g.get("code") or {}).get("test") or {}).get("runs") or []
+        if not runs:
             continue
         on_runs += 1
-        if all(_reproduced(c, ref) for ref in refs):
+        if all(_reproduced(c, ref) for ref in runs):
             reproduced += 1
-    out["reproduced"] = {"survivors": len(survivors), "on_runs": on_runs, "reproduced": reproduced, "share": _share(reproduced, on_runs)}
-    # Overturned: once survived, later not
-    ever = {r["hypothesis"] for r in c.execute("SELECT hypothesis FROM hypothesis_events WHERE lab=? AND now='survived'", (lab,))}
-    left = {r["hypothesis"] for r in c.execute("SELECT hypothesis FROM hypothesis_events WHERE lab=? AND was='survived'", (lab,))}
-    out["overturned"] = {"ever_survived": len(ever), "overturned": len(ever & left), "share": _share(len(ever & left), len(ever))}
-    # Cost per verdict: finished overnight runs
+    out["reproduced"] = {"on_runs": on_runs, "reproduced": reproduced, "share": _share(reproduced, on_runs)}
+    # Overturned: the gates passed it, and later the gates took it back. The head's calls and reopened work aren't reversals.
+    ever, left = set(), set()
+    for e in c.execute("SELECT hypothesis, was, now, by FROM hypothesis_events WHERE lab=? ORDER BY id", (lab,)):
+        if e["by"] is None and e["now"] == "survived":
+            ever.add(e["hypothesis"])
+        elif e["by"] is None and e["was"] == "survived" and e["now"] in ("falsified", "inconclusive") and e["hypothesis"] in ever:
+            left.add(e["hypothesis"])
+    out["overturned"] = {"ever_survived": len(ever), "overturned": len(left), "share": _share(len(left), len(ever))}
+    # Cost per verdict: every finished overnight run, tested or not; the head's own calls don't count as verdicts
     nights = []
     if _has(c, "campaigns"):
-        for k in c.execute("SELECT id, report FROM campaigns WHERE lab=? AND report IS NOT NULL ORDER BY started DESC", (lab,)):
-            rep = json.loads(k["report"])
-            counts = rep.get("counts") or {}
-            verdicts = (counts.get("survived") or 0) + (counts.get("falsified") or 0)
-            tested = rep.get("tested") or 0
-            nights.append({"id": k["id"], "tested": tested, "verdicts": verdicts, "spent": rep.get("spent") or 0,
-                           "per_verdict": round((rep.get("spent") or 0) / verdicts, 2) if verdicts else None,
-                           "inconclusive": counts.get("inconclusive") or 0})
+        for k in c.execute("SELECT id, report, status FROM campaigns WHERE lab=? AND status!='running' ORDER BY started DESC", (lab,)):
+            rep = json.loads(k["report"]) if k["report"] else None
+            if rep is None:
+                nights.append({"id": k["id"], "tested": None, "verdicts": 0, "spent": None, "per_verdict": None, "inconclusive": 0, "no_report": True})
+                continue
+            snap = rep.get("hypotheses") or []
+            if snap:
+                verdicts = sum(1 for x in snap if x.get("status") in ("survived", "falsified") and not x.get("decided_by"))
+                inconclusive = sum(1 for x in snap if x.get("status") == "inconclusive")
+            else:
+                counts = rep.get("counts") or {}
+                verdicts = (counts.get("survived") or 0) + (counts.get("falsified") or 0)
+                inconclusive = counts.get("inconclusive") or 0
+            spent = rep.get("spent") or 0
+            nights.append({"id": k["id"], "tested": rep.get("tested") or 0, "verdicts": verdicts, "spent": spent,
+                           "per_verdict": round(spent / verdicts, 2) if verdicts else None, "inconclusive": inconclusive})
     out["nights"] = nights
     out["sentences"] = sentences(out)
     return out
@@ -140,25 +168,24 @@ def sentences(r: dict) -> dict:
         s["backed"] = (f"{b['backed']} of {b['claims']} claims in finished work are backed by a quote the hub found or a run's output"
                        + (f"; {b['claimless']} of {b['tasks']} finished tasks carry no claims at all." if b["claimless"] else "."))
     k = r["caught"]
-    if k["refused"] or k["accepted"] >= FEW:
+    if k["refused"] + k["accepted"] >= FEW:
         s["refused"] = f"The hub refused {k['refused']} quote{'s' if k['refused'] != 1 else ''} it couldn't find in the source, and accepted {k['accepted']}."
     if k["checks"] >= FEW:
-        s["checks"] = f"{k['not_held']} of {k['checks']} checks found something that didn't hold."
+        s["checks"] = f"{k['not_held']} of {k['checks']} checks with a verdict found something that didn't hold."
     if k["settled"] >= FEW:
         s["stopped"] = f"The gates stopped {k['stopped']} of {k['settled']} hypotheses they settled."
     p = r["reproduced"]
-    if p["on_runs"]:
+    if p["on_runs"] >= FEW:
         s["reproduced"] = f"{p['reproduced']} of {p['on_runs']} survivors resting on runs were run again with the same result."
     o = r["overturned"]
-    if o["ever_survived"]:
+    if o["ever_survived"] >= FEW:
         s["overturned"] = f"{o['overturned']} of {o['ever_survived']} hypotheses that survived were later overturned."
-    done = [n for n in r["nights"] if n["tested"]]
-    if done:
-        last = done[:3]
-        tested = sum(n["tested"] for n in last); verdicts = sum(n["verdicts"] for n in last)
-        spent = sum(n["spent"] for n in last); inc = sum(n["inconclusive"] for n in last)
-        s["nights"] = (f"Last {len(last)} night{'s' if len(last) != 1 else ''}: {tested} tested, {verdicts} settled, {inc} inconclusive"
-                       + (f", ${spent / verdicts:.2f} per settled hypothesis." if verdicts else f", ${spent:.2f} spent with nothing settled."))
+    nights = [n for n in r["nights"] if not n.get("no_report")][:3]
+    if nights:
+        tested = sum(n["tested"] for n in nights); verdicts = sum(n["verdicts"] for n in nights)
+        spent = sum(n["spent"] for n in nights); inc = sum(n["inconclusive"] for n in nights)
+        s["nights"] = (f"Last {len(nights)} night{'s' if len(nights) != 1 else ''}: {tested} tested, {verdicts} settled by the gates, "
+                       f"{inc} inconclusive, ${spent:.2f} of AI spend" + (f" (${spent / verdicts:.2f} per settled hypothesis)." if verdicts else "."))
     return s
 
 
@@ -168,17 +195,20 @@ def mount(app, hub) -> None:
 
     @app.get("/labs/{lab_id}/record")
     def record(lab_id: str, me: dict = Depends(auth)):
-        with hub.store.ro() as c:
+        with hub.store.tx() as c:                    # one consistent moment for every count
             try:
-                hub.labs.find(c, me["handle"], lab_id)
+                lab = hub.labs.find(c, me["handle"], lab_id)
             except Exception as e:
                 raise HTTPException(404, str(e)) from None
-            return lab_record(c, lab_id)
+            if me["handle"] != lab["head"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?",
+                                                             (lab["id"], me["handle"])).fetchone():
+                raise HTTPException(404, "Only the lab's current members see its record.")
+            return lab_record(c, lab["id"])
 
     @app.get("/record")
     def all_labs(me: dict = Depends(auth)):
-        """Every lab's record, for the hub's owner: is the product doing what it claims, across the hub."""
+        """Every lab's record, for the hub's owner (or its admin key): is the product doing what it claims, across the hub."""
         if not me.get("owner") and me.get("role") != "admin":
             raise HTTPException(403, "Only the hub's owner sees every lab's record.")
-        with hub.store.ro() as c:
-            return [lab_record(c, r["id"]) for r in c.execute("SELECT id FROM labs ORDER BY created DESC")]
+        with hub.store.tx() as c:
+            return [lab_record(c, r["id"]) for r in c.execute("SELECT id FROM labs ORDER BY created DESC").fetchall()]

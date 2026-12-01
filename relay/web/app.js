@@ -5260,7 +5260,7 @@ async function nightScreen(labId, cid) {
   catch (x) { return screen("night", tk, head("Can't open this night", labTrouble(x))); }
   const live = k.status === "running";
   // one mark per hypothesis the night touched, in the order it took them: the shape of the night at a glance
-  const MARK = { survived: "s-ok", falsified: "s-bad", inconclusive: "s-mute", testing: "s-live", untested: "s-mute" };
+  const MARK = { survived: "s-ok", falsified: "s-bad", inconclusive: "s-unc", testing: "s-live", untested: "s-mute" };
   const tally = h("div", { class: "nightmarks" },
     h("div", { class: "marks", role: "img", "aria-label": `${k.tested} tested: ${k.counts.survived} survived, ${k.counts.falsified} falsified, ${k.counts.inconclusive} inconclusive` },
       ...k.hypotheses.map((x) => h("span", { class: "mk1 " + (MARK[x.status] || "s-mute"), title: `${HY_STAMP[x.status][1]}: ${x.text}` }))),
@@ -5307,12 +5307,14 @@ function seedStrip(rows, t) {
   const pts = rows.filter((r) => arms.includes(r.arm));
   if (!pts.length) return null;
   const vals = pts.map((r) => r.value), lo = Math.min(...vals), hi = Math.max(...vals), span = hi - lo || 1;
-  const lane = (arm) => h("div", { class: "lane" }, ...pts.filter((r) => r.arm === arm).map((r) =>
-    h("span", { class: "seed" + (arm === t.arm ? " mine" : ""), style: `left:${((r.value - lo) / span * 100).toFixed(2)}%`, title: `${arm}, seed ${r.seed}: ${r.value}` })));
-  return h("section", { class: "facts seedstrip" }, h("h2", { class: "label", text: `${t.metric}, each seed` }),
-    h("div", { class: "strip", role: "img", "aria-label": `${t.arm} against ${t.baseline}, each seed's ${t.metric}` },
-      h("span", { class: "arm", text: t.arm }), lane(t.arm), h("span", { class: "arm", text: t.baseline }), lane(t.baseline)),
-    h("p", { class: "hint", text: `${lo.toFixed(3)} to ${hi.toFixed(3)} · filled: ${t.arm} · open: ${t.baseline} · read from the runs' own METRIC lines` }));
+  const mine = (arm) => pts.filter((r) => r.arm === arm);
+  const lane = (arm) => mine(arm).length ? h("div", { class: "lane", "aria-hidden": "true" }, ...mine(arm).map((r) =>
+    h("span", { class: "seed" + (arm === t.arm ? " mine" : ""), style: `left:${((r.value - lo) / span * 100).toFixed(2)}%`, title: `${arm}, seed ${r.seed}: ${r.value}` })))
+    : h("p", { class: "s lane-empty", text: "No seeds yet" });
+  const said = (arm) => mine(arm).length ? `${arm}: ${mine(arm).map((r) => r.value).join(", ")}` : `${arm}: none yet`;
+  return h("section", { class: "facts seedstrip" }, h("h2", { class: "label", text: `${t.metric}, each seed the gate counted` }),
+    h("div", { class: "strip" }, h("span", { class: "arm", text: t.arm }), lane(t.arm), h("span", { class: "arm", text: t.baseline }), lane(t.baseline)),
+    h("p", { class: "hint", text: `${said(t.arm)} · ${said(t.baseline)}. Filled: ${t.arm}, open: ${t.baseline}. Read from the runs' own METRIC lines.` }));
 }
 
 // The lab's hypotheses: what survived its gates, what's being tested, and every dead end with why.
@@ -5368,7 +5370,8 @@ async function hypothesisScreen(labId, hid) {
     if (!v.metric) return toast("Say the metric and both arms.");
     try { await api("POST", `/hypotheses/${hid}/test`, v); toast("Test declared"); hypothesisScreen(labId, hid); } catch (er) { toast(er.message); }
   } }, h("p", { class: "flabel", text: "Its test, before any results" }), tf.node, h("button", { class: "btn small ghost press", type: "submit" }, "Declare it")) : null;
-  const strip = x.test && x.metrics && x.metrics[x.test.metric] ? seedStrip(x.metrics[x.test.metric].rows, x.test) : null;
+  const used = x.gates && x.gates.code && x.gates.code.test ? x.gates.code.test.rows : null;   // exactly the numbers the gate judged
+  const strip = x.test && used ? seedStrip(used, x.test) : null;
   const metrics = Object.entries(x.metrics || {}).filter(([name, m]) => m.test && !(x.test && name === x.test.metric)).map(([name, m]) => h("section", { class: "facts" },
     h("h2", { class: "label", text: `${name}: ${m.test.beats_noise ? "beats the seed spread" : m.test.seeds_ok ? "within the seed spread" : "needs more seeds"}` }),
     h("div", { class: "group info" }, ...Object.entries(m.test.arms).map(([arm, a]) => h("div", { class: "cell" }, h("div", { class: "grow t plain", text: arm }),
