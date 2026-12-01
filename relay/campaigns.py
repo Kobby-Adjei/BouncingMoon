@@ -401,7 +401,7 @@ class Campaigns:
             h = c.execute("SELECT text FROM hypotheses WHERE id=?", (hid,)).fetchone()
             who = min(testers, key=lambda w: self.load(c, w[0]))[0]
             brief = (f"Overnight run, round {k['round']}. Test this as directly as you can tonight. "
-                     + ("Prefer code on the lab's data: print METRIC lines (name, value, seed, arm), at least 3 seeds per arm, and keep each "
+                     + ("Prefer code on the lab's data: print METRIC lines (name, value, seed, arm), at least 5 seeds per arm (3 is the minimum; with 3 a real effect often can't be told from chance), and keep each "
                         f"run under {k['run_min']} minutes with no internet so it's approved without waking anyone. " if code else "")
                      + "Or settle it with sources: quote the papers you open. Finish with the finding and claims that back it.")
             from .tasks import TaskError
@@ -413,10 +413,17 @@ class Campaigns:
             c.execute("INSERT OR IGNORE INTO campaign_hyps(campaign,hypothesis,round) VALUES (?,?,?)", (k["id"], hid, k["round"]))
 
     def _rivals(self, c, k) -> None:
-        """A test that supported its hypothesis gets a check by another company's agent: given by the hub, every time."""
+        """Finished work with backed claims gets a check by another company's agent: given by the hub, every time. Work that
+        supported its hypothesis needs it to survive; a declared test that went the other way needs it to be called
+        falsified (Hypotheses.confirmed_loss), whatever the work said it found."""
         from .providers import known_company
+        def losing(hid):
+            g = c.execute("SELECT gates, status FROM hypotheses WHERE id=?", (hid,)).fetchone()
+            return bool(g) and g["status"] != "falsified" and ((json.loads(g["gates"] or "{}").get("code") or {}).get("why")) == "wrong_way"
         for t in c.execute("SELECT t.* FROM lab_tasks t JOIN campaign_hyps ch ON ch.hypothesis=t.hypothesis WHERE ch.campaign=?"
-                           " AND t.kind='work' AND t.status='done' AND t.finding='supports'", (k["id"],)).fetchall():
+                           " AND t.kind='work' AND t.status='done'", (k["id"],)).fetchall():
+            if t["finding"] != "supports" and not losing(t["hypothesis"]):
+                continue
             if not c.execute("SELECT 1 FROM claims WHERE task=? AND kind IN ('source','run')", (t["id"],)).fetchone():
                 continue                            # nothing backs it: the evidence gate already says so, no check needed
             mine = known_company(c, t["owner"])

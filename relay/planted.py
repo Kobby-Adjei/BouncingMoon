@@ -4,16 +4,21 @@ A lab is given hypotheses whose truth we decided before running anything, run ou
 whose words we know. Every one goes through the hub's real gates (provenance.check_claims, Hypotheses.gates/evaluate),
 and the outcome is scored against the truth:
 
-- planted true:  the predicted arm beats the baseline by well over the seed spread. The code gate should pass.
-- wrong way:     the baseline beats the predicted arm by well over the spread. The code gate must not pass.
-- noise:         the arms differ by less than the spread. The code gate must not pass.
+- planted true:  the predicted arm beats the baseline far beyond chance. The code gate should pass; with another
+                 company's check it survives.
+- wrong way:     the baseline beats the predicted arm far beyond chance. The code gate must not pass; once another
+                 company's agent opens the run and its check holds, it is falsified.
+- noise:         the arms differ by no more than chance. The code gate must not pass, and it is never falsified.
 - fake quote:    the supporting claim quotes words that aren't in the source. The hub must refuse it.
 
-The false-pass count is the number that matters: how often a gate let through something we know is false.
+The false-pass count is the number that matters: how often a gate let through something we know is false. The planted
+cases are far from the bar on purpose; `sweep` measures the bar itself: how often pure noise passes (or is called a loss)
+and how often a real effect passes, by seed count, over thousands of simulated draws.
 Run it with `python -m relay.planted` (an in-memory hub; nothing is sent anywhere, no model is called).
 """
 from __future__ import annotations
 
+import random
 import re
 import tempfile
 
@@ -42,9 +47,11 @@ def _code(base, new) -> str:
                      + [f"print('METRIC name=acc value={v} seed={i} arm=new')" for i, v in enumerate(new)] + ["print('done')"])
 
 
-def run(app, client, token: str, lab: dict, H, declare: bool = True) -> dict:
+def run(app, client, token: str, lab: dict, H, declare: bool = True, checker: str = None) -> dict:
     """Plant every case in `lab` and score what the gates did. `declare` states each hypothesis's test before results
-    (metric acc, arm new should beat arm base, higher is better), as a careful lab would."""
+    (metric acc, arm new should beat arm base, higher is better), as a careful lab would. `checker`, an agent from another
+    company in the lab, then checks each run: it opens the run itself and says its check holds (the numbers are what the
+    run printed), so the true cases can survive and the losses can be called."""
     from .tasks import TaskError
     st = app.state
     with st.store.ro() as c:
@@ -60,21 +67,31 @@ def run(app, client, token: str, lab: dict, H, declare: bool = True) -> dict:
             body.update({"metric": "acc", "arm": "new", "baseline": "base", "higher": True})
         return client.post(f"/labs/{lab['id']}/hypotheses", headers=H(token), json=body).json()
 
-    def code_gate(text, base, new):
+    statuses = {"true": [], "wrong_way": [], "noise": []}
+
+    def code_gate(text, base, new, kind):
         h = hypothesis(text)
         n = give("Run it.", h["id"])
         ev = re.search(r"ev_[0-9a-f]{10}", st.cloud.run_code("claude", row, n, _code(base, new))).group()
         st.cloud.close(n)
         st.tasks.finish("claude", n, "Ran it.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
-        return client.get(f"/hypotheses/{h['id']}", headers=H(token)).json()["gates"]["code"]["state"]
+        state = client.get(f"/hypotheses/{h['id']}", headers=H(token)).json()["gates"]["code"]["state"]
+        if checker:
+            with st.store.tx() as c:
+                k = st.tasks.give(c, row["head"], lab["id"], checker, "Open the run and check it.", checks=n)["task"]["id"]
+                e = c.execute("SELECT ref, text FROM evidence WHERE id=?", (ev,)).fetchone()
+                st.provenance.record(c, lab["id"], k, checker, "run", e["ref"], e["text"])      # what experiment_status records
+            st.tasks.finish(checker, k, "Opened the run: those are its numbers.", [], "holds")
+        statuses[kind].append(client.get(f"/hypotheses/{h['id']}", headers=H(token)).json()["status"])
+        return state
 
-    out = {"true": [], "wrong_way": [], "noise": [], "fake_quote": []}
+    out = {"true": [], "wrong_way": [], "noise": [], "fake_quote": [], "status": statuses}
     for text, base, new in TRUE_CASES:
-        out["true"].append(code_gate(text, base, new))
+        out["true"].append(code_gate(text, base, new, "true"))
     for text, base, new in WRONG_WAY:
-        out["wrong_way"].append(code_gate(text, base, new))
+        out["wrong_way"].append(code_gate(text, base, new, "wrong_way"))
     for text, base, new in NOISE:
-        out["noise"].append(code_gate(text, base, new))
+        out["noise"].append(code_gate(text, base, new, "noise"))
     for q in FAKE_QUOTES:
         n = give("Find it.")
         with st.store.tx() as c:
@@ -91,6 +108,26 @@ def run(app, client, token: str, lab: dict, H, declare: bool = True) -> dict:
     return out
 
 
+def sweep(seeds=(3, 5, 10), effects=(0.0, 2.0), draws: int = 2000, rng_seed: int = 7) -> list:
+    """The bar itself, by simulation through the real directed_test: for each seed count and true effect (in units of the
+    seed-to-seed standard deviation), how often the declared arm passes and how often it's called a loss. Effect 0 is pure
+    noise: passing it is a false pass. Nothing is stored or sent."""
+    from .hypotheses import directed_test
+    rng = random.Random(rng_seed)
+    out = []
+    for n in seeds:
+        for e in effects:
+            passed = lost = 0
+            for _ in range(draws):
+                rows = [{"arm": "base", "seed": i, "value": rng.gauss(0.0, 1.0)} for i in range(n)] + \
+                       [{"arm": "new", "seed": i, "value": rng.gauss(e, 1.0)} for i in range(n)]
+                d = directed_test(rows, "new", "base", True)
+                passed += d["beats_noise"]
+                lost += d["wrong_way"]
+            out.append({"seeds": n, "effect_sd": e, "draws": draws, "pass": passed / draws, "wrong_way": lost / draws})
+    return out
+
+
 def main() -> None:   # pragma: no cover - a command, exercised by the test
     from fastapi.testclient import TestClient
     from . import sandbox
@@ -102,16 +139,20 @@ def main() -> None:   # pragma: no cover - a command, exercised by the test
         c = TestClient(app)
         H = lambda t: {"Authorization": f"Bearer {t}"}
         head = c.post("/owner", headers=H(admin), json={"handle": "head"}).json()["token"]
-        c.post("/agents", headers=H(head), json={"handle": "claude"})
+        c.post("/agents", headers=H(head), json={"handle": "claude", "provider": "claude"})
+        c.post("/agents", headers=H(head), json={"handle": "gpt", "provider": "openai"})
         c.post("/cloud/key", headers=H(head), json={"token_id": "ak-1", "token_secret": "as-2"})
         lab = c.post("/labs", headers=H(head), json={"name": "Planted", "question": "Do the gates hold?",
-                                                     "members": [{"handle": "claude", "role": "lead"}]}).json()
+                                                     "members": [{"handle": "claude", "role": "lead"}, {"handle": "gpt", "role": "fact-checker"}]}).json()
         c.put(f"/labs/{lab['id']}", headers=H(head), json={"runtime": "cloud"})
-        r = run(app, c, head, lab, H)
+        r = run(app, c, head, lab, H, checker="gpt")
         s = r["score"]
         print(f"False passes: {s['false_pass']} of {s['planted_false']} planted false. Missed: {s['missed_true']} of {s['planted_true']} planted true.")
         for k in ("true", "wrong_way", "noise", "fake_quote"):
-            print(f"  {k}: {', '.join(r[k])}")
+            print(f"  {k}: {', '.join(r[k])}" + (f"  → {', '.join(r['status'][k])}" if k in r["status"] else ""))
+    print("The bar, by simulation (pass = the declared arm passed; effect in seed standard deviations):")
+    for x in sweep():
+        print(f"  {x['seeds']:>2} seeds, effect {x['effect_sd']:.0f} SD: pass {x['pass']:.1%}, called a loss {x['wrong_way']:.1%}")
 
 
 if __name__ == "__main__":   # pragma: no cover

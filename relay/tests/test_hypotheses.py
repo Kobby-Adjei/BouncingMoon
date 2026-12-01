@@ -53,7 +53,7 @@ def test_metrics_are_read_from_output_and_tested_against_the_seed_spread():
     ms = HY.parse_metrics(out)
     assert len(ms) == 6 and ms[0] == {"name": "acc", "value": 40.0, "seed": "0", "arm": "base"}
     t = HY.seed_test(ms)
-    assert t["best"] == "short" and round(t["effect"], 2) == 1.87 and round(t["spread"], 2) == 0.8 and t["beats_noise"]
+    assert t["best"] == "short" and round(t["effect"], 2) == 1.87 and round(t["spread"], 2) == 0.8 and t["beats_noise"] and t["p"] < 0.01
     close = HY.seed_test([{"arm": a, "value": v, "seed": i % 3} for i, (a, v) in enumerate([("a", 40), ("a", 41.5), ("a", 40.2), ("b", 40.6), ("b", 41), ("b", 40.1)])])
     assert not close["beats_noise"]
     few = HY.seed_test([{"arm": "a", "value": 1, "seed": 1}, {"arm": "b", "value": 9, "seed": 1}])
@@ -121,10 +121,10 @@ def test_the_code_gate_reads_the_runs_own_numbers(board):
         app.state.tasks.finish("claude", n, "Ran it.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
         return c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
     clear = tested("Short-first beats baseline clearly", [40.0, 40.4, 40.8], [42.0, 42.3, 42.5])
-    assert clear["gates"]["code"]["state"] == "pass" and "more than the seed spread" in clear["gates"]["code"]["says"]
+    assert clear["gates"]["code"]["state"] == "pass" and "p = 0.0022 (one-sided Welch t, 3 and 3 seeds)" in clear["gates"]["code"]["says"]
     assert clear["status"] == "testing"                                            # still waiting for a rival's check
     noisy = tested("Short-first beats baseline a little", [40.0, 41.5, 40.2], [40.6, 41.0, 40.1])
-    assert noisy["gates"]["code"]["state"] == "fail" and noisy["status"] == "inconclusive" and "within the seed spread" in noisy["reason"]
+    assert noisy["gates"]["code"]["state"] == "fail" and noisy["status"] == "inconclusive" and "could be chance" in noisy["reason"] and noisy["gates"]["code"]["why"] == "noise"
     m = c.get(f"/hypotheses/{clear['id']}", headers=H(kobby)).json()["metrics"]["acc"]
     assert len(m["rows"]) == 6 and m["test"]["best"] == "short"
 

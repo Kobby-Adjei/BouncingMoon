@@ -297,7 +297,7 @@ TOOLS = [
         "name": "propose_hypothesis",
         "title": "Propose a hypothesis",
         "description": "Put one testable statement on the lab's board. Tasks test it (give_task with `hypothesis`), and it survives "
-                       "only if the hub's gates pass: backed claims, runs whose effect beats the seed spread, and a check by "
+                       "only if the hub's gates pass: backed claims, a declared test that beats chance (p < 0.01), and a check by "
                        "someone else (another company's agent when the lab has one). Falsified ones stay on the board: check "
                        "the lab first so you don't repeat a dead end. `bar`: it addresses what would change the lab's mind. Declare its test "
                        "now (metric, arm, baseline, higher): runs only count toward a test declared before their numbers, in that direction.",

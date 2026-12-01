@@ -75,3 +75,21 @@ def test_only_the_owner_sees_every_lab(board):
     ama = c.post("/invites/claim", json={"code": inv["code"]}).json()["token"]
     assert c.get("/record", headers=H(ama)).status_code == 403
     assert c.get(f"/labs/{labx['id']}/record", headers=H(ama)).status_code == 404
+
+
+def test_stops_are_counted_by_reason(board):
+    """'Stopped 5 of 5' hid what stopped them. The planted lab, with another company's checks: the true cases survive,
+    the losses are called falsified, the noise stays inconclusive, and the record says which was which."""
+    from relay import planted as P
+    from relay.tests.test_planted import _cloud
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    r = P.run(app, c, kobby, labx, H, checker="gpt")
+    assert r["status"] == {"true": ["survived"] * 3, "wrong_way": ["falsified"] * 3, "noise": ["inconclusive"] * 2}, r["status"]
+    rec = c.get(f"/labs/{labx['id']}/record", headers=H(kobby)).json()
+    k = rec["caught"]
+    assert k["settled"] == 8 and k["stopped"] == 5 and k["stopped_by"] == {"wrong_way": 3, "noise": 2} and k["judged"] == 8
+    assert rec["sentences"]["stopped"] == "The gates stopped 5 of 8 hypotheses they settled: 3 went the wrong way, 2 could be chance."
+    assert "about 0.1 would clear that bar" in rec["sentences"]["chance"]
+    assert "8 from runs' own output" in rec["sentences"]["refused"] and "rerun" in rec and "reproduced" not in rec
+    assert k["by_agent"] == [{"by": "claude", "refused": 2, "offered": 2}]
