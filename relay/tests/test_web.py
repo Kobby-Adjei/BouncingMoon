@@ -144,9 +144,49 @@ def test_the_first_five_minutes_are_wired_up():
 def test_a_desktop_is_one_sidebar_with_everything_one_click_away():
     js = open(os.path.join(WEB, "app.js")).read()
     html = open(os.path.join(WEB, "app.html")).read()
-    assert 'railItem("labs", "Labs"), railItem("activity", "Activity", waiting), railItem("agents", "Agents"), person ? railItem("me/keys", "Keys")' in js
+    assert 'railItem("labs", "Labs"), railItem("activity", "Activity", waiting), railItem("agents", "Agents"),' in js   # Keys lives in Me
+    assert 'h("span", { class: "lbl", text: "New" })' in js and 'label: "New lab"' in js and 'label: "Invite a person"' in js   # one New, everything named
     assert 'class: "railme press"' in js and "liveOn(shell, count, 60000)" in js       # you at the bottom; the count stays fresh (live)
     assert "body:has(.shell) #bar { display: none; }" in html                          # no top bar above the app
+    # each New item goes straight where it says: the lab form, the add guide, the invite form
+    assert '{ icon: "flask", label: "New lab", run: () => nav("labs/new") }' in js
+    assert 'label: isOwner() ? "Add an agent" : "Connect an app", run: () => nav("add")' in js
+    assert '{ icon: "people", label: "Invite a person", run: () => nav("add/person") }' in js
+    assert "labs: ICONS.flask" in js and "body:has(.shell) .noshell { display: none; }" in html   # Labs' own New lab only where there's no sidebar
+    assert 'door(rowIcon("key"), "Keys", "me/keys", h("span", { class: "doorhint", text: "The AI keys your agents use" }))' in js   # Keys lives under Me
+
+
+def test_layers_take_the_keyboard_one_at_a_time():
+    """Menus, lists of choices and sheets stack: only the top one gets Escape, a floating list mounts inside the open
+    sheet (everything behind a sheet is inert), and a tall sheet scrolls inside the screen with its title in view."""
+    js = open(os.path.join(WEB, "app.js")).read()
+    html = open(os.path.join(WEB, "app.html")).read()
+    assert 'document.addEventListener("keydown", (e) => { const top = LAYERS[LAYERS.length - 1]; if (top) top(e); }, true);' in js
+    assert 'document.addEventListener("keydown", keys, true)' not in js                 # no layer listens for itself
+    assert js.count("= layer(keys);") == 3                                               # the menu, the choices, the sheet
+    assert js.count("floatHost().append(") == 2
+    assert "max-height: calc(100svh - 12px); overflow-y: auto;" in html and "max-height: calc(100svh - 48px)" in html
+    assert "@media (max-width: 600px) { .labtop .labname { flex-basis: 100%; }" in html   # a phone gives the lab name its own row
+
+
+def test_lab_settings_say_who_can_change_what():
+    js = open(os.path.join(WEB, "app.js")).read()
+    a = js.index("function labSettings(")
+    src = js[a:js.index("function shareSheet(", a)]
+    assert 'h("span", { class: "rohint", text: "Only the head" })' in src            # read-only rows say so in words
+    assert 'role: "switch"' in src and '"Web search"' in src                           # an on/off setting is a switch
+    assert '"Cloud runs"' in src and "m.rule" in src                                     # the cloud's run rule shows its value
+    assert 'row("share", "Sharing", lab.shared ? "A read-only link is on" : "Off", head_ ?' in src   # only the head opens Sharing
+
+
+def test_the_now_tab_and_run_this_step():
+    js = open(os.path.join(WEB, "app.js")).read()
+    # the newest five across the lab plus anything in progress; open lists stay open through a live refresh
+    assert "const newest = tasks.slice(-TASKS_SHOWN);" in js and "function taskList(lab, work, ui = {})" in js
+    assert "taskList(lab, work, ui)" in js and "protocol(lab, move, ui)" in js and "keepFocus(body, () => body.replaceChildren(" in js
+    # Run this step shows for a lab with a listening helper too, and every way in goes through the same preview
+    assert "lab.members.some((m) => m.runs || m.listening)" in js
+    assert js.count('api("POST", `/labs/${lab.id}/run-step`') == 1 and "() => runStepFlow(lab)" in js
 
 
 def test_one_vocabulary_and_plain_words():

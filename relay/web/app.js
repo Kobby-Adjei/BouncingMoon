@@ -47,6 +47,7 @@ function mark(cls = "mark") {      // the BouncingMoon mark: the side we've seen
 const stroke = { fill: "none", stroke: "currentColor", "stroke-width": "1.9", "stroke-linecap": "round", "stroke-linejoin": "round" };
 const ICONS = {
   plus: "M12 5v14M5 12h14",
+  flask: "M9.5 3.5h5M10.5 3.5v5.2L5.3 17.6A2 2 0 0 0 7 20.5h10a2 2 0 0 0 1.7-2.9L13.5 8.7V3.5M7.6 14.5h8.8",
   moon: "M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z",
   share: "M12 3.5v11M8 7l4-3.5L16 7M7 11H6a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2h-1",
   chat: "M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 3.5V17H6.5A2.5 2.5 0 0 1 4 14.5z",
@@ -64,6 +65,11 @@ const ICONS = {
   people: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20a6 6 0 0 1 12 0M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14.5a6 6 0 0 1 3 5.5",
   key: "M14.5 9.5a4.5 4.5 0 1 0-3.2 4.3L13 15.5h2.5V18H18v2.5h2.5V18L14.2 11.7a4.5 4.5 0 0 0 .3-2.2z",
   lock: "M6.5 10.5h11v9h-11zM8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5",
+  steps: "M9 6.5h11M9 12h11M9 17.5h11M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01",
+  gear: "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM19.4 13.5l1.6 1.2-1.8 3.1-1.9-.6a7.6 7.6 0 0 1-2 1.2l-.4 2h-3.6l-.4-2a7.6 7.6 0 0 1-2-1.2l-1.9.6-1.8-3.1 1.6-1.2a7.4 7.4 0 0 1 0-2.3L3 10l1.8-3.1 1.9.6a7.6 7.6 0 0 1 2-1.2l.4-2h3.6l.4 2a7.6 7.6 0 0 1 2 1.2l1.9-.6L21 10l-1.6 1.2a7.4 7.4 0 0 1 0 2.3z",
+  cpu: "M7 7h10v10H7zM10 3.5v3.5M14 3.5v3.5M10 17v3.5M14 17v3.5M3.5 10H7M3.5 14H7M17 10h3.5M17 14h3.5",
+  coin: "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM14.5 9.2c-.5-.9-1.4-1.4-2.5-1.4-1.5 0-2.5.8-2.5 2s1 1.7 2.5 2.1 2.6.9 2.6 2.2-1.1 2.1-2.6 2.1c-1.2 0-2.2-.6-2.6-1.6M12 6v1.8M12 16.2V18",
+  globe: "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM3.5 12h17M12 3.5c2.4 2.3 3.6 5.2 3.6 8.5s-1.2 6.2-3.6 8.5c-2.4-2.3-3.6-5.2-3.6-8.5s1.2-6.2 3.6-8.5z",
 };
 // BouncingMoon's mark, large: the seen half in ink, the unseen half only its dotted edge (as on the landing page)
 const moonMark = () => svg("0 0 64 64", [{ d: "M30 10a22 22 0 0 0 0 44z", fill: "currentColor" },
@@ -359,6 +365,14 @@ function copyBlock(text, label = "Copy") {
     "aria-label": lines === 1 ? "Command" : null }), ...(more ? [h("div", { class: "top" }, more)] : []), b);
   return card;
 }
+// Redraw a part of the screen without losing where the keyboard was: the focused control is found again by its
+// data-k (or a tab's data-v) and focused, so a live refresh or a disclosure never drops focus on the page body.
+const focusKey = (el) => !el || !el.dataset ? null : el.dataset.k ? `[data-k="${CSS.escape(el.dataset.k)}"]` : el.dataset.v ? `[data-v="${CSS.escape(el.dataset.v)}"]` : null;
+function keepFocus(root, fn) {
+  const a = document.activeElement, k = a && root.contains(a) ? focusKey(a) : null;
+  fn();
+  if (k && !root.contains(document.activeElement)) { const el = root.querySelector(k); if (el) el.focus({ preventScroll: true }); }
+}
 function seg(options, value, onChange) {
   const box = h("div", { class: "seg", role: "group" });
   const set = (v) => { for (const b of box.children) b.setAttribute("aria-pressed", String(b.dataset.v === v)); };
@@ -455,6 +469,15 @@ function toast(text, undo) {
   t.classList.toggle("withact", !!undo);
   clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove("show"), Math.min(7000, Math.max(2600, 1000 + text.length * 55) + (undo ? 2500 : 0)));
 }
+// Layers: menus, lists of choices and sheets stack. Keys go to the topmost one only, so Escape closes one layer.
+const LAYERS = [];
+document.addEventListener("keydown", (e) => { const top = LAYERS[LAYERS.length - 1]; if (top) top(e); }, true);
+function layer(keys) {
+  LAYERS.push(keys);
+  return () => { const i = LAYERS.lastIndexOf(keys); if (i >= 0) LAYERS.splice(i, 1); };
+}
+// where a floating list mounts: inside the open sheet if there is one (everything behind a sheet is inert), else the page
+const floatHost = () => [...document.querySelectorAll(".scrim:not(.out):not(.ddscrim)")].pop() || app;
 // A small menu by a button (or where a row was pressed): picks are buttons. It opens below, or above when
 // there's no room, and never past the screen's edge. Arrow keys move through it; a tap outside, Escape, Tab,
 // a scroll or a pick closes it, and focus goes back to what opened it.
@@ -466,7 +489,7 @@ function popMenu(btn, items, at) {
       onclick: () => { close(); if (btn.isConnected) btn.focus({ preventScroll: true }); it.run(); } },
       it.icon ? icon(it.icon) : null, h("span", { text: it.label }))));
   m.style.visibility = "hidden";
-  app.append(m);                         // inside the page's main landmark, floating over it
+  floatHost().append(m);                 // inside the page's main landmark (or the open sheet), floating over it
   const r = btn.getBoundingClientRect(), mw = m.offsetWidth, mh = m.offsetHeight, pad = 12;
   // a row pressed with a finger or a mouse: open where it was pressed; a button: under its right edge
   const ax = at ? at.x : r.right, below = at ? at.y + 4 : r.bottom + 6, above = at ? at.y - 4 : r.top - 6;
@@ -483,7 +506,7 @@ function popMenu(btn, items, at) {
   const keys = (e) => {
     if (!m.isConnected) return close();          // the screen under it changed
     if (e.key === "Escape") { e.preventDefault(); close(); btn.focus({ preventScroll: true }); return; }
-    if (e.key === "Tab") { close(); return; }
+    if (e.key === "Tab") { e.preventDefault(); close(); btn.focus({ preventScroll: true }); return; }   // back to what opened it, never to nowhere
     const list = picks(), i = list.indexOf(document.activeElement);
     const go = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: list.length - 1 }[e.key];
     if (go === undefined || !list.length) return;
@@ -493,13 +516,13 @@ function popMenu(btn, items, at) {
   const scrolled = (e) => { if (!m.contains(e.target)) close(); };
   function close() {
     m.remove(); btn.setAttribute("aria-expanded", "false");
-    document.removeEventListener("pointerdown", away, true); document.removeEventListener("keydown", keys, true);
+    document.removeEventListener("pointerdown", away, true); unlayer();
     document.removeEventListener("scroll", scrolled, true);
     removeEventListener("hashchange", close); removeEventListener("resize", close);
   }
   m._close = close; m._for = btn;
   btn.setAttribute("aria-expanded", "true");
-  document.addEventListener("pointerdown", away, true); document.addEventListener("keydown", keys, true);
+  document.addEventListener("pointerdown", away, true); const unlayer = layer(keys);
   document.addEventListener("scroll", scrolled, true);
   addEventListener("hashchange", close); addEventListener("resize", close);
   const firstItem = picks()[0]; if (firstItem) firstItem.focus({ preventScroll: true });
@@ -557,7 +580,7 @@ function openChoices(sel, btn, title) {
     holder = list;
     list.classList.add("ddpop");
     list.style.visibility = "hidden";
-    app.append(list);                                 // inside the page's main region, floating over it
+    floatHost().append(list);                         // inside the page's main region (or the open sheet), floating over it
     const r = btn.getBoundingClientRect(), pad = 12;
     list.style.minWidth = `${Math.max(200, Math.round(r.width))}px`;
     const mh = Math.min(list.scrollHeight, 340), mw = list.offsetWidth;
@@ -584,7 +607,7 @@ function openChoices(sel, btn, title) {
   };
   const away = (e) => { if (!phone && !list.contains(e.target) && e.target !== btn) close(); };
   const moved = (e) => { if (!phone && !list.contains(e.target)) close(); };
-  document.addEventListener("keydown", keys, true);
+  const unlayer = layer(keys);
   document.addEventListener("pointerdown", away, true);
   document.addEventListener("scroll", moved, true);
   addEventListener("resize", close); addEventListener("hashchange", close);
@@ -595,13 +618,13 @@ function openChoices(sel, btn, title) {
   function close() {
     if (shut) return;
     shut = true;
-    document.removeEventListener("keydown", keys, true);
+    unlayer();
     document.removeEventListener("pointerdown", away, true);
     document.removeEventListener("scroll", moved, true);
     removeEventListener("resize", close); removeEventListener("hashchange", close);
     btn.setAttribute("aria-expanded", "false");
     if (phone) {
-      document.body.classList.remove("sheeting");
+      if (!document.querySelector(".scrim:not(.out):not(.ddscrim)")) document.body.classList.remove("sheeting");   // a sheet under it stays locked
       holder.classList.add("out");
       setTimeout(() => holder.remove(), matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 180);
     } else holder.remove();
@@ -674,7 +697,7 @@ function sourcesPicker() {
 
 function confirmSheet({ title, body, yes = "OK", busy, no = "Cancel", danger = false, field = null, run = null, extra = null }) {
   return new Promise((done) => {
-    const opener = document.activeElement;
+    const opener = document.activeElement, openerKey = focusKey(opener);
     const id = `sheet${++sheetN}`;
     // a line for a name; a box for anything people write in sentences (a step's brief, what they found)
     const input = !field ? null : field.multiline
@@ -697,10 +720,10 @@ function confirmSheet({ title, body, yes = "OK", busy, no = "Cancel", danger = f
       } },
       h("h2", { class: "sheettitle", id: `${id}-t`, text: title }),
       body ? h("p", { class: "sheetbody", id: `${id}-b`, text: body }) : null,
-      input, extra, err, h("div", { class: "sheetacts" }, yesB, noB));
+      input, extra, err, h("div", { class: "sheetacts" }, yesB, no ? noB : null));   // a sheet that only shows things has one button
     const box = h("div", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-labelledby": `${id}-t`, "aria-describedby": body ? `${id}-b` : null },
       h("span", { class: "sheetgrip", "aria-hidden": "true" }), form);
-    const scrim = h("div", { class: "scrim" }, box);
+    const scrim = h("div", { class: "scrim", id: `${id}-s` }, box);
     // everything behind it is out of reach (screen readers and the keyboard) while it's open
     const behind = [...document.body.children].filter((el) => !el.inert);
     for (const el of behind) el.inert = true;
@@ -711,24 +734,25 @@ function confirmSheet({ title, body, yes = "OK", busy, no = "Cancel", danger = f
       if (shut) return;
       if (!ok && run && yesB.disabled && noB.disabled) return;          // it's mid-way: let it finish
       shut = true;
-      document.removeEventListener("keydown", keys, true);
+      unlayer();
       for (const el of behind) el.inert = false;
-      document.body.classList.remove("sheeting");
+      if (!document.querySelector(".scrim:not(.out)" + ":not(#" + CSS.escape(id) + "-s)")) document.body.classList.remove("sheeting");
       scrim.classList.add("out");
       const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
       setTimeout(() => scrim.remove(), still ? 0 : 180);
-      if (opener && opener.isConnected && opener.focus) opener.focus({ preventScroll: true });
+      const back = opener && opener.isConnected ? opener : openerKey && document.querySelector(openerKey);
+      if (back && back.focus) back.focus({ preventScroll: true });
       done(value === false ? (field ? null : false) : value);
     }
     const keys = (e) => {
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(false); return; }
       if (e.key !== "Tab") return;
-      const f = [...box.querySelectorAll("button:not(:disabled), input")];
+      const f = [...box.querySelectorAll("button:not(:disabled), input, textarea, select:not(.ddnative)")];
       const i = f.indexOf(document.activeElement);
       if (e.shiftKey && i <= 0) { e.preventDefault(); f[f.length - 1].focus(); }
       else if (!e.shiftKey && i === f.length - 1) { e.preventDefault(); f[0].focus(); }
     };
-    document.addEventListener("keydown", keys, true);
+    const unlayer = layer(keys);
     scrim.addEventListener("pointerdown", (e) => { if (e.target === scrim) close(false); });
     // the safe choice has focus when it destroys something; otherwise the action, or the words to type
     (input || (danger ? noB : yesB)).focus({ preventScroll: true });
@@ -823,6 +847,7 @@ function screen(name, opts, ...kids) {
 
 // ------------------------------------------------------------------ desktop shell
 const RAIL_ICONS = {
+  labs: ICONS.flask,
   agents: "M9 11a3.25 3.25 0 1 0 0-6.5A3.25 3.25 0 0 0 9 11zM3 19.5c.5-3.3 2.9-5.3 6-5.3s5.5 2 6 5.3M15.5 4.8a3.1 3.1 0 0 1 0 6M17.5 14.5c1.9.6 3.1 2.3 3.5 5",
   activity: ICONS.chat,
   "me/keys": "M4 15.5a4 4 0 1 0 8 0a4 4 0 1 0-8 0M10.9 12.6L19.5 4M16.5 7l2.5 2.5M14 9.5l2 2",
@@ -839,9 +864,14 @@ function ensureShell() {
   const person = ME && ME.role === "human";
   rail = h("nav", { class: "rail", "aria-label": "BouncingMoon" },
     h("div", { class: "railbrand" }, mark(), h("span", { class: "word", text: "BouncingMoon" })),
-    canAdd() ? h("button", { class: "railadd press", type: "button", title: isOwner() ? "Add an agent or person" : "Connect an app", onclick: () => nav("add") },
-      icon("plus", "2.4"), h("span", { class: "lbl", text: isOwner() ? "Add" : "Connect an app" })) : null,
-    railItem("labs", "Labs"), railItem("activity", "Activity", waiting), railItem("agents", "Agents"), person ? railItem("me/keys", "Keys") : null,
+    // one New, with everything you can start named: a lab, an agent, a person
+    canAdd() ? h("button", { class: "railadd press", type: "button", "aria-haspopup": "menu", title: "Start something new", onclick: (e) => popMenu(e.currentTarget, [
+        ...(person ? [{ icon: "flask", label: "New lab", run: () => nav("labs/new") }] : []),
+        { icon: "plus", label: isOwner() ? "Add an agent" : "Connect an app", run: () => nav("add") },
+        ...(isOwner() ? [{ icon: "people", label: "Invite a person", run: () => nav("add/person") }] : []),
+      ]) },
+      icon("plus", "2.4"), h("span", { class: "lbl", text: "New" })) : null,
+    railItem("labs", "Labs"), railItem("activity", "Activity", waiting), railItem("agents", "Agents"),
     h("div", { class: "railgap" }),
     ME && ME.role !== "admin" ? h("button", { class: "railme press", type: "button", "data-tab": "me", title: ME.handle, onclick: () => nav("me") },
       avatar({ handle: ME.handle, role: "human" }, 32),
@@ -862,7 +892,7 @@ function ensureShell() {
 // which sidebar item is lit: Keys and You when they're open, else the list beside it
 function markRail() {
   if (!rail) return;
-  const cur = route.startsWith("me/keys") ? "me/keys" : route.split("/")[0] === "me" ? "me" : (listPane && listPane.dataset.tab) || "agents";
+  const cur = route.split("/")[0] === "me" ? "me" : (listPane && listPane.dataset.tab) || "agents";
   for (const b of rail.querySelectorAll("[data-tab]")) b.toggleAttribute("aria-current", b.dataset.tab === cur);
 }
 function backLabel() {
@@ -1231,7 +1261,13 @@ function orb(who) {
   const left = h("span", { class: "half l" }); paintYou(left, who);
   return h("span", { class: "orb", "aria-hidden": "true" }, left, h("span", { class: "half r" }, h("i", { class: "mk" })), h("span", { class: "seal" }));
 }
-function fuse(then) {          // the halves close, turn once and a seal lands; then carry on
+function fuse(then) {          // on the way in, the moon's unseen half fills in (the old orb, where it's still shown, closes)
+  const moon = app.querySelector(".welcome .bigmoon");
+  if (moon) {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return then();
+    moon.classList.add("seen");
+    return setTimeout(then, 700);
+  }
   const o = app.querySelector(".welcome .orb");
   if (!o || matchMedia("(prefers-reduced-motion: reduce)").matches) return then();
   o.querySelector(".seal").replaceChildren(tick("sealtick"));
@@ -1243,18 +1279,27 @@ function fuse(then) {          // the halves close, turn once and a seal lands; 
 }
 function welcomeView(...kids) {
   bar.classList.add("hidden");
-  const el = h("div", { class: "welcome" }, h("div", { class: "glow", "aria-hidden": "true" }), h("div", { class: "welcome-in" }, ...kids));
+  // the side we've seen in ink, the side we haven't as its dotted edge: the landing page's moon, at the door
+  const moon = h("div", { class: "bigmoon", "aria-hidden": "true" }, svg("18 0 502 520", [
+    { d: "M258 20a240 240 0 0 0 0 480z", class: "seenhalf" },
+    { d: "M278 20.8a240 240 0 0 1 0 478.4z", class: "unseen" }]));
+  const el = h("div", { class: "welcome" }, h("div", { class: "welcome-in" }, ...kids), moon);
   [...el.querySelector(".welcome-in").children].forEach((c, i) => { c.classList.add("w-rise"); c.style.setProperty("--i", i); });
   app.replaceChildren(el);
 }
 function brand(title = "BouncingMoon", lede, who) {
-  return h("div", { class: "brandline" }, orb(who), h("h1", { class: "title", text: title }), lede ? h("p", { class: "lede", text: lede }) : null);
+  return h("div", { class: "brandline" }, h("span", { class: "wm" }, mark(), "BouncingMoon"),
+    h("h1", { class: "title", text: title }), lede ? h("p", { class: "lede", text: lede }) : null);
 }
 const ways = (...links) => h("div", { class: "ways" },
   ...links.filter(Boolean).flatMap((l, i) => i ? [h("span", { class: "sep", "aria-hidden": "true", text: "·" }), l] : [l]));
 const way = (text, fn, accent) => h("button", { class: "way" + (accent ? " accent" : ""), type: "button", onclick: fn }, text);
 
 function offerPasskey(title, lede, done, extra) {
+  // leaving with neither a passkey nor a saved recovery code would lock you out: Not now waits until the code is copied
+  const keep = (extra || []).find((b) => /recovery code/i.test(b.textContent));
+  const later = way("Continue without a passkey", done);
+  if (keep) { later.disabled = true; later.title = "Copy your recovery code first"; keep.addEventListener("click", () => { later.disabled = false; later.title = ""; }); }
   const err = h("p", { class: "err", role: "alert" });
   const add = h("button", { class: "btn press", type: "button" }, printGlyph(), h("span", { text: "Add a passkey" }));
   add.addEventListener("click", async () => {
@@ -1262,11 +1307,12 @@ function offerPasskey(title, lede, done, extra) {
     try { await passkeyAdd(KEY); fuse(done); } catch (x) { err.textContent = passkeyErr(x); add.disabled = false; }
   });
   welcomeView(brand(title, lede, ME && ME.handle), h("div", { class: "stack tight" }, add, err),
-    ways(...(extra || []), way("Not now", done)));
+    ways(...(extra || []), later),
+    keep ? h("p", { class: "first", text: "Without a passkey, your recovery code is the only way back in. Copy it somewhere safe first." }) : null);
 }
 
 function signin(message, mode) {
-  mode = mode || (CAN_PASSKEY ? "start" : AUTH.email ? "email" : "key");
+  mode = mode || (!AUTH.claimed ? "key" : CAN_PASSKEY ? "start" : AUTH.email ? "email" : "key");
   if (mode === "email") return emailSignin(message);
   if (mode === "key") return keySignin(message);
   const err = h("p", { class: "err", role: "alert", text: message || "" });
@@ -1275,7 +1321,7 @@ function signin(message, mode) {
     b.disabled = true; err.textContent = "";
     try { await signedIn(await passkeySignIn(), true); } catch (x) { err.textContent = passkeyErr(x); b.disabled = false; }
   });
-  welcomeView(brand("BouncingMoon", "Face ID, a fingerprint or your PIN."), h("div", { class: "stack tight" }, b, err),
+  welcomeView(brand("Welcome back", "Sign in with Face ID, a fingerprint or your device PIN."), h("div", { class: "stack tight" }, b, err),
     ways(AUTH.email ? way("Email me a code", () => signin(null, "email")) : null, way(AUTH.claimed ? "Use a recovery code" : "Use the setup code", () => signin(null, "key"))),
     firstTime());
 }
@@ -1513,8 +1559,6 @@ function claim(remember) {
     } catch (x) { err.textContent = x.message; btn.disabled = false; }
   } }, name, btn, err);
   welcomeView(brand("Make it yours", "Pick the name you'll go by."), form);
-  const left = app.querySelector(".welcome .half.l");
-  name.addEventListener("input", () => paintYou(left, name.value.trim()));    // your initial takes your half
   name.focus();
 }
 
@@ -2172,7 +2216,7 @@ async function meScreen() {
       ME.owner ? h("span", { class: "pill-tag", text: "Owner" }) : null, person ? healthLine() : null),
     h("div", { class: "stack" }, h("div", { class: "doors" },
       door(rowIcon("apps"), "Connected apps", "me/apps"),
-      WIDE ? null : door(rowIcon("key"), "Keys", "me/keys"),
+      door(rowIcon("key"), "Keys", "me/keys", h("span", { class: "doorhint", text: "The AI keys your agents use" })),
       person ? door(rowIcon("bell"), "Notifications", "me/notify", notifyHint()) : null,
       ME.owner ? door(rowIcon("people"), "People", "me/people") : null,
       !ME.owner && person ? friendDoor() : null,
@@ -4127,7 +4171,7 @@ async function loadAgentsBy() {
 async function labsList() {
   const tk = ticket();
   const list = h("div", { class: "labsheet" }, loadingNote());
-  const start = ME.role === "human" ? h("button", { class: "btn small quiet press", type: "button", onclick: () => nav("labs/new") }, icon("plus", "2.4"), "New lab") : null;
+  const start = ME.role === "human" ? h("button", { class: "btn small quiet press noshell", type: "button", onclick: () => nav("labs/new") }, icon("plus", "2.4"), "New lab") : null;
   const top = head("Labs", null, start); top.classList.add("tabhead");
   const view = screen("labs", { ...tk, tab: "labs" }, top, list);
   async function refresh() {
@@ -4270,11 +4314,10 @@ async function newLab() {
 
 // the protocol: one ruled row per step; the sign-off box says who signed, or that it waits for you
 // Where the lab is in its method: the step it's on and who must sign it off; every step only when asked for.
-function protocol(lab, onMove) {
+function protocol(lab, onMove, ui = {}) {
   const head_ = lab.head === ME.handle;
   const cur = lab.steps[lab.step], next = lab.steps[lab.step + 1];
   const ok = (s) => (head_ ? "Your sign-off" : `${lab.head}'s sign-off`);
-  let open = false;
   const box = h("section", { class: "block", "aria-label": "Steps" });
   function draw() {
     const track = h("div", { class: "steptrack", "aria-hidden": "true" }, ...lab.steps.map((_, i) => h("i", { class: i < lab.step ? "done" : i === lab.step ? "now" : "" })));
@@ -4286,6 +4329,7 @@ function protocol(lab, onMove) {
     const act = next && person && (!cur.signoff || head_)
       ? h("button", { class: cur.signoff ? "btn small press" : "btn small ghost press", type: "button", onclick: () => onMove(lab.step + 1) },
         cur.signoff ? `Sign off: go to ${next.name}` : `Move on to ${next.name}`) : null;
+    const open = !!ui.steps;
     const all = open ? h("ol", { class: "protocol" }, ...lab.steps.map((s, i) => h("li", { class: "prow" + (i < lab.step ? " done" : "") + (i === lab.step ? " now" : ""), "aria-current": i === lab.step ? "step" : null },
       h("span", { class: "pno", text: String(i + 1) }), h("span", { class: "pname", text: s.name }),
       s.signoff ? h("span", { class: "so", text: i < lab.step ? "Signed off" : ok(s) }) : h("span")))) : null;
@@ -4293,8 +4337,8 @@ function protocol(lab, onMove) {
       h("h2", { class: "sectitle" }, `Step ${lab.step + 1} of ${lab.steps.length} `, h("span", { class: "s", text: `· ${lab.method}` })),
       track, now, act, all,
       h("div", { class: "row linkrow" },
-        h("button", { class: "link sm press", type: "button", "aria-expanded": String(open), onclick: () => { open = !open; draw(); } }, open ? "Hide the steps" : `See all ${lab.steps.length} steps`),
-        head_ ? h("button", { class: "link sm press", type: "button", onclick: () => nav(`labs/${lab.id}/steps`) }, "Change the steps") : null)].filter(Boolean));
+        h("button", { class: "link sm press", type: "button", "data-k": "steps", "aria-expanded": String(open), onclick: () => { ui.steps = !open; keepFocus(box, draw); } }, open ? "Hide the steps" : `See all ${lab.steps.length} steps`),
+        null)].filter(Boolean));
   }
   draw();
   return box;
@@ -4307,6 +4351,7 @@ async function labHome(id) {
   const body = h("div", { class: "labbody" });
   const view = screen("lab", tk, body);
   let tab = "now", editing = false;
+  const ui = {};             // which lists are open: kept through live refreshes
   async function move(to) {
     try { lab = await api("POST", `/labs/${id}/step`, { to }); draw(); toast(`Now at ${lab.current.name}`); if (listRefresh) listRefresh(); }
     catch (x) { toast(x.message); }
@@ -4339,18 +4384,28 @@ async function labHome(id) {
   function draw() {
     const people = lab.members.filter((m) => m.person).length, agents_ = lab.members.length - people;
     const waiting = runs.filter((x) => x.status === "proposed");
+    const head_ = lab.head === ME.handle, member = ME.role === "human" && lab.members.some((m) => m.handle === ME.handle);
+    const canNight = head_ && !nights.some((k) => k.status === "running") && lab.members.some((m) => m.runs || m.listening);
+    // places in a menu labelled More; settings always behind a visible Settings button, every one listed with its value
+    const more = h("button", { class: "btn small quiet press labmore", type: "button", "data-k": "more", "aria-haspopup": "menu", "aria-expanded": "false",
+      onclick: (e) => { e.currentTarget.setAttribute("aria-expanded", "true"); popMenu(e.currentTarget, [
+        { icon: "chat", label: "The lab's conversation", run: () => nav(`activity/${lab.thread}`, { data: lab.members.map((m) => m.handle).filter((x) => x !== ME.handle) }) },
+        { icon: "archive", label: "What the lab knows", run: () => nav(`labs/${id}/notebook`) },
+        ...(canNight ? [{ icon: "moon", label: "Run overnight", run: () => nav(`labs/${id}/night`) }] : []),
+      ]); } }, icon("more", "2.4"), "More");
+    const settings = h("button", { class: "btn small quiet press", type: "button", "data-k": "settings", onclick: () => labSettings(lab, { edit: () => { editing = true; draw(); }, redraw: draw, members: () => { tab = "members"; draw(); } }) },
+      icon("gear", "2"), "Settings");
+    const giveTop = member ? h("button", { class: "btn small ghost press", type: "button", "data-k": "give", onclick: () => nav(`labs/${lab.id}/give`) }, icon("plus", "2.4"), "Give a task") : null;
     const hero = h("header", { class: "labhero" },
-      h("p", { class: "labname", text: lab.name }),
+      h("div", { class: "labtop" }, h("p", { class: "labname", text: lab.name }), h("span", { class: "grow" }), giveTop, settings, more),
       h("h1", { class: "labq", text: lab.question || lab.name }),
       lean(),
       // who, where it runs, what it costs: one quiet line under the question, never a stack of boxes
       h("div", { class: "labmeta" },
-        h("div", { class: "labwho" }, faces(lab.members.map((m) => m.handle), 26, 6),
+        h("button", { class: "labwho press", type: "button", onclick: () => { tab = "members"; draw(); } }, faces(lab.members.map((m) => m.handle), 26, 6),
           h("span", { class: "s", text: `${people} ${people === 1 ? "person" : "people"} · ${agents_} ${agents_ === 1 ? "agent" : "agents"}` })),
-        runtimeBar(lab), spendLine(lab, () => draw())));
+        runtimeBar(lab), spendLine(lab, () => draw(), false)));
     const switcher = seg([["now", "Now"], ["hyp", "Hypotheses"], ["files", "Files"], ["members", "Members"]], tab, (v) => { tab = v; draw(); });
-    const talk = h("button", { class: "link press talklink", type: "button", onclick: () => nav(`activity/${lab.thread}`, { data: lab.members.map((m) => m.handle).filter((x) => x !== ME.handle) }) },
-      icon("chat", "2"), "Open the lab's conversation");
     const done = runs.filter((x) => x.status !== "proposed");
     const runsBlock = done.length ? h("section", { class: "block" }, h("h2", { class: "sectitle", text: "Runs" }),
       h("ul", { class: "runs" }, ...done.slice().reverse().slice(0, 5).map((x) => h("li", null,
@@ -4368,16 +4423,14 @@ async function labHome(id) {
         h("span", { class: "s", text: (() => { const t = work.tasks.find((x) => x.owner === m.handle && (x.status === "working" || x.status === "waiting") && x.kind !== "signoff");
           return t ? `${t.status === "working" ? "Working on" : "Has"} task ${t.id}: ${t.what}` : m.runs ? "Runs in BouncingMoon · ready for a task" : m.task || (m.active ? "No task now" : "Not active lately"); })() })),
       h("span", { class: "dot " + (m.active ? "on" : "off"), title: m.active ? "Active" : "Not active lately" }))));
-    const notebook = h("button", { class: "btn ghost press", type: "button", onclick: () => nav(`labs/${id}/notebook`) }, "What the lab knows");
     const tonight = nightCard(lab, nights);
-    const canNight = lab.head === ME.handle && !nights.some((k) => k.status === "running") && lab.members.some((m) => m.runs || m.listening);
-    const runNight = canNight ? h("button", { class: "btn ghost press", type: "button", onclick: () => nav(`labs/${id}/night`) }, icon("moon", "2"), "Run overnight") : null;
+
     const needs = needsYou(lab, work, asks, move);
     // while the night works, "nothing is in progress" would contradict the card right below it
     const shown = tonight && nights[0].status === "running" && needs && needs.classList && needs.classList.contains("waitline") ? null : needs;
-    body.replaceChildren(...[hero, switcher, ...(tab === "now"
-      ? [shown, tonight, protocol(lab, move), taskList(lab, work), runsBlock, h("div", { class: "stack tight" }, talk, notebook, runNight), shareBlock(lab, (on) => { lab.shared = on; })]
-      : tab === "hyp" ? [hypothesisBoard(lab)] : tab === "files" ? [labFiles(lab)] : [members])].filter(Boolean));
+    keepFocus(body, () => body.replaceChildren(...[hero, switcher, ...(tab === "now"
+      ? [shown, tonight, protocol(lab, move, ui), taskList(lab, work, ui), runsBlock]
+      : tab === "hyp" ? [hypothesisBoard(lab)] : tab === "files" ? [labFiles(lab)] : [members])].filter(Boolean)));
   }
   async function refresh() {
     try {
@@ -4417,32 +4470,35 @@ function taskRow(lab, t) {
       h("span", { class: "twhat", text: t.what }), h("span", { class: "s" + (t.status === "stuck" || t.quiet ? " err" : ""), text: taskWords(t) }),
       ...(t.runs || []).map((x) => h("span", { class: "trun", text: `Run: ${x.title} · ${(EX_STAMP[x.status] || ["", x.status])[1]}` }))), chev()));
 }
-function taskList(lab, work) {
-  const here = work.tasks.filter((t) => t.kind !== "signoff" && (t.step === lab.step || t.status === "waiting" || t.status === "working"));
-  const earlier = work.tasks.filter((t) => t.kind !== "signoff" && !here.includes(t));
-  let open = false;
+const TASKS_SHOWN = 5;
+// Who Run this step reaches: the hub decides (members it runs, or whose helper listens); a person in the lab asks.
+const canRunStep = (lab) => ME.role === "human" && lab.members.some((m) => m.handle === ME.handle) && lab.members.some((m) => m.runs || m.listening);
+// Run this step, from anywhere: always the same preview of exactly who gets it, then the OK.
+async function runStepFlow(lab) {
+  let p;
+  try { p = await api("GET", `/labs/${lab.id}/run-step`); } catch (x) { return toast(x.message); }   // exactly who gets it, from the hub
+  const who = p.who.map((x) => x.handle);
+  if (!who.length) return toast(p.busy.length ? `${listWords(p.busy.map((x) => x.handle))} ${p.busy.length === 1 ? "is" : "are"} already on ${p.name}.` : "No one here works on their own yet.");
+  await confirmSheet({ title: `Run ${p.name} now?`, yes: "Run it", busy: "Starting…",
+    body: `${listWords(who)} ${who.length === 1 ? "gets" : "each get"} this as a task and ${who.length === 1 ? "starts" : "start"} at once.`
+      + (p.busy.length ? ` ${listWords(p.busy.map((x) => x.handle))} ${p.busy.length === 1 ? "is" : "are"} already on it.` : ""),
+    field: { label: "What should they do", value: p.about || p.name, max: "1000", multiline: true, empty: "Say what to do." },
+    run: async (v) => { const x = await api("POST", `/labs/${lab.id}/run-step`, { what: v, step: p.step }); toast(x.said); } });
+}
+function taskList(lab, work, ui = {}) {
+  const tasks = work.tasks.filter((t) => t.kind !== "signoff");          // tasks come oldest first
+  const newest = tasks.slice(-TASKS_SHOWN);
+  const shown = tasks.filter((t) => newest.includes(t) || t.status === "waiting" || t.status === "working");
+  const hidden = tasks.length - shown.length;
   const box = h("section", { class: "block tasks", "aria-label": "Tasks" });
-  const give = ME.role === "human" ? h("button", { class: "btn small ghost press", type: "button", onclick: () => nav(`labs/${lab.id}/give`) }, icon("plus", "2.4"), "Give a task") : null;
-  const runners = lab.members.filter((m) => ((window.__agentsBy || {})[m.handle] || {}).answers === "relay");
-  const cur = lab.steps[lab.step] || {};
-  const runStep = ME.role === "human" && runners.length ? h("button", { class: "btn small ghost press", type: "button", onclick: async () => {
-    let p;
-    try { p = await api("GET", `/labs/${lab.id}/run-step`); } catch (x) { return toast(x.message); }   // exactly who gets it, from the hub
-    const who = p.who.map((x) => x.handle);
-    if (!who.length) return toast(p.busy.length ? `${listWords(p.busy.map((x) => x.handle))} ${p.busy.length === 1 ? "is" : "are"} already on ${p.name}.` : "No one here works on their own yet.");
-    await confirmSheet({ title: `Run ${p.name} now?`, yes: "Run it", busy: "Starting…",
-      body: `${listWords(who)} ${who.length === 1 ? "gets" : "each get"} this as a task and ${who.length === 1 ? "starts" : "start"} at once.`
-        + (p.busy.length ? ` ${listWords(p.busy.map((x) => x.handle))} ${p.busy.length === 1 ? "is" : "are"} already on it.` : ""),
-      field: { label: "What should they do", value: p.about || p.name, max: "1000", multiline: true, empty: "Say what to do." },
-      run: async (v) => { const x = await api("POST", `/labs/${lab.id}/run-step`, { what: v, step: p.step }); toast(x.said); } });
-  } }, "Run this step") : null;
+  const runStep = canRunStep(lab) ? h("button", { class: "btn small ghost press", type: "button", "data-k": "runstep", onclick: () => runStepFlow(lab) }, "Run this step") : null;
   function draw() {
+    const all = !!ui.all;
     box.replaceChildren(...[
-      here.length ? h("ul", { class: "tasklist" }, ...here.map((t) => taskRow(lab, t))) : h("p", { class: "hint", text: "No tasks in this step yet. Give one to an agent, or let the lead hand them out." }),
-      h("div", { class: "row taskbtns" }, runStep, give),
-      earlier.length ? h("button", { class: "link sm press", type: "button", "aria-expanded": String(open), onclick: () => { open = !open; draw(); } },
-        open ? "Hide earlier tasks" : `${earlier.length} earlier ${earlier.length === 1 ? "task" : "tasks"}`) : null,
-      open ? h("ul", { class: "tasklist earlier" }, ...earlier.map((t) => taskRow(lab, t))) : null].filter(Boolean));
+      tasks.length ? h("ul", { class: "tasklist" }, ...(all ? tasks : shown).map((t) => taskRow(lab, t))) : h("p", { class: "hint", text: "No tasks yet. Give one to an agent, or let the lead hand them out." }),
+      hidden ? h("button", { class: "link sm press", type: "button", "data-k": "alltasks", "aria-expanded": String(all), onclick: () => { ui.all = !all; keepFocus(box, draw); } },
+        all ? "Hide earlier tasks" : `${hidden} earlier ${hidden === 1 ? "task" : "tasks"}`) : null,
+      runStep ? h("div", { class: "row taskbtns" }, runStep) : null].filter(Boolean));
   }
   draw();
   return box;
@@ -4501,8 +4557,7 @@ function problemCard(lab, p, rest, redraw) {
   const fix = {
     add_agent: head_ ? ["Add Claude or GPT to this lab", addAgent] : null,
     give_task: human ? ["Give a task", () => nav(`labs/${lab.id}/give`)] : null,
-    run_step: human ? [`Run ${(lab.steps[lab.step] || {}).name || "this step"}`, async () => {
-      const x = await api("POST", `/labs/${lab.id}/run-step`, { what: "" }).catch((e) => ({ said: e.message })); toast(x.said); }] : null,
+    run_step: canRunStep(lab) ? [`Run ${(lab.steps[lab.step] || {}).name || "this step"}`, () => runStepFlow(lab)] : null,
     open_task: ["Open the task", () => nav(`labs/${lab.id}/tasks/${p.task}`)],
     key: p.who ? ["Fix the key", () => nav(`agents/${enc(p.who)}`)] : null,
     machine: head_ ? ["Choose where code runs", () => nav(`labs/${lab.id}/runtime`)] : null,
@@ -4510,7 +4565,7 @@ function problemCard(lab, p, rest, redraw) {
   }[p.fix];
   const title = { nobody_runs: "Can't move by itself", idle: "Not moving", stuck: "Stuck", quiet: "Went quiet",
     key: "Can't work", machine: "Code can't run", budget: "Spending limit reached" }[p.kind] || "Holding the lab up";
-  return h("div", { class: "needcard" }, h("section", { class: "needsok", role: "status" }, stamp("bad", title),
+  return h("div", { class: "needcard" }, h("section", { class: "needsok", role: "status" }, stamp("wait", title),   // it holds the lab up: it waits on you
     h("p", { class: "s", text: p.text }),
     fix ? h("button", { class: "btn press", type: "button", onclick: fix[1] }, fix[0]) : null),
     rest > 0 ? h("p", { class: "hint", text: `${rest} more ${rest === 1 ? "thing is" : "things are"} holding the lab up.` }) : null);
@@ -4659,8 +4714,8 @@ async function taskScreen(labId, n) {
   } }, "Re-run the task"));
   const talk = t.msg ? h("button", { class: "link sm press talklink", type: "button", onclick: () => nav(`activity/${lab.thread}`) }, "See it in the lab's conversation") : null;
   if (runs && open && !t.quiet) setTimeout(() => { if (route === `labs/${labId}/tasks/${n}`) taskScreen(labId, n); }, 1500);     // watch it work
-  screen("task", tk, head(t.kind === "signoff" ? "Sign-off" : t.kind === "check" ? `Check ${n}` : `Task ${n}`, null),
-    h("p", { class: "twhat big", text: t.what }), h("div", { class: "stack" }, live, costLine, facts, checking, result, claimSec, codeSec, runsSec, checks,
+  screen("task", tk, h("p", { class: "ctx", text: `${t.kind === "signoff" ? "Sign-off" : t.kind === "check" ? `Check ${n}` : `Task ${n}`} · ${lab.name}` }),
+    h("h1", { class: "twhat big", text: t.what }), h("div", { class: "stack" }, live, costLine, facts, checking, result, claimSec, codeSec, runsSec, checks,
       acts.length ? h("div", { class: "row taskacts" }, ...acts) : null, talk));
 }
 // Claude Code or Codex on your own computer, on the plan you already pay for: a name, one command to paste there, and it
@@ -4772,7 +4827,7 @@ async function editBudget(lab, redraw) {
   if (v) { toast("Limit saved"); redraw(); }
 }
 // What the lab's agents have spent with your keys, against the lab's limit. The head changes the limit.
-function spendLine(lab, redraw) {
+function spendLine(lab, redraw, withWeb = true) {
   if (lab.budget == null) return null;
   const head_ = lab.head === ME.handle;
   const money = (v) => `$${v < 10 ? v.toFixed(2) : Math.round(v)}`;
@@ -4781,9 +4836,10 @@ function spendLine(lab, redraw) {
   const web = h("button", { class: "spendline press", type: "button", "aria-pressed": String(lab.web !== false), disabled: !head_, onclick: async () => {
     try { Object.assign(lab, await api("PUT", `/labs/${lab.id}`, { web: lab.web === false })); toast(lab.web ? "Web search on" : "Web search off"); redraw(); } catch (x) { toast(x.message); }
   } }, `Web search ${lab.web === false ? "off" : "on"}`, head_ ? h("span", { class: "s" }, " · ", h("span", { class: "act", text: lab.web === false ? "turn on" : "turn off" })) : null);
-  if (!head_) return h("div", { class: "row spendrow" }, h("p", { class: "spendline", text }), web);
+  const w = withWeb ? web : null;
+  if (!head_) return h("div", { class: "row spendrow" }, h("p", { class: "spendline", text }), w);
   return h("div", { class: "row spendrow" }, h("button", { class: "spendline press", type: "button", onclick: () => editBudget(lab, redraw) },
-    text, h("span", { class: "s" }, " · ", h("span", { class: "act", text: "change" }))), web);
+    text, h("span", { class: "s" }, " · ", h("span", { class: "act", text: "change" }))), w);
 }
 
 async function giveTask(labId) {
@@ -4946,6 +5002,49 @@ async function cloudSetup(id) {
 
 // ------------------------------------------------------------------ sharing a lab, read-only
 // Like sharing a notebook: the head makes a link; anyone with it sees the lab but can't post, approve or run.
+// Every setting of a lab in one place, each with its own mark and its current value, each one tap from changing it.
+function labSettings(lab, { edit, redraw, members }) {
+  const head_ = lab.head === ME.handle;
+  const money = (v) => `$${v < 10 ? v.toFixed(2) : Math.round(v)}`;
+  let sheetDone = null;
+  const mark = (ic) => h("span", { class: "rowic", "aria-hidden": "true" }, icon(ic, "1.7"));
+  const words = (title, value, id) => h("span", { class: "grow" }, h("b", { text: title }), h("span", { class: "s", id, text: value }));
+  // a setting you can change opens where it's changed; one only the head changes says so, in words, where the arrow would be
+  const row = (ic, title, value, go) => go
+    ? h("button", { class: "setrow press", type: "button", onclick: () => { if (sheetDone) sheetDone(); go(); } }, mark(ic), words(title, value), chev())
+    : h("div", { class: "setrow ro" }, mark(ic), words(title, value), h("span", { class: "rohint", text: "Only the head" }));
+  // an on/off setting is a switch, changed right here
+  const webWords = () => (lab.web === false ? "Agents use only the lab's sources" : "Agents may search the web");
+  const web = () => {
+    if (!head_) return row("globe", "Web search", lab.web === false ? "Off" : "On", null);
+    const box = h("input", { type: "checkbox", role: "switch", checked: lab.web !== false, "aria-describedby": "set-web-s" });
+    const sub = h("span", { class: "s", id: "set-web-s", text: webWords() });
+    box.addEventListener("change", async () => {
+      box.disabled = true;
+      try { Object.assign(lab, await api("PUT", `/labs/${lab.id}`, { web: box.checked })); sub.textContent = webWords(); redraw(); }
+      catch (x) { box.checked = !box.checked; toast(x.message); }
+      box.disabled = false;
+    });
+    return h("label", { class: "setrow switchrow" }, mark("globe"), h("span", { class: "grow" }, h("b", { text: "Web search" }), sub), box, h("span", { class: "switch", "aria-hidden": "true" }));
+  };
+  const m = lab.runtime;
+  const rows = h("div", { class: "setrows" },
+    row("cpu", "Where code runs", m ? (m.cloud ? "The cloud" : m.handle) : "No machine yet", () => nav(`labs/${lab.id}/runtime`)),
+    m && m.cloud ? row("lock", "Cloud runs", m.rule ? "Small runs start on their own; big ones wait for an OK" : "Every run waits for an OK",
+      head_ ? () => nav(`labs/${lab.id}/runtime`) : null) : null,
+    lab.budget != null ? row("coin", "AI spend limit", `${money(lab.spent || 0)} of ${money(lab.budget)} used`, head_ ? () => editBudget(lab, redraw) : null) : null,
+    web(),
+    row("steps", "Steps", `${lab.steps.length} steps · now step ${lab.step + 1}, ${(lab.steps[lab.step] || {}).name || ""}`, head_ ? () => nav(`labs/${lab.id}/steps`) : null),
+    row("share", "Sharing", lab.shared ? "A read-only link is on" : "Off", head_ ? () => shareSheet(lab, (on) => { lab.shared = on; redraw(); }) : null),
+    row("chat", "Where the lab leans", lab.stance ? lab.stance : "Not written yet", head_ ? edit : null),
+    row("people", "Members", `${lab.members.length} in the lab`, members));
+  const p = confirmSheet({ title: "Lab settings", yes: "Done", no: null, extra: rows, body: head_ ? null : `Only ${lab.head}, the lab's head, changes most of these.` });
+  sheetDone = () => { const b = rows.closest(".sheet") && rows.closest(".sheet").querySelector(".sheetacts .btn"); if (b) b.click(); };
+  return p;
+}
+function shareSheet(lab, changed) {
+  return confirmSheet({ title: "Share this lab, read-only", yes: "Done", no: null, extra: shareBlock(lab, changed) });
+}
 function shareBlock(lab, changed) {
   if (lab.head !== ME.handle) return lab.shared ? h("p", { class: "hint sharenote", text: `${lab.head} shared this lab with a read-only link.` }) : null;
   const box = h("section", { class: "block shareblock", "aria-label": "Sharing" });
@@ -5323,31 +5422,36 @@ const GATE_ICON = { pass: "✓", fail: "✕", waiting: "…", "n/a": "–" };
 function hypothesisBoard(lab) {
   const box = h("section", { class: "block hypos", "aria-label": "Hypotheses" }, loadingNote());
   const text = h("textarea", { class: "field area", rows: "2", maxlength: "600", placeholder: "Short-first ordering helps a 1B model on long documents", "aria-label": "A hypothesis" });
-  const bar = h("input", { type: "checkbox", id: "hy-bar" });
-  const tf = testFields();
-  const add = ME.role === "human" ? h("form", { class: "stack tight hyadd", onsubmit: async (e) => {
-    e.preventDefault();
-    if (!text.value.trim()) return text.focus();
-    try { await api("POST", `/labs/${lab.id}/hypotheses`, { text: text.value.trim(), bar: bar.checked, ...tf.value() }); text.value = ""; bar.checked = false; tf.clear(); load(); toast("On the board"); }
-    catch (x) { toast(x.message); }
-  } }, text, tf.node, h("label", { class: "s hybar", for: "hy-bar" }, bar, " It would change the lab's mind"),
-    h("button", { class: "btn small press", type: "submit" }, "Add a hypothesis")) : null;
+  const add = ME.role === "human" ? h("button", { class: "btn small ghost press", type: "button", onclick: async () => {
+    const tf = testFields();
+    const bar = h("input", { type: "checkbox", id: "hy-bar" });
+    const res = await confirmSheet({ title: "New hypothesis", yes: "Add it", busy: "Adding…",
+      field: { label: "The hypothesis", multiline: true, max: "600", empty: "Say it in a sentence." },
+      extra: h("div", { class: "stack tight" }, tf.node, h("label", { class: "s hybar", for: "hy-bar" }, bar, " It would change the lab's mind")),
+      run: (v) => api("POST", `/labs/${lab.id}/hypotheses`, { text: v, bar: bar.checked, ...tf.value() }) });
+    if (res) { load(); toast("On the board"); }
+  } }, icon("plus", "2.4"), "New hypothesis") : null;
   async function load() {
     let x;
     try { x = await api("GET", `/labs/${lab.id}/hypotheses`); } catch (e) { return box.replaceChildren(h("p", { class: "hint", text: e.message })); }
     const hs = x.hypotheses;
     const dead = hs.filter((y) => y.status === "falsified").length;
     const rec = await api("GET", `/labs/${lab.id}/record`).catch(() => null);
-    const said = rec ? ["stopped", "refused", "reproduced", "overturned"].map((k) => rec.sentences[k]).filter(Boolean) : [];
+    const said = rec ? ["stopped", "refused", "checks", "reproduced", "overturned", "backed"].map((k) => rec.sentences[k]).filter(Boolean) : [];
+    const caught = said.length ? h("button", { class: "link sm press", type: "button", onclick: () => confirmSheet({ title: "What the gates caught", yes: "Done", no: "Close",
+      no: null, extra: h("div", { class: "stack tight" }, ...said.map((t) => h("p", { text: t })), h("p", { class: "hint", text: "Counted from the lab's own record. A number shows only when there's enough behind it." })) }) },
+      "What the gates caught") : null;
     box.replaceChildren(...[
-      said.length ? h("div", { class: "record", "aria-label": "What the gates caught" }, ...said.map((t) => h("p", { class: "s", text: t }))) : null,
+      h("div", { class: "row boardtop" }, add, h("span", { class: "grow" }), caught),
       h("p", { class: "hint", text: hs.length ? `${hs.filter((y) => y.status === "survived").length} survived · ${hs.filter((y) => ["testing", "untested"].includes(y.status)).length} open · ${dead} dead end${dead === 1 ? "" : "s"}, kept so nobody repeats them`
         : "Nothing on the board yet. A hypothesis survives only through the gates: backed claims, runs that beat the seed spread, and a rival's check." }),
       hs.length ? h("ul", { class: "tasklist" }, ...hs.map((y) => h("li", null, h("button", { class: "taskrow press", type: "button", onclick: () => nav(`labs/${lab.id}/hypotheses/${y.id}`) },
         h("span", { class: "grow" }, h("span", { class: "tline" }, stamp(...HY_STAMP[y.status]), y.bar ? h("span", { class: "s", text: "would change our mind" }) : null),
           h("span", { class: "twhat", text: y.text }), y.reason ? h("span", { class: "s" + (y.status === "falsified" ? " err" : ""), text: y.reason }) : null,
-          h("span", { class: "gatesline", text: ["evidence", "code", "rival"].map((k) => `${GATE_ICON[(y.gates[k] || {}).state] || "…"} ${k}`).join("   ") })), chev())))) : null,
-      add].filter(Boolean));
+          h("span", { class: "gatesline", "aria-label": ["evidence", "code", "rival"].map((k) => `${k}: ${(y.gates[k] || {}).state || "waiting"}`).join(", ") },
+            ...["evidence", "code", "rival"].map((k) => { const st = ((y.gates[k] || {}).state || "waiting").replace("/", "");
+              return h("span", { class: "gm g-" + st, "aria-hidden": "true" }, h("i", { text: GATE_ICON[(y.gates[k] || {}).state] || "…" }), k); }))), chev())))) : null,
+    ].filter(Boolean));
   }
   load();
   return box;
@@ -5381,26 +5485,34 @@ async function hypothesisScreen(labId, hid) {
     h("ul", { class: "tasklist" }, ...x.tasks.map((t) => h("li", null, h("button", { class: "taskrow press", type: "button", onclick: () => nav(`labs/${labId}/tasks/${t.id}`) },
       h("span", { class: "grow" }, h("span", { class: "tline" }, h("b", { text: t.owner }), t.finding ? h("span", { class: "s", text: t.finding }) : null),
         h("span", { class: "twhat", text: t.summary || t.what }), h("span", { class: "s", text: t.status })), chev()))))) : null;
-  // give a task that tests it
-  const to = h("select", { class: "field", "aria-label": "Who tests it" }, ...lab.members.filter((m) => !m.person).map((m) => h("option", { value: m.handle, text: `${m.handle} (${ROLE_LABEL[m.role] || m.role})` })));
-  const what = h("input", { class: "field", placeholder: "Run it with 3 seeds per arm, or find the paper that settles it", "aria-label": "What to do" });
-  const test = ME.role === "human" && lab.members.some((m) => !m.person) ? h("form", { class: "stack tight", onsubmit: async (e) => {
-    e.preventDefault();
-    if (!what.value.trim()) return what.focus();
-    try { await api("POST", `/labs/${labId}/tasks`, { to: to.value, what: what.value.trim(), hypothesis: hid }); toast("Given"); hypothesisScreen(labId, hid); }
-    catch (er) { toast(er.message); }
-  } }, h("p", { class: "flabel", text: "Test it" }), to, what, h("button", { class: "btn small press", type: "submit" }, "Give the task")) : null;
-  const decide = (status, label) => h("button", { class: "btn small ghost press", type: "button", onclick: async () => {
-    const res = await confirmSheet({ title: label, yes: label, busy: "Saving…", field: status === "reopen" ? null : { label: "Why", empty: "Say why, in a line." },
+  // give a task that tests it, in a sheet
+  const agents = lab.members.filter((m) => !m.person);
+  const test = ME.role === "human" && agents.length ? h("button", { class: "btn small press", type: "button", onclick: async () => {
+    const to = h("select", { class: "field", "aria-label": "Who tests it" }, ...agents.map((m) => h("option", { value: m.handle, text: `${m.handle} (${ROLE_LABEL[m.role] || m.role})` })));
+    const res = await confirmSheet({ title: "Give it a test", yes: "Give the task", busy: "Giving…", extra: h("div", { class: "stack tight" }, h("p", { class: "flabel", text: "Who" }), to),
+      field: { label: "What to do", multiline: true, max: "2000", value: x.test ? `Run it with at least 3 seeds per arm and print METRIC name=${x.test.metric} value=… seed=… arm=${x.test.arm}|${x.test.baseline}.` : "",
+               empty: "Say what to do." },
+      run: (v) => api("POST", `/labs/${labId}/tasks`, { to: to.value, what: v, hypothesis: hid }) });
+    if (res) { toast("Given"); hypothesisScreen(labId, hid); }
+  } }, icon("plus", "2.4"), "Give it a test") : null;
+  const decide = (status, label) => async () => {
+    const res = await confirmSheet({ title: label, yes: label, busy: "Saving…", body: status === "reopen" ? null : "This overrides the gates. Say why: it's kept with the hypothesis.",
+      field: status === "reopen" ? null : { label: "Why", multiline: true, empty: "Say why." },
       run: (v) => api("POST", `/hypotheses/${hid}/decide`, { status, reason: v || "" }) });
     if (res) hypothesisScreen(labId, hid);
-  } }, label);
-  const headActs = lab.head === ME.handle ? h("div", { class: "row taskacts" }, ...(x.decided_by ? [decide("reopen", "Let the gates decide again")]
-    : [decide("survived", "Mark survived"), decide("falsified", "Mark falsified")])) : null;
-  screen("hypothesis", tk, head("Hypothesis", lab.name), h("p", { class: "twhat big", text: x.text }),
+  };
+  const items = [
+    ...(declare ? [{ icon: "steps", label: "Declare its test", run: () => declare.scrollIntoView({ behavior: "smooth", block: "center" }) }] : []),
+    ...(lab.head === ME.handle ? (x.decided_by ? [{ icon: "reply", label: "Let the gates decide again", run: decide("reopen", "Let the gates decide again") }]
+      : [{ icon: "pin", label: "Mark survived", run: decide("survived", "Mark survived") }, { icon: "x", label: "Mark falsified", run: decide("falsified", "Mark falsified") }]) : []),
+  ];
+  const more = items.length ? h("button", { class: "iconbtn press labmore", type: "button", "aria-label": "More for this hypothesis", "aria-haspopup": "menu",
+    onclick: (e) => popMenu(e.currentTarget, items) }, icon("more", "2.4")) : null;
+  const headActs = null;
+  screen("hypothesis", tk, h("p", { class: "ctx", text: `Hypothesis · ${lab.name}` }), h("div", { class: "labtop dtop" }, h("h1", { class: "twhat big", text: x.text }), h("span", { class: "grow" }), test, more),
     h("div", { class: "stack" }, h("div", { class: "row" }, stamp(...HY_STAMP[x.status]), x.decided_by ? h("span", { class: "s", text: `decided by ${x.decided_by}` }) : null),
       x.reason ? h("p", { class: "s", text: x.reason }) : null, x.why ? h("p", { class: "s", text: x.why }) : null, declared, declare,
-      h("section", { class: "facts" }, h("h2", { class: "label", text: "Gates" }), gates), strip, ...metrics, tasks, test, headActs));
+      h("section", { class: "facts" }, h("h2", { class: "label", text: "Gates" }), gates), strip, ...metrics, tasks));
 }
 // A run, reviewed inside its lab: the code, where it runs, Approve or Decline, its output as it comes.
 async function runScreen(labId, eid) {
