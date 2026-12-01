@@ -339,3 +339,40 @@ def test_the_daily_cap_is_counted_at_the_write(lab):
                        (f"pa_x{i}", x["id"], "1", "t", "kobby", "s", app.state.papers.hub.now()))
     r = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"})
     assert r.status_code == 400 and "20 papers today" in r.text
+
+
+def test_the_third_reviews_edge_cases():
+    import time
+    assert PA.first_surname("J. Smith. Meaningful title. 2020.") == "smith"
+    assert not PA.same_title(PA.norm_title("Now Here in Africa"), PA.norm_title("Nowhere in Africa"))
+    assert PA.same_title(PA.norm_title("Pre-training audio"), PA.norm_title("Pretraining Audio"))
+    t = time.monotonic()
+    PA.claims_of(r"\begin{document}\begin{verbatim} x \end{verbatim" + " text" * 1000)        # never loops
+    assert time.monotonic() - t < 1
+    cl = PA.claims_of(r"\begin{document}\begin{verbatim}\cite{leak}\end{verbatimx} still literal\end{verbatim} Kept \cite{ok}.")
+    assert [c["keys"] for c in cl] == [["ok"]]                                         # \end{verbatimx} doesn't close verbatim
+    cl = PA.claims_of(r"""\begin{document}\section{Real}\begin{verbatim}\end{document}\end{verbatim}
+After verbatim \cite{a}. Note.\footnote{\section{Fake} inside \cite{b}.}
+\end{document}""")
+    assert [(c["section"], c["keys"]) for c in cl] == [("Real", ["a"]), ("Real", ["b"])]
+
+
+def test_an_author_who_isnt_on_the_paper_rules_it_out(lab):
+    c, app, kobby, x = lab
+    t = "On the test-time zero-shot generalization of vision-language models"
+    app.state.papers.find = lambda title: [{"title": t, "year": 2024, "authors": ["William Jones"], "doi": "10.9999/wrong", "source": "OpenAlex"}]
+    p = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"}).json()
+    c.post(f"/papers/{p['id']}/dig", headers=H(kobby))
+    ref = next(r for r in c.get(f"/papers/{p['id']}", headers=H(kobby)).json()["refs"] if r["key"] == "zanella2024")
+    assert ref["doi"] is None                                                          # same title and year, but Zanella isn't an author
+
+
+def test_a_lookup_that_failed_is_tried_again(lab):
+    c, app, kobby, x = lab
+    def down(title):
+        raise TimeoutError("OpenAlex timed out")
+    app.state.papers.find = down
+    p = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"}).json()
+    c.post(f"/papers/{p['id']}/dig", headers=H(kobby))
+    ref = next(r for r in c.get(f"/papers/{p['id']}", headers=H(kobby)).json()["refs"] if r["key"] == "zanella2024")
+    assert ref["found"] is None                                                        # no answer isn't "not found"

@@ -137,13 +137,15 @@ def drop_verbatim(s: str) -> str:
     """Verbatim text is taken literally by LaTeX, so whatever it contains (even \\begin{figure}) is cut first, by
     searching for its own end marker."""
     out, pos = [], 0
-    while True:
-        m = re.compile(r"\\begin\{(verbatim|lstlisting|minted)\*?\}").search(s, pos)
+    opener = re.compile(r"\\begin\{(verbatim|lstlisting|minted)(\*?)\}")
+    while pos < len(s):
+        m = opener.search(s, pos)
         if not m:
             break
         out.append(s[pos:m.start()])
-        end = s.find("\\end{" + m.group(1), m.end())
-        pos = len(s) if end < 0 else s.find("}", end) + 1
+        marker = "\\end{" + m.group(1) + m.group(2) + "}"     # exactly its own end: \end{verbatimx} isn't one
+        end = s.find(marker, m.end())
+        pos = len(s) if end < 0 else end + len(marker)      # unclosed: it runs to the end, and the loop stops
     out.append(s[pos:])
     return " ".join(out)
 
@@ -201,6 +203,7 @@ def clean(tex: str) -> str:
 
 def body(tex: str) -> str:
     """The text a reader reads: after \\begin{document}, before the bibliography, without figures and equations."""
+    tex = drop_verbatim(tex)                           # before looking for the end: a literal \end{document} in verbatim isn't it
     i = tex.find("\\begin{document}")
     s = tex[i + len("\\begin{document}"):] if i >= 0 else tex
     ends = [j for j in (s.find(x) for x in ("\\bibliography{", "\\printbibliography", "\\begin{thebibliography}", "\\end{document}")) if j >= 0]
@@ -224,7 +227,26 @@ def claims_of(tex: str) -> list:
     head_pat = r"\\(?:sub){0,2}section\*?(?:\[[^\]]{0,200}\])?(?=\{)"
     s = re.sub(head_pat, lambda m: "\n\n" + m.group(0), s)      # a heading starts a paragraph of its own
     heads, pairs = [], Pairs(s)                        # section changes, by position
-    for m in re.finditer(head_pat, s):
+    found = list(re.finditer(head_pat, s))
+    depth_at, depth, k, esc = {}, 0, 0, False          # brace depth at each heading, in one pass
+    wanted = [m.start() for m in found]
+    for j, ch in enumerate(s):
+        while k < len(wanted) and wanted[k] == j:
+            depth_at[j] = depth
+            k += 1
+        if k >= len(wanted):
+            break
+        if esc:
+            esc = False
+        elif ch == "\\":
+            esc = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth = max(0, depth - 1)
+    for m in found:
+        if depth_at.get(m.start(), 0) > 0:
+            continue                                   # a heading inside a footnote or a group isn't a section change
         end = pairs.end(m.end())
         if end > 0:
             heads.append((m.start(), end, clean(s[m.end() + 1:end - 1])))
@@ -298,8 +320,9 @@ def refs_of(bbl: str) -> dict:
 
 
 def norm_title(t: Optional[str]) -> str:
-    """For comparing titles: letters and digits in any script, lower case, accents folded; Greek stays Greek."""
-    t = unicodedata.normalize("NFKD", t or "")
+    """For comparing titles: letters and digits in any script, lower case, accents folded; Greek stays Greek; a
+    hyphen joins its words ("pre-training" = "pretraining"), a space never disappears."""
+    t = re.sub(r"(?<=\w)[-\u2010\u2011](?=\w)", "", unicodedata.normalize("NFKD", t or ""))
     t = "".join(ch for ch in t if not unicodedata.combining(ch))
     return " ".join(re.findall(r"\w+", t.lower()))
 
@@ -307,15 +330,15 @@ def norm_title(t: Optional[str]) -> str:
 def first_surname(text: str) -> Optional[str]:
     """The reference's first author's surname, as best the plain text says (for corroborating a title match):
     "J. Smith, A. Lee" and "Smith, J." both give smith."""
-    head = re.split(r",|;| and |\(", text or "", maxsplit=1)[0]
+    head = re.split(r",|;| and |\(|(?<=[^\W\d_]{2})\.\s", text or "", maxsplit=1)[0]
     words = [w for w in re.findall(r"[^\W\d_]{2,}", head)]
     return norm_title(words[-1]) if words else None
 
 
 def same_title(a: str, b: str) -> bool:
-    """The same title, allowing only spacing, hyphens and punctuation to differ ("pre-training" = "pretraining"):
-    a letter or number that differs ("cohort A" / "cohort B") is a different paper."""
-    return bool(a) and a.replace(" ", "") == b.replace(" ", "")
+    """The same title word for word (case, accents, punctuation and hyphens aside): a letter, a number or a space
+    that differs ("cohort A" / "cohort B", "Now Here" / "Nowhere") is a different paper."""
+    return bool(a) and a == b
 
 
 # ------------------------------------------------------------ the service
@@ -333,6 +356,11 @@ class Papers:
             old = {r["name"] for r in c.execute("PRAGMA table_info(doi_checks)")}
             if old and "lab" not in old:
                 c.execute("DROP TABLE doi_checks")      # a cache from before it was kept per lab: rebuilt empty
+            if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='paper_checks'").fetchone() and not c.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='index' AND name='paper_checks_once'").fetchone():
+                # checks from before they were written once (and before partial answers counted as unknown): they're
+                # recomputed by the next dig, so they go, and the index that keeps them single can be built
+                c.execute("DELETE FROM paper_checks WHERE kind!='mark'")
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
@@ -492,7 +520,7 @@ class Papers:
             try:
                 cands = self.find(r["title"]) or []
             except Exception:
-                cands = []
+                continue                               # no answer isn't "not found": the next dig tries again
             surname = first_surname(r["text"])
             fits = []
             for p in cands:
@@ -502,7 +530,10 @@ class Papers:
                 if r["year"] is not None and py is not None and abs(int(py) - int(r["year"])) > 1:
                     continue                           # a year that disagrees rules it out, whatever else matches
                 year_ok = r["year"] is not None and py is not None
-                author_ok = surname is not None and any(surname in norm_title(a).split() for a in (p.get("authors") or []))
+                names = [norm_title(a).split() for a in (p.get("authors") or [])]
+                author_ok = surname is not None and any(surname in n for n in names)
+                if surname is not None and names and not author_ok:
+                    continue                           # its first author isn't on that paper: a different paper
                 if year_ok or author_ok:
                     fits.append(p)
             ids = {(p.get("doi") or "").lower() or p.get("arxiv_id") for p in fits}
@@ -540,8 +571,10 @@ class Papers:
                     x = self.integrity(r["doi"])
                 except Exception as e:
                     x = {"retracted": False, "notices": [], "checked": [], "failed": [str(e)[:80]]}
-                if x.get("checked") and not x.get("failed"):   # only a complete answer is reused
+                if x.get("checked") and not x.get("failed"):   # only a complete answer is reused, written by the lease's owner
                     with self.hub.store.tx() as c:
+                        if token and not self._owns(c, pid, token):
+                            return
                         c.execute("INSERT OR REPLACE INTO doi_checks(lab,doi,result,at) VALUES (?,?,?,?)", (lab, doi, json.dumps(x), self.hub.now()))
             if x.get("retracted"):
                 when = x["notices"][0].get("date") if x.get("notices") else None
