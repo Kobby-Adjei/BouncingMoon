@@ -319,9 +319,10 @@ TAR_MEMBERS = 2000             # entries looked at in one paper's source archive
 ARXIV_ID = re.compile(r"^(\d{4}\.\d{4,5}|[a-z\-]+(\.[A-Z]{2})?/\d{7})(v\d+)?$")
 
 
-def arxiv_source(arxiv_id: str, fetch: Optional[Callable] = None) -> tuple:
+def arxiv_source(arxiv_id: str, fetch: Optional[Callable] = None, with_refs: bool = False) -> tuple:
     """(title, text) of an arXiv paper's LaTeX source: the main .tex with its \\input files inlined and comments
-    dropped. Lossless where a PDF isn't: equations, tables and numbers as the authors typed them."""
+    dropped. Lossless where a PDF isn't: equations, tables and numbers as the authors typed them. With `with_refs`,
+    (title, text, bbl): the compiled reference list too (the .bbl files), where the paper's citations resolve.""" 
     import gzip, io, tarfile
     aid = arxiv_id.strip().removeprefix("arXiv:").removeprefix("arxiv:")
     aid = re.sub(r"^https?://arxiv\.org/(abs|pdf|e-print)/", "", aid).removesuffix(".pdf")
@@ -363,9 +364,13 @@ def arxiv_source(arxiv_id: str, fetch: Optional[Callable] = None) -> tuple:
             return ""
         return re.sub(r"\\(input|include)\{([^}]+)\}", sub, text)
     text = inline(strip(files[main]))
-    title = re.search(r"\\title(?:\[[^\]]*\])?\{([^}]*)\}", text)
+    title = re.search(r"\\title(?:\[[^\]]*\])?\{((?:[^{}]|\{[^{}]*\})*)\}", text)   # one level of braces inside: \emph{…}
     text = re.sub(r"\n{3,}", "\n\n", text)
-    return (" ".join(title.group(1).split()) if title else aid), text[:2_000_000]
+    name = " ".join(title.group(1).split()) if title else aid
+    if with_refs:
+        bbl = "\n".join(t for n, t in files.items() if n.endswith(".bbl"))
+        return name, text[:2_000_000], bbl[:2_000_000]
+    return name, text[:2_000_000]
 
 
 def integrity(doi: str, fetch: Optional[Callable] = None) -> dict:
