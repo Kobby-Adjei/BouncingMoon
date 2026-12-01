@@ -12,28 +12,34 @@
 @font-face { font-family: 'IBM Plex Sans Condensed'; font-style: normal; font-weight: 500; font-display: swap; src: url(/static/plex-cond-500-latin.woff2) format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
 @font-face { font-family: 'IBM Plex Sans Condensed'; font-style: normal; font-weight: 600; font-display: swap; src: url(/static/plex-cond-600-latin-ext.woff2) format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
 @font-face { font-family: 'IBM Plex Sans Condensed'; font-style: normal; font-weight: 600; font-display: swap; src: url(/static/plex-cond-600-latin.woff2) format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+/* Source Serif 4 (SIL Open Font License 1.1, see serif-OFL.txt), for titles. */
+@font-face { font-family: 'Source Serif 4'; font-style: normal; font-weight: 400; font-display: swap; src: url(/static/serif-400-latin-ext.woff2) format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'Source Serif 4'; font-style: normal; font-weight: 400; font-display: swap; src: url(/static/serif-400-latin.woff2) format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
 :root {
-  /* the lab: grid paper by day, an instrument panel by night. Blue is the pen that signs, yellow the flag that
-     waits for you, green a run that's alive. Ruled lines separate data; sheets have square-ish corners. */
-  --bg: #eef0eb; --bg2: #e3e6df; --card: #fbfbf8; --ink: #14171c; --ink2: #50565e; --ink3: #8b918f;
-  --sep: rgba(40, 60, 50, .12); --line: rgba(40, 60, 50, .16); --fill: rgba(30, 45, 40, .055); --fill2: rgba(30, 45, 40, .09);
-  --raise: #e3e6df; --thumb: #ffffff; --sel: rgba(30, 63, 196, .08); --ring: rgba(30, 63, 196, .22);
-  --accent: #1e3fc4; --accent-hover: #1833a6; --on-accent: #ffffff; --accent-soft: #e2e7fa; --accent-line: #b8c3f0;
-  --sun: #ffd84d; --sun-soft: #fff4c4; --on-sun: #3b2b00; --sun-ink: #7a4f00;
-  --green: #1f9d5c; --green-ink: #11683c; --green-soft: #dcefe2; --on-green: #ffffff; --green-btn: #11683c;
-  --orange: #c2571f; --red: #b8232c; --red-soft: #f7e3e2; --on-red: var(--on-accent);
-  --hl: #fff0a3; --sunwash: #fdf3c9;
-  --readout: #111416; --ro-ink: #e4ebe6; --ro-dim: #8f9a96; --ro-live: #6be39b; --ro-amber: #ffc857;
-  /* elevation is only for things that float over content: a sticky status, the phone composer */
-  --shadow: 0 0 0 1px rgba(20, 23, 28, .06), 0 10px 26px -14px rgba(20, 23, 28, .35);
+  /* Moonlight on paper (see docs/colour.md for every reason). Warm paper and ink carry everything; colour is a state, never
+     decoration. Amber is the only solid colour and means one thing: the head must act. Falsified is darkest, running
+     middle, held up lighter, amber lightest, so the states differ by lightness as well as hue. */
+  --bg: #f2efe8; --bg2: #ebe7de; --card: #fbf9f5; --ink: #191714; --ink2: #55504a; --ink3: #6b665e;
+  --sep: rgba(25, 23, 20, .12); --line: rgba(25, 23, 20, .16); --fill: rgba(25, 23, 20, .05); --fill2: rgba(25, 23, 20, .08);
+  --edge: #8a857b; --raise: #ebe7de; --thumb: #ffffff; --sel: rgba(25, 23, 20, .08); --textsel: #d9d1c0; --ring: rgba(25, 23, 20, .28);
+  --accent: #191714; --accent-hover: #000000; --on-accent: #f2efe8; --accent-soft: rgba(25, 23, 20, .07); --accent-line: #8a857b;
+  --sun: #e9b23c; --sun-soft: #f8e6b4; --on-sun: #191714; --sun-ink: #191714;
+  --run: #1e4f90; --run-soft: #dfe9f5;
+  --green: #1a7856; --green-ink: #1a7856; --green-soft: #d8f0e4; --on-green: #ffffff; --green-btn: #1a7856;
+  --orange: #6e1b08; --red: #6e1b08; --red-soft: #f5dfda; --on-red: #ffffff;
+  --hl: #b9e5cf; --hl-line: #1a7856; --sunwash: #ebe7de;
+  --readout: #161412; --ro-ink: #cfc9bd; --ro-dim: #a39d93; --ro-live: #7faae6; --ro-amber: #ece8df;
+  /* elevation: a hairline and a soft lift, only for what floats or groups */
+  --shadow: 0 0 0 .5px rgba(25, 23, 20, .12), 0 1px 2px rgba(25, 23, 20, .05), 0 8px 24px -12px rgba(25, 23, 20, .22);
   --shadow-lift: var(--shadow);
-  --r: 8px; --r-sm: 6px; --r-btn: 999px;
+  --r: 12px; --r-sm: 8px; --r-btn: 10px;   /* one family: 12 surfaces, 10 controls, 8 small parts */
   --ease: cubic-bezier(.22, .8, .24, 1);
   --spring: cubic-bezier(.34, 1.45, .55, 1);   /* older browsers; below, a real spring where linear() works */
   --font: "IBM Plex Sans", -apple-system, "Segoe UI", system-ui, sans-serif;
-  --display: "IBM Plex Sans Condensed", "IBM Plex Sans", "Arial Narrow", system-ui, sans-serif;
+  --display: "Source Serif 4", ui-serif, Georgia, serif;   /* titles, as on the landing page */
+  --cond: "IBM Plex Sans Condensed", "IBM Plex Sans", "Arial Narrow", system-ui, sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  --rh: #14171c; --rm: #eef0eb;    /* BouncingMoon's own half and its mark: the contrast half, in both themes */
+  --rh: #191714; --rm: #f2efe8;    /* BouncingMoon's own half and its mark: the contrast half, in both themes */
   color-scheme: light dark;
 }
 /* a damped spring (damping ratio .45), solved and sampled: it overshoots once, then settles, like a real one */
@@ -42,23 +48,30 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0d1011; --bg2: #141819; --card: #141819; --ink: #e6ebe8; --ink2: #9ba6a3; --ink3: #5a6563;
-    --sep: rgba(160, 210, 190, .1); --line: rgba(160, 210, 190, .14); --fill: rgba(200, 230, 215, .06); --fill2: rgba(200, 230, 215, .1);
-    --raise: #1a1f20; --thumb: #2a3133; --sel: rgba(143, 164, 255, .12); --ring: rgba(143, 164, 255, .3);
-    --accent: #8fa4ff; --accent-hover: #a9b8ff; --on-accent: #0a0d18; --accent-soft: #1b2340; --accent-line: #2f3a66;
-    --sun: #ffc94a; --sun-soft: #2c2410; --on-sun: #241a00; --sun-ink: #ffd36b;
-    --green: #4fd88c; --green-ink: #63e09a; --green-soft: #13291d; --on-green: #0a1510; --green-btn: #4fd88c;
-    --orange: #d9733a; --red: #ff7c7c; --red-soft: #2e1617;
-    --hl: rgba(255, 214, 10, .26); --sunwash: #24261c;
-    --readout: #050707; --ro-ink: #e4ebe6; --ro-dim: #8a9692; --ro-live: #6be39b; --ro-amber: #ffc857;
-    --shadow: 0 0 0 1px rgba(255, 255, 255, .07), 0 14px 34px -14px rgba(0, 0, 0, .8);
-    --rh: #e6ebe8; --rm: #0d1011;  /* in the dark, BouncingMoon's half turns light so the two halves never melt into one */
+    --bg: #131210; --bg2: #181614; --card: #1c1a17; --ink: #e6e2d9; --ink2: #c2bcb1; --ink3: #a39d93;
+    --sep: rgba(230, 226, 217, .1); --line: rgba(230, 226, 217, .14); --fill: rgba(230, 226, 217, .06); --fill2: rgba(230, 226, 217, .1);
+    --edge: #7d786f; --raise: #23201c; --thumb: #2a2723; --sel: rgba(230, 226, 217, .09); --textsel: #45403a; --ring: rgba(230, 226, 217, .3);
+    --accent: #e6e2d9; --accent-hover: #ffffff; --on-accent: #131210; --accent-soft: rgba(230, 226, 217, .09); --accent-line: #7d786f;
+    --sun: #e9b23c; --sun-soft: #352a0e; --on-sun: #191714; --sun-ink: #e9b23c;
+    --run: #7faae6; --run-soft: #1f2c3d;
+    --green: #8de3bc; --green-ink: #8de3bc; --green-soft: #1a3127; --on-green: #131210; --green-btn: #8de3bc;
+    --orange: #d6816d; --red: #d6816d; --red-soft: #3d241e; --on-red: #131210;
+    --hl: #1e4635; --hl-line: #8de3bc; --sunwash: #1c1a17;
+    --readout: #0e0d0b; --ro-ink: #cfc9bd; --ro-dim: #a39d93; --ro-live: #7faae6; --ro-amber: #ece8df;
+    --shadow: 0 0 0 .5px rgba(230, 226, 217, .12), 0 1px 2px rgba(0, 0, 0, .3), 0 10px 28px -14px rgba(0, 0, 0, .75);
+    --rh: #e6e2d9; --rm: #131210;  /* in the dark, BouncingMoon's half turns light so the two halves never melt into one */
   }
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; background: var(--bg); color: var(--ink); }
 body { font: 16px/1.45 var(--font); -webkit-font-smoothing: antialiased; letter-spacing: -.003em; overflow-x: hidden; }
 a { color: var(--accent); text-decoration: none; }
+::selection { background: var(--textsel); }
+.spendline:not(:disabled) .act { color: var(--ink); font-weight: 500; text-decoration: underline 1px var(--edge); text-underline-offset: 3px; }
+.spendline:not(:disabled):hover .act { text-decoration-color: currentColor; }
+/* links are ink, so they carry an underline: the one cue that says "this goes somewhere" */
+.link:not(.paneback):not(.backbtn), :is(p, li, dd, span, small) > a:not([class]) { text-decoration: underline 1px var(--edge); text-underline-offset: 3px; }
+.link:hover, :is(p, li, dd, span, small) > a:not([class]):hover { text-decoration-color: currentColor; }
 button { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .hidden { display: none !important; }
@@ -108,7 +121,7 @@ main { overflow-x: clip; }   /* slide-ins must never widen a phone's layout view
 }
 
 /* ---------------------------------------------------------------- type */
-.title { font: 700 30px/1.1 var(--display); letter-spacing: -.03em; margin: 0; overflow-wrap: anywhere; }
+.title { font: 400 30px/1.1 var(--display); letter-spacing: -.03em; margin: 0; overflow-wrap: anywhere; }
 .lede { color: var(--ink2); font-size: 15px; margin: 6px 0 0; }
 .small { font-size: 14px; color: var(--ink2); }
 .label { font-size: 13px; font-weight: 600; color: var(--ink2); letter-spacing: 0; margin: 0 0 2px; }
@@ -120,16 +133,21 @@ main { overflow-x: clip; }   /* slide-ins must never widen a phone's layout view
   border-radius: var(--r-btn); background: var(--accent); color: var(--on-accent); font-weight: 600; font-size: 16px; letter-spacing: -.01em;
   cursor: pointer; white-space: nowrap; }
 .btn:hover { background: var(--accent-hover); }
+/* on a computer a button is as wide as its words: full-width bars are for thumbs */
+@media (min-width: 761px) {
+  .btn { width: auto; height: 40px; padding: 0 18px; font-size: 15px; justify-self: start; }
+  .field { height: 42px; }
+}
 .btn:disabled { opacity: .45; cursor: default; }
-.btn.quiet { background: var(--accent-soft); color: var(--accent); }
-.btn.ghost, .btn.danger { background: var(--fill); color: var(--ink); }
-.btn.ghost:hover, .btn.quiet:hover { background: var(--fill2); }
-.btn.danger:hover { background: var(--fill); color: var(--red); }   /* red stays AA: no darker fill */
+.btn.quiet { background: var(--fill2); color: var(--ink); }
+.btn.ghost, .btn.danger { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--edge); }
+.btn.ghost:hover { box-shadow: inset 0 0 0 1px var(--ink); } .btn.quiet:hover { background: var(--line); }
+.btn.danger:hover { box-shadow: inset 0 0 0 1px var(--red); color: var(--red); }   /* red stays AA: no darker fill */
 .btn.danger { color: var(--red); }
-.btn.done, .btn.done:hover { background: var(--green-btn); color: var(--on-green); }
+.btn.done, .btn.done:hover { background: var(--accent); color: var(--on-accent); }   /* "done" is ink: green means held up */
 /* one scale for every button: large 48px (a screen's main action), small 36px on a phone, 32px on a computer
    (app.html), and text-only buttons at least 36px tall to tap */
-.btn.small { height: 36px; width: auto; padding: 0 16px; font-size: 14px; border-radius: 999px; gap: 6px; }
+.btn.small { height: 36px; width: auto; padding: 0 14px; font-size: 14px; border-radius: var(--r-sm); gap: 6px; }
 .btn svg { width: 18px; height: 18px; flex: none; }
 .btn.small svg { width: 16px; height: 16px; }
 .link { border: 0; background: none; color: var(--accent); padding: 8px 4px; cursor: pointer; font-size: 15px; font-weight: 500; border-radius: 6px; }
@@ -179,7 +197,7 @@ select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @keyframes ddin { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
 .ddsheet { max-height: 75vh; overflow-y: auto; }
 .ddsheet .ddopt { min-height: 52px; font-size: 16px; }
-.ddtitle { margin: 0 4px 8px; font: 600 17px/1.3 var(--display); }
+.ddtitle { margin: 0 4px 8px; font: 400 17px/1.3 var(--display); }
 @media (prefers-reduced-motion: reduce) { .ddpop { animation: none; } .ddbtn::after { transition: none; } }
 select:disabled { opacity: .5; cursor: default; }
 /* a phone zooms into anything smaller than 16px when it's tapped */
@@ -228,19 +246,19 @@ button.cell:hover::before, button.cell:hover + .cell::before { opacity: 0; }
 .av.full { background: transparent; }
 .av.full img { width: 100%; height: 100%; border-radius: inherit; box-shadow: 0 0 0 1px var(--sep); }
 .av .mono { font-size: calc(var(--s) * .4); font-weight: 680; letter-spacing: -.02em; color: var(--ink2); }
-.av.person { border-radius: 50%; background: var(--sun-soft); color: var(--ink); }
+.av.person { border-radius: 50%; background: var(--fill2); color: var(--ink); }
 .av.person .mono { color: var(--ink); }
 .av.relay { background: var(--accent-soft); color: var(--accent); }
 .av .badge { position: absolute; right: -2px; bottom: -2px; width: calc(var(--s) * .3); height: calc(var(--s) * .3);
   max-width: 14px; max-height: 14px; min-width: 10px; min-height: 10px; border-radius: 50%; box-shadow: 0 0 0 2.5px var(--bg); }
 .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ink3); flex: none; transition: background-color .5s var(--ease); }
-.on { background: var(--green) !important; } .off { background: var(--ink3); }
+.on { background: var(--run) !important; } .off { background: var(--ink3); }
 /* one colour for "here": green. Filled is here now or answers on its own; a ring is "was here lately" or
    "reads BouncingMoon when you ask". Orange stays for things waiting on you. */
-.recent, .asks { background: transparent !important; box-shadow: inset 0 0 0 2px var(--green) !important; }
+.recent, .asks { background: transparent !important; box-shadow: inset 0 0 0 2px var(--run) !important; }
 .asks { box-shadow: inset 0 0 0 2px var(--ink2) !important; }
 .av .badge.recent, .av .badge.asks { background: var(--bg) !important; }
-.av .badge.recent { box-shadow: inset 0 0 0 2.5px var(--green), 0 0 0 2.5px var(--bg) !important; }
+.av .badge.recent { box-shadow: inset 0 0 0 2.5px var(--run), 0 0 0 2.5px var(--bg) !important; }
 .av .badge.asks { box-shadow: inset 0 0 0 2.5px var(--ink2), 0 0 0 2.5px var(--bg) !important; }
 .wait { background: transparent !important; box-shadow: inset 0 0 0 2px var(--ink3) !important; }
 .stackav { display: inline-flex; flex: none; }
@@ -257,7 +275,7 @@ button.cell:hover::before, button.cell:hover + .cell::before { opacity: 0; }
   border-radius: 999px; cursor: pointer; flex: none; transition: background-color .2s var(--ease), color .2s var(--ease); }
 .copybtn:hover { background: var(--accent-hover); }
 .copybtn.ok, .copybtn.ok:hover { color: var(--on-green); background: var(--green-btn); animation: bump .4s var(--spring); }
-.btn.ok, .btn.ok:hover { background: var(--green-btn); color: var(--on-green); animation: bump .4s var(--spring); }
+.btn.ok, .btn.ok:hover { background: var(--accent); color: var(--on-accent); animation: bump .4s var(--spring); }
 .msgcard { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; min-width: 0; }
 .msgcard .top { order: 2; display: flex; margin-left: auto; }
 .msgcard .top .link { padding: 8px 2px; }
@@ -274,22 +292,23 @@ pre.block.oneline::-webkit-scrollbar { display: none; }
 .status { display: flex; align-items: center; gap: 10px; color: var(--ink2); font-size: 14px; padding: 4px 0; font-variant-numeric: tabular-nums; }
 .status.ok { color: var(--green-ink); font-weight: 600; }
 .tick { width: 22px; height: 22px; flex: none; overflow: visible; }
-.tick circle { fill: var(--green); animation: settle .55s var(--spring) both; transform-origin: center; transform-box: fill-box; }
+.tick circle { fill: var(--ink); animation: settle .55s var(--spring) both; transform-origin: center; transform-box: fill-box; }
 .tick path { fill: none; stroke: var(--on-green); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round;
   stroke-dasharray: 20; stroke-dashoffset: 20; animation: draw .45s .25s var(--ease) forwards; }
 .tick.big { width: 72px; height: 72px; }
 .tick.big path { stroke-width: 2.2; }
 .burst { position: relative; display: inline-grid; place-items: center; }
-.burst::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--green); opacity: 0;
+.burst::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--ink); opacity: 0;
   animation: ripple .9s .2s var(--ease) both; }
 @media (prefers-reduced-motion: reduce) { .tick path { stroke-dashoffset: 0; } }
 
 /* ---------------------------------------------------------------- segmented + picker + switch + steps */
-.seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; background: var(--fill); border-radius: 999px; padding: 3px; gap: 2px; }
-.seg button { border: 0; background: transparent; color: var(--ink2); font-size: 14px; font-weight: 500; height: 32px; border-radius: 999px;
-  cursor: pointer; transition: background-color .25s var(--ease), color .25s var(--ease); }
+/* tabs and two-way choices: words on a hairline, the chosen one in ink with an ink rule under it (no pill) */
+.seg { display: grid; grid-auto-flow: column; grid-auto-columns: max-content; gap: 24px; box-shadow: inset 0 -1px 0 var(--line); }
+.seg button { border: 0; background: transparent; color: var(--ink2); font-size: 14.5px; font-weight: 500; height: 40px; padding: 0; border-radius: 0;
+  cursor: pointer; box-shadow: inset 0 -2px 0 transparent; transition: color .15s var(--ease), box-shadow .15s var(--ease); }
 .seg button:hover { color: var(--ink); }
-.seg button[aria-pressed=true] { background: var(--thumb); color: var(--ink); font-weight: 600; box-shadow: 0 2px 8px -3px rgba(24, 23, 29, .25); }
+.seg button[aria-pressed=true] { color: var(--ink); font-weight: 600; box-shadow: inset 0 -2px 0 var(--ink); }
 .pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 4px; margin-inline: -6px; }
 .opt { display: grid; justify-items: center; align-content: start; gap: 8px; padding: 14px 6px 12px; border: 0; border-radius: var(--r);
   background: transparent; color: var(--ink); font-size: 14px; font-weight: 600; cursor: pointer; text-align: center; }
