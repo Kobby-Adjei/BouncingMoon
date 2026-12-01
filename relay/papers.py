@@ -2,21 +2,29 @@
 
 A researcher gives an arXiv id. The hub reads the paper's LaTeX source itself and finds every sentence that cites
 another paper, matched to its entry in the paper's own reference list (with the DOI or arXiv id when the entry has
-one). Each such sentence is a claim. Checks run on claims and leave their result on them:
+one). Each such sentence is a claim. Checks run on the sources a claim cites and leave their result there:
 
 - retraction: was a cited source retracted or corrected? (Crossref and OpenAlex, literature.integrity: code, no model)
 - source says this: does the cited source really say what the sentence cites it for? (an agent quotes the passage,
   the hub verifies the quote; a rival agent checks: a later step)
-- the researcher's own mark: "I looked, and I agree" or "I looked, and I disagree", kept under their name.
+- the researcher's own mark: "I looked, and I agree" or "I looked, and I disagree", kept under their name, shown
+  beside the checks and never mixed into them.
 
-Nothing here decides for the researcher: each check says what it found, and where.
+Nothing here decides for the researcher. A claim's state says what was checked and what was found:
+  flagged   at least one source it cites was found retracted (or, later, not to say this)
+  checked   every source it cites was checked, and nothing was found against it
+  partly    some of its sources were checked, others weren't (yet)
+  unchecked nothing it cites has been checked
+  unknown   the checks that ran couldn't get an answer
 """
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import re
 import threading
+import unicodedata
 import uuid
 from typing import Optional
 
@@ -26,11 +34,11 @@ from pydantic import BaseModel, Field
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS papers(
   id TEXT PRIMARY KEY, lab TEXT NOT NULL, arxiv TEXT NOT NULL, title TEXT NOT NULL, by TEXT NOT NULL,
-  source_sha256 TEXT NOT NULL, created REAL NOT NULL, digging INTEGER NOT NULL DEFAULT 0);
+  source_sha256 TEXT NOT NULL, created REAL NOT NULL, dig_until REAL NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS papers_by_lab ON papers(lab, created);
 CREATE TABLE IF NOT EXISTS paper_refs(
   paper TEXT NOT NULL, key TEXT NOT NULL, n INTEGER NOT NULL, text TEXT NOT NULL, title TEXT, doi TEXT, arxiv TEXT,
-  found TEXT, PRIMARY KEY(paper, key));
+  year INTEGER, found TEXT, PRIMARY KEY(paper, key));
 CREATE TABLE IF NOT EXISTS paper_claims(
   id TEXT PRIMARY KEY, paper TEXT NOT NULL, n INTEGER NOT NULL, section TEXT, text TEXT NOT NULL, keys TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS paper_claims_by_paper ON paper_claims(paper, n);
@@ -38,15 +46,23 @@ CREATE TABLE IF NOT EXISTS paper_checks(
   id INTEGER PRIMARY KEY AUTOINCREMENT, paper TEXT NOT NULL, claim TEXT, ref TEXT, kind TEXT NOT NULL,
   state TEXT NOT NULL, says TEXT NOT NULL, by TEXT, created REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS paper_checks_by_paper ON paper_checks(paper, id);
+CREATE TABLE IF NOT EXISTS doi_checks(doi TEXT PRIMARY KEY, result TEXT NOT NULL, at REAL NOT NULL);
 """
 CLAIMS_MAX = 2000
 REFS_MAX = 1000
-CITE = re.compile(r"\\(?:cite|citep|citet|citealp|citealt|parencite|textcite|autocite|footcite|citeauthor|citeyear)\*?"
-                  r"(?:\[[^\]]*\]){0,2}\{([^}]*)\}")
-SECTION = re.compile(r"\\(?:sub){0,2}section\*?(?:\[[^\]]*\])?\{((?:[^{}]|\{[^{}]*\})*)\}")
+LOOKUPS_MAX = 300                 # outside requests one dig may make (title lookups and DOI checks together)
+OPENS_PER_DAY = 20                # papers one lab may open in a day
+DIG_LEASE = 1800                  # seconds a dig holds its paper; a crashed one frees it when this runs out
+DOI_FRESH = 30 * 86400            # a DOI's retraction check is reused for this long, across papers
+MATCH = 0.97                      # how close a found title must be, beside the year and first author agreeing
+CITE = re.compile(r"\\(?:cite|citep|citet|citealp|citealt|parencite|textcite|autocite|footcite|citeauthor|citeyear)(?![a-zA-Z])\*?")
 DOI = re.compile(r"\b(10\.\d{4,9}/[^\s},\\]+)")
 ARXIV = re.compile(r"(?:arXiv[:\s]*|arxiv\.org/abs/|\\field\{eprint\}\{)\s*(\d{4}\.\d{4,5})(?:v\d+)?", re.I)
-MARK = "\u27e6{}\u27e7"                            # a citation's place in a sentence, while the LaTeX around it is cleaned
+YEAR = re.compile(r"\b(19[5-9]\d|20[0-4]\d)\b")
+SKIP_ENVS = ("figure", "table", "equation", "align", "algorithm", "tabular", "eqnarray", "lstlisting", "verbatim")
+ABBREV = ("et al.", "e.g.", "i.e.", "cf.", "Fig.", "Figs.", "Eq.", "Eqs.", "Sec.", "Tab.", "vs.", "resp.", "approx.", "No.")
+OPEN, CLOSE = "\u27e6", "\u27e7"  # a citation's place in a sentence, while the LaTeX around it is cleaned
+DOT = "\u2024"                    # an abbreviation's dot, so it doesn't end a sentence
 
 
 class PaperError(Exception):
@@ -62,51 +78,148 @@ class MarkIn(BaseModel):
     note: str = Field(default="", max_length=600)
 
 
-# ------------------------------------------------------------ reading LaTeX
+# ------------------------------------------------------------ reading LaTeX, in single passes
+def group_end(s: str, i: int) -> int:
+    """The index after the balanced {...} that starts at s[i] ('{'), or -1. One pass; no regex backtracking."""
+    depth = 0
+    for j in range(i, len(s)):
+        ch = s[j]
+        if ch == "{" and (j == 0 or s[j - 1] != "\\"):
+            depth += 1
+        elif ch == "}" and (j == 0 or s[j - 1] != "\\"):
+            depth -= 1
+            if depth == 0:
+                return j + 1
+    return -1
+
+
+def replace_cites(s: str) -> str:
+    """Every \\cite-like command becomes ⟦key,key⟧, whatever optional arguments it has."""
+    out, pos = [], 0
+    for m in CITE.finditer(s):
+        if m.start() < pos:
+            continue
+        j = m.end()
+        for _ in range(2):                           # up to two [optional] arguments, nested brackets allowed
+            if j < len(s) and s[j] == "[":
+                depth, k = 0, j
+                while k < len(s):
+                    if s[k] == "[":
+                        depth += 1
+                    elif s[k] == "]":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    k += 1
+                j = k + 1
+        if j >= len(s) or s[j] != "{":
+            continue
+        end = group_end(s, j)
+        if end < 0:
+            continue
+        keys = [k.strip() for k in s[j + 1:end - 1].split(",") if k.strip()]
+        out.append(s[pos:m.start()] + OPEN + ",".join(keys) + CLOSE)
+        pos = end
+    out.append(s[pos:])
+    return "".join(out)
+
+
+def drop_envs(s: str) -> str:
+    """Figures, tables, equations and the like aren't prose: cut them out in one pass over begin/end markers.
+    An environment left open runs to the end of the text, which is cut too."""
+    pat = re.compile(r"\\(begin|end)\{(" + "|".join(SKIP_ENVS) + r")\*?\}")
+    out, depth, pos = [], 0, 0
+    for m in pat.finditer(s):
+        if m.group(1) == "begin":
+            if depth == 0:
+                out.append(s[pos:m.start()])
+            depth += 1
+        elif depth:
+            depth -= 1
+            if depth == 0:
+                pos = m.end()
+    if depth == 0:
+        out.append(s[pos:])
+    return " ".join(out)
+
+
+def unwrap(s: str, cmd: str, keep: bool, around: tuple = ("", "")) -> str:
+    """\\cmd{...} → its content (keep) or nothing, with balanced braces."""
+    out, pos = [], 0
+    for m in re.finditer(r"\\" + cmd + r"\*?(?:\[[^\]]{0,200}\])?(?=\{)", s):
+        if m.start() < pos:
+            continue
+        end = group_end(s, m.end())
+        if end < 0:
+            continue
+        out.append(s[pos:m.start()] + ((around[0] + s[m.end() + 1:end - 1] + around[1]) if keep else ""))
+        pos = end
+    out.append(s[pos:])
+    return "".join(out)
+
+
 def clean(tex: str) -> str:
     """LaTeX to plain reading text: commands that wrap words keep the words; the rest goes."""
-    s = tex.replace("~", " ").replace("\\\\", " ").replace("\\%", "%").replace("\\&", "&").replace("\\_", "_")
-    s = re.sub(r"\\(?:label|ref|eqref|cref|Cref|autoref|footnote|url|href)\{[^{}]*\}(?:\{[^{}]*\})?", "", s)
+    s = tex.replace("~", " ").replace("\\\\", " ").replace("\\%", "%").replace("\\&", "&").replace("\\_", "_").replace("\\$", "$")
+    for cmd in ("label", "ref", "eqref", "cref", "Cref", "autoref", "url", "caption"):
+        s = unwrap(s, cmd, keep=False)
+    s = unwrap(s, "footnote", keep=True, around=(" (", ")"))   # a footnote's words, and the citations in it, are kept
     for _ in range(6):                                 # \emph{x} → x, from the inside out
-        t = re.sub(r"\\[a-zA-Z]+\*?(?:\[[^\]]*\])?\{([^{}]*)\}", r"\1", s)
+        t = re.sub(r"\\[a-zA-Z]+\*?(?:\[[^\[\]]{0,200}\])?\{([^{}]{0,2000})\}", r"\1", s)
         if t == s:
             break
         s = t
     s = re.sub(r"\\[a-zA-Z]+\*?", "", s)
-    s = s.replace("{", "").replace("}", "")
+    s = s.replace("{", "").replace("}", "").replace("``", "“").replace("''", "”")
     return " ".join(s.split())
 
 
 def body(tex: str) -> str:
-    """The text a reader reads: after \\begin{document}, before the bibliography."""
-    m = re.search(r"\\begin\{document\}", tex)
-    s = tex[m.end():] if m else tex
-    m = re.search(r"\\(?:bibliography|printbibliography|begin\{thebibliography\})|\\end\{document\}", s)
-    s = s[:m.start()] if m else s
-    s = re.sub(r"\\begin\{(figure|table|equation|align|algorithm)\*?\}.*?\\end\{\1\*?\}", " ", s, flags=re.S)
-    return s
+    """The text a reader reads: after \\begin{document}, before the bibliography, without figures and equations."""
+    i = tex.find("\\begin{document}")
+    s = tex[i + len("\\begin{document}"):] if i >= 0 else tex
+    ends = [j for j in (s.find(x) for x in ("\\bibliography{", "\\printbibliography", "\\begin{thebibliography}", "\\end{document}")) if j >= 0]
+    s = s[:min(ends)] if ends else s
+    return drop_envs(s)
+
+
+def split_sentences(text: str) -> list:
+    t = text
+    for a in ABBREV:                                   # "et al." and "e.g." don't end a sentence
+        t = t.replace(a, a.replace(".", DOT))
+    t = re.sub(r"\b([A-Z])\.(?=\s)", "\\1" + DOT, t)   # nor does an initial ("A. Smith")
+    ends = r"(?:(?<=[.!?])|(?<=[.!?][)\"”]))"            # a full stop, or one closed by a bracket or quote
+    return [x.replace(DOT, ".") for x in re.split(ends + r"\s+(?=[A-Z" + OPEN + r"(\"“\u0391-\u03a9])", t)]
 
 
 def claims_of(tex: str) -> list:
     """Every sentence that cites something: [{section, text, keys}], in reading order."""
-    s = body(re.sub(r"(?<!\\)%.*", "", tex))           # comments aren't text, even when they cite
-    marks = []                                         # section changes, by position
-    for m in SECTION.finditer(s):
-        marks.append((m.start(), clean(m.group(1))))
+    src = re.sub(r"(?<!\\)%[^\n]*", "", tex[:4_000_000])  # comments aren't text, even when they cite
+    s = body(src)
+    heads = []                                         # section changes, by position
+    for m in re.finditer(r"\\(?:sub){0,2}section\*?(?:\[[^\]]{0,200}\])?(?=\{)", s):
+        end = group_end(s, m.end())
+        if end > 0:
+            heads.append((m.start(), end, clean(s[m.end() + 1:end - 1])))
     out = []
-    for para_m in re.finditer(r"(?:(?!\n\s*\n).)+", s, flags=re.S):
+    for para_m in re.finditer(r"(?:(?!\n[ \t]*\n).)+", s, flags=re.S):
         para = para_m.group(0)
-        if not CITE.search(para):
+        first = CITE.search(para)
+        if not first:
             continue
-        at = para_m.start() + CITE.search(para).start()   # the heading in force where the paragraph first cites
-        section = next((name for pos, name in reversed(marks) if pos <= at), None)
-        keyed = CITE.sub(lambda m: MARK.format(",".join(k.strip() for k in m.group(1).split(",") if k.strip())), SECTION.sub(" ", para))
-        text = clean(keyed)
-        for sent in re.split(r"(?<=[.!?])\s+(?=[A-Z\u27e6(\"“])", text):
-            keys = [k for grp in re.findall("\u27e6([^\u27e7]*)\u27e7", sent) for k in grp.split(",") if k]
+        at = para_m.start() + first.start()           # the heading in force where the paragraph first cites
+        section = next((h[2] for h in reversed(heads) if h[0] <= at), None)
+        local = para
+        for h in reversed(heads):                      # a heading inside the paragraph isn't part of a sentence
+            a, b = h[0] - para_m.start(), h[1] - para_m.start()
+            if 0 <= a < len(local):
+                local = local[:a] + " " + local[b:]
+        text = clean(replace_cites(local))
+        for sent in split_sentences(text):
+            keys = [k for grp in re.findall(OPEN + "([^" + CLOSE + "]*)" + CLOSE, sent) for k in grp.split(",") if k]
             if not keys:
                 continue
-            shown = re.sub("\\s*\u27e6([^\u27e7]*)\u27e7", lambda m: " [" + ", ".join(m.group(1).split(",")) + "]", sent).strip()
+            shown = re.sub(r"\s*" + OPEN + "([^" + CLOSE + "]*)" + CLOSE, lambda m: " [" + ", ".join(m.group(1).split(",")) + "]", sent).strip()
             out.append({"section": section, "text": shown[:2000], "keys": list(dict.fromkeys(keys))})
             if len(out) >= CLAIMS_MAX:
                 return out
@@ -114,33 +227,61 @@ def claims_of(tex: str) -> list:
 
 
 def refs_of(bbl: str) -> dict:
-    """The paper's own reference list, from its compiled .bbl (natbib's \\bibitem or biblatex's \\entry):
-    {key: {n, text, title, doi, arxiv}}."""
+    """The paper's own reference list, from its compiled .bbl (natbib's \\bibitem or biblatex's \\entry), or from an
+    inline thebibliography: {key: {n, text, title, doi, arxiv, year}}."""
     out = {}
-    if "\\entry{" in bbl:                               # biblatex
-        for m in re.finditer(r"\\entry\{([^}]+)\}\{[^}]*\}\{[^}]*\}(.*?)\\endentry", bbl, flags=re.S):
-            key, e = m.group(1).strip(), m.group(2)
-            title = re.search(r"\\field\{title\}\{((?:[^{}]|\{[^{}]*\})*)\}", e)
-            doi = re.search(r"\\verb\{doi\}\s*\\verb\s*(\S+)", e) or DOI.search(e)
-            ax = ARXIV.search(e)
-            out[key] = {"n": len(out) + 1, "text": clean(e)[:600], "title": clean(title.group(1)) if title else None,
-                        "doi": (doi.group(1).rstrip(".") if doi else None), "arxiv": ax.group(1) if ax else None}
-            if len(out) >= REFS_MAX:
+    bbl = bbl[:4_000_000]
+    if "\\entry{" in bbl:                               # biblatex, one pass: each \entry to the next \endentry
+        pos = 0
+        while len(out) < REFS_MAX:
+            i = bbl.find("\\entry{", pos)
+            if i < 0:
                 break
+            j = bbl.find("\\endentry", i)
+            e = bbl[i:j if j >= 0 else len(bbl)]
+            pos = (j + 9) if j >= 0 else len(bbl)
+            km = re.match(r"\\entry\{([^}]{1,200})\}", e)
+            if not km:
+                continue
+            ti = e.find("\\field{title}")
+            title = None
+            if ti >= 0 and e[ti + 13:ti + 14] == "{":
+                end = group_end(e, ti + 13)
+                title = clean(e[ti + 14:end - 1]) if end > 0 else None
+            doi = re.search(r"\\verb\{doi\}\s*\\verb\s*(\S+)", e) or DOI.search(e)
+            ax, yr = ARXIV.search(e), re.search(r"\\field\{year\}\{(\d{4})\}", e) or YEAR.search(e)
+            out[km.group(1).strip()] = {"n": len(out) + 1, "text": clean(e)[:600], "title": title,
+                                        "doi": (doi.group(1).rstrip(".") if doi else None), "arxiv": ax.group(1) if ax else None,
+                                        "year": int(yr.group(1)) if yr else None}
         return out
-    parts = re.split(r"\\bibitem(?:\[(?:[^\[\]]|\[[^\]]*\])*\])?\{([^}]+)\}", bbl)
+    parts = re.split(r"\\bibitem(?:\[(?:[^\[\]]|\[[^\]]*\]){0,400}\])?\{([^}]{1,200})\}", bbl)
     for i in range(1, len(parts) - 1, 2):
         key, e = parts[i].strip(), parts[i + 1].split("\\end{thebibliography}")[0]
-        blocks = [clean(b) for b in re.split(r"\\newblock", e)]
-        quoted = re.search(r"``(.+?)(?:,|\.)?''", e, flags=re.S)           # IEEE style: ``Title,'' in Venue
-        doi, ax = DOI.search(e), ARXIV.search(e)
+        blocks = [clean(b) for b in e.split("\\newblock")]
+        quoted = re.search(r"``(.{1,600}?)(?:,|\.)?''", e, flags=re.S)       # IEEE style: ``Title,'' in Venue
+        doi, ax, yr = DOI.search(e), ARXIV.search(e), YEAR.search(e)
         out[key] = {"n": len(out) + 1, "text": " ".join(b for b in blocks if b)[:600],
                     "title": clean(quoted.group(1)) if quoted else
-                             ((re.sub(r"^[`'\"]+|[`'\",.]+$", "", blocks[1]).strip() or None) if len(blocks) > 1 and blocks[1] else None),
-                    "doi": doi.group(1).rstrip(".") if doi else None, "arxiv": ax.group(1) if ax else None}
+                             ((re.sub(r"^[`'\"“]+|[`'\"”,.]+$", "", blocks[1]).strip() or None) if len(blocks) > 1 and blocks[1] else None),
+                    "doi": doi.group(1).rstrip(".") if doi else None, "arxiv": ax.group(1) if ax else None,
+                    "year": int(yr.group(1)) if yr else None}
         if len(out) >= REFS_MAX:
             break
     return out
+
+
+def norm_title(t: Optional[str]) -> str:
+    """For comparing titles: letters and digits in any script, lower case, accents folded; Greek stays Greek."""
+    t = unicodedata.normalize("NFKD", t or "")
+    t = "".join(ch for ch in t if not unicodedata.combining(ch))
+    return " ".join(re.findall(r"\w+", t.lower()))
+
+
+def first_surname(text: str) -> Optional[str]:
+    """The reference's first author's surname, as best the plain text says (for corroborating a title match)."""
+    head = re.split(r"[.,;:(]| and ", text or "", maxsplit=1)[0].strip()
+    words = [w for w in re.findall(r"[^\W\d_]{2,}", head) if not w.isupper() or len(w) > 2]
+    return words[-1].lower() if words else None
 
 
 # ------------------------------------------------------------ the service
@@ -153,10 +294,18 @@ class Papers:
         self.integrity = integrity or (lambda doi: L.integrity(doi, fetch=self.fetch))
         self.find = find or (lambda title: L._openalex(title, None, 3, self.fetch or (lambda u, accept="*/*": L.get(u, accept=accept))))
         self.background = background
+        self.lock = threading.Semaphore(2)            # digs running at once, across the hub
         with hub.store.tx() as c:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(papers)")}
+            if "dig_until" not in cols:
+                c.execute("ALTER TABLE papers ADD COLUMN dig_until REAL NOT NULL DEFAULT 0")
+            rcols = {r["name"] for r in c.execute("PRAGMA table_info(paper_refs)")}
+            for col, kind in (("year", "INTEGER"), ("found", "TEXT")):
+                if col not in rcols:
+                    c.execute(f"ALTER TABLE paper_refs ADD COLUMN {col} {kind}")
 
     def _lab(self, c, me: str, lab_ref):
         lab = self.hub.labs.find(c, me, lab_ref)
@@ -169,21 +318,25 @@ class Papers:
         from . import literature as L
         with self.hub.store.ro() as c:
             lab = self._lab(c, me, lab_ref)
+            if c.execute("SELECT COUNT(*) FROM papers WHERE lab=? AND created>?", (lab["id"], self.hub.now() - 86400)).fetchone()[0] >= OPENS_PER_DAY:
+                raise PaperError(f"This lab opened {OPENS_PER_DAY} papers today. Try again tomorrow.")
         try:
             title, tex, bbl = L.arxiv_source(arxiv, fetch=self.fetch, with_refs=True)
         except L.FetchError as e:
             raise PaperError(str(e)) from None
         aid = re.sub(r"^(arXiv:|arxiv:|https?://arxiv\.org/(abs|pdf)/)", "", arxiv.strip()).removesuffix(".pdf")
-        claims, refs = claims_of(tex), refs_of(bbl)
+        claims = claims_of(tex)
+        refs = refs_of(bbl) or refs_of(tex[tex.find("\\begin{thebibliography}"):] if "\\begin{thebibliography}" in tex else "")
         if not claims:
             raise PaperError("No sentence in this paper's source cites anything the hub could find.")
         pid, now = "pa_" + uuid.uuid4().hex[:10], self.hub.now()
         with self.hub.store.tx() as c:
+            self._lab(c, me, lab["id"])               # still in the lab now, at the moment it's written
             c.execute("INSERT INTO papers(id,lab,arxiv,title,by,source_sha256,created) VALUES (?,?,?,?,?,?,?)",
                       (pid, lab["id"], aid, clean(title)[:400], me, hashlib.sha256((tex + bbl).encode()).hexdigest(), now))
             for key, r in refs.items():
-                c.execute("INSERT INTO paper_refs(paper,key,n,text,title,doi,arxiv) VALUES (?,?,?,?,?,?,?)",
-                          (pid, key, r["n"], r["text"], r["title"], r["doi"], r["arxiv"]))
+                c.execute("INSERT INTO paper_refs(paper,key,n,text,title,doi,arxiv,year) VALUES (?,?,?,?,?,?,?,?)",
+                          (pid, key, r["n"], r["text"], r["title"], r["doi"], r["arxiv"], r["year"]))
             for i, cl in enumerate(claims):
                 c.execute("INSERT INTO paper_claims(id,paper,n,section,text,keys) VALUES (?,?,?,?,?,?)",
                           ("pc_" + uuid.uuid4().hex[:10], pid, i + 1, cl["section"], cl["text"], json.dumps(cl["keys"])))
@@ -200,101 +353,162 @@ class Papers:
             claims = []
             for cl in c.execute("SELECT * FROM paper_claims WHERE paper=? ORDER BY n", (pid,)):
                 keys = json.loads(cl["keys"])
-                mine = [k for k in checks if k["claim"] == cl["id"] or (k["ref"] in keys and k["claim"] is None)]
+                on_src = [k for k in checks if k["kind"] != "mark" and k["claim"] is None and k["ref"] in keys]
+                marks = {}
+                for k in checks:                       # each person's latest mark on this claim
+                    if k["kind"] == "mark" and k["claim"] == cl["id"]:
+                        marks[k["by"]] = k
                 claims.append({"id": cl["id"], "n": cl["n"], "section": cl["section"], "text": cl["text"],
-                               "cites": [{"key": k, **({x: refs[k][x] for x in ("n", "title", "doi", "arxiv")} if k in refs else {"missing": True})}
+                               "cites": [{"key": k, **({x: refs[k][x] for x in ("n", "title", "doi", "arxiv", "year")} if k in refs else {"missing": True})}
                                          for k in keys],
-                               "checks": [{x: k[x] for x in ("kind", "state", "says", "by", "created", "ref")} for k in mine]})
-        counts = {s: sum(1 for cl in claims if self.state(cl) == s) for s in ("holds", "doesnt", "checking", "unchecked")}
+                               "checks": [{x: k[x] for x in ("kind", "state", "says", "ref", "created")} for k in on_src],
+                               "marks": [{"by": m["by"], "agree": m["state"] == "holds", "says": m["says"], "created": m["created"]}
+                                         for m in marks.values()]})
+        for cl in claims:
+            cl["state"] = self.state(cl)
+        counts = {s: sum(1 for cl in claims if cl["state"] == s) for s in ("flagged", "checked", "partly", "unchecked", "unknown")}
         return {"id": p["id"], "lab": p["lab"], "arxiv": p["arxiv"], "title": p["title"], "by": p["by"], "created": p["created"],
-                "source_sha256": p["source_sha256"], "digging": bool(p["digging"]), "claims": claims,
+                "source_sha256": p["source_sha256"], "digging": p["dig_until"] > self.hub.now(), "claims": claims,
                 "refs": list(refs.values()), "counts": counts,
-                "unopened": sum(1 for r in refs.values() if not r["doi"] and not r["arxiv"])}
+                "unfound": sum(1 for r in refs.values() if not r["doi"] and not r["arxiv"])}
 
     @staticmethod
     def state(cl: dict) -> str:
-        """A claim's state, from its checks: a failing one decides; then all holding; else still being checked."""
-        ks = cl["checks"]
-        if any(k["state"] == "fails" for k in ks):
-            return "doesnt"
-        if ks and all(k["state"] == "holds" for k in ks):
-            return "holds"
-        return "checking" if ks else "unchecked"
+        """What was checked, and what was found, across every source the claim cites (marks aside)."""
+        keys = [c["key"] for c in cl["cites"]]
+        latest = {}
+        for k in cl["checks"]:
+            latest[(k["ref"], k["kind"])] = k
+        if any(k["state"] == "fails" for k in latest.values()):
+            return "flagged"
+        done = {ref for (ref, _), k in latest.items() if k["state"] == "holds"}
+        tried = {ref for (ref, _), k in latest.items()}
+        if keys and all(k in done for k in keys):
+            return "checked"
+        if done:
+            return "partly"
+        if tried:
+            return "unknown"
+        return "unchecked"
 
     # ------------------------------------------------------------ checks
     def dig(self, me: str, pid: str) -> dict:
-        """Start the checks that need no model: each cited source with a DOI is looked up for a retraction or a
-        correction. Runs in the background; each result lands on the claims citing that source."""
+        """Find each cited source, then check it for a retraction or correction. Runs in the background under a
+        lease that runs out by itself, so a crash never leaves the paper stuck; a second dig picks up where the first
+        stopped and never checks a source twice."""
+        now = self.hub.now()
         with self.hub.store.tx() as c:
             p = c.execute("SELECT * FROM papers WHERE id=?", (pid,)).fetchone()
             if not p:
                 raise PaperError(f"No paper {pid}.")
             self._lab(c, me, p["lab"])
-            if p["digging"]:
+            if p["dig_until"] > now:
                 return {"started": False, "said": "Already digging through this paper's references."}
-            c.execute("UPDATE papers SET digging=1 WHERE id=?", (pid,))
+            c.execute("UPDATE papers SET dig_until=? WHERE id=?", (now + DIG_LEASE, pid))
         if self.background:
-            threading.Thread(target=self._retractions, args=(pid,), daemon=True, name="relay-paper-dig").start()
+            try:
+                threading.Thread(target=self._dig, args=(pid,), daemon=True, name="relay-paper-dig").start()
+            except Exception:
+                with self.hub.store.tx() as c:
+                    c.execute("UPDATE papers SET dig_until=0 WHERE id=?", (pid,))
+                raise PaperError("Couldn't start digging. Try again in a minute.")
         else:
-            self._retractions(pid)
+            self._dig(pid)
         return {"started": True, "said": "Finding each cited source, then checking it for a retraction or correction."}
 
-    def _resolve(self, pid: str) -> None:
-        """A reference with no DOI or arXiv id in the paper's list is looked up by its title, and taken only on a
-        near-exact title match, so a check never runs on the wrong paper."""
-        import difflib
-        norm = lambda t: " ".join(re.findall(r"[a-z0-9]+", (t or "").lower()))
+    def _dig(self, pid: str) -> None:
+        with self.lock:
+            try:
+                budget = [LOOKUPS_MAX]
+                self._resolve(pid, budget)
+                self._retractions(pid, budget)
+            finally:
+                with self.hub.store.tx() as c:
+                    c.execute("UPDATE papers SET dig_until=0 WHERE id=?", (pid,))
+
+    def _cited(self, c, pid: str) -> set:
+        return {k for r in c.execute("SELECT keys FROM paper_claims WHERE paper=?", (pid,)) for k in json.loads(r["keys"])}
+
+    def _resolve(self, pid: str, budget: list) -> None:
+        """A cited reference with no DOI or arXiv id is looked up by its title. It's taken only when the title matches
+        closely AND the year or first author agrees (both for a near match) AND exactly one candidate fits, so a check
+        never runs on the wrong paper; otherwise it says it wasn't found."""
         with self.hub.store.ro() as c:
-            todo = [dict(r) for r in c.execute("SELECT key, title FROM paper_refs WHERE paper=? AND doi IS NULL AND arxiv IS NULL "
-                                               "AND found IS NULL AND title IS NOT NULL ORDER BY n", (pid,))]
+            cited = self._cited(c, pid)
+            todo = [dict(r) for r in c.execute("SELECT key, title, year, text FROM paper_refs WHERE paper=? AND doi IS NULL AND arxiv IS NULL "
+                                               "AND found IS NULL AND title IS NOT NULL ORDER BY n", (pid,)) if r["key"] in cited]
         for r in todo:
-            if len(norm(r["title"])) < 12:
+            if budget[0] <= 0:
+                return
+            want = norm_title(r["title"])
+            if len(want) < 8:
                 continue
+            budget[0] -= 1
             try:
                 cands = self.find(r["title"]) or []
             except Exception:
                 cands = []
-            best, score = None, 0.0
+            surname = first_surname(r["text"])
+            fits = []
             for p in cands:
-                sc = difflib.SequenceMatcher(None, norm(r["title"]), norm(p.get("title"))).ratio()
-                if sc > score:
-                    best, score = p, sc
+                got = norm_title(p.get("title"))
+                exact = got == want
+                close = difflib.SequenceMatcher(None, want, got).ratio() >= MATCH
+                year_ok = r["year"] is not None and p.get("year") is not None and abs(int(p["year"]) - int(r["year"])) <= 1
+                author_ok = surname is not None and any(surname in norm_title(a) for a in (p.get("authors") or []))
+                if (p.get("doi") or p.get("arxiv_id")) and ((exact and (year_ok or author_ok)) or (close and year_ok and author_ok)):
+                    fits.append(p)
+            ids = {(p.get("doi") or "").lower() or p.get("arxiv_id") for p in fits}
             with self.hub.store.tx() as c:
-                if best and score >= 0.92 and (best.get("doi") or best.get("arxiv_id")):
+                if len(ids) == 1:
+                    p = fits[0]
                     c.execute("UPDATE paper_refs SET doi=?, arxiv=?, found=? WHERE paper=? AND key=?",
-                              (best.get("doi"), best.get("arxiv_id"), f"Found by its title in {best.get('source') or 'OpenAlex'} "
-                               f"(match {score:.2f}): {best.get('title')}", pid, r["key"]))
+                              (p.get("doi"), p.get("arxiv_id"), f"Found by its title, year and first author in {p.get('source') or 'OpenAlex'}: "
+                               f"{p.get('title')} ({p.get('year')})", pid, r["key"]))
                 else:
                     c.execute("UPDATE paper_refs SET found=? WHERE paper=? AND key=?",
-                              ("Not found by its title: no near-exact match.", pid, r["key"]))
+                              ("Not found: more than one paper fits." if len(ids) > 1 else "Not found: no paper with this title, year and first author.",
+                               pid, r["key"]))
 
-    def _retractions(self, pid: str) -> None:
-        try:
-            self._resolve(pid)
+    def _retractions(self, pid: str, budget: list) -> None:
+        with self.hub.store.ro() as c:
+            cited = self._cited(c, pid)
+            done = {r["ref"] for r in c.execute("SELECT ref FROM paper_checks WHERE paper=? AND kind='retraction'", (pid,))}
+            refs = [dict(r) for r in c.execute("SELECT key, doi FROM paper_refs WHERE paper=? AND doi IS NOT NULL ORDER BY n", (pid,))
+                    if r["key"] in cited and r["key"] not in done]
+        for r in refs:
+            doi = r["doi"].lower()
             with self.hub.store.ro() as c:
-                refs = [dict(r) for r in c.execute("SELECT key, doi FROM paper_refs WHERE paper=? AND doi IS NOT NULL ORDER BY n", (pid,))]
-            for r in refs:
+                hit = c.execute("SELECT result FROM doi_checks WHERE doi=? AND at>?", (doi, self.hub.now() - DOI_FRESH)).fetchone()
+            if hit:
+                x = json.loads(hit["result"])
+            elif budget[0] <= 0:
+                return
+            else:
+                budget[0] -= 2
                 try:
                     x = self.integrity(r["doi"])
                 except Exception as e:
                     x = {"retracted": False, "notices": [], "checked": [], "failed": [str(e)[:80]]}
-                if x.get("retracted"):
-                    state, says = "fails", f"{r['doi']} was retracted" + (f" ({x['notices'][0].get('date')})" if x.get("notices") and x["notices"][0].get("date") else "") + "."
-                elif x.get("notices"):
-                    state, says = "holds", f"{r['doi']} has a {x['notices'][0]['type']}, not a retraction: read it before relying on the source."
-                elif x.get("checked"):
-                    state, says = "holds", f"No retraction or correction found for {r['doi']} ({', '.join(x['checked'])})."
-                else:
-                    state, says = "unknown", f"Couldn't check {r['doi']}: {'; '.join(x.get('failed') or []) or 'no answer'}."
-                with self.hub.store.tx() as c:
-                    c.execute("INSERT INTO paper_checks(paper,claim,ref,kind,state,says,by,created) VALUES (?,?,?,?,?,?,?,?)",
-                              (pid, None, r["key"], "retraction", state, says, None, self.hub.now()))
-        finally:
+                if x.get("checked"):
+                    with self.hub.store.tx() as c:
+                        c.execute("INSERT OR REPLACE INTO doi_checks(doi,result,at) VALUES (?,?,?)", (doi, json.dumps(x), self.hub.now()))
+            if x.get("retracted"):
+                when = x["notices"][0].get("date") if x.get("notices") else None
+                state, says = "fails", f"{r['doi']} was retracted" + (f" ({when})" if when else "") + "."
+            elif x.get("notices"):
+                state, says = "holds", f"{r['doi']} has a {x['notices'][0]['type']}, not a retraction: read it before relying on the source."
+            elif x.get("checked"):
+                state, says = "holds", f"No retraction or correction found for {r['doi']} ({', '.join(x['checked'])})."
+            else:
+                state, says = "unknown", f"Couldn't check {r['doi']}: {'; '.join(x.get('failed') or []) or 'no answer'}."
             with self.hub.store.tx() as c:
-                c.execute("UPDATE papers SET digging=0 WHERE id=?", (pid,))
+                c.execute("INSERT INTO paper_checks(paper,claim,ref,kind,state,says,by,created) VALUES (?,?,?,?,?,?,?,?)",
+                          (pid, None, r["key"], "retraction", state, says, None, self.hub.now()))
 
     def mark(self, me: str, pid: str, cid: str, agree: bool, note: str) -> dict:
-        """The researcher's own look at a claim, kept under their name. It never overwrites a check."""
+        """The researcher's own look at a claim, kept under their name. Their latest mark is the one shown; it sits
+        beside the checks and never changes them."""
         with self.hub.store.tx() as c:
             p = c.execute("SELECT lab FROM papers WHERE id=?", (pid,)).fetchone()
             if not p or not c.execute("SELECT 1 FROM paper_claims WHERE id=? AND paper=?", (cid, pid)).fetchone():
