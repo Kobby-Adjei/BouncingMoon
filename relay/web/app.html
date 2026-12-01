@@ -484,10 +484,6 @@ body.sheeting { overflow: hidden; }
 .nightmore summary { cursor: pointer; color: var(--ink2); font-size: 14px; margin: 4px 0; }
 .nightmore[open] { display: grid; gap: 6px; }
 .row.two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.tallies { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
-.tally { display: grid; justify-items: start; padding: 10px 12px; border-radius: 14px; background: var(--fill); }
-.tally b { font: 650 26px/1.1 var(--font); font-variant-numeric: tabular-nums; }
-.tally span { color: var(--ink2); font-size: 13px; }
 .nightend { margin: 0; color: var(--ink2); }
 .gate.g-pass .gicon { color: var(--green); } .gate.g-fail .gicon { color: var(--red); } .gate.g-waiting .gicon, .gate.g-na .gicon { color: var(--ink2); }
 .danger-row { justify-content: flex-start; gap: 20px; margin-top: -8px; }
@@ -1183,6 +1179,24 @@ p.spendline { cursor: default; }
 .talklink svg { width: 18px; height: 18px; }
 .detail .err, .page .err:not(.sheeterr) { text-align: left; }   /* an error sits with what it's about */
 .talklink { margin-top: 8px; }
+/* the night: one mark per hypothesis, in the glyph language of the states */
+.nightmarks { display: grid; gap: 8px; }
+.nightmarks .marks { display: flex; flex-wrap: wrap; gap: 6px; }
+.mk1 { width: 22px; height: 22px; display: grid; place-items: center; font: 700 12px/1 var(--font); }
+.mk1.s-ok::before { content: "\2713"; color: var(--green); } .mk1.s-bad::before { content: "\2715"; color: var(--red); }
+.mk1.s-live::before { content: "\25D0"; color: var(--run); } .mk1.s-mute::before { content: "\2013"; color: var(--ink3); }
+/* a test said as a sentence */
+.testsentence { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 14px; color: var(--ink2); }
+.testsentence .field.tf { height: 34px; padding: 0 10px; font-size: 14px; min-width: 0; }
+.testline b { color: var(--ink); font-weight: 600; }
+/* each seed, on one scale */
+.seedstrip .strip { display: grid; grid-template-columns: max-content 1fr; gap: 14px 14px; align-items: center; }
+.seedstrip .arm { font: 500 13px/1 var(--mono); color: var(--ink2); }
+.seedstrip .lane { position: relative; height: 12px; margin: 0 6px; background: linear-gradient(var(--line), var(--line)) center / 100% 1px no-repeat; }
+.seedstrip .seed { position: absolute; top: 50%; width: 11px; height: 11px; margin: -5.5px 0 0 -5.5px; border-radius: 50%; box-shadow: inset 0 0 0 1.6px var(--ink); }
+.seedstrip .seed.mine { background: var(--ink); }
+.record { display: grid; gap: 2px; padding-bottom: 8px; border-bottom: 1px solid var(--sep); margin-bottom: 8px; }
+.pastnights { color: var(--ink2); }
 </style>
 </head>
 <body>
