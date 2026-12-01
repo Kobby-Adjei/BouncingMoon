@@ -110,7 +110,8 @@ def test_the_code_gate_reads_the_runs_own_numbers(board):
     with app.state.store.ro() as cx:
         lab_row = cx.execute("SELECT * FROM labs WHERE id=?", (labx["id"],)).fetchone()
     def tested(text, base, short):
-        h = hyp(c, kobby, labx, text)
+        h = c.post(f"/labs/{labx['id']}/hypotheses", headers=H(kobby),     # its test, said before any numbers
+                   json={"text": text, "metric": "acc", "arm": "short", "baseline": "base", "higher": True}).json()
         n = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
         code = "\n".join([f"print('METRIC name=acc value={v} seed={i} arm=base')" for i, v in enumerate(base)]
                          + [f"print('METRIC name=acc value={v} seed={i} arm=short')" for i, v in enumerate(short)] + ["print('done')"])
@@ -120,7 +121,7 @@ def test_the_code_gate_reads_the_runs_own_numbers(board):
         app.state.tasks.finish("claude", n, "Ran it.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
         return c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
     clear = tested("Short-first beats baseline clearly", [40.0, 40.4, 40.8], [42.0, 42.3, 42.5])
-    assert clear["gates"]["code"]["state"] == "pass" and "bigger than the seed spread" in clear["gates"]["code"]["says"]
+    assert clear["gates"]["code"]["state"] == "pass" and "more than the seed spread" in clear["gates"]["code"]["says"]
     assert clear["status"] == "testing"                                            # still waiting for a rival's check
     noisy = tested("Short-first beats baseline a little", [40.0, 41.5, 40.2], [40.6, 41.0, 40.1])
     assert noisy["gates"]["code"]["state"] == "fail" and noisy["status"] == "inconclusive" and "within the seed spread" in noisy["reason"]

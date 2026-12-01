@@ -5225,6 +5225,8 @@ async function nightSetup(labId) {
   // the contract, in one sentence, kept current: what the night may do, when it stops, when it wakes you
   const untested = hyps.filter((x) => x.status === "untested").length;
   const contract = h("p", { class: "contract" });
+  const past = h("p", { class: "s pastnights" });
+  api("GET", `/labs/${labId}/record`).then((r) => { if (r.sentences.nights) past.textContent = r.sentences.nights; else past.remove(); }).catch(() => past.remove());
   const say = () => {
     const r = Number(rounds.value), k = Number(per.value);
     contract.textContent = `Until ${until.value}:00 AM, agents test up to ${r * k} hypotheses in ${r} round${r === 1 ? "" : "s"}`
@@ -5248,7 +5250,7 @@ async function nightSetup(labId) {
     h("div", { class: "row two" }, h("div", null, h("label", { class: "flabel", for: "nt-until", text: "Until" }), until),
       h("div", null, h("label", { class: "flabel", for: "nt-budget", text: "AI spend ($)" }), budget)),
     h("label", { class: "flabel", for: "nt-run", text: "Longest run without asking you" }), runMin,
-    more, contract, err, go);
+    more, contract, past, err, go);
   screen("night", tk, head("Run overnight", lab.name), form);
 }
 async function nightScreen(labId, cid) {
@@ -5257,9 +5259,12 @@ async function nightScreen(labId, cid) {
   try { [k, lab] = await Promise.all([api("GET", `/nights/${cid}`), api("GET", `/labs/${labId}`)]); }
   catch (x) { return screen("night", tk, head("Can't open this night", labTrouble(x))); }
   const live = k.status === "running";
-  const n = (v, label) => h("div", { class: "tally" }, h("b", { text: String(v) }), h("span", { text: label }));
-  const tally = h("div", { class: "tallies" }, n(k.tested, "tested"), n(k.counts.survived, "survived"), n(k.counts.falsified, "falsified"),
-    n(k.counts.inconclusive, "inconclusive"));
+  // one mark per hypothesis the night touched, in the order it took them: the shape of the night at a glance
+  const MARK = { survived: "s-ok", falsified: "s-bad", inconclusive: "s-unc", testing: "s-live", untested: "s-mute" };
+  const tally = h("div", { class: "nightmarks" },
+    h("div", { class: "marks", role: "img", "aria-label": `${k.tested} tested: ${k.counts.survived} survived, ${k.counts.falsified} falsified, ${k.counts.inconclusive} inconclusive` },
+      ...k.hypotheses.map((x) => h("span", { class: "mk1 " + (MARK[x.status] || "s-mute"), title: `${HY_STAMP[x.status][1]}: ${x.text}` }))),
+    h("p", { class: "s", text: `${k.tested} tested · ${k.counts.survived} survived · ${k.counts.falsified} falsified · ${k.counts.inconclusive} inconclusive` }));
   const spend = h("p", { class: "s", text: `$${k.spent.toFixed(2)} of $${k.lease.budget.toFixed(2)} AI spend · ${Math.round(k.cloud_used)} of ${k.lease.cloud_minutes} cloud min`
     + (k.lease.gpu_minutes ? ` · ${k.gpu_used} of ${k.lease.gpu_minutes} GPU min` : "") + ` · ${live ? `round ${k.round} of ${k.rounds}, until ${clockAt(k.ends)}` : `${k.round} round${k.round === 1 ? "" : "s"}`}` });
   const row = (x) => h("li", null, h("button", { class: "taskrow press", type: "button", onclick: () => nav(`labs/${labId}/hypotheses/${x.id}`) },
@@ -5283,6 +5288,35 @@ async function nightScreen(labId, cid) {
       !live ? h("button", { class: "btn press", type: "button", onclick: () => nav(`labs/${labId}`) }, "Back to the lab") : null));
 }
 
+// A hypothesis's test, said as a sentence: [arm] beats [baseline] on [metric], [higher] is better.
+function testFields() {
+  const f = (ph, label, w) => h("input", { class: "field tf", placeholder: ph, "aria-label": label, maxlength: "80", spellcheck: "false", style: `width:${w}` });
+  const arm = f("new", "The arm that should win", "9ch"), base = f("base", "The baseline it should beat", "9ch"), metric = f("acc", "The metric", "8ch");
+  const dir = h("select", { class: "field tf", "aria-label": "Which way is better" }, h("option", { value: "1", text: "higher" }), h("option", { value: "0", text: "lower" }));
+  return {
+    node: h("div", { class: "testsentence" }, h("span", { class: "s", text: "Test (optional):" }), arm, h("span", { text: "beats" }), base,
+      h("span", { text: "on" }), metric, h("span", { text: "," }), dir, h("span", { text: "is better" })),
+    value: () => (arm.value.trim() || base.value.trim() || metric.value.trim())
+      ? { metric: metric.value.trim(), arm: arm.value.trim(), baseline: base.value.trim(), higher: dir.value === "1" } : {},
+    clear: () => { arm.value = base.value = metric.value = ""; dir.value = "1"; },
+  };
+}
+// Each arm's seeds as dots on one line, on one shared scale: is the gap between arms bigger than the scatter within them?
+function seedStrip(rows, t) {
+  const arms = [t.arm, t.baseline];
+  const pts = rows.filter((r) => arms.includes(r.arm));
+  if (!pts.length) return null;
+  const vals = pts.map((r) => r.value), lo = Math.min(...vals), hi = Math.max(...vals), span = hi - lo || 1;
+  const mine = (arm) => pts.filter((r) => r.arm === arm);
+  const lane = (arm) => mine(arm).length ? h("div", { class: "lane", "aria-hidden": "true" }, ...mine(arm).map((r) =>
+    h("span", { class: "seed" + (arm === t.arm ? " mine" : ""), style: `left:${((r.value - lo) / span * 100).toFixed(2)}%`, title: `${arm}, seed ${r.seed}: ${r.value}` })))
+    : h("p", { class: "s lane-empty", text: "No seeds yet" });
+  const said = (arm) => mine(arm).length ? `${arm}: ${mine(arm).map((r) => r.value).join(", ")}` : `${arm}: none yet`;
+  return h("section", { class: "facts seedstrip" }, h("h2", { class: "label", text: `${t.metric}, each seed the gate counted` }),
+    h("div", { class: "strip" }, h("span", { class: "arm", text: t.arm }), lane(t.arm), h("span", { class: "arm", text: t.baseline }), lane(t.baseline)),
+    h("p", { class: "hint", text: `${said(t.arm)} · ${said(t.baseline)}. Filled: ${t.arm}, open: ${t.baseline}. Read from the runs' own METRIC lines.` }));
+}
+
 // The lab's hypotheses: what survived its gates, what's being tested, and every dead end with why.
 const HY_STAMP = { survived: ["ok", "Survived"], testing: ["live", "Testing"], untested: ["mute", "Untested"], falsified: ["bad", "Falsified"], inconclusive: ["mute", "Inconclusive"] };
 const GATE_ICON = { pass: "✓", fail: "✕", waiting: "…", "n/a": "–" };
@@ -5290,26 +5324,30 @@ function hypothesisBoard(lab) {
   const box = h("section", { class: "block hypos", "aria-label": "Hypotheses" }, loadingNote());
   const text = h("textarea", { class: "field area", rows: "2", maxlength: "600", placeholder: "Short-first ordering helps a 1B model on long documents", "aria-label": "A hypothesis" });
   const bar = h("input", { type: "checkbox", id: "hy-bar" });
+  const tf = testFields();
   const add = ME.role === "human" ? h("form", { class: "stack tight hyadd", onsubmit: async (e) => {
     e.preventDefault();
     if (!text.value.trim()) return text.focus();
-    try { await api("POST", `/labs/${lab.id}/hypotheses`, { text: text.value.trim(), bar: bar.checked }); text.value = ""; bar.checked = false; load(); toast("On the board"); }
+    try { await api("POST", `/labs/${lab.id}/hypotheses`, { text: text.value.trim(), bar: bar.checked, ...tf.value() }); text.value = ""; bar.checked = false; tf.clear(); load(); toast("On the board"); }
     catch (x) { toast(x.message); }
-  } }, text, h("label", { class: "s hybar", for: "hy-bar" }, bar, " It would change the lab's mind"),
+  } }, text, tf.node, h("label", { class: "s hybar", for: "hy-bar" }, bar, " It would change the lab's mind"),
     h("button", { class: "btn small press", type: "submit" }, "Add a hypothesis")) : null;
   async function load() {
     let x;
     try { x = await api("GET", `/labs/${lab.id}/hypotheses`); } catch (e) { return box.replaceChildren(h("p", { class: "hint", text: e.message })); }
     const hs = x.hypotheses;
     const dead = hs.filter((y) => y.status === "falsified").length;
-    box.replaceChildren(
+    const rec = await api("GET", `/labs/${lab.id}/record`).catch(() => null);
+    const said = rec ? ["stopped", "refused", "reproduced", "overturned"].map((k) => rec.sentences[k]).filter(Boolean) : [];
+    box.replaceChildren(...[
+      said.length ? h("div", { class: "record", "aria-label": "What the gates caught" }, ...said.map((t) => h("p", { class: "s", text: t }))) : null,
       h("p", { class: "hint", text: hs.length ? `${hs.filter((y) => y.status === "survived").length} survived · ${hs.filter((y) => ["testing", "untested"].includes(y.status)).length} open · ${dead} dead end${dead === 1 ? "" : "s"}, kept so nobody repeats them`
         : "Nothing on the board yet. A hypothesis survives only through the gates: backed claims, runs that beat the seed spread, and a rival's check." }),
       hs.length ? h("ul", { class: "tasklist" }, ...hs.map((y) => h("li", null, h("button", { class: "taskrow press", type: "button", onclick: () => nav(`labs/${lab.id}/hypotheses/${y.id}`) },
         h("span", { class: "grow" }, h("span", { class: "tline" }, stamp(...HY_STAMP[y.status]), y.bar ? h("span", { class: "s", text: "would change our mind" }) : null),
           h("span", { class: "twhat", text: y.text }), y.reason ? h("span", { class: "s" + (y.status === "falsified" ? " err" : ""), text: y.reason }) : null,
           h("span", { class: "gatesline", text: ["evidence", "code", "rival"].map((k) => `${GATE_ICON[(y.gates[k] || {}).state] || "…"} ${k}`).join("   ") })), chev())))) : null,
-      add);
+      add].filter(Boolean));
   }
   load();
   return box;
@@ -5323,7 +5361,18 @@ async function hypothesisScreen(labId, hid) {
   const gates = h("div", { class: "group info" }, ...["evidence", "code", "rival"].map((k) => { const g = x.gates[k] || { state: "waiting", says: "Not worked out yet." };
     return h("div", { class: "cell gate g-" + g.state.replace("/", "") }, h("span", { class: "gicon", "aria-hidden": "true", text: GATE_ICON[g.state] || "…" }),
       h("div", { class: "grow" }, h("div", { class: "t", text: GATE_NAME[k] }), h("div", { class: "s", text: g.says }))); }));
-  const metrics = Object.entries(x.metrics || {}).filter(([, m]) => m.test).map(([name, m]) => h("section", { class: "facts" },
+  const declared = x.test ? h("p", { class: "s testline" }, h("b", { text: "Its test: " }),
+      `${x.test.arm} beats ${x.test.baseline} on ${x.test.metric}, ${x.test.higher ? "higher" : "lower"} is better. Said before any results.`) : null;
+  const tf = testFields();
+  const declare = !x.test && (lab.head === ME.handle || x.by === ME.handle) && !Object.keys(x.metrics || {}).length ? h("form", { class: "stack tight", onsubmit: async (e) => {
+    e.preventDefault();
+    const v = tf.value();
+    if (!v.metric) return toast("Say the metric and both arms.");
+    try { await api("POST", `/hypotheses/${hid}/test`, v); toast("Test declared"); hypothesisScreen(labId, hid); } catch (er) { toast(er.message); }
+  } }, h("p", { class: "flabel", text: "Its test, before any results" }), tf.node, h("button", { class: "btn small ghost press", type: "submit" }, "Declare it")) : null;
+  const used = x.gates && x.gates.code && x.gates.code.test ? x.gates.code.test.rows : null;   // exactly the numbers the gate judged
+  const strip = x.test && used ? seedStrip(used, x.test) : null;
+  const metrics = Object.entries(x.metrics || {}).filter(([name, m]) => m.test && !(x.test && name === x.test.metric)).map(([name, m]) => h("section", { class: "facts" },
     h("h2", { class: "label", text: `${name}: ${m.test.beats_noise ? "beats the seed spread" : m.test.seeds_ok ? "within the seed spread" : "needs more seeds"}` }),
     h("div", { class: "group info" }, ...Object.entries(m.test.arms).map(([arm, a]) => h("div", { class: "cell" }, h("div", { class: "grow t plain", text: arm }),
       h("span", { class: "v", text: `${a.mean.toFixed(3)} · spread ${a.spread == null ? "–" : a.spread.toFixed(3)} · ${a.n} seed${a.n === 1 ? "" : "s"}` })))),
@@ -5350,8 +5399,8 @@ async function hypothesisScreen(labId, hid) {
     : [decide("survived", "Mark survived"), decide("falsified", "Mark falsified")])) : null;
   screen("hypothesis", tk, head("Hypothesis", lab.name), h("p", { class: "twhat big", text: x.text }),
     h("div", { class: "stack" }, h("div", { class: "row" }, stamp(...HY_STAMP[x.status]), x.decided_by ? h("span", { class: "s", text: `decided by ${x.decided_by}` }) : null),
-      x.reason ? h("p", { class: "s", text: x.reason }) : null, x.why ? h("p", { class: "s", text: x.why }) : null,
-      h("section", { class: "facts" }, h("h2", { class: "label", text: "Gates" }), gates), ...metrics, tasks, test, headActs));
+      x.reason ? h("p", { class: "s", text: x.reason }) : null, x.why ? h("p", { class: "s", text: x.why }) : null, declared, declare,
+      h("section", { class: "facts" }, h("h2", { class: "label", text: "Gates" }), gates), strip, ...metrics, tasks, test, headActs));
 }
 // A run, reviewed inside its lab: the code, where it runs, Approve or Decline, its output as it comes.
 async function runScreen(labId, eid) {

@@ -369,7 +369,7 @@ class Campaigns:
         alive = [f"- {b['id']} [{b['status']}] {b['text']}" for b in board if b["status"] not in ("falsified", "inconclusive")]
         lab = self.hub.labs.row(c, k["lab"])
         brief = (f"Overnight run, round {n} of {k['rounds']}. Propose up to {k['per_round']} new hypotheses for the lab's question "
-                 f"({lab['question'] or lab['name']}) with propose_hypothesis: each one testable tonight with code on the lab's data or with "
+                 f"({lab['question'] or lab['name']}) with propose_hypothesis, each with its test (metric, arm, baseline, higher): each one testable tonight with code on the lab's data or with "
                  "sources, and genuinely different from what's been tried (near-copies of dead ends are refused). Then finish this task, "
                  "listing the ids you proposed."
                  + ("\nDead ends so far (don't repeat them):\n" + "\n".join(dead[-30:]) if dead else "")
@@ -380,8 +380,10 @@ class Campaigns:
 
     def _untested(self, c, k) -> list:
         """Hypotheses on the board no night has taken yet, oldest first."""
+        code = bool(self.hub.labs.row(c, k["lab"])["runtime"])
         return [r["id"] for r in c.execute("SELECT id FROM hypotheses WHERE lab=? AND status='untested' AND id NOT IN"
-                                           " (SELECT hypothesis FROM campaign_hyps) ORDER BY created", (k["lab"],))]
+                                           " (SELECT hypothesis FROM campaign_hyps)" + (" AND metric IS NOT NULL" if code else "")
+                                           + " ORDER BY created", (k["lab"],))]   # with code, only a declared test can be decided
 
     def _assign(self, c, k, proposed: bool = False) -> None:
         """Give each of this round's hypotheses one test, spread across whoever works on their own."""

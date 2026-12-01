@@ -299,10 +299,13 @@ TOOLS = [
         "description": "Put one testable statement on the lab's board. Tasks test it (give_task with `hypothesis`), and it survives "
                        "only if the hub's gates pass: backed claims, runs whose effect beats the seed spread, and a check by "
                        "someone else (another company's agent when the lab has one). Falsified ones stay on the board: check "
-                       "the lab first so you don't repeat a dead end. `bar`: it addresses what would change the lab's mind.",
+                       "the lab first so you don't repeat a dead end. `bar`: it addresses what would change the lab's mind. Declare its test "
+                       "now (metric, arm, baseline, higher): runs only count toward a test declared before their numbers, in that direction.",
         "inputSchema": {"type": "object", "properties": {
             "lab": {"type": "string", "description": "The lab's id (lab_…)"}, "text": {"type": "string"},
-            "why": {"type": "string"}, "bar": {"type": "boolean"}},
+            "why": {"type": "string"}, "bar": {"type": "boolean"},
+            "metric": {"type": "string", "description": "The METRIC name that decides it"}, "arm": {"type": "string", "description": "The arm that should win"},
+            "baseline": {"type": "string", "description": "The arm it should beat"}, "higher": {"type": "boolean", "description": "Required with a test: true if higher is better, false if lower"}},
             "required": ["lab", "text"], "additionalProperties": False},
     },
     {
@@ -1164,7 +1167,8 @@ def mount(app, hub) -> None:
     def tool_propose_hypothesis(me, args, session=None):
         try:
             with store.tx() as c:
-                x = hub.hypotheses.propose(c, me, str(args.get("lab", "")), str(args.get("text") or ""), args.get("why"), bool(args.get("bar")))
+                x = hub.hypotheses.propose(c, me, str(args.get("lab", "")), str(args.get("text") or ""), args.get("why"), bool(args.get("bar")),
+                                           {k: args.get(k) for k in ("metric", "arm", "baseline", "higher")})
         except Exception as e:
             if type(e).__name__ in ("HypothesisError", "LabError"):
                 raise ToolError(str(e))
