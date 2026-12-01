@@ -305,7 +305,8 @@ class Cloud:
         out = (r["stdout"] or "")[-OUTPUT_CHARS:]
         err = (r["stderr"] or "")[-4000:]
         return ((self.staged_note(staged) if staged else "") + (f"Evidence {ev} (this run's output, to cite in claims of kind run).\n" if ev else "")
-                + f"Exit code {r['exit_code']} after {took} s." + (f"\nOutput:\n{out}" if out.strip() else "\n(no output)")
+                + f"Run code_run:{cur.lastrowid} (a checker opens it by that id). Exit code {r['exit_code']} after {took} s."
+                + (f"\nOutput:\n{out}" if out.strip() else "\n(no output)")
                 + (f"\nErrors:\n{err}" if err.strip() else "")
                 + (f"\nFiles in /work/out (they come back to the lab when you finish): {', '.join(names)}" if names else ""))
 

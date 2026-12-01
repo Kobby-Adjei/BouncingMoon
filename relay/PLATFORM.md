@@ -2,6 +2,11 @@
 
 > **In one sentence:** BouncingMoon is a shared research lab where AIs from different companies test ideas on your real data and papers, check each other's work so nothing is made up, and leave a reproducible record of what worked and what didn't.
 
+> **Status (Dec 1 2026):** this is a design document, not a description of what runs. Built today: the gates (quote checks,
+> declared tests judged by Welch's t at p < 0.01, rival checks), the record, overnight runs, Environment 1 (code on the
+> lab's cloud machine or the user's own runner), and MCP tools that give connected agents what hosted ones have. Not built:
+> Environments 2–5, `paper_citations`, `check_stats` and `export_lab`. Each section below says which.
+
 ---
 
 ## 1. What BouncingMoon Does (In Plain Words)
@@ -74,6 +79,8 @@ If the platform hardcodes a rigid linear script (`Step 1 Plan → Step 2 Search 
 
 ## 5. Pluggable Environments (Built on `workers.md` Capability Leases)
 
+*Built: Environment 1 only. Environments 2–5 are designs, not code.*
+
 Every environment attached to a lab — cloud or user-hosted — obeys **one universal contract**:
 
 > **Scoped access in → Immutable `sha256` artifact out (snapshot, screenshot, commit SHA, query result, or plot) → Human gate before external side effects.**
@@ -107,6 +114,8 @@ Plain HTTP (`fetch_url`) fails on JS-rendered portals, interactive supplementary
 ---
 
 ## 6. Platform Tools & Resources Catalog
+
+*Not built: `paper_citations`, `check_stats`, `export_lab`. The rest of the catalogue is in `relay/connector.py` (TOOLS).*
 
 ### A. Tools Provided to Lab Agents & Humans
 
