@@ -64,6 +64,11 @@ const ICONS = {
   people: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20a6 6 0 0 1 12 0M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14.5a6 6 0 0 1 3 5.5",
   key: "M14.5 9.5a4.5 4.5 0 1 0-3.2 4.3L13 15.5h2.5V18H18v2.5h2.5V18L14.2 11.7a4.5 4.5 0 0 0 .3-2.2z",
   lock: "M6.5 10.5h11v9h-11zM8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5",
+  steps: "M9 6.5h11M9 12h11M9 17.5h11M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01",
+  gear: "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM19.4 13.5l1.6 1.2-1.8 3.1-1.9-.6a7.6 7.6 0 0 1-2 1.2l-.4 2h-3.6l-.4-2a7.6 7.6 0 0 1-2-1.2l-1.9.6-1.8-3.1 1.6-1.2a7.4 7.4 0 0 1 0-2.3L3 10l1.8-3.1 1.9.6a7.6 7.6 0 0 1 2-1.2l.4-2h3.6l.4 2a7.6 7.6 0 0 1 2 1.2l1.9-.6L21 10l-1.6 1.2a7.4 7.4 0 0 1 0 2.3z",
+  cpu: "M7 7h10v10H7zM10 3.5v3.5M14 3.5v3.5M10 17v3.5M14 17v3.5M3.5 10H7M3.5 14H7M17 10h3.5M17 14h3.5",
+  coin: "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM14.5 9.2c-.5-.9-1.4-1.4-2.5-1.4-1.5 0-2.5.8-2.5 2s1 1.7 2.5 2.1 2.6.9 2.6 2.2-1.1 2.1-2.6 2.1c-1.2 0-2.2-.6-2.6-1.6M12 6v1.8M12 16.2V18",
+  globe: "M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM3.5 12h17M12 3.5c2.4 2.3 3.6 5.2 3.6 8.5s-1.2 6.2-3.6 8.5c-2.4-2.3-3.6-5.2-3.6-8.5s1.2-6.2 3.6-8.5z",
 };
 // BouncingMoon's mark, large: the seen half in ink, the unseen half only its dotted edge (as on the landing page)
 const moonMark = () => svg("0 0 64 64", [{ d: "M30 10a22 22 0 0 0 0 44z", fill: "currentColor" },
@@ -697,7 +702,7 @@ function confirmSheet({ title, body, yes = "OK", busy, no = "Cancel", danger = f
       } },
       h("h2", { class: "sheettitle", id: `${id}-t`, text: title }),
       body ? h("p", { class: "sheetbody", id: `${id}-b`, text: body }) : null,
-      input, extra, err, h("div", { class: "sheetacts" }, yesB, noB));
+      input, extra, err, h("div", { class: "sheetacts" }, yesB, no ? noB : null));   // a sheet that only shows things has one button
     const box = h("div", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-labelledby": `${id}-t`, "aria-describedby": body ? `${id}-b` : null },
       h("span", { class: "sheetgrip", "aria-hidden": "true" }), form);
     const scrim = h("div", { class: "scrim" }, box);
@@ -4294,7 +4299,7 @@ function protocol(lab, onMove) {
       track, now, act, all,
       h("div", { class: "row linkrow" },
         h("button", { class: "link sm press", type: "button", "aria-expanded": String(open), onclick: () => { open = !open; draw(); } }, open ? "Hide the steps" : `See all ${lab.steps.length} steps`),
-        head_ ? h("button", { class: "link sm press", type: "button", onclick: () => nav(`labs/${lab.id}/steps`) }, "Change the steps") : null)].filter(Boolean));
+        null)].filter(Boolean));
   }
   draw();
   return box;
@@ -4339,18 +4344,28 @@ async function labHome(id) {
   function draw() {
     const people = lab.members.filter((m) => m.person).length, agents_ = lab.members.length - people;
     const waiting = runs.filter((x) => x.status === "proposed");
+    const head_ = lab.head === ME.handle, member = ME.role === "human" && lab.members.some((m) => m.handle === ME.handle);
+    const canNight = head_ && !nights.some((k) => k.status === "running") && lab.members.some((m) => m.runs || m.listening);
+    // places in a menu labelled More; settings always behind a visible Settings button, every one listed with its value
+    const more = h("button", { class: "btn small quiet press labmore", type: "button", "aria-haspopup": "menu", "aria-expanded": "false",
+      onclick: (e) => { e.currentTarget.setAttribute("aria-expanded", "true"); popMenu(e.currentTarget, [
+        { icon: "chat", label: "The lab's conversation", run: () => nav(`activity/${lab.thread}`, { data: lab.members.map((m) => m.handle).filter((x) => x !== ME.handle) }) },
+        { icon: "archive", label: "What the lab knows", run: () => nav(`labs/${id}/notebook`) },
+        ...(canNight ? [{ icon: "moon", label: "Run overnight", run: () => nav(`labs/${id}/night`) }] : []),
+      ]); } }, icon("more", "2.4"), "More");
+    const settings = h("button", { class: "btn small quiet press", type: "button", onclick: () => labSettings(lab, { edit: () => { editing = true; draw(); }, redraw: draw, members: () => { tab = "members"; draw(); } }) },
+      icon("gear", "2"), "Settings");
+    const giveTop = member ? h("button", { class: "btn small ghost press", type: "button", onclick: () => nav(`labs/${lab.id}/give`) }, icon("plus", "2.4"), "Give a task") : null;
     const hero = h("header", { class: "labhero" },
-      h("p", { class: "labname", text: lab.name }),
+      h("div", { class: "labtop" }, h("p", { class: "labname", text: lab.name }), h("span", { class: "grow" }), giveTop, settings, more),
       h("h1", { class: "labq", text: lab.question || lab.name }),
       lean(),
       // who, where it runs, what it costs: one quiet line under the question, never a stack of boxes
       h("div", { class: "labmeta" },
-        h("div", { class: "labwho" }, faces(lab.members.map((m) => m.handle), 26, 6),
+        h("button", { class: "labwho press", type: "button", onclick: () => { tab = "members"; draw(); } }, faces(lab.members.map((m) => m.handle), 26, 6),
           h("span", { class: "s", text: `${people} ${people === 1 ? "person" : "people"} · ${agents_} ${agents_ === 1 ? "agent" : "agents"}` })),
-        runtimeBar(lab), spendLine(lab, () => draw())));
+        runtimeBar(lab), spendLine(lab, () => draw(), false)));
     const switcher = seg([["now", "Now"], ["hyp", "Hypotheses"], ["files", "Files"], ["members", "Members"]], tab, (v) => { tab = v; draw(); });
-    const talk = h("button", { class: "link press talklink", type: "button", onclick: () => nav(`activity/${lab.thread}`, { data: lab.members.map((m) => m.handle).filter((x) => x !== ME.handle) }) },
-      icon("chat", "2"), "Open the lab's conversation");
     const done = runs.filter((x) => x.status !== "proposed");
     const runsBlock = done.length ? h("section", { class: "block" }, h("h2", { class: "sectitle", text: "Runs" }),
       h("ul", { class: "runs" }, ...done.slice().reverse().slice(0, 5).map((x) => h("li", null,
@@ -4368,15 +4383,13 @@ async function labHome(id) {
         h("span", { class: "s", text: (() => { const t = work.tasks.find((x) => x.owner === m.handle && (x.status === "working" || x.status === "waiting") && x.kind !== "signoff");
           return t ? `${t.status === "working" ? "Working on" : "Has"} task ${t.id}: ${t.what}` : m.runs ? "Runs in BouncingMoon · ready for a task" : m.task || (m.active ? "No task now" : "Not active lately"); })() })),
       h("span", { class: "dot " + (m.active ? "on" : "off"), title: m.active ? "Active" : "Not active lately" }))));
-    const notebook = h("button", { class: "btn ghost press", type: "button", onclick: () => nav(`labs/${id}/notebook`) }, "What the lab knows");
     const tonight = nightCard(lab, nights);
-    const canNight = lab.head === ME.handle && !nights.some((k) => k.status === "running") && lab.members.some((m) => m.runs || m.listening);
-    const runNight = canNight ? h("button", { class: "btn ghost press", type: "button", onclick: () => nav(`labs/${id}/night`) }, icon("moon", "2"), "Run overnight") : null;
+
     const needs = needsYou(lab, work, asks, move);
     // while the night works, "nothing is in progress" would contradict the card right below it
     const shown = tonight && nights[0].status === "running" && needs && needs.classList && needs.classList.contains("waitline") ? null : needs;
     body.replaceChildren(...[hero, switcher, ...(tab === "now"
-      ? [shown, tonight, protocol(lab, move), taskList(lab, work), runsBlock, h("div", { class: "stack tight" }, talk, notebook, runNight), shareBlock(lab, (on) => { lab.shared = on; })]
+      ? [shown, tonight, protocol(lab, move), taskList(lab, work), runsBlock]
       : tab === "hyp" ? [hypothesisBoard(lab)] : tab === "files" ? [labFiles(lab)] : [members])].filter(Boolean));
   }
   async function refresh() {
@@ -4417,12 +4430,13 @@ function taskRow(lab, t) {
       h("span", { class: "twhat", text: t.what }), h("span", { class: "s" + (t.status === "stuck" || t.quiet ? " err" : ""), text: taskWords(t) }),
       ...(t.runs || []).map((x) => h("span", { class: "trun", text: `Run: ${x.title} · ${(EX_STAMP[x.status] || ["", x.status])[1]}` }))), chev()));
 }
+const TASKS_SHOWN = 5;
 function taskList(lab, work) {
   const here = work.tasks.filter((t) => t.kind !== "signoff" && (t.step === lab.step || t.status === "waiting" || t.status === "working"));
   const earlier = work.tasks.filter((t) => t.kind !== "signoff" && !here.includes(t));
   let open = false;
   const box = h("section", { class: "block tasks", "aria-label": "Tasks" });
-  const give = ME.role === "human" ? h("button", { class: "btn small ghost press", type: "button", onclick: () => nav(`labs/${lab.id}/give`) }, icon("plus", "2.4"), "Give a task") : null;
+  let all = false;
   const runners = lab.members.filter((m) => ((window.__agentsBy || {})[m.handle] || {}).answers === "relay");
   const cur = lab.steps[lab.step] || {};
   const runStep = ME.role === "human" && runners.length ? h("button", { class: "btn small ghost press", type: "button", onclick: async () => {
@@ -4438,8 +4452,11 @@ function taskList(lab, work) {
   } }, "Run this step") : null;
   function draw() {
     box.replaceChildren(...[
-      here.length ? h("ul", { class: "tasklist" }, ...here.map((t) => taskRow(lab, t))) : h("p", { class: "hint", text: "No tasks in this step yet. Give one to an agent, or let the lead hand them out." }),
-      h("div", { class: "row taskbtns" }, runStep, give),
+      // the newest few; the rest one tap away
+      here.length ? h("ul", { class: "tasklist" }, ...(all ? here : here.slice(-TASKS_SHOWN)).map((t) => taskRow(lab, t))) : h("p", { class: "hint", text: "No tasks in this step yet. Give one to an agent, or let the lead hand them out." }),
+      here.length > TASKS_SHOWN ? h("button", { class: "link sm press", type: "button", "aria-expanded": String(all), onclick: () => { all = !all; draw(); } },
+        all ? "Show fewer" : `Show all ${here.length} tasks in this step`) : null,
+      runStep ? h("div", { class: "row taskbtns" }, runStep) : null,
       earlier.length ? h("button", { class: "link sm press", type: "button", "aria-expanded": String(open), onclick: () => { open = !open; draw(); } },
         open ? "Hide earlier tasks" : `${earlier.length} earlier ${earlier.length === 1 ? "task" : "tasks"}`) : null,
       open ? h("ul", { class: "tasklist earlier" }, ...earlier.map((t) => taskRow(lab, t))) : null].filter(Boolean));
@@ -4510,7 +4527,7 @@ function problemCard(lab, p, rest, redraw) {
   }[p.fix];
   const title = { nobody_runs: "Can't move by itself", idle: "Not moving", stuck: "Stuck", quiet: "Went quiet",
     key: "Can't work", machine: "Code can't run", budget: "Spending limit reached" }[p.kind] || "Holding the lab up";
-  return h("div", { class: "needcard" }, h("section", { class: "needsok", role: "status" }, stamp("bad", title),
+  return h("div", { class: "needcard" }, h("section", { class: "needsok", role: "status" }, stamp("wait", title),   // it holds the lab up: it waits on you
     h("p", { class: "s", text: p.text }),
     fix ? h("button", { class: "btn press", type: "button", onclick: fix[1] }, fix[0]) : null),
     rest > 0 ? h("p", { class: "hint", text: `${rest} more ${rest === 1 ? "thing is" : "things are"} holding the lab up.` }) : null);
@@ -4772,7 +4789,7 @@ async function editBudget(lab, redraw) {
   if (v) { toast("Limit saved"); redraw(); }
 }
 // What the lab's agents have spent with your keys, against the lab's limit. The head changes the limit.
-function spendLine(lab, redraw) {
+function spendLine(lab, redraw, withWeb = true) {
   if (lab.budget == null) return null;
   const head_ = lab.head === ME.handle;
   const money = (v) => `$${v < 10 ? v.toFixed(2) : Math.round(v)}`;
@@ -4781,9 +4798,10 @@ function spendLine(lab, redraw) {
   const web = h("button", { class: "spendline press", type: "button", "aria-pressed": String(lab.web !== false), disabled: !head_, onclick: async () => {
     try { Object.assign(lab, await api("PUT", `/labs/${lab.id}`, { web: lab.web === false })); toast(lab.web ? "Web search on" : "Web search off"); redraw(); } catch (x) { toast(x.message); }
   } }, `Web search ${lab.web === false ? "off" : "on"}`, head_ ? h("span", { class: "s" }, " · ", h("span", { class: "act", text: lab.web === false ? "turn on" : "turn off" })) : null);
-  if (!head_) return h("div", { class: "row spendrow" }, h("p", { class: "spendline", text }), web);
+  const w = withWeb ? web : null;
+  if (!head_) return h("div", { class: "row spendrow" }, h("p", { class: "spendline", text }), w);
   return h("div", { class: "row spendrow" }, h("button", { class: "spendline press", type: "button", onclick: () => editBudget(lab, redraw) },
-    text, h("span", { class: "s" }, " · ", h("span", { class: "act", text: "change" }))), web);
+    text, h("span", { class: "s" }, " · ", h("span", { class: "act", text: "change" }))), w);
 }
 
 async function giveTask(labId) {
@@ -4946,6 +4964,32 @@ async function cloudSetup(id) {
 
 // ------------------------------------------------------------------ sharing a lab, read-only
 // Like sharing a notebook: the head makes a link; anyone with it sees the lab but can't post, approve or run.
+// Every setting of a lab in one place, each with its own mark and its current value, each one tap from changing it.
+function labSettings(lab, { edit, redraw, members }) {
+  const head_ = lab.head === ME.handle;
+  const money = (v) => `$${v < 10 ? v.toFixed(2) : Math.round(v)}`;
+  let sheetDone = null;
+  const row = (ic, title, value, go) => h("button", { class: "setrow press", type: "button", disabled: !go,
+      onclick: () => { if (sheetDone) sheetDone(); go(); } },
+    h("span", { class: "rowic", "aria-hidden": "true" }, icon(ic, "1.7")), h("span", { class: "grow" }, h("b", { text: title }), h("span", { class: "s", text: value })),
+    go ? chev() : null);
+  const m = lab.runtime;
+  const rows = h("div", { class: "setrows" },
+    row("cpu", "Where code runs", m ? (m.cloud ? "The cloud" : m.handle) : "No machine yet", () => nav(`labs/${lab.id}/runtime`)),
+    lab.budget != null ? row("coin", "AI spend limit", `${money(lab.spent || 0)} of ${money(lab.budget)} used`, head_ ? () => editBudget(lab, redraw) : null) : null,
+    row("globe", "Web search", lab.web === false ? "Off" : "On", head_ ? async () => {
+      try { Object.assign(lab, await api("PUT", `/labs/${lab.id}`, { web: lab.web === false })); toast(lab.web ? "Web search on" : "Web search off"); redraw(); } catch (x) { toast(x.message); } } : null),
+    row("steps", "Steps", `${lab.steps.length} steps · now step ${lab.step + 1}, ${(lab.steps[lab.step] || {}).name || ""}`, head_ ? () => nav(`labs/${lab.id}/steps`) : null),
+    row("share", "Sharing", lab.shared ? "A read-only link is on" : "Off", () => shareSheet(lab, (on) => { lab.shared = on; redraw(); })),
+    row("chat", "Where the lab leans", lab.stance ? lab.stance : "Not written yet", head_ ? edit : null),
+    row("people", "Members", `${lab.members.length} in the lab`, members));
+  const p = confirmSheet({ title: "Lab settings", yes: "Done", no: null, extra: rows, body: head_ ? null : `Only ${lab.head}, the lab's head, changes these.` });
+  sheetDone = () => { const b = rows.closest(".sheet") && rows.closest(".sheet").querySelector(".sheetacts .btn"); if (b) b.click(); };
+  return p;
+}
+function shareSheet(lab, changed) {
+  return confirmSheet({ title: "Share this lab, read-only", yes: "Done", no: null, extra: shareBlock(lab, changed) });
+}
 function shareBlock(lab, changed) {
   if (lab.head !== ME.handle) return lab.shared ? h("p", { class: "hint sharenote", text: `${lab.head} shared this lab with a read-only link.` }) : null;
   const box = h("section", { class: "block shareblock", "aria-label": "Sharing" });
@@ -5323,31 +5367,36 @@ const GATE_ICON = { pass: "✓", fail: "✕", waiting: "…", "n/a": "–" };
 function hypothesisBoard(lab) {
   const box = h("section", { class: "block hypos", "aria-label": "Hypotheses" }, loadingNote());
   const text = h("textarea", { class: "field area", rows: "2", maxlength: "600", placeholder: "Short-first ordering helps a 1B model on long documents", "aria-label": "A hypothesis" });
-  const bar = h("input", { type: "checkbox", id: "hy-bar" });
-  const tf = testFields();
-  const add = ME.role === "human" ? h("form", { class: "stack tight hyadd", onsubmit: async (e) => {
-    e.preventDefault();
-    if (!text.value.trim()) return text.focus();
-    try { await api("POST", `/labs/${lab.id}/hypotheses`, { text: text.value.trim(), bar: bar.checked, ...tf.value() }); text.value = ""; bar.checked = false; tf.clear(); load(); toast("On the board"); }
-    catch (x) { toast(x.message); }
-  } }, text, tf.node, h("label", { class: "s hybar", for: "hy-bar" }, bar, " It would change the lab's mind"),
-    h("button", { class: "btn small press", type: "submit" }, "Add a hypothesis")) : null;
+  const add = ME.role === "human" ? h("button", { class: "btn small ghost press", type: "button", onclick: async () => {
+    const tf = testFields();
+    const bar = h("input", { type: "checkbox", id: "hy-bar" });
+    const res = await confirmSheet({ title: "New hypothesis", yes: "Add it", busy: "Adding…",
+      field: { label: "The hypothesis", multiline: true, max: "600", empty: "Say it in a sentence." },
+      extra: h("div", { class: "stack tight" }, tf.node, h("label", { class: "s hybar", for: "hy-bar" }, bar, " It would change the lab's mind")),
+      run: (v) => api("POST", `/labs/${lab.id}/hypotheses`, { text: v, bar: bar.checked, ...tf.value() }) });
+    if (res) { load(); toast("On the board"); }
+  } }, icon("plus", "2.4"), "New hypothesis") : null;
   async function load() {
     let x;
     try { x = await api("GET", `/labs/${lab.id}/hypotheses`); } catch (e) { return box.replaceChildren(h("p", { class: "hint", text: e.message })); }
     const hs = x.hypotheses;
     const dead = hs.filter((y) => y.status === "falsified").length;
     const rec = await api("GET", `/labs/${lab.id}/record`).catch(() => null);
-    const said = rec ? ["stopped", "refused", "reproduced", "overturned"].map((k) => rec.sentences[k]).filter(Boolean) : [];
+    const said = rec ? ["stopped", "refused", "checks", "reproduced", "overturned", "backed"].map((k) => rec.sentences[k]).filter(Boolean) : [];
+    const caught = said.length ? h("button", { class: "link sm press", type: "button", onclick: () => confirmSheet({ title: "What the gates caught", yes: "Done", no: "Close",
+      no: null, extra: h("div", { class: "stack tight" }, ...said.map((t) => h("p", { text: t })), h("p", { class: "hint", text: "Counted from the lab's own record. A number shows only when there's enough behind it." })) }) },
+      "What the gates caught") : null;
     box.replaceChildren(...[
-      said.length ? h("div", { class: "record", "aria-label": "What the gates caught" }, ...said.map((t) => h("p", { class: "s", text: t }))) : null,
+      h("div", { class: "row boardtop" }, add, h("span", { class: "grow" }), caught),
       h("p", { class: "hint", text: hs.length ? `${hs.filter((y) => y.status === "survived").length} survived · ${hs.filter((y) => ["testing", "untested"].includes(y.status)).length} open · ${dead} dead end${dead === 1 ? "" : "s"}, kept so nobody repeats them`
         : "Nothing on the board yet. A hypothesis survives only through the gates: backed claims, runs that beat the seed spread, and a rival's check." }),
       hs.length ? h("ul", { class: "tasklist" }, ...hs.map((y) => h("li", null, h("button", { class: "taskrow press", type: "button", onclick: () => nav(`labs/${lab.id}/hypotheses/${y.id}`) },
         h("span", { class: "grow" }, h("span", { class: "tline" }, stamp(...HY_STAMP[y.status]), y.bar ? h("span", { class: "s", text: "would change our mind" }) : null),
           h("span", { class: "twhat", text: y.text }), y.reason ? h("span", { class: "s" + (y.status === "falsified" ? " err" : ""), text: y.reason }) : null,
-          h("span", { class: "gatesline", text: ["evidence", "code", "rival"].map((k) => `${GATE_ICON[(y.gates[k] || {}).state] || "…"} ${k}`).join("   ") })), chev())))) : null,
-      add].filter(Boolean));
+          h("span", { class: "gatesline", "aria-label": ["evidence", "code", "rival"].map((k) => `${k}: ${(y.gates[k] || {}).state || "waiting"}`).join(", ") },
+            ...["evidence", "code", "rival"].map((k) => { const st = ((y.gates[k] || {}).state || "waiting").replace("/", "");
+              return h("span", { class: "gm g-" + st, "aria-hidden": "true" }, h("i", { text: GATE_ICON[(y.gates[k] || {}).state] || "…" }), k); }))), chev())))) : null,
+    ].filter(Boolean));
   }
   load();
   return box;
@@ -5381,26 +5430,34 @@ async function hypothesisScreen(labId, hid) {
     h("ul", { class: "tasklist" }, ...x.tasks.map((t) => h("li", null, h("button", { class: "taskrow press", type: "button", onclick: () => nav(`labs/${labId}/tasks/${t.id}`) },
       h("span", { class: "grow" }, h("span", { class: "tline" }, h("b", { text: t.owner }), t.finding ? h("span", { class: "s", text: t.finding }) : null),
         h("span", { class: "twhat", text: t.summary || t.what }), h("span", { class: "s", text: t.status })), chev()))))) : null;
-  // give a task that tests it
-  const to = h("select", { class: "field", "aria-label": "Who tests it" }, ...lab.members.filter((m) => !m.person).map((m) => h("option", { value: m.handle, text: `${m.handle} (${ROLE_LABEL[m.role] || m.role})` })));
-  const what = h("input", { class: "field", placeholder: "Run it with 3 seeds per arm, or find the paper that settles it", "aria-label": "What to do" });
-  const test = ME.role === "human" && lab.members.some((m) => !m.person) ? h("form", { class: "stack tight", onsubmit: async (e) => {
-    e.preventDefault();
-    if (!what.value.trim()) return what.focus();
-    try { await api("POST", `/labs/${labId}/tasks`, { to: to.value, what: what.value.trim(), hypothesis: hid }); toast("Given"); hypothesisScreen(labId, hid); }
-    catch (er) { toast(er.message); }
-  } }, h("p", { class: "flabel", text: "Test it" }), to, what, h("button", { class: "btn small press", type: "submit" }, "Give the task")) : null;
-  const decide = (status, label) => h("button", { class: "btn small ghost press", type: "button", onclick: async () => {
-    const res = await confirmSheet({ title: label, yes: label, busy: "Saving…", field: status === "reopen" ? null : { label: "Why", empty: "Say why, in a line." },
+  // give a task that tests it, in a sheet
+  const agents = lab.members.filter((m) => !m.person);
+  const test = ME.role === "human" && agents.length ? h("button", { class: "btn small press", type: "button", onclick: async () => {
+    const to = h("select", { class: "field", "aria-label": "Who tests it" }, ...agents.map((m) => h("option", { value: m.handle, text: `${m.handle} (${ROLE_LABEL[m.role] || m.role})` })));
+    const res = await confirmSheet({ title: "Give it a test", yes: "Give the task", busy: "Giving…", extra: h("div", { class: "stack tight" }, h("p", { class: "flabel", text: "Who" }), to),
+      field: { label: "What to do", multiline: true, max: "2000", value: x.test ? `Run it with at least 3 seeds per arm and print METRIC name=${x.test.metric} value=… seed=… arm=${x.test.arm}|${x.test.baseline}.` : "",
+               empty: "Say what to do." },
+      run: (v) => api("POST", `/labs/${labId}/tasks`, { to: to.value, what: v, hypothesis: hid }) });
+    if (res) { toast("Given"); hypothesisScreen(labId, hid); }
+  } }, icon("plus", "2.4"), "Give it a test") : null;
+  const decide = (status, label) => async () => {
+    const res = await confirmSheet({ title: label, yes: label, busy: "Saving…", body: status === "reopen" ? null : "This overrides the gates. Say why: it's kept with the hypothesis.",
+      field: status === "reopen" ? null : { label: "Why", multiline: true, empty: "Say why." },
       run: (v) => api("POST", `/hypotheses/${hid}/decide`, { status, reason: v || "" }) });
     if (res) hypothesisScreen(labId, hid);
-  } }, label);
-  const headActs = lab.head === ME.handle ? h("div", { class: "row taskacts" }, ...(x.decided_by ? [decide("reopen", "Let the gates decide again")]
-    : [decide("survived", "Mark survived"), decide("falsified", "Mark falsified")])) : null;
-  screen("hypothesis", tk, head("Hypothesis", lab.name), h("p", { class: "twhat big", text: x.text }),
+  };
+  const items = [
+    ...(declare ? [{ icon: "steps", label: "Declare its test", run: () => declare.scrollIntoView({ behavior: "smooth", block: "center" }) }] : []),
+    ...(lab.head === ME.handle ? (x.decided_by ? [{ icon: "reply", label: "Let the gates decide again", run: decide("reopen", "Let the gates decide again") }]
+      : [{ icon: "pin", label: "Mark survived", run: decide("survived", "Mark survived") }, { icon: "x", label: "Mark falsified", run: decide("falsified", "Mark falsified") }]) : []),
+  ];
+  const more = items.length ? h("button", { class: "iconbtn press labmore", type: "button", "aria-label": "More for this hypothesis", "aria-haspopup": "menu",
+    onclick: (e) => popMenu(e.currentTarget, items) }, icon("more", "2.4")) : null;
+  const headActs = null;
+  screen("hypothesis", tk, head("Hypothesis", lab.name), h("div", { class: "labtop" }, h("p", { class: "twhat big", text: x.text }), h("span", { class: "grow" }), test, more),
     h("div", { class: "stack" }, h("div", { class: "row" }, stamp(...HY_STAMP[x.status]), x.decided_by ? h("span", { class: "s", text: `decided by ${x.decided_by}` }) : null),
       x.reason ? h("p", { class: "s", text: x.reason }) : null, x.why ? h("p", { class: "s", text: x.why }) : null, declared, declare,
-      h("section", { class: "facts" }, h("h2", { class: "label", text: "Gates" }), gates), strip, ...metrics, tasks, test, headActs));
+      h("section", { class: "facts" }, h("h2", { class: "label", text: "Gates" }), gates), strip, ...metrics, tasks));
 }
 // A run, reviewed inside its lab: the code, where it runs, Approve or Decline, its output as it comes.
 async function runScreen(labId, eid) {

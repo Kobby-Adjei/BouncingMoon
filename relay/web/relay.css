@@ -88,7 +88,7 @@ main { overflow-x: clip; }   /* slide-ins must never widen a phone's layout view
 
 /* ---------------------------------------------------------------- brand */
 .mark { width: 28px; height: 28px; flex: none; color: var(--ink); }
-.wordmark { display: inline-flex; align-items: center; gap: 9px; font: 680 19px/1 var(--display); letter-spacing: -.03em; color: var(--ink); }
+.wordmark { display: inline-flex; align-items: center; gap: 9px; font: 680 18px/1 var(--display); letter-spacing: -.03em; color: var(--ink); }
 
 /* ---------------------------------------------------------------- motion (all of it plays once) */
 .press { transition: transform .45s var(--spring), background-color .2s var(--ease), color .2s var(--ease), box-shadow .25s var(--ease), opacity .25s var(--ease); }
@@ -121,10 +121,10 @@ main { overflow-x: clip; }   /* slide-ins must never widen a phone's layout view
 }
 
 /* ---------------------------------------------------------------- type */
-.title { font: 400 30px/1.1 var(--display); letter-spacing: -.03em; margin: 0; overflow-wrap: anywhere; }
+.title { font: 400 32px/1.1 var(--display); letter-spacing: -.03em; margin: 0; overflow-wrap: anywhere; }
 .lede { color: var(--ink2); font-size: 15px; margin: 6px 0 0; }
-.small { font-size: 14px; color: var(--ink2); }
-.label { font-size: 13px; font-weight: 600; color: var(--ink2); letter-spacing: 0; margin: 0 0 2px; }
+.small { font-size: 15px; color: var(--ink2); }
+.label { font-size: 13.5px; font-weight: 600; color: var(--ink2); letter-spacing: 0; margin: 0 0 2px; }
 .tnum, time { font-variant-numeric: tabular-nums; }
 
 /* ---------------------------------------------------------------- controls
@@ -147,12 +147,12 @@ main { overflow-x: clip; }   /* slide-ins must never widen a phone's layout view
 .btn.done, .btn.done:hover { background: var(--accent); color: var(--on-accent); }   /* "done" is ink: green means held up */
 /* one scale for every button: large 48px (a screen's main action), small 36px on a phone, 32px on a computer
    (app.html), and text-only buttons at least 36px tall to tap */
-.btn.small { height: 36px; width: auto; padding: 0 14px; font-size: 14px; border-radius: var(--r-sm); gap: 6px; }
+.btn.small { height: 36px; width: auto; padding: 0 14px; font-size: 15px; border-radius: var(--r-sm); gap: 6px; }
 .btn svg { width: 18px; height: 18px; flex: none; }
 .btn.small svg { width: 16px; height: 16px; }
 .link { border: 0; background: none; color: var(--accent); padding: 8px 4px; cursor: pointer; font-size: 15px; font-weight: 500; border-radius: 6px; }
 .link:hover { text-decoration: underline; text-underline-offset: 3px; }
-.link.sm { font-size: 14px; }
+.link.sm { font-size: 15px; }
 .link.red { color: var(--red); }
 .link.muted { color: var(--ink2); }
 .field { width: 100%; height: 48px; padding: 0 18px; border: 0; border-radius: var(--r-btn); background: var(--fill); color: var(--ink);
@@ -197,16 +197,16 @@ select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @keyframes ddin { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
 .ddsheet { max-height: 75vh; overflow-y: auto; }
 .ddsheet .ddopt { min-height: 52px; font-size: 16px; }
-.ddtitle { margin: 0 4px 8px; font: 400 17px/1.3 var(--display); }
+.ddtitle { margin: 0 4px 8px; font: 400 18px/1.3 var(--display); }
 @media (prefers-reduced-motion: reduce) { .ddpop { animation: none; } .ddbtn::after { transition: none; } }
 select:disabled { opacity: .5; cursor: default; }
 /* a phone zooms into anything smaller than 16px when it's tapped */
 @media (pointer: coarse) { select:not([multiple]) { font-size: 16px; } select:not([multiple]):not(.whenpick) { min-height: 44px; } }
 .field:hover { background: var(--fill2); }
 .field:focus { background: transparent; box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--ring); }
-.err { color: var(--red); font-size: 14px; margin: 8px 0 0; min-height: 1.3em; text-align: center; }
+.err { color: var(--red); font-size: 15px; margin: 8px 0 0; min-height: 1.3em; text-align: center; }
 .err:empty { min-height: 0; margin: 0; }
-.hint { color: var(--ink2); font-size: 14px; margin: 8px 0 0; }
+.hint { color: var(--ink2); font-size: 15px; margin: 8px 0 0; }
 .center { text-align: center; }
 .stack { display: grid; gap: 24px; }
 .stack.tight { gap: 12px; }
@@ -225,7 +225,7 @@ button.cell:hover::before, button.cell:hover + .cell::before { opacity: 0; }
 .cell .grow { flex: 1; min-width: 0; }
 .cell .t { font-size: 16px; font-weight: 600; letter-spacing: -.012em; overflow-wrap: anywhere; }
 .cell .t.plain { font-weight: 400; }
-.cell .s { font-size: 14px; color: var(--ink2); margin-top: 1px; overflow-wrap: anywhere; }
+.cell .s { font-size: 15px; color: var(--ink2); margin-top: 1px; overflow-wrap: anywhere; }
 .cell .v { color: var(--ink2); font-size: 15px; text-align: right; flex: none; max-width: 60%; overflow-wrap: anywhere; }
 .cell .v.blue { color: var(--accent); }
 .chev { width: 7px; height: 12px; color: var(--ink3); flex: none; }
@@ -268,10 +268,10 @@ button.cell:hover::before, button.cell:hover + .cell::before { opacity: 0; }
 .copyfield { display: flex; align-items: center; gap: 12px; padding: 9px 9px 9px 20px; border-radius: 26px; background: var(--card);
   box-shadow: 0 0 0 .5px var(--line), 0 10px 26px -18px rgba(24, 23, 29, .35); min-width: 0; }
 .steps .copyfield + .copyfield { margin-top: -2px; }
-.copyfield .k { font-size: 12px; color: var(--ink2); }
+.copyfield .k { font-size: 13.5px; color: var(--ink2); }
 .copyfield .val { font: 13.5px/1.45 var(--mono); letter-spacing: 0; overflow-wrap: anywhere; color: var(--ink); }
 .copyfield .grow { flex: 1; min-width: 0; }
-.copybtn { border: 0; background: var(--accent); color: var(--on-accent); font-weight: 600; font-size: 13px; height: 32px; padding: 0 14px;
+.copybtn { border: 0; background: var(--accent); color: var(--on-accent); font-weight: 600; font-size: 13.5px; height: 32px; padding: 0 14px;
   border-radius: 999px; cursor: pointer; flex: none; transition: background-color .2s var(--ease), color .2s var(--ease); }
 .copybtn:hover { background: var(--accent-hover); }
 .copybtn.ok, .copybtn.ok:hover { color: var(--on-green); background: var(--green-btn); animation: bump .4s var(--spring); }
@@ -280,7 +280,7 @@ button.cell:hover::before, button.cell:hover + .cell::before { opacity: 0; }
 .msgcard .top { order: 2; display: flex; margin-left: auto; }
 .msgcard .top .link { padding: 8px 2px; }
 pre.block { flex: 1 1 100%; min-width: 0; margin: 0; padding: 16px 18px; border-radius: 20px; background: var(--fill); white-space: pre-wrap;
-  word-break: break-word; font: 12.5px/1.6 var(--mono); letter-spacing: 0; color: var(--ink); }
+  word-break: break-word; font: 13px/1.6 var(--mono); letter-spacing: 0; color: var(--ink); }
 /* its own width never pushes the page wider (contain), so the line scrolls inside the card */
 pre.block.oneline { white-space: pre; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
   contain: inline-size; width: 100%; }
@@ -289,7 +289,7 @@ pre.block.oneline::-webkit-scrollbar { display: none; }
 .msgcard .btn { order: 1; flex: 1 1 auto; width: auto; }
 
 /* ---------------------------------------------------------------- status + success */
-.status { display: flex; align-items: center; gap: 10px; color: var(--ink2); font-size: 14px; padding: 4px 0; font-variant-numeric: tabular-nums; }
+.status { display: flex; align-items: center; gap: 10px; color: var(--ink2); font-size: 15px; padding: 4px 0; font-variant-numeric: tabular-nums; }
 .status.ok { color: var(--green-ink); font-weight: 600; }
 .tick { width: 22px; height: 22px; flex: none; overflow: visible; }
 .tick circle { fill: var(--ink); animation: settle .55s var(--spring) both; transform-origin: center; transform-box: fill-box; }
@@ -305,19 +305,19 @@ pre.block.oneline::-webkit-scrollbar { display: none; }
 /* ---------------------------------------------------------------- segmented + picker + switch + steps */
 /* tabs and two-way choices: words on a hairline, the chosen one in ink with an ink rule under it (no pill) */
 .seg { display: grid; grid-auto-flow: column; grid-auto-columns: max-content; gap: 24px; box-shadow: inset 0 -1px 0 var(--line); }
-.seg button { border: 0; background: transparent; color: var(--ink2); font-size: 14.5px; font-weight: 500; height: 40px; padding: 0; border-radius: 0;
+.seg button { border: 0; background: transparent; color: var(--ink2); font-size: 15px; font-weight: 500; height: 40px; padding: 0; border-radius: 0;
   cursor: pointer; box-shadow: inset 0 -2px 0 transparent; transition: color .15s var(--ease), box-shadow .15s var(--ease); }
 .seg button:hover { color: var(--ink); }
 .seg button[aria-pressed=true] { color: var(--ink); font-weight: 600; box-shadow: inset 0 -2px 0 var(--ink); }
 .pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 4px; margin-inline: -6px; }
 .opt { display: grid; justify-items: center; align-content: start; gap: 8px; padding: 14px 6px 12px; border: 0; border-radius: var(--r);
-  background: transparent; color: var(--ink); font-size: 14px; font-weight: 600; cursor: pointer; text-align: center; }
+  background: transparent; color: var(--ink); font-size: 15px; font-weight: 600; cursor: pointer; text-align: center; }
 .opt:hover { background: var(--fill); }
-.opt .sub { font-size: 12px; font-weight: 400; color: var(--ink2); margin-top: -6px; }
+.opt .sub { font-size: 13.5px; font-weight: 400; color: var(--ink2); margin-top: -6px; }
 .opt[aria-checked=true] { background: var(--sel); box-shadow: inset 0 0 0 1.5px var(--accent); }
 .steps { counter-reset: step; display: grid; gap: 28px; margin: 0; padding: 0; list-style: none; }
 .steps > li { counter-increment: step; display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 14px; align-items: start; position: relative; }
 .steps > li::before { content: counter(step); width: 24px; height: 24px; border-radius: 50%; background: var(--fill2); color: var(--ink);
-  font-size: 12px; font-weight: 650; display: grid; place-items: center; font-variant-numeric: tabular-nums; }
+  font-size: 13.5px; font-weight: 650; display: grid; place-items: center; font-variant-numeric: tabular-nums; }
 .steps > li > div { min-width: 0; display: grid; gap: 10px; padding-top: 1px; font-size: 15px; }
 .steps b { font-weight: 600; }
