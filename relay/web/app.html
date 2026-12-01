@@ -1208,7 +1208,7 @@ p.spendline { cursor: default; }
 .pastnights { color: var(--ink2); }
 /* the lab's top line: its name, then Give a task and the lab's menu */
 .labtop { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
-.labtop .btn { flex: none; white-space: nowrap; }
+.labtop .btn { flex: none; white-space: nowrap; margin: 0; }   /* .btn + .btn spacing is for stacks, not this row */
 @media (max-width: 600px) { .labtop .labname { flex-basis: 100%; } .labtop > .grow { display: none; } }
 .labtop .labname { margin: 0; }
 .labtop > .grow { flex: 1; }
