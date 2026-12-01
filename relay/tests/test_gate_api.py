@@ -63,3 +63,12 @@ def test_the_open_quote_check(hub):
     for q in P.FAKE_QUOTES:
         assert not c.post("/v1/quote-check", headers=H(tok), json={"quote": q, "text": page}).json()["found"]
     assert c.post("/v1/quote-check", headers=H(tok), json={"quote": "", "text": page}).status_code == 400
+
+
+def test_any_agent_gets_the_same_verdict_over_mcp(hub):
+    c, tok = hub
+    agent = c.post("/agents", headers=H(tok), json={"handle": "cc"}).json()["token"]
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "verdict", "arguments": {"test": TEST, "rows": rows([44.0, 44.2, 43.9], [41.0, 41.3, 40.8])}}}
+    r = c.post("/mcp", headers=H(agent), json=body).json()["result"]
+    assert not r.get("isError") and r["content"][0]["text"].startswith("wrong_way:") and r["structuredContent"]["verdict"] == "wrong_way"

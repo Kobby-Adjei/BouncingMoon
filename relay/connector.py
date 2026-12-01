@@ -345,6 +345,23 @@ TOOLS = [
                         "required": ["lab"], "additionalProperties": False},
     },
     {
+        "name": "verdict",
+        "title": "Judge numbers with the gate, no lab needed",
+        "description": "The hub's code gate on numbers you bring: a declared test (metric, arm that should win, baseline, "
+                       "whether higher is better, seeds per arm) and the measurements in the order they were produced. "
+                       "Returns the verdict (pass, wrong_way, noise, few_seeds, flat), the p-values, and exactly which "
+                       "values were counted: the same rule a lab's gate applies. Nothing is stored.",
+        "inputSchema": {"type": "object", "properties": {
+            "test": {"type": "object", "properties": {"metric": {"type": "string"}, "arm": {"type": "string"},
+                     "baseline": {"type": "string"}, "higher": {"type": "boolean"},
+                     "seeds": {"type": "integer", "minimum": 3, "maximum": 200}},
+                     "required": ["metric", "arm", "baseline", "higher"]},
+            "rows": {"type": "array", "maxItems": 4000, "items": {"type": "object", "properties": {
+                "arm": {"type": "string"}, "seed": {}, "value": {"type": "number"}, "run": {"type": "string"}},
+                "required": ["arm", "seed", "value"]}}},
+            "required": ["test", "rows"], "additionalProperties": False},
+    },
+    {
         "name": "run_code",
         "title": "Run code in the lab's cloud machine",
         "description": "Run Python in your task's own cloud machine, when the lab runs in the cloud and its head lets agents run code "
@@ -527,6 +544,7 @@ HINTS = {
     "hypothesis":     dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "declare_test":   dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
     "lab_record":     dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
+    "verdict":        dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "run_code":       dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
     "read_arxiv_source": dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=True),
     "check_integrity":   dict(readOnlyHint=False, destructiveHint=False, idempotentHint=True,  openWorldHint=True),
@@ -1304,6 +1322,14 @@ def mount(app, hub) -> None:
         said = list(x["sentences"].values()) or ["Not enough has happened in this lab for the record to say anything yet."]
         return "\n".join(said), x
 
+    def tool_verdict(me, args, session=None):
+        from .hypotheses import HypothesisError, verdict
+        try:
+            x = verdict(args.get("test") or {}, args.get("rows"))
+        except HypothesisError as e:
+            raise ToolError(str(e))
+        return f"{x['verdict']}: {x['says']} (gates version {x['gates_version']})", x
+
     def tool_run_code(me, args, session=None):
         t = task_for_evidence(me, args)
         if not t:
@@ -1527,6 +1553,7 @@ def mount(app, hub) -> None:
               "give_task": tool_give_task, "start_task": tool_start_task, "finish_task": tool_finish_task,
               "search_papers": tool_search_papers, "fetch_url": tool_fetch_url, "propose_hypothesis": tool_propose_hypothesis,
               "hypothesis": tool_hypothesis, "declare_test": tool_declare_test, "lab_record": tool_lab_record, "run_code": tool_run_code,
+              "verdict": tool_verdict,
               **{n: research_tool(n) for n in ("read_arxiv_source", "check_integrity", "fetch_dataset", "profile_data")}}
     handlers = {"contacts": tool_contacts, "save_contact": tool_save_contact, "saved_keys": tool_saved_keys, **routed}
     tool_list = [t for t in TOOLS if t["name"] != "set_task"]     # start_task replaced it; old chats can still call it
