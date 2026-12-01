@@ -3105,6 +3105,15 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     from . import record as record_mod               # what the gates caught, counted (record.py)
     record_mod.setup(store)
     record_mod.mount(app, SimpleNamespace(auth=auth, store=store, labs=labs))
+    @app.post("/v1/quote-check")
+    def open_quote_check(body: dict, me: dict = Depends(auth)):
+        """The quote gate, without a lab: a quote and the text it should be in. Stateless."""
+        from .provenance import quote_check
+        try:
+            return quote_check((body or {}).get("quote"), (body or {}).get("text"))
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+
     from . import hypotheses as hypotheses_mod
     hypotheses = hypotheses_mod.Hypotheses(SimpleNamespace(store=store, now=_now, post=post, SYSTEM=SYSTEM, labs=labs, tasks=tasks,
                                                             provenance=provenance, person_of=person_of, news_thread=news_thread))

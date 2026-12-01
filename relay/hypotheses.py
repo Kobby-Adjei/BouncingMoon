@@ -52,6 +52,7 @@ FINDINGS = ("supports", "refutes", "inconclusive")
 SEEDS_MIN = 3
 ALPHA = 0.01                 # one-sided, each way: a win or a loss must be this unlikely by chance alone
 GATES_VERSION = 2            # bump when the rules change: stored verdicts are worked out again on start
+ROWS_MAX = 4000              # measurements one open verdict call takes
 METRIC_LINE = re.compile(r"^\s*METRIC\s+(.+)$", re.M)
 PAIR = re.compile(r"(\w+)=(\"[^\"]*\"|\S+)")
 OPEN_MAX = 60
@@ -361,6 +362,73 @@ def replications(d: dict) -> int:
     return n
 
 
+def judge(d: dict, metric: str, bar: bool = False, planned: Optional[int] = None) -> dict:
+    """The declared test's verdict from directed_test's result: {state, why, says}. The lab's code gate and the open
+    verdict API (POST /v1/verdict) both call this, so they can't disagree."""
+    arm, base = d["arm"], d["baseline"]
+    better = "higher" if d["higher"] else "lower"
+    repeats = (f" {d['repeats']} value{'s were' if d['repeats'] != 1 else ' was'} reported again for a seed already counted; "
+               "the first one stood.") if d["repeats"] else ""
+    if d["arms"][arm]["n"] == 0 or d["arms"][base]["n"] == 0:
+        out = {"state": "waiting", "why": "not_run", "says": f"Its declared test hasn't run yet: no METRIC {metric} lines for both "
+                                                             f"{arm} and {base} since it was declared."}
+    elif not d["seeds_ok"]:
+        have = min(d["arms"][arm]["n"], d["arms"][base]["n"])
+        out = {"state": "fail", "why": "few_seeds", "says": (f"Its test is taken on {planned} seeds per arm, fixed when it was declared; "
+                                                             f"{have} {'is' if have == 1 else 'are'} in for the arm with fewest.") if planned else
+               f"Each arm needs at least {SEEDS_MIN} different seeds before the effect can be told from chance."}
+    elif d["broken"]:
+        out = {"state": "fail", "why": "broken", "says": "Its numbers are too extreme to compare reliably. Check the run's output."}
+    elif d["flat"]:
+        out = {"state": "fail", "why": "flat", "says": f"The seeds changed nothing: an arm gave the same {metric} on every seed, so there's "
+                                                       "no noise to judge the effect against. Check that the code uses its seed."}
+    elif d["wrong_way"]:
+        out = {"state": "fail", "why": "wrong_way", "says": f"It went the other way: {base} beat {arm} by {abs(d['effect']):.3g} "
+                                                            f"({better} {metric} is better), {_p(d['p_loss'])}." + repeats}
+    elif not d["beats_noise"]:
+        out = {"state": "fail", "why": "noise", "says": f"The effect ({d['effect']:+.3g} {metric}) could be chance: {_p(d['p_win'])}, "
+                                                        f"and the bar is {ALPHA}." + repeats}
+    elif bar and replications(d) < 2:
+        out = {"state": "waiting", "why": "replicate", "says": f"{arm} beat {base} ({_p(d['p_win'])}). It addresses what would "
+                                                              "change the lab's mind, so a second run on fresh seeds must clear the bar by itself too." + repeats}
+    else:
+        out = {"state": "pass", "why": "pass", "says": f"{arm} beat {base} by {d['effect']:.3g} {metric}, {_p(d['p_win'])} "
+                                                       f"(one-sided Welch t, {d['arms'][arm]['n']} and {d['arms'][base]['n']} seeds)." + repeats}
+    if d["extra"]:
+        out["says"] += (f" {d['extra']} more seed value{'s' if d['extra'] != 1 else ''} came in after the planned {planned} per arm; "
+                        "they don't move the verdict.")
+    return out
+
+
+def verdict(test: dict, rows: list) -> dict:
+    """The open verdict: a declared test and the numbers, in; the gate's verdict and everything it was taken on, out.
+    No lab, no account data, nothing stored. Rows: {arm, seed, value, run?} in the order they were produced."""
+    t = clean_test(test)
+    if not t:
+        raise HypothesisError("test: metric, arm, baseline and higher (and seeds per arm, default 3).")
+    if not isinstance(rows, list) or not rows:
+        raise HypothesisError("rows: the measurements, each {arm, seed, value}, in the order they were produced.")
+    if len(rows) > ROWS_MAX:
+        raise HypothesisError(f"rows: at most {ROWS_MAX} at once.")
+    clean = []
+    for i, x in enumerate(rows):
+        if not isinstance(x, dict):
+            raise HypothesisError(f"rows[{i}]: an object with arm, seed and value.")
+        try:
+            v = float(x.get("value"))
+        except (TypeError, ValueError):
+            raise HypothesisError(f"rows[{i}].value: a number.") from None
+        if not math.isfinite(v):
+            raise HypothesisError(f"rows[{i}].value: a finite number.")
+        clean.append({"arm": " ".join(str(x.get("arm") or "").split())[:80], "seed": x.get("seed"), "value": v,
+                      "run": (str(x["run"])[:120] if x.get("run") not in (None, "") else None), "task": None})
+    d = directed_test(clean, t["arm"], t["baseline"], t["higher"], t["seeds"])
+    j = judge(d, t["metric"], False, t["seeds"])
+    keep = ("arms", "effect", "spread", "seeds_ok", "flat", "broken", "p_win", "p_loss", "alpha", "planned", "extra", "repeats", "rows", "runs")
+    return {"gates_version": GATES_VERSION, "test": t, "verdict": j["why"], "state": j["state"], "says": j["says"],
+            "counted": {k: d[k] for k in keep}}
+
+
 class Hypotheses:
     def __init__(self, hub):
         """hub: store, now, post, SYSTEM, labs, tasks, provenance, person_of, news_thread."""
@@ -594,39 +662,10 @@ class Hypotheses:
             rows = self.test_rows(c, r, [t["id"] for t in linked], every)
             planned = r["seeds"] if "seeds" in r.keys() and r["seeds"] else None     # None: declared before seed plans: every seed
             d = directed_test(rows, r["arm"], r["baseline"], bool(r["higher"]), planned)
-            better = "higher" if r["higher"] else "lower"
-            repeats = (f" {d['repeats']} value{'s were' if d['repeats'] != 1 else ' was'} reported again for a seed already counted; "
-                       "the first one stood.") if d["repeats"] else ""
             if failed:
                 g["code"] = {"state": "fail", "why": "run_failed", "says": f"A run it cites {failed[0]}."}
-            elif d["arms"][r["arm"]]["n"] == 0 or d["arms"][r["baseline"]]["n"] == 0:
-                g["code"] = {"state": "waiting", "why": "not_run", "says": f"Its declared test hasn't run yet: no METRIC {declared} lines for both "
-                                                                          f"{r['arm']} and {r['baseline']} since it was declared."}
-            elif not d["seeds_ok"]:
-                have = min(d["arms"][r["arm"]]["n"], d["arms"][r["baseline"]]["n"])
-                g["code"] = {"state": "fail", "why": "few_seeds", "says": (f"Its test is taken on {planned} seeds per arm, fixed when it was declared; "
-                                                                           f"{have} {'is' if have == 1 else 'are'} in for the arm with fewest.") if planned else
-                             f"Each arm needs at least {SEEDS_MIN} different seeds before the effect can be told from chance."}
-            elif d["broken"]:
-                g["code"] = {"state": "fail", "why": "broken", "says": "Its numbers are too extreme to compare reliably. Check the run's output."}
-            elif d["flat"]:
-                g["code"] = {"state": "fail", "why": "flat", "says": f"The seeds changed nothing: an arm gave the same {declared} on every seed, so there's "
-                                                                     "no noise to judge the effect against. Check that the code uses its seed."}
-            elif d["wrong_way"]:
-                g["code"] = {"state": "fail", "why": "wrong_way", "says": f"It went the other way: {r['baseline']} beat {r['arm']} by {abs(d['effect']):.3g} "
-                                                                          f"({better} {declared} is better), {_p(d['p_loss'])}." + repeats}
-            elif not d["beats_noise"]:
-                g["code"] = {"state": "fail", "why": "noise", "says": f"The effect ({d['effect']:+.3g} {declared}) could be chance: {_p(d['p_win'])}, "
-                                                                      f"and the bar is {ALPHA}." + repeats}
-            elif r["bar"] and replications(d) < 2:
-                g["code"] = {"state": "waiting", "why": "replicate", "says": f"{r['arm']} beat {r['baseline']} ({_p(d['p_win'])}). It addresses what would "
-                                                                            "change the lab's mind, so a second run on fresh seeds must clear the bar by itself too." + repeats}
             else:
-                g["code"] = {"state": "pass", "why": "pass", "says": f"{r['arm']} beat {r['baseline']} by {d['effect']:.3g} {declared}, {_p(d['p_win'])} "
-                                                                     f"(one-sided Welch t, {d['arms'][r['arm']]['n']} and {d['arms'][r['baseline']]['n']} seeds)." + repeats}
-            if d["extra"]:
-                g["code"]["says"] += (f" {d['extra']} more seed value{'s' if d['extra'] != 1 else ''} came in after the planned {planned} per arm; "
-                                      "they don't move the verdict.")
+                g["code"] = judge(d, declared, bool(r["bar"]), planned)
             g["code"]["test"] = d
         elif cited or any(c.execute("SELECT 1 FROM metrics WHERE task=?", (t["id"],)).fetchone() for t in sup):
             g["code"] = ({"state": "fail", "why": "run_failed", "says": f"A run it cites {failed[0]}."} if failed else
@@ -898,6 +937,14 @@ def mount(app, hub, hy: Hypotheses) -> None:
                 return hy.propose(c, me["handle"], lab_id, body.text, body.why, body.bar,
                                   {"metric": body.metric, "arm": body.arm, "baseline": body.baseline, "higher": body.higher, "seeds": body.seeds})
         return guard(run)
+
+    @app.post("/v1/verdict")
+    def open_verdict(body: dict, me: dict = Depends(auth)):
+        """The gate, without a lab: a declared test and its measurements in, the verdict out. Stateless."""
+        try:
+            return verdict((body or {}).get("test") or {}, (body or {}).get("rows"))
+        except HypothesisError as e:
+            raise HTTPException(400, str(e)) from None
 
     @app.post("/hypotheses/{hid}/test")
     def declare(hid: str, body: TestIn, me: dict = Depends(auth)):

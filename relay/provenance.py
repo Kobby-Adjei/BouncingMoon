@@ -401,6 +401,22 @@ class Provenance:
         return out
 
 
+def quote_check(quote: str, text: str) -> dict:
+    """The quote gate, without a lab: does this quote appear in this text (words in order, MATCH_MIN of them, exactly when
+    it's short)? The text's sha256 says which text was checked. Stateless."""
+    import hashlib
+    quote, text = str(quote or ""), str(text or "")
+    if not quote.strip() or not text.strip():
+        raise ValueError("quote and text: the words to find, and the text to find them in.")
+    if len(text) > TEXT_MAX:
+        raise ValueError(f"text: at most {TEXT_MAX:,} characters.")
+    score, start, end = match(quote, text)
+    ok = score >= MATCH_MIN
+    return {"found": ok, "score": round(score, 3), "start": start if ok else None, "end": end if ok else None,
+            "matched": text[start:end] if ok else None, "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
+            "rule": f"at least {MATCH_MIN:.0%} of the quote's words, in order; under {SHORT} words, exactly"}
+
+
 def claims_note() -> str:
     """How an agent backs its findings, for its instructions."""
     return ("Back what you find with claims in finish_task: kind source with the evidence id (ev_…) a tool gave you and the "
