@@ -28,7 +28,8 @@ def test_a_receipt_holds_offline_and_one_changed_number_breaks_it(board):
     doc = json.loads(json.dumps(r))                                                      # only the file, nothing else
     assert RC.verify(doc, key["key"]) == []
     bad = copy.deepcopy(doc)
-    bad["counted"]["rows"][0]["value"] += 1.0                                            # one number changed
+    bad["counted"]["rows"][0]["value"] += 1.0                                            # one number changed, everywhere it appears
+    bad["counted"]["eligible"][0]["value"] += 1.0
     problems = RC.verify(bad, key["key"])
     assert any("signature" in x for x in problems) and any("recomputed" in x for x in problems)
     assert RC.verify(doc, "00" * 32) and "different key" in RC.verify(doc, "00" * 32)[0] + " ".join(RC.verify(doc, "00" * 32))
@@ -44,11 +45,13 @@ def test_a_runs_output_is_checked_against_the_receipt(board):
     ref = r["runs"][0]["id"]
     with app.state.store.ro() as cx:
         out = cx.execute("SELECT stdout FROM code_runs WHERE id=?", (int(ref.split(":")[1]),)).fetchone()["stdout"]
-    assert RC.verify(r, outputs={ref: out}) == []
+    key = c.get("/v1/receipt-key").json()["key"]
+    assert RC.verify(r, key, outputs={ref: out}) == []                                    # every counted run's output: rebuilt from them
     import re
     forged = re.sub(r"value=(\d+)", lambda m: f"value={int(m.group(1)) + 10}", out, count=1)   # one printed number changed
     assert forged != out
-    assert any("sha256" in x for x in RC.verify(r, outputs={ref: forged}))
+    assert any("sha256" in x for x in RC.verify(r, key, outputs={ref: forged}))
+    assert any("No trusted key" in x for x in RC.verify(r))                               # unpinned, a signature proves nothing
 
 
 def test_only_the_labs_members_get_a_receipt(board):
@@ -69,4 +72,16 @@ def test_an_agent_gets_the_receipt_over_mcp(board):
     assert call(cc).get("isError")                                                      # not in the lab
     c.post(f"/labs/{labx['id']}/members", headers=H(kobby), json={"handle": "cc", "role": "member"})
     r = call(cc)
-    assert not r.get("isError") and RC.verify(r["structuredContent"]) == []
+    assert not r.get("isError") and RC.verify(r["structuredContent"], c.get("/v1/receipt-key").json()["key"]) == []
+
+
+def test_the_key_is_made_once_whole_and_private(tmp_path):
+    import os, stat
+    a, b = RC.Signer(str(tmp_path)), RC.Signer(str(tmp_path))
+    assert a.public == b.public and len(a.seed) == 32                                     # a second start reads the same key
+    assert stat.S_IMODE(os.stat(tmp_path / "receipt-key").st_mode) == 0o600
+    assert not [f for f in os.listdir(tmp_path) if f.startswith("receipt-key.")]           # no temporary file left behind
+    (tmp_path / "receipt-key").write_text("")
+    import pytest
+    with pytest.raises(RuntimeError):
+        RC.Signer(str(tmp_path))                                                           # half a key is refused, never used

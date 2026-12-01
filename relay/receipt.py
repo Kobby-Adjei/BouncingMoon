@@ -9,14 +9,25 @@ A receipt is one JSON document for one hypothesis, signed with the hub's own Ed2
 - each piece of evidence a claim quoted: its sha256, the quote and where it sits, and how the hub checked it;
 - each check: who did it, their company as the hub knows it, their verdict, and what they opened themselves.
 
-Verify one offline, with no access to the hub:
+Verify one offline, with no access to the hub, against the hub's key you trust (fetched once from its /v1/receipt-key):
 
-    python -m relay.receipt verify receipt.json [--key <hex public key>] [--run code_run:3=output.txt ...]
+    python -m relay.receipt verify receipt.json --key <hex public key> [--run code_run:3=output.txt ...]
 
-It checks the signature, recomputes the declared test from the counted numbers with the same rules (so changing any
-number fails), and, given a run's output, checks its hash and that every number counted from it is really in it.
-What it can't prove: that a "runner" run's output is what the code would print. That is the user's machine's word,
-and the receipt says so.
+Without a trusted key a signature proves nothing (anyone can sign with a key of their own), so it doesn't hold.
+
+What is recomputed, so changing any number fails: the code gate's verdict, from every eligible number in the order it
+was recorded (the receipt carries them all, and the verifier picks the counted ones itself with the same rules, the
+planned seeds and the replication bar included). Given every counted run's output, it rebuilds those numbers from
+the outputs too, so a number left out or swapped is caught. What is the hub's word (signed, not recomputed): the
+overall status, the evidence and check gates, who checked what, and what a "runner" run printed (the user's own
+machine reported it).
+
+Format: version 1 is UTF-8 JSON; the signature is over the receipt without its "signature" field, serialized with
+keys sorted, no spaces, non-ASCII as is, and numbers as Python's json writes them. Keep the file's bytes as they come:
+re-serializing it in another language can change a number's spelling (1.0 to 1) and break the signature.
+
+The hub's signing key lives in its data folder and isn't in its backups: a restored hub signs with a new key, and
+receipts it signed before still verify against the old public key.
 """
 from __future__ import annotations
 
@@ -47,13 +58,28 @@ class Signer:
     def __init__(self, data_dir: str):
         from .cli import ed25519_public
         path = os.path.join(data_dir, "receipt-key")
-        if not os.path.exists(path):
-            seed = os.urandom(32)
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w") as f:
-                f.write(seed.hex())
+        if not os.path.exists(path):              # written whole to a private temporary file, then linked in: never half a key
+            tmp = f"{path}.{os.getpid()}.{os.urandom(4).hex()}"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                with os.fdopen(fd, "w") as f:
+                    f.write(os.urandom(32).hex())
+                    f.flush()
+                    os.fsync(f.fileno())
+                try:
+                    os.link(tmp, path)            # atomic; if another worker got there first, theirs stands
+                except FileExistsError:
+                    pass
+            finally:
+                os.unlink(tmp)
+        st = os.stat(path)
+        if st.st_mode & 0o077:
+            os.chmod(path, 0o600)
         with open(path) as f:
-            self.seed = bytes.fromhex(f.read().strip())
+            text = f.read().strip()
+        if len(text) != 64:
+            raise RuntimeError(f"{path} isn't a receipt key (64 hex characters). Move it aside to make a new one.")
+        self.seed = bytes.fromhex(text)
         self.public = ed25519_public(self.seed)
         self.key_id = hashlib.sha256(self.public).hexdigest()[:16]
 
@@ -71,8 +97,10 @@ def _run(c, ref: str) -> Optional[dict]:
         if not x:
             return None
         m = json.loads(x["manifest"] or "{}")
+        full = x["stdout_sha256"] if "stdout_sha256" in x.keys() and x["stdout_sha256"] else None
         return {"id": ref, "by": x["by"], "task": x["task"], "witness": "hub", "exit_code": x["exit_code"],
-                "code_sha256": sha(x["code"]), "stdout_sha256": sha(x["stdout"] or ""), "stdout_bytes": len((x["stdout"] or "").encode()),
+                "code_sha256": sha(x["code"]), "stdout_sha256": full or sha(x["stdout"] or ""),
+                "stdout_whole": bool(full),          # False: a run from before whole-output hashes, hashed as stored
                 "inputs": [{"name": f.get("name"), "sha256": f.get("sha256")} for f in m.get("files") or [] if isinstance(f, dict)],
                 "packages": m.get("packages") or [], "created": x["created"]}
     x = c.execute("SELECT * FROM experiments WHERE id=?", (ref,)).fetchone() if c.execute(
@@ -116,6 +144,7 @@ def build(c, hid: str, origin: str = "") -> dict:
                            "status": k["status"], "finished": k["finished"],
                            "opened": sorted({e["ref"] for e in c.execute("SELECT ref FROM evidence WHERE task=?", (k["id"],))})})
     keep = ("arm", "seed", "value", "run")
+    eligible = d.get("all_rows") or d.get("rows") or []
     return {
         "kind": KIND, "v": VERSION, "issued": time.time(), "hub": origin,
         "gates_version": (r["gates_version"] if "gates_version" in r.keys() and r["gates_version"] else GATES_VERSION),
@@ -123,12 +152,15 @@ def build(c, hid: str, origin: str = "") -> dict:
         "test": test, "declared_at": r["declared_at"] if "declared_at" in r.keys() else None,
         "status": r["status"], "reason": r["reason"], "decided_by": r["decided_by"],
         "gates": {name: {"state": x.get("state"), "why": x.get("why"), "says": x.get("says")} for name, x in g.items()},
-        "counted": ({"rows": [{k: u.get(k) for k in keep} for u in d.get("rows") or []], "planned": d.get("planned"),
+        "counted": ({"eligible": [{k: u.get(k) for k in keep} for u in eligible],
+                     "rows": [{k: u.get(k) for k in keep} for u in d.get("rows") or []], "planned": d.get("planned"),
                      "p_win": d.get("p_win"), "p_loss": d.get("p_loss"), "alpha": d.get("alpha"), "effect": d.get("effect"),
                      "extra": d.get("extra"), "repeats": d.get("repeats"), "seeds_min": SEEDS_MIN} if d else None),
         "runs": [x for x in (_run(c, ref) for ref in runs) if x],
         "evidence": evidence,
         "checks": checks,
+        "recomputed": ["the code gate's verdict and p-values, from counted.eligible"],
+        "attested": ["status", "the evidence and rival gates", "checks", "what runner-witnessed runs printed"],
     }
 
 
@@ -149,22 +181,29 @@ def verify(receipt: dict, key_hex: Optional[str] = None, outputs: Optional[dict]
         good = False
     if not good:
         problems.append("The signature doesn't match: the receipt was changed after the hub signed it, or wasn't signed by it.")
-    if key_hex and (sig.get("key") or "").lower() != key_hex.lower():
+    if not key_hex:
+        problems.append("No trusted key given (--key, from the hub's /v1/receipt-key): a signature by an unknown key proves nothing.")
+    elif (sig.get("key") or "").lower() != key_hex.lower():
         problems.append("It was signed by a different key than the one you trust for this hub.")
+    from .hypotheses import GATES_VERSION
+    if receipt.get("gates_version") != GATES_VERSION:
+        problems.append(f"It was judged under gates version {receipt.get('gates_version')}; this verifier knows version {GATES_VERSION}.")
     t, k = receipt.get("test"), receipt.get("counted")
     if t and k is not None:
         from .hypotheses import directed_test, judge
-        rows = [dict(u, task=None) for u in k.get("rows") or []]
-        d = directed_test(rows, t["arm"], t["baseline"], bool(t["higher"]), t.get("seeds"))
-        if len(d["rows"]) != len(rows):
-            problems.append("Its counted numbers aren't one per arm and seed within the planned seeds.")
+        eligible = [dict(u, task=None) for u in (k.get("eligible") if k.get("eligible") is not None else k.get("rows")) or []]
+        d = directed_test(eligible, t["arm"], t["baseline"], bool(t["higher"]), t.get("seeds"))
+        mine = [{x: u.get(x) for x in ("arm", "seed", "value", "run")} for u in d["rows"]]
+        theirs = [{x: u.get(x) for x in ("arm", "seed", "value", "run")} for u in k.get("rows") or []]
+        if mine != theirs:
+            problems.append("The numbers it says were counted aren't the ones the rules pick from its eligible numbers.")
         for name in ("p_win", "p_loss"):
             a, b = d.get(name), k.get(name)
             if (a is None) != (b is None) or (a is not None and not math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-15)):
                 problems.append(f"{name} recomputed from its numbers is {a}, not the {b} it states.")
         stated = ((receipt.get("gates") or {}).get("code") or {}).get("why")
-        j = judge(d, t["metric"], False, t.get("seeds"))["why"]
-        if stated in ("pass", "wrong_way", "noise", "few_seeds", "flat", "broken", "not_run") and j != stated:
+        j = judge(d, t["metric"], bool((receipt.get("hypothesis") or {}).get("bar")), t.get("seeds"))["why"]
+        if stated != "run_failed" and j != stated:            # a failed run is the hub's word; every other verdict recomputes
             problems.append(f"Its numbers give the verdict {j}, not the {stated} it states.")
     for ref, text in (outputs or {}).items():
         run = next((x for x in receipt.get("runs") or [] if x["id"] == ref), None)
@@ -176,10 +215,23 @@ def verify(receipt: dict, key_hex: Optional[str] = None, outputs: Optional[dict]
             problems.append(f"{ref}: that output's sha256 isn't the one the receipt has.")
             continue
         from .hypotheses import parse_metrics, seed_key
-        printed = {(m["arm"], seed_key(m["seed"]), m["value"]) for m in parse_metrics(text) if (t or {}).get("metric") == m["name"]}
-        for u in (k or {}).get("rows") or []:
-            if u.get("run") == ref and (u["arm"], seed_key(u["seed"]), u["value"]) not in printed:
-                problems.append(f"{ref}: it never printed {u['arm']} seed {u['seed']} = {u['value']}, which the receipt counts.")
+        first = {}                                 # the first value this run printed for each (arm, seed)
+        for m in parse_metrics(text):
+            if (t or {}).get("metric") == m["name"]:
+                first.setdefault((" ".join(str(m["arm"] or "").split()), seed_key(m["seed"])), m["value"])
+        for u in ((k or {}).get("eligible") or []):
+            if u.get("run") == ref and first.get((" ".join(str(u["arm"] or "").split()), seed_key(u["seed"]))) != u["value"]:
+                problems.append(f"{ref}: the receipt lists {u['arm']} seed {u['seed']} = {u['value']}, which isn't what the run printed first.")
+    # every run's output given: the eligible numbers are rebuilt from the outputs alone, in run order, and must match
+    runs_in = list(dict.fromkeys(u.get("run") for u in ((k or {}).get("eligible") or []) if u.get("run")))
+    if t and outputs and runs_in and all(r in outputs for r in runs_in) and not problems:
+        from .hypotheses import directed_test, parse_metrics
+        rebuilt = [{"arm": m["arm"], "seed": m["seed"], "value": m["value"], "run": r, "task": None}
+                   for r in runs_in for m in parse_metrics(outputs[r]) if m["name"] == t["metric"]]
+        d2 = directed_test(rebuilt, t["arm"], t["baseline"], bool(t["higher"]), t.get("seeds"))
+        if [{x: u.get(x) for x in ("arm", "seed", "value", "run")} for u in d2["all_rows"]] != \
+                [{x: u.get(x) for x in ("arm", "seed", "value", "run")} for u in k.get("eligible") or []]:
+            problems.append("The numbers rebuilt from the runs' outputs aren't the eligible numbers the receipt lists.")
     return problems
 
 

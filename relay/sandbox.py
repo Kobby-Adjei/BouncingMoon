@@ -186,6 +186,8 @@ class Cloud:
                 c.execute("ALTER TABLE labs ADD COLUMN cloud_rule INTEGER NOT NULL DEFAULT 1")
             if "manifest" not in {r["name"] for r in c.execute("PRAGMA table_info(code_runs)")}:
                 c.execute("ALTER TABLE code_runs ADD COLUMN manifest TEXT")   # exact inputs (by content) and packages
+            if "stdout_sha256" not in {r["name"] for r in c.execute("PRAGMA table_info(code_runs)")}:
+                c.execute("ALTER TABLE code_runs ADD COLUMN stdout_sha256 TEXT")   # of the whole output the gates read (receipt.py)
 
     # ------------------------------------------------------------ the key
     def has_key(self, person: str) -> bool:
@@ -374,9 +376,9 @@ class Cloud:
             self.close(task)
             raise SandboxError(f"Task {task} was taken back (or you left the lab) while the cell ran, so its result wasn't kept.")
         with hub.store.tx() as c:
-            cur = c.execute("INSERT INTO code_runs(task,lab,by,code,stdout,stderr,exit_code,seconds,created,manifest) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            cur = c.execute("INSERT INTO code_runs(task,lab,by,code,stdout,stderr,exit_code,seconds,created,manifest,stdout_sha256) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                             (task, lab["id"], me, code, r["stdout"][-50_000:], r["stderr"][-20_000:], r["exit_code"], took, hub.now(),
-                             json.dumps(self.manifests.get(task) or {})))
+                             json.dumps(self.manifests.get(task) or {}), hashlib.sha256((r["stdout"] or "").encode()).hexdigest()))
             prov = getattr(hub, "provenance", None)
             ev = prov.record(c, lab["id"], task, me, "run", f"code_run:{cur.lastrowid}", (r["stdout"] or "") + "\n" + (r["stderr"] or ""),
                              title=f"Code run {cur.lastrowid}") if prov else None

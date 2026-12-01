@@ -1335,7 +1335,7 @@ def mount(app, hub) -> None:
     def tool_receipt(me, args, session=None):
         from . import receipt as receipt_mod
         hid = str(args.get("id") or "")
-        with store.tx() as c:
+        with store.ro() as c:
             h = c.execute("SELECT lab FROM hypotheses WHERE id=?", (hid,)).fetchone()
             lab = c.execute("SELECT head FROM labs WHERE id=?", (h["lab"],)).fetchone() if h else None
             if not lab or (lab["head"] != me and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (h["lab"], me)).fetchone()):

@@ -5512,11 +5512,11 @@ async function hypothesisScreen(labId, hid) {
     try {
       const r = await fetch(`/hypotheses/${enc(hid)}/receipt`, { headers: { Authorization: "Bearer " + KEY }, cache: "no-store" });
       if (!r.ok) throw new Error("Couldn't make the receipt");
-      const url = URL.createObjectURL(new Blob([JSON.stringify(await r.json(), null, 2)], { type: "application/json" }));
+      const url = URL.createObjectURL(await r.blob());          // the signed bytes exactly: re-writing the JSON could change a number
       const a = h("a", { href: url, download: `receipt-${hid}.json` });
       document.body.append(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 10000);
-      toast("Receipt saved. Anyone can check it with: python -m relay.receipt verify");
+      toast("Receipt saved. Anyone can check it with python -m relay.receipt verify and this hub's key");
     } catch (e) { toast(e.message); }
   };
   const items = [

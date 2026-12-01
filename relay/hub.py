@@ -3151,7 +3151,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     @app.get("/hypotheses/{hid}/receipt")
     def hypothesis_receipt(hid: str, request: Request, me: dict = Depends(auth)):
         """One hypothesis's signed receipt, for the lab's current members."""
-        with store.tx() as c:
+        with store.ro() as c:                    # one consistent read, without holding up writers
             r = c.execute("SELECT lab FROM hypotheses WHERE id=?", (hid,)).fetchone()
             lab = c.execute("SELECT head FROM labs WHERE id=?", (r["lab"],)).fetchone() if r else None
             if not lab or (lab["head"] != me["handle"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?",
