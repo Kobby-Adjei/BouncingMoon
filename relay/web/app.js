@@ -5507,7 +5507,20 @@ async function hypothesisScreen(labId, hid) {
       run: (v) => api("POST", `/hypotheses/${hid}/decide`, { status, reason: v || "" }) });
     if (res) hypothesisScreen(labId, hid);
   };
+  // a signed receipt anyone can check offline (python -m relay.receipt verify), without trusting this hub
+  const receipt = async () => {
+    try {
+      const r = await fetch(`/hypotheses/${enc(hid)}/receipt`, { headers: { Authorization: "Bearer " + KEY }, cache: "no-store" });
+      if (!r.ok) throw new Error("Couldn't make the receipt");
+      const url = URL.createObjectURL(new Blob([JSON.stringify(await r.json(), null, 2)], { type: "application/json" }));
+      const a = h("a", { href: url, download: `receipt-${hid}.json` });
+      document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      toast("Receipt saved. Anyone can check it with: python -m relay.receipt verify");
+    } catch (e) { toast(e.message); }
+  };
   const items = [
+    { icon: "archive", label: "Download its signed receipt", run: receipt },
     ...(declare ? [{ icon: "steps", label: "Declare its test", run: () => declare.scrollIntoView({ behavior: "smooth", block: "center" }) }] : []),
     ...(lab.head === ME.handle ? (x.decided_by ? [{ icon: "reply", label: "Let the gates decide again", run: decide("reopen", "Let the gates decide again") }]
       : [{ icon: "pin", label: "Mark survived", run: decide("survived", "Mark survived") }, { icon: "x", label: "Mark falsified", run: decide("falsified", "Mark falsified") }]) : []),

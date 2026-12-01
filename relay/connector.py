@@ -345,6 +345,15 @@ TOOLS = [
                         "required": ["lab"], "additionalProperties": False},
     },
     {
+        "name": "receipt",
+        "title": "A hypothesis's signed receipt",
+        "description": "The hub's signed receipt for a hypothesis: its declared test, verdict and gates, every number counted "
+                       "and its run, hashes of each run's code and output and of each quoted source, and who checked what. "
+                       "Anyone can check it offline with `python -m relay.receipt verify receipt.json`, without trusting the hub.",
+        "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "description": "The hypothesis id, hy_…"}},
+                        "required": ["id"], "additionalProperties": False},
+    },
+    {
         "name": "verdict",
         "title": "Judge numbers with the gate, no lab needed",
         "description": "The hub's code gate on numbers you bring: a declared test (metric, arm that should win, baseline, "
@@ -544,6 +553,7 @@ HINTS = {
     "hypothesis":     dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "declare_test":   dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
     "lab_record":     dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
+    "receipt":        dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "verdict":        dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "run_code":       dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
     "read_arxiv_source": dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=True),
@@ -1322,6 +1332,19 @@ def mount(app, hub) -> None:
         said = list(x["sentences"].values()) or ["Not enough has happened in this lab for the record to say anything yet."]
         return "\n".join(said), x
 
+    def tool_receipt(me, args, session=None):
+        from . import receipt as receipt_mod
+        hid = str(args.get("id") or "")
+        with store.tx() as c:
+            h = c.execute("SELECT lab FROM hypotheses WHERE id=?", (hid,)).fetchone()
+            lab = c.execute("SELECT head FROM labs WHERE id=?", (h["lab"],)).fetchone() if h else None
+            if not lab or (lab["head"] != me and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (h["lab"], me)).fetchone()):
+                raise ToolError("No such hypothesis in a lab you're in.")
+            body = receipt_mod.build(c, hid)          # the signature, not the address, says which hub issued it
+        r = hub.signer.sign(body)
+        return (f"Signed receipt for {hid} [{r['status']}], key {r['signature']['key_id']}. Check it offline with "
+                "python -m relay.receipt verify receipt.json."), r
+
     def tool_verdict(me, args, session=None):
         from .hypotheses import HypothesisError, verdict
         try:
@@ -1553,7 +1576,7 @@ def mount(app, hub) -> None:
               "give_task": tool_give_task, "start_task": tool_start_task, "finish_task": tool_finish_task,
               "search_papers": tool_search_papers, "fetch_url": tool_fetch_url, "propose_hypothesis": tool_propose_hypothesis,
               "hypothesis": tool_hypothesis, "declare_test": tool_declare_test, "lab_record": tool_lab_record, "run_code": tool_run_code,
-              "verdict": tool_verdict,
+              "verdict": tool_verdict, "receipt": tool_receipt,
               **{n: research_tool(n) for n in ("read_arxiv_source", "check_integrity", "fetch_dataset", "profile_data")}}
     handlers = {"contacts": tool_contacts, "save_contact": tool_save_contact, "saved_keys": tool_saved_keys, **routed}
     tool_list = [t for t in TOOLS if t["name"] != "set_task"]     # start_task replaced it; old chats can still call it

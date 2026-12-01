@@ -1,0 +1,72 @@
+"""A verdict anyone can check without trusting the hub: the receipt is signed, its verdict recomputes from its own
+numbers offline, a run's output can be checked against it, and changing any one number fails."""
+import copy
+import json
+
+from relay import planted as P
+from relay import receipt as RC
+from relay.tests.test_hosted import H
+from relay.tests.test_hypotheses import board  # noqa: F401  (board is a fixture)
+from relay.tests.test_planted import _cloud
+
+
+def _survivor(c, app, kobby, labx):
+    _cloud(c, app, kobby, labx)
+    P.run(app, c, kobby, labx, H, checker="gpt")
+    hs = c.get(f"/labs/{labx['id']}/hypotheses", headers=H(kobby)).json()["hypotheses"]
+    return next(h for h in hs if h["status"] == "survived"), next(h for h in hs if h["status"] == "falsified")
+
+
+def test_a_receipt_holds_offline_and_one_changed_number_breaks_it(board):
+    c, app, kobby, labx = board
+    won, lost = _survivor(c, app, kobby, labx)
+    key = c.get("/v1/receipt-key").json()                                               # public: no key needed to read it
+    r = c.get(f"/hypotheses/{won['id']}/receipt", headers=H(kobby)).json()
+    assert r["status"] == "survived" and r["test"]["metric"] == "acc" and len(r["counted"]["rows"]) == 6
+    assert r["runs"] and r["runs"][0]["witness"] == "hub" and len(r["runs"][0]["stdout_sha256"]) == 64
+    assert any(k["verdict"] == "holds" and k["company"] != k["of"] for k in r["checks"])  # another company's check, named
+    doc = json.loads(json.dumps(r))                                                      # only the file, nothing else
+    assert RC.verify(doc, key["key"]) == []
+    bad = copy.deepcopy(doc)
+    bad["counted"]["rows"][0]["value"] += 1.0                                            # one number changed
+    problems = RC.verify(bad, key["key"])
+    assert any("signature" in x for x in problems) and any("recomputed" in x for x in problems)
+    assert RC.verify(doc, "00" * 32) and "different key" in RC.verify(doc, "00" * 32)[0] + " ".join(RC.verify(doc, "00" * 32))
+    # a loss's receipt says so, and recomputes too
+    rl = c.get(f"/hypotheses/{lost['id']}/receipt", headers=H(kobby)).json()
+    assert rl["status"] == "falsified" and rl["gates"]["code"]["why"] == "wrong_way" and RC.verify(rl, key["key"]) == []
+
+
+def test_a_runs_output_is_checked_against_the_receipt(board):
+    c, app, kobby, labx = board
+    won, _ = _survivor(c, app, kobby, labx)
+    r = c.get(f"/hypotheses/{won['id']}/receipt", headers=H(kobby)).json()
+    ref = r["runs"][0]["id"]
+    with app.state.store.ro() as cx:
+        out = cx.execute("SELECT stdout FROM code_runs WHERE id=?", (int(ref.split(":")[1]),)).fetchone()["stdout"]
+    assert RC.verify(r, outputs={ref: out}) == []
+    import re
+    forged = re.sub(r"value=(\d+)", lambda m: f"value={int(m.group(1)) + 10}", out, count=1)   # one printed number changed
+    assert forged != out
+    assert any("sha256" in x for x in RC.verify(r, outputs={ref: forged}))
+
+
+def test_only_the_labs_members_get_a_receipt(board):
+    c, app, kobby, labx = board
+    won, _ = _survivor(c, app, kobby, labx)
+    inv = c.post("/invites", headers=H(kobby), json={"handle": "ama", "role": "human"}).json()
+    ama = c.post("/invites/claim", json={"code": inv["code"]}).json()["token"]
+    assert c.get(f"/hypotheses/{won['id']}/receipt", headers=H(ama)).status_code == 404
+    assert c.get(f"/hypotheses/{won['id']}/receipt").status_code == 401
+
+
+def test_an_agent_gets_the_receipt_over_mcp(board):
+    c, app, kobby, labx = board
+    won, _ = _survivor(c, app, kobby, labx)
+    cc = c.post("/agents", headers=H(kobby), json={"handle": "cc"}).json()["token"]
+    call = lambda tok: c.post("/mcp", headers=H(tok), json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                                             "params": {"name": "receipt", "arguments": {"id": won["id"]}}}).json()["result"]
+    assert call(cc).get("isError")                                                      # not in the lab
+    c.post(f"/labs/{labx['id']}/members", headers=H(kobby), json={"handle": "cc", "role": "member"})
+    r = call(cc)
+    assert not r.get("isError") and RC.verify(r["structuredContent"]) == []
