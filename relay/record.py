@@ -88,11 +88,11 @@ def lab_record(c, lab: str) -> dict:
                     "FROM claim_refusals WHERE lab=? AND kind='quote'", (lab,)).fetchone()
     accepted = sum(1 for x in in_done if x["kind"] in ("source", "run"))
     accepted_src = sum(1 for x in in_done if x["kind"] == "source")
-    per_agent = [{"by": x["by"], "refused": x["n"], "offered": x["offered"]} for x in c.execute(
-        "SELECT by, SUM(refused) AS n, SUM(offered) AS offered FROM claim_refusals WHERE lab=? AND kind='quote' GROUP BY by ORDER BY n DESC, by", (lab,))]
+    per_agent = [{"by": x["by"], "refused": x["n"], "times": x["times"]} for x in c.execute(
+        "SELECT by, SUM(refused) AS n, COUNT(*) AS times FROM claim_refusals WHERE lab=? AND kind='quote' GROUP BY by ORDER BY n DESC, by", (lab,))]
     checks = c.execute("SELECT verdict FROM lab_tasks WHERE lab=? AND kind='check' AND status='done' AND verdict IS NOT NULL", (lab,)).fetchall()
     held_not = sum(1 for x in checks if x["verdict"] in ("fails", "partly"))
-    hy = c.execute("SELECT id, status, decided_by, gates FROM hypotheses WHERE lab=?", (lab,)).fetchall() if _has(c, "hypotheses") else []
+    hy = [dict(h) for h in c.execute("SELECT * FROM hypotheses WHERE lab=?", (lab,)).fetchall()] if _has(c, "hypotheses") else []
     last = {}                                       # each hypothesis's latest move, and who made it
     for e in c.execute("SELECT hypothesis, now, by FROM hypothesis_events WHERE lab=? ORDER BY id", (lab,)):
         last[e["hypothesis"]] = e
@@ -104,7 +104,7 @@ def lab_record(c, lab: str) -> dict:
         if h["status"] in ("falsified", "inconclusive"):
             k = _stop_reason(h)
             why[k] = why.get(k, 0) + 1
-    judged = sum(1 for h in hy if (((json.loads(h["gates"] or "{}").get("code") or {}).get("why")) in JUDGED))
+    judged = sum(1 for h in hy if (((json.loads(h["gates"] or "{}").get("code") or {}).get("test") or {}).get("p_win") is not None))
     out["caught"] = {"refused": ref["n"], "offered": ref["offered"], "refusals": ref["times"], "accepted": accepted,
                      "accepted_sources": accepted_src, "accepted_runs": accepted - accepted_src, "by_agent": per_agent,
                      "stopped_by": why, "judged": judged,
@@ -128,12 +128,8 @@ def lab_record(c, lab: str) -> dict:
             reproduced += 1
     out["rerun"] = {"on_runs": on_runs, "same": reproduced, "share": _share(reproduced, on_runs)}
     # Overturned: the gates passed it, and later the gates took it back. The head's calls and reopened work aren't reversals.
-    ever, left = set(), set()
-    for e in c.execute("SELECT hypothesis, was, now, by FROM hypothesis_events WHERE lab=? ORDER BY id", (lab,)):
-        if e["by"] is None and e["now"] == "survived":
-            ever.add(e["hypothesis"])
-        elif e["by"] is None and e["was"] == "survived" and e["now"] in ("falsified", "inconclusive") and e["hypothesis"] in ever:
-            left.add(e["hypothesis"])
+    ever = {e["hypothesis"] for e in c.execute("SELECT hypothesis FROM hypothesis_events WHERE lab=? AND by IS NULL AND now='survived'", (lab,))}
+    left = {h["id"] for h in hy if h["id"] in ever and not h["decided_by"] and h["status"] in ("falsified", "inconclusive")}
     out["overturned"] = {"ever_survived": len(ever), "overturned": len(left), "share": _share(len(left), len(ever))}
     # Cost per verdict: every finished overnight run, tested or not; the head's own calls don't count as verdicts
     nights = []
@@ -145,7 +141,7 @@ def lab_record(c, lab: str) -> dict:
                 continue
             snap = rep.get("hypotheses") or []
             if snap:
-                verdicts = sum(1 for x in snap if x.get("status") in ("survived", "falsified") and not x.get("decided_by"))
+                verdicts = sum(1 for x in snap if x.get("status") in ("survived", "falsified") and not x.get("decided_by"))   # a head's call isn't a gate's verdict
                 inconclusive = sum(1 for x in snap if x.get("status") == "inconclusive")
             else:
                 counts = rep.get("counts") or {}
@@ -162,11 +158,14 @@ def lab_record(c, lab: str) -> dict:
 JUDGED = ("pass", "wrong_way", "noise", "replicate")      # declared tests that reached the p < 0.01 bar's question
 STOP_WORDS = {"wrong_way": "went the wrong way", "noise": "could be chance", "few_seeds": "had too few seeds",
               "flat": "had seeds that changed nothing", "run_failed": "rested on a failed run", "source": "were refuted by a source",
-              "retracted": "cited a retracted paper", "check_failed": "failed a check", "no_support": "found no support"}
+              "retracted": "cited a retracted paper", "check_failed": "failed a check", "no_support": "found no support",
+              "broken": "had numbers too extreme to compare"}
 
 
 def _stop_reason(h) -> str:
-    """Why the gates stopped a hypothesis, from the gates it was stopped with."""
+    """Why the gates stopped a hypothesis: the reason kept when it was decided, else worked out from its gates."""
+    if h.get("decided_why") in STOP_WORDS:
+        return h["decided_why"]
     g = json.loads(h["gates"] or "{}")
     code = g.get("code") or {}
     if code.get("state") == "fail" and code.get("why") in STOP_WORDS:
@@ -205,16 +204,16 @@ def sentences(r: dict) -> dict:
     if k["refused"] + k["accepted"] >= FEW:
         s["refused"] = (f"The hub refused {k['refused']} quote{'s' if k['refused'] != 1 else ''} it couldn't find in the source. It accepted "
                         f"{k['accepted_sources']} quoted from sources it opened and {k['accepted_runs']} from runs' own output.")
-    if k["offered"] >= FEW and k["by_agent"]:
-        s["by_agent"] = "Quotes refused, by agent: " + ", ".join(f"{a['by']} {a['refused']} of {a['offered']}" for a in k["by_agent"]) + "."
+    if k["refused"] >= FEW and k["by_agent"]:
+        s["by_agent"] = "Quotes refused, by agent: " + ", ".join(f"{a['by']} {a['refused']}" for a in k["by_agent"]) + "."
     if k["checks"] >= FEW:
         s["checks"] = f"{k['not_held']} of {k['checks']} checks with a verdict found something that didn't hold."
     if k["settled"] >= FEW:
         parts = [f"{n} {STOP_WORDS[w]}" for w, n in sorted(k["stopped_by"].items(), key=lambda x: (-x[1], x[0]))]
         s["stopped"] = (f"The gates stopped {k['stopped']} of {k['settled']} hypotheses they settled" + (": " + ", ".join(parts) if parts else "") + ".")
     if k["judged"] >= FEW:
-        s["chance"] = (f"{k['judged']} declared tests were judged at p < 0.01 each way. By chance alone, about "
-                       f"{0.01 * k['judged']:.1f} would clear that bar in each direction.")
+        s["chance"] = (f"{k['judged']} hypotheses have a declared test judged on its planned seeds, at p < 0.01 each way. If none "
+                       f"of them had a real effect, about {0.01 * k['judged']:.1f} would still clear that bar in each direction.")
     p = r["rerun"]
     if p["on_runs"] >= FEW:
         s["rerun"] = (f"{p['same']} of {p['on_runs']} survivors resting on runs gave the same numbers when run again. "

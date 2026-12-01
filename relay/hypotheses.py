@@ -51,6 +51,7 @@ STATUSES = ("untested", "testing", "survived", "falsified", "inconclusive")
 FINDINGS = ("supports", "refutes", "inconclusive")
 SEEDS_MIN = 3
 ALPHA = 0.01                 # one-sided, each way: a win or a loss must be this unlikely by chance alone
+GATES_VERSION = 2            # bump when the rules change: stored verdicts are worked out again on start
 METRIC_LINE = re.compile(r"^\s*METRIC\s+(.+)$", re.M)
 PAIR = re.compile(r"(\w+)=(\"[^\"]*\"|\S+)")
 OPEN_MAX = 60
@@ -71,6 +72,7 @@ class HypothesisIn(BaseModel):
     arm: Optional[str] = Field(default=None, max_length=80)
     baseline: Optional[str] = Field(default=None, max_length=80)
     higher: Optional[bool] = None                # said outright with a test: never assumed
+    seeds: Optional[int] = Field(default=None, ge=3, le=1000)   # seeds per arm the verdict is taken on, fixed in advance
 
 
 class TestIn(BaseModel):
@@ -78,6 +80,7 @@ class TestIn(BaseModel):
     arm: str = Field(min_length=1, max_length=80)
     baseline: str = Field(min_length=1, max_length=80)
     higher: bool
+    seeds: Optional[int] = Field(default=None, ge=3, le=1000)
 
 
 class DecideIn(BaseModel):
@@ -92,13 +95,25 @@ def _stem(w: str) -> str:
     return re.sub(r"(ings|ing|ed|es|s)$", "", w) if len(w) > 4 else w
 
 
+DIRECTION = [{"help", "improv", "increas", "rais", "rais", "beat", "gain", "boost", "better", "higher", "more", "faster"},
+             {"hurt", "worsen", "decreas", "lower", "reduc", "lose", "loss", "drop", "wors", "slower", "less", "fewer"},
+             {"not", "no", "never", "without", "doesn", "don", "isn", "aren", "fail"}]
+
+
+def _direction(words: list) -> tuple:
+    return tuple(any(any(w.startswith(d) for d in group) for w in words) for group in DIRECTION)
+
+
 def similar(a: str, b: str) -> bool:
     """Two hypotheses say much the same thing, in the same order: most of their words (in simple forms) in common and
     nearly the same sentence. The same words in another order ("A beats B" against "B beats A") is a different claim.
     A rewording with other words (synonyms) isn't caught here: the proposer is handed every dead end to avoid that."""
     import difflib
-    sa = [_stem(w) for w in re.findall(r"[a-z0-9]+", a.lower()) if w not in WORDS_SKIP]
-    sb = [_stem(w) for w in re.findall(r"[a-z0-9]+", b.lower()) if w not in WORDS_SKIP]
+    wa_, wb_ = re.findall(r"[a-z0-9]+", a.lower()), re.findall(r"[a-z0-9]+", b.lower())
+    if _direction(wa_) != _direction(wb_):
+        return False                              # "improves" against "worsens", or one says "not": a different claim
+    sa = [_stem(w) for w in wa_ if w not in WORDS_SKIP]
+    sb = [_stem(w) for w in wb_ if w not in WORDS_SKIP]
     if not sa or not sb:
         return False
     if sorted(sa) == sorted(sb) and sa != sb:
@@ -160,7 +175,8 @@ def _betai(a: float, b: float, x: float) -> float:
 
 def t_upper(t: float, df: float) -> float:
     """P(T > t) for Student's t with df degrees of freedom (df need not be whole)."""
-    tail = 0.5 * _betai(df / 2.0, 0.5, df / (df + t * t))
+    tt = min(abs(t), 1e150)                 # past this the tail is 0 to double precision for any df a test can have
+    tail = 0.5 * _betai(df / 2.0, 0.5, df / (df + tt * tt))
     return tail if t > 0 else 1.0 - tail
 
 
@@ -169,13 +185,27 @@ def welch(a: list, b: list) -> Optional[dict]:
     each way. None when there's too little to say (under 2 values an arm), and flat when an arm didn't vary at all."""
     if len(a) < 2 or len(b) < 2:
         return None
+    if len(set(a)) == 1 or len(set(b)) == 1:
+        return {"flat": True}
+    centre = statistics.fmean(a + b)           # t doesn't change with shift or scale: work where floats behave
+    scale = max(abs(x - centre) for x in a + b)
+    if not math.isfinite(scale) or scale == 0:
+        return None
+    a = [(x - centre) / scale for x in a]
+    b = [(x - centre) / scale for x in b]
     va, vb = statistics.variance(a), statistics.variance(b)
     if va == 0 or vb == 0:
         return {"flat": True}
-    se2 = va / len(a) + vb / len(b)
+    wa, wb = va / len(a), vb / len(b)
+    se2 = wa + wb
     t = (statistics.fmean(a) - statistics.fmean(b)) / math.sqrt(se2)
-    df = se2 * se2 / ((va / len(a)) ** 2 / (len(a) - 1) + (vb / len(b)) ** 2 / (len(b) - 1))
-    return {"flat": False, "t": t, "df": df, "p_above": t_upper(t, df), "p_below": t_upper(-t, df)}
+    df = 1.0 / ((wa / se2) ** 2 / (len(a) - 1) + (wb / se2) ** 2 / (len(b) - 1))
+    if not (math.isfinite(t) and math.isfinite(df) and df > 0):
+        return None
+    pa, pb = t_upper(t, df), t_upper(-t, df)
+    if not (math.isfinite(pa) and math.isfinite(pb)):
+        return None
+    return {"flat": False, "t": t, "df": df, "p_above": pa, "p_below": pb}
 
 
 def seed_test(rows: list) -> Optional[dict]:
@@ -213,27 +243,59 @@ def clean_test(t: Optional[dict]) -> Optional[dict]:
         raise HypothesisError("The arm and the baseline must be different.")
     if t.get("higher") not in (True, False):
         raise HypothesisError("Say which way is better: higher true if a higher metric is better, false if lower is.")
-    return {"metric": m, "arm": a, "baseline": b, "higher": bool(t["higher"])}
+    n = t.get("seeds")
+    if n in (None, ""):
+        n = SEEDS_MIN
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        raise HypothesisError("seeds: how many seeds per arm the verdict is taken on, a whole number.") from None
+    if not SEEDS_MIN <= n <= 1000:
+        raise HypothesisError(f"seeds: at least {SEEDS_MIN} per arm (5 or more is better), at most 1000.")
+    return {"metric": m, "arm": a, "baseline": b, "higher": bool(t["higher"]), "seeds": n}
 
 
-def directed_test(rows: list, arm: str, baseline: str, higher: bool) -> dict:
+def seed_key(seed) -> Optional[str]:
+    """One seed, however it was printed: ` 1`, `1` and `1.0` are the same seed; blank is no seed."""
+    s = " ".join(str(seed if seed is not None else "").split()).lower()
+    if not s:
+        return None
+    try:
+        f = float(s)
+        if math.isfinite(f) and f == int(f):
+            return str(int(f))
+    except (ValueError, OverflowError):
+        pass
+    return s
+
+
+def directed_test(rows: list, arm: str, baseline: str, higher: bool, seeds: int = SEEDS_MIN) -> dict:
     """The declared test: does `arm` beat `baseline` on this metric, in the declared direction, beyond chance (a one-sided
     Welch t-test at p < ALPHA, each arm at least SEEDS_MIN seeds that differ)? A win the other way is a loss, not a pass. The first value reported for each (arm, seed) is the one that
     counts, a rule fixed before any run: reporting a seed again (a retry, a relabel) can't replace it, and how many
     repeats there were is said. The rows used and the runs they came from are returned, so a run again can be judged
     on exactly them."""
-    by, reported, used = {}, {}, []
+    by, reported, seen = {}, {}, []
     for r in rows:
-        if r["arm"] in (arm, baseline) and r.get("seed") not in (None, ""):
-            k = (r["arm"], str(r["seed"]))
+        a_ = " ".join(str(r.get("arm") or "").split())
+        sk = seed_key(r.get("seed"))
+        if a_ in (arm, baseline) and sk is not None:
+            k = (a_, sk)
             if k not in by:
                 by[k] = r["value"]
-                used.append({"arm": r["arm"], "seed": str(r["seed"]), "value": r["value"], "run": r.get("run"), "task": r.get("task")})
+                seen.append({"arm": a_, "seed": sk, "value": r["value"], "run": r.get("run"), "task": r.get("task")})
             reported[k] = reported.get(k, 0) + 1
-    vals = {a: [v for (x, _), v in by.items() if x == a] for a in (arm, baseline)}
+    # the verdict is taken on the first `seeds` seeds of each arm, a number fixed with the test: no looking again after
+    # every new seed until it passes. Later seeds are kept (a replication can use them) but don't move the verdict.
+    used, count = [], {arm: 0, baseline: 0}
+    for u in seen:
+        if count[u["arm"]] < seeds:
+            count[u["arm"]] += 1
+            used.append(u)
+    vals = {a: [u["value"] for u in used if u["arm"] == a] for a in (arm, baseline)}
     stats = {a: {"n": len(v), "mean": statistics.fmean(v) if v else None, "spread": (max(v) - min(v)) if len(v) > 1 else None}
              for a, v in vals.items()}
-    enough = all(stats[a]["n"] >= SEEDS_MIN for a in (arm, baseline))
+    enough = all(stats[a]["n"] >= seeds for a in (arm, baseline))
     spreads = [stats[a]["spread"] for a in (arm, baseline) if stats[a]["spread"] is not None]
     spread = max(spreads) if spreads else None
     effect = None
@@ -241,12 +303,13 @@ def directed_test(rows: list, arm: str, baseline: str, higher: bool) -> dict:
         effect = (stats[arm]["mean"] - stats[baseline]["mean"]) * (1 if higher else -1)
     w = welch(vals[arm], vals[baseline]) if enough else None
     flat = bool(w and w["flat"])
+    broken = bool(enough and w is None)            # numbers the arithmetic can't hold: never a verdict
     p_win = p_loss = None
     if w and not flat:
         p_win, p_loss = (w["p_above"], w["p_below"]) if higher else (w["p_below"], w["p_above"])
     return {"arms": stats, "arm": arm, "baseline": baseline, "higher": higher, "effect": effect, "spread": spread, "seeds_ok": enough,
-            "flat": flat, "p_win": p_win, "p_loss": p_loss, "alpha": ALPHA,
-            "repeats": sum(n - 1 for n in reported.values()), "rows": used,
+            "flat": flat, "broken": broken, "p_win": p_win, "p_loss": p_loss, "alpha": ALPHA, "planned": seeds,
+            "extra": len(seen) - len(used), "repeats": sum(n - 1 for n in reported.values()), "rows": used, "all_rows": seen,
             "runs": sorted({u["run"] for u in used if u["run"]}),
             "beats_noise": bool(p_win is not None and p_win < ALPHA),
             "wrong_way": bool(p_loss is not None and p_loss < ALPHA)}
@@ -257,15 +320,19 @@ def _p(x: float) -> str:
 
 
 def replications(d: dict) -> int:
-    """How many single runs, on their own seeds, clear the declared test by themselves (a counted seed is never counted
-    again, so a second run that passes is a fresh-seed replication)."""
+    """How many single runs, each on seeds no earlier run used, clear the declared test by themselves with its planned
+    seed count. A run whose numbers repeat an earlier passing run's exactly is a replay, not a replication."""
     by = {}
-    for u in d["rows"]:
+    for u in d.get("all_rows") or d["rows"]:
         by.setdefault(u["run"] or f"task:{u.get('task')}", []).append(u)
-    n = 0
+    n, seen = 0, []
     for us in by.values():
-        one = directed_test([{"arm": u["arm"], "seed": u["seed"], "value": u["value"]} for u in us], d["arm"], d["baseline"], d["higher"])
-        n += one["beats_noise"]
+        one = directed_test([{"arm": u["arm"], "seed": u["seed"], "value": u["value"]} for u in us], d["arm"], d["baseline"], d["higher"],
+                            d.get("planned") or SEEDS_MIN)
+        values = sorted((u["arm"], u["value"]) for u in one["rows"])
+        if one["beats_noise"] and values not in seen:
+            seen.append(values)
+            n += 1
     return n
 
 
@@ -279,13 +346,23 @@ class Hypotheses:
                     c.execute(stmt)
             hcols = {r["name"] for r in c.execute("PRAGMA table_info(hypotheses)")}
             for col, kind in (("metric", "TEXT"), ("arm", "TEXT"), ("baseline", "TEXT"), ("higher", "INTEGER NOT NULL DEFAULT 1"),
-                              ("declared_at", "REAL")):
+                              ("declared_at", "REAL"), ("seeds", "INTEGER"), ("decided_why", "TEXT"), ("gates_version", "INTEGER")):
                 if col not in hcols:                   # the declared test (directed_test)
                     c.execute(f"ALTER TABLE hypotheses ADD COLUMN {col} {kind}")
             tcols = {r["name"] for r in c.execute("PRAGMA table_info(lab_tasks)")}
             for col, kind in (("hypothesis", "TEXT"), ("finding", "TEXT")):
                 if col not in tcols:
                     c.execute(f"ALTER TABLE lab_tasks ADD COLUMN {col} {kind}")
+            # every run a linked task ever cited stays the hypothesis's, even if the claim citing it is later replaced
+            c.execute("CREATE TABLE IF NOT EXISTS hypothesis_runs(hypothesis TEXT NOT NULL, run TEXT NOT NULL, task INTEGER, "
+                      "created REAL NOT NULL, PRIMARY KEY(hypothesis, run, task))")
+            # verdicts worked out under older rules are worked out again, once, under these (quietly: no new posts)
+            for r in c.execute("SELECT id FROM hypotheses WHERE decided_by IS NULL AND status!='untested' "
+                               "AND COALESCE(gates_version, 0) < ?", (GATES_VERSION,)).fetchall():
+                try:
+                    self.evaluate(c, r["id"], quiet=True)
+                except Exception as e:                # one bad row mustn't stop the hub from starting: say so and go on
+                    print(f"[relay] couldn't work out {r['id']} again under the new rules: {e}", flush=True)
 
     # ------------------------------------------------------------ reading
     def row(self, c, hid: str):
@@ -301,7 +378,8 @@ class Hypotheses:
         return {"id": r["id"], "lab": r["lab"], "text": r["text"], "why": r["why"], "by": r["by"], "status": r["status"],
                 "status_words": STATUS_WORDS[r["status"]], "reason": r["reason"], "bar": bool(r["bar"]), "decided_by": r["decided_by"],
                 "gates": json.loads(r["gates"] or "{}"), "tasks": tasks, "created": r["created"], "updated": r["updated"],
-                "test": ({"metric": r["metric"], "arm": r["arm"], "baseline": r["baseline"], "higher": bool(r["higher"])}
+                "test": ({"metric": r["metric"], "arm": r["arm"], "baseline": r["baseline"], "higher": bool(r["higher"]),
+                          "seeds": (r["seeds"] if "seeds" in r.keys() and r["seeds"] else SEEDS_MIN)}
                          if "metric" in r.keys() and r["metric"] else None)}
 
     def of_lab(self, me: str, lab_ref) -> dict:
@@ -379,8 +457,8 @@ class Hypotheses:
         c.execute("INSERT INTO hypotheses(id,lab,text,why,by,status,bar,created,updated) VALUES (?,?,?,?,?,?,?,?,?)",
                   (hid, lab["id"], text, (" ".join((why or "").split())[:1000] or None), me, "untested", 1 if bar else 0, now, now))
         if test:
-            c.execute("UPDATE hypotheses SET metric=?, arm=?, baseline=?, higher=?, declared_at=? WHERE id=?",
-                      (test["metric"], test["arm"], test["baseline"], 1 if test["higher"] else 0, now, hid))
+            c.execute("UPDATE hypotheses SET metric=?, arm=?, baseline=?, higher=?, seeds=?, declared_at=? WHERE id=?",
+                      (test["metric"], test["arm"], test["baseline"], 1 if test["higher"] else 0, test["seeds"], now, hid))
         from . import record
         record.event(c, hid, lab["id"], None, "untested", me, None, now)
         if superseded:
@@ -410,7 +488,30 @@ class Hypotheses:
         for m in ms:
             c.execute("INSERT INTO metrics(lab,task,run,name,value,seed,arm,created) VALUES (?,?,?,?,?,?,?,?)",
                       (lab, task, run, m["name"], m["value"], m["seed"], m["arm"], self.hub.now()))
+        if ms:                                    # new numbers: every hypothesis they could count for is worked out again
+            for h in self._touched_by(c, task, run):
+                self.evaluate(c, h)
         return len(ms)
+
+    def _touched_by(self, c, task: Optional[int], run: Optional[str]) -> list:
+        hs = set()
+        if task:
+            t = c.execute("SELECT hypothesis, checks FROM lab_tasks WHERE id=?", (task,)).fetchone()
+            if t and t["hypothesis"]:
+                hs.add(t["hypothesis"])
+        if run:
+            hs |= {r["hypothesis"] for r in c.execute("SELECT hypothesis FROM hypothesis_runs WHERE run=?", (run,))}
+        return sorted(hs)
+
+    def refresh_lab(self, c, lab_id: str) -> None:
+        """After many tasks change at once (a night stopped, a member removed): every open verdict is worked out again."""
+        for r in c.execute("SELECT id FROM hypotheses WHERE lab=? AND decided_by IS NULL AND status!='untested'", (lab_id,)).fetchall():
+            self.evaluate(c, r["id"])
+
+    def pending(self, c, hid: str) -> bool:
+        """Anything still open on it: its own tasks, or a check of one of them."""
+        return bool(c.execute("SELECT 1 FROM lab_tasks WHERE status IN ('waiting','working') AND (hypothesis=? OR checks IN "
+                              "(SELECT id FROM lab_tasks WHERE hypothesis=?)) LIMIT 1", (hid, hid)).fetchone())
 
     def on_run_end(self, c, x, status: str, said: str) -> None:
         """An experiment is over: its METRIC lines count for the task (and so the hypothesis) it was proposed for."""
@@ -448,17 +549,24 @@ class Hypotheses:
             g["evidence"] = {"state": "waiting", "says": "No task has supported it with backed claims yet."}
         # code: a declared test, judged on every number recorded for it after it was declared, from any linked task or the
         # runs they cite. Without a declared test a hypothesis is source-only: runs can't make it pass or fail it.
-        linked = c.execute("SELECT id FROM lab_tasks WHERE hypothesis=? AND kind='work'", (r["id"],)).fetchall()
+        linked = c.execute("SELECT id FROM lab_tasks WHERE hypothesis=?", (r["id"],)).fetchall()      # any kind, any status
         cited = [cl for t in sup for cl in c.execute("SELECT * FROM claims WHERE task=? AND kind='run'", (t["id"],))]
-        every = [cl for t in linked for cl in c.execute("SELECT * FROM claims WHERE task=? AND kind='run'", (t["id"],))]
         prov = getattr(self.hub, "provenance", None)
         refs = lambda cls: sorted({x["ref"] for cl in cls for x in [c.execute("SELECT ref FROM evidence WHERE id=?", (cl["evidence"],)).fetchone()] if x})
         run_refs = refs(cited)
+        for t in linked:                           # remembered: a claim replaced later can't take its run's numbers away
+            for cl in c.execute("SELECT evidence FROM claims WHERE task=? AND kind='run'", (t["id"],)).fetchall():
+                ev = c.execute("SELECT ref FROM evidence WHERE id=?", (cl["evidence"],)).fetchone()
+                if ev:
+                    c.execute("INSERT OR IGNORE INTO hypothesis_runs(hypothesis, run, task, created) VALUES (?,?,?,?)",
+                              (r["id"], ev["ref"], t["id"], self.hub.now()))
         failed = [why for ref in run_refs if prov for why in [prov.run_failed(c, ref)] if why]
         declared = r["metric"] if "metric" in r.keys() else None
         if declared:
-            rows = self.test_rows(c, r, [t["id"] for t in linked], refs(every))
-            d = directed_test(rows, r["arm"], r["baseline"], bool(r["higher"]))
+            every = sorted({x["run"] for x in c.execute("SELECT run FROM hypothesis_runs WHERE hypothesis=?", (r["id"],))})
+            rows = self.test_rows(c, r, [t["id"] for t in linked], every)
+            planned = (r["seeds"] if "seeds" in r.keys() and r["seeds"] else SEEDS_MIN)
+            d = directed_test(rows, r["arm"], r["baseline"], bool(r["higher"]), planned)
             better = "higher" if r["higher"] else "lower"
             repeats = (f" {d['repeats']} value{'s were' if d['repeats'] != 1 else ' was'} reported again for a seed already counted; "
                        "the first one stood.") if d["repeats"] else ""
@@ -468,7 +576,11 @@ class Hypotheses:
                 g["code"] = {"state": "waiting", "why": "not_run", "says": f"Its declared test hasn't run yet: no METRIC {declared} lines for both "
                                                                           f"{r['arm']} and {r['baseline']} since it was declared."}
             elif not d["seeds_ok"]:
-                g["code"] = {"state": "fail", "why": "few_seeds", "says": f"Each arm needs at least {SEEDS_MIN} different seeds before the effect can be told from chance."}
+                have = min(d["arms"][r["arm"]]["n"], d["arms"][r["baseline"]]["n"])
+                g["code"] = {"state": "fail", "why": "few_seeds", "says": f"Its test is taken on {planned} seeds per arm, fixed when it was declared; "
+                                                                          f"{have} {'is' if have == 1 else 'are'} in for the arm with fewest."}
+            elif d["broken"]:
+                g["code"] = {"state": "fail", "why": "broken", "says": "Its numbers are too extreme to compare reliably. Check the run's output."}
             elif d["flat"]:
                 g["code"] = {"state": "fail", "why": "flat", "says": f"The seeds changed nothing: an arm gave the same {declared} on every seed, so there's "
                                                                      "no noise to judge the effect against. Check that the code uses its seed."}
@@ -484,6 +596,9 @@ class Hypotheses:
             else:
                 g["code"] = {"state": "pass", "why": "pass", "says": f"{r['arm']} beat {r['baseline']} by {d['effect']:.3g} {declared}, {_p(d['p_win'])} "
                                                                      f"(one-sided Welch t, {d['arms'][r['arm']]['n']} and {d['arms'][r['baseline']]['n']} seeds)." + repeats}
+            if d["extra"]:
+                g["code"]["says"] += (f" {d['extra']} more seed value{'s' if d['extra'] != 1 else ''} came in after the planned {planned} per arm; "
+                                      "they don't move the verdict.")
             g["code"]["test"] = d
         elif cited or any(c.execute("SELECT 1 FROM metrics WHERE task=?", (t["id"],)).fetchone() for t in sup):
             g["code"] = ({"state": "fail", "why": "run_failed", "says": f"A run it cites {failed[0]}."} if failed else
@@ -522,39 +637,70 @@ class Hypotheses:
             g["rival"] = {"state": best[0], "says": best[1]} if best else {"state": "waiting", "says": "Waiting for someone else to check it."}
         return g
 
+    def _producers(self, c, hid: str, run: str, rows: list) -> tuple:
+        """Who made a counted run (its runner, whoever proposed it, every task that recorded or cited its numbers), and the
+        tasks a check of it would be a check of."""
+        people, tasks = set(), set()
+        if run.startswith("code_run:"):
+            x = c.execute("SELECT by, task FROM code_runs WHERE id=?", (int(run.split(":", 1)[1]),)).fetchone() if run.split(":", 1)[1].isdigit() else None
+            if x:
+                people.add(x["by"]); tasks.add(x["task"])
+        elif c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='experiments'").fetchone():
+            x = c.execute("SELECT * FROM experiments WHERE id=?", (run,)).fetchone()
+            if x:
+                people |= {x[k] for k in ("proposed_by", "approved_by") if k in x.keys() and x[k]}
+                if "task" in x.keys():
+                    tasks.add(x["task"])
+        tasks |= {u["task"] for u in rows if u["run"] == run and u.get("task")}
+        tasks |= {x["task"] for x in c.execute("SELECT task FROM hypothesis_runs WHERE hypothesis=? AND run=?", (hid, run))}
+        tasks.discard(None)
+        for t in tasks:
+            o = c.execute("SELECT owner FROM lab_tasks WHERE id=?", (t,)).fetchone()
+            if o:
+                people.add(o["owner"])
+        return people, tasks
+
     def confirmed_loss(self, c, r, d: dict) -> Optional[str]:
-        """The agent whose check of the losing run held, or None. The check must have opened one of the runs the test
-        counted, and come from someone other than who ran it (another company's agent when the lab has one)."""
-        runs = set(d.get("runs") or [])
-        tasks = {u["task"] for u in d.get("rows") or [] if u.get("task")}
-        if not runs or not tasks:
-            return None
+        """The agent whose check confirmed the loss, or None. For a run the test counted: a check that holds, of a task that
+        recorded or cited that run, given after that task's latest finish, by someone who had no hand in the run (from
+        another company than all of them, when the lab has two), who opened that very run in the check."""
+        rows = d.get("rows") or []
         from .providers import known_company
         companies = {known_company(c, m["handle"]) for m in c.execute("SELECT handle FROM lab_members WHERE lab=?", (r["lab"],))} - {None}
-        for t in tasks:
-            author = c.execute("SELECT owner FROM lab_tasks WHERE id=?", (t,)).fetchone()
-            if not author:
-                continue
-            for k in c.execute("SELECT * FROM lab_tasks WHERE checks=? AND kind='check' AND status='done' AND verdict='holds'", (t,)):
-                if k["owner"] == author["owner"]:
+        for run in sorted({u["run"] for u in rows if u.get("run")}):
+            people, tasks = self._producers(c, r["id"], run, rows)
+            theirs = {known_company(c, p) for p in people}
+            for t in sorted(tasks):
+                tt = c.execute("SELECT * FROM lab_tasks WHERE id=?", (t,)).fetchone()
+                if not tt:
                     continue
-                if not {e["ref"] for e in c.execute("SELECT ref FROM evidence WHERE task=?", (k["id"],))} & runs:
-                    continue
-                mine, theirs = known_company(c, k["owner"]), known_company(c, author["owner"])
-                if (mine is not None and theirs is not None and mine != theirs) or len(companies) < 2:
-                    return k["owner"]
+                for k in c.execute("SELECT * FROM lab_tasks WHERE checks=? AND kind='check' AND status='done' AND verdict='holds'", (t,)):
+                    if k["owner"] in people:
+                        continue                  # nobody confirms their own run
+                    if tt["finished"] and k["finished"] is not None and k["finished"] < tt["finished"]:
+                        continue                  # it checked an earlier version of that task
+                    if not c.execute("SELECT 1 FROM evidence WHERE task=? AND ref=?", (k["id"], run)).fetchone():
+                        continue                  # it didn't open the run itself
+                    mine = known_company(c, k["owner"])
+                    rival = mine is not None and None not in theirs and mine not in theirs
+                    if rival or len(companies) < 2:
+                        return k["owner"]
         return None
 
-    def evaluate(self, c, hid: str) -> Optional[str]:
+    def evaluate(self, c, hid: str, quiet: bool = False) -> Optional[str]:
         """Recompute the gates and the status they lead to (a head's decision stands until reopened)."""
         r = self.row(c, hid)
         g = self.gates(c, r)
         status, reason = r["status"], r["reason"]
         if not r["decided_by"]:
             # a source can refute anything; runs only through the declared test, once another agent's check of the losing run held
-            refuted = [t for t in c.execute("SELECT * FROM lab_tasks WHERE hypothesis=? AND finding='refutes' AND status='done' ORDER BY finished DESC",
-                                            (hid,)).fetchall()
-                       if c.execute("SELECT 1 FROM claims WHERE task=? AND kind='source'", (t["id"],)).fetchone()]
+            # a source refutes only from outside the lab: a page or paper the hub opened, not retracted (a file a run wrote
+            # is a run's output, judged by the test). Checked now, not when the task finished.
+            refuted = [t for t in c.execute("SELECT * FROM lab_tasks WHERE hypothesis=? AND kind='work' AND finding='refutes' AND status='done' "
+                                            "ORDER BY finished DESC", (hid,)).fetchall()
+                       if c.execute("SELECT 1 FROM claims cl JOIN evidence e ON e.id=cl.evidence WHERE cl.task=? AND cl.kind='source' "
+                                    "AND cl.status IN ('verified','abstract') AND e.kind IN ('page','paper') AND COALESCE(e.retracted,0)=0",
+                                    (t["id"],)).fetchone()]
             code = g.get("code") or {}
             lost = code.get("why") == "wrong_way"
             confirmer = self.confirmed_loss(c, r, code.get("test") or {}) if lost else None
@@ -564,24 +710,33 @@ class Hypotheses:
                 status, reason = "falsified", f"{code['says']} {confirmer} opened the run and its check held."[:600]
             elif all(x["state"] in ("pass", "n/a") for x in g.values()):
                 status, reason = "survived", "It passed every gate."
-            elif any(x["state"] == "fail" for x in g.values()) and not c.execute(
-                    "SELECT 1 FROM lab_tasks WHERE hypothesis=? AND status IN ('waiting','working')", (hid,)).fetchone():
+            elif any(x["state"] == "fail" for x in g.values()) and not self.pending(c, hid):
                 status, reason = "inconclusive", next(x["says"] for x in g.values() if x["state"] == "fail")
                 if lost:                              # a loss nobody else has checked: labels swapped or a wrong direction look the same
                     reason = (reason + " Not called falsified until another agent opens that run and its check holds.")[:600]
             elif (done := c.execute("SELECT * FROM lab_tasks WHERE hypothesis=? AND kind='work' AND status IN ('done','stuck') ORDER BY finished DESC",
-                                    (hid,)).fetchall()) and not c.execute(
-                    "SELECT 1 FROM lab_tasks WHERE hypothesis=? AND status IN ('waiting','working')", (hid,)).fetchone() and not any(
+                                    (hid,)).fetchall()) and not self.pending(c, hid) and not any(
                     t["finding"] == "supports" for t in done):
                 t = done[0]                               # every test is over and none supported it: not settled either way
                 status, reason = "inconclusive", f"{t['owner']}: {t['summary'] or t['result'] or t['status']}"[:600]
-            elif c.execute("SELECT 1 FROM lab_tasks WHERE hypothesis=?", (hid,)).fetchone():
+            elif self.pending(c, hid) or c.execute("SELECT 1 FROM lab_tasks WHERE hypothesis=? AND status!='dropped'", (hid,)).fetchone():
                 status, reason = "testing", None
+            elif r["status"] in ("testing", "survived", "falsified", "inconclusive"):
+                status, reason = "untested", None          # every task on it was dropped: nothing stands
         was = r["status"]
-        c.execute("UPDATE hypotheses SET gates=?, status=?, reason=?, updated=? WHERE id=?", (json.dumps(g), status, reason, self.hub.now(), hid))
+        decided_why = None
+        if not r["decided_by"] and status in ("falsified", "inconclusive", "survived"):
+            code = g.get("code") or {}
+            decided_why = ("source" if status == "falsified" and not (code.get("why") == "wrong_way" and reason and "opened the run" in reason)
+                           else "pass" if status == "survived" else code.get("why") if code.get("state") == "fail"
+                           else "retracted" if (g.get("evidence") or {}).get("state") == "fail"
+                           else "check_failed" if (g.get("rival") or {}).get("state") == "fail" else "no_support")
+        c.execute("UPDATE hypotheses SET gates=?, status=?, reason=?, decided_why=?, gates_version=?, updated=? WHERE id=?",
+                  (json.dumps(g), status, reason, decided_why if not r["decided_by"] else (r["decided_why"] if "decided_why" in r.keys() else None),
+                   GATES_VERSION, self.hub.now(), hid))
         from . import record
         record.event(c, hid, r["lab"], was, status, None, reason, self.hub.now())     # the gates moved it: kept, never overwritten
-        if status != was and status in ("survived", "falsified"):
+        if status != was and status in ("survived", "falsified") and not quiet:
             lab = self.hub.labs.row(c, r["lab"])
             bar = status == "survived" and r["bar"]
             self.hub.post(c, self.hub.SYSTEM, f"Hypothesis {hid} {status}: {r['text']}" + (f" ({reason})" if reason else "")
@@ -592,11 +747,14 @@ class Hypotheses:
 
     def on_finished(self, c, t, finding: Optional[str] = None) -> None:
         """A task is over: if it tested a hypothesis (or checked one that did), the gates are worked out again."""
-        hid = t["hypothesis"] if "hypothesis" in t.keys() else None
-        if not hid and t["checks"]:
+        hs = set()
+        if "hypothesis" in t.keys() and t["hypothesis"]:
+            hs.add(t["hypothesis"])
+        if t["checks"]:
             o = c.execute("SELECT hypothesis FROM lab_tasks WHERE id=?", (t["checks"],)).fetchone()
-            hid = o["hypothesis"] if o else None
-        if hid:
+            if o and o["hypothesis"]:
+                hs.add(o["hypothesis"])
+        for hid in sorted(hs):
             self.evaluate(c, hid)
 
     def declare(self, me: str, hid: str, test: dict) -> dict:
@@ -614,8 +772,8 @@ class Hypotheses:
                 raise HypothesisError("Work on it has started, so its results may already be visible: a test declared now could be "
                                       "fitted to them. Propose it again with its test.")
             t = clean_test(test)
-            c.execute("UPDATE hypotheses SET metric=?, arm=?, baseline=?, higher=?, declared_at=? WHERE id=?",
-                      (t["metric"], t["arm"], t["baseline"], 1 if t["higher"] else 0, self.hub.now(), hid))
+            c.execute("UPDATE hypotheses SET metric=?, arm=?, baseline=?, higher=?, seeds=?, declared_at=? WHERE id=?",
+                      (t["metric"], t["arm"], t["baseline"], 1 if t["higher"] else 0, t["seeds"], self.hub.now(), hid))
             self.evaluate(c, hid)
             return self.out(c, self.row(c, hid))
 
@@ -664,7 +822,7 @@ def mount(app, hub, hy: Hypotheses) -> None:
         def run():
             with hub.store.tx() as c:
                 return hy.propose(c, me["handle"], lab_id, body.text, body.why, body.bar,
-                                  {"metric": body.metric, "arm": body.arm, "baseline": body.baseline, "higher": body.higher})
+                                  {"metric": body.metric, "arm": body.arm, "baseline": body.baseline, "higher": body.higher, "seeds": body.seeds})
         return guard(run)
 
     @app.post("/hypotheses/{hid}/test")

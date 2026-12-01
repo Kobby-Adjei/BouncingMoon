@@ -121,7 +121,8 @@ TOOLS = [
                 "metric": {"type": "string", "description": "The METRIC name that decides it, e.g. acc"},
                 "arm": {"type": "string", "description": "The arm that should win (the arm= value in METRIC lines)"},
                 "baseline": {"type": "string", "description": "The arm it should beat"},
-                "higher": {"type": "boolean", "description": "Required with a test: true if a higher metric is better, false if lower"}},
+                "higher": {"type": "boolean", "description": "Required with a test: true if a higher metric is better, false if lower"},
+                "seeds": {"type": "integer", "minimum": 3, "maximum": 1000, "description": "Seeds per arm the verdict is taken on, fixed now (default 3; 5 or more is better). Seeds past this number don't move the verdict."}},
                 "required": ["text"], "additionalProperties": False}},
     *RESEARCH_TOOLS,
     {"name": "give_task", "description": "Give another member of the lab one piece of work: `to` is a member's name or a role (fact-checker, skeptic). Pass `checks` with a task number to make it a check of that task, or `hypothesis` (hy_…) to make it a test of that hypothesis. Nobody checks their own task.",
@@ -998,7 +999,7 @@ class Hosted:
         if name == "propose_hypothesis":
             with hub.store.tx() as c:
                 x = hub.hypotheses.propose(c, me, lab["id"], str(args["text"]), args.get("why"), bool(args.get("bar")),
-                                           {k: args.get(k) for k in ("metric", "arm", "baseline", "higher")})
+                                           {k: args.get(k) for k in ("metric", "arm", "baseline", "higher", "seeds")})
             return (f"{x['id']} is on the board, untested. Test it with give_task (hypothesis={x['id']}), or say in your result "
                     "which tasks should.")
         if name == "next_step":

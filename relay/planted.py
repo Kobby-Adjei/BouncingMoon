@@ -121,7 +121,7 @@ def sweep(seeds=(3, 5, 10), effects=(0.0, 2.0), draws: int = 2000, rng_seed: int
             for _ in range(draws):
                 rows = [{"arm": "base", "seed": i, "value": rng.gauss(0.0, 1.0)} for i in range(n)] + \
                        [{"arm": "new", "seed": i, "value": rng.gauss(e, 1.0)} for i in range(n)]
-                d = directed_test(rows, "new", "base", True)
+                d = directed_test(rows, "new", "base", True, n)       # the test declared with n seeds per arm
                 passed += d["beats_noise"]
                 lost += d["wrong_way"]
             out.append({"seeds": n, "effect_sd": e, "draws": draws, "pass": passed / draws, "wrong_way": lost / draws})

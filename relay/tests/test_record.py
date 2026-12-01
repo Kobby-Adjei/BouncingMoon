@@ -90,6 +90,6 @@ def test_stops_are_counted_by_reason(board):
     k = rec["caught"]
     assert k["settled"] == 8 and k["stopped"] == 5 and k["stopped_by"] == {"wrong_way": 3, "noise": 2} and k["judged"] == 8
     assert rec["sentences"]["stopped"] == "The gates stopped 5 of 8 hypotheses they settled: 3 went the wrong way, 2 could be chance."
-    assert "about 0.1 would clear that bar" in rec["sentences"]["chance"]
+    assert "about 0.1 would still clear that bar" in rec["sentences"]["chance"]
     assert "8 from runs' own output" in rec["sentences"]["refused"] and "rerun" in rec and "reproduced" not in rec
-    assert k["by_agent"] == [{"by": "claude", "refused": 2, "offered": 2}]
+    assert k["by_agent"] == [{"by": "claude", "refused": 2, "times": 2}]

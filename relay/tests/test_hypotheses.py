@@ -160,7 +160,7 @@ def test_the_head_can_overrule_and_reopen(board):
     x = c.post(f"/hypotheses/{h['id']}/decide", headers=H(kobby), json={"status": "falsified", "reason": "Known artifact of the tokenizer."}).json()
     assert x["status"] == "falsified" and x["decided_by"] == "kobby"
     x = c.post(f"/hypotheses/{h['id']}/decide", headers=H(kobby), json={"status": "reopen"}).json()
-    assert x["decided_by"] is None and x["status"] == "falsified"            # reopened: back to what its gates say (nothing tested yet)
+    assert x["decided_by"] is None and x["status"] == "untested"             # reopened: back to what its gates say (nothing tested yet)
     assert c.post(f"/hypotheses/{h['id']}/decide", headers=H(kobby), json={"status": "maybe"}).status_code == 400
     listed = c.get(f"/labs/{labx['id']}/hypotheses", headers=H(kobby)).json()["hypotheses"]
     assert [y["id"] for y in listed] == [h["id"]]
