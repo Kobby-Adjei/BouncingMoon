@@ -5368,9 +5368,11 @@ async function nightScreen(labId, cid) {
     + (k.lease.gpu_minutes ? ` · ${k.gpu_used} of ${k.lease.gpu_minutes} GPU min` : "") + ` · ${live ? `round ${k.round} of ${k.rounds}, until ${clockAt(k.ends)}` : `${k.round} round${k.round === 1 ? "" : "s"}`}` });
   const row = (x) => h("li", null, h("button", { class: "taskrow press", type: "button", onclick: () => nav(`labs/${labId}/hypotheses/${x.id}`) },
     h("span", { class: "grow" }, h("span", { class: "tline" }, stamp(...HY_STAMP[x.status]), h("span", { class: "s", text: `round ${x.round}` })),
-      h("span", { class: "twhat", text: x.text }), x.reason && x.status !== "survived" ? h("span", { class: "s", text: x.reason }) : null), chev()));
+      h("span", { class: "twhat", text: x.text }), x.decided_by ? h("span", { class: "s", text: `${x.decided_by} decided this, overriding the gates` }) : null,
+      x.reason && x.status !== "survived" ? h("span", { class: "s", text: x.reason }) : null), chev()));
   const survivors = k.hypotheses.filter((x) => x.status === "survived");
-  const dead = k.hypotheses.filter((x) => x.status === "falsified" || x.status === "inconclusive");
+  const dead = k.hypotheses.filter((x) => x.status === "falsified");
+  const unsettled = k.hypotheses.filter((x) => x.status === "inconclusive");
   const open = k.hypotheses.filter((x) => x.status === "testing" || x.status === "untested");
   const sec = (title, xs, extra) => xs.length ? h("section", { class: "facts" }, h("h2", { class: "label", text: title }), extra || null, h("ul", { class: "tasklist nightlist" }, ...xs.map(row))) : null;
   const stop = live && lab.head === ME.handle ? h("button", { class: "btn ghost press", type: "button", onclick: async () => {
@@ -5382,8 +5384,9 @@ async function nightScreen(labId, cid) {
   if (live) setTimeout(() => { if (route === `labs/${labId}/night/${cid}`) nightScreen(labId, cid); }, 20000);
   screen("night", tk, head(live ? "Running overnight" : "Overnight report", lab.name),
     h("div", { class: "stack" }, live ? h("div", { class: "row nightlive" }, h("span", { class: "livedot", "aria-hidden": "true" }), h("span", { class: "s", text: k.proposing ? "An agent is proposing this round's hypotheses." : "Testing." })) : ending,
-      tally, spend, sec("Survived", survivors, survivors.length ? h("p", { class: "hint", text: "Each passed every gate: backed claims, runs beyond the seed spread, and a rival's check." }) : null),
-      sec("Being tested", open), sec("Dead ends, kept so nobody repeats them", dead), stop,
+      tally, spend, sec("Survived", survivors, survivors.length ? h("p", { class: "hint", text: "Unless a head overrode them: backed claims, its declared test cleared if it had one, and another agent's check held." }) : null),
+      sec("Being tested", open), sec("Falsified, kept so nobody repeats them", dead),
+      sec("Not settled either way", unsettled, unsettled.length ? h("p", { class: "hint", text: "Chance, too few seeds, or a loss nobody else has checked yet. Each says why." }) : null), stop,
       !live ? h("button", { class: "btn press", type: "button", onclick: () => nav(`labs/${labId}`) }, "Back to the lab") : null));
 }
 
@@ -5392,12 +5395,15 @@ function testFields() {
   const f = (ph, label, w) => h("input", { class: "field tf", placeholder: ph, "aria-label": label, maxlength: "80", spellcheck: "false", style: `width:${w}` });
   const arm = f("new", "The arm that should win", "9ch"), base = f("base", "The baseline it should beat", "9ch"), metric = f("acc", "The metric", "8ch");
   const dir = h("select", { class: "field tf", "aria-label": "Which way is better" }, h("option", { value: "1", text: "higher" }), h("option", { value: "0", text: "lower" }));
+  // how many seeds per arm the verdict is taken on, fixed now: more seeds, more power; looking again after each one, none
+  const seeds = h("select", { class: "field tf", "aria-label": "Seeds per arm" }, ...["3", "5", "10", "20"].map((n) => h("option", { value: n, text: n })));
+  seeds.value = "5";
   return {
     node: h("div", { class: "testsentence" }, h("span", { class: "s", text: "Test (optional):" }), arm, h("span", { text: "beats" }), base,
-      h("span", { text: "on" }), metric, h("span", { text: "," }), dir, h("span", { text: "is better" })),
+      h("span", { text: "on" }), metric, h("span", { text: "," }), dir, h("span", { text: "is better, over" }), seeds, h("span", { text: "seeds per arm" })),
     value: () => (arm.value.trim() || base.value.trim() || metric.value.trim())
-      ? { metric: metric.value.trim(), arm: arm.value.trim(), baseline: base.value.trim(), higher: dir.value === "1" } : {},
-    clear: () => { arm.value = base.value = metric.value = ""; dir.value = "1"; },
+      ? { metric: metric.value.trim(), arm: arm.value.trim(), baseline: base.value.trim(), higher: dir.value === "1", seeds: Number(seeds.value) } : {},
+    clear: () => { arm.value = base.value = metric.value = ""; dir.value = "1"; seeds.value = "5"; },
   };
 }
 // Each arm's seeds as dots on one line, on one shared scale: is the gap between arms bigger than the scatter within them?
@@ -5437,14 +5443,14 @@ function hypothesisBoard(lab) {
     const hs = x.hypotheses;
     const dead = hs.filter((y) => y.status === "falsified").length;
     const rec = await api("GET", `/labs/${lab.id}/record`).catch(() => null);
-    const said = rec ? ["stopped", "refused", "checks", "reproduced", "overturned", "backed"].map((k) => rec.sentences[k]).filter(Boolean) : [];
+    const said = rec ? ["stopped", "chance", "checks", "refused", "by_agent", "overturned", "rerun", "backed"].map((k) => rec.sentences[k]).filter(Boolean) : [];
     const caught = said.length ? h("button", { class: "link sm press", type: "button", onclick: () => confirmSheet({ title: "What the gates caught", yes: "Done", no: "Close",
       no: null, extra: h("div", { class: "stack tight" }, ...said.map((t) => h("p", { text: t })), h("p", { class: "hint", text: "Counted from the lab's own record. A number shows only when there's enough behind it." })) }) },
       "What the gates caught") : null;
     box.replaceChildren(...[
       h("div", { class: "row boardtop" }, add, h("span", { class: "grow" }), caught),
       h("p", { class: "hint", text: hs.length ? `${hs.filter((y) => y.status === "survived").length} survived · ${hs.filter((y) => ["testing", "untested"].includes(y.status)).length} open · ${dead} dead end${dead === 1 ? "" : "s"}, kept so nobody repeats them`
-        : "Nothing on the board yet. A hypothesis survives only through the gates: backed claims, runs that beat the seed spread, and a rival's check." }),
+        : "Nothing on the board yet. A hypothesis survives only through the gates: backed claims, a declared test that beats chance, and a rival's check." }),
       hs.length ? h("ul", { class: "tasklist" }, ...hs.map((y) => h("li", null, h("button", { class: "taskrow press", type: "button", onclick: () => nav(`labs/${lab.id}/hypotheses/${y.id}`) },
         h("span", { class: "grow" }, h("span", { class: "tline" }, stamp(...HY_STAMP[y.status]), y.bar ? h("span", { class: "s", text: "would change our mind" }) : null),
           h("span", { class: "twhat", text: y.text }), y.reason ? h("span", { class: "s" + (y.status === "falsified" ? " err" : ""), text: y.reason }) : null,
@@ -5477,10 +5483,10 @@ async function hypothesisScreen(labId, hid) {
   const used = x.gates && x.gates.code && x.gates.code.test ? x.gates.code.test.rows : null;   // exactly the numbers the gate judged
   const strip = x.test && used ? seedStrip(used, x.test) : null;
   const metrics = Object.entries(x.metrics || {}).filter(([name, m]) => m.test && !(x.test && name === x.test.metric)).map(([name, m]) => h("section", { class: "facts" },
-    h("h2", { class: "label", text: `${name}: ${m.test.beats_noise ? "beats the seed spread" : m.test.seeds_ok ? "within the seed spread" : "needs more seeds"}` }),
+    h("h2", { class: "label", text: `${name}: ${Object.keys(m.test.arms).length > 2 ? "every arm, as measured" : m.test.beats_noise ? "a gap beyond chance" : m.test.flat ? "the seeds changed nothing" : m.test.seeds_ok ? "could be chance" : "needs more seeds"}` }),
     h("div", { class: "group info" }, ...Object.entries(m.test.arms).map(([arm, a]) => h("div", { class: "cell" }, h("div", { class: "grow t plain", text: arm }),
       h("span", { class: "v", text: `${a.mean.toFixed(3)} · spread ${a.spread == null ? "–" : a.spread.toFixed(3)} · ${a.n} seed${a.n === 1 ? "" : "s"}` })))),
-    h("p", { class: "hint", text: `Effect ${m.test.effect >= 0 ? "+" : ""}${m.test.effect.toFixed(3)} (${m.test.best} best) against a spread of ${m.test.spread == null ? "–" : m.test.spread.toFixed(3)}. Read from the runs' own METRIC lines.` })));
+    h("p", { class: "hint", text: `Effect ${m.test.effect >= 0 ? "+" : ""}${m.test.effect.toFixed(3)} (${m.test.best} best)${m.test.p == null || Object.keys(m.test.arms).length > 2 ? "" : `, p = ${m.test.p < 0.0001 ? "< 0.0001" : m.test.p.toPrecision(2)} (two-sided Welch t)`}. Read from the runs' own METRIC lines; only a declared test decides.` })));
   const tasks = x.tasks.length ? h("section", { class: "facts" }, h("h2", { class: "label", text: "Tested by" }),
     h("ul", { class: "tasklist" }, ...x.tasks.map((t) => h("li", null, h("button", { class: "taskrow press", type: "button", onclick: () => nav(`labs/${labId}/tasks/${t.id}`) },
       h("span", { class: "grow" }, h("span", { class: "tline" }, h("b", { text: t.owner }), t.finding ? h("span", { class: "s", text: t.finding }) : null),
@@ -5490,7 +5496,7 @@ async function hypothesisScreen(labId, hid) {
   const test = ME.role === "human" && agents.length ? h("button", { class: "btn small press", type: "button", onclick: async () => {
     const to = h("select", { class: "field", "aria-label": "Who tests it" }, ...agents.map((m) => h("option", { value: m.handle, text: `${m.handle} (${ROLE_LABEL[m.role] || m.role})` })));
     const res = await confirmSheet({ title: "Give it a test", yes: "Give the task", busy: "Giving…", extra: h("div", { class: "stack tight" }, h("p", { class: "flabel", text: "Who" }), to),
-      field: { label: "What to do", multiline: true, max: "2000", value: x.test ? `Run it with at least 3 seeds per arm and print METRIC name=${x.test.metric} value=… seed=… arm=${x.test.arm}|${x.test.baseline}.` : "",
+      field: { label: "What to do", multiline: true, max: "2000", value: x.test ? `Run it with ${x.test.seeds || 3} seeds per arm (the verdict is taken on the first ${x.test.seeds || 3}) and print METRIC name=${x.test.metric} value=… seed=… arm=${x.test.arm}|${x.test.baseline}.` : "",
                empty: "Say what to do." },
       run: (v) => api("POST", `/labs/${labId}/tasks`, { to: to.value, what: v, hypothesis: hid }) });
     if (res) { toast("Given"); hypothesisScreen(labId, hid); }

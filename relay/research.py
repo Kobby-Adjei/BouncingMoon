@@ -251,6 +251,9 @@ class Research:
         if r["retracted"] and getattr(self.hub, "provenance", None):   # the lab's evidence from it can't back anything, now or later
             with self.hub.store.tx() as c:
                 self.hub.provenance.retract(c, lab["id"], r["doi"])
+                hy = getattr(self.hub, "hypotheses", None)
+                if hy:
+                    hy.refresh_lab(c, lab["id"])
         notes = "; ".join(f"{n['type']}" + (f" ({n['date']})" if n.get("date") else "") + (f", notice {n['notice']}" if n.get("notice") else "")
                           for n in r["notices"])
         head = (f"RETRACTED: {r['doi']} can't back any claim; the lab's evidence from it is marked retracted." if r["retracted"]

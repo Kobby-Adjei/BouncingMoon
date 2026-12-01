@@ -341,9 +341,6 @@ class Tasks:
                 prov.save_claims(c, lab["id"], n, r["step"], me, backed)
             if tests and finding:
                 c.execute("UPDATE lab_tasks SET finding=? WHERE id=?", (finding, n))
-            hy = getattr(self.hub, "hypotheses", None)
-            if hy:
-                hy.on_finished(c, self.row(c, n))           # the hypothesis it tested (or checked) is worked out again
             handed = []
             if r["kind"] == "check" and verdict == "fails":      # the author gets the fix, from the checker
                 orig = self.row(c, r["checks"])
@@ -358,6 +355,9 @@ class Tasks:
                 auto = self.auto_check(c, self.row(c, n))
                 if auto:
                     handed.append(auto)
+            hy = getattr(self.hub, "hypotheses", None)
+            if hy:                                    # after every task it handed on exists, so pending work is seen
+                hy.on_finished(c, self.row(c, n))           # the hypothesis it tested (or checked) is worked out again
             self._finished(c, self.row(c, n))
             self.hub.news_thread(c, lab["thread"])
             nxt = self.open_of(c, me)
@@ -475,6 +475,9 @@ class Tasks:
         c.execute("UPDATE lab_tasks SET status='done', result=?, summary=?, result_msg=?, finished=?, touched=? WHERE id=?",
                   ((m["text"] or "").strip()[:RESULT_MAX] or None, first_line(m["text"]) or None, m["id"], now, now, r["id"]))
         self.auto_check(c, self.row(c, r["id"]))
+        hy = getattr(self.hub, "hypotheses", None)
+        if hy:
+            hy.on_finished(c, self.row(c, r["id"]))
         self._finished(c, self.row(c, r["id"]))
 
     def _finished(self, c, r) -> None:

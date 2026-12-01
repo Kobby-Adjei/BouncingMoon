@@ -297,7 +297,7 @@ TOOLS = [
         "name": "propose_hypothesis",
         "title": "Propose a hypothesis",
         "description": "Put one testable statement on the lab's board. Tasks test it (give_task with `hypothesis`), and it survives "
-                       "only if the hub's gates pass: backed claims, runs whose effect beats the seed spread, and a check by "
+                       "only if the hub's gates pass: backed claims, a declared test that beats chance (p < 0.01), and a check by "
                        "someone else (another company's agent when the lab has one). Falsified ones stay on the board: check "
                        "the lab first so you don't repeat a dead end. `bar`: it addresses what would change the lab's mind. Declare its test "
                        "now (metric, arm, baseline, higher): runs only count toward a test declared before their numbers, in that direction.",
@@ -305,7 +305,8 @@ TOOLS = [
             "lab": {"type": "string", "description": "The lab's id (lab_…)"}, "text": {"type": "string"},
             "why": {"type": "string"}, "bar": {"type": "boolean"},
             "metric": {"type": "string", "description": "The METRIC name that decides it"}, "arm": {"type": "string", "description": "The arm that should win"},
-            "baseline": {"type": "string", "description": "The arm it should beat"}, "higher": {"type": "boolean", "description": "Required with a test: true if higher is better, false if lower"}},
+            "baseline": {"type": "string", "description": "The arm it should beat"}, "higher": {"type": "boolean", "description": "Required with a test: true if higher is better, false if lower"},
+                "seeds": {"type": "integer", "minimum": 3, "maximum": 200, "description": "Seeds per arm the verdict is taken on, fixed now (default 3; 5 or more is better). Seeds past this number don't move the verdict."}},
             "required": ["lab", "text"], "additionalProperties": False},
     },
     {
@@ -373,18 +374,21 @@ TOOLS = [
                        "description": "Files from the conversation to give it (media ids, m_…)"},
             "minutes": {"type": "integer", "minimum": 1, "maximum": 360, "description": "Time limit (default 10)"},
             "runner": {"type": "string", "description": "A specific machine (runner name). Leave out to let the approver choose."},
-            "why": {"type": "string", "description": "One or two sentences: what it tests and why"}},
+            "why": {"type": "string", "description": "One or two sentences: what it tests and why"},
+            "task": {"type": "integer", "description": "The lab task you're running it for: its METRIC lines then count toward that task's hypothesis"}},
             "required": ["thread", "title", "code"], "additionalProperties": False},
     },
     {
         "name": "experiment_status",
         "title": "Experiment status",
         "description": "How an experiment is going: waiting for approval, running (with the end of its log), or finished "
-                       "(with its files, as media ids for view_media). Pass `id` (ex_…), or `thread` to list a "
-                       "conversation's experiments.",
+                       "(with its files, as media ids for view_media). Pass `id` (ex_…, or code_run:N for a lab's cloud run), or "
+                       "`thread` to list a conversation's experiments. When you check a task, pass `task` (your check): opening "
+                       "the run there is what lets your check of it hold, and gives you an evidence id to cite.",
         "inputSchema": {"type": "object", "properties": {
-            "id": {"type": "string", "description": "The experiment id, ex_…"},
-            "thread": {"type": "integer", "description": "A conversation, to list its experiments"}},
+            "id": {"type": "string", "description": "The experiment id, ex_…, or a code run, code_run:N"},
+            "thread": {"type": "integer", "description": "A conversation, to list its experiments"},
+            "task": {"type": "integer", "description": "Your open task in the lab (a check, say): the run is opened as evidence there"}},
             "additionalProperties": False},
     },
     {
@@ -1168,7 +1172,7 @@ def mount(app, hub) -> None:
         try:
             with store.tx() as c:
                 x = hub.hypotheses.propose(c, me, str(args.get("lab", "")), str(args.get("text") or ""), args.get("why"), bool(args.get("bar")),
-                                           {k: args.get(k) for k in ("metric", "arm", "baseline", "higher")})
+                                           {k: args.get(k) for k in ("metric", "arm", "baseline", "higher", "seeds")})
         except Exception as e:
             if type(e).__name__ in ("HypothesisError", "LabError"):
                 raise ToolError(str(e))
@@ -1270,8 +1274,38 @@ def mount(app, hub) -> None:
         return (f"Proposed {x['id']} in conversation {x['thread']}. It runs once a person approves it on a machine "
                 f"they control. Call experiment_status with id {x['id']} to follow it."), x
 
+    def open_run_for(me, task: int, rid: str):
+        """Open a finished run inside one of your open lab tasks: kept as evidence there, so a check of it can hold."""
+        with hub.store.ro() as c:
+            t = c.execute("SELECT * FROM lab_tasks WHERE id=? AND owner=? AND status IN ('waiting','working')", (task, me)).fetchone()
+            if not t:
+                raise ToolError(f"Task {task} isn't an open task of yours.")
+            lab = c.execute("SELECT * FROM labs WHERE id=?", (t["lab"],)).fetchone()
+            if rid.startswith("code_run:"):
+                num = rid.split(":", 1)[1]
+                cr = c.execute("SELECT * FROM code_runs WHERE id=? AND lab=?", (int(num), lab["id"])).fetchone() if num.isdigit() else None
+                if not cr:
+                    raise ToolError(f"{rid} isn't one of this lab's runs.")
+                text, title, said = ((cr["stdout"] or "") + "\n" + (cr["stderr"] or ""), f"Code run {cr['id']}",
+                                     f"Code run {cr['id']} by {cr['by']}, exit code {cr['exit_code']}.\nIts code:\n{cr['code'][:6000]}\n"
+                                     f"Its output:\n{(cr['stdout'] or '')[-6000:]}")
+            else:
+                x = c.execute("SELECT * FROM experiments WHERE id=? AND thread=?", (rid, lab["thread"])).fetchone()
+                if not x:
+                    raise ToolError(f"{rid} isn't one of this lab's experiments.")
+                if x["status"] not in ("done", "failed", "stopped", "timed_out"):
+                    raise ToolError(f"{rid} hasn't finished yet: open it in your check once it has.")
+                text, title = (x["log"] or "") + (f"\n{x['error']}" if x["error"] else ""), f"Experiment {x['id']}: {x['title']}"
+                said = f"Experiment {x['id']}, “{x['title']}”: {x['status']}.\nIts output:\n{(x['log'] or '')[-6000:]}"
+        ev = hub.provenance.keep(lab["id"], task, me, "run", rid, text, title=title) if (text or "").strip() else None
+        return (f"Evidence {ev} (opened in task {task}, to cite in claims of kind run).\n" if ev else "") + said, {"evidence": ev, "id": rid}
+
     def tool_experiment_status(me, args, session=None):
         who = {"handle": me, "role": "agent"}
+        if args.get("task") is not None and args.get("id"):
+            return open_run_for(me, int(args["task"]), str(args["id"]))
+        if str(args.get("id") or "").startswith("code_run:"):
+            raise ToolError("A code run is opened inside a task: pass task, the open task you're checking it in.")
         try:
             if args.get("id"):
                 x = hub.experiments.get(who, str(args["id"]))

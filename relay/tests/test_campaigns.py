@@ -187,3 +187,23 @@ def test_the_duplicate_check_reads_word_order():
     assert similar("Short-first ordering hurts at 7B", "Short-first ordering hurts at the 7B scale")
     from relay import push
     assert "night" in push.KINDS
+
+
+def test_a_failed_check_is_a_verdict_and_the_round_settles(board):
+    """A rival's 'fails' isn't asked again and again until morning: it's what the check said, and the round goes on."""
+    c, app, kobby, labx = board
+    lid, nights = labx["id"], app.state.nights
+    a = hyp(c, kobby, labx, "Short-first ordering helps a 1B model on long documents")
+    b = hyp(c, kobby, labx, "Short-first ordering hurts at 7B")
+    night(c, kobby, labx)
+    t = [x for x in open_tasks(app, lid, "claude") if x["hypothesis"] == a["id"]][0]
+    back(app, labx, t["id"], "supports")
+    nights.tick()
+    rival = [x for x in open_tasks(app, lid, "gpt") if x["checks"] == t["id"]][0]
+    opened(app, labx, "gpt", rival["id"])
+    app.state.tasks.finish("gpt", rival["id"], "The table says otherwise.", [], "fails")
+    for _ in range(3):
+        nights.tick()
+    with app.state.store.ro() as cx:
+        asked = cx.execute("SELECT COUNT(*) FROM lab_tasks WHERE checks=? AND kind='check'", (t["id"],)).fetchone()[0]
+    assert asked == 1                                                                   # not asked again

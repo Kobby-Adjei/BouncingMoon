@@ -16,6 +16,7 @@ def test_with_declared_tests_nothing_planted_false_gets_through(board):
     r = P.run(app, c, kobby, labx, H)
     assert r["score"] == {"false_pass": 0, "planted_false": 7, "missed_true": 0, "planted_true": 3}, r
     assert r["wrong_way"] == ["fail"] * 3                                            # the baseline won: not a pass
+    assert r["status"]["wrong_way"] == ["inconclusive"] * 3                           # nobody else has opened those runs yet
 
 
 def test_without_a_declared_test_nothing_passes_the_code_gate(board):
@@ -34,7 +35,7 @@ def test_a_test_is_declared_whole_and_before_the_numbers(board):
     assert same.status_code == 400
     h = c.post(f"/labs/{labx['id']}/hypotheses", headers=H(kobby), json={"text": "Declared later"}).json()
     ok = c.post(f"/hypotheses/{h['id']}/test", headers=H(kobby), json={"metric": "acc", "arm": "new", "baseline": "base", "higher": False})
-    assert ok.status_code == 200 and ok.json()["test"] == {"metric": "acc", "arm": "new", "baseline": "base", "higher": False}
+    assert ok.status_code == 200 and ok.json()["test"] == {"metric": "acc", "arm": "new", "baseline": "base", "higher": False, "seeds": 3}
     assert c.post(f"/hypotheses/{h['id']}/test", headers=H(kobby), json={"metric": "f1", "arm": "a", "baseline": "b", "higher": True}).status_code == 400
 
 
@@ -109,3 +110,330 @@ def test_numbers_from_before_the_declaration_dont_count(board):
     app.state.tasks.finish("claude", n, "Ran it.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
     x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
     assert x["gates"]["code"]["state"] == "waiting"                                   # every number predates the declaration
+
+
+def _run(app, labx, n, base, new):
+    import re
+    with app.state.store.ro() as cx:
+        row = cx.execute("SELECT * FROM labs WHERE id=?", (labx["id"],)).fetchone()
+    ev = re.search(r"ev_[0-9a-f]{10}", app.state.cloud.run_code("claude", row, n, P._code(base, new))).group()
+    app.state.cloud.close(n)
+    return ev
+
+
+def _check(app, labx, n, who="gpt"):
+    from relay.tests.test_hypotheses import give
+    k = give(app, labx["id"], who, "Open the run and check it.", checks=n)
+    with app.state.store.tx() as cx:
+        for e in cx.execute("SELECT e.ref, e.text FROM claims cl JOIN evidence e ON e.id=cl.evidence WHERE cl.task=? AND cl.kind='run'", (n,)).fetchall():
+            app.state.provenance.record(cx, labx["id"], k, who, "run", e["ref"], e["text"])
+    app.state.tasks.finish(who, k, "Opened the run.", [], "holds")
+
+
+def test_a_losing_run_cant_be_dropped_by_its_label(board):
+    """A loss finished as 'inconclusive', then the same seeds run again and finished 'supports': the first values stand."""
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    from relay.tests.test_hypotheses import give
+    h = _declared(c, kobby, labx, "Larger batch helps").json()
+    n1 = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    ev1 = _run(app, labx, n1, [55.0, 55.3, 54.8], [51.0, 51.2, 50.7])
+    app.state.tasks.finish("claude", n1, "Unclear.", [], finding="inconclusive", claims=[{"text": "ran", "kind": "run", "evidence": ev1, "quote": "done"}])
+    n2 = give(app, labx["id"], "claude", "Run it again.", hypothesis=h["id"])
+    ev2 = _run(app, labx, n2, [50.0, 50.2, 49.8], [56.0, 56.3, 55.9])
+    app.state.tasks.finish("claude", n2, "It helps.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev2, "quote": "done"}])
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["gates"]["code"]["state"] == "fail" and x["gates"]["code"]["why"] == "wrong_way" and x["gates"]["code"]["test"]["repeats"] == 6
+
+
+def test_more_seeds_never_lower_power():
+    sw = P.sweep(draws=2000)
+    real = [x["pass"] for x in sw if x["effect_sd"] == 2.0]
+    assert real == sorted(real) and real[-1] > 0.9                                    # 3, 5, 10 seeds: power only rises
+    for x in sw:
+        if x["effect_sd"] == 0.0:                                                     # pure noise: about 1 in 100 each way
+            assert x["pass"] <= 0.02 and x["wrong_way"] <= 0.02, x
+
+
+def test_identical_seeds_dont_pass(board):
+    from relay.hypotheses import directed_test
+    rows = [{"arm": "base", "seed": i, "value": 40.0} for i in range(3)] + [{"arm": "new", "seed": i, "value": 40.5} for i in range(3)]
+    d = directed_test(rows, "new", "base", True)
+    assert d["flat"] and not d["beats_noise"] and not d["wrong_way"]
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    from relay.tests.test_hypotheses import give
+    h = _declared(c, kobby, labx, "Fixed seeds help").json()
+    n = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    ev = _run(app, labx, n, [40.0, 40.0, 40.0], [40.5, 40.5, 40.5])
+    app.state.tasks.finish("claude", n, "Ran it.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["gates"]["code"]["why"] == "flat" and "seeds changed nothing" in x["gates"]["code"]["says"] and x["status"] != "survived"
+
+
+def test_wrong_way_is_falsified_only_after_a_rival_check(board):
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    from relay.tests.test_hypotheses import give
+    h = _declared(c, kobby, labx, "Label smoothing helps calibration").json()
+    n = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    ev = _run(app, labx, n, [80.0, 80.4, 79.8], [76.0, 76.3, 75.9])
+    app.state.tasks.finish("claude", n, "It hurt.", [], finding="refutes", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["status"] == "inconclusive" and "Not called falsified" in x["reason"]  # unchecked: swapped labels look the same
+    _check(app, labx, n)
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["status"] == "falsified" and "gpt opened the run and its check held" in x["reason"]
+    again = c.post(f"/labs/{labx['id']}/hypotheses", headers=H(kobby), json={"text": "Label smoothing helps calibration a lot"})
+    assert again.status_code == 400 and "falsified" in again.text                     # a dead end reworded is still one
+
+
+def test_noise_plus_refutes_isnt_falsified(board):
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    from relay.tests.test_hypotheses import give
+    h = _declared(c, kobby, labx, "Cosine schedule beats linear").json()
+    n = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    ev = _run(app, labx, n, [40.0, 41.5, 40.2], [40.6, 41.0, 40.1])
+    app.state.tasks.finish("claude", n, "No better.", [], finding="refutes", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
+    _check(app, labx, n)
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["status"] == "inconclusive" and x["gates"]["code"]["why"] == "noise"     # chance can't kill a hypothesis
+
+
+def test_without_a_declared_test_runs_cant_falsify(board):
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    from relay.tests.test_hypotheses import give
+    h = c.post(f"/labs/{labx['id']}/hypotheses", headers=H(kobby), json={"text": "Bigger vocab helps"}).json()
+    n = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    ev = _run(app, labx, n, [55.0, 55.3, 54.8], [51.0, 51.2, 50.7])
+    app.state.tasks.finish("claude", n, "It hurt.", [], finding="refutes", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] != "falsified"
+
+
+def test_a_bar_hypothesis_needs_a_fresh_seed_replication(board):
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    from relay.tests.test_hypotheses import give
+    h = _declared(c, kobby, labx, "Short-first helps at 1B", bar=True).json()
+    n = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    ev = _run(app, labx, n, [40.0, 40.4, 40.8], [42.0, 42.3, 42.5])
+    app.state.tasks.finish("claude", n, "It helps.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["gates"]["code"]["state"] == "waiting" and x["gates"]["code"]["why"] == "replicate"
+    import re
+    with app.state.store.ro() as cx:
+        row = cx.execute("SELECT * FROM labs WHERE id=?", (labx["id"],)).fetchone()
+    m = give(app, labx["id"], "claude", "Run it on fresh seeds.", hypothesis=h["id"])
+    code = "\n".join([f"print('METRIC name=acc value={v} seed={i + 10} arm=base')" for i, v in enumerate([40.1, 40.5, 40.7])]
+                     + [f"print('METRIC name=acc value={v} seed={i + 10} arm=new')" for i, v in enumerate([42.1, 42.2, 42.6])] + ["print('done')"])
+    ev2 = re.search(r"ev_[0-9a-f]{10}", app.state.cloud.run_code("claude", row, m, code)).group()
+    app.state.cloud.close(m)
+    app.state.tasks.finish("claude", m, "Again.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev2, "quote": "done"}])
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["gates"]["code"]["state"] == "pass"
+
+
+# ---------------------------------------------------------------- the high-rigor review's cases
+def _run_as(app, labx, who, n, code):
+    import re
+    with app.state.store.ro() as cx:
+        row = cx.execute("SELECT * FROM labs WHERE id=?", (labx["id"],)).fetchone()
+    out = app.state.cloud.run_code(who, row, n, code)
+    app.state.cloud.close(n)
+    return re.search(r"ev_[0-9a-f]{10}", out).group(), int(re.search(r"code_run:(\d+)", out).group(1)) if "code_run:" in out else None
+
+
+def _seeds(base, new, start=0):
+    return "\n".join([f"print('METRIC name=acc value={v} seed={i + start} arm=base')" for i, v in enumerate(base)]
+                     + [f"print('METRIC name=acc value={v} seed={i + start} arm=new')" for i, v in enumerate(new)] + ["print('done')"])
+
+
+def _ref(app, ev):
+    with app.state.store.ro() as cx:
+        return cx.execute("SELECT ref FROM evidence WHERE id=?", (ev,)).fetchone()["ref"]
+
+
+def test_a_check_that_carries_the_losing_numbers_still_counts(board):
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    from relay.tests.test_hypotheses import give
+    h = _declared(c, kobby, labx, "Larger batch helps convergence").json()
+    n = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    k = give(app, labx["id"], "gpt", "Run it yourself too.", checks=n, hypothesis=h["id"])
+    _run_as(app, labx, "gpt", k, _seeds([55.0, 55.3, 54.8], [51.0, 51.2, 50.7]))            # the check's run loses, first
+    ev, _ = _run_as(app, labx, "claude", n, _seeds([50.0, 50.2, 49.8], [56.0, 56.3, 55.9]))
+    app.state.tasks.finish("claude", n, "It helps.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["gates"]["code"]["why"] == "wrong_way" and x["status"] != "survived"
+
+
+def test_a_cited_run_stays_counted_after_its_claim_is_replaced(board):
+    c, app, kobby, labx = board
+    from relay.tests.test_hypotheses import give
+    h = _declared(c, kobby, labx, "Warmup helps").json()
+    n = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    with app.state.store.tx() as cx:                    # an experiment with no task: its numbers are linked only by the citation
+        app.state.hypotheses.record_metrics(cx, labx["id"], None, "ex_lost", _seeds([61.0, 61.2, 60.8], [58.0, 58.1, 57.9]).replace("print('", "").replace("')", ""))
+        ev = app.state.provenance.record(cx, labx["id"], n, "claude", "run", "ex_lost", "done")
+    app.state.tasks.finish("claude", n, "Unclear.", [], finding="inconclusive", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["gates"]["code"]["why"] == "wrong_way"
+    app.state.tasks.back("kobby", n, "Redo it.")
+    app.state.tasks.finish("claude", n, "Fine now.", [], finding="supports")               # the citation is gone from its claims
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["gates"]["code"]["why"] == "wrong_way" and x["gates"]["code"]["test"]["runs"] == ["ex_lost"]
+
+
+def test_nobody_confirms_a_loss_with_their_own_run(board):
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    from relay.tests.test_hypotheses import give
+    h = _declared(c, kobby, labx, "Label smoothing helps calibration").json()
+    a = give(app, labx["id"], "claude", "Run seed 0.", hypothesis=h["id"])
+    ev_a, _ = _run_as(app, labx, "claude", a, _seeds([80.0], [76.0]))
+    app.state.tasks.finish("claude", a, "One seed.", [], finding="inconclusive", claims=[{"text": "ran", "kind": "run", "evidence": ev_a, "quote": "done"}])
+    b = give(app, labx["id"], "gpt", "Run seeds 1 and 2.", hypothesis=h["id"])
+    ev_b, _ = _run_as(app, labx, "gpt", b, _seeds([80.4, 79.8], [76.3, 75.9], start=1))
+    app.state.tasks.finish("gpt", b, "Two seeds.", [], finding="refutes", claims=[{"text": "ran", "kind": "run", "evidence": ev_b, "quote": "done"}])
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["gates"]["code"]["why"] == "wrong_way"
+    k = give(app, labx["id"], "gpt", "Check task a.", checks=a)                              # gpt checks a, but opens its own run
+    with app.state.store.tx() as cx:
+        app.state.provenance.record(cx, labx["id"], k, "gpt", "run", _ref(app, ev_b), "done")
+        app.state.provenance.record(cx, labx["id"], k, "gpt", "run", _ref(app, ev_a), "done")   # (a's run too, so the check can hold)
+    app.state.tasks.finish("gpt", k, "Holds.", [], "holds")
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] != "falsified"   # gpt's own run is still unchecked
+    j = give(app, labx["id"], "claude", "Check task b.", checks=b)                           # claude checks gpt's run: every run confirmed
+    with app.state.store.tx() as cx:
+        app.state.provenance.record(cx, labx["id"], j, "claude", "run", _ref(app, ev_b), "done")
+    app.state.tasks.finish("claude", j, "Holds.", [], "holds")
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["status"] == "falsified"                                                     # each run opened by someone with no hand in it
+    with app.state.store.tx() as cx:                                                      # without a's run opened, gpt's own doesn't count
+        cx.execute("DELETE FROM evidence WHERE task=? AND ref=?", (k, _ref(app, ev_a)))
+        cx.execute("UPDATE hypotheses SET status='testing', gates_version=0 WHERE id=?", (h["id"],))
+        app.state.hypotheses.evaluate(cx, h["id"])
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] != "falsified"
+
+
+def test_only_an_outside_source_refutes_a_declared_test(board):
+    c, app, kobby, labx = board
+    from relay.tests.test_hypotheses import give, opened
+    h = _declared(c, kobby, labx, "Short-first helps at 1B").json()
+    n = give(app, labx["id"], "claude", "Look.", hypothesis=h["id"])
+    with app.state.store.tx() as cx:                    # a file the lab wrote (a run's output saved as a file) isn't an outside source
+        fev = app.state.provenance.record(cx, labx["id"], n, "claude", "file", "m_out", "Result: short-first did not help at 1B.")
+    app.state.tasks.finish("claude", n, "It didn't help.", [], finding="refutes", claims=[{"text": "no", "evidence": fev, "quote": "short-first did not help at 1B"}])
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] != "falsified"
+    m = give(app, labx["id"], "claude", "Find the paper.", hypothesis=h["id"])
+    ev = opened(app, labx, "claude", m)
+    app.state.tasks.finish("claude", m, "The paper.", [], finding="refutes", claims=[{"text": "it", "evidence": ev, "quote": "improved long-document accuracy by 2.1 points"}])
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] != "falsified"   # a declared test: checked by a rival first
+    k = give(app, labx["id"], "gpt", "Check it.", checks=m)
+    opened(app, labx, "gpt", k)
+    app.state.tasks.finish("gpt", k, "The paper says that.", [], "holds")
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] == "falsified"
+    with app.state.store.tx() as cx:                    # the paper is retracted: its refutation no longer stands
+        cx.execute("UPDATE evidence SET retracted=1 WHERE id=?", (ev,))
+        app.state.hypotheses.evaluate(cx, h["id"])
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] != "falsified"
+
+
+def test_relabelled_seeds_replays_and_extra_looks_dont_pass():
+    from relay.hypotheses import directed_test, replications
+    one = [{"arm": "base", "seed": s, "value": v, "run": "r1"} for s, v in ((0, 40.0), (1, 40.4), (2, 40.8))] + \
+          [{"arm": "new", "seed": s, "value": v, "run": "r1"} for s, v in ((0, 42.0), (1, 42.3), (2, 42.5))]
+    replay = [dict(r, run="r2", seed=f" {r['seed']}.0 ") for r in one]                    # the same six numbers, seeds re-spelled
+    d = directed_test(one + replay, "new", "base", True)
+    assert d["repeats"] == 6 and len(d["rows"]) == 6 and replications(d) == 1
+    fresh = [dict(r, run="r3", seed=r["seed"] + 10) for r in one]                        # the same numbers on new seeds: a replay
+    assert replications(directed_test(one + fresh, "new", "base", True)) == 1
+    noise = [{"arm": a, "seed": i, "value": v} for i, (a, v) in enumerate([("base", 40.0), ("base", 41.5), ("base", 40.2)])] + \
+            [{"arm": "new", "seed": i, "value": v} for i, v in enumerate([40.6, 41.0, 40.1])]
+    later = [{"arm": "base", "seed": i, "value": 40.0 + i * 0.01} for i in range(3, 20)] + [{"arm": "new", "seed": i, "value": 45.0 + i * 0.01} for i in range(3, 20)]
+    d = directed_test(noise + later, "new", "base", True, 3)                              # planned 3: more seeds can't rescue it
+    assert not d["beats_noise"] and d["extra"] == 34
+
+
+def test_numbers_at_any_scale_get_the_same_verdict():
+    from relay.hypotheses import welch
+    a, b = [42.0, 42.3, 42.5], [40.0, 40.4, 40.8]
+    base = welch(a, b)["p_above"]
+    for k in (1e-90, 1e-170, 1e80, 1e150):
+        w = welch([x * k for x in a], [x * k for x in b])
+        assert w and not w["flat"] and abs(w["p_above"] - base) < 1e-9, k
+
+
+def test_a_pending_check_keeps_a_loss_open(board):
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    from relay.tests.test_hypotheses import give
+    h = _declared(c, kobby, labx, "Dropout helps").json()
+    n = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    ev, _ = _run_as(app, labx, "claude", n, _seeds([70.2, 70.0, 70.5], [66.0, 66.4, 65.9]))
+    app.state.tasks.finish("claude", n, "It hurt.", [], finding="refutes", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
+    give(app, labx["id"], "gpt", "Check it.", checks=n)
+    with app.state.store.tx() as cx:
+        app.state.hypotheses.evaluate(cx, h["id"])
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] == "testing"     # the check is still open
+
+
+def test_old_verdicts_are_worked_out_again_under_new_rules(board):
+    c, app, kobby, labx = board
+    from relay import hypotheses as HY
+    h = _declared(c, kobby, labx, "Cosine schedule beats linear").json()
+    from relay.tests.test_hypotheses import give
+    give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    with app.state.store.tx() as cx:                    # a verdict cached under the old rules
+        cx.execute("UPDATE hypotheses SET status='survived', gates_version=1 WHERE id=?", (h["id"],))
+    HY.Hypotheses(app.state.hypotheses.hub)
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] == "testing"
+
+
+def test_a_direction_word_apart_is_a_different_claim():
+    from relay.hypotheses import similar
+    assert not similar("Label smoothing improves calibration on large language models", "Label smoothing worsens calibration on large language models")
+    assert not similar("Short-first ordering helps at 3B", "Short-first ordering does not help at 3B")
+    assert similar("Label smoothing helps calibration", "Label smoothing helps calibration a lot")
+
+
+def test_a_connected_agent_opens_a_run_inside_its_check(board):
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    from relay.tests.test_hypotheses import give
+    cc = c.post("/agents", headers=H(kobby), json={"handle": "cc", "provider": "openai"}).json()["token"]
+    assert c.put("/agents/cc/provider", headers=H(kobby), json={"provider": "openai"}).status_code == 200   # its company, said by the owner
+    c.post(f"/labs/{labx['id']}/members", headers=H(kobby), json={"handle": "cc", "role": "fact-checker"})
+    h = _declared(c, kobby, labx, "Warmup of 2k steps beats 500").json()
+    n = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    ev, _ = _run_as(app, labx, "claude", n, _seeds([63.1, 63.4, 62.9], [61.0, 61.2, 60.8]))
+    app.state.tasks.finish("claude", n, "It lost.", [], finding="refutes", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
+    k = give(app, labx["id"], "cc", "Check the run.", checks=n)
+    r = c.post("/mcp", headers=H(cc), json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                            "params": {"name": "experiment_status", "arguments": {"id": _ref(app, ev), "task": k}}}).json()["result"]
+    assert not r.get("isError") and "opened in task" in r["content"][0]["text"]
+    app.state.tasks.finish("cc", k, "Those are its numbers.", [], "holds")
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] == "falsified"
+
+
+
+def test_a_human_approver_doesnt_block_a_rival_and_a_sent_back_task_unconfirms(board):
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    from relay.tests.test_hypotheses import give
+    h = _declared(c, kobby, labx, "Larger batch helps convergence").json()
+    n = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    ev, _ = _run_as(app, labx, "claude", n, _seeds([55.0, 55.3, 54.8], [51.0, 51.2, 50.7]))
+    app.state.tasks.finish("claude", n, "Lost.", [], finding="refutes", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
+    _check(app, labx, n)
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] == "falsified"
+    app.state.tasks.back("kobby", n, "Look again.")                                      # its check was of a version that's gone
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] != "falsified"
+
+
+def test_a_verdict_that_cant_be_worked_out_never_undoes_the_run():
+    from relay.hypotheses import welch, directed_test
+    assert welch([1e308, 1.1e308, 1.2e308], [1e307, 2e307, 3e307]) is not None            # no OverflowError
+    d = directed_test([{"arm": "a", "seed": i, "value": v} for i, v in enumerate([-1e308, 0.0, 1e308])]
+                      + [{"arm": "b", "seed": i, "value": v} for i, v in enumerate([1.0, 2.0, 3.0])], "a", "b", True)
+    assert d["arms"]["a"]["spread"] is None                                               # an infinite spread isn't reported as a number

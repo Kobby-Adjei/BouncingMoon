@@ -3112,9 +3112,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     hypotheses_mod.mount(app, SimpleNamespace(auth=auth, store=store), hypotheses)
     tasks.hub.hypotheses = hosted.hub.hypotheses = labs.hub.hypotheses = sharing.hub.hypotheses = hypotheses
     _run_ended = tasks.run_ended
-    def run_ended(c, x, status, said):            # a run's METRIC lines are data, then its proposer reads the result
+    def run_ended(c, x, status, said):            # its proposer is given the result to read, then its METRIC lines count:
+        _run_ended(c, x, status, said)            # the verdict is worked out with that reading task already open
         hypotheses.on_run_end(c, x, status, said)
-        _run_ended(c, x, status, said)
     experiments.hub.on_run_end = run_ended
     tasks.hub.on_turn = hosted.on_turn            # a task given to an agent BouncingMoon runs: it starts
     tasks.hub.on_finished = hosted.wrapup         # the step's last task is over: its lead pulls the step together
@@ -3134,6 +3134,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                                      save_bytes=save_bytes, allow_private=allow_private, files_ok=files_ok))
     app.state.research = research
     hosted.hub.research = research
+    research.hub.hypotheses = hypotheses          # a retraction it finds works the lab's verdicts out again
     from . import campaigns as campaigns_mod
     nights = campaigns_mod.Campaigns(SimpleNamespace(store=store, now=_now, post=post, SYSTEM=SYSTEM, labs=labs, tasks=tasks,
                                                      hypotheses=hypotheses, hosted=hosted, experiments=experiments, cloud=cloud,
