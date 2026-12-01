@@ -3163,7 +3163,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         mark_read=mark_read, msg_out=msg_out, with_context=with_context, now=_now, loads=_loads, handle_re=HANDLE_RE,
         session_state=session_state,
         vault=vault, experiments=experiments, labs=labs, memory=memory, tasks=tasks, provenance=provenance, hypotheses=hypotheses,
-        hosted=hosted, research=research))
+        hosted=hosted, research=research, cloud=cloud))
     from . import people
     sb_url = supabase_url or os.environ.get("SUPABASE_URL")
     sb_key = supabase_key or os.environ.get("SUPABASE_PUBLISHABLE_KEY")

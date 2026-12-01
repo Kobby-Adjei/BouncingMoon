@@ -797,7 +797,7 @@ class Hosted:
 
     def _finish(self, me: str, n: int, args: dict) -> str:
         cloud = getattr(self.hub, "cloud", None)
-        media = cloud.collect(me, n) if cloud else []        # what the code saved in /work/out comes back too
+        media = cloud.collect(me, n, keep=True) if cloud else []   # what the code saved in /work/out comes back too; kept if refused
         for f in (args.get("files") or [])[:5]:          # what the agent wrote becomes a file in the lab
             name = str(f.get("name") or "").strip()[:120]
             content = str(f.get("content") or "")
@@ -806,6 +806,8 @@ class Hosted:
             media.append(self.hub.media.from_text(me, name, content)["id"])
         x = self.hub.tasks.finish(me, n, str(args.get("result") or ""), media, args.get("verdict"), bool(args.get("stuck")),
                                   args.get("then") or [], args.get("claims"), args.get("finding"))
+        if cloud:
+            cloud.close(n)                                # the finish stood: its sandbox stops
         said = x["said"]
         if x["status"] == "done":
             moved = self.advance(me, n)

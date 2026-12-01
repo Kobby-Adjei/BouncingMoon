@@ -175,12 +175,14 @@ def test_run_again_uses_the_exact_files_and_says_if_the_output_changed(lab):
         c.post("/messages", headers=H(kobby), json={"reply_to": labx["thread"], "text": "scores", "media": [mid]})
         app.state.media.run_once()
     share("s\n40\n42\n")
-    n = c.post(f"/labs/{labx['id']}/tasks", headers=H(kobby), json={"to": "claude", "what": "Average."}).json()["task"]["id"]
+    c.post("/agents", headers=H(kobby), json={"handle": "cc"})                       # a connected agent: nothing runs it but this test
+    c.post(f"/labs/{labx['id']}/members", headers=H(kobby), json={"handle": "cc", "role": "member"})
+    n = c.post(f"/labs/{labx['id']}/tasks", headers=H(kobby), json={"to": "cc", "what": "Average."}).json()["task"]["id"]
     with app.state.store.ro() as cx:
         lab_row = cx.execute("SELECT * FROM labs WHERE id=?", (labx["id"],)).fetchone()
     cloud = app.state.cloud
-    cloud.run_code("claude", lab_row, n, "rows = open('data/scores.csv').read().split()[1:]\nopen('mean.txt','w').write(str(sum(map(int, rows)) / len(rows)))")
-    cloud.run_code("claude", lab_row, n, "print('mean', open('mean.txt').read())")       # reads what the first call wrote
+    cloud.run_code("cc", lab_row, n, "rows = open('data/scores.csv').read().split()[1:]\nopen('mean.txt','w').write(str(sum(map(int, rows)) / len(rows)))")
+    cloud.run_code("cc", lab_row, n, "print('mean', open('mean.txt').read())")       # reads what the first call wrote
     cloud.close(n)
     share("s\n10\n10\n")                                                                   # a newer scores.csv: the rerun must not use it
     runs = c.get(f"/tasks/{n}/code", headers=H(kobby)).json()
