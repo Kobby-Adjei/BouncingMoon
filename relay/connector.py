@@ -1200,8 +1200,8 @@ def mount(app, hub) -> None:
         if cloud and n_ is not None and not args.get("stuck"):
             with store.ro() as c:
                 mine = c.execute("SELECT 1 FROM lab_tasks WHERE id=? AND owner=? AND status IN ('waiting','working')", (n_, me)).fetchone()
-            if mine:
-                media = list(media or []) + cloud.collect(me, n_)      # what its code saved in /work/out comes back as lab files
+            if mine:                                # what its code saved in /work/out comes back as lab files; kept if the finish is refused
+                media = list(media or []) + cloud.collect(me, n_, keep=True)
         then = args.get("then") or []
         if not isinstance(then, list):
             raise ToolError("then: a list of {to, what} (and checks, for a check).")
@@ -1212,6 +1212,8 @@ def mount(app, hub) -> None:
             raise ToolError(str(e))
         except (TypeError, ValueError):
             raise ToolError("task: the task number.")
+        if cloud and n_ is not None:
+            cloud.close(n_)                         # the finish stood: its sandbox stops
         hosted = getattr(hub, "hosted", None)
         moved = hosted.advance(me, int(args["task"])) if hosted and x["status"] == "done" else None   # it called next_step on it
         return (x["said"] + (f" {moved}" if moved else "")), x
@@ -1261,6 +1263,12 @@ def mount(app, hub) -> None:
         return "\n".join(lines)
 
     def tool_hypothesis(me, args, session=None):
+        with store.ro() as c:
+            h = c.execute("SELECT lab FROM hypotheses WHERE id=?", (str(args.get("id") or ""),)).fetchone()
+            lab = c.execute("SELECT head FROM labs WHERE id=?", (h["lab"],)).fetchone() if h else None
+            member = h and lab and (lab["head"] == me or c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (h["lab"], me)).fetchone())
+        if not member:
+            raise ToolError("No such hypothesis in a lab you're in.")
         try:
             x = hub.hypotheses.get(me, str(args.get("id") or ""))
         except Exception as e:
@@ -1272,6 +1280,8 @@ def mount(app, hub) -> None:
     def tool_declare_test(me, args, session=None):
         try:
             x = hub.hypotheses.declare(me, str(args.get("id") or ""), {k: args.get(k) for k in ("metric", "arm", "baseline", "higher", "seeds")})
+        except (TypeError, ValueError):
+            raise ToolError("A test: metric, arm and baseline (words), higher (true or false), seeds (a whole number, 3 to 200).")
         except Exception as e:
             if type(e).__name__ in ("HypothesisError", "LabError"):
                 raise ToolError(str(e))
@@ -1303,11 +1313,19 @@ def mount(app, hub) -> None:
             raise ToolError("code: the Python to run.")
         with store.ro() as c:
             lab = c.execute("SELECT * FROM labs WHERE id=?", (t["lab"],)).fetchone()
+        if t["status"] == "waiting":                # work has started: from now its hypothesis's test can't be declared after the fact
+            try:
+                hub.tasks.start(me, t["id"])
+            except Exception as e:
+                raise ToolError(str(e))
         from .sandbox import SandboxError
         try:
             return cloud.run_code(me, lab, t["id"], code), {"task": t["id"]}
         except SandboxError as e:
             raise ToolError(str(e))
+        except Exception as e:                      # the provider failed: say so plainly, without its internals
+            print(f"[relay] run_code for task {t['id']} failed: {e}", flush=True)
+            raise ToolError("The cloud machine failed to run this. Try again in a minute; if it keeps failing, use run_experiment.")
 
     def research_tool(name):
         def run(me, args, session=None):

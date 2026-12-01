@@ -169,6 +169,8 @@ class Cloud:
         self.Box = box or ModalBox
         self.open: dict = {}               # task -> its sandbox, while the task runs
         self.manifests: dict = {}          # task -> the exact files and packages its sandbox has (for Run again)
+        self.running: set = set()          # tasks with a cell running now: one at a time a task
+        self.reserved: dict = {}           # lab -> seconds held by cells running now, so two can't spend the same minutes
         self.lock = threading.Lock()
         with hub.store.tx() as c:
             for stmt in SCHEMA.split(";"):
@@ -251,8 +253,41 @@ class Cloud:
     def used(self, c, task: int) -> float:
         return c.execute("SELECT COALESCE(SUM(seconds), 0) FROM code_runs WHERE task=?", (task,)).fetchone()[0]
 
+    def task_open(self, c, me: str, task: int, lab_id: str) -> bool:
+        """The task is still the caller's, open, in a lab the caller is still in."""
+        t = c.execute("SELECT owner, status, lab FROM lab_tasks WHERE id=?", (task,)).fetchone()
+        if not t or t["owner"] != me or t["status"] not in ("waiting", "working") or t["lab"] != lab_id:
+            return False
+        return bool(c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab_id, me)).fetchone()
+                    or c.execute("SELECT 1 FROM labs WHERE id=? AND head=?", (lab_id, me)).fetchone())
+
+    def sweep(self) -> None:
+        """Stop every sandbox whose task is no longer open (finished, dropped, stuck, taken back): nothing runs on for it."""
+        with self.lock:
+            tasks = [t for t in self.open if t not in self.running]
+        if not tasks:
+            return
+        with self.hub.store.ro() as c:
+            gone = [t for t in tasks if not c.execute("SELECT 1 FROM lab_tasks WHERE id=? AND status IN ('waiting','working')", (t,)).fetchone()]
+        for t in gone:
+            self.close(t)
+
     def run_code(self, me: str, lab, task: int, code: str) -> str:
+        """One cell, one at a time a task; its minutes held while it runs; kept only if the task is still the caller's when
+        it ends."""
+        with self.lock:
+            if task in self.running:
+                raise SandboxError("A cell is already running for this task. Wait for it to finish, then run the next.")
+            self.running.add(task)
+        try:
+            return self._run_code(me, lab, task, code)
+        finally:
+            with self.lock:
+                self.running.discard(task)
+
+    def _run_code(self, me: str, lab, task: int, code: str) -> str:
         hub = self.hub
+        self.sweep()
         if lab["runtime"] != CLOUD:
             raise SandboxError("This lab's machine isn't the cloud, so code can't run here. Propose it with run_experiment instead: "
                                "a person approves it and it runs on the lab's machine.")
@@ -262,10 +297,13 @@ class Cloud:
         if not token:
             raise SandboxError(f"{lab['head']} has no Modal token saved any more, so the cloud can't run code.")
         with hub.store.ro() as c:
+            if not self.task_open(c, me, task, lab["id"]):
+                raise SandboxError(f"Task {task} isn't an open task of yours in this lab.")
             left = TASK_SECONDS - self.used(c, task)
             lab_left = self.lab_left(c, lab)
             nights = getattr(hub, "nights", None)
             night_left = nights.cloud_left(c, lab["id"]) if nights else None
+            night_cap = nights.run_cap(c, lab["id"]) if nights else None
         if night_left is not None:                   # an overnight run's lease: its cloud minutes bound every call too
             if night_left < 5:
                 raise SandboxError("Tonight's overnight run used its cloud minutes. Finish with what you have.")
@@ -276,6 +314,13 @@ class Cloud:
         if left < 5:
             raise SandboxError(f"This task used its {TASK_SECONDS // 60} minutes of cloud time. Finish with what you have, or "
                                "propose a bigger run with run_experiment.")
+        secs = int(min(CALL_SECONDS, left, night_cap if night_cap is not None else CALL_SECONDS))
+        with self.lock:                              # hold this cell's minutes: cells running at once can't spend the same ones
+            held = self.reserved.get(lab["id"], 0)
+            secs = int(min(secs, lab_left - held))
+            if secs < 5:
+                raise SandboxError("Other cells in this lab are using the cloud minutes it has left. Try again when they finish.")
+            self.reserved[lab["id"]] = held + secs
         with self.lock:
             box = self.open.get(task)
         staged = None
@@ -287,9 +332,21 @@ class Cloud:
                 self.open[task] = box
                 self.manifests[task] = {"box": uuid.uuid4().hex[:12], "files": staged,   # which sandbox: Run again replays only its cells
                                         "packages": [l for l in (frozen.get("stdout") or "").splitlines() if "==" in l][:400]}
-        started = time.monotonic()
-        r = box.run(code, int(min(CALL_SECONDS, left)))
-        took = round(time.monotonic() - started, 1)
+        try:
+            started = time.monotonic()
+            r = box.run(code, secs)
+            took = round(time.monotonic() - started, 1)
+        finally:
+            with self.lock:
+                self.reserved[lab["id"]] = max(0, self.reserved.get(lab["id"], 0) - secs)
+        with hub.store.tx() as c:
+            if not self.task_open(c, me, task, lab["id"]):      # closed or taken away while it ran: nothing of it is kept
+                kept = False
+            else:
+                kept = True
+        if not kept:
+            self.close(task)
+            raise SandboxError(f"Task {task} was closed (or you left the lab) while the cell ran, so its result wasn't kept.")
         with hub.store.tx() as c:
             cur = c.execute("INSERT INTO code_runs(task,lab,by,code,stdout,stderr,exit_code,seconds,created,manifest) VALUES (?,?,?,?,?,?,?,?,?,?)",
                             (task, lab["id"], me, code, r["stdout"][-50_000:], r["stderr"][-20_000:], r["exit_code"], took, hub.now(),
@@ -301,7 +358,10 @@ class Cloud:
             if hy and r["exit_code"] == 0:
                 hy.record_metrics(c, lab["id"], task, f"code_run:{cur.lastrowid}", r["stdout"] or "")
             hub.news_thread(c, lab["thread"])
-        names = [n for n, _ in box.outputs()]
+        try:
+            names = [n for n, _ in box.outputs()]
+        except Exception:                            # the run is kept either way: a listing that fails doesn't undo it
+            names = []
         out = (r["stdout"] or "")[-OUTPUT_CHARS:]
         err = (r["stderr"] or "")[-4000:]
         return ((self.staged_note(staged) if staged else "") + (f"Evidence {ev} (this run's output, to cite in claims of kind run).\n" if ev else "")
@@ -310,11 +370,13 @@ class Cloud:
                 + (f"\nErrors:\n{err}" if err.strip() else "")
                 + (f"\nFiles in /work/out (they come back to the lab when you finish): {', '.join(names)}" if names else ""))
 
-    def collect(self, me: str, task: int) -> list:
-        """The task is ending: files in /work/out become lab files (media ids), and its sandbox stops."""
+    def collect(self, me: str, task: int, keep: bool = False) -> list:
+        """Files in /work/out become lab files (media ids). The task is ending: its sandbox stops, unless `keep` (a finish
+        that might still be refused: the files stay there for the next try, and close() stops it once it's done)."""
         with self.lock:
-            box = self.open.pop(task, None)
-            self.manifests.pop(task, None)
+            box = self.open.get(task) if keep else self.open.pop(task, None)
+            if not keep:
+                self.manifests.pop(task, None)
         if not box:
             return []
         ids = []
@@ -323,10 +385,11 @@ class Cloud:
                 mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
                 aid = self.hub.save_bytes(name, data, mime, me)
                 ids.append(self.hub.media.from_artifact(me, aid, check=False)["id"])
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"[relay] couldn't gather task {task}'s files: {e}", flush=True)
         finally:
-            box.close()
+            if not keep:
+                box.close()
         return ids
 
     def close(self, task: int) -> None:

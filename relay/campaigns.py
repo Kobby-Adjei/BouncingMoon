@@ -113,6 +113,11 @@ class Campaigns:
     def running(self, c, lab_id: str):
         return c.execute("SELECT * FROM campaigns WHERE lab=? AND status='running'", (lab_id,)).fetchone()
 
+    def run_cap(self, c, lab_id: str) -> Optional[float]:
+        """For run_code: the longest one cell may run under tonight's lease (its per-run limit, and the time left)."""
+        k = self.running(c, lab_id)
+        return None if not k else max(0.0, min(k["run_min"] * 60, k["ends"] - self.hub.now()))
+
     def spent(self, c, k) -> float:
         """AI spend since the night began: everything the lab spent minus what it had spent before, so a task that
         started earlier and keeps working still counts."""
@@ -289,6 +294,9 @@ class Campaigns:
                             self.finish(c, self.row(c, k["id"]), f"It stopped on a problem: {str(e)[:200]}")
                         except Exception:
                             pass
+        cloud = getattr(self.hub, "cloud", None)
+        if cloud:
+            cloud.sweep()                          # sandboxes of tasks the night took back stop too
 
     def _step(self, c, k) -> None:
         hub = self.hub

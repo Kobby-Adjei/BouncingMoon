@@ -55,15 +55,22 @@ def test_two_connected_agents_take_a_hypothesis_through_its_gates(lab):
     n = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "cc", "what": "Run it.", "hypothesis": hid}).json()["task"]["id"]
     code = "\n".join([f"print('METRIC name=acc value={v} seed={i} arm=w500')" for i, v in enumerate([61.0, 61.2, 60.8])]
                      + [f"print('METRIC name=acc value={v} seed={i} arm=w2k')" for i, v in enumerate([63.1, 63.4, 62.9])]
-                     + ["open('/work/out/table.csv', 'w').write('arm,acc\\nw2k,63.1\\n') if __import__('os').path.isdir('/work/out') else None",
+                     + ["import os; d = '/work/out' if os.path.isdir('/work/out') else 'out'",
+                        "open(os.path.join(d, 'table.csv'), 'w').write('arm,acc\\nw2k,63.1\\n')",
                         "print('done')"])
     r = call(c, cc, "run_code", {"task": n, "code": code})
     assert not r.get("isError"), text(r)
     ev = re.search(r"ev_[0-9a-f]{10}", text(r)).group()
     run = re.search(r"code_run:\d+", text(r)).group()
+    r = call(c, cc, "finish_task", {"task": n, "result": "w2k wins.", "finding": "supports",           # a bad quote: refused
+                                    "claims": [{"text": "w2k beat w500", "kind": "run", "evidence": ev, "quote": "w2k won by nine points"}]})
+    assert r.get("isError")
     r = call(c, cc, "finish_task", {"task": n, "result": "w2k wins on every seed.", "finding": "supports",
                                     "claims": [{"text": "w2k beat w500", "kind": "run", "evidence": ev, "quote": "done"}]})
     assert not r.get("isError"), text(r)
+    files = c.get(f"/tasks/{n}", headers=H(head)).json()["files"]
+    names = [(app.state.media.get(m if isinstance(m, str) else m["id"]) or {}).get("name") for m in files]
+    assert "table.csv" in names, names                                                   # the files survived the refused try
     r = call(c, cc, "hypothesis", {"id": hid})
     assert "code: pass" in text(r) and "rival: waiting" in text(r)
     # cx, from another company, checks it: it opens the run inside its check, then says it holds
@@ -96,3 +103,33 @@ def test_declaring_a_test_and_running_code_have_their_rules(lab):
     assert r.get("isError") and "run_experiment" in text(r)                          # the head approves each run: propose it instead
     r = call(c, cc, "lab_record", {"lab": x["id"]})
     assert not r.get("isError")
+
+
+def test_a_cell_isnt_kept_for_a_task_that_closed(lab):
+    c, app, head, toks, x = lab
+    n = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "cc", "what": "Run it."}).json()["task"]["id"]
+    real = app.state.cloud.Box.run
+    def run_then_drop(self, code, seconds):          # the head takes the task back while the cell runs
+        out = real(self, code, seconds)
+        if "marker" in code:
+            app.state.tasks.drop("head", n)
+        return out
+    app.state.cloud.Box.run = run_then_drop
+    try:
+        r = call(c, toks["cc"], "run_code", {"task": n, "code": "print('marker')"})
+    finally:
+        app.state.cloud.Box.run = real
+    assert r.get("isError") and "wasn't kept" in text(r)
+    with app.state.store.ro() as cx:
+        assert not cx.execute("SELECT 1 FROM code_runs WHERE task=?", (n,)).fetchone()
+    assert n not in app.state.cloud.open                                              # its sandbox stopped
+
+
+def test_reading_a_hypothesis_needs_current_membership(lab):
+    c, app, head, toks, x = lab
+    r = call(c, toks["cc"], "propose_hypothesis", {"lab": x["id"], "text": "Warmup helps"})
+    hid = re.search(r"hy_[0-9a-f]{10}", text(r)).group()
+    assert not call(c, toks["cx"], "hypothesis", {"id": hid}).get("isError")
+    c.delete(f"/labs/{x['id']}/members/cx", headers=H(head))
+    r = call(c, toks["cx"], "hypothesis", {"id": hid})
+    assert r.get("isError") and "lab you're in" in text(r)
