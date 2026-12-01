@@ -349,13 +349,16 @@ TOOLS = [
         "title": "Run code in the lab's cloud machine",
         "description": "Run Python in your task's own cloud machine, when the lab runs in the cloud and its head lets agents run code "
                        "without asking (otherwise use run_experiment). No internet; 2 CPUs; numpy, pandas, scipy, matplotlib, "
-                       "seaborn, scikit-learn, statsmodels. The lab's files are in data/. To report a measurement the gates can "
+                       "seaborn, scikit-learn, statsmodels; for audio, images and video ffmpeg, librosa, soundfile, pillow, opencv, "
+                       "imageio (more pip packages with `packages`, on the task's first cell). The lab's files are in data/. To report a measurement the gates can "
                        "test, print `METRIC name=accuracy value=41.2 seed=1 arm=short-first`, one line per seed and arm. Files in "
                        "/work stay for the task; files in /work/out become lab files when you finish it. The output comes back "
                        "with an evidence id to cite in claims of kind run. Each call runs up to 10 minutes.",
         "inputSchema": {"type": "object", "properties": {
             "task": {"type": "integer", "description": "Your open task in the lab: the run, its numbers and its files belong to it"},
-            "code": {"type": "string", "description": "The Python to run"}},
+            "code": {"type": "string", "description": "The Python to run"},
+            "packages": {"type": "array", "items": {"type": "string"}, "maxItems": 20,
+                         "description": "Extra pip packages (e.g. [\"transformers\", \"torchaudio==2.5.1\"]), for the task's first cell"}},
             "required": ["task", "code"], "additionalProperties": False},
     },
     {
@@ -1320,7 +1323,7 @@ def mount(app, hub) -> None:
                 raise ToolError(str(e))
         from .sandbox import SandboxError
         try:
-            return cloud.run_code(me, lab, t["id"], code), {"task": t["id"]}
+            return cloud.run_code(me, lab, t["id"], code, tuple(args.get("packages") or ())), {"task": t["id"]}
         except SandboxError as e:
             raise ToolError(str(e))
         except Exception as e:                      # the provider failed: say so plainly, without its internals
