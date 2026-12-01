@@ -1241,7 +1241,13 @@ function orb(who) {
   const left = h("span", { class: "half l" }); paintYou(left, who);
   return h("span", { class: "orb", "aria-hidden": "true" }, left, h("span", { class: "half r" }, h("i", { class: "mk" })), h("span", { class: "seal" }));
 }
-function fuse(then) {          // the halves close, turn once and a seal lands; then carry on
+function fuse(then) {          // on the way in, the moon's unseen half fills in (the old orb, where it's still shown, closes)
+  const moon = app.querySelector(".welcome .bigmoon");
+  if (moon) {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return then();
+    moon.classList.add("seen");
+    return setTimeout(then, 700);
+  }
   const o = app.querySelector(".welcome .orb");
   if (!o || matchMedia("(prefers-reduced-motion: reduce)").matches) return then();
   o.querySelector(".seal").replaceChildren(tick("sealtick"));
@@ -1253,18 +1259,27 @@ function fuse(then) {          // the halves close, turn once and a seal lands; 
 }
 function welcomeView(...kids) {
   bar.classList.add("hidden");
-  const el = h("div", { class: "welcome" }, h("div", { class: "glow", "aria-hidden": "true" }), h("div", { class: "welcome-in" }, ...kids));
+  // the side we've seen in ink, the side we haven't as its dotted edge: the landing page's moon, at the door
+  const moon = h("div", { class: "bigmoon", "aria-hidden": "true" }, svg("18 0 502 520", [
+    { d: "M258 20a240 240 0 0 0 0 480z", class: "seenhalf" },
+    { d: "M278 20.8a240 240 0 0 1 0 478.4z", class: "unseen" }]));
+  const el = h("div", { class: "welcome" }, h("div", { class: "welcome-in" }, ...kids), moon);
   [...el.querySelector(".welcome-in").children].forEach((c, i) => { c.classList.add("w-rise"); c.style.setProperty("--i", i); });
   app.replaceChildren(el);
 }
 function brand(title = "BouncingMoon", lede, who) {
-  return h("div", { class: "brandline" }, orb(who), h("h1", { class: "title", text: title }), lede ? h("p", { class: "lede", text: lede }) : null);
+  return h("div", { class: "brandline" }, h("span", { class: "wm" }, mark(), "BouncingMoon"),
+    h("h1", { class: "title", text: title }), lede ? h("p", { class: "lede", text: lede }) : null);
 }
 const ways = (...links) => h("div", { class: "ways" },
   ...links.filter(Boolean).flatMap((l, i) => i ? [h("span", { class: "sep", "aria-hidden": "true", text: "·" }), l] : [l]));
 const way = (text, fn, accent) => h("button", { class: "way" + (accent ? " accent" : ""), type: "button", onclick: fn }, text);
 
 function offerPasskey(title, lede, done, extra) {
+  // leaving with neither a passkey nor a saved recovery code would lock you out: Not now waits until the code is copied
+  const keep = (extra || []).find((b) => /recovery code/i.test(b.textContent));
+  const later = way("Continue without a passkey", done);
+  if (keep) { later.disabled = true; later.title = "Copy your recovery code first"; keep.addEventListener("click", () => { later.disabled = false; later.title = ""; }); }
   const err = h("p", { class: "err", role: "alert" });
   const add = h("button", { class: "btn press", type: "button" }, printGlyph(), h("span", { text: "Add a passkey" }));
   add.addEventListener("click", async () => {
@@ -1272,11 +1287,12 @@ function offerPasskey(title, lede, done, extra) {
     try { await passkeyAdd(KEY); fuse(done); } catch (x) { err.textContent = passkeyErr(x); add.disabled = false; }
   });
   welcomeView(brand(title, lede, ME && ME.handle), h("div", { class: "stack tight" }, add, err),
-    ways(...(extra || []), way("Not now", done)));
+    ways(...(extra || []), later),
+    keep ? h("p", { class: "first", text: "Without a passkey, your recovery code is the only way back in. Copy it somewhere safe first." }) : null);
 }
 
 function signin(message, mode) {
-  mode = mode || (CAN_PASSKEY ? "start" : AUTH.email ? "email" : "key");
+  mode = mode || (!AUTH.claimed ? "key" : CAN_PASSKEY ? "start" : AUTH.email ? "email" : "key");
   if (mode === "email") return emailSignin(message);
   if (mode === "key") return keySignin(message);
   const err = h("p", { class: "err", role: "alert", text: message || "" });
@@ -1285,7 +1301,7 @@ function signin(message, mode) {
     b.disabled = true; err.textContent = "";
     try { await signedIn(await passkeySignIn(), true); } catch (x) { err.textContent = passkeyErr(x); b.disabled = false; }
   });
-  welcomeView(brand("BouncingMoon", "Face ID, a fingerprint or your PIN."), h("div", { class: "stack tight" }, b, err),
+  welcomeView(brand("Welcome back", "Sign in with Face ID, a fingerprint or your device PIN."), h("div", { class: "stack tight" }, b, err),
     ways(AUTH.email ? way("Email me a code", () => signin(null, "email")) : null, way(AUTH.claimed ? "Use a recovery code" : "Use the setup code", () => signin(null, "key"))),
     firstTime());
 }
@@ -1523,8 +1539,6 @@ function claim(remember) {
     } catch (x) { err.textContent = x.message; btn.disabled = false; }
   } }, name, btn, err);
   welcomeView(brand("Make it yours", "Pick the name you'll go by."), form);
-  const left = app.querySelector(".welcome .half.l");
-  name.addEventListener("input", () => paintYou(left, name.value.trim()));    // your initial takes your half
   name.focus();
 }
 
