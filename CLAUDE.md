@@ -7,6 +7,12 @@ experiments. Code decides what survives: the gates. The theme is finding what no
 Code: `relay/` (FastAPI and SQLite hub, vanilla JS app in `relay/web/`). Production runs on Railway and deploys
 `master` automatically.
 
+## Who does what
+
+- **Codex reviews everything:** every change and every PR, UI included, before merge.
+- **Fable (the fable model) leads engineering:** architecture, build order, each phase's bar and kill criterion.
+- **The founder's priority is UI/UX:** mock every screen first, lead with visuals, review UI at detail level.
+
 ## How to work here
 
 - **Commits and PRs carry no Claude attribution.** No "Co-Authored-By: Claude" and no "Generated with Claude Code".
