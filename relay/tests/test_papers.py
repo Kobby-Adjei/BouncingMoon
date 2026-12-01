@@ -246,3 +246,96 @@ def test_leaving_the_lab_while_a_paper_is_read_stops_the_write(lab):
     app.state.papers.fetch = slow
     assert c.post(f"/labs/{x['id']}/papers", headers=H(ama), json={"arxiv": "2606.17160"}).status_code == 400
     assert c.get(f"/labs/{x['id']}/papers", headers=H(kobby)).json() == []
+
+
+def test_malformed_citations_never_rescan():
+    import time
+    for bad in (r"\cite{" * 4000, r"\cite[" * 4000, "{" * 200000, "\\" * 200000):
+        t = time.monotonic()
+        PA.claims_of(r"\begin{document}" + bad + r" A real claim \cite{ok}.")
+        assert time.monotonic() - t < 2, bad[:10]
+
+
+def test_spaces_headings_and_verbatim():
+    tex = r"""\begin{document}
+\section{One} First claim \cite {a}. \section{Two} Second claim \cite{b}.
+\begin{verbatim}\begin{figure} literal \end{verbatim}
+Third claim after verbatim \cite{c}.
+\end{document}"""
+    cl = PA.claims_of(tex)
+    assert [(c["section"], c["keys"]) for c in cl] == [("One", ["a"]), ("Two", ["b"]), ("Two", ["c"])]
+
+
+def test_titles_must_be_the_same_and_authors_whole_words():
+    assert PA.same_title(PA.norm_title("Pre-training for audio"), PA.norm_title("Pretraining for Audio"))
+    assert not PA.same_title(PA.norm_title("Outcomes in cohort A"), PA.norm_title("Outcomes in cohort B"))
+    assert PA.first_surname("J. Smith, A. Lee. Title.") == "smith" and PA.first_surname("Smith, J. and Lee, A.") == "smith"
+
+
+def test_a_year_that_disagrees_or_an_author_inside_another_name_rules_a_match_out(lab):
+    c, app, kobby, x = lab
+    t = "On the test-time zero-shot generalization of vision-language models"
+    app.state.papers.find = lambda title: [{"title": t, "year": 2015, "authors": ["William Zanellaro"], "doi": "10.9999/old", "source": "OpenAlex"}]
+    p = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"}).json()
+    c.post(f"/papers/{p['id']}/dig", headers=H(kobby))
+    ref = next(r for r in c.get(f"/papers/{p['id']}", headers=H(kobby)).json()["refs"] if r["key"] == "zanella2024")
+    assert ref["doi"] is None                                                          # exact title, wrong year: not this paper
+
+
+def test_a_dig_owns_its_lease(lab):
+    c, app, kobby, x = lab
+    p = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"}).json()
+    pa = app.state.papers
+    with app.state.store.tx() as cx:                                                  # dig A holds the paper, then its lease runs out
+        cx.execute("UPDATE papers SET dig_until=?, dig_token='A' WHERE id=?", (pa.hub.now() - 1, p["id"]))
+    assert c.post(f"/papers/{p['id']}/dig", headers=H(kobby)).json()["started"]       # dig B takes over and finishes
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE papers SET dig_until=?, dig_token='B' WHERE id=?", (pa.hub.now() + 999, p["id"]))
+    pa._dig(p["id"], "A")                                                              # A wakes up late: it writes and frees nothing
+    with app.state.store.ro() as cx:
+        row = cx.execute("SELECT dig_token FROM papers WHERE id=?", (p["id"],)).fetchone()
+        n = cx.execute("SELECT COUNT(*) FROM paper_checks WHERE paper=? AND kind='retraction'", (p["id"],)).fetchone()[0]
+        refs = cx.execute("SELECT COUNT(*) FROM paper_refs WHERE paper=? AND doi IS NOT NULL", (p["id"],)).fetchone()[0]
+    assert row["dig_token"] == "B" and n == refs                                      # one check a source, B's lease intact
+
+
+def test_a_partial_answer_is_unknown_retried_and_never_cached(lab):
+    c, app, kobby, x = lab
+    calls = []
+    def flaky(doi):
+        calls.append(doi)
+        return {"doi": doi, "retracted": False, "notices": [], "checked": ["Crossref"], "failed": ["OpenAlex (timed out)"]}
+    app.state.papers.integrity = flaky
+    p = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"}).json()
+    c.post(f"/papers/{p['id']}/dig", headers=H(kobby))
+    first = c.get(f"/papers/{p['id']}", headers=H(kobby)).json()
+    assert first["claims"][0]["state"] == "unknown" and "Dig again" in first["claims"][0]["checks"][0]["says"]
+    n = len(calls)
+    c.post(f"/papers/{p['id']}/dig", headers=H(kobby))
+    assert len(calls) == 2 * n                                                         # retried, not served from a cache
+
+
+def test_the_budget_never_overshoots(lab):
+    c, app, kobby, x = lab
+    calls = []
+    app.state.papers.integrity = lambda doi: calls.append(doi) or {"doi": doi, "retracted": False, "notices": [], "checked": ["Crossref", "OpenAlex"], "failed": []}
+    p = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"}).json()
+    import relay.papers as PAm
+    old = PAm.LOOKUPS_MAX
+    PAm.LOOKUPS_MAX = 3                                                                # room for one title lookup and one DOI check
+    try:
+        c.post(f"/papers/{p['id']}/dig", headers=H(kobby))
+    finally:
+        PAm.LOOKUPS_MAX = old
+    assert len(calls) == 1
+
+
+def test_the_daily_cap_is_counted_at_the_write(lab):
+    c, app, kobby, x = lab
+    import relay.papers as PAm
+    with app.state.store.tx() as cx:
+        for i in range(PAm.OPENS_PER_DAY):
+            cx.execute("INSERT INTO papers(id,lab,arxiv,title,by,source_sha256,created) VALUES (?,?,?,?,?,?,?)",
+                       (f"pa_x{i}", x["id"], "1", "t", "kobby", "s", app.state.papers.hub.now()))
+    r = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"})
+    assert r.status_code == 400 and "20 papers today" in r.text

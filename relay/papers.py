@@ -19,7 +19,6 @@ Nothing here decides for the researcher. A claim's state says what was checked a
 """
 from __future__ import annotations
 
-import difflib
 import hashlib
 import json
 import re
@@ -34,7 +33,7 @@ from pydantic import BaseModel, Field
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS papers(
   id TEXT PRIMARY KEY, lab TEXT NOT NULL, arxiv TEXT NOT NULL, title TEXT NOT NULL, by TEXT NOT NULL,
-  source_sha256 TEXT NOT NULL, created REAL NOT NULL, dig_until REAL NOT NULL DEFAULT 0);
+  source_sha256 TEXT NOT NULL, created REAL NOT NULL, dig_until REAL NOT NULL DEFAULT 0, dig_token TEXT);
 CREATE INDEX IF NOT EXISTS papers_by_lab ON papers(lab, created);
 CREATE TABLE IF NOT EXISTS paper_refs(
   paper TEXT NOT NULL, key TEXT NOT NULL, n INTEGER NOT NULL, text TEXT NOT NULL, title TEXT, doi TEXT, arxiv TEXT,
@@ -46,15 +45,15 @@ CREATE TABLE IF NOT EXISTS paper_checks(
   id INTEGER PRIMARY KEY AUTOINCREMENT, paper TEXT NOT NULL, claim TEXT, ref TEXT, kind TEXT NOT NULL,
   state TEXT NOT NULL, says TEXT NOT NULL, by TEXT, created REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS paper_checks_by_paper ON paper_checks(paper, id);
-CREATE TABLE IF NOT EXISTS doi_checks(doi TEXT PRIMARY KEY, result TEXT NOT NULL, at REAL NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS paper_checks_once ON paper_checks(paper, ref, kind) WHERE kind != 'mark';
+CREATE TABLE IF NOT EXISTS doi_checks(lab TEXT NOT NULL, doi TEXT NOT NULL, result TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(lab, doi));
 """
 CLAIMS_MAX = 2000
 REFS_MAX = 1000
 LOOKUPS_MAX = 300                 # outside requests one dig may make (title lookups and DOI checks together)
 OPENS_PER_DAY = 20                # papers one lab may open in a day
 DIG_LEASE = 1800                  # seconds a dig holds its paper; a crashed one frees it when this runs out
-DOI_FRESH = 30 * 86400            # a DOI's retraction check is reused for this long, across papers
-MATCH = 0.97                      # how close a found title must be, beside the year and first author agreeing
+DOI_FRESH = 7 * 86400             # a DOI's retraction check is reused for this long, within one lab
 CITE = re.compile(r"\\(?:cite|citep|citet|citealp|citealt|parencite|textcite|autocite|footcite|citeauthor|citeyear)(?![a-zA-Z])\*?")
 DOI = re.compile(r"\b(10\.\d{4,9}/[^\s},\\]+)")
 ARXIV = re.compile(r"(?:arXiv[:\s]*|arxiv\.org/abs/|\\field\{eprint\}\{)\s*(\d{4}\.\d{4,5})(?:v\d+)?", re.I)
@@ -79,42 +78,52 @@ class MarkIn(BaseModel):
 
 
 # ------------------------------------------------------------ reading LaTeX, in single passes
-def group_end(s: str, i: int) -> int:
-    """The index after the balanced {...} that starts at s[i] ('{'), or -1. One pass; no regex backtracking."""
-    depth = 0
-    for j in range(i, len(s)):
-        ch = s[j]
-        if ch == "{" and (j == 0 or s[j - 1] != "\\"):
-            depth += 1
-        elif ch == "}" and (j == 0 or s[j - 1] != "\\"):
-            depth -= 1
-            if depth == 0:
-                return j + 1
-    return -1
+class Pairs:
+    """Every {…} and […] in a text matched once, in one linear pass with a stack: then the end of any group is a
+    lookup, so malformed openers can't make anything rescan the rest of the text."""
+    def __init__(self, s: str):
+        self.close: dict = {}
+        stacks = {"{": [], "[": []}
+        pair = {"}": "{", "]": "["}
+        esc = False
+        for j, ch in enumerate(s):
+            if esc:
+                esc = False
+                continue
+            if ch == "\\":
+                esc = True
+                continue
+            if ch in stacks:
+                stacks[ch].append(j)
+            elif ch in pair and stacks[pair[ch]]:
+                self.close[stacks[pair[ch]].pop()] = j + 1
+
+    def end(self, i: int) -> int:
+        return self.close.get(i, -1)
+
+
+def group_end(s: str, i: int, pairs: "Optional[Pairs]" = None) -> int:
+    """The index after the balanced group that opens at s[i], or -1."""
+    return (pairs or Pairs(s)).end(i)
 
 
 def replace_cites(s: str) -> str:
-    """Every \\cite-like command becomes ⟦key,key⟧, whatever optional arguments it has."""
-    out, pos = [], 0
+    """Every \\cite-like command becomes ⟦key,key⟧, whatever optional arguments and spaces it has."""
+    out, pos, pairs = [], 0, Pairs(s)
+    ws = lambda j: j + len(s[j:j + 40]) - len(s[j:j + 40].lstrip(" \t\n"))
     for m in CITE.finditer(s):
         if m.start() < pos:
             continue
-        j = m.end()
+        j = ws(m.end())
         for _ in range(2):                           # up to two [optional] arguments, nested brackets allowed
             if j < len(s) and s[j] == "[":
-                depth, k = 0, j
-                while k < len(s):
-                    if s[k] == "[":
-                        depth += 1
-                    elif s[k] == "]":
-                        depth -= 1
-                        if depth == 0:
-                            break
-                    k += 1
-                j = k + 1
+                k = pairs.end(j)
+                if k < 0:
+                    break
+                j = ws(k)
         if j >= len(s) or s[j] != "{":
             continue
-        end = group_end(s, j)
+        end = pairs.end(j)
         if end < 0:
             continue
         keys = [k.strip() for k in s[j + 1:end - 1].split(",") if k.strip()]
@@ -124,9 +133,25 @@ def replace_cites(s: str) -> str:
     return "".join(out)
 
 
+def drop_verbatim(s: str) -> str:
+    """Verbatim text is taken literally by LaTeX, so whatever it contains (even \\begin{figure}) is cut first, by
+    searching for its own end marker."""
+    out, pos = [], 0
+    while True:
+        m = re.compile(r"\\begin\{(verbatim|lstlisting|minted)\*?\}").search(s, pos)
+        if not m:
+            break
+        out.append(s[pos:m.start()])
+        end = s.find("\\end{" + m.group(1), m.end())
+        pos = len(s) if end < 0 else s.find("}", end) + 1
+    out.append(s[pos:])
+    return " ".join(out)
+
+
 def drop_envs(s: str) -> str:
     """Figures, tables, equations and the like aren't prose: cut them out in one pass over begin/end markers.
     An environment left open runs to the end of the text, which is cut too."""
+    s = drop_verbatim(s)
     pat = re.compile(r"\\(begin|end)\{(" + "|".join(SKIP_ENVS) + r")\*?\}")
     out, depth, pos = [], 0, 0
     for m in pat.finditer(s):
@@ -145,11 +170,11 @@ def drop_envs(s: str) -> str:
 
 def unwrap(s: str, cmd: str, keep: bool, around: tuple = ("", "")) -> str:
     """\\cmd{...} → its content (keep) or nothing, with balanced braces."""
-    out, pos = [], 0
+    out, pos, pairs = [], 0, Pairs(s)
     for m in re.finditer(r"\\" + cmd + r"\*?(?:\[[^\]]{0,200}\])?(?=\{)", s):
         if m.start() < pos:
             continue
-        end = group_end(s, m.end())
+        end = pairs.end(m.end())
         if end < 0:
             continue
         out.append(s[pos:m.start()] + ((around[0] + s[m.end() + 1:end - 1] + around[1]) if keep else ""))
@@ -196,9 +221,11 @@ def claims_of(tex: str) -> list:
     """Every sentence that cites something: [{section, text, keys}], in reading order."""
     src = re.sub(r"(?<!\\)%[^\n]*", "", tex[:4_000_000])  # comments aren't text, even when they cite
     s = body(src)
-    heads = []                                         # section changes, by position
-    for m in re.finditer(r"\\(?:sub){0,2}section\*?(?:\[[^\]]{0,200}\])?(?=\{)", s):
-        end = group_end(s, m.end())
+    head_pat = r"\\(?:sub){0,2}section\*?(?:\[[^\]]{0,200}\])?(?=\{)"
+    s = re.sub(head_pat, lambda m: "\n\n" + m.group(0), s)      # a heading starts a paragraph of its own
+    heads, pairs = [], Pairs(s)                        # section changes, by position
+    for m in re.finditer(head_pat, s):
+        end = pairs.end(m.end())
         if end > 0:
             heads.append((m.start(), end, clean(s[m.end() + 1:end - 1])))
     out = []
@@ -278,10 +305,17 @@ def norm_title(t: Optional[str]) -> str:
 
 
 def first_surname(text: str) -> Optional[str]:
-    """The reference's first author's surname, as best the plain text says (for corroborating a title match)."""
-    head = re.split(r"[.,;:(]| and ", text or "", maxsplit=1)[0].strip()
-    words = [w for w in re.findall(r"[^\W\d_]{2,}", head) if not w.isupper() or len(w) > 2]
-    return words[-1].lower() if words else None
+    """The reference's first author's surname, as best the plain text says (for corroborating a title match):
+    "J. Smith, A. Lee" and "Smith, J." both give smith."""
+    head = re.split(r",|;| and |\(", text or "", maxsplit=1)[0]
+    words = [w for w in re.findall(r"[^\W\d_]{2,}", head)]
+    return norm_title(words[-1]) if words else None
+
+
+def same_title(a: str, b: str) -> bool:
+    """The same title, allowing only spacing, hyphens and punctuation to differ ("pre-training" = "pretraining"):
+    a letter or number that differs ("cohort A" / "cohort B") is a different paper."""
+    return bool(a) and a.replace(" ", "") == b.replace(" ", "")
 
 
 # ------------------------------------------------------------ the service
@@ -296,12 +330,17 @@ class Papers:
         self.background = background
         self.lock = threading.Semaphore(2)            # digs running at once, across the hub
         with hub.store.tx() as c:
+            old = {r["name"] for r in c.execute("PRAGMA table_info(doi_checks)")}
+            if old and "lab" not in old:
+                c.execute("DROP TABLE doi_checks")      # a cache from before it was kept per lab: rebuilt empty
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
             cols = {r["name"] for r in c.execute("PRAGMA table_info(papers)")}
             if "dig_until" not in cols:
                 c.execute("ALTER TABLE papers ADD COLUMN dig_until REAL NOT NULL DEFAULT 0")
+            if "dig_token" not in cols:
+                c.execute("ALTER TABLE papers ADD COLUMN dig_token TEXT")
             rcols = {r["name"] for r in c.execute("PRAGMA table_info(paper_refs)")}
             for col, kind in (("year", "INTEGER"), ("found", "TEXT")):
                 if col not in rcols:
@@ -332,6 +371,8 @@ class Papers:
         pid, now = "pa_" + uuid.uuid4().hex[:10], self.hub.now()
         with self.hub.store.tx() as c:
             self._lab(c, me, lab["id"])               # still in the lab now, at the moment it's written
+            if c.execute("SELECT COUNT(*) FROM papers WHERE lab=? AND created>?", (lab["id"], self.hub.now() - 86400)).fetchone()[0] >= OPENS_PER_DAY:
+                raise PaperError(f"This lab opened {OPENS_PER_DAY} papers today. Try again tomorrow.")
             c.execute("INSERT INTO papers(id,lab,arxiv,title,by,source_sha256,created) VALUES (?,?,?,?,?,?,?)",
                       (pid, lab["id"], aid, clean(title)[:400], me, hashlib.sha256((tex + bbl).encode()).hexdigest(), now))
             for key, r in refs.items():
@@ -392,6 +433,9 @@ class Papers:
         return "unchecked"
 
     # ------------------------------------------------------------ checks
+    def _owns(self, c, pid: str, token: str) -> bool:
+        return bool(c.execute("SELECT 1 FROM papers WHERE id=? AND dig_token=?", (pid, token)).fetchone())
+
     def dig(self, me: str, pid: str) -> dict:
         """Find each cited source, then check it for a retraction or correction. Runs in the background under a
         lease that runs out by itself, so a crash never leaves the paper stuck; a second dig picks up where the first
@@ -404,32 +448,33 @@ class Papers:
             self._lab(c, me, p["lab"])
             if p["dig_until"] > now:
                 return {"started": False, "said": "Already digging through this paper's references."}
-            c.execute("UPDATE papers SET dig_until=? WHERE id=?", (now + DIG_LEASE, pid))
+            token = uuid.uuid4().hex
+            c.execute("UPDATE papers SET dig_until=?, dig_token=? WHERE id=?", (now + DIG_LEASE, token, pid))
         if self.background:
             try:
-                threading.Thread(target=self._dig, args=(pid,), daemon=True, name="relay-paper-dig").start()
+                threading.Thread(target=self._dig, args=(pid, token), daemon=True, name="relay-paper-dig").start()
             except Exception:
                 with self.hub.store.tx() as c:
-                    c.execute("UPDATE papers SET dig_until=0 WHERE id=?", (pid,))
+                    c.execute("UPDATE papers SET dig_until=0 WHERE id=? AND dig_token=?", (pid, token))
                 raise PaperError("Couldn't start digging. Try again in a minute.")
         else:
-            self._dig(pid)
+            self._dig(pid, token)
         return {"started": True, "said": "Finding each cited source, then checking it for a retraction or correction."}
 
-    def _dig(self, pid: str) -> None:
+    def _dig(self, pid: str, token: str) -> None:
         with self.lock:
             try:
                 budget = [LOOKUPS_MAX]
-                self._resolve(pid, budget)
-                self._retractions(pid, budget)
+                self._resolve(pid, budget, token)
+                self._retractions(pid, budget, token)
             finally:
-                with self.hub.store.tx() as c:
-                    c.execute("UPDATE papers SET dig_until=0 WHERE id=?", (pid,))
+                with self.hub.store.tx() as c:            # only the dig that holds the lease frees it
+                    c.execute("UPDATE papers SET dig_until=0, dig_token=NULL WHERE id=? AND dig_token=?", (pid, token))
 
     def _cited(self, c, pid: str) -> set:
         return {k for r in c.execute("SELECT keys FROM paper_claims WHERE paper=?", (pid,)) for k in json.loads(r["keys"])}
 
-    def _resolve(self, pid: str, budget: list) -> None:
+    def _resolve(self, pid: str, budget: list, token: str = "") -> None:
         """A cited reference with no DOI or arXiv id is looked up by its title. It's taken only when the title matches
         closely AND the year or first author agrees (both for a near match) AND exactly one candidate fits, so a check
         never runs on the wrong paper; otherwise it says it wasn't found."""
@@ -451,15 +496,19 @@ class Papers:
             surname = first_surname(r["text"])
             fits = []
             for p in cands:
-                got = norm_title(p.get("title"))
-                exact = got == want
-                close = difflib.SequenceMatcher(None, want, got).ratio() >= MATCH
-                year_ok = r["year"] is not None and p.get("year") is not None and abs(int(p["year"]) - int(r["year"])) <= 1
-                author_ok = surname is not None and any(surname in norm_title(a) for a in (p.get("authors") or []))
-                if (p.get("doi") or p.get("arxiv_id")) and ((exact and (year_ok or author_ok)) or (close and year_ok and author_ok)):
+                if not same_title(want, norm_title(p.get("title"))) or not (p.get("doi") or p.get("arxiv_id")):
+                    continue
+                py = p.get("year")
+                if r["year"] is not None and py is not None and abs(int(py) - int(r["year"])) > 1:
+                    continue                           # a year that disagrees rules it out, whatever else matches
+                year_ok = r["year"] is not None and py is not None
+                author_ok = surname is not None and any(surname in norm_title(a).split() for a in (p.get("authors") or []))
+                if year_ok or author_ok:
                     fits.append(p)
             ids = {(p.get("doi") or "").lower() or p.get("arxiv_id") for p in fits}
             with self.hub.store.tx() as c:
+                if token and not self._owns(c, pid, token):
+                    return                             # another dig took over: it does the rest
                 if len(ids) == 1:
                     p = fits[0]
                     c.execute("UPDATE paper_refs SET doi=?, arxiv=?, found=? WHERE paper=? AND key=?",
@@ -470,19 +519,20 @@ class Papers:
                               ("Not found: more than one paper fits." if len(ids) > 1 else "Not found: no paper with this title, year and first author.",
                                pid, r["key"]))
 
-    def _retractions(self, pid: str, budget: list) -> None:
+    def _retractions(self, pid: str, budget: list, token: str = "") -> None:
         with self.hub.store.ro() as c:
             cited = self._cited(c, pid)
-            done = {r["ref"] for r in c.execute("SELECT ref FROM paper_checks WHERE paper=? AND kind='retraction'", (pid,))}
+            lab = c.execute("SELECT lab FROM papers WHERE id=?", (pid,)).fetchone()["lab"]
+            done = {r["ref"] for r in c.execute("SELECT ref FROM paper_checks WHERE paper=? AND kind='retraction' AND state!='unknown'", (pid,))}
             refs = [dict(r) for r in c.execute("SELECT key, doi FROM paper_refs WHERE paper=? AND doi IS NOT NULL ORDER BY n", (pid,))
                     if r["key"] in cited and r["key"] not in done]
         for r in refs:
             doi = r["doi"].lower()
-            with self.hub.store.ro() as c:
-                hit = c.execute("SELECT result FROM doi_checks WHERE doi=? AND at>?", (doi, self.hub.now() - DOI_FRESH)).fetchone()
+            with self.hub.store.ro() as c:                # this lab's own recent check: nothing about other labs shows
+                hit = c.execute("SELECT result FROM doi_checks WHERE lab=? AND doi=? AND at>?", (lab, doi, self.hub.now() - DOI_FRESH)).fetchone()
             if hit:
                 x = json.loads(hit["result"])
-            elif budget[0] <= 0:
+            elif budget[0] < 2:                         # a DOI check is two requests: never start one the budget can't pay for
                 return
             else:
                 budget[0] -= 2
@@ -490,20 +540,26 @@ class Papers:
                     x = self.integrity(r["doi"])
                 except Exception as e:
                     x = {"retracted": False, "notices": [], "checked": [], "failed": [str(e)[:80]]}
-                if x.get("checked"):
+                if x.get("checked") and not x.get("failed"):   # only a complete answer is reused
                     with self.hub.store.tx() as c:
-                        c.execute("INSERT OR REPLACE INTO doi_checks(doi,result,at) VALUES (?,?,?)", (doi, json.dumps(x), self.hub.now()))
+                        c.execute("INSERT OR REPLACE INTO doi_checks(lab,doi,result,at) VALUES (?,?,?,?)", (lab, doi, json.dumps(x), self.hub.now()))
             if x.get("retracted"):
                 when = x["notices"][0].get("date") if x.get("notices") else None
                 state, says = "fails", f"{r['doi']} was retracted" + (f" ({when})" if when else "") + "."
+            elif x.get("failed"):                      # one source didn't answer: not a clean bill
+                state, says = "unknown", (f"Only {', '.join(x.get('checked') or []) or 'no source'} answered for {r['doi']}; "
+                                          f"{'; '.join(x['failed'])}. Dig again to retry.")
             elif x.get("notices"):
                 state, says = "holds", f"{r['doi']} has a {x['notices'][0]['type']}, not a retraction: read it before relying on the source."
             elif x.get("checked"):
                 state, says = "holds", f"No retraction or correction found for {r['doi']} ({', '.join(x['checked'])})."
             else:
-                state, says = "unknown", f"Couldn't check {r['doi']}: {'; '.join(x.get('failed') or []) or 'no answer'}."
+                state, says = "unknown", f"Couldn't check {r['doi']}: no answer. Dig again to retry."
             with self.hub.store.tx() as c:
-                c.execute("INSERT INTO paper_checks(paper,claim,ref,kind,state,says,by,created) VALUES (?,?,?,?,?,?,?,?)",
+                if token and not self._owns(c, pid, token):
+                    return
+                c.execute("DELETE FROM paper_checks WHERE paper=? AND ref=? AND kind='retraction' AND state='unknown'", (pid, r["key"]))
+                c.execute("INSERT OR IGNORE INTO paper_checks(paper,claim,ref,kind,state,says,by,created) VALUES (?,?,?,?,?,?,?,?)",
                           (pid, None, r["key"], "retraction", state, says, None, self.hub.now()))
 
     def mark(self, me: str, pid: str, cid: str, agree: bool, note: str) -> dict:
