@@ -844,9 +844,14 @@ function ensureShell() {
   const person = ME && ME.role === "human";
   rail = h("nav", { class: "rail", "aria-label": "BouncingMoon" },
     h("div", { class: "railbrand" }, mark(), h("span", { class: "word", text: "BouncingMoon" })),
-    canAdd() ? h("button", { class: "railadd press", type: "button", title: isOwner() ? "Add an agent or person" : "Connect an app", onclick: () => nav("add") },
-      icon("plus", "2.4"), h("span", { class: "lbl", text: isOwner() ? "Add" : "Connect an app" })) : null,
-    railItem("labs", "Labs"), railItem("activity", "Activity", waiting), railItem("agents", "Agents"), person ? railItem("me/keys", "Keys") : null,
+    // one New, with everything you can start named: a lab, an agent, a person
+    canAdd() ? h("button", { class: "railadd press", type: "button", "aria-haspopup": "menu", title: "Start something new", onclick: (e) => popMenu(e.currentTarget, [
+        ...(person ? [{ icon: "steps", label: "New lab", run: () => nav("labs/new") }] : []),
+        { icon: "plus", label: isOwner() ? "Add an agent" : "Connect an app", run: () => nav("add") },
+        ...(isOwner() ? [{ icon: "people", label: "Invite a person", run: () => nav("me/people") }] : []),
+      ]) },
+      icon("plus", "2.4"), h("span", { class: "lbl", text: "New" })) : null,
+    railItem("labs", "Labs"), railItem("activity", "Activity", waiting), railItem("agents", "Agents"),
     h("div", { class: "railgap" }),
     ME && ME.role !== "admin" ? h("button", { class: "railme press", type: "button", "data-tab": "me", title: ME.handle, onclick: () => nav("me") },
       avatar({ handle: ME.handle, role: "human" }, 32),
@@ -867,7 +872,7 @@ function ensureShell() {
 // which sidebar item is lit: Keys and You when they're open, else the list beside it
 function markRail() {
   if (!rail) return;
-  const cur = route.startsWith("me/keys") ? "me/keys" : route.split("/")[0] === "me" ? "me" : (listPane && listPane.dataset.tab) || "agents";
+  const cur = route.split("/")[0] === "me" ? "me" : (listPane && listPane.dataset.tab) || "agents";
   for (const b of rail.querySelectorAll("[data-tab]")) b.toggleAttribute("aria-current", b.dataset.tab === cur);
 }
 function backLabel() {
@@ -2177,7 +2182,7 @@ async function meScreen() {
       ME.owner ? h("span", { class: "pill-tag", text: "Owner" }) : null, person ? healthLine() : null),
     h("div", { class: "stack" }, h("div", { class: "doors" },
       door(rowIcon("apps"), "Connected apps", "me/apps"),
-      WIDE ? null : door(rowIcon("key"), "Keys", "me/keys"),
+      door(rowIcon("key"), "Keys", "me/keys", h("span", { class: "doorhint", text: "The AI keys your agents use" })),
       person ? door(rowIcon("bell"), "Notifications", "me/notify", notifyHint()) : null,
       ME.owner ? door(rowIcon("people"), "People", "me/people") : null,
       !ME.owner && person ? friendDoor() : null,

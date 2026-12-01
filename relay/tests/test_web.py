@@ -144,7 +144,8 @@ def test_the_first_five_minutes_are_wired_up():
 def test_a_desktop_is_one_sidebar_with_everything_one_click_away():
     js = open(os.path.join(WEB, "app.js")).read()
     html = open(os.path.join(WEB, "app.html")).read()
-    assert 'railItem("labs", "Labs"), railItem("activity", "Activity", waiting), railItem("agents", "Agents"), person ? railItem("me/keys", "Keys")' in js
+    assert 'railItem("labs", "Labs"), railItem("activity", "Activity", waiting), railItem("agents", "Agents"),' in js   # Keys lives in Me
+    assert 'h("span", { class: "lbl", text: "New" })' in js and 'label: "New lab"' in js and 'label: "Invite a person"' in js   # one New, everything named
     assert 'class: "railme press"' in js and "liveOn(shell, count, 60000)" in js       # you at the bottom; the count stays fresh (live)
     assert "body:has(.shell) #bar { display: none; }" in html                          # no top bar above the app
 
