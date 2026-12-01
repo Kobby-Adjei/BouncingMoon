@@ -424,7 +424,7 @@ class Campaigns:
             return bool(g) and g["status"] != "falsified" and ((json.loads(g["gates"] or "{}").get("code") or {}).get("why")) == "wrong_way"
         hy = self.hub.hypotheses
         for t in c.execute("SELECT t.* FROM lab_tasks t JOIN campaign_hyps ch ON ch.hypothesis=t.hypothesis WHERE ch.campaign=?"
-                           " AND t.kind='work' AND t.status='done'", (k["id"],)).fetchall():
+                           " AND t.kind IN ('work','check') AND t.status='done'", (k["id"],)).fetchall():
             lost_runs, makers = [], {t["owner"]}
             if losing(t["hypothesis"]):              # a loss: check the task that made or cited a counted run, claims or not
                 h = c.execute("SELECT * FROM hypotheses WHERE id=?", (t["hypothesis"],)).fetchone()
@@ -434,7 +434,7 @@ class Campaigns:
                     if t["id"] in tasks:
                         lost_runs.append(run); makers |= people
             if not lost_runs:
-                if t["finding"] != "supports":
+                if t["kind"] != "work" or t["finding"] != "supports":
                     continue
                 if not c.execute("SELECT 1 FROM claims WHERE task=? AND kind IN ('source','run')", (t["id"],)).fetchone():
                     continue                        # nothing backs it: the evidence gate already says so, no check needed
@@ -442,9 +442,20 @@ class Campaigns:
             rival = lambda h_: known_company(c, h_) is not None and None not in theirs and known_company(c, h_) not in theirs
             # what stands in for a new check: one still open, or one that held and is newer than the work. A 'partly', a
             # 'fails', or a check of an earlier version doesn't.
-            checks = [x for x in c.execute("SELECT owner, status, verdict, finished FROM lab_tasks WHERE checks=? AND kind='check' "
-                                           "AND status IN ('waiting','working','done')", (t["id"],)).fetchall()
-                      if x["status"] != "done" or (x["verdict"] == "holds" and (x["finished"] or 0) >= (t["finished"] or 0))]
+            def stands(x):                          # an open check, or a verdict on this version of the work
+                if x["status"] != "done":
+                    return True
+                if (x["finished"] or 0) < (t["finished"] or 0):
+                    return False                    # it checked an earlier version
+                if x["verdict"] in ("fails", "partly"):
+                    return True                     # a verdict: the round settles on it, it isn't asked again
+                return not lost_runs or bool(c.execute(f"SELECT 1 FROM evidence WHERE task=? AND ref IN ({','.join('?' * len(lost_runs))})",
+                                                       (x["id"], *lost_runs)).fetchone())
+            every = c.execute("SELECT id, owner, status, verdict, finished FROM lab_tasks WHERE checks=? AND kind='check' "
+                              "AND status IN ('waiting','working','done')", (t["id"],)).fetchall()
+            if sum(1 for x in every if x["status"] == "done") >= 2:
+                continue                            # two checks were enough asking: what they said stands
+            checks = [x for x in every if stands(x)]
             if any(rival(x["owner"]) for x in checks):
                 continue                            # a rival has it (or had it): the lab's own checkers don't stand in
             others = [(h_, role) for h_, role in self.workers(c, k["lab"]) if h_ not in makers]

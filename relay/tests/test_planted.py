@@ -302,8 +302,13 @@ def test_nobody_confirms_a_loss_with_their_own_run(board):
         app.state.provenance.record(cx, labx["id"], k, "gpt", "run", _ref(app, ev_b), "done")
         app.state.provenance.record(cx, labx["id"], k, "gpt", "run", _ref(app, ev_a), "done")   # (a's run too, so the check can hold)
     app.state.tasks.finish("gpt", k, "Holds.", [], "holds")
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] != "falsified"   # gpt's own run is still unchecked
+    j = give(app, labx["id"], "claude", "Check task b.", checks=b)                           # claude checks gpt's run: every run confirmed
+    with app.state.store.tx() as cx:
+        app.state.provenance.record(cx, labx["id"], j, "claude", "run", _ref(app, ev_b), "done")
+    app.state.tasks.finish("claude", j, "Holds.", [], "holds")
     x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
-    assert x["status"] == "falsified"                                                     # a's own run, opened by gpt who had no hand in it
+    assert x["status"] == "falsified"                                                     # each run opened by someone with no hand in it
     with app.state.store.tx() as cx:                                                      # without a's run opened, gpt's own doesn't count
         cx.execute("DELETE FROM evidence WHERE task=? AND ref=?", (k, _ref(app, ev_a)))
         cx.execute("UPDATE hypotheses SET status='testing', gates_version=0 WHERE id=?", (h["id"],))
@@ -323,6 +328,10 @@ def test_only_an_outside_source_refutes_a_declared_test(board):
     m = give(app, labx["id"], "claude", "Find the paper.", hypothesis=h["id"])
     ev = opened(app, labx, "claude", m)
     app.state.tasks.finish("claude", m, "The paper.", [], finding="refutes", claims=[{"text": "it", "evidence": ev, "quote": "improved long-document accuracy by 2.1 points"}])
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] != "falsified"   # a declared test: checked by a rival first
+    k = give(app, labx["id"], "gpt", "Check it.", checks=m)
+    opened(app, labx, "gpt", k)
+    app.state.tasks.finish("gpt", k, "The paper says that.", [], "holds")
     assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] == "falsified"
     with app.state.store.tx() as cx:                    # the paper is retracted: its refutation no longer stands
         cx.execute("UPDATE evidence SET retracted=1 WHERE id=?", (ev,))
@@ -405,3 +414,26 @@ def test_a_connected_agent_opens_a_run_inside_its_check(board):
     assert not r.get("isError") and "opened in task" in r["content"][0]["text"]
     app.state.tasks.finish("cc", k, "Those are its numbers.", [], "holds")
     assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] == "falsified"
+
+
+
+def test_a_human_approver_doesnt_block_a_rival_and_a_sent_back_task_unconfirms(board):
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    from relay.tests.test_hypotheses import give
+    h = _declared(c, kobby, labx, "Larger batch helps convergence").json()
+    n = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    ev, _ = _run_as(app, labx, "claude", n, _seeds([55.0, 55.3, 54.8], [51.0, 51.2, 50.7]))
+    app.state.tasks.finish("claude", n, "Lost.", [], finding="refutes", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
+    _check(app, labx, n)
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] == "falsified"
+    app.state.tasks.back("kobby", n, "Look again.")                                      # its check was of a version that's gone
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] != "falsified"
+
+
+def test_a_verdict_that_cant_be_worked_out_never_undoes_the_run():
+    from relay.hypotheses import welch, directed_test
+    assert welch([1e308, 1.1e308, 1.2e308], [1e307, 2e307, 3e307]) is not None            # no OverflowError
+    d = directed_test([{"arm": "a", "seed": i, "value": v} for i, v in enumerate([-1e308, 0.0, 1e308])]
+                      + [{"arm": "b", "seed": i, "value": v} for i, v in enumerate([1.0, 2.0, 3.0])], "a", "b", True)
+    assert d["arms"]["a"]["spread"] is None                                               # an infinite spread isn't reported as a number

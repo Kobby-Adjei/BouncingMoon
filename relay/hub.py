@@ -3134,6 +3134,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                                      save_bytes=save_bytes, allow_private=allow_private, files_ok=files_ok))
     app.state.research = research
     hosted.hub.research = research
+    research.hub.hypotheses = hypotheses          # a retraction it finds works the lab's verdicts out again
     from . import campaigns as campaigns_mod
     nights = campaigns_mod.Campaigns(SimpleNamespace(store=store, now=_now, post=post, SYSTEM=SYSTEM, labs=labs, tasks=tasks,
                                                      hypotheses=hypotheses, hosted=hosted, experiments=experiments, cloud=cloud,
