@@ -16,6 +16,9 @@ Code: `relay/` (FastAPI and SQLite hub, vanilla JS app in `relay/web/`). Product
   open-source code or a proven architecture that already does it. Choose by the stated tradeoffs: accuracy, weight
   and ops on Railway, licence (no AGPL or GPL in the hub), maintenance, lock-in, and whether it tests offline.
   Build our own only for the core difference (the gates, receipts) or when nothing fits, and say why in the PR.
+- **Borrow, then improve, by a number.** For anything borrowed, look for an improvement that shows up in a metric
+  (accuracy, false matches, latency, cost, coverage). If one exists, build it and report the number before and after
+  in the PR. If none does, leave the borrowed part as it is. Codex cross-checks every claimed improvement and its metric.
 
 ## How to work here
 
