@@ -203,9 +203,10 @@ def clean(tex: str) -> str:
 
 def body(tex: str) -> str:
     """The text a reader reads: after \\begin{document}, before the bibliography, without figures and equations."""
-    tex = drop_verbatim(tex)                           # before looking for the end: a literal \end{document} in verbatim isn't it
     i = tex.find("\\begin{document}")
-    s = tex[i + len("\\begin{document}"):] if i >= 0 else tex
+    s = tex[i + len("\\begin{document}"):] if i >= 0 else tex   # the preamble (macros that mention verbatim) is never read
+    s = re.sub(r"\\verb\*?([^\sa-zA-Z])[^\n]{0,500}?\1", " ", s)  # inline \verb|…|: literal
+    s = drop_verbatim(s)                               # before looking for the end: a literal \end{document} in verbatim isn't it
     ends = [j for j in (s.find(x) for x in ("\\bibliography{", "\\printbibliography", "\\begin{thebibliography}", "\\end{document}")) if j >= 0]
     s = s[:min(ends)] if ends else s
     return drop_envs(s)
@@ -322,15 +323,15 @@ def refs_of(bbl: str) -> dict:
 def norm_title(t: Optional[str]) -> str:
     """For comparing titles: letters and digits in any script, lower case, accents folded; Greek stays Greek; a
     hyphen joins its words ("pre-training" = "pretraining"), a space never disappears."""
-    t = re.sub(r"(?<=\w)[-\u2010\u2011](?=\w)", "", unicodedata.normalize("NFKD", t or ""))
-    t = "".join(ch for ch in t if not unicodedata.combining(ch))
+    t = "".join(ch for ch in unicodedata.normalize("NFKD", t or "") if not unicodedata.combining(ch))
+    t = re.sub(r"(?<=\w)[-\u2010\u2011](?=\w)", "", t)
     return " ".join(re.findall(r"\w+", t.lower()))
 
 
 def first_surname(text: str) -> Optional[str]:
     """The reference's first author's surname, as best the plain text says (for corroborating a title match):
     "J. Smith, A. Lee" and "Smith, J." both give smith."""
-    head = re.split(r",|;| and |\(|(?<=[^\W\d_]{2})\.\s", text or "", maxsplit=1)[0]
+    head = re.split(r",|;| and | et al|\(|(?<=[^\W\d_]{2})\.\s", text or "", maxsplit=1)[0]
     words = [w for w in re.findall(r"[^\W\d_]{2,}", head)]
     return norm_title(words[-1]) if words else None
 
@@ -531,7 +532,7 @@ class Papers:
                     continue                           # a year that disagrees rules it out, whatever else matches
                 year_ok = r["year"] is not None and py is not None
                 names = [norm_title(a).split() for a in (p.get("authors") or [])]
-                author_ok = surname is not None and any(surname in n for n in names)
+                author_ok = surname is not None and any(n and n[-1] == surname for n in names)
                 if surname is not None and names and not author_ok:
                     continue                           # its first author isn't on that paper: a different paper
                 if year_ok or author_ok:
@@ -575,7 +576,9 @@ class Papers:
                     with self.hub.store.tx() as c:
                         if token and not self._owns(c, pid, token):
                             return
-                        c.execute("INSERT OR REPLACE INTO doi_checks(lab,doi,result,at) VALUES (?,?,?,?)", (lab, doi, json.dumps(x), self.hub.now()))
+                        prior = c.execute("SELECT result FROM doi_checks WHERE lab=? AND doi=?", (lab, doi)).fetchone()
+                        if not (prior and json.loads(prior["result"]).get("retracted") and not x.get("retracted")):
+                            c.execute("INSERT OR REPLACE INTO doi_checks(lab,doi,result,at) VALUES (?,?,?,?)", (lab, doi, json.dumps(x), self.hub.now()))
             if x.get("retracted"):
                 when = x["notices"][0].get("date") if x.get("notices") else None
                 state, says = "fails", f"{r['doi']} was retracted" + (f" ({when})" if when else "") + "."
