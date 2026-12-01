@@ -140,8 +140,9 @@ TOOLS = [
          "filename": {"type": "string", "description": "main.py (default), or a name ending in .py or .ipynb"},
          "network": {"type": "boolean", "description": "It needs the internet (to download a public dataset). Say why in `why`."}},
                 "required": ["title", "code"], "additionalProperties": False}},
-    {"name": "run_code", "description": "Run Python in this task's own cloud machine (only when the lab runs in the cloud): no internet, 2 CPUs, numpy, pandas, scipy, matplotlib, seaborn, scikit-learn, statsmodels. The lab's files are in data/ (read them, e.g. pandas.read_csv('data/<name>')). To report a measurement the hub can test, print lines like `METRIC name=accuracy value=41.2 seed=1 arm=short-first` (each arm needs 3+ seeds). Files you write in /work stay for this task (variables don't, so save what you need). Save results, tables and plots in /work/out: they become lab files when you finish. Each call runs up to 10 minutes; check your numbers before you report them.",
-     "schema": {"type": "object", "properties": {"code": {"type": "string", "description": "A complete Python script"}},
+    {"name": "run_code", "description": "Run Python in this task's own cloud machine (only when the lab runs in the cloud): no internet, 2 CPUs, numpy, pandas, scipy, matplotlib, seaborn, scikit-learn, statsmodels, and for audio, images and video ffmpeg, librosa, soundfile, pillow, opencv and imageio (extra pip packages with `packages`, on your first call). The lab's files are in data/ (read them, e.g. pandas.read_csv('data/<name>')). To report a measurement the hub can test, print lines like `METRIC name=accuracy value=41.2 seed=1 arm=short-first` (each arm needs 3+ seeds). Files you write in /work stay for this task (variables don't, so save what you need). Save results, tables and plots in /work/out: they become lab files when you finish. Each call runs up to 10 minutes; check your numbers before you report them.",
+     "schema": {"type": "object", "properties": {"code": {"type": "string", "description": "A complete Python script"},
+                "packages": {"type": "array", "items": {"type": "string"}, "maxItems": 20, "description": "Extra pip packages, for your first call"}},
                 "required": ["code"], "additionalProperties": False}},
     {"name": "next_step", "description": "Move the lab on once this step's work is done (usually the lead's call). The move happens when you finish this task, so call finish_task right after with the step's synthesis: what was found, what held up under checks, what's still open. At a step that needs the head's sign-off, it asks the head instead.",
      "schema": {"type": "object", "properties": {}, "additionalProperties": False}},
@@ -986,7 +987,7 @@ class Hosted:
                 raise HostedError("This hub has no cloud machine.")
             with hub.store.ro() as c:
                 fresh = c.execute("SELECT * FROM labs WHERE id=?", (lab["id"],)).fetchone()
-            return cloud.run_code(me, fresh, task, str(args["code"]))
+            return cloud.run_code(me, fresh, task, str(args["code"]), tuple(args.get("packages") or ()))
         research = getattr(hub, "research", None)
         if research and name in RESEARCH_NAMES:
             from .research import ResearchError

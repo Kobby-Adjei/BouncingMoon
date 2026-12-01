@@ -39,7 +39,11 @@ CALL_SECONDS = 600                 # one run_code call
 TASK_SECONDS = 1200                # cloud time for one task
 OUT_MAX, FILES_MAX = 20 * 2**20, 12
 OUTPUT_CHARS = 12_000              # what an agent reads back from one call
-PACKAGES = ("numpy", "pandas", "scipy", "matplotlib", "seaborn", "scikit-learn", "statsmodels")
+PACKAGES = ("numpy", "pandas", "scipy", "matplotlib", "seaborn", "scikit-learn", "statsmodels",
+            # audio, images and video: read, cut, measure and write them (ffmpeg itself is in the image too)
+            "librosa", "soundfile", "pillow", "opencv-python-headless", "imageio", "imageio-ffmpeg")
+SYSTEM_PACKAGES = ("ffmpeg", "libsndfile1")
+EXTRA_MAX = 20                     # extra pip packages a task's cloud machine may ask for
 SPEC = {"cpus": 2, "memory_gb": 4, "packages": list(PACKAGES)}
 GPU = "T4"                         # an approved pytorch-gpu run in the cloud: Modal's smallest GPU
 LAB_MINUTES = 300                  # a lab's cloud time, all tasks and runs together, until its head changes it
@@ -78,7 +82,7 @@ class ModalBox:
         self.client = modal.Client.from_credentials(tid, secret)
         app = modal.App.lookup("relay-sandboxes", create_if_missing=True, client=self.client)
         # Modal caches each image by its packages, so a run with the same extras starts as fast as the plain one
-        image = modal.Image.debian_slim(python_version="3.12").pip_install(*PACKAGES, *packages)
+        image = modal.Image.debian_slim(python_version="3.12").apt_install(*SYSTEM_PACKAGES).pip_install(*PACKAGES, *packages)
         self.sb = modal.Sandbox.create(app=app, image=image, timeout=seconds + 120, workdir="/work", cpu=SPEC["cpus"],
                                        memory=SPEC["memory_gb"] * 1024, block_network=not network, client=self.client,
                                        **({"gpu": gpu} if gpu else {}))
@@ -182,6 +186,8 @@ class Cloud:
                 c.execute("ALTER TABLE labs ADD COLUMN cloud_rule INTEGER NOT NULL DEFAULT 1")
             if "manifest" not in {r["name"] for r in c.execute("PRAGMA table_info(code_runs)")}:
                 c.execute("ALTER TABLE code_runs ADD COLUMN manifest TEXT")   # exact inputs (by content) and packages
+            if "stdout_sha256" not in {r["name"] for r in c.execute("PRAGMA table_info(code_runs)")}:
+                c.execute("ALTER TABLE code_runs ADD COLUMN stdout_sha256 TEXT")   # of the whole output the gates read (receipt.py)
 
     # ------------------------------------------------------------ the key
     def has_key(self, person: str) -> bool:
@@ -274,20 +280,27 @@ class Cloud:
         for t in gone:
             self.close(t)
 
-    def run_code(self, me: str, lab, task: int, code: str) -> str:
+    def run_code(self, me: str, lab, task: int, code: str, packages: tuple = ()) -> str:
         """One cell, one at a time a task; its minutes held while it runs; kept only if the task is still the caller's when
-        it ends."""
+        it ends. `packages`: extra pip packages, for the task's first cell (its machine is built with them)."""
+        from .experiments import PACKAGE_RE
+        packages = tuple(" ".join(str(x).split()) for x in (packages or ()) if str(x).strip())
+        bad = [x for x in packages if not PACKAGE_RE.match(x) or x.startswith("-")]
+        if bad:
+            raise SandboxError(f"Not a package name: {bad[0][:60]}. List packages like transformers or torchaudio==2.5.1.")
+        if len(packages) > EXTRA_MAX:
+            raise SandboxError(f"At most {EXTRA_MAX} extra packages.")
         with self.lock:
             if task in self.running:
                 raise SandboxError("A cell is already running for this task. Wait for it to finish, then run the next.")
             self.running.add(task)
         try:
-            return self._run_code(me, lab, task, code)
+            return self._run_code(me, lab, task, code, packages)
         finally:
             with self.lock:
                 self.running.discard(task)
 
-    def _run_code(self, me: str, lab, task: int, code: str) -> str:
+    def _run_code(self, me: str, lab, task: int, code: str, packages: tuple = ()) -> str:
         hub = self.hub
         self.sweep()
         if lab["runtime"] != CLOUD:
@@ -326,15 +339,28 @@ class Cloud:
         with self.lock:
             box = self.open.get(task)
         staged = None
-        if box is None:
-            box = self.Box(token, network=False)
-            staged = self.stage(box, lab)
-            frozen = box.run(FREEZE, 120)
-            with self.lock:
-                self.open[task] = box
-                self.manifests[task] = {"box": uuid.uuid4().hex[:12], "files": staged,   # which sandbox: Run again replays only its cells
-                                        "packages": [l for l in (frozen.get("stdout") or "").splitlines() if "==" in l][:400]}
+        late = bool(box is not None and packages and tuple(packages) != tuple((self.manifests.get(task) or {}).get("asked") or ()))
         try:
+            if box is None:
+                fresh = None
+                try:
+                    fresh = self.Box(token, network=False, packages=packages)
+                    staged = self.stage(fresh, lab)
+                    frozen = fresh.run(FREEZE, 120)
+                except Exception as e:                 # the machine couldn't be built (a package that won't install, say)
+                    if fresh is not None:
+                        try:
+                            fresh.close()
+                        except Exception:
+                            pass
+                    print(f"[relay] cloud machine for task {task} failed to start: {e}", flush=True)
+                    raise SandboxError("The cloud machine couldn't be set up" + (f" with {', '.join(packages)}" if packages else "")
+                                       + ". Check the package names and versions, or try again in a minute.") from None
+                box = fresh
+                with self.lock:
+                    self.open[task] = box
+                    self.manifests[task] = {"box": uuid.uuid4().hex[:12], "files": staged, "asked": list(packages),   # which sandbox: Run again replays only its cells
+                                            "packages": [l for l in (frozen.get("stdout") or "").splitlines() if "==" in l][:400]}
             started = time.monotonic()
             r = box.run(code, secs)
             took = round(time.monotonic() - started, 1)
@@ -350,9 +376,9 @@ class Cloud:
             self.close(task)
             raise SandboxError(f"Task {task} was taken back (or you left the lab) while the cell ran, so its result wasn't kept.")
         with hub.store.tx() as c:
-            cur = c.execute("INSERT INTO code_runs(task,lab,by,code,stdout,stderr,exit_code,seconds,created,manifest) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            cur = c.execute("INSERT INTO code_runs(task,lab,by,code,stdout,stderr,exit_code,seconds,created,manifest,stdout_sha256) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                             (task, lab["id"], me, code, r["stdout"][-50_000:], r["stderr"][-20_000:], r["exit_code"], took, hub.now(),
-                             json.dumps(self.manifests.get(task) or {})))
+                             json.dumps(self.manifests.get(task) or {}), hashlib.sha256((r["stdout"] or "").encode()).hexdigest()))
             prov = getattr(hub, "provenance", None)
             ev = prov.record(c, lab["id"], task, me, "run", f"code_run:{cur.lastrowid}", (r["stdout"] or "") + "\n" + (r["stderr"] or ""),
                              title=f"Code run {cur.lastrowid}") if prov else None
@@ -366,7 +392,8 @@ class Cloud:
             names = []
         out = (r["stdout"] or "")[-OUTPUT_CHARS:]
         err = (r["stderr"] or "")[-4000:]
-        return ((self.staged_note(staged) if staged else "") + (f"Evidence {ev} (this run's output, to cite in claims of kind run).\n" if ev else "")
+        return ((f"Packages apply to a task's first cell, when its machine is built; this one already runs without {', '.join(packages)}.\n" if late else "")
+                + (self.staged_note(staged) if staged else "") + (f"Evidence {ev} (this run's output, to cite in claims of kind run).\n" if ev else "")
                 + f"Run code_run:{cur.lastrowid} (a checker opens it by that id). Exit code {r['exit_code']} after {took} s."
                 + (f"\nOutput:\n{out}" if out.strip() else "\n(no output)")
                 + (f"\nErrors:\n{err}" if err.strip() else "")

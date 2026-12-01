@@ -15,6 +15,7 @@ from relay.tests.test_push import ADMIN, H, Phone, PushService, on, sent
 def hub(tmp_path, monkeypatch):
     monkeypatch.setattr(V, "WAIT_SECONDS", 0.2)
     monkeypatch.setenv("RELAY_LEGAL_EMAIL", "hello@relay.example")
+    monkeypatch.setenv("RELAY_BACKUPS", "1")                      # this hub's health includes its backups
     svc, site = PushService(), {"status": 200}
     app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, push_opener=svc, caption_threads=False, media_threads=False,
                      vault_send=lambda *a, **k: (site["status"], {}, b'{"error":"bad token"}'),

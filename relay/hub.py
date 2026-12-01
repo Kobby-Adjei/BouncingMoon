@@ -3105,11 +3105,60 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     from . import record as record_mod               # what the gates caught, counted (record.py)
     record_mod.setup(store)
     record_mod.mount(app, SimpleNamespace(auth=auth, store=store, labs=labs))
+    open_calls: dict = {}                            # caller -> recent calls to the open gates (/v1/...)
+    open_lock = threading.Lock()
+
+    def open_gate(request: Request, me: dict, max_bytes: int) -> None:
+        """The open gates are for any key: each call is bounded in size, and each caller in rate (60 a minute)."""
+        n = int(request.headers.get("content-length") or 0)
+        if n > max_bytes:
+            raise HTTPException(413, f"At most {max_bytes // 1000:,} KB a call.")
+        now_ = time.monotonic()
+        with open_lock:
+            recent = [t for t in open_calls.get(me["handle"], []) if now_ - t < 60]
+            if len(recent) >= 60:
+                raise HTTPException(429, "60 calls a minute to the open gates. Try again shortly.")
+            open_calls[me["handle"]] = recent + [now_]
+
+    @app.post("/v1/quote-check")
+    async def open_quote_check(request: Request, me: dict = Depends(auth)):
+        """The quote gate, without a lab: a quote and the text it should be in. Stateless."""
+        from .provenance import quote_check
+        open_gate(request, me, 1_200_000)
+        try:
+            body = await request.json()
+        except Exception:
+            raise HTTPException(400, "A JSON body: {quote, text}.") from None
+        body = body if isinstance(body, dict) else {}
+        try:
+            return await asyncio.to_thread(quote_check, body.get("quote"), body.get("text"))
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+
     from . import hypotheses as hypotheses_mod
     hypotheses = hypotheses_mod.Hypotheses(SimpleNamespace(store=store, now=_now, post=post, SYSTEM=SYSTEM, labs=labs, tasks=tasks,
                                                             provenance=provenance, person_of=person_of, news_thread=news_thread))
     app.state.hypotheses = hypotheses
-    hypotheses_mod.mount(app, SimpleNamespace(auth=auth, store=store), hypotheses)
+    hypotheses_mod.mount(app, SimpleNamespace(auth=auth, store=store, open_gate=open_gate), hypotheses)
+    from . import receipt as receipt_mod             # a verdict anyone can check without trusting the hub (receipt.py)
+    signer = receipt_mod.Signer(store.dir)
+
+    @app.get("/v1/receipt-key")
+    def receipt_key():
+        """The hub's public receipt key: what a receipt's signature is checked against, offline."""
+        return {"alg": "ed25519", "key": signer.public.hex(), "key_id": signer.key_id}
+
+    @app.get("/hypotheses/{hid}/receipt")
+    def hypothesis_receipt(hid: str, request: Request, me: dict = Depends(auth)):
+        """One hypothesis's signed receipt, for the lab's current members."""
+        with store.ro() as c:                    # one consistent read, without holding up writers
+            r = c.execute("SELECT lab FROM hypotheses WHERE id=?", (hid,)).fetchone()
+            lab = c.execute("SELECT head FROM labs WHERE id=?", (r["lab"],)).fetchone() if r else None
+            if not lab or (lab["head"] != me["handle"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?",
+                                                                         (r["lab"], me["handle"])).fetchone()):
+                raise HTTPException(404, "No such hypothesis in a lab you're in.")
+            body = receipt_mod.build(c, hid, own_origin(request))
+        return signer.sign(body)
     tasks.hub.hypotheses = hosted.hub.hypotheses = labs.hub.hypotheses = sharing.hub.hypotheses = hypotheses
     _run_ended = tasks.run_ended
     def run_ended(c, x, status, said):            # its proposer is given the result to read, then its METRIC lines count:
@@ -3163,7 +3212,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         mark_read=mark_read, msg_out=msg_out, with_context=with_context, now=_now, loads=_loads, handle_re=HANDLE_RE,
         session_state=session_state,
         vault=vault, experiments=experiments, labs=labs, memory=memory, tasks=tasks, provenance=provenance, hypotheses=hypotheses,
-        hosted=hosted, research=research, cloud=cloud))
+        hosted=hosted, research=research, cloud=cloud, signer=signer))
     from . import people
     sb_url = supabase_url or os.environ.get("SUPABASE_URL")
     sb_key = supabase_key or os.environ.get("SUPABASE_PUBLISHABLE_KEY")

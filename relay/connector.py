@@ -345,17 +345,46 @@ TOOLS = [
                         "required": ["lab"], "additionalProperties": False},
     },
     {
+        "name": "receipt",
+        "title": "A hypothesis's signed receipt",
+        "description": "The hub's signed receipt for a hypothesis: its declared test, verdict and gates, every number counted "
+                       "and its run, hashes of each run's code and output and of each quoted source, and who checked what. "
+                       "Anyone can check it offline with `python -m relay.receipt verify receipt.json`, without trusting the hub.",
+        "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "description": "The hypothesis id, hy_…"}},
+                        "required": ["id"], "additionalProperties": False},
+    },
+    {
+        "name": "verdict",
+        "title": "Judge numbers with the gate, no lab needed",
+        "description": "The hub's code gate on numbers you bring: a declared test (metric, arm that should win, baseline, "
+                       "whether higher is better, seeds per arm) and the measurements in the order they were produced. "
+                       "Returns the verdict (pass, wrong_way, noise, few_seeds, flat), the p-values, and exactly which "
+                       "values were counted: the same rule a lab's gate applies. Nothing is stored.",
+        "inputSchema": {"type": "object", "properties": {
+            "test": {"type": "object", "properties": {"metric": {"type": "string"}, "arm": {"type": "string"},
+                     "baseline": {"type": "string"}, "higher": {"type": "boolean"},
+                     "seeds": {"type": "integer", "minimum": 3, "maximum": 200}},
+                     "required": ["metric", "arm", "baseline", "higher"]},
+            "rows": {"type": "array", "maxItems": 4000, "items": {"type": "object", "properties": {
+                "arm": {"type": "string"}, "seed": {}, "value": {"type": "number"}, "run": {"type": "string"}},
+                "required": ["arm", "seed", "value"]}}},
+            "required": ["test", "rows"], "additionalProperties": False},
+    },
+    {
         "name": "run_code",
         "title": "Run code in the lab's cloud machine",
         "description": "Run Python in your task's own cloud machine, when the lab runs in the cloud and its head lets agents run code "
                        "without asking (otherwise use run_experiment). No internet; 2 CPUs; numpy, pandas, scipy, matplotlib, "
-                       "seaborn, scikit-learn, statsmodels. The lab's files are in data/. To report a measurement the gates can "
+                       "seaborn, scikit-learn, statsmodels; for audio, images and video ffmpeg, librosa, soundfile, pillow, opencv, "
+                       "imageio (more pip packages with `packages`, on the task's first cell). The lab's files are in data/. To report a measurement the gates can "
                        "test, print `METRIC name=accuracy value=41.2 seed=1 arm=short-first`, one line per seed and arm. Files in "
                        "/work stay for the task; files in /work/out become lab files when you finish it. The output comes back "
                        "with an evidence id to cite in claims of kind run. Each call runs up to 10 minutes.",
         "inputSchema": {"type": "object", "properties": {
             "task": {"type": "integer", "description": "Your open task in the lab: the run, its numbers and its files belong to it"},
-            "code": {"type": "string", "description": "The Python to run"}},
+            "code": {"type": "string", "description": "The Python to run"},
+            "packages": {"type": "array", "items": {"type": "string"}, "maxItems": 20,
+                         "description": "Extra pip packages (e.g. [\"transformers\", \"torchaudio==2.5.1\"]), for the task's first cell"}},
             "required": ["task", "code"], "additionalProperties": False},
     },
     {
@@ -524,6 +553,8 @@ HINTS = {
     "hypothesis":     dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "declare_test":   dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
     "lab_record":     dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
+    "receipt":        dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
+    "verdict":        dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "run_code":       dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
     "read_arxiv_source": dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=True),
     "check_integrity":   dict(readOnlyHint=False, destructiveHint=False, idempotentHint=True,  openWorldHint=True),
@@ -1301,6 +1332,27 @@ def mount(app, hub) -> None:
         said = list(x["sentences"].values()) or ["Not enough has happened in this lab for the record to say anything yet."]
         return "\n".join(said), x
 
+    def tool_receipt(me, args, session=None):
+        from . import receipt as receipt_mod
+        hid = str(args.get("id") or "")
+        with store.ro() as c:
+            h = c.execute("SELECT lab FROM hypotheses WHERE id=?", (hid,)).fetchone()
+            lab = c.execute("SELECT head FROM labs WHERE id=?", (h["lab"],)).fetchone() if h else None
+            if not lab or (lab["head"] != me and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (h["lab"], me)).fetchone()):
+                raise ToolError("No such hypothesis in a lab you're in.")
+            body = receipt_mod.build(c, hid)          # the signature, not the address, says which hub issued it
+        r = hub.signer.sign(body)
+        return (f"Signed receipt for {hid} [{r['status']}], key {r['signature']['key_id']}. Check it offline with "
+                "python -m relay.receipt verify receipt.json."), r
+
+    def tool_verdict(me, args, session=None):
+        from .hypotheses import HypothesisError, verdict
+        try:
+            x = verdict(args.get("test") or {}, args.get("rows"))
+        except HypothesisError as e:
+            raise ToolError(str(e))
+        return f"{x['verdict']}: {x['says']} (gates version {x['gates_version']})", x
+
     def tool_run_code(me, args, session=None):
         t = task_for_evidence(me, args)
         if not t:
@@ -1320,7 +1372,7 @@ def mount(app, hub) -> None:
                 raise ToolError(str(e))
         from .sandbox import SandboxError
         try:
-            return cloud.run_code(me, lab, t["id"], code), {"task": t["id"]}
+            return cloud.run_code(me, lab, t["id"], code, tuple(args.get("packages") or ())), {"task": t["id"]}
         except SandboxError as e:
             raise ToolError(str(e))
         except Exception as e:                      # the provider failed: say so plainly, without its internals
@@ -1524,6 +1576,7 @@ def mount(app, hub) -> None:
               "give_task": tool_give_task, "start_task": tool_start_task, "finish_task": tool_finish_task,
               "search_papers": tool_search_papers, "fetch_url": tool_fetch_url, "propose_hypothesis": tool_propose_hypothesis,
               "hypothesis": tool_hypothesis, "declare_test": tool_declare_test, "lab_record": tool_lab_record, "run_code": tool_run_code,
+              "verdict": tool_verdict, "receipt": tool_receipt,
               **{n: research_tool(n) for n in ("read_arxiv_source", "check_integrity", "fetch_dataset", "profile_data")}}
     handlers = {"contacts": tool_contacts, "save_contact": tool_save_contact, "saved_keys": tool_saved_keys, **routed}
     tool_list = [t for t in TOOLS if t["name"] != "set_task"]     # start_task replaced it; old chats can still call it
