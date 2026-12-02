@@ -7,6 +7,19 @@ experiments. Code decides what survives: the gates. The theme is finding what no
 Code: `relay/` (FastAPI and SQLite hub, vanilla JS app in `relay/web/`). Production runs on Railway and deploys
 `master` automatically.
 
+## Who does what
+
+- **Codex reviews everything:** every change and every PR, UI included, before merge.
+- **Fable (the fable model) leads engineering:** architecture, build order, each phase's bar and kill criterion.
+- **The founder's priority is UI/UX:** mock every screen first, lead with visuals, review UI at detail level.
+- **Reuse before building, in all engineering.** Before writing any non-trivial component, look for mature
+  open-source code or a proven architecture that already does it. Choose by the stated tradeoffs: accuracy, weight
+  and ops on Railway, licence (no AGPL or GPL in the hub), maintenance, lock-in, and whether it tests offline.
+  Build our own only for the core difference (the gates, receipts) or when nothing fits, and say why in the PR.
+- **Borrow, then improve, by a number.** For anything borrowed, look for an improvement that shows up in a metric
+  (accuracy, false matches, latency, cost, coverage). If one exists, build it and report the number before and after
+  in the PR. If none does, leave the borrowed part as it is. Codex cross-checks every claimed improvement and its metric.
+
 ## How to work here
 
 - **Commits and PRs carry no Claude attribution.** No "Co-Authored-By: Claude" and no "Generated with Claude Code".

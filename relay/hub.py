@@ -3184,6 +3184,10 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     app.state.research = research
     hosted.hub.research = research
     research.hub.hypotheses = hypotheses          # a retraction it finds works the lab's verdicts out again
+    from . import papers as papers_mod                # open a paper: its citing sentences, checked (papers.py)
+    papers = papers_mod.Papers(SimpleNamespace(store=store, now=_now, labs=labs))
+    app.state.papers = papers
+    papers_mod.mount(app, SimpleNamespace(auth=auth, store=store), papers)
     from . import campaigns as campaigns_mod
     nights = campaigns_mod.Campaigns(SimpleNamespace(store=store, now=_now, post=post, SYSTEM=SYSTEM, labs=labs, tasks=tasks,
                                                      hypotheses=hypotheses, hosted=hosted, experiments=experiments, cloud=cloud,
