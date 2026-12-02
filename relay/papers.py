@@ -1,8 +1,16 @@
 """Open a paper: the paper is the workspace.
 
-A researcher gives an arXiv id. The hub reads the paper's LaTeX source itself and finds every sentence that cites
-another paper, matched to its entry in the paper's own reference list (with the DOI or arXiv id when the entry has
-one). Each such sentence is a claim. Checks run on the sources a claim cites and leave their result there:
+A researcher gives an arXiv id. The hub reads the paper itself and finds every sentence that cites another paper,
+matched to its entry in the paper's own reference list (with the DOI or arXiv id when the entry has one).
+
+Where it reads from (and the paper records which, the exact version, and the sha256 of what was read):
+1. arXiv's own HTML of that version (LaTeXML: arxiv_html.py), or ar5iv's for older papers. A mature converter we
+   don't maintain: macros, verbatim and the like are its job.
+2. The LaTeX source, only when there's no usable HTML (missing, LaTeXML errors, no bibliography, or far fewer
+   citations than the source has). The LaTeX reader below is FROZEN as that fallback: no more edge-case work on it.
+   Its known limits: macros are not expanded; \verb and unusual verbatim variants are approximated; sentence
+   splitting is heuristic; footnotes become separate claims when they follow a full stop.
+The compiled .bbl from the source is still read either way, to cross-check DOIs and arXiv ids. Each such sentence is a claim. Checks run on the sources a claim cites and leave their result there:
 
 - retraction: was a cited source retracted or corrected? (Crossref and OpenAlex, literature.integrity: code, no model)
 - source says this: does the cited source really say what the sentence cites it for? (an agent quotes the passage,
@@ -33,7 +41,8 @@ from pydantic import BaseModel, Field
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS papers(
   id TEXT PRIMARY KEY, lab TEXT NOT NULL, arxiv TEXT NOT NULL, title TEXT NOT NULL, by TEXT NOT NULL,
-  source_sha256 TEXT NOT NULL, created REAL NOT NULL, dig_until REAL NOT NULL DEFAULT 0, dig_token TEXT);
+  source_sha256 TEXT NOT NULL, created REAL NOT NULL, dig_until REAL NOT NULL DEFAULT 0, dig_token TEXT,
+  source TEXT, version TEXT, source_note TEXT);
 CREATE INDEX IF NOT EXISTS papers_by_lab ON papers(lab, created);
 CREATE TABLE IF NOT EXISTS paper_refs(
   paper TEXT NOT NULL, key TEXT NOT NULL, n INTEGER NOT NULL, text TEXT NOT NULL, title TEXT, doi TEXT, arxiv TEXT,
@@ -320,6 +329,14 @@ def refs_of(bbl: str) -> dict:
     return out
 
 
+def html_title(t: str) -> str:
+    """A page's <title> as a paper title: arXiv adds an id prefix and a site suffix."""
+    import html as _h
+    t = " ".join(_h.unescape(re.sub(r"<[^>]+>", "", t)).split())
+    t = re.sub(r"^\[[^\]]*\]\s*", "", t)
+    return re.sub(r"\s*[-|–]\s*(arXiv|ar5iv).*$", "", t, flags=re.I).strip()
+
+
 def norm_title(t: Optional[str]) -> str:
     """For comparing titles: letters and digits in any script, lower case, accents folded; Greek stays Greek; a
     hyphen joins its words ("pre-training" = "pretraining"), a space never disappears."""
@@ -370,6 +387,9 @@ class Papers:
                 c.execute("ALTER TABLE papers ADD COLUMN dig_until REAL NOT NULL DEFAULT 0")
             if "dig_token" not in cols:
                 c.execute("ALTER TABLE papers ADD COLUMN dig_token TEXT")
+            for col in ("source", "version", "source_note"):
+                if col not in cols:
+                    c.execute(f"ALTER TABLE papers ADD COLUMN {col} TEXT")
             rcols = {r["name"] for r in c.execute("PRAGMA table_info(paper_refs)")}
             for col, kind in (("year", "INTEGER"), ("found", "TEXT")):
                 if col not in rcols:
@@ -388,22 +408,20 @@ class Papers:
             lab = self._lab(c, me, lab_ref)
             if c.execute("SELECT COUNT(*) FROM papers WHERE lab=? AND created>?", (lab["id"], self.hub.now() - 86400)).fetchone()[0] >= OPENS_PER_DAY:
                 raise PaperError(f"This lab opened {OPENS_PER_DAY} papers today. Try again tomorrow.")
-        try:
-            title, tex, bbl = L.arxiv_source(arxiv, fetch=self.fetch, with_refs=True)
-        except L.FetchError as e:
-            raise PaperError(str(e)) from None
-        aid = re.sub(r"^(arXiv:|arxiv:|https?://arxiv\.org/(abs|pdf)/)", "", arxiv.strip()).removesuffix(".pdf")
-        claims = claims_of(tex)
-        refs = refs_of(bbl) or refs_of(tex[tex.find("\\begin{thebibliography}"):] if "\\begin{thebibliography}" in tex else "")
+        aid = re.sub(r"^(arXiv:|arxiv:|https?://arxiv\.org/(abs|pdf|html)/)", "", arxiv.strip()).removesuffix(".pdf").strip("/")
+        if not L.ARXIV_ID.match(aid):
+            raise PaperError("Give an arXiv id, like 2401.00001 or 2401.00001v2.")
+        read = self._read(aid)
+        title, claims, refs = read["title"], read["claims"], read["refs"]
         if not claims:
-            raise PaperError("No sentence in this paper's source cites anything the hub could find.")
+            raise PaperError("Couldn't read this paper: " + (read["note"] or "no sentence in it cites anything the hub could find") + ".")
         pid, now = "pa_" + uuid.uuid4().hex[:10], self.hub.now()
         with self.hub.store.tx() as c:
             self._lab(c, me, lab["id"])               # still in the lab now, at the moment it's written
             if c.execute("SELECT COUNT(*) FROM papers WHERE lab=? AND created>?", (lab["id"], self.hub.now() - 86400)).fetchone()[0] >= OPENS_PER_DAY:
                 raise PaperError(f"This lab opened {OPENS_PER_DAY} papers today. Try again tomorrow.")
-            c.execute("INSERT INTO papers(id,lab,arxiv,title,by,source_sha256,created) VALUES (?,?,?,?,?,?,?)",
-                      (pid, lab["id"], aid, clean(title)[:400], me, hashlib.sha256((tex + bbl).encode()).hexdigest(), now))
+            c.execute("INSERT INTO papers(id,lab,arxiv,title,by,source_sha256,created,source,version,source_note) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                      (pid, lab["id"], read["id"], clean(title)[:400], me, read["sha256"], now, read["source"], read["version"], read["note"]))
             for key, r in refs.items():
                 c.execute("INSERT INTO paper_refs(paper,key,n,text,title,doi,arxiv,year) VALUES (?,?,?,?,?,?,?,?)",
                           (pid, key, r["n"], r["text"], r["title"], r["doi"], r["arxiv"], r["year"]))
@@ -411,6 +429,86 @@ class Papers:
                 c.execute("INSERT INTO paper_claims(id,paper,n,section,text,keys) VALUES (?,?,?,?,?,?)",
                           ("pc_" + uuid.uuid4().hex[:10], pid, i + 1, cl["section"], cl["text"], json.dumps(cl["keys"])))
         return self.get(me, pid)
+
+    def _get(self, url: str, accept: str = "*/*", max_bytes: int = 12 * 2 ** 20):
+        from . import literature as L
+        if self.fetch:
+            return self.fetch(url, accept=accept, max_bytes=max_bytes)
+        return L.get(url, accept=accept, max_bytes=max_bytes)
+
+    def _version(self, aid: str) -> str:
+        """The exact version to read: the one given, else the latest arXiv lists. Unknown stays unpinned."""
+        m = re.search(r"v(\d+)$", aid)
+        if m:
+            return aid
+        try:
+            _, _, data = self._get(f"https://export.arxiv.org/api/query?id_list={aid}", accept="application/atom+xml", max_bytes=2 ** 20)
+            got = re.search(r"<id>https?://arxiv\.org/abs/(" + re.escape(aid) + r"v\d+)</id>", data.decode("utf-8", "replace"))
+            if got:
+                return got.group(1)
+        except Exception:
+            pass
+        try:                                          # the export API refuses some callers; the abs page lists every version
+            _, _, data = self._get(f"https://arxiv.org/abs/{aid}", accept="text/html", max_bytes=4 * 2 ** 20)
+            vs = [int(v) for v in re.findall(re.escape(aid) + r"v(\d+)\b", data.decode("utf-8", "replace"))]
+            return f"{aid}v{max(vs)}" if vs else aid
+        except Exception:
+            return aid
+
+    def _read(self, aid: str) -> dict:
+        """The paper's claims and references, from arXiv's HTML where it's usable, else its LaTeX source. Says which,
+        which version, the sha256 of what was read, and why it fell back."""
+        from . import arxiv_html as AH
+        from . import literature as L
+        vid = self._version(aid)
+        tex = bbl = None
+        title = vid
+        try:
+            title, tex, bbl = L.arxiv_source(vid, fetch=self.fetch, with_refs=True)
+        except Exception:
+            pass
+        latex_claims = claims_of(tex) if tex else []
+        latex_cites = sum(len(c["keys"]) for c in latex_claims)
+        bbl_refs = refs_of(bbl or "") or (refs_of(tex[tex.find("\\begin{thebibliography}"):]) if tex and "\\begin{thebibliography}" in tex else {})
+        why = None
+        for url, src in ((f"https://arxiv.org/html/{vid}", "arXiv HTML"), (f"https://ar5iv.labs.arxiv.org/html/{aid}", "ar5iv HTML")):
+            try:
+                _, ctype, data = self._get(url, accept="text/html")
+            except Exception:
+                continue
+            if "html" not in (ctype or "").lower():
+                continue
+            page = data.decode("utf-8", "replace")
+            got = AH.read(page)
+            q = got["quality"]
+            if q["errors"] > 3:
+                why = f"{src} had {q['errors']} conversion errors"
+            elif not q["refs"]:
+                why = f"{src} had no reference list"
+            elif q["unresolved"]:
+                why = f"{src} had citations that point nowhere"
+            elif latex_cites and q["cites"] < 0.6 * latex_cites:
+                why = f"{src} found {q['cites']} citations where the source has {latex_cites}"
+            elif not got["claims"]:
+                why = f"{src} had no citing sentences"
+            if why:
+                continue
+            refs = got["refs"]
+            if bbl_refs and len(bbl_refs) == len(refs):      # the same list in the same order: fill in ids the HTML lacks
+                for (k, r), b in zip(refs.items(), bbl_refs.values()):
+                    for f in ("doi", "arxiv", "year"):
+                        r[f] = r.get(f) or b.get(f)
+            ttl = re.search(r"<title>(.*?)</title>", page, flags=re.S)
+            name = html_title(ttl.group(1)) if ttl else title
+            return {"id": vid, "version": vid if re.search(r"v\d+$", vid) and src == "arXiv HTML" else None,
+                    "source": src, "title": name or title, "claims": got["claims"], "refs": refs,
+                    "sha256": hashlib.sha256(data).hexdigest(), "note": None}
+        if tex:
+            return {"id": vid, "version": vid if re.search(r"v\d+$", vid) else None, "source": "LaTeX source", "title": title,
+                    "claims": latex_claims, "refs": bbl_refs, "sha256": hashlib.sha256(((tex or "") + (bbl or "")).encode()).hexdigest(),
+                    "note": (why + "; read from the LaTeX source instead") if why else "no HTML version; read from the LaTeX source"}
+        return {"id": vid, "version": None, "source": None, "title": title, "claims": [], "refs": {}, "sha256": "",
+                "note": why or "arXiv has neither an HTML version nor LaTeX source for it"}
 
     def get(self, me: str, pid: str) -> dict:
         with self.hub.store.ro() as c:
@@ -438,6 +536,7 @@ class Papers:
             cl["state"] = self.state(cl)
         counts = {s: sum(1 for cl in claims if cl["state"] == s) for s in ("flagged", "checked", "partly", "unchecked", "unknown")}
         return {"id": p["id"], "lab": p["lab"], "arxiv": p["arxiv"], "title": p["title"], "by": p["by"], "created": p["created"],
+                "source": p["source"], "version": p["version"], "source_note": p["source_note"],
                 "source_sha256": p["source_sha256"], "digging": p["dig_until"] > self.hub.now(), "claims": claims,
                 "refs": list(refs.values()), "counts": counts,
                 "unfound": sum(1 for r in refs.values() if not r["doi"] and not r["arxiv"])}

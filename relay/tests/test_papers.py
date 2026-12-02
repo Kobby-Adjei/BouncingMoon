@@ -376,3 +376,91 @@ def test_a_lookup_that_failed_is_tried_again(lab):
     c.post(f"/papers/{p['id']}/dig", headers=H(kobby))
     ref = next(r for r in c.get(f"/papers/{p['id']}", headers=H(kobby)).json()["refs"] if r["key"] == "zanella2024")
     assert ref["found"] is None                                                        # no answer isn't "not found"
+
+
+HTML = """<!doctype html><html><head><title>[2606.17160] Zero-shot audio classification</title></head><body>
+<section class="ltx_section"><h2 class="ltx_title ltx_title_section"><span class="ltx_tag ltx_tag_section">1 </span>Introduction</h2>
+<div class="ltx_para"><p class="ltx_p">Contrastive pretraining enables zero-shot audio classification <cite class="ltx_cite">[<a href="#bib.bib1" class="ltx_ref">1</a>]</cite>.
+CLAP models reach state-of-the-art accuracy on every benchmark tested <cite class="ltx_cite">[<a href="#bib.bib1">1</a>, <a href="#bib.bib2">2</a>]</cite>.</p></div>
+<table class="ltx_equation"><tr><td><math alttext="x=1"><mi>x</mi></math></td></tr></table>
+<div class="ltx_para"><p class="ltx_p">Test-time adaptation helps by <math alttext="3" display="inline"><mn>3</mn></math> to 5 points, e.g. on images <cite class="ltx_cite">[<a href="#bib.bib3">3</a>]</cite>; we ask about audio.<span class="ltx_note ltx_role_footnote"><sup class="ltx_note_mark">1</sup><span class="ltx_note_outer">Also in <cite class="ltx_cite">[<a href="#bib.bib4">4</a>]</cite>.</span></span></p></div>
+</section>
+<section class="ltx_bibliography"><ul class="ltx_biblist">
+<li id="bib.bib1" class="ltx_bibitem"><span class="ltx_tag ltx_tag_bibitem">[1]</span><span class="ltx_bibblock">Y. Wu, K. Chen. “Large-scale contrastive language-audio pretraining,” in ICASSP, 2023.</span></li>
+<li id="bib.bib2" class="ltx_bibitem"><span class="ltx_tag ltx_tag_bibitem">[2]</span><span class="ltx_bibblock">B. Elizalde. “CLAP: learning audio concepts from natural language supervision,” <a href="https://arxiv.org/abs/2206.04769">arXiv:2206.04769</a>, 2023.</span></li>
+<li id="bib.bib3" class="ltx_bibitem"><span class="ltx_tag ltx_tag_bibitem">[3]</span><span class="ltx_bibblock">M. Zanella. “On the test-time zero-shot generalization of vision-language models,” 2024.</span></li>
+<li id="bib.bib4" class="ltx_bibitem"><span class="ltx_tag ltx_tag_bibitem">[4]</span><span class="ltx_bibblock">K. Piczak. “ESC: dataset for environmental sound classification,” ACM MM, 2015.</span></li>
+</ul></section></body></html>"""
+ATOM = '<feed><entry><id>http://arxiv.org/abs/2606.17160v2</id></entry></feed>'
+
+
+def routed(html_page=HTML, tar=True, atom=True):
+    t = tarball({"main.tex": TEX, "main.bbl": BBL})
+    def fetch(url, accept="*/*", max_bytes=None):
+        if "export.arxiv.org" in url:
+            if not atom:
+                from relay.literature import FetchError
+                raise FetchError("The site answered 403 Forbidden.")
+            return url, "application/atom+xml", ATOM.encode()
+        if "/abs/" in url:
+            return url, "text/html", b"<a href='/abs/2606.17160v1'>v1</a> <a href='/abs/2606.17160v3'>v3</a> 2606.171601v9"
+        if "/html/" in url:
+            if html_page is None:
+                from relay.literature import FetchError
+                raise FetchError("404")
+            return url, "text/html; charset=utf-8", html_page.encode()
+        if not tar:
+            from relay.literature import FetchError
+            raise FetchError("404")
+        return url, "application/gzip", t
+    return fetch
+
+
+def test_arxivs_own_html_is_read_first_pinned_and_hashed(lab):
+    import hashlib
+    c, app, kobby, x = lab
+    app.state.papers.fetch = routed()
+    p = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"}).json()
+    assert p["source"] == "arXiv HTML" and p["version"] == "2606.17160v2" and p["arxiv"] == "2606.17160v2"
+    assert p["source_sha256"] == hashlib.sha256(HTML.encode()).hexdigest()               # what was read, exactly
+    assert p["title"] == "Zero-shot audio classification"
+    texts = [cl["text"] for cl in p["claims"]]
+    assert texts[0] == "Contrastive pretraining enables zero-shot audio classification [1]."   # the cite's own words stay
+    assert "Test-time adaptation helps by 3 to 5 points, e.g. on images [3]; we ask about audio." in texts[2]   # math as its LaTeX
+    assert [cl["section"] for cl in p["claims"]][:2] == ["Introduction", "Introduction"]
+    assert any("Also in [4]" in t for t in texts)                                        # the footnote's citation is kept
+    ref1 = next(r for r in p["refs"] if r["key"] == "bib.bib1")
+    assert ref1["title"] == "Large-scale contrastive language-audio pretraining" and ref1["doi"] == "10.1109/ICASSP49357.2023.10095969"   # from the .bbl, by order
+
+
+def test_the_version_comes_from_the_abs_page_when_the_export_api_refuses(lab):
+    c, app, kobby, x = lab
+    app.state.papers.fetch = routed(atom=False)
+    p = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"}).json()
+    assert p["version"] == "2606.17160v3" and p["source"] == "arXiv HTML"
+
+
+def test_a_bad_conversion_falls_back_to_the_source_and_says_why(lab):
+    c, app, kobby, x = lab
+    app.state.papers.fetch = routed(html_page=HTML.replace('href="#bib.bib3"', 'href="#bib.bib99"'))   # a citation pointing nowhere
+    p = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"}).json()
+    assert p["source"] == "LaTeX source" and "citations that point nowhere" in p["source_note"]
+    app.state.papers.fetch = routed(html_page=None)
+    p = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"}).json()
+    assert p["source"] == "LaTeX source" and "no HTML version" in p["source_note"]
+
+
+def test_a_paper_with_neither_is_couldnt_read_never_nothing_to_check(lab):
+    c, app, kobby, x = lab
+    app.state.papers.fetch = routed(html_page=None, tar=False)
+    r = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"})
+    assert r.status_code == 400 and r.json()["detail"].startswith("Couldn't read this paper")
+
+
+@pytest.mark.skipif(not __import__("os").environ.get("RELAY_LIVE"), reason="live arXiv check: RELAY_LIVE=1")
+def test_live_arxiv_html_still_has_the_structure_we_read():
+    """Outside the merge suite: the class names are arXiv's, and can change."""
+    from relay import arxiv_html as AH, literature as L
+    _, _, data = L.get("https://arxiv.org/html/2305.17719", accept="text/html")
+    q = AH.read(data.decode("utf-8", "replace"))["quality"]
+    assert q["errors"] == 0 and q["refs"] >= 20 and q["claims"] >= 15 and q["unresolved"] == 0
