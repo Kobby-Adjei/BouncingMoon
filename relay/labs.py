@@ -246,34 +246,44 @@ class Labs:
         return x
 
     def problems(self, c, r, x) -> list:
-        """What is keeping the lab from moving, in plain words: the app shows it on the lab, agents read it in their
-        briefing. Each is {kind, who, text, fix}; fix names the one thing that solves it (key, add_agent, run_step,
-        give_task, machine, budget, open_task)."""
+        """What is keeping the lab from moving, in plain words: the app shows it on the lab with the one button that fixes
+        it, agents read it in their briefing. Each is {kind, who, text, fix}; fix names that one thing (key, add_agent,
+        run_step, give_task, machine, budget, cloud_limit, approve, start_helper, open_task). Things are named by their own
+        words, never by a number: an agent by its name, a task by what it asks, a run by its title."""
         out, hub = [], self.hub
         tk, hosted = getattr(hub, "tasks", None), getattr(hub, "hosted", None)
         agents = [m for m in x["members"] if not m["person"]]
+        rows = {a["handle"]: a for a in c.execute("SELECT * FROM agents")}
+        name = lambda h: (rows[h]["display_name"] if h in rows and "display_name" in rows[h].keys() else None) or h
+        gist = lambda text, n=8: (lambda w: " ".join(w[:n]) + ("…" if len(w) > n else ""))(" ".join((text or "").split()).split(" "))
         if hosted:                                                    # agents BouncingMoon runs that can't run
             for m in agents:
-                a = c.execute("SELECT * FROM agents WHERE handle=?", (m["handle"],)).fetchone() if m["runs"] else None
+                a = rows.get(m["handle"]) if m["runs"] else None
                 p = hosted.public(c, a) if a else None
                 if p and p["state"] == "no_key":
                     out.append({"kind": "key", "who": m["handle"], "fix": "key",
-                                "text": f"{m['handle']} can't work: {p['person']} hasn't saved a {p['company']} key."})
+                                "text": f"{name(m['handle'])} can't work: {p['person']} hasn't saved a {p['company']} key."})
                 elif p and p["state"] == "key_problem":
                     out.append({"kind": "key", "who": m["handle"], "fix": "key",
-                                "text": f"{m['handle']} can't work: {p['company']} didn't accept {p['person']}'s key."})
+                                "text": f"{name(m['handle'])} can't work: {p['company']} didn't accept {p['person']}'s key."})
         if tk:
             for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND step=? AND kind!='signoff' AND status IN ('stuck','working') "
                                "ORDER BY id", (r["id"], r["step"])):
                 if t["status"] == "stuck":
                     why = " ".join((t["result"] or "").split())
                     out.append({"kind": "stuck", "who": t["owner"], "task": t["id"], "fix": "open_task",
-                                "text": f"{t['owner']} is stuck on task {t['id']}" + (f": {why[:160]}" if why else ".")})
+                                "text": f"{name(t['owner'])} is stuck on “{gist(t['what'])}”" + (f": {why[:160]}" if why else ".")})
                 elif hub.now() - (t["touched"] or 0) > QUIET_AFTER:
                     out.append({"kind": "quiet", "who": t["owner"], "task": t["id"], "fix": "open_task",
-                                "text": f"{t['owner']} went quiet on task {t['id']}: nothing from it in {ago(hub.now() - t['touched'])}."})
+                                "text": f"{name(t['owner'])} went quiet on “{gist(t['what'])}”: nothing from it in {ago(hub.now() - t['touched'])}."})
+            for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND kind!='signoff' AND status='waiting' ORDER BY id", (r["id"],)):
+                a = rows.get(t["owner"])                              # a helper with work, on a computer that isn't listening
+                if a and a["role"] == "agent" and not (a["hosted"] if "hosted" in a.keys() else None) and a["listener_app"] \
+                        and tk.reach(c, t["owner"])[0] == "asks":
+                    out.append({"kind": "asleep", "who": t["owner"], "task": t["id"], "fix": "start_helper", "app": a["listener_app"],
+                                "text": f"{name(t['owner'])} has “{gist(t['what'])}” waiting, but its computer isn't listening."})
         if agents and not any(m["runs"] or m.get("listening") for m in agents):
-            names = [m["handle"] for m in agents]
+            names = [name(m["handle"]) for m in agents]
             out.append({"kind": "nobody_runs", "who": None, "fix": "add_agent",
                         "text": f"No one here works on their own. {words(names)} only "
                                 + ("work" if len(names) > 1 else "works") + " when someone opens "
@@ -286,6 +296,12 @@ class Labs:
                 runs = any(m["runs"] or m.get("listening") for m in agents)
                 out.append({"kind": "idle", "who": None, "fix": "run_step" if runs else "give_task",
                             "text": f"Nothing has happened in {cur['name']} for {ago(hub.now() - last)}. No one has a task in it."})
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            for e in c.execute("SELECT id, title, proposed_by, runner FROM experiments WHERE thread=? AND status='proposed' ORDER BY created",
+                               (r["thread"],)):
+                ok_by = (hub.person_of(c, e["runner"]) if e["runner"] and e["runner"] != "cloud" else None) or r["head"]
+                out.append({"kind": "approval", "who": e["proposed_by"], "run": e["id"], "fix": "approve", "by": ok_by,
+                            "text": f"“{gist(e['title'])}” waits for {ok_by}'s OK to run."})
         rt = x["runtime"]
         if rt and rt.get("cloud") and not rt.get("ready"):
             out.append({"kind": "machine", "who": None, "fix": "machine",
@@ -295,7 +311,11 @@ class Labs:
                         "text": f"{rt['handle']}, the lab's computer, isn't connected. Runs wait until it is."})
         if x.get("budget") and x["spent"] >= x["budget"]:
             out.append({"kind": "budget", "who": None, "fix": "budget",
-                        "text": f"The lab spent its ${x['budget']:.2f} limit. Agents BouncingMoon runs stop until it's raised."})
+                        "text": f"${x['spent']:.2f} of ${x['budget']:.2f} spent: the lab reached its limit. Agents BouncingMoon runs stop until it's raised."})
+        cloud = getattr(hub, "cloud", None)
+        if cloud and x.get("cloud_limit") is not None and (rt and rt.get("cloud") or x.get("cloud_seconds")) and cloud.lab_left(c, r) <= 0:
+            out.append({"kind": "cloud_limit", "who": None, "fix": "cloud_limit",
+                        "text": f"The lab used its {x['cloud_limit']} minutes of cloud time. Code waits until it's raised."})
         return out
 
     def get(self, me: str, ref) -> dict:
