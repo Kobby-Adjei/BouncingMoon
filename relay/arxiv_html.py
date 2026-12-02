@@ -289,8 +289,8 @@ _DOI_HOSTS = {"doi.org", "dx.doi.org", "www.doi.org"}
 _DOI_TEXT = re.compile(r"(?:doi\.org/|\bdoi:?\s*)?\b(10\.\d{4,9}/[^\s\"'<>]+)", re.I)
 _AX_NEW = r"\d{4}\.\d{4,5}(?![\d])"
 _AX_OLD = r"[a-z][a-z\-]+(?:\.[A-Z]{2})?/\d{7}"
-_AX_PATH = re.compile(r"^/(?:abs|pdf)/(" + _AX_NEW + "|" + _AX_OLD + r")(?:v\d+)?(?:\.pdf)?/?$")
-_AX_TEXT = re.compile(r"\barXiv(?:\s+preprint)?\s*:?\s*(?:arXiv:)?\s*(" + _AX_NEW + "|" + _AX_OLD + r")(?:v\d+)?", re.I)
+_AX_PATH = re.compile(r"^/(?:abs|pdf)/((?:" + _AX_NEW + "|" + _AX_OLD + r")(?:v\d+)?)(?:\.pdf)?/?$")   # the cited version is kept
+_AX_TEXT = re.compile(r"\barXiv(?:\s+preprint)?\s*:?\s*(?:arXiv:)?\s*((?:" + _AX_NEW + "|" + _AX_OLD + r")(?:v\d+)?)", re.I)
 _YEARISH = re.compile(r"^\(?\s*(?:19|20)\d\d[a-z]?\s*\)?$")
 
 
@@ -412,7 +412,7 @@ def read(page: str) -> dict:
             break
         blocks = [t for t in (" ".join("".join(x).split()) for x in b["blocks"]) if t]
         words = " ".join(x for x in blocks if x)
-        year = re.search(r"\b(19[5-9]\d|20[0-4]\d)\b", words)
+        year = re.search(r"\b(19[5-9]\d|20[0-4]\d)\b", _AX_TEXT.sub(" ", _DOI_TEXT.sub(" ", words)))   # never an id's digits
         title = _title_of(blocks, words)
         refs[b["key"]] = {"n": len(refs) + 1, "text": words[:600], "title": title[:400] if title else None,
                           "doi": _doi_of(b["links"], words), "arxiv": _arxiv_of(b["links"], words),

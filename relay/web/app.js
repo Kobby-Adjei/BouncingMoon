@@ -5651,43 +5651,16 @@ async function paperScreen(labId, pid) {
     return out;
   };
   const idOf = (i) => `psec-${i}`;
-  // each cited source, honestly: what it needs (a DOI check, arXiv's record, or a title lookup) and what came back.
-  // clean: every check it needs came back clean; bad: one found a retraction or withdrawal; unsure: a database
-  // didn't answer; waiting: a check it needs hasn't run; cant: there's nothing to check it with.
-  function sourceState(key) {
-    const r = refOf(key);
-    if (!r) return "cant";
-    const kinds = {};
-    for (const c of p.claims) for (const k of c.checks) if (k.ref === key) kinds[k.kind] = k.state;
-    const needs = [];
-    if (r.doi) needs.push("retraction");
-    if (r.arxiv && (!r.doi || /^Published version/.test(r.found || ""))) needs.push("withdrawal");
-    if (Object.values(kinds).includes("fails")) return "bad";
-    if (!needs.length) return !r.found && r.title ? "waiting" : "cant";
-    if (needs.some((n) => !kinds[n])) return "waiting";
-    if (needs.some((n) => kinds[n] === "unknown")) return "unsure";
-    return "clean";
-  }
-  function sources() {
-    const out = { clean: 0, bad: 0, unsure: 0, waiting: 0, cant: 0, total: 0 };
-    for (const key of new Set(p.claims.flatMap((c) => c.cites.map((x) => x.key)))) { out[sourceState(key)]++; out.total++; }
-    return out;
-  }
-  function work() {
-    const s_ = sources();
-    return { fresh: s_.waiting, retry: s_.unsure, any: p.claims.some((c) => c.checks.length) };
-  }
-  // a sentence's state as shown: the hub's, told apart where its unchecked sources can't be checked at all
-  function shown(c) {
-    if (c.state !== "partly" && c.state !== "unchecked") return c.state;
-    const open = c.cites.filter((x) => sourceState(x.key) !== "clean");
-    const stuck = open.length && open.every((x) => sourceState(x.key) === "cant");
-    return stuck ? (c.state === "partly" ? "somecant" : "cant") : c.state;
-  }
+  // what each source needs and where it stands is the hub's to say (one snapshot, the same rules the check uses)
+  const sourceState = (key) => { const r = refOf(key); return r ? r.status : "cant"; };
+  const sources = () => p.sources;
+  const work = () => ({ fresh: p.work.fresh, retry: p.work.retry, any: p.claims.some((c) => c.checks.length) });
+  const shown = (c) => c.state;
   const why = (ci) => {
     const r = refOf(ci.key);
     if (ci.missing || !r) return "Not in the paper's reference list, so it can't be checked.";
     if (!r.doi && r.arxiv) return "Not checked yet: arXiv's own record says whether it was withdrawn.";
+    if (!r.doi && r.title && r.found == null && r.status === "cant") return "Can't be checked: its title is too short to look up safely.";
     if (!r.doi && r.found) return `Can't be checked: ${r.found.charAt(0).toLowerCase() + r.found.slice(1)}`;
     if (!r.doi) return "No DOI or arXiv id yet: checking looks it up by its title, year and first author.";
     return "Retraction or correction: not checked yet.";
@@ -5796,7 +5769,7 @@ async function paperScreen(labId, pid) {
   // ---------------------------------------------------------------- drawing
   function drawTop() {
     const w = work();
-    const label = !w.any ? "Check the sources" : w.fresh ? "Continue source checks" : w.retry ? "Retry unanswered checks" : null;
+    const label = w.fresh ? (w.any ? "Continue source checks" : "Check the sources") : w.retry ? "Retry unanswered checks" : null;
     const act = p.digging
       ? h("button", { class: "btn small ghost press", type: "button", "data-k": "dig", "aria-disabled": "true", "aria-describedby": "pdig-s" },
           h("span", { class: "pdot", "aria-hidden": "true" }), "Checking sources…")
@@ -5815,9 +5788,11 @@ async function paperScreen(labId, pid) {
       h("span", { text: `${tally[s]} ${PAPER_STATE[s].short}` })));
     const plural = (k, one, many) => `${k} ${k === 1 ? one : many}`;
     // the one line that says how much of the paper could be checked, before any per-sentence detail
+    const done_ = src.clean + src.bad;
     const headline = !w.any
       ? `${plural(src.total, "cited source", "cited sources")}. None checked yet.`
-      : `Checked ${src.clean + src.bad} of ${plural(src.total, "cited source", "cited sources")}: ${src.bad ? `${src.bad} retracted or withdrawn` : "none retracted or withdrawn"}.`;
+      : done_ ? `Checked ${done_} of ${plural(src.total, "cited source", "cited sources")}: ${src.bad ? `${src.bad} retracted or withdrawn` : "none retracted or withdrawn in the checks that finished"}.`
+      : `None of the ${plural(src.total, "cited source", "cited sources")} could be confirmed yet.`;
     const detail = [
       src.unsure ? `${plural(src.unsure, "source", "sources")} couldn't be confirmed: a database didn't answer.` : null,
       src.waiting && w.any ? `${plural(src.waiting, "source isn't", "sources aren't")} checked yet.` : null,
@@ -5867,14 +5842,14 @@ async function paperScreen(labId, pid) {
       for (const k of c.checks) if (k.ref === key) by[k.kind] = k;
       return Object.values(by);
     };
-    const corrected = c.state === "checked" && c.checks.some((k) => k.state === "holds" && /not a retraction/.test(k.says || ""));
+    const notice = c.state === "checked" && c.checks.map((k) => /has an? (.+?), not a retraction/.exec(k.says || "")).find(Boolean);
     // a source with two checks (arXiv's record and its published version's DOI) shows both
     const mine = c.marks.find((m) => m.by === ME.handle);
     const others = c.marks.filter((m) => m.by !== ME.handle);
     return [
       inSheet ? h("button", { class: "link sm press pclose", type: "button", "data-k": "close", onclick: () => sheet && sheet.close() }, "Close") : null,
       h("p", { class: `pstate g-${st.cls}`, id: inSheet ? "psheet-t" : null }, h("span", { "aria-hidden": "true", text: st.glyph + " " }),
-        corrected ? "No retraction found; a source has a correction notice" : st.says),
+        notice ? `No retraction or withdrawal found; a source has a ${notice[1]}: read it` : st.says),
       h("blockquote", { class: "pquote", text: `“${c.text}”` }),
       c.section ? h("p", { class: "s", text: c.section }) : null,
       h("section", null, h("h2", { class: "label", text: c.cites.length === 1 ? "It cites" : `It cites ${c.cites.length} sources` }),
@@ -5907,10 +5882,12 @@ async function paperScreen(labId, pid) {
     if (p.digging && !poll) poll = every(view, reload, 3000);
     if (!p.digging && digging) {
       stopPoll();
-      const src = sources();
-      stopped = src.waiting
-        ? `Paused at this run's lookup limit: ${src.waiting} source${src.waiting === 1 ? " is" : "s are"} left. Continue to check ${src.waiting === 1 ? "it" : "them"}.`
-        : `Done: checked ${src.clean + src.bad} of ${src.total} cited sources${src.bad ? `, ${src.bad} retracted or withdrawn` : ", none retracted or withdrawn"}.`;
+      const src = sources(), left = p.work.fresh, again = p.work.retry;
+      stopped = p.dig_note === "budget" ? `Paused at this run's lookup limit: ${left} source${left === 1 ? " is" : "s are"} left. Continue to check ${left === 1 ? "it" : "them"}.`
+        : p.dig_note === "lost" ? "This run stopped before it finished. Continue to pick up where it left off."
+        : `Finished: checked ${src.clean + src.bad} of ${src.total} cited sources${src.bad ? `, ${src.bad} retracted or withdrawn` : ""}.`
+          + (again ? ` ${again} couldn't be confirmed (a database didn't answer): retry ${again === 1 ? "it" : "them"}.` : "")
+          + (left ? ` ${left} still to check.` : "");
       toast(stopped);
       drawTop();
     }
