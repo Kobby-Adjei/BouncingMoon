@@ -121,6 +121,7 @@ function day(t) {
   const d = new Date(t * 1000), now = new Date();
   return d.toDateString() === now.toDateString() ? hhmm(t) : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
+const stamp = (t) => { const d = new Date(t * 1000); return d.toLocaleString(undefined, { year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }); };
 const dur = (sec) => sec == null ? "" : sec < 60 ? `${Math.round(sec)}s` : sec < 3600 ? `${Math.round(sec / 60)}m` : `${(sec / 3600).toFixed(sec < 36000 ? 1 : 0)}h`;
 const money = (v) => `$${v < 10 ? v.toFixed(2) : Math.round(v)}`;
 function num(v, digits = 4) {                 // a measured number, at the precision a results table uses
@@ -527,7 +528,7 @@ let NB = null;            // { lab, me, people, ideas, cells } from GET /labs/{i
 let AGENTS = {};          // everyone on the hub, by name
 let LABS = [];            // the notebooks this person is in
 let LAB = null;           // the open notebook's id; null on a blank one
-let lastJson = "", liveTimer = null, loading = false;
+let lastJson = "", liveTimer = null, loading = null, again = false;   // loading: the notebook a read is in flight for
 const ui = { side: matchMedia("(max-width: 760px)").matches ? null : "toc", viewer: null, drafts: [], open: new Set(), said: {}, find: "", editing: null };
 const idea = (id) => NB && NB.ideas.find((x) => x.id === id);
 const short = (text, n = 60) => { const t = String(text || "").split(/\s+/).join(" ").trim(); return t.length > n ? t.slice(0, n - 1).trimEnd() + "…" : t; };
@@ -560,6 +561,7 @@ async function route() {
   if (openMenu) openMenu.close();
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   if (parts[0] === "new") return blank();
+  if (parts[0] === "labs" && parts[1]) return go(`n/${parts[1]}`, true);       // the daily email's links: that notebook
   if (parts[0] === "n" && parts[1]) {
     const id = decodeURIComponent(parts[1]);
     ui.viewer = parts[2] === "proof" && parts[3] ? { kind: "proof", id: decodeURIComponent(parts[3]) }
@@ -575,16 +577,20 @@ async function route() {
 }
 async function openNotebook(id) {
   stopLive();
-  LAB = id; NB = null; lastJson = ""; ui.drafts = []; ui.said = {}; ui.editing = null; ui.find = ""; ui.data = [];
-  // the notebook's data files, for the Files list (the hub keeps them with the lab; a hub without them shows none)
-  api("GET", `/labs/${enc(id)}/files`).then((f) => { if (LAB === id && f && Array.isArray(f.files) && f.files.length) { ui.data = f.files; draw(); } }).catch(() => {});
+  LAB = id; NB = null; lastJson = ""; again = false; ui.drafts = []; ui.said = {}; ui.editing = null; ui.find = ""; ui.data = [];
+  loadFiles(id);
   fill(app, shell(h("div", { class: "empty", role: "status", text: "Loading…" })));
   await refresh(true);
 }
+// the notebook's data files, for the Files list (the hub keeps them with the lab; a hub without them shows none)
+function loadFiles(id) {
+  return api("GET", `/labs/${enc(id)}/files`).then((f) => { if (LAB === id && f && Array.isArray(f.files)) { ui.data = f.files; if (NB) draw(); } }).catch(() => {});
+}
 async function refresh(force) {
-  if (!LAB || loading) return;
-  loading = true;
+  if (!LAB) return;
+  if (loading === LAB) { again = again === "force" || force ? "force" : true; return; }   // after this read, once more
   const id = LAB;
+  loading = id;
   try {
     const got = await api("GET", `/labs/${enc(id)}/notebook`);
     if (id !== LAB) return;
@@ -600,8 +606,12 @@ async function refresh(force) {
       return;
     }
   } finally {
-    loading = false;
-    if (id === LAB) { stopLive(); liveTimer = setTimeout(() => refresh(), document.hidden ? 60000 : busy() ? 4000 : 20000); }
+    if (loading === id) loading = null;
+    if (id === LAB) {
+      stopLive();
+      if (again) { const f = again === "force"; again = false; refresh(f); }
+      else liveTimer = setTimeout(() => refresh(), document.hidden ? 60000 : busy() ? 4000 : 20000);
+    }
   }
 }
 // is anything in the notebook moving right now (so it's worth looking again soon)?
@@ -725,6 +735,7 @@ function tocPanel() {
     else if (c.kind === "novelty") rows.push(anchor(c.id, "l2", "Has anyone shown this?"));
     else if (c.kind === "night") rows.push(anchor(c.id, "l1", c.status === "running" ? "Overnight, running" : `Overnight report, ${day(c.started)}`));
     else if (c.kind === "signoff") rows.push(anchor(c.id, "l1", `${c.step_name}: your OK`));
+    else if (c.kind === "discussion") rows.push(anchor(c.id, "l1", "Earlier discussion"));
   }
   return h("div", null, h("h2", { text: "Table of contents" }), h("div", { class: "toc" }, ...rows));
 }
@@ -734,18 +745,61 @@ function filesPanel() {
   const dir = (name, items) => { if (items.length) kids.push(h("span", { class: "dir", text: `▾ ${name}/` }), ...items); };
   const to = (id, label) => h("a", { href: "#c-" + id, onclick: (e) => { e.preventDefault(); jump(id); } }, label);
   dir("papers", cells.filter((c) => c.kind === "paper").map((c) => to(c.id, `${c.arxiv}`)));
-  dir("data", (ui.data || []).map((f) => h("span", { class: "f", title: `From ${f.from}`, text: f.name })));
+  dir("data", (ui.data || []).map((f) => h("button", { class: "f", type: "button", title: `Download · from ${f.from}${f.versions > 1 ? ` · version ${f.version}` : ""}`,
+    "data-k": "file-" + f.id, onclick: (e) => downloadFile(f, e.currentTarget) }, f.name)));
   dir("runs", cells.filter((c) => c.kind === "run" || c.kind === "experiment" && c.log).map((c) => to(c.id, `${c.kind === "run" ? c.run : c.id.replace(/^ex_/, "")}_${c.by}.log`)));
   dir("proof", (NB ? NB.ideas : []).filter((x) => x.status !== "untested" || x.test).map((x) => h("a", { href: `#n/${enc(LAB)}/proof/${enc(x.id)}`,
     "aria-current": ui.viewer && ui.viewer.kind === "proof" && ui.viewer.id === x.id ? "true" : null, title: "Its signed proof file", text: `${x.label}.json` })));
   if (!kids.length) kids.push(h("span", { class: "f", style: "padding-left:0", text: "Nothing yet" }));
-  return h("div", null, h("h2", { text: "Files" }), h("div", { class: "files" }, ...kids));
+  const up = NB && NB.me.member ? h("button", { class: "link up", type: "button", "data-k": "upload", onclick: (e) => uploadFile(e.currentTarget) }, "Upload a file") : null;
+  return h("div", null, h("h2", { text: "Files" }), up, h("div", { class: "files" }, ...kids));
+}
+// a notebook file's bytes, with your key (the hub never puts a file in a link that works without it)
+async function downloadFile(f, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch(`/files/${enc(f.id)}/original`, { headers: { Authorization: "Bearer " + KEY }, cache: "no-store" });
+    if (!r.ok) { let d = null; try { d = await r.json(); } catch {} throw new Error(d && typeof d.detail === "string" ? d.detail : "Couldn't download it."); }
+    const url = URL.createObjectURL(await r.blob());
+    const a = h("a", { href: url, download: f.name || "file" });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (x) { toast(x.message || "Couldn't download it."); }
+  finally { if (btn) btn.disabled = false; }
+}
+// a file from this computer into the notebook: its bytes to the hub's store, then the notebook's file list
+function uploadFile(btn) {
+  const pick = h("input", { type: "file", style: "display:none" });
+  pick.addEventListener("change", async () => {
+    const file = pick.files && pick.files[0]; pick.remove();
+    if (!file) return;
+    const id = LAB, label = btn.textContent;
+    btn.disabled = true; btn.textContent = "Uploading…";
+    try {
+      const art = await new Promise((ok, no) => {
+        const x = new XMLHttpRequest();
+        x.open("POST", `/artifacts?name=${enc(file.name || "file")}&mime=${enc(file.type || "application/octet-stream")}`);
+        x.setRequestHeader("Authorization", "Bearer " + KEY);
+        x.upload.onprogress = (e) => { if (e.lengthComputable) btn.textContent = `Uploading… ${Math.round(100 * e.loaded / e.total)}%`; };
+        x.onload = () => { let d = null; try { d = JSON.parse(x.responseText); } catch {}
+          if (x.status < 300 && d && d.id) ok(d.id); else no(new Error(x.status === 413 ? "Too big to upload" : x.status === 507 ? "The hub is full" : d && typeof d.detail === "string" ? d.detail : "Couldn't upload it")); };
+        x.onerror = () => no(new Error(navigator.onLine === false ? "You're offline" : "Couldn't upload it"));
+        x.send(file);
+      });
+      await api("POST", `/labs/${enc(id)}/files`, { artifact: art, name: file.name || "file" });
+      await loadFiles(id);
+      toast(`Added ${file.name}`);
+    } catch (x) { toast(x.message || "Couldn't upload it"); }
+    finally { btn.disabled = false; btn.textContent = label; }
+  });
+  document.body.append(pick);
+  pick.click();
 }
 function findPanel() {
   const box = h("input", { class: "field", id: "find", type: "search", placeholder: "Find in this notebook", "aria-label": "Find in this notebook", value: ui.find });
   const out = h("div", { class: "toc" });
-  const text = (c) => { const x = c.idea && idea(c.idea); return [c.what, c.result, c.code, c.stdout, c.log, c.title, c.arxiv, x && c.kind !== "run" ? x.text : "", ...(c.claims || []).map((k) => `${k.text} ${k.quote || ""}`), ...(c.weak || []).map((k) => k.text)].filter(Boolean).join("\n"); };
-  const NAME = { task: "Ask", check: "Second opinion", run: "Code", experiment: "Code", idea: "Idea", verdict: "Verdict", novelty: "Prior work", paper: "Paper", night: "Overnight", signoff: "Plan" };
+  const text = (c) => { const x = c.idea && idea(c.idea); return [c.what, c.result, c.code, c.stdout, c.log, c.title, c.arxiv, x && c.kind !== "run" ? x.text : "", ...(c.claims || []).map((k) => `${k.text} ${k.quote || ""}`), ...(c.weak || []).map((k) => k.text), ...(c.messages || []).map((k) => `${k.from}: ${k.text}`)].filter(Boolean).join("\n"); };
+  const NAME = { task: "Ask", check: "Second opinion", run: "Code", experiment: "Code", idea: "Idea", verdict: "Verdict", novelty: "Prior work", paper: "Paper", night: "Overnight", signoff: "Plan", discussion: "Discussion" };
   function show() {
     const q = ui.find.trim().toLowerCase();
     if (q.length < 2) return fill(out, h("span", { class: "hint", text: "Type two letters or more." }));
@@ -767,7 +821,7 @@ function draw() {
   const act = document.activeElement, k = act && act.dataset && act.dataset.k;
   const keepFind = act && act.id === "find" ? [act.selectionStart, act.selectionEnd] : null;
   let n = 0;
-  const cells = NB.cells.map((c) => (RENDER[c.kind] || (() => null))(c, c.kind === "signoff" ? null : ++n)).filter(Boolean);
+  const cells = NB.cells.map((c) => (RENDER[c.kind] || (() => null))(c, c.kind === "signoff" || c.kind === "discussion" ? null : ++n)).filter(Boolean);
   const kids = [titleCell(), ...cells];
   if (!NB.cells.length && !ui.drafts.length) kids.push(emptyCell());
   kids.push(...ui.drafts.map((d) => d.node));
@@ -939,7 +993,8 @@ function taskCell(c, n) {
   const quotes = c.claims.filter((k) => k.kind === "source" && k.quote).map((k) => h("blockquote", null,
     ["verified", "abstract"].includes(k.status) ? h("mark", { text: k.quote }) : h("span", { text: k.quote }),
     h("span", { class: "src" }, sourceLink(k.source), ["verified", "abstract"].includes(k.status) ? null : h("span", { class: "no", text: " · words not found in it" }))));
-  const waits = c.status === "waiting" ? (c.reach === "asks" ? `${c.by} picks this up when you open its app and ask it to check BouncingMoon.` : hosted ? "Waiting to start." : `Waiting for ${c.by}.`) : null;
+  const yours = open && isPerson() && c.by === ME.handle;
+  const waits = yours ? null : c.status === "waiting" ? (c.reach === "asks" ? `${c.by} picks this up when you open its app and ask it to check BouncingMoon.` : hosted ? "Waiting to start." : `Waiting for ${c.by}.`) : null;
   const checks = c.status === "done" ? taskChecks(c) : [];
   const second = c.status === "done" && isPerson() && NB.me.member && !c.purpose && agentsIn().some((a) => a.handle !== c.by)
     ? h("button", { class: "link", type: "button", "data-k": "second-" + c.id, onclick: () => secondOpinion(c) }, c.checks.length ? "Another second opinion" : "Get a second opinion") : null;
@@ -950,7 +1005,30 @@ function taskCell(c, n) {
     waits ? h("div", { class: "live", text: waits }) : null,
     c.status === "stuck" ? h("div", { class: "outp" }, h("p", null, h("b", { class: "no", text: "Stuck. " }), c.result || "")) : proseOut(c.result, c.id),
     quotes.length ? h("div", { class: "outp" }, ...quotes) : null,
-    checks.length || second ? h("div", { class: "checks" }, ...checks, second) : null, saidLine(c.id + "-"));
+    checks.length || second ? h("div", { class: "checks" }, ...checks, second) : null,
+    yours ? submitLine(c, x) : null, saidLine(c.id + "-"));
+}
+// a task given to you: say what you found, here (the same finish an agent's tools use)
+function submitLine(c, x) {
+  return h("div", { class: "checks" }, h("span", { text: c.kind === "check" ? "Yours to check" : "Yours to do" }),
+    h("button", { class: "link", type: "button", "data-k": "submit-" + c.id, onclick: () => submitResult(c, x) }, c.kind === "check" ? "Give your verdict" : "Submit your result"));
+}
+async function submitResult(c, x) {
+  const result = area({ rows: "6", maxlength: "20000", placeholder: c.kind === "check" ? "What you checked and what you found" : "What you found, with your sources" });
+  const check = c.kind === "check";
+  const pick = check ? select([["holds", "It holds"], ["partly", "It partly holds"], ["fails", "It doesn't hold"]], "holds")
+    : x ? select([["supports", `Supports ${x.label}`], ["refutes", `Refutes ${x.label}`], ["inconclusive", "Inconclusive"]], "supports") : null;
+  const stuck = h("input", { type: "checkbox", id: `f${++uid}` });
+  const ok = await sheet({ title: check ? "Your verdict" : "Your result", yes: "Submit", busy: "Submitting…", wide: true,
+    body: [h("blockquote", { text: short(c.what, 300) }), field(check ? "What you found" : "Your result", result),
+      pick ? field(check ? "Verdict" : "What it shows", pick) : null,
+      h("label", { class: "check hint", for: stuck.id }, stuck, "I'm stuck: the result says why")],
+    run: () => {
+      if (!result.value.trim()) throw new Error(stuck.checked ? "Say why you're stuck." : "Write what you found.");
+      return api("POST", `/tasks/${c.task}/finish`, { result: result.value.trim(), stuck: stuck.checked,
+        ...(pick && !stuck.checked ? (check ? { verdict: pick.value } : { finding: pick.value }) : {}) });
+    } });
+  if (ok) { toast(stuck.checked ? "Marked stuck" : "Submitted"); refresh(true); }
 }
 
 // ---- a second opinion: another agent opened the work itself and says whether it holds
@@ -963,8 +1041,9 @@ function checkCell(c, n) {
   return cell(c.id, { cls: "gap", n, mark },
     cmdBox(c.by, kw(`check ${x ? x.label : `[task ${c.of}]`}`), c.of_by ? h("span", { class: "c", text: `   # ${c.of_by}'s work` + (mine && theirs ? mine !== theirs ? `, checked from ${COMPANY[mine]}` : ", same company" : "") }) : null),
     c.status === "working" ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: c.doing || "Checking…" })) : null,
-    c.status === "waiting" ? h("div", { class: "live", text: c.reach === "asks" ? `${c.by} picks this up when you open its app.` : `Waiting for ${c.by}.` }) : null,
-    c.status === "done" || c.status === "stuck" ? h("div", { class: "outp" }, h("p", null, v ? h("b", { class: v[1], text: `${c.by}: ${v[0]}. ` }) : h("b", { class: "no", text: "Stuck. " })), ...prose(c.result)) : null);
+    c.status === "waiting" && c.by !== ME.handle ? h("div", { class: "live", text: c.reach === "asks" ? `${c.by} picks this up when you open its app.` : `Waiting for ${c.by}.` }) : null,
+    c.status === "done" || c.status === "stuck" ? h("div", { class: "outp" }, h("p", null, v ? h("b", { class: v[1], text: `${c.by}: ${v[0]}. ` }) : h("b", { class: "no", text: "Stuck. " })), ...prose(c.result)) : null,
+    (c.status === "waiting" || c.status === "working") && isPerson() && c.by === ME.handle ? submitLine(c, x) : null);
 }
 
 // ---- an idea: the claim and its test, in the words it was locked with
@@ -983,9 +1062,10 @@ function ideaCell(c, n) {
     x.declared_at ? `${x.label} locked ${hhmmss(x.declared_at)}${new Date(x.declared_at * 1000).toDateString() === new Date().toDateString() ? "" : ", " + day(x.declared_at)}, before any run` : `${x.label} locked before any run`) : null;
   const noTest = !t ? h("div", { class: "checks" }, h("span", null, "No test locked: only sources can settle it."),
     (isHead() || x.by === ME.handle) && !tested ? h("button", { class: "link", type: "button", "data-k": "lock-" + x.id, onclick: () => lockTest(x) }, "Lock a test") : null) : null;
-  const acts = can && ags.length ? h("div", { class: "checks" },
-    h("button", { class: "link", type: "button", "data-k": "test-" + x.id, onclick: () => testIdea(x) }, tested ? "Test it again" : "Test it"),
-    x.novelty.state === "waiting" ? h("button", { class: "link", type: "button", "data-k": "prior-" + x.id, onclick: () => askPrior(x) }, "Has anyone shown this?") : null) : null;
+  const acts = can && (ags.length || t) ? h("div", { class: "checks" },
+    ags.length ? h("button", { class: "link", type: "button", "data-k": "test-" + x.id, onclick: () => testIdea(x) }, tested ? "Test it again" : "Test it") : null,
+    t ? h("button", { class: "link", type: "button", "data-k": "code-" + x.id, onclick: () => addDraft("code", { idea: x.id }) }, "Run your own code for it") : null,
+    ags.length && x.novelty.state === "waiting" ? h("button", { class: "link", type: "button", "data-k": "prior-" + x.id, onclick: () => askPrior(x) }, "Has anyone shown this?") : null) : null;
   return cell(c.id, { cls: "gap", run, n, mark: h("span", { class: "mk " + standing(x)[1], text: x.label }) },
     cmdBox(x.by, kw("idea"), ` ${x.label}`, x.bar ? " --key" : "", "\n", x.text, x.why ? ["\n", h("span", { class: "c", text: `# ${x.why}` })] : null, spec),
     lockLine, noTest, acts);
@@ -1007,7 +1087,9 @@ function experimentCell(c, n) {
   const run = waiting && mine ? runBtn("Approve and run", press(() => api("POST", `/experiments/${enc(c.id)}/approve`, {})), "go", "run-" + c.id)
     : going && isPerson() && !c.stop_requested ? runBtn("Stop it", press(() => api("POST", `/experiments/${enc(c.id)}/stop`)), "stop", "run-" + c.id) : null;
   const mark = c.status === "done" ? tick(c.seconds) : going ? star() : waiting ? null : cross(c.status.replace("_", " "));
-  const head = c.title === "Code cell" && !c.why ? null : h("span", { class: "c", text: `# ${c.title}${c.why ? ": " + short(c.why, 200) : ""}\n` });
+  const x = c.idea && idea(c.idea);
+  const head = [x ? h("span", null, kw(`test ${x.label}`), "\n") : null,
+    c.title === "Code cell" && !c.why ? null : h("span", { class: "c", text: `# ${c.title}${c.why ? ": " + short(c.why, 200) : ""}\n` })];
   const facts = waiting ? h("div", { class: "checks" },
     h("span", { text: mine ? "Waits for your OK" : `Waits for ${c.runner && AGENTS[c.runner] ? AGENTS[c.runner].person : lab.head}'s OK` }),
     h("span", { text: `up to ${c.minutes} min` }), h("span", { class: c.network ? "warn" : "", text: c.network ? "needs the internet" : "no internet" }), c.gpu ? h("span", { text: "needs a GPU" }) : null,
@@ -1017,7 +1099,17 @@ function experimentCell(c, n) {
     going && !c.log.trim() ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: c.status === "approved" ? "Waiting for the machine…" : "Running…" })) : null,
     ...output(c.log, c.id), c.error && !going ? h("pre", { class: "out wrap errtext", text: c.error }) : null);
 }
-const RENDER = { task: taskCell, check: checkCell, idea: ideaCell, run: runCell, experiment: experimentCell };
+// ---- what its people said before the notebook (the old messages): read-only, folded until opened
+function discussionCell(c) {
+  const open = ui.open.has("disc-" + c.id), ms = c.messages, first = ms[0], last = ms[ms.length - 1];
+  const span = day(first.time) === day(last.time) ? day(first.time) : `${day(first.time)} to ${day(last.time)}`;
+  return cell(c.id, { cls: "gap" },
+    h("div", { class: "checks" }, h("span", { class: "dim", text: `Earlier discussion · ${ms.length} message${ms.length === 1 ? "" : "s"} · ${span} · read-only` }),
+      moreBtn("disc-" + c.id, open ? "Hide it" : "Show it")),
+    open ? h("div", { class: "outp talk" }, ...ms.map((k) => h("div", { class: "said" },
+      h("p", { class: "who-at", text: `${k.from} · ${stamp(k.time)}` }), ...prose(k.text)))) : null);
+}
+const RENDER = { task: taskCell, check: checkCell, idea: ideaCell, run: runCell, experiment: experimentCell, discussion: discussionCell };
 
 // ------------------------------------------------------------------ plots: drawn from the numbers the hub counted
 function ticks(lo, hi, want = 6) {
@@ -1373,18 +1465,21 @@ function draftCell(d, label, run, ...kids) {
 }
 const plain = (props) => { const t = h("textarea", { class: "plain", rows: "2", spellcheck: "false", ...props }); grow(t); return t; };
 const DRAFT = {
-  code(d) {
+  code(d, preset) {
     const code = plain({ rows: "4", "aria-label": "Code", placeholder: "print(\"METRIC name=acc value=0.91 seed=0 arm=new\")" });
     const title = input({ class: "field", placeholder: "What it does", maxlength: "120", "aria-label": "What it does" });
     const mins = select([2, 5, 10, 30, 60].map((x) => [String(x), `up to ${x} min`]), "10", { "aria-label": "Time limit" });
+    // a run can test one of the notebook's ideas that has a locked test: its METRIC lines then count toward it
+    const testable = (NB ? NB.ideas : []).filter((x) => x.test);
+    const tests = testable.length ? select([["", "tests no idea"], ...testable.map((x) => [x.id, `tests ${x.label} · ${short(x.text, 40)}`])], preset.idea || "", { "aria-label": "The idea this run tests" }) : null;
     return draftCell(d, "Run this code", async () => {
       if (!code.value.trim()) throw new Error("Write some code first.");
       if (!NB.lab.runtime) { runtimeSheet(); throw new Error("Connect a machine first: code runs there, not here."); }
-      const x = await api("POST", "/experiments", { thread: NB.lab.thread, title: title.value.trim() || "Code cell", code: code.value, minutes: Number(mins.value) });
+      const x = await api("POST", "/experiments", { thread: NB.lab.thread, title: title.value.trim() || "Code cell", code: code.value, minutes: Number(mins.value), ...(tests && tests.value ? { hypothesis: tests.value } : {}) });
       if (x.status === "proposed" && isHead()) { try { await api("POST", `/experiments/${enc(x.id)}/approve`, {}); } catch (e) { toast(e.message); } }
       else if (x.status === "proposed") return `It waits for ${NB.lab.head}'s OK`;
-    }, code, h("div", { class: "row" }, h("div", { class: "grow" }, title), h("div", null, mins)),
-      h("p", { class: "hint", text: "Python, on the notebook's machine with no internet. Lines like METRIC name=… value=… seed=… arm=… are recorded by the hub. Only runs done to test an idea count toward its verdict: use Test it on the idea." }));
+    }, code, h("div", { class: "row" }, h("div", { class: "grow" }, title), tests ? h("div", null, tests) : null, h("div", null, mins)),
+      h("p", { class: "hint", text: "Python, on the notebook's machine with no internet. Lines like METRIC name=… value=… seed=… arm=… are recorded by the hub. They count toward an idea's verdict only when the run tests it: pick the idea here, or use Test it on the idea. The first value for each arm and seed stands." }));
   },
   ask(d, preset) {
     const ags = agentsIn();

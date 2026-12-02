@@ -168,9 +168,11 @@ def test_only_what_the_hub_can_do_has_a_button():
     for call in ('api("POST", "/experiments", { thread: NB.lab.thread', "`/experiments/${enc(c.id)}/approve`", "`/labs/${enc(LAB)}/tasks`", "`/labs/${enc(LAB)}/hypotheses`",
                  "`/hypotheses/${enc(x.id)}/test`", "`/hypotheses/${enc(x.id)}/prior-work/ask`", "`/hypotheses/${enc(x.id)}/decide`", "`/labs/${enc(LAB)}/papers`",
                  "`/papers/${enc(c.id)}/dig`", "`/labs/${enc(LAB)}/nights`", "`/nights/${enc(c.id)}/stop`", "`/code-runs/${c.run}/rerun`", "`/hypotheses/${enc(v.id)}/receipt`",
-                 "`/labs/${enc(LAB)}/step`", "`/labs/${enc(LAB)}/run-step`", "`/labs/${enc(LAB)}/share`", "`/tasks/${c.task}/stop`"):
+                 "`/labs/${enc(LAB)}/step`", "`/labs/${enc(LAB)}/run-step`", "`/labs/${enc(LAB)}/share`", "`/tasks/${c.task}/stop`",
+                 "`/tasks/${c.task}/finish`", "`/files/${enc(f.id)}/original`", "`/artifacts?name=", "`/labs/${enc(id)}/files`"):
         assert call in js, call
-    gone = re.findall(r'["`]/(threads|messages|contacts|push|media|approvals|inbox|shortcuts|keys|search|jobs|artifacts|me/prefs)\b', js)
+    # a lab file's bytes go up as an artifact and into the lab (POST /labs/{id}/files): the only use of /artifacts
+    gone = re.findall(r'["`]/(threads|messages|contacts|push|media|approvals|inbox|shortcuts|keys|search|jobs|me/prefs)\b', js)
     assert gone == [], gone
     for word in ("wake", "Notification", "PushManager", "conversation", "X-Relay-Keep"):
         assert word not in js, word
