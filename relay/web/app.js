@@ -1198,19 +1198,23 @@ function cellActions(c) {
   } else if (c.kind === "run" || c.kind === "experiment") {
     const going = c.kind === "experiment" && ["approved", "running"].includes(c.status);
     if (going) add("stop", "Stop", ICON.stop, press(() => api("POST", `/experiments/${enc(c.id)}/stop`)));
-    else if (mine || head) add("edit", c.kind === "experiment" && c.status === "proposed" ? "Edit" : "Edit as a new version", ICON.pen,
-      () => addDraft("code", { code: c.code, title: c.title && c.title !== "Code cell" ? c.title : "", replaces: c.ref, of: c.kind === "run" ? `code run ${c.run}` : `“${c.title}”`, idea: x && x.test ? x.id : "" }));
+    else if (mine || head) add("edit", c.kind === "experiment" && c.status === "proposed" ? "Edit" : "Edit as a new version", ICON.pen, async () => {
+      const lab = LAB, code = await wholeCode(lab, c).catch((e) => { toast(e.message); return null; });
+      if (code == null || LAB !== lab) return;
+      addDraft("code", { code, title: c.title && c.title !== "Code cell" ? c.title : "", replaces: c.ref, of: c.kind === "run" ? `code run ${c.run}` : `“${c.title}”`, idea: x && x.test ? x.id : "" });
+    });
     if (c.kind === "experiment" && c.status === "proposed" && (mine || head)) add("cancel", "Cancel", ICON.back, press(() => api("POST", `/experiments/${enc(c.id)}/stop`)), { ask: "Cancel this run before it starts?", yes: "Cancel the run" });
     if (c.kind === "experiment" && !going && c.status !== "proposed" && c.status !== "declined") add("again", "Run again, exactly as it was", ICON.again, press(async () => { await api("POST", `/experiments/${enc(c.id)}/again`); return "Running it again"; }));
     if (c.kind === "run" && head && c.can_rerun && !(c.rerun && c.rerun.status === "running")) add("again", "Run again, exactly as it was", ICON.again, press(async () => { await api("POST", `/code-runs/${c.run}/rerun`); return "Running it again"; }));
     acts.push(...copyActs(c));
   } else if (c.kind === "idea" && x) {
-    const may = x.by === ME.handle || head;
-    if (may && !x.test && x.status === "untested" && !x.tasks.some((t) => t.status !== "waiting")) add("edit", "Edit", ICON.pen, () => editIdea(x));
-    if (may && !x.test && x.status !== "withdrawn") add("withdraw", "Withdraw", ICON.back, press(async () => { await api("POST", `/hypotheses/${enc(x.id)}/withdraw`); return `${x.label} withdrawn. It stays in the record.`; }),
+    const may = x.by === ME.handle || head, open = !x.test && !x.decided_by && ["untested", "testing"].includes(x.status);
+    const searched = NB.cells.some((k) => k.kind === "novelty" && k.idea === x.id);       // a prior-work answer, or a question out
+    if (may && open && x.status === "untested" && !x.tasks.length && !searched) add("edit", "Edit", ICON.pen, () => editIdea(x));
+    if (may && open) add("withdraw", "Withdraw", ICON.back, press(async () => { await api("POST", `/hypotheses/${enc(x.id)}/withdraw`); return `${x.label} withdrawn. It stays in the record.`; }),
       { ask: `Withdraw ${x.label}? It leaves play and stays in the record.`, yes: "Withdraw" });
   } else if ((c.kind === "task" || c.kind === "check") && c.status === "waiting" && (c.giver === ME.handle || head)) {
-    if (c.kind === "task" && !c.purpose) add("edit", "Edit what it asks", ICON.pen, () => editTask(c));
+    if (c.kind === "task" && !c.purpose && !c.started && !c.finished && !c.result) add("edit", "Edit what it asks", ICON.pen, () => editTask(c));
     add("cancel", "Cancel", ICON.back, press(async () => { await api("POST", `/tasks/${c.task}/drop`); return "Cancelled"; }), { ask: "Cancel this task? It stays in the activity.", yes: "Cancel the task" });
   } else if (c.kind === "task" && c.result) add("copy-out", "Copy the result", ICON.copy, () => copyText(c.result, "the result"));
   if (c.kind === "verdict" || c.kind === "night") {
@@ -1251,7 +1255,7 @@ function decorate(c, el) {
   const acts = cellActions(c), body = el.querySelector(":scope > .cbody");
   if (body) {
     const tools = ctools(c, acts);
-    if (tools) body.prepend(tools);
+    if (tools) { body.prepend(tools); if (body.querySelector(":scope > .box.by > .who")) tools.classList.add("byside"); }   // left of the author, never over it
     const ask = confirmLine(c, acts);
     if (ask) body.append(ask);
     if (c.hidden) {
@@ -1262,11 +1266,28 @@ function decorate(c, el) {
       const k = "ver-" + c.id, open = ui.open.has(k);
       body.append(h("button", { class: "link more", type: "button", "data-k": k, "aria-expanded": String(open), onclick: () => { open ? ui.open.delete(k) : ui.open.add(k); draw(); } },
         open ? "Hide the earlier versions" : `version ${c.version} · see earlier`));
-      if (open) body.append(h("div", { class: "versions" }, ...c.versions.map((v, i) => h("div", { class: "version" },
-        h("p", { class: "hint", text: `version ${i + 1} · ${stamp(v.time)} · stays in the record` }), RENDER[v.kind](v, null)))));
+      if (open) body.append(h("div", { class: "versions" }, ...c.versions.map((v, i) => h("div", { class: "version" + (v.hidden ? " hiddencell" : "") },
+        h("p", { class: "hint" }, `version ${v.version || i + 1} · ${stamp(v.time)} · ` + (v.hidden ? `hidden by ${who(v.hidden.by).you ? "you" : v.hidden.by} · ` : "") + "stays in the record",
+          ...versionActs(v)), RENDER[v.kind](v, null)))));
     }
   }
   return el;
+}
+// an earlier version is hidden or shown again on its own (hiding a version hides that version only)
+function versionActs(v) {
+  if (!isPerson() || !NB.me.member) return [];
+  const head = isHead();
+  const act = (k, label, run) => [" · ", h("button", { class: "link", type: "button", "data-k": `${k}-${v.id}`, onclick: press(run) }, label)];
+  if (v.hidden) return head || v.mine || v.hidden.by === ME.handle ? act("unhide", "Unhide", () => api("DELETE", `/labs/${enc(LAB)}/hidden/${enc(v.id)}`)) : [];
+  return head || v.mine ? act("hide", "Hide", async () => { await api("POST", `/labs/${enc(LAB)}/hidden`, { cell: v.id }); return "Hidden. Nothing in the record changed."; }) : [];
+}
+// a code cell's whole code: the notebook sends long code cut short, so ask for all of it when it was
+async function wholeCode(lab, c) {
+  if (!c.code_clipped) return c.code;
+  const nb = await api("GET", `/labs/${enc(lab)}/notebook?full=1&hidden=1`);
+  const x = nb.cells.flatMap((k) => [k, ...(k.versions || [])]).find((k) => k.id === c.id);
+  if (!x) throw new Error("That cell isn't in the notebook any more.");
+  return x.code;
 }
 // the line above the cells when some are hidden: how many, and Show
 function hiddenNote() {
@@ -1651,15 +1672,22 @@ function keepDrafts() {
   try { if (list.length) localStorage.setItem(draftKey(LAB), JSON.stringify(list)); else localStorage.removeItem(draftKey(LAB)); } catch {}
   savedWord();
 }
+// a draft that ran after its notebook was left: take it out of that notebook's kept drafts, so it doesn't come back
+function forgetDraft(d) {
+  const want = JSON.stringify({ kind: d.kind, ...d.data }), list = keptDrafts(d.lab), at = list.findIndex((x) => JSON.stringify(x) === want);
+  if (at < 0) return;
+  list.splice(at, 1);
+  try { if (list.length) localStorage.setItem(draftKey(d.lab), JSON.stringify(list)); else localStorage.removeItem(draftKey(d.lab)); } catch {}
+}
 function keptDrafts(id) { try { const v = JSON.parse(localStorage.getItem(draftKey(id)) || "[]"); return Array.isArray(v) ? v : []; } catch { return []; } }
 function restoreDrafts() {
-  for (const x of keptDrafts(LAB)) if (KEPT.has(x.kind)) { const d = { kind: x.kind, uid: ++draftUid }; d.node = DRAFT[x.kind](d, x); ui.drafts.push(d); }
+  for (const x of keptDrafts(LAB)) if (KEPT.has(x.kind)) { const d = { kind: x.kind, uid: ++draftUid, lab: LAB }; d.node = DRAFT[x.kind](d, x); ui.drafts.push(d); }
 }
 function addDraft(kind, preset) {
   let d = KEPT.has(kind) ? (preset && preset.replaces ? ui.drafts.find((x) => x.data && x.data.replaces === preset.replaces) : null) : ui.drafts.find((x) => x.kind === kind);
   if (!d || (preset && !KEPT.has(kind))) {
     if (d) ui.drafts = ui.drafts.filter((x) => x !== d);
-    d = { kind, uid: ++draftUid }; d.node = DRAFT[kind](d, preset || {}); ui.drafts.push(d);
+    d = { kind, uid: ++draftUid, lab: LAB }; d.node = DRAFT[kind](d, preset || {}); ui.drafts.push(d);
     if (KEPT.has(kind)) keepDrafts();
   }
   draw();
@@ -1708,7 +1736,11 @@ function draftCell(d, label, run, ...kids) {
     if (btn.disabled) return false;
     btn.disabled = true; err.textContent = ""; mark.textContent = "[*]"; mark.className = "spin";
     try {
-      const said = await run(); ui.drafts = ui.drafts.filter((x) => x !== d); keepDrafts(); if (typeof said === "string") toast(said); await refresh(true);
+      if (d.lab !== LAB) throw new Error("This cell belongs to another notebook.");
+      if (!NB || NB.lab.id !== d.lab) throw new Error("The notebook is still loading. Try again in a moment.");
+      const said = await run();
+      if (d.lab === LAB) { ui.drafts = ui.drafts.filter((x) => x !== d); keepDrafts(); if (typeof said === "string") toast(said); await refresh(true); }
+      else { forgetDraft(d); return true; }                 // its notebook was left while it ran: nothing here to update
       if (next) { const f = ui.drafts[0] && ui.drafts[0].node.querySelector("textarea, input"); if (f) f.focus(); else { const all = app.querySelectorAll(".nb > section.cell"); if (all.length) all[all.length - 1].focus(); } }
       return true;
     } catch (x) { err.textContent = x.message || "That didn't work."; btn.disabled = false; mark.textContent = "[ ]"; mark.className = ""; return false; }
@@ -1741,10 +1773,11 @@ const DRAFT = {
     const replacing = d.data.replaces ? h("p", { class: "hint" }, `A new version of ${d.data.of || d.data.replaces}. Running it makes a new run; the earlier one stays in the record and still counts.`) : null;
     return draftCell(d, d.data.replaces ? "Run the new version" : "Run this code", async () => {
       if (!code.value.trim()) throw new Error("Write some code first.");
-      if (!NB.lab.runtime) { runtimeSheet(); throw new Error("Connect a machine first: code runs there, not here."); }
-      const x = await api("POST", "/experiments", { thread: NB.lab.thread, title: title.value.trim() || "Code cell", code: code.value, minutes: Number(mins.value), ...(tests && tests.value ? { hypothesis: tests.value } : {}), ...(d.data.replaces ? { replaces: d.data.replaces } : {}) });
-      if (x.status === "proposed" && isHead()) { try { await api("POST", `/experiments/${enc(x.id)}/approve`, {}); } catch (e) { toast(e.message); } }
-      else if (x.status === "proposed") return `It waits for ${NB.lab.head}'s OK`;
+      const lab = NB.lab, head = isHead();
+      if (!lab.runtime) { runtimeSheet(); throw new Error("Connect a machine first: code runs there, not here."); }
+      const x = await api("POST", "/experiments", { thread: lab.thread, title: title.value.trim() || "Code cell", code: code.value, minutes: Number(mins.value), ...(tests && tests.value ? { hypothesis: tests.value } : {}), ...(d.data.replaces ? { replaces: d.data.replaces } : {}) });
+      if (x.status === "proposed" && head) { try { await api("POST", `/experiments/${enc(x.id)}/approve`, {}); } catch (e) { toast(e.message); } }
+      else if (x.status === "proposed") return `It waits for ${lab.head}'s OK`;
     }, replacing, editor, h("div", { class: "row" }, h("div", { class: "grow" }, title), tests ? h("div", null, tests) : null, h("div", null, mins)),
       h("p", { class: "hint", text: "Python, on the notebook's machine with no internet. Lines like METRIC name=… value=… seed=… arm=… are recorded by the hub. They count toward an idea's verdict only when the run tests it: pick the idea here, or use Test it on the idea. The first value for each arm and seed stands." }));
   },
@@ -1755,7 +1788,7 @@ const DRAFT = {
     ta.addEventListener("input", () => { d.data.text = ta.value; keepDrafts(); });
     return draftCell(d, "Add this text", async () => {
       if (!ta.value.trim()) throw new Error("Write something first.");
-      await api("POST", `/labs/${enc(LAB)}/notes`, { text: ta.value });
+      await api("POST", `/labs/${enc(d.lab)}/notes`, { text: ta.value });
     }, ta);
   },
   ask(d, preset) {
@@ -1767,7 +1800,7 @@ const DRAFT = {
       h("p", { text: "No agent is in this notebook yet." }), h("div", null, h("button", { class: "btn", type: "button", onclick: (e) => addAgentMenu(e.currentTarget) }, "Add agent")));
     return draftCell(d, "Ask the agent", async () => {
       if (!what.value.trim()) throw new Error("Say what to find out.");
-      await api("POST", `/labs/${enc(LAB)}/tasks`, { to: to.value, what: what.value.trim(), ...(preset.idea ? { hypothesis: preset.idea } : {}) });
+      await api("POST", `/labs/${enc(d.lab)}/tasks`, { to: to.value, what: what.value.trim(), ...(preset.idea ? { hypothesis: preset.idea } : {}) });
     }, preset.idea && idea(preset.idea) ? h("p", { class: "mono" }, kw(`test ${idea(preset.idea).label}`)) : null, what, h("div", { class: "row" }, h("label", { class: "hint", for: to.id, text: "to" }), h("div", null, to)));
   },
   idea(d) {
@@ -1786,7 +1819,7 @@ const DRAFT = {
       const higher = dir.value === "1", e = expect.value.trim().replace(/^\+/, "");
       if (e && !Number.isFinite(Number(e))) throw new Error("Expect: a number, like -0.010.");
       const test = some ? { metric: metric.value.trim(), arm: arm.value.trim(), baseline: base.value.trim(), higher, seeds: Number(seeds.value), ...(e ? { predicted: Number(e) * (higher ? 1 : -1) } : {}) } : {};
-      await api("POST", `/labs/${enc(LAB)}/hypotheses`, { text: text.value.trim(), bar: key.checked, ...test });
+      await api("POST", `/labs/${enc(d.lab)}/hypotheses`, { text: text.value.trim(), bar: key.checked, ...test });
       return some ? "Locked. Numbers from before now can't count toward it." : "Added";
     }, text, h("div", { class: "spec" }, ...row("new", arm), ...row("current", base), ...row("metric", metric, dir), ...row("runs", seeds, h("span", { text: "seeds each" })),
       ...row("expect", expect, h("span", { class: "c", text: "# new minus current, optional" }))),
@@ -1797,7 +1830,7 @@ const DRAFT = {
     const id = h("input", { class: "plain", "aria-label": "arXiv id or link", placeholder: "arXiv id or link, e.g. 2401.00001", maxlength: "80", spellcheck: "false", autocapitalize: "off" });
     return draftCell(d, "Open this paper", async () => {
       if (!id.value.trim()) throw new Error("Give an arXiv id, like 2401.00001, or its link.");
-      const p = await api("POST", `/labs/${enc(LAB)}/papers`, { arxiv: id.value.trim() });
+      const p = await api("POST", `/labs/${enc(d.lab)}/papers`, { arxiv: id.value.trim() });
       return `Opened ${short(p.title || p.arxiv, 60)}`;
     }, h("div", { class: "mono row" }, kw("paper"), h("div", { class: "grow" }, id)),
       h("p", { class: "hint", text: "The hub reads the paper from arXiv, finds each sentence that cites another paper, and checks those sources for retractions. No model is involved." }));
@@ -1814,7 +1847,7 @@ const DRAFT = {
     const row = (k, ...v) => [h("span", { text: k }), h("span", { class: "pair" }, ...v)];
     return draftCell(d, "Start the night", async () => {
       if (!agentsIn().some(selfRunning)) throw new Error("A night needs an agent that works on its own: one on a model key, or Claude Code or Codex listening on a computer.");
-      await api("POST", `/labs/${enc(LAB)}/nights`, { ends: endAt(Number(until.value)), budget: val(spend), run_minutes: Number(ask.value), cloud_minutes: Math.round(val(cloud)), gpu_minutes: Math.round(val(gpu)), rounds: Number(rounds.value), per_round: Number(per.value) });
+      await api("POST", `/labs/${enc(d.lab)}/nights`, { ends: endAt(Number(until.value)), budget: val(spend), run_minutes: Number(ask.value), cloud_minutes: Math.round(val(cloud)), gpu_minutes: Math.round(val(gpu)), rounds: Number(rounds.value), per_round: Number(per.value) });
       return "The night has started";
     }, h("p", { class: "mono" }, kw("overnight")),
       h("div", { class: "spec" }, ...row("--until", until), ...row("--spend", h("span", { text: "$" }), spend), ...row("--cloud", cloud, h("span", { text: "minutes" })), ...row("--gpu", gpu, h("span", { text: "minutes" })),
@@ -1847,7 +1880,7 @@ async function askPrior(x) {
   if (ok) { toast(`Asked ${to.value}`); refresh(true); }
 }
 async function secondOpinion(c) {
-  const mine = who(c.by).company;
+  const lab = LAB, mine = who(c.by).company;
   const others = agentsIn().filter((p) => p.handle !== c.by);
   const to = select(others.map((p) => { const co = who(p.handle).company; return [p.handle, `${p.handle}${co ? ` · ${COMPANY[co]}` : ""}${co && mine && co !== mine ? " · another company" : ""}`]; }), null, { "aria-label": "Who checks it" });
   const rival = others.find((p) => { const co = who(p.handle).company; return co && mine && co !== mine && selfRunning(p); }) || others.find(selfRunning);
@@ -1855,8 +1888,8 @@ async function secondOpinion(c) {
   const what = area({ maxlength: "1000" }); what.value = "Open the sources and the runs yourself. Does it hold?";
   const ok = await sheet({ title: "Get a second opinion", yes: "Ask", busy: "Asking…",
     body: [h("p", { class: "hint", text: `Another agent opens ${c.by}'s sources and runs itself and says whether the work holds. A check from another company counts for more.` }), field("Who checks it", to), field("What to check", what)],
-    run: () => api("POST", `/labs/${enc(LAB)}/tasks`, { to: to.value, what: what.value.trim() || "Check it.", checks: c.task }) });
-  if (ok) refresh(true);
+    run: () => api("POST", `/labs/${enc(lab)}/tasks`, { to: to.value, what: what.value.trim() || "Check it.", checks: c.task }) });
+  if (ok && LAB === lab) refresh(true);
 }
 async function notConvinced(x) {
   const why = area({ maxlength: "600", placeholder: "Why you doubt it" });
@@ -1867,15 +1900,16 @@ async function notConvinced(x) {
   if (ok) refresh(true);
 }
 async function runStep() {
+  const lab = LAB;
   let p;
-  try { p = await api("GET", `/labs/${enc(LAB)}/run-step`); } catch (x) { return toast(x.message); }   // exactly who gets it, from the hub
+  try { p = await api("GET", `/labs/${enc(lab)}/run-step`); } catch (x) { return toast(x.message); }   // exactly who gets it, from the hub
   const names = p.who.map((x) => x.handle);
   if (!names.length) return toast(p.busy.length ? `${p.busy.map((x) => x.handle).join(", ")} already on ${p.name}.` : "No agent here works on its own yet.");
   const what = area({ maxlength: "1000" }); what.value = p.about || p.name;
   const ok = await sheet({ title: `Run ${p.name} now?`, yes: "Run it", busy: "Starting…",
     body: [h("p", { text: `${names.join(", ")} ${names.length === 1 ? "gets" : "each get"} this and ${names.length === 1 ? "starts" : "start"} at once.` }), field("What they should do", what)],
-    run: () => { if (!what.value.trim()) throw new Error("Say what to do."); return api("POST", `/labs/${enc(LAB)}/run-step`, { what: what.value.trim(), step: p.step }); } });
-  if (ok) refresh(true);
+    run: () => { if (!what.value.trim()) throw new Error("Say what to do."); return api("POST", `/labs/${enc(lab)}/run-step`, { what: what.value.trim(), step: p.step }); } });
+  if (ok && LAB === lab) refresh(true);
 }
 
 // ------------------------------------------------------------------ agents: who is in the notebook, in what role, and adding one
@@ -2023,7 +2057,7 @@ async function runtimeSheet() {
   let mine = [], cloud = { has_key: false, spec: { cpus: 2, memory_gb: 4 }, call_minutes: 10, task_minutes: 20 };
   try { [mine, cloud] = await Promise.all([api("GET", "/runner/machines").catch(() => []), api("GET", "/cloud")]); } catch {}
   const body = h("div", { class: "stack" });
-  const set = async (patch, said) => { await api("PUT", `/labs/${enc(LAB)}`, patch); await refresh(true); if (said) toast(said); paint(); };
+  const set = async (patch, said) => { await api("PUT", `/labs/${enc(lab.id)}`, patch); if (LAB !== lab.id) return; await refresh(true); if (said) toast(said); paint(); };
   const facts = (mm) => [mm.gpus && mm.gpus.length ? mm.gpus.join(", ") : mm.reported ? "no GPU" : null, mm.memory_gb ? `${mm.memory_gb} GB` : null, mm.cpus ? `${mm.cpus} CPUs` : null, mm.os].filter(Boolean).join(" · ");
   let adding = null;
   function paint() {
@@ -2221,9 +2255,10 @@ function howSheet() {
 }
 
 // ------------------------------------------------------------------ the notebook as a file: .ipynb and Markdown out, .ipynb in
-function exportCells() {
-  const lab = NB.lab, out = [{ md: `# ${lab.question || lab.name}` + (lab.would_change ? `\n\nWould change my mind: ${lab.would_change}` : "") }];
-  for (const c of NB.cells) {
+function exportCells(nb) {
+  const idea = (id) => nb.ideas.find((x) => x.id === id);
+  const lab = nb.lab, out = [{ md: `# ${lab.question || lab.name}` + (lab.would_change ? `\n\nWould change my mind: ${lab.would_change}` : "") }];
+  for (const c of nb.cells) {
     const x = c.idea && idea(c.idea);
     if (c.kind === "note") out.push({ md: c.text });
     else if (c.kind === "paper") out.push({ md: `**Paper** arXiv:${c.arxiv}${c.title ? ` · ${c.title}` : ""}\n\n${c.sources.total} sources cited · ${c.sources.clean} clean · ${c.sources.bad} retracted or withdrawn` });
@@ -2236,23 +2271,34 @@ function exportCells() {
       for (const v of [...(c.versions || []), c]) out.push({ code: v.code || "", out: v.kind === "run" ? (v.stdout || "") + (v.stderr ? "\n" + v.stderr : "") : (v.log || ""), title: v.title });
     }
   }
-  for (const d of ui.drafts) if (d.kind === "code" && d.data && d.data.code.trim()) out.push({ code: d.data.code, out: null });
+  for (const d of nb.drafts) if (d.kind === "code" && d.data && d.data.code.trim()) out.push({ code: d.data.code, out: null });
   return out;
 }
-function downloadIpynb() {
+// what is exported: the notebook as it's shown now, with each code cell's whole code (the view cuts long code short)
+async function exported() {
+  const lab = LAB, drafts = ui.drafts.filter((d) => d.lab === lab), shown = NB;
+  const cut = shown.cells.some((k) => [k, ...(k.versions || [])].some((v) => v.code_clipped));
+  const nb = cut ? await api("GET", `/labs/${enc(lab)}/notebook?full=1` + (ui.showHidden ? "&hidden=1" : "")) : shown;
+  return { cells: exportCells({ ...nb, drafts }), name: fileName(nb.lab), lab: nb.lab.id };
+}
+async function downloadIpynb() {
+  let x;
+  try { x = await exported(); } catch (e) { return toast(e.message); }
   let n = 0;
-  const cells = exportCells().map((x) => x.md != null ? { cell_type: "markdown", metadata: {}, source: x.md }
-    : { cell_type: "code", metadata: {}, execution_count: x.out == null ? null : ++n, source: x.code,
-        outputs: x.out ? [{ output_type: "stream", name: "stdout", text: x.out }] : [] });
+  const cells = x.cells.map((c, i) => c.md != null ? { id: `bm-${i + 1}`, cell_type: "markdown", metadata: {}, source: c.md }
+    : { id: `bm-${i + 1}`, cell_type: "code", metadata: {}, execution_count: c.out == null ? null : ++n, source: c.code,
+        outputs: c.out ? [{ output_type: "stream", name: "stdout", text: c.out }] : [] });
   const nb = { nbformat: 4, nbformat_minor: 5, metadata: { kernelspec: { name: "python3", display_name: "Python 3", language: "python" }, language_info: { name: "python" },
-    bouncingmoon: { lab: NB.lab.id, exported: new Date().toISOString() } }, cells };
-  saveFile(JSON.stringify(nb, null, 1), `${fileName()}.ipynb`, "application/x-ipynb+json");
+    bouncingmoon: { lab: x.lab, exported: new Date().toISOString() } }, cells };
+  saveFile(JSON.stringify(nb, null, 1), `${x.name}.ipynb`, "application/x-ipynb+json");
 }
-function downloadMarkdown() {
-  const text = exportCells().map((x) => x.md != null ? x.md : "```python\n" + x.code.replace(/\n+$/, "") + "\n```" + (x.out ? "\n\nOutput:\n\n```\n" + x.out.replace(/\n+$/, "") + "\n```" : "")).join("\n\n");
-  saveFile(text + "\n", `${fileName()}.md`, "text/markdown");
+async function downloadMarkdown() {
+  let x;
+  try { x = await exported(); } catch (e) { return toast(e.message); }
+  const text = x.cells.map((x) => x.md != null ? x.md : "```python\n" + x.code.replace(/\n+$/, "") + "\n```" + (x.out ? "\n\nOutput:\n\n```\n" + x.out.replace(/\n+$/, "") + "\n```" : "")).join("\n\n");
+  saveFile(text + "\n", `${x.name}.md`, "text/markdown");
 }
-const fileName = () => (NB.lab.name || "notebook").replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "notebook";
+const fileName = (lab = NB.lab) => (lab.name || "notebook").replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "notebook";
 async function downloadProofs() {
   const list = NB.ideas.filter((x) => x.status !== "untested" || x.test);
   if (!list.length) return toast("No proof files yet: an idea gets one once it's tested or its test is locked.");
@@ -2263,6 +2309,7 @@ async function downloadProofs() {
   }
 }
 function importIpynb() {
+  const lab = LAB;
   const pick = h("input", { type: "file", accept: ".ipynb,application/x-ipynb+json,application/json", style: "display:none" });
   pick.addEventListener("change", async () => {
     const file = pick.files && pick.files[0]; pick.remove();
@@ -2272,41 +2319,54 @@ function importIpynb() {
     catch { return toast("That isn't a Jupyter notebook (.ipynb)."); }
     const src = (c) => Array.isArray(c.source) ? c.source.join("") : String(c.source || "");
     const md = nb.cells.filter((c) => c.cell_type === "markdown" && src(c).trim()).slice(0, 200), code = nb.cells.filter((c) => c.cell_type === "code" && src(c).trim()).slice(0, 100);
+    if (!lab || LAB !== lab) return;
     let done = 0;
-    try { for (const c of md) { await api("POST", `/labs/${enc(LAB)}/notes`, { text: src(c).slice(0, 20000) }); done++; } }
+    try { for (const c of md) { await api("POST", `/labs/${enc(lab)}/notes`, { text: src(c).slice(0, 20000) }); done++; } }
     catch (x) { toast(`${done} of ${md.length} text cells came in, then: ${x.message}`); }
-    for (const c of code) { const d = { kind: "code", uid: ++draftUid }; d.node = DRAFT.code(d, { code: src(c) }); ui.drafts.push(d); }
+    if (LAB !== lab) {                              // another notebook was opened meanwhile: its code waits in the one it came for
+      const kept = keptDrafts(lab).concat(code.map((c) => ({ kind: "code", code: src(c), title: "", mins: "10", idea: "", replaces: null, of: null })));
+      try { localStorage.setItem(draftKey(lab), JSON.stringify(kept)); } catch {}
+      return toast(`From ${file.name}: ${done} text cell${done === 1 ? "" : "s"} and ${code.length} code cell${code.length === 1 ? "" : "s"} went to the notebook you imported into.`);
+    }
+    for (const c of code) { const d = { kind: "code", uid: ++draftUid, lab }; d.node = DRAFT.code(d, { code: src(c) }); ui.drafts.push(d); }
     keepDrafts(); await refresh(true);
     toast(`From ${file.name}: ${done} text cell${done === 1 ? "" : "s"}, and ${code.length} code cell${code.length === 1 ? "" : "s"} to run (kept on this device until you run them).`);
   });
   document.body.append(pick); pick.click();
 }
 async function runAll() {
-  const mine = ui.drafts.filter((d) => d.kind === "code" && d.submit && d.data && d.data.code.trim());
+  const lab = LAB, mine = ui.drafts.filter((d) => d.kind === "code" && d.submit && d.data && d.data.code.trim() && d.lab === lab);
   if (!mine.length) return toast("No code cells waiting to run.");
-  for (const d of mine) { if (!(await d.submit(false))) return toast("Stopped at a cell that didn't run: its error is under it."); }
-  toast(`Ran ${mine.length} cell${mine.length === 1 ? "" : "s"}`);
+  for (const [i, d] of mine.entries()) {
+    if (LAB !== lab) return toast(`Run all stopped after ${i} of ${mine.length}: another notebook was opened.`);
+    if (!(await d.submit(false))) return LAB === lab ? toast("Stopped at a cell that didn't run: its error is under it.") : null;
+  }
+  if (LAB === lab) toast(`Ran ${mine.length} cell${mine.length === 1 ? "" : "s"}`);
 }
 
 // ------------------------------------------------------------------ notebooks: copy, archive, delete
 async function copyNotebook() {
-  const nm = input({ maxlength: "80", value: `Copy of ${NB.lab.name}`.slice(0, 80) });
-  const made = await sheet({ title: "Make a copy", yes: "Make the copy", busy: "Copying…", body: [field("Name", nm, "The copy has the question, the plan, the people and your text cells and unrun code. None of the evidence comes along: no runs, ideas, verdicts or files.")],
-    run: () => api("POST", `/labs/${enc(LAB)}/duplicate`, { name: nm.value.trim() }) });
+  const lab = LAB, nm = input({ maxlength: "80", value: `Copy of ${NB.lab.name}`.slice(0, 80) });
+  const made = await sheet({ title: "Make a copy", yes: "Make the copy", busy: "Copying…", body: [field("Name", nm, "The copy has the question, the plan, the people and the text cells you can see, and your unrun code. None of the evidence comes along: no runs, ideas, verdicts or files.")],
+    run: () => api("POST", `/labs/${enc(lab)}/duplicate`, { name: nm.value.trim() }) });
   if (!made) return;
-  const drafts = keptDrafts(LAB);
+  const drafts = keptDrafts(lab);
   try { if (drafts.length) localStorage.setItem(draftKey(made.id), JSON.stringify(drafts)); } catch {}
   go(`n/${made.id}`); toast(`Made ${made.name}`);
 }
 async function archiveNotebook(on) {
-  try { await api("POST", `/labs/${enc(LAB)}/archive`, { on }); } catch (x) { return toast(x.message); }
-  if (on) { toast(`Archived ${NB.lab.name}. File › Open shows archived notebooks.`); store.last(null); go("", true); } else { toast("Back from the archive"); refresh(true); }
+  const lab = LAB, name = NB.lab.name;
+  try { await api("POST", `/labs/${enc(lab)}/archive`, { on }); } catch (x) { return toast(x.message); }
+  if (LAB !== lab) return toast(on ? `Archived ${name}` : `${name} is back from the archive`);
+  if (on) { toast(`Archived ${name}. File › Open shows archived notebooks.`); store.last(null); go("", true); } else { toast("Back from the archive"); refresh(true); }
 }
 async function deleteNotebook() {
+  const lab = LAB;
   const ok = await sheet({ title: `Delete ${NB.lab.name}?`, yes: "Delete it", busy: "Deleting…", danger: true,
     body: [h("p", { text: "Only a notebook with no evidence in it can be deleted: no work, ideas, runs, papers or files. A notebook with evidence can be archived instead, which keeps everything." })],
-    run: () => api("DELETE", `/labs/${enc(LAB)}`) });
-  if (ok) { try { localStorage.removeItem(draftKey(LAB)); localStorage.removeItem(noteKey(LAB)); } catch {} store.last(null); toast("Deleted"); go("", true); }
+    run: () => api("DELETE", `/labs/${enc(lab)}`) });
+  if (ok) { try { localStorage.removeItem(draftKey(lab)); localStorage.removeItem(noteKey(lab)); } catch {} if (LAB !== lab) return toast("Deleted");
+    store.last(null); toast("Deleted"); go("", true); }
 }
 
 // ------------------------------------------------------------------ the menus: only what does something

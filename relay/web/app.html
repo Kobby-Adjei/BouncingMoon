@@ -223,8 +223,8 @@ a.chk { text-decoration: none; }
   opacity: 0; pointer-events: none; transition: opacity .12s; }
 .cell:hover > .cbody > .ctools, .cell:focus-within > .cbody > .ctools, .cell:focus > .cbody > .ctools { opacity: 1; pointer-events: auto; }
 @media (hover: none) { .ctools { position: static; opacity: 1; pointer-events: auto; box-shadow: none; border: 0; justify-content: flex-end; margin: -4px 0 4px; padding: 0; background: transparent; } }
-.cbody:has(> .box.by) > .ctools, .cbody:has(> .hiddenline + .box.by) > .ctools { right: 136px; }
-.draft .cbody > .ctools { right: 136px; }
+/* a cell with its author's name at the top right: the toolbar sits left of it (the name is at most 120px wide, 10px in) */
+.ctools.byside, .draft .cbody > .ctools { right: 136px; }
 .ct { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 26px; padding: 0; border: 0; border-radius: 3px; background: transparent; color: var(--ink2); }
 .ct:hover { background: var(--hover); color: var(--ink); }
 .cell:focus { outline: none; } .cell:focus > .gut { box-shadow: inset 3px 0 0 var(--blue); }
@@ -237,7 +237,8 @@ a.chk { text-decoration: none; }
 .hiddennote { margin: 14px 0 0 64px; font-size: 13.5px; color: var(--ink2); }
 .versions { margin: 8px 0 0 12px; padding-left: 12px; border-left: 2px solid var(--line); }
 .versions .version + .version { margin-top: 14px; }
-.versions .version > .hint { margin-bottom: -6px; }
+.versions .version > .hint { margin-bottom: 2px; }
+.versions .version.hiddencell > :not(.hint) { opacity: .5; }
 .versions .cell { margin-top: 0; } .versions .gut { flex-basis: 48px; }
 .textcell { padding-top: 2px; } .noteby { padding: 4px 0 0 12px; font-size: 12.5px; color: var(--ink2); }
 .cell.note .ctools { top: -14px; }

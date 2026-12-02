@@ -165,10 +165,10 @@ def test_only_what_the_hub_can_do_has_a_button():
     website keys is left in the app."""
     import re
     js, html = app_files()
-    for call in ('api("POST", "/experiments", { thread: NB.lab.thread', "`/experiments/${enc(c.id)}/approve`", "`/labs/${enc(LAB)}/tasks`", "`/labs/${enc(LAB)}/hypotheses`",
-                 "`/hypotheses/${enc(x.id)}/test`", "`/hypotheses/${enc(x.id)}/prior-work/ask`", "`/hypotheses/${enc(x.id)}/decide`", "`/labs/${enc(LAB)}/papers`",
-                 "`/papers/${enc(c.id)}/dig`", "`/labs/${enc(LAB)}/nights`", "`/nights/${enc(c.id)}/stop`", "`/code-runs/${c.run}/rerun`", "`/hypotheses/${enc(v.id)}/receipt`",
-                 "`/labs/${enc(LAB)}/step`", "`/labs/${enc(LAB)}/run-step`", "`/labs/${enc(LAB)}/share`", "`/tasks/${c.task}/stop`",
+    for call in ('api("POST", "/experiments", { thread: lab.thread', "`/experiments/${enc(c.id)}/approve`", "`/labs/${enc(d.lab)}/tasks`", "`/labs/${enc(d.lab)}/hypotheses`",
+                 "`/hypotheses/${enc(x.id)}/test`", "`/hypotheses/${enc(x.id)}/prior-work/ask`", "`/hypotheses/${enc(x.id)}/decide`", "`/labs/${enc(d.lab)}/papers`",
+                 "`/papers/${enc(c.id)}/dig`", "`/labs/${enc(d.lab)}/nights`", "`/nights/${enc(c.id)}/stop`", "`/code-runs/${c.run}/rerun`", "`/hypotheses/${enc(v.id)}/receipt`",
+                 "`/labs/${enc(LAB)}/step`", "`/labs/${enc(lab)}/run-step`", "`/labs/${enc(LAB)}/share`", "`/tasks/${c.task}/stop`",
                  "`/tasks/${c.task}/finish`", "`/files/${enc(f.id)}/original`", "`/artifacts?name=", "`/labs/${enc(id)}/files`"):
         assert call in js, call
     # a lab file's bytes go up as an artifact and into the lab (POST /labs/{id}/files): the only use of /artifacts
@@ -284,12 +284,12 @@ def test_cells_change_without_rewriting_evidence():
     """Each cell's toolbar offers only what the hub allows: text cells, unrun code, an edit of run code as a new version,
     an idea before its test is locked, a task nobody started; anything else can only be hidden."""
     js, html = app_files()
-    for call in ("api(\"POST\", `/labs/${enc(LAB)}/notes`, { text: ta.value })", "api(\"PUT\", `/labs/${enc(LAB)}/notes/${enc(c.id)}`",
+    for call in ("api(\"POST\", `/labs/${enc(d.lab)}/notes`, { text: ta.value })", "api(\"PUT\", `/labs/${enc(LAB)}/notes/${enc(c.id)}`",
                  "`/labs/${enc(lab)}/notes/${enc(c.id)}`", "api(\"POST\", `/labs/${enc(LAB)}/hidden`, { cell: c.id })",
                  "api(\"DELETE\", `/labs/${enc(LAB)}/hidden/${enc(c.id)}`)", "api(\"POST\", `/hypotheses/${enc(x.id)}/withdraw`)",
                  "api(\"PUT\", `/hypotheses/${enc(x.id)}`, { text: t.value.trim() })", "api(\"PUT\", `/tasks/${c.task}`, { what: t.value.trim() })",
                  "api(\"POST\", `/tasks/${c.task}/drop`)", "...(d.data.replaces ? { replaces: d.data.replaces } : {})",
-                 "api(\"POST\", `/labs/${enc(LAB)}/duplicate`", "api(\"POST\", `/labs/${enc(LAB)}/archive`, { on })", "api(\"DELETE\", `/labs/${enc(LAB)}`)",
+                 "api(\"POST\", `/labs/${enc(lab)}/duplicate`", "api(\"POST\", `/labs/${enc(lab)}/archive`, { on })", "api(\"DELETE\", `/labs/${enc(lab)}`)",
                  'api("GET", "/labs?archived=1")', "api(\"POST\", `/experiments/${enc(c.id)}/again`)"):
         assert call in js, call
     assert 'add("+ Text", "text"' in js and 'role: "toolbar", "aria-label": "Cell actions"' in js and '"aria-label": a.label, title: a.label' in js
@@ -311,6 +311,20 @@ def test_notebook_basics():
                "function howSheet()", "function shortcutsSheet()", "function savePlot(c, kind)", "function copyNotebook()"):
         assert fn in js, fn
     assert 'nbformat: 4' in js and 'output_type: "stream"' in js
+
+
+def test_cell_work_stays_with_its_notebook_and_its_whole_code():
+    """The second review of PR #75, on the page: a draft, an import and Run all act on the notebook they started in; the
+    long code a cell shows cut short is fetched whole to edit or export; the export is nbformat 4.5, with cell ids; the
+    cell toolbar sits left of the author's name; each version of a code cell hides on its own."""
+    js, html = app_files()
+    assert "uid: ++draftUid, lab: LAB }" in js and 'if (d.lab !== LAB) throw new Error("This cell belongs to another notebook.")' in js
+    assert "`/labs/${enc(d.lab)}/notes`" in js and "`/labs/${enc(LAB)}/notes`, { text: ta.value }" not in js
+    assert "const lab = LAB, mine = ui.drafts.filter(" in js and 'await api("POST", `/labs/${enc(lab)}/notes`' in js
+    assert "notebook?full=1&hidden=1" in js and "notebook?full=1` + (ui.showHidden" in js and "c.code_clipped" in js
+    assert 'id: `bm-${i + 1}`, cell_type: "markdown"' in js and 'id: `bm-${i + 1}`, cell_type: "code"' in js and "nbformat_minor: 5" in js
+    assert 'tools.classList.add("byside")' in js and ".ctools.byside, .draft .cbody > .ctools { right: 136px; }" in html
+    assert "function versionActs(v)" in js and "v.version || i + 1" in js
 
 
 def test_the_theme_follows_the_system_or_the_choice():
