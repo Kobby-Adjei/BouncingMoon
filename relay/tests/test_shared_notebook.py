@@ -1,5 +1,5 @@
 """A shared lab reads like a research notebook: each step's findings with their checks and the code they ran,
-where code really runs, and the raw conversation folded away at the bottom. The app opens on Labs, and a hub's
+where code really runs, and the lab's activity folded away at the bottom. The app opens on Labs, and a hub's
 owner can give every lab cloud compute without anyone making a Modal account."""
 import pathlib
 
@@ -34,8 +34,8 @@ def test_a_shared_lab_shows_its_findings_checks_and_code(lab):
     page = c.get(f"/l/{token}").text
     assert "No gain at 1B: the gain (0.3) is inside the seed spread (1.4)." in page and "gpt: holds" in page
     assert "Code runs on fresh cloud machines (Modal)" in page and "own machine" not in page      # where code really runs
-    assert "<details><summary><h2>Full lab transcript" in page                                   # findings first, the talk folded
-    assert page.index("Measure the seed spread") < page.index("Full lab transcript")
+    assert "<details><summary><h2>Activity" in page                                              # findings first, the activity folded
+    assert page.index("Measure the seed spread") < page.index("<h2>Activity")
 
 
 def test_the_app_opens_on_labs():

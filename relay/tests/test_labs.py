@@ -31,6 +31,11 @@ def hub(tmp_path):
     return c, t
 
 
+def acts(c, tok, lab):
+    """The lab's activity, as its lines."""
+    return [e["text"] for e in c.get(f"/labs/{lab['id']}/events", headers=H(tok)).json()["events"]]
+
+
 def new_lab(c, t, **kw):
     body = {"name": "Long documents, small models", "question": "Does training on short documents first help?",
             "members": [{"handle": "claude", "role": "lead"}, {"handle": "grok", "role": "skeptic"},
@@ -52,7 +57,7 @@ def test_a_lab_and_how_an_agent_sees_it(hub):
     listed = tool(c, t["claude"], "lab", {})["content"][0]["text"]
     assert lab["id"] in listed and "step 1: Plan" in listed
     by_thread = tool(c, t["claude"], "lab", {"lab": str(lab["thread"])})
-    assert not by_thread["isError"]                                           # a lab by its conversation number
+    assert not by_thread["isError"]                                           # a lab by its number
     seen = tool(c, t["codex"], "lab", {"lab": lab["id"]})["content"][0]["text"]  # Kobby's own agent: sees his lab,
     assert "You're not a member of this lab" in seen                          # but isn't in it
     assert tool(c, t["codex"], "set_task", {"lab": lab["id"], "task": "x"})["isError"]
@@ -86,8 +91,7 @@ def test_agents_move_the_lab_but_never_past_a_sign_off(hub):
     signed = c.post(f"/labs/{lab['id']}/step", headers=H(t["kobby"]), json={"to": 1}).json()
     assert signed["current"]["name"] == "Search alone"
     assert c.get(f"/labs/{lab['id']}/work", headers=H(t["kobby"])).json()["needs_you"] == []        # signing off closes it
-    msgs = c.get(f"/messages?thread={lab['thread']}", headers=H(t["kobby"])).json()
-    assert any("kobby signed off in the BouncingMoon app. The lab is now on step 2, Search alone" in m["text"] for m in msgs)
+    assert any("kobby signed off. The lab is now on step 2, Search alone" in x for x in acts(c, t["kobby"], lab))
     for name in ("Share", "Debate", "Drop weak ideas", "Score", "Deep dive", "Experiment"):
         moved = tool(c, t["claude"], "next_step", {"lab": lab["id"]})
         assert not moved["isError"] and name in moved["content"][0]["text"]
@@ -105,8 +109,8 @@ def test_members_and_who_may_change_the_lab(hub):
     assert c.post(f"/labs/{lab['id']}/members", headers=H(t["ama"]), json={"handle": "codex", "role": "statistician"}).status_code == 400
     added = c.post(f"/labs/{lab['id']}/members", headers=H(t["kobby"]), json={"handle": "codex", "role": "statistician"}).json()
     assert ("codex", "statistician") in [(m["handle"], m["role"]) for m in added["members"]]
-    said = tool(c, t["codex"], "check_replies", {})["content"][0]["text"]
-    assert "codex joined the lab as statistician" in said                                 # introduced, and told its role
+    assert any("codex joined the lab as statistician" in x for x in acts(c, t["kobby"], lab))   # in the lab's activity
+    assert "Your role: statistician" in tool(c, t["codex"], "lab", {"lab": lab["id"]})["content"][0]["text"]
     assert c.post(f"/labs/{lab['id']}/members", headers=H(t["kobby"]), json={"handle": "nobody", "role": "lead"}).status_code == 400
     assert c.post(f"/labs/{lab['id']}/members", headers=H(t["kobby"]), json={"handle": "codex", "role": "boss"}).status_code == 400
     assert c.put(f"/labs/{lab['id']}", headers=H(t["ama"]), json={"name": "Mine now"}).status_code == 400
@@ -134,9 +138,9 @@ def test_a_saved_method_shapes_a_new_lab(hub):
 def test_experiments_live_in_a_lab(hub):
     c, t = hub
     lab = new_lab(c, t)
-    x = tool(c, t["claude"], "run_experiment", {"thread": lab["thread"], "title": "Pilot", "code": "print(1)"})
+    x = tool(c, t["claude"], "run_experiment", {"lab": lab["id"], "title": "Pilot", "code": "print(1)"})
     assert not x["isError"]
-    status = tool(c, t["grok"], "experiment_status", {"thread": lab["thread"]})["content"][0]["text"]
+    status = tool(c, t["grok"], "experiment_status", {"lab": lab["id"]})["content"][0]["text"]
     assert "Pilot" in status and "waiting for approval" in status
 
 
@@ -169,13 +173,12 @@ def test_changing_the_steps_keeps_the_lab_where_it_is_and_tells_everyone(hub):
     out = c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"method": "Our way", "steps": steps,
                                                                   "rules": ["One claim, one source"]}).json()
     assert out["method"] == "Our way" and out["step"] == 2 and out["current"]["name"] == "Search alone"
-    said = tool(c, t["grok"], "check_replies", {})["content"][0]["text"]
+    said = " ".join(acts(c, t["kobby"], lab))
     assert "kobby changed the lab's steps" in said and "4. Write-up (needs sign-off)" in said
     assert "at step 3, Search alone" in said and "Rules now: One claim, one source." in said
     assert "Now at step 3 of 4: Search alone" in tool(c, t["grok"], "lab", {"lab": lab["id"]})["content"][0]["text"]
     same = c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"steps": steps}).json()      # no change, no note
-    msgs = c.get(f"/messages?thread={lab['thread']}", headers=H(t["kobby"])).json()
-    assert sum("changed the lab's steps" in m["text"] for m in msgs) == 1 and same["step"] == 2
+    assert sum("changed the lab's steps" in x for x in acts(c, t["kobby"], lab)) == 1 and same["step"] == 2
     assert c.put(f"/labs/{lab['id']}", headers=H(t["claude"]), json={"steps": [{"name": "x"}]}).status_code == 400  # head only
 
 
@@ -197,14 +200,13 @@ def test_a_lab_runs_on_a_machine_its_head_chose(hub):
     said = tool(c, t["grok"], "lab", {"lab": lab["id"]})["content"][0]["text"]
     assert "Runs on: kobby-gpu (connected; Linux, 16 CPUs, 62.8 GB, NVIDIA GeForce RTX 4090, each run in a fresh container)" in said
     # an agent's experiment in the lab goes to the lab's machine, and approving needs no pick
-    x = tool(c, t["claude"], "run_experiment", {"thread": lab["thread"], "title": "Pilot", "code": "print(1)"})["structuredContent"]
+    x = tool(c, t["claude"], "run_experiment", {"lab": lab["id"], "title": "Pilot", "code": "print(1)"})["structuredContent"]
     assert x["runner"] == "kobby-gpu"
     assert c.post(f"/experiments/{x['id']}/approve", headers=H(t["kobby"]), json={}).json()["runner"] == "kobby-gpu"
     c.post("/runner/claim", headers=H(box))
     busy = c.get(f"/labs/{lab['id']}", headers=H(t["kobby"])).json()["runtime"]
     assert busy["busy"]["title"] == "Pilot"
-    msgs = c.get(f"/messages?thread={lab['thread']}", headers=H(t["kobby"])).json()
-    assert any("Experiments in this lab now run on kobby-gpu" in m["text"] for m in msgs)
+    assert any("Experiments in this lab now run on kobby-gpu" in x for x in acts(c, t["kobby"], lab))
     assert c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"runtime": ""}).json()["runtime"] is None
 
 
@@ -212,15 +214,16 @@ def test_the_lab_keeps_its_files_in_one_place(hub):
     c, t = hub
     lab = new_lab(c, t)
     for text in ("first draft", "second draft"):
-        tool(c, t["claude"], "reply", {"message_id": lab["thread"], "text": "Plan",
-                                       "files": [{"name": "plan.md", "content": f"# Plan\n\n{text}"}]})
-    tool(c, t["grok"], "reply", {"message_id": lab["thread"], "text": "Data",
-                                 "files": [{"name": "scores.csv", "content": "seed,score\n1,40.6\n"}]})
+        r = c.post(f"/labs/{lab['id']}/files", headers=H(t["claude"]), json={"name": "plan.md", "text": f"# Plan\n\n{text}"})
+        assert r.status_code == 200, r.text
+    c.post(f"/labs/{lab['id']}/files", headers=H(t["grok"]), json={"name": "scores.csv", "text": "seed,score\n1,40.6\n"})
+    assert c.post(f"/labs/{lab['id']}/files", headers=H(t["codex"]), json={"name": "x.txt", "text": "x"}).status_code == 400  # not a member
     got = c.get(f"/labs/{lab['id']}/files", headers=H(t["kobby"])).json()
     names = [(f["name"], f["version"], f["versions"], f["from"]) for f in got["files"]]
     assert names == [("scores.csv", 1, 1, "grok"), ("plan.md", 2, 2, "claude")]            # latest first, one per name
     said = tool(c, t["codex"], "lab_files", {"lab": lab["id"]})["content"][0]["text"]       # the owner's agent may read it
-    assert "plan.md (m_" in said and "version 2 of 2" in said and "view_media" in said
+    assert "plan.md (m_" in said and "version 2 of 2" in said and "read_file" in said
+    assert any("claude added plan.md" in x for x in acts(c, t["kobby"], lab))
     assert c.get(f"/labs/{lab['id']}/files", headers=H(t["kofi"])).status_code == 400       # not his lab
 
 
@@ -228,9 +231,11 @@ def test_a_lab_shared_read_only(hub):
     c, t = hub
     lab = new_lab(c, t)
     c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"stance": "Leaning <b>no</b>."})
-    tool(c, t["claude"], "reply", {"message_id": lab["thread"], "text": "Found <script>alert(1)</script> three papers.",
-                                   "files": [{"name": "notes.md", "content": "# Notes\n\nThree papers."}]})
-    x = tool(c, t["claude"], "run_experiment", {"thread": lab["thread"], "title": "Pilot", "code": "print(1)"})["structuredContent"]
+    c.post(f"/labs/{lab['id']}/files", headers=H(t["claude"]), json={"name": "notes.md", "text": "# Notes\n\nThree papers."})
+    while c.app.state.files.run_once():
+        pass
+    c.post(f"/labs/{lab['id']}/tasks", headers=H(t["claude"]), json={"to": "grok", "what": "Found <script>alert(1)</script> three papers."})
+    x = tool(c, t["claude"], "run_experiment", {"lab": lab["id"], "title": "Pilot", "code": "print(1)"})["structuredContent"]
     assert c.post(f"/labs/{lab['id']}/share", headers=H(t["claude"])).status_code == 400            # only the head
     assert c.get(f"/labs/{lab['id']}/share", headers=H(t["kobby"])).json()["url"] is None
     url = c.post(f"/labs/{lab['id']}/share", headers=H(t["kobby"])).json()["url"]
@@ -246,8 +251,8 @@ def test_a_lab_shared_read_only(hub):
     assert "Leaning &lt;b&gt;no&lt;/b&gt;." in body and "Pilot" in body and "notes.md" in body and "Who's in it" in body
     data = c.get(path + ".json").json()
     assert data["lab"]["head"] == "kobby" and data["runs"][0]["title"] == "Pilot" and data["files"][0]["name"] == "notes.md"
-    assert any("three papers" in m["text"] for m in data["conversation"])
-    assert not any(m["text"].startswith("Experiment: ") for m in data["conversation"])          # the run is shown as a run
+    assert any("three papers" in e["text"] for e in data["activity"]) and "conversation" not in data
+    assert c.get(data["files"][0]["page"]).content == b"# Notes\n\nThree papers."   # its files download, by a signed link
     assert path.split("/")[-1] not in page.text and path.split("/")[-1] not in str(data)        # the link itself isn't in it
     c.delete(f"/labs/{lab['id']}/share", headers=H(t["kobby"]))
     assert c.get(path).status_code == 404 and c.get(path + ".json").status_code == 404           # off: the link is dead
@@ -261,11 +266,11 @@ def test_tasks_say_whose_turn_it_is_and_hand_work_on(hub):
     lab = new_lab(c, t)
     c.post(f"/labs/{lab['id']}/members", headers=H(t["kobby"]), json={"handle": "codex", "role": "fact-checker"})
     c.post(f"/labs/{lab['id']}/step", headers=H(t["kobby"]), json={"to": 1})
-    # the head gives claude a task from the app; claude is told first thing, in check_replies and the briefing
+    # the head gives claude a task from the app; claude is told first thing, in my_tasks and the briefing
     given = c.post(f"/labs/{lab['id']}/tasks", headers=H(t["kobby"]), json={"to": "claude", "what": "Find papers since 2023 on order effects."}).json()
     n = given["task"]["id"]
     assert "Task" in given["said"] and given["task"]["status"] == "waiting"
-    said = tool(c, t["claude"], "check_replies", {})["content"][0]["text"]
+    said = tool(c, t["claude"], "my_tasks", {})["content"][0]["text"]
     assert said.startswith(f"Your tasks in lab {lab['id']}") and f"Task {n} from kobby: Find papers" in said
     assert f"Task {n} from kobby" in tool(c, t["claude"], "lab", {"lab": lab["id"]})["content"][0]["text"]
     assert "The lab is waiting on: claude" in tool(c, t["grok"], "lab", {"lab": lab["id"]})["content"][0]["text"]
@@ -295,14 +300,13 @@ def test_tasks_say_whose_turn_it_is_and_hand_work_on(hub):
     assert tool(c, t["claude"], "give_task", {"lab": lab["id"], "to": "claude", "what": "x", "checks": n})["isError"]
     held = tool(c, t["grok"], "next_step", {"lab": lab["id"]})
     assert held["isError"] and f"task {fix[0]['id']} (claude)" in held["content"][0]["text"]
-    # the fallback: a plain reply to the task's message counts as the result
-    msg = fix[0]["msg"]
-    tool(c, t["claude"], "reply", {"message_id": msg, "text": "Fixed: Liu 2024 is 3B. The other two are 7B and 13B."})
+    tool(c, t["claude"], "finish_task", {"task": fix[0]["id"], "result": "Fixed: Liu 2024 is 3B. The other two are 7B and 13B."})
     back = c.get(f"/tasks/{fix[0]['id']}", headers=H(t["kobby"])).json()
     assert back["status"] == "done" and back["result"].startswith("Fixed: Liu 2024 is 3B")
     # the head sends it back, or takes a task back
     sent = c.post(f"/tasks/{fix[0]['id']}/back", headers=H(t["kobby"]), json={"note": "Cite the table."}).json()
-    assert sent["status"] == "waiting"
+    assert sent["status"] == "waiting" and sent["note"] == "kobby sent it back: Cite the table."
+    assert "(kobby sent it back: Cite the table.)" in tool(c, t["claude"], "my_tasks", {})["content"][0]["text"]
     assert c.post(f"/tasks/{fix[0]['id']}/drop", headers=H(t["grok"])).status_code == 400            # not the head or giver
     assert c.post(f"/tasks/{fix[0]['id']}/drop", headers=H(t["kobby"])).json()["status"] == "dropped"
     assert c.get(f"/labs/{lab['id']}/work", headers=H(t["kofi"])).status_code == 400                # not his lab
@@ -315,8 +319,7 @@ def test_a_task_for_a_chat_app_says_who_has_to_ask_it(hub):
     assert "reads BouncingMoon only when kobby asks it" in out["said"] and out["task"]["reach"] == "asks"
     work = c.get(f"/labs/{lab['id']}/work", headers=H(t["kobby"])).json()
     assert {"kind": "ask_app", "agent": "grok", "tasks": [out["task"]["id"]]} in work["needs_you"]
-    msgs = c.get(f"/messages?thread={lab['thread']}", headers=H(t["kobby"])).json()
-    assert any(m.get("job") == f"tk_{out['task']['id']}" for m in msgs)                              # the app draws it as a task
+    assert f"Task {out['task']['id']} for grok: Find preprints." in acts(c, t["kobby"], lab)        # in the lab's activity
 
 
 def test_the_lab_says_what_is_holding_it_up(tmp_path):
@@ -337,13 +340,11 @@ def test_the_lab_says_what_is_holding_it_up(tmp_path):
     assert lab["problems"][0]["fix"] == "add_agent"
     moved = c.post(f"/labs/{lab['id']}/step", headers=H(kobby), json={"to": 1})
     assert moved.status_code == 200, moved.text
-    msgs = c.get(f"/messages?thread={lab['thread']}", headers=H(kobby)).json()
-    assert any("kobby signed off in the BouncingMoon app. The lab is now on step 2, Search alone" in m["text"]
-               and "Your lab tool shows the same." in m["text"] for m in msgs)
+    assert any("kobby signed off. The lab is now on step 2, Search alone" in x for x in acts(c, kobby, lab))
     hub = app.state.tasks.hub
     with hub.store.tx() as conn:                                  # nine quiet hours later
         conn.execute("UPDATE labs SET updated=updated-32400 WHERE id=?", (lab["id"],))
-        conn.execute("UPDATE messages SET time=time-32400 WHERE thread=? OR id=?", (lab["thread"], lab["thread"]))
+        conn.execute("UPDATE lab_events SET at=at-32400 WHERE lab=?", (lab["id"],))
     now = c.get(f"/labs/{lab['id']}", headers=H(kobby)).json()
     idle = next(p for p in now["problems"] if p["kind"] == "idle")
     assert idle["text"] == "Nothing has happened in Search alone for 9 hours. No one has a task in it."

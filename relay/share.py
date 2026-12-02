@@ -150,7 +150,7 @@ class Sharing:
             except Exception:
                 return None
             return None if not b or b.get("status") == "removed" else {
-                "name": b.get("name"), "kind": b.get("kind"), "page": f"/l/{token}/files/{mid}", "size": b.get("size"),
+                "name": b.get("name"), "kind": b.get("kind"), "page": hub.files.link(mid) + "/original", "size": b.get("size"),
                 "version": b.get("version")}
         activity = hub.labs.events(r["head"], r["id"], limit=EVENTS_MAX)["events"]
         # what the lab found, step by step: the lead's summary, each finished task with its checks and the code it ran
@@ -191,7 +191,7 @@ class Sharing:
                       "seconds": x["seconds"], "exit_code": x["exit_code"], "filename": x["filename"], "code": x["code"],
                       "log_tail": "\n".join([ln for ln in (x["log"] or "").splitlines() if ln.strip()][-LOG_LINES:]),
                       "outputs": [f for f in (card(o) for o in x["outputs"]) if f], "created": x["created"]} for x in runs],
-            "files": [{"name": f["name"], "kind": f["kind"], "page": f"/l/{token}/files/{f['id']}", "size": f["size"], "from": f["from"],
+            "files": [{"name": f["name"], "kind": f["kind"], "page": hub.files.link(f["id"]) + "/original", "size": f["size"], "from": f["from"],
                        "time": f["time"], "versions": f["versions"]} for f in files],
             "activity": [{"at": e["at"], "by": e["by"], "kind": e["kind"], "text": e["text"]} for e in activity],
         }
@@ -436,17 +436,6 @@ def mount(app, hub, sharing: Sharing) -> None:
             return JSONResponse(sharing.snapshot(token), headers={k: v for k, v in HEADERS.items() if k != "Content-Security-Policy"})
         except ShareError as e:
             raise HTTPException(404, str(e)) from None
-
-    @app.get("/l/{token}/files/{mid}", include_in_schema=False)
-    def shared_file(token: str, mid: str):
-        """One of a shared lab's files, as a download: only while the link is on, only a file that is the lab's."""
-        from . import files as files_mod
-        with hub.store.ro() as c:
-            r = c.execute("SELECT id FROM labs WHERE share=?", (token,)).fetchone() if TOKEN_RE.match(token or "") else None
-            f = hub.labs.has_file(c, r["id"], mid) if r else None
-        if not f or f["revoked"]:
-            raise HTTPException(404, "not found")
-        return files_mod.send(sharing.hub.files, f)
 
     @app.get("/l/{token}", response_class=HTMLResponse)
     def shared_page(token: str):
