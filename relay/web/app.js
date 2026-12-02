@@ -5798,10 +5798,11 @@ async function paperScreen(labId, pid) {
     const headline = !w.any
       ? `${plural(src.total, "cited source", "cited sources")}. None checked yet.`
       : done_ ? `Checked ${done_} of ${plural(src.total, "cited source", "cited sources")}: ${src.bad ? `${src.bad} retracted or withdrawn` : "none retracted or withdrawn in the checks that finished"}.`
-      : `None of the ${plural(src.total, "cited source", "cited sources")} could be confirmed yet.`;
+      : `None of the ${plural(src.total, "cited source", "cited sources")} is fully checked yet.`;
     const detail = [
       src.unsure ? `${plural(src.unsure, "source", "sources")} couldn't be confirmed: a database didn't answer.` : null,
-      src.waiting && w.any ? `${plural(src.waiting, "source isn't", "sources aren't")} checked yet.` : null,
+      src.partial ? `${plural(src.partial, "source is", "sources are")} partly checked, with nothing found so far; another lookup is still to run.` : null,
+      src.waiting - (src.partial || 0) > 0 && w.any ? `${plural(src.waiting - (src.partial || 0), "source isn't", "sources aren't")} checked yet.` : null,
       src.cant ? `${plural(src.cant, "source has", "sources have")} no DOI or arXiv id, so ${src.cant === 1 ? "it can't" : "they can't"} be checked.` : null,
     ].filter(Boolean);
     const flaggedIn = (s) => s.claims.filter((c) => c.state === "flagged").length;

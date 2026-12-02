@@ -34,7 +34,10 @@ PAPERS_MAX = 10
 
 
 class FetchError(Exception):
-    pass
+    """A fetch that didn't work. Its words never carry the hub's OpenAlex key, whatever a server echoed back."""
+    def __init__(self, msg: str = ""):
+        key = os.environ.get("OPENALEX_API_KEY", "").strip()
+        super().__init__(str(msg).replace(key, "[key]") if key else str(msg))
 
 
 def public(host: str, resolve: Callable = socket.getaddrinfo) -> bool:

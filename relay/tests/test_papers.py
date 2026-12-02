@@ -158,7 +158,7 @@ def test_open_a_paper_then_dig_through_its_references(lab):
     zan = next(cl for cl in p["claims"] if "Test-time" in cl["text"])
     assert zan["cites"][0]["doi"] == "10.9999/zanella.2024" and zan["state"] == "checked"   # found by title, year and author, then checked
     assert p["counts"] == {"flagged": 1, "checked": 3, "partly": 0, "somecant": 0, "unchecked": 0, "unknown": 0, "cant": 0} and p["unfound"] == 0
-    assert p["sources"] == {"clean": 3, "bad": 1, "unsure": 0, "waiting": 0, "cant": 0, "total": 4} and p["work"] == {"fresh": 0, "retry": 0}
+    assert p["sources"] == {"clean": 3, "bad": 1, "unsure": 0, "waiting": 0, "cant": 0, "total": 4, "partial": 0} and p["work"] == {"fresh": 0, "retry": 0}
     assert p["dig_note"] == "done"
     eliz = next(r for r in p["refs"] if r["key"] == "elizalde2023")
     assert eliz["doi"] is None and eliz["pub"] == "No published version found with this title, year and first author."
@@ -853,3 +853,25 @@ def test_openalex_uses_the_hubs_key_and_stops_when_its_daily_limit_is_spent(lab,
     p = c.get(f"/papers/{p['id']}", headers=H(kobby)).json()
     assert len(calls) == 1 and p["dig_note"] == "openalex"                             # asked once, then left alone this dig
     assert any(k["kind"] == "withdrawal" for cl in p["claims"] for k in cl["checks"])  # arXiv's record was still read
+
+
+def test_the_openalex_key_never_reaches_an_error_and_a_retraction_is_never_unsaid(lab, monkeypatch):
+    from relay import literature as L
+    monkeypatch.setenv("OPENALEX_API_KEY", "sekrit-key-9")
+    assert "sekrit-key-9" not in str(L.FetchError("403 Forbidden for https://api.openalex.org/x?api_key=sekrit-key-9"))
+    c, app, kobby, x = lab
+    p = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"}).json()
+    c.post(f"/papers/{p['id']}/dig", headers=H(kobby))
+    with app.state.store.tx() as cx:                                                   # eight days on, and the cache too
+        cx.execute("UPDATE paper_checks SET created=created-8*86400 WHERE paper=?", (p["id"],))
+        cx.execute("UPDATE doi_checks SET at=at-8*86400")
+    app.state.papers.integrity = lambda doi: {"doi": doi, "retracted": False, "notices": [], "checked": ["Crossref", "OpenAlex"], "failed": []}
+    c.post(f"/papers/{p['id']}/dig", headers=H(kobby))
+    p = c.get(f"/papers/{p['id']}", headers=H(kobby)).json()
+    assert next(cl for cl in p["claims"] if "ESC-50" in cl["text"])["state"] == "flagged"
+
+
+def test_an_absurd_year_never_breaks_matching():
+    from relay.papers import Papers
+    r = {"text": "J. Smith. Same title here.", "year": 2023, "arxiv": None}
+    assert Papers._fits(r, "same title here", [{"title": "Same title here", "year": float("inf"), "authors": ["John Smith"], "doi": "10.1/c"}])

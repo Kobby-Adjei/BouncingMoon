@@ -690,6 +690,9 @@ class Papers:
         for k in cited:
             sources[refs[k]["status"] if k in refs else "cant"] += 1
         sources["total"] = len(cited)
+        # waiting, but with at least one clean answer already (e.g. arXiv says not withdrawn; its published version is next)
+        sources["partial"] = sum(1 for k in cited if k in refs and refs[k]["status"] == "waiting"
+                                 and any(x["state"] == "holds" for x in rows.get(k, {}).values()))
         work = {"fresh": sum(1 for k in cited if k in refs and refs[k]["pending"]),
                 "retry": sum(1 for k in cited if k in refs and refs[k]["unsure"] and not refs[k]["pending"])}
         return {"id": p["id"], "lab": p["lab"], "arxiv": p["arxiv"], "title": p["title"], "by": p["by"], "created": p["created"],
@@ -801,7 +804,7 @@ class Papers:
             finally:
                 with self.hub.store.tx() as c:          # only the dig that holds the lease frees it, and says why it stopped
                     c.execute("UPDATE papers SET dig_until=0, dig_token=NULL, dig_note=? WHERE id=? AND dig_token=?",
-                              (run.stopped or "done", pid, token))
+                              (run.stopped or ("openalex" if run.openalex_out else "done"), pid, token))
 
     def _cited(self, c, pid: str) -> set:
         return {k for r in c.execute("SELECT keys FROM paper_claims WHERE paper=?", (pid,)) for k in json.loads(r["keys"])}
@@ -874,7 +877,7 @@ class Papers:
                 continue                               # OpenAlex calls it a preprint: not a published version
             try:
                 py = int(p["year"]) if p.get("year") is not None else None
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 py = None
             if r.get("year") is not None and py is not None and abs(py - int(r["year"])) > 1:
                 continue                               # a year that disagrees rules it out, whatever else matches
@@ -922,8 +925,7 @@ class Papers:
     def _limited(run: "_Run", e: Exception) -> None:
         """OpenAlex's 429 means its daily allowance is spent (it says retry in hours): stop asking it this dig."""
         if "429" in str(e):
-            run.openalex_out = True
-            run.stopped = run.stopped or "openalex"
+            run.openalex_out = True                  # said apart from why the run stopped: both can be true
 
     def _write_ref(self, run: "_Run", key: str, **cols) -> bool:
         with self.hub.store.tx() as c:
@@ -1062,8 +1064,10 @@ class Papers:
                         if not self._owns(c, run.pid, run.token):
                             run.stopped = "lost"
                             return
-                        prior = c.execute("SELECT result FROM doi_checks WHERE lab=? AND doi=?", (lab, doi)).fetchone()
-                        if not (prior and json.loads(prior["result"]).get("retracted") and not x.get("retracted")):
+                        prior = c.execute("SELECT result, at FROM doi_checks WHERE lab=? AND doi=?", (lab, doi)).fetchone()
+                        if prior and json.loads(prior["result"]).get("retracted") and not x.get("retracted"):
+                            x, seen = json.loads(prior["result"]), prior["at"]   # a retraction is never un-said by a later answer
+                        else:
                             c.execute("INSERT OR REPLACE INTO doi_checks(lab,doi,result,at) VALUES (?,?,?,?)", (lab, doi, json.dumps(x), self.hub.now()))
             if x.get("retracted"):
                 when = x["notices"][0].get("date") if x.get("notices") else None
