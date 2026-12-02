@@ -47,6 +47,7 @@ function mark(cls = "mark") {      // the BouncingMoon mark: the side we've seen
 const stroke = { fill: "none", stroke: "currentColor", "stroke-width": "1.9", "stroke-linecap": "round", "stroke-linejoin": "round" };
 const ICONS = {
   plus: "M12 5v14M5 12h14",
+  paper: "M7 3.5h7l4 4v13H7zM14 3.5v4h4M9.5 12h6M9.5 15.5h6",
   flask: "M9.5 3.5h5M10.5 3.5v5.2L5.3 17.6A2 2 0 0 0 7 20.5h10a2 2 0 0 0 1.7-2.9L13.5 8.7V3.5M7.6 14.5h8.8",
   moon: "M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z",
   share: "M12 3.5v11M8 7l4-3.5L16 7M7 11H6a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2h-1",
@@ -937,7 +938,7 @@ function known(r) {
   const [top, x, y, z] = r.split("/");
   if (z !== undefined) return top === "labs" && /^lab_[0-9a-f]{10}$/.test(x) && !!ME && ME.role !== "admin"
     && ((y === "tasks" && /^\d+$/.test(z)) || (y === "runs" && /^ex_[0-9a-f]{10}$/.test(z)) || (y === "machine" && z === "new" && ME.role === "human")
-      || (y === "hypotheses" && /^hy_[0-9a-f]{10}$/.test(z)) || (y === "night" && /^nt_[0-9a-f]{10}$/.test(z)));
+      || (y === "hypotheses" && /^hy_[0-9a-f]{10}$/.test(z)) || (y === "night" && /^nt_[0-9a-f]{10}$/.test(z)) || (y === "papers" && /^pa_[0-9a-f]{10}$/.test(z)));
   if (top === "agents") return !y || !!x && (y === "wake" || ONE_TIME.has(y));
   if (top === "activity") return !x || ((x === "new" || x === "archived") && !y) || (x === "to" && !!y) || (/^\d+$/.test(x) && !y);
   if (top === "add" && x === "relay") return !!ME && ME.role === "human" && ["claude", "openai", "gemini", "grok"].includes(y);
@@ -946,7 +947,7 @@ function known(r) {
     : !!ME && ME.role === "human" && !y && (!x || APPS.some((a) => a.id === x && a.style === "allow"));
   if (top === "me") return (!x || ((x === "apps" || x === "passkeys" || x === "delete" || x === "friend" || x === "notify" || x === "health" || x === "account" || (x === "people" && isOwner())) && !y) || (x === "keys" && (!y || y === "new" || /^k_[0-9a-f]{12}$/.test(y))))
     && !!ME && ME.role !== "admin";
-  if (top === "labs") return !!ME && ME.role !== "admin" && (!x || (x === "new" && !y && ME.role === "human") || (/^lab_[0-9a-f]{10}$/.test(x) && (!y || y === "notebook" || y === "runtime" || ((y === "steps" || y === "give" || y === "cloud" || y === "night") && ME.role === "human")))
+  if (top === "labs") return !!ME && ME.role !== "admin" && (!x || (x === "new" && !y && ME.role === "human") || (/^lab_[0-9a-f]{10}$/.test(x) && (!y || y === "notebook" || y === "runtime" || y === "papers" || ((y === "steps" || y === "give" || y === "cloud" || y === "night") && ME.role === "human")))
     || (x === "methods" && ME.role === "human" && (y === "new" || /^me_[0-9a-f]{10}$/.test(y || ""))));
   if (top === "approve") return !!ME && ME.role === "human" && /^c_[0-9a-f]{16}$/.test(x || "") && !y;
   if (top === "ask") return isOwner() && /^ir_[0-9a-f]{12}$/.test(x || "") && !y;
@@ -957,7 +958,7 @@ function parentOf(r) {
   if (p[0] === "add") return p.length > 2 ? `add/${p[1]}` : p.length > 1 ? "add" : (listPane && listPane.dataset.tab) || "agents";
   if (p[0] === "me") return p[2] ? "me/keys" : p[1] ? "me" : (WIDE && listPane && listPane.dataset.tab) || "agents";
   if (p[0] === "approve" || p[0] === "ask") return "activity";
-  if (p[0] === "labs") return p[1] === "methods" ? "labs/new" : p[2] ? `labs/${p[1]}` : p[1] ? "labs" : null;
+  if (p[0] === "labs") return p[1] === "methods" ? "labs/new" : p[2] === "papers" && p[3] ? `labs/${p[1]}/papers` : p[2] ? `labs/${p[1]}` : p[1] ? "labs" : null;
   if (p[0] === "activity" && p[1] === "to") return "activity";
   return p.length > 1 ? p.slice(0, -1).join("/") : null;
 }
@@ -992,6 +993,7 @@ function screenFor(r) {
     if (p[2] === "hypotheses") return [hypothesisScreen, p[1], p[3]];
     if (p[2] === "night") return p[3] ? [nightScreen, p[1], p[3]] : [nightSetup, p[1]];
     if (p[2] === "machine") return [machineAdd, p[1]];
+    if (p[2] === "papers") return p[3] ? [paperScreen, p[1], p[3]] : [paperStart, p[1]];
     return p[2] === "notebook" ? [labNotebook, p[1]] : [labHome, p[1]];
   }
   if (p[0] === "add") {
@@ -4396,8 +4398,9 @@ async function labHome(id) {
     const settings = h("button", { class: "btn small quiet press", type: "button", "data-k": "settings", onclick: () => labSettings(lab, { edit: () => { editing = true; draw(); }, redraw: draw, members: () => { tab = "members"; draw(); } }) },
       icon("gear", "2"), "Settings");
     const giveTop = member ? h("button", { class: "btn small ghost press", type: "button", "data-k": "give", onclick: () => nav(`labs/${lab.id}/give`) }, icon("plus", "2.4"), "Give a task") : null;
+    const paperTop = h("button", { class: "btn small ghost press", type: "button", "data-k": "papers", onclick: () => nav(`labs/${lab.id}/papers`) }, icon("paper", "2"), "Papers");
     const hero = h("header", { class: "labhero" },
-      h("div", { class: "labtop" }, h("p", { class: "labname", text: lab.name }), h("span", { class: "grow" }), giveTop, settings, more),
+      h("div", { class: "labtop" }, h("p", { class: "labname", text: lab.name }), h("span", { class: "grow" }), paperTop, giveTop, settings, more),
       h("h1", { class: "labq", text: lab.question || lab.name }),
       lean(),
       // who, where it runs, what it costs: one quiet line under the question, never a stack of boxes
@@ -5533,6 +5536,228 @@ async function hypothesisScreen(labId, hid) {
       x.reason ? h("p", { class: "s", text: x.reason }) : null, x.why ? h("p", { class: "s", text: x.why }) : null, declared, declare,
       h("section", { class: "facts" }, h("h2", { class: "label", text: "Gates" }), gates), strip, ...metrics, tasks));
 }
+// ------------------------------------------------------------------ papers: open one, see every sentence that cites
+// something, check each cited source. The paper is the workspace: what it cites on the left, the sentences in the
+// middle, the one you picked on the right with its sources, what was checked, and your own look at it.
+const PAPER_STATE = {
+  flagged: { cls: "bad", glyph: "✕", says: "Flagged: a source it cites was retracted", short: "flagged" },
+  checked: { cls: "ok", glyph: "✓", says: "Checked: no source it cites was retracted", short: "checked" },
+  partly: { cls: "run", glyph: "◐", says: "Partly checked: some of its sources aren't checked yet", short: "partly checked" },
+  unknown: { cls: "mute", glyph: "?", says: "Couldn't be sure: a database didn't answer", short: "couldn't be sure" },
+  unchecked: { cls: "none", glyph: "○", says: "Not checked yet", short: "not checked yet" },
+};
+const PAPER_ORDER = ["flagged", "checked", "partly", "unknown", "unchecked"];
+const CHECK_STATE = { holds: ["ok", "✓"], fails: ["bad", "✕"], unknown: ["mute", "?"] };
+const paperFrom = (p) => p.source === "arXiv HTML" ? `arXiv's own HTML${p.version ? `, version ${p.version.replace(/^.*v/, "")}` : ""}`
+  : p.source === "ar5iv HTML" ? "ar5iv's HTML (arXiv's conversion for older papers)" : p.source === "LaTeX source" ? "the paper's LaTeX source" : "the paper";
+const failWords = (x) => (x && x.message || "").replace(/^Couldn't read this paper:\s*/, "").replace(/\.$/, "");
+
+// Open a paper: an arXiv id in, the papers this lab opened beside it.
+async function paperStart(labId) {
+  const tk = ticket();
+  let lab, papers = [];
+  try { [lab, papers] = await Promise.all([api("GET", `/labs/${labId}`), api("GET", `/labs/${labId}/papers`)]); }
+  catch (x) { return screen("papers", tk, head("Can't open this lab", labTrouble(x))); }
+  const person = ME.role === "human";
+  const field = h("input", { class: "field", id: "paper-id", placeholder: "2401.00001", maxlength: "80", spellcheck: "false", autocomplete: "off",
+    autocapitalize: "off", inputmode: "url", "aria-describedby": "paper-cost" });
+  const go = h("button", { class: "btn press", type: "submit" }, "Open it");
+  const status = h("p", { class: "hint", role: "status" });
+  const fail = h("section", { class: "pfail", role: "alert", hidden: "" });
+  const form = h("form", { class: "popen", onsubmit: async (e) => {
+    e.preventDefault();
+    const id = field.value.trim();
+    if (!id) { field.focus(); status.textContent = "Give an arXiv id, like 2401.00001, or its link."; return; }
+    if (go.disabled) return;
+    go.disabled = true; go.textContent = "Reading…"; fail.hidden = true;
+    status.textContent = "Reading arXiv's own HTML first, its LaTeX source if that isn't usable. Usually a few seconds.";
+    try {
+      const p = await api("POST", `/labs/${labId}/papers`, { arxiv: id });
+      nav(`labs/${labId}/papers/${p.id}`);
+    } catch (x) {
+      go.disabled = false; go.textContent = "Open it"; status.textContent = "";
+      if (x.status === 400 && /^Couldn't read/.test(x.message || "")) {
+        fail.replaceChildren(h("h2", { class: "ptitle2", text: "Couldn't read this paper" }),
+          h("p", { text: "So nothing in it has been checked. That isn't the same as nothing to check." }),
+          h("p", { class: "s", text: `Why: ${failWords(x)}.` }),
+          h("p", { class: "hint", text: "Try another version (add v1, v2…), or a paper with arXiv's HTML. Reading PDFs isn't built yet." }));
+        fail.hidden = false;
+      } else status.textContent = x.message;
+    }
+  } },
+    h("label", { class: "flabel", for: "paper-id", text: "arXiv id or link" }),
+    h("div", { class: "prow" }, field, go));
+  const opened = papers.length ? h("ul", { class: "plist" }, ...papers.map((p) => h("li", null,
+    h("button", { class: "prowbtn press", type: "button", "data-k": p.id, onclick: () => nav(`labs/${labId}/papers/${p.id}`) },
+      h("span", { class: "grow" }, h("span", { class: "pt", text: p.title || p.arxiv }),
+        h("span", { class: "s", text: `arXiv ${p.arxiv} · opened by ${p.by === ME.handle ? "you" : p.by} · ${ago(p.created).replace(/^Active now$/, "just now")}` })),
+      chev()))))
+    : h("p", { class: "hint", text: "None yet. The first paper you open shows here, for everyone in the lab." });
+  const view = screen("papers", tk, h("p", { class: "ctx", text: `Papers · ${lab.name}` }),
+    h("div", { class: "pstart" },
+      h("section", { class: "pask" },
+        h("h1", { class: "ptitle", text: "Open a paper" }),
+        h("p", { class: "plede", text: "Give its arXiv id. The hub reads the paper itself, finds every sentence that cites another paper, and can check each cited source." }),
+        person ? form : h("p", { class: "hint", text: "A person in the lab opens papers. Agents can read them here." }),
+        person ? status : null,
+        person ? h("p", { class: "hint", id: "paper-cost", text: "Reading is free. Checking the sources looks each one up in Crossref and OpenAlex: no AI call." }) : null,
+        fail),
+      h("section", { class: "pmine", "aria-labelledby": "papers-here" }, h("h2", { class: "label", id: "papers-here", text: "Opened in this lab" }), opened)));
+  if (person && WIDE) setTimeout(() => { if (view.isConnected) field.focus({ preventScroll: true }); });
+}
+
+// One paper: its citing sentences, what each cites, what was checked, and your look.
+async function paperScreen(labId, pid) {
+  const tk = ticket();
+  let p, lab;
+  try { [p, lab] = await Promise.all([api("GET", `/papers/${pid}`), api("GET", `/labs/${labId}`)]); }
+  catch (x) { return screen("paper", tk, head("Can't open this paper", x.status === 400 || x.status === 404 ? "It isn't here any more, or you're not in its lab." : labTrouble(x))); }
+  const person = ME.role === "human";
+  let sel = null, sheet = false, poll = null, digging = false;
+  const top = h("div", { class: "ptop" });
+  const side = h("aside", { class: "pside", "aria-label": "What this paper cites" });
+  const text = h("article", { class: "ptext" });
+  const panel = h("aside", { class: "pclaim", "aria-label": "The sentence you picked", tabindex: "-1" });
+  const view = screen("paper", tk, top, h("div", { class: "paper" }, side, text, panel));
+
+  const claimOf = (id) => p.claims.find((c) => c.id === id);
+  const sections = () => {
+    const out = [];
+    for (const c of p.claims) {
+      const name = c.section || "Before the first section";
+      let s = out[out.length - 1];
+      if (!s || s.name !== name) { s = { name, claims: [] }; out.push(s); }
+      s.claims.push(c);
+    }
+    return out;
+  };
+  const idOf = (i) => `psec-${i}`;
+  const ref = (c) => c.missing ? null : p.refs.find((r) => r.key === c.key);
+  const refName = (c) => {
+    const r = ref(c);
+    if (!r) return "A reference the paper's list doesn't have";
+    return `[${r.n}] ${r.title || (r.text || "").slice(0, 120) || "Untitled"}${r.year ? ` (${r.year})` : ""}`;
+  };
+  const idLink = (c) => {
+    if (c.doi) return h("a", { class: "plink", href: `https://doi.org/${encodeURI(c.doi)}`, target: "_blank", rel: "noopener noreferrer", text: `doi ${c.doi}` });
+    if (c.arxiv) return h("a", { class: "plink", href: `https://arxiv.org/abs/${encodeURI(c.arxiv)}`, target: "_blank", rel: "noopener noreferrer", text: `arXiv ${c.arxiv}` });
+    return h("span", { class: "s", text: "No DOI or arXiv id: it can't be checked yet" });
+  };
+
+  async function dig() {
+    try {
+      const r = await api("POST", `/papers/${pid}/dig`);
+      toast(r.said);
+      await reload();
+    } catch (x) { toast(x.message); }
+  }
+  async function mark(agree) {
+    if (!sel) return;
+    try { p = await api("POST", `/papers/${pid}/claims/${sel}/mark`, { agree, note: "" }); draw(); toast(agree ? "Marked: you agree" : "Marked: you disagree"); }
+    catch (x) { toast(x.message); }
+  }
+  async function reload() {
+    try { p = await api("GET", `/papers/${pid}`); draw(); } catch {}
+  }
+  function pick(id) {
+    sel = id; sheet = !WIDE;
+    draw();
+    if (sheet) panel.focus({ preventScroll: true });
+  }
+  function close() {
+    sheet = false; draw();
+    const back_ = sel && text.querySelector(`[data-k="${sel}"]`);
+    if (back_) back_.focus({ preventScroll: true });
+  }
+  panel.addEventListener("keydown", (e) => { if (e.key === "Escape" && sheet) { e.stopPropagation(); close(); } });
+
+  function drawTop() {
+    const checked = p.claims.some((c) => c.checks.length);
+    const act = p.digging
+      ? h("span", { class: "pbusy", role: "status" }, h("span", { class: "pdot", "aria-hidden": "true" }), "Checking each source…")
+      : person ? h("button", { class: `btn small press${checked ? " ghost" : ""}`, type: "button", "data-k": "dig", onclick: dig }, checked ? "Check again" : "Check each source") : null;
+    const ax = p.version || p.arxiv;
+    top.replaceChildren(...[h("p", { class: "ctx", text: `Papers · ${lab.name}` }), h("span", { class: "grow" }),
+      h("a", { class: "link sm", href: `https://arxiv.org/abs/${encodeURI(ax)}`, target: "_blank", rel: "noopener noreferrer", text: `arXiv ${ax}` }), act].filter(Boolean));
+  }
+  function drawSide() {
+    const n = p.claims.length, secs = sections();
+    const counts = PAPER_ORDER.filter((s) => p.counts[s]).map((s) => h("li", { class: "pcount" },
+      h("span", { class: `pglyph g-${PAPER_STATE[s].cls}`, "aria-hidden": "true", text: PAPER_STATE[s].glyph }),
+      h("span", { text: `${p.counts[s]} ${PAPER_STATE[s].short}` })));
+    const flaggedIn = (s) => s.claims.filter((c) => c.state === "flagged").length;
+    const mine = p.claims.filter((c) => c.marks.some((m) => m.by === ME.handle)).length;
+    side.replaceChildren(...[
+      h("section", null, h("h2", { class: "label", text: `${n} sentence${n === 1 ? "" : "s"} cite a source` }), h("ul", { class: "pcounts" }, ...counts),
+        p.unfound ? h("p", { class: "s", text: `${p.unfound} of ${p.refs.length} reference${p.refs.length === 1 ? "" : "s"} ${p.unfound === 1 ? "has" : "have"} no DOI or arXiv id yet.` }) : null,
+        !p.claims.some((c) => c.checks.length) && !p.digging ? h("p", { class: "s", text: "Nothing is checked until someone asks." }) : null),
+      secs.length > 1 ? h("nav", { "aria-label": "Sections" }, h("h2", { class: "label", text: "Sections" }),
+        h("ul", { class: "psecs" }, ...secs.map((s, i) => h("li", null, h("button", { class: "psecbtn press", type: "button",
+          onclick: () => { const el = view.querySelector("#" + idOf(i)); if (el) el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); } },
+          h("span", { class: "grow", text: s.name }), flaggedIn(s) ? h("span", { class: "g-bad", text: `✕ ${flaggedIn(s)}` }) : null))))) : null,
+      h("section", null, h("h2", { class: "label", text: "Your marks" }), h("p", { class: "s", text: mine ? `${mine} sentence${mine === 1 ? "" : "s"}` : "None yet" })),
+      h("section", { class: "pfrom" }, h("h2", { class: "label", text: "Read from" }), h("p", { class: "s", text: paperFrom(p) }),
+        p.source_note ? h("p", { class: "s", text: p.source_note.charAt(0).toUpperCase() + p.source_note.slice(1) + "." }) : null,
+        p.source_sha256 ? h("p", { class: "s mono", title: p.source_sha256, text: `sha256 ${p.source_sha256.slice(0, 12)}…` }) : null)].filter(Boolean));
+  }
+  function drawText() {
+    const secs = sections();
+    text.replaceChildren(
+      h("h1", { class: "ptitle", text: p.title || `arXiv ${p.arxiv}` }),
+      h("p", { class: "s", text: `Opened by ${p.by === ME.handle ? "you" : p.by} · ${ago(p.created).replace(/^Active now$/, "just now")}` }),
+      h("p", { class: "hint", text: "Each sentence below cites a source. Pick one to see what it cites and what was checked." }),
+      ...secs.flatMap((s, i) => [h("h2", { class: "psec", id: idOf(i), text: s.name }),
+        h("div", { class: "pclaims" }, ...s.claims.map((c) => {
+          const st = PAPER_STATE[c.state] || PAPER_STATE.unchecked;
+          return h("button", { class: `pcl c-${st.cls}${c.id === sel ? " picked" : ""}`, type: "button", "data-k": c.id, "aria-pressed": String(c.id === sel),
+            "aria-label": `${c.text} (${st.short})`, onclick: () => pick(c.id) },
+            h("span", { class: "pctext", text: c.text }), h("span", { class: `pglyph g-${st.cls}`, "aria-hidden": "true", text: st.glyph }));
+        }))]),
+      h("p", { class: "hint plegend", text: "Underlined in green: no source it cites was retracted. Red: one was. Dashed: partly checked. Dotted: couldn't be sure. Grey: not checked yet." }));
+  }
+  function drawPanel() {
+    const c = sel && claimOf(sel);
+    panel.classList.toggle("open", !!(sheet && c));
+    panel.setAttribute("role", sheet && c ? "dialog" : "complementary");
+    if (!c) { panel.replaceChildren(h("p", { class: "hint", text: "Pick a sentence to see what it cites and what was checked." })); return; }
+    const st = PAPER_STATE[c.state] || PAPER_STATE.unchecked;
+    const latest = (key) => {
+      const by = {};
+      for (const k of c.checks) if (k.ref === key) by[k.kind] = k;
+      return Object.values(by);
+    };
+    const mine = c.marks.find((m) => m.by === ME.handle);
+    const others = c.marks.filter((m) => m.by !== ME.handle);
+    panel.replaceChildren(...[
+      sheet ? h("button", { class: "link sm press pclose", type: "button", onclick: close }, "Close") : null,
+      h("p", { class: `pstate g-${st.cls}` }, h("span", { "aria-hidden": "true", text: st.glyph + " " }), st.says),
+      h("blockquote", { class: "pquote", text: `“${c.text}”` }),
+      c.section ? h("p", { class: "s", text: c.section }) : null,
+      h("section", null, h("h2", { class: "label", text: c.cites.length === 1 ? "It cites" : `It cites ${c.cites.length} sources` }),
+        h("ul", { class: "pcites" }, ...c.cites.map((ci) => {
+          const ks = latest(ci.key);
+          return h("li", null, h("p", { class: "pref", text: refName(ci) }), idLink(ci),
+            ...(ks.length ? ks.map((k) => h("p", { class: "pchk" }, h("span", { class: `pglyph g-${(CHECK_STATE[k.state] || CHECK_STATE.unknown)[0]}`, "aria-hidden": "true",
+              text: (CHECK_STATE[k.state] || CHECK_STATE.unknown)[1] }), h("span", { text: k.says })))
+              : [h("p", { class: "pchk s", text: ci.missing ? "Not in the paper's reference list." : "Retraction or correction: not checked yet." })]));
+        }))),
+      h("section", null, h("h2", { class: "label", text: "Your look" }),
+        mine ? h("p", { class: "s", text: `You ${mine.agree ? "agree" : "disagree"} · ${ago(mine.created).replace(/^Active now$/, "just now")}` }) : null,
+        person ? h("div", { class: "row pmarks" },
+          h("button", { class: `btn small press${mine && mine.agree ? "" : " ghost"}`, type: "button", "data-k": "agree", "aria-pressed": String(!!(mine && mine.agree)), onclick: () => mark(true) }, "I looked, and I agree"),
+          h("button", { class: `btn small press${mine && !mine.agree ? "" : " ghost"}`, type: "button", "data-k": "disagree", "aria-pressed": String(!!(mine && !mine.agree)), onclick: () => mark(false) }, "I disagree")) : null,
+        h("p", { class: "hint", text: "Your mark is kept under your name, beside the checks. It never changes them." }),
+        ...others.map((m) => h("p", { class: "s", text: `${m.by} ${m.agree ? "agrees" : "disagrees"} · ${ago(m.created).replace(/^Active now$/, "just now")}` })))].filter(Boolean));
+  }
+  function draw() {
+    keepFocus(view, () => { drawTop(); drawSide(); drawText(); drawPanel(); });
+    if (p.digging && !poll) poll = every(view, reload, 3000);
+    if (!p.digging && poll) { clearInterval(poll); poll = null; if (digging) toast("Every source that could be looked up is checked"); }
+    digging = p.digging;
+  }
+  draw();
+}
+
 // A run, reviewed inside its lab: the code, where it runs, Approve or Decline, its output as it comes.
 async function runScreen(labId, eid) {
   const tk = ticket();
