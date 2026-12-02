@@ -875,3 +875,59 @@ def test_an_absurd_year_never_breaks_matching():
     from relay.papers import Papers
     r = {"text": "J. Smith. Same title here.", "year": 2023, "arxiv": None}
     assert Papers._fits(r, "same title here", [{"title": "Same title here", "year": float("inf"), "authors": ["John Smith"], "doi": "10.1/c"}])
+
+
+SOURCE_TEXT = ("<html><body><p>" + " ".join(["filler"] * 250) + " CLAP achieves state-of-the-art performance in the zero-shot setting "
+               "and comparable performance in the non-zero-shot setting.</p></body></html>")
+
+
+def test_does_the_source_say_this_takes_three_verdicts_and_a_quote_the_hub_finds(lab):
+    c, app, kobby, x = lab
+    P = app.state.papers
+    base = P.fetch
+    P.fetch = lambda url, accept="*/*", max_bytes=None: (url, "text/html", SOURCE_TEXT.encode()) if "/html/2206" in url else base(url, accept, max_bytes)
+    p = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"}).json()
+    two = p["claims"][1]                                                               # cites wu2023clap and elizalde2023 (arXiv)
+    from relay.papers import PaperError
+    with pytest.raises(PaperError, match="verdict"):
+        P.source_says("kobby", p["id"], two["id"], "elizalde2023", "probably", "")
+    with pytest.raises(PaperError, match="quote"):
+        P.source_says("kobby", p["id"], two["id"], "elizalde2023", "doesnt_say", "")
+    with pytest.raises(PaperError, match="aren't in the source"):                       # words the source doesn't have: refused
+        P.source_says("kobby", p["id"], two["id"], "elizalde2023", "doesnt_say", "CLAP fails on every benchmark it was tested on")
+    got = P.source_says("kobby", p["id"], two["id"], "elizalde2023", "doesnt_say",
+                        "state-of-the-art performance in the zero-shot setting and comparable performance in the non-zero-shot setting")
+    assert got["left"] == ["wu2023clap"]
+    p = c.get(f"/papers/{p['id']}", headers=H(kobby)).json()
+    two = p["claims"][1]
+    assert two["state"] == "flagged" and two["flag"] == "says" and two["says"][0]["verdict"] == "doesn't say it"
+    assert "found in https://arxiv.org/html/2206.04769" in two["says"][0]["says"]
+
+
+def test_a_source_question_takes_no_written_answer(tmp_path):
+    from relay.tests.test_hosted import FakeChat
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False, hosted_workers=False,
+                     hosted_chats={"claude": FakeChat})
+    c = TestClient(app)
+    kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
+    tar = tarball({"main.tex": TEX, "main.bbl": BBL})
+    P = app.state.papers
+    P.background, P.arxiv_gap, P.doi_gap = False, 0, 0
+    P.fetch = lambda url, accept="*/*", max_bytes=None: ((url, "text/html", SOURCE_TEXT.encode()) if "doi.org" in url
+                                                         else (url, "application/gzip", tar))
+    c.post("/hosted/keys", headers=H(kobby), json={"provider": "claude", "key": "sk-ant-real-secret-123"})
+    c.post("/hosted/agents", headers=H(kobby), json={"provider": "claude", "name": "claude"})
+    x = c.post("/labs", headers=H(kobby), json={"name": "Checks", "question": "Do the sources say it?",
+                                               "members": [{"handle": "claude", "role": "fact-checker"}]}).json()
+    p = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"}).json()
+    cl = p["claims"][0]                                                                # cites one source: wu2023clap (a DOI)
+    r = c.post(f"/papers/{p['id']}/claims/{cl['id']}/ask", headers=H(kobby), json={"to": "claude"})
+    assert r.status_code == 200, r.text
+    n = r.json()["task"]
+    from relay.tasks import TaskError
+    with pytest.raises(TaskError, match="answered with source_says"):
+        app.state.tasks.finish("claude", n, "I read it and it looks fine.", [])
+    got = P.source_says("claude", p["id"], cl["id"], "wu2023clap", "says", "CLAP achieves state-of-the-art performance in the zero-shot setting", n)
+    assert got["finished"]
+    t = c.get(f"/tasks/{n}", headers=H(kobby)).json()
+    assert t["status"] == "done" and "the source says it" in t["result"]

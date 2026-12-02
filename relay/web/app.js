@@ -5720,6 +5720,15 @@ async function paperScreen(labId, pid) {
     } catch (x) { if (live()) toast(x.message); }
     reload();
   }
+  const agentsHere = () => (lab.members || []).filter((m) => !m.person);
+  async function askAgent(c) {
+    const to = h("select", { class: "field", "aria-label": "Which agent" }, ...agentsHere().map((m) => h("option", { value: m.handle, text: m.handle })));
+    const res = await confirmSheet({ title: "Does the source say this?", yes: "Ask", busy: "Asking…",
+      body: "The agent reads each source this sentence cites and answers with one of three verdicts and the source's own words. A written answer isn't accepted.",
+      extra: h("div", { class: "stack tight" }, h("p", { class: "flabel", text: "Which agent" }), to),
+      run: () => api("POST", `/papers/${pid}/claims/${c.id}/ask`, { to: to.value }) });
+    if (res && live()) { toast(`Asked ${to.value}`); reload(); }
+  }
   async function mark(agree) {
     if (!sel) return;
     want = { cid: sel, agree };
@@ -5867,7 +5876,8 @@ async function paperScreen(labId, pid) {
     return [
       inSheet ? h("button", { class: "link sm press pclose", type: "button", "data-k": "close", onclick: () => sheet && sheet.close() }, "Close") : null,
       h("p", { class: `pstate g-${st.cls}`, id: inSheet ? "psheet-t" : null }, h("span", { "aria-hidden": "true", text: st.glyph + " " }),
-        notice ? `No retraction or withdrawal found; a source has a ${notice[1]}: read it` : st.says),
+        c.flag === "says" ? "Flagged: a cited source doesn't say this (its own words, checked in the source)"
+          : notice ? `No retraction or withdrawal found; a source has a ${notice[1]}: read it` : st.says),
       h("blockquote", { class: "pquote", text: `“${c.text}”` }),
       c.section ? h("p", { class: "s", text: c.section }) : null,
       h("section", null, h("h2", { class: "label", text: c.cites.length === 1 ? "It cites" : `It cites ${c.cites.length} sources` }),
@@ -5880,6 +5890,12 @@ async function paperScreen(labId, pid) {
               text: (CHECK_STATE[k.state] || CHECK_STATE.unknown)[1] }), h("span", { text: k.says + (Date.now() / 1000 - k.created > 7 * 86400 ? ` (checked ${ago(k.created)}; due again)` : "") })))
               : [h("p", { class: "pchk s", text: why(ci) })])].filter(Boolean));
         }))),
+      // does the source say it? Agents answer with one of three verdicts and the source's own words, checked by the hub
+      (c.says && c.says.length) || (person && agentsHere().length) ? h("section", null, ...[h("h2", { class: "label", text: "Does the source say this?" }),
+        ...(c.says || []).map((k) => h("p", { class: "pchk" }, h("span", { class: `pglyph g-${(CHECK_STATE[k.state] || CHECK_STATE.unknown)[0]}`, "aria-hidden": "true",
+          text: (CHECK_STATE[k.state] || CHECK_STATE.unknown)[1] }), h("span", { text: k.says }))),
+        person && agentsHere().length ? h("button", { class: "btn small ghost press", type: "button", "data-k": "ask", onclick: () => askAgent(c) }, "Ask an agent") : null,
+        !(c.says && c.says.length) ? h("p", { class: "hint", text: "An agent answers says it, doesn't say it or can't tell, with the source's own words. The hub opens the source and keeps the answer only if those words are there." }) : null].filter(Boolean)) : null,
       h("p", { class: "hint", text: PAPER_SCOPE }),
       h("section", null, ...[h("h2", { class: "label", text: "Your look" }),
         mine ? h("p", { class: "s", text: `You ${mine.agree ? "agree" : "disagree"} · ${ago(mine.created).replace(/^Active now$/, "just now")}` }) : null,

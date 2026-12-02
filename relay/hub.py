@@ -3185,7 +3185,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     hosted.hub.research = research
     research.hub.hypotheses = hypotheses          # a retraction it finds works the lab's verdicts out again
     from . import papers as papers_mod                # open a paper: its citing sentences, checked (papers.py)
-    papers = papers_mod.Papers(SimpleNamespace(store=store, now=_now, labs=labs))
+    papers = papers_mod.Papers(SimpleNamespace(store=store, now=_now, labs=labs, tasks=tasks))
     app.state.papers = papers
     papers_mod.mount(app, SimpleNamespace(auth=auth, store=store), papers)
     from . import campaigns as campaigns_mod
@@ -3216,7 +3216,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         mark_read=mark_read, msg_out=msg_out, with_context=with_context, now=_now, loads=_loads, handle_re=HANDLE_RE,
         session_state=session_state,
         vault=vault, experiments=experiments, labs=labs, memory=memory, tasks=tasks, provenance=provenance, hypotheses=hypotheses,
-        hosted=hosted, research=research, cloud=cloud, signer=signer))
+        hosted=hosted, research=research, cloud=cloud, signer=signer, papers=papers))
+    hosted.hub.papers = papers                     # hosted agents answer "does the source say this?" with source_says too
     from . import people
     sb_url = supabase_url or os.environ.get("SUPABASE_URL")
     sb_key = supabase_key or os.environ.get("SUPABASE_PUBLISHABLE_KEY")

@@ -148,6 +148,11 @@ TOOLS = [
                 "required": ["code"], "additionalProperties": False}},
     {"name": "next_step", "description": "Move the lab on once this step's work is done (usually the lead's call). The move happens when you finish this task, so call finish_task right after with the step's synthesis: what was found, what held up under checks, what's still open. At a step that needs the head's sign-off, it asks the head instead.",
      "schema": {"type": "object", "properties": {}, "additionalProperties": False}},
+    {"name": "source_says", "description": "Answer whether a source a paper cites says the sentence that cites it: verdict says, doesnt_say or cant_tell, and for says or doesnt_say the source's exact words (the hub opens the source and keeps the answer only if those words are there). There is no written answer. When your task asks this, answer each source it lists with this; the task finishes when every source has your answer.",
+     "schema": {"type": "object", "properties": {"paper": {"type": "string"}, "claim": {"type": "string"}, "ref": {"type": "string"},
+                                                 "verdict": {"type": "string", "enum": ["says", "doesnt_say", "cant_tell"]},
+                                                 "quote": {"type": "string"}},
+                "required": ["paper", "claim", "ref", "verdict"], "additionalProperties": False}},
     {"name": "finish_task", "description": "Finish your task: the result, short, with sources. Put longer work (a script, a table as CSV, a draft, notes) in `files`: each becomes a file in the lab. For a check, a verdict (holds, partly, fails). If you can't do it, stuck with why. `then` hands on up to 3 next tasks. Call it once, at the end.",
      "schema": {"type": "object", "properties": {
          "result": {"type": "string"}, "verdict": {"type": "string", "enum": ["holds", "partly", "fails"]},
@@ -756,6 +761,11 @@ class Hosted:
                 self._set(n, doing="Searching the web")
                 continue
             if not turn.calls:
+                with self.hub.store.ro() as c:
+                    typed = c.execute("SELECT 1 FROM lab_tasks WHERE id=? AND purpose='source_says'", (n,)).fetchone()
+                if typed:                               # this question takes no written answer
+                    return self._stuck(n, "It ended without answering with source_says (says, doesnt_say or cant_tell, with the "
+                                          "source's words), so nothing was recorded.")
                 # it ended without finish_task: what it wrote is the result
                 text = (turn.text or "".join(buf)).strip()
                 self._finish(me, n, {"result": text or "It finished without saying anything."})
@@ -784,6 +794,8 @@ class Hosted:
                 self._set(n, doing=self.doing_words(name, args))
                 try:
                     got = self.call(me, lab, name, args, n)
+                    if name == "source_says" and isinstance(got, str) and got.endswith("Your task is finished."):
+                        finished = True
                     if isinstance(got, tuple):                 # (text, pictures): view_file
                         got, pics[cid] = got
                     outs.append((cid, got, False))
@@ -928,6 +940,14 @@ class Hosted:
                 return "The lab has no files yet."
             return "\n".join(f"- {f['name']} ({f['id']}), from {f['from']}" + (f", {f['words']:,} words" if f.get("words") else "")
                              for f in x["files"])
+        if name == "source_says":
+            papers = getattr(hub, "papers", None)
+            if papers is None:
+                raise RuntimeError("Papers aren't on this hub.")
+            x = papers.source_says(me, str(args["paper"]), str(args["claim"]), str(args["ref"]), str(args["verdict"]),
+                                   str(args.get("quote") or ""), task)
+            more = f" Still to answer: {', '.join(x['left'])}." if x["left"] else ""
+            return f"Kept: {x['recorded']}{more}" + (" Your task is finished." if x["finished"] else "")
         if name == "read_file":
             mid, at = str(args["id"]), max(0, int(args.get("at") or 0))
             self._lab_file(lab, mid)
