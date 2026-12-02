@@ -129,6 +129,8 @@ def build(hub, me: dict, lab_id: str) -> dict:
                                   "what": _clip(t["what"], 4000), "step": lab["step"], "step_name": lab["current"]["name"] if lab["current"] else "",
                                   "next": nxt, "yours": t["owner"] == name})
                 continue
+            if col(t, "run") and people.get(t["owner"], {}).get("person"):
+                continue                                 # "read your run's output", given to a person: the output is right there in its cell
             o = tk.out(c, t)
             base = {"id": f"t{t['id']}", "task": t["id"], "time": t["created"], "by": t["owner"], "giver": t["giver"], "what": _clip(t["what"], 4000),
                     "status": t["status"], "result": _clip(t["result"]), "started": t["started"], "finished": t["finished"],
@@ -185,8 +187,9 @@ def build(hub, me: dict, lab_id: str) -> dict:
                           "stats": stats(test)})
                 ideas.append(o)
                 cells.append({"kind": "idea", "id": o["id"], "idea": o["id"], "time": x["created"], "by": x["by"]})
-                counted = [m["created"] for m in c.execute("SELECT created FROM metrics WHERE lab=? AND name=? AND created>? ORDER BY id",
-                                                           (r["id"], x["metric"], declared or 0))] if test and test.get("rows") and x["metric"] else []
+                refs = sorted({u["run"] for u in (test or {}).get("rows") or [] if u.get("run")})      # the runs its verdict was taken on
+                counted = [m["created"] for m in c.execute(f"SELECT created FROM metrics WHERE lab=? AND run IN ({','.join('?' * len(refs))})",
+                                                           [r["id"]] + refs)] if refs else []
                 if counted or o["decided_by"] or o["status"] in ("survived", "falsified", "inconclusive"):
                     cells.append({"kind": "verdict", "id": f"v_{o['id']}", "idea": o["id"], "by": None,
                                   "time": max(counted) if counted else x["updated"]})
