@@ -299,6 +299,9 @@ class Labs:
             r = self.find(c, me, ref)
             rows = c.execute("SELECT file AS media, by AS sender, at AS time, task, run FROM lab_files WHERE lab=?"
                              " ORDER BY at DESC, id DESC", (r["id"],)).fetchall()
+            if me != r["head"]:                            # a blind step: the others' files wait until it ends
+                hidden = self.blind_hidden(c, step_of(r), me)["files"]
+                rows = [x for x in rows if x["media"] not in hidden]
             lab = {"id": r["id"], "name": r["name"], "thread": r["thread"]}
         by_name, out = {}, []
         for row in rows:
@@ -712,18 +715,41 @@ class Labs:
                     break
         return out
 
+    def blind_hidden(self, c, labd: dict, me: str) -> dict:
+        """A blind step: what the others did in it, which `me` doesn't see until the step ends: their tasks (by number),
+        the messages those tasks came with, and the files they made. Empty sets outside a blind step."""
+        hide = {"tasks": set(), "msgs": set(), "files": set()}
+        if not (labd.get("current") and is_blind(labd["current"])):
+            return hide
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone():
+            return hide
+        for t in c.execute("SELECT id, msg, result_msg FROM lab_tasks WHERE lab=? AND step=? AND owner!=?", (labd["id"], labd["step"], me)):
+            hide["tasks"].add(t["id"])
+            hide["msgs"] |= {m for m in (t["msg"], t["result_msg"]) if m}          # (a task from before: its messages)
+            hide["files"] |= {r["file"] for r in c.execute("SELECT file FROM lab_files WHERE lab=? AND task=?", (labd["id"], t["id"]))}
+        return hide
+
     def hide_blind(self, found: dict, labd: dict, me: str) -> dict:
         """A blind step: search results never show what the others found in it (their tasks, results and files)."""
-        if not (labd.get("current") and is_blind(labd["current"])):
-            return found
-        hide = set()
         with self.hub.store.ro() as c:
-            if not c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone():
-                return found
-            for t in c.execute("SELECT id, msg, result_msg FROM lab_tasks WHERE lab=? AND step=? AND owner!=?", (labd["id"], labd["step"], me)):
-                hide |= {str(t["id"])} | {str(m) for m in (t["msg"], t["result_msg"]) if m}     # (a task from before: its messages)
-                hide |= {r["file"] for r in c.execute("SELECT file FROM lab_files WHERE lab=? AND task=?", (labd["id"], t["id"]))}
+            h = self.blind_hidden(c, labd, me)
+        hide = {str(x) for x in h["tasks"] | h["msgs"]} | h["files"]
+        if not hide:
+            return found
         return {**found, "results": [r for r in found["results"] if r["ref"] not in hide]}
+
+    def old_discussion(self, c, labd: dict, me: str, limit: int = 2000) -> list:
+        """The lab's conversation from before tasks and the notebook, read-only: who said what and when, oldest first.
+        It stays where it always was (the old messages table, on a hub from then), seen by whoever sees the lab, as
+        before; in a blind step, not the messages of the others' tasks in it (the head sees the whole lab)."""
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'").fetchone():
+            return []
+        hide = set() if me == labd["head"] else self.blind_hidden(c, labd, me)["msgs"]
+        rows = c.execute("SELECT id, sender, time, text FROM messages WHERE thread=? ORDER BY id DESC LIMIT ?",
+                         (labd["thread"], limit)).fetchall()
+        return [{"id": m["id"], "from": m["sender"], "time": m["time"],
+                 "text": m["text"] if len(m["text"] or "") <= 4000 else m["text"][:4000] + "…"}
+                for m in reversed(rows) if m["id"] not in hide and (m["text"] or "").strip()]
 
     def briefing(self, me: str, ref) -> str:
         """The lab as one agent should see it: the question, its own role, the step, the rules, who's doing what."""
@@ -786,6 +812,13 @@ NOW_CHARS = 3_000            # of each result finished in the current step, what
 NOW_TOTAL = 14_000           # all of the current step's results together
 EARLIER_TOTAL = 6_000        # every earlier step's findings, one line per task
 NOTE_CHARS = 2_000           # a step's synthesis, as later steps read it
+
+
+def step_of(r) -> dict:
+    """What blind_hidden needs from a lab's row: its id, head, number, step and the step it is on."""
+    steps = json.loads(r["steps"])
+    return {"id": r["id"], "head": r["head"], "thread": r["thread"], "step": r["step"],
+            "current": steps[r["step"]] if 0 <= r["step"] < len(steps) else None}
 
 
 def is_blind(step: dict) -> bool:

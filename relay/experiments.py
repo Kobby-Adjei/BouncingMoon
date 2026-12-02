@@ -135,6 +135,7 @@ class ExperimentIn(BaseModel):
     runner: Optional[str] = None
     why: Optional[str] = Field(default=None, max_length=1000)
     task: Optional[int] = None                 # the lab task it was proposed for: its result goes back there
+    hypothesis: Optional[str] = Field(default=None, max_length=40)   # an idea of the lab's with a locked test: its METRIC lines count
     network: bool = False                      # it needs the internet (to download a public dataset): the approver sees why
 
 
@@ -392,6 +393,16 @@ class Experiments:
                     "SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone() else None
                 if t:
                     c.execute("UPDATE experiments SET task=? WHERE id=?", (body.task, eid))
+            if body.hypothesis:                       # a run done to test an idea counts toward it, as a task's run does
+                hy = getattr(hub, "hypotheses", None)
+                if not hy:
+                    raise ExperimentError("This hub can't link a run to an idea.")
+                try:
+                    hy.link_run(c, me, lab, body.hypothesis, eid)
+                except Exception as e:
+                    if type(e).__name__ != "HypothesisError":
+                        raise
+                    raise ExperimentError(str(e)) from None
             where = f" on {runner}" if runner else ""
             text = (f"Experiment: {title}. {PRESETS[body.preset]['label']}{where}, up to {body.minutes} min."
                     + (" Needs the internet." if body.network else "")

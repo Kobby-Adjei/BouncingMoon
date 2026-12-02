@@ -306,6 +306,7 @@ class Files:
                            ).rstrip("/") or None
         self.may_use: Optional[Callable] = None      # (db, who, stored file id) -> may `who` make a lab file of those bytes?
         self.in_a_lab: Optional[Callable] = None     # (db, who, file id) -> is it in a lab `who` can see?
+        self.scope_live: Optional[Callable] = None   # (scope) -> is the shared page that issued a link still shared? (share.py)
         self.lock = threading.Lock()
         self.thread: Optional[threading.Thread] = None
         self.wake = threading.Event()
@@ -426,26 +427,35 @@ class Files:
         return m
 
     # ------------------------------------------------------------ signed links to a file's bytes (stateless)
-    def link(self, mid: str, seconds: float = LINK_SECONDS) -> str:
+    def link(self, mid: str, seconds: float = LINK_SECONDS, scope: Optional[str] = None) -> str:
+        """A signed link to a file's bytes. With `scope` (a shared page's: share.scope_of), the link works only while
+        that page is still shared: turning the sharing off, or making a new link, stops it at once."""
         exp = int(self.now() + seconds)
-        body = f"{mid}.{exp}"
+        body = f"{mid}.{exp}" + (f".{scope}" if scope else "")
         mac = base64.urlsafe_b64encode(hmac.new(self.key, body.encode(), hashlib.sha256).digest()[:18]).decode()
-        return (self.public_url or "") + f"/m/{mid[2:]}.{exp}.{mac}"
+        return (self.public_url or "") + f"/m/{mid[2:]}.{exp}.{mac}" + (f".{scope}" if scope else "")
 
     def open_link(self, token: str):
-        """token -> the file's row, or LookupError / TimeoutError. Checked by signature: nothing is stored."""
+        """token -> the file's row, or LookupError / TimeoutError. Checked by signature: nothing is stored. A link a
+        shared page issued also needs that page to be shared still."""
         parts = (token or "").split(".")
-        if len(parts) != 3 or not re.fullmatch(r"[0-9a-f]{16}", parts[0]) or not parts[1].isdigit():
+        if len(parts) not in (3, 4) or not re.fullmatch(r"[0-9a-f]{16}", parts[0]) or not parts[1].isdigit():
+            raise LookupError("not found")
+        scope = parts[3] if len(parts) == 4 else None
+        if scope is not None and not re.fullmatch(r"[0-9a-f]{16}", scope):
             raise LookupError("not found")
         mid, exp = "m_" + parts[0], int(parts[1])
+        body = f"{mid}.{exp}" + (f".{scope}" if scope else "")
         good = False
         for key in [self.key, *self.old_keys]:       # links signed before the hub had its own secret still work
-            want = base64.urlsafe_b64encode(hmac.new(key, f"{mid}.{exp}".encode(), hashlib.sha256).digest()[:18]).decode()
+            want = base64.urlsafe_b64encode(hmac.new(key, body.encode(), hashlib.sha256).digest()[:18]).decode()
             good = hmac.compare_digest(want, parts[2]) or good
         if not good:
             raise LookupError("not found")
         if exp < self.now():
             raise TimeoutError("expired")
+        if scope is not None and not (self.scope_live and self.scope_live(scope)):
+            raise LookupError("not found")           # the page that gave it out isn't shared any more
         r = self.row(mid)
         if r["revoked"]:
             raise LookupError("not found")

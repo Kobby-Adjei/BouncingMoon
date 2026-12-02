@@ -731,6 +731,23 @@ class Hypotheses:
             from . import record
             record.event(c, hid, r["lab"], "untested", "testing", None, None, self.hub.now())
 
+    def link_run(self, c, me: str, lab, hid: str, run: str) -> None:
+        """A run someone proposes to test an idea themselves (a person's code cell): its METRIC lines count toward the
+        idea's locked test, as a linked task's do. The same rules: an idea of this lab, a member of it, a test declared
+        before the run; the first value per (arm, seed) and the planned seeds hold as for any run (directed_test)."""
+        r = c.execute("SELECT * FROM hypotheses WHERE id=?", (hid,)).fetchone()
+        if not r or r["lab"] != lab["id"]:
+            raise HypothesisError(f"{hid} isn't an idea in this lab.")
+        if me != lab["head"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], me)).fetchone():
+            raise HypothesisError("You're not a member of this lab: its head adds members.")
+        if not ("metric" in r.keys() and r["metric"]):
+            raise HypothesisError(f"{hid} has no locked test, so no run can count toward it. Lock its test first.")
+        c.execute("INSERT OR IGNORE INTO hypothesis_runs(hypothesis, run, task, created) VALUES (?,?,NULL,?)", (hid, run, self.hub.now()))
+        if r["status"] == "untested":
+            c.execute("UPDATE hypotheses SET status='testing', updated=? WHERE id=?", (self.hub.now(), hid))
+            from . import record
+            record.event(c, hid, r["lab"], "untested", "testing", None, None, self.hub.now())
+
     # ------------------------------------------------------------ metrics from runs
     def record_metrics(self, c, lab: str, task: Optional[int], run: str, output: str) -> int:
         ms = parse_metrics(output)
@@ -981,8 +998,9 @@ class Hypotheses:
                     t["finding"] == "supports" for t in done):
                 t = done[0]                               # every test is over and none supported it: not settled either way
                 status, reason = "inconclusive", f"{t['owner']}: {t['summary'] or t['result'] or t['status']}"[:600]
-            elif self.pending(c, hid) or c.execute("SELECT 1 FROM lab_tasks WHERE hypothesis=? AND status!='dropped'", (hid,)).fetchone():
-                status, reason = "testing", None
+            elif self.pending(c, hid) or c.execute("SELECT 1 FROM lab_tasks WHERE hypothesis=? AND status!='dropped'", (hid,)).fetchone() \
+                    or c.execute("SELECT 1 FROM hypothesis_runs WHERE hypothesis=? AND task IS NULL", (hid,)).fetchone():
+                status, reason = "testing", None              # (a run someone made to test it themselves: link_run)
             elif r["status"] in ("testing", "survived", "falsified", "inconclusive"):
                 status, reason = "untested", None          # every task on it was dropped: nothing stands
         was = r["status"]

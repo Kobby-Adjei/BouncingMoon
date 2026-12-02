@@ -8,6 +8,9 @@ what labs.py, tasks.py, hypotheses.py, sandbox.py, experiments.py, campaigns.py 
 
     GET /labs/{id}/notebook  ->  {lab, me, people, ideas, cells}
 
+During a blind step ("Search alone") a researcher's notebook leaves out the others' tasks in it, and the code and runs
+they made, exactly as the lab's briefing and its search do (labs.blind_hidden); the lab's head sees everything.
+
 The numbers under a verdict (each arm's mean and standard deviation, Welch's t and its degrees of freedom, the 95%
 interval of the difference) are worked out here from exactly the rows the code gate counted, with the gate's own
 arithmetic (hypotheses.welch, hypotheses.t_upper), so the plot and the table can't disagree with the verdict.
@@ -106,8 +109,13 @@ def build(hub, me: dict, lab_id: str) -> dict:
                                    "helper": (a["listener_app"] if a and "listener_app" in a.keys() and not cfg else None) or None,
                                    "runs": m["runs"], "listening": m["listening"], "active": m["active"], "working": False}
 
+        # a blind step: the others' work in it waits until the step ends, as in the lab's briefing and its search (the head
+        # sees the whole lab: they run it and aren't one of the researchers searching alone)
+        hidden = set() if lab["head"] == name else hub.labs.blind_hidden(c, lab, name)["tasks"]
+
         # ---- tasks: what agents were asked and what they found; checks are second opinions; sign-offs wait for the head
         rows = c.execute("SELECT * FROM lab_tasks WHERE lab=? AND status!='dropped' ORDER BY id", (r["id"],)).fetchall() if has("lab_tasks") else []
+        rows = [t for t in rows if t["id"] not in hidden]
         by_id = {t["id"]: t for t in rows}
         col = lambda t, k: t[k] if k in t.keys() else None
         idea_of = lambda t: col(t, "hypothesis") or (col(by_id[t["checks"]], "hypothesis") if t["checks"] in by_id else None)
@@ -157,6 +165,8 @@ def build(hub, me: dict, lab_id: str) -> dict:
         # ---- code an agent ran in the lab's cloud machine: the code, and the output the hub itself saw
         if has("code_runs"):
             for x in c.execute("SELECT * FROM code_runs WHERE lab=? ORDER BY id", (r["id"],)):
+                if x["task"] in hidden:
+                    continue
                 last = c.execute("SELECT status, same, exit_code, seconds, by FROM code_reruns WHERE run=? ORDER BY id DESC LIMIT 1", (x["id"],)).fetchone()
                 t = by_id.get(x["task"])
                 cells.append({"kind": "run", "id": f"r{x['id']}", "run": x["id"], "ref": f"code_run:{x['id']}", "time": x["created"], "by": x["by"],
@@ -167,14 +177,21 @@ def build(hub, me: dict, lab_id: str) -> dict:
 
         # ---- runs that wait for an OK (or ran after one), on the lab's machine
         if has("experiments"):
+            linked = {}                                  # a person's own run, done to test an idea
+            if has("hypothesis_runs"):
+                linked = {u["run"]: u["hypothesis"] for u in c.execute(
+                    "SELECT h.run, h.hypothesis FROM hypothesis_runs h JOIN experiments x ON x.id=h.run WHERE x.thread=? AND h.task IS NULL",
+                    (r["thread"],))}
             for x in c.execute("SELECT * FROM experiments WHERE thread=? ORDER BY created", (r["thread"],)):
                 e = hub.experiments.out(x, full=True)
+                if e["task"] in hidden:
+                    continue
                 t = by_id.get(e["task"]) if e["task"] else None
                 cells.append({"kind": "experiment", "id": e["id"], "ref": e["id"], "time": e["created"], "by": e["proposed_by"], "title": e["title"],
                               "why": e["why"], "code": _clip(e["code"]), "log": _tail(e["log"]), "status": e["status"], "minutes": e["minutes"],
                               "seconds": e["seconds"], "runner": e["runner"], "error": e["error"], "exit_code": e["exit_code"],
                               "approved_by": e["approved_by"], "network": e["network"], "gpu": e["gpu"], "preset": e["preset_label"],
-                              "filename": e["filename"], "task": e["task"], "idea": idea_of(t) if t else None,
+                              "filename": e["filename"], "task": e["task"], "idea": idea_of(t) if t else linked.get(e["id"]),
                               "stop_requested": e["stop_requested"]})
 
         # ---- ideas: the claim, its test and when it was locked, the checks, novelty
@@ -199,6 +216,10 @@ def build(hub, me: dict, lab_id: str) -> dict:
                     cells.append({"kind": "novelty", "id": f"n_{o['id']}", "idea": o["id"], "pending": pending,
                                   "by": answers[-1]["by"] if answers else pending[-1]["owner"],
                                   "time": answers[-1]["created"] if answers else pending[-1]["created"]})
+        # ---- the lab's conversation from before the notebook: read-only, in one cell, only when there was one
+        said = hub.labs.old_discussion(c, lab, name)
+        if said:
+            cells.append({"kind": "discussion", "id": "discussion", "time": said[0]["time"], "by": None, "messages": said})
         if has("papers"):
             paper_ids = [p["id"] for p in c.execute("SELECT id FROM papers WHERE lab=? ORDER BY created", (r["id"],))]
 
@@ -223,7 +244,7 @@ def build(hub, me: dict, lab_id: str) -> dict:
             "status", "started", "ends", "finished", "stop_reason", "round", "rounds", "per_round", "lease", "spent", "cloud_used",
             "gpu_used", "proposing", "tested", "counts", "hypotheses")}})
 
-    order = {"paper": 0, "task": 1, "idea": 2, "run": 3, "experiment": 3, "verdict": 4, "check": 5, "novelty": 6, "night": 7, "signoff": 8}
+    order = {"discussion": -1, "paper": 0, "task": 1, "idea": 2, "run": 3, "experiment": 3, "verdict": 4, "check": 5, "novelty": 6, "night": 7, "signoff": 8}
     cells.sort(key=lambda x: (x["time"] or 0, order.get(x["kind"], 9)))
     return {"lab": lab, "me": {"handle": name, "head": lab["head"] == name, "member": any(m["handle"] == name for m in lab["members"]),
                                "person": me.get("role") == "human"},

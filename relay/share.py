@@ -4,10 +4,12 @@ The lab's head turns it on and off. The link shows what the lab is doing: its qu
 would change its mind, who is in it and their roles, the method and the step it's on, the machine it runs on,
 its runs with their results, its files, and its activity. Nobody can post, approve or run anything from it.
 It's served as a plain page (no script, not indexed by search engines) and as JSON for agents (/l/{token}.json).
-Turning the link off and on again makes a new one; the old one stops working.
+Turning the link off and on again makes a new one; the old one stops working, and so does every file link the page gave
+out (each is bound to the share that issued it: files.link's scope).
 """
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import re
@@ -36,6 +38,11 @@ class ShareError(Exception):
     pass
 
 
+def scope_of(token: str) -> str:
+    """What a file link from a shared page carries to say which share gave it out (not the share link itself)."""
+    return hashlib.sha256(b"relay-share-scope:" + token.encode()).hexdigest()[:16]
+
+
 def esc(x) -> str:
     return html.escape(str(x if x is not None else ""), quote=True)
 
@@ -54,6 +61,14 @@ class Sharing:
             cols = {r["name"] for r in c.execute("PRAGMA table_info(labs)")}
             if "share" not in cols:
                 c.execute("ALTER TABLE labs ADD COLUMN share TEXT NOT NULL DEFAULT ''")
+        if getattr(hub, "files", None) is not None:      # a file link the shared page gave out works while it stays shared
+            hub.files.scope_live = self.scope_live
+
+    def scope_live(self, scope: str) -> bool:
+        """Is a lab still shared under the link whose scope this is? Turning sharing off, or on again (a new link),
+        ends every file link the old page gave out."""
+        with self.hub.store.ro() as c:
+            return any(scope_of(r["share"]) == scope for r in c.execute("SELECT share FROM labs WHERE share!=''"))
 
     # ------------------------------------------------------------ on and off
     def turn(self, me: dict, lab_id: str, on: bool) -> dict:
@@ -144,13 +159,15 @@ class Sharing:
             for f in c.execute("SELECT task, file FROM lab_files WHERE lab=? AND task IS NOT NULL ORDER BY id", (r["id"],)):
                 task_files.setdefault(f["task"], []).append(f["file"])
             in_lab = {f["file"] for f in c.execute("SELECT file FROM lab_files WHERE lab=?", (r["id"],))}
+        scope = scope_of(token)
+
         def card(mid):
             try:
                 b = hub.files.brief(mid) if mid in in_lab else None
             except Exception:
                 return None
             return None if not b or b.get("status") == "removed" else {
-                "name": b.get("name"), "kind": b.get("kind"), "page": hub.files.link(mid) + "/original", "size": b.get("size"),
+                "name": b.get("name"), "kind": b.get("kind"), "page": hub.files.link(mid, scope=scope) + "/original", "size": b.get("size"),
                 "version": b.get("version")}
         activity = hub.labs.events(r["head"], r["id"], limit=EVENTS_MAX)["events"]
         # what the lab found, step by step: the lead's summary, each finished task with its checks and the code it ran
@@ -191,7 +208,7 @@ class Sharing:
                       "seconds": x["seconds"], "exit_code": x["exit_code"], "filename": x["filename"], "code": x["code"],
                       "log_tail": "\n".join([ln for ln in (x["log"] or "").splitlines() if ln.strip()][-LOG_LINES:]),
                       "outputs": [f for f in (card(o) for o in x["outputs"]) if f], "created": x["created"]} for x in runs],
-            "files": [{"name": f["name"], "kind": f["kind"], "page": hub.files.link(f["id"]) + "/original", "size": f["size"], "from": f["from"],
+            "files": [{"name": f["name"], "kind": f["kind"], "page": hub.files.link(f["id"], scope=scope) + "/original", "size": f["size"], "from": f["from"],
                        "time": f["time"], "versions": f["versions"]} for f in files],
             "activity": [{"at": e["at"], "by": e["by"], "kind": e["kind"], "text": e["text"]} for e in activity],
         }

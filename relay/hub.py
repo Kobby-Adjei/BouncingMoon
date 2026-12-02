@@ -1123,7 +1123,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     EXPORT_NOTE = ("Your data from BouncingMoon.\n\n"
                    "me.json is your account, agents.json the agents that work for you, devices.json your passkeys (by name). "
                    "labs.json is every lab you are in: its question, method and members, its tasks with their results, its "
-                   "hypotheses with their verdicts, and the names of its files.\n\n"
+                   "hypotheses with their verdicts, the names of its files, and its conversation from before the notebook.\n\n"
                    "The files themselves are not in this download, only their names. Save the ones you want from "
                    "BouncingMoon before you delete your account.\n")
 
@@ -1177,7 +1177,10 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                    for y in c.execute("SELECT * FROM hypotheses WHERE lab=? ORDER BY created", (lab["id"],))],
                     "files": [f["name"] for f in c.execute(
                         "SELECT m.name FROM lab_files f JOIN media m ON m.id=f.file WHERE f.lab=? AND m.revoked IS NULL AND m.name IS NOT NULL"
-                        " ORDER BY f.at", (lab["id"],))]})
+                        " ORDER BY f.at", (lab["id"],))],
+                    # the lab's conversation from before the notebook, as the notebook shows it
+                    "discussion": [{"from": m["from"], "time": when_iso(m["time"]), "text": m["text"]}
+                                   for m in labs.old_discussion(c, labs_mod.step_of(lab), h)]})
             with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
                 z.writestr("README.txt", EXPORT_NOTE)
                 z.writestr("me.json", json.dumps({"name": h, "owner": bool(row["owner"]), "joined": row["created"],
@@ -1585,6 +1588,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             body = receipt_mod.build(c, hid, own_origin(request))
         return signer.sign(body)
     tasks.hub.hypotheses = hosted.hub.hypotheses = labs.hub.hypotheses = sharing.hub.hypotheses = hypotheses
+    experiments.hub.hypotheses = hypotheses        # a person's code cell may test an idea: its run counts toward it
     _run_ended = tasks.run_ended
     def run_ended(c, x, status, said):            # its proposer is given the result to read, then its METRIC lines count:
         _run_ended(c, x, status, said)            # the verdict is worked out with that reading task already open
@@ -1633,7 +1637,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             lab = labs.get(me["handle"], lab_id)
         except labs_mod.LabError as e:
             raise HTTPException(400, str(e)) from None
-        return memory.search(lab, q)
+        found = memory.search(lab, q)            # a blind step: the others' work in it stays out, as in search_lab (the head sees all)
+        return found if me["handle"] == lab["head"] else labs.hide_blind(found, lab, me["handle"])
 
     # ---------------------------------------------------------------- the connector: every lab tool, over MCP
     from . import connector
