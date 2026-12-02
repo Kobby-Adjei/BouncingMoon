@@ -525,6 +525,9 @@ class Papers:
             # which version was served: the one asked for, unless arXiv answered with another
             served = None
             base = re.sub(r"v\d+$", "", aid)
+            if src == "ar5iv HTML" and re.search(r"v\d+$", aid):
+                failed.append(f"{src} can't confirm it serves {aid}")       # it serves one version, unnumbered
+                continue
             if src == "arXiv HTML":
                 try:
                     path = urlsplit(final or url).path.rstrip("/")

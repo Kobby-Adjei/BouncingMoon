@@ -384,7 +384,10 @@ def read(page: str) -> dict:
         sents = _sentences(text)
         for i in range(1, len(sents)):           # "...as shown.[3] Next" and "known. [3] Next": the citation closes the
             m = _LEAD.match(sents[i])             # sentence before; "[3] showed that" is its own sentence's subject
-            if m and not re.match(r"[a-z]", sents[i][m.end():]):
+            if not m:
+                continue
+            owner = re.match(r"['’]s\b", sents[i][len(m.group(1).rstrip()):])     # "Smith et al. (2020)'s results": its own
+            if not owner and not re.match(r"[a-z]", sents[i][m.end():]):
                 sents[i - 1] += " " + m.group(1).strip()
                 sents[i] = sents[i][m.end():]
         for sent in sents:

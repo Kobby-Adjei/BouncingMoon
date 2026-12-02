@@ -634,3 +634,25 @@ def test_versions_ids_and_charsets_are_what_was_served():
     assert p._read("2401.00001v2")["version"] == "2401.00001v2"
     # a charset named only by the page itself
     assert Papers._text("text/html", '<meta charset="windows-1252"><p>Café</p>'.encode("cp1252")).endswith("Café</p>")
+
+
+def test_a_possessive_citation_stays_with_its_own_sentence():
+    page = BIB + ('<p class="ltx_p">We report our own estimates. <cite class="ltx_cite">Smith et al. (2020)<a href="#bib.a"></a></cite>’s results '
+                  'give a different estimate.</p>')
+    cl = AH.read(page)["claims"]
+    assert [(c["text"], c["keys"]) for c in cl] == [("Smith et al. (2020)’s results give a different estimate.", ["bib.a"])]
+
+
+def test_an_explicit_version_is_never_taken_from_ar5iv():
+    from relay.papers import Papers
+    from relay.literature import FetchError
+    tar = tarball({"main.tex": TEX, "main.bbl": BBL})
+    def fetch(url, accept="*/*", max_bytes=None):
+        if "ar5iv" in url:
+            return url, "text/html", HTML.encode()
+        if "/html/" in url:
+            raise FetchError("404")
+        return url, "application/gzip", tar
+    p = Papers.__new__(Papers); p.fetch = fetch
+    got = p._read("2606.17160v1")
+    assert got["source"] == "LaTeX source" and got["version"] == "2606.17160v1" and "can't confirm it serves 2606.17160v1" in got["note"]
