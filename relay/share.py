@@ -2,7 +2,7 @@
 
 The lab's head turns it on and off. The link shows what the lab is doing: its question, where it leans and what
 would change its mind, who is in it and their roles, the method and the step it's on, the machine it runs on,
-its runs with their results, its files, and its conversation. Nobody can post, approve or run anything from it.
+its runs with their results, its files, and its activity. Nobody can post, approve or run anything from it.
 It's served as a plain page (no script, not indexed by search engines) and as JSON for agents (/l/{token}.json).
 Turning the link off and on again makes a new one; the old one stops working.
 """
@@ -19,7 +19,7 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 TOKEN_RE = re.compile(r"^s_[A-Za-z0-9_-]{20,40}$")
-MESSAGES_MAX = 300
+EVENTS_MAX = 300
 LOG_LINES = 14
 
 HEADERS = {
@@ -48,7 +48,7 @@ def when(t: Optional[float]) -> str:
 
 class Sharing:
     def __init__(self, hub):
-        """hub: store, now, labs, experiments, media, SYSTEM."""
+        """hub: store, now, labs, experiments, files."""
         self.hub = hub
         with hub.store.tx() as c:
             cols = {r["name"] for r in c.execute("PRAGMA table_info(labs)")}
@@ -66,12 +66,11 @@ class Sharing:
             if on and not token:
                 token = "s_" + secrets.token_urlsafe(24)
                 c.execute("UPDATE labs SET share=? WHERE id=?", (token, r["id"]))
-                self.hub.post(c, self.hub.SYSTEM, f"{me['handle']} shared this lab with a read-only link: anyone with it can "
-                              "see the question, the members, the steps, the runs, the files and this conversation.",
-                              reply_to=r["thread"])
+                labs.event(c, r, "share", f"{me['handle']} shared this lab with a read-only link: anyone with it can "
+                           "see the question, the members, the steps, the runs, the files and the lab's activity.", by=me["handle"])
             elif not on and token:
                 c.execute("UPDATE labs SET share='' WHERE id=?", (r["id"],))
-                self.hub.post(c, self.hub.SYSTEM, f"{me['handle']} turned off the lab's read-only link.", reply_to=r["thread"])
+                labs.event(c, r, "share", f"{me['handle']} turned off the lab's read-only link.", by=me["handle"])
                 token = ""
             return {"lab": r["id"], "token": token or None}
 
@@ -126,12 +125,6 @@ class Sharing:
             if not r:
                 raise ShareError("This link was turned off, or never existed.")
             lab = hub.labs.out(c, r)
-            msgs = c.execute("SELECT id, sender, text, time FROM messages WHERE thread=? ORDER BY id DESC LIMIT ?",
-                             (r["thread"], MESSAGES_MAX)).fetchall()
-            att = {}
-            for m in c.execute("SELECT mm.msg, mm.media FROM message_media mm JOIN messages x ON x.id=mm.msg WHERE x.thread=?",
-                               (r["thread"],)):
-                att.setdefault(m["msg"], []).append(m["media"])
             runs = [hub.experiments.out(x, full=True) for x in
                     c.execute("SELECT * FROM experiments WHERE thread=? ORDER BY created", (r["thread"],))]
             has = lambda t: bool(c.execute("SELECT 1 FROM sqlite_master WHERE name=?", (t,)).fetchone())
@@ -148,22 +141,18 @@ class Sharing:
             board = [{k: v for k, v in hy.out(c, x).items() if k in ("id", "text", "status", "status_words", "reason", "bar", "gates", "decided_by")}
                      for x in c.execute("SELECT * FROM hypotheses WHERE lab=? ORDER BY updated DESC", (r["id"],))] if hy and has("hypotheses") else []
             task_files = {}
-            for t in tasks:
-                if t["result_msg"]:
-                    task_files[t["id"]] = [m["media"] for m in c.execute("SELECT media FROM message_media WHERE msg=?", (t["result_msg"],))]
+            for f in c.execute("SELECT task, file FROM lab_files WHERE lab=? AND task IS NOT NULL ORDER BY id", (r["id"],)):
+                task_files.setdefault(f["task"], []).append(f["file"])
+            in_lab = {f["file"] for f in c.execute("SELECT file FROM lab_files WHERE lab=?", (r["id"],))}
         def card(mid):
             try:
-                b = hub.media.brief(mid)
+                b = hub.files.brief(mid) if mid in in_lab else None
             except Exception:
                 return None
-            return None if b.get("status") == "removed" else {"name": b.get("name"), "kind": b.get("kind"), "page": b.get("page"),
-                                                              "size": b.get("size"), "version": b.get("version")}
-        talk = []
-        for m in reversed(msgs):
-            if (m["text"] or "").startswith("Experiment: ") and any(x["message"] == m["id"] for x in runs):
-                continue                                         # the run itself is shown with its results
-            talk.append({"from": m["sender"], "system": m["sender"] == hub.SYSTEM, "text": m["text"], "time": m["time"],
-                         "files": [f for f in (card(x) for x in att.get(m["id"], [])) if f]})
+            return None if not b or b.get("status") == "removed" else {
+                "name": b.get("name"), "kind": b.get("kind"), "page": f"/l/{token}/files/{mid}", "size": b.get("size"),
+                "version": b.get("version")}
+        activity = hub.labs.events(r["head"], r["id"], limit=EVENTS_MAX)["events"]
         # what the lab found, step by step: the lead's summary, each finished task with its checks and the code it ran
         checks = {}
         for t in tasks:
@@ -202,9 +191,9 @@ class Sharing:
                       "seconds": x["seconds"], "exit_code": x["exit_code"], "filename": x["filename"], "code": x["code"],
                       "log_tail": "\n".join([ln for ln in (x["log"] or "").splitlines() if ln.strip()][-LOG_LINES:]),
                       "outputs": [f for f in (card(o) for o in x["outputs"]) if f], "created": x["created"]} for x in runs],
-            "files": [{"name": f["name"], "kind": f["kind"], "page": f.get("page"), "size": f["size"], "from": f["from"],
+            "files": [{"name": f["name"], "kind": f["kind"], "page": f"/l/{token}/files/{f['id']}", "size": f["size"], "from": f["from"],
                        "time": f["time"], "versions": f["versions"]} for f in files],
-            "conversation": talk,
+            "activity": [{"at": e["at"], "by": e["by"], "kind": e["kind"], "text": e["text"]} for e in activity],
         }
 
 
@@ -374,16 +363,12 @@ def lab_body(s: dict, about: str = "") -> str:
             more = f" · {f['versions']} versions" if f["versions"] > 1 else ""
             fl += f"<li class=files>{name} <span class=s>· from {esc(f['from'])}{more}</span></li>"
         out.append(f"<section><h2>Files <span class=s>· {len(s['files'])}</span></h2><ul class=plain>{fl}</ul></section>")
-    # the conversation
-    if s["conversation"]:
-        ms = []
-        for m in s["conversation"]:
-            att = "".join(f"<div class=att>" + (f"<a href='{esc(f['page'])}'>{esc(f['name'])}</a>" if f.get("page") else esc(f["name"]))
-                          + "</div>" for f in m["files"])
-            who = "" if m["system"] else f"<span class=who><b>{esc(m['from'])}</b>{' · ' + esc(when(m['time'])) if m['time'] else ''}</span>"
-            ms.append(f"<div class='msg{' sys' if m['system'] else ''}'>{who}<div class=body>{esc(m['text'])}</div>{att}</div>")
-        open_ = "" if s.get("findings") else " open"          # with findings to read first, the transcript folds away
-        out.append(f"<section><details{open_}><summary><h2>Full lab transcript <span class=s>· {len(ms)} messages</span></h2></summary>"
+    # the lab's activity: everything that happened in it, in order
+    if s["activity"]:
+        ms = [f"<div class='msg sys'><span class=who>{esc(when(e['at']))}</span><div class=body>{esc(e['text'])}</div></div>"
+              for e in s["activity"]]
+        open_ = "" if s.get("findings") else " open"          # with findings to read first, the activity folds away
+        out.append(f"<section><details{open_}><summary><h2>Activity <span class=s>· {len(ms)}</span></h2></summary>"
                    f"<div class=talk>{''.join(ms)}</div></details></section>")
     return "".join(out)
 
@@ -451,6 +436,17 @@ def mount(app, hub, sharing: Sharing) -> None:
             return JSONResponse(sharing.snapshot(token), headers={k: v for k, v in HEADERS.items() if k != "Content-Security-Policy"})
         except ShareError as e:
             raise HTTPException(404, str(e)) from None
+
+    @app.get("/l/{token}/files/{mid}", include_in_schema=False)
+    def shared_file(token: str, mid: str):
+        """One of a shared lab's files, as a download: only while the link is on, only a file that is the lab's."""
+        from . import files as files_mod
+        with hub.store.ro() as c:
+            r = c.execute("SELECT id FROM labs WHERE share=?", (token,)).fetchone() if TOKEN_RE.match(token or "") else None
+            f = hub.labs.has_file(c, r["id"], mid) if r else None
+        if not f or f["revoked"]:
+            raise HTTPException(404, "not found")
+        return files_mod.send(sharing.hub.files, f)
 
     @app.get("/l/{token}", response_class=HTMLResponse)
     def shared_page(token: str):

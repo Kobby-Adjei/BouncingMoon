@@ -84,7 +84,7 @@ def test_a_gpt_fact_checker_opens_the_source_and_looks_at_the_plot(lab, monkeypa
     art = c.post("/artifacts", params={"name": "loss.png", "mime": "image/png"}, content=buf.getvalue(), headers=H(kobby)).json()["id"]
     mid = c.post("/media", headers=H(kobby), json={"artifact": art}).json()["id"]
     c.post("/messages", headers=H(kobby), json={"reply_to": labx["thread"], "text": "The loss curve.", "media": [mid]})
-    app.state.media.run_once()
+    app.state.files.run_once()
     monkeypatch.setattr(L, "get", lambda url, **kw: (url, "text/html", b"<p>Table 4: the gain is 0.3, within the seed spread.</p>"))
     assert c.post("/hosted/keys", headers=H(kobby), json={"provider": "openai", "key": "sk-openai-test-123"}).json()["saved"]
     c.post("/hosted/agents", headers=H(kobby), json={"provider": "openai", "name": "gpt"})
@@ -118,12 +118,12 @@ def test_lab_memory_finds_other_word_forms_and_marks_older_versions(lab):
     labd = app.state.labs.get("kobby", labx["id"])
     found = app.state.memory.search(labd, "orders shorter document")
     assert found["results"] and "ordering of short documents" in found["results"][0]["quote"]     # stems: orders ~ ordering
-    v1 = app.state.media.from_text("kobby", "plan.md", "Plan: run three seeds of the order test.")
+    v1 = app.state.files.from_text("kobby", "plan.md", "Plan: run three seeds of the order test.")
     c.post("/messages", headers=H(kobby), json={"reply_to": labx["thread"], "text": "v1", "media": [v1["id"]]})
-    v2 = app.state.media.from_text("kobby", "plan.md", "Plan: run five seeds of the order test.")
+    v2 = app.state.files.from_text("kobby", "plan.md", "Plan: run five seeds of the order test.")
     c.post("/messages", headers=H(kobby), json={"reply_to": labx["thread"], "text": "v2", "media": [v2["id"]]})
-    app.state.media.run_once(); app.state.media.run_once()
-    assert app.state.media.get(v2["id"])["prev"] == v1["id"]
+    app.state.files.run_once(); app.state.files.run_once()
+    assert app.state.files.get(v2["id"])["prev"] == v1["id"]
     found = app.state.memory.search(labd, "seeds order test plan")
     docs = [r for r in found["results"] if r["kind"] == "document"]
     assert docs[0]["ref"] == v2["id"] and docs[-1]["superseded_by"] == v2["id"]           # the newest first, the old one marked

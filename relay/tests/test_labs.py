@@ -19,7 +19,7 @@ def tool(c, tok, name, args):
 
 @pytest.fixture
 def hub(tmp_path):
-    c = TestClient(create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False))
+    c = TestClient(create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False))
     kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
     t = {"kobby": kobby}
     for h in ("claude", "grok", "codex"):
@@ -322,7 +322,7 @@ def test_a_task_for_a_chat_app_says_who_has_to_ask_it(hub):
 def test_the_lab_says_what_is_holding_it_up(tmp_path):
     """Kobby's real lab sat on step 2 for hours: its agents only work when someone opens their chat, and no one had
     a task. The lab now says so, in the app and in every agent's briefing, with the one thing that fixes it."""
-    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False)
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False)
     c = TestClient(app)
     kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
     t = {"kobby": kobby}

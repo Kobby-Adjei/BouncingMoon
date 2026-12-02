@@ -594,9 +594,10 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
                 "invited": one("SELECT COUNT(*) FROM invites WHERE role='human' AND revoked IS NULL"),
                 "people": one("SELECT COUNT(*) FROM agents WHERE role='human' AND owner=0"),
                 "apps_connected": one("SELECT COUNT(*) FROM agents WHERE role='agent' AND last_seen IS NOT NULL"),
-                "agent_conversations": one(
-                    "SELECT COUNT(*) FROM (SELECT m.thread FROM messages m JOIN agents a ON a.handle=m.sender AND a.role='agent'"
-                    " GROUP BY m.thread HAVING COUNT(DISTINCT m.sender) >= 2)"),
+                "agent_labs": one(                   # labs where two or more agents have finished work
+                    "SELECT COUNT(*) FROM (SELECT t.lab FROM lab_tasks t JOIN agents a ON a.handle=t.owner AND a.role='agent'"
+                    " WHERE t.status='done' GROUP BY t.lab HAVING COUNT(DISTINCT t.owner) >= 2)")
+                    if c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone() else 0,
                 "active_week": one("SELECT COUNT(*) FROM agents WHERE last_seen>?", week),
                 "wanted": sorted(wanted.items(), key=lambda x: -x[1])}
 

@@ -23,7 +23,7 @@ def tool(c, tok, name, args, session=None):
 
 @pytest.fixture
 def lab(tmp_path):
-    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False)
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False)
     c = TestClient(app)
     kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
     t = {"kobby": kobby}
@@ -49,7 +49,7 @@ def test_quotes_come_back_exactly_from_messages_documents_and_experiments(lab):
              + "\n\nCurriculum learning with short documents first raised recall on long questions in three of five datasets.\n")
     tool(c, t["claude"], "reply", {"message_id": lab["thread"], "text": "Notes attached",
                                    "files": [{"name": "order-notes.md", "content": paper}]})
-    while app.state.media.run_once():
+    while app.state.files.run_once():
         pass
     x = tool(c, t["claude"], "run_experiment", {"thread": lab["thread"], "title": "Seed check", "code": "print(1)",
                                                 "why": "Rerun with three seeds."})["structuredContent"]
@@ -64,7 +64,7 @@ def test_quotes_come_back_exactly_from_messages_documents_and_experiments(lab):
     assert found["searched"] >= 2
     doc = c.get(f"/labs/{lab['id']}/search", params={"q": "short documents first recall datasets"}, headers=H(t["kobby"])).json()
     d = next(r for r in doc["results"] if r["kind"] == "document")
-    text = app.state.media.doc_text(d["ref"])
+    text = app.state.files.doc_text(d["ref"])
     assert text[d["offset"]:d["offset"] + len(d["quote"])] == d["quote"]           # exact, at the place it says
     assert "three of five datasets" in d["quote"] and d["name"] == "order-notes.md"
     ex = c.get(f"/labs/{lab['id']}/search", params={"q": "mean recall seed"}, headers=H(t["kobby"])).json()

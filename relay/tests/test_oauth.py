@@ -28,7 +28,7 @@ CB = "https://claude.ai/api/mcp/auth_callback"
 
 @pytest.fixture
 def hub(tmp_path):
-    c = TestClient(create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False))
+    c = TestClient(create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False))
     owner = c.post("/owner", headers={"Authorization": f"Bearer {ADMIN}"}, json={"handle": "kobby"}).json()["token"]
     return c, owner
 
@@ -278,7 +278,7 @@ def test_the_official_mcp_client_connects_through_oauth(tmp_path):
     httpx = pytest.importorskip("httpx2")           # the HTTP library the MCP client is built on
 
     s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
-    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False)
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False)
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     threading.Thread(target=server.run, daemon=True).start()
     while not server.started:

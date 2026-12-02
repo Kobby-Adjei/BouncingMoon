@@ -26,7 +26,7 @@ def text(r):
 
 @pytest.fixture
 def lab(tmp_path):
-    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False,
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False,
                      hosted_workers=False, cloud_box=sandbox.LocalBox)
     c = TestClient(app)
     head = c.post("/owner", headers=H(ADMIN), json={"handle": "head"}).json()["token"]
@@ -70,7 +70,7 @@ def test_two_connected_agents_take_a_hypothesis_through_its_gates(lab):
                                     "claims": [{"text": "w2k beat w500", "kind": "run", "evidence": ev, "quote": "done"}]})
     assert not r.get("isError"), text(r)
     files = c.get(f"/tasks/{n}", headers=H(head)).json()["files"]
-    names = [(app.state.media.get(m if isinstance(m, str) else m["id"]) or {}).get("name") for m in files]
+    names = [(app.state.files.get(m if isinstance(m, str) else m["id"]) or {}).get("name") for m in files]
     assert "table.csv" in names, names                                                   # the files survived the refused try
     r = call(c, cc, "hypothesis", {"id": hid})
     assert "code: pass" in text(r) and "rival: waiting" in text(r)
@@ -155,7 +155,7 @@ def test_a_cell_can_ask_for_packages_and_write_audio(lab):
     r = call(c, toks["cc"], "finish_task", {"task": n, "result": "A 440 Hz tone."})
     assert not r.get("isError"), text(r)
     files = c.get(f"/tasks/{n}", headers=H(head)).json()["files"]
-    names = [(app.state.media.get(m if isinstance(m, str) else m["id"]) or {}).get("name") for m in files]
+    names = [(app.state.files.get(m if isinstance(m, str) else m["id"]) or {}).get("name") for m in files]
     assert "tone.wav" in names                                                          # the audio came back to the lab
 
 

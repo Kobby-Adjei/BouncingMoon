@@ -59,7 +59,7 @@ class ScriptChat:
 @pytest.fixture
 def hub(tmp_path):
     SEEN.clear()
-    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False,
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False,
                      hosted_chats={p: ScriptChat for p in ("claude", "openai", "gemini", "grok")})
     c = TestClient(app)
     kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]

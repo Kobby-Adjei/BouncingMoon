@@ -569,7 +569,7 @@ def novelty(c, r) -> dict:
 
 class Hypotheses:
     def __init__(self, hub):
-        """hub: store, now, post, SYSTEM, labs, tasks, provenance, person_of, news_thread, and papers (set once it exists:
+        """hub: store, now, SYSTEM, labs, tasks, provenance, person_of, lab_changed, and papers (set once it exists:
         it opens the paper a prior-work answer quotes)."""
         self.hub = hub
         with hub.store.tx() as c:
@@ -716,9 +716,7 @@ class Hypotheses:
             c.execute("UPDATE hypotheses SET status='inconclusive', reason=?, updated=? WHERE id=?",
                       (f"Replaced by {hid}, which says its test before any results.", now, superseded["id"]))
             record.event(c, superseded["id"], lab["id"], superseded["status"], "inconclusive", me, f"replaced by {hid}", now)
-        self.hub.post(c, me, f"Hypothesis {hid}: {text}" + (" (it addresses what would change the lab's mind)" if bar else ""),
-                      reply_to=lab["thread"])
-        self.hub.news_thread(c, lab["thread"])
+        self.hub.lab_changed(c, lab["thread"])
         return self.out(c, self.row(c, hid))
 
     def link(self, c, task: int, hid: str) -> None:
@@ -1000,13 +998,8 @@ class Hypotheses:
                    GATES_VERSION, self.hub.now(), hid))
         from . import record
         record.event(c, hid, r["lab"], was, status, None, reason, self.hub.now())     # the gates moved it: kept, never overwritten
-        if status != was and status in ("survived", "falsified") and not quiet:
-            lab = self.hub.labs.row(c, r["lab"])
-            bar = status == "survived" and r["bar"]
-            self.hub.post(c, self.hub.SYSTEM, f"Hypothesis {hid} {status}: {r['text']}" + (f" ({reason})" if reason else "")
-                          + (" It addresses what would change the lab's mind: worth a look." if bar else ""),
-                          reply_to=lab["thread"], mentions=[lab["head"]] if bar else [])
-            self.hub.news_thread(c, lab["thread"])
+        if status != was and not quiet:               # its move is in the lab's activity (hypothesis_events); open apps look again
+            self.hub.lab_changed(c, self.hub.labs.row(c, r["lab"])["thread"])
         return status
 
     def on_finished(self, c, t, finding: Optional[str] = None) -> None:
@@ -1170,11 +1163,9 @@ class Hypotheses:
                           (body.status, " ".join(body.reason.split()) or f"{me['handle']} decided.", me["handle"], self.hub.now(), hid))
                 from . import record
                 record.event(c, hid, r["lab"], r["status"], body.status, me["handle"], body.reason, self.hub.now())
-                self.hub.post(c, me["handle"], f"Hypothesis {hid} marked {body.status} by the head" + (f": {body.reason}" if body.reason else "."),
-                              reply_to=lab["thread"])
             else:
                 raise HypothesisError("status: survived, falsified, inconclusive or reopen.")
-            self.hub.news_thread(c, lab["thread"])
+            self.hub.lab_changed(c, lab["thread"])
             return self.out(c, self.row(c, hid))
 
 

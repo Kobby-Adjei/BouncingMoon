@@ -55,7 +55,7 @@ class FakeChat:
 @pytest.fixture
 def lab(tmp_path):
     SCRIPT.clear(); SEEN.clear()
-    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False,
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False,
                      hosted_chats={"claude": FakeChat, "openai": FakeChat, "gemini": FakeChat, "grok": FakeChat},
                      cloud_box=__import__("relay.sandbox", fromlist=["LocalBox"]).LocalBox)
     c = TestClient(app)

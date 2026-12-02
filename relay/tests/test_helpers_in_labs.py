@@ -13,7 +13,7 @@ from relay.tests.test_hosted import ADMIN, H, FakeChat
 
 @pytest.fixture
 def hub(tmp_path):
-    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False, hosted_workers=False,
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False, hosted_workers=False,
                      hosted_chats={p: FakeChat for p in ("claude", "openai", "gemini", "grok")})
     c = TestClient(app)
     kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]

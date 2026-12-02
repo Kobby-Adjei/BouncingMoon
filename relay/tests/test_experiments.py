@@ -20,7 +20,7 @@ def tool(c, tok, name, args):
 
 @pytest.fixture
 def lab(tmp_path):
-    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False)
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False)
     c = TestClient(app)
     kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
     claude = c.post("/agents", headers=H(kobby), json={"handle": "claude"}).json()["token"]

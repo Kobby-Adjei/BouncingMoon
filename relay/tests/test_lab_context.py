@@ -35,7 +35,7 @@ def test_a_checker_reads_the_whole_result_and_its_files(lab):
     t = done(c, kobby, n)
     assert t["result"] == LONG.strip()                                     # kept whole, not cut to its first line
     assert t["summary"] == "Short-first ordering shows no gain at 1B." and len(t["files"]) == 1
-    app.state.media.run_once()                                            # the hub reads the file, as it would in the background
+    app.state.files.run_once()                                            # the hub reads the file, as it would in the background
     k = c.post(f"/labs/{labx['id']}/tasks", headers=H(kobby), json={"to": "fact-checker", "what": "Check it.", "checks": n}).json()["task"]["id"]
     assert done(c, kobby, k)["verdict"] == "holds"
     told = SEEN["gpt"]["task"]

@@ -20,7 +20,7 @@ def board(tmp_path, monkeypatch):
     """A lab whose agents don't start by themselves (the test plays them), with Claude and GPT from two companies."""
     SCRIPT.clear()
     monkeypatch.setattr(L, "get", lambda url, **kw: (url, "text/html", PAGE))
-    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False, hosted_workers=False,
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False, hosted_workers=False,
                      hosted_chats={p: FakeChat for p in ("claude", "openai", "gemini", "grok")},
                      cloud_box=__import__("relay.sandbox", fromlist=["LocalBox"]).LocalBox)
     c = TestClient(app)

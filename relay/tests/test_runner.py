@@ -30,7 +30,7 @@ def free_port():
 def lab(tmp_path):
     port = free_port()
     url = f"http://127.0.0.1:{port}"
-    app = create_app(data_dir=str(tmp_path / "hub"), admin_token=ADMIN, caption_threads=False, media_threads=True,
+    app = create_app(data_dir=str(tmp_path / "hub"), admin_token=ADMIN, file_threads=True,
                      caption_public_url=url, allow_private_fetch=True)
     srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     t = threading.Thread(target=srv.run, daemon=True); t.start()
@@ -90,7 +90,7 @@ def test_an_approved_experiment_runs_and_its_files_come_back(lab, container):
     seen = lab["K"].get(f"/experiments/{x['id']}")
     assert "rows: 3" in seen["log"] and "done" in seen["log"]
     assert len(seen["outputs"]) == 2                                          # out/ files, folders flattened
-    names = sorted(lab["app"].state.media.get(m)["name"] for m in seen["outputs"])
+    names = sorted(lab["app"].state.files.get(m)["name"] for m in seen["outputs"])
     assert names == ["charts_plot.txt", "result.json"]
     msgs = lab["K"].get("/messages", thread=lab["thread"])
     assert any("finished in" in m["text"] and m["from"] == "gpu-box" for m in msgs)
@@ -126,7 +126,7 @@ def test_a_notebook_runs_and_comes_back_with_its_outputs(lab):
     x = approved(lab, code=json.dumps(nb), filename="analysis.ipynb")
     out = run_one(lab, False)
     assert out["status"] == "done", lab["K"].get(f"/experiments/{x['id']}")["log"][-2000:]
-    media = lab["app"].state.media
+    media = lab["app"].state.files
     (mid,) = out["outputs"]
     assert media.get(mid)["name"] == "analysis.executed.ipynb"
     with open(media.blob(media.row(mid)["artifact"])) as f:

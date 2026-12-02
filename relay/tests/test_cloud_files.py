@@ -97,7 +97,7 @@ def test_a_computer_of_your_own_gets_the_labs_files_in_data_too(lab):
     c, app, kobby = lab
     labx = setup(c, kobby)
     share_csv(c, kobby, labx)
-    app.state.media.run_once()
+    app.state.files.run_once()
     inv = c.post("/machines/invite", headers=H(kobby), json={"name": "gpu-box"}).json()
     token = c.post("/invites/claim", json={"code": inv["code"]}).json()["token"]
     c.post("/runner/hello", headers=H(token), json={"os": "Linux", "cpus": 8})

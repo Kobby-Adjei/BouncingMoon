@@ -13,7 +13,7 @@ TEST = {"metric": "acc", "arm": "new", "baseline": "base", "higher": True, "seed
 
 @pytest.fixture
 def hub(tmp_path):
-    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False, hosted_workers=False)
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False, hosted_workers=False)
     c = TestClient(app)
     tok = c.post("/owner", headers=H(ADMIN), json={"handle": "ana"}).json()["token"]
     return c, tok

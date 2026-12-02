@@ -207,7 +207,7 @@ def profile_text(p: dict, against_name: Optional[str] = None) -> str:
 # ---------------------------------------------------------------- the tools, for every kind of agent
 class Research:
     def __init__(self, hub):
-        """hub: store, now, media, post, provenance, save_bytes, allow_private."""
+        """hub: store, now, labs, files, provenance, save_bytes, allow_private, files_ok."""
         self.hub = hub
 
     def fetch(self, url: str, accept: str = "*/*", max_bytes: int = L.READ_MAX):
@@ -219,12 +219,11 @@ class Research:
 
     def lab_file(self, lab: dict, mid: str):
         with self.hub.store.ro() as c:
-            ok = c.execute("SELECT m.revoked FROM message_media mm JOIN messages x ON x.id=mm.msg JOIN media m ON m.id=mm.media"
-                           " WHERE x.thread=? AND mm.media=?", (lab["thread"], mid)).fetchone()
+            ok = self.hub.labs.has_file(c, lab["id"], mid)
         if not ok or ok["revoked"]:
             raise ResearchError(f"{mid} isn't one of this lab's files. Its files are listed by lab_files.")
-        m = self.hub.media.get(mid)
-        path = self.hub.media.blob(self.hub.media.row(mid)["artifact"])
+        m = self.hub.files.get(mid)
+        path = self.hub.files.blob(self.hub.files.row(mid)["artifact"])
         if not path:
             raise ResearchError(f"{m['name']} has no content BouncingMoon can read.")
         with open(path, "rb") as f:
@@ -272,7 +271,7 @@ class Research:
         got, total = [], 0
         for name, url in files:
             try:
-                hub.media.room_for(DATASET_MAX)       # never fill the disk the lab's records live on
+                hub.files.room_for(DATASET_MAX)       # never fill the disk the lab's records live on
             except Exception as e:
                 raise ResearchError(str(e)) from None
             final, ctype, data = self.fetch(url, max_bytes=DATASET_MAX)
@@ -283,12 +282,13 @@ class Research:
             name = re.sub(r"[^\w.\-]", "_", name)[:120] or "data"
             sha = hashlib.sha256(data).hexdigest()
             aid = hub.save_bytes(name, data, ctype.split(";")[0] or "application/octet-stream", me)
-            mid = hub.media.from_artifact(me, aid, check=False)["id"]
+            mid = hub.files.from_artifact(me, aid, check=False)["id"]
             got.append((name, mid, sha, final, len(data)))
         with hub.store.tx() as c:
-            hub.post(c, me, f"Dataset {args['source']}:{args['id']}: " + "; ".join(f"{n} from {u} (sha256 {s[:16]}…, {b:,} bytes)"
-                                                                                for n, _, s, u, b in got),
-                     reply_to=lab["thread"], media=[m for _, m, _, _, _ in got])
+            hub.labs.attach(c, lab["id"], me, [m for _, m, _, _, _ in got], task=task)
+            hub.labs.event(c, lab, "file", f"{me} brought in dataset {args['source']}:{args['id']}: " + "; ".join(
+                f"{n} from {u} (sha256 {s[:16]}…, {b:,} bytes)" for n, _, s, u, b in got), by=me)
+            hub.lab_changed(c, lab["thread"])
         return ("In the lab's files now (runs read them from data/<name>, up to 200 MB of the lab's files per run):\n" + "\n".join(
             f"- {n} ({m}), {b:,} bytes, sha256 {s[:16]}…, from {u}" for n, m, s, u, b in got)
             + "\nCheck a table with profile_data before you trust it.")

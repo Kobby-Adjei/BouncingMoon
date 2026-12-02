@@ -5,7 +5,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from relay import media as M
+from relay import files as M
 from relay.hub import create_app
 
 ADMIN = "admin-test-token"
@@ -20,7 +20,7 @@ def hub(tmp_path, monkeypatch):
     monkeypatch.setenv("RELAY_BACKUPS", "1")                      # this hub's health includes its backups
     sent = []
     send = lambda m, u, h, b: (sent.append(json.loads(b)), (200, b"{}"))[1]
-    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False,
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False,
                      resend_key="re_test", resend_send=send)
     c = TestClient(app)
     kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]

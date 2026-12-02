@@ -18,7 +18,7 @@ def H(tok):
 
 
 def hub(path):
-    app = create_app(data_dir=str(path), admin_token=ADMIN, caption_threads=False, media_threads=False)
+    app = create_app(data_dir=str(path), admin_token=ADMIN, file_threads=False)
     return TestClient(app), app
 
 

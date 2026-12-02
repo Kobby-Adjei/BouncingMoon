@@ -118,7 +118,7 @@ def ABS_PAGE(url):
 
 @pytest.fixture
 def lab(tmp_path):
-    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False, hosted_workers=False)
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False, hosted_workers=False)
     tar = tarball({"main.tex": TEX, "main.bbl": BBL})
     retracted = {"10.1145/2733373.2806390"}
     app.state.papers.fetch = lambda url, accept="*/*", max_bytes=None: (
@@ -906,7 +906,7 @@ def test_does_the_source_say_this_takes_three_verdicts_and_a_quote_the_hub_finds
 
 def test_a_source_question_takes_no_written_answer(tmp_path):
     from relay.tests.test_hosted import FakeChat
-    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False, hosted_workers=False,
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False, hosted_workers=False,
                      hosted_chats={"claude": FakeChat})
     c = TestClient(app)
     kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
@@ -935,7 +935,7 @@ def test_a_source_question_takes_no_written_answer(tmp_path):
 
 def test_a_source_question_cant_be_closed_by_a_reply_or_an_answer_to_another_sentence(tmp_path):
     from relay.tests.test_hosted import FakeChat
-    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False, hosted_workers=False,
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False, hosted_workers=False,
                      hosted_chats={"claude": FakeChat})
     c = TestClient(app)
     kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
