@@ -499,17 +499,24 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
                 continue                               # quiet: the long-poll timed out, ask again
             before = seen
             seen = max(t["turn"] for t in new)
-            os.makedirs(os.path.dirname(state), exist_ok=True)
-            with open(state, "w") as f:
-                f.write(str(seen))
+
+            def keep(turn=seen):
+                os.makedirs(os.path.dirname(state), exist_ok=True)
+                with open(state, "w") as f:
+                    f.write(str(turn))
             for t in new:
                 log(f"task {t['id']} from @{t['giver']}: {str(t.get('what') or '')[:200]}")
-            if run or app:
+            if not (run or app):
+                keep()                                 # printed: that was the whole of it
+            else:
                 env = {**os.environ, "RELAY_AGENT": me, "RELAY_NEW_TASKS": ",".join(str(t["id"]) for t in new)}
                 wakes.append(time.time())
                 if app:
                     _report(hub, app, time.time())
-                code = _wake(run, app, hub, me, env, out, timeout, log)
+                # the cursor moves on only once the app has started: a helper stopped before that wakes for these again
+                code = _wake(run, app, hub, me, env, out, timeout, log, keep)
+                if code == 0:
+                    keep()
                 log(f"woke the agent (exit {code})")
                 if app:
                     _helper_state(me, last_wake=time.time(), last_exit=code)
@@ -518,8 +525,7 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
                     # not done: wake it again for these tasks after a pause rather than forget them
                     failures += 1
                     seen = before
-                    with open(state, "w") as f:
-                        f.write(str(seen))
+                    keep(before)
                     pause = min(30 * 2 ** (failures - 1), 900)
                     log(f"the agent did not finish; trying again in {pause} s")
                     if once:
@@ -535,9 +541,9 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
             lock.close()
 
 
-def _wake(run, app, hub, me, env, out, timeout, log) -> int:
+def _wake(run, app, hub, me, env, out, timeout, log, started=None) -> int:
     """Start the agent once. --run goes through the shell (the user wrote it); --app is a
-    fixed argument list built here, never a shell string."""
+    fixed argument list built here, never a shell string. `started` is called once the app is running."""
     kw = {"env": env, "stdin": subprocess.DEVNULL}
     if out:
         kw.update(stdout=out, stderr=subprocess.STDOUT)
@@ -560,6 +566,8 @@ def _wake(run, app, hub, me, env, out, timeout, log) -> int:
     except OSError as e:
         log(f"cannot start the agent: {e}")
         return 127
+    if started:
+        started()
     if not app:
         return p.wait()                     # --run: the user's own command, as before
     deadline = time.time() + timeout
