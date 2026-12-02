@@ -401,7 +401,8 @@ class _Run:
         self.budget = LOOKUPS_MAX
         self.tried: set = set()                     # (kind, ref) tried in this dig: each at most once
         self.asked: dict = {}                       # DOI -> (answer, when): one request per DOI per dig, whatever cites it
-        self.stopped: Optional[str] = None          # "budget" or "lost"; None when it finished its work
+        self.stopped: Optional[str] = None          # "budget", "lost", "failed" or "openalex"; None when it finished its work
+        self.openalex_out = False                   # OpenAlex said its daily limit is reached: not asked again this dig
 
     def alive(self) -> bool:
         if self.stopped == "lost":
@@ -896,11 +897,14 @@ class Papers:
             if len(want) < 8:
                 self._write_ref(run, r["key"], found="Not looked up: its title is too short to match safely.")
                 continue
+            if run.openalex_out:
+                continue
             if not run.alive() or not run.spend(1):
                 return
             try:
                 cands = self.find(r["title"]) or []
-            except Exception:
+            except Exception as e:
+                self._limited(run, e)
                 continue                               # no answer isn't "not found": the next dig tries again
             fits = self._fits(r, want, cands)
             ids = {(p.get("doi") or "").lower() or ax_base(p.get("arxiv_id")) for p in fits}
@@ -913,6 +917,13 @@ class Papers:
             else:
                 self._write_ref(run, r["key"], found="Not found: more than one paper fits." if len(ids) > 1
                                 else "Not found: no paper with this title, year and first author.")
+
+    @staticmethod
+    def _limited(run: "_Run", e: Exception) -> None:
+        """OpenAlex's 429 means its daily allowance is spent (it says retry in hours): stop asking it this dig."""
+        if "429" in str(e):
+            run.openalex_out = True
+            run.stopped = run.stopped or "openalex"
 
     def _write_ref(self, run: "_Run", key: str, **cols) -> bool:
         with self.hub.store.tx() as c:
@@ -1003,11 +1014,14 @@ class Papers:
             if len(want) < 8:
                 self._write_ref(run, r["key"], pub="Not searched: its title is too short to match safely.")
                 continue
+            if run.openalex_out:
+                continue
             if not run.alive() or not run.spend(1):
                 return
             try:
                 cands = self.find(r["title"]) or []
-            except Exception:
+            except Exception as e:
+                self._limited(run, e)
                 continue                               # no answer: the next dig looks again
             fits = self._fits(r, want, cands, published=True)
             dois = {p["doi"].lower() for p in fits}

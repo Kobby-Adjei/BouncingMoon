@@ -832,3 +832,24 @@ def test_one_request_per_doi_per_dig(lab):
         cx.execute("UPDATE paper_refs SET doi=(SELECT doi FROM paper_refs WHERE paper=? AND key='wu2023clap') WHERE paper=? AND key='piczak2015'", (p["id"], p["id"]))
     c.post(f"/papers/{p['id']}/dig", headers=H(kobby))
     assert len(calls) == len(set(c_.lower() for c_ in calls))
+
+
+def test_openalex_uses_the_hubs_key_and_stops_when_its_daily_limit_is_spent(lab, monkeypatch):
+    from relay import literature as L
+    monkeypatch.setenv("OPENALEX_API_KEY", "k123")
+    monkeypatch.setenv("RELAY_CONTACT_EMAIL", "lab@example.org")
+    assert L.openalex_url("https://api.openalex.org/works?search=x") == "https://api.openalex.org/works?search=x&api_key=k123&mailto=lab%40example.org"
+    monkeypatch.delenv("OPENALEX_API_KEY")
+    monkeypatch.delenv("RELAY_CONTACT_EMAIL")
+    assert L.openalex_url("https://api.openalex.org/works/doi:10.1/x") == "https://api.openalex.org/works/doi:10.1/x"
+    c, app, kobby, x = lab
+    calls = []
+    def find(title):
+        calls.append(title)
+        raise L.FetchError("The site answered 429 Too Many Requests.")
+    app.state.papers.find = find
+    p = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"}).json()
+    c.post(f"/papers/{p['id']}/dig", headers=H(kobby))
+    p = c.get(f"/papers/{p['id']}", headers=H(kobby)).json()
+    assert len(calls) == 1 and p["dig_note"] == "openalex"                             # asked once, then left alone this dig
+    assert any(k["kind"] == "withdrawal" for cl in p["claims"] for k in cl["checks"])  # arXiv's record was still read

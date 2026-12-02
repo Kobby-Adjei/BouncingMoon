@@ -150,6 +150,14 @@ def public_opener(redirects) -> urllib.request.OpenerDirector:
     return o
 
 
+def openalex_url(url: str) -> str:
+    """OpenAlex with the hub's own key and contact, when they're set (OPENALEX_API_KEY, RELAY_CONTACT_EMAIL): without a
+    key OpenAlex allows about 100 searches a day from one address, shared by everyone on this hub."""
+    extra = {k: v for k, v in (("api_key", os.environ.get("OPENALEX_API_KEY", "").strip()),
+                               ("mailto", os.environ.get("RELAY_CONTACT_EMAIL", "").strip())) if v}
+    return url + ("&" if "?" in url else "?") + urllib.parse.urlencode(extra) if extra else url
+
+
 def get(url: str, allow_private: bool = False, resolve: Callable = socket.getaddrinfo, accept: str = "*/*",
         timeout: float = 25, max_bytes: int = READ_MAX) -> tuple:
     """(final url, content type, bytes) of a public http(s) address, following up to HOPS redirects."""
@@ -255,7 +263,7 @@ def _openalex(query: str, year_from: Optional[int], n: int, fetch: Callable) -> 
     q = {"search": query, "per_page": str(n)}
     if year_from:
         q["filter"] = f"from_publication_date:{int(year_from)}-01-01"
-    _, _, data = fetch("https://api.openalex.org/works?" + urllib.parse.urlencode(q), accept="application/json")
+    _, _, data = fetch(openalex_url("https://api.openalex.org/works?" + urllib.parse.urlencode(q)), accept="application/json")
     out = []
     for w in json.loads(data).get("results", []):
         inv = w.get("abstract_inverted_index") or {}
@@ -445,7 +453,7 @@ def integrity(doi: str, fetch: Optional[Callable] = None) -> dict:
     except Exception as e:
         out["failed"].append(f"Crossref ({str(e)[:60]})")
     try:
-        _, _, data = fetch(f"https://api.openalex.org/works/doi:{urllib.parse.quote(doi)}", accept="application/json")
+        _, _, data = fetch(openalex_url(f"https://api.openalex.org/works/doi:{urllib.parse.quote(doi)}"), accept="application/json")
         if json.loads(data).get("is_retracted"):
             out["retracted"] = True
             if not any(n["type"].startswith("retract") for n in out["notices"]):

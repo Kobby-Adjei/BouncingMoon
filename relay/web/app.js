@@ -5891,6 +5891,7 @@ async function paperScreen(labId, pid) {
       const src = sources(), left = p.work.fresh, again = p.work.retry, open_ = left + again;
       stopped = p.dig_note === "budget" ? `Paused at this run's lookup limit: ${open_} source${open_ === 1 ? " is" : "s are"} left to check. Check again to go on.`
         : p.dig_note === "failed" ? "This run hit an error and stopped. What it checked is kept; check again to go on."
+        : p.dig_note === "openalex" ? `OpenAlex's free daily limit is used up, so ${open_ ? `${open_} source${open_ === 1 ? "" : "s"} that need${open_ === 1 ? "s" : ""} it wait${open_ === 1 ? "s" : ""}` : "lookups by title wait"} until it resets, within a day. Everything else was checked.`
         : p.dig_note !== "done" ? "This run stopped before it finished. What it checked is kept; check again to go on."
         : `Finished: checked ${src.clean + src.bad} of ${src.total} cited sources${src.bad ? `, ${src.bad} retracted or withdrawn` : ""}.`
           + (again ? ` ${again} couldn't be confirmed (a database didn't answer): retry ${again === 1 ? "it" : "them"}.` : "")
