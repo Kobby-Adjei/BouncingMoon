@@ -5480,6 +5480,11 @@ async function hypothesisScreen(labId, hid) {
   const gates = h("div", { class: "group info" }, ...["evidence", "code", "rival"].map((k) => { const g = x.gates[k] || { state: "waiting", says: "Not worked out yet." };
     return h("div", { class: "cell gate g-" + g.state.replace("/", "") }, h("span", { class: "gicon", "aria-hidden": "true", text: GATE_ICON[g.state] || "…" }),
       h("div", { class: "grow" }, h("div", { class: "t", text: GATE_NAME[k] }), h("div", { class: "s", text: g.says }))); }));
+  // novelty sits beside the gates and never moves the status: has someone already shown this?
+  const nv = x.novelty || { state: "waiting", says: "Nobody has searched for prior work yet." };
+  const NOVELTY = { new: ["pass", "New"], already_shown: ["fail", "Already shown"], close: ["n/a", "Close work exists"] }[nv.state] || ["waiting", "Not known yet"];
+  const novelty = h("div", { class: "group info" }, h("div", { class: "cell gate g-" + NOVELTY[0].replace("/", "") }, h("span", { class: "gicon", "aria-hidden": "true", text: GATE_ICON[NOVELTY[0]] }),
+    h("div", { class: "grow" }, h("div", { class: "t", text: NOVELTY[1] }), h("div", { class: "s", text: nv.says }))));
   const declared = x.test ? h("p", { class: "s testline" }, h("b", { text: "Its test: " }),
       `${x.test.arm} beats ${x.test.baseline} on ${x.test.metric}, ${x.test.higher ? "higher" : "lower"} is better. Said before any results.`) : null;
   // what was expected beside what the gate measured: kept so the lab can see how good its guesses are
@@ -5516,6 +5521,14 @@ async function hypothesisScreen(labId, hid) {
       run: (v) => api("POST", `/labs/${labId}/tasks`, { to: to.value, what: v, hypothesis: hid }) });
     if (res) { toast("Given"); hypothesisScreen(labId, hid); }
   } }, icon("plus", "2.4"), "Give it a test") : null;
+  const askPrior = async () => {
+    const to = h("select", { class: "field", "aria-label": "Which agent" }, ...agents.map((m) => h("option", { value: m.handle, text: `${m.handle} (${ROLE_LABEL[m.role] || m.role})` })));
+    const res = await confirmSheet({ title: "Has someone already shown this?", yes: "Ask", busy: "Asking…",
+      body: "The agent searches the literature and answers with one of three verdicts: already shown or close work, with the paper's own words, or nothing found, with its searches. The hub opens the paper and runs the searches itself. A written answer isn't accepted.",
+      extra: h("div", { class: "stack tight" }, h("p", { class: "flabel", text: "Which agent" }), to),
+      run: () => api("POST", `/hypotheses/${hid}/prior-work/ask`, { to: to.value }) });
+    if (res) { toast(`Asked ${to.value}`); hypothesisScreen(labId, hid); }
+  };
   const decide = (status, label) => async () => {
     const res = await confirmSheet({ title: label, yes: label, busy: "Saving…", body: status === "reopen" ? null : "This overrides the gates. Say why: it's kept with the hypothesis.",
       field: status === "reopen" ? null : { label: "Why", multiline: true, empty: "Say why." },
@@ -5536,6 +5549,7 @@ async function hypothesisScreen(labId, hid) {
   };
   const items = [
     { icon: "archive", label: "Download its signed receipt", run: receipt },
+    ...(agents.length ? [{ icon: "paper", label: "Ask for a prior-work search", run: askPrior }] : []),
     ...(declare ? [{ icon: "steps", label: "Declare its test", run: () => declare.scrollIntoView({ behavior: "smooth", block: "center" }) }] : []),
     ...(lab.head === ME.handle ? (x.decided_by ? [{ icon: "reply", label: "Let the gates decide again", run: decide("reopen", "Let the gates decide again") }]
       : [{ icon: "pin", label: "Mark survived", run: decide("survived", "Mark survived") }, { icon: "x", label: "Mark falsified", run: decide("falsified", "Mark falsified") }]) : []),
@@ -5546,7 +5560,8 @@ async function hypothesisScreen(labId, hid) {
   screen("hypothesis", tk, h("p", { class: "ctx", text: `Hypothesis · ${lab.name}` }), h("div", { class: "labtop dtop" }, h("h1", { class: "twhat big", text: x.text }), h("span", { class: "grow" }), test, more),
     h("div", { class: "stack" }, h("div", { class: "row" }, stamp(...HY_STAMP[x.status]), x.decided_by ? h("span", { class: "s", text: `decided by ${x.decided_by}` }) : null),
       x.reason ? h("p", { class: "s", text: x.reason }) : null, x.why ? h("p", { class: "s", text: x.why }) : null, declared, predicted, declare,
-      h("section", { class: "facts" }, h("h2", { class: "label", text: "Gates" }), gates), strip, ...metrics, tasks));
+      h("section", { class: "facts" }, h("h2", { class: "label", text: "Gates" }), gates),
+      h("section", { class: "facts" }, h("h2", { class: "label", text: "Novelty" }), novelty), strip, ...metrics, tasks));
 }
 // ------------------------------------------------------------------ papers: open one, see every sentence that cites
 // something, check each cited source. The paper is the workspace: what it cites on the left, the sentences in the
