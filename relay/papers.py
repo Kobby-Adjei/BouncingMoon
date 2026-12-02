@@ -331,8 +331,7 @@ def refs_of(bbl: str) -> dict:
 
 def html_title(t: str) -> str:
     """A page's <title> as a paper title: arXiv adds an id prefix and a site suffix."""
-    import html as _h
-    t = " ".join(_h.unescape(re.sub(r"<[^>]+>", "", t)).split())
+    t = " ".join((t or "").split())
     t = re.sub(r"^\[[^\]]*\]\s*", "", t)
     return re.sub(r"\s*[-|–]\s*(arXiv|ar5iv).*$", "", t, flags=re.I).strip()
 
@@ -437,27 +436,39 @@ class Papers:
         return L.get(url, accept=accept, max_bytes=max_bytes)
 
     def _version(self, aid: str) -> str:
-        """The exact version to read: the one given, else the latest arXiv lists. Unknown stays unpinned."""
-        m = re.search(r"v(\d+)$", aid)
-        if m:
+        """The exact version to read: the one given, else the latest arXiv lists for this id (its Atom entry, else
+        the abs page's own submission history). Unknown stays unpinned."""
+        if re.search(r"v\d+$", aid):
             return aid
+        own = re.escape(aid)
         try:
             _, _, data = self._get(f"https://export.arxiv.org/api/query?id_list={aid}", accept="application/atom+xml", max_bytes=2 ** 20)
-            got = re.search(r"<id>https?://arxiv\.org/abs/(" + re.escape(aid) + r"v\d+)</id>", data.decode("utf-8", "replace"))
+            got = re.search(r"<id>\s*https?://arxiv\.org/abs/(" + own + r"v\d+)\s*</id>", data.decode("utf-8", "replace"))
             if got:
                 return got.group(1)
         except Exception:
             pass
-        try:                                          # the export API refuses some callers; the abs page lists every version
+        try:                                          # the export API refuses some callers
             _, _, data = self._get(f"https://arxiv.org/abs/{aid}", accept="text/html", max_bytes=4 * 2 ** 20)
-            vs = [int(v) for v in re.findall(re.escape(aid) + r"v(\d+)\b", data.decode("utf-8", "replace"))]
+            page = data.decode("utf-8", "replace")
+            hist = page[page.find("submission-history"):] if "submission-history" in page else ""
+            vs = [int(v) for v in re.findall(r'href="/abs/' + own + r'v(\d+)"', hist)]          # earlier versions are links
+            vs += [int(v) for v in re.findall(r"<strong>\s*\[v(\d+)\]\s*</strong>", hist)]       # the current one is bold
             return f"{aid}v{max(vs)}" if vs else aid
         except Exception:
             return aid
 
+    @staticmethod
+    def _text(ctype: str, data: bytes) -> str:
+        m = re.search(r"charset=[\"']?([\w.:-]+)", ctype or "", flags=re.I)
+        try:
+            return data.decode(m.group(1) if m else "utf-8", "replace")
+        except LookupError:
+            return data.decode("utf-8", "replace")
+
     def _read(self, aid: str) -> dict:
         """The paper's claims and references, from arXiv's HTML where it's usable, else its LaTeX source. Says which,
-        which version, the sha256 of what was read, and why it fell back."""
+        which version was served, the sha256 of exactly what was read, and why it fell back or what it tolerated."""
         from . import arxiv_html as AH
         from . import literature as L
         vid = self._version(aid)
@@ -470,39 +481,75 @@ class Papers:
         latex_claims = claims_of(tex) if tex else []
         latex_cites = sum(len(c["keys"]) for c in latex_claims)
         bbl_refs = refs_of(bbl or "") or (refs_of(tex[tex.find("\\begin{thebibliography}"):]) if tex and "\\begin{thebibliography}" in tex else {})
-        why = None
+        failed = []                                   # why each HTML candidate was turned down
         for url, src in ((f"https://arxiv.org/html/{vid}", "arXiv HTML"), (f"https://ar5iv.labs.arxiv.org/html/{aid}", "ar5iv HTML")):
             try:
-                _, ctype, data = self._get(url, accept="text/html")
+                final, ctype, data = self._get(url, accept="text/html")
             except Exception:
                 continue
             if "html" not in (ctype or "").lower():
                 continue
-            page = data.decode("utf-8", "replace")
-            got = AH.read(page)
-            q = got["quality"]
-            if q["errors"] > 3:
+            try:
+                got = AH.read(self._text(ctype, data))
+            except Exception as e:                    # a page the parser can't take is a rejection, never a crash
+                failed.append(f"{src} couldn't be parsed ({type(e).__name__}: {str(e)[:80]})")
+                continue
+            q, why = got["quality"], None
+            lost = q["outside"] + q["unlinked"]
+            if q["swallowed"] or q["too_deep"]:
+                why = f"{src} has an element that never closes, so part of it would be skipped"
+            elif q["errors"] > 3:
                 why = f"{src} had {q['errors']} conversion errors"
             elif not q["refs"]:
                 why = f"{src} had no reference list"
             elif q["unresolved"]:
-                why = f"{src} had citations that point nowhere"
+                why = f"{src} had {q['unresolved']} citations that point nowhere"
+            elif lost > max(2, q["citations"] // 10):
+                why = f"{src} had {lost} of {q['citations']} citations outside any sentence or linking nowhere"
             elif latex_cites and q["cites"] < 0.6 * latex_cites:
                 why = f"{src} found {q['cites']} citations where the source has {latex_cites}"
             elif not got["claims"]:
                 why = f"{src} had no citing sentences"
             if why:
+                failed.append(why)
                 continue
-            refs = got["refs"]
-            if bbl_refs and len(bbl_refs) == len(refs):      # the same list in the same order: fill in ids the HTML lacks
-                for (k, r), b in zip(refs.items(), bbl_refs.values()):
-                    for f in ("doi", "arxiv", "year"):
-                        r[f] = r.get(f) or b.get(f)
-            ttl = re.search(r"<title>(.*?)</title>", page, flags=re.S)
-            name = html_title(ttl.group(1)) if ttl else title
-            return {"id": vid, "version": vid if re.search(r"v\d+$", vid) and src == "arXiv HTML" else None,
-                    "source": src, "title": name or title, "claims": got["claims"], "refs": refs,
-                    "sha256": hashlib.sha256(data).hexdigest(), "note": None}
+            # which version was served: the one asked for, unless arXiv answered with another
+            served = None
+            if src == "arXiv HTML":
+                m = re.search(r"/html/(" + re.escape(aid) + r"v\d+)", final or "")
+                served = m.group(1) if m else (vid if re.search(r"v\d+$", vid) and (final or url).rstrip("/").endswith(vid) else None)
+            refs, filled = got["refs"], 0
+            for r in refs.values():                   # ids the HTML lacks, from the .bbl, only where one entry fits exactly
+                if r.get("doi") and r.get("arxiv"):
+                    continue
+                fits = [b for b in bbl_refs.values()
+                        if (r.get("arxiv") and b.get("arxiv") == r["arxiv"])
+                        or (r.get("title") and b.get("title") and same_title(r["title"], b["title"])
+                            and (not r.get("year") or not b.get("year") or r["year"] == b["year"]))]
+                if len(fits) == 1:
+                    for f in ("doi", "arxiv"):
+                        if not r.get(f) and fits[0].get(f):
+                            r[f] = fits[0][f]
+                            filled += 1
+            notes = []
+            if q["errors"]:
+                notes.append(f"{src} had {q['errors']} conversion error{'s' if q['errors'] > 1 else ''}")
+            if lost:
+                notes.append(f"{lost} citation{'s were' if lost > 1 else ' was'} outside any sentence and not read")
+            if q["limited"]:
+                notes.append(f"only the first {AH.CLAIMS_MAX} claims and {AH.REFS_MAX} references were kept")
+            if not tex:
+                notes.append("no LaTeX source to cross-check the citation count against")
+            if failed:
+                notes.append("; ".join(failed))
+            digest = hashlib.sha256(data)
+            if filled:                                # the record depends on the .bbl too: the digest covers both
+                digest.update(b"\n--bbl--\n" + (bbl or "").encode())
+                notes.append(f"{filled} DOI or arXiv id{'s' if filled > 1 else ''} came from the paper's .bbl, matched by title; the sha256 covers both")
+            return {"id": served or aid, "version": served, "source": src,
+                    "title": html_title(got["title"]) or title, "claims": got["claims"], "refs": refs,
+                    "sha256": digest.hexdigest(), "note": "; ".join(notes) or None}
+        why = "; ".join(failed) if failed else None
         if tex:
             return {"id": vid, "version": vid if re.search(r"v\d+$", vid) else None, "source": "LaTeX source", "title": title,
                     "claims": latex_claims, "refs": bbl_refs, "sha256": hashlib.sha256(((tex or "") + (bbl or "")).encode()).hexdigest(),

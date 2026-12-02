@@ -403,7 +403,9 @@ def routed(html_page=HTML, tar=True, atom=True):
                 raise FetchError("The site answered 403 Forbidden.")
             return url, "application/atom+xml", ATOM.encode()
         if "/abs/" in url:
-            return url, "text/html", b"<a href='/abs/2606.17160v1'>v1</a> <a href='/abs/2606.17160v3'>v3</a> 2606.171601v9"
+            return url, "text/html", (b"<p>See 2606.17160v99 and /abs/12606.17160v9.</p><div class='submission-history'>"
+                                       b'<a href="/abs/2606.17160v1" rel="nofollow">[v1]</a> <a href="/abs/2606.17160v2" rel="nofollow">[v2]</a>'
+                                       b" <strong>[v3]</strong></div>")
         if "/html/" in url:
             if html_page is None:
                 from relay.literature import FetchError
@@ -422,7 +424,8 @@ def test_arxivs_own_html_is_read_first_pinned_and_hashed(lab):
     app.state.papers.fetch = routed()
     p = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"}).json()
     assert p["source"] == "arXiv HTML" and p["version"] == "2606.17160v2" and p["arxiv"] == "2606.17160v2"
-    assert p["source_sha256"] == hashlib.sha256(HTML.encode()).hexdigest()               # what was read, exactly
+    assert p["source_sha256"] == hashlib.sha256(HTML.encode() + b"\n--bbl--\n" + BBL.encode()).hexdigest()   # what was read: the HTML and the .bbl it used
+    assert "came from the paper's .bbl, matched by title" in p["source_note"]
     assert p["title"] == "Zero-shot audio classification"
     texts = [cl["text"] for cl in p["claims"]]
     assert texts[0] == "Contrastive pretraining enables zero-shot audio classification [1]."   # the cite's own words stay
@@ -464,3 +467,108 @@ def test_live_arxiv_html_still_has_the_structure_we_read():
     _, _, data = L.get("https://arxiv.org/html/2305.17719", accept="text/html")
     q = AH.read(data.decode("utf-8", "replace"))["quality"]
     assert q["errors"] == 0 and q["refs"] >= 20 and q["claims"] >= 15 and q["unresolved"] == 0
+
+
+# ---- the HTML reader under malformed and unusual pages (each from a review repro)
+from relay import arxiv_html as AH
+
+BIB = ('<ul class="ltx_biblist"><li id="bib.a" class="ltx_bibitem"><span class="ltx_bibblock">A. Alpha.</span>'
+       '<span class="ltx_bibblock">Alpha title here.</span><span class="ltx_bibblock">Venue, 2020.</span></li>'
+       '<li id="bib.b" class="ltx_bibitem"><span class="ltx_bibblock">B. Beta.</span>'
+       '<span class="ltx_bibblock">Beta title here.</span><span class="ltx_bibblock">Venue, 2021.</span></li></ul>')
+
+
+def cite(*keys, words="[1]"):
+    return '<cite class="ltx_cite">' + words.replace("]", "") + "".join(f'<a href="#{k}">x</a>' for k in keys) + "]</cite>"
+
+
+def test_a_citation_is_one_unit_and_its_ids_stay_with_their_sentence():
+    page = ('<p class="ltx_p">First claim here <cite class="ltx_cite">[Alpha. Beta]<a href="#bib.a"></a></cite>. '
+            'Second claim <cite class="ltx_cite">Smith 2020.<a href="#bib.b"></a></cite> Third sentence has none.</p>'
+            '<p class="ltx_p">Decorative \ue000 0 \ue001 text and ⟦bib.b⟧ here.</p>' + BIB)
+    got = AH.read(page)
+    texts = [(c["text"], c["keys"]) for c in got["claims"]]
+    assert texts == [("First claim here [Alpha. Beta].", ["bib.a"]), ("Second claim Smith 2020.", ["bib.b"])]
+
+
+def test_an_unclosed_figure_or_formula_is_reported_never_silently_dropped():
+    for bad in ('<figure class="ltx_figure"><p class="ltx_p">caption', '<math alttext="x"><mi>x'):
+        page = BIB + '<p class="ltx_p">One holds ' + cite("bib.a") + '.</p>' + bad + '<p class="ltx_p">Two holds ' + cite("bib.b") + '.</p>'
+        assert AH.read(page)["quality"]["swallowed"] > 0
+    page = BIB + '<p class="ltx_p">One holds ' + cite("bib.a") + '.<p class="ltx_p">Two holds ' + cite("bib.b") + '.'
+    assert [c["keys"] for c in AH.read(page)["claims"]] == [["bib.a"], ["bib.b"]]       # implied </p> and EOF
+
+
+def test_nested_citations_footnotes_and_math_keep_their_place():
+    page = BIB + ('<section class="ltx_section"><h2 class="ltx_title ltx_title_section">Proof of <math alttext="x"><mi>x</mi></math></h2>'
+                  '<p class="ltx_p">It holds <cite class="ltx_cite">[1<a href="#bib.a">a</a>'
+                  '<cite class="ltx_cite"><a href="#bib.b">b</a></cite>]</cite>.</p>'
+                  '<section class="ltx_subsection"><h3 class="ltx_title ltx_title_subsection">Child</h3></section>'
+                  '<p class="ltx_p">After the child ' + cite("bib.a") + '.</p></section>')
+    cl = AH.read(page)["claims"]
+    assert cl[0]["keys"] == ["bib.a", "bib.b"] and cl[0]["section"] == "Proof of x"
+    assert cl[1]["section"] == "Proof of x"                                              # the child section ended
+
+
+def test_citations_to_nowhere_or_outside_sentences_are_counted():
+    page = BIB + '<p class="ltx_p">One ' + cite("bib.a") + '. Two ' + cite("missing") + '.</p><div>' + cite("bib.b") + '</div>'
+    q = AH.read(page)["quality"]
+    assert q["unresolved"] == 1 and q["outside"] == 1 and q["citations"] == 3
+
+
+def test_bibliography_ids_and_titles_are_read_by_host_and_path():
+    page = ('<p class="ltx_p">X ' + cite("bib.1", "bib.2", "bib.3", "bib.4") + '.</p><ul>'
+            '<li id="bib.1" class="ltx_bibitem"><span class="ltx_bibblock">A. Smith.</span><span class="ltx_bibblock">One title.</span>'
+            '<a href="https://doi.org/10.1234/example?utm_source=ref#top">doi</a></li>'
+            '<li id="bib.2" class="ltx_bibitem">B. Jones. Two (doi:10.1234/ex(1)a);</li>'
+            '<li id="bib.3" class="ltx_bibitem"><a href="https://arxiv.org/pdf/hep-th/9901001.pdf">pdf</a> arXiv:hep-th/9901001</li>'
+            '<li id="bib.4" class="ltx_bibitem">A. Smith et al. (2024). Intended title. Venue.'
+            '<li id="bib.5" class="ltx_bibitem">C. Late. Fifth one. 2020.</ul>')
+    r = AH.read(page)["refs"]
+    assert r["bib.1"]["doi"] == "10.1234/example" and r["bib.1"]["title"] == "One title"
+    assert r["bib.2"]["doi"] == "10.1234/ex(1)a"
+    assert r["bib.3"]["arxiv"] == "hep-th/9901001"
+    assert r["bib.4"]["title"] == "Intended title" and "bib.5" in r                    # an omitted </li> ends the entry
+
+
+def test_a_page_the_parser_rejects_or_a_bad_first_candidate_never_hides_a_good_one(lab):
+    c, app, kobby, x = lab
+    good = HTML
+    def fetch(url, accept="*/*", max_bytes=None):
+        if "export.arxiv.org" in url:
+            return url, "application/atom+xml", ATOM.encode()
+        if "arxiv.org/html/" in url and "ar5iv" not in url:
+            return url, "text/html", b"<html><body><p class='ltx_p'>No bibliography here.</p></body></html>"
+        if "ar5iv" in url:
+            return url, "text/html", good.encode()
+        from relay.literature import FetchError
+        raise FetchError("404")
+    app.state.papers.fetch = fetch
+    p = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"}).json()
+    assert p["source"] == "ar5iv HTML" and p["version"] is None and p["arxiv"] == "2606.17160"
+    assert "arXiv HTML had no reference list" in p["source_note"]
+
+
+def test_equal_length_lists_in_another_order_never_swap_ids():
+    from relay.papers import Papers
+    html_page = ('<html><head><title>T</title></head><body><p class="ltx_p">X ' + cite("bib.bib1", "bib.bib2") + '.</p><ul>'
+                 '<li id="bib.bib1" class="ltx_bibitem">B. Beta. “Beta paper title here,” 2021.</li>'
+                 '<li id="bib.bib2" class="ltx_bibitem">A. Alpha. “Alpha paper title here,” 2020.</li></ul></body></html>')
+    bbl = ("\\begin{thebibliography}{2}\n\\bibitem{a} A. Alpha. ``Alpha paper title here,'' 2020. doi:10.1000/alpha\n"
+           "\\bibitem{b} B. Beta. ``Beta paper title here,'' 2021. doi:10.1000/beta\n\\end{thebibliography}")
+    tex = "\\documentclass{article}\\begin{document}X \\cite{a,b}.\n" + bbl + "\\end{document}"
+    tar = tarball({"main.tex": tex, "main.bbl": bbl})
+    def fetch(url, accept="*/*", max_bytes=None):
+        if "/html/" in url:
+            return url + "v1" if "ar5iv" not in url else url, "text/html", html_page.encode()
+        if "export.arxiv.org" in url:
+            return url, "application/atom+xml", b"<feed><entry><id>http://arxiv.org/abs/2606.00001v1</id></entry></feed>"
+        return url, "application/gzip", tar
+    p = Papers.__new__(Papers); p.fetch = fetch
+    got = p._read("2606.00001")
+    assert got["refs"]["bib.bib1"]["doi"] == "10.1000/beta" and got["refs"]["bib.bib2"]["doi"] == "10.1000/alpha"
+
+
+def test_a_page_too_large_to_read_whole_is_refused():
+    with pytest.raises(ValueError):
+        AH.read("x" * (AH.PAGE_MAX + 1))
