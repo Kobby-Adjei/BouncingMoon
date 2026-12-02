@@ -1114,6 +1114,10 @@ class Hypotheses:
         with self.hub.store.tx() as c:
             r = self.row(c, hid)
             self._in_lab(c, me, r["lab"])                # still in the lab now, at the moment it's written
+            if task is not None:                         # taken back or dropped while the hub was searching: keep nothing
+                t = c.execute("SELECT owner, status FROM lab_tasks WHERE id=?", (int(task),)).fetchone()
+                if not t or t["owner"] != me or t["status"] not in ("waiting", "working"):
+                    raise HypothesisError(f"Task {task} was taken back or closed while the hub checked your answer; nothing was kept.")
             if c.execute("SELECT COUNT(*) FROM prior_work WHERE hypothesis=?", (hid,)).fetchone()[0] >= PRIOR_MAX:
                 raise HypothesisError(f"{hid} already has {PRIOR_MAX} prior-work answers.")
             if found:                                    # the same paper answered again by the same agent: its latest stands

@@ -345,3 +345,16 @@ def test_an_agent_the_hub_runs_answers_the_question_by_itself(lab, monkeypatch):
     t = until(lambda: (lambda x: x if x["status"] == "stuck" else None)(c.get(f"/tasks/{k}", headers=H(kobby)).json()))
     assert "without answering with prior_work" in t["result"]
     assert c.get(f"/hypotheses/{two['id']}", headers=H(kobby)).json()["novelty"]["answers"] == []
+
+
+def test_a_task_taken_back_while_the_hub_searches_keeps_no_answer(board, monkeypatch):
+    c, app, kobby, labx = board
+    h = hyp(c, kobby, labx, TEXT)
+    n = c.post(f"/hypotheses/{h['id']}/prior-work/ask", headers=H(kobby), json={"to": "claude"}).json()["task"]
+    def fake(query, year_from=None, limit=8, fetch=None):       # the head takes the task back mid-search
+        app.state.tasks.drop("kobby", n)
+        return [{"title": f"A study of {query}", "doi": None, "arxiv_id": None, "year": 2024}], []
+    monkeypatch.setattr(L, "search_papers", fake)
+    with pytest.raises(HY.HypothesisError, match="taken back or closed"):
+        app.state.hypotheses.prior_work("claude", h["id"], "none_found", queries=["one search", "another search"], task=n)
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["novelty"]["answers"] == []
