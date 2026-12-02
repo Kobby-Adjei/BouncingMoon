@@ -74,6 +74,7 @@ class HypothesisIn(BaseModel):
     baseline: Optional[str] = Field(default=None, max_length=80)
     higher: Optional[bool] = None                # said outright with a test: never assumed
     seeds: Optional[int] = Field(default=None, ge=3, le=200)    # seeds per arm the verdict is taken on, fixed in advance
+    predicted: Optional[float] = None            # the gain the proposer expects (arm over baseline, in the good direction)
 
 
 class TestIn(BaseModel):
@@ -82,6 +83,7 @@ class TestIn(BaseModel):
     baseline: str = Field(min_length=1, max_length=80)
     higher: bool
     seeds: Optional[int] = Field(default=None, ge=3, le=200)
+    predicted: Optional[float] = None
 
 
 class DecideIn(BaseModel):
@@ -264,7 +266,19 @@ def clean_test(t: Optional[dict]) -> Optional[dict]:
         raise HypothesisError("seeds: how many seeds per arm the verdict is taken on, a whole number.") from None
     if not SEEDS_MIN <= n <= 200:
         raise HypothesisError(f"seeds: at least {SEEDS_MIN} per arm (5 or more is better), at most 200.")
-    return {"metric": m, "arm": a, "baseline": b, "higher": bool(t["higher"]), "seeds": n}
+    # the gain expected, said with the test: logged beside the verdict and never part of it (the gates don't read it)
+    pr = t.get("predicted")
+    if pr in (None, ""):
+        pr = None
+    else:
+        try:
+            pr = float(pr)
+        except (TypeError, ValueError):
+            raise HypothesisError("predicted: the gain you expect, as a number in the metric's units (arm minus baseline, "
+                                  "positive when the arm is better).") from None
+        if not math.isfinite(pr) or abs(pr) > 1e12:
+            raise HypothesisError("predicted: a finite number.")
+    return {"metric": m, "arm": a, "baseline": b, "higher": bool(t["higher"]), "seeds": n, "predicted": pr}
 
 
 def seed_key(seed) -> Optional[str]:
@@ -438,7 +452,8 @@ class Hypotheses:
                     c.execute(stmt)
             hcols = {r["name"] for r in c.execute("PRAGMA table_info(hypotheses)")}
             for col, kind in (("metric", "TEXT"), ("arm", "TEXT"), ("baseline", "TEXT"), ("higher", "INTEGER NOT NULL DEFAULT 1"),
-                              ("declared_at", "REAL"), ("seeds", "INTEGER"), ("decided_why", "TEXT"), ("gates_version", "INTEGER")):
+                              ("declared_at", "REAL"), ("seeds", "INTEGER"), ("decided_why", "TEXT"), ("gates_version", "INTEGER"),
+                              ("predicted", "REAL")):
                 if col not in hcols:                   # the declared test (directed_test)
                     c.execute(f"ALTER TABLE hypotheses ADD COLUMN {col} {kind}")
             tcols = {r["name"] for r in c.execute("PRAGMA table_info(lab_tasks)")}
@@ -469,8 +484,23 @@ class Hypotheses:
                 "status_words": STATUS_WORDS[r["status"]], "reason": r["reason"], "bar": bool(r["bar"]), "decided_by": r["decided_by"],
                 "gates": json.loads(r["gates"] or "{}"), "tasks": tasks, "created": r["created"], "updated": r["updated"],
                 "test": ({"metric": r["metric"], "arm": r["arm"], "baseline": r["baseline"], "higher": bool(r["higher"]),
-                          "seeds": (r["seeds"] if "seeds" in r.keys() and r["seeds"] else SEEDS_MIN)}
-                         if "metric" in r.keys() and r["metric"] else None)}
+                          "seeds": (r["seeds"] if "seeds" in r.keys() and r["seeds"] else SEEDS_MIN),
+                          "predicted": r["predicted"] if "predicted" in r.keys() else None}
+                         if "metric" in r.keys() and r["metric"] else None),
+                "prediction": self.prediction(r)}
+
+    @staticmethod
+    def prediction(r) -> Optional[dict]:
+        """The gain predicted with the test, beside the gain the gate measured once every planned seed is in, and how
+        far off it was. Logged for the lab to learn from; the verdict never reads it."""
+        pr = r["predicted"] if "predicted" in r.keys() else None
+        if pr is None or not r["metric"]:
+            return None
+        t = (json.loads(r["gates"] or "{}").get("code") or {}).get("test") or {}
+        done = bool(t.get("seeds_ok")) and t.get("effect") is not None and not t.get("broken")
+        observed = t["effect"] if done else None
+        return {"predicted": pr, "observed": observed, "miss": (observed - pr) if done else None,
+                "spread": t.get("spread") if done else None, "complete": done}
 
     def of_lab(self, me: str, lab_ref) -> dict:
         with self.hub.store.ro() as c:
@@ -552,8 +582,8 @@ class Hypotheses:
         c.execute("INSERT INTO hypotheses(id,lab,text,why,by,status,bar,created,updated) VALUES (?,?,?,?,?,?,?,?,?)",
                   (hid, lab["id"], text, (" ".join((why or "").split())[:1000] or None), me, "untested", 1 if bar else 0, now, now))
         if test:
-            c.execute("UPDATE hypotheses SET metric=?, arm=?, baseline=?, higher=?, seeds=?, declared_at=? WHERE id=?",
-                      (test["metric"], test["arm"], test["baseline"], 1 if test["higher"] else 0, test["seeds"], now, hid))
+            c.execute("UPDATE hypotheses SET metric=?, arm=?, baseline=?, higher=?, seeds=?, predicted=?, declared_at=? WHERE id=?",
+                      (test["metric"], test["arm"], test["baseline"], 1 if test["higher"] else 0, test["seeds"], test["predicted"], now, hid))
         from . import record
         record.event(c, hid, lab["id"], None, "untested", me, None, now)
         if superseded:
@@ -888,8 +918,8 @@ class Hypotheses:
                 raise HypothesisError("Work on it has started, so its results may already be visible: a test declared now could be "
                                       "fitted to them. Propose it again with its test.")
             t = clean_test(test)
-            c.execute("UPDATE hypotheses SET metric=?, arm=?, baseline=?, higher=?, seeds=?, declared_at=? WHERE id=?",
-                      (t["metric"], t["arm"], t["baseline"], 1 if t["higher"] else 0, t["seeds"], self.hub.now(), hid))
+            c.execute("UPDATE hypotheses SET metric=?, arm=?, baseline=?, higher=?, seeds=?, predicted=?, declared_at=? WHERE id=?",
+                      (t["metric"], t["arm"], t["baseline"], 1 if t["higher"] else 0, t["seeds"], t["predicted"], self.hub.now(), hid))
             self.evaluate(c, hid)
             return self.out(c, self.row(c, hid))
 
@@ -938,7 +968,8 @@ def mount(app, hub, hy: Hypotheses) -> None:
         def run():
             with hub.store.tx() as c:
                 return hy.propose(c, me["handle"], lab_id, body.text, body.why, body.bar,
-                                  {"metric": body.metric, "arm": body.arm, "baseline": body.baseline, "higher": body.higher, "seeds": body.seeds})
+                                  {"metric": body.metric, "arm": body.arm, "baseline": body.baseline, "higher": body.higher, "seeds": body.seeds,
+                                   "predicted": body.predicted})
         return guard(run)
 
     @app.post("/v1/verdict")

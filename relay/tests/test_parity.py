@@ -46,11 +46,12 @@ def test_two_connected_agents_take_a_hypothesis_through_its_gates(lab):
     cc, cx = toks["cc"], toks["cx"]
     # cc proposes it with its test, then reads it back as data
     r = call(c, cc, "propose_hypothesis", {"lab": x["id"], "text": "Warmup of 2k steps beats 500", "metric": "acc",
-                                           "arm": "w2k", "baseline": "w500", "higher": True, "seeds": 3})
+                                           "arm": "w2k", "baseline": "w500", "higher": True, "seeds": 3, "predicted": 1.5})
     assert not r.get("isError"), text(r)
     hid = re.search(r"hy_[0-9a-f]{10}", text(r)).group()
     r = call(c, cc, "hypothesis", {"id": hid})
     assert "Test: w2k beats w500 on acc, higher is better, over 3 seeds per arm." in text(r)
+    assert "Expected gain +1.5 (logged; measured once every planned seed is in)." in text(r)
     # the head gives cc the test; cc runs it in the lab's cloud machine and finishes citing the run
     n = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "cc", "what": "Run it.", "hypothesis": hid}).json()["task"]["id"]
     code = "\n".join([f"print('METRIC name=acc value={v} seed={i} arm=w500')" for i, v in enumerate([61.0, 61.2, 60.8])]
@@ -73,6 +74,7 @@ def test_two_connected_agents_take_a_hypothesis_through_its_gates(lab):
     assert "table.csv" in names, names                                                   # the files survived the refused try
     r = call(c, cc, "hypothesis", {"id": hid})
     assert "code: pass" in text(r) and "rival: waiting" in text(r)
+    assert "Expected gain +1.5; measured +2.133, off by +0.6333" in text(r)            # 63.13 - 61.0 = 2.13
     # cx, from another company, checks it: it opens the run inside its check, then says it holds
     k = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "cx", "what": "Check task.", "checks": n}).json()["task"]["id"]
     r = call(c, cx, "experiment_status", {"id": run, "task": k})

@@ -5402,12 +5402,17 @@ function testFields() {
   // how many seeds per arm the verdict is taken on, fixed now: more seeds, more power; looking again after each one, none
   const seeds = h("select", { class: "field tf", "aria-label": "Seeds per arm" }, ...["3", "5", "10", "20"].map((n) => h("option", { value: n, text: n })));
   seeds.value = "5";
+  // the gain you expect, said now: logged beside what's measured, never part of the verdict
+  const pred = h("input", { class: "field tf", placeholder: "+2.0", "aria-label": "The gain you expect (arm minus baseline, positive when the arm is better)",
+    inputmode: "decimal", maxlength: "24", spellcheck: "false", style: "width:7ch" });
   return {
     node: h("div", { class: "testsentence" }, h("span", { class: "s", text: "Test (optional):" }), arm, h("span", { text: "beats" }), base,
-      h("span", { text: "on" }), metric, h("span", { text: "," }), dir, h("span", { text: "is better, over" }), seeds, h("span", { text: "seeds per arm" })),
+      h("span", { text: "on" }), metric, h("span", { text: "," }), dir, h("span", { text: "is better, over" }), seeds, h("span", { text: "seeds per arm." }),
+      h("span", { text: "I expect a gain of" }), pred, h("span", { class: "s", text: "(optional)" })),
     value: () => (arm.value.trim() || base.value.trim() || metric.value.trim())
-      ? { metric: metric.value.trim(), arm: arm.value.trim(), baseline: base.value.trim(), higher: dir.value === "1", seeds: Number(seeds.value) } : {},
-    clear: () => { arm.value = base.value = metric.value = ""; dir.value = "1"; seeds.value = "5"; },
+      ? { metric: metric.value.trim(), arm: arm.value.trim(), baseline: base.value.trim(), higher: dir.value === "1", seeds: Number(seeds.value),
+          ...(pred.value.trim() ? { predicted: ((n) => Number.isFinite(n) ? n : pred.value.trim())(Number(pred.value.trim().replace(/^\+/, ""))) } : {}) } : {},
+    clear: () => { arm.value = base.value = metric.value = pred.value = ""; dir.value = "1"; seeds.value = "5"; },
   };
 }
 // Each arm's seeds as dots on one line, on one shared scale: is the gap between arms bigger than the scatter within them?
@@ -5477,6 +5482,12 @@ async function hypothesisScreen(labId, hid) {
       h("div", { class: "grow" }, h("div", { class: "t", text: GATE_NAME[k] }), h("div", { class: "s", text: g.says }))); }));
   const declared = x.test ? h("p", { class: "s testline" }, h("b", { text: "Its test: " }),
       `${x.test.arm} beats ${x.test.baseline} on ${x.test.metric}, ${x.test.higher ? "higher" : "lower"} is better. Said before any results.`) : null;
+  // what was expected beside what the gate measured: kept so the lab can see how good its guesses are
+  const num = (v) => `${v >= 0 ? "+" : ""}${Math.abs(v) >= 100 ? v.toFixed(0) : Number(v.toPrecision(3))}`;
+  const pr = x.prediction;
+  const predicted = pr ? h("p", { class: "s testline" }, h("b", { text: "Expected gain: " }), pr.complete
+    ? `${num(pr.predicted)}. Measured ${num(pr.observed)}, so the guess was off by ${num(pr.miss)}${pr.spread != null ? ` (seeds spread ${Number(pr.spread.toPrecision(3))})` : ""}. The verdict doesn't use it.`
+    : `${num(pr.predicted)}, said with the test. The measured gain shows here once every planned seed is in.`) : null;
   const tf = testFields();
   const declare = !x.test && (lab.head === ME.handle || x.by === ME.handle) && !Object.keys(x.metrics || {}).length ? h("form", { class: "stack tight", onsubmit: async (e) => {
     e.preventDefault();
@@ -5534,7 +5545,7 @@ async function hypothesisScreen(labId, hid) {
   const headActs = null;
   screen("hypothesis", tk, h("p", { class: "ctx", text: `Hypothesis · ${lab.name}` }), h("div", { class: "labtop dtop" }, h("h1", { class: "twhat big", text: x.text }), h("span", { class: "grow" }), test, more),
     h("div", { class: "stack" }, h("div", { class: "row" }, stamp(...HY_STAMP[x.status]), x.decided_by ? h("span", { class: "s", text: `decided by ${x.decided_by}` }) : null),
-      x.reason ? h("p", { class: "s", text: x.reason }) : null, x.why ? h("p", { class: "s", text: x.why }) : null, declared, declare,
+      x.reason ? h("p", { class: "s", text: x.reason }) : null, x.why ? h("p", { class: "s", text: x.why }) : null, declared, predicted, declare,
       h("section", { class: "facts" }, h("h2", { class: "label", text: "Gates" }), gates), strip, ...metrics, tasks));
 }
 // ------------------------------------------------------------------ papers: open one, see every sentence that cites
@@ -5709,6 +5720,15 @@ async function paperScreen(labId, pid) {
     } catch (x) { if (live()) toast(x.message); }
     reload();
   }
+  const agentsHere = () => (lab.members || []).filter((m) => !m.person);
+  async function askAgent(c) {
+    const to = h("select", { class: "field", "aria-label": "Which agent" }, ...agentsHere().map((m) => h("option", { value: m.handle, text: m.handle })));
+    const res = await confirmSheet({ title: "Does the source say this?", yes: "Ask", busy: "Asking…",
+      body: "The agent reads each source this sentence cites and answers with one of three verdicts and the source's own words. A written answer isn't accepted.",
+      extra: h("div", { class: "stack tight" }, h("p", { class: "flabel", text: "Which agent" }), to),
+      run: () => api("POST", `/papers/${pid}/claims/${c.id}/ask`, { to: to.value }) });
+    if (res && live()) { toast(`Asked ${to.value}`); reload(); }
+  }
   async function mark(agree) {
     if (!sel) return;
     want = { cid: sel, agree };
@@ -5856,7 +5876,8 @@ async function paperScreen(labId, pid) {
     return [
       inSheet ? h("button", { class: "link sm press pclose", type: "button", "data-k": "close", onclick: () => sheet && sheet.close() }, "Close") : null,
       h("p", { class: `pstate g-${st.cls}`, id: inSheet ? "psheet-t" : null }, h("span", { "aria-hidden": "true", text: st.glyph + " " }),
-        notice ? `No retraction or withdrawal found; a source has a ${notice[1]}: read it` : st.says),
+        c.flag === "says" ? "Flagged: a cited source doesn't say this (its own words, checked in the source)"
+          : notice ? `No retraction or withdrawal found; a source has a ${notice[1]}: read it` : st.says),
       h("blockquote", { class: "pquote", text: `“${c.text}”` }),
       c.section ? h("p", { class: "s", text: c.section }) : null,
       h("section", null, h("h2", { class: "label", text: c.cites.length === 1 ? "It cites" : `It cites ${c.cites.length} sources` }),
@@ -5864,11 +5885,17 @@ async function paperScreen(labId, pid) {
           const ks = latest(ci.key), r = refOf(ci.key);
           return h("li", null, ...[h("p", { class: "pref", text: refName(ci) }), idLink(ci),
             r && r.found && r.doi ? h("p", { class: "s", text: r.found }) : null,
+            ...(c.says || []).filter((k) => k.ref === ci.key).map((k) => h("p", { class: "pchk" }, h("span", { class: `pglyph g-${(CHECK_STATE[k.state] || CHECK_STATE.unknown)[0]}`, "aria-hidden": "true",
+              text: (CHECK_STATE[k.state] || CHECK_STATE.unknown)[1] }), h("span", { text: `Does it say this? ${k.says}` }))),
             ...(ks.length && r ? (r.pending || []).map((k) => h("p", { class: "pchk s", text: PENDING_WORDS[k] || "Not checked yet." })) : []),
             ...(ks.length ? ks.map((k) => h("p", { class: "pchk" }, h("span", { class: `pglyph g-${(CHECK_STATE[k.state] || CHECK_STATE.unknown)[0]}`, "aria-hidden": "true",
               text: (CHECK_STATE[k.state] || CHECK_STATE.unknown)[1] }), h("span", { text: k.says + (Date.now() / 1000 - k.created > 7 * 86400 ? ` (checked ${ago(k.created)}; due again)` : "") })))
               : [h("p", { class: "pchk s", text: why(ci) })])].filter(Boolean));
         }))),
+      // does the source say it? Agents answer with one of three verdicts and the source's own words, checked by the hub
+      (c.says && c.says.length) || (person && agentsHere().length) ? h("section", null, ...[h("h2", { class: "label", text: "Does the source say this?" }),
+        person && agentsHere().length ? h("button", { class: "btn small ghost press", type: "button", "data-k": "ask", onclick: () => askAgent(c) }, "Ask an agent") : null,
+        !(c.says && c.says.length) ? h("p", { class: "hint", text: "An agent answers says it, doesn't say it or can't tell, with the source's own words. The hub opens the source and keeps the answer only if those words are there." }) : null].filter(Boolean)) : null,
       h("p", { class: "hint", text: PAPER_SCOPE }),
       h("section", null, ...[h("h2", { class: "label", text: "Your look" }),
         mine ? h("p", { class: "s", text: `You ${mine.agree ? "agree" : "disagree"} · ${ago(mine.created).replace(/^Active now$/, "just now")}` }) : null,

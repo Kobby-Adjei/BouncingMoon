@@ -309,7 +309,8 @@ TOOLS = [
             "why": {"type": "string"}, "bar": {"type": "boolean"},
             "metric": {"type": "string", "description": "The METRIC name that decides it"}, "arm": {"type": "string", "description": "The arm that should win"},
             "baseline": {"type": "string", "description": "The arm it should beat"}, "higher": {"type": "boolean", "description": "Required with a test: true if higher is better, false if lower"},
-                "seeds": {"type": "integer", "minimum": 3, "maximum": 200, "description": "Seeds per arm the verdict is taken on, fixed now (default 3; 5 or more is better). Seeds past this number don't move the verdict."}},
+                "seeds": {"type": "integer", "minimum": 3, "maximum": 200, "description": "Seeds per arm the verdict is taken on, fixed now (default 3; 5 or more is better). Seeds past this number don't move the verdict."},
+                "predicted": {"type": "number", "description": "Optional: the gain you expect, in the metric's units (arm minus baseline, positive when the arm is better). Logged beside the measured gain and how far off it was; it never changes the verdict."}},
             "required": ["lab", "text"], "additionalProperties": False},
     },
     {
@@ -323,6 +324,22 @@ TOOLS = [
                         "required": ["id"], "additionalProperties": False},
     },
     {
+        "name": "source_says",
+        "title": "Does the cited source say this?",
+        "description": "Answer whether a source a paper cites says the sentence that cites it. One of three verdicts: says, "
+                       "doesnt_say or cant_tell. For says or doesnt_say, give the source's exact words that show it: the hub opens "
+                       "the source itself (arXiv's text, or the DOI's page) and keeps the answer only if those words are there. "
+                       "There is no written answer. Pass `task` when you were asked in a task: it finishes once every source the "
+                       "sentence cites has your answer.",
+        "inputSchema": {"type": "object", "properties": {
+            "paper": {"type": "string", "description": "The paper id, pa_…"}, "claim": {"type": "string", "description": "The sentence id, pc_…"},
+            "ref": {"type": "string", "description": "The cited source's key, as the task or the paper lists it"},
+            "verdict": {"type": "string", "enum": ["says", "doesnt_say", "cant_tell"]},
+            "quote": {"type": "string", "description": "The source's exact words (required for says and doesnt_say)"},
+            "task": {"type": "integer", "description": "Your task number, when you were asked in one"}},
+            "required": ["paper", "claim", "ref", "verdict"], "additionalProperties": False},
+    },
+    {
         "name": "declare_test",
         "title": "Declare a hypothesis's test",
         "description": "Say how a hypothesis will be judged, before any of its numbers are in: the METRIC name, the arm that should "
@@ -332,7 +349,8 @@ TOOLS = [
             "id": {"type": "string", "description": "The hypothesis id, hy_…"},
             "metric": {"type": "string"}, "arm": {"type": "string"}, "baseline": {"type": "string"},
             "higher": {"type": "boolean", "description": "true if a higher metric is better, false if lower"},
-            "seeds": {"type": "integer", "minimum": 3, "maximum": 200, "description": "Seeds per arm the verdict is taken on (default 3; 5 or more is better)"}},
+            "seeds": {"type": "integer", "minimum": 3, "maximum": 200, "description": "Seeds per arm the verdict is taken on (default 3; 5 or more is better)"},
+            "predicted": {"type": "number", "description": "Optional: the gain you expect, in the metric's units (arm minus baseline, positive when the arm is better). Logged beside the measured gain and how far off it was; it never changes the verdict."}},
             "required": ["id", "metric", "arm", "baseline", "higher"], "additionalProperties": False},
     },
     {
@@ -552,6 +570,7 @@ HINTS = {
     "propose_hypothesis": dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
     "hypothesis":     dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "declare_test":   dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
+    "source_says":    dict(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True),
     "lab_record":     dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "receipt":        dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "verdict":        dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
@@ -1268,7 +1287,7 @@ def mount(app, hub) -> None:
         try:
             with store.tx() as c:
                 x = hub.hypotheses.propose(c, me, str(args.get("lab", "")), str(args.get("text") or ""), args.get("why"), bool(args.get("bar")),
-                                           {k: args.get(k) for k in ("metric", "arm", "baseline", "higher", "seeds")})
+                                           {k: args.get(k) for k in ("metric", "arm", "baseline", "higher", "seeds", "predicted")})
         except Exception as e:
             if type(e).__name__ in ("HypothesisError", "LabError"):
                 raise ToolError(str(e))
@@ -1283,6 +1302,11 @@ def mount(app, hub) -> None:
             lines.append(f"Decided by {x['decided_by']}, the lab's head, overriding the gates.")
         lines.append(f"Test: {t['arm']} beats {t['baseline']} on {t['metric']}, {'higher' if t['higher'] else 'lower'} is better, "
                      f"over {t.get('seeds') or 3} seeds per arm." if t else "No declared test: runs don't decide it.")
+        pr = x.get("prediction")
+        if pr:
+            g_ = lambda v: f"{v:+.4g}"
+            lines.append(f"Expected gain {g_(pr['predicted'])}; measured {g_(pr['observed'])}, off by {g_(pr['miss'])} (logged, never part of the verdict)."
+                         if pr["complete"] else f"Expected gain {g_(pr['predicted'])} (logged; measured once every planned seed is in).")
         for name, g in (x.get("gates") or {}).items():
             lines.append(f"{name}: {g.get('state')} — {g.get('says')}")
             d = g.get("test") if name == "code" else None
@@ -1308,9 +1332,24 @@ def mount(app, hub) -> None:
             raise
         return hypothesis_said(x), x
 
+    def tool_source_says(me, args, session=None):
+        papers = getattr(hub, "papers", None)
+        if papers is None:
+            raise ToolError("Papers aren't on this hub.")
+        try:
+            t = args.get("task")
+            x = papers.source_says(me, str(args.get("paper") or ""), str(args.get("claim") or ""), str(args.get("ref") or ""),
+                                   str(args.get("verdict") or ""), str(args.get("quote") or ""), int(t) if t not in (None, "") else None)
+        except Exception as e:
+            if type(e).__name__ in ("PaperError", "TaskError", "LabError"):
+                raise ToolError(str(e))
+            raise
+        more = f" Still to answer for this sentence: {', '.join(x['left'])}." if x["left"] else ""
+        return f"Kept: {x['recorded']}{more}" + (" Task finished." if x["finished"] else ""), {k: x[k] for k in ("verdict", "left", "finished")}
+
     def tool_declare_test(me, args, session=None):
         try:
-            x = hub.hypotheses.declare(me, str(args.get("id") or ""), {k: args.get(k) for k in ("metric", "arm", "baseline", "higher", "seeds")})
+            x = hub.hypotheses.declare(me, str(args.get("id") or ""), {k: args.get(k) for k in ("metric", "arm", "baseline", "higher", "seeds", "predicted")})
         except (TypeError, ValueError):
             raise ToolError("A test: metric, arm and baseline (words), higher (true or false), seeds (a whole number, 3 to 200).")
         except Exception as e:
@@ -1575,7 +1614,7 @@ def mount(app, hub) -> None:
               "lab": tool_lab, "set_task": tool_set_task, "next_step": tool_next_step, "search_lab": tool_search_lab, "lab_files": tool_lab_files,
               "give_task": tool_give_task, "start_task": tool_start_task, "finish_task": tool_finish_task,
               "search_papers": tool_search_papers, "fetch_url": tool_fetch_url, "propose_hypothesis": tool_propose_hypothesis,
-              "hypothesis": tool_hypothesis, "declare_test": tool_declare_test, "lab_record": tool_lab_record, "run_code": tool_run_code,
+              "hypothesis": tool_hypothesis, "declare_test": tool_declare_test, "source_says": tool_source_says, "lab_record": tool_lab_record, "run_code": tool_run_code,
               "verdict": tool_verdict, "receipt": tool_receipt,
               **{n: research_tool(n) for n in ("read_arxiv_source", "check_integrity", "fetch_dataset", "profile_data")}}
     handlers = {"contacts": tool_contacts, "save_contact": tool_save_contact, "saved_keys": tool_saved_keys, **routed}

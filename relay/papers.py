@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS paper_checks(
   id INTEGER PRIMARY KEY AUTOINCREMENT, paper TEXT NOT NULL, claim TEXT, ref TEXT, kind TEXT NOT NULL,
   state TEXT NOT NULL, says TEXT NOT NULL, by TEXT, created REAL NOT NULL, target TEXT);
 CREATE INDEX IF NOT EXISTS paper_checks_by_paper ON paper_checks(paper, id);
-CREATE UNIQUE INDEX IF NOT EXISTS paper_checks_once ON paper_checks(paper, ref, kind) WHERE kind != 'mark';
+CREATE UNIQUE INDEX IF NOT EXISTS paper_checks_once2 ON paper_checks(paper, ref, kind) WHERE kind NOT IN ('mark', 'says');
 CREATE TABLE IF NOT EXISTS doi_checks(lab TEXT NOT NULL, doi TEXT NOT NULL, result TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(lab, doi));
 """
 CLAIMS_MAX = 2000
@@ -70,6 +70,8 @@ ARXIV_GAP = 3.0                   # seconds between requests to arXiv's own page
 DOI_GAP = 1.0                     # seconds between DOI checks: Crossref's public pool answers 429 to back-to-back calls
 # DOIs that preprint servers give: never a "published version" (arXiv, bioRxiv/medRxiv, Research Square, Preprints.org,
 # SSRN, OSF/PsyArXiv/SocArXiv, TechRxiv, ChemRxiv, Authorea)
+SAYS = {"says": "holds", "doesnt_say": "fails", "cant_tell": "unknown"}     # the only answers "does the source say this?" takes
+SAYS_WORDS = {"holds": "says it", "fails": "doesn't say it", "unknown": "can't tell"}
 PREPRINT_DOIS = ("10.48550/", "10.1101/", "10.21203/", "10.20944/", "10.2139/", "10.31219/", "10.31234/", "10.31235/",
                  "10.36227/", "10.26434/", "10.22541/")
 _PACE_LOCK = threading.Lock()
@@ -114,6 +116,10 @@ class PaperError(Exception):
 
 class PaperIn(BaseModel):
     arxiv: str = Field(min_length=4, max_length=80)
+
+
+class AskIn(BaseModel):
+    to: str = Field(min_length=1, max_length=80)
 
 
 class MarkIn(BaseModel):
@@ -438,10 +444,12 @@ class Papers:
             if old and "lab" not in old:
                 c.execute("DROP TABLE doi_checks")      # a cache from before it was kept per lab: rebuilt empty
             if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='paper_checks'").fetchone() and not c.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='index' AND name='paper_checks_once'").fetchone():
+                    "SELECT 1 FROM sqlite_master WHERE type='index' AND name IN ('paper_checks_once', 'paper_checks_once2')").fetchone():
                 # checks from before they were written once (and before partial answers counted as unknown): they're
                 # recomputed by the next dig, so they go, and the index that keeps them single can be built
                 c.execute("DELETE FROM paper_checks WHERE kind!='mark'")
+            # "does the source say this?" answers are per sentence, so they sit outside the one-per-source index
+            c.execute("DROP INDEX IF EXISTS paper_checks_once")
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
@@ -666,6 +674,7 @@ class Papers:
             refs = {r["key"]: dict(r) for r in c.execute("SELECT * FROM paper_refs WHERE paper=? ORDER BY n", (pid,))}
             rows = self._rows(c, pid)
             marks_all = [dict(k) for k in c.execute("SELECT * FROM paper_checks WHERE paper=? AND kind='mark' ORDER BY id", (pid,))]
+            says_all = [dict(k) for k in c.execute("SELECT * FROM paper_checks WHERE paper=? AND kind='says' ORDER BY id", (pid,))]
             claim_rows = [dict(cl) for cl in c.execute("SELECT * FROM paper_claims WHERE paper=? ORDER BY n", (pid,))]
         src = {k: self._source(r, rows.get(k, {}), now) for k, r in refs.items()}
         for k, r in refs.items():
@@ -673,6 +682,9 @@ class Papers:
         marks_by: dict = {}
         for m in marks_all:                              # each person's latest mark on each claim
             marks_by.setdefault(m["claim"], {})[m["by"]] = m
+        says_by: dict = {}
+        for k in says_all:                               # each agent's latest answer on each source of each sentence
+            says_by.setdefault(k["claim"], {})[(k["ref"], k["by"])] = k
         claims, cited = [], set()
         for cl in claim_rows:
             keys = json.loads(cl["keys"])
@@ -684,7 +696,14 @@ class Papers:
                            "checks": checks,
                            "marks": [{"by": m["by"], "agree": m["state"] == "holds", "says": m["says"], "created": m["created"]}
                                      for m in marks_by.get(cl["id"], {}).values()],
+                           "says": [{"ref": k["ref"], "by": k["by"], "verdict": SAYS_WORDS.get(k["state"], k["state"]), "state": k["state"],
+                                     "says": k["says"], "created": k["created"]} for k in says_by.get(cl["id"], {}).values()],
                            "state": self._claim_state([refs[k]["status"] if k in refs else "cant" for k in keys])})
+            # a cited source that doesn't say the sentence (with its words checked in the source) flags it too
+            if any(k["state"] == "fails" for k in says_by.get(cl["id"], {}).values()) and claims[-1]["state"] != "flagged":
+                claims[-1]["state"] = "flagged"
+            claims[-1]["flag"] = ("says" if any(k["state"] == "fails" for k in says_by.get(cl["id"], {}).values()) else None) or \
+                                 ("source" if claims[-1]["state"] == "flagged" else None)
         counts = {s_: sum(1 for cl in claims if cl["state"] == s_) for s_ in ("flagged", "checked", "partly", "somecant", "unknown", "unchecked", "cant")}
         sources = {s_: 0 for s_ in ("clean", "bad", "unsure", "waiting", "cant")}
         for k in cited:
@@ -812,7 +831,7 @@ class Papers:
     def _rows(self, c, pid: str) -> dict:
         """The checks on each source: {ref: {kind: row}}."""
         out: dict = {}
-        for k in c.execute("SELECT ref, kind, state, says, created, target FROM paper_checks WHERE paper=? AND kind!='mark' ORDER BY id", (pid,)):
+        for k in c.execute("SELECT ref, kind, state, says, created, target FROM paper_checks WHERE paper=? AND kind NOT IN ('mark', 'says') ORDER BY id", (pid,)):
             out.setdefault(k["ref"], {})[k["kind"]] = dict(k)
         return out
 
@@ -1084,6 +1103,118 @@ class Papers:
             if not self._write_check(run, r["key"], "retraction", state, says, doi, seen):
                 return
 
+    # ------------------------------------------------------------ does the source say this?
+    def _source_text(self, r: dict) -> tuple:
+        """(where, text) of a cited source as the hub reads it: arXiv's HTML or PDF for a preprint, else the DOI's page."""
+        from . import literature as L
+        tries = []
+        if r["arxiv"]:
+            a = ax_base(r["arxiv"])
+            tries += [f"https://arxiv.org/html/{a}", f"https://arxiv.org/pdf/{a}"]
+        if r["doi"]:
+            tries.append(f"https://doi.org/{r['doi']}")
+        why = "it has no DOI or arXiv id"
+        for url in tries:
+            try:
+                final, ctype, data = self._get(url, accept="*/*", max_bytes=20 * 2 ** 20)
+                ctype = (ctype or "").lower()
+                if "pdf" in ctype or data[:5] == b"%PDF-":
+                    text = L.pdf_text(data)
+                elif "html" in ctype or re.match(rb"\s*<(!doctype|html)", data[:200], re.I):
+                    text = L.html_text(data.decode("utf-8", "replace"))[1]
+                else:
+                    text = data.decode("utf-8", "replace") if ctype.startswith("text/") else ""
+            except Exception as e:
+                why = str(e)[:120]
+                continue
+            if text and len(text.split()) > 200:     # an abstract page or a paywall isn't the source
+                return final, text
+            why = "only a short page (an abstract or a paywall) could be opened"
+        raise PaperError(f"The hub couldn't open this source's text: {why}.")
+
+    def source_says(self, me: str, pid: str, cid: str, key: str, verdict: str, quote: str = "", task: Optional[int] = None) -> dict:
+        """The answer to "does the cited source say this sentence?": one of three verdicts, and for says / doesn't say, the
+        source's own words, which the hub finds in the source before it keeps the answer. No free text."""
+        from . import provenance as PV
+        if verdict not in SAYS:
+            raise PaperError("verdict: says, doesnt_say or cant_tell.")
+        if task is not None:                            # an answer closes only the task that asked exactly this
+            with self.hub.store.ro() as c:
+                t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (int(task),)).fetchone()
+            if (not t or t["owner"] != me or t["status"] not in ("waiting", "working") or ("purpose" in t.keys() and t["purpose"] != "source_says")
+                    or f"Paper {pid}, sentence {cid}:" not in (t["what"] or "")):
+                raise PaperError(f"Task {task} isn't your open question about sentence {cid} of {pid}.")
+        quote = " ".join((quote or "").split())
+        if verdict != "cant_tell" and not quote:
+            raise PaperError("quote: the source's own words that show it (for says or doesnt_say).")
+        with self.hub.store.ro() as c:
+            p = c.execute("SELECT * FROM papers WHERE id=?", (pid,)).fetchone()
+            if not p:
+                raise PaperError(f"No paper {pid}.")
+            self._lab(c, me, p["lab"])
+            cl = c.execute("SELECT * FROM paper_claims WHERE id=? AND paper=?", (cid, pid)).fetchone()
+            if not cl:
+                raise PaperError("No such sentence in that paper.")
+            if key not in json.loads(cl["keys"]):
+                raise PaperError(f"That sentence doesn't cite {key}.")
+            r = c.execute("SELECT * FROM paper_refs WHERE paper=? AND key=?", (pid, key)).fetchone()
+            if not r:
+                raise PaperError("That source isn't in the paper's reference list.")
+            r = dict(r)
+        found, where = None, None
+        if quote:
+            where, text = self._source_text(r)
+            try:
+                found = PV.quote_check(quote, text[:PV.OPEN_TEXT_MAX])
+            except ValueError as e:
+                raise PaperError(str(e)) from None
+            if not found["found"]:
+                raise PaperError("Those words aren't in the source as the hub reads it"
+                                 + (f" ({found['problem']})" if found.get("problem") else "")
+                                 + ". Quote the source exactly, or answer cant_tell.")
+        name = r["title"] or r["key"]
+        said = {"says": "says it", "doesnt_say": "doesn't say it", "cant_tell": "can't tell"}[verdict]
+        words = f"{me}: the source {said}" + (f": “{found['matched']}” (found in {where})" if found else ".")
+        now = self.hub.now()
+        with self.hub.store.tx() as c:
+            p = c.execute("SELECT lab FROM papers WHERE id=?", (pid,)).fetchone()
+            self._lab(c, me, p["lab"])
+            c.execute("DELETE FROM paper_checks WHERE paper=? AND claim=? AND ref=? AND kind='says' AND by=?", (pid, cid, key, me))
+            c.execute("INSERT INTO paper_checks(paper,claim,ref,kind,state,says,by,created,target) VALUES (?,?,?,?,?,?,?,?,?)",
+                      (pid, cid, key, "says", SAYS[verdict], words[:1500], me, now, found["text_sha256"] if found else None))
+        keys = json.loads(cl["keys"])
+        with self.hub.store.ro() as c:
+            answered = {k["ref"]: k for k in c.execute("SELECT ref, says FROM paper_checks WHERE paper=? AND claim=? AND kind='says' AND by=?", (pid, cid, me))}
+        left = [k for k in dict.fromkeys(keys) if k not in answered]
+        finished = False
+        if task is not None and not left and getattr(self.hub, "tasks", None):   # every source it cites answered: the task is done
+            self.hub.tasks.finish(me, int(task), f"On “{cl['text'][:200]}”: " + " ".join(answered[k]["says"] for k in dict.fromkeys(keys))[:3000],
+                                  [], typed=True)
+            finished = True
+        return {"verdict": verdict, "recorded": words, "left": left, "finished": finished}
+
+    def ask(self, me: str, pid: str, cid: str, to: str) -> dict:
+        """Give a lab agent the question, as a task it can only answer with source_says."""
+        with self.hub.store.tx() as c:
+            p = c.execute("SELECT * FROM papers WHERE id=?", (pid,)).fetchone()
+            if not p:
+                raise PaperError(f"No paper {pid}.")
+            self._lab(c, me, p["lab"])
+            cl = c.execute("SELECT * FROM paper_claims WHERE id=? AND paper=?", (cid, pid)).fetchone()
+            if not cl:
+                raise PaperError("No such sentence in that paper.")
+            keys = json.loads(cl["keys"])
+            refs = {r["key"]: dict(r) for r in c.execute("SELECT * FROM paper_refs WHERE paper=?", (pid,))}
+            srcs = "; ".join(f"{k} ({(refs.get(k) or {}).get('title') or 'untitled'}"
+                             + (f", arXiv {refs[k]['arxiv']}" if refs.get(k, {}).get("arxiv") else "")
+                             + (f", doi {refs[k]['doi']}" if refs.get(k, {}).get("doi") else "") + ")" for k in keys)
+            what = (f"Does the cited source say this? Paper {pid}, sentence {cid}: “{cl['text'][:600]}”. It cites: {srcs}. "
+                    f"Read each source and answer each with source_says (paper {pid}, claim {cid}, ref, verdict says / doesnt_say / "
+                    f"cant_tell, and the source's exact words for says or doesnt_say). This task takes no other answer.")
+            t = self.hub.tasks.give(c, me, p["lab"], to, what[:2000])["task"]
+            c.execute("UPDATE lab_tasks SET purpose='source_says' WHERE id=?", (t["id"],))
+        return {"task": t["id"], "said": f"Asked {to}: does the cited source say this?"}
+
     def mark(self, me: str, pid: str, cid: str, agree: bool, note: str) -> dict:
         """The researcher's own look at a claim, kept under their name. Their latest mark is the one shown; it sits
         beside the checks and never changes them."""
@@ -1136,6 +1267,17 @@ def mount(app, hub, papers: Papers) -> None:
     @app.post("/papers/{pid}/dig")
     def dig(pid: str, me: dict = Depends(auth)):
         return guard(papers.dig, person(me)["handle"], pid)
+
+    @app.post("/papers/{pid}/claims/{cid}/ask")
+    def ask(pid: str, cid: str, body: AskIn, me: dict = Depends(auth)):
+        def run():
+            try:
+                return papers.ask(person(me)["handle"], pid, cid, body.to)
+            except Exception as e:
+                if type(e).__name__ == "TaskError":
+                    raise PaperError(str(e)) from None
+                raise
+        return guard(run)
 
     @app.post("/papers/{pid}/claims/{cid}/mark")
     def mark(pid: str, cid: str, body: MarkIn, me: dict = Depends(auth)):

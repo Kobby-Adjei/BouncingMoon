@@ -290,19 +290,22 @@ class Tasks:
             return ctx
 
     def finish(self, me: str, n: int, result: str, media: list, verdict: Optional[str] = None, stuck: bool = False,
-               then: Optional[list] = None, claims: Optional[list] = None, finding: Optional[str] = None) -> dict:
+               then: Optional[list] = None, claims: Optional[list] = None, finding: Optional[str] = None, typed: bool = False) -> dict:
         then = then or []
         if len(then) > THEN_MAX:
             raise TaskError(f"Hand on at most {THEN_MAX} tasks at once.")
         result = (result or "").strip()
-        out = self._finish(me, n, result, media, verdict, stuck, then, claims, finding)
+        out = self._finish(me, n, result, media, verdict, stuck, then, claims, finding, typed)
         if isinstance(out, _Refused):                 # nothing of the finish was written; the refusal was, in the same transaction
             raise TaskError(out.problems)
         return out
 
-    def _finish(self, me, n, result, media, verdict, stuck, then, claims, finding) -> dict:
+    def _finish(self, me, n, result, media, verdict, stuck, then, claims, finding, typed=False) -> dict:
         with self.hub.store.tx() as c:
             r = self._mine(c, me, n)
+            if not stuck and not typed and "purpose" in r.keys() and r["purpose"] == "source_says":
+                raise TaskError("This task is answered with source_says: for each source, says, doesnt_say or cant_tell, with the "
+                                "source's exact words. It takes no written answer (or finish it stuck, saying why).")
             if not result and not media:
                 raise TaskError("result: what you found, or why you're stuck.")
             if r["kind"] == "check" and not stuck:
@@ -471,6 +474,8 @@ class Tasks:
         if not r:
             self._asked_in_lab(c, m)
             return
+        if "purpose" in r.keys() and r["purpose"] == "source_says":
+            return                                     # this question takes no written answer: a reply is just a message
         now = self.hub.now()
         c.execute("UPDATE lab_tasks SET status='done', result=?, summary=?, result_msg=?, finished=?, touched=? WHERE id=?",
                   ((m["text"] or "").strip()[:RESULT_MAX] or None, first_line(m["text"]) or None, m["id"], now, now, r["id"]))
