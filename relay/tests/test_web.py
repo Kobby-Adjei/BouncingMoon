@@ -379,8 +379,8 @@ def test_what_holds_a_notebook_up_has_its_one_button():
     task is retried, given to another agent or dropped on its own cell; a helper whose computer isn't listening says how
     to start it. A refusal for a limit, wherever it shows, carries the same Raise button."""
     js, html = app_files()
-    assert "raiseLab({ budget: v }" in js and "raiseLab({ cloud_limit: v }" in js and "if (!act) act = limitAct(text);" in js
-    assert 'api("POST", `/tasks/${c.task}/back`, { note: "Try again" })' in js and '"Give to another agent"' in js and 'api("POST", `/tasks/${c.task}/drop`)' in js
+    assert 'raiseLab(id, "budget", was, v)' in js and 'raiseLab(id, "cloud_limit", was, v)' in js and "if (!act) act = limitAct(text);" in js
+    assert 'api("POST", `/tasks/${task}/back`, { note: "Try again" })' in js and '"Give to another agent"' in js and 'api("POST", `/tasks/${task}/drop`)' in js
     assert "function startHelperSheet(handle, app)" in js and "helper install --app" in js
     for fix in ('p.fix === "approve"', 'p.fix === "start_helper"', 'p.fix === "budget" || p.fix === "cloud_limit"'):
         assert fix in js, fix

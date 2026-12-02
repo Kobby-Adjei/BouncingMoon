@@ -105,7 +105,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
     with hub.store.ro() as c:
         c.execute("BEGIN")                               # one snapshot: tasks, runs and verdicts agree with each other
         r = hub.labs.find(c, name, lab_id)
-        lab = hub.labs.out(c, r)
+        lab = hub.labs.out(c, r, name)
         has = lambda t: bool(c.execute("SELECT 1 FROM sqlite_master WHERE name=?", (t,)).fetchone())
         from .providers import describe, known_company
         agents = {a["handle"]: a for a in c.execute("SELECT * FROM agents")}

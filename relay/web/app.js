@@ -1904,8 +1904,9 @@ async function askPrior(x) {
     run: () => api("POST", `/hypotheses/${enc(x.id)}/prior-work/ask`, { to: to.value }) });
   if (ok) { toast(`Asked ${nm(to.value)}`); refresh(true); }
 }
-async function secondOpinion(c) {
-  const lab = LAB, mine = who(c.by).company;
+async function secondOpinion(c, lab = LAB) {
+  if (lab !== LAB) return;
+  const mine = who(c.by).company;
   const others = agentsIn().filter((p) => p.handle !== c.by);
   const to = select(others.map((p) => { const co = who(p.handle).company; return [p.handle, optText(p.handle, co && mine && co !== mine ? `another company (${COMPANY[co]})` : co ? COMPANY[co] : null)]; }), null, { "aria-label": "Who checks it" });
   const rival = others.find((p) => { const co = who(p.handle).company; return co && mine && co !== mine && selfRunning(p); }) || others.find(selfRunning);
@@ -1924,8 +1925,9 @@ async function notConvinced(x) {
     run: () => { if (!why.value.trim()) throw new Error("Say why."); return api("POST", `/hypotheses/${enc(x.id)}/decide`, { status: to.value, reason: why.value.trim() }); } });
   if (ok) refresh(true);
 }
-async function runStep() {
-  const lab = LAB;
+async function runStep(lab = LAB) {
+  if (typeof lab !== "string") lab = LAB;           // pressed as a click handler: the event, not a notebook
+  if (lab !== LAB) return;
   let p;
   try { p = await api("GET", `/labs/${enc(lab)}/run-step`); } catch (x) { return toast(x.message); }   // exactly who gets it, from the hub
   const names = p.who.map((x) => nm(x.handle));
@@ -1941,12 +1943,20 @@ async function runStep() {
 const member = () => isPerson() && NB && NB.me.member;
 const nextBudget = (lab) => Math.max(5, (lab.budget || 0) * 2, Math.ceil((lab.spent || 0) + 1));
 const nextCloud = (lab) => Math.max(60, (lab.cloud_limit || 0) * 2);
-async function raiseLab(patch, said) { const lab = LAB; await api("PUT", `/labs/${enc(lab)}`, patch); toast(said); if (LAB === lab) await refresh(true); }
+// A one-click button acts only on what it was drawn for: the notebook it was drawn in (taken when it's drawn, never read
+// again when it's pressed) and its own task, run or limit. Pressed after leaving that notebook (a toast that stayed, a
+// sheet), it does nothing and says so.
+const here = (lab, fn) => (...a) => LAB === lab ? fn(...a) : toast("That button was for another notebook. Nothing changed.");
+// the hub raises it only from the limit the button showed and only while that limit is still reached: a button from
+// before a raise elsewhere can't set it back down
+const raiseLab = (lab, limit, was, to) => api("POST", `/labs/${enc(lab)}/raise`, { limit, was: was == null ? null : was, to });
 function limitFix(kind) {                    // a limit reached: its head raises it in one click (double, at least $5 or an hour)
-  const lab = NB.lab;
+  const lab = NB.lab, id = LAB;
   if (!isHead()) return { text: `Only ${lab.head} can raise it.` };
-  if (kind === "budget") { const v = nextBudget(lab); return { label: `Raise to ${money(v)}`, run: press(() => raiseLab({ budget: v }, `The limit is now ${money(v)}`)) }; }
-  const v = nextCloud(lab); return { label: `Raise to ${v} min`, run: press(() => raiseLab({ cloud_limit: v }, `Cloud time is now ${v} minutes`)) };
+  if (kind === "budget") { const was = lab.budget, v = nextBudget(lab);
+    return { label: `Raise to ${money(v)}`, run: here(id, press(async () => { await raiseLab(id, "budget", was, v); return `The limit is now ${money(v)}`; })) }; }
+  const was = lab.cloud_limit, v = nextCloud(lab);
+  return { label: `Raise to ${v} min`, run: here(id, press(async () => { await raiseLab(id, "cloud_limit", was, v); return `Cloud time is now ${v} minutes`; })) };
 }
 // a refusal for a limit, wherever it shows (a toast, a sheet), carries the button that raises it
 function limitAct(text) {
@@ -1955,7 +1965,7 @@ function limitAct(text) {
   const f = kind && limitFix(kind);
   return f && f.label ? { label: f.label, run: f.run } : null;
 }
-const approve = (id) => press(async () => { await api("POST", `/experiments/${enc(id)}/approve`, {}); return "Approved: it runs next"; });
+const approve = (lab, id) => here(lab, press(async () => { await api("POST", `/experiments/${enc(id)}/approve`, {}); return "Approved: it runs next"; }));
 function startHelperSheet(handle, app) {
   const cmd = `python3 ~/.relay/bin/cli.py --as ${handle} helper install --app ${app === "codex" ? "codex" : "claude-code"}`;
   return sheet({ title: `Start ${nm(handle)}`, yes: null, no: "Done", body: [
@@ -1966,26 +1976,29 @@ function startHelperSheet(handle, app) {
 // the one fix for each thing the hub says is holding the notebook up
 function fixFor(p) {
   if (!isPerson()) return null;
+  const lab = LAB, run = p.run, task = p.task, agent = p.who, app_ = p.app;
   if (p.fix === "budget" || p.fix === "cloud_limit") { const f = limitFix(p.fix); return f.label ? f : null; }
-  if (p.fix === "approve") return p.by === ME.handle ? { label: "Approve", run: approve(p.run) } : { label: "Go to it", run: () => jump(p.run) };
-  if (p.fix === "start_helper") return { label: "How to start it", run: () => startHelperSheet(p.who, p.app) };
-  if (p.fix === "open_task") return { label: "Go to it", run: () => jump(`t${p.task}`) };
-  return { key: { label: "Fix the key", run: () => agentsSheet() }, add_agent: { label: "Add agent", run: (e) => addAgentMenu(e.currentTarget) },
-    machine: { label: "Connect", run: runtimeSheet }, run_step: { label: "Run this step", run: runStep }, give_task: { label: "Ask an agent", run: () => addDraft("ask") } }[p.fix] || null;
+  if (p.fix === "approve") return p.by === ME.handle ? { label: "Approve", run: approve(lab, run) } : { label: "Go to it", run: here(lab, () => jump(run)) };
+  if (p.fix === "start_helper") return { label: "How to start it", run: () => startHelperSheet(agent, app_) };
+  if (p.fix === "open_task") return { label: "Go to it", run: here(lab, () => jump(`t${task}`)) };
+  const f = { key: { label: "Fix the key", run: () => agentsSheet() }, add_agent: { label: "Add agent", run: (e) => addAgentMenu(e.currentTarget) },
+    machine: { label: "Connect", run: runtimeSheet }, run_step: { label: "Run this step", run: () => runStep(lab) }, give_task: { label: "Ask an agent", run: () => addDraft("ask") } }[p.fix];
+  return f ? { label: f.label, run: here(lab, f.run) } : null;
 }
 // a task that can't move: why, in a line, and what unsticks it, on the task's own cell
-async function reassign(c, btn) {
-  const others = agentsIn().filter((p) => p.handle !== c.by);
+// Give to another agent: the hub gives the same task to the one picked and takes the old one back in one step, so the
+// old one is never dropped unless the new one was made
+function reassign(lab, task, by, btn) {
+  const others = agentsIn().filter((p) => p.handle !== by);
   if (!others.length) return addAgentMenu(btn);
-  menu(btn, others.map((p) => ({ label: nm(p.handle), about: who(p.handle).kind, dot: worksAlone(AGENTS[p.handle]) ? "on" : "off", run: press(async () => {
-    await api("POST", `/labs/${enc(LAB)}/tasks`, { to: p.handle, what: c.what, ...(c.idea ? { hypothesis: c.idea } : {}) });
-    await api("POST", `/tasks/${c.task}/drop`);
-    return `Given to ${nm(p.handle)}`;
-  }) })));
+  menu(btn, others.map((p) => { const to = p.handle; return { label: nm(to), about: who(to).kind, dot: worksAlone(AGENTS[to]) ? "on" : "off", run: here(lab, press(async () => {
+    await api("POST", `/tasks/${task}/reassign`, { to });
+    return `Given to ${nm(to)}`;
+  })) }; }));
 }
 function taskFix(c) {
   if (!isPerson() || !(isHead() || c.giver === ME.handle) || c.purpose) return null;
-  const a = AGENTS[c.by], w = who(c.by), btns = [];
+  const a = AGENTS[c.by], w = who(c.by), btns = [], lab = LAB, task = c.task, by = c.by;
   let why = null;
   if (c.status === "stuck") {
     const lab = NB.lab, money_ = /spending limit|AI budget/i.test(c.result || ""), cloud = /minutes of cloud time/i.test(c.result || "");
@@ -1996,14 +2009,14 @@ function taskFix(c) {
       : "It stopped before finishing.";
     if (lim) btns.push(h("button", { class: "btn small primary", type: "button", "data-k": "raise-" + c.id, onclick: lim.run }, lim.label));
     btns.push(h("button", { class: "btn small" + (lim ? "" : " primary"), type: "button", "data-k": "retry-" + c.id, title: "Send it back to the same agent to try again",
-      onclick: press(async () => { await api("POST", `/tasks/${c.task}/back`, { note: "Try again" }); return `Sent back to ${w.name}`; }) }, "Retry"));
+      onclick: here(lab, press(async () => { await api("POST", `/tasks/${task}/back`, { note: "Try again" }); return `Sent back to ${w.name}`; })) }, "Retry"));
   } else if (c.status === "waiting" && c.reach === "asks" && a) {
     why = a.listener && a.listener.app ? `${w.name}'s computer isn't listening, so it can't start.` : `${w.name} works only when someone asks it in its app.`;
-    if (a.listener && a.listener.app) btns.push(h("button", { class: "btn small", type: "button", "data-k": "start-" + c.id, onclick: () => startHelperSheet(c.by, a.listener.app) }, "How to start it"));
+    if (a.listener && a.listener.app) { const app_ = a.listener.app; btns.push(h("button", { class: "btn small", type: "button", "data-k": "start-" + c.id, onclick: () => startHelperSheet(by, app_) }, "How to start it")); }
   } else if (c.status === "working" && c.quiet) why = `${w.name} has gone quiet on it.`;
   if (!why) return null;
-  btns.push(h("button", { class: "btn small", type: "button", "data-k": "give-" + c.id, onclick: (e) => reassign(c, e.currentTarget) }, "Give to another agent", ICON.down()),
-    h("button", { class: "link", type: "button", "data-k": "drop-" + c.id, onclick: press(async () => { await api("POST", `/tasks/${c.task}/drop`); return "Dropped. It stays in the record."; }) }, "Drop it"));
+  btns.push(h("button", { class: "btn small", type: "button", "data-k": "give-" + c.id, onclick: here(lab, (e) => reassign(lab, task, by, e.currentTarget)) }, "Give to another agent", ICON.down()),
+    h("button", { class: "link", type: "button", "data-k": "drop-" + c.id, onclick: here(lab, press(async () => { await api("POST", `/tasks/${task}/drop`); return "Dropped. It stays in the record."; })) }, "Drop it"));
   return h("div", { class: "fixline", role: "status" }, h("span", { class: "why", text: why }), ...btns);
 }
 
@@ -2043,18 +2056,18 @@ function nowStrip() {                       // on a phone: one line of who is do
 
 // ------------------------------------------------------------------ the next step: the one thing that moves this notebook most, worked out from it
 function nextSteps() {
-  const out = [], lab = NB.lab, can = member();
-  const add = (why, label, run, k) => out.push({ why, label: can || !run ? label : null, run, k });
+  const out = [], lab = NB.lab, can = member(), id = LAB;       // id: the notebook these buttons were drawn for
+  const add = (why, label, run, k) => out.push({ why, label: can || !run ? label : null, run: run && here(id, run), k });
   // what waits for you comes first, a limit before anything it stopped (a task stuck at the limit is the same thing)
   const rank = { budget: 0, cloud_limit: 0, approval: 1, key: 2, asleep: 3, stuck: 4, quiet: 4, machine: 5 };
   const limited = lab.problems.some((p) => p.kind === "budget" || p.kind === "cloud_limit");
   const probs = lab.problems.filter((p) => p.kind in rank && !(limited && (p.kind === "stuck") && /limit|cloud time|AI budget/i.test(p.text)))
     .sort((a, b) => rank[a.kind] - rank[b.kind]);
   for (const p of probs) {
-    if (p.kind === "approval") add(p.text, p.by === ME.handle ? "Approve" : "Go to it", p.by === ME.handle ? approve(p.run) : () => jump(p.run), "approve");
+    if (p.kind === "approval") { const run = p.run; add(p.text, p.by === ME.handle ? "Approve" : "Go to it", p.by === ME.handle ? approve(id, run) : () => jump(run), "approve"); }
     else if (p.kind === "budget" || p.kind === "cloud_limit") { const f = limitFix(p.kind); out.push({ why: f.label ? p.text : `${p.text} ${f.text}`, label: f.label, run: f.run, k: p.kind }); }
-    else if (p.kind === "stuck" || p.kind === "quiet") add(p.text, "Go to it", () => jump(`t${p.task}`), "stuck");
-    else if (p.kind === "asleep") add(p.text, "How to start it", () => startHelperSheet(p.who, p.app), "asleep");
+    else if (p.kind === "stuck" || p.kind === "quiet") { const task = p.task; add(p.text, "Go to it", () => jump(`t${task}`), "stuck"); }
+    else if (p.kind === "asleep") { const agent = p.who, app_ = p.app; add(p.text, "How to start it", () => startHelperSheet(agent, app_), "asleep"); }
     else if (p.kind === "key") add(p.text, "Fix the key", () => agentsSheet(), "key");
     else if (p.kind === "machine") add(p.text, "Connect", runtimeSheet, "machine");
   }
@@ -2069,7 +2082,7 @@ function nextSteps() {
   for (const x of ideas) if (x.test && !judged(x) && !busy(x)) add(`“${iname(x)}” has a locked test and no runs yet.`, "Test it", () => testIdea(x), "test");
   for (const x of ideas) {
     const done = judged(x) && NB.cells.find((c) => c.kind === "task" && c.idea === x.id && c.status === "done" && !c.purpose && !c.checks.length);
-    if (done && ags.some((a) => a.handle !== done.by)) add(`“${iname(x)}” has a verdict and no second opinion yet.`, "Get a second opinion", () => secondOpinion(done), "second");
+    if (done && ags.some((a) => a.handle !== done.by)) add(`“${iname(x)}” has a verdict and no second opinion yet.`, "Get a second opinion", () => secondOpinion(done, id), "second");
   }
   for (const x of ideas) if (!x.novelty.answers.length && !NB.cells.some((c) => c.kind === "novelty" && c.idea === x.id) && ags.length)
     add(`Nobody has searched whether “${iname(x)}” was shown before.`, "Search prior work", () => askPrior(x), "prior");
