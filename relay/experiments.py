@@ -139,7 +139,7 @@ class ExperimentIn(BaseModel):
     network: bool = False                      # it needs the internet (to download a public dataset): the approver sees why
     replaces: Optional[str] = Field(default=None, max_length=40)     # a code cell edited: the run it is a new version of
     models: list[str] = Field(default_factory=list, max_length=4)    # AI providers it calls through the hub (modelcalls.py)
-    model_cap: Optional[float] = Field(default=None, gt=0, le=100)   # dollars its model calls may spend, at most
+    model_cap: Optional[float] = Field(default=None, ge=0.01, le=100)  # dollars its model calls may spend (left out: $2)
 
 
 class MachineIn(BaseModel):
@@ -180,11 +180,11 @@ def clock(seconds: float) -> str:
 
 def models_words(models: list, cap, whose: str = "your") -> str:
     """What the approver reads: "calls Gemini and GPT with your keys, up to $2.00"."""
-    from .modelcalls import CAP_DEFAULT, label
+    from .modelcalls import cap_of, label
     names = [label(p) for p in models]
     said = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
     owner = whose if whose in ("your", "their") else f"{whose}'s"
-    return f"calls {said} with {owner} key{'s' if len(names) > 1 else ''}, up to ${float(cap or CAP_DEFAULT):.2f}"
+    return f"calls {said} with {owner} key{'s' if len(names) > 1 else ''}, up to ${cap_of(cap):.2f}"
 
 
 class Experiments:
@@ -268,11 +268,24 @@ class Experiments:
             d["again"] = compare(c, r)
             d["runs_again"] = [x["id"] for x in c.execute("SELECT id FROM experiments WHERE again_of=? ORDER BY created", (eid,))]
             if d["models"]:                           # its model calls: the record of each, never the bodies
-                from .modelcalls import summary
-                mc = getattr(self.hub, "modelcalls", None)
+                from .modelcalls import LOG_SHOWN, call_log, has_table, log_sha256, summary
                 d["model_calls"] = summary(c, eid)
-                d["model_call_log"] = mc.log_of(c, eid) if mc else []
+                d["model_call_log"] = call_log(c, eid, 0, LOG_SHOWN)       # the first ones; the rest by page
+                d["model_call_log_total"] = (c.execute("SELECT COUNT(*) FROM model_calls WHERE experiment=?", (eid,)).fetchone()[0]
+                                             if has_table(c) else 0)
+                d["model_call_log_sha256"] = log_sha256(c, eid)
             return d
+
+    def model_calls(self, me: dict, eid: str, start: int = 0) -> dict:
+        """A page of a run's model-call log (PAGE calls from `start`), with the total and the whole log's sha256."""
+        from .modelcalls import PAGE, call_log, has_table, log_sha256
+        with self.hub.store.ro() as c:
+            r = self.row(c, eid)
+            if not self.may_see(c, me, r):
+                raise ExperimentError(f"No experiment {eid}.")
+            total = c.execute("SELECT COUNT(*) FROM model_calls WHERE experiment=?", (eid,)).fetchone()[0] if has_table(c) else 0
+            return {"start": max(0, start), "total": total, "calls": call_log(c, eid, max(0, start), PAGE),
+                    "sha256": log_sha256(c, eid)}
 
     def sealed(self, c, r) -> bool:
         """Can this run be kept off the internet where it runs? The cloud machine: always. Someone's own computer: only
@@ -420,9 +433,10 @@ class Experiments:
                        json.dumps(body.inputs), body.minutes, runner, "proposed", now, now))
             if body.network:
                 c.execute("UPDATE experiments SET network=1 WHERE id=?", (eid,))
-            if models:
-                from .modelcalls import CAP_DEFAULT
-                cap = round(float(body.model_cap or CAP_DEFAULT), 2)
+            cap = None
+            if models:                                # in whole cents, rounded half up; left out, the default
+                from .modelcalls import CAP_DEFAULT, cap_cents
+                cap = cap_cents(CAP_DEFAULT if body.model_cap is None else body.model_cap) / 100
                 c.execute("UPDATE experiments SET models=?, model_cap=? WHERE id=?", (json.dumps(models), cap, eid))
             if again_of:
                 c.execute("UPDATE experiments SET again_of=? WHERE id=?", (again_of, eid))
@@ -449,7 +463,7 @@ class Experiments:
             text = ((f"New version of “{old_title}” ({body.replaces}): the earlier run stays in the record. " if body.replaces else "")
                     + f"Experiment: {title}. {PRESETS[body.preset]['label']}{where}, up to {body.minutes} min."
                     + (" Needs the internet." if body.network else "")
-                    + (" C" + models_words(models, body.model_cap, lab["head"])[1:] + "." if models else "")
+                    + (" C" + models_words(models, cap, lab["head"])[1:] + "." if models else "")
                     + (f" {body.why}" if body.why else "") + " Waiting for approval.")
             hub.labs.event(c, lab, "run", text + (f" (for {approver} to approve)" if approver and approver != me else ""), by=me, ref=eid)
             hub.lab_changed(c, thread)
@@ -815,6 +829,10 @@ def mount(app, hub, ex: Experiments) -> None:
     @app.get("/experiments/{eid}")
     def show(eid: str, me: dict = Depends(auth)):
         return guard(ex.get, me, eid)
+
+    @app.get("/experiments/{eid}/model-calls")
+    def model_calls(eid: str, start: int = 0, me: dict = Depends(auth)):
+        return guard(ex.model_calls, me, eid, start)
 
     @app.post("/experiments/{eid}/approve")
     def approve(eid: str, body: ApproveIn, me: dict = Depends(auth)):

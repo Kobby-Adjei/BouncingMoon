@@ -351,8 +351,8 @@ TOOLS = [
             "task": {"type": "integer", "description": "The lab task you're running it for: its METRIC lines then count toward that task's hypothesis"},
             "models": {"type": "array", "items": {"type": "string", "enum": ["gemini", "openai", "claude", "grok"]}, "maxItems": 4,
                        "description": "AI providers the code calls through the hub (import bm), with the approver's keys"},
-            "model_cap": {"type": "number", "exclusiveMinimum": 0, "maximum": 100,
-                          "description": "Dollars its model calls may spend in all (default 2)"}},
+            "model_cap": {"type": "number", "minimum": 0.01, "maximum": 100,
+                          "description": "Dollars its model calls may spend in all (left out: 2)"}},
             "required": ["lab", "title", "code"], "additionalProperties": False},
     },
     {

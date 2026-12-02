@@ -1133,7 +1133,7 @@ function experimentCell(c, n) {
     mine ? h("button", { class: "link", type: "button", "data-k": "decline-" + c.id, onclick: press(() => api("POST", `/experiments/${enc(c.id)}/decline`)) }, "Decline") : null) : null;
   // a run that calls AI models: before the OK, whose keys and how much; after, what its calls cost
   const keys = c.models && c.models.length ? h("div", { class: "checks" }, h("span", { class: waiting ? "warn" : "",
-    text: `${waiting ? "This run calls" : "Calls"} ${listWords(c.models)} with ${waiting ? (mine ? "your" : `${lab.head}'s`) : `${c.approved_by || lab.head}'s`} key${c.models.length > 1 ? "s" : ""}, up to $${Number(c.model_cap || 0).toFixed(2)}` }),
+    text: `${waiting ? "This run calls" : "Calls"} ${listWords(c.models)} with ${waiting ? (mine ? "your" : `${lab.head}'s`) : `${c.approved_by || lab.head}'s`} key${c.models.length > 1 ? "s" : ""}, up to $${Number(c.model_cap != null ? c.model_cap : 2).toFixed(2)}` }),
     c.model_calls ? h("span", { text: c.model_calls.words }) : null) : null;
   return cell(c.id, { run, n, mark },
     ...codeBox(c.code, c.by, c.id, head), keys, facts,

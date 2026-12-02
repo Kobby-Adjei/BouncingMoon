@@ -570,13 +570,13 @@ class Cloud:
                 calls = {"env": grant["env"], "hosts": None if network else [grant["host"]]}
             box = self.Box(token, network=network, seconds=x["minutes"] * 60, packages=extra, gpu=gpu, **calls)
             if models:
-                from .modelcalls import HELPER, label
+                from .modelcalls import HELPER, cap_of, label
                 box.tool("bm.py", HELPER)
             reach = (", with internet" if network else f", reaching only the hub ({calls['hosts'][0]})" if models else ", no internet")
             ex.cloud_log(eid, f"Cloud machine: {SPEC['cpus']} CPUs, {SPEC['memory_gb']} GB" + (f", a {gpu} GPU" if gpu else "")
                          + reach + (f". Installed: {', '.join(extra)}" if extra else "") + ".\n"
                          + (f"Model calls: {', '.join(label(p) for p in models)} through the hub with {x['approved_by']}'s keys, "
-                            f"up to ${float(x['model_cap'] or 0):.2f} (import bm).\n" if models else ""))
+                            f"up to ${cap_of(x['model_cap']):.2f} (import bm).\n" if models else ""))
             staged = self.stage(box, lab, tuple(json.loads(x["inputs"] or "[]")))
             ex.set_staged(eid, [f"{f['name']}:{f['sha256']}" for f in staged])     # what a run again has to match
             ex.cloud_log(eid, self.staged_note(staged))
@@ -587,15 +587,27 @@ class Cloud:
                                        for c in json.loads(x["code"])["cells"] if c.get("cell_type") == "code")
                 except Exception:
                     pass
-            r = box.run(code, x["minutes"] * 60)
-            if models:                                # the run's token is dead by now; still, it isn't kept in the record
-                tok = calls["env"]["BM_MODEL_TOKEN"]
-                r = {**r, "stdout": (r["stdout"] or "").replace(tok, "[run token]"), "stderr": (r["stderr"] or "").replace(tok, "[run token]")}
+            try:
+                r = box.run(code, x["minutes"] * 60)
+            finally:
+                if models and mc:
+                    mc.revoke(eid)                     # the process is gone: its token with it, before anything is collected
+            tok = calls["env"]["BM_MODEL_TOKEN"].encode() if models else None
+            if tok:                                   # dead now; still, it isn't kept in the record or the files
+                r = {**r, "stdout": (r["stdout"] or "").replace(tok.decode(), "[run token]"),
+                     "stderr": (r["stderr"] or "").replace(tok.decode(), "[run token]")}
             ex.cloud_log(eid, (r["stdout"] or "") + (("\n" + r["stderr"]) if r["stderr"].strip() else ""))
             ids = []
             for name, data in box.outputs():
+                if tok and tok in data:
+                    data = data.replace(tok, b"[run token]")
                 aid = hub.save_bytes(name, data, mimetypes.guess_type(name)[0] or "application/octet-stream", "relay")
                 ids.append(aid)
+            if models and mc:
+                left = mc.wait_settled(eid)            # calls it made before it exited come back before it's called done
+                if left:
+                    ex.cloud_log(eid, f"\n[{left} model call{'s' if left != 1 else ''} still open when the run ended: "
+                                      "each settles when its reply comes back, and its record says so.]\n")
             error = None if r["exit_code"] == 0 else (f"Stopped at its {x['minutes']}-minute limit." if r["exit_code"] == 124
                                                        else (r["stderr"] or "")[-300:] or None)
             ex.cloud_finish(eid, r["exit_code"], error, ids)

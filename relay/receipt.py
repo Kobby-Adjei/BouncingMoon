@@ -119,8 +119,8 @@ def _run(c, ref: str) -> Optional[dict]:
     if "replaces" in x.keys() and x["replaces"]:
         out["replaces"] = x["replaces"]           # an edited code cell: the run it is a new version of (that one still counts)
     if "models" in x.keys() and x["models"]:      # the AI models it called through the hub: each call, hashes not bodies
-        from .modelcalls import call_log
-        out["model_calls"] = {"providers": json.loads(x["models"]), "cap": x["model_cap"], "calls": call_log(c, ref)}
+        from .modelcalls import receipt_part        # totals, the first calls, and the sha256 of the whole log
+        out["model_calls"] = receipt_part(c, ref, x)
     return out
 
 

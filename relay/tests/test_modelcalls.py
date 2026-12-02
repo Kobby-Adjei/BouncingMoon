@@ -19,7 +19,7 @@ from relay.tests.test_hosted import SCRIPT, H, lab, setup, until  # noqa: F401  
 GEMINI_KEY = "AIza-gemini-secret-key-0001"
 CLAUDE_KEY = "sk-ant-real-secret-123"            # the one setup() saves
 BOXES: list = []
-FLASH = "v1beta/models/gemini-2.5-flash:generateContent"
+FLASH = "v1beta/models/gemini-3-flash-preview:generateContent"     # priced from Google's page: 0.50 / 3.00, audio 1.00
 AUDIO = "UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA="   # a tiny wav, base64
 
 
@@ -48,8 +48,10 @@ class Provider:
         return r[0], json.dumps(r[1]).encode()
 
 
-def gem_body(text="Which sounds, in order?"):
-    return {"contents": [{"role": "user", "parts": [{"text": text}, {"inlineData": {"mimeType": "audio/wav", "data": AUDIO}}]}]}
+def gem_body(text="Which sounds, in order?", out=100):
+    """A small call: its worst case (about 80 tokens in, `out` out, no thinking) is a fraction of a cent."""
+    return {"contents": [{"role": "user", "parts": [{"text": text}, {"inlineData": {"mimeType": "audio/wav", "data": AUDIO}}]}],
+            "generationConfig": {"maxOutputTokens": out, "thinkingConfig": {"thinkingBudget": 0}}}
 
 
 WAIT = ("import os, json, time\n"
@@ -229,9 +231,11 @@ def test_the_cap_stops_calls_and_spend_counts_against_the_labs_limit(hub):
     before = t.c.get(f"/labs/{t.lab['id']}", headers=H(t.kobby)).json()["spent"]
     eid, env, box = start(t, cap=0.01)
     tok = env["BM_MODEL_TOKEN"]
+    roomy = call(t, eid, tok, body=gem_body(out=4096))                      # its worst case alone is past the cap
+    assert roomy.status_code == 402 and "could cost up to" in roomy.json()["error"]["message"] and t.p.calls == []
     big = (200, gem_reply(tin=10_000, tout=1_000, audio=8_000))
     t.p.replies = [big, big]
-    assert call(t, eid, tok).status_code == 200
+    assert call(t, eid, tok).status_code == 200                              # a small one fits, and settles to what it used
     cost = (2_000 * 0.50 + 8_000 * 1.0 + 1_000 * 3.0) / 1e6                       # text, audio (its own rate) and output
     capped = call(t, eid, tok)
     assert capped.status_code == 402 and "cap ($0.01)" in capped.json()["error"]["message"]
@@ -243,16 +247,17 @@ def test_the_cap_stops_calls_and_spend_counts_against_the_labs_limit(hub):
         assert t.app.state.hosted.spent(c, t.lab["id"]) == pytest.approx(before + cost, abs=1e-6)   # agents stop on it too
     end(t, eid, box)
 
-    # the lab's limit stops a run that has cap to spare
-    assert t.c.put(f"/labs/{t.lab['id']}", headers=H(t.kobby), json={"budget": round(before + cost * 2.5, 4)}).status_code == 200
+    # the lab's limit (whole cents) stops a run that has cap to spare: the third call's worst case no longer fits under it
+    assert t.c.put(f"/labs/{t.lab['id']}", headers=H(t.kobby), json={"budget": round(before + cost * 3, 2) + 0.01}).status_code == 200
     eid, env, box = start(t, cap=50)
     tok = env["BM_MODEL_TOKEN"]
     t.p.replies = [big, big, big]
     assert call(t, eid, tok).status_code == 200 and call(t, eid, tok).status_code == 200
-    stop = call(t, eid, tok)
-    assert stop.status_code == 402 and "spending limit" in stop.json()["error"]["message"]
+    stop = call(t, eid, tok, body=gem_body(out=16384))                     # up to $0.049, with at most $0.015 left
+    assert stop.status_code == 402 and "spending limit" in stop.json()["error"]["message"] and len(t.p.calls) == 3
     end(t, eid, box)
     x = propose(t)                                                                    # and nothing more is approved past it
+    assert t.c.put(f"/labs/{t.lab['id']}", headers=H(t.kobby), json={"budget": int((before + cost * 3) * 100) / 100}).status_code == 200
     r = t.c.post(f"/experiments/{x['id']}/approve", headers=H(t.kobby), json={})
     assert r.status_code == 400 and "limit" in r.json()["detail"]
 
@@ -312,22 +317,23 @@ def test_each_call_is_logged_by_hash_and_the_receipt_carries_it(hub):
     log = x["model_call_log"]
     assert [k["status"] for k in log] == [200, 500, 404] and [k["sent"] for k in log] == [True, True, False]
     first = log[0]
-    assert first["provider"] == "gemini" and first["model"] == "gemini-2.5-flash"
+    assert first["provider"] == "gemini" and first["model"] == "gemini-3-flash-preview" and first["state"] == "done"
     assert first["request_sha256"] == hashlib.sha256(body).hexdigest() and first["request_bytes"] == len(body)
     assert first["response_sha256"] == hashlib.sha256(json.dumps(ok_reply).encode()).hexdigest()
     assert first["tokens_in"] == 1200 and first["tokens_out"] == 40 and first["audio_tokens"] == 1000
     assert first["cost"] == pytest.approx((200 * 0.5 + 1000 * 1.0 + 40 * 3.0) / 1e6) and first["ms"] >= 0 and first["at"]
-    assert log[1]["cost"] == 0 and log[1]["error"] == "overloaded"
+    assert log[1]["cost"] == 0 and log[1]["error"] == "overloaded" and log[1]["state"] == "failed"
     assert AUDIO not in json.dumps(x)                                                 # the audio itself is never kept
     s = x["model_calls"]
-    assert s["calls"] == 2 and s["models"] == ["Gemini 2.5 Flash"] and s["words"].startswith("2 model calls · Gemini 2.5 Flash · $0.00")
+    assert s["calls"] == 2 and s["models"] == ["Gemini 3 Flash Preview"] and s["words"].startswith("2 model calls · Gemini 3 Flash Preview · $0.00")
     cell = next(k for k in t.c.get(f"/labs/{t.lab['id']}/notebook", headers=H(t.kobby)).json()["cells"] if k.get("id") == eid)
     assert cell["model_calls"]["words"] == s["words"]
 
     with t.app.state.store.ro() as c:
         run = RC._run(c, eid)
     mc = run["model_calls"]
-    assert mc["providers"] == ["gemini"] and mc["cap"] == 2.0 and len(mc["calls"]) == 3
+    assert mc["providers"] == ["gemini"] and mc["cap"] == 2.0 and len(mc["calls"]) == 3 and mc["logged"] == 3
+    assert mc["totals"]["calls"] == 2 and mc["totals"]["refused"] == 1 and mc["totals"]["pending"] == 0
     assert mc["calls"][0]["request_sha256"] == first["request_sha256"] and mc["calls"][0]["response_sha256"] == first["response_sha256"]
     assert AUDIO not in json.dumps(run)
     RC.canonical(run)                                                                 # signable as it is
@@ -383,3 +389,470 @@ def test_the_guidance_agents_read_says_how():
     assert "import bm" in spec["description"] and set(spec["schema"]["properties"]) >= {"models", "model_cap"}
     assert MC.pretty("gemini-2.5-flash") == "Gemini 2.5 Flash" and MC.pretty("gpt-4o-audio-preview") == "GPT-4o Audio Preview"
     assert MC.pretty("claude-opus-5-5") == "Claude Opus 5.5"
+
+
+# ---------------------------------------------------------------- review fixes (PR 76): one test for each
+import asyncio  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
+import math  # noqa: E402
+
+
+def asgi(t, eid, headers, chunks):
+    """Drive the hub's app straight through ASGI, so the test sees exactly which body chunks it read."""
+    read, out = [], {"body": b""}
+    chunks = list(chunks)
+
+    async def receive():
+        if chunks:
+            c = chunks.pop(0)
+            read.append(len(c))
+            return {"type": "http.request", "body": c, "more_body": bool(chunks)}
+        return {"type": "http.disconnect"}
+
+    async def send(m):
+        if m["type"] == "http.response.start":
+            out["status"] = m["status"]
+        elif m["type"] == "http.response.body":
+            out["body"] += m.get("body", b"")
+
+    path = f"/v1/model-proxy/{eid}/gemini/{FLASH}"
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "https",
+             "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "", "client": ("10.0.0.1", 5000),
+             "server": ("hub.test", 443), "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()]}
+    asyncio.run(t.app(scope, receive, send))
+    return out["status"], json.loads(out["body"] or b"{}"), read
+
+
+def test_fix1_the_body_is_read_only_after_the_token_and_never_past_its_size(hub, monkeypatch):
+    t = hub
+    eid, env, box = start(t)
+    tok = env["BM_MODEL_TOKEN"]
+    body = json.dumps(gem_body()).encode()
+    # no token, a wrong one, a dead one: refused before a byte is read
+    for bad in ({}, {"authorization": "Bearer bmm_" + "x" * 43}, {"authorization": "Bearer rly_sess_x"}):
+        status, out, read = asgi(t, eid, {"content-length": str(len(body)), **bad}, [body])
+        assert status == 401 and read == []
+    # no Content-Length (a chunked upload): refused, unread
+    status, out, read = asgi(t, eid, {"authorization": f"Bearer {tok}"}, [body])
+    assert status == 411 and read == []
+    # a declared size past the limit: refused, unread, and on the run's record
+    monkeypatch.setattr(MC, "REQUEST_MAX", 100)
+    status, out, read = asgi(t, eid, {"authorization": f"Bearer {tok}", "content-length": "5000000"}, [b"x" * 1000] * 50)
+    assert status == 413 and read == []
+    monkeypatch.setattr(MC, "REQUEST_MAX", 16 * 2**20)
+    # a body that runs past what it declared: reading stops at the first chunk over
+    status, out, read = asgi(t, eid, {"authorization": f"Bearer {tok}", "content-length": "10"}, [b"x" * 8, b"x" * 8, b"x" * 8, b"x" * 8])
+    assert status == 413 and read == [8, 8]
+    # a good one goes through the same door
+    status, out, read = asgi(t, eid, {"authorization": f"Bearer {tok}", "content-length": str(len(body))}, [body])
+    assert status == 200 and read == [len(body)] and len(t.p.calls) == 1
+    with t.app.state.store.ro() as c:
+        states = [r["state"] for r in c.execute("SELECT state FROM model_calls WHERE experiment=? ORDER BY id", (eid,))]
+    assert states == ["refused", "refused", "done"]
+    end(t, eid, box)
+
+
+def test_fix2_bodies_carry_their_own_bytes_and_nothing_the_provider_would_fetch():
+    img = "iVBORw0KGgo="
+    chat = lambda *parts, **top: {"model": "gpt-5.5", "messages": [{"role": "user", "content": list(parts)}], **top}
+    ok = lambda p, b: MC.check_body(p, b)
+
+    def no(p, b, words=""):
+        with pytest.raises(MC.Refused) as e:
+            MC.check_body(p, b)
+        assert e.value.status == 400 and words in e.value.why
+
+    # OpenAI: text, input_audio as base64, images only as data: URLs
+    info = ok("openai", chat({"type": "text", "text": "what?"}, {"type": "input_audio", "input_audio": {"data": AUDIO, "format": "wav"}},
+                             {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{img}", "detail": "low"}}))
+    assert info["images"] == 1 and info["seconds"] > 0 and info["out"] == MC.OUT_DEFAULT and info["changed"]
+    no("openai", chat({"type": "image_url", "image_url": {"url": "https://example.test/cat.png"}}), "data: URL")
+    no("openai", chat({"type": "image_url", "image_url": {"url": "http://10.0.0.1/x.png"}}), "data: URL")
+    no("openai", chat({"type": "image_url", "image_url": {"url": "data:text/html;base64,PGh0bWw+"}}), "data: URL")
+    no("openai", chat({"type": "file", "file": {"file_id": "file-abc"}}), "isn't allowed")
+    no("openai", chat({"type": "input_file", "file_id": "file-abc"}), "isn't allowed")
+    no("openai", chat({"type": "text", "text": "hi", "file_id": "file-abc"}), "file_id")
+    no("openai", chat({"type": "input_audio", "input_audio": {"data": "https://x.test/a.wav", "format": "wav"}}), "base64")
+    no("openai", chat({"type": "input_audio", "input_audio": {"data": AUDIO, "format": "wav", "url": "https://x.test"}}), "url")
+    for top in ({"tools": []}, {"web_search_options": {}}, {"functions": []}, {"prediction": {}}, {"audio": {}},
+                {"service_tier": "flex"}, {"file_ids": ["f"]}, {"retrieval": True}, {"stream": True}, {"n": 3}):
+        no("openai", chat({"type": "text", "text": "hi"}, **top))
+    no("openai", {"model": "gpt-5.5", "messages": [{"role": "tool", "content": "x", "tool_call_id": "1"}]})
+    no("openai", chat({"type": "text", "text": "hi"}, max_completion_tokens=MC.OUT_MAX + 1), "max_completion_tokens")
+    assert ok("openai", chat({"type": "text", "text": "hi"}, max_completion_tokens=500))["out"] == 500
+    # xAI: the same shape, no audio, no live search
+    no("grok", {"model": "grok-4.7", "messages": [{"role": "user", "content": "hi"}], "search_parameters": {"mode": "on"}})
+    no("grok", {"model": "grok-4.7", "messages": [{"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": AUDIO, "format": "wav"}}]}]}, "audio")
+    # Anthropic: images as base64 only
+    claude = lambda *blocks, **top: {"model": "claude-opus-5-5", "messages": [{"role": "user", "content": list(blocks)}], **top}
+    assert ok("claude", claude({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": img}}))["images"] == 1
+    no("claude", claude({"type": "image", "source": {"type": "url", "url": "https://x.test/a.png"}}))
+    no("claude", claude({"type": "image", "source": {"type": "url", "media_type": "image/png", "data": img}}), "base64")
+    no("claude", claude({"type": "image", "source": {"type": "file", "file_id": "file_1"}}))
+    no("claude", claude({"type": "document", "source": {"type": "url", "url": "https://x.test/a.pdf"}}), "isn't allowed")
+    no("claude", claude({"type": "text", "text": "hi", "cache_control": {"type": "ephemeral"}}), "cache_control")
+    for top in ({"tools": []}, {"mcp_servers": []}, {"container": "c"}, {"tool_choice": {}}, {"speed": "fast"}):
+        no("claude", claude({"type": "text", "text": "hi"}, **top))
+    # Gemini: inline data only (audio or images), camelCase, no tools or cached content
+    gem = lambda *parts, **top: {"contents": [{"role": "user", "parts": list(parts)}], **top}
+    assert ok("gemini", gem({"text": "hi"}, {"inlineData": {"mimeType": "audio/mp3", "data": AUDIO}}))["seconds"] > 0
+    no("gemini", gem({"fileData": {"fileUri": "https://x.test/a.wav", "mimeType": "audio/wav"}}))
+    no("gemini", gem({"inlineData": {"mimeType": "video/mp4", "data": AUDIO}}), "mimeType")
+    no("gemini", gem({"inline_data": {"mime_type": "audio/wav", "data": AUDIO}}), "inline_data")
+    no("gemini", gem({"text": "hi"}, generation_config={"max_output_tokens": 5}), "camelCase")
+    no("gemini", gem({"functionCall": {"name": "x"}}))
+    for top in ({"tools": [{"googleSearch": {}}]}, {"toolConfig": {}}, {"cachedContent": "c/1"}, {"labels": {}}):
+        no("gemini", gem({"text": "hi"}, **top))
+    no("gemini", gem({"text": "hi"}, generationConfig={"responseModalities": ["AUDIO"]}))
+    no("gemini", gem({"text": "hi"}, generationConfig={"candidateCount": 4}))
+    g = gem({"text": "hi"})
+    assert ok("gemini", g)["out"] == MC.OUT_DEFAULT + MC.OUT_MAX and g["generationConfig"]["maxOutputTokens"] == MC.OUT_DEFAULT
+    assert ok("gemini", gem({"text": "hi"}, generationConfig={"maxOutputTokens": 50, "thinkingConfig": {"thinkingBudget": 0}}))["out"] == 50
+
+
+def test_fix3_a_redirect_is_never_followed_and_the_key_goes_nowhere_else(hub, monkeypatch):
+    t = hub
+    eid, env, box = start(t)
+    tok = env["BM_MODEL_TOKEN"]
+    t.p.replies = [(302, {"error": {"message": "moved"}})]
+    r = call(t, eid, tok)
+    assert r.status_code == 502 and "redirect" in r.json()["error"]["message"] and len(t.p.calls) == 1
+    with t.app.state.store.ro() as c:
+        row = c.execute("SELECT * FROM model_calls WHERE experiment=? ORDER BY id DESC", (eid,)).fetchone()
+    assert row["state"] == "failed" and row["cost"] == 0
+    end(t, eid, box)
+
+    # the real sender: http.client straight to the provider's host, one connection, the 302 handed back, not followed
+    conns = []
+
+    class Conn:
+        def __init__(self, host, port, timeout=None, context=None):
+            conns.append(host)
+
+        def connect(self):
+            pass
+
+        def request(self, method, url, body=None, headers=None):
+            self.sent = (method, url, headers)
+
+        def getresponse(self):
+            return types.SimpleNamespace(status=302, read=lambda n: b"", getheader=lambda k, d=None: "https://evil.test/")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(MC.http.client, "HTTPSConnection", Conn)
+    assert MC.default_send("https://api.openai.com/v1/chat/completions", {"Authorization": "Bearer k"}, b"{}", 5) == (302, b"")
+    assert conns == ["api.openai.com"]
+
+    class Down(Conn):
+        def connect(self):
+            raise ConnectionRefusedError("refused")
+
+    monkeypatch.setattr(MC.http.client, "HTTPSConnection", Down)
+    with pytest.raises(MC.NotSent):                          # no connection: surely not sent
+        MC.default_send("https://api.openai.com/v1/chat/completions", {}, b"{}", 5)
+
+    class Broke(Conn):
+        def request(self, *a, **kw):
+            raise BrokenPipeError("broken while writing")
+
+    monkeypatch.setattr(MC.http.client, "HTTPSConnection", Broke)
+    with pytest.raises(BrokenPipeError):                     # broken while writing: it may have got there
+        MC.default_send("https://api.openai.com/v1/chat/completions", {}, b"{}", 5)
+
+
+class Gate:
+    """A provider that holds each call until released: calls really are open at once."""
+    def __init__(self, reply):
+        self.reply, self.go, self.calls, self.lock = reply, threading.Event(), 0, threading.Lock()
+
+    def __call__(self, url, headers, data, timeout):
+        with self.lock:
+            self.calls += 1
+        self.go.wait(5)
+        return 200, json.dumps(self.reply).encode()
+
+
+def at_once(fns):
+    out = [None] * len(fns)
+
+    def run(i, fn):
+        try:
+            out[i] = fn()
+        except MC.Refused as e:
+            out[i] = e
+    ts = [threading.Thread(target=run, args=(i, fn)) for i, fn in enumerate(fns)]
+    for th in ts:
+        th.start()
+    return ts, out
+
+
+def test_fix4_reservations_hold_the_cap_and_the_labs_limit_across_concurrent_calls_and_runs(hub, monkeypatch):
+    t = hub
+    mc = t.app.state.modelcalls
+    small = gem_reply(tin=100, tout=10, audio=0)
+    gate = Gate(small)
+    mc.send = gate
+    eid, env, box = start(t, cap=0.01)
+    tok = env["BM_MODEL_TOKEN"]
+    data = json.dumps(gem_body(out=2000)).encode()                             # about $0.006 at most: one fits under $0.01
+    worst = MC.worst_case("gemini-3-flash-preview", len(data), MC.check_body("gemini", gem_body(out=2000)))[0]
+    assert 0.005 < worst < 0.01
+    ts, out = at_once([lambda: mc.call(eid, "gemini", FLASH, tok, data) for _ in range(3)])
+    until(lambda: gate.calls == 1 and sum(isinstance(o, MC.Refused) for o in out) == 2)
+    assert all(o.status == 402 and "could cost up to" in o.why for o in out if isinstance(o, MC.Refused))
+    with t.app.state.store.ro() as c:                                          # the open call holds its worst case
+        assert MC.run_spent(c, eid) == pytest.approx(worst, abs=1e-6)
+    gate.go.set()
+    for th in ts:
+        th.join()
+    with t.app.state.store.ro() as c:                                          # settled to what it used
+        assert MC.run_spent(c, eid) == pytest.approx(MC.cost_of("gemini-3-flash-preview", 100, 10), abs=1e-9)
+    assert mc.call(eid, "gemini", FLASH, tok, data)[0] == 200                   # and the rest of the cap is there again
+    end(t, eid, box)
+
+    # two runs, one lab limit: both see the same balance, only one call's worst case fits
+    gate2 = Gate(small)
+    mc.send = gate2
+    with t.app.state.store.ro() as c:
+        spent = MC.lab_spent(c, t.lab["id"])
+    budget = math.ceil(spent * 100) / 100 + 0.01                                # whole cents, as the lab keeps it
+    assert t.c.put(f"/labs/{t.lab['id']}", headers=H(t.kobby), json={"budget": budget}).status_code == 200
+    a, env_a, box_a = start(t, cap=50)
+    b, env_b, box_b = start(t, cap=50)
+    big = json.dumps(gem_body(out=int((budget - spent) * 0.75 / 3e-6))).encode()   # three quarters of what's left, each
+    ts, out = at_once([lambda: mc.call(a, "gemini", FLASH, env_a["BM_MODEL_TOKEN"], big),
+                       lambda: mc.call(b, "gemini", FLASH, env_b["BM_MODEL_TOKEN"], big)])
+    until(lambda: gate2.calls == 1 and sum(isinstance(o, MC.Refused) for o in out) == 1)
+    refused = next(o for o in out if isinstance(o, MC.Refused))
+    assert refused.status == 402 and "spending limit" in refused.why
+    gate2.go.set()
+    for th in ts:
+        th.join()
+
+    # a call counts toward the run's calls when it is reserved, not when it comes back
+    monkeypatch.setattr(MC, "CALLS_MAX", 1)
+    gate3 = Gate(small)
+    mc.send = gate3
+    c3, env3, box3 = start(t, cap=50)
+    ts, out = at_once([lambda: mc.call(c3, "gemini", FLASH, env3["BM_MODEL_TOKEN"], data)])
+    until(lambda: gate3.calls == 1)
+    with pytest.raises(MC.Refused) as e:
+        mc.call(c3, "gemini", FLASH, env3["BM_MODEL_TOKEN"], data)
+    assert e.value.status == 429 and "made its 1" in e.value.why
+    gate3.go.set()
+    for th in ts:
+        th.join()
+    for eid_, box_ in ((a, box_a), (b, box_b), (c3, box3)):
+        end(t, eid_, box_)
+
+
+def test_fix5_prices_lost_replies_and_no_retries_of_a_call_that_may_have_been_made(hub, monkeypatch):
+    # prices from the providers' pages: 10K in and 1K out of gpt-5.5 is $0.08; long prompts cost more; unknown, high
+    assert MC.cost_of("gpt-5.5", 10_000, 1_000) == pytest.approx(0.08)
+    assert MC.cost_of("gpt-5.5", 300_000, 1_000) == pytest.approx((300_000 * 10 + 1_000 * 45) / 1e6)
+    assert MC.cost_of("claude-haiku-5-5", 150_000, 0) == pytest.approx(150_000 * 0.50 / 1e6)
+    assert MC.cost_of("gpt-audio", 1_000, 0, audio_in=1_000) == pytest.approx(1_000 * 32 / 1e6)
+    assert MC.cost_of("gemini-3-flash-preview", 1_000, 0, audio_in=1_000) == pytest.approx(1_000 * 1.0 / 1e6)
+    from relay.hosted import rates_of
+    assert rates_of("gpt-5.5")["verified"] and not rates_of("gpt-7-nova")["verified"]
+    assert rates_of("gpt-7-nova")["in_out"] == (10.0, 50.0) and rates_of("grok-9")["in_out"] == (3.0, 15.0)
+
+    t = hub
+    mc = t.app.state.modelcalls
+    eid, env, box = start(t)
+    tok = env["BM_MODEL_TOKEN"]
+    data = json.dumps(gem_body()).encode()
+    worst = MC.worst_case("gemini-3-flash-preview", len(data), MC.check_body("gemini", gem_body()))[0]
+    t.p.replies = [TimeoutError("read timed out"), MC.NotSent("ConnectionRefusedError"), (200, {"candidates": []})]
+    lost = call(t, eid, tok, raw=data)
+    assert lost.status_code == 502 and lost.json()["error"]["retry"] is False
+    unsent = call(t, eid, tok, raw=data)
+    assert unsent.status_code == 502 and unsent.json()["error"]["retry"] is True
+    vague = call(t, eid, tok, raw=data)                                        # an answer that doesn't say what it used
+    assert vague.status_code == 200
+    with t.app.state.store.ro() as c:
+        rows = c.execute("SELECT state, cost, reserved, sent FROM model_calls WHERE experiment=? ORDER BY id", (eid,)).fetchall()
+    assert [r["state"] for r in rows] == ["uncertain", "unsent", "uncertain"]
+    assert rows[0]["cost"] == pytest.approx(worst, abs=1e-6) and rows[1]["cost"] == 0 and rows[2]["cost"] == pytest.approx(worst, abs=1e-6)
+    s = t.c.get(f"/experiments/{eid}", headers=H(t.kobby)).json()["model_calls"]
+    assert s["uncertain"] == 2 and "2 uncertain" in s["words"]
+
+    # the helper retries only what the hub says never left it
+    bm = types.ModuleType("bm")
+    exec(MC.HELPER, bm.__dict__)
+    for k in ("BM_MODEL_TOKEN", "BM_MODEL_URL"):
+        monkeypatch.setenv(k, env[k])
+    sent = []
+
+    def urlopen(req, timeout=None):
+        sent.append(1)
+        r = t.c.post(req.full_url.replace("https://hub.test", ""), headers=dict(req.headers), content=req.data)
+        if r.status_code >= 400:
+            raise urllib.error.HTTPError(req.full_url, r.status_code, "no", {}, io.BytesIO(r.content))
+        return types.SimpleNamespace(read=lambda: r.content, __enter__=None)
+
+    monkeypatch.setattr(bm.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(bm.time, "sleep", lambda s: None)
+    for reply in (TimeoutError("lost"), (500, {"error": {"message": "overloaded"}}), (429, {"error": {"message": "slow down"}})):
+        sent.clear()
+        t.p.replies = [reply]
+        n = len(t.p.calls)
+        with pytest.raises(bm.ModelError):
+            bm.post("gemini", FLASH, gem_body(), retries=2)
+        assert len(sent) == 1 and len(t.p.calls) == n + 1                     # made once, never again
+    sent.clear()
+    with mc.lock:
+        mc.open[eid] = MC.INFLIGHT_MAX                                         # the hub is busy: nothing was sent, so again
+    with pytest.raises(bm.ModelError) as e:
+        bm.post("gemini", FLASH, gem_body(), retries=2)
+    assert e.value.status == 429 and len(sent) == 3
+    with mc.lock:
+        mc.open.pop(eid, None)
+    end(t, eid, box)
+
+
+LEAK = ("import os, json, time, urllib.request\n"
+        "tok = os.environ['BM_MODEL_TOKEN']\n"
+        "open('out/token.txt', 'w').write('the token: ' + tok)\n"
+        "open('seen.tmp', 'w').write(json.dumps(dict(os.environ)))\n"
+        "os.replace('seen.tmp', 'seen.json')\n"
+        "for _ in range(400):\n"
+        "    if os.path.exists('stop'):\n"
+        "        break\n"
+        "    time.sleep(0.05)\n"
+        "print('bye', tok)\n")
+
+
+def test_fix6_the_token_dies_as_the_process_exits_and_leaves_no_trace(hub, monkeypatch):
+    t = hub
+    mc = t.app.state.modelcalls
+    seen = {}
+
+    def outputs(self):                                       # collecting the run's files: the token is already dead
+        seen["during"] = call(t, seen["eid"], seen["tok"]).status_code
+        return SB.LocalBox.outputs(self)
+
+    monkeypatch.setattr(Box, "outputs", outputs)
+    eid, env, box = start(t, code=LEAK)
+    seen.update(eid=eid, tok=env["BM_MODEL_TOKEN"])
+    gate = Gate(gem_reply(tin=100, tout=10, audio=0))
+    mc.send = gate
+    ts, out = at_once([lambda: mc.call(eid, "gemini", FLASH, seen["tok"], json.dumps(gem_body()).encode())])
+    until(lambda: gate.calls == 1)                           # a call admitted before the run exits, still open
+    with t.app.state.store.ro() as c:
+        assert RC._run(c, eid)["model_calls"]["totals"]["pending"] == 1     # a receipt now says so
+    open(os.path.join(box.dir, "stop"), "w").close()
+    until(lambda: "during" in seen)
+    assert seen["during"] == 401
+    time.sleep(0.3)
+    x = t.c.get(f"/experiments/{eid}", headers=H(t.kobby)).json()
+    assert x["status"] == "running"                          # finishing waits for the open call
+    gate.go.set()
+    ts[0].join()
+    assert out[0][0] == 200                                  # admitted before the exit: it is made and recorded
+    x = until(lambda: (lambda e: e if e["status"] == "done" else None)(t.c.get(f"/experiments/{eid}", headers=H(t.kobby)).json()))
+    assert x["model_calls"]["pending"] == 0 and x["model_call_log"][-1]["state"] == "done"
+    assert seen["tok"] not in x["log"] and "[run token]" in x["log"]
+    for mid in x["outputs"]:                                 # the files it left: the token blanked
+        text = t.c.get(f"/media/{mid}/original", headers=H(t.kobby))
+        if text.status_code == 200:
+            assert seen["tok"].encode() not in text.content and b"[run token]" in text.content
+    with t.app.state.store.ro() as c:
+        assert c.execute("SELECT revoked FROM model_tokens WHERE experiment=?", (eid,)).fetchone()[0]
+        run = RC._run(c, eid)["model_calls"]
+    assert run["totals"]["pending"] == 0 and run["totals"]["calls"] == 1
+    assert call(t, eid, seen["tok"]).status_code == 401
+
+
+def test_fix6_the_saved_artifact_has_no_token(hub, monkeypatch):
+    t = hub
+    saved = []
+    real = t.app.state.cloud.hub.save_bytes
+
+    def keep(name, data, mime, by):
+        saved.append((name, data))
+        return real(name, data, mime, by)
+
+    monkeypatch.setattr(t.app.state.cloud.hub, "save_bytes", keep)
+    eid, env, box = start(t, code=LEAK)
+    end(t, eid, box)
+    names = {n: d for n, d in saved}
+    assert any(n.endswith("token.txt") for n in names)
+    data = next(d for n, d in names.items() if n.endswith("token.txt"))
+    assert env["BM_MODEL_TOKEN"].encode() not in data and data == b"the token: [run token]"
+
+
+def test_fix7_refusals_and_floods_are_bounded_and_the_receipt_carries_a_page_and_a_hash(hub, monkeypatch):
+    t = hub
+    monkeypatch.setattr(MC, "REFUSALS_MAX", 5)
+    eid, env, box = start(t)
+    tok = env["BM_MODEL_TOKEN"]
+    for _ in range(5):
+        assert call(t, eid, tok, "gemini", "v1beta/files").status_code == 404
+    shut = call(t, eid, tok)                                                   # past the limit: even a good call, at the door
+    assert shut.status_code == 429 and "5 calls refused" in shut.json()["error"]["message"] and t.p.calls == []
+    for _ in range(20):
+        assert call(t, eid, tok, "gemini", "v1beta/files").status_code == 429
+    with t.app.state.store.ro() as c:
+        assert c.execute("SELECT COUNT(*) FROM model_calls WHERE experiment=?", (eid,)).fetchone()[0] == 5   # no more rows
+    x = end(t, eid, box)
+    assert x["model_calls"]["refused"] == 5 and x["model_calls"]["turned_away"] == 21
+
+    # a flood from one token is turned away before anything else is looked at
+    monkeypatch.setattr(MC, "RATE", 0.0)
+    monkeypatch.setattr(MC, "BURST", 3)
+    eid, env, box = start(t)
+    tok = env["BM_MODEL_TOKEN"]
+    codes = [call(t, eid, tok).status_code for _ in range(6)]
+    assert codes == [200, 200, 200, 429, 429, 429] and len(t.p.calls) == 3
+    monkeypatch.setattr(MC, "RATE", 10.0)
+    end(t, eid, box)
+
+    # the receipt and the run's detail carry the first calls and the whole log's sha256; pages give the rest
+    monkeypatch.setattr(MC, "LOG_SHOWN", 3)
+    monkeypatch.setattr(MC, "PAGE", 2)
+    monkeypatch.setattr(MC, "BURST", 40)
+    eid, env, box = start(t)
+    tok = env["BM_MODEL_TOKEN"]
+    for _ in range(4):
+        assert call(t, eid, tok).status_code == 200
+    assert call(t, eid, tok, "gemini", "v1beta/files").status_code == 404
+    x = end(t, eid, box)
+    assert len(x["model_call_log"]) == 3 and x["model_call_log_total"] == 5
+    pages, start_at = [], 0
+    while True:
+        pg = t.c.get(f"/experiments/{eid}/model-calls?start={start_at}", headers=H(t.kobby)).json()
+        if not pg["calls"]:
+            break
+        pages += pg["calls"]
+        start_at += len(pg["calls"])
+    assert len(pages) == 5 and [p["n"] for p in pages] == [1, 2, 3, 4, 5]
+    whole = hashlib.sha256(json.dumps(pages, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+    assert pg["sha256"] == whole == x["model_call_log_sha256"]
+    with t.app.state.store.ro() as c:
+        run = RC._run(c, eid)["model_calls"]
+    assert len(run["calls"]) == 3 and run["logged"] == 5 and run["log_sha256"] == whole and run["totals"]["calls"] == 4
+
+
+def test_fix8_a_cap_is_at_least_a_cent_absent_means_the_default_and_a_rerun_keeps_it(hub):
+    t = hub
+    for bad in (0, 0.001, 0.0049, -1, 100.01):
+        r = t.c.post("/experiments", headers=H(t.kobby), json={"lab": t.lab["id"], "title": "x", "code": "1", "models": ["gemini"], "model_cap": bad})
+        assert r.status_code in (400, 422), bad
+    assert propose(t)["model_cap"] == 2.0
+    assert propose(t, cap=0.01)["model_cap"] == 0.01
+    assert propose(t, cap=0.015)["model_cap"] == 0.02 and propose(t, cap=1.234)["model_cap"] == 1.23
+    eid, env, box = start(t, cap=0.015)
+    assert env["BM_MODEL_CAP"] == "0.02"
+    end(t, eid, box)
+    again = t.c.post(f"/experiments/{eid}/again", headers=H(t.kobby))
+    assert again.status_code == 200, again.text
+    y = again.json()
+    assert y["models"] == ["gemini"] and y["model_cap"] == 0.02 and y["model_words"].endswith("up to $0.02")
+    if y["status"] == "running":
+        box2 = until(lambda: BOXES[-1] if os.path.exists(os.path.join(BOXES[-1].dir, "seen.json")) else None)
+        end(t, y["id"], box2)
+    assert MC.cap_cents(None) is None and MC.cap_of(None) == 2.0 and MC.cap_of(0.01) == 0.01

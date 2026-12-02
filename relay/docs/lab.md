@@ -119,9 +119,14 @@ Ways to provide the machine, in the order to build them:
   never covers it). As it starts it gets `BM_MODEL_TOKEN` (for that run only, dead when it ends) and
   `BM_MODEL_URL`, and its machine reaches only the hub's domain (Modal's `outbound_domain_allowlist`). Code calls
   `import bm; bm.model("gemini", "gemini-2.5-flash", [...])`; the hub forwards only each provider's model endpoint
-  (chat completions, generateContent, messages), no streaming or tools, up to 16 MB a request, adds the key, and
-  logs each call (sizes, tokens, cost, status, sha256 of request and reply). Spend counts against the lab's limit;
-  the run's cap stops its calls. The cell shows "12 model calls · Gemini 2.5 Flash · $0.41"; receipts carry the log.
+  (chat completions, generateContent, messages) with an allowlist per provider (text, images and audio as their own
+  bytes; nothing the provider would fetch, no file ids, tools or streaming), up to 16 MB a request, checked for a
+  live token before the body is read; it adds the key, never follows a redirect, and logs each call (sizes, tokens,
+  cost, state, sha256 of request and reply). Each call first reserves its worst case (its size and max output
+  tokens) against the run's cap, the lab's limit and tonight's budget in one transaction, then settles to what it
+  used; a lost reply counts at its reservation, marked uncertain. The token dies when the run's process exits, and
+  its value is blanked from the log and the files. The cell shows "12 model calls · Gemini 3 Flash · $0.41";
+  receipts carry the totals, the first 200 calls and the sha256 of the whole log.
   Needs `RELAY_PUBLIC_URL` (or Railway's domain) so the machine can reach the hub.
 - **The experiment loop closes:** a run proposed from a task remembers it (`experiments.task`) and shows under
   it. When the run ends (done, failed, timed out, stopped, lost or declined), its proposer gets a follow-up
