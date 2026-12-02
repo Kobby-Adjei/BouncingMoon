@@ -474,6 +474,8 @@ class Tasks:
         if not r:
             self._asked_in_lab(c, m)
             return
+        if "purpose" in r.keys() and r["purpose"] == "source_says":
+            return                                     # this question takes no written answer: a reply is just a message
         now = self.hub.now()
         c.execute("UPDATE lab_tasks SET status='done', result=?, summary=?, result_msg=?, finished=?, touched=? WHERE id=?",
                   ((m["text"] or "").strip()[:RESULT_MAX] or None, first_line(m["text"]) or None, m["id"], now, now, r["id"]))

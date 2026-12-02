@@ -931,3 +931,30 @@ def test_a_source_question_takes_no_written_answer(tmp_path):
     assert got["finished"]
     t = c.get(f"/tasks/{n}", headers=H(kobby)).json()
     assert t["status"] == "done" and "the source says it" in t["result"]
+
+
+def test_a_source_question_cant_be_closed_by_a_reply_or_an_answer_to_another_sentence(tmp_path):
+    from relay.tests.test_hosted import FakeChat
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False, hosted_workers=False,
+                     hosted_chats={"claude": FakeChat})
+    c = TestClient(app)
+    kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
+    tar = tarball({"main.tex": TEX, "main.bbl": BBL})
+    P = app.state.papers
+    P.background = False
+    P.fetch = lambda url, accept="*/*", max_bytes=None: ((url, "text/html", SOURCE_TEXT.encode()) if "doi.org" in url or "/html/22" in url
+                                                         else (url, "application/gzip", tar))
+    c.post("/hosted/keys", headers=H(kobby), json={"provider": "claude", "key": "sk-ant-real-secret-123"})
+    c.post("/hosted/agents", headers=H(kobby), json={"provider": "claude", "name": "claude"})
+    x = c.post("/labs", headers=H(kobby), json={"name": "Checks", "question": "q?", "members": [{"handle": "claude", "role": "fact-checker"}]}).json()
+    p = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"}).json()
+    one, two = p["claims"][0], p["claims"][1]
+    n = c.post(f"/papers/{p['id']}/claims/{one['id']}/ask", headers=H(kobby), json={"to": "claude"}).json()["task"]
+    t = app.state.store
+    with t.tx() as cx:                                                                  # a reply to the task's message
+        msg = cx.execute("SELECT msg FROM lab_tasks WHERE id=?", (n,)).fetchone()["msg"]
+        app.state.tasks._on_post(cx, {"reply_to": msg, "sender": "claude", "text": "Looks fine to me.", "id": 999999})
+    assert c.get(f"/tasks/{n}", headers=H(kobby)).json()["status"] != "done"
+    from relay.papers import PaperError
+    with pytest.raises(PaperError, match="isn't your open question"):
+        P.source_says("claude", p["id"], two["id"], two["cites"][0]["key"], "cant_tell", "", n)

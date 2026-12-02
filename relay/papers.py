@@ -1138,6 +1138,12 @@ class Papers:
         from . import provenance as PV
         if verdict not in SAYS:
             raise PaperError("verdict: says, doesnt_say or cant_tell.")
+        if task is not None:                            # an answer closes only the task that asked exactly this
+            with self.hub.store.ro() as c:
+                t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (int(task),)).fetchone()
+            if (not t or t["owner"] != me or t["status"] not in ("waiting", "working") or ("purpose" in t.keys() and t["purpose"] != "source_says")
+                    or f"Paper {pid}, sentence {cid}:" not in (t["what"] or "")):
+                raise PaperError(f"Task {task} isn't your open question about sentence {cid} of {pid}.")
         quote = " ".join((quote or "").split())
         if verdict != "cant_tell" and not quote:
             raise PaperError("quote: the source's own words that show it (for says or doesnt_say).")

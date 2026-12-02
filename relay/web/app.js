@@ -5885,6 +5885,8 @@ async function paperScreen(labId, pid) {
           const ks = latest(ci.key), r = refOf(ci.key);
           return h("li", null, ...[h("p", { class: "pref", text: refName(ci) }), idLink(ci),
             r && r.found && r.doi ? h("p", { class: "s", text: r.found }) : null,
+            ...(c.says || []).filter((k) => k.ref === ci.key).map((k) => h("p", { class: "pchk" }, h("span", { class: `pglyph g-${(CHECK_STATE[k.state] || CHECK_STATE.unknown)[0]}`, "aria-hidden": "true",
+              text: (CHECK_STATE[k.state] || CHECK_STATE.unknown)[1] }), h("span", { text: `Does it say this? ${k.says}` }))),
             ...(ks.length && r ? (r.pending || []).map((k) => h("p", { class: "pchk s", text: PENDING_WORDS[k] || "Not checked yet." })) : []),
             ...(ks.length ? ks.map((k) => h("p", { class: "pchk" }, h("span", { class: `pglyph g-${(CHECK_STATE[k.state] || CHECK_STATE.unknown)[0]}`, "aria-hidden": "true",
               text: (CHECK_STATE[k.state] || CHECK_STATE.unknown)[1] }), h("span", { text: k.says + (Date.now() / 1000 - k.created > 7 * 86400 ? ` (checked ${ago(k.created)}; due again)` : "") })))
@@ -5892,8 +5894,6 @@ async function paperScreen(labId, pid) {
         }))),
       // does the source say it? Agents answer with one of three verdicts and the source's own words, checked by the hub
       (c.says && c.says.length) || (person && agentsHere().length) ? h("section", null, ...[h("h2", { class: "label", text: "Does the source say this?" }),
-        ...(c.says || []).map((k) => h("p", { class: "pchk" }, h("span", { class: `pglyph g-${(CHECK_STATE[k.state] || CHECK_STATE.unknown)[0]}`, "aria-hidden": "true",
-          text: (CHECK_STATE[k.state] || CHECK_STATE.unknown)[1] }), h("span", { text: k.says }))),
         person && agentsHere().length ? h("button", { class: "btn small ghost press", type: "button", "data-k": "ask", onclick: () => askAgent(c) }, "Ask an agent") : null,
         !(c.says && c.says.length) ? h("p", { class: "hint", text: "An agent answers says it, doesn't say it or can't tell, with the source's own words. The hub opens the source and keeps the answer only if those words are there." }) : null].filter(Boolean)) : null,
       h("p", { class: "hint", text: PAPER_SCOPE }),
