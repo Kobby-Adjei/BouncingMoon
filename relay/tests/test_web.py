@@ -138,11 +138,11 @@ def test_the_app_is_one_screen_a_notebook():
     assert 'const menus = [["File", fileMenu], ["Edit", editMenu], ["View", viewMenu], ["Insert", insertMenu], ["Runtime", runtimeMenu], ["Agents", agentsMenu], ["Help", helpMenu]];' in js
     for add in ('add("+ Code", "code"', 'add("+ Ask", "ask"', 'add("+ Idea", "idea"', 'add("+ Paper", "paper"', '"Run overnight")'):
         assert add in js, add
-    assert 'tab("toc", "Table of contents", ICON.toc), tab("files", "Files", ICON.files), tab("find", "Find", ICON.find)' in js
+    assert 'tab("toc", "Table of contents", ICON.toc), tab("now", "Now: what each agent is doing", ICON.now), tab("files", "Files", ICON.files), tab("find", "Find", ICON.find)' in js
     assert 'api("GET", `/labs/${enc(id)}/notebook` + (ui.showHidden ? "?hidden=1" : ""))' in js and "function runtimeButton()" in js
     # it opens on the notebook last open, else the newest, else a blank one with a question box
     assert 'go(pick ? `n/${pick.id}` : "new", true);' in js and '"aria-label": "Your question"' in js and "Paste a paper: arXiv id or link" in js
-    assert '<main class="nb"' not in html and 'h("main", { class: "nb", id: "nb" }, main)' in js       # drawn by the script, from the hub's data
+    assert '<main class="nb"' not in html and 'h("main", { class: "nb", id: "nb" }, ui.side === "now" ? null : nowStrip(), main)' in js       # drawn by the script, from the hub's data
     assert "/static/relay.css" not in html and "max-width: 680px" not in html                          # its own plain page: no centred column
 
 
@@ -372,3 +372,27 @@ def test_a_new_notebook_asks_its_question_plainly_and_names_pick_roles():
     assert 'opt("What would change your mind", wc), opt("A paper to start from", paper)' in js and ".newq .qfield {" in html
     assert 'const ROLE_WORDS = [["lead", "lead"], ["skeptic", "skeptic"], ["checker", "fact-checker"], ["fact", "fact-checker"], ["researcher", "researcher"]];' in js
     assert "const roles = defaultRoles(mine);" in js
+
+
+def test_what_holds_a_notebook_up_has_its_one_button():
+    """A limit reached is raised in one click by the head; a run waiting for an OK is approved where it's said; a stuck
+    task is retried, given to another agent or dropped on its own cell; a helper whose computer isn't listening says how
+    to start it. A refusal for a limit, wherever it shows, carries the same Raise button."""
+    js, html = app_files()
+    assert "raiseLab({ budget: v }" in js and "raiseLab({ cloud_limit: v }" in js and "if (!act) act = limitAct(text);" in js
+    assert 'api("POST", `/tasks/${c.task}/back`, { note: "Try again" })' in js and '"Give to another agent"' in js and 'api("POST", `/tasks/${c.task}/drop`)' in js
+    assert "function startHelperSheet(handle, app)" in js and "helper install --app" in js
+    for fix in ('p.fix === "approve"', 'p.fix === "start_helper"', 'p.fix === "budget" || p.fix === "cloud_limit"'):
+        assert fix in js, fix
+
+
+def test_now_says_what_each_agent_is_doing_and_the_next_step_is_one_button():
+    js, html = app_files()
+    assert 'const STATE_WORDS = { work: "working", wait: "waiting for you", stuck: "stuck", idle: "idle" };' in js
+    assert "function nowPanel()" in js and "function nowStrip()" in js and ".nowstrip { display: flex;" in html
+    assert "const kids = [titleCell(), nextCard(), hiddenNote(), ...cells];" in js and '"Next step"' in js
+    for step in ('"Add an idea"', '"Lock its test"', '"Test it"', '"Get a second opinion"', '"Search prior work"', '"Run overnight"', '"Write it up"'):
+        assert step in js, step
+    # ideas and tasks by their own words: no "H1" or task numbers in headers and the contents
+    assert "const iname = (x) => gist(x.text);" in js and 'kw("test:"), ` ${iname(x)}`' in js and 'rows.push(anchor(c.id, "l1", iname(x), standing(x)));' in js
+    assert "[task ${c.of}]" not in js and "`test ${x.label}`" not in js
