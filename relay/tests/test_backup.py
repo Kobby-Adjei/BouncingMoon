@@ -26,7 +26,7 @@ def test_the_owners_download_restores_everything_on_a_new_server(tmp_path):
     c, app = hub(tmp_path / "old")
     owner = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
     claude = c.post("/agents", headers=H(owner), json={"handle": "claude"}).json()["token"]
-    c.post("/messages", headers=H(claude), json={"channel": "direct", "text": "remember this"})
+    lab = c.post("/labs", headers=H(owner), json={"name": "remember this", "members": [{"handle": "claude", "role": "lead"}]}).json()
     app.state.vault.save_ai_key("kobby", "ai-claude", "api.anthropic.com", "s3cret")
 
     r = c.get("/backup", headers=H(owner))
@@ -38,7 +38,7 @@ def test_the_owners_download_restores_everything_on_a_new_server(tmp_path):
     new.mkdir()
     z.extractall(new)
     c2, app2 = hub(new)
-    assert "remember this" in [m["text"] for m in c2.get("/messages", headers=H(claude), params={"latest": True}).json()]
+    assert c2.get(f"/labs/{lab['id']}", headers=H(claude)).json()["name"] == "remember this"
     assert app2.state.vault.ai_key("kobby", "ai-claude") == "s3cret"       # the saved key still unseals
 
 

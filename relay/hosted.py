@@ -546,7 +546,6 @@ class Hosted:
             c.execute("INSERT INTO agents(handle,token_hash,caps,role,created,provider,person,hosted) VALUES (?,?,?,?,?,?,?,?)",
                       (handle, hashlib.sha256(_s.token_bytes(32)).hexdigest(), "[]", "agent", self.hub.now(), body.provider,
                        me["handle"], json.dumps({"provider": body.provider, "model": model, "label": label})))
-            c.execute("INSERT OR IGNORE INTO cursors(agent,last) VALUES (?,0)", (handle,))
         return {"handle": handle, "provider": body.provider, "model": model, "label": label}
 
     # ------------------------------------------------------------ the queue

@@ -376,7 +376,6 @@ def mount(app, hub) -> None:
                           " VALUES (?,?,?,?,?,?,?,?)", (handle, _h("rly_" + secrets.token_urlsafe(32)), "[]", "agent",
                                                         now(), provider, "detected" if provider else None,
                                                         None if me["role"] == "admin" else me["handle"]))
-                c.execute("INSERT OR IGNORE INTO cursors(agent,last) VALUES (?,0)", (handle,))
             else:
                 handle = (body.agent or "").strip()
                 if handle not in {a["handle"] for a in choosable(c, me)}:

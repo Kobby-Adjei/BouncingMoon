@@ -62,9 +62,11 @@ def test_a_night_runs_rounds_rivals_and_stops_by_rule(board):
     r = k["report"]
     assert r["tested"] == 3 and r["counts"]["survived"] == 1 and r["counts"]["falsified"] == 1 and r["counts"]["inconclusive"] == 1
     assert r["survivors"][0]["id"] == a["id"] and r["survivors"][0]["gates"]["rival"]["state"] == "pass"
-    msgs = c.get(f"/messages?thread={labx['thread']}&limit=80", headers=H(kobby)).json()
-    end = [m for m in msgs if m["text"].startswith("Overnight run ended: 3 tested · 1 survived · 1 falsified · 1 inconclusive")]
-    assert end and "kobby" in end[0]["mentions"]                                   # told, because something survived
+    acts = c.get(f"/labs/{labx['id']}/events", headers=H(kobby)).json()["events"]
+    end = [e for e in acts if e["text"].startswith("Overnight run ended: 3 tested · 1 survived · 1 falsified · 1 inconclusive")]
+    assert end and end[0]["kind"] == "night" and end[0]["ref"] == k["id"]        # the night's summary, in the lab's activity
+    moves = {(e["ref"], e["now"]) for e in acts if e["kind"] == "hypothesis"}
+    assert (a["id"], "survived") in moves                                         # and every verdict it reached
 
 
 def test_a_survivor_that_would_change_the_labs_mind_ends_the_night(board):
@@ -98,7 +100,7 @@ def test_the_lease_approves_only_what_it_covers(board):
     online = ex.propose("claude", ExperimentIn(thread=labx["thread"], title="Download", code="print(1)", minutes=5, task=n, network=True))
     assert short["status"] in ("approved", "running", "done") and short["approved_by"] == "kobby"      # under the lease
     assert long_["status"] == "proposed" and online["status"] == "proposed"                            # these wait for the head
-    msgs = " ".join(m["text"] for m in c.get(f"/messages?thread={labx['thread']}&limit=80", headers=H(kobby)).json())
+    msgs = " ".join(e["text"] for e in c.get(f"/labs/{labx['id']}/events", headers=H(kobby)).json()["events"])
     assert "Approved under tonight's limits: “Seeds”" in msgs and "tonight's runs get up to 15" in msgs and "needs the internet" in msgs
 
 
@@ -117,8 +119,8 @@ def test_only_the_head_starts_a_night_and_it_stops_at_the_budget(board):
     k = c.get(f"/nights/{k['id']}", headers=H(kobby)).json()
     assert k["status"] == "done" and k["stop_reason"] == "It used the night's AI budget."
     assert not [t for t in open_tasks(app, labx["id"]) if t["purpose"] == "night"]                        # its open work taken back
-    assert "kobby" not in [m for x in c.get(f"/messages?thread={labx['thread']}&limit=80", headers=H(kobby)).json()
-                           if x["text"].startswith("Overnight run ended") for m in x["mentions"]]           # nothing survived: no ping
+    assert [e for e in c.get(f"/labs/{labx['id']}/events", headers=H(kobby)).json()["events"]
+            if e["text"].startswith("Overnight run ended: 0 tested · 0 survived")]                       # how it ended, kept
 
 
 def test_the_lease_covers_only_tonights_work_and_reserves_its_minutes(board):

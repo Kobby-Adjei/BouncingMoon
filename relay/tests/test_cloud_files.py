@@ -14,9 +14,7 @@ class Recording(SB.LocalBox):
 
 def share_csv(c, kobby, labx, name="scores.csv", text="seed,score\n1,40.6\n2,41.0\n3,42.0\n"):
     art = c.post("/artifacts", params={"name": name, "mime": "text/csv"}, content=text.encode(), headers=H(kobby)).json()["id"]
-    mid = c.post("/media", headers=H(kobby), json={"artifact": art}).json()["id"]
-    c.post("/messages", headers=H(kobby), json={"reply_to": labx["thread"], "text": "The seed scores.", "media": [mid]})
-    return mid
+    return c.post(f"/labs/{labx['id']}/files", headers=H(kobby), json={"artifact": art}).json()["id"]
 
 
 def cloud_lab(c, kobby, app):

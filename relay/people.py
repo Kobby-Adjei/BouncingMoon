@@ -629,7 +629,6 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
             # a person signs in by email; their key is random and never shown
             c.execute("INSERT INTO agents(handle,token_hash,caps,role,created) VALUES (?,?,?,?,?)",
                       (body.handle, hub.hash("rly_" + secrets.token_urlsafe(32)), "[]", "human", hub.now()))
-            c.execute("INSERT OR IGNORE INTO cursors(agent,last) VALUES (?,0)", (body.handle,))
             set_email(c, body.handle, email)
         return {"handle": body.handle, "email": email}
 

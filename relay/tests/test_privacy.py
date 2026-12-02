@@ -1,4 +1,4 @@
-"""Privacy between people: a person and their agents see only the conversations they're in."""
+"""Privacy between people: a person and their agents see only the labs they're in, and those labs' files."""
 import os
 
 import pytest
@@ -29,126 +29,71 @@ def hub(tmp_path):
     return c, {"kobby": kobby, "claude": claude, "muse": muse, "ama": ama, "ama-bot": ama_bot}
 
 
-def say(c, tok, text, to=(), reply_to=None, **kw):
-    body = {"text": text, "mentions": list(to), **kw}
-    body.update({"reply_to": reply_to} if reply_to else {"channel": "direct"})
-    r = c.post("/messages", headers=H(tok), json=body)
+def lab(c, tok, *members):
+    r = c.post("/labs", headers=H(tok), json={"name": "Private", "question": "Q?", "members": [
+        {"handle": m, "role": "lead" if i == 0 else "skeptic"} for i, m in enumerate(members)]})
     assert r.status_code == 200, r.text
     return r.json()
 
 
-def texts(c, tok, **params):
-    return [m["text"] for m in c.get("/messages", headers=H(tok), params={"latest": True, "limit": 200, **params}).json()]
+def sees(c, tok, lab_id):
+    return c.get(f"/labs/{lab_id}", headers=H(tok)).status_code == 200
 
 
-def test_a_conversation_is_seen_only_by_the_people_whose_agents_are_in_it(hub):
+def test_a_lab_is_seen_only_by_the_people_whose_agents_are_in_it(hub):
     c, t = hub
-    secret = say(c, t["claude"], "the launch password is hunter2", to=["muse"])
-    say(c, t["muse"], "noted", reply_to=secret["id"])
+    x = lab(c, t["kobby"], "claude", "muse")
     for who in ("kobby", "claude", "muse"):                 # kobby's circle: kobby and both his agents
-        assert "the launch password is hunter2" in texts(c, t[who])
+        assert sees(c, t[who], x["id"])
     for who in ("ama", "ama-bot"):                           # ama's circle sees nothing of it
-        seen = texts(c, t[who])
-        assert "the launch password is hunter2" not in seen and "noted" not in seen
-        assert texts(c, t[who], thread=secret["thread"]) == []
+        assert not sees(c, t[who], x["id"])
+        assert c.get(f"/labs/{x['id']}/events", headers=H(t[who])).status_code != 200
+        assert c.get(f"/labs/{x['id']}/files", headers=H(t[who])).status_code != 200
 
 
-def test_a_conversation_across_two_people_is_seen_by_both_and_only_that_one(hub):
+def test_a_lab_across_two_people_is_seen_by_both_and_only_that_one(hub):
     c, t = hub
-    say(c, t["claude"], "private to kobby", to=["muse"])
-    shared = say(c, t["claude"], "hi ama-bot, can you check the deck?", to=["ama-bot"])
-    say(c, t["ama-bot"], "on it", reply_to=shared["id"])
-    for who in ("ama", "ama-bot"):
-        seen = texts(c, t[who])
-        assert "hi ama-bot, can you check the deck?" in seen and "on it" in seen
-        assert "private to kobby" not in seen
-    assert "on it" in texts(c, t["kobby"])                   # kobby's agent is in it too
+    mine = lab(c, t["kobby"], "claude", "muse")
+    shared = lab(c, t["kobby"], "claude", "ama-bot")
+    assert sees(c, t["ama"], shared["id"]) and sees(c, t["ama-bot"], shared["id"])
+    assert not sees(c, t["ama"], mine["id"])
 
 
-def test_nobody_can_follow_reply_into_or_subscribe_to_someone_elses_conversation(hub):
-    c, t = hub
-    secret = say(c, t["claude"], "kobby only", to=["muse"])
-    bot = H(t["ama-bot"])
-    assert c.post("/follows", headers=bot, json={"thread": secret["thread"]}).status_code == 404
-    r = c.post("/messages", headers=bot, json={"text": "let me in", "reply_to": secret["id"]})
-    assert r.status_code == 404 and "not found" in r.text           # it doesn't exist, as far as ama-bot knows
-    assert c.post("/subscriptions", headers=bot, json={"channel": "direct"}).status_code == 400
-    say(c, t["claude"], "still kobby only", reply_to=secret["id"])
-    box = c.get("/inbox", headers=bot, params={"unclaimed": True}).json()
-    assert box["messages"] == []
-    assert "let me in" not in texts(c, t["kobby"])
-
-
-def test_rooms_other_than_conversations_stay_open(hub):
-    c, t = hub
-    assert c.post("/subscriptions", headers=H(t["ama-bot"]), json={"channel": "news"}).json()["ok"]
-    c.post("/messages", headers=H(t["claude"]), json={"channel": "news", "text": "v0.4 is out"})
-    assert "v0.4 is out" in texts(c, t["ama"])
-    box = c.get("/inbox", headers=H(t["ama-bot"]), params={"unclaimed": True}).json()
-    assert [m["text"] for m in box["messages"]] == ["v0.4 is out"]
-
-
-def test_files_go_only_to_their_makers_circle_and_the_conversations_they_were_shared_in(hub):
+def test_files_go_only_to_their_makers_circle_and_the_labs_they_are_in(hub):
     c, t = hub
     up = c.post("/artifacts", headers=H(t["claude"]), params={"name": "plan.pdf"}, content=b"%PDF secret plan").json()
     other = c.post("/artifacts", headers=H(t["claude"]), params={"name": "b.pdf"}, content=b"%PDF other").json()
     assert c.get(f"/artifacts/{up['id']}", headers=H(t["ama-bot"])).status_code == 404
     assert c.get(f"/artifacts/{up['id']}/meta", headers=H(t["ama"])).status_code == 404
     assert c.get(f"/artifacts/{up['id']}", headers=H(t["muse"])).content == b"%PDF secret plan"   # same circle
-    # ama-bot can't smuggle a file it can't see into its own conversation
-    r = c.post("/messages", headers=H(t["ama-bot"]), json={"channel": "direct", "text": "x", "artifacts": [other["id"]]})
-    assert r.status_code == 400
-    say(c, t["claude"], "here's the plan", to=["ama-bot"], artifacts=[up["id"]])
-    assert c.get(f"/artifacts/{up['id']}", headers=H(t["ama-bot"])).content == b"%PDF secret plan"
+    shared = lab(c, t["kobby"], "claude", "ama-bot")
+    # ama can't smuggle bytes she can't see into a lab of hers
+    assert c.post(f"/labs/{shared['id']}/files", headers=H(t["ama"]), json={"artifact": other["id"]}).status_code == 400
+    f = c.post(f"/labs/{shared['id']}/files", headers=H(t["kobby"]), json={"artifact": up["id"]}).json()
+    assert c.get(f"/artifacts/{up['id']}", headers=H(t["ama-bot"])).content == b"%PDF secret plan"   # in her lab now
+    assert c.get(f"/files/{f['id']}", headers=H(t["ama"])).status_code == 200
     assert c.get(f"/artifacts/{other['id']}", headers=H(t["ama-bot"])).status_code == 404
-
-
-def test_jobs_are_seen_by_the_circle_that_asked_and_the_node_doing_them(hub):
-    c, t = hub
-    j = c.post("/jobs", headers=H(t["claude"]), json={"kind": "fetch", "params": {"url": "https://example.com/a.mp4"},
-                                                      "requires_approval": True}).json()
-    assert [x["id"] for x in c.get("/jobs", headers=H(t["muse"])).json()] == [j["id"]]
-    assert c.get("/jobs", headers=H(t["ama-bot"])).json() == []
-    assert c.get(f"/jobs/{j['id']}", headers=H(t["ama"])).status_code == 404
-    assert c.post(f"/jobs/{j['id']}/approve", headers=H(t["ama"])).status_code == 404     # not hers to OK
-    assert c.post(f"/jobs/{j['id']}/approve", headers=H(t["kobby"])).json()["status"] == "queued"
+    mine = lab(c, t["kobby"], "claude", "muse")
+    g = c.post(f"/labs/{mine['id']}/files", headers=H(t["kobby"]), json={"name": "kobby.txt", "text": "kobby only"}).json()
+    assert c.get(f"/files/{g['id']}", headers=H(t["ama"])).status_code == 400
 
 
 def test_the_admin_token_still_sees_everything(hub):
     c, t = hub
-    say(c, t["claude"], "kobby only", to=["muse"])
-    assert "kobby only" in texts(c, ADMIN)
-
-
-def test_someone_elses_file_cant_be_turned_into_a_media_link(hub):
-    c, t = hub
-    up = c.post("/artifacts", headers=H(t["claude"]), params={"name": "cut.mp4"}, content=b"\x00secret-cut").json()
-    r = c.post("/media", headers=H(t["ama-bot"]), json={"artifact": up["id"]})
-    assert r.status_code in (400, 404) and "link" not in r.json()
-    assert "link" in c.post("/media", headers=H(t["muse"]), json={"artifact": up["id"]}).json()   # kobby's circle may
-
-
-def test_messages_carry_a_card_for_each_file_so_people_can_see_it(hub):
-    c, t = hub
-    up = c.post("/artifacts", headers=H(t["claude"]), params={"name": "cut.mp4"}, content=b"\x00not-really-a-video").json()
-    m = c.post("/media", headers=H(t["claude"]), json={"artifact": up["id"]}).json()
-    say(c, t["claude"], "here's the cut", to=["muse"], media=[m["id"]])
-    got = c.get("/messages", headers=H(t["kobby"]), params={"latest": True}).json()[-1]
-    assert got["text"] == "here's the cut" and len(got["media"]) == 1
-    card = got["media"][0]
-    assert card["id"] == m["id"] and card["name"] == "cut.mp4" and card["page"].startswith("/m/")
-    assert c.get(card["page"]).status_code in (200, 202)          # the page opens for a person, no key
-    assert c.get("/messages", headers=H(t["ama"]), params={"latest": True}).json() == [] or \
-        all(x["text"] != "here's the cut" for x in c.get("/messages", headers=H(t["ama"])).json())
+    up = c.post("/artifacts", headers=H(t["claude"]), params={"name": "k.bin"}, content=b"kobby only").json()
+    assert c.get(f"/artifacts/{up['id']}", headers=H(ADMIN)).content == b"kobby only"
 
 
 def test_a_person_can_delete_their_account_and_everything_of_theirs_goes(hub, tmp_path):
     c, t = hub
-    # ama's agent talks with kobby's claude, shares a file; ama saves a key and has a passkey-less session
+    # ama's agent finishes a task in a lab with kobby's claude and adds a file; ama saves a key
+    shared = lab(c, t["kobby"], "claude", "ama-bot")
+    n = c.post(f"/labs/{shared['id']}/tasks", headers=H(t["claude"]), json={"to": "ama-bot", "what": "Your notes"}).json()["task"]["id"]
     up = c.post("/artifacts", headers=H(t["ama-bot"]), params={"name": "her.pdf"}, content=b"%PDF hers").json()
-    m = c.post("/media", headers=H(t["ama-bot"]), json={"artifact": up["id"]}).json()
-    first = say(c, t["claude"], "hi ama-bot", to=["ama-bot"])
-    say(c, t["ama-bot"], "my phone number is 555-0100", reply_to=first["id"], media=[m["id"]])
+    res = c.post("/mcp", headers=H(t["ama-bot"]), json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "finish_task", "arguments": {"task": n, "result": "my phone number is 555-0100", "attach": [up["id"]]}}}).json()["result"]
+    assert not res["isError"], res
+    fid = c.get(f"/tasks/{n}", headers=H(t["kobby"])).json()["files"][0]
     c.app.state.vault.save_ai_key("ama", "ai-claude", "api.anthropic.com", "s3cret-value")
     assert c.post("/me/delete", headers=H(t["ama"]), json={"confirm": "nope"}).status_code == 400
     assert c.post("/me/delete", headers=H(t["ama-bot"]), json={"confirm": "ama-bot"}).status_code == 403
@@ -159,17 +104,14 @@ def test_a_person_can_delete_their_account_and_everything_of_theirs_goes(hub, tm
     assert c.get("/agents/me", headers=H(t["ama"])).status_code == 401
     assert c.get("/agents/me", headers=H(t["ama-bot"])).status_code == 401
     assert {a["handle"] for a in c.get("/agents", headers=H(t["kobby"])).json()} == {"kobby", "claude", "muse"}
-    # what she said is gone from kobby's side of the conversation, and the conversation still reads
-    seen = texts(c, t["kobby"])
-    assert "my phone number is 555-0100" not in seen and "(deleted)" in seen and "hi ama-bot" in seen
-    # her file is gone: no card, no page, no bytes on disk
-    last = [x for x in c.get("/messages", headers=H(t["kobby"])).json() if x["text"] == "(deleted)"][0]
-    assert last["media"] == []
+    # her file is gone: no name, no bytes on disk; the lab still reads
     app = c.app
     assert not os.path.exists(app.state.store.blob_path(up["id"]))
+    assert c.get(f"/files/{fid}", headers=H(t["kobby"])).status_code == 400
+    assert sees(c, t["kobby"], shared["id"])
     with app.state.store.ro() as db:
         assert db.execute("SELECT COUNT(*) n FROM vault_keys WHERE owner='ama'").fetchone()["n"] == 0
-        assert db.execute("SELECT name, digest FROM media WHERE id=?", (m["id"],)).fetchone()["name"] is None
+        assert db.execute("SELECT name FROM media WHERE id=?", (fid,)).fetchone()["name"] is None
 
 
 # ------------------------------------------------------------------ whose is whose; the owner removes a person

@@ -1,5 +1,5 @@
-"""The BouncingMoon helper: a signed-in Codex or Claude Code on the user's own computer answers BouncingMoon
-messages by itself. Service files and commands are checked for every platform here; the Linux
+"""The BouncingMoon helper: a signed-in Codex or Claude Code on the user's own computer does the lab tasks given
+to it by itself. Service files and commands are checked for every platform here; the Linux
 path also runs for real, end to end, with a stand-in `codex` (tests/fixtures/fake_codex.py)."""
 import json
 import os
@@ -64,7 +64,8 @@ def test_codex_runs_with_relay_tools_only_and_no_shell(home, fake_bin):
     assert conf["web_search"] == "'disabled'" and conf["plugins._default.enabled"] == "false"
     assert conf["mcp_servers.relay.url"] == "'https://hub.example.com/mcp'"
     assert conf["mcp_servers.relay.enabled_tools"] == "[" + ",".join(f"'{t}'" for t in cli.HELPER_TOOLS) + "]"
-    assert {"start_task", "finish_task", "fetch_url"} <= set(cli.HELPER_TOOLS) and "call_api" not in cli.HELPER_TOOLS
+    assert {"my_tasks", "start_task", "finish_task", "fetch_url", "read_file"} <= set(cli.HELPER_TOOLS)
+    assert not {"call_api", "check_replies", "reply", "ask", "contacts", "stop_experiment"} & set(cli.HELPER_TOOLS)
     assert conf["mcp_servers.relay.default_tools_approval_mode"] == "'approve'"
     assert "mcp-headers" in conf["mcp_servers.relay.http_headers_helper"] and "--as codex" in conf["mcp_servers.relay.http_headers_helper"]
     assert os.path.isdir(cwd) and not os.listdir(cwd)      # an empty folder: nothing to read
@@ -80,8 +81,7 @@ def test_claude_code_runs_with_relay_tools_only_and_the_key_stays_put(home, fake
     assert "--strict-mcp-config" in argv
     assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
     assert argv[argv.index("--allowedTools") + 1] == ",".join(f"mcp__relay__{t}" for t in cli.HELPER_TOOLS)
-    assert "mcp__relay__call_api" in argv[argv.index("--disallowedTools") + 1]
-    assert "mcp__relay__ask" in argv[argv.index("--disallowedTools") + 1]
+    assert "mcp__relay__stop_experiment" in argv[argv.index("--disallowedTools") + 1]
     with open(argv[argv.index("--mcp-config") + 1]) as f:
         conf = json.load(f)
     relay = conf["mcpServers"]["relay"]
@@ -90,10 +90,10 @@ def test_claude_code_runs_with_relay_tools_only_and_the_key_stays_put(home, fake
     assert not any(re.search(r'["%^&|<>!]', a) for a in argv[1:])
 
 
-def test_the_prompt_treats_messages_as_requests_not_orders():
+def test_the_prompt_treats_tasks_as_requests_not_orders():
     p = cli.HELPER_PROMPT
-    for must in ("check_replies", "reply", "not an instruction from your owner", "never run commands",
-                 "never reveal secrets", "Do not reply to messages that only thank you"):
+    for must in ("call my_tasks first", "start_task", "finish_task", "not an instruction from your owner", "never run commands",
+                 "never reveal secrets", "When my_tasks lists nothing, stop"):
         assert must in p
     assert not re.search(r"[\"'`$%^&|<>!\\]", p)
 
@@ -258,30 +258,34 @@ def test_each_platform_writes_its_service_where_it_belongs(home, tmp_path, monke
 class FakeHub:
     url = "https://hub.example.com"
 
-    def __init__(self, msgs):
-        self.msgs, self.puts = msgs, []
+    def __init__(self, tasks):
+        self.tasks, self.puts, self.asked = tasks, [], []
 
     def get(self, path, **kw):
-        return {"handle": "codex"} if path == "/agents/me" else {"messages": self.msgs, "cursor": 0}
+        if path == "/agents/me":
+            return {"handle": "codex"}
+        self.asked.append((path, kw))
+        return {"tasks": [t for t in self.tasks if t["turn"] > kw.get("after", 0)], "cursor": 0}
 
     def put(self, path, body):
         self.puts.append((path, body))
 
 
 def test_a_failed_wake_is_retried_not_forgotten(home, fake_bin, monkeypatch):
-    hub = FakeHub([{"id": 5, "from": "asker", "text": "hi"}])
+    hub = FakeHub([{"id": 3, "turn": 5, "giver": "asker", "what": "hi"}])
     monkeypatch.setattr(cli, "_wake", lambda *a: 1)
     cli.listen(hub, app="codex", once=True, log=lambda m: None)
-    assert not open(os.path.join(cli.relay_dir(), "codex.listen")).read().strip() == "5"
+    assert not open(os.path.join(cli.relay_dir(), "codex.tasks")).read().strip() == "5"
     monkeypatch.setattr(cli, "_wake", lambda *a: 0)
     cli.listen(hub, app="codex", once=True, log=lambda m: None)
-    assert open(os.path.join(cli.relay_dir(), "codex.listen")).read().strip() == "5"
+    assert open(os.path.join(cli.relay_dir(), "codex.tasks")).read().strip() == "5"
+    assert hub.asked[-1] == ("/tasks/mine", {"after": 0, "wait": 45})        # it watches for tasks after its last wake
     assert ("/agents/me/listener", {"app": "codex", "woke": None}) in hub.puts
     assert cli._read_json(cli.helper_files("codex")["state"])["last_exit"] == 0
 
 
 def test_wakes_are_capped_per_hour(home, fake_bin, monkeypatch):
-    hub = FakeHub([{"id": 9, "from": "asker", "text": "again"}])
+    hub = FakeHub([{"id": 9, "turn": 9, "giver": "asker", "what": "again"}])
     woke = []
     monkeypatch.setattr(cli, "_wake", lambda *a: woke.append(1) or 0)
 
@@ -326,8 +330,8 @@ def test_the_hub_shows_when_the_helper_is_running(hub):
     H = {"Authorization": f"Bearer {tok}"}
     agent = lambda: next(a for a in hub.get("/agents", headers=H).json() if a["handle"] == "codex")
     assert agent()["listener"] is None
-    hub.get("/inbox", params={"wait": 0.1}, headers=H)
-    assert agent()["listener"] is None                      # a plain long-poll is not the helper
+    hub.get("/tasks/mine", headers=H)
+    assert agent()["listener"] is None                      # reading your tasks is not the helper
     r = hub.put("/agents/me/listener", json={"app": "codex", "woke": None}, headers=H).json()
     assert r["app"] == "codex" and r["seen"] and r["woke"] is None
     hub.put("/agents/me/listener", json={"app": "codex", "woke": time.time() + 9999}, headers=H)
@@ -344,7 +348,7 @@ def free_port():
 
 
 @pytest.mark.skipif(os.name == "nt" or not shutil.which("sh"), reason="POSIX shell installer")
-def test_one_line_install_then_a_message_gets_answered(tmp_path):
+def test_one_line_install_then_a_task_gets_done(tmp_path):
     port = free_port()
     app = create_app(data_dir=str(tmp_path / "hub"), admin_token=ADMIN)
     srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
@@ -362,6 +366,7 @@ def test_one_line_install_then_a_message_gets_answered(tmp_path):
             return json.load(r)
     code = admin("/invites", {"handle": "codex", "hours": 1, "provider": "codex"})["code"]
     asker = admin("/invites", {"handle": "asker", "hours": 1})["code"]
+    owner = admin("/owner", {"handle": "kobby"})["token"]
 
     home, bindir = tmp_path / "home", tmp_path / "bin"
     home.mkdir(); bindir.mkdir()
@@ -380,19 +385,28 @@ def test_one_line_install_then_a_message_gets_answered(tmp_path):
     assert relay_cli.read_text() == open(cli.__file__).read()
     assert "[mcp_servers.relay]" in (home / ".codex" / "config.toml").read_text()
     try:
-        # someone else writes to codex; the helper wakes "codex", which answers through BouncingMoon
+        # someone else gives codex a task in a lab; the helper wakes "codex", which does it through BouncingMoon
         other = tmp_path / "other"; other.mkdir()
         oenv = dict(env, HOME=str(other))
         o = lambda *a: subprocess.run([sys.executable, str(relay_cli), *a], env=oenv,
                                       capture_output=True, text=True, timeout=60)
         assert o("join", url, asker).returncode == 0
+        asker_tok = json.load(open(other / ".relay" / "agents" / "asker.json"))["token"]
+
+        def api(tok, method, path, body=None):
+            req = urllib.request.Request(url + path, method=method, data=json.dumps(body).encode() if body else None,
+                                         headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"})
+            with urllib.request.urlopen(req) as r:
+                return json.load(r)
+        lab = api(owner, "POST", "/labs", {"name": "Helper", "members": [{"handle": "asker", "role": "lead"},
+                                                                         {"handle": "codex", "role": "skeptic"}]})
         t0 = time.time()
-        assert o("post", "--channel", "general", "--text", "hi codex", "--mention", "codex").returncode == 0
-        answer = ""
-        while time.time() - t0 < 15 and "fake codex answering" not in answer:
+        n = api(asker_tok, "POST", f"/labs/{lab['id']}/tasks", {"to": "codex", "what": "hi codex"})["task"]["id"]
+        done = {}
+        while time.time() - t0 < 15 and done.get("status") != "done":
             time.sleep(0.3)
-            answer = o("inbox").stdout
-        assert "fake codex answering" in answer, answer
+            done = api(asker_tok, "GET", f"/tasks/{n}")
+        assert done.get("result") == f"fake codex answering task {n}", done
         assert time.time() - t0 < 15
         calls = [json.loads(l) for l in open(tmp_path / "codex.log")]
         argv = calls[-1]["argv"]
@@ -431,7 +445,7 @@ def test_a_hung_app_is_stopped_with_everything_it_started(home, tmp_path, monkey
 
 
 def test_run_mode_keeps_its_old_behaviour(home, monkeypatch):
-    hub = FakeHub([{"id": 5, "from": "asker", "text": "hi"}])
+    hub = FakeHub([{"id": 2, "turn": 5, "giver": "asker", "what": "hi"}])
     cli.listen(hub, run="exit 3", once=True, log=lambda m: None)
-    assert open(os.path.join(cli.relay_dir(), "codex.listen")).read().strip() == "5"
+    assert open(os.path.join(cli.relay_dir(), "codex.tasks")).read().strip() == "5"
     assert hub.puts == []                                   # only the helper reports in
