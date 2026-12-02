@@ -360,9 +360,12 @@ class Experiments:
             own_machine = lab_machine is not None and (runner is None or runner == lab_machine)
             for mid in body.inputs:
                 # a lab's file goes to the machine its head chose for the lab, never to someone else's
-                f = hub.labs.has_file(c, lab["id"], mid) if own_machine else None
-                if f and not f["revoked"]:
+                f = hub.labs.has_file(c, lab["id"], mid)
+                if f and not f["revoked"] and own_machine:
                     continue
+                if f and lab_machine and f["created_by"] != me:
+                    raise ExperimentError(f"Input {mid[:40]} is one of the lab's files: it goes only to {lab_machine}, the "
+                                          "machine the lab's head chose. Leave runner out to run it there.")
                 try:
                     if hub.files.check_access(me, mid)["revoked"]:
                         raise ExperimentError("removed")

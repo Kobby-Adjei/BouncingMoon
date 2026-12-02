@@ -45,8 +45,7 @@ def test_a_fetch_that_lands_on_a_private_address_is_refused(monkeypatch):
 def test_lab_files_go_only_to_the_machine_the_head_chose(still):
     c, app, kobby, labx = still
     art = c.post("/artifacts", params={"name": "data.csv", "mime": "text/csv"}, content=b"x\n1\n", headers=H(kobby)).json()["id"]
-    mid = c.post("/media", headers=H(kobby), json={"artifact": art}).json()["id"]
-    c.post("/messages", headers=H(kobby), json={"reply_to": labx["thread"], "text": "data", "media": [mid]})
+    mid = c.post(f"/labs/{labx['id']}/files", headers=H(kobby), json={"artifact": art}).json()["id"]
     app.state.files.run_once()
     toks = {}
     for name in ("lab-box", "other-box"):
@@ -55,7 +54,7 @@ def test_lab_files_go_only_to_the_machine_the_head_chose(still):
         c.post("/runner/hello", headers=H(toks[name]), json={"os": "Linux"})
     c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"runtime": "lab-box"})
     ex = app.state.experiments
-    with pytest.raises(ExperimentError, match="isn't a file shared with you"):   # claude can't send it to another machine
+    with pytest.raises(ExperimentError, match="goes only to lab-box"):          # claude can't send it to another machine
         ex.propose("claude", ExperimentIn(thread=labx["thread"], title="t", code="print(1)", runner="other-box", inputs=[mid]))
     ok = ex.propose("claude", ExperimentIn(thread=labx["thread"], title="t", code="print(1)", inputs=[mid]))
     assert ok["runner"] == "lab-box" and ok["lab_files"]
@@ -69,7 +68,7 @@ def test_lab_files_go_only_to_the_machine_the_head_chose(still):
 def test_a_removed_file_stays_removed(still):
     c, app, kobby, labx = still
     v = app.state.files.from_text("kobby", "notes.md", "secret notes")
-    c.post("/messages", headers=H(kobby), json={"reply_to": labx["thread"], "text": "notes", "media": [v["id"]]})
+    with app.state.store.tx() as cx: app.state.labs.attach(cx, labx["id"], "kobby", [v["id"]])
     lab_row = {"id": labx["id"], "thread": labx["thread"], "head": "kobby"}
     assert "isn't ready" in app.state.hosted.call("claude", lab_row, "view_file", {"id": v["id"]})[0]
     app.state.files.revoke("kobby", v["id"])
@@ -128,9 +127,9 @@ def test_the_labs_limit_holds_every_turn(lab):
 def test_a_task_shows_the_exact_older_file_it_made(still):
     c, app, kobby, labx = still
     v1 = app.state.files.from_text("kobby", "results.csv", "a\n1\n")
-    c.post("/messages", headers=H(kobby), json={"reply_to": labx["thread"], "text": "v1", "media": [v1["id"]]})
+    with app.state.store.tx() as cx: app.state.labs.attach(cx, labx["id"], "kobby", [v1["id"]])
     v2 = app.state.files.from_text("kobby", "results.csv", "a\n2\n")
-    c.post("/messages", headers=H(kobby), json={"reply_to": labx["thread"], "text": "v2", "media": [v2["id"]]})
+    with app.state.store.tx() as cx: app.state.labs.attach(cx, labx["id"], "kobby", [v2["id"]])
     latest = c.get(f"/labs/{labx['id']}/files", headers=H(kobby)).json()["files"]
     assert [f["id"] for f in latest] == [v2["id"]]
     exact = c.get(f"/labs/{labx['id']}/files?ids={v1['id']}", headers=H(kobby)).json()["files"]

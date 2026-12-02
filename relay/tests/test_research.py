@@ -82,8 +82,7 @@ def test_a_gpt_fact_checker_opens_the_source_and_looks_at_the_plot(lab, monkeypa
     labx = setup(c, kobby)
     buf = io.BytesIO(); Image.new("RGB", (64, 48), (200, 40, 40)).save(buf, "PNG")
     art = c.post("/artifacts", params={"name": "loss.png", "mime": "image/png"}, content=buf.getvalue(), headers=H(kobby)).json()["id"]
-    mid = c.post("/media", headers=H(kobby), json={"artifact": art}).json()["id"]
-    c.post("/messages", headers=H(kobby), json={"reply_to": labx["thread"], "text": "The loss curve.", "media": [mid]})
+    mid = c.post(f"/labs/{labx['id']}/files", headers=H(kobby), json={"artifact": art}).json()["id"]
     app.state.files.run_once()
     monkeypatch.setattr(L, "get", lambda url, **kw: (url, "text/html", b"<p>Table 4: the gain is 0.3, within the seed spread.</p>"))
     assert c.post("/hosted/keys", headers=H(kobby), json={"provider": "openai", "key": "sk-openai-test-123"}).json()["saved"]
@@ -114,14 +113,15 @@ def test_a_gpt_fact_checker_opens_the_source_and_looks_at_the_plot(lab, monkeypa
 def test_lab_memory_finds_other_word_forms_and_marks_older_versions(lab):
     c, app, kobby = lab
     labx = setup(c, kobby)
-    c.post("/messages", headers=H(kobby), json={"reply_to": labx["thread"], "text": "We tested ordering of short documents and it helped."})
+    c.post(f"/labs/{labx['id']}/files", headers=H(kobby), json={"name": "notes.txt", "text": "We tested ordering of short documents and it helped."})
+    app.state.files.run_once()
     labd = app.state.labs.get("kobby", labx["id"])
     found = app.state.memory.search(labd, "orders shorter document")
     assert found["results"] and "ordering of short documents" in found["results"][0]["quote"]     # stems: orders ~ ordering
     v1 = app.state.files.from_text("kobby", "plan.md", "Plan: run three seeds of the order test.")
-    c.post("/messages", headers=H(kobby), json={"reply_to": labx["thread"], "text": "v1", "media": [v1["id"]]})
+    with app.state.store.tx() as cx: app.state.labs.attach(cx, labx["id"], "kobby", [v1["id"]])
     v2 = app.state.files.from_text("kobby", "plan.md", "Plan: run five seeds of the order test.")
-    c.post("/messages", headers=H(kobby), json={"reply_to": labx["thread"], "text": "v2", "media": [v2["id"]]})
+    with app.state.store.tx() as cx: app.state.labs.attach(cx, labx["id"], "kobby", [v2["id"]])
     app.state.files.run_once(); app.state.files.run_once()
     assert app.state.files.get(v2["id"])["prev"] == v1["id"]
     found = app.state.memory.search(labd, "seeds order test plan")

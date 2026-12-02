@@ -171,8 +171,7 @@ def test_run_again_uses_the_exact_files_and_says_if_the_output_changed(lab):
     c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"runtime": "cloud"})
     def share(text):
         art = c.post("/artifacts", params={"name": "scores.csv", "mime": "text/csv"}, content=text.encode(), headers=H(kobby)).json()["id"]
-        mid = c.post("/media", headers=H(kobby), json={"artifact": art}).json()["id"]
-        c.post("/messages", headers=H(kobby), json={"reply_to": labx["thread"], "text": "scores", "media": [mid]})
+        mid = c.post(f"/labs/{labx['id']}/files", headers=H(kobby), json={"artifact": art}).json()["id"]
         app.state.files.run_once()
     share("s\n40\n42\n")
     c.post("/agents", headers=H(kobby), json={"handle": "cc"})                       # a connected agent: nothing runs it but this test
