@@ -378,3 +378,21 @@ def test_a_dead_first_address_falls_through_to_the_next_public_one(monkeypatch):
     L._connect_public(c)
     assert tried == ["2606:4700::1", "8.8.8.8"] and c.sock is not None
     c.sock.close()
+
+
+def test_a_slow_first_address_that_answers_is_not_cut_off(monkeypatch):
+    """15 s, three answers, the first connects after 7 s: it's given 7.5 s, not 5."""
+    import socket
+    from relay import literature as L
+    infos = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 443)) for ip in ("8.8.8.8", "8.8.4.4", "1.1.1.1")]
+    monkeypatch.setattr(L.socket, "getaddrinfo", lambda *a, **k: infos)
+    given = []
+    monkeypatch.setattr(socket.socket, "settimeout", lambda self, t: given.append(t))
+    monkeypatch.setattr(socket.socket, "connect", lambda self, addr: None)
+    monkeypatch.setattr(socket.socket, "getpeername", lambda self: ("8.8.8.8", 443))
+    class Conn:
+        host, port, timeout, sock = "slow.example.com", 443, 15, None
+    c = Conn()
+    L._connect_public(c)
+    assert given[0] >= 7.4
+    socket.socket.close(c.sock)

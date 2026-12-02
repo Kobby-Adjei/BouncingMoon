@@ -96,8 +96,9 @@ def _connect_public(conn) -> None:
         tried = True
         try:
             sock = socket.socket(fam, kind, proto)
-            if left is not None:                          # a share of what's left, so one dead address can't spend it all
-                sock.settimeout(left / (len(ok) - k))
+            if left is not None:                          # the last address gets what's left; the others an even share,
+                n = len(ok) - k                           # but never under half of it (up to 10 s), so a slow address that
+                sock.settimeout(left if n == 1 else max(left / n, min(10.0, left / 2)))   # does answer isn't cut off
             elif t is None or isinstance(t, (int, float)):
                 sock.settimeout(t)                        # None blocks, 0 doesn't wait, as asked
             try:
