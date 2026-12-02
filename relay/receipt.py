@@ -111,9 +111,25 @@ def _run(c, ref: str) -> Optional[dict]:
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='experiments'").fetchone() else None
     if not x:
         return None
-    return {"id": ref, "by": x["proposed_by"], "task": x["task"] if "task" in x.keys() else None, "witness": "runner",
-            "runner": x["runner"], "approved_by": x["approved_by"], "exit_code": x["exit_code"],
-            "code_sha256": sha(x["code"]), "log_sha256": sha(x["log"] or ""), "created": x["created"]}
+    out = {"id": ref, "by": x["proposed_by"], "task": x["task"] if "task" in x.keys() else None, "witness": "runner",
+           "runner": x["runner"], "approved_by": x["approved_by"], "exit_code": x["exit_code"],
+           "code_sha256": sha(x["code"]), "log_sha256": sha(x["log"] or ""), "created": x["created"]}
+    if "replaces" in x.keys() and x["replaces"]:
+        out["replaces"] = x["replaces"]           # an edited code cell: the run it is a new version of (that one still counts)
+    return out
+
+
+def _hidden(c, r, tasks: list, checks: list, runs: list) -> list:
+    """The cells of this idea someone hid from the notebook view, and who: hiding changes nothing in the record, so the
+    receipt still carries all of it and says what the notebook doesn't show."""
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lab_hidden'").fetchone():
+        return []
+    keys = {r["id"]: "idea", f"v_{r['id']}": "verdict", f"n_{r['id']}": "novelty"}
+    keys.update({f"t{t}": "task" for t in tasks})
+    keys.update({f"t{k['task']}": "check" for k in checks})
+    keys.update({(f"r{ref.split(':', 1)[1]}" if ref.startswith("code_run:") else ref): "run" for ref in runs})
+    return [{"cell": h["cell"], "kind": keys[h["cell"]], "by": h["by"], "at": h["at"]}
+            for h in c.execute("SELECT * FROM lab_hidden WHERE lab=? ORDER BY at", (r["lab"],)) if h["cell"] in keys]
 
 
 def build(c, hid: str, origin: str = "") -> dict:
@@ -151,7 +167,8 @@ def build(c, hid: str, origin: str = "") -> dict:
     eligible = d.get("all_rows") or d.get("rows") or []
     from .hypotheses import novelty
     nov = novelty(c, r) if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prior_work'").fetchone() else None
-    return {
+    hidden = _hidden(c, r, ids, checks, runs)
+    return {**({"hidden": hidden} if hidden else {}),     # cells of it hidden from the notebook view: everything is still here
         "kind": KIND, "v": VERSION, "issued": time.time(), "hub": origin,
         "gates_version": (r["gates_version"] if "gates_version" in r.keys() and r["gates_version"] else GATES_VERSION),
         "hypothesis": {"id": r["id"], "lab": r["lab"], "text": r["text"], "by": r["by"], "created": r["created"], "bar": bool(r["bar"])},

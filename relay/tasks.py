@@ -83,6 +83,10 @@ class BackIn(BaseModel):
     note: str = Field(default="", max_length=1000)
 
 
+class EditIn(BaseModel):
+    what: str = Field(min_length=1, max_length=1000)
+
+
 def first_line(text: str, n: int = 240) -> str:
     line = next((l.strip() for l in (text or "").splitlines() if l.strip()), "")
     return line if len(line) <= n else line[: n - 1].rstrip() + "…"
@@ -420,6 +424,28 @@ class Tasks:
             self.hub.lab_changed(c, lab["thread"])
             return self.out(c, self.row(c, n))
 
+    def edit(self, me: str, n: int, what: str) -> dict:
+        """Change what a task asks while it's still waiting (nobody has started it): its giver or the lab's head. Its owner
+        gets it as a new turn, so a helper that already looked sees the new words."""
+        with self.hub.store.tx() as c:
+            r = self.row(c, n)
+            lab = self.hub.labs.find(c, me, r["lab"])
+            if me not in (lab["head"], r["giver"]):
+                raise TaskError("Only the lab's head or whoever gave the task can change it.")
+            if r["status"] != "waiting":
+                raise TaskError(f"Task {n} is {r['status']}: once work starts, what it asked is part of the record. Give a new task instead.")
+            if r["kind"] == "signoff" or ("purpose" in r.keys() and r["purpose"]) or ("run" in r.keys() and r["run"]):
+                raise TaskError("This task was made by BouncingMoon for one exact answer, so its words can't be changed. Take it back instead.")
+            what = " ".join((what or "").split())
+            if not what:
+                raise TaskError("what: say what to do, in a sentence or two.")
+            if what == r["what"]:
+                return self.out(c, r)
+            c.execute("UPDATE lab_tasks SET what=?, touched=?, turn=?, seen=NULL WHERE id=?", (what, self.hub.now(), self._turn(c), n))
+            self.hub.labs.event(c, lab, "task", f"Task {n} for {r['owner']} changed before it started. It asked: {r['what']} Now: {what}", by=me, ref=n)
+            self.hub.lab_changed(c, lab["thread"])
+            return self.out(c, self.row(c, n))
+
     def drop(self, me: str, n: int) -> dict:
         with self.hub.store.tx() as c:
             r = self.row(c, n)
@@ -680,6 +706,10 @@ def mount(app, hub, tasks: Tasks) -> None:
     @app.post("/tasks/{n}/back")
     def back(n: int, body: BackIn, me: dict = Depends(auth)):
         return guard(tasks.back, who(me)["handle"], n, body.note)
+
+    @app.put("/tasks/{n}")
+    def edit(n: int, body: EditIn, me: dict = Depends(auth)):
+        return guard(tasks.edit, who(me)["handle"], n, body.what)
 
     @app.post("/tasks/{n}/drop")
     def drop(n: int, me: dict = Depends(auth)):

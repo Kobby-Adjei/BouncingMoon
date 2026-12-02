@@ -148,6 +148,14 @@ class MoveIn(BaseModel):
     to: int
 
 
+class ArchiveIn(BaseModel):
+    on: bool = True
+
+
+class CopyIn(BaseModel):
+    name: Optional[str] = Field(default=None, max_length=80)
+
+
 class Labs:
     def __init__(self, hub):
         """hub: store, now, SYSTEM, can_see, person_of, lab_changed, experiments, files, files_ok."""
@@ -160,6 +168,8 @@ class Labs:
             for col in ("stance", "would_change", "runtime"):   # where it leans, what would change its mind, where code runs
                 if col not in cols:
                     c.execute(f"ALTER TABLE labs ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+            if "archived" not in cols:                # put away by its head: out of the list, everything in it kept
+                c.execute("ALTER TABLE labs ADD COLUMN archived REAL")
             self._from_before(c)
 
     def _from_before(self, c) -> None:
@@ -230,7 +240,8 @@ class Labs:
                 if "budget" in r.keys() else 0,
                 "method": r["method_name"], "steps": steps, "step": r["step"],
                 "current": steps[r["step"]] if 0 <= r["step"] < len(steps) else None,
-                "rules": json.loads(r["rules"]), "members": members, "created": r["created"], "updated": r["updated"]}
+                "rules": json.loads(r["rules"]), "members": members, "created": r["created"], "updated": r["updated"],
+                "archived": r["archived"] if "archived" in r.keys() else None}
         x["problems"] = self.problems(c, r, x)
         return x
 
@@ -421,11 +432,84 @@ class Labs:
         out.sort(key=lambda e: e["at"])
         return {"lab": r["id"], "events": out[-limit:]}
 
-    def mine(self, me: str) -> list:
+    def mine(self, me: str, archived: bool = False) -> list:
+        """The labs `me` is in, newest change first; archived ones only when asked for."""
         with self.hub.store.ro() as c:
-            rows = c.execute("SELECT l.* FROM labs l WHERE l.id IN (SELECT lab FROM lab_members WHERE handle=?)"
-                             " OR l.head=? ORDER BY l.updated DESC", (me, me)).fetchall()
+            rows = c.execute("SELECT l.* FROM labs l WHERE (l.id IN (SELECT lab FROM lab_members WHERE handle=?)"
+                             " OR l.head=?)" + ("" if archived else " AND l.archived IS NULL") + " ORDER BY l.updated DESC", (me, me)).fetchall()
             return [self.out(c, r) for r in rows if self.visible(c, me, r)]
+
+    # ------------------------------------------------------------ putting a lab away, copying one, deleting an empty one
+    EVIDENCE = (("lab_tasks", "lab=?"), ("hypotheses", "lab=?"), ("code_runs", "lab=?"), ("papers", "lab=?"), ("campaigns", "lab=?"),
+                ("lab_files", "lab=?"), ("metrics", "lab=?"), ("experiments", "thread=?#"), ("messages", "thread=?#"))
+
+    def evidence(self, c, r) -> list:
+        """What in a lab is record (work given, ideas, runs, papers, files, nights, old messages): a lab with any of it is
+        archived, never deleted, so no proof file can ever point at nothing."""
+        have = {x["name"] for x in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        out = []
+        for table, where in self.EVIDENCE:
+            if table in have and c.execute(f"SELECT 1 FROM {table} WHERE {where.rstrip('#')} LIMIT 1",
+                                           (r["thread"] if where.endswith("#") else r["id"],)).fetchone():
+                out.append(table)
+        return out
+
+    def archive(self, me: dict, lab_id: str, on: bool) -> dict:
+        with self.hub.store.tx() as c:
+            r = self.find(c, me["handle"], lab_id)
+            if r["head"] != me["handle"]:
+                raise LabError(f"Only the notebook's head ({r['head']}) can archive it.")
+            if on and r["archived"] is None:
+                c.execute("UPDATE labs SET archived=? WHERE id=?", (self.hub.now(), r["id"]))
+                self.event(c, r, "lab", f"{me['handle']} archived the notebook. Everything in it is kept.", by=me["handle"])
+            elif not on and r["archived"] is not None:
+                c.execute("UPDATE labs SET archived=NULL WHERE id=?", (r["id"],))
+                self.event(c, r, "lab", f"{me['handle']} took the notebook out of the archive.", by=me["handle"])
+            self.hub.lab_changed(c, r["thread"])
+            return self.out(c, self.row(c, r["id"]))
+
+    def delete(self, me: dict, lab_id: str) -> dict:
+        """Delete a notebook that holds no evidence yet (only its question, members, text cells and settings)."""
+        with self.hub.store.tx() as c:
+            r = self.find(c, me["handle"], lab_id)
+            if r["head"] != me["handle"]:
+                raise LabError(f"Only the notebook's head ({r['head']}) can delete it.")
+            if self.evidence(c, r):
+                raise LabError("This notebook holds evidence (work, ideas, runs, papers or files), and proof files may point at it. "
+                               "Archive it instead: it leaves your list and everything in it is kept.")
+            have = {x["name"] for x in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            for table in ("lab_members", "lab_events", "lab_notes", "lab_hidden", "lab_step_notes"):
+                if table in have:
+                    c.execute(f"DELETE FROM {table} WHERE lab=?", (r["id"],))
+            c.execute("DELETE FROM labs WHERE id=?", (r["id"],))
+            home = c.execute("SELECT value FROM meta WHERE key='home_lab'").fetchone()
+            if home and home["value"] == r["id"]:
+                c.execute("DELETE FROM meta WHERE key='home_lab'")
+            return {"deleted": r["id"]}
+
+    def duplicate(self, me: dict, lab_id: str, name: Optional[str] = None) -> dict:
+        """A new notebook with the same question, plan, members and text cells: none of the evidence comes along."""
+        if me["role"] != "human":
+            raise LabError("A person starts a notebook.")
+        with self.hub.store.tx() as c:
+            r = self.find(c, me["handle"], lab_id)
+            if me["handle"] != r["head"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (r["id"], me["handle"])).fetchone():
+                raise LabError("You're not a member of this notebook.")
+            new, now = "lab_" + uuid.uuid4().hex[:10], self.hub.now()
+            title = (" ".join((name or "").split()) or f"Copy of {r['name']}")[:80]
+            c.execute("INSERT INTO labs(id,name,question,thread,head,method_name,steps,rules,step,created,updated,stance,would_change)"
+                      " VALUES (?,?,?,?,?,?,?,?,0,?,?,?,?)", (new, title, r["question"], self._number(c), me["handle"], r["method_name"],
+                                                             r["steps"], r["rules"], now, now, r["stance"], r["would_change"]))
+            c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?)", (new, me["handle"], "head", now))
+            for m in c.execute("SELECT handle, role FROM lab_members WHERE lab=? AND handle!=? ORDER BY joined, rowid", (r["id"], me["handle"])).fetchall():
+                c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?)", (new, m["handle"], "member" if m["role"] == "head" else m["role"], now))
+            if c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_notes'").fetchone():
+                for n in c.execute("SELECT * FROM lab_notes WHERE lab=? ORDER BY created, rowid", (r["id"],)).fetchall():
+                    c.execute("INSERT INTO lab_notes(id,lab,by,text,step,created,updated) VALUES (?,?,?,?,0,?,?)",
+                              ("tx_" + uuid.uuid4().hex[:10], new, n["by"], n["text"], now, now))
+            self.event(c, new, "lab", f"{me['handle']} made this notebook as a copy of {r['name']} ({r['id']}): its question, plan, "
+                       "members and text cells. None of its evidence was copied.", by=me["handle"])
+            return self.out(c, self.row(c, new))
 
     # ------------------------------------------------------------ methods
     def method_of(self, c, me: str, mid: Optional[str]) -> tuple:
@@ -870,8 +954,8 @@ def mount(app, hub, labs: Labs) -> None:
         return me
 
     @app.get("/labs")
-    def list_labs(me: dict = Depends(auth)):
-        return labs.mine(who(me)["handle"])
+    def list_labs(archived: int = 0, me: dict = Depends(auth)):
+        return labs.mine(who(me)["handle"], bool(archived))
 
     @app.post("/labs")
     def new_lab(body: LabIn, me: dict = Depends(auth)):
@@ -888,6 +972,18 @@ def mount(app, hub, labs: Labs) -> None:
     @app.put("/labs/{lab_id}")
     def edit(lab_id: str, body: LabEdit, me: dict = Depends(auth)):
         return guard(labs.edit, who(me), lab_id, body)
+
+    @app.delete("/labs/{lab_id}")
+    def delete(lab_id: str, me: dict = Depends(auth)):
+        return guard(labs.delete, who(me), lab_id)
+
+    @app.post("/labs/{lab_id}/archive")
+    def archive(lab_id: str, body: ArchiveIn, me: dict = Depends(auth)):
+        return guard(labs.archive, who(me), lab_id, body.on)
+
+    @app.post("/labs/{lab_id}/duplicate")
+    def duplicate(lab_id: str, body: CopyIn, me: dict = Depends(auth)):
+        return guard(labs.duplicate, who(me), lab_id, body.name)
 
     @app.post("/labs/{lab_id}/members")
     def add(lab_id: str, body: MemberIn, me: dict = Depends(auth)):

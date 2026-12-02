@@ -1630,6 +1630,12 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     sandbox_mod.mount(app, SimpleNamespace(auth=auth, tasks=tasks), cloud)
     hosted_mod.mount(app, SimpleNamespace(auth=auth), hosted)
     from . import notebook as notebook_mod; notebook_mod.mount(app, auth)    # a lab as cells in order, one read (notebook.py)
+    from . import cells as cells_mod                  # text cells, and hiding a cell without touching the record (cells.py)
+    cells = cells_mod.Cells(SimpleNamespace(store=store, now=_now, labs=labs, person_of=person_of, lab_changed=lab_changed,
+                                            notebook=lambda: notebook_mod.parts(app)))
+    app.state.cells = cells
+    labs.hub.cells = cells
+    cells_mod.mount(app, auth, cells)
 
     @app.get("/labs/{lab_id}/search")
     def search_lab(lab_id: str, q: str = Query(..., min_length=1, max_length=300), me: dict = Depends(auth)):

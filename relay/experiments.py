@@ -137,6 +137,7 @@ class ExperimentIn(BaseModel):
     task: Optional[int] = None                 # the lab task it was proposed for: its result goes back there
     hypothesis: Optional[str] = Field(default=None, max_length=40)   # an idea of the lab's with a locked test: its METRIC lines count
     network: bool = False                      # it needs the internet (to download a public dataset): the approver sees why
+    replaces: Optional[str] = Field(default=None, max_length=40)     # a code cell edited: the run it is a new version of
 
 
 class MachineIn(BaseModel):
@@ -194,6 +195,8 @@ class Experiments:
                 c.execute("ALTER TABLE experiments ADD COLUMN sealed_only INTEGER NOT NULL DEFAULT 0")
             if "staged" not in cols:                  # the files it was given, by content: what a run again must match
                 c.execute("ALTER TABLE experiments ADD COLUMN staged TEXT")
+            if "replaces" not in cols:                # an edited code cell: the run (ex_… or code_run:N) this is a new version of
+                c.execute("ALTER TABLE experiments ADD COLUMN replaces TEXT")
         self._last_news: dict = {}
 
     # ------------------------------------------------------------ reading
@@ -223,6 +226,7 @@ class Experiments:
              "seconds": round((r["finished"] or self.hub.now()) - r["started"], 1) if r["started"] else None,
              "created": r["created"], "task": r["task"] if "task" in r.keys() else None,
              "network": bool(r["network"]) if "network" in r.keys() else False,
+             "replaces": r["replaces"] if "replaces" in r.keys() else None,
              "lab_files": self.in_lab(r["thread"], r["runner"])}
         if full:
             d["code"] = r["code"]
@@ -387,6 +391,9 @@ class Experiments:
                 c.execute("UPDATE experiments SET network=1 WHERE id=?", (eid,))
             if again_of:
                 c.execute("UPDATE experiments SET again_of=? WHERE id=?", (again_of, eid))
+            old_title = None
+            if body.replaces:                         # a new version of a cell's code: the old run stays, and still counts
+                old_title = self._replaces(c, me, lab, body.replaces, eid)
             if body.task is not None:                 # only a task of the proposer's, in this lab
                 t = c.execute("SELECT 1 FROM lab_tasks t JOIN labs l ON l.id=t.lab WHERE t.id=? AND t.owner=? AND l.thread=?",
                               (body.task, me, thread)).fetchone() if c.execute(
@@ -404,7 +411,8 @@ class Experiments:
                         raise
                     raise ExperimentError(str(e)) from None
             where = f" on {runner}" if runner else ""
-            text = (f"Experiment: {title}. {PRESETS[body.preset]['label']}{where}, up to {body.minutes} min."
+            text = ((f"New version of “{old_title}” ({body.replaces}): the earlier run stays in the record. " if body.replaces else "")
+                    + f"Experiment: {title}. {PRESETS[body.preset]['label']}{where}, up to {body.minutes} min."
                     + (" Needs the internet." if body.network else "")
                     + (f" {body.why}" if body.why else "") + " Waiting for approval.")
             hub.labs.event(c, lab, "run", text + (f" (for {approver} to approve)" if approver and approver != me else ""), by=me, ref=eid)
@@ -419,6 +427,29 @@ class Experiments:
             with hub.store.ro() as c:
                 out = self.out(self.row(c, eid))
         return out
+
+    def _replaces(self, c, me: str, lab, ref: str, eid: str) -> str:
+        """Check the run a new version replaces (a run in this lab, by the proposer or anyone if they head the lab) and
+        record the link. One still waiting for its OK never runs: the new version takes its place."""
+        if ref.startswith("code_run:") and ref.split(":", 1)[1].isdigit():
+            x = c.execute("SELECT * FROM code_runs WHERE id=? AND lab=?", (int(ref.split(":", 1)[1]), lab["id"])).fetchone() if c.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='code_runs'").fetchone() else None
+            by, title, status = (x["by"], "code cell", "done") if x else (None, None, None)
+        else:
+            x = c.execute("SELECT * FROM experiments WHERE id=? AND thread=?", (ref, lab["thread"])).fetchone()
+            by, title, status = (x["proposed_by"], x["title"], x["status"]) if x else (None, None, None)
+        if not x:
+            raise ExperimentError(f"replaces: {ref} isn't a run in this lab.")
+        if me != lab["head"] and me != by and self.hub.person_of(c, by) != me:
+            raise ExperimentError(f"Only whoever wrote {ref} or the lab's head can make a new version of it.")
+        if status in ("approved", "running"):
+            raise ExperimentError(f"{ref} is {status}: stop it or wait for it to finish first.")
+        c.execute("UPDATE experiments SET replaces=? WHERE id=?", (ref, eid))
+        if status == "proposed":
+            now = self.hub.now()
+            c.execute("UPDATE experiments SET status='stopped', error=?, finished=?, updated=? WHERE id=?",
+                      (f"Replaced by a new version ({eid}) before it ran.", now, now, ref))
+        return title
 
     # ------------------------------------------------------------ deciding
     def approve(self, me: dict, eid: str, runner: Optional[str]) -> dict:

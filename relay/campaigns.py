@@ -168,7 +168,7 @@ class Campaigns:
                 "spent": saved["spent"] if saved else round(self.spent(c, k), 4),
                 "cloud_used": saved["cloud_used"] if saved else round(self.cloud_used(c, k), 1),
                 "gpu_used": saved["gpu_used"] if saved else self.gpu_used(c, k["id"]),
-                "proposing": bool(k["proposing"]), "tested": saved["tested"] if saved else sum(1 for h in hyps if h["status"] != "untested"),
+                "proposing": bool(k["proposing"]), "tested": saved["tested"] if saved else sum(1 for h in hyps if h["status"] not in ("untested", "withdrawn")),
                 "counts": counts, "hypotheses": hyps,
                 "report": json.loads(k["report"]) if k["report"] else None}
 
@@ -368,8 +368,8 @@ class Campaigns:
             return self.finish(c, k, "No one in the lab could work on it any more.")
         proposer = next((h for h, role in workers if role == "lead"), workers[0][0])
         board = c.execute("SELECT id, text, status, reason FROM hypotheses WHERE lab=? ORDER BY created", (k["lab"],)).fetchall()
-        dead = [f"- {b['id']} [{b['status']}] {b['text']}" + (f" ({b['reason']})" if b["reason"] else "") for b in board if b["status"] in ("falsified", "inconclusive")]
-        alive = [f"- {b['id']} [{b['status']}] {b['text']}" for b in board if b["status"] not in ("falsified", "inconclusive")]
+        dead = [f"- {b['id']} [{b['status']}] {b['text']}" + (f" ({b['reason']})" if b["reason"] else "") for b in board if b["status"] in ("falsified", "inconclusive", "withdrawn")]
+        alive = [f"- {b['id']} [{b['status']}] {b['text']}" for b in board if b["status"] not in ("falsified", "inconclusive", "withdrawn")]
         lab = self.hub.labs.row(c, k["lab"])
         brief = (f"Overnight run, round {n} of {k['rounds']}. Propose up to {k['per_round']} new hypotheses for the lab's question "
                  f"({lab['question'] or lab['name']}) with propose_hypothesis, each with its test (metric, arm, baseline, higher): each one testable tonight with code on the lab's data or with "
