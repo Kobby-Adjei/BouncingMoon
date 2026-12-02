@@ -1116,6 +1116,7 @@ function runCell(c, n) {
     ...codeBox(c.code, c.by, c.id), ...output(c.stdout, c.id), ...(failed || !c.stdout.trim() ? output(c.stderr, c.id + "e", "errtext") : []),
     rr && rr.status !== "running" ? h("div", { class: "checks" }, h("span", null, m(rr.same ? "pass" : "fail"), rr.same ? " ran again: the same output" : rr.status === "failed" ? " ran again: it failed" : " ran again: the output differs")) : null);
 }
+const listWords = (xs) => xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
 // ---- code that waits for an OK, then runs on the notebook's machine
 function experimentCell(c, n) {
   const lab = NB.lab, waiting = c.status === "proposed", going = c.status === "approved" || c.status === "running";
@@ -1128,10 +1129,14 @@ function experimentCell(c, n) {
     c.title === "Code cell" && !c.why ? null : h("span", { class: "c", text: `# ${c.title}${c.why ? ": " + short(c.why, 200) : ""}\n` })];
   const facts = waiting ? h("div", { class: "checks" },
     h("span", { text: mine ? "Waits for your OK" : `Waits for ${c.runner && AGENTS[c.runner] ? AGENTS[c.runner].person : lab.head}'s OK` }),
-    h("span", { text: `up to ${c.minutes} min` }), h("span", { class: c.network ? "warn" : "", text: c.network ? "needs the internet" : "no internet" }), c.gpu ? h("span", { text: "needs a GPU" }) : null,
+    h("span", { text: `up to ${c.minutes} min` }), h("span", { class: c.network ? "warn" : "", text: c.network ? "needs the internet" : c.models ? "reaches only the hub" : "no internet" }), c.gpu ? h("span", { text: "needs a GPU" }) : null,
     mine ? h("button", { class: "link", type: "button", "data-k": "decline-" + c.id, onclick: press(() => api("POST", `/experiments/${enc(c.id)}/decline`)) }, "Decline") : null) : null;
+  // a run that calls AI models: before the OK, whose keys and how much; after, what its calls cost
+  const keys = c.models && c.models.length ? h("div", { class: "checks" }, h("span", { class: waiting ? "warn" : "",
+    text: `${waiting ? "This run calls" : "Calls"} ${listWords(c.models)} with ${waiting ? (mine ? "your" : `${lab.head}'s`) : `${c.approved_by || lab.head}'s`} key${c.models.length > 1 ? "s" : ""}, up to $${Number(c.model_cap || 0).toFixed(2)}` }),
+    c.model_calls ? h("span", { text: c.model_calls.words }) : null) : null;
   return cell(c.id, { run, n, mark },
-    ...codeBox(c.code, c.by, c.id, head), facts,
+    ...codeBox(c.code, c.by, c.id, head), keys, facts,
     going && !c.log.trim() ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: c.status === "approved" ? "Waiting for the machine…" : "Running…" })) : null,
     ...output(c.log, c.id), c.error && !going ? h("pre", { class: "out wrap errtext", text: c.error }) : null);
 }
@@ -1760,7 +1765,7 @@ function draftCell(d, label, run, ...kids) {
 const plain = (props) => { const t = h("textarea", { class: "plain", rows: "2", spellcheck: "false", ...props }); grow(t); return t; };
 const DRAFT = {
   code(d, preset) {
-    d.data = { code: preset.code || "", title: preset.title || "", mins: preset.mins || "10", idea: preset.idea || "", replaces: preset.replaces || null, of: preset.of || null };
+    d.data = { code: preset.code || "", title: preset.title || "", mins: preset.mins || "10", idea: preset.idea || "", replaces: preset.replaces || null, of: preset.of || null, models: preset.models || "", cap: preset.cap || "2" };
     const [editor, code] = codeArea(d.data.code, (v) => { d.data.code = v; keepDrafts(); }, { "aria-label": "Code", placeholder: "print(\"METRIC name=acc value=0.91 seed=0 arm=new\")" });
     const title = input({ class: "field", placeholder: "What it does", maxlength: "120", "aria-label": "What it does", value: d.data.title });
     const mins = select([2, 5, 10, 30, 60].map((x) => [String(x), `up to ${x} min`]), String(d.data.mins), { "aria-label": "Time limit" });
@@ -1770,15 +1775,29 @@ const DRAFT = {
     title.addEventListener("input", () => { d.data.title = title.value; keepDrafts(); });
     mins.addEventListener("change", () => { d.data.mins = mins.value; keepDrafts(); });
     if (tests) tests.addEventListener("change", () => { d.data.idea = tests.value; keepDrafts(); });
+    // in a cloud notebook, the code may call AI models through the hub (import bm), with the head's keys, up to a cap
+    const inCloud = !!(NB && NB.lab.runtime && NB.lab.runtime.cloud);
+    const MODELS = { gemini: "Gemini", openai: "GPT", claude: "Claude", grok: "Grok" };
+    const models = inCloud ? select([["", "calls no models"], ["gemini", "calls Gemini"], ["openai", "calls GPT"], ["gemini,openai", "calls Gemini and GPT"],
+      ["gemini,openai,claude", "calls Gemini, GPT and Claude"], ["claude", "calls Claude"], ["grok", "calls Grok"]], d.data.models, { "aria-label": "AI models the code calls" }) : null;
+    const cap = inCloud ? select(["1", "2", "5", "10", "20"].map((x) => [x, `up to $${x}`]), d.data.cap, { "aria-label": "Most its model calls may spend" }) : null;
+    const consent = h("p", { class: "hint warn" });
+    const sayConsent = () => {
+      const ms = models && models.value ? models.value.split(",") : [];
+      consent.textContent = ms.length ? `This run calls ${listWords(ms.map((x) => MODELS[x]))} with ${isHead() ? "your" : `${NB.lab.head}'s`} key${ms.length > 1 ? "s" : ""}, up to $${Number(cap.value).toFixed(2)}. In the code: import bm, then bm.model("gemini", "gemini-2.5-flash", messages).` : "";
+      if (cap) cap.hidden = !ms.length;
+    };
+    if (models) { models.addEventListener("change", () => { d.data.models = models.value; keepDrafts(); sayConsent(); }); cap.addEventListener("change", () => { d.data.cap = cap.value; keepDrafts(); sayConsent(); }); sayConsent(); }
     const replacing = d.data.replaces ? h("p", { class: "hint" }, `A new version of ${d.data.of || d.data.replaces}. Running it makes a new run; the earlier one stays in the record and still counts.`) : null;
     return draftCell(d, d.data.replaces ? "Run the new version" : "Run this code", async () => {
       if (!code.value.trim()) throw new Error("Write some code first.");
       const lab = NB.lab, head = isHead();
       if (!lab.runtime) { runtimeSheet(); throw new Error("Connect a machine first: code runs there, not here."); }
-      const x = await api("POST", "/experiments", { thread: lab.thread, title: title.value.trim() || "Code cell", code: code.value, minutes: Number(mins.value), ...(tests && tests.value ? { hypothesis: tests.value } : {}), ...(d.data.replaces ? { replaces: d.data.replaces } : {}) });
+      const x = await api("POST", "/experiments", { thread: lab.thread, title: title.value.trim() || "Code cell", code: code.value, minutes: Number(mins.value), ...(tests && tests.value ? { hypothesis: tests.value } : {}), ...(d.data.replaces ? { replaces: d.data.replaces } : {}),
+        ...(models && models.value ? { models: models.value.split(","), model_cap: Number(cap.value) } : {}) });
       if (x.status === "proposed" && head) { try { await api("POST", `/experiments/${enc(x.id)}/approve`, {}); } catch (e) { toast(e.message); } }
       else if (x.status === "proposed") return `It waits for ${lab.head}'s OK`;
-    }, replacing, editor, h("div", { class: "row" }, h("div", { class: "grow" }, title), tests ? h("div", null, tests) : null, h("div", null, mins)),
+    }, replacing, editor, h("div", { class: "row" }, h("div", { class: "grow" }, title), tests ? h("div", null, tests) : null, models ? h("div", null, models) : null, cap ? h("div", null, cap) : null, h("div", null, mins)), consent,
       h("p", { class: "hint", text: "Python, on the notebook's machine with no internet. Lines like METRIC name=… value=… seed=… arm=… are recorded by the hub. They count toward an idea's verdict only when the run tests it: pick the idea here, or use Test it on the idea. The first value for each arm and seed stands." }));
   },
   text(d, preset) {

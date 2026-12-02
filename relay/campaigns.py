@@ -123,8 +123,8 @@ class Campaigns:
     def spent(self, c, k) -> float:
         """AI spend since the night began: everything the lab spent minus what it had spent before, so a task that
         started earlier and keeps working still counts."""
-        total = c.execute("SELECT COALESCE(SUM(cost), 0) FROM lab_tasks WHERE lab=?", (k["lab"],)).fetchone()[0]
-        return max(0.0, total - k["spent0"])
+        from .modelcalls import lab_spent
+        return max(0.0, lab_spent(c, k["lab"]) - k["spent0"])
 
     def budget_left(self, c, lab_id: str) -> Optional[float]:
         """For an agent's every turn: dollars the running night still allows (None when no night runs)."""
@@ -219,7 +219,8 @@ class Campaigns:
             ends = body.ends if body.ends is not None else now + body.hours * 3600
             if not now < ends <= now + HOURS_MAX * 3600:
                 raise CampaignError("Pick an end time within the next day.")
-            spent0 = c.execute("SELECT COALESCE(SUM(cost), 0) FROM lab_tasks WHERE lab=?", (lab["id"],)).fetchone()[0]
+            from .modelcalls import lab_spent
+            spent0 = lab_spent(c, lab["id"])
             c.execute("INSERT INTO campaigns(id,lab,head,status,started,ends,budget,cloud_min,gpu_min,run_min,rounds,per_round,cloud0,spent0)"
                       " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                       (cid, lab["id"], me["handle"], "running", now, ends, body.budget, body.cloud_minutes,
@@ -516,6 +517,8 @@ class Campaigns:
         """Why a proposed run needs the head after all, or None when the night's lease covers it."""
         if bool(x["network"]) if "network" in x.keys() else False:
             return "it needs the internet, and tonight's runs don't get it."
+        if "models" in x.keys() and json.loads(x["models"] or "[]"):
+            return "it calls AI models with the head's keys, which only the head approves."
         if x["minutes"] > k["run_min"]:
             return f"it asks for {x['minutes']} minutes; tonight's runs get up to {k['run_min']}."
         runtime = lab["runtime"] or ""

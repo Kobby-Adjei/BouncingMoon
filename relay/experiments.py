@@ -138,6 +138,8 @@ class ExperimentIn(BaseModel):
     hypothesis: Optional[str] = Field(default=None, max_length=40)   # an idea of the lab's with a locked test: its METRIC lines count
     network: bool = False                      # it needs the internet (to download a public dataset): the approver sees why
     replaces: Optional[str] = Field(default=None, max_length=40)     # a code cell edited: the run it is a new version of
+    models: list[str] = Field(default_factory=list, max_length=4)    # AI providers it calls through the hub (modelcalls.py)
+    model_cap: Optional[float] = Field(default=None, gt=0, le=100)   # dollars its model calls may spend, at most
 
 
 class MachineIn(BaseModel):
@@ -176,6 +178,15 @@ def clock(seconds: float) -> str:
     return f"{s // 3600}h {s % 3600 // 60}m" if s >= 3600 else f"{s // 60}m {s % 60}s" if s >= 60 else f"{s}s"
 
 
+def models_words(models: list, cap, whose: str = "your") -> str:
+    """What the approver reads: "calls Gemini and GPT with your keys, up to $2.00"."""
+    from .modelcalls import CAP_DEFAULT, label
+    names = [label(p) for p in models]
+    said = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    owner = whose if whose in ("your", "their") else f"{whose}'s"
+    return f"calls {said} with {owner} key{'s' if len(names) > 1 else ''}, up to ${float(cap or CAP_DEFAULT):.2f}"
+
+
 class Experiments:
     def __init__(self, hub):
         """hub: store, now, SYSTEM, can_see, person_of, lab_changed, files, and labs (set once it exists)."""
@@ -197,6 +208,10 @@ class Experiments:
                 c.execute("ALTER TABLE experiments ADD COLUMN staged TEXT")
             if "replaces" not in cols:                # an edited code cell: the run (ex_… or code_run:N) this is a new version of
                 c.execute("ALTER TABLE experiments ADD COLUMN replaces TEXT")
+            if "models" not in cols:                  # the AI providers it calls with its approver's keys, through the hub
+                c.execute("ALTER TABLE experiments ADD COLUMN models TEXT")
+            if "model_cap" not in cols:               # and the dollars those calls may spend
+                c.execute("ALTER TABLE experiments ADD COLUMN model_cap REAL")
         self._last_news: dict = {}
 
     # ------------------------------------------------------------ reading
@@ -227,7 +242,13 @@ class Experiments:
              "created": r["created"], "task": r["task"] if "task" in r.keys() else None,
              "network": bool(r["network"]) if "network" in r.keys() else False,
              "replaces": r["replaces"] if "replaces" in r.keys() else None,
+             "models": json.loads(r["models"] or "[]") if "models" in r.keys() else [],
+             "model_cap": r["model_cap"] if "model_cap" in r.keys() else None,
              "lab_files": self.in_lab(r["thread"], r["runner"])}
+        if d["models"]:
+            from .modelcalls import label
+            d["model_words"] = models_words(d["models"], d["model_cap"])
+            d["model_labels"] = [label(p) for p in d["models"]]
         if full:
             d["code"] = r["code"]
             d["log"] = r["log"]
@@ -246,6 +267,11 @@ class Experiments:
             d["sealed"] = self.sealed(c, r)
             d["again"] = compare(c, r)
             d["runs_again"] = [x["id"] for x in c.execute("SELECT id FROM experiments WHERE again_of=? ORDER BY created", (eid,))]
+            if d["models"]:                           # its model calls: the record of each, never the bodies
+                from .modelcalls import summary
+                mc = getattr(self.hub, "modelcalls", None)
+                d["model_calls"] = summary(c, eid)
+                d["model_call_log"] = mc.log_of(c, eid) if mc else []
             return d
 
     def sealed(self, c, r) -> bool:
@@ -278,6 +304,7 @@ class Experiments:
         body = ExperimentIn(thread=r["thread"], title=r["title"], code=r["code"], filename=r["filename"], preset=r["preset"],
                             requirements=json.loads(r["requirements"]), inputs=json.loads(r["inputs"]), minutes=r["minutes"],
                             runner=None if r["runner"] in (None, CLOUD_RUNNER) else r["runner"], network=bool(r["network"]),
+                            models=json.loads(r["models"] or "[]"), model_cap=r["model_cap"],
                             why=f"Again: the same code and inputs as {eid}, to see whether the numbers hold.")
         x = self.propose(me["handle"], body, again_of=eid)
         try:
@@ -353,6 +380,7 @@ class Experiments:
         bad = [x for x in reqs if not PACKAGE_RE.match(x) or x.startswith("-")]
         if bad:
             raise ExperimentError(f"Not a package name: {bad[0][:60]}. List packages like pandas or numpy==2.1.")
+        models = self.models_of(body)
         hub = self.hub
         with hub.store.tx() as c:
             lab = (c.execute("SELECT * FROM labs WHERE id=?", (body.lab,)).fetchone() if body.lab else
@@ -381,6 +409,9 @@ class Experiments:
             approver = hub.person_of(c, runner) if runner else hub.person_of(c, me)
             if not runner and lab_machine == CLOUD_RUNNER:      # a lab in the cloud: its head approves (their Modal account)
                 approver = lab["head"]
+            if models and (runner or lab_machine != CLOUD_RUNNER):
+                raise ExperimentError("Model calls run only in the lab's cloud machine, where the hub keeps the keys out of the "
+                                      "machine. This lab's machine isn't the cloud: its head can switch it, or leave models out.")
             eid = "ex_" + uuid.uuid4().hex[:10]
             now = hub.now()
             c.execute("INSERT INTO experiments(id,thread,proposed_by,title,why,filename,code,preset,requirements,inputs,"
@@ -389,6 +420,10 @@ class Experiments:
                        json.dumps(body.inputs), body.minutes, runner, "proposed", now, now))
             if body.network:
                 c.execute("UPDATE experiments SET network=1 WHERE id=?", (eid,))
+            if models:
+                from .modelcalls import CAP_DEFAULT
+                cap = round(float(body.model_cap or CAP_DEFAULT), 2)
+                c.execute("UPDATE experiments SET models=?, model_cap=? WHERE id=?", (json.dumps(models), cap, eid))
             if again_of:
                 c.execute("UPDATE experiments SET again_of=? WHERE id=?", (again_of, eid))
             old_title = None
@@ -414,6 +449,7 @@ class Experiments:
             text = ((f"New version of “{old_title}” ({body.replaces}): the earlier run stays in the record. " if body.replaces else "")
                     + f"Experiment: {title}. {PRESETS[body.preset]['label']}{where}, up to {body.minutes} min."
                     + (" Needs the internet." if body.network else "")
+                    + (" C" + models_words(models, body.model_cap, lab["head"])[1:] + "." if models else "")
                     + (f" {body.why}" if body.why else "") + " Waiting for approval.")
             hub.labs.event(c, lab, "run", text + (f" (for {approver} to approve)" if approver and approver != me else ""), by=me, ref=eid)
             hub.lab_changed(c, thread)
@@ -451,6 +487,33 @@ class Experiments:
                       (f"Replaced by a new version ({eid}) before it ran.", now, now, ref))
         return title
 
+    def models_of(self, body: ExperimentIn) -> list:
+        """The providers a proposed run asks to call, checked: the four the hub knows, each once."""
+        from .modelcalls import ENDPOINTS
+        out = []
+        for p in body.models:
+            p = str(p).strip().lower()
+            if p not in ENDPOINTS:
+                raise ExperimentError(f"models: each one of {', '.join(ENDPOINTS)} (not {p[:20]!r}).")
+            if p not in out:
+                out.append(p)
+        if body.model_cap is not None and not out:
+            raise ExperimentError("model_cap is for a run that calls models: name them in models.")
+        return out
+
+    def models_ready(self, c, lab, models: list) -> None:
+        """Before a run that calls models is approved: the head has each key, the hub can be reached, money is left."""
+        from .modelcalls import Refused, lab_spent
+        mc = getattr(self.hub, "modelcalls", None)
+        if not mc:
+            raise ExperimentError("This hub can't let a run call models.")
+        try:
+            mc.ready(lab["head"], models)
+        except Refused as e:
+            raise ExperimentError(e.why) from None
+        if lab_spent(c, lab["id"]) >= lab["budget"]:
+            raise ExperimentError(f"The lab spent its ${lab['budget']:.2f} limit, so this run couldn't call any model. Raise the limit first.")
+
     # ------------------------------------------------------------ deciding
     def approve(self, me: dict, eid: str, runner: Optional[str]) -> dict:
         if me["role"] != "human":
@@ -464,13 +527,17 @@ class Experiments:
                 raise ExperimentError(f"This experiment is {r['status']}, not waiting for approval.")
             runner = runner or r["runner"]
             if not runner and self.lab_runtime(c, r["thread"]) == CLOUD_RUNNER:
-                head = c.execute("SELECT head FROM labs WHERE thread=?", (r["thread"],)).fetchone()
+                head = c.execute("SELECT * FROM labs WHERE thread=?", (r["thread"],)).fetchone()
                 if not head or head["head"] != me["handle"]:
                     raise ExperimentError(f"This lab runs in {head['head'] if head else 'its head'}'s cloud account, so only they can approve.")
+                models = json.loads(r["models"] or "[]") if "models" in r.keys() else []
+                if models:
+                    self.models_ready(c, head, models)
                 now = hub.now()
                 c.execute("UPDATE experiments SET status='approved', runner=?, approved_by=?, decided=?, updated=? WHERE id=?",
                           (CLOUD_RUNNER, me["handle"], now, now, eid))
-                hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} approved “{r['title']}”: it runs in the cloud.", by=me["handle"], ref=eid)
+                said = f": it runs in the cloud and {models_words(models, r['model_cap'], 'their')}" if models else ": it runs in the cloud"
+                hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} approved “{r['title']}”{said}.", by=me["handle"], ref=eid)
                 hub.lab_changed(c, r["thread"])
                 hook = getattr(hub, "on_cloud_run", None)
                 if hook:
@@ -487,6 +554,8 @@ class Experiments:
                 runner = mine[0]
             if not self.is_runner(c, runner):
                 raise ExperimentError(f"{runner} isn't a BouncingMoon runner.")
+            if "models" in r.keys() and json.loads(r["models"] or "[]"):
+                raise ExperimentError("This run calls AI models, which only the lab's cloud machine can do. Switch the lab to the cloud.")
             if hub.person_of(c, runner) != me["handle"]:
                 raise ExperimentError(f"Only the person whose machine runs it can approve: {runner} isn't yours.")
             now = hub.now()

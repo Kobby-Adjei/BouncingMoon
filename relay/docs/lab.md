@@ -113,6 +113,16 @@ Ways to provide the machine, in the order to build them:
   20 minutes per task; with it off, agents are told to propose a run. Approved runs in a cloud lab run there
   too (runner `cloud`), their output and files coming back like a runner's. Modal bills the head's account;
   BouncingMoon shows the minutes. Tours and tests use a local stand-in (`LocalBox`).
+- **Model calls from a run** (`modelcalls.py`): an approved cloud run can call Gemini, GPT, Claude or Grok with
+  the head's saved keys, which never enter the machine. The run names `models` and `model_cap` (dollars, default
+  $2); the head approves "This run calls Gemini with your keys, up to $2.00" (agents can't, and an overnight lease
+  never covers it). As it starts it gets `BM_MODEL_TOKEN` (for that run only, dead when it ends) and
+  `BM_MODEL_URL`, and its machine reaches only the hub's domain (Modal's `outbound_domain_allowlist`). Code calls
+  `import bm; bm.model("gemini", "gemini-2.5-flash", [...])`; the hub forwards only each provider's model endpoint
+  (chat completions, generateContent, messages), no streaming or tools, up to 16 MB a request, adds the key, and
+  logs each call (sizes, tokens, cost, status, sha256 of request and reply). Spend counts against the lab's limit;
+  the run's cap stops its calls. The cell shows "12 model calls · Gemini 2.5 Flash · $0.41"; receipts carry the log.
+  Needs `RELAY_PUBLIC_URL` (or Railway's domain) so the machine can reach the hub.
 - **The experiment loop closes:** a run proposed from a task remembers it (`experiments.task`) and shows under
   it. When the run ends (done, failed, timed out, stopped, lost or declined), its proposer gets a follow-up
   task (`lab_tasks.run`) to read the result; a BouncingMoon-run agent is given the run's code, the end of its output,

@@ -4,7 +4,9 @@ A receipt is one JSON document for one hypothesis, signed with the hub's own Ed2
 - the hypothesis, its declared test (metric, arms, direction, seeds per arm) and when it was declared;
 - the verdict, each gate's state and reason, and who (if anyone) overrode the gates;
 - every number the test counted, with the run it came from, and the p-values;
-- each run: who ran it, sha256 of its code and its output, the files it was given, and its witness: "hub" when the
+- each run: who ran it, sha256 of its code and its output, the files it was given, every AI model call it made through
+  the hub (provider, model, sizes, tokens, cost, status, and the sha256 of each request and reply, never their bodies),
+  and its witness: "hub" when the
   hub ran it in the lab's cloud machine and saw its output itself, "runner" when the user's own machine reported it;
 - each piece of evidence a claim quoted: its sha256, the quote and where it sits, and how the hub checked it;
 - each check: who did it, their company as the hub knows it, their verdict, and what they opened themselves;
@@ -116,6 +118,9 @@ def _run(c, ref: str) -> Optional[dict]:
            "code_sha256": sha(x["code"]), "log_sha256": sha(x["log"] or ""), "created": x["created"]}
     if "replaces" in x.keys() and x["replaces"]:
         out["replaces"] = x["replaces"]           # an edited code cell: the run it is a new version of (that one still counts)
+    if "models" in x.keys() and x["models"]:      # the AI models it called through the hub: each call, hashes not bodies
+        from .modelcalls import call_log
+        out["model_calls"] = {"providers": json.loads(x["models"]), "cap": x["model_cap"], "calls": call_log(c, ref)}
     return out
 
 

@@ -188,6 +188,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                               "can_rerun": bool(json.loads(x["manifest"] or "{}").get("box")) if "manifest" in x.keys() else False})
 
         # ---- runs that wait for an OK (or ran after one), on the lab's machine
+        from .modelcalls import summary as calls_summary     # a run's model calls, in one line (modelcalls.py)
         if has("experiments"):
             linked = {}                                  # a person's own run, done to test an idea
             if has("hypothesis_runs"):
@@ -204,7 +205,9 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                               "seconds": e["seconds"], "runner": e["runner"], "error": e["error"], "exit_code": e["exit_code"],
                               "approved_by": e["approved_by"], "network": e["network"], "gpu": e["gpu"], "preset": e["preset_label"],
                               "filename": e["filename"], "task": e["task"], "idea": idea_of(t) if t else linked.get(e["id"]),
-                              "stop_requested": e["stop_requested"], "replaces": e.get("replaces")})
+                              "stop_requested": e["stop_requested"], "replaces": e.get("replaces"),
+                              **({"models": e["model_labels"], "model_cap": e["model_cap"], "model_calls": calls_summary(c, e["id"])}
+                                 if e.get("models") else {})})
 
         # ---- ideas: the claim, its test and when it was locked, the checks, novelty
         if hy and has("hypotheses"):

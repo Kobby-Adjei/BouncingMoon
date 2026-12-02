@@ -130,7 +130,7 @@ TOOLS = [
      "schema": {"type": "object", "properties": {"to": {"type": "string"}, "what": {"type": "string"}, "checks": {"type": "integer"},
                                                  "hypothesis": {"type": "string"}},
                 "required": ["to", "what"], "additionalProperties": False}},
-    {"name": "run_experiment", "description": "Propose code to run as an experiment on the lab's machine. A person approves it first; you'll see its results in a later task. The lab's files are in data/ (e.g. data/results.csv); save outputs to out/. Say why it matters.",
+    {"name": "run_experiment", "description": "Propose code to run as an experiment on the lab's machine. A person approves it first; you'll see its results in a later task. The lab's files are in data/ (e.g. data/results.csv); save outputs to out/. Say why it matters. To call AI models from the code (Gemini, GPT, Claude, Grok: e.g. play each model audio clips and score what it hears), set models (e.g. [\"gemini\", \"openai\"]) and model_cap (dollars, default 2): the lab's head approves it with their own keys, which never enter the machine. In the code: import bm; r = bm.model(\"gemini\", \"gemini-2.5-flash\", [{\"role\": \"user\", \"content\": [\"What sounds, in order?\", bm.audio(\"data/clip.wav\")]}]); print(r[\"text\"]). Audio: gemini (wav, mp3, flac, ogg) and openai (gpt-4o-audio-preview or gpt-audio, wav or mp3); claude and grok take text. Up to 16 MB per call; every call is recorded with its cost, and calls stop at the cap (bm.ModelError with status 402).",
      "schema": {"type": "object", "properties": {
          "title": {"type": "string"}, "why": {"type": "string"}, "code": {"type": "string"},
          "minutes": {"type": "integer", "description": "Time limit, default 10"},
@@ -139,7 +139,10 @@ TOOLS = [
          "requirements": {"type": "array", "items": {"type": "string"}, "description": "Extra pip packages, like transformers==4.46"},
          "inputs": {"type": "array", "items": {"type": "string"}, "description": "Lab file ids (m_…) the code reads; the lab's files are there anyway"},
          "filename": {"type": "string", "description": "main.py (default), or a name ending in .py or .ipynb"},
-         "network": {"type": "boolean", "description": "It needs the internet (to download a public dataset). Say why in `why`."}},
+         "network": {"type": "boolean", "description": "It needs the internet (to download a public dataset). Say why in `why`."},
+         "models": {"type": "array", "items": {"type": "string", "enum": ["gemini", "openai", "claude", "grok"]}, "maxItems": 4,
+                    "description": "AI providers the code calls through the hub with import bm (only in a lab on the cloud)"},
+         "model_cap": {"type": "number", "description": "Dollars its model calls may spend in all (default 2, at most 100)"}},
                 "required": ["title", "code"], "additionalProperties": False}},
     {"name": "run_code", "description": "Run Python in this task's own cloud machine (only when the lab runs in the cloud): no internet, 2 CPUs, numpy, pandas, scipy, matplotlib, seaborn, scikit-learn, statsmodels, and for audio, images and video ffmpeg, librosa, soundfile, pillow, opencv and imageio (extra pip packages with `packages`, on your first call). The lab's files are in data/ (read them, e.g. pandas.read_csv('data/<name>')). To report a measurement the hub can test, print lines like `METRIC name=accuracy value=41.2 seed=1 arm=short-first` (each arm needs 3+ seeds). Files you write in /work stay for this task (variables don't, so save what you need). Save results, tables and plots in /work/out: they become lab files when you finish. Each call runs up to 10 minutes; check your numbers before you report them.",
      "schema": {"type": "object", "properties": {"code": {"type": "string", "description": "A complete Python script"},
@@ -674,7 +677,9 @@ class Hosted:
         self._set(n, doing=None)
 
     def spent(self, c, lab_id: str) -> float:
-        return c.execute("SELECT COALESCE(SUM(cost), 0) FROM lab_tasks WHERE lab=?", (lab_id,)).fetchone()[0]
+        """The lab's AI spend: its agents' tasks and its runs' model calls (modelcalls.py), against one limit."""
+        from .modelcalls import lab_spent
+        return lab_spent(c, lab_id)
 
     def on_turn(self, owner: str, n: int) -> None:
         with self.hub.store.ro() as c:
@@ -1019,7 +1024,11 @@ class Hosted:
             outs = json.loads(x["outputs"] or "[]")
             ev = self.evidence(lab, task, me, "run", x["id"], (x["log"] or "") + (f"\n{x['error']}" if x["error"] else ""),
                                title=f"Experiment {x['id']}: {x['title']}") if x["status"] in ("done", "failed", "stopped", "timed_out") else None
+            from .modelcalls import summary as calls_summary
+            with hub.store.ro() as c:
+                calls = calls_summary(c, x["id"])
             return (f"Evidence {ev} (its output, to cite in claims of kind run).\n" if ev else "") + (f"Experiment {x['id']}, “{x['title']}”: {x['status']}" + (f", exit code {x['exit_code']}" if x["exit_code"] is not None else "")
+                    + (f"\nModel calls: {calls['words']}" if calls else "")
                     + (f"\nIts error: {x['error']}" if x["error"] else "") + f"\nThe end of its output:\n{tail or '(none yet)'}"
                     + (f"\nFiles it made (read_file, or view_file for plots): {', '.join(outs)}" if outs else ""))
         if name == "run_code":
@@ -1074,9 +1083,11 @@ class Hosted:
                 why=(str(args.get("why") or "")[:1000] or None), minutes=int(args.get("minutes") or 10), task=task,
                 preset=str(args.get("preset") or "data"), requirements=[str(r) for r in (args.get("requirements") or [])][:40],
                 inputs=[str(i) for i in (args.get("inputs") or [])][:10], filename=str(args.get("filename") or "main.py"),
-                network=bool(args.get("network"))))
-            return (f"Proposed {x['id']}: it waits for {lab['head']}'s OK, then runs on the lab's machine. When it ends you get a new "
-                    "task with its output to read. Finish this task now: say what the run will show and why it matters.")
+                network=bool(args.get("network")), models=[str(m) for m in (args.get("models") or [])][:4],
+                model_cap=float(args["model_cap"]) if args.get("model_cap") else None))
+            return (f"Proposed {x['id']}: it waits for {lab['head']}'s OK, then runs on the lab's machine"
+                    + (f" and {x['model_words'].replace('your', lab['head'] + chr(39) + 's', 1)}" if x.get("models") else "")
+                    + ". When it ends you get a new task with its output to read. Finish this task now: say what the run will show and why it matters.")
         raise HostedError(f"There is no tool called {name}.")
 
     def evidence(self, lab, task, me: str, kind: str, ref: str, text: str, **kw) -> Optional[str]:   # kw: title, url, abstract_only, retracted

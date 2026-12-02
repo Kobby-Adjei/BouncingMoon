@@ -214,6 +214,7 @@ class Labs:
         return r
 
     def out(self, c, r) -> dict:
+        from .modelcalls import lab_spent              # agents' tasks and runs' model calls: one limit
         steps = json.loads(r["steps"])
         people = {x["handle"]: x for x in c.execute("SELECT * FROM agents")}
         members = []
@@ -236,8 +237,7 @@ class Labs:
                 "web": bool(r["web"]) if "web" in r.keys() else True,
                 "cloud_seconds": round(c.execute("SELECT COALESCE(SUM(seconds), 0) FROM code_runs WHERE lab=?", (r["id"],)).fetchone()[0])
                 if c.execute("SELECT 1 FROM sqlite_master WHERE name='code_runs'").fetchone() else 0,
-                "spent": round(c.execute("SELECT COALESCE(SUM(cost), 0) FROM lab_tasks WHERE lab=?", (r["id"],)).fetchone()[0], 4)
-                if "budget" in r.keys() else 0,
+                "spent": round(lab_spent(c, r["id"]), 4) if "budget" in r.keys() else 0,
                 "method": r["method_name"], "steps": steps, "step": r["step"],
                 "current": steps[r["step"]] if 0 <= r["step"] < len(steps) else None,
                 "rules": json.loads(r["rules"]), "members": members, "created": r["created"], "updated": r["updated"],
