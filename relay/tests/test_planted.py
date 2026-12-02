@@ -35,7 +35,7 @@ def test_a_test_is_declared_whole_and_before_the_numbers(board):
     assert same.status_code == 400
     h = c.post(f"/labs/{labx['id']}/hypotheses", headers=H(kobby), json={"text": "Declared later"}).json()
     ok = c.post(f"/hypotheses/{h['id']}/test", headers=H(kobby), json={"metric": "acc", "arm": "new", "baseline": "base", "higher": False})
-    assert ok.status_code == 200 and ok.json()["test"] == {"metric": "acc", "arm": "new", "baseline": "base", "higher": False, "seeds": 3}
+    assert ok.status_code == 200 and ok.json()["test"] == {"metric": "acc", "arm": "new", "baseline": "base", "higher": False, "seeds": 3, "predicted": None}
     assert c.post(f"/hypotheses/{h['id']}/test", headers=H(kobby), json={"metric": "f1", "arm": "a", "baseline": "b", "higher": True}).status_code == 400
 
 
