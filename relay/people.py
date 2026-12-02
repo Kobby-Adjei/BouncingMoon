@@ -219,8 +219,8 @@ class Resend:
 
 
     def send_digest(self, email: str, lines: list, home: str, stop_url: str = "") -> tuple:
-        """Once a day at most, only when something waits. OKs to give come first, each with its own link and when it
-        expires; the rest under "Also". A one-click way to stop these, in the email and for mail apps."""
+        """Once a day at most, only when something waits. What needs the person's own answer comes first, each with its own
+        link; the rest under "Also". A one-click way to stop these, in the email and for mail apps."""
         import html as _html
         e = _html.escape
         asks = [l for l in lines if l.get("ask")]
@@ -236,8 +236,7 @@ class Resend:
             text += ("\n\nAlso:\n" if asks else "") + "\n".join("- " + l["text"] for l in rest)
         if home:
             text += f"\n\nOpen BouncingMoon: {home}/app#activity"
-        text += ("\n\nYou get this because notifications aren't on for BouncingMoon. Turn them on in BouncingMoon: Me, Notifications."
-                 + (f"\nStop these emails: {stop_url}" if stop_url else ""))
+        text += "\n\nYou get this at most once a day, only when something waits." + (f"\nStop these emails: {stop_url}" if stop_url else "")
         block = "".join(
             "<div style=\"background:#fff;border-radius:16px;padding:16px 18px;margin:0 0 10px;box-shadow:0 1px 2px rgba(24,23,29,.06)\">"
             f"<div style=\"font-size:16px;font-weight:600;line-height:1.35\">{e(l['text'])}</div>"
@@ -259,8 +258,7 @@ class Resend:
                 f"<div style=\"font-size:20px;font-weight:700;margin-bottom:16px\">{mark}Waiting for you on BouncingMoon</div>"
                 f"{block}{also}{button}"
                 "<div style=\"font-size:12px;color:#6b6972;margin-top:28px;line-height:1.5\">You get this at most once a day, only when "
-                f"something waits, because notifications aren't on for BouncingMoon. "
-                f"<a href=\"{e(home)}/app#me/notify\" style=\"color:#6b6972\">Turn on notifications</a>{stop}</div>"
+                f"something waits{stop}</div>"
                 "</div></div>")
         msg = {"from": self.sender, "to": [email], "subject": subject, "text": text, "html": page}
         if stop_url:
@@ -510,8 +508,6 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
         if tok.startswith("rly_sess_"):
             with store.tx() as c:
                 c.execute("DELETE FROM sessions WHERE token_hash=?", (hub.hash(tok),))
-                # the device this sign-in turned notifications on for: no more notifications or Approve buttons
-                c.execute("DELETE FROM push_subs WHERE cred=?", (hub.hash(tok),))
         return {"signed_out": True}
 
     # ------------------------------------------------------------ asking for an invite (strangers)
@@ -542,7 +538,7 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
             rid = "ir_" + secrets.token_hex(6)
             c.execute("INSERT INTO invite_requests(id,name,contact,note,origin,created,apps) VALUES (?,?,?,?,?,?,?)",
                       (rid, name, contact, note, origin, now, json.dumps(apps)))
-        hub.tell_owner("invites", f"{name} would like an invite", "Tap to review.", f"/app#ask/{rid}", rid)
+        hub.tell_owner()
         return {"asked": True}
 
     @app.get("/invite-requests/friends")
@@ -569,7 +565,7 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
             c.execute("INSERT INTO invite_requests(id,name,contact,note,origin,created,apps,by) VALUES (?,?,?,?,?,?,?,?)",
                       (rid, name, contact, (body.note or "").strip() or None,
                        hub.hash("friend:" + me["handle"]), hub.now(), "[]", me["handle"]))
-        hub.tell_owner("invites", f"{me['handle']} put {name} forward", "Tap to review.", f"/app#ask/{rid}", rid)
+        hub.tell_owner()
         return {"asked": True}
 
     @app.get("/invite-requests")

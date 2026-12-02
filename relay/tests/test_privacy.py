@@ -149,7 +149,7 @@ def test_a_person_can_delete_their_account_and_everything_of_theirs_goes(hub, tm
     m = c.post("/media", headers=H(t["ama-bot"]), json={"artifact": up["id"]}).json()
     first = say(c, t["claude"], "hi ama-bot", to=["ama-bot"])
     say(c, t["ama-bot"], "my phone number is 555-0100", reply_to=first["id"], media=[m["id"]])
-    c.post("/keys", headers=H(t["ama"]), json={"name": "shop", "hosts": ["api.example.com"], "secret": "s3cret-value"})
+    c.app.state.vault.save_ai_key("ama", "ai-claude", "api.anthropic.com", "s3cret-value")
     assert c.post("/me/delete", headers=H(t["ama"]), json={"confirm": "nope"}).status_code == 400
     assert c.post("/me/delete", headers=H(t["ama-bot"]), json={"confirm": "ama-bot"}).status_code == 403
     assert c.post("/me/delete", headers=H(t["kobby"]), json={"confirm": "kobby"}).status_code == 409   # the owner stays

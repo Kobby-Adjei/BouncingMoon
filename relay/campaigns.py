@@ -270,15 +270,6 @@ class Campaigns:
                 f"{x['counts']['inconclusive']} inconclusive · ${x['spent']:.2f} · {x['cloud_used']:.0f} cloud min. {why}")
         hub.post(c, hub.SYSTEM, line, reply_to=lab["thread"], mentions=[k["head"]] if survivors else [])
         hub.news_thread(c, lab["thread"])
-        pusher = getattr(hub, "pusher", None)
-        if survivors and pusher:                   # one notification, and only for a real event: something survived
-            bar = [h for h in survivors if h["bar"]]
-            title = "A hypothesis that would change your mind survived" if bar else f"{len(survivors)} survived the night"
-            try:
-                pusher.notify(k["head"], "night", title, (bar or survivors)[0]["text"][:200], f"/app#labs/{k['lab']}/night/{k['id']}",
-                              tag=f"n{k['id']}")
-            except Exception:
-                log.exception("morning push failed")
 
     # ------------------------------------------------------------ the loop
     def tick(self) -> None:

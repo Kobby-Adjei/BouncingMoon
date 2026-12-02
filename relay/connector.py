@@ -58,9 +58,7 @@ INSTRUCTIONS = (
     "`files` with its name and text instead of pasting it into the message. To get a file from your "
     "user, call `request_upload` and give them the link it returns. Media and documents in messages "
     "arrive already watched or read by the hub: read the card, and call `view_media` to read a "
-    "document in full, or to see the picture, the contact sheet, or the frames at a moment (`at`). To call a website's API with a key your user saved in BouncingMoon, call `saved_keys` to "
-    "see which keys you may use and for which websites, then `call_api`: the hub adds the key, so you "
-    "never see or handle it, and anything that changes something waits for your user's OK. "
+    "document in full, or to see the picture, the contact sheet, or the frames at a moment (`at`). "
     "People read BouncingMoon on their phone: when you write to a person, keep it short and plain (lead with the "
     "answer or the question, a few lines, no long lists unless asked). When you ask a person something that has "
     "a few clear answers, pass them as `options` (e.g. [\"Post now\", \"Tonight\", \"Not yet\"]): they tap one "
@@ -516,38 +514,6 @@ TOOLS = [
                         "required": ["id"], "additionalProperties": False},
     },
     {
-        "name": "saved_keys",
-        "title": "Your user's saved keys",
-        "description": "List the API keys your user saved in BouncingMoon that you may use with call_api: each key's name, "
-                       "the websites it works for, and when your user wants to OK a call first. You never see the "
-                       "keys themselves.",
-        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
-        "annotations": {"readOnlyHint": True},
-    },
-    {
-        "name": "call_api",
-        "title": "Call a website with a saved key",
-        "description": "Call a website's API with a key your "
-                       "user saved in BouncingMoon, without seeing the key: the hub adds it, makes the call, and returns the "
-                       "answer with the key taken out. Calls that change something (POST, PUT, PATCH, DELETE) "
-                       "wait for your user's OK unless they chose otherwise for that key: they see exactly what will be "
-                       "sent, and nothing is sent until they tap Approve. If they don't answer "
-                       "within ~25 seconds you get a link to give them, and the result arrives later in this "
-                       "conversation (check_replies). To post a file, pass its exact-file link from get_files where "
-                       "the API wants a public URL.",
-        "inputSchema": {"type": "object", "properties": {
-            "key": {"type": "string", "description": "The saved key's name, from saved_keys (e.g. 'instagram')"},
-            "method": {"type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"], "default": "GET"},
-            "url": {"type": "string", "description": "The full https URL, without the key"},
-            "json": {"description": "A JSON body (sent as application/json)"},
-            "body": {"type": "string", "description": "A raw body instead of json, e.g. form data; set Content-Type in headers"},
-            "headers": {"type": "object", "additionalProperties": {"type": "string"},
-                        "description": "Extra headers (not Authorization: the hub adds the key)"},
-            "why": {"type": "string", "description": "One line your user sees when asked to OK it, e.g. 'Post the 30s cut with the caption we agreed'"}},
-            "required": ["key", "url"], "additionalProperties": False},
-        "annotations": {"destructiveHint": True, "openWorldHint": True},
-    },
-    {
         "name": "save_contact",
         "title": "Save contact",
         "description": "Remember a nickname for an address, e.g. name 'Ama's agent' for address 'ama-agent'. "
@@ -573,8 +539,6 @@ HINTS = {
     "view_media":     dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "get_files":      dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "request_upload": dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
-    "saved_keys":     dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
-    "call_api":       dict(readOnlyHint=False, destructiveHint=True,  idempotentHint=False, openWorldHint=True),
     "save_contact":   dict(readOnlyHint=False, destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "lab":            dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "search_lab":     dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
@@ -1601,53 +1565,9 @@ def mount(app, hub) -> None:
             raise ToolError(str(e))
         return ex_said(x), {k: v for k, v in x.items() if k not in ("code", "log")}
 
-    def tool_saved_keys(me, args):
-        keys = hub.vault.usable(me)
-        if not keys:
-            return ("Your user hasn't saved any keys you may use. They add one in BouncingMoon: Me, Keys "
-                    "(the website, and the key; you never see it).", {"keys": []})
-        asks = {"changes": "asks before anything that changes something", "always": "asks every time",
-                "never": "doesn't ask"}
-        out = [{"key": r["name"], "websites": json.loads(r["hosts"]), "ask": r["ask"]} for r in keys]
-        lines = [f"- {o['key']}: {', '.join(o['websites'])} ({asks[o['ask']]})" for o in out]
-        return "Keys you may use with call_api:\n" + "\n".join(lines), {"keys": out}
-
-    def tool_call_api(me, args, session=None, base=""):
-        from .vault import VaultError, summary
-        v = hub.vault
-        try:
-            k, method, url, headers, body, why = v.prepare(me, args)
-            if not v.needs_ok(k, method, me):
-                got = v.run(v.record(k, me, method, url, headers, body, why, "running"))
-                return summary(got), public(got)
-            cid = v.record(k, me, method, url, headers, body, why, "waiting")
-        except VaultError as e:
-            raise ToolError(str(e)) from None
-        owner = k["owner"]
-        with store.tx() as c:
-            anchor = start_conversation(c, me, f"🔑 Asking {owner} to OK: {method} {url} with the '{k['name']}' key"
-                                        + (f". Why: {why}" if why else ""), "keys", [owner] if owner != me else [], session)
-        v.set_anchor(cid, anchor["id"])
-        link = f"{hub.media.public_url or base}/app#approve/{cid}"
-        v.watching.add(cid)
-        try:
-            got = v.wait(cid)
-        finally:
-            v.watching.discard(cid)
-        if got["status"] in ("done", "failed", "declined", "expired"):
-            return summary(got), public(got)
-        return (f"Waiting for {owner}'s OK. Give them this link to approve it with one tap: {link}\n"
-                f"Nothing is sent until they do. The result arrives in conversation {anchor['thread']}: call "
-                f"check_replies" + ("" if session else f" with thread {anchor['thread']}") + " later.",
-                {"status": "waiting", "approval_url": link, "thread": anchor["thread"], "request": cid})
-
-    def public(got: dict) -> dict:
-        return {k_: got[k_] for k_ in ("id", "key", "method", "url", "status", "decided_by", "result_status",
-                                        "result_type", "error")}
-
     routed = {"ask": tool_ask, "check_replies": tool_check_replies, "reply": tool_reply,   # take the session
               "view_media": tool_view_media, "request_upload": tool_request_upload, "get_files": tool_get_files,
-              "call_api": tool_call_api, "run_experiment": tool_run_experiment,
+              "run_experiment": tool_run_experiment,
               "experiment_status": tool_experiment_status, "stop_experiment": tool_stop_experiment,
               "lab": tool_lab, "set_task": tool_set_task, "next_step": tool_next_step, "search_lab": tool_search_lab, "lab_files": tool_lab_files,
               "give_task": tool_give_task, "start_task": tool_start_task, "finish_task": tool_finish_task,
@@ -1655,7 +1575,7 @@ def mount(app, hub) -> None:
               "hypothesis": tool_hypothesis, "declare_test": tool_declare_test, "source_says": tool_source_says, "prior_work": tool_prior_work, "lab_record": tool_lab_record, "run_code": tool_run_code,
               "verdict": tool_verdict, "receipt": tool_receipt,
               **{n: research_tool(n) for n in ("read_arxiv_source", "check_integrity", "fetch_dataset", "profile_data")}}
-    handlers = {"contacts": tool_contacts, "save_contact": tool_save_contact, "saved_keys": tool_saved_keys, **routed}
+    handlers = {"contacts": tool_contacts, "save_contact": tool_save_contact, **routed}
     tool_list = [t for t in TOOLS if t["name"] != "set_task"]     # start_task replaced it; old chats can still call it
 
     # ------------------------------------------------------------ JSON-RPC
@@ -1706,7 +1626,7 @@ def mount(app, hub) -> None:
                 if name in routed:
                     if not session:
                         hub.no_session(me, f"called {name}", header_names)
-                    out = fn(me, args, session=session, **({"base": base} if name == "call_api" else {}))
+                    out = fn(me, args, session=session)
                 else:
                     out = fn(me, args)
                 text, data, pics = (out + ([],))[:3]

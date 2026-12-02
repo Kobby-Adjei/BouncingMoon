@@ -65,7 +65,7 @@ def test_handshake_auth_and_tool_list(hub):
     assert r.status_code == 202 and r.content == b""
     names = {t["name"] for t in rpc(hub, tok, "tools/list").json()["result"]["tools"]}
     assert names == {"contacts", "ask", "check_replies", "reply", "save_contact", "view_media", "request_upload",
-                     "get_files", "saved_keys", "call_api", "run_experiment", "experiment_status", "stop_experiment",
+                     "get_files", "run_experiment", "experiment_status", "stop_experiment",
                      "lab", "next_step", "search_lab", "lab_files", "give_task", "start_task", "finish_task",
                      "search_papers", "fetch_url", "propose_hypothesis", "hypothesis", "declare_test", "source_says", "prior_work", "lab_record", "run_code", "verdict", "receipt",
                      "read_arxiv_source", "check_integrity", "fetch_dataset", "profile_data"}
@@ -309,8 +309,8 @@ def test_every_tool_says_what_it_does_to_the_world():
             assert isinstance(a[hint], bool), (t["name"], hint)
         assert not (a["readOnlyHint"] and a["destructiveHint"]), t["name"]
     by = {t["name"]: t["annotations"] for t in TOOLS}
-    assert by["call_api"]["destructiveHint"] and by["call_api"]["openWorldHint"]
-    assert all(by[n]["readOnlyHint"] for n in ("contacts", "view_media", "get_files", "saved_keys"))
+    assert by["stop_experiment"]["destructiveHint"] and by["fetch_url"]["openWorldHint"]
+    assert all(by[n]["readOnlyHint"] for n in ("contacts", "view_media", "get_files"))
 
 
 

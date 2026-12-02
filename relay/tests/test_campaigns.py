@@ -185,8 +185,6 @@ def test_the_duplicate_check_reads_word_order():
     from relay.hypotheses import similar
     assert not similar("Treatment A improves accuracy more than treatment B", "Treatment B improves accuracy more than treatment A")
     assert similar("Short-first ordering hurts at 7B", "Short-first ordering hurts at the 7B scale")
-    from relay import push
-    assert "night" in push.KINDS
 
 
 def test_a_failed_check_is_a_verdict_and_the_round_settles(board):

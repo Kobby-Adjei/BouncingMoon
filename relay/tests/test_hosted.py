@@ -120,9 +120,8 @@ def test_the_ai_key_is_relays_alone(lab):
     SCRIPT["claude"] = [{"boom": True}]
     labx = setup(c, kobby)
     codex = c.post("/agents", headers=H(kobby), json={"handle": "codex"}).json()["token"]
-    listed = c.post("/mcp", headers=H(codex), json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                                                    "params": {"name": "saved_keys", "arguments": {}}}).json()["result"]
-    assert "ai-claude" not in listed["content"][0]["text"]                            # no agent can use it via call_api
+    listed = c.post("/mcp", headers=H(codex), json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).json()["result"]
+    assert not {"saved_keys", "call_api"} & {x["name"] for x in listed["tools"]}      # no tool reaches a key
     n = give(c, kobby, labx)["task"]["id"]
     t = until(lambda: (lambda x: x if x["status"] == "stuck" else None)(c.get(f"/tasks/{n}", headers=H(kobby)).json()))
     assert "[key]" in t["result"] and "sk-ant-real-secret-123" not in t["result"]       # an error never shows the key
@@ -342,9 +341,6 @@ def test_agents_run_code_in_the_labs_cloud_machine_and_the_results_come_back(lab
     assert c.post("/cloud/key", headers=H(kobby), json={"token_id": "ak-123", "token_secret": "as-456"}).json()["saved"]
     rt = c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"runtime": "cloud"}).json()["runtime"]
     assert rt["cloud"] and rt["rule"] and rt["ready"] and rt["cpus"] == 2
-    said = c.post("/mcp", headers=H(c.post("/agents", headers=H(kobby), json={"handle": "codex"}).json()["token"]),
-                  json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "saved_keys", "arguments": {}}}).json()
-    assert "cloud-modal" not in said["result"]["content"][0]["text"]                          # the token is BouncingMoon's alone
     SCRIPT["claude"] = [
         {"calls": [("a", "run_code", {"code": "open('nums.txt','w').write('3 4 5')\nprint('saved')"})]},
         {"calls": [("b", "run_code", {"code": "n=[int(x) for x in open('nums.txt').read().split()]\n"

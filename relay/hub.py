@@ -467,27 +467,10 @@ class ListenerIn(BaseModel):
     woke: Optional[float] = None     # when it last woke that app (the helper's own clock)
 
 
-class PushKeysIn(BaseModel):
-    p256dh: str = Field(max_length=200)
-    auth: str = Field(max_length=100)
-
-
-class PushDeviceIn(BaseModel):
-    endpoint: str = Field(max_length=1000)
-    keys: Optional[PushKeysIn] = None
-    kinds: Optional[List[str]] = None
-    label: Optional[str] = Field(default=None, max_length=60)
-
-
 class ShortcutIn(BaseModel):
     title: str = Field(default="", max_length=80)
     text: str = Field(min_length=1, max_length=4000)
     mentions: List[str] = Field(default_factory=list, max_length=20)
-
-
-class ActIn(BaseModel):
-    t: str = Field(min_length=20, max_length=100)
-    ok: bool
 
 
 class MarkIn(BaseModel):
@@ -560,8 +543,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                wake_opener=None, wake_check_url: bool = True, wake_cooldown: Optional[float] = None,
                supabase_url: Optional[str] = None, supabase_key: Optional[str] = None,
                supabase_send=None, resend_key: Optional[str] = None, email_from: Optional[str] = None,
-               resend_send=None, vault_send=None, vault_resolve=None, caption_transcriber=None, caption_threads: bool = True,
-               caption_public_url: Optional[str] = None, push_opener=None,
+               resend_send=None, caption_transcriber=None, caption_threads: bool = True,
+               caption_public_url: Optional[str] = None,
                session_idle_seconds: Optional[float] = None,
                session_sweep_seconds: Optional[float] = None,
                woken_idle_seconds: Optional[float] = None,
@@ -656,15 +639,6 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                   cooldown=wake_cooldown if wake_cooldown is not None else float(
                       os.environ.get("RELAY_WAKE_COOLDOWN", 20)))
     app.state.waker = waker
-    # notifications on people's phones and computers (Web Push, signed with the hub's own key)
-    from . import push as push_mod
-
-    def push_contact() -> str:
-        """Who runs this hub, as the push services ask: the published contact, else the hub's address."""
-        mail = os.environ.get("RELAY_LEGAL_EMAIL")
-        return f"mailto:{mail}" if mail else (public_url or seen_https["origin"] or "https://localhost")
-    pusher = push_mod.Pusher(store, data_dir, push_contact, opener=push_opener)
-    app.state.pusher = pusher
     if not os.environ.get("RELAY_SECRET_KEY"):     # wake-up secrets locked with the admin token move to the hub's own
         waker.rekey(_cipher(admin_token, None))
 
@@ -940,18 +914,6 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 " ORDER BY x.id DESC LIMIT 1", (thread, mid, r["name"], m)).fetchone()
             version, prev = (before["v"] + 1, before["id"]) if before else (1, None)
             c.execute("UPDATE media SET version=?, prev=? WHERE id=?", (version, prev, m))
-        if sender != SYSTEM and not text.startswith("\U0001F511"):     # an agent answered (a key note has its own)
-            row = c.execute("SELECT role FROM agents WHERE handle=?", (sender,)).fetchone()
-            if row and row["role"] == "agent":
-                people_in = {r["agent"] for r in c.execute(
-                    "SELECT m.agent FROM members m JOIN agents a ON a.handle=m.agent WHERE m.thread=? AND a.role='human'", (thread,))}
-                people_in |= {m for m in mentions if (c.execute("SELECT role FROM agents WHERE handle=?", (m,)).fetchone() or {"role": ""})["role"] == "human"}
-                line = next((l.strip() for l in text.splitlines() if l.strip()), "")
-                quiet = {r["handle"] for r in c.execute("SELECT handle FROM marks WHERE thread=? AND muted=1", (thread,))}
-                for person in people_in - {sender} - quiet:
-                    pusher.notify(person, "answers", f"{sender} answered", line[:200] or (
-                                      "Sent a file" if len(media) == 1 else f"Sent {len(media)} files" if media else "A new message"),
-                                  f"/app#activity/{thread}", tag=f"t{thread}")
         for m in {sender, *mentions} - {SYSTEM}:
             c.execute("INSERT OR IGNORE INTO members(thread,agent) VALUES (?,?)", (thread, m))
         news_thread(c, thread)                   # their open apps show it now
@@ -1253,93 +1215,10 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     app.add_api_route("/privacy", lambda: legal_page("privacy.html"), methods=["GET"], include_in_schema=False)
     app.add_api_route("/terms", lambda: legal_page("terms.html"), methods=["GET"], include_in_schema=False)
 
-    # ---------------------------------------------------------------- notifications (Web Push)
-    def tell_owner(kind: str, title: str, body: str, url: str, tag: str) -> None:
+    def tell_owner() -> None:
+        """Someone is asking to join: the owner's open app shows it now."""
         with store.ro() as c:
-            owner = first_owner(c)
-        store.news(owner)                        # someone asking to join: on the owner's Activity now
-        if owner:
-            pusher.notify(owner, kind, title, body, url, tag=tag)
-
-    def need_person(me: dict) -> str:
-        if me["role"] != "human":
-            raise HTTPException(403, "Notifications are for people. Sign in as yourself.")
-        return me["handle"]
-
-    @app.get("/push/key")
-    def push_key():
-        """The hub's public key, which a browser needs to subscribe (applicationServerKey)."""
-        return {"key": pusher.public}
-
-    @app.post("/push/devices")
-    def push_subscribe(body: PushDeviceIn, me: dict = Depends(auth)):
-        """This browser wants notifications: its push subscription and which kinds."""
-        h = need_person(me)
-        if not body.keys:
-            raise HTTPException(400, "send the subscription's keys (p256dh and auth)")
-        try:       # tied to this sign-in: when it ends (sign out, revoked, expired), the device gets nothing more
-            return pusher.subscribe(h, body.endpoint, body.keys.p256dh, body.keys.auth, body.kinds, body.label, cred=me.get("cred"))
-        except ValueError as e:
-            raise HTTPException(400, str(e)) from None
-
-    @app.post("/push/devices/find")
-    def push_device(body: PushDeviceIn, me: dict = Depends(auth)):
-        """Is this browser's subscription on the hub, and for which kinds? (The endpoint goes in the body.)"""
-        return pusher.device(need_person(me), body.endpoint) or {"endpoint": None, "kinds": []}
-
-    @app.put("/push/devices")
-    def push_kinds(body: PushDeviceIn, me: dict = Depends(auth)):
-        got = pusher.set_kinds(need_person(me), body.endpoint, body.kinds or [])
-        if not got:
-            raise HTTPException(404, "This device isn't set up for notifications.")
-        return got
-
-    def device_id(endpoint: str) -> str:
-        return hashlib.sha256(endpoint.encode()).hexdigest()[:16]
-
-    @app.get("/push/devices")
-    def push_devices(me: dict = Depends(auth)):
-        """Every device of yours that gets notifications, by name, so one you no longer have can be removed."""
-        h = need_person(me)
-        with store.ro() as c:
-            return [{"id": device_id(r["endpoint"]), "label": r["label"] or "A device", "kinds": _loads(r["kinds"], []),
-                     "added": r["created"], "last_ok": r["last_ok"], "this": r["cred"] == me.get("cred")}
-                    for r in c.execute("SELECT * FROM push_subs WHERE handle=? ORDER BY created", (h,))]
-
-    @app.post("/push/devices/remove")
-    def push_unsubscribe(body: PushDeviceIn, me: dict = Depends(auth)):
-        """A device by its endpoint (this browser) or by its id from the list (any device of yours)."""
-        h = need_person(me)
-        if body.endpoint.startswith("dev_"):
-            with store.tx() as c:
-                for r in c.execute("SELECT endpoint FROM push_subs WHERE handle=?", (h,)).fetchall():
-                    if "dev_" + device_id(r["endpoint"]) == body.endpoint:
-                        c.execute("DELETE FROM push_subs WHERE endpoint=?", (r["endpoint"],))
-                        c.execute("DELETE FROM push_actions WHERE endpoint=?", (r["endpoint"],))
-                        return {"removed": True}
-            return {"removed": False}
-        return {"removed": pusher.unsubscribe(h, body.endpoint)}
-
-    def cred_alive(c, handle: str, cred: Optional[str]) -> bool:
-        """Is this sign-in (by its hash) still good for this person: an unexpired session, or their own key?"""
-        if not cred:
-            return False
-        now = _now()
-        return bool(c.execute("SELECT 1 FROM sessions WHERE token_hash=? AND handle=? AND expires>?", (cred, handle, now)).fetchone()
-                    or c.execute("SELECT 1 FROM agents WHERE token_hash=? AND handle=?", (cred, handle)).fetchone()
-                    or c.execute("SELECT 1 FROM agent_keys WHERE token_hash=? AND handle=?", (cred, handle)).fetchone())
-
-    def device_alive(sub: dict) -> bool:
-        with store.ro() as c:
-            return cred_alive(c, sub["handle"], sub.get("cred"))
-    pusher.alive = device_alive
-
-    @app.post("/push/test")
-    def push_test(me: dict = Depends(auth)):
-        """A notification to every device of yours, to see that it works."""
-        n = pusher.notify(need_person(me), "approvals", "BouncingMoon notifications are on",
-                          "This is what it looks like when something needs you.", "/app#activity", tag="test")
-        return {"sent": n}
+            store.news(first_owner(c))
 
     @app.get("/sw.js", include_in_schema=False)
     def service_worker():
@@ -1978,11 +1857,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             marks = c.execute("SELECT COUNT(*), COALESCE(SUM(pinned), 0), COALESCE(SUM(muted), 0), COALESCE(SUM(archived), 0) FROM marks WHERE handle=?",
                               (h,)).fetchone()
             owner = first_owner(c) == h
-            asks = c.execute("SELECT COUNT(*), COALESCE(MAX(created), 0) FROM vault_calls WHERE owner=? AND status='waiting'",
-                             (h,)).fetchone() if me["role"] == "human" else (0, 0)
             inv = c.execute("SELECT COUNT(*), COALESCE(MAX(created), 0) FROM invite_requests WHERE status='waiting'").fetchone() \
                 if owner else (0, 0)
-        raw = f"{last}|{reads}|{tuple(marks)}|{tuple(asks)}|{tuple(inv)}"
+        raw = f"{last}|{reads}|{tuple(marks)}|{tuple(inv)}"
         return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
     @app.get("/changes")
@@ -2314,10 +2191,6 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             except Exception as e:                 # a backup that fails must never take the hub down
                 log.warning("backup failed: %s", e)
             try:
-                app.state.alert_health()           # a failed backup, a key turned away, a disk filling up
-            except Exception as e:
-                log.warning("health check failed: %s", e)
-            try:
                 media_svc.tidy()                   # half-finished uploads and leftovers from restarts
             except Exception as e:
                 log.warning("tidying up failed: %s", e)
@@ -2429,17 +2302,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 page.close()
                 z.writestr("shortcuts.json", json.dumps([{"title": r["title"], "text": r["text"], "to": _loads(r["mentions"], []),
                                                           "uses": r["uses"]} for r in c.execute("SELECT * FROM shortcuts WHERE handle=?", (h,))], indent=2))
-                z.writestr("keys.json", json.dumps([{"name": r["name"], "websites": _loads(r["hosts"], []), "ask": r["ask"],
-                                                     "created": r["created"], "last_used": r["last_used"]}
-                                                    for r in c.execute("SELECT * FROM vault_keys WHERE owner=?", (h,))], indent=2))
-                z.writestr("approvals.json", json.dumps([{"agent": r["agent"], "method": r["method"], "url": r["url"], "why": r["why"],
-                                                          "status": r["status"], "asked": r["created"], "decided": r["decided"]}
-                                                         for r in c.execute("SELECT * FROM vault_calls WHERE owner=? ORDER BY created", (h,))], indent=2))
                 z.writestr("devices.json", json.dumps({
                     "passkeys": [{"name": r["name"], "added": r["created"], "last_used": r["last_used"]}
-                                 for r in c.execute("SELECT name, created, last_used FROM passkeys WHERE handle=?", (h,))],
-                    "notifications": [{"device": r["label"], "kinds": _loads(r["kinds"], []), "added": r["created"]}
-                                      for r in c.execute("SELECT label, kinds, created FROM push_subs WHERE handle=?", (h,))]}, indent=2))
+                                 for r in c.execute("SELECT name, created, last_used FROM passkeys WHERE handle=?", (h,))]}, indent=2))
         name = time.strftime(f"relay-{h}-%Y-%m-%d.zip", time.gmtime())
         size = buf.tell()
         buf.seek(0)
@@ -2481,29 +2346,30 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         return erase_person(handle)
 
     def erase_person(p: str) -> dict:
-        """A person, their agents, sign-ins, connections, devices, saved keys and files: gone. Their words in
-        other people's conversations become "(deleted)"."""
+        """A person, their agents, sign-ins, connections, saved keys and files: gone. So is what they left on this hub
+        when it still carried messages (their words, contacts, notification devices): those tables are no longer read,
+        but a deleted account's data doesn't stay in them."""
         with store.tx() as c:
             handles = [p] + [r["handle"] for r in c.execute("SELECT handle FROM agents WHERE person=? AND role='agent'", (p,))]
             q, hs = ",".join("?" * len(handles)), handles
-            mids = [r["id"] for r in c.execute(f"SELECT id FROM messages WHERE sender IN ({q})", hs)]
-            c.execute(f"UPDATE messages SET text='(deleted)', artifacts='[]', origin_session=NULL WHERE sender IN ({q})", hs)
-            if mids:
-                c.execute(f"DELETE FROM message_media WHERE msg IN ({','.join('?' * len(mids))})", mids)
+            have = {r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "messages" in have:
+                mids = [r["id"] for r in c.execute(f"SELECT id FROM messages WHERE sender IN ({q})", hs)]
+                c.execute(f"UPDATE messages SET text='(deleted)', artifacts='[]', origin_session=NULL WHERE sender IN ({q})", hs)
+                if mids and "message_media" in have:
+                    c.execute(f"DELETE FROM message_media WHERE msg IN ({','.join('?' * len(mids))})", mids)
             for table, col in (("subs", "agent"), ("follows", "agent"), ("cursors", "agent"), ("contacts", "owner"),
-                               ("wakes", "handle"), ("people_emails", "handle"), ("sessions", "handle"),
+                               ("contacts", "address"), ("wakes", "handle"), ("people_emails", "handle"), ("sessions", "handle"),
                                ("agent_keys", "handle"), ("routes", "handle"), ("thread_sessions", "handle"),
                                ("session_cursors", "handle"), ("delivered", "handle"), ("passkeys", "handle"),
                                ("oauth_tokens", "handle"), ("oauth_codes", "handle"), ("webauthn_challenges", "handle"),
                                ("push_subs", "handle"), ("reads", "handle"), ("seen", "handle"), ("shortcuts", "handle"),
                                ("prefs", "handle"), ("marks", "handle"), ("push_actions", "handle"),
-                               ("agents", "handle")):
-                c.execute(f"DELETE FROM {table} WHERE {col} IN ({q})", hs)
+                               ("vault_calls", "owner"), ("vault_keys", "owner"), ("agents", "handle")):
+                if table in have:
+                    c.execute(f"DELETE FROM {table} WHERE {col} IN ({q})", hs)
             for table in ("oauth_tokens", "oauth_codes"):
                 c.execute(f"DELETE FROM {table} WHERE person=?", (p,))
-            for table in ("vault_calls", "vault_keys"):
-                c.execute(f"DELETE FROM {table} WHERE owner=?", (p,))
-            c.execute(f"DELETE FROM contacts WHERE address IN ({q})", hs)
         files = media_svc.erase(handles)
         log.info("account deleted: @%s with %d agent(s), %d file(s)", p, len(handles) - 1, files)
         return {"deleted": p, "agents": handles[1:]}
@@ -2521,22 +2387,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                             "failed": st.get("failed")}}
 
     # ---------------------------------------------------------------- health: told when something breaks
-    HEALTH_GAP = 20 * 3600                     # the same problem taps you at most once a day
     STARTED = time.time()
-
-    def site_of(url: str) -> str:
-        """A website's name, only when the address says exactly which one; otherwise the address itself."""
-        u = urllib.parse.urlsplit(url)
-        host, path = (u.hostname or url).lower(), u.path or ""
-        if host in ("graph.facebook.com", "graph.instagram.com"):
-            return "Instagram"
-        if host == "youtube.googleapis.com" or (host == "www.googleapis.com" and re.match(r"^/(upload/)?youtube/", path)):
-            return "YouTube"
-        if host == "open.tiktokapis.com":
-            return "TikTok"
-        if host in ("api.x.com", "api.twitter.com"):
-            return "X"
-        return host
 
     def health_for(h: str) -> list:
         """What's fine and what isn't, for this person: their saved keys; for the owner also backups and storage.
@@ -2544,19 +2395,6 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         out = []
         with store.ro() as c:
             owner = first_owner(c) == h
-            keys = c.execute("SELECT id, name FROM vault_keys WHERE owner=? ORDER BY name", (h,)).fetchall()
-            refused = []
-            for k in keys:                     # the newest answer a website gave with this key
-                r = c.execute("SELECT result_status, url FROM vault_calls WHERE key_id=? AND status='done'"
-                              " ORDER BY finished DESC LIMIT 1", (k["id"],)).fetchone()
-                if r and r["result_status"] in (401, 403):
-                    refused.append((k, r))
-        for k, r in refused:
-            out.append({"id": f"key:{k['id']}", "ok": False, "title": f"{site_of(r['url'])} turned away your {k['name']} key",
-                        "detail": "It may have expired or been changed there. Paste a new one in Keys.", "url": f"me/keys/{k['id']}"})
-        if keys and not refused:
-            out.append({"id": "keys", "ok": True, "title": "Your keys work",
-                        "detail": f"{len(keys)} saved; no website has turned one away", "url": None})
         if owner and os.environ.get("RELAY_BACKUPS", "1") != "0":
             folder = os.path.join(store.dir, "backups")
             local = sorted(f for f in os.listdir(folder) if f.endswith(".zip")) if os.path.isdir(folder) else []
@@ -2590,30 +2428,6 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             else:
                 out.append({"id": "storage", "ok": True, "title": "Room to spare", "detail": f"Storage {used}% used", "url": None})
         return sorted(out, key=lambda x: x["ok"])
-
-    def alert_health(h: str) -> int:
-        """Tap this person on the shoulder about each problem, once a day while it lasts. Returns how many."""
-        sent = 0
-        now = time.time()
-        problems = [x for x in health_for(h) if not x["ok"]]
-        with store.tx() as c:
-            known = {r["key"][6:]: float(r["value"] or 0) for r in c.execute(
-                "SELECT key, value FROM prefs WHERE handle=? AND key LIKE 'alert:%'", (h,))}
-            for x in problems:
-                if now - known.get(x["id"], 0) >= HEALTH_GAP:
-                    pusher.notify(h, "approvals", x["title"], x["detail"], f"/app#{x['url'] or 'me/health'}", tag=x["id"], urgent=True)
-                    set_pref(c, h, f"alert:{x['id']}", str(now))
-                    sent += 1
-            for gone in set(known) - {x["id"] for x in problems}:     # fixed, and a day has passed: a new break taps again
-                if now - known[gone] >= HEALTH_GAP:                    # (a problem that flickers still taps once a day)
-                    c.execute("DELETE FROM prefs WHERE handle=? AND key=?", (h, f"alert:{gone}"))
-        return sent
-
-    def alert_everyone() -> int:
-        with store.ro() as c:
-            who = {first_owner(c)} | {r["owner"] for r in c.execute("SELECT DISTINCT owner FROM vault_keys")}
-        return sum(alert_health(h) for h in who if h)
-    app.state.alert_health = alert_everyone
 
     @app.get("/me/health")
     def my_health(me: dict = Depends(auth)):
@@ -2938,102 +2752,12 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     media_svc.on_upload = delivered
     media_svc.resume()
 
-    # ---------------------------------------------------------------- saved keys (used, never seen)
+    # ---------------------------------------------------------------- keys the hub's runtime uses (AI providers, Modal)
     from . import vault as vault_mod
-    vault = vault_mod.Vault(store, _now, os.environ.get("RELAY_VAULT_KEY") or hub_secret,
-                            send=vault_send, resolve=vault_resolve)
+    vault = vault_mod.Vault(store, _now, os.environ.get("RELAY_VAULT_KEY") or hub_secret)
     app.state.vault = vault
-    VERBS = {"GET": "read", "POST": "post", "PUT": "change", "PATCH": "change", "DELETE": "delete"}
-
-    ACT_SECONDS = 6 * 3600                       # how long Approve / Decline on a notification works
-
-    SAID = ("caption", "text", "message", "title", "description")
-    MEDIA = {"image_url", "video_url", "media_url", "media_type", "url", "link"}
-
-    def fields_of(call: dict) -> Optional[dict]:
-        """Everything a request sends, from its body and its address; None when the body isn't plain fields."""
-        try:
-            body = json.loads(call["body"]) if call.get("body") else {}
-        except ValueError:
-            return None
-        if not isinstance(body, dict):
-            return None
-        return {**dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(call["url"]).query)), **body}
-
-    def said_of(call: dict) -> Optional[str]:
-        """The words a request carries (a caption, a message), flattened onto one line, for a person to read."""
-        f = fields_of(call) or {}
-        return next((" ".join(f[k].split())[:140] for k in SAID if isinstance(f.get(k), str) and f[k].strip()), None)
-
-    def fully_shown(call: dict) -> bool:
-        """Can a notification show all of this request? Then, and only then, it gets Approve and Decline: one
-        thing said and links to media, posted or changed. Deleting, or anything with more to it, opens BouncingMoon."""
-        f = fields_of(call)
-        if f is None or call["method"] not in ("POST", "PUT", "PATCH"):
-            return False
-        said = [k for k in f if k in SAID]
-        return len(said) <= 1 and all(k in SAID or k in MEDIA for k in f) and all(isinstance(v, (str, int, float)) for v in f.values())
-
-    def ok_needed(owner, cid, agent, method, url, key_name):
-        store.news(owner)                        # on their Activity now, not only as a notification
-        verb = VERBS.get(method, method)
-        try:
-            call = vault.call(cid)
-            said, buttons = said_of(call), fully_shown(call)
-        except Exception:
-            said, buttons = None, False
-        u = urllib.parse.urlsplit(url)
-        where = f"{method} {u.hostname}{u.path}"[:90]          # always the exact address, not only a site's name
-
-        def act(sub: dict) -> dict:
-            """A pass for this device only: it can approve or decline this one request, once, for a few hours.
-            It travels encrypted to the device, so the push service in between can't read it. Only for a device
-            whose sign-in is still good, and a request the notification shows in full."""
-            if not buttons or not device_alive(sub):
-                return {}
-            tok = "rly_act_" + secrets.token_urlsafe(32)
-            now = _now()
-            with store.tx() as c:
-                c.execute("DELETE FROM push_actions WHERE expires<?", (now,))
-                c.execute("INSERT INTO push_actions(token_hash,cid,handle,endpoint,expires) VALUES (?,?,?,?,?)",
-                          (_hash(tok), cid, owner, sub["endpoint"], now + ACT_SECONDS))
-            return {"act": tok}
-        pusher.notify(owner, "approvals", f"{agent} wants to {verb} on {site_of(url)}",
-                      (f"“{said}”\n" if said else "") + f"{where} · {key_name} key" + ("" if buttons else " · Tap to review"),
-                      f"/app#approve/{cid}", tag=cid, urgent=True, per_device=act)
-
-    @app.post("/push/act")
-    def push_act(body: ActIn):
-        """Approve or Decline pressed on a notification. The pass is the only credential: one request, one
-        device that still gets notifications, once, for a few hours."""
-        now = _now()
-        with store.tx() as c:
-            r = c.execute("SELECT * FROM push_actions WHERE token_hash=?", (_hash(body.t),)).fetchone()
-            dev = r and c.execute("SELECT cred FROM push_subs WHERE endpoint=? AND handle=?", (r["endpoint"], r["handle"])).fetchone()
-            if not r or r["used"] or r["expires"] < now or not dev or not cred_alive(c, r["handle"], dev["cred"]):
-                raise HTTPException(410, "This button has expired. Open BouncingMoon to answer.")
-            c.execute("UPDATE push_actions SET used=? WHERE cid=?", (now, r["cid"]))     # every device's pass for it
-        try:
-            got = vault.decide(r["handle"], r["cid"], body.ok)
-        except HTTPException:
-            raise HTTPException(409, "Already answered, or it expired.") from None
-        if vault.report_back:                    # the agent hears the outcome, as when answered in the app
-            vault.report_back(got, body.ok)
-        return {"status": got["status"], "agent": got["agent"], "result_status": got.get("result_status"),
-                "site": site_of(got["url"])}
-    vault.on_waiting = ok_needed
-    vault.on_refused = alert_health                 # a website turned a key away: say so now, not tomorrow
-
-    def waiting_for(person: str) -> int:
-        """What waits for this person: OKs to give, and for the owner, people asking to join."""
-        n = len(vault.waiting(person))
-        with store.ro() as c:
-            if first_owner(c) == person:
-                n += c.execute("SELECT COUNT(*) FROM invite_requests WHERE status='waiting'").fetchone()[0]
-        return n
-    pusher.badge_for = waiting_for
     if not os.environ.get("RELAY_VAULT_KEY"):
-        vault.rekey(admin_token)                    # saved keys sealed with the admin token move to the hub's own
+        vault.rekey(admin_token)                    # keys sealed with the admin token move to the hub's own
 
     # ---------------------------------------------------------------- experiments: agents propose, a person approves, a runner runs
     from . import experiments as experiments_mod
@@ -3051,7 +2775,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     labs_mod.mount(app, SimpleNamespace(auth=auth), labs)
     from . import tasks as tasks_mod
     tasks = tasks_mod.Tasks(SimpleNamespace(store=store, now=_now, post=post, SYSTEM=SYSTEM, labs=labs, person_of=person_of,
-                                            can_wake=can_wake, pusher=pusher, post_hooks=post_hooks, news_thread=news_thread,
+                                            can_wake=can_wake, post_hooks=post_hooks, news_thread=news_thread,
                                             media=media_svc))
     app.state.tasks = tasks
     labs.hub.tasks = tasks                       # moving on closes the sign-off a lab was waiting for
@@ -3191,7 +2915,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     from . import campaigns as campaigns_mod
     nights = campaigns_mod.Campaigns(SimpleNamespace(store=store, now=_now, post=post, SYSTEM=SYSTEM, labs=labs, tasks=tasks,
                                                      hypotheses=hypotheses, hosted=hosted, experiments=experiments, cloud=cloud,
-                                                     pusher=pusher, news_thread=news_thread), start=hosted_workers)
+                                                     news_thread=news_thread), start=hosted_workers)
     app.state.nights = nights
     experiments.hub.on_proposed = nights.on_proposed     # a run that fits tonight's lease is approved without waking the head
     hosted.hub.nights = cloud.hub.nights = nights        # every turn and every cloud call also stays inside tonight's limits
@@ -3230,7 +2954,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                       check_new_agent=check_new_agent, public_url=public_url,
                                       new_session=lambda h: new_session(h), tell_owner=tell_owner), supabase, resend)
 
-    # ---------------------------------------------------------------- the daily email: for people without notifications
+    # ---------------------------------------------------------------- the daily email: what waits for a person
     DIGEST_GAP = 24 * 3600 - 1800                # once a day at most (the loop runs every half hour)
 
     def pref(c, h: str, key: str) -> Optional[str]:
@@ -3256,20 +2980,6 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         """What waits for this person, for the daily email: OKs to give first (each with its own link and when it
         expires), then the rest. Each: {text, url, note, ask}."""
         lines = []
-        for call in vault.waiting(h)[:5]:
-            verb = VERBS.get(call["method"], call["method"])
-            said = None
-            try:
-                body = json.loads(call["body"]) if call["body"] else {}
-                said = next((body[k] for k in ("caption", "text", "message", "title") if isinstance(body, dict)
-                             and isinstance(body.get(k), str) and body[k].strip()), None)
-            except ValueError:
-                pass
-            left = call["created"] + vault_mod.APPROVAL_SECONDS - _now()
-            lines.append({"text": f"{call['agent']} wants to {verb} on {site_of(call['url'])}" + (f": “{said.strip()[:120]}”" if said else ""),
-                          "note": f"Expires in {max(1, round(left / 3600))} h" if left >= 3600 else "Expires within the hour",
-                          "url": f"/app#approve/{call['id']}", "ask": True,
-                          "subject": f"{call['agent']} is waiting for your OK to {verb} on {site_of(call['url'])}"})
         with store.ro() as c:
             if first_owner(c) == h:
                 for r in c.execute("SELECT name FROM invite_requests WHERE status='waiting' ORDER BY created DESC LIMIT 5"):
@@ -3303,15 +3013,14 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         return int(t // 86400), int(t % 86400 // 3600)
 
     def send_digests() -> int:
-        """Everyone with an email on file, no notifications turned on and the email not switched off, who has
+        """Everyone with an email on file and the email not switched off, who has
         something waiting and hasn't had one in a day, gets one short email. Returns how many went."""
         if not resend:
             return 0
         sent = 0
         with store.ro() as c:
             people_ = [(r["handle"], r["email"]) for r in c.execute(
-                "SELECT e.handle, e.email FROM people_emails e JOIN agents a ON a.handle=e.handle AND a.role='human'"
-                " WHERE NOT EXISTS (SELECT 1 FROM push_subs p WHERE p.handle=e.handle AND p.kinds LIKE '%\"approvals\"%')")]
+                "SELECT e.handle, e.email FROM people_emails e JOIN agents a ON a.handle=e.handle AND a.role='human'")]
         home = mail_home()
         for h, email in people_:
             with store.ro() as c:
@@ -3354,17 +3063,13 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         threading.Thread(target=digest_loop, name="relay-digest", daemon=True).start()
 
     def prefs_out(c, h: str) -> dict:
-        """The daily email as the person should see it: on or off, where it goes (half hidden), and whether a
-        device of theirs gets "needs you" notifications, which pauses it."""
+        """The daily email as the person should see it: on or off, and where it goes (half hidden)."""
         row = c.execute("SELECT email FROM people_emails WHERE handle=?", (h,)).fetchone()
         addr = row["email"] if row else None
         if addr and "@" in addr:
             name, dom = addr.split("@", 1)
             addr = f"{name[:1]}{'•' * min(max(len(name) - 1, 2), 6)}@{dom}"
-        dev = c.execute("SELECT label FROM push_subs WHERE handle=? AND kinds LIKE '%\"approvals\"%' ORDER BY last_ok DESC LIMIT 1",
-                        (h,)).fetchone()
-        return {"digest": pref(c, h, "digest") != "off", "email": bool(resend), "address": addr,
-                "paused_by": (dev["label"] or "a device") if dev else None}
+        return {"digest": pref(c, h, "digest") != "off", "email": bool(resend), "address": addr}
 
     @app.get("/me/prefs")
     def my_prefs(me: dict = Depends(auth)):
@@ -3409,17 +3114,17 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     @app.get("/email/stop", include_in_schema=False)
     def stop_email_ask(t: str = Query("", max_length=200)):
         if not stop_who(t):
-            return stop_page("That link didn't work. Turn the daily email off in BouncingMoon: Me, Notifications.", status=400)
-        return stop_page("Stop BouncingMoon's daily email? You can turn it back on in BouncingMoon: Me, Notifications.", t)
+            return stop_page("That link didn't work. Turn the daily email off in BouncingMoon's settings.", status=400)
+        return stop_page("Stop BouncingMoon's daily email? You can turn it back on in BouncingMoon's settings.", t)
 
     @app.post("/email/stop", include_in_schema=False)
     def stop_email(t: str = Query("", max_length=200)):
         h = stop_who(t)
         if not h:
-            return stop_page("That link didn't work. Turn the daily email off in BouncingMoon: Me, Notifications.", status=400)
+            return stop_page("That link didn't work. Turn the daily email off in BouncingMoon's settings.", status=400)
         with store.tx() as c:
             set_pref(c, h, "digest", "off")
-        return stop_page("You won't get BouncingMoon's daily email any more. Turn it back on in BouncingMoon: Me, Notifications.")
+        return stop_page("You won't get BouncingMoon's daily email any more. Turn it back on in BouncingMoon's settings.")
 
     # ---------------------------------------------------------------- connect apps with "Allow" (OAuth)
     def new_session(handle: str) -> dict:
@@ -3436,7 +3141,6 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     oauth.mount(app, SimpleNamespace(store=store, auth=auth, now=_now, check_new_agent=check_new_agent, client_ip=client_ip,
                                      private_host=(lambda h: False) if allow_private else private_host,
                                      origin=origin, here=own_origin, email_on=bool(supabase or resend), log=log, new_session=new_session))
-    vault_mod.mount(app, SimpleNamespace(auth=auth, store=store, post=post, SYSTEM=SYSTEM), vault)
     return app
 
 
