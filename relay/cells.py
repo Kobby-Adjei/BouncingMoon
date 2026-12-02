@@ -138,7 +138,7 @@ class Cells:
         """The cell as `me` sees it in the notebook (so a cell they can't see can't be hidden or shown by them)."""
         from . import notebook
         nb = notebook.build(self.hub.notebook(), me, lab_id, show_hidden=True)
-        x = next((x for x in nb["cells"] if x["id"] == cell), None)
+        x = next((x for x in notebook.every(nb["cells"]) if x["id"] == cell), None)
         if not x:
             raise CellError("title" == cell and "The title can't be hidden." or f"No cell {cell} in this notebook.")
         return x

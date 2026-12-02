@@ -244,6 +244,9 @@ class Tasks:
             target = self.row(c, int(checks))
             if target["lab"] != lab["id"]:
                 raise TaskError(f"Task {checks} isn't in this lab.")
+            gone = self.withdrawn_idea(c, target)
+            if gone:
+                raise TaskError(f"Task {checks} worked on {gone}, which was withdrawn: it takes no new work, checks included.")
             kind = "check"
         owner = self._pick(c, lab, to, target["owner"] if target else None)
         if target and owner == target["owner"]:
@@ -297,9 +300,31 @@ class Tasks:
             raise TaskError(f"Task {n} is already {r['status']}.")
         return r
 
+    def withdrawn_idea(self, c, r) -> Optional[str]:
+        """The withdrawn idea this task works on, if any: the one it tests, the one of the task it checks, or the one its
+        prior-work question is about. A withdrawn idea takes no new work."""
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hypotheses'").fetchone():
+            return None
+        col = lambda t, k: t[k] if t is not None and k in t.keys() else None
+        ids = [col(r, "hypothesis")]
+        if r["checks"]:
+            ids.append(col(c.execute("SELECT * FROM lab_tasks WHERE id=?", (r["checks"],)).fetchone(), "hypothesis"))
+        if col(r, "purpose") == "prior_work":
+            from .hypotheses import PRIOR_TASK
+            head = (r["what"] or "").split(":", 1)[0] + ":"
+            ids += [h["id"] for h in c.execute("SELECT id FROM hypotheses WHERE lab=?", (r["lab"],)) if head == PRIOR_TASK.format(h["id"])]
+        for hid in filter(None, ids):
+            h = c.execute("SELECT status FROM hypotheses WHERE id=?", (hid,)).fetchone()
+            if h and h["status"] == "withdrawn":
+                return hid
+        return None
+
     def start(self, me: str, n: int) -> dict:
         with self.hub.store.tx() as c:
             r = self._mine(c, me, n)
+            gone = self.withdrawn_idea(c, r)
+            if gone:
+                raise TaskError(f"Task {n} works on {gone}, which was withdrawn: it takes no new work. Its giver or the head can take the task back.")
             now = self.hub.now()
             c.execute("UPDATE lab_tasks SET status='working', started=COALESCE(started, ?), seen=COALESCE(seen, ?), touched=? WHERE id=?",
                       (now, now, now, n))
@@ -413,6 +438,9 @@ class Tasks:
                 raise TaskError("Only the lab's head or whoever gave the task can send it back.")
             if r["status"] in OPEN:
                 raise TaskError(f"Task {n} isn't finished yet.")
+            gone = self.withdrawn_idea(c, r)
+            if gone:
+                raise TaskError(f"Task {n} works on {gone}, which was withdrawn: it takes no new work. Propose the idea again to work on it.")
             note = " ".join(note.split())
             c.execute("UPDATE lab_tasks SET status='waiting', verdict=NULL, touched=?, turn=?, seen=NULL, note=? WHERE id=?",
                       (self.hub.now(), self._turn(c), f"{me} sent it back" + (f": {note}" if note else "."), n))
@@ -434,6 +462,9 @@ class Tasks:
                 raise TaskError("Only the lab's head or whoever gave the task can change it.")
             if r["status"] != "waiting":
                 raise TaskError(f"Task {n} is {r['status']}: once work starts, what it asked is part of the record. Give a new task instead.")
+            if r["started"] is not None or r["finished"] is not None or (r["result"] or "").strip() or r["note"]:
+                raise TaskError(f"Task {n} was worked on before (it was sent back), so what it asked goes with the answers it already "
+                                "got. Send it back with a note, or give a new task instead.")
             if r["kind"] == "signoff" or ("purpose" in r.keys() and r["purpose"]) or ("run" in r.keys() and r["run"]):
                 raise TaskError("This task was made by BouncingMoon for one exact answer, so its words can't be changed. Take it back instead.")
             what = " ".join((what or "").split())

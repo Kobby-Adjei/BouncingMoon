@@ -124,7 +124,10 @@ def test_an_idea_changes_only_before_its_test_is_locked(board):
     assert r.status_code == 400 and "started" in r.json()["detail"]
     # withdrawing: before its test is locked, by its proposer or the head; it leaves play and stays in the record
     assert c.post(f"/hypotheses/{h['id']}/withdraw", headers=H(ben)).status_code == 400
-    w = c.post(f"/hypotheses/{h['id']}/withdraw", headers=H(ama)).json()
+    # its open work goes with it, but only what the withdrawer could take back: the head gave this task, so the head
+    r = c.post(f"/hypotheses/{h['id']}/withdraw", headers=H(ama))
+    assert r.status_code == 400 and f"Task {n}" in r.json()["detail"]
+    w = c.post(f"/hypotheses/{h['id']}/withdraw", headers=H(kobby)).json()
     assert w["status"] == "withdrawn" and w["status_words"] == "Withdrawn"
     assert c.get(f"/tasks/{n}", headers=H(kobby)).json()["status"] == "dropped"
     assert c.post(f"/labs/{lid}/tasks", headers=H(kobby), json={"to": "claude", "what": "Test it", "hypothesis": h["id"]}).status_code == 400
