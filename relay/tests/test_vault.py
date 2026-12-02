@@ -320,3 +320,61 @@ def test_a_saved_key_never_reaches_a_private_address_even_if_the_name_resolves_d
     import pytest
     with pytest.raises(V.VaultError, match="private network"):
         V._http("GET", "http://127.0.0.1:9/", {}, None)
+
+
+def test_a_saved_key_over_https_never_opens_a_socket_to_a_private_address(monkeypatch):
+    """A name that passes the vault's check and then resolves privately when connecting: no socket is opened."""
+    import socket
+    import pytest
+    from relay import literature as L
+    opened = []
+    monkeypatch.setattr(L.socket, "getaddrinfo", lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 443))])
+    monkeypatch.setattr(socket.socket, "connect", lambda self, addr: opened.append(addr))
+    with pytest.raises(V.VaultError, match="private network"):
+        V._http("GET", "https://api.example.com/v1/x?key=SECRET", {}, None)
+    assert opened == []
+
+
+def test_a_proxy_in_the_environment_is_never_used_for_a_saved_key(monkeypatch):
+    import pytest
+    from relay import literature as L
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    o = L.public_opener(L._Hop)
+    assert not any(isinstance(h, __import__("urllib.request").request.ProxyHandler) for h in o.handlers)
+    with pytest.raises(V.VaultError):
+        V._http("GET", "ftp://files.example.com/x", {}, None)            # only http and https
+
+
+def test_a_bad_url_never_carries_the_key_into_an_error():
+    import pytest
+    with pytest.raises(V.VaultError) as e:
+        V._http("GET", "https://api.example.com/a b?key=SECRET123", {}, None)
+    assert "SECRET123" not in str(e.value) and e.value.__cause__ is None and e.value.__suppress_context__
+
+
+def test_one_rule_for_public_addresses():
+    from relay import literature as L
+    assert L.public_ip("8.8.8.8") and L.public_ip("2606:4700:4700::1111")
+    for bad in ("127.0.0.1", "10.1.2.3", "169.254.1.1", "fec0::1", "ff02::1", "::ffff:10.0.0.1", "fe80::1%en0", "nonsense"):
+        assert not L.public_ip(bad), bad
+
+
+def test_a_dead_first_address_falls_through_to_the_next_public_one(monkeypatch):
+    import socket
+    from relay import literature as L
+    infos = [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2606:4700::1", 443, 0, 0)), (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))]
+    monkeypatch.setattr(L.socket, "getaddrinfo", lambda *a, **k: infos)
+    tried = []
+    def connect(self, addr):
+        tried.append(addr[0])
+        if addr[0].startswith("2606"):
+            raise OSError("unreachable")
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    monkeypatch.setattr(socket.socket, "getpeername", lambda self: ("8.8.8.8", 443))
+    class Conn:
+        host, port, timeout, sock = "dual.example.com", 443, 5, None
+    c = Conn()
+    L._connect_public(c)
+    assert tried == ["2606:4700::1", "8.8.8.8"] and c.sock is not None
+    c.sock.close()

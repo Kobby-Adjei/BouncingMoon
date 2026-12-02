@@ -146,9 +146,10 @@ def _public_https(url: str) -> str:
 
 
 def _public_open(req):
-    """urlopen whose sockets may only reach public addresses (literature's connect-time guard, redirects included)."""
+    """urlopen whose sockets may only reach public addresses (literature's connect-time guard), never through a proxy,
+    and never following a redirect: a wake-up goes to the address that was saved, with its token, or nowhere."""
     from . import literature as L
-    return urllib.request.build_opener(L._PublicHandler, L._PublicHTTPSHandler).open(req, timeout=TIMEOUT)
+    return L.public_opener(L._Hop).open(req, timeout=TIMEOUT)
 
 
 def _says_paused(e) -> bool:

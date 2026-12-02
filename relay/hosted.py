@@ -556,9 +556,9 @@ class Hosted:
             try:
                 self.run(n)
             except Exception as e:                       # never take a worker down: the task says what happened
-                log.exception("hosted task %s failed", n)
+                log.error("hosted task %s failed: %s", n, type(e).__name__)   # the class only: the text can hold a key
                 try:
-                    self._stuck(n, f"BouncingMoon couldn't run this: {str(e)[:300]}")
+                    self._stuck(n, f"BouncingMoon couldn't run this ({type(e).__name__}). Try again; if it keeps happening, tell the lab's head.")
                 except Exception:
                     log.exception("couldn't mark task %s stuck", n)
             finally:

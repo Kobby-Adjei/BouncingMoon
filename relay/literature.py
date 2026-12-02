@@ -47,7 +47,19 @@ def public(host: str, resolve: Callable = socket.getaddrinfo) -> bool:
     except OSError:
         return False
     addrs = {i[4][0] for i in infos}
-    return bool(addrs) and all(ipaddress.ip_address(a.split("%")[0]).is_global for a in addrs)
+    return bool(addrs) and all(public_ip(a) for a in addrs)
+
+
+def public_ip(a: str) -> bool:
+    """One rule for every check: a global unicast address. Not private, loopback or link-local, not multicast, not
+    IPv6 site-local (which Python can also call global), and an IPv4-mapped IPv6 address is judged as the IPv4."""
+    try:
+        ip = ipaddress.ip_address(str(a).split("%")[0])
+    except ValueError:
+        return False
+    if getattr(ip, "ipv4_mapped", None):
+        ip = ip.ipv4_mapped
+    return ip.is_global and not ip.is_multicast and not getattr(ip, "is_site_local", False)
 
 
 class _Hop(urllib.request.HTTPRedirectHandler):
@@ -59,7 +71,7 @@ def _peer_is_public(sock) -> None:
     """The name is looked up again when connecting, and could answer differently (DNS rebinding): what counts is the
     address the socket really reached. Checked before a single byte of the request is sent."""
     ip = sock.getpeername()[0]
-    if not ipaddress.ip_address(ip.split("%")[0]).is_global:
+    if not public_ip(ip):
         sock.close()
         raise FetchError("That address leads to a private network, so BouncingMoon won't open it.")
 
@@ -71,11 +83,36 @@ def _connect_public(conn) -> None:
         infos = socket.getaddrinfo(conn.host, conn.port, type=socket.SOCK_STREAM)
     except OSError as e:
         raise FetchError(f"Couldn't find {conn.host}: {e}") from None
-    for fam, kind, proto, _, addr in infos:
-        if ipaddress.ip_address(addr[0].split("%")[0]).is_global:
-            conn.sock = socket.create_connection(addr[:2], conn.timeout)
-            _peer_is_public(conn.sock)
-            return
+    import time
+    budget = conn.timeout if isinstance(conn.timeout, (int, float)) else None
+    until = time.monotonic() + budget if budget else None
+    tried, last = False, None
+    for fam, kind, proto, _, addr in infos:               # each public answer in turn, as create_connection would
+        if not public_ip(addr[0]):
+            continue
+        left = None if until is None else until - time.monotonic()
+        if left is not None and left <= 0:
+            break
+        tried = True
+        try:
+            sock = socket.socket(fam, kind, proto)
+            if left is not None:
+                sock.settimeout(left)
+            try:
+                sock.connect(addr)
+            except OSError:
+                sock.close()
+                raise
+        except OSError as e:
+            last = e
+            continue
+        if budget is not None:
+            sock.settimeout(conn.timeout)
+        conn.sock = sock
+        _peer_is_public(conn.sock)
+        return
+    if tried:
+        raise last or OSError(f"Couldn't connect to {conn.host}")
     raise FetchError("That address leads to a private network, so BouncingMoon won't open it.")
 
 
@@ -100,10 +137,20 @@ class _PublicHTTPSHandler(urllib.request.HTTPSHandler):
         return self.do_open(_PublicHTTPS, req, context=self._context)
 
 
+def public_opener(redirects) -> urllib.request.OpenerDirector:
+    """An opener that speaks only http and https, never through a proxy (a proxy would make the connection itself,
+    past the address check), with every socket checked as it connects. `redirects` decides what a 3xx does."""
+    o = urllib.request.OpenerDirector()
+    for hd in (urllib.request.UnknownHandler(), urllib.request.HTTPDefaultErrorHandler(), redirects(),
+               urllib.request.HTTPErrorProcessor(), _PublicHandler(), _PublicHTTPSHandler()):
+        o.add_handler(hd)
+    return o
+
+
 def get(url: str, allow_private: bool = False, resolve: Callable = socket.getaddrinfo, accept: str = "*/*",
         timeout: float = 25, max_bytes: int = READ_MAX) -> tuple:
     """(final url, content type, bytes) of a public http(s) address, following up to HOPS redirects."""
-    opener = urllib.request.build_opener(_Hop) if allow_private else urllib.request.build_opener(_Hop, _PublicHandler, _PublicHTTPSHandler)
+    opener = urllib.request.build_opener(_Hop) if allow_private else public_opener(_Hop)
     for _ in range(HOPS + 1):
         u = urllib.parse.urlparse(url)
         if u.scheme not in ("http", "https") or not u.hostname:
