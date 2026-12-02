@@ -265,7 +265,7 @@ def _openalex(query: str, year_from: Optional[int], n: int, fetch: Callable) -> 
         arxiv = next((v.rsplit("/", 1)[-1] for k, v in ids.items() if "arxiv" in k.lower()), None)
         out.append({"title": w.get("title") or w.get("display_name"), "year": w.get("publication_year"),
                     "authors": [a["author"]["display_name"] for a in (w.get("authorships") or [])[:6] if a.get("author")],
-                    "venue": ((loc.get("source") or {}).get("display_name")), "doi": (w.get("doi") or "").replace("https://doi.org/", "") or None,
+                    "type": w.get("type"), "venue": ((loc.get("source") or {}).get("display_name")), "doi": (w.get("doi") or "").replace("https://doi.org/", "") or None,
                     "arxiv_id": arxiv, "url": w.get("doi") or loc.get("landing_page_url") or w.get("id"),
                     "pdf_url": (w.get("open_access") or {}).get("oa_url") or loc.get("pdf_url"),
                     "citation_count": w.get("cited_by_count"), "is_retracted": bool(w.get("is_retracted")),

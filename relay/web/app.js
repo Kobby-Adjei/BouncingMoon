@@ -5551,6 +5551,12 @@ const PAPER_STATE = {
 };
 const PAPER_ORDER = ["flagged", "checked", "partly", "unknown", "unchecked", "cant"];
 const CHECK_STATE = { holds: ["ok", "✓"], fails: ["bad", "✕"], unknown: ["mute", "?"] };
+const PENDING_WORDS = {
+  retraction: "Its DOI isn't checked for a retraction yet.",
+  withdrawal: "arXiv's record isn't checked yet.",
+  published: "Its published version hasn't been searched for yet.",
+  title: "Not looked up by its title yet.",
+};
 const PAPER_SCOPE = "Source checks look for retractions, corrections and arXiv withdrawals only. Whether each sentence is accurate isn't checked.";
 const paperFrom = (p) => p.source === "arXiv HTML" ? `arXiv's own HTML${p.version ? `, version ${p.version.replace(/^.*v/, "")}` : ""}`
   : p.source === "ar5iv HTML" ? "ar5iv's HTML (arXiv's conversion for older papers)" : p.source === "LaTeX source" ? "the paper's LaTeX source" : "the paper";
@@ -5857,9 +5863,9 @@ async function paperScreen(labId, pid) {
           const ks = latest(ci.key), r = refOf(ci.key);
           return h("li", null, ...[h("p", { class: "pref", text: refName(ci) }), idLink(ci),
             r && r.found && r.doi ? h("p", { class: "s", text: r.found }) : null,
-            ks.length && sourceState(ci.key) === "waiting" ? h("p", { class: "pchk s", text: "Its published version's DOI isn't checked yet." }) : null,
+            ...(ks.length && r ? (r.pending || []).map((k) => h("p", { class: "pchk s", text: PENDING_WORDS[k] || "Not checked yet." })) : []),
             ...(ks.length ? ks.map((k) => h("p", { class: "pchk" }, h("span", { class: `pglyph g-${(CHECK_STATE[k.state] || CHECK_STATE.unknown)[0]}`, "aria-hidden": "true",
-              text: (CHECK_STATE[k.state] || CHECK_STATE.unknown)[1] }), h("span", { text: k.says })))
+              text: (CHECK_STATE[k.state] || CHECK_STATE.unknown)[1] }), h("span", { text: k.says + (Date.now() / 1000 - k.created > 7 * 86400 ? ` (checked ${ago(k.created)}; due again)` : "") })))
               : [h("p", { class: "pchk s", text: why(ci) })])].filter(Boolean));
         }))),
       h("p", { class: "hint", text: PAPER_SCOPE }),
@@ -5882,9 +5888,10 @@ async function paperScreen(labId, pid) {
     if (p.digging && !poll) poll = every(view, reload, 3000);
     if (!p.digging && digging) {
       stopPoll();
-      const src = sources(), left = p.work.fresh, again = p.work.retry;
-      stopped = p.dig_note === "budget" ? `Paused at this run's lookup limit: ${left} source${left === 1 ? " is" : "s are"} left. Continue to check ${left === 1 ? "it" : "them"}.`
-        : p.dig_note === "lost" ? "This run stopped before it finished. Continue to pick up where it left off."
+      const src = sources(), left = p.work.fresh, again = p.work.retry, open_ = left + again;
+      stopped = p.dig_note === "budget" ? `Paused at this run's lookup limit: ${open_} source${open_ === 1 ? " is" : "s are"} left to check. Check again to go on.`
+        : p.dig_note === "failed" ? "This run hit an error and stopped. What it checked is kept; check again to go on."
+        : p.dig_note !== "done" ? "This run stopped before it finished. What it checked is kept; check again to go on."
         : `Finished: checked ${src.clean + src.bad} of ${src.total} cited sources${src.bad ? `, ${src.bad} retracted or withdrawn` : ""}.`
           + (again ? ` ${again} couldn't be confirmed (a database didn't answer): retry ${again === 1 ? "it" : "them"}.` : "")
           + (left ? ` ${left} still to check.` : "");

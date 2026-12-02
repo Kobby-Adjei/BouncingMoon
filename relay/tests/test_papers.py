@@ -795,3 +795,40 @@ def test_a_dig_whose_lease_ran_out_does_nothing_more(lab):
     app.state.papers._dig(p["id"], "old")
     assert calls == []
     assert c.get(f"/papers/{p['id']}", headers=H(kobby)).json()["dig_note"] == "lost"
+
+
+def test_a_check_counts_only_for_the_id_it_verified_and_a_failed_refresh_keeps_the_answer(lab):
+    c, app, kobby, x = lab
+    P, now = app.state.papers, 1_000_000.0
+    ref = {"doi": "10.1/new", "arxiv": None, "title": "A long enough title", "found": None, "pub": None}
+    old = {"retraction": {"state": "holds", "created": now, "target": "10.1/old"}}
+    assert P._source(ref, old, now)["status"] == "waiting"                                # checked for another DOI: not this one
+    p = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"}).json()
+    c.post(f"/papers/{p['id']}/dig", headers=H(kobby))
+    with app.state.store.tx() as cx:                                                   # a week and a day later
+        cx.execute("UPDATE paper_checks SET created=created-8*86400 WHERE paper=?", (p["id"],))
+        cx.execute("DELETE FROM doi_checks")
+    P.integrity = lambda doi: {"doi": doi, "retracted": False, "notices": [], "checked": [], "failed": ["Crossref (429)"]}
+    c.post(f"/papers/{p['id']}/dig", headers=H(kobby))
+    p = c.get(f"/papers/{p['id']}", headers=H(kobby)).json()
+    esc = next(cl for cl in p["claims"] if "ESC-50" in cl["text"])
+    assert esc["state"] == "flagged"                                                   # the retraction stays: an unanswered refresh erases nothing
+
+
+def test_a_run_that_breaks_says_so(lab):
+    c, app, kobby, x = lab
+    p = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"}).json()
+    app.state.papers._fits = lambda *a, **k: (_ for _ in ()).throw(ValueError("bad year"))
+    c.post(f"/papers/{p['id']}/dig", headers=H(kobby))
+    assert c.get(f"/papers/{p['id']}", headers=H(kobby)).json()["dig_note"] == "failed"
+
+
+def test_one_request_per_doi_per_dig(lab):
+    c, app, kobby, x = lab
+    calls = []
+    app.state.papers.integrity = lambda doi: calls.append(doi) or {"doi": doi, "retracted": False, "notices": [], "checked": ["Crossref"], "failed": ["OpenAlex"]}
+    p = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"}).json()
+    with app.state.store.tx() as cx:                                                   # two keys, one DOI
+        cx.execute("UPDATE paper_refs SET doi=(SELECT doi FROM paper_refs WHERE paper=? AND key='wu2023clap') WHERE paper=? AND key='piczak2015'", (p["id"], p["id"]))
+    c.post(f"/papers/{p['id']}/dig", headers=H(kobby))
+    assert len(calls) == len(set(c_.lower() for c_ in calls))

@@ -412,7 +412,7 @@ def read(page: str) -> dict:
             break
         blocks = [t for t in (" ".join("".join(x).split()) for x in b["blocks"]) if t]
         words = " ".join(x for x in blocks if x)
-        year = re.search(r"\b(19[5-9]\d|20[0-4]\d)\b", _AX_TEXT.sub(" ", _DOI_TEXT.sub(" ", words)))   # never an id's digits
+        year = re.search(r"\b(19[5-9]\d|20[0-4]\d)\b", re.sub(r"https?://\S+", " ", _AX_TEXT.sub(" ", _DOI_TEXT.sub(" ", words))))   # never an id's digits
         title = _title_of(blocks, words)
         refs[b["key"]] = {"n": len(refs) + 1, "text": words[:600], "title": title[:400] if title else None,
                           "doi": _doi_of(b["links"], words), "arxiv": _arxiv_of(b["links"], words),

@@ -29,12 +29,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import threading
 import unicodedata
 import uuid
 from urllib.parse import urlsplit
 from typing import Optional
+log = logging.getLogger("relay")
 
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -53,7 +55,7 @@ CREATE TABLE IF NOT EXISTS paper_claims(
 CREATE INDEX IF NOT EXISTS paper_claims_by_paper ON paper_claims(paper, n);
 CREATE TABLE IF NOT EXISTS paper_checks(
   id INTEGER PRIMARY KEY AUTOINCREMENT, paper TEXT NOT NULL, claim TEXT, ref TEXT, kind TEXT NOT NULL,
-  state TEXT NOT NULL, says TEXT NOT NULL, by TEXT, created REAL NOT NULL);
+  state TEXT NOT NULL, says TEXT NOT NULL, by TEXT, created REAL NOT NULL, target TEXT);
 CREATE INDEX IF NOT EXISTS paper_checks_by_paper ON paper_checks(paper, id);
 CREATE UNIQUE INDEX IF NOT EXISTS paper_checks_once ON paper_checks(paper, ref, kind) WHERE kind != 'mark';
 CREATE TABLE IF NOT EXISTS doi_checks(lab TEXT NOT NULL, doi TEXT NOT NULL, result TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(lab, doi));
@@ -341,7 +343,7 @@ def refs_of(bbl: str) -> dict:
                 end = group_end(e, ti + 13)
                 title = clean(e[ti + 14:end - 1]) if end > 0 else None
             doi = re.search(r"\\verb\{doi\}\s*\\verb\s*(\S+)", e) or DOI.search(e)
-            ax, yr = ARXIV.search(e), re.search(r"\\field\{year\}\{(\d{4})\}", e) or YEAR.search(ARXIV.sub(" ", DOI.sub(" ", e)))
+            ax, yr = ARXIV.search(e), re.search(r"\\field\{year\}\{(\d{4})\}", e) or YEAR.search(re.sub(r"https?://\S+", " ", ARXIV.sub(" ", DOI.sub(" ", e))))
             out[km.group(1).strip()] = {"n": len(out) + 1, "text": clean(e)[:600], "title": title,
                                         "doi": (doi.group(1).rstrip(".") if doi else None), "arxiv": ax.group(1) if ax else None,
                                         "year": int(yr.group(1)) if yr else None}
@@ -351,7 +353,7 @@ def refs_of(bbl: str) -> dict:
         key, e = parts[i].strip(), parts[i + 1].split("\\end{thebibliography}")[0]
         blocks = [clean(b) for b in e.split("\\newblock")]
         quoted = re.search(r"``(.{1,600}?)(?:,|\.)?''", e, flags=re.S)       # IEEE style: ``Title,'' in Venue
-        doi, ax, yr = DOI.search(e), ARXIV.search(e), YEAR.search(ARXIV.sub(" ", DOI.sub(" ", e)))
+        doi, ax, yr = DOI.search(e), ARXIV.search(e), YEAR.search(re.sub(r"https?://\S+", " ", ARXIV.sub(" ", DOI.sub(" ", e))))
         out[key] = {"n": len(out) + 1, "text": " ".join(b for b in blocks if b)[:600],
                     "title": clean(quoted.group(1)) if quoted else
                              ((re.sub(r"^[`'\"“]+|[`'\"”,.]+$", "", blocks[1]).strip() or None) if len(blocks) > 1 and blocks[1] else None),
@@ -398,6 +400,7 @@ class _Run:
         self.p, self.pid, self.token = papers, pid, token
         self.budget = LOOKUPS_MAX
         self.tried: set = set()                     # (kind, ref) tried in this dig: each at most once
+        self.asked: dict = {}                       # DOI -> (answer, when): one request per DOI per dig, whatever cites it
         self.stopped: Optional[str] = None          # "budget" or "lost"; None when it finished its work
 
     def alive(self) -> bool:
@@ -455,7 +458,12 @@ class Papers:
                     c.execute(f"ALTER TABLE paper_refs ADD COLUMN {col} {kind}")
             if "dig_note" not in cols:
                 c.execute("ALTER TABLE papers ADD COLUMN dig_note TEXT")
-            # arXiv's own DOI is an arXiv id: such a source is checked on arXiv's record, not as a publication
+            if "target" not in {r["name"] for r in c.execute("PRAGMA table_info(paper_checks)")}:
+                c.execute("ALTER TABLE paper_checks ADD COLUMN target TEXT")   # the DOI or arXiv id a check actually verified
+            # arXiv's own DOI is an arXiv id: such a source is checked on arXiv's record, not as a publication, and the
+            # retraction checks made against that DOI go with it
+            c.execute("DELETE FROM paper_checks WHERE kind='retraction' AND EXISTS (SELECT 1 FROM paper_refs r WHERE r.paper=paper_checks.paper "
+                      "AND r.key=paper_checks.ref AND lower(r.doi) LIKE '10.48550/arxiv.%')")
             c.execute("UPDATE paper_refs SET arxiv=COALESCE(arxiv, substr(doi, 16)), doi=NULL WHERE lower(doi) LIKE '10.48550/arxiv.%'")
 
     def _lab(self, c, me: str, lab_ref):
@@ -685,7 +693,8 @@ class Papers:
                 "retry": sum(1 for k in cited if k in refs and refs[k]["unsure"] and not refs[k]["pending"])}
         return {"id": p["id"], "lab": p["lab"], "arxiv": p["arxiv"], "title": p["title"], "by": p["by"], "created": p["created"],
                 "source": p["source"], "version": p["version"], "source_note": p["source_note"],
-                "source_sha256": p["source_sha256"], "digging": p["dig_until"] > now, "dig_note": p["dig_note"], "claims": claims,
+                "source_sha256": p["source_sha256"], "digging": p["dig_until"] > now,
+                "dig_note": p["dig_note"] or ("lost" if p["dig_token"] and p["dig_until"] <= now else None), "claims": claims,
                 "refs": list(refs.values()), "counts": counts, "sources": sources, "work": work,
                 "unfound": sum(1 for r in refs.values() if not r["doi"] and not r["arxiv"])}
 
@@ -696,10 +705,16 @@ class Papers:
     #   is due again. A source is bad if any check found a retraction or withdrawal, waiting if anything it needs
     #   hasn't run, unsure if a database didn't answer, clean if every check it needs came back clean, and cant if
     #   there's nothing to check it with.
+    @staticmethod
+    def _target(r: dict, kind: str) -> Optional[str]:
+        return (r["doi"] or "").lower() or None if kind == "retraction" else ax_base(r["arxiv"])
+
     def _source(self, r: Optional[dict], rows: dict, now: float) -> dict:
         if r is None:
             return {"status": "cant", "pending": [], "unsure": []}
         needs = (["retraction"] if r["doi"] else []) + (["withdrawal"] if r["arxiv"] else [])
+        # a check counts only for the id it verified: one made for another DOI or arXiv id is as good as none
+        rows = {kind: k for kind, k in rows.items() if not k.get("target") or k["target"] == self._target(r, kind)}
         pending, unsure = [], []
         for kind in needs:
             k = rows.get(kind)
@@ -779,6 +794,9 @@ class Papers:
                 self._retractions(run)                   # sources with a DOI first: the cheapest certain answers
                 self._preprints(run)                     # then arXiv's record; a published version found here...
                 self._retractions(run)                   # ...gets its DOI checked (nothing is tried twice in one dig)
+            except Exception:
+                run.stopped = "failed"
+                log.exception("paper dig %s failed", pid)
             finally:
                 with self.hub.store.tx() as c:          # only the dig that holds the lease frees it, and says why it stopped
                     c.execute("UPDATE papers SET dig_until=0, dig_token=NULL, dig_note=? WHERE id=? AND dig_token=?",
@@ -790,19 +808,24 @@ class Papers:
     def _rows(self, c, pid: str) -> dict:
         """The checks on each source: {ref: {kind: row}}."""
         out: dict = {}
-        for k in c.execute("SELECT ref, kind, state, says, created FROM paper_checks WHERE paper=? AND kind!='mark' ORDER BY id", (pid,)):
+        for k in c.execute("SELECT ref, kind, state, says, created, target FROM paper_checks WHERE paper=? AND kind!='mark' ORDER BY id", (pid,)):
             out.setdefault(k["ref"], {})[k["kind"]] = dict(k)
         return out
 
-    def _write_check(self, run: "_Run", key: str, kind: str, state: str, says: str) -> bool:
-        """One check's latest answer replaces the one before, written only while the dig owns its lease."""
+    def _write_check(self, run: "_Run", key: str, kind: str, state: str, says: str, target: str, seen: Optional[float] = None) -> bool:
+        """One check's latest answer replaces the one before, written only while the dig owns its lease. seen: when
+        the answer was observed (a reused answer keeps its own date). An unanswered refresh never erases a definitive
+        answer for the same id: the source just stays due."""
         with self.hub.store.tx() as c:
             if not self._owns(c, run.pid, run.token):
                 run.stopped = "lost"
                 return False
+            old = c.execute("SELECT state, target FROM paper_checks WHERE paper=? AND ref=? AND kind=?", (run.pid, key, kind)).fetchone()
+            if state == "unknown" and old and old["state"] != "unknown" and (old["target"] or target) == target:
+                return True
             c.execute("DELETE FROM paper_checks WHERE paper=? AND ref=? AND kind=?", (run.pid, key, kind))
-            c.execute("INSERT INTO paper_checks(paper,claim,ref,kind,state,says,by,created) VALUES (?,?,?,?,?,?,?,?)",
-                      (run.pid, None, key, kind, state, says, None, self.hub.now()))
+            c.execute("INSERT INTO paper_checks(paper,claim,ref,kind,state,says,by,created,target) VALUES (?,?,?,?,?,?,?,?,?)",
+                      (run.pid, None, key, kind, state, says, None, seen or self.hub.now(), target))
         return True
 
     def _todo(self, run: "_Run", kind: str, want) -> list:
@@ -818,16 +841,18 @@ class Papers:
             if r["key"] not in cited or (kind, r["key"]) in run.tried or not want(r):
                 continue
             k = rows.get(r["key"], {}).get(kind)
+            if k is not None and k.get("target") and kind in ("retraction", "withdrawal") and k["target"] != self._target(r, kind):
+                k = None                                # checked for another id: not checked for this one
             if k is None:
-                rank = 0
+                rank, at = 0, 0.0
             elif k["state"] == "unknown":
-                rank = 2
+                rank, at = 2, k["created"]              # unanswered ones again, the longest-waiting first
             elif k["created"] < now - DOI_FRESH:
-                rank = 1
+                rank, at = 1, k["created"]
             else:
                 continue
-            order.append((rank, r["n"], r))
-        return [r for _, _, r in sorted(order, key=lambda x: (x[0], x[1]))]
+            order.append((rank, at, r["n"], r))
+        return [x[3] for x in sorted(order, key=lambda x: (x[0], x[1], x[2]))]
 
     @staticmethod
     def _fits(r: dict, want: str, cands: list, published: bool = False) -> list:
@@ -844,8 +869,13 @@ class Papers:
                 continue                               # another preprint with the same title
             if published and (not p.get("doi") or p["doi"].lower().startswith(PREPRINT_DOIS)):
                 continue
-            py = p.get("year")
-            if r.get("year") is not None and py is not None and abs(int(py) - int(r["year"])) > 1:
+            if published and (p.get("type") or "") in ("preprint", "posted-content"):
+                continue                               # OpenAlex calls it a preprint: not a published version
+            try:
+                py = int(p["year"]) if p.get("year") is not None else None
+            except (TypeError, ValueError):
+                py = None
+            if r.get("year") is not None and py is not None and abs(py - int(r["year"])) > 1:
                 continue                               # a year that disagrees rules it out, whatever else matches
             year_ok = r.get("year") is not None and py is not None
             names = [norm_title(a).split() for a in (p.get("authors") or [])]
@@ -928,12 +958,15 @@ class Papers:
             aid = ax_base(r["arxiv"])
             key = "arxiv:" + aid
             with self.hub.store.ro() as c:
-                hit = c.execute("SELECT result FROM doi_checks WHERE lab=? AND doi=? AND at>?", (lab, key, self.hub.now() - DOI_FRESH)).fetchone()
+                hit = c.execute("SELECT result, at FROM doi_checks WHERE lab=? AND doi=? AND at>?", (lab, key, self.hub.now() - DOI_FRESH)).fetchone()
             x = json.loads(hit["result"]) if hit else None
+            seen = hit["at"] if hit else None
             if x is None:
                 if not run.alive() or not run.spend(1):
                     return
                 _pace("arxiv", self.arxiv_gap)
+                if not run.alive():                      # the lease may have run out while it waited its turn
+                    return
                 try:
                     x = self._arxiv_status(aid)
                 except PaperError as e:
@@ -945,8 +978,11 @@ class Papers:
                         if not self._owns(c, run.pid, run.token):
                             run.stopped = "lost"
                             return
-                        prior = c.execute("SELECT result FROM doi_checks WHERE lab=? AND doi=?", (lab, key)).fetchone()
-                        if not prior or json.loads(prior["result"]).get("latest", 0) <= x["latest"]:
+                        prior = c.execute("SELECT result, at FROM doi_checks WHERE lab=? AND doi=?", (lab, key)).fetchone()
+                        older = prior and json.loads(prior["result"]).get("latest", 0) > x["latest"]
+                        if older:                        # arXiv answered with an older version than one already seen: keep the newer
+                            x, seen = json.loads(prior["result"]), prior["at"]
+                        else:
                             c.execute("INSERT OR REPLACE INTO doi_checks(lab,doi,result,at) VALUES (?,?,?,?)", (lab, key, json.dumps(x), self.hub.now()))
             if x.get("failed"):
                 state, says = "unknown", f"Couldn't read arXiv's record of {aid}: {x['failed']}. Check again to retry."
@@ -954,7 +990,7 @@ class Papers:
                 state, says = "fails", f"arXiv {aid} was withdrawn (v{x['latest']}" + (f", {x['when']}" if x.get("when") else "") + ")."
             else:
                 state, says = "holds", f"Not withdrawn on arXiv ({aid}, latest version v{x['latest']})."
-            if not self._write_check(run, r["key"], "withdrawal", state, says):
+            if not self._write_check(run, r["key"], "withdrawal", state, says, aid, seen):
                 return
         # published versions: a source cited only by its arXiv id, never searched before
         with self.hub.store.ro() as c:
@@ -990,17 +1026,23 @@ class Papers:
             run.tried.add(("retraction", r["key"]))
             doi = r["doi"].lower()
             with self.hub.store.ro() as c:                # this lab's own recent check: nothing about other labs shows
-                hit = c.execute("SELECT result FROM doi_checks WHERE lab=? AND doi=? AND at>?", (lab, doi, self.hub.now() - DOI_FRESH)).fetchone()
+                hit = c.execute("SELECT result, at FROM doi_checks WHERE lab=? AND doi=? AND at>?", (lab, doi, self.hub.now() - DOI_FRESH)).fetchone()
+            seen = hit["at"] if hit else None
             if hit:
                 x = json.loads(hit["result"])
+            elif doi in run.asked:                       # the same DOI under another key, already asked in this dig
+                x, seen = run.asked[doi]
             else:
                 if not run.alive() or not run.spend(2):  # a DOI check is two requests: never start one the budget can't pay for
                     return
                 _pace("doi", self.doi_gap)
+                if not run.alive():
+                    return
                 try:
                     x = self.integrity(r["doi"])
                 except Exception as e:
                     x = {"retracted": False, "notices": [], "checked": [], "failed": [str(e)[:80]]}
+                run.asked[doi] = (x, self.hub.now())
                 if x.get("checked") and not x.get("failed"):   # only a complete answer is reused, written by the lease's owner
                     with self.hub.store.tx() as c:
                         if not self._owns(c, run.pid, run.token):
@@ -1021,7 +1063,7 @@ class Papers:
                 state, says = "holds", f"No retraction or correction found for {r['doi']} ({', '.join(x['checked'])})."
             else:
                 state, says = "unknown", f"Couldn't check {r['doi']}: no answer. Check again to retry."
-            if not self._write_check(run, r["key"], "retraction", state, says):
+            if not self._write_check(run, r["key"], "retraction", state, says, doi, seen):
                 return
 
     def mark(self, me: str, pid: str, cid: str, agree: bool, note: str) -> dict:
