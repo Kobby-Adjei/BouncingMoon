@@ -347,13 +347,16 @@ def _key(p: dict) -> str:
     return "t:" + re.sub(r"\W+", "", (p.get("title") or "").lower())[:80]
 
 
+SEARCHED = (("OpenAlex", _openalex), ("arXiv", _arxiv), ("Semantic Scholar", _semantic), ("Europe PMC", _europepmc))   # every source a search asks
+
+
 def search_papers(query: str, year_from: Optional[int] = None, limit: int = 8, fetch: Optional[Callable] = None) -> tuple:
     """(papers, notes): merged from every source that answered, one entry per paper (by DOI, arXiv id or title),
     a retraction from any source kept. `notes` says which sources failed."""
     fetch = fetch or (lambda u, accept="*/*": get(u, accept=accept))
     n = max(1, min(int(limit or 8), PAPERS_MAX))
     merged, notes = {}, []
-    for name, fn in (("OpenAlex", _openalex), ("arXiv", _arxiv), ("Semantic Scholar", _semantic), ("Europe PMC", _europepmc)):
+    for name, fn in SEARCHED:
         try:
             found = fn(query, year_from, n, fetch)
         except Exception as e:                   # one source down never stops the others

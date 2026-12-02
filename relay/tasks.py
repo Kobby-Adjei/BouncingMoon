@@ -40,6 +40,9 @@ RESULT_MAX = 32_000           # a task's full result, kept whole: a checker read
 DIGEST_CHARS = 4_000          # of each file attached to a task, what a checker gets with the result
 DIGEST_FILES = 4
 VERDICTS = ("holds", "partly", "fails")
+# tasks that take one typed answer and no prose: purpose -> how that tool answers (the tool closes the task itself)
+TYPED = {"source_says": "for each source, says, doesnt_say or cant_tell, with the source's exact words",
+         "prior_work": "shown or close with the paper's arXiv id or DOI and its exact words, or none_found with the searches you ran"}
 VERDICT_WORDS = {"holds": "holds", "partly": "partly holds", "fails": "doesn't hold"}
 
 
@@ -303,9 +306,9 @@ class Tasks:
     def _finish(self, me, n, result, media, verdict, stuck, then, claims, finding, typed=False) -> dict:
         with self.hub.store.tx() as c:
             r = self._mine(c, me, n)
-            if not stuck and not typed and "purpose" in r.keys() and r["purpose"] == "source_says":
-                raise TaskError("This task is answered with source_says: for each source, says, doesnt_say or cant_tell, with the "
-                                "source's exact words. It takes no written answer (or finish it stuck, saying why).")
+            if not stuck and not typed and "purpose" in r.keys() and r["purpose"] in TYPED:
+                raise TaskError(f"This task is answered with {r['purpose']}: {TYPED[r['purpose']]}. It takes no written answer "
+                                "(or finish it stuck, saying why).")
             if not result and not media:
                 raise TaskError("result: what you found, or why you're stuck.")
             if r["kind"] == "check" and not stuck:
@@ -474,7 +477,7 @@ class Tasks:
         if not r:
             self._asked_in_lab(c, m)
             return
-        if "purpose" in r.keys() and r["purpose"] == "source_says":
+        if "purpose" in r.keys() and r["purpose"] in TYPED:
             return                                     # this question takes no written answer: a reply is just a message
         now = self.hub.now()
         c.execute("UPDATE lab_tasks SET status='done', result=?, summary=?, result_msg=?, finished=?, touched=? WHERE id=?",

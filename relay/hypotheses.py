@@ -23,6 +23,12 @@ held. Until then a loss is inconclusive, because swapped arm labels or a mis-dec
 With no declared test, runs can't falsify. The lab's head can always overrule (survived,
 falsified, reopen), and the record says the head did. A hypothesis marked as addressing what would change the lab's
 mind tells the head the moment it survives.
+
+Novelty sits beside the gates and never moves the status: a hypothesis can survive and still not be new. A lab agent
+searches the literature and answers with prior_work, one of three verdicts and no prose. "shown" or "close" must quote a
+paper, and the hub opens that paper and keeps the answer only if the words are there. "none_found" must name the searches;
+the hub runs each one itself and keeps the titles it saw, so anyone can see what was searched. A hypothesis is called
+new only when it survived and a search found nothing.
 """
 from __future__ import annotations
 
@@ -46,6 +52,11 @@ CREATE TABLE IF NOT EXISTS metrics(
   id INTEGER PRIMARY KEY AUTOINCREMENT, lab TEXT NOT NULL, task INTEGER, run TEXT NOT NULL, name TEXT NOT NULL,
   value REAL NOT NULL, seed TEXT, arm TEXT, created REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS metrics_by_task ON metrics(task);
+CREATE TABLE IF NOT EXISTS prior_work(
+  id TEXT PRIMARY KEY, hypothesis TEXT NOT NULL, by TEXT NOT NULL, verdict TEXT NOT NULL, paper TEXT, title TEXT, quote TEXT,
+  found_in TEXT, text_sha256 TEXT, queries TEXT NOT NULL DEFAULT '[]', seen TEXT NOT NULL DEFAULT '[]', task INTEGER,
+  created REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS prior_work_by_hypothesis ON prior_work(hypothesis, created);
 """
 STATUSES = ("untested", "testing", "survived", "falsified", "inconclusive")
 FINDINGS = ("supports", "refutes", "inconclusive")
@@ -58,6 +69,14 @@ PAIR = re.compile(r"(\w+)=(\"[^\"]*\"|\S+)")
 OPEN_MAX = 60
 STATUS_WORDS = {"untested": "Untested", "testing": "Testing", "survived": "Survived", "falsified": "Falsified",
                 "inconclusive": "Inconclusive"}
+PRIOR = ("shown", "close", "none_found")      # the only answers "has this been shown already?" takes
+QUERIES_MIN = 2              # different searches behind a none_found
+QUERIES_MAX = 6              # searches the hub runs again itself for one answer
+SEEN_MAX = 5                 # papers the hub keeps from each of its own searches
+SEARCH_TIMEOUT = 8           # seconds the hub waits on one source for one of its own searches
+SEARCH_BUDGET = 45           # seconds for all of one answer's searches: any left after that are kept as not run
+PRIOR_MAX = 40               # answers kept for one hypothesis
+PRIOR_TASK = "Prior work for hypothesis {}:"   # how a prior-work task starts: the answer that closes it names the same one
 
 
 class HypothesisError(Exception):
@@ -89,6 +108,10 @@ class TestIn(BaseModel):
 class DecideIn(BaseModel):
     status: str
     reason: str = Field(default="", max_length=600)
+
+
+class AskIn(BaseModel):
+    to: str = Field(min_length=1, max_length=80)
 
 
 WORDS_SKIP = set("a an the of on in at to for with and or is are be by from that this it its as than more less".split())
@@ -442,9 +465,112 @@ def verdict(test: dict, rows: list) -> dict:
             "counted": {k: d[k] for k in keep}}
 
 
+# ---------------------------------------------------------------- novelty: has someone shown this already?
+def paper_ref(paper: str) -> dict:
+    """{arxiv, doi} from an arXiv id or a DOI, however it was written (an id, a link, arXiv's own DOI)."""
+    from . import literature as L
+    from .papers import DOI, arxiv_of_doi
+    s = " ".join(str(paper or "").split())
+    m = DOI.search(s)
+    if m:
+        doi = m.group(1).rstrip(".,;)")
+        ax = arxiv_of_doi(doi)
+        return {"arxiv": ax, "doi": None if ax else doi}
+    a = re.sub(r"^(arxiv:\s*|https?://(www\.)?arxiv\.org/(abs|pdf|html)/)", "", s, flags=re.I).removesuffix(".pdf").strip("/")
+    if L.ARXIV_ID.match(a):
+        return {"arxiv": a, "doi": None}
+    raise HypothesisError("paper: an arXiv id (like 2401.00001) or a DOI (like 10.1234/abcd).")
+
+
+def clean_queries(queries) -> list:
+    """The searches an agent says it ran: each one once (case and spacing aside), in the order given."""
+    if queries in (None, ""):
+        return []
+    if isinstance(queries, str):
+        queries = [queries]
+    if not isinstance(queries, (list, tuple)):
+        raise HypothesisError("queries: a list of the searches you ran.")
+    out, seen = [], set()
+    for q in queries:
+        q = " ".join(str(q if q is not None else "").split())[:300]
+        if len(q) >= 3 and q.lower() not in seen:
+            seen.add(q.lower())
+            out.append(q)
+    return out[:QUERIES_MAX]
+
+
+def searched(query: str) -> dict:
+    """One search the hub ran itself: the titles and ids it saw, and which sources didn't answer. A search that
+    failed is kept as one that didn't go through, never raised: the answer is still stored, and says so."""
+    from . import literature as L
+    try:
+        papers, notes = L.search_papers(query, None, SEEN_MAX, fetch=lambda u, accept="*/*": L.get(u, accept=accept, timeout=SEARCH_TIMEOUT))
+        ran = bool(papers) or len(notes) < len(L.SEARCHED)      # at least one source answered
+    except Exception as e:
+        papers, notes, ran = [], [f"The search failed ({str(e)[:80]})"], False
+    def ref(p):
+        return (f"doi:{str(p['doi']).lower()}" if p.get("doi") else f"arXiv:{p['arxiv_id']}" if p.get("arxiv_id")
+                else (str(p.get("url"))[:300] if p.get("url") else None))
+    return {"query": query, "ran": ran,
+            "papers": [{"title": " ".join(str(p.get("title") or "").split())[:300], "id": ref(p),
+                        "year": p.get("year") if isinstance(p.get("year"), int) and not isinstance(p.get("year"), bool) else None}
+                       for p in list(papers)[:SEEN_MAX] if isinstance(p, dict)],
+            "notes": [str(n)[:200] for n in list(notes)[:6]]}
+
+
+def searched_all(queries: list) -> list:
+    """Every search of one answer, run by the hub one after another, within SEARCH_BUDGET seconds in all."""
+    import time
+    until, out = time.monotonic() + SEARCH_BUDGET, []
+    for q in queries:
+        out.append(searched(q) if time.monotonic() < until else
+                   {"query": q, "ran": False, "papers": [], "notes": ["The hub ran out of time before this search."]})
+    return out
+
+
+def prior_out(a) -> dict:
+    return {"id": a["id"], "by": a["by"], "verdict": a["verdict"], "paper": a["paper"], "title": a["title"], "quote": a["quote"],
+            "where": a["found_in"], "text_sha256": a["text_sha256"], "queries": json.loads(a["queries"] or "[]"),
+            "seen": json.loads(a["seen"] or "[]"), "created": a["created"]}
+
+
+def novelty(c, r) -> dict:
+    """{state: waiting | already_shown | close | new, says, answers}, from the prior-work answers the hub kept. Beside the
+    gates, never one of them: the status doesn't read it. A paper that shows it outranks close work, which outranks a
+    search that found nothing; and nothing found means "new" only for a hypothesis that survived."""
+    answers = [prior_out(a) for a in c.execute("SELECT * FROM prior_work WHERE hypothesis=? ORDER BY created, rowid", (r["id"],))]
+    name = lambda a: a["title"] or a["paper"]
+    shown = [a for a in answers if a["verdict"] == "shown"]
+    close = [a for a in answers if a["verdict"] == "close"]
+    none = [a for a in answers if a["verdict"] == "none_found"]
+    more = lambda xs: f" (and {len(xs) - 1} more)" if len(xs) > 1 else ""
+    if shown:
+        state, says = "already_shown", f"Already shown in {name(shown[0])}: “{(shown[0]['quote'] or '')[:300]}”{more(shown)}."
+    elif close:
+        state, says = "close", f"Close work exists, but not this result: {name(close[0])}{more(close)}."
+    elif none:
+        ran = {}                                   # each different search, once: did the hub's own run of it go through?
+        for a in none:
+            for x in a["seen"]:
+                k = str(x.get("query") or "").lower()
+                ran[k] = ran.get(k, False) or bool(x.get("ran"))
+        n = sum(1 for v in ran.values() if v)
+        if n < QUERIES_MIN:
+            state, says = "waiting", (f"A search reported no prior result, but only {n} of the hub's own {len(ran)} searches went "
+                                      "through. Ask for the search again.")
+        elif r["status"] == "survived":
+            state, says = "new", f"No prior result found in {n} searches."
+        else:
+            state, says = "waiting", f"No prior result found so far, in {n} searches. It is called new only if it survives."
+    else:
+        state, says = "waiting", "Nobody has searched for prior work yet."
+    return {"state": state, "says": says, "answers": answers}
+
+
 class Hypotheses:
     def __init__(self, hub):
-        """hub: store, now, post, SYSTEM, labs, tasks, provenance, person_of, news_thread."""
+        """hub: store, now, post, SYSTEM, labs, tasks, provenance, person_of, news_thread, and papers (set once it exists:
+        it opens the paper a prior-work answer quotes)."""
         self.hub = hub
         with hub.store.tx() as c:
             for stmt in SCHEMA.split(";"):
@@ -487,7 +613,7 @@ class Hypotheses:
                           "seeds": (r["seeds"] if "seeds" in r.keys() and r["seeds"] else SEEDS_MIN),
                           "predicted": r["predicted"] if "predicted" in r.keys() else None}
                          if "metric" in r.keys() and r["metric"] else None),
-                "prediction": self.prediction(r)}
+                "prediction": self.prediction(r), "novelty": novelty(c, r)}
 
     @staticmethod
     def prediction(r) -> Optional[dict]:
@@ -923,6 +1049,112 @@ class Hypotheses:
             self.evaluate(c, hid)
             return self.out(c, self.row(c, hid))
 
+    # ------------------------------------------------------------ novelty: prior work, asked and answered
+    def _in_lab(self, c, me: str, lab_ref):
+        lab = self.hub.labs.find(c, me, lab_ref)
+        if me != lab["head"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], me)).fetchone():
+            raise HypothesisError("You're not a member of this lab: its head adds members.")
+        return lab
+
+    def prior_work(self, me: str, hid: str, verdict: str, paper: str = "", quote: str = "", queries=None,
+                   task: Optional[int] = None) -> dict:
+        """The answer to "has someone shown this already?": one of three verdicts, no free text. shown and close quote a
+        paper, and the hub finds the words in that paper before it keeps the answer. none_found names its searches, and
+        the hub runs each again itself and keeps what it saw."""
+        from . import provenance as PV
+        verdict = str(verdict or "").strip()
+        if verdict not in PRIOR:
+            raise HypothesisError("verdict: shown, close or none_found.")
+        with self.hub.store.ro() as c:
+            r = self.row(c, hid)
+            self._in_lab(c, me, r["lab"])
+            if task is not None:                        # an answer closes only the task that asked exactly this
+                t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (int(task),)).fetchone()
+                if (not t or t["owner"] != me or t["status"] not in ("waiting", "working") or "purpose" not in t.keys()
+                        or t["purpose"] != "prior_work" or not (t["what"] or "").startswith(PRIOR_TASK.format(hid))):
+                    raise HypothesisError(f"Task {task} isn't your open prior-work question about {hid}.")
+            if c.execute("SELECT COUNT(*) FROM prior_work WHERE hypothesis=?", (hid,)).fetchone()[0] >= PRIOR_MAX:
+                raise HypothesisError(f"{hid} already has {PRIOR_MAX} prior-work answers.")
+        qs = clean_queries(queries)
+        paper, quote = " ".join(str(paper or "").split()), " ".join(str(quote or "").split())
+        found = where = title = ref = None
+        seen = []
+        if verdict == "none_found":
+            if paper or quote:
+                raise HypothesisError("none_found takes no paper or quote. If a paper comes close, answer close and quote it.")
+            if len(qs) < QUERIES_MIN:
+                raise HypothesisError(f"queries: the searches you ran, at least {QUERIES_MIN} different ones, for none_found. "
+                                      "The hub runs each again itself.")
+            seen = searched_all(qs)                     # outside any transaction: the network is slow and may fail
+        else:
+            if not paper:
+                raise HypothesisError(f"paper: the arXiv id or DOI of the paper, for {verdict}.")
+            if not quote:
+                raise HypothesisError(f"quote: the paper's own words that show it, for {verdict}.")
+            ref = paper_ref(paper)
+            papers = getattr(self.hub, "papers", None)
+            if papers is None:
+                raise HypothesisError("Papers aren't on this hub, so it can't open that paper.")
+            try:
+                where, title, text = papers._source_open(ref)
+                found = PV.quote_check(quote, text[:PV.OPEN_TEXT_MAX])
+            except ValueError as e:
+                raise HypothesisError(str(e)) from None
+            except Exception as e:
+                if type(e).__name__ == "PaperError":
+                    raise HypothesisError(str(e).replace("this source's text", "this paper's text")) from None
+                raise
+            if not found["found"]:
+                raise HypothesisError("Those words aren't in the paper as the hub reads it"
+                                      + (f" ({found['problem']})" if found.get("problem") else "")
+                                      + ". Quote the paper exactly, or answer with what you can quote.")
+        pname = (f"arXiv:{ref['arxiv']}" if ref["arxiv"] else f"doi:{ref['doi'].lower()}") if ref else None
+        if found:
+            said = "already shown in" if verdict == "shown" else "close work, but not this result, in"
+            words = f"{me}: {said} {title or pname}: “{found['matched']}” (found in {where})"
+        else:
+            went = sum(1 for x in seen if x["ran"])
+            words = (f"{me}: no prior result found in {len(qs)} searches ({'; '.join(qs)}). The hub ran them itself and saw "
+                     f"{sum(len(x['papers']) for x in seen)} papers"
+                     + (f"; {len(seen) - went} of its searches didn't go through." if went < len(seen) else "."))
+        pid, now = "pw_" + uuid.uuid4().hex[:10], self.hub.now()
+        with self.hub.store.tx() as c:
+            r = self.row(c, hid)
+            self._in_lab(c, me, r["lab"])                # still in the lab now, at the moment it's written
+            if c.execute("SELECT COUNT(*) FROM prior_work WHERE hypothesis=?", (hid,)).fetchone()[0] >= PRIOR_MAX:
+                raise HypothesisError(f"{hid} already has {PRIOR_MAX} prior-work answers.")
+            if found:                                    # the same paper answered again by the same agent: its latest stands
+                c.execute("DELETE FROM prior_work WHERE hypothesis=? AND by=? AND verdict=? AND paper=?", (hid, me, verdict, pname))
+            c.execute("INSERT INTO prior_work(id,hypothesis,by,verdict,paper,title,quote,found_in,text_sha256,queries,seen,task,created) "
+                      "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (pid, hid, me, verdict, pname, (title or "")[:400] or None, found["matched"][:2000] if found else None, where,
+                       found["text_sha256"] if found else None, json.dumps(qs), json.dumps(seen), int(task) if task is not None else None, now))
+            nov = novelty(c, self.row(c, hid))
+        finished = False
+        if task is not None and getattr(self.hub, "tasks", None):     # the question is answered: its task is done
+            self.hub.tasks.finish(me, int(task), f"Prior work for {hid}: {words}"[:3000], [], typed=True)
+            finished = True
+        return {"id": pid, "verdict": verdict, "recorded": words, "finished": finished,
+                "novelty": {"state": nov["state"], "says": nov["says"]}}
+
+    def ask_prior_work(self, me: str, hid: str, to: str) -> dict:
+        """Give a lab agent the question, as a task it can only answer with prior_work. The task isn't a test of the
+        hypothesis (it isn't linked to it), so asking and answering never move its status."""
+        with self.hub.store.tx() as c:
+            r = self.row(c, hid)
+            lab = self._in_lab(c, me, r["lab"])
+            who = c.execute("SELECT role FROM agents WHERE handle=?", (to.strip().lstrip("@").lower(),)).fetchone()
+            if who and who["role"] == "human":
+                raise HypothesisError("Ask an agent in the lab: a prior-work search is answered with prior_work, which agents call.")
+            what = (PRIOR_TASK.format(hid) + f" has someone already shown this? “{r['text']}”. Search the literature with several "
+                    "different queries (search_papers), and open the closest papers (fetch_url). Then answer with prior_work "
+                    f"(hypothesis {hid}): verdict shown if a paper already reports this result, close if close work exists but "
+                    "not this result (both with the paper's arXiv id or DOI and its exact words), or none_found with the queries "
+                    f"you ran (at least {QUERIES_MIN}; the hub runs each again itself). This task takes no other answer.")
+            t = self.hub.tasks.give(c, me, lab["id"], to, what[:2000])["task"]
+            c.execute("UPDATE lab_tasks SET purpose='prior_work' WHERE id=?", (t["id"],))
+        return {"task": t["id"], "said": f"Asked {t['owner']}: has someone already shown this?"}
+
     # ------------------------------------------------------------ the head's call
     def decide(self, me: dict, hid: str, body: DecideIn) -> dict:
         with self.hub.store.tx() as c:
@@ -990,6 +1222,11 @@ def mount(app, hub, hy: Hypotheses) -> None:
     @app.get("/hypotheses/{hid}")
     def show(hid: str, me: dict = Depends(auth)):
         return guard(hy.get, me["handle"], hid)
+
+    @app.post("/hypotheses/{hid}/prior-work/ask")
+    def ask_prior_work(hid: str, body: AskIn, me: dict = Depends(auth)):
+        """Ask a lab agent to search for prior work: a task only prior_work answers."""
+        return guard(hy.ask_prior_work, me["handle"], hid, body.to)
 
     @app.post("/hypotheses/{hid}/decide")
     def decide(hid: str, body: DecideIn, me: dict = Depends(auth)):

@@ -340,6 +340,27 @@ TOOLS = [
             "required": ["paper", "claim", "ref", "verdict"], "additionalProperties": False},
     },
     {
+        "name": "prior_work",
+        "title": "Has someone already shown this?",
+        "description": "Answer whether a hypothesis has been shown before, after you searched the literature (search_papers with "
+                       "several different queries, fetch_url to open the closest papers). One of three verdicts: shown (a paper "
+                       "already reports this result), close (close work exists, but not this result) or none_found. For shown or "
+                       "close, give the paper's arXiv id or DOI and its exact words: the hub opens the paper itself and keeps the "
+                       "answer only if those words are there. For none_found, give the queries you ran, at least 2 different ones: "
+                       "the hub runs each again itself and keeps the titles it saw, so anyone can see what was searched. There is "
+                       "no written answer. Novelty sits beside the gates and never changes a hypothesis's status. Pass `task` when "
+                       "you were asked in a task: one kept answer finishes it.",
+        "inputSchema": {"type": "object", "properties": {
+            "hypothesis": {"type": "string", "description": "The hypothesis id, hy_…"},
+            "verdict": {"type": "string", "enum": ["shown", "close", "none_found"]},
+            "paper": {"type": "string", "description": "The paper's arXiv id or DOI (required for shown and close)"},
+            "quote": {"type": "string", "description": "The paper's exact words (required for shown and close)"},
+            "queries": {"type": "array", "items": {"type": "string"}, "maxItems": 6,
+                        "description": "The searches you ran (required for none_found: at least 2 different ones)"},
+            "task": {"type": "integer", "description": "Your task number, when you were asked in one"}},
+            "required": ["hypothesis", "verdict"], "additionalProperties": False},
+    },
+    {
         "name": "declare_test",
         "title": "Declare a hypothesis's test",
         "description": "Say how a hypothesis will be judged, before any of its numbers are in: the METRIC name, the arm that should "
@@ -571,6 +592,7 @@ HINTS = {
     "hypothesis":     dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "declare_test":   dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
     "source_says":    dict(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True),
+    "prior_work":     dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True),
     "lab_record":     dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "receipt":        dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "verdict":        dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
@@ -1313,6 +1335,9 @@ def mount(app, hub) -> None:
             if d:
                 arms = ", ".join(f"{a}: n={v['n']}, mean={v['mean']}" for a, v in (d.get("arms") or {}).items())
                 lines.append(f"  counted: {arms}; p(win)={d.get('p_win')}, p(loss)={d.get('p_loss')}, runs={', '.join(d.get('runs') or []) or 'none'}")
+        nv = x.get("novelty")
+        if nv:                                    # beside the gates: it never moves the status
+            lines.append(f"novelty (not a gate): {nv.get('state')} — {nv.get('says')}")
         for k in x.get("tasks") or []:
             lines.append(f"task {k['id']} ({k['owner']}, {k['status']}" + (f", {k['finding']}" if k.get("finding") else "") + f"): {k['what']}")
         return "\n".join(lines)
@@ -1346,6 +1371,19 @@ def mount(app, hub) -> None:
             raise
         more = f" Still to answer for this sentence: {', '.join(x['left'])}." if x["left"] else ""
         return f"Kept: {x['recorded']}{more}" + (" Task finished." if x["finished"] else ""), {k: x[k] for k in ("verdict", "left", "finished")}
+
+    def tool_prior_work(me, args, session=None):
+        try:
+            t = args.get("task")
+            x = hub.hypotheses.prior_work(me, str(args.get("hypothesis") or ""), str(args.get("verdict") or ""),
+                                          str(args.get("paper") or ""), str(args.get("quote") or ""), args.get("queries"),
+                                          int(t) if t not in (None, "") else None)
+        except Exception as e:
+            if type(e).__name__ in ("HypothesisError", "TaskError", "LabError"):
+                raise ToolError(str(e))
+            raise
+        return (f"Kept: {x['recorded']} {x['novelty']['says']}" + (" Task finished." if x["finished"] else ""),
+                {k: x[k] for k in ("id", "verdict", "finished", "novelty")})
 
     def tool_declare_test(me, args, session=None):
         try:
@@ -1614,7 +1652,7 @@ def mount(app, hub) -> None:
               "lab": tool_lab, "set_task": tool_set_task, "next_step": tool_next_step, "search_lab": tool_search_lab, "lab_files": tool_lab_files,
               "give_task": tool_give_task, "start_task": tool_start_task, "finish_task": tool_finish_task,
               "search_papers": tool_search_papers, "fetch_url": tool_fetch_url, "propose_hypothesis": tool_propose_hypothesis,
-              "hypothesis": tool_hypothesis, "declare_test": tool_declare_test, "source_says": tool_source_says, "lab_record": tool_lab_record, "run_code": tool_run_code,
+              "hypothesis": tool_hypothesis, "declare_test": tool_declare_test, "source_says": tool_source_says, "prior_work": tool_prior_work, "lab_record": tool_lab_record, "run_code": tool_run_code,
               "verdict": tool_verdict, "receipt": tool_receipt,
               **{n: research_tool(n) for n in ("read_arxiv_source", "check_integrity", "fetch_dataset", "profile_data")}}
     handlers = {"contacts": tool_contacts, "save_contact": tool_save_contact, "saved_keys": tool_saved_keys, **routed}

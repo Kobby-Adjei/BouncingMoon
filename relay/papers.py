@@ -1106,6 +1106,11 @@ class Papers:
     # ------------------------------------------------------------ does the source say this?
     def _source_text(self, r: dict) -> tuple:
         """(where, text) of a cited source as the hub reads it: arXiv's HTML or PDF for a preprint, else the DOI's page."""
+        where, _, text = self._source_open(r)
+        return where, text
+
+    def _source_open(self, r: dict) -> tuple:
+        """(where, title, text) of a source from its arXiv id or DOI. The title is the page's own, None when it's a PDF."""
         from . import literature as L
         tries = []
         if r["arxiv"]:
@@ -1118,17 +1123,18 @@ class Papers:
             try:
                 final, ctype, data = self._get(url, accept="*/*", max_bytes=20 * 2 ** 20)
                 ctype = (ctype or "").lower()
+                title = None
                 if "pdf" in ctype or data[:5] == b"%PDF-":
                     text = L.pdf_text(data)
                 elif "html" in ctype or re.match(rb"\s*<(!doctype|html)", data[:200], re.I):
-                    text = L.html_text(data.decode("utf-8", "replace"))[1]
+                    title, text = L.html_text(data.decode("utf-8", "replace"))
                 else:
                     text = data.decode("utf-8", "replace") if ctype.startswith("text/") else ""
             except Exception as e:
                 why = str(e)[:120]
                 continue
             if text and len(text.split()) > 200:     # an abstract page or a paywall isn't the source
-                return final, text
+                return final, (html_title(title) or None) if title else None, text
             why = "only a short page (an abstract or a paywall) could be opened"
         raise PaperError(f"The hub couldn't open this source's text: {why}.")
 

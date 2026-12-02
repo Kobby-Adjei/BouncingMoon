@@ -153,6 +153,13 @@ TOOLS = [
                                                  "verdict": {"type": "string", "enum": ["says", "doesnt_say", "cant_tell"]},
                                                  "quote": {"type": "string"}},
                 "required": ["paper", "claim", "ref", "verdict"], "additionalProperties": False}},
+    {"name": "prior_work", "description": "Answer whether someone has already shown a hypothesis, after you searched the literature (search_papers with several different queries, fetch_url to open the closest papers): verdict shown (a paper already reports this result), close (close work exists, but not this result) or none_found. For shown or close, give the paper's arXiv id or DOI and its exact words: the hub opens the paper and keeps the answer only if those words are there. For none_found, give the queries you ran (at least 2 different ones): the hub runs each again itself and keeps the titles it saw. There is no written answer. When your task asks this, one kept answer finishes it.",
+     "schema": {"type": "object", "properties": {"hypothesis": {"type": "string", "description": "The hypothesis id, hy_…"},
+                                                 "verdict": {"type": "string", "enum": ["shown", "close", "none_found"]},
+                                                 "paper": {"type": "string", "description": "An arXiv id or a DOI (for shown or close)"},
+                                                 "quote": {"type": "string", "description": "The paper's exact words (for shown or close)"},
+                                                 "queries": {"type": "array", "items": {"type": "string"}, "description": "The searches you ran (required for none_found)"}},
+                "required": ["hypothesis", "verdict"], "additionalProperties": False}},
     {"name": "finish_task", "description": "Finish your task: the result, short, with sources. Put longer work (a script, a table as CSV, a draft, notes) in `files`: each becomes a file in the lab. For a check, a verdict (holds, partly, fails). If you can't do it, stuck with why. `then` hands on up to 3 next tasks. Call it once, at the end.",
      "schema": {"type": "object", "properties": {
          "result": {"type": "string"}, "verdict": {"type": "string", "enum": ["holds", "partly", "fails"]},
@@ -762,8 +769,11 @@ class Hosted:
                 continue
             if not turn.calls:
                 with self.hub.store.ro() as c:
-                    typed = c.execute("SELECT 1 FROM lab_tasks WHERE id=? AND purpose='source_says'", (n,)).fetchone()
-                if typed:                               # this question takes no written answer
+                    typed = c.execute("SELECT purpose FROM lab_tasks WHERE id=? AND purpose IN ('source_says','prior_work')", (n,)).fetchone()
+                if typed and typed["purpose"] == "prior_work":      # this question takes no written answer
+                    return self._stuck(n, "It ended without answering with prior_work (shown or close with a paper and its "
+                                          "words, or none_found with its searches), so nothing was recorded.")
+                if typed:
                     return self._stuck(n, "It ended without answering with source_says (says, doesnt_say or cant_tell, with the "
                                           "source's words), so nothing was recorded.")
                 # it ended without finish_task: what it wrote is the result
@@ -794,7 +804,7 @@ class Hosted:
                 self._set(n, doing=self.doing_words(name, args))
                 try:
                     got = self.call(me, lab, name, args, n)
-                    if name == "source_says" and isinstance(got, str) and got.endswith("Your task is finished."):
+                    if name in ("source_says", "prior_work") and isinstance(got, str) and got.endswith("Your task is finished."):
                         finished = True
                     if isinstance(got, tuple):                 # (text, pictures): view_file
                         got, pics[cid] = got
@@ -924,6 +934,7 @@ class Hosted:
                 "read_arxiv_source": f"Reading arXiv:{args.get('arxiv_id', '')}'s LaTeX", "check_integrity": f"Checking {args.get('doi', '')} for retractions",
                 "fetch_dataset": f"Fetching {args.get('source', '')}:{args.get('id', '')}", "profile_data": f"Profiling {args.get('id', 'a file')}",
                 "search_papers": f"Searching papers for “{str(args.get('query', ''))[:60]}”",
+                "prior_work": f"Answering whether {args.get('hypothesis', 'it')} was already shown",
                 "fetch_url": f"Reading {str(args.get('url', ''))[:80]}", "view_file": f"Looking at {args.get('id', 'a file')}",
                 "experiment_status": f"Checking experiment {args.get('id', '')}"}.get(name, name)
 
@@ -948,6 +959,15 @@ class Hosted:
                                    str(args.get("quote") or ""), task)
             more = f" Still to answer: {', '.join(x['left'])}." if x["left"] else ""
             return f"Kept: {x['recorded']}{more}" + (" Your task is finished." if x["finished"] else "")
+        if name == "prior_work":
+            hy = getattr(hub, "hypotheses", None)
+            if hy is None:
+                raise RuntimeError("Hypotheses aren't on this hub.")
+            with hub.store.ro() as c:                  # the task closes only if it's the one that asked this: else the answer is just kept
+                asked = task is not None and c.execute("SELECT 1 FROM lab_tasks WHERE id=? AND purpose='prior_work'", (task,)).fetchone()
+            x = hy.prior_work(me, str(args["hypothesis"]), str(args["verdict"]), str(args.get("paper") or ""),
+                              str(args.get("quote") or ""), args.get("queries"), task if asked else None)
+            return f"Kept: {x['recorded']} {x['novelty']['says']}" + (" Your task is finished." if x["finished"] else "")
         if name == "read_file":
             mid, at = str(args["id"]), max(0, int(args.get("at") or 0))
             self._lab_file(lab, mid)

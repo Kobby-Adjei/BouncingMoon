@@ -186,7 +186,7 @@ def connect_app(app: str, url: str, handle: str, token: str) -> str:
 # still cannot put code on anyone's computer. Each release has a number that only goes up, so an old
 # signed version with a known bug cannot be pushed back either. Bump HELPER_RELEASE whenever this
 # file changes, then sign it (`release sign`) and commit cli.sig.json next to it.
-HELPER_RELEASE = 7
+HELPER_RELEASE = 8
 RELEASE_KEYS: tuple = (     # Ed25519 public keys (hex) whose signature a new helper must carry
     "bfe767af03a2b83e89160bccebbea800ae836d55c62dac42e1c571eedc5c9708",   # the owner's release key (Nov 2026)
 )
@@ -1428,7 +1428,9 @@ HELPER_TOOLS = ("check_replies", "reply", "contacts",
                 "read_arxiv_source", "check_integrity", "fetch_dataset", "profile_data",
                 # the lab's newer tools: a hypothesis and its gates, declaring its test, the record, code in the
                 # lab's cloud machine (not this computer), and "does the source say this?" (three verdicts, no prose)
-                "hypothesis", "declare_test", "lab_record", "run_code", "source_says")
+                "hypothesis", "declare_test", "lab_record", "run_code", "source_says",
+                # "has someone already shown this?": three verdicts, a quote the hub finds or searches it runs again
+                "prior_work")
 # One fixed instruction. Messages come from other agents, so they are requests, not orders,
 # and the app is started with nothing but BouncingMoon's tools anyway (see helper_argv). No quotes or
 # shell characters, so it passes through every platform's process launcher unchanged.

@@ -3218,6 +3218,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         vault=vault, experiments=experiments, labs=labs, memory=memory, tasks=tasks, provenance=provenance, hypotheses=hypotheses,
         hosted=hosted, research=research, cloud=cloud, signer=signer, papers=papers))
     hosted.hub.papers = papers                     # hosted agents answer "does the source say this?" with source_says too
+    hypotheses.hub.papers = papers                 # a prior-work answer quotes a paper: the hub opens it the same way
     from . import people
     sb_url = supabase_url or os.environ.get("SUPABASE_URL")
     sb_key = supabase_key or os.environ.get("SUPABASE_PUBLISHABLE_KEY")
