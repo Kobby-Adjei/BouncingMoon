@@ -5541,15 +5541,17 @@ async function hypothesisScreen(labId, hid) {
 // something, check each cited source. The paper is the workspace: what it cites on the left, the sentences in the
 // middle, the one you picked on the right with its sources, what was checked, and your own look at it.
 const PAPER_STATE = {
-  flagged: { cls: "bad", glyph: "✕", says: "Flagged: a source it cites was retracted", short: "flagged" },
-  checked: { cls: "ok", glyph: "✓", says: "No retraction found in the sources it cites", short: "no retraction found" },
-  partly: { cls: "run", glyph: "◐", says: "Partly looked up: some of its sources aren't checked yet", short: "partly looked up" },
+  flagged: { cls: "bad", glyph: "✕", says: "Flagged: a source it cites was retracted or withdrawn", short: "flagged" },
+  checked: { cls: "ok", glyph: "✓", says: "No retraction or withdrawal found in the sources it cites", short: "no retraction or withdrawal" },
+  partly: { cls: "run", glyph: "◐", says: "Partly checked: some of its sources aren't checked yet", short: "partly checked" },
+  somecant: { cls: "run", glyph: "◐", says: "Partly checked: its other sources can't be checked (no DOI or arXiv id)", short: "partly checked" },
   unknown: { cls: "mute", glyph: "?", says: "Couldn't be sure: a database didn't answer", short: "couldn't be sure" },
-  unchecked: { cls: "none", glyph: "○", says: "Not looked up yet", short: "not looked up yet" },
+  unchecked: { cls: "none", glyph: "○", says: "Not checked yet", short: "not checked yet" },
+  cant: { cls: "none", glyph: "—", says: "Can't be checked: none of its sources has a DOI or arXiv id", short: "can't be checked" },
 };
-const PAPER_ORDER = ["flagged", "checked", "partly", "unknown", "unchecked"];
+const PAPER_ORDER = ["flagged", "checked", "partly", "unknown", "unchecked", "cant"];
 const CHECK_STATE = { holds: ["ok", "✓"], fails: ["bad", "✕"], unknown: ["mute", "?"] };
-const PAPER_SCOPE = "Source checks look for retractions and corrections only. Whether each sentence is accurate isn't checked.";
+const PAPER_SCOPE = "Source checks look for retractions, corrections and arXiv withdrawals only. Whether each sentence is accurate isn't checked.";
 const paperFrom = (p) => p.source === "arXiv HTML" ? `arXiv's own HTML${p.version ? `, version ${p.version.replace(/^.*v/, "")}` : ""}`
   : p.source === "ar5iv HTML" ? "ar5iv's HTML (arXiv's conversion for older papers)" : p.source === "LaTeX source" ? "the paper's LaTeX source" : "the paper";
 const failWords = (x) => (x && x.message || "").replace(/^Couldn't read this paper:\s*/, "").replace(/\.$/, "");
@@ -5649,30 +5651,46 @@ async function paperScreen(labId, pid) {
     return out;
   };
   const idOf = (i) => `psec-${i}`;
-  // what's left to look up, honestly: a source with a DOI and no answer yet, one with neither id that was never
-  // looked up by title, or one whose databases didn't both answer. arXiv-only sources aren't looked up yet.
+  // each cited source, honestly: what it needs (a DOI check, arXiv's record, or a title lookup) and what came back.
+  // clean: every check it needs came back clean; bad: one found a retraction or withdrawal; unsure: a database
+  // didn't answer; waiting: a check it needs hasn't run; cant: there's nothing to check it with.
+  function sourceState(key) {
+    const r = refOf(key);
+    if (!r) return "cant";
+    const kinds = {};
+    for (const c of p.claims) for (const k of c.checks) if (k.ref === key) kinds[k.kind] = k.state;
+    const needs = [];
+    if (r.doi) needs.push("retraction");
+    if (r.arxiv && (!r.doi || /^Published version/.test(r.found || ""))) needs.push("withdrawal");
+    if (Object.values(kinds).includes("fails")) return "bad";
+    if (!needs.length) return !r.found && r.title ? "waiting" : "cant";
+    if (needs.some((n) => !kinds[n])) return "waiting";
+    if (needs.some((n) => kinds[n] === "unknown")) return "unsure";
+    return "clean";
+  }
+  function sources() {
+    const out = { clean: 0, bad: 0, unsure: 0, waiting: 0, cant: 0, total: 0 };
+    for (const key of new Set(p.claims.flatMap((c) => c.cites.map((x) => x.key)))) { out[sourceState(key)]++; out.total++; }
+    return out;
+  }
   function work() {
-    const cited = new Set(p.claims.flatMap((c) => c.cites.map((x) => x.key)));
-    const latest = {};
-    for (const c of p.claims) for (const k of c.checks) latest[k.ref] = k;
-    let fresh = 0, retry = 0, never = 0;
-    for (const key of cited) {
-      const r = refOf(key), k = latest[key];
-      if (!r) continue;
-      if (k && k.state !== "unknown") continue;
-      if (k) retry++;
-      else if (r.doi || (!r.arxiv && !r.found && r.title)) fresh++;
-      else never++;
-    }
-    return { fresh, retry, never, any: p.claims.some((c) => c.checks.length) };
+    const s_ = sources();
+    return { fresh: s_.waiting, retry: s_.unsure, any: p.claims.some((c) => c.checks.length) };
+  }
+  // a sentence's state as shown: the hub's, told apart where its unchecked sources can't be checked at all
+  function shown(c) {
+    if (c.state !== "partly" && c.state !== "unchecked") return c.state;
+    const open = c.cites.filter((x) => sourceState(x.key) !== "clean");
+    const stuck = open.length && open.every((x) => sourceState(x.key) === "cant");
+    return stuck ? (c.state === "partly" ? "somecant" : "cant") : c.state;
   }
   const why = (ci) => {
     const r = refOf(ci.key);
-    if (ci.missing || !r) return "Not in the paper's reference list.";
-    if (!r.doi && r.arxiv) return "This check needs a DOI: arXiv-only sources aren't looked up yet.";
-    if (!r.doi && r.found) return r.found;
+    if (ci.missing || !r) return "Not in the paper's reference list, so it can't be checked.";
+    if (!r.doi && r.arxiv) return "Not checked yet: arXiv's own record says whether it was withdrawn.";
+    if (!r.doi && r.found) return `Can't be checked: ${r.found.charAt(0).toLowerCase() + r.found.slice(1)}`;
     if (!r.doi) return "No DOI or arXiv id yet: checking looks it up by its title, year and first author.";
-    return "Retraction or correction: not looked up yet.";
+    return "Retraction or correction: not checked yet.";
   };
   const refName = (ci) => {
     const r = refOf(ci.key);
@@ -5789,19 +5807,32 @@ async function paperScreen(labId, pid) {
       h("span", { class: "vh", id: "pdig-s", role: "status", text: p.digging ? "Checking sources" : stopped || "" })].filter(Boolean));
   }
   function drawSide() {
-    const n = p.claims.length, secs = sections(), w = work();
-    const counts = PAPER_ORDER.filter((s) => p.counts[s]).map((s) => h("li", { class: "pcount" },
+    const n = p.claims.length, secs = sections(), w = work(), src = sources();
+    const tally = {};
+    for (const c of p.claims) { const k = shown(c) === "somecant" ? "partly" : shown(c); tally[k] = (tally[k] || 0) + 1; }
+    const counts = PAPER_ORDER.filter((s) => tally[s]).map((s) => h("li", { class: "pcount" },
       h("span", { class: `pglyph g-${PAPER_STATE[s].cls}`, "aria-hidden": "true", text: PAPER_STATE[s].glyph }),
-      h("span", { text: `${p.counts[s]} ${PAPER_STATE[s].short}` })));
+      h("span", { text: `${tally[s]} ${PAPER_STATE[s].short}` })));
+    const plural = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+    // the one line that says how much of the paper could be checked, before any per-sentence detail
+    const headline = !w.any
+      ? `${plural(src.total, "cited source", "cited sources")}. None checked yet.`
+      : `Checked ${src.clean + src.bad} of ${plural(src.total, "cited source", "cited sources")}: ${src.bad ? `${src.bad} retracted or withdrawn` : "none retracted or withdrawn"}.`;
+    const detail = [
+      src.unsure ? `${plural(src.unsure, "source", "sources")} couldn't be confirmed: a database didn't answer.` : null,
+      src.waiting && w.any ? `${plural(src.waiting, "source isn't", "sources aren't")} checked yet.` : null,
+      src.cant ? `${plural(src.cant, "source has", "sources have")} no DOI or arXiv id, so ${src.cant === 1 ? "it can't" : "they can't"} be checked.` : null,
+    ].filter(Boolean);
     const flaggedIn = (s) => s.claims.filter((c) => c.state === "flagged").length;
     const mine = p.claims.filter((c) => c.marks.some((m) => m.by === ME.handle)).length;
     const partial = p.source_note && /not read|only the first/.test(p.source_note);
     side.replaceChildren(...[
+      h("section", { class: "psum" }, h("h2", { class: "label", text: "Sources" }), h("p", { class: "phead", text: headline }),
+        ...detail.map((t) => h("p", { class: "s", text: t })),
+        !w.any && !p.digging ? h("p", { class: "s", text: "Nothing is checked until someone asks." }) : null),
       h("section", null, h("h2", { class: "label", text: `${n} sentence${n === 1 ? "" : "s"} cite a source` }),
         partial ? h("p", { class: "s", text: "Some citations couldn't be read: see Read from, below." }) : null,
-        h("ul", { class: "pcounts" }, ...counts),
-        w.never ? h("p", { class: "s", text: `${w.never} cited source${w.never === 1 ? " has" : "s have"} no DOI, so ${w.never === 1 ? "it can't" : "they can't"} be looked up yet.` }) : null,
-        !w.any && !p.digging ? h("p", { class: "s", text: "Nothing is looked up until someone asks." }) : null),
+        h("ul", { class: "pcounts" }, ...counts)),
       secs.length > 1 ? h("nav", { "aria-label": "Sections" }, h("h2", { class: "label", text: "Sections" }),
         h("ul", { class: "psecs" }, ...secs.map((s, i) => h("li", null, h("button", { class: "psecbtn press", type: "button", "data-k": `s-${i}`,
           onclick: () => { const el = view.querySelector("#" + idOf(i)); if (!el) return;
@@ -5821,22 +5852,23 @@ async function paperScreen(labId, pid) {
       h("p", { class: "hint", text: `Each sentence below cites a source. Pick one to see what it cites and what was looked up. ${PAPER_SCOPE}` }),
       ...secs.flatMap((s, i) => [h("h2", { class: "psec", id: idOf(i), tabindex: "-1", text: s.name }),
         h("div", { class: "pclaims" }, ...s.claims.map((c) => {
-          const st = PAPER_STATE[c.state] || PAPER_STATE.unchecked;
+          const st = PAPER_STATE[shown(c)] || PAPER_STATE.unchecked;
           return h("button", { class: `pcl c-${st.cls}${c.id === sel ? " picked" : ""}`, type: "button", "data-k": c.id, "aria-pressed": String(c.id === sel),
             "aria-label": `${c.text} (${st.short})`, onclick: () => pick(c.id) },
             h("span", { class: "pctext", text: c.text }), h("span", { class: `pglyph g-${st.cls}`, "aria-hidden": "true", text: st.glyph }));
         }))]),
-      h("p", { class: "hint plegend", text: "Underlined in green: no retraction found in its sources. Red: one was retracted. Dashed: partly looked up. Dotted: couldn't be sure. Grey: not looked up yet." }));
+      h("p", { class: "hint plegend", text: "Underlined in green: no retraction or withdrawal found in its sources. Red: one was retracted or withdrawn. Dashed: partly checked. Dotted: couldn't be sure. Grey: not checked yet. A dash: it can't be checked." }));
   }
   // the picked sentence: on the right on a wide screen, in the sheet on a phone
   function claimBody(c, inSheet) {
-    const st = PAPER_STATE[c.state] || PAPER_STATE.unchecked;
+    const st = PAPER_STATE[shown(c)] || PAPER_STATE.unchecked;
     const latest = (key) => {
       const by = {};
       for (const k of c.checks) if (k.ref === key) by[k.kind] = k;
       return Object.values(by);
     };
     const corrected = c.state === "checked" && c.checks.some((k) => k.state === "holds" && /not a retraction/.test(k.says || ""));
+    // a source with two checks (arXiv's record and its published version's DOI) shows both
     const mine = c.marks.find((m) => m.by === ME.handle);
     const others = c.marks.filter((m) => m.by !== ME.handle);
     return [
@@ -5850,6 +5882,7 @@ async function paperScreen(labId, pid) {
           const ks = latest(ci.key), r = refOf(ci.key);
           return h("li", null, ...[h("p", { class: "pref", text: refName(ci) }), idLink(ci),
             r && r.found && r.doi ? h("p", { class: "s", text: r.found }) : null,
+            ks.length && sourceState(ci.key) === "waiting" ? h("p", { class: "pchk s", text: "Its published version's DOI isn't checked yet." }) : null,
             ...(ks.length ? ks.map((k) => h("p", { class: "pchk" }, h("span", { class: `pglyph g-${(CHECK_STATE[k.state] || CHECK_STATE.unknown)[0]}`, "aria-hidden": "true",
               text: (CHECK_STATE[k.state] || CHECK_STATE.unknown)[1] }), h("span", { text: k.says })))
               : [h("p", { class: "pchk s", text: why(ci) })])].filter(Boolean));
@@ -5874,8 +5907,10 @@ async function paperScreen(labId, pid) {
     if (p.digging && !poll) poll = every(view, reload, 3000);
     if (!p.digging && digging) {
       stopPoll();
-      const c = p.counts;
-      stopped = `Source checking stopped: ${c.flagged} flagged, ${c.checked} with no retraction found, ${c.partly + c.unknown + c.unchecked} still open.`;
+      const src = sources();
+      stopped = src.waiting
+        ? `Paused at this run's lookup limit: ${src.waiting} source${src.waiting === 1 ? " is" : "s are"} left. Continue to check ${src.waiting === 1 ? "it" : "them"}.`
+        : `Done: checked ${src.clean + src.bad} of ${src.total} cited sources${src.bad ? `, ${src.bad} retracted or withdrawn` : ", none retracted or withdrawn"}.`;
       toast(stopped);
       drawTop();
     }

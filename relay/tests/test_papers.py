@@ -105,12 +105,25 @@ def test_biblatex_references_are_read_too():
     assert refs["elizalde2023"]["arxiv"] == "2206.04769"
 
 
+WITHDRAWN = set()
+
+
+def ABS_PAGE(url):
+    """arXiv's abs page for a cited preprint: v1, then a withdrawal for the ones in WITHDRAWN."""
+    aid = url.rsplit("/", 1)[-1]
+    gone = (f'<strong>[v2]</strong> Thu, 5 Nov 2026 18:35:02 UTC (1 KB) <em>(withdrawn)</em><br/>' if aid in WITHDRAWN else "")
+    return (f'<div class="submission-history"><h2>Submission history</h2><strong><a href="/abs/{aid}v1">[v1]</a></strong> '
+            f'Fri, 7 Aug 2023 07:58:29 UTC (14 KB)<br/>{gone}</div>').encode()
+
+
 @pytest.fixture
 def lab(tmp_path):
     app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False, hosted_workers=False)
     tar = tarball({"main.tex": TEX, "main.bbl": BBL})
     retracted = {"10.1145/2733373.2806390"}
-    app.state.papers.fetch = lambda url, accept="*/*", max_bytes=None: (url, "application/gzip", tar)
+    app.state.papers.fetch = lambda url, accept="*/*", max_bytes=None: (
+        (url, "text/html", ABS_PAGE(url)) if "/abs/" in url and "2606.17160" not in url else (url, "application/gzip", tar))
+    app.state.papers.arxiv_gap = app.state.papers.doi_gap = 0
     app.state.papers.integrity = lambda doi: {"doi": doi, "retracted": doi.lower() in retracted, "checked": ["Crossref", "OpenAlex"],
                                               "notices": [{"type": "retraction", "date": "2024-05-01"}] if doi.lower() in retracted else [],
                                               "failed": []}
@@ -140,10 +153,13 @@ def test_open_a_paper_then_dig_through_its_references(lab):
     first = p["claims"][0]
     assert first["state"] == "checked" and "No retraction" in first["checks"][0]["says"]
     two = p["claims"][1]                                                               # cites wu2023clap (checked) and elizalde2023 (arXiv only)
-    assert two["state"] == "partly"                                                    # one source checked, not both
+    assert two["state"] == "checked"                                                   # the arXiv-only one: not withdrawn, on arXiv's own record
+    assert any(k["kind"] == "withdrawal" and k["says"] == "Not withdrawn on arXiv (2206.04769, latest version v1)." for k in two["checks"])
     zan = next(cl for cl in p["claims"] if "Test-time" in cl["text"])
     assert zan["cites"][0]["doi"] == "10.9999/zanella.2024" and zan["state"] == "checked"   # found by title, year and author, then checked
-    assert p["counts"] == {"flagged": 1, "checked": 2, "partly": 1, "unchecked": 0, "unknown": 0} and p["unfound"] == 0
+    assert p["counts"] == {"flagged": 1, "checked": 3, "partly": 0, "unchecked": 0, "unknown": 0} and p["unfound"] == 0
+    eliz = next(r for r in p["refs"] if r["key"] == "elizalde2023")
+    assert eliz["doi"] is None and eliz["found"] == "No published version found with this title, year and first author."
     ref = next(r for r in p["refs"] if r["key"] == "zanella2024")
     assert ref["found"].startswith("Found by its title, year and first author in OpenAlex")
 
@@ -656,3 +672,52 @@ def test_an_explicit_version_is_never_taken_from_ar5iv():
     p = Papers.__new__(Papers); p.fetch = fetch
     got = p._read("2606.17160v1")
     assert got["source"] == "LaTeX source" and got["version"] == "2606.17160v1" and "can't confirm it serves 2606.17160v1" in got["note"]
+
+
+
+def test_a_cited_preprint_is_checked_on_arxiv_and_its_published_version_by_doi(lab):
+    c, app, kobby, x = lab
+    WITHDRAWN.add("2206.04769")
+    try:
+        app.state.papers.find = lambda title: ([{"title": "CLAP: Learning Audio Concepts from Natural Language Supervision", "year": 2023,
+                                                 "authors": ["Benjamin Elizalde"], "doi": "10.1109/ICASSP49357.2023.10095889", "source": "OpenAlex"},
+                                                {"title": "CLAP: Learning Audio Concepts from Natural Language Supervision", "year": 2023,
+                                                 "authors": ["Benjamin Elizalde"], "doi": "10.48550/arXiv.2206.04769", "source": "OpenAlex"}]
+                                               if "clap" in title.lower() else [])
+        p = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"}).json()
+        c.post(f"/papers/{p['id']}/dig", headers=H(kobby))
+        p = c.get(f"/papers/{p['id']}", headers=H(kobby)).json()
+        two = p["claims"][1]
+        assert two["state"] == "flagged"                                                   # withdrawn on arXiv
+        kinds = {k["kind"]: k for k in two["checks"] if k["ref"] == "elizalde2023"}
+        assert kinds["withdrawal"]["says"] == "arXiv 2206.04769 was withdrawn (v2, 5 Nov 2026)."
+        eliz = next(r for r in p["refs"] if r["key"] == "elizalde2023")
+        assert eliz["doi"] == "10.1109/ICASSP49357.2023.10095889"                          # the published version, never arXiv's own DOI
+        assert eliz["found"].startswith("Published version found by its title, year and first author")
+        assert kinds["retraction"]["state"] == "holds"                                     # and that DOI was checked too
+    finally:
+        WITHDRAWN.clear()
+
+
+def test_a_source_is_clean_only_when_every_check_on_it_is(lab):
+    from relay.papers import Papers
+    cl = {"cites": [{"key": "a"}], "checks": [{"ref": "a", "kind": "withdrawal", "state": "holds"}, {"ref": "a", "kind": "retraction", "state": "unknown"}]}
+    assert Papers.state(cl) == "unknown"
+    cl["checks"][1]["state"] = "holds"
+    assert Papers.state(cl) == "checked"
+
+
+def test_an_unreadable_arxiv_record_is_unknown_and_retried(lab):
+    c, app, kobby, x = lab
+    good = app.state.papers.fetch
+    app.state.papers.fetch = lambda url, accept="*/*", max_bytes=None: (url, "text/html", b"<html>busy</html>") if "/abs/2206" in url else good(url, accept, max_bytes)
+    p = c.post(f"/labs/{x['id']}/papers", headers=H(kobby), json={"arxiv": "2606.17160"}).json()
+    c.post(f"/papers/{p['id']}/dig", headers=H(kobby))
+    p = c.get(f"/papers/{p['id']}", headers=H(kobby)).json()
+    k = next(k for k in p["claims"][1]["checks"] if k["kind"] == "withdrawal")
+    assert k["state"] == "unknown" and "Dig again to retry" in k["says"]
+    app.state.papers.fetch = good
+    c.post(f"/papers/{p['id']}/dig", headers=H(kobby))
+    p = c.get(f"/papers/{p['id']}", headers=H(kobby)).json()
+    ks = [k for k in p["claims"][1]["checks"] if k["kind"] == "withdrawal"]
+    assert len(ks) == 1 and ks[0]["state"] == "holds"

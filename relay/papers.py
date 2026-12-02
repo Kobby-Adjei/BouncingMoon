@@ -64,6 +64,8 @@ LOOKUPS_MAX = 300                 # outside requests one dig may make (title loo
 OPENS_PER_DAY = 20                # papers one lab may open in a day
 DIG_LEASE = 1800                  # seconds a dig holds its paper; a crashed one frees it when this runs out
 DOI_FRESH = 7 * 86400             # a DOI's retraction check is reused for this long, within one lab
+ARXIV_GAP = 3.0                   # seconds between requests to arXiv's own pages, as arXiv asks of automated readers
+DOI_GAP = 1.0                     # seconds between DOI checks: Crossref's public pool answers 429 to back-to-back calls
 CITE = re.compile(r"\\(?:cite|citep|citet|citealp|citealt|parencite|textcite|autocite|footcite|citeauthor|citeyear)(?![a-zA-Z])\*?")
 DOI = re.compile(r"\b(10\.\d{4,9}/[^\s},\\]+)")
 ARXIV = re.compile(r"(?:arXiv[:\s]*|arxiv\.org/abs/|\\field\{eprint\}\{)\s*(\d{4}\.\d{4,5})(?:v\d+)?", re.I)
@@ -369,6 +371,8 @@ class Papers:
         self.integrity = integrity or (lambda doi: L.integrity(doi, fetch=self.fetch))
         self.find = find or (lambda title: L._openalex(title, None, 3, self.fetch or (lambda u, accept="*/*": L.get(u, accept=accept))))
         self.background = background
+        self.arxiv_gap = ARXIV_GAP
+        self.doi_gap = DOI_GAP
         self.lock = threading.Semaphore(2)            # digs running at once, across the hub
         with hub.store.tx() as c:
             old = {r["name"] for r in c.execute("PRAGMA table_info(doi_checks)")}
@@ -622,8 +626,11 @@ class Papers:
             latest[(k["ref"], k["kind"])] = k
         if any(k["state"] == "fails" for k in latest.values()):
             return "flagged"
-        done = {ref for (ref, _), k in latest.items() if k["state"] == "holds"}
-        tried = {ref for (ref, _), k in latest.items()}
+        per: dict = {}
+        for (ref, _), k in latest.items():
+            per.setdefault(ref, []).append(k["state"])
+        done = {ref for ref, sts in per.items() if all(x == "holds" for x in sts)}   # every check on it came back clean
+        tried = set(per)
         if keys and all(k in done for k in keys):
             return "checked"
         if done:
@@ -666,13 +673,38 @@ class Papers:
             try:
                 budget = [LOOKUPS_MAX]
                 self._resolve(pid, budget, token)
-                self._retractions(pid, budget, token)
+                self._retractions(pid, budget, token)      # sources with a DOI first: the cheapest certain answers
+                self._preprints(pid, budget, token)        # then arXiv-only ones; a published version found here...
+                self._retractions(pid, budget, token)      # ...gets its DOI checked (nothing is checked twice)
             finally:
                 with self.hub.store.tx() as c:            # only the dig that holds the lease frees it
                     c.execute("UPDATE papers SET dig_until=0, dig_token=NULL WHERE id=? AND dig_token=?", (pid, token))
 
     def _cited(self, c, pid: str) -> set:
         return {k for r in c.execute("SELECT keys FROM paper_claims WHERE paper=?", (pid,)) for k in json.loads(r["keys"])}
+
+    @staticmethod
+    def _fits(r: dict, want: str, cands: list, published: bool = False) -> list:
+        """The candidates that are this reference: the same title, AND the year or first author agreeing, and nothing
+        that disagrees. published: only a version with a journal or conference DOI (not arXiv's own)."""
+        surname = first_surname(r["text"] or "")
+        fits = []
+        for p in cands:
+            if not same_title(want, norm_title(p.get("title"))) or not (p.get("doi") or p.get("arxiv_id")):
+                continue
+            if published and (not p.get("doi") or p["doi"].lower().startswith("10.48550/")):
+                continue
+            py = p.get("year")
+            if r["year"] is not None and py is not None and abs(int(py) - int(r["year"])) > 1:
+                continue                           # a year that disagrees rules it out, whatever else matches
+            year_ok = r["year"] is not None and py is not None
+            names = [norm_title(a).split() for a in (p.get("authors") or [])]
+            author_ok = surname is not None and any(n and n[-1] == surname for n in names)
+            if surname is not None and names and not author_ok:
+                continue                           # its first author isn't on that paper: a different paper
+            if year_ok or author_ok:
+                fits.append(p)
+        return fits
 
     def _resolve(self, pid: str, budget: list, token: str = "") -> None:
         """A cited reference with no DOI or arXiv id is looked up by its title. It's taken only when the title matches
@@ -693,21 +725,7 @@ class Papers:
                 cands = self.find(r["title"]) or []
             except Exception:
                 continue                               # no answer isn't "not found": the next dig tries again
-            surname = first_surname(r["text"])
-            fits = []
-            for p in cands:
-                if not same_title(want, norm_title(p.get("title"))) or not (p.get("doi") or p.get("arxiv_id")):
-                    continue
-                py = p.get("year")
-                if r["year"] is not None and py is not None and abs(int(py) - int(r["year"])) > 1:
-                    continue                           # a year that disagrees rules it out, whatever else matches
-                year_ok = r["year"] is not None and py is not None
-                names = [norm_title(a).split() for a in (p.get("authors") or [])]
-                author_ok = surname is not None and any(n and n[-1] == surname for n in names)
-                if surname is not None and names and not author_ok:
-                    continue                           # its first author isn't on that paper: a different paper
-                if year_ok or author_ok:
-                    fits.append(p)
+            fits = self._fits(r, want, cands)
             ids = {(p.get("doi") or "").lower() or p.get("arxiv_id") for p in fits}
             with self.hub.store.tx() as c:
                 if token and not self._owns(c, pid, token):
@@ -722,7 +740,97 @@ class Papers:
                               ("Not found: more than one paper fits." if len(ids) > 1 else "Not found: no paper with this title, year and first author.",
                                pid, r["key"]))
 
+    def _arxiv_status(self, aid: str) -> dict:
+        """arXiv's own record of a preprint: its latest version, and whether that version is a withdrawal. Read from
+        the abs page's submission history, the one place arXiv says so (OpenAlex doesn't mark withdrawals)."""
+        _, _, data = self._get(f"https://arxiv.org/abs/{aid}", accept="text/html", max_bytes=4 * 2 ** 20)
+        page = data.decode("utf-8", "replace")
+        at = page.find('class="submission-history"')
+        if at < 0:
+            raise PaperError("arXiv's page has no submission history")
+        hist = page[at:page.find("</div>", at)]
+        parts = re.split(r"\[v(\d+)\]", hist)[1:]          # [n, text after it, n, text, ...]
+        versions = [(int(parts[k]), parts[k + 1]) for k in range(0, len(parts) - 1, 2)]
+        if not versions:
+            raise PaperError("arXiv's page lists no versions")
+        n, text = max(versions, key=lambda v: v[0])
+        when = re.search(r"(\d{1,2} [A-Z][a-z]{2} \d{4})", text)
+        return {"latest": n, "withdrawn": "(withdrawn)" in text, "when": when.group(1) if when else None}
+
+    def _preprints(self, pid: str, budget: list, token: str = "") -> None:
+        """A source cited only by its arXiv id: arXiv says whether it was withdrawn, and a published version found by
+        its exact title, year and first author gets the DOI check like any other. One page from arXiv per source,
+        spaced as arXiv asks, and each answer reused for a week within the lab."""
+        import time
+        with self.hub.store.ro() as c:
+            cited = self._cited(c, pid)
+            lab = c.execute("SELECT lab FROM papers WHERE id=?", (pid,)).fetchone()["lab"]
+            done = {r["ref"] for r in c.execute("SELECT ref FROM paper_checks WHERE paper=? AND kind='withdrawal' AND state!='unknown'", (pid,))}
+            refs = [dict(r) for r in c.execute("SELECT key, arxiv, doi, title, year, text, found FROM paper_refs WHERE paper=? AND arxiv IS NOT NULL "
+                                               "AND (doi IS NULL OR found LIKE 'Published version%') ORDER BY n", (pid,)) if r["key"] in cited]
+        asked = False
+        for r in refs:
+            aid = re.sub(r"v\d+$", "", r["arxiv"])
+            if r["key"] not in done:
+                with self.hub.store.ro() as c:
+                    hit = c.execute("SELECT result FROM doi_checks WHERE lab=? AND doi=? AND at>?", (lab, "arxiv:" + aid, self.hub.now() - DOI_FRESH)).fetchone()
+                x = json.loads(hit["result"]) if hit else None
+                if x is None:
+                    if budget[0] < 1:
+                        return
+                    budget[0] -= 1
+                    if asked and self.arxiv_gap:
+                        time.sleep(self.arxiv_gap)
+                    asked = True
+                    try:
+                        x = self._arxiv_status(aid)
+                        with self.hub.store.tx() as c:
+                            if token and not self._owns(c, pid, token):
+                                return
+                            c.execute("INSERT OR REPLACE INTO doi_checks(lab,doi,result,at) VALUES (?,?,?,?)", (lab, "arxiv:" + aid, json.dumps(x), self.hub.now()))
+                    except Exception as e:
+                        x = {"failed": type(e).__name__ if not isinstance(e, PaperError) else str(e)}
+                if x.get("failed"):
+                    state, says = "unknown", f"Couldn't read arXiv's record of {aid} ({x['failed']}). Dig again to retry."
+                elif x["withdrawn"]:
+                    state, says = "fails", f"arXiv {aid} was withdrawn (v{x['latest']}" + (f", {x['when']}" if x.get("when") else "") + ")."
+                else:
+                    state, says = "holds", f"Not withdrawn on arXiv ({aid}, latest version v{x['latest']})."
+                with self.hub.store.tx() as c:
+                    if token and not self._owns(c, pid, token):
+                        return
+                    c.execute("DELETE FROM paper_checks WHERE paper=? AND ref=? AND kind='withdrawal' AND state='unknown'", (pid, r["key"]))
+                    c.execute("INSERT OR IGNORE INTO paper_checks(paper,claim,ref,kind,state,says,by,created) VALUES (?,?,?,?,?,?,?,?)",
+                              (pid, None, r["key"], "withdrawal", state, says, None, self.hub.now()))
+            # its published version, if it has one: found only on an exact fit, then checked for a retraction
+            if r["found"] is not None or not r["title"] or budget[0] < 1:
+                continue
+            want = norm_title(r["title"])
+            if len(want) < 8:
+                continue
+            budget[0] -= 1
+            try:
+                cands = self.find(r["title"]) or []
+            except Exception:
+                continue                               # no answer: the next dig looks again
+            fits = self._fits(r, want, cands, published=True)
+            dois = {p["doi"].lower() for p in fits}
+            with self.hub.store.tx() as c:
+                if token and not self._owns(c, pid, token):
+                    return
+                if len(dois) == 1:
+                    p = fits[0]
+                    c.execute("UPDATE paper_refs SET doi=?, found=? WHERE paper=? AND key=? AND doi IS NULL",
+                              (p["doi"], f"Published version found by its title, year and first author in {p.get('source') or 'OpenAlex'}: "
+                               f"{p.get('title')} ({p.get('year')})", pid, r["key"]))
+                else:
+                    c.execute("UPDATE paper_refs SET found=? WHERE paper=? AND key=?",
+                              ("No published version found: more than one paper fits." if len(dois) > 1
+                               else "No published version found with this title, year and first author.", pid, r["key"]))
+
     def _retractions(self, pid: str, budget: list, token: str = "") -> None:
+        import time
+        asked = False
         with self.hub.store.ro() as c:
             cited = self._cited(c, pid)
             lab = c.execute("SELECT lab FROM papers WHERE id=?", (pid,)).fetchone()["lab"]
@@ -739,6 +847,9 @@ class Papers:
                 return
             else:
                 budget[0] -= 2
+                if asked and self.doi_gap:
+                    time.sleep(self.doi_gap)
+                asked = True
                 try:
                     x = self.integrity(r["doi"])
                 except Exception as e:
