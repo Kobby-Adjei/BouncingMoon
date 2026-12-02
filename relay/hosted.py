@@ -45,28 +45,102 @@ PROVIDERS["claude"]["where"] = "console.anthropic.com → API keys"
 SEARCH_PRICE = 0.01           # dollars per web search Claude runs (Anthropic's price: $10 per 1,000)
 # dollars per million tokens (input, output), for the cost shown on each task and the lab's limit
 PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.10, 0.50)}
-# Other companies list many models and change prices often: a rate per family, on the high side, so a lab's limit
-# stops every agent before it overspends. The first pattern that matches a model's id is its rate.
-FAMILY_PRICES = [
-    (r"^gpt-.*nano", (0.10, 0.40)), (r"^gpt-.*mini", (0.50, 2.50)), (r"^gpt-", (2.50, 15.0)),
-    (r"^o\d.*mini", (1.10, 4.40)), (r"^o\d", (10.0, 40.0)),
-    (r"^gemini-.*lite", (0.10, 0.40)), (r"^gemini-.*flash", (0.50, 3.0)), (r"^gemini-", (2.50, 15.0)),
-    (r"^grok-.*(mini|fast)", (0.30, 1.0)), (r"^grok-", (3.0, 15.0)),
-    (r"^claude-.*haiku", (1.0, 5.0)), (r"^claude-", (5.0, 25.0)),
+# Every model a run may call through the hub (modelcalls.py), and the agents' models: the first pattern that matches a
+# model's id is its price. Each row: (pattern, (input, output), audio input or None, (prompt tokens above which the
+# whole call costs more, (input, output)) or None, verified).
+# verified=True: the provider's own pricing page said so on 2026-12-02 (developers.openai.com/api/docs/pricing,
+# aistudio.google.com/docs/pricing, platform.claude.com/docs/en/about-claude/pricing, docs.grok.com/docs/models).
+# verified=False: a family's fallback, or a model those pages no longer list: priced at the highest rate known for its
+# family, so a limit stops spend early rather than late.
+MODEL_PRICES = [
+    # OpenAI. Long prompts (over 272K tokens) cost 2x input, 1.5x output on the models that list it.
+    (r"^gpt-6(\.\d+)?-astra", (10.0, 50.0), None, (272_000, (20.0, 75.0)), True),       # gpt-6.2-astra lists 8/40: 6-astra's is higher
+    (r"^gpt-6(\.\d+)?-sol", (2.0, 10.0), None, (272_000, (4.0, 15.0)), True),
+    (r"^gpt-6(\.\d+)?-terra", (1.0, 5.0), None, (272_000, (2.0, 7.5)), True),
+    (r"^gpt-6(\.\d+)?-luna", (0.10, 0.50), None, (272_000, (0.20, 0.75)), True),
+    (r"^gpt-5\.6-sol", (5.0, 30.0), None, (272_000, (10.0, 45.0)), True),
+    (r"^gpt-5\.6-terra", (2.0, 12.0), None, (272_000, (4.0, 18.0)), True),
+    (r"^gpt-5\.6-luna", (0.20, 1.20), None, (272_000, (0.40, 1.80)), True),
+    (r"^gpt-5\.[45]-pro", (30.0, 180.0), None, (272_000, (60.0, 270.0)), True),
+    (r"^gpt-5\.5", (5.0, 30.0), None, (272_000, (10.0, 45.0)), True),
+    (r"^gpt-5\.4-mini", (0.75, 4.50), None, None, True),
+    (r"^gpt-5\.4-nano", (0.20, 1.25), None, None, True),
+    (r"^gpt-5\.4", (2.50, 15.0), None, (272_000, (5.0, 22.5)), True),
+    (r"^gpt-5\.2-pro", (21.0, 168.0), None, None, True),
+    (r"^gpt-5\.2", (1.75, 14.0), None, None, True),
+    (r"^gpt-5-pro", (15.0, 120.0), None, None, True),
+    (r"^gpt-5-mini", (0.25, 2.0), None, None, True),
+    (r"^gpt-5-nano", (0.05, 0.40), None, None, True),
+    (r"^gpt-5(\.1)?(-\d{4}-\d\d-\d\d)?$", (1.25, 10.0), None, None, True),
+    (r"^gpt-4\.1-mini", (0.40, 1.60), None, None, True),
+    (r"^gpt-4\.1-nano", (0.10, 0.40), None, None, False),                                 # shut down; its last price
+    (r"^gpt-4\.1", (2.0, 8.0), None, None, True),
+    (r"^gpt-audio-mini", (0.60, 2.40), 10.0, None, True),
+    (r"^gpt-audio", (2.50, 10.0), 32.0, None, True),                                       # gpt-audio, gpt-audio-1.5
+    (r"^gpt-4o-audio-preview", (2.50, 10.0), 40.0, None, False),                           # shut down; its last price
+    (r"^gpt-4o-mini-audio", (0.60, 2.40), 10.0, None, False),                              # as gpt-audio-mini
+    (r"^gpt-4o-mini", (0.15, 0.60), None, None, True),
+    (r"^gpt-4o", (2.50, 10.0), None, None, True),
+    (r"^o3-pro", (20.0, 80.0), None, None, True),
+    (r"^o3(-\d{4}-\d\d-\d\d)?$", (2.0, 8.0), None, None, True),
+    # OpenAI fallbacks: the highest rate the family lists (pro: gpt-5.5-pro; mini: gpt-5.4-mini; nano: gpt-5.4-nano)
+    (r"^(gpt-.*|o\d.*)-pro", (150.0, 600.0), None, None, False),                           # o1-pro's, the highest pro
+    (r"^gpt-.*audio.*mini", (0.60, 2.40), 10.0, None, False),
+    (r"^gpt-.*audio", (2.50, 10.0), 40.0, None, False),
+    (r"^gpt-.*nano", (0.20, 1.25), None, None, False),
+    (r"^gpt-.*mini", (0.75, 4.50), 10.0, None, False),
+    (r"^gpt-", (10.0, 50.0), 40.0, (272_000, (20.0, 75.0)), False),                        # gpt-6-astra's
+    (r"^o\d.*mini", (1.10, 4.40), None, None, False),
+    (r"^o\d", (15.0, 60.0), None, None, False),                                            # o1's
+    # Google. Audio input where the page lists its own rate; else the highest audio rate it lists (3.50).
+    (r"^gemini-4-(carbon|argon)", (4.0, 20.0), 4.0, None, True),
+    (r"^gemini-4-neon", (3.0, 15.0), 3.5, None, True),
+    (r"^gemini-4-hydrogen", (1.50, 7.50), 3.5, None, True),
+    (r"^gemini-3\.[68]-flash", (1.50, 7.50), 3.5, None, True),     # 0.75/3.75 until 2027-01-01: the new price, on the high side
+    (r"^gemini-3\.5-flash-lite", (0.30, 2.50), 0.30, None, True),
+    (r"^gemini-3\.1-pro", (2.0, 12.0), 3.5, (200_000, (4.0, 18.0)), True),
+    (r"^gemini-3\.1-flash-lite", (0.25, 1.50), 0.50, None, True),
+    (r"^gemini-3-flash", (0.50, 3.0), 1.0, None, True),
+    (r"^gemini-2\.5-flash-lite", (0.10, 0.40), 0.30, None, True),
+    (r"^gemini-.*lite", (0.30, 2.50), 0.50, None, False),
+    (r"^gemini-.*flash", (1.50, 7.50), 3.5, None, False),          # gemini-2.5-flash (shut down 2026-12-01) lands here
+    (r"^gemini-", (4.0, 20.0), 4.0, (200_000, (4.0, 20.0)), False),
+    # Anthropic: no audio; 1M context at the standard rate, except Haiku 5.5 over 100K tokens.
+    (r"^claude-opus-5-5", (4.0, 20.0), None, None, True),
+    (r"^claude-sonnet-5-5", (2.0, 10.0), None, None, True),
+    (r"^claude-haiku-5-5", (0.10, 0.50), None, (100_000, (0.50, 2.50)), True),
+    (r"^claude-opus-(5|4-[5-8])", (5.0, 25.0), None, None, True),
+    (r"^claude-sonnet-5", (2.0, 10.0), None, None, True),
+    (r"^claude-sonnet-4-[56]", (3.0, 15.0), None, None, True),
+    (r"^claude-haiku-4-5", (1.0, 5.0), None, None, True),
+    (r"^claude-.*haiku", (1.0, 5.0), None, (100_000, (1.0, 5.0)), False),
+    (r"^claude-.*sonnet", (3.0, 15.0), None, None, False),
+    (r"^claude-", (10.0, 50.0), None, None, False),                                         # Fable/Mythos 5's, the highest
+    # xAI: a prompt of 200K tokens or more costs the higher rate for every token.
+    (r"^grok-4\.[5-7]", (2.0, 6.0), None, (200_000, (4.0, 12.0)), True),
+    (r"^grok-4\.(3|20)", (1.25, 2.50), None, (200_000, (2.50, 5.0)), True),
+    (r"^grok-", (3.0, 15.0), None, (200_000, (6.0, 30.0)), False),     # grok-4, grok-3 and the fast ones: no longer listed
 ]
-PRICE_UNKNOWN = (5.0, 25.0)    # a model no pattern knows: counted at a high rate rather than as free
+PRICE_UNKNOWN = (10.0, 50.0)   # a model no pattern knows: counted at a high rate rather than as free
 TURNS_MAX = 32                 # model turns in one run of a task
 REPEATS_MAX = 3                # the same tool calls this many turns in a row: it's going in circles, so it stops
 
 
+def rates_of(model: str) -> dict:
+    """A model's whole price: input, output, audio input, the long-prompt rate, and whether its provider's page said so."""
+    if model in PRICES:
+        return {"in_out": PRICES[model], "audio": None, "long": next((r[3] for r in MODEL_PRICES if re.match(r[0], model)), None),
+                "verified": True}
+    for pat, rate, audio, long, verified in MODEL_PRICES:
+        if re.match(pat, model or ""):
+            return {"in_out": rate, "audio": audio, "long": long, "verified": verified}
+    return {"in_out": PRICE_UNKNOWN, "audio": None, "long": None, "verified": False}
+
+
 def price_of(model: str) -> tuple:
     """Dollars per million tokens (input, output) for a model, and whether that's its listed price or an estimate."""
-    if model in PRICES:
-        return PRICES[model], True
-    for pat, rate in FAMILY_PRICES:
-        if re.match(pat, model or ""):
-            return rate, False
-    return PRICE_UNKNOWN, False
+    r = rates_of(model)
+    return r["in_out"], r["verified"]
 BUDGET_DEFAULT = 5.0           # a lab's spending limit, in dollars, until its head changes it
 DOC_CHARS = 20_000             # how much of a file one read_file call returns
 WORKERS = 3
@@ -130,7 +204,7 @@ TOOLS = [
      "schema": {"type": "object", "properties": {"to": {"type": "string"}, "what": {"type": "string"}, "checks": {"type": "integer"},
                                                  "hypothesis": {"type": "string"}},
                 "required": ["to", "what"], "additionalProperties": False}},
-    {"name": "run_experiment", "description": "Propose code to run as an experiment on the lab's machine. A person approves it first; you'll see its results in a later task. The lab's files are in data/ (e.g. data/results.csv); save outputs to out/. Say why it matters.",
+    {"name": "run_experiment", "description": "Propose code to run as an experiment on the lab's machine. A person approves it first; you'll see its results in a later task. The lab's files are in data/ (e.g. data/results.csv); save outputs to out/. Say why it matters. To call AI models from the code (Gemini, GPT, Claude, Grok: e.g. play each model audio clips and score what it hears), set models (e.g. [\"gemini\", \"openai\"]) and model_cap (dollars, default 2): the lab's head approves it with their own keys, which never enter the machine. In the code: import bm; r = bm.model(\"gemini\", \"gemini-2.5-flash\", [{\"role\": \"user\", \"content\": [\"What sounds, in order?\", bm.audio(\"data/clip.wav\")]}]); print(r[\"text\"]). Audio: gemini (wav, mp3, flac, ogg) and openai (gpt-4o-audio-preview or gpt-audio, wav or mp3); claude and grok take text. Up to 16 MB per call; every call is recorded with its cost, and calls stop at the cap (bm.ModelError with status 402).",
      "schema": {"type": "object", "properties": {
          "title": {"type": "string"}, "why": {"type": "string"}, "code": {"type": "string"},
          "minutes": {"type": "integer", "description": "Time limit, default 10"},
@@ -139,7 +213,10 @@ TOOLS = [
          "requirements": {"type": "array", "items": {"type": "string"}, "description": "Extra pip packages, like transformers==4.46"},
          "inputs": {"type": "array", "items": {"type": "string"}, "description": "Lab file ids (m_…) the code reads; the lab's files are there anyway"},
          "filename": {"type": "string", "description": "main.py (default), or a name ending in .py or .ipynb"},
-         "network": {"type": "boolean", "description": "It needs the internet (to download a public dataset). Say why in `why`."}},
+         "network": {"type": "boolean", "description": "It needs the internet (to download a public dataset). Say why in `why`."},
+         "models": {"type": "array", "items": {"type": "string", "enum": ["gemini", "openai", "claude", "grok"]}, "maxItems": 4,
+                    "description": "AI providers the code calls through the hub with import bm (only in a lab on the cloud)"},
+         "model_cap": {"type": "number", "description": "Dollars its model calls may spend in all (at least 0.01, at most 100; left out, 2)"}},
                 "required": ["title", "code"], "additionalProperties": False}},
     {"name": "run_code", "description": "Run Python in this task's own cloud machine (only when the lab runs in the cloud): no internet, 2 CPUs, numpy, pandas, scipy, matplotlib, seaborn, scikit-learn, statsmodels, and for audio, images and video ffmpeg, librosa, soundfile, pillow, opencv and imageio (extra pip packages with `packages`, on your first call). The lab's files are in data/ (read them, e.g. pandas.read_csv('data/<name>')). To report a measurement the hub can test, print lines like `METRIC name=accuracy value=41.2 seed=1 arm=short-first` (each arm needs 3+ seeds). Files you write in /work stay for this task (variables don't, so save what you need). Save results, tables and plots in /work/out: they become lab files when you finish. Each call runs up to 10 minutes; check your numbers before you report them.",
      "schema": {"type": "object", "properties": {"code": {"type": "string", "description": "A complete Python script"},
@@ -677,7 +754,9 @@ class Hosted:
         self._set(n, doing=None)
 
     def spent(self, c, lab_id: str) -> float:
-        return c.execute("SELECT COALESCE(SUM(cost), 0) FROM lab_tasks WHERE lab=?", (lab_id,)).fetchone()[0]
+        """The lab's AI spend: its agents' tasks and its runs' model calls (modelcalls.py), against one limit."""
+        from .modelcalls import lab_spent
+        return lab_spent(c, lab_id)
 
     def on_turn(self, owner: str, n: int) -> None:
         with self.hub.store.ro() as c:
@@ -1022,7 +1101,11 @@ class Hosted:
             outs = json.loads(x["outputs"] or "[]")
             ev = self.evidence(lab, task, me, "run", x["id"], (x["log"] or "") + (f"\n{x['error']}" if x["error"] else ""),
                                title=f"Experiment {x['id']}: {x['title']}") if x["status"] in ("done", "failed", "stopped", "timed_out") else None
+            from .modelcalls import summary as calls_summary
+            with hub.store.ro() as c:
+                calls = calls_summary(c, x["id"])
             return (f"Evidence {ev} (its output, to cite in claims of kind run).\n" if ev else "") + (f"Experiment {x['id']}, “{x['title']}”: {x['status']}" + (f", exit code {x['exit_code']}" if x["exit_code"] is not None else "")
+                    + (f"\nModel calls: {calls['words']}" if calls else "")
                     + (f"\nIts error: {x['error']}" if x["error"] else "") + f"\nThe end of its output:\n{tail or '(none yet)'}"
                     + (f"\nFiles it made (read_file, or view_file for plots): {', '.join(outs)}" if outs else ""))
         if name == "run_code":
@@ -1077,9 +1160,11 @@ class Hosted:
                 why=(str(args.get("why") or "")[:1000] or None), minutes=int(args.get("minutes") or 10), task=task,
                 preset=str(args.get("preset") or "data"), requirements=[str(r) for r in (args.get("requirements") or [])][:40],
                 inputs=[str(i) for i in (args.get("inputs") or [])][:10], filename=str(args.get("filename") or "main.py"),
-                network=bool(args.get("network"))))
-            return (f"Proposed {x['id']}: it waits for {lab['head']}'s OK, then runs on the lab's machine. When it ends you get a new "
-                    "task with its output to read. Finish this task now: say what the run will show and why it matters.")
+                network=bool(args.get("network")), models=[str(m) for m in (args.get("models") or [])][:4],
+                model_cap=float(args["model_cap"]) if args.get("model_cap") is not None else None))
+            return (f"Proposed {x['id']}: it waits for {lab['head']}'s OK, then runs on the lab's machine"
+                    + (f" and {x['model_words'].replace('your', lab['head'] + chr(39) + 's', 1)}" if x.get("models") else "")
+                    + ". When it ends you get a new task with its output to read. Finish this task now: say what the run will show and why it matters.")
         raise HostedError(f"There is no tool called {name}.")
 
     def evidence(self, lab, task, me: str, kind: str, ref: str, text: str, **kw) -> Optional[str]:   # kw: title, url, abstract_only, retracted

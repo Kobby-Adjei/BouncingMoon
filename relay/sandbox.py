@@ -75,18 +75,29 @@ class KeyIn(BaseModel):
 
 # ---------------------------------------------------------------- the machines
 class ModalBox:
-    """One Modal sandbox for one task (or one approved run)."""
-    def __init__(self, token: str, network: bool = False, seconds: int = TASK_SECONDS, packages: tuple = (), gpu: Optional[str] = None):
+    """One Modal sandbox for one task (or one approved run).
+
+    `hosts`: the only domains it may reach (a run that calls models reaches the hub alone: Modal's outbound domain
+    allowlist). `env`: variables for the run's code only (the run's model token and the hub's proxy address)."""
+    def __init__(self, token: str, network: bool = False, seconds: int = TASK_SECONDS, packages: tuple = (), gpu: Optional[str] = None,
+                 env: Optional[dict] = None, hosts: Optional[list] = None):
         import modal
         tid, secret = token.split(":", 1)
         self.client = modal.Client.from_credentials(tid, secret)
+        self.env = dict(env or {})
         app = modal.App.lookup("relay-sandboxes", create_if_missing=True, client=self.client)
         # Modal caches each image by its packages, so a run with the same extras starts as fast as the plain one
         image = modal.Image.debian_slim(python_version="3.12").apt_install(*SYSTEM_PACKAGES).pip_install(*PACKAGES, *packages)
+        net = ({"block_network": False} if network else {"block_network": False, "outbound_domain_allowlist": list(hosts)}
+               if hosts else {"block_network": True})
         self.sb = modal.Sandbox.create(app=app, image=image, timeout=seconds + 120, workdir="/work", cpu=SPEC["cpus"],
-                                       memory=SPEC["memory_gb"] * 1024, block_network=not network, client=self.client,
+                                       memory=SPEC["memory_gb"] * 1024, client=self.client, **net,
                                        **({"gpu": gpu} if gpu else {}))
         self.sb.filesystem.make_directory("/work/out")
+
+    def tool(self, name: str, text: str) -> None:
+        """A helper module beside the code (bm.py), importable from it."""
+        self.sb.filesystem.write_text(text, f"/work/{name}")
 
     def put(self, name: str, data: bytes) -> None:
         self.sb.filesystem.make_directory(DATA_DIR)
@@ -95,7 +106,8 @@ class ModalBox:
     def run(self, code: str, seconds: int) -> dict:
         self.sb.filesystem.write_text(code, "/work/cell.py")
         try:
-            p = self.sb.exec("timeout", str(int(seconds)), "python", "/work/cell.py", workdir="/work")
+            p = self.sb.exec("timeout", str(int(seconds)), "python", "/work/cell.py", workdir="/work",
+                             **({"env": self.env} if self.env else {}))
             out, err = p.stdout.read(), p.stderr.read()
             code_ = p.wait()
         except Exception as e:                    # the sandbox itself ended (its own time limit)
@@ -130,10 +142,16 @@ class ModalBox:
 
 class LocalBox:
     """For tests and screen tours only (RELAY_DEMO_MODELS=1): runs the code here, in a temporary folder."""
-    def __init__(self, token: str, network: bool = False, seconds: int = TASK_SECONDS, packages: tuple = (), gpu: Optional[str] = None):
+    def __init__(self, token: str, network: bool = False, seconds: int = TASK_SECONDS, packages: tuple = (), gpu: Optional[str] = None,
+                 env: Optional[dict] = None, hosts: Optional[list] = None):
         self.dir = tempfile.mkdtemp(prefix="relay-box-")
         self.packages, self.gpu, self.network = tuple(packages), gpu, network
+        self.env, self.hosts = dict(env or {}), list(hosts) if hosts is not None else None
         os.makedirs(os.path.join(self.dir, "out"), exist_ok=True)
+
+    def tool(self, name: str, text: str) -> None:
+        with open(os.path.join(self.dir, name), "w") as f:
+            f.write(text)
 
     def put(self, name: str, data: bytes) -> None:
         os.makedirs(os.path.join(self.dir, "data"), exist_ok=True)
@@ -145,7 +163,8 @@ class LocalBox:
         with open(path, "w") as f:
             f.write(code)
         try:
-            p = subprocess.run([sys.executable, path], cwd=self.dir, capture_output=True, text=True, timeout=seconds)
+            env = {**os.environ, **self.env} if self.env else None
+            p = subprocess.run([sys.executable, path], cwd=self.dir, capture_output=True, text=True, timeout=seconds, env=env)
             return {"stdout": p.stdout, "stderr": p.stderr, "exit_code": p.returncode}
         except subprocess.TimeoutExpired:
             return {"stdout": "", "stderr": f"[Stopped at the {seconds}-second limit.]", "exit_code": 124}
@@ -536,14 +555,28 @@ class Cloud:
                                                f"{max(0, int(lab_left // 60))} left). The head can raise the limit, then run it again.", [])
         ex.cloud_start(eid)
         box = None
+        models = json.loads(x["models"] or "[]") if "models" in x.keys() else []
+        mc = getattr(hub, "modelcalls", None)
         try:
             reqs = json.loads(x["requirements"] or "[]")
             gpu = GPU if x["preset"] == "pytorch-gpu" else None
             extra = tuple(reqs) + (("torch",) if gpu and not any(r.lower().startswith("torch") for r in reqs) else ())
             network = bool(x["network"]) if "network" in x.keys() else False
-            box = self.Box(token, network=network, seconds=x["minutes"] * 60, packages=extra, gpu=gpu)
+            calls = {}
+            if models:                                # its model token and the hub's address: never a key
+                if not mc:
+                    raise SandboxError("This hub can't let a run call models.")
+                grant = mc.grant(eid)
+                calls = {"env": grant["env"], "hosts": None if network else [grant["host"]]}
+            box = self.Box(token, network=network, seconds=x["minutes"] * 60, packages=extra, gpu=gpu, **calls)
+            if models:
+                from .modelcalls import HELPER, cap_of, label
+                box.tool("bm.py", HELPER)
+            reach = (", with internet" if network else f", reaching only the hub ({calls['hosts'][0]})" if models else ", no internet")
             ex.cloud_log(eid, f"Cloud machine: {SPEC['cpus']} CPUs, {SPEC['memory_gb']} GB" + (f", a {gpu} GPU" if gpu else "")
-                         + (", with internet" if network else ", no internet") + (f". Installed: {', '.join(extra)}" if extra else "") + ".\n")
+                         + reach + (f". Installed: {', '.join(extra)}" if extra else "") + ".\n"
+                         + (f"Model calls: {', '.join(label(p) for p in models)} through the hub with {x['approved_by']}'s keys, "
+                            f"up to ${cap_of(x['model_cap']):.2f} (import bm).\n" if models else ""))
             staged = self.stage(box, lab, tuple(json.loads(x["inputs"] or "[]")))
             ex.set_staged(eid, [f"{f['name']}:{f['sha256']}" for f in staged])     # what a run again has to match
             ex.cloud_log(eid, self.staged_note(staged))
@@ -554,18 +587,35 @@ class Cloud:
                                        for c in json.loads(x["code"])["cells"] if c.get("cell_type") == "code")
                 except Exception:
                     pass
-            r = box.run(code, x["minutes"] * 60)
+            try:
+                r = box.run(code, x["minutes"] * 60)
+            finally:
+                if models and mc:
+                    mc.revoke(eid)                     # the process is gone: its token with it, before anything is collected
+            tok = calls["env"]["BM_MODEL_TOKEN"].encode() if models else None
+            if tok:                                   # dead now; still, it isn't kept in the record or the files
+                r = {**r, "stdout": (r["stdout"] or "").replace(tok.decode(), "[run token]"),
+                     "stderr": (r["stderr"] or "").replace(tok.decode(), "[run token]")}
             ex.cloud_log(eid, (r["stdout"] or "") + (("\n" + r["stderr"]) if r["stderr"].strip() else ""))
             ids = []
             for name, data in box.outputs():
+                if tok and tok in data:
+                    data = data.replace(tok, b"[run token]")
                 aid = hub.save_bytes(name, data, mimetypes.guess_type(name)[0] or "application/octet-stream", "relay")
                 ids.append(aid)
+            if models and mc:
+                left = mc.wait_settled(eid)            # calls it made before it exited come back before it's called done
+                if left:
+                    ex.cloud_log(eid, f"\n[{left} model call{'s' if left != 1 else ''} still open when the run ended: "
+                                      "each settles when its reply comes back, and its record says so.]\n")
             error = None if r["exit_code"] == 0 else (f"Stopped at its {x['minutes']}-minute limit." if r["exit_code"] == 124
                                                        else (r["stderr"] or "")[-300:] or None)
             ex.cloud_finish(eid, r["exit_code"], error, ids)
         except Exception as e:
             ex.cloud_finish(eid, None, f"The cloud machine failed: {str(e)[:300]}", [])
         finally:
+            if models and mc:
+                mc.revoke(eid)                         # the run is over: its token with it
             if box:
                 box.close()
 

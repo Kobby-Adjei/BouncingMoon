@@ -326,7 +326,13 @@ TOOLS = [
                        "a BouncingMoon runner they control: their laptop, GPU server or cluster), never on the hub. The lab's "
                        "files and those you list in `inputs` are given to it; anything it writes to the `out/` folder comes "
                        "back to the lab as files, and its printed output is the log. Check progress with experiment_status. "
-                       "Say what the experiment is for in `why`.",
+                       "Say what the experiment is for in `why`. To call AI models from the code (Gemini, GPT, Claude, Grok), "
+                       "in a lab that runs in the cloud: set `models` and `model_cap`; the head approves it with their own keys, "
+                       "which never enter the machine, and the code calls them with the bm module: "
+                       "import bm; r = bm.model(\"gemini\", \"gemini-3-flash-preview\", [{\"role\": \"user\", \"content\": "
+                       "[\"What sounds, in order?\", bm.audio(\"data/clip.wav\")]}]); print(r[\"text\"]). Audio goes to gemini "
+                       "and openai (gpt-4o-audio-preview, gpt-audio); claude and grok take text. Up to 16 MB a call; each call "
+                       "is recorded with its cost, and calls stop at the cap (bm.ModelError, status 402).",
         "inputSchema": {"type": "object", "properties": {
             "lab": {"type": "string", "description": "The lab's id (lab_…) the experiment belongs to"},
             "title": {"type": "string", "description": "A short name, e.g. \"Compare three models on the 41 questions\""},
@@ -342,7 +348,11 @@ TOOLS = [
             "minutes": {"type": "integer", "minimum": 1, "maximum": 360, "description": "Time limit (default 10)"},
             "runner": {"type": "string", "description": "A specific machine (runner name). Leave out to let the approver choose."},
             "why": {"type": "string", "description": "One or two sentences: what it tests and why"},
-            "task": {"type": "integer", "description": "The lab task you're running it for: its METRIC lines then count toward that task's hypothesis"}},
+            "task": {"type": "integer", "description": "The lab task you're running it for: its METRIC lines then count toward that task's hypothesis"},
+            "models": {"type": "array", "items": {"type": "string", "enum": ["gemini", "openai", "claude", "grok"]}, "maxItems": 4,
+                       "description": "AI providers the code calls through the hub (import bm), with the approver's keys"},
+            "model_cap": {"type": "number", "minimum": 0.01, "maximum": 100,
+                          "description": "Dollars its model calls may spend in all (left out: 2)"}},
             "required": ["lab", "title", "code"], "additionalProperties": False},
     },
     {
@@ -524,6 +534,9 @@ def mount(app, hub) -> None:
                  "done": "finished", "failed": "failed", "stopped": "stopped", "timed_out": "hit its time limit",
                  "declined": f"declined by {x['approved_by']}"}.get(x["status"], x["status"])
         lines = [f"{x['id']} · {x['title']} · {state}" + (f" · exit {x['exit_code']}" if x.get("exit_code") is not None else "")]
+        if x.get("models"):
+            lines.append(f"It {x.get('model_words', '').replace('your', (x.get('approved_by') or 'the head') + chr(39) + 's', 1)}."
+                         + (f" Model calls: {x['model_calls']['words']}." if x.get("model_calls") else ""))
         if x.get("error"):
             lines.append(f"Error: {x['error']}")
         if x.get("log"):

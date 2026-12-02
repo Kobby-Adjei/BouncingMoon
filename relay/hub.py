@@ -1761,6 +1761,11 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     hosted.hub.nights = cloud.hub.nights = nights        # every turn and every cloud call also stays inside tonight's limits
     campaigns_mod.mount(app, SimpleNamespace(auth=auth), nights)
     experiments.hub.on_cloud_run = cloud.run_experiment
+    from . import modelcalls as modelcalls_mod    # a run calls AI models through the hub, the keys never in its machine
+    modelcalls = modelcalls_mod.ModelCalls(SimpleNamespace(store=store, now=_now, vault=vault, lab_changed=lab_changed, nights=nights))
+    app.state.modelcalls = modelcalls
+    experiments.hub.modelcalls = cloud.hub.modelcalls = modelcalls
+    modelcalls_mod.mount(app, modelcalls)
     sandbox_mod.mount(app, SimpleNamespace(auth=auth, tasks=tasks), cloud)
     hosted_mod.mount(app, SimpleNamespace(auth=auth), hosted)
     from . import notebook as notebook_mod; notebook_mod.mount(app, auth)    # a lab as cells in order, one read (notebook.py)
