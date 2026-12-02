@@ -118,7 +118,7 @@ Ways to provide the machine, in the order to build them:
   $2); the head approves "This run calls Gemini with your keys, up to $2.00" (agents can't, and an overnight lease
   never covers it). As it starts it gets `BM_MODEL_TOKEN` (for that run only, dead when it ends) and
   `BM_MODEL_URL`, and its machine reaches only the hub's domain (Modal's `outbound_domain_allowlist`). Code calls
-  `import bm; bm.model("gemini", "gemini-2.5-flash", [...])`; the hub forwards only each provider's model endpoint
+  `import bm; bm.model("gemini", "gemini-3-flash-preview", [...])`; the hub forwards only each provider's model endpoint
   (chat completions, generateContent, messages) with an allowlist per provider (text, images and audio as their own
   bytes; nothing the provider would fetch, no file ids, tools or streaming), up to 16 MB a request, checked for a
   live token before the body is read; it adds the key, never follows a redirect, and logs each call (sizes, tokens,

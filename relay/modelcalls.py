@@ -158,7 +158,7 @@ def label(provider: str) -> str:
 
 
 def pretty(model: str) -> str:
-    """A model's id as people say it: gemini-2.5-flash is Gemini 2.5 Flash."""
+    """A model's id as people say it: gemini-3-flash-preview is Gemini 3 Flash Preview."""
     for p in PROVIDERS.values():
         for m in p.get("models") or []:
             if m["id"] == model:
@@ -973,7 +973,7 @@ what went and came back), and calls stop once the run reaches the cap its approv
 
     import bm
     clip = bm.audio("data/clip.wav")                  # a part holding the audio
-    r = bm.model("gemini", "gemini-2.5-flash", [{"role": "user", "content": ["Which sounds, in order?", clip]}])
+    r = bm.model("gemini", "gemini-3-flash-preview", [{"role": "user", "content": ["Which sounds, in order?", clip]}])
     print(r["text"])                                  # the answer; r["raw"] is the provider's whole reply, r["usage"] its tokens
 
 Providers: gemini (generateContent, hears audio), openai (chat completions; audio with gpt-4o-audio-preview or

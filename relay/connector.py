@@ -329,7 +329,7 @@ TOOLS = [
                        "Say what the experiment is for in `why`. To call AI models from the code (Gemini, GPT, Claude, Grok), "
                        "in a lab that runs in the cloud: set `models` and `model_cap`; the head approves it with their own keys, "
                        "which never enter the machine, and the code calls them with the bm module: "
-                       "import bm; r = bm.model(\"gemini\", \"gemini-2.5-flash\", [{\"role\": \"user\", \"content\": "
+                       "import bm; r = bm.model(\"gemini\", \"gemini-3-flash-preview\", [{\"role\": \"user\", \"content\": "
                        "[\"What sounds, in order?\", bm.audio(\"data/clip.wav\")]}]); print(r[\"text\"]). Audio goes to gemini "
                        "and openai (gpt-4o-audio-preview, gpt-audio); claude and grok take text. Up to 16 MB a call; each call "
                        "is recorded with its cost, and calls stop at the cap (bm.ModelError, status 402).",

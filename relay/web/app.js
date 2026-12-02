@@ -1784,7 +1784,7 @@ const DRAFT = {
     const consent = h("p", { class: "hint warn" });
     const sayConsent = () => {
       const ms = models && models.value ? models.value.split(",") : [];
-      consent.textContent = ms.length ? `This run calls ${listWords(ms.map((x) => MODELS[x]))} with ${isHead() ? "your" : `${NB.lab.head}'s`} key${ms.length > 1 ? "s" : ""}, up to $${Number(cap.value).toFixed(2)}. In the code: import bm, then bm.model("gemini", "gemini-2.5-flash", messages).` : "";
+      consent.textContent = ms.length ? `This run calls ${listWords(ms.map((x) => MODELS[x]))} with ${isHead() ? "your" : `${NB.lab.head}'s`} key${ms.length > 1 ? "s" : ""}, up to $${Number(cap.value).toFixed(2)}. In the code: import bm, then bm.model("gemini", "gemini-3-flash-preview", messages).` : "";
       if (cap) cap.hidden = !ms.length;
     };
     if (models) { models.addEventListener("change", () => { d.data.models = models.value; keepDrafts(); sayConsent(); }); cap.addEventListener("change", () => { d.data.cap = cap.value; keepDrafts(); sayConsent(); }); sayConsent(); }
