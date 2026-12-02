@@ -111,6 +111,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         agents = {a["handle"]: a for a in c.execute("SELECT * FROM agents")}
         boss = next((a["handle"] for a in agents.values() if "owner" in a.keys() and a["owner"]), None)
         person_of = lambda h: None if h not in agents else h if agents[h]["role"] == "human" else (agents[h]["person"] or boss)
+        from .providers import twins
+        twin = twins(agents.values(), lambda a: a["person"] or boss)
         people = {}
         for m in lab["members"]:
             a = agents.get(m["handle"])
@@ -122,7 +124,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                                    "runs": m["runs"], "listening": m["listening"], "active": m["active"], "working": False,
                                    "name": a["display_name"] if a and "display_name" in a.keys() else None,
                                    "color": a["color"] if a and "color" in a.keys() else None,
-                                   "kind_label": describe(a, m["listening"])["kind_label"] if a else None}
+                                   "kind_label": describe(a, m["listening"], m["handle"] in twin)["kind_label"] if a else None}
 
         # a blind step: the others' work in it waits until the step ends, as in the lab's briefing and its search (the head
         # sees the whole lab: they run it and aren't one of the researchers searching alone)

@@ -17,7 +17,7 @@ def setup(tmp_path):
     kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
     inv = c.post("/helpers/invite", headers=H(kobby), json={"name": "codex-mac", "app": "codex"}).json()
     codex = c.post("/invites/claim", json={"code": inv["code"]}).json()["token"]
-    c.put("/agents/me/listener", headers=H(codex), json={"app": "codex", "machine": "kobby-mac"})
+    c.put("/agents/me/listener", headers=H(codex), json={"app": "codex", "machine": "Mac"})
     c.put("/agents/codex-mac/profile", headers=H(kobby), json={"name": "Stats checker"})
     lab = c.post("/labs", headers=H(kobby), json={"name": "Sound order", "question": "Can models tell which sound came first?",
                                                   "members": [{"handle": "codex-mac", "role": "researcher"}]}).json()

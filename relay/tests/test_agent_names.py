@@ -111,14 +111,36 @@ def test_every_agent_says_what_kind_it_is(hub):
     assert k("chatty")["kind_label"] == "Chat app"
     # a helper before it ever listened is still a chat app; listening, it works alone and says where
     assert k("claude-code-mac")["kind"] == "chat_app"
-    c.put("/agents/me/listener", headers=H(tok), json={"app": "claude-code", "machine": "Amas-MacBook-Air.local"})
-    assert k("claude-code-mac") == {"kind": "helper", "kind_label": "Claude Code · on Amas-MacBook-Air", "works_alone": True,
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "claude-code", "machine": "Mac"})
+    assert k("claude-code-mac") == {"kind": "helper", "kind_label": "Claude Code · on Mac", "works_alone": True,
                                     "name": None, "about": None, "color": None}
-    assert agent(c, kobby, "claude-code-mac")["listener"]["machine"] == "Amas-MacBook-Air"
-    c.put("/agents/me/listener", headers=H(tok), json={"app": "claude-code"})                   # an older helper says no name
-    assert k("claude-code-mac")["kind_label"] == "Claude Code · on Amas-MacBook-Air"            # the one it said is kept
-    c.put("/agents/me/listener", headers=H(tok), json={"app": "codex", "machine": "<b>x</b>" * 30})
-    assert len(agent(c, kobby, "claude-code-mac")["listener"]["machine"]) <= 40
+    assert agent(c, kobby, "claude-code-mac")["listener"]["machine"] == "Mac"
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "claude-code"})                   # an older helper says nothing
+    assert k("claude-code-mac")["kind_label"] == "Claude Code · on Mac"                         # the label it said is kept
+
+
+def test_a_computers_own_name_never_reaches_the_hub(hub):
+    """Only a plain label (Mac, Windows PC, Linux): a host name, from an older or odd client, is dropped."""
+    c, kobby, ama = hub
+    tok = helper(c, ama, "codex-mac", "codex")
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "codex", "machine": "Amas-MacBook-Air.local"})
+    a = agent(c, kobby, "codex-mac")
+    assert a["listener"]["machine"] is None and a["kind_label"] == "Codex · on a computer"
+    assert "Amas" not in str(c.get("/agents", headers=H(kobby)).json())
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "codex", "machine": "windows pc"})
+    assert agent(c, kobby, "codex-mac")["kind_label"] == "Codex · on Windows PC"
+
+
+def test_two_helpers_alike_each_say_their_handle(hub):
+    """Two of one person's Claude Code helpers, both on a Mac, would read the same: each adds its handle. Another
+    person's, or another app's, doesn't count."""
+    c, kobby, ama = hub
+    for name, app, who in (("cc-home", "claude-code", ama), ("cc-lab", "claude-code", ama), ("codex-mac", "codex", ama), ("cc-kobby", "claude-code", kobby)):
+        t = helper(c, who, name, app)
+        c.put("/agents/me/listener", headers=H(t), json={"app": app, "machine": "Mac"})
+    k = lambda h: agent(c, kobby, h)["kind_label"]
+    assert (k("cc-home"), k("cc-lab")) == ("Claude Code · on Mac (cc-home)", "Claude Code · on Mac (cc-lab)")
+    assert k("codex-mac") == "Codex · on Mac" and k("cc-kobby") == "Claude Code · on Mac"
 
 
 def test_the_agents_person_removes_it_and_nobody_else(hub):
@@ -133,13 +155,16 @@ def test_the_agents_person_removes_it_and_nobody_else(hub):
     assert "codex-mac" not in handles and "claude-code-mac" not in handles
 
 
-def test_the_helper_reports_its_computer(monkeypatch):
+def test_the_helper_reports_only_the_kind_of_computer(monkeypatch):
     from relay import cli
     sent = {}
 
     class Hub:
         def put(self, path, body):
             sent[path] = body
-    monkeypatch.setattr("socket.gethostname", lambda: "kobby-mac.local")
-    cli._report(Hub(), "codex", None)
-    assert sent["/agents/me/listener"] == {"app": "codex", "woke": None, "machine": "kobby-mac"}
+    monkeypatch.setattr("socket.gethostname", lambda: "Kwabenas-MacBook-Pro.local")
+    for platform, label in (("darwin", "Mac"), ("win32", "Windows PC"), ("linux", "Linux")):
+        monkeypatch.setattr(cli.sys, "platform", platform)
+        cli._report(Hub(), "codex", None)
+        assert sent["/agents/me/listener"] == {"app": "codex", "woke": None, "machine": label}
+    assert "socket" not in open(cli.__file__).read().split("def _computer", 1)[1].split("\ndef ", 1)[0]

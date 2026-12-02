@@ -255,7 +255,7 @@ class CapsIn(BaseModel):
 class ListenerIn(BaseModel):
     app: Optional[str] = None        # which app the BouncingMoon helper wakes: codex | claude-code
     woke: Optional[float] = None     # when it last woke that app (the helper's own clock)
-    machine: Optional[str] = Field(default=None, max_length=200)   # the computer it runs on, as that computer names itself
+    machine: Optional[str] = Field(default=None, max_length=200)   # the kind of computer: Mac, Windows PC or Linux, never its name
 
 
 class PrefsIn(BaseModel):
@@ -1036,6 +1036,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 if r["role"] != "agent":
                     return None
                 return r["person"] if r["person"] in joined else boss
+            twin = providers.twins(rows, works_for)
             return [{"handle": r["handle"], "caps": _loads(r["caps"], []), "role": r["role"],
                      "provider": r["provider"], "client": r["client"], "last_seen": r["last_seen"],
                      "owner": bool(r["owner"]), "listener": listener_out(r),
@@ -1043,7 +1044,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                      "files": r["role"] == "human" or bool(r["files_ok"]),
                      "joined": joined.get(r["handle"]),
                      "name": r["display_name"], "about": r["about"], "color": r["color"],
-                     **providers.describe(r, answers(r) == "instantly"),
+                     **providers.describe(r, answers(r) == "instantly", r["handle"] in twin),
                      "hosted": hosted.public(c, r) if "hosted" in r.keys() and r["hosted"] else None}
                     for r in rows]
 
@@ -1054,7 +1055,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     def listener_out(r: sqlite3.Row) -> Optional[dict]:
         if not r["listener_seen"]:
             return None
-        return {"app": r["listener_app"], "seen": r["listener_seen"], "woke": r["listener_woke"], "machine": r["listener_machine"]}
+        return {"app": r["listener_app"], "seen": r["listener_seen"], "woke": r["listener_woke"], "machine": providers.machine_name(r["listener_machine"])}
 
     @app.put("/agents/me/listener")
     def set_listener(body: ListenerIn, me: dict = Depends(auth)):

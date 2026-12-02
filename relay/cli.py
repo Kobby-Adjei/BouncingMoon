@@ -615,12 +615,9 @@ def _report(hub, app, woke) -> None:
 
 
 def _computer() -> str:
-    """This computer's name as it calls itself (the part before any domain), so its person can tell their helpers apart."""
-    import socket
-    try:
-        return socket.gethostname().split(".")[0][:40]
-    except OSError:
-        return ""
+    """The kind of computer this is, as a plain label (Mac, Windows PC, Linux), so its person can tell their helpers
+    apart. Never its host name: that is personal, and everyone on the hub would see it."""
+    return {"darwin": "Mac", "win32": "Windows PC", "cygwin": "Windows PC"}.get(sys.platform, "Linux" if sys.platform.startswith("linux") else "")
 
 
 class Hub:
