@@ -35,7 +35,7 @@ def test_a_checker_reads_the_whole_result_and_its_files(lab):
     t = done(c, kobby, n)
     assert t["result"] == LONG.strip()                                     # kept whole, not cut to its first line
     assert t["summary"] == "Short-first ordering shows no gain at 1B." and len(t["files"]) == 1
-    app.state.media.run_once()                                            # the hub reads the file, as it would in the background
+    app.state.files.run_once()                                            # the hub reads the file, as it would in the background
     k = c.post(f"/labs/{labx['id']}/tasks", headers=H(kobby), json={"to": "fact-checker", "what": "Check it.", "checks": n}).json()["task"]["id"]
     assert done(c, kobby, k)["verdict"] == "holds"
     told = SEEN["gpt"]["task"]
@@ -66,7 +66,6 @@ def test_an_agent_starts_from_what_the_lab_found(lab):
     labx = setup(c, kobby)
     add_gpt(c, kobby, labx, role="researcher")
     lid = labx["id"]
-    c.post("/messages", headers=H(kobby), json={"reply_to": labx["thread"], "text": "Focus on models under 3B, please."})
     n = c.post(f"/labs/{lid}/tasks", headers=H(kobby), json={"to": "claude", "what": "Plan the search."}).json()["task"]["id"]
     done(c, kobby, n)
     SCRIPT["gpt"] = [{"calls": [("f", "finish_task", {"result": "Agreed plan."})]}]
@@ -74,7 +73,6 @@ def test_an_agent_starts_from_what_the_lab_found(lab):
     done(c, kobby, g)
     system = SEEN["gpt"]["system"]
     assert "Done so far in this step (Plan)" in system and "the-one-a-checker-must-open" in system   # same step: whole
-    assert "kobby: Focus on models under 3B, please." in system                                       # people steer it
     # Search alone is blind: each works alone, then the findings come through as earlier-step lines
     c.post(f"/labs/{lid}/members", headers=H(kobby), json={"handle": "claude", "role": "researcher"})   # no lead: nothing starts by itself
     c.post(f"/labs/{lid}/step", headers=H(kobby), json={"to": 1})
@@ -88,22 +86,6 @@ def test_an_agent_starts_from_what_the_lab_found(lab):
     assert "This step is blind" in system and "two papers at 7B" not in system
     assert "Found in earlier steps:" in system and "Plan, task" in system and "Short-first ordering shows no gain at 1B." in system
     assert "the-one-a-checker-must-open" not in system                    # earlier steps: one line each, not the whole text
-
-
-def test_naming_an_agent_in_the_labs_conversation_gives_it_a_task(lab):
-    c, app, kobby = lab
-    SCRIPT["claude"] = [{"calls": [("f", "finish_task", {"result": "At 1B, no: the gain is within the seed spread."})]}]
-    labx = setup(c, kobby)
-    add_gpt(c, kobby, labx, role="researcher")
-    # the app sends a message to everyone in the conversation; only the agent named with @ is asked
-    c.post("/messages", headers=H(kobby), json={"reply_to": labx["thread"], "text": "@claude what about 1B?", "mentions": ["claude", "gpt"]})
-    work = until(lambda: (lambda w: w if any(t["status"] == "done" for t in w["tasks"]) else None)(
-        c.get(f"/labs/{labx['id']}/work", headers=H(kobby)).json()))
-    t = work["tasks"][0]
-    assert t["owner"] == "claude" and t["giver"] == "kobby" and "what about 1B?" in t["what"]
-    msgs = c.get(f"/messages?thread={labx['thread']}&limit=50", headers=H(kobby)).json()
-    assert any(m["from"] == "claude" and "within the seed spread" in m["text"] for m in msgs)   # it answered in the lab
-    assert len(work["tasks"]) == 1                                        # its own answer didn't set off another task
 
 
 def test_an_agent_going_in_circles_stops(lab):

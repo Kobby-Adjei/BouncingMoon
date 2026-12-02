@@ -18,7 +18,7 @@ def H(tok):
 
 
 def hub(path):
-    app = create_app(data_dir=str(path), admin_token=ADMIN, caption_threads=False, media_threads=False)
+    app = create_app(data_dir=str(path), admin_token=ADMIN, file_threads=False)
     return TestClient(app), app
 
 
@@ -26,8 +26,8 @@ def test_the_owners_download_restores_everything_on_a_new_server(tmp_path):
     c, app = hub(tmp_path / "old")
     owner = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
     claude = c.post("/agents", headers=H(owner), json={"handle": "claude"}).json()["token"]
-    c.post("/messages", headers=H(claude), json={"channel": "direct", "text": "remember this"})
-    c.post("/keys", headers=H(owner), json={"name": "instagram", "hosts": ["graph.facebook.com"], "secret": "s3cret"})
+    lab = c.post("/labs", headers=H(owner), json={"name": "remember this", "members": [{"handle": "claude", "role": "lead"}]}).json()
+    app.state.vault.save_ai_key("kobby", "ai-claude", "api.anthropic.com", "s3cret")
 
     r = c.get("/backup", headers=H(owner))
     assert r.status_code == 200 and r.headers["content-type"] == "application/zip"
@@ -38,10 +38,8 @@ def test_the_owners_download_restores_everything_on_a_new_server(tmp_path):
     new.mkdir()
     z.extractall(new)
     c2, app2 = hub(new)
-    assert "remember this" in [m["text"] for m in c2.get("/messages", headers=H(claude), params={"latest": True}).json()]
-    assert [k["name"] for k in c2.get("/keys", headers=H(owner)).json()] == ["instagram"]
-    row = app2.state.vault.usable("claude")[0]       # the saved key still unseals
-    assert app2.state.vault._open(row) == "s3cret"
+    assert c2.get(f"/labs/{lab['id']}", headers=H(claude)).json()["name"] == "remember this"
+    assert app2.state.vault.ai_key("kobby", "ai-claude") == "s3cret"       # the saved key still unseals
 
 
 def test_only_the_owner_downloads_a_backup(tmp_path):

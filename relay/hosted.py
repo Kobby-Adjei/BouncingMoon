@@ -4,8 +4,7 @@ This is what makes a lab work like a notebook on a runtime. A task given to a Bo
 BouncingMoon calls the model's API with the agent's role and the lab's briefing, gives it the lab's tools (search what
 the lab knows, read its files, hand tasks on, propose experiments, finish the task), streams what it writes onto
 the task as it goes, counts the tokens and the cost, and stops at the lab's spending limit or when someone
-presses Stop. The person's key is kept sealed in the vault and used only here: no agent sees it, and no agent
-can use it through call_api.
+presses Stop. The person's key is kept sealed in the vault and used only here: no agent ever sees it.
 
 The loop is BouncingMoon's own (the Messages API for Claude, Chat Completions for GPT), because one harness has to run
 models from different companies the same way. Provider calls sit behind a small adapter so tests can run the
@@ -113,8 +112,8 @@ TOOLS = [
     {"name": "fetch_url", "description": "Open a public web page or PDF (a paper, a cited source, a DOI link) and read its text, 20,000 characters at a time from `at`. Use it to check that a source really says what was claimed.",
      "schema": {"type": "object", "properties": {"url": {"type": "string"}, "at": {"type": "integer"}},
                 "required": ["url"], "additionalProperties": False}},
-    {"name": "view_file", "description": "Look at a lab file as a picture: an image or plot (a run's output), a page of a PDF (`page`, from 1), or a video's frames around `at` seconds. For a document's text, use read_file.",
-     "schema": {"type": "object", "properties": {"id": {"type": "string"}, "page": {"type": "integer"}, "at": {"type": "number"}},
+    {"name": "view_file", "description": "Look at a lab file as a picture: an image or plot (a run's output), or a page of a PDF (`page`, from 1). For a document's text, use read_file.",
+     "schema": {"type": "object", "properties": {"id": {"type": "string"}, "page": {"type": "integer"}},
                 "required": ["id"], "additionalProperties": False}},
     {"name": "experiment_status", "description": "An experiment of this lab by its id (ex_…), or a code run by its id (code_run:N, shown on the task you check): its state, its code and output, its error and the files it made. Opening it is what lets a check of it hold.",
      "schema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"], "additionalProperties": False}},
@@ -153,6 +152,13 @@ TOOLS = [
                                                  "verdict": {"type": "string", "enum": ["says", "doesnt_say", "cant_tell"]},
                                                  "quote": {"type": "string"}},
                 "required": ["paper", "claim", "ref", "verdict"], "additionalProperties": False}},
+    {"name": "prior_work", "description": "Answer whether someone has already shown a hypothesis, after you searched the literature (search_papers with several different queries, fetch_url to open the closest papers): verdict shown (a paper already reports this result), close (close work exists, but not this result) or none_found. For shown or close, give the paper's arXiv id or DOI and its exact words: the hub opens the paper and keeps the answer only if those words are there. For none_found, give the queries you ran (at least 2 different ones): the hub runs each again itself and keeps the titles it saw. There is no written answer. When your task asks this, one kept answer finishes it.",
+     "schema": {"type": "object", "properties": {"hypothesis": {"type": "string", "description": "The hypothesis id, hy_…"},
+                                                 "verdict": {"type": "string", "enum": ["shown", "close", "none_found"]},
+                                                 "paper": {"type": "string", "description": "An arXiv id or a DOI (for shown or close)"},
+                                                 "quote": {"type": "string", "description": "The paper's exact words (for shown or close)"},
+                                                 "queries": {"type": "array", "items": {"type": "string"}, "description": "The searches you ran (required for none_found)"}},
+                "required": ["hypothesis", "verdict"], "additionalProperties": False}},
     {"name": "finish_task", "description": "Finish your task: the result, short, with sources. Put longer work (a script, a table as CSV, a draft, notes) in `files`: each becomes a file in the lab. For a check, a verdict (holds, partly, fails). If you can't do it, stuck with why. `then` hands on up to 3 next tasks. Call it once, at the end.",
      "schema": {"type": "object", "properties": {
          "result": {"type": "string"}, "verdict": {"type": "string", "enum": ["holds", "partly", "fails"]},
@@ -402,7 +408,7 @@ DEMO_CHATS = {"claude": DemoChat, "openai": DemoChat, "gemini": DemoChat, "grok"
 # ---------------------------------------------------------------- running agents
 class Hosted:
     def __init__(self, hub, chats: Optional[dict] = None, start: bool = True):
-        """hub: store, now, vault, tasks, labs, memory, media, experiments, news_thread, person_of, SYSTEM."""
+        """hub: store, now, vault, tasks, labs, memory, files, experiments, lab_changed, person_of, SYSTEM."""
         self.hub = hub
         self.chats = chats or CHATS
         self.q: "queue.Queue[int]" = queue.Queue()
@@ -540,7 +546,6 @@ class Hosted:
             c.execute("INSERT INTO agents(handle,token_hash,caps,role,created,provider,person,hosted) VALUES (?,?,?,?,?,?,?,?)",
                       (handle, hashlib.sha256(_s.token_bytes(32)).hexdigest(), "[]", "agent", self.hub.now(), body.provider,
                        me["handle"], json.dumps({"provider": body.provider, "model": model, "label": label})))
-            c.execute("INSERT OR IGNORE INTO cursors(agent,last) VALUES (?,0)", (handle,))
         return {"handle": handle, "provider": body.provider, "model": model, "label": label}
 
     # ------------------------------------------------------------ the queue
@@ -646,7 +651,7 @@ class Hosted:
                 raise HostedError(f"Task {n} is already running.")
             c.execute("UPDATE lab_tasks SET status='waiting', verdict=NULL, result=NULL, progress=NULL, doing=NULL, stop_requested=0,"
                       " touched=? WHERE id=?", (self.hub.now(), n))
-            self.hub.news_thread(c, lab["thread"])
+            self.hub.lab_changed(c, lab["thread"])
         self.enqueue(n)
         return {"task": n, "running": True}
 
@@ -656,7 +661,7 @@ class Hosted:
             c.execute(f"UPDATE lab_tasks SET {', '.join(f'{k}=?' for k in cols)}, touched=? WHERE id=?", (*cols.values(), self.hub.now(), n))
             r = c.execute("SELECT lab FROM lab_tasks WHERE id=?", (n,)).fetchone()
             if r:
-                self.hub.news_thread(c, self.hub.labs.row(c, r["lab"])["thread"])
+                self.hub.lab_changed(c, self.hub.labs.row(c, r["lab"])["thread"])
 
     def _stuck(self, n: int, why: str) -> None:
         cloud = getattr(self.hub, "cloud", None)
@@ -762,8 +767,11 @@ class Hosted:
                 continue
             if not turn.calls:
                 with self.hub.store.ro() as c:
-                    typed = c.execute("SELECT 1 FROM lab_tasks WHERE id=? AND purpose='source_says'", (n,)).fetchone()
-                if typed:                               # this question takes no written answer
+                    typed = c.execute("SELECT purpose FROM lab_tasks WHERE id=? AND purpose IN ('source_says','prior_work')", (n,)).fetchone()
+                if typed and typed["purpose"] == "prior_work":      # this question takes no written answer
+                    return self._stuck(n, "It ended without answering with prior_work (shown or close with a paper and its "
+                                          "words, or none_found with its searches), so nothing was recorded.")
+                if typed:
                     return self._stuck(n, "It ended without answering with source_says (says, doesnt_say or cant_tell, with the "
                                           "source's words), so nothing was recorded.")
                 # it ended without finish_task: what it wrote is the result
@@ -794,7 +802,7 @@ class Hosted:
                 self._set(n, doing=self.doing_words(name, args))
                 try:
                     got = self.call(me, lab, name, args, n)
-                    if name == "source_says" and isinstance(got, str) and got.endswith("Your task is finished."):
+                    if name in ("source_says", "prior_work") and isinstance(got, str) and got.endswith("Your task is finished."):
                         finished = True
                     if isinstance(got, tuple):                 # (text, pictures): view_file
                         got, pics[cid] = got
@@ -819,7 +827,7 @@ class Hosted:
             content = str(f.get("content") or "")
             if not name or not content or len(content.encode()) > 2_000_000:
                 raise HostedError("Each file needs a name (like results.csv) and its text, under 2 MB.")
-            media.append(self.hub.media.from_text(me, name, content)["id"])
+            media.append(self.hub.files.from_text(me, name, content)["id"])
         x = self.hub.tasks.finish(me, n, str(args.get("result") or ""), media, args.get("verdict"), bool(args.get("stuck")),
                                   args.get("then") or [], args.get("claims"), args.get("finding"))
         if cloud:
@@ -856,7 +864,7 @@ class Hosted:
 
     def _lead(self, c, lab) -> Optional[str]:
         """The lab's lead, when it works on its own now: BouncingMoon runs it (with a working key), or it's a Claude Code
-        or Codex helper listening on its person's computer (a task's message wakes it)."""
+        or Codex helper listening on its person's computer (a new task wakes it)."""
         for m in c.execute("SELECT handle FROM lab_members WHERE lab=? AND role='lead' ORDER BY joined, rowid", (lab["id"],)):
             if self.works_alone(c, m["handle"]):
                 return m["handle"]
@@ -924,6 +932,7 @@ class Hosted:
                 "read_arxiv_source": f"Reading arXiv:{args.get('arxiv_id', '')}'s LaTeX", "check_integrity": f"Checking {args.get('doi', '')} for retractions",
                 "fetch_dataset": f"Fetching {args.get('source', '')}:{args.get('id', '')}", "profile_data": f"Profiling {args.get('id', 'a file')}",
                 "search_papers": f"Searching papers for “{str(args.get('query', ''))[:60]}”",
+                "prior_work": f"Answering whether {args.get('hypothesis', 'it')} was already shown",
                 "fetch_url": f"Reading {str(args.get('url', ''))[:80]}", "view_file": f"Looking at {args.get('id', 'a file')}",
                 "experiment_status": f"Checking experiment {args.get('id', '')}"}.get(name, name)
 
@@ -932,7 +941,7 @@ class Hosted:
         if name == "search_lab":
             from .memory import said
             labd = hub.labs.get(me, lab["id"])
-            found = hub.labs.hide_blind(hub.memory.search(labd, str(args["query"])[:300], include_mine=True), labd, me)
+            found = hub.labs.hide_blind(hub.memory.search(labd, str(args["query"])[:300]), labd, me)
             return said(found, labd, open_doc="read_file")
         if name == "lab_files":
             x = hub.labs.files(me, lab["id"])
@@ -948,15 +957,24 @@ class Hosted:
                                    str(args.get("quote") or ""), task)
             more = f" Still to answer: {', '.join(x['left'])}." if x["left"] else ""
             return f"Kept: {x['recorded']}{more}" + (" Your task is finished." if x["finished"] else "")
+        if name == "prior_work":
+            hy = getattr(hub, "hypotheses", None)
+            if hy is None:
+                raise RuntimeError("Hypotheses aren't on this hub.")
+            with hub.store.ro() as c:                  # the task closes only if it's the one that asked this: else the answer is just kept
+                asked = task is not None and c.execute("SELECT 1 FROM lab_tasks WHERE id=? AND purpose='prior_work'", (task,)).fetchone()
+            x = hy.prior_work(me, str(args["hypothesis"]), str(args["verdict"]), str(args.get("paper") or ""),
+                              str(args.get("quote") or ""), args.get("queries"), task if asked else None)
+            return f"Kept: {x['recorded']} {x['novelty']['says']}" + (" Your task is finished." if x["finished"] else "")
         if name == "read_file":
             mid, at = str(args["id"]), max(0, int(args.get("at") or 0))
             self._lab_file(lab, mid)
-            text = hub.media.doc_text(mid) or ""
+            text = hub.files.doc_text(mid) or ""
             if not text:
-                return "That file has no text BouncingMoon could read: if it's a picture, a plot or a video, look at it with view_file."
+                return "That file has no text BouncingMoon could read: if it's a picture or a plot, look at it with view_file."
             part = text[at:at + DOC_CHARS]
             more = f"\n[{len(text) - at - len(part):,} more characters: read_file with at={at + len(part)}]" if at + len(part) < len(text) else ""
-            ev = self.evidence(lab, task, me, "file", mid, text, title=hub.media.get(mid)["name"] or mid)
+            ev = self.evidence(lab, task, me, "file", mid, text, title=hub.files.get(mid)["name"] or mid)
             return (f"Evidence {ev} (cite it in claims).\n" if ev else "") + part + more
         if name == "search_papers":
             from . import literature
@@ -982,7 +1000,7 @@ class Hosted:
         if name == "view_file":
             mid = str(args["id"])
             self._lab_file(lab, mid)
-            return self.look(mid, args.get("page"), args.get("at"))
+            return self.look(mid, args.get("page"))
         if name == "experiment_status" and str(args["id"]).startswith("code_run:"):    # a cell another task ran, to check it
             with hub.store.ro() as c:
                 cr = c.execute("SELECT * FROM code_runs WHERE id=? AND lab=?", (int(str(args["id"]).split(":", 1)[1]), lab["id"])).fetchone()
@@ -1052,7 +1070,7 @@ class Hosted:
         if name == "run_experiment":
             from .experiments import ExperimentIn
             x = hub.experiments.propose(me, ExperimentIn(
-                thread=lab["thread"], title=str(args["title"])[:120], code=str(args["code"]),
+                lab=lab["id"], title=str(args["title"])[:120], code=str(args["code"]),
                 why=(str(args.get("why") or "")[:1000] or None), minutes=int(args.get("minutes") or 10), task=task,
                 preset=str(args.get("preset") or "data"), requirements=[str(r) for r in (args.get("requirements") or [])][:40],
                 inputs=[str(i) for i in (args.get("inputs") or [])][:10], filename=str(args.get("filename") or "main.py"),
@@ -1072,30 +1090,29 @@ class Hosted:
         return bool(getattr(self.hub, "allow_private", False))
 
     def _lab_file(self, lab, mid: str) -> None:
-        with self.hub.store.ro() as c:                  # only files shared in this lab's conversation
-            ok = c.execute("SELECT m.revoked FROM message_media mm JOIN messages x ON x.id=mm.msg JOIN media m ON m.id=mm.media"
-                           " WHERE x.thread=? AND mm.media=?", (lab["thread"], mid)).fetchone()
+        with self.hub.store.ro() as c:                  # only the lab's own files
+            ok = self.hub.labs.has_file(c, lab["id"], mid)
         if not ok:
             raise HostedError(f"{mid} isn't one of this lab's files. Call lab_files for their ids.")
         if ok["revoked"]:
-            raise HostedError(f"{mid} was removed by whoever shared it.")
+            raise HostedError(f"{mid} was removed by whoever added it.")
 
-    def look(self, mid: str, page=None, at=None) -> tuple:
-        """(what it is, JPEG pictures) of a lab file: the image or plot itself, a PDF page, or a video's frames."""
-        media = self.hub.media
-        m = media.get(mid)
+    def look(self, mid: str, page=None) -> tuple:
+        """(what it is, JPEG pictures) of a lab file: the image or plot itself, or a PDF page."""
+        files = self.hub.files
+        m = files.get(mid)
         if m["status"] != "ready":
             return (f"{m['name']} isn't ready yet (BouncingMoon is still reading it). Try again in a moment.", [])
         pics = []
         if page and (m["digest"] or {}).get("doc") == "pdf":
             from . import literature
-            src = media.blob(media.row(mid)["artifact"])
+            src = files.blob(files.row(mid)["artifact"])
             pics = literature.pdf_page(src, int(page)) if src else []
         else:
-            pics = media.pictures(mid, float(at) if at is not None else None)
+            pics = files.pictures(mid)
         if not pics:
             return (f"{m['name']} has no picture BouncingMoon can show (it's a {m['kind'] or 'file'}). Read its text with read_file.", [])
-        what = f"{m['name']} ({m['kind']}" + (f", page {page}" if page else f", around {at} s" if at is not None else "") + ")"
+        what = f"{m['name']} ({m['kind']}" + (f", page {page}" if page else "") + ")"
         return (f"Here is {what}: {len(pics)} picture{'s' if len(pics) > 1 else ''}.", pics[:4])
 
     # ------------------------------------------------------------ what the model is told

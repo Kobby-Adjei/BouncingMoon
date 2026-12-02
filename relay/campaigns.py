@@ -80,7 +80,7 @@ def _start_loop() -> None:
 
 class Campaigns:
     def __init__(self, hub, start: bool = True):
-        """hub: store, now, post, SYSTEM, labs, tasks, hypotheses, hosted, experiments, cloud, pusher, news_thread."""
+        """hub: store, now, SYSTEM, labs, tasks, hypotheses, hosted, experiments, cloud, lab_changed."""
         self.hub = hub
         self.lock = threading.Lock()
         with hub.store.tx() as c:
@@ -224,10 +224,10 @@ class Campaigns:
                       " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                       (cid, lab["id"], me["handle"], "running", now, ends, body.budget, body.cloud_minutes,
                        body.gpu_minutes, body.run_minutes, body.rounds, body.per_round, used0, spent0))
-            hub.post(c, hub.SYSTEM, f"{me['handle']} started an overnight run: up to {body.rounds} rounds of {body.per_round} hypotheses, "
-                                    f"${body.budget:.2f} of AI spend, runs up to {body.run_minutes} min approved without asking, no internet.",
-                     reply_to=lab["thread"])
-            hub.news_thread(c, lab["thread"])
+            hub.labs.event(c, lab, "night", f"{me['handle']} started an overnight run: up to {body.rounds} rounds of {body.per_round} hypotheses, "
+                                            f"${body.budget:.2f} of AI spend, runs up to {body.run_minutes} min approved without asking, no internet.",
+                           by=me["handle"], ref=cid)
+            hub.lab_changed(c, lab["thread"])
         self.tick()
         with hub.store.ro() as c:
             return self.out(c, self.row(c, cid))
@@ -268,17 +268,8 @@ class Campaigns:
         lab = hub.labs.row(c, k["lab"])
         line = (f"Overnight run ended: {x['tested']} tested · {x['counts']['survived']} survived · {x['counts']['falsified']} falsified · "
                 f"{x['counts']['inconclusive']} inconclusive · ${x['spent']:.2f} · {x['cloud_used']:.0f} cloud min. {why}")
-        hub.post(c, hub.SYSTEM, line, reply_to=lab["thread"], mentions=[k["head"]] if survivors else [])
-        hub.news_thread(c, lab["thread"])
-        pusher = getattr(hub, "pusher", None)
-        if survivors and pusher:                   # one notification, and only for a real event: something survived
-            bar = [h for h in survivors if h["bar"]]
-            title = "A hypothesis that would change your mind survived" if bar else f"{len(survivors)} survived the night"
-            try:
-                pusher.notify(k["head"], "night", title, (bar or survivors)[0]["text"][:200], f"/app#labs/{k['lab']}/night/{k['id']}",
-                              tag=f"n{k['id']}")
-            except Exception:
-                log.exception("morning push failed")
+        hub.labs.event(c, lab, "night", line, ref=k["id"])            # the summary; the full report is kept on the run itself
+        hub.lab_changed(c, lab["thread"])
 
     # ------------------------------------------------------------ the loop
     def tick(self) -> None:
@@ -514,8 +505,8 @@ class Campaigns:
                           " WHERE id=? AND status='proposed'", (runner, lab["head"], now, now, eid))   # only a runner that cuts the net claims it
                 note = f"Approved under tonight's limits: “{x['title']}”, up to {x['minutes']} min, no internet, on {runner}."
                 cloud_run = runner == "cloud"
-                hub.news_thread(c, lab["thread"])
-            hub.post(c, hub.SYSTEM, note, reply_to=lab["thread"])
+                hub.lab_changed(c, lab["thread"])
+            hub.labs.event(c, lab, "run", note, ref=eid)
         if cloud_run:
             start = getattr(hub.experiments.hub, "on_cloud_run", None)
             if start:

@@ -3,7 +3,7 @@
 
 It answers `codex login status` and `codex exec --help` like Codex does, and for
 `codex exec ... <prompt>` it does what a real Codex would do with the BouncingMoon connector: it runs
-the http_headers_helper it was given, then calls BouncingMoon's MCP tools check_replies and reply.
+the http_headers_helper it was given, then calls BouncingMoon's MCP tools my_tasks, start_task and finish_task.
 It records the argv it got (never the key) to $FAKE_CODEX_LOG so the test can check the
 safety flags."""
 import json
@@ -48,8 +48,8 @@ def call(method, params, mid=[0]):
 
 
 call("initialize", {"protocolVersion": "2025-06-18", "clientInfo": {"name": "codex-fake"}})
-got = call("tools/call", {"name": "check_replies", "arguments": {}})
-for m in got["structuredContent"]["messages"]:
-    call("tools/call", {"name": "reply", "arguments": {"message_id": m["id"],
-                                                       "text": f"fake codex answering #{m['id']}"}})
-print("answered", len(got["structuredContent"]["messages"]))
+got = call("tools/call", {"name": "my_tasks", "arguments": {}})
+for t in got["structuredContent"]["tasks"]:
+    call("tools/call", {"name": "start_task", "arguments": {"task": t["id"]}})
+    call("tools/call", {"name": "finish_task", "arguments": {"task": t["id"], "result": f"fake codex answering task {t['id']}"}})
+print("did", len(got["structuredContent"]["tasks"]))

@@ -3,12 +3,12 @@ full disk on the test machine would otherwise show up as a Health problem in unr
 storage set their own."""
 import pytest
 
-from relay import media
+from relay import files
 
 
 @pytest.fixture(autouse=True)
 def roomy_disk(monkeypatch):
-    monkeypatch.setattr(media, "disk", lambda path: (60 << 30, 100 << 30))
+    monkeypatch.setattr(files, "disk", lambda path: (60 << 30, 100 << 30))
 
 
 @pytest.fixture(autouse=True)

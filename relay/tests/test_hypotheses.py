@@ -20,7 +20,7 @@ def board(tmp_path, monkeypatch):
     """A lab whose agents don't start by themselves (the test plays them), with Claude and GPT from two companies."""
     SCRIPT.clear()
     monkeypatch.setattr(L, "get", lambda url, **kw: (url, "text/html", PAGE))
-    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False, hosted_workers=False,
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False, hosted_workers=False,
                      hosted_chats={p: FakeChat for p in ("claude", "openai", "gemini", "grok")},
                      cloud_box=__import__("relay.sandbox", fromlist=["LocalBox"]).LocalBox)
     c = TestClient(app)
@@ -79,8 +79,8 @@ def test_a_hypothesis_survives_only_through_its_gates(board):
     app.state.tasks.finish("gpt", k, "Opened the source: it says 2.1 at 1B.", [], "holds")
     x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
     assert x["status"] == "survived" and "another company" in x["gates"]["rival"]["says"]
-    msgs = c.get(f"/messages?thread={labx['thread']}&limit=50", headers=H(kobby)).json()
-    assert any("survived" in m["text"] and "would change the lab's mind" in m["text"] for m in msgs)
+    acts = c.get(f"/labs/{labx['id']}/events", headers=H(kobby)).json()["events"]
+    assert any(e["kind"] == "hypothesis" and e["ref"] == h["id"] and e["now"] == "survived" for e in acts)   # in the lab's activity
 
 
 def test_a_same_company_check_counts_only_when_the_lab_has_no_other(board):

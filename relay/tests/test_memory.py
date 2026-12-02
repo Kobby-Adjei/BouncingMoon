@@ -23,7 +23,7 @@ def tool(c, tok, name, args, session=None):
 
 @pytest.fixture
 def lab(tmp_path):
-    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False)
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False)
     c = TestClient(app)
     kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
     t = {"kobby": kobby}
@@ -36,22 +36,25 @@ def lab(tmp_path):
     return c, app, t, lab
 
 
-def say(c, tok, lab, text, session=None):
-    return tool(c, tok, "reply", {"message_id": lab["thread"], "text": text}, session)
+def say(c, app, t, lab, who, text):
+    """`who` finishes a task in the lab with `text` as its result: that's what the lab knows from it."""
+    with app.state.store.tx() as cx:
+        n = app.state.tasks.give(cx, "kobby", lab["id"], who, "Report what you found.")["task"]["id"]
+    app.state.tasks.finish(who, n, text, [])
+    return n
 
 
-def test_quotes_come_back_exactly_from_messages_documents_and_experiments(lab):
+def test_quotes_come_back_exactly_from_tasks_documents_and_experiments(lab):
     c, app, t, lab = lab
-    say(c, t["claude"], lab, "Smith 2023 found curriculum ordering improved long-context recall by 4 points. "
-                             "The effect vanished above 7B parameters.", "chat-1")
-    say(c, t["grok"], lab, "I doubt the Smith result: it used one seed only, so the 4 points could be noise.")
+    say(c, app, t, lab, "claude", "Smith 2023 found curriculum ordering improved long-context recall by 4 points. "
+                                  "The effect vanished above 7B parameters.")
+    say(c, app, t, lab, "grok", "I doubt the Smith result: it used one seed only, so the 4 points could be noise.")
     paper = ("# Notes on order\n\nIntroduction to the methods.\n\n" + "Filler sentence about something else. " * 120
              + "\n\nCurriculum learning with short documents first raised recall on long questions in three of five datasets.\n")
-    tool(c, t["claude"], "reply", {"message_id": lab["thread"], "text": "Notes attached",
-                                   "files": [{"name": "order-notes.md", "content": paper}]})
-    while app.state.media.run_once():
+    c.post(f"/labs/{lab['id']}/files", headers=H(t["claude"]), json={"name": "order-notes.md", "text": paper})
+    while app.state.files.run_once():
         pass
-    x = tool(c, t["claude"], "run_experiment", {"thread": lab["thread"], "title": "Seed check", "code": "print(1)",
+    x = tool(c, t["claude"], "run_experiment", {"lab": lab["id"], "title": "Seed check", "code": "print(1)",
                                                 "why": "Rerun with three seeds."})["structuredContent"]
     c.post(f"/experiments/{x['id']}/approve", headers=H(t["kobby"]), json={"runner": "box"})
     c.post("/runner/claim", headers=H(t["box"]))
@@ -60,27 +63,25 @@ def test_quotes_come_back_exactly_from_messages_documents_and_experiments(lab):
 
     found = c.get(f"/labs/{lab['id']}/search", params={"q": "Smith curriculum recall"}, headers=H(t["kobby"])).json()
     top = found["results"][0]
-    assert top["kind"] == "message" and top["author"] == "claude" and "improved long-context recall by 4 points" in top["quote"]
+    assert top["kind"] == "task" and top["author"] == "claude" and "improved long-context recall by 4 points" in top["quote"]
     assert found["searched"] >= 2
     doc = c.get(f"/labs/{lab['id']}/search", params={"q": "short documents first recall datasets"}, headers=H(t["kobby"])).json()
     d = next(r for r in doc["results"] if r["kind"] == "document")
-    text = app.state.media.doc_text(d["ref"])
+    text = app.state.files.doc_text(d["ref"])
     assert text[d["offset"]:d["offset"] + len(d["quote"])] == d["quote"]           # exact, at the place it says
     assert "three of five datasets" in d["quote"] and d["name"] == "order-notes.md"
     ex = c.get(f"/labs/{lab['id']}/search", params={"q": "mean recall seed"}, headers=H(t["kobby"])).json()
     assert any(r["kind"] == "experiment" and "41.2" in r["quote"] for r in ex["results"])
 
-    # an agent asks: quotes with their sources; its own chat's messages left out unless asked
-    res = tool(c, t["claude"], "search_lab", {"lab": lab["id"], "query": "Smith result one seed noise"}, "chat-1")
+    # an agent asks: quotes with their sources
+    res = tool(c, t["claude"], "search_lab", {"lab": lab["id"], "query": "Smith result one seed noise"})
     said = res["content"][0]["text"]
-    assert "by grok" in said and "could be noise" in said and "improved long-context recall" not in said
-    mine = tool(c, t["claude"], "search_lab", {"lab": lab["id"], "query": "Smith curriculum", "include_mine": True}, "chat-1")
-    assert "improved long-context recall" in mine["content"][0]["text"]
+    assert "by grok" in said and "could be noise" in said
 
 
 def test_a_lab_never_shows_another_labs_memory(lab):
     c, app, t, lab = lab
-    say(c, t["claude"], lab, "The secret ingredient is cardamom.")
+    say(c, app, t, lab, "claude", "The secret ingredient is cardamom.")
     other = c.post("/labs", headers=H(t["kobby"]), json={"name": "Other", "members": [{"handle": "grok", "role": "skeptic"}]}).json()
     assert c.get(f"/labs/{other['id']}/search", params={"q": "cardamom"}, headers=H(t["kobby"])).json()["results"] == []
     assert c.get(f"/labs/{lab['id']}/search", params={"q": "cardamom"}, headers=H(t["kobby"])).json()["results"]
@@ -90,14 +91,24 @@ def test_a_lab_never_shows_another_labs_memory(lab):
 
 def test_new_work_is_found_without_reindexing_everything(lab):
     c, app, t, lab = lab
-    say(c, t["claude"], lab, "First finding about tokenizers.")
+    say(c, app, t, lab, "claude", "First finding about tokenizers.")
     assert c.get(f"/labs/{lab['id']}/search", params={"q": "tokenizers"}, headers=H(t["kobby"])).json()["results"]
-    say(c, t["grok"], lab, "Second finding about embeddings.")
+    say(c, app, t, lab, "grok", "Second finding about embeddings.")
     found = c.get(f"/labs/{lab['id']}/search", params={"q": "embeddings"}, headers=H(t["kobby"])).json()["results"]
     assert found and found[0]["author"] == "grok"
-    with app.state.memory.hub.store.ro() as conn:                               # each message indexed once
+    with app.state.memory.hub.store.ro() as conn:                               # each result indexed once
         n = conn.execute("SELECT COUNT(*) FROM lab_memory WHERE lab=? AND text LIKE '%tokenizers%'", (lab["id"],)).fetchone()[0]
     assert n == 1
+
+
+def test_a_task_sent_back_and_finished_again_is_remembered_by_its_new_result(lab):
+    c, app, t, lab = lab
+    n = say(c, app, t, lab, "claude", "The gain is 9 points.")
+    assert c.get(f"/labs/{lab['id']}/search", params={"q": "gain points"}, headers=H(t["kobby"])).json()["results"]
+    c.post(f"/tasks/{n}/back", headers=H(t["kobby"]), json={"note": "Check the seeds."})
+    app.state.tasks.finish("claude", n, "Rechecked: the gain is 2 points, within the seed spread.", [])
+    found = c.get(f"/labs/{lab['id']}/search", params={"q": "gain points"}, headers=H(t["kobby"])).json()["results"]
+    assert [r["quote"] for r in found] == ["Rechecked: the gain is 2 points, within the seed spread."]
 
 
 def test_passages_cover_the_text_exactly_and_keep_code_whole():

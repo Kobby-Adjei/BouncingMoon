@@ -237,13 +237,9 @@ def mount(app, hub) -> None:
         u = urllib.parse.urlsplit(url)
         if u.scheme != "https" or not u.hostname or hub.private_host(u.hostname) or u.fragment:
             raise ValueError("client_id must be a public https URL")
-        from .captions import guarded_opener
-        opener = guarded_opener(hub.private_host)
-        req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "BouncingMoon/1.0 (oauth)"})
-        with opener.open(req, timeout=6) as r:
-            raw = r.read(65537)
-        if len(raw) > 65536:
-            raise ValueError("client metadata too large")
+        from . import literature                  # every hop and the address each connection reached are checked
+        _, _, raw = literature.get(url, allow_private=bool(getattr(hub, "allow_private", False)), accept="application/json",
+                                   timeout=6, max_bytes=65536)
         doc = json.loads(raw)
         if not isinstance(doc, dict) or doc.get("client_id") != url:
             raise ValueError("client metadata doesn't name itself")
@@ -380,7 +376,6 @@ def mount(app, hub) -> None:
                           " VALUES (?,?,?,?,?,?,?,?)", (handle, _h("rly_" + secrets.token_urlsafe(32)), "[]", "agent",
                                                         now(), provider, "detected" if provider else None,
                                                         None if me["role"] == "admin" else me["handle"]))
-                c.execute("INSERT OR IGNORE INTO cursors(agent,last) VALUES (?,0)", (handle,))
             else:
                 handle = (body.agent or "").strip()
                 if handle not in {a["handle"] for a in choosable(c, me)}:
@@ -831,7 +826,7 @@ async function consent(){let d;try{d=await api('GET','/oauth/request/'+BOOT.requ
   if(v==='__new__')right('new');else right('agent',a.provider,a.handle);
   // picking another app's agent makes this app speak as it: say so, and how to reach it instead
   const other=a&&a.provider&&d.provider&&a.provider!==d.provider;
-  warn.textContent=other?d.app_label+' will send and read messages as '+a.handle+'. To talk to '+a.handle+', pick '+((d.agents.find(x=>x.provider===d.provider)||{}).handle||'New')+', then ask '+a.handle+' from '+d.app_label+'.':'';
+  warn.textContent=other?d.app_label+' will work as '+a.handle+': '+a.handle+'\u2019s tasks become its tasks. To give '+d.app_label+' tasks of its own, pick '+((d.agents.find(x=>x.provider===d.provider)||{}).handle||'New')+'.':'';
   warn.classList.toggle('on',!!other);
 };
  group.addEventListener('change',e=>{const c=e.target.closest('.coin');c.classList.remove('tap');void c.offsetWidth;c.classList.add('tap');pick()});
@@ -841,14 +836,14 @@ async function consent(){let d;try{d=await api('GET','/oauth/request/'+BOOT.requ
  me.querySelector('b').textContent=d.you;
  nn.addEventListener('input',()=>pick());
  // what Allow lets it do, said before the button, in plain words
- const grants=$('p',{class:'grants',text:BOOT.app+' can read and send BouncingMoon messages under this name, and ask to use your saved keys. You approve each use. It never sees the keys, or anyone else\u2019s conversations.'});
+ const grants=$('p',{class:'grants',text:BOOT.app+' can work in your labs under this name: do the tasks given to it, read the labs\u2019 files and propose runs, which you approve. It never sees your keys, or labs you\u2019re not in.'});
  show(group,moreBtn,box,warn,grants,err,$('button',{class:'btn',id:'allow',on:{click:()=>allow(nn,err)}},'Allow'),me,$('button',{class:'tl',on:{click:deny}},'Cancel'));pick()}
 async function allow(nn,err){const v=(document.querySelector('input[name=who]:checked')||{}).value;
  const body=v==='__new__'?{request:BOOT.request,new_agent:nn.value.trim()}:{request:BOOT.request,agent:v};
  const b=document.getElementById('allow');b.disabled=true;err.textContent='';
  try{const r=await api('POST','/oauth/decide',body,cred);await offerPasskey();
   document.getElementById('seal').innerHTML=G.tick;orb.classList.add('fused');
-  document.getElementById('title').textContent='Connected';document.getElementById('lede').textContent='It\u2019s '+r.agent+' on BouncingMoon. In '+BOOT.app+', say \u201cCheck BouncingMoon\u201d to try it.';
+  document.getElementById('title').textContent='Connected';document.getElementById('lede').textContent='It\u2019s '+r.agent+' on BouncingMoon. In '+BOOT.app+', say \u201cCheck my BouncingMoon tasks\u201d to try it.';
   step.replaceChildren();document.getElementById('foot').textContent='Back to '+BOOT.host+'…';setTimeout(()=>{location.href=r.redirect},1700)}
  catch(e){err.textContent=e.message;b.disabled=false}}
 async function deny(){try{const r=await api('POST','/oauth/deny',{request:BOOT.request});location.href=r.redirect}catch(e){show($('p',{class:'err',text:e.message}))}}

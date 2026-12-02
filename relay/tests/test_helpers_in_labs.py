@@ -13,7 +13,7 @@ from relay.tests.test_hosted import ADMIN, H, FakeChat
 
 @pytest.fixture
 def hub(tmp_path):
-    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False, hosted_workers=False,
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False, hosted_workers=False,
                      hosted_chats={p: FakeChat for p in ("claude", "openai", "gemini", "grok")})
     c = TestClient(app)
     kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
@@ -41,7 +41,7 @@ def test_any_person_gets_a_code_for_their_own_claude_code_or_codex(hub):
 
 def test_a_listening_helper_leads_a_lab_and_works_a_step(hub):
     c, app, kobby = hub
-    helper(c, kobby, "cc", "claude-code")
+    cc = helper(c, kobby, "cc", "claude-code")
     helper(c, kobby, "cx", "codex")
     lab = c.post("/labs", headers=H(kobby), json={"name": "Order", "question": "Does short-first help at 1B?", "start": True,
                                                   "members": [{"handle": "cc", "role": "lead"}, {"handle": "cx", "role": "researcher"}]}).json()
@@ -50,8 +50,9 @@ def test_a_listening_helper_leads_a_lab_and_works_a_step(hub):
     work = c.get(f"/labs/{lab['id']}/work", headers=H(kobby)).json()["tasks"]
     kick = [t for t in work if t["owner"] == "cc"]
     assert kick and kick[0]["giver"] == "relay" and kick[0]["what"].startswith("Coordinate step 1, Plan") and kick[0]["reach"] == "wakes"
-    msgs = c.get(f"/messages?thread={lab['thread']}&limit=50", headers=H(kobby)).json()
-    assert any("@cc" in m["text"] and "cc" in m["mentions"] for m in msgs)            # the message that wakes it
+    woke = c.get("/tasks/mine", params={"after": 0, "wait": 0}, headers=H(cc)).json()  # what its helper is waiting for
+    assert [x["id"] for x in woke["tasks"]] == [kick[0]["id"]] and woke["cursor"] == woke["tasks"][0]["turn"]
+    assert c.get("/tasks/mine", params={"after": woke["cursor"], "wait": 0}, headers=H(cc)).json()["tasks"] == []   # once
     c.post(f"/labs/{lab['id']}/step", headers=H(kobby), json={"to": 1})                  # Search alone: the researcher's part
     out = c.post(f"/labs/{lab['id']}/run-step", headers=H(kobby), json={}).json()
     given = [t for t in c.get(f"/labs/{lab['id']}/work", headers=H(kobby)).json()["tasks"] if t["id"] in out["given"]]

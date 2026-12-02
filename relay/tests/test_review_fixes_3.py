@@ -85,7 +85,7 @@ def test_a_dataset_fits_what_runs_can_have_and_what_the_disk_can_hold(board, mon
         app.state.hosted.call("claude", lab_row, "fetch_dataset", {"source": "zenodo", "id": "123"}, n)
     def full(nbytes):
         raise RuntimeError("The hub is nearly full. Ask its owner to make room, then try again.")
-    monkeypatch.setattr(app.state.media, "room_for", full)
+    monkeypatch.setattr(app.state.files, "room_for", full)
     with pytest.raises(Exception, match="nearly full"):
         app.state.hosted.call("claude", lab_row, "fetch_dataset", {"source": "url", "id": "https://z.org/a.csv"}, n)
     assert R.DATASET_MAX <= 50 * 2 ** 20                                               # never more than a run stages

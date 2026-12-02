@@ -168,7 +168,7 @@ class LocalBox:
 # ---------------------------------------------------------------- the cloud, for labs
 class Cloud:
     def __init__(self, hub, box=None):
-        """hub: store, now, vault, labs, tasks, experiments, media, save_bytes, post, SYSTEM, news_thread."""
+        """hub: store, now, vault, labs, tasks, experiments, files, save_bytes, SYSTEM, lab_changed."""
         self.hub = hub
         self.Box = box or ModalBox
         self.open: dict = {}               # task -> its sandbox, while the task runs
@@ -227,14 +227,14 @@ class Cloud:
         for mid in extra:
             if mid not in {i for i, _ in want}:
                 try:
-                    m = hub.media.get(mid)
+                    m = hub.files.get(mid)
                 except Exception:
                     continue
                 if not m["revoked"]:                       # a file its sharer removed stays out
                     want.append((mid, m["name"] or mid))
         for mid, name in want[:STAGE_FILES]:
             try:
-                path = hub.media.blob(hub.media.row(mid)["artifact"])
+                path = hub.files.blob(hub.files.row(mid)["artifact"])
             except Exception:
                 continue
             if not path or os.path.getsize(path) > STAGE_FILE_MAX or total + os.path.getsize(path) > STAGE_MAX:
@@ -385,7 +385,7 @@ class Cloud:
             hy = getattr(hub, "hypotheses", None)
             if hy and r["exit_code"] == 0:
                 hy.record_metrics(c, lab["id"], task, f"code_run:{cur.lastrowid}", r["stdout"] or "")
-            hub.news_thread(c, lab["thread"])
+            hub.lab_changed(c, lab["thread"])
         try:
             names = [n for n, _ in box.outputs()]
         except Exception:                            # the run is kept either way: a listing that fails doesn't undo it
@@ -400,7 +400,7 @@ class Cloud:
                 + (f"\nFiles in /work/out (they come back to the lab when you finish): {', '.join(names)}" if names else ""))
 
     def collect(self, me: str, task: int, keep: bool = False) -> list:
-        """Files in /work/out become lab files (media ids). The task is ending: its sandbox stops, unless `keep` (a finish
+        """Files in /work/out become lab files (file ids, m_…). The task is ending: its sandbox stops, unless `keep` (a finish
         that might still be refused: the files stay there for the next try, and close() stops it once it's done)."""
         with self.lock:
             box = self.open.get(task) if keep else self.open.pop(task, None)
@@ -413,7 +413,7 @@ class Cloud:
             for name, data in box.outputs():
                 mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
                 aid = self.hub.save_bytes(name, data, mime, me)
-                ids.append(self.hub.media.from_artifact(me, aid, check=False)["id"])
+                ids.append(self.hub.files.from_artifact(me, aid, check=False)["id"])
         except Exception as e:
             print(f"[relay] couldn't gather task {task}'s files: {e}", flush=True)
         finally:
@@ -480,7 +480,7 @@ class Cloud:
             pinned = tuple(m.get("packages") or ())        # every version it had, its dependencies included
             box = self.Box(token, network=False, packages=pinned)
             for f in m.get("files") or []:
-                path = hub.media.blob(hub.media.row(f["media"])["artifact"])
+                path = hub.files.blob(hub.files.row(f["media"])["artifact"])
                 data = open(path, "rb").read() if path else b""
                 if hashlib.sha256(data).hexdigest() != f["sha256"]:
                     raise SandboxError(f"{f['name']} isn't the file it read any more (its content changed), so it can't be run again exactly.")
@@ -501,7 +501,7 @@ class Cloud:
                        None if same is None else int(same), round(time.monotonic() - started, 1), hub.now(), rid))
             lab = c.execute("SELECT thread FROM labs WHERE id=?", (r["lab"],)).fetchone()
             if lab:
-                hub.news_thread(c, lab["thread"])
+                hub.lab_changed(c, lab["thread"])
 
     def lab_left(self, c, lab) -> float:
         """Seconds of cloud time the lab has left: its limit minus every task's calls and every cloud run so far."""

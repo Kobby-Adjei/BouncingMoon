@@ -29,7 +29,7 @@ def test_a_deleted_agents_name_and_lab_seat_cant_be_reclaimed(board):
     assert c.delete("/agents/cc", headers=H(kobby)).status_code == 200
     with app.state.store.ro() as cx:
         assert not cx.execute("SELECT 1 FROM lab_members WHERE handle='cc'").fetchone()        # its seat went with it
-    again = c.post("/helpers/invite", headers=H(kobby), json={"name": "cc", "app": "codex"})   # old messages name it: it stays taken
+    again = c.post("/helpers/invite", headers=H(kobby), json={"name": "cc", "app": "codex"})   # the lab's record names it: it stays taken
     assert again.status_code == 409 and "used before" in again.json()["detail"]
     made("worker")
     c.post(f"/labs/{labx['id']}/members", headers=H(kobby), json={"handle": "worker", "role": "researcher"})

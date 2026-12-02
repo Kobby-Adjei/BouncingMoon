@@ -4,14 +4,14 @@ Design taken from OpenCrawl's search pipeline (getopencrawl/opencrawl-core, Apac
 passages.mts), rewritten for Python and SQLite:
 
 1. Everything a lab produces is cut into passages of about 3,000 characters at paragraph boundaries (code blocks
-   kept whole), each remembering exactly where in its source it starts: the lab's messages, the documents shared in
-   its conversation (their text, as read by media.py), and its experiments (title, outcome, the end of the log).
+   kept whole), each remembering exactly where in its source it starts: its finished tasks (what each member found),
+   its files' text (as read by files.py), and its experiments (title, outcome, the end of the log). On a hub from
+   when labs had a conversation, what was already indexed from it stays searchable.
 2. A question becomes up to 3 searches (every word, any word, the exact phrase) over SQLite's FTS5 index.
 3. Up to 24 candidates are shortlisted to 12 and ranked: passages that contain more of the question's words first,
    then by FTS5's BM25 score.
 4. The top 5 come back as exact quotes (whole sentences, up to about 900 characters) with their source, author,
-   time and position, so every claim the lab recalls can be checked. By default the asking chat's own messages are
-   left out: it already knows what it said.
+   time and position, so every claim the lab recalls can be checked.
 
 The planning and ranking steps are plain word matching here. They are the place to plug in a smarter judgment
 (an AI model with the person's own key) later; the interface stays the same.
@@ -126,7 +126,7 @@ def quote(text: str, ws: list) -> tuple:
 
 class Memory:
     def __init__(self, hub):
-        """hub: store, now, media, SYSTEM."""
+        """hub: store, now, files."""
         self.hub = hub
         with hub.store.tx() as c:
             old = c.execute("SELECT sql FROM sqlite_master WHERE name='lab_memory'").fetchone()
@@ -140,41 +140,45 @@ class Memory:
 
     # ------------------------------------------------------------ keeping the index up to date
     def _add(self, c, lab: str, kind: str, ref: str, text: str, name: str, author: str, when: float,
-             session: Optional[str] = None, base: int = 0) -> None:
+             done: Optional[str] = None) -> None:
         for s, e in passages(text):
             if text[s:e].strip():
                 c.execute("INSERT INTO lab_memory(text,lab,kind,ref,name,author,time,start,session) VALUES (?,?,?,?,?,?,?,?,?)",
-                          (text[s:e], lab, kind, ref, name, author, when, base + s, session or ""))
-        c.execute("INSERT OR IGNORE INTO lab_memory_done(lab,kind,ref) VALUES (?,?,?)", (lab, kind, ref))
+                          (text[s:e], lab, kind, ref, name, author, when, s, ""))
+        c.execute("INSERT OR IGNORE INTO lab_memory_done(lab,kind,ref) VALUES (?,?,?)", (lab, kind, done or ref))
 
     def refresh(self, lab: dict) -> None:
-        """Add what the lab produced since the last time: new messages, newly read documents, finished experiments."""
+        """Add what the lab produced since the last time: newly finished tasks, newly read files, finished experiments."""
         hub, lid, thread = self.hub, lab["id"], lab["thread"]
         with hub.store.tx() as c:
             done = {(r["kind"], r["ref"]) for r in c.execute("SELECT kind, ref FROM lab_memory_done WHERE lab=?", (lid,))}
-            for m in c.execute("SELECT id, sender, text, time, origin_session FROM messages WHERE thread=? AND sender!=?"
-                               " ORDER BY id", (thread, hub.SYSTEM)).fetchall():
-                if ("message", str(m["id"])) not in done and (m["text"] or "").strip():
-                    self._add(c, lid, "message", str(m["id"]), m["text"], "", m["sender"], m["time"], m["origin_session"])
-            files = c.execute("SELECT DISTINCT mm.media, x.sender, x.time FROM message_media mm JOIN messages x ON x.id=mm.msg"
-                              " WHERE x.thread=?", (thread,)).fetchall()
+            has_tasks = c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone()
+            for t in c.execute("SELECT id, owner, what, result, finished FROM lab_tasks WHERE lab=? AND status IN ('done','stuck')"
+                               " AND result IS NOT NULL ORDER BY id", (lid,)).fetchall() if has_tasks else []:
+                mark = f"{t['id']}@{t['finished']}"          # a task sent back and finished again: its new result replaces the old
+                if ("task", mark) in done or not (t["result"] or "").strip():
+                    continue
+                c.execute("DELETE FROM lab_memory WHERE lab=? AND kind='task' AND ref=?", (lid, str(t["id"])))
+                self._add(c, lid, "task", str(t["id"]), t["result"], " ".join((t["what"] or "").split())[:120], t["owner"],
+                          t["finished"], done=mark)
+            files = c.execute("SELECT file, by, MIN(at) AS at FROM lab_files WHERE lab=? GROUP BY file", (lid,)).fetchall()
             exps = c.execute("SELECT * FROM experiments WHERE thread=? AND status IN ('done','failed','stopped','timed_out')",
                              (thread,)).fetchall()
         for f in files:
-            if ("document", f["media"]) in done:
+            if ("document", f["file"]) in done:
                 continue
             try:
-                m = hub.media.get(f["media"])
+                m = hub.files.get(f["file"])
             except Exception:
                 continue
             if m["status"] != "ready":
                 continue                                  # read later, once the hub has read it
-            text = hub.media.doc_text(f["media"]) if m["kind"] == "document" else ""
+            text = hub.files.doc_text(f["file"]) if m["kind"] == "document" and not m["revoked"] else ""
             with hub.store.tx() as c:
                 if text:
-                    self._add(c, lid, "document", f["media"], text, m["name"] or f["media"], m["from"], f["time"])
+                    self._add(c, lid, "document", f["file"], text, m["name"] or f["file"], m["from"], f["at"])
                 else:
-                    c.execute("INSERT OR IGNORE INTO lab_memory_done(lab,kind,ref) VALUES (?,?,?)", (lid, "document", f["media"]))
+                    c.execute("INSERT OR IGNORE INTO lab_memory_done(lab,kind,ref) VALUES (?,?,?)", (lid, "document", f["file"]))
         with hub.store.tx() as c:
             for x in exps:
                 if ("experiment", x["id"]) in done:
@@ -187,7 +191,7 @@ class Memory:
                           x["finished"] or x["created"])
 
     # ------------------------------------------------------------ searching
-    def search(self, lab: dict, question: str, session: Optional[str] = None, include_mine: bool = False) -> dict:
+    def search(self, lab: dict, question: str) -> dict:
         self.refresh(lab)
         ws = words(question)
         queries = plan(question)
@@ -203,7 +207,7 @@ class Memory:
                 except Exception:
                     continue
                 for r in rows:
-                    if r["rowid"] in seen or (session and not include_mine and r["session"] == session):
+                    if r["rowid"] in seen:
                         continue
                     seen.add(r["rowid"])
                     cands.append(r)
@@ -231,13 +235,14 @@ class Memory:
         return {"question": question, "results": results, "searched": len(queries), "candidates": len(cands)}
 
 
-def said(found: dict, lab: dict, open_doc: str = "view_media") -> str:
+def said(found: dict, lab: dict, open_doc: str = "read_file") -> str:
     """Search results as an agent reads them: each quote with where it came from."""
     if not found["results"]:
         return (f"Nothing in lab {lab['id']} matches \"{found['question']}\". Try other words, or it isn't known yet.")
     lines = [f"What lab {lab['id']} already knows about \"{found['question']}\" (exact quotes, best first):"]
     for i, r in enumerate(found["results"], 1):
-        where = {"message": f"message {r['ref']} by {r['author']}",
+        where = {"task": f"task {r['ref']} by {r['author']}" + (f" ({r['name']})" if r.get("name") else ""),
+                 "message": f"message {r['ref']} by {r['author']}",
                  "document": f"{r['name']} ({r['ref']}), character {r['offset']:,}",
                  "experiment": f"experiment {r['ref']}, \"{r['name']}\""}.get(r["kind"], r["ref"])
         if r.get("superseded_by"):

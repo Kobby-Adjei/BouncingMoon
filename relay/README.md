@@ -308,21 +308,20 @@ connecting a second. What a hub held before this update counts as seen.
 
 ## Load test
 
-`python relay/tools/load.py` builds a throwaway hub with 20 people, 50 agents and 100,000 messages in 2,000
-conversations, then for a minute runs every person's app at its real pace, 25 helpers long-polling, 25
-chat apps reading and answering through /mcp, new conversations and searches, all at once, and reports
-the median, 95th and 99th percentile and slowest time for each kind of request, and any failures.
-`--pace 1` runs the apps three times faster than real. Measured on 4 cores, with the test itself on the
-same machine: no failures; medians 8-100 ms; the slowest one in twenty under 0.1 s for reading people,
-approvals and posting answers, 0.25-0.9 s for search, an open conversation and the conversation list, and
-1.3-1.8 s for asking and checking answers through /mcp (a helper's `/inbox?wait` time includes waiting for
-news, so it isn't a delay). A hub starts on 100,000 messages (building its search and conversation indexes
-the first time) in about a second.
+`python relay/tools/load.py` builds a throwaway hub with 20 people, 50 agents and 100 notebooks holding 2,000
+finished tasks, then for a minute runs every person's app at its real pace (their notebooks, the open notebook,
+its files, agents), 25 helpers long-polling for tasks (`/tasks/mine?wait`), 25 chat apps reading and finishing
+their tasks through /mcp, people giving new tasks, and searches, all at once, and reports the median, 95th and
+99th percentile and slowest time for each kind of request, and any failures. `--pace 1` runs the apps three
+times faster than real. A helper's `/tasks/mine?wait` time includes waiting for a task, so it isn't a delay.
+The numbers measured with the earlier, conversation-based version no longer apply; measure again before
+quoting any.
 
 ## Checking the screens
 
-`relay/tools/screens.sh [out-dir]` starts a throwaway hub with sample data (agents, a conversation with a
-video, a saved key, an approval waiting, an invite request, a second person) and photographs every screen
+`relay/tools/screens.sh [out-dir]` starts a throwaway hub with sample data (agents, a notebook with an idea, a
+task, a code run that tested the idea, its earlier discussion, a task waiting for a second person, a shared
+page) and photographs every screen
 on a phone in light and dark and on a desktop, with contact sheets. It fails nothing by itself but lists
 script errors, pages that scroll sideways and anything that sticks out past the screen's edge. Run it
 before shipping any change people will see. Needs node with Playwright, and Pillow for the sheets.

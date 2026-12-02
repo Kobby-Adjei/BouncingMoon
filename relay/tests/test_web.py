@@ -103,7 +103,7 @@ def test_becoming_the_owner(hub):
     # the owner can run the hub as themselves...
     assert hub.post("/agents", headers=H(r["token"]), json={"handle": "muse", "provider": "muse"}).status_code == 200
     assert hub.post("/invites", headers=H(r["token"]), json={"handle": "gemini"}).status_code == 200
-    assert hub.post("/messages", headers=H(r["token"]), json={"channel": "direct", "text": "hi", "mentions": ["muse"]}).status_code == 200
+    assert hub.post("/labs", headers=H(r["token"]), json={"name": "hi", "members": [{"handle": "muse", "role": "lead"}]}).status_code == 200
     # ...and an ordinary agent still can't
     assert hub.post("/agents", headers=H(agent), json={"handle": "x"}).status_code == 403
     listed = {a["handle"]: a for a in hub.get("/agents", headers=H(agent)).json()}
@@ -127,106 +127,154 @@ def test_a_shared_link_shows_relays_card_and_phones_can_add_it_to_the_home_scree
     assert "manifest-src 'self'" in hub.get("/app").headers["content-security-policy"]
 
 
-def test_the_first_five_minutes_are_wired_up():
-    """The walk-through (tools/firstrun.sh) found these; the words and routes that fix them stay put."""
-    js = open(os.path.join(WEB, "app.js")).read()
-    # a computer opening a bare /app builds the three panes before drawing either half
-    assert "if (WIDE) ensureShell();" in js
-    # a friend lands on the step-by-step connect screen, and every person may connect their own apps
-    assert 'history.replaceState(null, "", "/app#add")' in js
-    assert 'ME.role === "human" && !y && (!x || APPS.some((a) => a.id === x && a.style === "allow"))' in js
-    # after connecting: say hello is one press; a chat app is said to read BouncingMoon when asked, with what to say
-    assert "Say hello to ${fresh.agent}" in js and '"Check BouncingMoon"' in js and "reads BouncingMoon when you ask" in js
-    # Activity never opens a lone "joined the hub" notice with a box to type into
-    assert '(t.count > 1 || t.last.from !== "relay")' in js
+def app_files():
+    return open(os.path.join(WEB, "app.js")).read(), open(os.path.join(WEB, "app.html")).read()
 
 
-def test_a_desktop_is_one_sidebar_with_everything_one_click_away():
-    js = open(os.path.join(WEB, "app.js")).read()
-    html = open(os.path.join(WEB, "app.html")).read()
-    assert 'railItem("labs", "Labs"), railItem("activity", "Activity", waiting), railItem("agents", "Agents"),' in js   # Keys lives in Me
-    assert 'h("span", { class: "lbl", text: "New" })' in js and 'label: "New lab"' in js and 'label: "Invite a person"' in js   # one New, everything named
-    assert 'class: "railme press"' in js and "liveOn(shell, count, 60000)" in js       # you at the bottom; the count stays fresh (live)
-    assert "body:has(.shell) #bar { display: none; }" in html                          # no top bar above the app
-    # each New item goes straight where it says: the lab form, the add guide, the invite form
-    assert '{ icon: "flask", label: "New lab", run: () => nav("labs/new") }' in js
-    assert 'label: isOwner() ? "Add an agent" : "Connect an app", run: () => nav("add")' in js
-    assert '{ icon: "people", label: "Invite a person", run: () => nav("add/person") }' in js
-    assert "labs: ICONS.flask" in js and "body:has(.shell) .noshell { display: none; }" in html   # Labs' own New lab only where there's no sidebar
-    assert 'door(rowIcon("key"), "Keys", "me/keys", h("span", { class: "doorhint", text: "The AI keys your agents use" }))' in js   # Keys lives under Me
+def test_the_app_is_one_screen_a_notebook():
+    """Colab's frame: the file name and menus on top, a toolbar that adds cells, contents and files on the left, the
+    machine at the top right. A lab is a notebook, read in one call."""
+    js, html = app_files()
+    assert 'const menus = [["File", fileMenu], ["Edit", editMenu], ["View", viewMenu], ["Insert", insertMenu], ["Runtime", runtimeMenu], ["Agents", agentsMenu], ["Help", helpMenu]];' in js
+    for add in ('add("+ Code", "code"', 'add("+ Ask", "ask"', 'add("+ Idea", "idea"', 'add("+ Paper", "paper"', '"Run overnight")'):
+        assert add in js, add
+    assert 'tab("toc", "Table of contents", ICON.toc), tab("files", "Files", ICON.files), tab("find", "Find", ICON.find)' in js
+    assert 'api("GET", `/labs/${enc(id)}/notebook`)' in js and "function runtimeButton()" in js
+    # it opens on the notebook last open, else the newest, else a blank one with a question box
+    assert 'go(pick ? `n/${pick.id}` : "new", true);' in js and '"aria-label": "Your question"' in js and "Paste a paper: arXiv id or link" in js
+    assert '<main class="nb"' not in html and 'h("main", { class: "nb", id: "nb" }, main)' in js       # drawn by the script, from the hub's data
+    assert "/static/relay.css" not in html and "max-width: 680px" not in html                          # its own plain page: no centred column
 
 
-def test_layers_take_the_keyboard_one_at_a_time():
-    """Menus, lists of choices and sheets stack: only the top one gets Escape, a floating list mounts inside the open
-    sheet (everything behind a sheet is inert), and a tall sheet scrolls inside the screen with its title in view."""
-    js = open(os.path.join(WEB, "app.js")).read()
-    html = open(os.path.join(WEB, "app.html")).read()
-    assert 'document.addEventListener("keydown", (e) => { const top = LAYERS[LAYERS.length - 1]; if (top) top(e); }, true);' in js
-    assert 'document.addEventListener("keydown", keys, true)' not in js                 # no layer listens for itself
-    assert js.count("= layer(keys);") == 4                                               # the menu, the choices, the sheet, a paper's sentence sheet
-    assert js.count("floatHost().append(") == 2
-    assert "max-height: calc(100svh - 12px); overflow-y: auto;" in html and "max-height: calc(100svh - 48px)" in html
-    assert "@media (max-width: 600px) { .labtop .labname { flex-basis: 100%; }" in html   # a phone gives the lab name its own row
+def test_every_kind_of_cell_is_drawn():
+    js, _ = app_files()
+    from relay import notebook
+    src = open(notebook.__file__).read()
+    for kind in ("task", "check", "idea", "run", "experiment", "verdict", "novelty", "paper", "night", "signoff"):
+        assert f'"kind": "{kind}"' in src, kind                              # the hub sends it
+        assert f"{kind}: {kind}Cell" in js, kind                              # and the notebook draws it
+    # a cell is its run button and count, what ran with who wrote it, then what came out
+    assert 'h("div", { class: "gut" }, run, n != null ? h("span", { text: `[${n}]` }) : null, mark)' in js
+    assert "function byline(" not in js and "const byline = (handle) =>" in js and '"Hub, no model"' in js
+    # a cell being written runs with its button, or Ctrl+Enter and Shift+Enter as in any notebook
+    assert 'e.key === "Enter" && (e.ctrlKey || e.metaKey || (e.shiftKey && e.target.tagName === "TEXTAREA"))' in js
 
 
-def test_lab_settings_say_who_can_change_what():
-    js = open(os.path.join(WEB, "app.js")).read()
-    a = js.index("function labSettings(")
-    src = js[a:js.index("function shareSheet(", a)]
-    assert 'h("span", { class: "rohint", text: "Only the head" })' in src            # read-only rows say so in words
-    assert 'role: "switch"' in src and '"Web search"' in src                           # an on/off setting is a switch
-    assert '"Cloud runs"' in src and "m.rule" in src                                     # the cloud's run rule shows its value
-    assert 'row("share", "Sharing", lab.shared ? "A read-only link is on" : "Off", head_ ?' in src   # only the head opens Sharing
+def test_only_what_the_hub_can_do_has_a_button():
+    """Each cell's action is a real call; nothing about conversations, shared media, wake-ups, notifications or saved
+    website keys is left in the app."""
+    import re
+    js, html = app_files()
+    for call in ('api("POST", "/experiments", { thread: NB.lab.thread', "`/experiments/${enc(c.id)}/approve`", "`/labs/${enc(LAB)}/tasks`", "`/labs/${enc(LAB)}/hypotheses`",
+                 "`/hypotheses/${enc(x.id)}/test`", "`/hypotheses/${enc(x.id)}/prior-work/ask`", "`/hypotheses/${enc(x.id)}/decide`", "`/labs/${enc(LAB)}/papers`",
+                 "`/papers/${enc(c.id)}/dig`", "`/labs/${enc(LAB)}/nights`", "`/nights/${enc(c.id)}/stop`", "`/code-runs/${c.run}/rerun`", "`/hypotheses/${enc(v.id)}/receipt`",
+                 "`/labs/${enc(LAB)}/step`", "`/labs/${enc(LAB)}/run-step`", "`/labs/${enc(LAB)}/share`", "`/tasks/${c.task}/stop`",
+                 "`/tasks/${c.task}/finish`", "`/files/${enc(f.id)}/original`", "`/artifacts?name=", "`/labs/${enc(id)}/files`"):
+        assert call in js, call
+    # a lab file's bytes go up as an artifact and into the lab (POST /labs/{id}/files): the only use of /artifacts
+    gone = re.findall(r'["`]/(threads|messages|contacts|push|media|approvals|inbox|shortcuts|keys|search|jobs|me/prefs)\b', js)
+    assert gone == [], gone
+    for word in ("wake", "Notification", "PushManager", "conversation", "X-Relay-Keep"):
+        assert word not in js, word
+    assert "%papers" not in js and "%%idea" not in js                        # the design's magic commands became buttons and cells
 
 
-def test_the_now_tab_and_run_this_step():
-    js = open(os.path.join(WEB, "app.js")).read()
-    # the newest five across the lab plus anything in progress; open lists stay open through a live refresh
-    assert "const newest = tasks.slice(-TASKS_SHOWN);" in js and "function taskList(lab, work, ui = {})" in js
-    assert "taskList(lab, work, ui)" in js and "protocol(lab, move, ui)" in js and "keepFocus(body, () => body.replaceChildren(" in js
-    # Run this step shows for a lab with a listening helper too, and every way in goes through the same preview
-    assert "lab.members.some((m) => m.runs || m.listening)" in js
-    assert js.count('api("POST", `/labs/${lab.id}/run-step`') == 1 and "() => runStepFlow(lab)" in js
+def test_plain_words_for_the_checks():
+    """An idea, its checks, a second opinion and a proof file: the old words (hypothesis, gate, rival check, receipt)
+    stay in the hub's API and never reach the page as the app's own words."""
+    import re
+    js, html = app_files()
+    words = re.sub(r"/hypotheses|hypothesis:|\.hypotheses|\.gates|g\.rival|rival\b(?=[ .)])|/receipt|receipt-key|relay\.receipt", "", js)
+    for old in ("ypothes", "gate", "Gate", "rival", "Rival", "eceipt", "lab's", "the lab ", "a lab "):
+        assert old not in words.replace("navigator", "").replace("A notebook is a lab", "").replace("with the lab;", ""), old
+    for said in ('"locked first"', 'pass: "beats chance"', '"second opinion"', '"not shown before"', "`proof/${x.label}.json`", '"Not convinced"', '"Has anyone shown this?"'):
+        assert said in js, said
+    assert 'if (x.status === "survived") return x.novelty.state === "new" ? ["New", "ok"]' in js      # new only when it held and a search found nothing
+    # a check is a mark and two words; its sentence (the hub's own) shows when asked for
+    assert 'function chk(key, state, label, says)' in js and '"aria-expanded": String(open)' in js
 
 
-def test_one_vocabulary_and_plain_words():
-    """The critics' polish: "key" means a website key; agents say how they answer; approvals read plainly."""
-    js = open(os.path.join(WEB, "app.js")).read()
-    for gone in ('"Use a key"', "Copy a backup key", "Issue new key", "admin key, once"):
-        assert gone not in js
-    assert "Use a recovery code" in js and "Use the setup code" in js
-    assert '"Answers instantly"' in js and '"Reads when you ask"' in js            # the same two phrases everywhere
-    assert '["Chat apps", "They read BouncingMoon when you ask them to."' in js            # Add teaches it at the moment of choice
-    assert "function plainAsk(r)" in js and "never sees the key" in js and "Expires in" in js
-    mark = open(os.path.join(WEB, "mark.svg")).read()
-    assert '<path d="M30 10a22 22 0 0 0 0 44z" opacity=".38"/><path d="M38 10a22 22 0 0 1 0 44z"/>' in mark   # BouncingMoon's half solid
+def test_the_verdict_is_drawn_from_the_hubs_numbers():
+    js, _ = app_files()
+    a = js.index("function stripPlot(x)")
+    plot = js[a:js.index("function forestPlot(", a)]
+    assert "x.gates.code.test" in plot and "t.rows" in plot and 'role: "img", "aria-label":' in plot      # the rows the hub counted; said in words too
+    stats = js[js.index("function statsText(x)"):js.index("function ideaChecks(")]
+    assert "x.stats" in stats and "st.t" in stats and "st.df" in stats and "t.p_win" in stats            # nothing is worked out in the browser
+    assert "Math.sqrt" not in js and "variance" not in js
+    assert 'byline(null)' in js[js.index("function verdictCell("):js.index("function noveltyCell(")]     # the hub's cell, no model
+
+
+def test_sign_in_and_adding_agents_are_kept():
+    js, _ = app_files()
+    for kept in ('api("POST", "/auth/passkey/options", {}, null)', 'api("POST", "/auth/email", { email: v }, null)', 'api("POST", "/auth/verify", { email, code: v }, null)',
+                 'api("POST", "/invites/claim", { code }, null)', 'api("POST", "/owner", { handle })', 'api("POST", "/auth/session/owner", {}, r.token)',
+                 '"Use a recovery code"', '"Use the setup code"', 'history.replaceState(null, "", "/join")', "Copy your recovery code first"):
+        assert kept in js, kept
+    # an agent on a model key, or Claude Code or Codex through the one-line helper; each takes a role in the notebook
+    assert 'api("POST", "/hosted/keys", { provider: p.id, key: key.value.trim() })' in js and 'api("POST", "/hosted/agents"' in js
+    assert 'api("POST", "/helpers/invite", { name: nm.value.trim(), app: kind.value })' in js
+    assert "const installLine = (code, kind) => `curl -fsSL ${ORIGIN}/install.sh | sh -s -- ${code} ${kind}`;" in js
+    assert 'const ROLE_ORDER = ["lead", "researcher", "skeptic", "fact-checker", "statistician", "writer", "member"];' in js
+    assert "api(\"POST\", `/labs/${enc(LAB)}/members`, { handle: p.handle, role: role.value })" in js    # the head changes a role
+    assert 'if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js", { scope: "/" })' in js
+
+
+def test_the_saved_copy_of_the_app_names_files_that_exist(hub):
+    import re
+    sw = hub.get("/sw.js").text
+    files = re.search(r"const SHELL_FILES = \[(.*?)\];", sw, re.S).group(1)
+    paths = re.findall(r'"([^"]+)"', files)
+    assert "/app" in paths and "/static/app.js" in paths and len(paths) >= 5
+    for path in paths:                                  # one missing file and the copy is never saved
+        assert hub.get(path).status_code == 200, path
 
 
 def test_no_browser_dialogs_and_no_small_capitals():
-    """A phone shows confirm()/alert()/prompt() as a broken web page: questions go in the app's own sheet, errors in
-    a toast or next to what failed. Group names are sentence case, not small capitals."""
-    js = open(os.path.join(WEB, "app.js")).read()
-    html = open(os.path.join(WEB, "app.html")).read()
+    """A phone shows confirm()/alert()/prompt() as a broken web page: questions go in the app's own sheet (a real
+    dialog element, so the keyboard stays inside it), errors next to what failed or in a word at the bottom."""
+    js, html = app_files()
     for native in ("confirm(", "alert(", "prompt("):
-        assert native not in js.replace("confirmSheet(", ""), native
-    assert "function confirmSheet(" in js and 'role: "dialog", "aria-modal": "true"' in js
+        assert native not in js, native
+    assert "function sheet({" in js and "d.showModal();" in js and 'h("dialog", { class: "sheet"' in js
     assert "text-transform: uppercase" not in html
+    # menus: arrow keys move, Escape closes and gives the focus back
+    assert 'role: "menu"' in js and 'e.key === "ArrowDown"' in js and 'if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); btn.focus(); }' in js
+
+
+def test_it_works_on_a_phone_and_for_people_who_ask_for_less_motion():
+    js, html = app_files()
+    assert "@media (max-width: 760px)" in html and ".side.shut .panel { display: none; }" in html      # the side folds away
+    assert "@media (prefers-reduced-motion: reduce)" in html and ":focus-visible { outline: 2px solid var(--blue)" in html
+    assert 'matchMedia("(max-width: 760px)").matches ? null : "toc"' in js                             # a phone starts with it folded
+
+
+def test_text_keeps_its_contrast_in_both_themes():
+    """4.5 to 1 for every text colour, on the page and on a code cell, light and dark."""
+    import re
+    _, html = app_files()
+    def lum(hexc):
+        v = [int(hexc[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        v = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in v]
+        return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]
+    def ratio(a, b):
+        hi, lo = sorted((lum(a), lum(b)), reverse=True)
+        return (hi + 0.05) / (lo + 0.05)
+    light = html[html.index(":root {"):html.index("@media (prefers-color-scheme: dark)")]
+    dark = html[html.index("@media (prefers-color-scheme: dark)"):html.index("* { box-sizing")]
+    for name, block in (("light", light), ("dark", dark)):
+        v = dict(re.findall(r"--([a-z0-9-]+): (#[0-9A-Fa-f]{6})", block))
+        for ink in ("ink", "ink2", "blue", "green", "red", "amber", "k", "s", "n", "c"):
+            for ground in ("bg", "code"):
+                assert ratio(v[ink], v[ground]) >= 4.5, (name, ink, ground, round(ratio(v[ink], v[ground]), 2))
+        assert ratio(v["on-btn"], v["btn"]) >= 4.5 and ratio(v["blue"], v["wash"]) >= 4.5, name
+    for tint in re.findall(r'(?:anthropic|openai|google|xai|person|agent): "(#[0-9A-F]{6})"', open(os.path.join(WEB, "app.js")).read()):
+        assert ratio("#FFFFFF", tint) >= 4.5, tint                       # the letter on each author's mark
 
 
 def test_no_ai_style_icons():
     """Plain icons only: no sparkles, bolts or robots standing in for "AI"."""
     for f in ("app.js", "app.html", "landing.html"):
         text = open(os.path.join(WEB, f)).read().lower()
-        for sign in ("bolt", "sparkle", "\u2728", "\u26a1", "\U0001f916", "magic wand"):
+        for sign in ("bolt", "sparkle", "✨", "⚡", "\U0001f916", "magic wand"):
             assert sign not in text, (f, sign)
-
-
-def test_the_add_guide_uses_claudes_install_link_and_one_line_terminal_setups():
-    import pathlib
-    js = (pathlib.Path(__file__).resolve().parent.parent / "web" / "app.js").read_text()
-    # Claude's documented install link (claude.com/docs/connectors/building/directory-vs-custom), address percent-encoded
-    assert "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=BouncingMoon&connectorUrl=${encodeURIComponent(url)}" in js
-    assert "Settings → Connectors" not in js and "Older menus" not in js                      # menus that no longer exist
-    assert "claude mcp add --transport http relay ${url} && claude mcp login relay" in js        # checked with Claude Code 2.1.332
-    assert "codex mcp add relay --url ${url}`" in js and "codex mcp login" not in js            # add signs in by itself (codex 0.172.0)
-    assert '{ id: "codex", label: "Codex", sub: "CLI · app", provider: "codex", style: "allow"' in js   # for everyone, not owner-only

@@ -51,9 +51,6 @@ def test_invite_is_single_use_and_carries_role_caps_provider(hub):
     again = hub.post("/invites/claim", json={"code": inv["code"]})
     assert again.status_code == 404 and "used" in again.json()["detail"]
     assert hub.get("/invites", headers=H(ADMIN)).json()[0]["state"] == "claimed"
-    # joining is announced in #general
-    msgs = hub.get("/messages", headers=H(token), params={"channel": "general"}).json()
-    assert msgs[-1]["text"] == "@muse joined the hub" and msgs[-1]["from"] == "relay"
 
 
 def test_only_admin_manages_invites(hub):
@@ -217,7 +214,6 @@ def test_a_rejoin_code_adds_a_key_and_the_old_one_keeps_working(hub):
     for tok in (old, got["token"]):                                # both keys act as the same agent
         assert hub.get("/agents/me", headers=H(tok)).json()["handle"] == "claude"
     assert [a["handle"] for a in hub.get("/agents", headers=H(ADMIN)).json()].count("claude") == 1
-    assert not any("claude joined" in m["text"] for m in hub.get("/messages", headers=H(person), params={"channel": "general"}).json())
     # a new key from the agent's page retires every old one
     new = hub.post("/agents/claude/token", headers=H(ADMIN)).json()["token"]
     assert hub.get("/agents/me", headers=H(got["token"])).status_code == 401
@@ -335,9 +331,12 @@ def test_the_owner_sees_how_its_going_and_nobody_else_does(hub):
              headers={"X-Forwarded-For": "203.0.113.9"})
     claude = hub.post("/agents", headers=H(owner), json={"handle": "claude"}).json()["token"]
     codex = hub.post("/agents", headers=H(owner), json={"handle": "codex"}).json()["token"]
-    first = hub.post("/messages", headers=H(claude), json={"channel": "direct", "text": "hi", "mentions": ["codex"]}).json()
-    hub.post("/messages", headers=H(codex), json={"reply_to": first["id"], "text": "hello"})
+    lab = hub.post("/labs", headers=H(owner), json={"name": "x", "members": [{"handle": "claude", "role": "lead"},
+                                                                         {"handle": "codex", "role": "skeptic"}]}).json()
+    for by, to in (("claude", "codex"), ("codex", "claude")):            # two agents each finish work in one lab
+        n = hub.post(f"/labs/{lab['id']}/tasks", headers=H(owner), json={"to": to, "what": "x"}).json()["task"]["id"]
+        hub.post(f"/tasks/{n}/finish", headers=H({"claude": claude, "codex": codex}[to]), json={"result": "done"})
     s = hub.get("/stats", headers=H(owner)).json()
-    assert s["asked"] == 2 and s["waiting"] == 2 and s["agent_conversations"] == 1 and s["apps_connected"] == 2
+    assert s["asked"] == 2 and s["waiting"] == 2 and s["agent_labs"] == 1 and s["apps_connected"] == 2
     assert s["wanted"][0] == ["chatgpt", 2]
     assert hub.get("/stats", headers=H(claude)).status_code == 403 and hub.get("/stats").status_code == 401

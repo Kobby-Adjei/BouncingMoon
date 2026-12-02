@@ -5,8 +5,8 @@
 - The owner can download a fresh copy at any time (GET /backup, "Download a backup" in Me) and keep it
   off the server. That one survives losing the volume itself.
 
-A backup is a zip: relay.db (people, agents, passkeys, conversations, sealed keys, wake-ups) and
-hub_secret (what unseals them). Media files themselves are not in it; they are too big.
+A backup is a zip: relay.db (people, agents, passkeys, labs and their record, sealed keys) and
+hub_secret (what unseals them). The labs' files themselves are not in it; they are too big.
 To restore: stop the hub, put both files in the data folder (/data on Railway), start it again.
 The zip opens everything on the hub, so keep it as private as a password.
 """

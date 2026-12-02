@@ -59,7 +59,7 @@ class ScriptChat:
 @pytest.fixture
 def hub(tmp_path):
     SEEN.clear()
-    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, caption_threads=False, media_threads=False,
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False,
                      hosted_chats={p: ScriptChat for p in ("claude", "openai", "gemini", "grok")})
     c = TestClient(app)
     kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
@@ -106,11 +106,12 @@ def test_a_lead_moves_the_lab_and_stops_for_the_heads_sign_off(hub):
     w = work()
     assert not any(t["status"] in ("waiting", "working") for t in w["tasks"])          # it settles: no loop of wrap-ups
     assert sum(1 for me, u, s in SEEN["runs"] if "Everyone has finished" in u) == 1    # one wrap-up, for the step with delegated work
-    # a question in the lab's conversation gets its answer, and doesn't set off another wrap-up
-    c.post("/messages", headers=H(kobby), json={"reply_to": lab["thread"], "text": "@gpt anything at 1B?", "mentions": ["gpt", "claude"]})
+    # a question the head gives one agent gets its answer, and the lab settles again (at most one more wrap-up)
+    c.post(f"/labs/{lid}/tasks", headers=H(kobby), json={"to": "gpt", "what": "anything at 1B?"})
     until(lambda: any(t["owner"] == "gpt" and "anything at 1B" in t["what"] and t["status"] == "done" for t in work()["tasks"]))
+    until(lambda: not any(t["status"] in ("waiting", "working") for t in work()["tasks"]))
     time.sleep(0.5)
-    assert sum(1 for me, u, s in SEEN["runs"] if "Everyone has finished" in u) == 1
+    assert sum(1 for me, u, s in SEEN["runs"] if "Everyone has finished" in u) <= 2
     assert not any(t["status"] in ("waiting", "working") for t in work()["tasks"])
 
 

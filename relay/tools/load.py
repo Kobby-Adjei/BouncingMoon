@@ -1,12 +1,13 @@
 """Hammer a copy of the hub the way a busy launch day would, and say where it slows down.
 
-A throwaway hub with 20 people, 50 agents and 100,000 messages in 2,000 conversations, then, all at
-once for a minute: every person's app polling like the real one (the conversation list, the open
-conversation, agents, approvals), 25 agents long-polling their inbox like the helper, 25 agents reading
-and answering through /mcp like Claude and ChatGPT do, and people searching. It reports how long each
-kind of request took (median, 95th and 99th percentile, slowest) and anything that failed.
+A throwaway hub with 20 people, 50 agents and 100 notebooks (labs) holding 2,000 finished tasks, then, all at
+once for a minute: every person's app polling like the real one (their notebooks, the open notebook, agents),
+25 helpers long-polling for new tasks like the installed helper (`GET /tasks/mine?wait`), 25 agents reading and
+finishing their tasks through /mcp like Claude and ChatGPT do, people giving new tasks, and people searching
+their labs. It reports how long each kind of request took (median, 95th and 99th percentile, slowest) and
+anything that failed.
 
-    python relay/tools/load.py [--messages 100000] [--seconds 60]
+    python relay/tools/load.py [--labs 100] [--tasks 2000] [--seconds 60]
 """
 import argparse
 import json
@@ -71,32 +72,23 @@ def seed(base, data, people_n, agents_n):
     return people, agents
 
 
-def bulk_messages(data, people, agents, total, threads_n):
-    """100k messages straight into the database (posting them one by one would take an hour), then the
-    hub's own indexes are dropped so it rebuilds them on start, the way an existing hub upgrades."""
-    db = sqlite3.connect(os.path.join(data, "relay.db"))
+def bulk_labs(base, people, agents, labs_n, tasks_n):
+    """Each person heads labs with two or three of their own agents in them, and every lab holds finished tasks:
+    given by its head, done by its agents (through the API, as they would be)."""
     names, ags = list(people), list(agents)
-    now, rows = time.time() - 30 * 86400, []
-    mid = db.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0]
-    per = total // threads_n
-    for t in range(threads_n):
-        person = names[t % len(names)]
-        mine = [a for i, a in enumerate(ags) if names[i % len(names)] == person] or ags[:2]
-        root = mid + 1
-        for j in range(per):
-            mid += 1
-            sender = person if j % 5 == 0 else random.choice(mine)
-            text = " ".join(random.choice(WORDS) for _ in range(random.randint(6, 40)))
-            to = [random.choice(mine)] if sender == person else [person]
-            rows.append((mid, sender, "direct", root, None if j == 0 else mid - 1, now + mid * 25, text, json.dumps(to)))
-    db.executemany("INSERT INTO messages(id,sender,channel,thread,reply_to,time,text,mentions) VALUES (?,?,?,?,?,?,?,?)", rows)
-    db.execute("INSERT OR IGNORE INTO follows(agent,thread) SELECT sender, thread FROM messages")
-    db.execute("DELETE FROM meta WHERE key IN ('convs_built','fts_built','seen_floor')")
-    for t in ("convs", "members"):
-        db.execute(f"DELETE FROM {t}")
-    db.execute("DROP TABLE IF EXISTS msg_fts")
-    db.commit(); db.close()
-    return threads_n
+    labs, per = [], max(1, tasks_n // max(1, labs_n))
+    for i in range(labs_n):
+        head = names[i % len(names)]
+        mine = [a for j, a in enumerate(ags) if names[j % len(names)] == head] or ags[:2]
+        team = random.sample(mine, min(len(mine), random.choice([2, 3])))
+        lab = call(base, "POST", "/labs", people[head], {"name": f"Lab {i}", "question": " ".join(random.choice(WORDS) for _ in range(8)) + "?",
+                                                         "members": [{"handle": a, "role": "researcher"} for a in team]})
+        labs.append({"id": lab["id"], "head": head, "team": team})
+        for _ in range(per):
+            a = random.choice(team)
+            n = call(base, "POST", f"/labs/{lab['id']}/tasks", people[head], {"to": a, "what": " ".join(random.choice(WORDS) for _ in range(10))})["task"]["id"]
+            call(base, "POST", f"/tasks/{n}/finish", agents[a], {"result": " ".join(random.choice(WORDS) for _ in range(random.randint(20, 120)))})
+    return labs
 
 
 class Clock:
@@ -117,65 +109,73 @@ class Clock:
             return None
 
 
-def load(base, people, agents, threads_n, seconds):
+def load(base, people, agents, labs, seconds):
     clock, stop = Clock(), time.monotonic() + seconds
-    sample = list(range(1, threads_n + 1))
+    headed = {}
+    for lab in labs:
+        headed.setdefault(lab["head"], []).append(lab)
+    mcp = lambda tok, sid, name, args: call(base, "POST", "/mcp", tok, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                                                        "params": {"name": name, "arguments": args}},
+                                           {"Accept": "application/json, text/event-stream", "X-Relay-Session": sid})
 
-    def person(tok):
-        open_thread = None
+    def person(handle, tok):
+        open_lab = None
         n = 0
         while time.monotonic() < stop:
             if n % 4 == 0:
-                got = clock.run("GET /threads", lambda: call(base, "GET", "/threads?limit=40", tok))
+                got = clock.run("GET /labs", lambda: call(base, "GET", "/labs", tok))
                 if got:
-                    open_thread = random.choice(got)["thread"]
-            if open_thread:
-                clock.run("GET /messages (open conversation)", lambda: call(base, "GET", f"/messages?thread={open_thread}&latest=true&limit=30", tok))
+                    open_lab = random.choice(got)["id"]
+            if open_lab:
+                clock.run("GET /labs/{id}/notebook (open notebook)", lambda: call(base, "GET", f"/labs/{open_lab}/notebook", tok))
             if n % 5 == 0:
                 clock.run("GET /agents", lambda: call(base, "GET", "/agents", tok))
-                clock.run("GET /approvals", lambda: call(base, "GET", "/approvals", tok))
+                if open_lab:
+                    clock.run("GET /labs/{id}/files", lambda: call(base, "GET", f"/labs/{open_lab}/files", tok))
             n += 1
             time.sleep(PACE)
 
-    def listener(tok):            # like the helper: hold a long-poll; when something comes, wake the app (a few seconds)
+    def listener(tok):            # like the helper: hold a long-poll; when a task comes, wake the app (a few seconds)
+        after = 0
         while time.monotonic() < stop:
-            got = clock.run("GET /inbox?wait (helper)", lambda: call(base, "GET", "/inbox?wait=10&unclaimed=true", tok, timeout=30))
-            if got and got.get("messages"):
+            got = clock.run("GET /tasks/mine?wait (helper)", lambda: call(base, "GET", f"/tasks/mine?after={after}&wait=10", tok, timeout=30))
+            ts = (got or {}).get("tasks") or []
+            if ts:
+                after = max([after] + [t.get("turn") or 0 for t in ts])
                 time.sleep(5)
 
     def chat_app(handle, tok):
         sid = f"chat-{handle}"
         while time.monotonic() < stop:
-            got = clock.run("POST /mcp check_replies", lambda: call(base, "POST", "/mcp", tok, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                            "params": {"name": "check_replies", "arguments": {}}}, {"Accept": "application/json, text/event-stream", "X-Relay-Session": sid}))
-            msgs = (((got or {}).get("result") or {}).get("structuredContent") or {}).get("messages") or []
-            for m in msgs[:1]:
-                clock.run("POST /mcp reply", lambda: call(base, "POST", "/mcp", tok, {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                          "params": {"name": "reply", "arguments": {"message_id": m["id"], "text": "On it: " + " ".join(random.choice(WORDS) for _ in range(8))}}},
-                          {"Accept": "application/json, text/event-stream", "X-Relay-Session": sid}))
+            got = clock.run("POST /mcp my_tasks", lambda: mcp(tok, sid, "my_tasks", {}))
+            ts = (((got or {}).get("result") or {}).get("structuredContent") or {}).get("tasks") or []
+            for t in ts[:1]:
+                clock.run("POST /mcp finish_task", lambda: mcp(tok, sid, "finish_task", {
+                    "task": t["id"], "result": "Found: " + " ".join(random.choice(WORDS) for _ in range(30))}))
             time.sleep(3)
 
-    def writer(handle, tok):          # people starting new conversations
-        while time.monotonic() < stop:
-            to = random.choice(list(agents))
-            clock.run("POST /mcp ask", lambda: call(base, "POST", "/mcp", tok, {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
-                      "params": {"name": "ask", "arguments": {"to": to, "message": " ".join(random.choice(WORDS) for _ in range(10)),
-                                                      "wait_seconds": 0, "new_topic": True}}},
-                      {"Accept": "application/json, text/event-stream", "X-Relay-Session": f"w-{handle}"}))
+    def writer(handle, tok):          # people giving their agents something to find out
+        mine = headed.get(handle) or []
+        while time.monotonic() < stop and mine:
+            lab = random.choice(mine)
+            clock.run("POST /labs/{id}/tasks", lambda: call(base, "POST", f"/labs/{lab['id']}/tasks", tok,
+                                                         {"to": random.choice(lab["team"]), "what": " ".join(random.choice(WORDS) for _ in range(10))}))
             time.sleep(4)
 
-    def searcher(tok):
-        while time.monotonic() < stop:
+    def searcher(handle, tok):
+        mine = headed.get(handle) or []
+        while time.monotonic() < stop and mine:
             q = " ".join(random.sample(WORDS, random.choice([1, 2])))
-            clock.run("GET /search", lambda: call(base, "GET", "/search?q=" + urllib.request.quote(q), tok))
+            lab = random.choice(mine)
+            clock.run("GET /labs/{id}/search", lambda: call(base, "GET", f"/labs/{lab['id']}/search?q=" + urllib.request.quote(q), tok))
             time.sleep(2)
 
     ags = list(agents.items())
-    workers = [threading.Thread(target=person, args=(t,)) for t in people.values()]
+    workers = [threading.Thread(target=person, args=(h, t)) for h, t in people.items()]
     workers += [threading.Thread(target=listener, args=(t,)) for _, t in ags[:25]]
     workers += [threading.Thread(target=chat_app, args=(h, t)) for h, t in ags[25:]]
-    workers += [threading.Thread(target=writer, args=(h, t)) for h, t in ags[25:35]]
-    workers += [threading.Thread(target=searcher, args=(t,)) for t in list(people.values())[:3]]
+    workers += [threading.Thread(target=writer, args=(h, t)) for h, t in list(people.items())[:10]]
+    workers += [threading.Thread(target=searcher, args=(h, t)) for h, t in list(people.items())[:3]]
     for w in workers:
         w.start()
     for w in workers:
@@ -183,8 +183,8 @@ def load(base, people, agents, threads_n, seconds):
     return clock
 
 
-def report(clock, startup, n_msgs):
-    lines = [f"Startup with {n_msgs} messages (building search and conversation indexes): {startup:.1f} s", ""]
+def report(clock, startup, seeded, labs_n, tasks_n):
+    lines = [f"Startup: {startup:.1f} s. Seeding {labs_n} labs with {tasks_n} finished tasks through the API: {seeded:.1f} s", ""]
     lines.append(f"{'request':38} {'count':>6} {'median':>8} {'p95':>8} {'p99':>8} {'slowest':>8}")
     for label, ts in sorted(clock.times.items()):
         ts = sorted(ts)
@@ -197,8 +197,8 @@ def report(clock, startup, n_msgs):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--messages", type=int, default=100_000)
-    ap.add_argument("--threads", type=int, default=2000)
+    ap.add_argument("--labs", type=int, default=100)
+    ap.add_argument("--tasks", type=int, default=2000)
     ap.add_argument("--people", type=int, default=20)
     ap.add_argument("--agents", type=int, default=50)
     ap.add_argument("--seconds", type=int, default=60)
@@ -213,13 +213,15 @@ def main():
     p, _ = start(data, port)
     people, agents = seed(base, data, a.people, a.agents)
     p.terminate(); p.wait()
-    bulk_messages(data, people, agents, a.messages, a.threads)
-    p, startup = start(data, port)
+    p, startup = start(data, port)          # again: the agents now belong to their people
     try:
-        clock = load(base, people, agents, a.threads, a.seconds)
+        t0 = time.monotonic()
+        labs = bulk_labs(base, people, agents, a.labs, a.tasks)
+        seeded = time.monotonic() - t0
+        clock = load(base, people, agents, labs, a.seconds)
     finally:
         p.terminate(); p.wait()
-    text = report(clock, startup, a.messages)
+    text = report(clock, startup, seeded, a.labs, a.tasks)
     print(text)
     if a.out:
         with open(a.out, "w") as f:

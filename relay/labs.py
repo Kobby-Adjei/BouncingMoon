@@ -1,9 +1,13 @@
 """Labs: people and their agents from different companies doing research together.
 
-A lab is a research question, a conversation, its members (people and agents, each with a role and what
-they are working on now), and a method: the steps the research follows, its rules, and the steps that
-need a person's sign-off. Agents move the lab along; they can never move it past a sign-off step.
-Experiments (experiments.py) belong to the lab's conversation. See docs/lab.md.
+A lab is a research question, its members (people and agents, each with a role and what they are working on
+now), and a method: the steps the research follows, its rules, and the steps that need a person's sign-off.
+Agents move the lab along; they can never move it past a sign-off step. A lab also keeps its files (documents
+people add, what agents write, datasets, run outputs) and its activity: one line for everything that happened
+in it. Its tasks are in tasks.py, its hypotheses in hypotheses.py, its runs in experiments.py. See docs/lab.md.
+
+`labs.thread` is the lab's number: a short handle for it beside its id (experiments are filed under it). On a
+hub from before, it is the number of the conversation the lab once had.
 """
 from __future__ import annotations
 
@@ -27,6 +31,18 @@ CREATE INDEX IF NOT EXISTS lab_members_by_handle ON lab_members(handle);
 CREATE TABLE IF NOT EXISTS methods(
   id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, steps TEXT NOT NULL, rules TEXT NOT NULL DEFAULT '[]',
   created REAL NOT NULL, updated REAL NOT NULL);
+-- the lab's activity: who did what, when (a member joined, the lab moved on, a task was given or finished, a run
+-- was approved or ended, a night's summary). Hypotheses' own moves are kept in hypothesis_events (record.py).
+CREATE TABLE IF NOT EXISTS lab_events(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, lab TEXT NOT NULL, at REAL NOT NULL, by TEXT, kind TEXT NOT NULL,
+  text TEXT NOT NULL, ref TEXT);
+CREATE INDEX IF NOT EXISTS lab_events_by_lab ON lab_events(lab, id);
+-- the lab's files: which stored files (files.py) are in which lab, who added each, and the task or run it came from
+CREATE TABLE IF NOT EXISTS lab_files(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, lab TEXT NOT NULL, file TEXT NOT NULL, by TEXT NOT NULL, at REAL NOT NULL,
+  task INTEGER, run TEXT);
+CREATE INDEX IF NOT EXISTS lab_files_by_lab ON lab_files(lab, at);
+CREATE INDEX IF NOT EXISTS lab_files_by_file ON lab_files(file);
 """
 
 # What each role is for: told to the agent when it reads its lab, so the role shapes how it works.
@@ -38,14 +54,14 @@ ROLES = {
     "fact-checker": "Opens every cited source and checks that it really says what was claimed. Gets check tasks and gives a verdict: holds, partly or fails.",
     "statistician": "Designs the tests and experiments, checks the numbers, says how sure we can be.",
     "writer": "Turns the findings into the write-up, keeping every claim tied to its source.",
-    "member": "Takes part in the lab's conversation.",
+    "member": "Takes part in the lab's work.",
 }
 DEFAULT_RULES = ["Cite every claim with a source you opened.", "Mark guesses as guesses.",
                  "No voting: an idea stays only if its evidence holds up."]
 DEFAULT_STEPS = [
     {"name": "Plan", "about": "Agree what to find out and how.", "signoff": True},
     {"name": "Search alone", "about": "Each researcher searches on their own, without reading the others.", "signoff": False, "blind": True},
-    {"name": "Share", "about": "Everyone posts what they found, with sources.", "signoff": False},
+    {"name": "Share", "about": "Everyone reports what they found, with sources.", "signoff": False},
     {"name": "Debate", "about": "The skeptic and the others test each finding.", "signoff": False},
     {"name": "Drop weak ideas", "about": "Ideas whose evidence didn't hold up go, with the reason.", "signoff": False},
     {"name": "Score", "about": "Score what is left against the lab's criteria.", "signoff": False},
@@ -121,13 +137,20 @@ class TaskIn(BaseModel):
     task: str = Field(default="", max_length=200)
 
 
+class FileIn(BaseModel):
+    """A file for the lab: bytes already uploaded (POST /artifacts gives their id), or a document as its name and text."""
+    artifact: Optional[str] = Field(default=None, max_length=64)
+    name: Optional[str] = Field(default=None, max_length=120)
+    text: Optional[str] = Field(default=None, max_length=2 * 2**20)
+
+
 class MoveIn(BaseModel):
     to: int
 
 
 class Labs:
     def __init__(self, hub):
-        """hub: store, now, post, SYSTEM, can_see, person_of, news_thread, experiments."""
+        """hub: store, now, SYSTEM, can_see, person_of, lab_changed, experiments, files, files_ok."""
         self.hub = hub
         with hub.store.tx() as c:
             for stmt in SCHEMA.split(";"):
@@ -137,6 +160,19 @@ class Labs:
             for col in ("stance", "would_change", "runtime"):   # where it leans, what would change its mind, where code runs
                 if col not in cols:
                     c.execute(f"ALTER TABLE labs ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+            self._from_before(c)
+
+    def _from_before(self, c) -> None:
+        """A hub from when a lab's files were whatever was sent in its conversation: list them as the lab's files, once.
+        Nothing is moved or removed; the old rows stay where they are."""
+        if c.execute("SELECT 1 FROM meta WHERE key='lab_files_built'").fetchone():
+            return
+        have = {r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if {"messages", "message_media"} <= have:
+            tasks = "(SELECT t.id FROM lab_tasks t WHERE t.result_msg=x.id LIMIT 1)" if "lab_tasks" in have else "NULL"
+            c.execute("INSERT INTO lab_files(lab,file,by,at,task) SELECT l.id, mm.media, x.sender, x.time, " + tasks +
+                      " FROM message_media mm JOIN messages x ON x.id=mm.msg JOIN labs l ON l.thread=x.thread ORDER BY x.id")
+        c.execute("INSERT INTO meta(key,value) VALUES ('lab_files_built', '1')")
 
     # ------------------------------------------------------------ reading
     def row(self, c, lab_id: str):
@@ -151,21 +187,18 @@ class Labs:
     def visible(self, c, me: str, r) -> bool:
         if me == self.hub.SYSTEM:                 # BouncingMoon itself, giving a step's automatic check
             return True
-        return self.hub.can_see(c, me, r["thread"]) or bool(
-            c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (r["id"], me)).fetchone())
+        return self.hub.can_see(c, me, r["thread"])
 
     def find(self, c, me: str, ref) -> "sqlite3.Row":
-        """A lab by its id (lab_…) or by its conversation's number."""
+        """A lab by its id (lab_…) or by its number."""
         r = None
         if isinstance(ref, str) and ref.startswith("lab_"):
             r = c.execute("SELECT * FROM labs WHERE id=?", (ref,)).fetchone()
         else:
             try:
-                m = c.execute("SELECT id, thread FROM messages WHERE id=?", (int(ref),)).fetchone()
+                r = self.of_thread(c, int(ref))
             except (TypeError, ValueError):
-                m = None
-            if m:
-                r = self.of_thread(c, m["thread"] or m["id"])
+                r = None
         if not r or not self.visible(c, me, r):
             raise LabError(f"No lab {ref} that you're in.")
         return r
@@ -236,8 +269,7 @@ class Labs:
                                 + ("their chat" if len(names) > 1 else "its chat") + ". Add an agent BouncingMoon runs and it starts right away."})
         cur = x["current"]
         if tk and cur and not tk.open_in_step(c, r):
-            last = max(r["updated"] or 0, c.execute("SELECT COALESCE(MAX(time), 0) FROM messages WHERE thread=? OR id=?",
-                                                     (r["thread"], r["thread"])).fetchone()[0],
+            last = max(r["updated"] or 0, c.execute("SELECT COALESCE(MAX(at), 0) FROM lab_events WHERE lab=?", (r["id"],)).fetchone()[0],
                        c.execute("SELECT COALESCE(MAX(touched), 0) FROM lab_tasks WHERE lab=?", (r["id"],)).fetchone()[0])
             if hub.now() - last > IDLE_AFTER and not cur["signoff"]:
                 runs = any(m["runs"] or m.get("listening") for m in agents)
@@ -260,18 +292,21 @@ class Labs:
             return self.out(c, self.find(c, me, ref))
 
     def files(self, me: str, ref, ids: Optional[set] = None) -> dict:
-        """The lab's files in one place: everything shared in its conversation, run outputs included. One entry per
+        """The lab's files in one place: what people added, what agents wrote, datasets, run outputs. One entry per
         name, its latest version first, with how many versions there are. With `ids`: exactly those files, older
         versions too (a task or a run shows the very file it made)."""
         with self.hub.store.ro() as c:
             r = self.find(c, me, ref)
-            rows = c.execute("SELECT mm.media, x.sender, x.time, x.id AS msg FROM message_media mm JOIN messages x ON x.id=mm.msg"
-                             " WHERE x.thread=? ORDER BY x.time DESC, x.id DESC", (r["thread"],)).fetchall()
+            rows = c.execute("SELECT file AS media, by AS sender, at AS time, task, run FROM lab_files WHERE lab=?"
+                             " ORDER BY at DESC, id DESC", (r["id"],)).fetchall()
+            if me != r["head"]:                            # a blind step: the others' files wait until it ends
+                hidden = self.blind_hidden(c, step_of(r), me)["files"]
+                rows = [x for x in rows if x["media"] not in hidden]
             lab = {"id": r["id"], "name": r["name"], "thread": r["thread"]}
         by_name, out = {}, []
         for row in rows:
             try:
-                m = self.hub.media.get(row["media"])
+                m = self.hub.files.get(row["media"])
             except Exception:
                 continue
             if m["revoked"]:
@@ -286,16 +321,105 @@ class Labs:
                 by_name[key]["versions"] += 1
                 continue
             try:
-                card = self.hub.media.brief(m["id"])               # what the app's file card shows, with its page
+                card = self.hub.files.brief(m["id"])               # what it is, how big, whether its text was read
             except Exception:
                 card = {}
             item = {**card, "id": m["id"], "name": m["name"] or m["id"], "kind": m["kind"] or "file", "size": m["size"],
-                    "status": m["status"], "from": row["sender"], "time": row["time"], "msg": row["msg"],
+                    "status": m["status"], "from": row["sender"], "time": row["time"], "task": row["task"], "run": row["run"],
                     "version": m["version"], "versions": 1,
-                    "words": m["digest"].get("words"), "pages": m["digest"].get("pages"), "duration": m["digest"].get("duration")}
+                    "words": m["digest"].get("words"), "pages": m["digest"].get("pages")}
             by_name[key] = item
             out.append(item)
         return {**lab, "files": out}
+
+    def has_file(self, c, lab_id: str, mid: str):
+        """The file's row if it is one of this lab's files (removed ones too: `revoked` says so), else None."""
+        return c.execute("SELECT m.* FROM lab_files f JOIN media m ON m.id=f.file WHERE f.lab=? AND f.file=? LIMIT 1",
+                         (lab_id, mid)).fetchone()
+
+    def attach(self, c, lab_id: str, by: str, files: list, task: Optional[int] = None, run: Optional[str] = None) -> None:
+        """These stored files are the lab's now. A document added again under a name the lab already has is the next
+        version of it, never a replacement."""
+        import os
+        from .files import VERSIONED
+        now = self.hub.now()
+        for mid in dict.fromkeys(files or ()):
+            r = c.execute("SELECT name, version FROM media WHERE id=?", (mid,)).fetchone()
+            if not r:
+                raise LabError(f"No file {mid}.")
+            known = c.execute("SELECT 1 FROM lab_files WHERE lab=? AND file=?", (lab_id, mid)).fetchone()
+            c.execute("INSERT INTO lab_files(lab,file,by,at,task,run) VALUES (?,?,?,?,?,?)", (lab_id, mid, by, now, task, run))
+            if known or r["version"] or os.path.splitext(r["name"] or "")[1].lower() not in VERSIONED:
+                continue
+            before = c.execute("SELECT m.id, COALESCE(m.version, 1) AS v FROM lab_files f JOIN media m ON m.id=f.file"
+                               " WHERE f.lab=? AND m.name=? AND m.id!=? AND m.revoked IS NULL ORDER BY f.id DESC LIMIT 1",
+                               (lab_id, r["name"], mid)).fetchone()
+            version, prev = (before["v"] + 1, before["id"]) if before else (1, None)
+            c.execute("UPDATE media SET version=?, prev=? WHERE id=?", (version, prev, mid))
+
+    def add_file(self, me: dict, ref, body: "FileIn") -> dict:
+        """A member adds a file to the lab: something they uploaded, or a document as its name and text."""
+        hub = self.hub
+        with hub.store.ro() as c:
+            r = self.find(c, me["handle"], ref)
+            if me["handle"] != r["head"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?",
+                                                           (r["id"], me["handle"])).fetchone():
+                raise LabError("You're not a member of this lab: its head adds members.")
+            if not hub.files_ok(c, me["handle"]):
+                raise LabError(hub.FILES_OFF.format(who=me["handle"]))
+        try:
+            if body.artifact and body.text is None:
+                hub.files.room_for(0)
+                m = hub.files.from_artifact(me["handle"], body.artifact, name=body.name)
+            elif body.name and body.text is not None and not body.artifact:
+                hub.files.room_for(len(body.text))
+                m = hub.files.from_text(me["handle"], body.name, body.text)
+            else:
+                raise LabError("Send artifact (the id an upload gave you), or name and text.")
+        except LabError:
+            raise
+        except Exception as e:
+            raise LabError(str(e)) from None
+        with hub.store.tx() as c:
+            self.attach(c, r["id"], me["handle"], [m["id"]])
+            self.event(c, r, "file", f"{me['handle']} added {m['name'] or 'a file'}.", by=me["handle"], ref=m["id"])
+            hub.lab_changed(c, r["thread"])
+        return self.files(me["handle"], r["id"], {m["id"]})["files"][0]
+
+    # ------------------------------------------------------------ the lab's activity
+    def event(self, c, lab, kind: str, text: str, by: Optional[str] = None, ref=None) -> None:
+        """One line in the lab's activity: what happened, who did it (None: the hub itself), and what it is about
+        (a task's number, a run's id). `lab` is the lab's row or its id."""
+        lab_id = lab if isinstance(lab, str) else lab["id"]
+        c.execute("INSERT INTO lab_events(lab,at,by,kind,text,ref) VALUES (?,?,?,?,?,?)",
+                  (lab_id, self.hub.now(), by, kind, " ".join(str(text).split())[:4000], None if ref is None else str(ref)))
+
+    def event_in(self, c, number: int, kind: str, text: str, by: Optional[str] = None, ref=None) -> None:
+        """The same, for a lab known by its number (a run is filed under it)."""
+        r = self.of_thread(c, number)
+        if r:
+            self.event(c, r, kind, text, by, ref)
+
+    def events(self, me: str, ref, after: float = 0, limit: int = 200) -> dict:
+        """The lab's activity, oldest first: its own events and every move of its hypotheses (proposed, testing,
+        survived, falsified, inconclusive: by the gates or by the head), as one list. `after` (a time) gives what is
+        newer; without it, the newest `limit`."""
+        limit = max(1, min(int(limit), 500))
+        with self.hub.store.ro() as c:
+            r = self.find(c, me, ref)
+            out = [{"at": e["at"], "by": e["by"], "kind": e["kind"], "text": e["text"], "ref": e["ref"]} for e in c.execute(
+                "SELECT * FROM lab_events WHERE lab=? AND at>? ORDER BY id DESC LIMIT ?", (r["id"], after, limit))]
+            if c.execute("SELECT 1 FROM sqlite_master WHERE name='hypothesis_events'").fetchone():
+                texts = {h["id"]: h["text"] for h in c.execute("SELECT id, text FROM hypotheses WHERE lab=?", (r["id"],))} \
+                    if c.execute("SELECT 1 FROM sqlite_master WHERE name='hypotheses'").fetchone() else {}
+                for e in c.execute("SELECT * FROM hypothesis_events WHERE lab=? AND at>? ORDER BY id DESC LIMIT ?", (r["id"], after, limit)):
+                    what = (f"proposed by {e['by']}" if e["was"] is None else
+                            f"marked {e['now']} by {e['by']}" if e["by"] else e["now"])
+                    out.append({"at": e["at"], "by": e["by"], "kind": "hypothesis", "ref": e["hypothesis"], "was": e["was"], "now": e["now"],
+                                "text": f"Hypothesis {e['hypothesis']} {what}: {texts.get(e['hypothesis'], '')}".rstrip(": ")
+                                        + (f" ({e['reason']})" if e["reason"] else "")})
+        out.sort(key=lambda e: e["at"])
+        return {"lab": r["id"], "events": out[-limit:]}
 
     def mine(self, me: str) -> list:
         with self.hub.store.ro() as c:
@@ -358,22 +482,28 @@ class Labs:
                 members[m.handle] = m.role
             members.pop(me["handle"], None)
             question = " ".join(body.question.split())
-            text = f"Lab: {body.name}." + (f" Question: {question}" if question else "")
-            root = hub.post(c, me["handle"], text, channel="direct", mentions=list(members))
             lab_id = "lab_" + uuid.uuid4().hex[:10]
             now = hub.now()
             c.execute("INSERT INTO labs(id,name,question,thread,head,method_name,steps,rules,step,created,updated)"
-                      " VALUES (?,?,?,?,?,?,?,?,0,?,?)", (lab_id, body.name, question, root["thread"], me["handle"], name,
+                      " VALUES (?,?,?,?,?,?,?,?,0,?,?)", (lab_id, body.name, question, self._number(c), me["handle"], name,
                                                           json.dumps(steps), json.dumps(rules), now, now))
             c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?)", (lab_id, me["handle"], "head", now))
             for h, role in members.items():
                 c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?)", (lab_id, h, role, now))
-            if members:
-                hub.post(c, hub.SYSTEM, "In this lab: " + ", ".join(f"{h} ({role})" for h, role in members.items())
-                         + f". Method: {name}, starting at step 1, {steps[0]['name']}.", reply_to=root["id"])
+            self.event(c, lab_id, "lab", f"{me['handle']} started the lab: {body.name}." + (f" Question: {question}" if question else "")
+                       + (" In it: " + ", ".join(f"{h} ({role})" for h, role in members.items()) + "." if members else "")
+                       + f" Method: {name}, starting at step 1, {steps[0]['name']}.", by=me["handle"])
             if body.start and question:
                 self._entered(c, self.row(c, lab_id))
             return self.out(c, self.row(c, lab_id))
+
+    def _number(self, c) -> int:
+        """The next lab's number: above every lab's, and above every message number a hub from before ever gave out
+        (a lab's number was its conversation's then), so no two labs ever share one."""
+        top = c.execute("SELECT COALESCE(MAX(thread), 0) FROM labs").fetchone()[0]
+        if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'").fetchone():
+            top = max(top, c.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0])
+        return top + 1
 
     def _entered(self, c, r) -> None:
         """The lab is on a new step (or just started): whoever runs it gets to work (see hosted.kickoff)."""
@@ -442,11 +572,10 @@ class Labs:
                     note = f"{note} {said}" if note else f"{me['handle']} changed the lab's rules. {said}"
                 sets.append("rules=?"); args.append(json.dumps(rules))
             if note:
-                who = [m["handle"] for m in c.execute("SELECT handle FROM lab_members WHERE lab=? AND handle!=?", (r["id"], me["handle"]))]
-                self.hub.post(c, self.hub.SYSTEM, note.strip(), reply_to=r["thread"], mentions=who)   # each member's agent hears it
+                self.event(c, r, "settings", note.strip(), by=me["handle"])
             if sets:
                 c.execute(f"UPDATE labs SET {', '.join(sets)}, updated=? WHERE id=?", (*args, self.hub.now(), r["id"]))
-                self.hub.news_thread(c, r["thread"])
+                self.hub.lab_changed(c, r["thread"])
             return self.out(c, self.row(c, r["id"]))
 
     def add_member(self, me: dict, lab_id: str, body: MemberIn) -> dict:
@@ -465,8 +594,8 @@ class Labs:
                       " DO UPDATE SET role=excluded.role", (r["id"], body.handle, body.role, now))
             said = (f"{body.handle} is now the {body.role}." if known else
                     f"{body.handle} joined the lab as {body.role}: {ROLES[body.role]}")
-            hub.post(c, hub.SYSTEM, said, reply_to=r["thread"], mentions=[body.handle])
-            hub.news_thread(c, r["thread"])
+            self.event(c, r, "member", said, by=me["handle"], ref=body.handle)
+            hub.lab_changed(c, r["thread"])
             return self.out(c, self.row(c, r["id"]))
 
     def remove_member(self, me: dict, lab_id: str, handle: str) -> dict:
@@ -484,8 +613,8 @@ class Labs:
                 hy = getattr(hub, "hypotheses", None)
                 if hy:
                     hy.refresh_lab(c, r["id"])
-            hub.post(c, hub.SYSTEM, f"{handle} left the lab.", reply_to=r["thread"])
-            hub.news_thread(c, r["thread"])
+            self.event(c, r, "member", f"{handle} left the lab.", by=me["handle"], ref=handle)
+            hub.lab_changed(c, r["thread"])
             return self.out(c, self.row(c, r["id"]))
 
     def set_task(self, me: str, ref, task: str) -> dict:
@@ -495,7 +624,7 @@ class Labs:
             if not c.execute("UPDATE lab_members SET task=?, task_time=? WHERE lab=? AND handle=?",
                              (task, self.hub.now(), r["id"], me)).rowcount:
                 raise LabError("You're not a member of this lab: its head adds members.")
-            self.hub.news_thread(c, r["thread"])
+            self.hub.lab_changed(c, r["thread"])
             return self.out(c, self.row(c, r["id"]))
 
     def move(self, me: dict, ref, to: int, expect: Optional[int] = None) -> dict:
@@ -517,25 +646,22 @@ class Labs:
                     raise LabError("You're not a member of this lab: its head adds members.")
                 if to > r["step"] and any(s["signoff"] for s in steps[r["step"]:to]):
                     held = next(s for s in steps[r["step"]:to] if s["signoff"])
-                    raise LabError(f"“{held['name']}” needs {r['head']}'s sign-off before the lab moves on. Ask them in "
-                                   f"the lab's conversation (thread {r['thread']}) with a summary of what was done.")
+                    raise LabError(f"“{held['name']}” needs {r['head']}'s sign-off before the lab moves on. Ask for it with "
+                                   "next_step, with a summary of what was done.")
             c.execute("UPDATE labs SET step=?, updated=? WHERE id=?", (to, hub.now(), r["id"]))
             if getattr(hub, "tasks", None):
                 hub.tasks.close_signoffs(c, r["id"])
             verb = "signed off" if now_step["signoff"] and to > r["step"] and me["role"] == "human" else "moved the lab"
-            who = [m["handle"] for m in c.execute("SELECT handle FROM lab_members WHERE lab=? AND handle!=?", (r["id"], me["handle"]))]
-            where = " in the BouncingMoon app" if me["role"] == "human" else ""
-            hub.post(c, hub.SYSTEM, f"{me['handle']} {verb}{where}. The lab is now on step {to + 1}, {steps[to]['name']}: "
-                     f"{steps[to]['about']} Your lab tool shows the same.".strip(),
-                     reply_to=r["thread"], mentions=who)          # every member hears it, not only those who've spoken
+            self.event(c, r, "step", f"{me['handle']} {verb}. The lab is now on step {to + 1}, {steps[to]['name']}: "
+                       f"{steps[to]['about']}".strip(), by=me["handle"], ref=to)
             if to > r["step"]:
                 self._entered(c, self.row(c, r["id"]))
-            hub.news_thread(c, r["thread"])
+            hub.lab_changed(c, r["thread"])
             return self.out(c, self.row(c, r["id"]))
 
     def step_context(self, c, r, me: str) -> list:
         """What the lab has found so far, so an agent never starts from nothing: the results finished in this step
-        (none in a blind step), one line per finding from each earlier step, and what people said lately."""
+        (none in a blind step), and one line per finding from each earlier step."""
         if not c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone():
             return []
         steps, at, out = json.loads(r["steps"]), r["step"], []
@@ -587,36 +713,50 @@ class Labs:
                     out.append(line)
                 if room < 0:
                     break
-        said = c.execute("SELECT m.sender, m.text FROM messages m JOIN agents a ON a.handle=m.sender WHERE (m.thread=? OR m.id=?) "
-                         "AND a.role='human' AND m.job IS NULL ORDER BY m.id DESC LIMIT ?", (r["thread"], r["thread"], SAID_MAX)).fetchall()
-        if said:
-            out.append("What people in the lab said lately (newest last):")
-            for m in reversed(said):
-                t = " ".join((m["text"] or "").split())
-                out.append(f"- {m['sender']}: {t if len(t) <= SAID_CHARS else t[:SAID_CHARS - 1] + '…'}")
         return out
+
+    def blind_hidden(self, c, labd: dict, me: str) -> dict:
+        """A blind step: what the others did in it, which `me` doesn't see until the step ends: their tasks (by number),
+        the messages those tasks came with, and the files they made. Empty sets outside a blind step."""
+        hide = {"tasks": set(), "msgs": set(), "files": set()}
+        if not (labd.get("current") and is_blind(labd["current"])):
+            return hide
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone():
+            return hide
+        for t in c.execute("SELECT id, msg, result_msg FROM lab_tasks WHERE lab=? AND step=? AND owner!=?", (labd["id"], labd["step"], me)):
+            hide["tasks"].add(t["id"])
+            hide["msgs"] |= {m for m in (t["msg"], t["result_msg"]) if m}          # (a task from before: its messages)
+            hide["files"] |= {r["file"] for r in c.execute("SELECT file FROM lab_files WHERE lab=? AND task=?", (labd["id"], t["id"]))}
+        return hide
 
     def hide_blind(self, found: dict, labd: dict, me: str) -> dict:
         """A blind step: search results never show what the others found in it (their tasks, results and files)."""
-        if not (labd.get("current") and is_blind(labd["current"])):
-            return found
-        hide = set()
         with self.hub.store.ro() as c:
-            if not c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone():
-                return found
-            for t in c.execute("SELECT msg, result_msg FROM lab_tasks WHERE lab=? AND step=? AND owner!=?", (labd["id"], labd["step"], me)):
-                for m in (t["msg"], t["result_msg"]):
-                    if m:
-                        hide.add(str(m))
-                        hide |= {r["media"] for r in c.execute("SELECT media FROM message_media WHERE msg=?", (m,))}
+            h = self.blind_hidden(c, labd, me)
+        hide = {str(x) for x in h["tasks"] | h["msgs"]} | h["files"]
+        if not hide:
+            return found
         return {**found, "results": [r for r in found["results"] if r["ref"] not in hide]}
+
+    def old_discussion(self, c, labd: dict, me: str, limit: int = 2000) -> list:
+        """The lab's conversation from before tasks and the notebook, read-only: who said what and when, oldest first.
+        It stays where it always was (the old messages table, on a hub from then), seen by whoever sees the lab, as
+        before; in a blind step, not the messages of the others' tasks in it (the head sees the whole lab)."""
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'").fetchone():
+            return []
+        hide = set() if me == labd["head"] else self.blind_hidden(c, labd, me)["msgs"]
+        rows = c.execute("SELECT id, sender, time, text FROM messages WHERE thread=? ORDER BY id DESC LIMIT ?",
+                         (labd["thread"], limit)).fetchall()
+        return [{"id": m["id"], "from": m["sender"], "time": m["time"],
+                 "text": m["text"] if len(m["text"] or "") <= 4000 else m["text"][:4000] + "…"}
+                for m in reversed(rows) if m["id"] not in hide and (m["text"] or "").strip()]
 
     def briefing(self, me: str, ref) -> str:
         """The lab as one agent should see it: the question, its own role, the step, the rules, who's doing what."""
         x = self.get(me, ref)
         mine = next((m for m in x["members"] if m["handle"] == me), None)
         steps = x["steps"]
-        lines = [f"Lab {x['id']}: {x['name']} (conversation {x['thread']}, head: {x['head']})"]
+        lines = [f"Lab {x['id']}: {x['name']} (head: {x['head']})"]
         if x["question"]:
             lines.append(f"Question: {x['question']}")
         if x["stance"]:
@@ -660,20 +800,25 @@ class Labs:
                          + (f": {m['task']}" if m["task"] else "") + ("" if m["active"] else " · not active lately"))
         lines.append("How this lab works: work is done as tasks. Do your own tasks: start_task, then finish_task with the "
                      "result. To pass work on, use finish_task with then, or give_task (to a member or a role, like "
-                     "fact-checker). Don't do someone else's task. When you have no task, say so to your user and stop: you'll "
-                     "be told when something is yours. Check what the lab already knows with search_lab before you research. "
-                     "Propose experiments with run_experiment in the lab's conversation. When a step's work is done, its lead "
+                     "fact-checker). Don't do someone else's task. When you have no task, say so to your user and stop: "
+                     "my_tasks shows when something is yours. Check what the lab already knows with search_lab before you research. "
+                     "Propose experiments with run_experiment (lab: the lab's id). When a step's work is done, its lead "
                      "sums it up and calls next_step (at a sign-off step, that asks the head).")
         return "\n".join(lines)
 
 
-IDLE_AFTER = 3600            # a step with no task and no message this long is "not moving"
+IDLE_AFTER = 3600            # a step with no task and nothing happening this long is "not moving"
 NOW_CHARS = 3_000            # of each result finished in the current step, what an agent's briefing carries
 NOW_TOTAL = 14_000           # all of the current step's results together
 EARLIER_TOTAL = 6_000        # every earlier step's findings, one line per task
 NOTE_CHARS = 2_000           # a step's synthesis, as later steps read it
-SAID_MAX = 10                # recent messages from people in the lab's conversation
-SAID_CHARS = 500
+
+
+def step_of(r) -> dict:
+    """What blind_hidden needs from a lab's row: its id, head, number, step and the step it is on."""
+    steps = json.loads(r["steps"])
+    return {"id": r["id"], "head": r["head"], "thread": r["thread"], "step": r["step"],
+            "current": steps[r["step"]] if 0 <= r["step"] < len(steps) else None}
 
 
 def is_blind(step: dict) -> bool:
@@ -763,6 +908,14 @@ def mount(app, hub, labs: Labs) -> None:
     @app.get("/labs/{lab_id}/files")
     def files(lab_id: str, ids: Optional[str] = None, me: dict = Depends(auth)):
         return guard(labs.files, who(me)["handle"], lab_id, set(ids.split(",")[:40]) if ids else None)
+
+    @app.post("/labs/{lab_id}/files")
+    def add_file(lab_id: str, body: FileIn, me: dict = Depends(auth)):
+        return guard(labs.add_file, who(me), lab_id, body)
+
+    @app.get("/labs/{lab_id}/events")
+    def events(lab_id: str, after: float = 0, limit: int = 200, me: dict = Depends(auth)):
+        return guard(labs.events, who(me)["handle"], lab_id, after, limit)
 
     @app.get("/methods")
     def methods(me: dict = Depends(auth)):

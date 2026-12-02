@@ -1,14 +1,14 @@
 // BouncingMoon on this device: it opens at once, and shows what you last saw when there's no signal.
 // - The app itself (one page, its script and styles) is kept here, a copy per version of the hub: the hub
 //   stamps that version below, so a new deploy brings a new copy and the old one is dropped.
-// - What the app last loaded for you (conversations, agents) is kept too, and used only when the network can't
+// - What the app last loaded for you (who is on the hub) is kept too, and used only when the network can't
 //   be reached: only when you chose to stay signed in, kept apart per person, and deleted when you sign out or
 //   the app starts with nobody signed in. Never a key, an approval or a file. Everything else goes to the hub.
 // - Notifications: shows what the hub sent, and a tap opens the screen it's about.
 const VERSION = "__SHELL_VERSION__";
 const SHELL = "relay-shell-" + VERSION, DATA = "relay-data";
-const SHELL_FILES = ["/app", "/static/app.js", "/static/relay.css", "/static/fuse.js", "/icon.svg", "/icon-192.png",
-  "/static/plex-sans-var-latin.woff2", "/static/plex-cond-600-latin.woff2", "/static/plex-mono-400-latin.woff2"];
+const SHELL_FILES = ["/app", "/static/app.js", "/icon.svg", "/icon-192.png",
+  "/static/plex-sans-var-latin.woff2", "/static/plex-mono-400-latin.woff2", "/static/plex-mono-500-latin.woff2"];
 // only these, and only GET: never a key, an approval's details, a file or anything that changes something
 const KEEP = /^\/(threads|agents|agents\/me|invite-requests|messages|me\/health|shortcuts)(\?|$)/;
 const OPEN = /^\/(auth\/config|providers)$/;      // the same for everyone: kept the same way, no sign-in needed
@@ -74,10 +74,7 @@ self.addEventListener("push", (e) => {
     badge: "/icon-192.png",
     tag: d.tag || undefined,          // a newer one about the same thing replaces the older
     renotify: !!d.tag,
-    // an OK to give: answer right here (Android, computers). The pass works once, for this request only.
-    actions: d.act ? [{ action: "approve", title: "Approve" }, { action: "decline", title: "Decline" }] : undefined,
-    requireInteraction: !!d.act,
-    data: { url: d.url || "/app", act: d.act || null, tag: d.tag || null },
+    data: { url: d.url || "/app" },
   }));
 });
 
@@ -85,24 +82,6 @@ self.addEventListener("notificationclick", (e) => {
   e.notification.close();
   const data = e.notification.data || {};
   const url = new URL(data.url || "/app", self.location.origin).href;
-  if ((e.action === "approve" || e.action === "decline") && data.act) {
-    const ok = e.action === "approve";
-    e.waitUntil((async () => {
-      let r = null, j = {};
-      try {
-        r = await fetch("/push/act", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ t: data.act, ok }) });
-        j = await r.json().catch(() => ({}));
-      } catch {}
-      if (r && r.ok) {               // said and done: a quiet note of what happened
-        const what = ok ? (j.status === "done" ? `Approved · ${j.agent} went ahead on ${j.site}` : j.status === "failed"
-          ? `Approved, but ${j.site} said no. Open BouncingMoon to see why.` : "Approved") : "Declined. Nothing was sent.";
-        return self.registration.showNotification(ok ? "Approved" : "Declined",
-          { body: what, icon: "/icon-192.png", badge: "/icon-192.png", tag: data.tag || undefined, data: { url } });
-      }
-      return openOrFocus(url);       // expired, already answered, or no signal: open it in BouncingMoon
-    })());
-    return;
-  }
   e.waitUntil(openOrFocus(url));
 });
 

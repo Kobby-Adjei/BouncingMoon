@@ -24,7 +24,7 @@ def moved(tmp_path, monkeypatch):
 
 def test_pages_a_person_opens_go_to_the_new_address(moved):
     c, _ = moved
-    for path in ("/", "/join", "/welcome", "/up/abc123", "/m/abc.123.xyz?dl=1"):
+    for path in ("/", "/join", "/welcome"):
         r = c.get(path, follow_redirects=False)
         assert r.status_code == 301 and r.headers["location"] == NEW + path, path
     assert c.get("/app", follow_redirects=False).status_code == 200          # the app itself hands people over

@@ -7,7 +7,10 @@ A receipt is one JSON document for one hypothesis, signed with the hub's own Ed2
 - each run: who ran it, sha256 of its code and its output, the files it was given, and its witness: "hub" when the
   hub ran it in the lab's cloud machine and saw its output itself, "runner" when the user's own machine reported it;
 - each piece of evidence a claim quoted: its sha256, the quote and where it sits, and how the hub checked it;
-- each check: who did it, their company as the hub knows it, their verdict, and what they opened themselves.
+- each check: who did it, their company as the hub knows it, their verdict, and what they opened themselves;
+- novelty: whether a prior-work search found it already shown, close, or nothing, with every answer the hub kept (the
+  quote and the sha256 of the paper's text it was found in; for "nothing found", the searches and the titles the hub
+  saw when it ran them itself). It is beside the verdict, never part of it.
 
 Verify one offline, with no access to the hub, against the hub's key you trust (fetched once from its /v1/receipt-key):
 
@@ -19,8 +22,8 @@ What is recomputed, so changing any number fails: the code gate's verdict, from 
 was recorded (the receipt carries them all, and the verifier picks the counted ones itself with the same rules, the
 planned seeds and the replication bar included). Given every counted run's output, it rebuilds those numbers from
 the outputs too, so a number left out or swapped is caught. What is the hub's word (signed, not recomputed): the
-overall status, the evidence and check gates, who checked what, and what a "runner" run printed (the user's own
-machine reported it).
+overall status, the evidence and check gates, who checked what, what a "runner" run printed (the user's own
+machine reported it), and novelty (which papers the hub opened and what its searches returned).
 
 Format: version 1 is UTF-8 JSON; the signature is over the receipt without its "signature" field, serialized with
 keys sorted, no spaces, non-ASCII as is, and numbers as Python's json writes them. Keep the file's bytes as they come:
@@ -146,6 +149,8 @@ def build(c, hid: str, origin: str = "") -> dict:
                            "opened": sorted({e["ref"] for e in c.execute("SELECT ref FROM evidence WHERE task=?", (k["id"],))})})
     keep = ("arm", "seed", "value", "run")
     eligible = d.get("all_rows") or d.get("rows") or []
+    from .hypotheses import novelty
+    nov = novelty(c, r) if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prior_work'").fetchone() else None
     return {
         "kind": KIND, "v": VERSION, "issued": time.time(), "hub": origin,
         "gates_version": (r["gates_version"] if "gates_version" in r.keys() and r["gates_version"] else GATES_VERSION),
@@ -160,8 +165,9 @@ def build(c, hid: str, origin: str = "") -> dict:
         "runs": [x for x in (_run(c, ref) for ref in runs) if x],
         "evidence": evidence,
         "checks": checks,
+        "novelty": nov,                            # beside the verdict, never part of it: prior-work answers the hub kept
         "recomputed": ["the code gate's verdict and p-values, from counted.eligible"],
-        "attested": ["status", "the evidence and rival gates", "checks", "what runner-witnessed runs printed"],
+        "attested": ["status", "the evidence and rival gates", "checks", "what runner-witnessed runs printed", "novelty"],
     }
 
 
@@ -270,6 +276,8 @@ def main(argv=None) -> int:   # pragma: no cover - a command; verify() is what's
         print(f"  Reported by the user's own machine (the receipt can't vouch for what the code printed): {', '.join(own)}.")
     if receipt.get("decided_by"):
         print(f"  {receipt['decided_by']} decided it, overriding the gates.")
+    if receipt.get("novelty"):
+        print(f"  Novelty (the hub's word, not part of the verdict): {receipt['novelty'].get('state')}. {receipt['novelty'].get('says')}")
     return 0
 
 

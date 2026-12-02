@@ -1,5 +1,5 @@
 """A shared lab reads like a research notebook: each step's findings with their checks and the code they ran,
-where code really runs, and the raw conversation folded away at the bottom. The app opens on Labs, and a hub's
+where code really runs, and the lab's activity folded away at the bottom. The app opens on Labs, and a hub's
 owner can give every lab cloud compute without anyone making a Modal account."""
 import pathlib
 
@@ -34,14 +34,15 @@ def test_a_shared_lab_shows_its_findings_checks_and_code(lab):
     page = c.get(f"/l/{token}").text
     assert "No gain at 1B: the gain (0.3) is inside the seed spread (1.4)." in page and "gpt: holds" in page
     assert "Code runs on fresh cloud machines (Modal)" in page and "own machine" not in page      # where code really runs
-    assert "<details><summary><h2>Full lab transcript" in page                                   # findings first, the talk folded
-    assert page.index("Measure the seed spread") < page.index("Full lab transcript")
+    assert "<details><summary><h2>Activity" in page                                              # findings first, the activity folded
+    assert page.index("Measure the seed spread") < page.index("<h2>Activity")
 
 
-def test_the_app_opens_on_labs():
-    js, html = (WEB / "app.js").read_text(), (WEB / "app.html").read_text()
-    assert 'let route = "labs"' in js and "goTab(agents)" not in js and "goTab(home())" in js
-    assert '<button data-go="labs" aria-pressed="true">Labs</button>' in html
+def test_the_app_opens_on_a_notebook():
+    js = (WEB / "app.js").read_text()
+    # no notebook named: the one last open, else the newest, else a blank one with the question first
+    assert "LABS.find((l) => l.id === last) || LABS[0]" in js and 'go(pick ? `n/${pick.id}` : "new", true)' in js
+    assert 'placeholder: "What do you want to find out?"' in js
 
 
 def test_a_hub_owner_can_give_every_lab_cloud_time(lab, monkeypatch):

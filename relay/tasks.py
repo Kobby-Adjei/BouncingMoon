@@ -2,24 +2,27 @@
 
 A task is one piece of work given to one member of a lab (an agent or a person), inside the step the lab is
 on, with its result attached when it's done. The lab's list of tasks is what everyone looks at, the way a
-notebook is its cells: Waiting, Working, Done or Stuck, with the output under each one. The conversation
-stays the full record: giving a task posts a message that names its owner (which is what wakes an agent that
-can be woken), and finishing posts the result as a reply that names the giver.
+notebook is its cells: Waiting, Working, Done or Stuck, with the output under each one. Each giving, finishing,
+sending back and taking back is one line in the lab's activity (labs.py).
+
+How a task reaches its owner: an agent the hub runs starts at once (hosted.py); a Claude Code or Codex helper on its
+person's computer is waiting on /tasks/mine and wakes its app (cli.py); any other connected agent sees it when it
+calls my_tasks; a person sees it in the app. Every time a task becomes its owner's turn (given, or sent back) it
+gets the next `turn` number, which is what a waiting helper watches.
 
 Kinds: "work", "check" (of another task, with a verdict: holds, partly, fails), "signoff" (for the head, made
 when an agent asks to move past a sign-off step). Nobody checks their own task; when a check goes to a role,
 BouncingMoon prefers a member from a different company than the task's author.
 
-The fallback: if the owner just answers the task's message with reply, that answer counts as the result.
-Many agents won't call finish_task, and the helper's agents can't yet. See docs/lab.md.
+See docs/lab.md.
 """
 from __future__ import annotations
 
 import json
-import re
+import time
 from typing import Optional
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 SCHEMA = """
@@ -40,6 +43,9 @@ RESULT_MAX = 32_000           # a task's full result, kept whole: a checker read
 DIGEST_CHARS = 4_000          # of each file attached to a task, what a checker gets with the result
 DIGEST_FILES = 4
 VERDICTS = ("holds", "partly", "fails")
+# tasks that take one typed answer and no prose: purpose -> how that tool answers (the tool closes the task itself)
+TYPED = {"source_says": "for each source, says, doesnt_say or cant_tell, with the source's exact words",
+         "prior_work": "shown or close with the paper's arXiv id or DOI and its exact words, or none_found with the searches you ran"}
 VERDICT_WORDS = {"holds": "holds", "partly": "partly holds", "fails": "doesn't hold"}
 
 
@@ -107,14 +113,12 @@ def checking_text(k: dict, read_tool: str = "read_file") -> str:
 
 class Tasks:
     def __init__(self, hub):
-        """hub: store, now, post, SYSTEM, labs, person_of, can_wake, pusher, post_hooks."""
+        """hub: store, now, SYSTEM, labs, person_of, can_wake, lab_changed, files, files_ok, FILES_OFF."""
         self.hub = hub
         with hub.store.tx() as c:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
-        hub.post_hooks.append(self._on_post)
-        with hub.store.tx() as c:
             cols = {r["name"] for r in c.execute("PRAGMA table_info(lab_tasks)")}
             if "run" not in cols:
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN run TEXT")          # a follow-up: the run whose result it reads
@@ -123,6 +127,16 @@ class Tasks:
             if "summary" not in cols:                                            # the result's first line, for lists
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN summary TEXT")
                 c.execute("UPDATE lab_tasks SET summary=result WHERE result IS NOT NULL")   # older results were already one line
+            if "turn" not in cols:                                               # counts up each time a task becomes its owner's turn
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN turn INTEGER NOT NULL DEFAULT 0")
+                c.execute("UPDATE lab_tasks SET turn=id WHERE status IN ('waiting','working')")   # what was open stays in its order
+            if "seen" not in cols:                                               # when its owner first had it in front of it
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN seen REAL")
+                if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reads'").fetchone():   # from before: the task's message, read
+                    c.execute("UPDATE lab_tasks SET seen=(SELECT r.time FROM reads r WHERE r.msg=lab_tasks.msg AND r.handle=lab_tasks.owner)"
+                              " WHERE msg IS NOT NULL")
+            if "note" not in cols:                                               # why it was sent back, for its owner
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN note TEXT")
 
     # ------------------------------------------------------------ reading
     def row(self, c, n: int):
@@ -155,8 +169,8 @@ class Tasks:
 
     def out(self, c, r) -> dict:
         how, person = self.reach(c, r["owner"])
-        seen = bool(r["msg"]) and bool(c.execute("SELECT 1 FROM reads WHERE msg=? AND handle=?", (r["msg"], r["owner"])).fetchone())
-        files = [m["media"] for m in c.execute("SELECT media FROM message_media WHERE msg=?", (r["result_msg"],))] if r["result_msg"] else []
+        seen = bool(r["seen"]) or r["status"] != "waiting"
+        files = [f["file"] for f in c.execute("SELECT file FROM lab_files WHERE lab=? AND task=? ORDER BY id", (r["lab"], r["id"]))]
         checked = [{"id": x["id"], "owner": x["owner"], "status": x["status"], "verdict": x["verdict"]} for x in
                    c.execute("SELECT id, owner, status, verdict FROM lab_tasks WHERE checks=? AND status!='dropped' ORDER BY id", (r["id"],))]
         runs = []
@@ -171,7 +185,7 @@ class Tasks:
                 "what": r["what"], "checks": r["checks"], "status": r["status"], "verdict": r["verdict"], "result": r["result"],
                 "summary": (r["summary"] if "summary" in r.keys() else None) or (first_line(r["result"]) if r["result"] else None),
                 "brief": r["brief"] if "brief" in r.keys() else None, "hypothesis": r["hypothesis"] if "hypothesis" in r.keys() else None,
-                "files": files, "msg": r["msg"], "result_msg": r["result_msg"], "created": r["created"], "started": r["started"],
+                "files": files, "note": r["note"], "created": r["created"], "started": r["started"],
                 "finished": r["finished"], "touched": r["touched"], "reach": how, "reach_person": person, "seen": seen,
                 "checked_by": checked, **{k: r[k] for k in ("progress", "doing", "tokens_in", "tokens_out", "cost") if k in r.keys()}}
 
@@ -233,8 +247,8 @@ class Tasks:
         if owner == me and kind != "signoff" and me != lab["head"]:
             raise TaskError("Give tasks to others. For your own work, just do it.")
         now = self.hub.now()
-        cur = c.execute("INSERT INTO lab_tasks(lab,step,kind,owner,giver,what,checks,status,created,touched) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                        (lab["id"], lab["step"], kind, owner, me, what, target["id"] if target else None, "waiting", now, now))
+        cur = c.execute("INSERT INTO lab_tasks(lab,step,kind,owner,giver,what,checks,status,created,touched,turn) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                        (lab["id"], lab["step"], kind, owner, me, what, target["id"] if target else None, "waiting", now, now, self._turn(c)))
         n = cur.lastrowid
         if run:
             c.execute("UPDATE lab_tasks SET run=? WHERE id=?", (run, n))
@@ -249,12 +263,20 @@ class Tasks:
         if brief:
             c.execute("UPDATE lab_tasks SET brief=? WHERE id=?", (brief[:2000], n))
         about = f" It checks task {target['id']} by {target['owner']}." if target else ""
-        text = (f"Sign-off for @{owner}: {what}" if kind == "signoff" else f"Task {n} for @{owner}: {what}{about}")
-        msg = self.hub.post(c, me, text, reply_to=lab["thread"], mentions=[owner], job=f"tk_{n}")
-        c.execute("UPDATE lab_tasks SET msg=? WHERE id=?", (msg["id"], n))
+        self.hub.labs.event(c, lab, "task", f"Sign-off for {owner}: {what}" if kind == "signoff" else f"Task {n} for {owner}: {what}{about}",
+                            by=None if me == self.hub.SYSTEM else me, ref=n)
         self._woke(owner, n)
-        self.hub.news_thread(c, lab["thread"])
+        self.hub.lab_changed(c, lab["thread"])
         return {"task": self.out(c, self.row(c, n)), "said": f"Task {n} given to {owner}. " + self.reach_words(c, owner)}
+
+    def _turn(self, c) -> int:
+        """The next turn number: one counter for the hub, so a helper waiting for work only ever looks for a higher one."""
+        c.execute("INSERT INTO meta(key,value) VALUES ('task_turn', '1') ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1")
+        top = int(c.execute("SELECT value FROM meta WHERE key='task_turn'").fetchone()["value"])
+        if top == 1:                                 # the first on this hub: start above what was open before the counter
+            top = c.execute("SELECT COALESCE(MAX(turn), 0) FROM lab_tasks").fetchone()[0] + 1
+            c.execute("UPDATE meta SET value=? WHERE key='task_turn'", (str(top),))
+        return top
 
     def _woke(self, owner: str, n: int) -> None:
         """A task is the owner's turn: an agent BouncingMoon runs starts on it (see hosted.py)."""
@@ -275,9 +297,10 @@ class Tasks:
         with self.hub.store.tx() as c:
             r = self._mine(c, me, n)
             now = self.hub.now()
-            c.execute("UPDATE lab_tasks SET status='working', started=COALESCE(started, ?), touched=? WHERE id=?", (now, now, n))
+            c.execute("UPDATE lab_tasks SET status='working', started=COALESCE(started, ?), seen=COALESCE(seen, ?), touched=? WHERE id=?",
+                      (now, now, now, n))
             lab = self.hub.labs.row(c, r["lab"])
-            self.hub.news_thread(c, lab["thread"])
+            self.hub.lab_changed(c, lab["thread"])
             ctx = {"task": self.out(c, self.row(c, n)), "lab": {"id": lab["id"], "name": lab["name"], "question": lab["question"]}}
             steps = json.loads(lab["steps"])
             ctx["step"] = steps[r["step"]] if 0 <= r["step"] < len(steps) else None
@@ -303,9 +326,9 @@ class Tasks:
     def _finish(self, me, n, result, media, verdict, stuck, then, claims, finding, typed=False) -> dict:
         with self.hub.store.tx() as c:
             r = self._mine(c, me, n)
-            if not stuck and not typed and "purpose" in r.keys() and r["purpose"] == "source_says":
-                raise TaskError("This task is answered with source_says: for each source, says, doesnt_say or cant_tell, with the "
-                                "source's exact words. It takes no written answer (or finish it stuck, saying why).")
+            if not stuck and not typed and "purpose" in r.keys() and r["purpose"] in TYPED:
+                raise TaskError(f"This task is answered with {r['purpose']}: {TYPED[r['purpose']]}. It takes no written answer "
+                                "(or finish it stuck, saying why).")
             if not result and not media:
                 raise TaskError("result: what you found, or why you're stuck.")
             if r["kind"] == "check" and not stuck:
@@ -333,13 +356,15 @@ class Tasks:
                     return _Refused(lab["id"], str(e), 0)
             now = self.hub.now()
             status = "stuck" if stuck else "done"
+            if media and not self.hub.files_ok(c, me):
+                raise TaskError(self.hub.FILES_OFF.format(who=me))
             c.execute("UPDATE lab_tasks SET status=?, verdict=?, result=?, summary=?, finished=?, touched=? WHERE id=?",
-                      (status, verdict, result[:RESULT_MAX] or None, first_line(result) or None, now, now, n))   # closed first: the post below isn't "an answer"
+                      (status, verdict, result[:RESULT_MAX] or None, first_line(result) or None, now, now, n))
+            self.hub.labs.attach(c, lab["id"], me, media, task=n)          # what it wrote and what its code saved: the lab's files now
             head = (f"Task {n} stuck: " if stuck else f"Check of task {r['checks']}: {VERDICT_WORDS[verdict]}. " if r["kind"] == "check"
                     else f"Task {n} done: ")
-            tell = [r["giver"]] if r["giver"] not in (me, self.hub.SYSTEM) else []
-            msg = self.hub.post(c, me, head + (result or "Files attached."), reply_to=r["msg"] or lab["thread"], mentions=tell, media=media)
-            c.execute("UPDATE lab_tasks SET result_msg=? WHERE id=?", (msg["id"], n))
+            self.hub.labs.event(c, lab, "task", head + (first_line(result, 400) or "Files attached.")
+                                + (f" ({len(media)} file{'s' if len(media) != 1 else ''})" if media else ""), by=me, ref=n)
             if prov and not stuck:
                 prov.save_claims(c, lab["id"], n, r["step"], me, backed)
             if tests and finding:
@@ -362,7 +387,7 @@ class Tasks:
             if hy:                                    # after every task it handed on exists, so pending work is seen
                 hy.on_finished(c, self.row(c, n))           # the hypothesis it tested (or checked) is worked out again
             self._finished(c, self.row(c, n))
-            self.hub.news_thread(c, lab["thread"])
+            self.hub.lab_changed(c, lab["thread"])
             nxt = self.open_of(c, me)
             waiting = [x for x in self.waiting_on(c, lab["id"]) if x["owner"] != me]
         said = [f"Task {n} {'is marked stuck' if stuck else 'done'}."] + handed
@@ -372,7 +397,7 @@ class Tasks:
         else:
             said.append("Nothing else in this lab is yours." + (
                 " The lab is waiting on: " + ", ".join(f"{x['owner']} (task {x['id']})" for x in waiting) + "." if waiting else "")
-                + " Tell your user that in one line, then stop: you'll be told when something is yours.")
+                + " Tell your user that in one line, then stop: my_tasks shows when something is yours.")
         return {"task": n, "status": status, "next": nxt[0]["id"] if nxt else None, "said": " ".join(said)}
 
     def back(self, me: str, n: int, note: str) -> dict:
@@ -384,14 +409,15 @@ class Tasks:
                 raise TaskError("Only the lab's head or whoever gave the task can send it back.")
             if r["status"] in OPEN:
                 raise TaskError(f"Task {n} isn't finished yet.")
-            c.execute("UPDATE lab_tasks SET status='waiting', verdict=NULL, touched=? WHERE id=?", (self.hub.now(), n))
+            note = " ".join(note.split())
+            c.execute("UPDATE lab_tasks SET status='waiting', verdict=NULL, touched=?, turn=?, seen=NULL, note=? WHERE id=?",
+                      (self.hub.now(), self._turn(c), f"{me} sent it back" + (f": {note}" if note else "."), n))
             hy = getattr(self.hub, "hypotheses", None)
             if hy:
                 hy.on_finished(c, self.row(c, n))          # what it decided is open again
             self._woke(r["owner"], n)
-            self.hub.post(c, me, f"Task {n} sent back to @{r['owner']}" + (f": {' '.join(note.split())}" if note.strip() else "."),
-                          reply_to=r["msg"] or lab["thread"], mentions=[r["owner"]])
-            self.hub.news_thread(c, lab["thread"])
+            self.hub.labs.event(c, lab, "task", f"Task {n} sent back to {r['owner']}" + (f": {note}" if note else "."), by=me, ref=n)
+            self.hub.lab_changed(c, lab["thread"])
             return self.out(c, self.row(c, n))
 
     def drop(self, me: str, n: int) -> dict:
@@ -404,9 +430,8 @@ class Tasks:
             hy = getattr(self.hub, "hypotheses", None)
             if hy:
                 hy.on_finished(c, self.row(c, n))
-            self.hub.post(c, me, f"Task {n} taken back from @{r['owner']}: it's no longer needed.", reply_to=r["msg"] or lab["thread"],
-                          mentions=[r["owner"]])
-            self.hub.news_thread(c, lab["thread"])
+            self.hub.labs.event(c, lab, "task", f"Task {n} taken back from {r['owner']}: it's no longer needed.", by=me, ref=n)
+            self.hub.lab_changed(c, lab["thread"])
             return self.out(c, self.row(c, n))
 
     def run_ended(self, c, x, status: str, said: str) -> None:
@@ -465,26 +490,6 @@ class Tasks:
         return c.execute("SELECT * FROM lab_tasks WHERE lab=? AND step=? AND kind!='signoff' AND status IN ('waiting','working') ORDER BY id",
                          (lab["id"], lab["step"])).fetchall()
 
-    # ------------------------------------------------------------ the fallback: an answer to the task's message is its result
-    def _on_post(self, c, m: dict) -> None:
-        if not m["reply_to"] or m["sender"] == self.hub.SYSTEM:
-            return
-        r = c.execute("SELECT * FROM lab_tasks WHERE msg=? AND owner=? AND status IN ('waiting','working') AND kind!='signoff'",
-                      (m["reply_to"], m["sender"])).fetchone()
-        if not r:
-            self._asked_in_lab(c, m)
-            return
-        if "purpose" in r.keys() and r["purpose"] == "source_says":
-            return                                     # this question takes no written answer: a reply is just a message
-        now = self.hub.now()
-        c.execute("UPDATE lab_tasks SET status='done', result=?, summary=?, result_msg=?, finished=?, touched=? WHERE id=?",
-                  ((m["text"] or "").strip()[:RESULT_MAX] or None, first_line(m["text"]) or None, m["id"], now, now, r["id"]))
-        self.auto_check(c, self.row(c, r["id"]))
-        hy = getattr(self.hub, "hypotheses", None)
-        if hy:
-            hy.on_finished(c, self.row(c, r["id"]))
-        self._finished(c, self.row(c, r["id"]))
-
     def _finished(self, c, r) -> None:
         """A task is over: the lab's lead may need to pull the step together (see hosted.py)."""
         hook = getattr(self.hub, "on_finished", None)
@@ -494,43 +499,19 @@ class Tasks:
     def digests(self, files: list) -> list:
         """What a task's files say, for whoever checks it: each file's name and the start of its text."""
         out = []
-        media = getattr(self.hub, "media", None)
+        store = getattr(self.hub, "files", None)
         for mid in (files or [])[:DIGEST_FILES]:
             try:
-                name = media.get(mid)["name"] or mid
-                text = media.doc_text(mid) or ""
+                name = store.get(mid)["name"] or mid
+                text = store.doc_text(mid) or ""
             except Exception:
                 continue
             out.append({"id": mid, "name": name, "text": text[:DIGEST_CHARS], "more": max(0, len(text) - DIGEST_CHARS)})
         return out
 
-    def _asked_in_lab(self, c, m: dict) -> None:
-        """A person names an agent BouncingMoon runs in a lab's conversation: that's work for it, so it gets a task and
-        answers there, instead of the message waiting for a turn that never comes."""
-        if m.get("job") or not m.get("mentions"):
-            return                                  # task messages carry a job; they wake their owner themselves
-        sender = c.execute("SELECT role FROM agents WHERE handle=?", (m["sender"],)).fetchone()
-        if not sender or sender["role"] != "human":
-            return
-        lab = c.execute("SELECT * FROM labs WHERE thread=?", (m["thread"],)).fetchone()
-        if not lab:
-            return
-        text = " ".join((m.get("text") or "").split())
-        # only who the message names with @: the app also lists everyone in the conversation as its recipients
-        named = {x.lower() for x in re.findall(r"(?<![\w@])@([a-z0-9][a-z0-9_.-]*[a-z0-9]|[a-z0-9])", text, re.I)}
-        for h in [x for x in m["mentions"] if x in named]:
-            if h == m["sender"] or not self._member(c, lab["id"], h) or self.reach(c, h)[0] != "runs":
-                continue
-            try:
-                n = self.give(c, m["sender"], lab["id"], h, f"{m['sender']} asked you in the lab's conversation: {text[:900]}")["task"]["id"]
-                if "purpose" in {r["name"] for r in c.execute("PRAGMA table_info(lab_tasks)")}:
-                    c.execute("UPDATE lab_tasks SET purpose='asked' WHERE id=?", (n,))   # a question, not the step's work: no wrap-up
-            except TaskError:
-                pass                                # the lab is full of open tasks, or the sender isn't in it
-
     # ------------------------------------------------------------ what each side sees
     def for_agent(self, c, me: str, lab_id: Optional[str] = None) -> str:
-        """The caller's open tasks, as an agent reads them at the top of check_replies or the lab briefing."""
+        """The caller's open tasks, as an agent reads them from my_tasks or in the lab briefing."""
         rows = self.open_of(c, me, lab_id)
         if not rows:
             return ""
@@ -547,10 +528,39 @@ class Tasks:
                     t = self.row(c, r["checks"])
                     what += f" (a check of task {t['id']} by {t['owner']}: {t['summary'] or first_line(t['result'] or '') or 'no result yet'})"
                 brief = r["brief"] if "brief" in r.keys() and r["brief"] else ""
-                out.append(f"- Task {r['id']} from {r['giver']}{' (working)' if r['status'] == 'working' else ''}: {what}" + (f" {brief}" if brief else ""))
+                out.append(f"- Task {r['id']} from {r['giver']}{' (working)' if r['status'] == 'working' else ''}: {what}" + (f" {brief}" if brief else "")
+                           + (f" ({r['note']})" if r["note"] and r["status"] == "waiting" else ""))
         out.append("Do one: start_task, do the work, then finish_task with the result (a check needs a verdict). "
                    "If you can't, finish_task with stuck.")
         return "\n".join(out)
+
+    def mine(self, me: str, after: Optional[int] = None, wait: float = 0) -> dict:
+        """The caller's open tasks, oldest turn first, and the highest turn among them: reading them marks them seen.
+        With `after` (a helper watching for work, not reading it): only open tasks whose turn came later than that (a
+        wake that failed asks again from before it, so a task its agent started but never finished comes back), for up
+        to `wait` seconds, answered the moment one arrives; nothing is marked."""
+        deadline = time.monotonic() + max(0.0, wait)
+        store = self.hub.store
+        while True:
+            seen_writes = store.writes
+            with store.ro() as c:
+                rows = [r for r in self.open_of(c, me) if after is None or r["turn"] > after]
+                out = [self.out(c, r) for r in sorted(rows, key=lambda r: (r["turn"], r["id"]))]
+                turns = {r["id"]: r["turn"] for r in rows}
+            if out or time.monotonic() >= deadline:
+                break
+            with store.changed:               # sleep until something is written (or 2 s pass), not a fixed tick
+                store.changed.wait_for(lambda: store.writes != seen_writes, timeout=max(0.05, min(2.0, deadline - time.monotonic())))
+        for t in out:
+            t["turn"] = turns[t["id"]]
+        unseen = [t["id"] for t in out if not t["seen"]]
+        if after is None and unseen:
+            with store.tx() as c:
+                c.execute(f"UPDATE lab_tasks SET seen=? WHERE id IN ({','.join('?' * len(unseen))}) AND seen IS NULL",
+                          [self.hub.now(), *unseen])
+                for lab in {t["lab"] for t in out if t["id"] in unseen}:
+                    self.hub.lab_changed(c, self.hub.labs.row(c, lab)["thread"])
+        return {"tasks": out, "cursor": max([after or 0] + list(turns.values()))}
 
     def work(self, me: dict, lab_ref) -> dict:
         """The lab's work for the app: every task by step, what needs the caller, and who the lab waits on."""
@@ -639,6 +649,17 @@ def mount(app, hub, tasks: Tasks) -> None:
             with hub.store.tx() as c:
                 return tasks.give(c, who(me)["handle"], lab_id, body.to, body.what, body.checks, hypothesis=body.hypothesis)
         return guard(run)
+
+    @app.get("/tasks/mine")
+    def mine(after: Optional[int] = Query(None, ge=0), wait: float = Query(0, ge=0, le=50), me: dict = Depends(auth)):
+        """My open tasks, each with its turn number. A helper passes `after` (the last turn it woke its app for) and
+        `wait` (seconds to hold the request until a newer task is waiting): it only watches, so nothing is marked seen,
+        and each call tells the hub it is still listening."""
+        h = who(me)["handle"]
+        if after is not None:
+            with hub.store.tx() as c:
+                c.execute("UPDATE agents SET listener_seen=? WHERE handle=? AND listener_seen IS NOT NULL", (tasks.hub.now(), h))
+        return tasks.mine(h, after, wait if after is not None else 0)
 
     @app.get("/tasks/{n}")
     def show(n: int, me: dict = Depends(auth)):
