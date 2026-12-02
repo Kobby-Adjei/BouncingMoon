@@ -58,7 +58,11 @@ CREATE TABLE IF NOT EXISTS prior_work(
   created REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS prior_work_by_hypothesis ON prior_work(hypothesis, created);
 """
-STATUSES = ("untested", "testing", "survived", "falsified", "inconclusive")
+# withdrawn: its proposer (or the head) took it back while undecided, before its test was locked. Out of play: no gate
+# works it out, no task, check, prior-work answer or run can work on it, a night never picks it. It stays in the record
+# and its proof file, like every other idea.
+STATUSES = ("untested", "testing", "survived", "falsified", "inconclusive", "withdrawn")
+DECIDED = ("survived", "falsified", "inconclusive")
 FINDINGS = ("supports", "refutes", "inconclusive")
 SEEDS_MIN = 3
 ALPHA = 0.01                 # one-sided, each way: a win or a loss must be this unlikely by chance alone
@@ -68,7 +72,7 @@ METRIC_LINE = re.compile(r"^\s*METRIC\s+(.+)$", re.M)
 PAIR = re.compile(r"(\w+)=(\"[^\"]*\"|\S+)")
 OPEN_MAX = 60
 STATUS_WORDS = {"untested": "Untested", "testing": "Testing", "survived": "Survived", "falsified": "Falsified",
-                "inconclusive": "Inconclusive"}
+                "inconclusive": "Inconclusive", "withdrawn": "Withdrawn"}
 PRIOR = ("shown", "close", "none_found")      # the only answers "has this been shown already?" takes
 QUERIES_MIN = 2              # different searches behind a none_found
 QUERIES_MAX = 6              # searches the hub runs again itself for one answer
@@ -112,6 +116,11 @@ class DecideIn(BaseModel):
 
 class AskIn(BaseModel):
     to: str = Field(min_length=1, max_length=80)
+
+
+class IdeaEdit(BaseModel):
+    text: str = Field(min_length=3, max_length=600)
+    why: Optional[str] = Field(default=None, max_length=1000)
 
 
 WORDS_SKIP = set("a an the of on in at to for with and or is are be by from that this it its as than more less".split())
@@ -691,7 +700,12 @@ class Hypotheses:
             raise HypothesisError("text: the hypothesis, in a sentence.")
         if c.execute("SELECT COUNT(*) FROM hypotheses WHERE lab=? AND status IN ('untested','testing')", (lab["id"],)).fetchone()[0] >= OPEN_MAX:
             raise HypothesisError(f"This lab already has {OPEN_MAX} open hypotheses. Test or drop some first.")
-        same = c.execute("SELECT * FROM hypotheses WHERE lab=? AND lower(text)=lower(?)", (lab["id"], text)).fetchone()
+        same = c.execute("SELECT * FROM hypotheses WHERE lab=? AND lower(text)=lower(?) AND status!='withdrawn'", (lab["id"], text)).fetchone()
+        if not same:                              # withdrawn ones may be proposed again, fresh, unless a verdict was reached on one
+            for w in c.execute("SELECT * FROM hypotheses WHERE lab=? AND lower(text)=lower(?) AND status='withdrawn'", (lab["id"], text)):
+                if self.was_decided(c, w):
+                    raise HypothesisError(f"That's {w['id']}, which was decided before it was withdrawn"
+                                          + (f" ({w['reason']})" if w["reason"] else "") + ". Its verdict stands: try something genuinely different.")
         if not same:                              # a dead end reworded is still a dead end
             for d in c.execute("SELECT * FROM hypotheses WHERE lab=? AND status='falsified'", (lab["id"],)):
                 if similar(text, d["text"]):
@@ -725,6 +739,8 @@ class Hypotheses:
         r = self.row(c, hid)
         if not t or t["lab"] != r["lab"]:
             raise HypothesisError(f"{hid} isn't a hypothesis in this lab.")
+        if r["status"] == "withdrawn":
+            raise HypothesisError(f"{hid} was withdrawn, so nothing can test it now.")
         c.execute("UPDATE lab_tasks SET hypothesis=? WHERE id=?", (hid, task))
         if r["status"] == "untested":
             c.execute("UPDATE hypotheses SET status='testing', updated=? WHERE id=?", (self.hub.now(), hid))
@@ -738,6 +754,8 @@ class Hypotheses:
         r = c.execute("SELECT * FROM hypotheses WHERE id=?", (hid,)).fetchone()
         if not r or r["lab"] != lab["id"]:
             raise HypothesisError(f"{hid} isn't an idea in this lab.")
+        if r["status"] == "withdrawn":
+            raise HypothesisError(f"{hid} was withdrawn, so no run can count toward it.")
         if me != lab["head"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], me)).fetchone():
             raise HypothesisError("You're not a member of this lab: its head adds members.")
         if not ("metric" in r.keys() and r["metric"]):
@@ -967,6 +985,8 @@ class Hypotheses:
     def evaluate(self, c, hid: str, quiet: bool = False) -> Optional[str]:
         """Recompute the gates and the status they lead to (a head's decision stands until reopened)."""
         r = self.row(c, hid)
+        if r["status"] == "withdrawn":            # out of play: nothing moves it, and it moves nothing
+            return "withdrawn"
         g = self.gates(c, r)
         status, reason = r["status"], r["reason"]
         if not r["decided_by"]:
@@ -1050,6 +1070,8 @@ class Hypotheses:
                 raise HypothesisError("Its proposer or the lab's head declares its test.")
             if r["metric"]:
                 raise HypothesisError("Its test is already declared.")
+            if r["status"] == "withdrawn":
+                raise HypothesisError("It was withdrawn: propose it again to test it.")
             if c.execute("SELECT 1 FROM lab_tasks WHERE hypothesis=? AND status!='waiting'", (hid,)).fetchone() or c.execute(
                     "SELECT 1 FROM metrics m JOIN lab_tasks t ON t.id=m.task WHERE t.hypothesis=?", (hid,)).fetchone():
                 raise HypothesisError("Work on it has started, so its results may already be visible: a test declared now could be "
@@ -1079,6 +1101,8 @@ class Hypotheses:
         with self.hub.store.ro() as c:
             r = self.row(c, hid)
             self._in_lab(c, me, r["lab"])
+            if r["status"] == "withdrawn":
+                raise HypothesisError(f"{hid} was withdrawn, so nothing more is recorded about it. Propose it again to search for it.")
             if task is not None:                        # an answer closes only the task that asked exactly this
                 t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (int(task),)).fetchone()
                 if (not t or t["owner"] != me or t["status"] not in ("waiting", "working") or "purpose" not in t.keys()
@@ -1132,6 +1156,8 @@ class Hypotheses:
         with self.hub.store.tx() as c:
             r = self.row(c, hid)
             self._in_lab(c, me, r["lab"])                # still in the lab now, at the moment it's written
+            if r["status"] == "withdrawn":               # withdrawn while the hub was searching
+                raise HypothesisError(f"{hid} was withdrawn while the hub checked your answer; nothing was kept.")
             if task is not None:                         # taken back or dropped while the hub was searching: keep nothing
                 t = c.execute("SELECT owner, status FROM lab_tasks WHERE id=?", (int(task),)).fetchone()
                 if not t or t["owner"] != me or t["status"] not in ("waiting", "working"):
@@ -1158,6 +1184,8 @@ class Hypotheses:
         with self.hub.store.tx() as c:
             r = self.row(c, hid)
             lab = self._in_lab(c, me, r["lab"])
+            if r["status"] == "withdrawn":
+                raise HypothesisError("It was withdrawn: propose it again to search for it.")
             who = c.execute("SELECT role FROM agents WHERE handle=?", (to.strip().lstrip("@").lower(),)).fetchone()
             if who and who["role"] == "human":
                 raise HypothesisError("Ask an agent in the lab: a prior-work search is answered with prior_work, which agents call.")
@@ -1170,6 +1198,108 @@ class Hypotheses:
             c.execute("UPDATE lab_tasks SET purpose='prior_work' WHERE id=?", (t["id"],))
         return {"task": t["id"], "said": f"Asked {t['owner']}: has someone already shown this?"}
 
+    # ------------------------------------------------------------ changing an idea before it is evidence
+    def _changeable(self, c, me: str, hid: str, doing: str):
+        """An idea its proposer or the lab's head may still change: its test isn't locked. Anything after that is evidence."""
+        r = self.row(c, hid)
+        lab = self._in_lab(c, me, r["lab"])
+        if me not in (lab["head"], r["by"]):
+            raise HypothesisError(f"Only whoever proposed it ({r['by']}) or the lab's head can {doing} it.")
+        if r["status"] == "withdrawn":
+            raise HypothesisError("It was withdrawn already.")
+        if r["metric"]:
+            raise HypothesisError(f"Its test is locked, so it's evidence now: it can't be {'changed' if doing == 'edit' else 'withdrawn'}. "
+                                  "Propose a new idea instead; this one stays as it is.")
+        if r["decided_by"] or r["status"] in DECIDED:
+            raise HypothesisError(f"It was decided ({STATUS_WORDS[r['status']]}" + (f", by {r['decided_by']}" if r["decided_by"] else "")
+                                  + f"), so it's evidence now: it can't be {'changed' if doing == 'edit' else 'withdrawn'}. "
+                                  "Propose a new idea instead; this one stays as it is.")
+        return r, lab
+
+    def recorded(self, c, r) -> Optional[str]:
+        """What the record already holds about this idea, if anything: work on it, a run counted toward it, a prior-work
+        answer or question, or any move of its status. Its words are what all of that was about."""
+        hid = r["id"]
+        if c.execute("SELECT 1 FROM lab_tasks WHERE hypothesis=? AND status!='waiting'", (hid,)).fetchone():
+            return "work on it has started"
+        if c.execute("SELECT 1 FROM hypothesis_runs WHERE hypothesis=?", (hid,)).fetchone():
+            return "a run counts toward it"
+        if c.execute("SELECT 1 FROM prior_work WHERE hypothesis=?", (hid,)).fetchone() or c.execute(
+                "SELECT 1 FROM lab_tasks WHERE lab=? AND purpose='prior_work' AND status!='dropped' AND substr(what,1,?)=?",
+                (r["lab"], len(PRIOR_TASK.format(hid)), PRIOR_TASK.format(hid))).fetchone():
+            return "prior work was searched for it"
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='hypothesis_events'").fetchone() and c.execute(
+                "SELECT 1 FROM hypothesis_events WHERE hypothesis=? AND was IS NOT NULL", (hid,)).fetchone():
+            return "its standing has already moved"
+        return None
+
+    def was_decided(self, c, r) -> bool:
+        """Decided now, or ever: a verdict (the gates' or the head's) stays a verdict even if the idea later left play."""
+        if r["decided_by"] or r["status"] in DECIDED:
+            return True
+        return bool(c.execute("SELECT 1 FROM sqlite_master WHERE name='hypothesis_events'").fetchone() and c.execute(
+            f"SELECT 1 FROM hypothesis_events WHERE hypothesis=? AND now IN ({','.join('?' * len(DECIDED))})"
+            " AND COALESCE(reason, '') NOT LIKE 'replaced by %'", (r["id"], *DECIDED)).fetchone())
+
+    def edit(self, me: str, hid: str, text: str, why: Optional[str] = None) -> dict:
+        """Change an idea's words, before its test is locked and before the record holds anything about it (work, a
+        counted run, a prior-work answer or question, a move of its status)."""
+        with self.hub.store.tx() as c:
+            r, lab = self._changeable(c, me, hid, "edit")
+            held = self.recorded(c, r) or ("work on it was given" if r["status"] != "untested" else None)
+            if held:
+                raise HypothesisError(f"The record already holds something about it ({held}), so changing its words now would "
+                                      "change what that was about. Propose a new idea instead.")
+            text = " ".join((text or "").split())[:600]
+            if len(text) < 3:
+                raise HypothesisError("text: the idea, in a sentence.")
+            for o in c.execute("SELECT * FROM hypotheses WHERE lab=? AND lower(text)=lower(?) AND id!=?", (lab["id"], text, hid)):
+                if o["status"] != "withdrawn" or self.was_decided(c, o):
+                    raise HypothesisError(f"Another idea in this notebook already says that ({o['id']}, {STATUS_WORDS[o['status']]}).")
+            for d in c.execute("SELECT * FROM hypotheses WHERE lab=? AND status='falsified'", (lab["id"],)):
+                if similar(text, d["text"]):
+                    raise HypothesisError(f"That's too close to {d['id']}, which was falsified. Try something genuinely different.")
+            why_ = r["why"] if why is None else (" ".join(why.split())[:1000] or None)
+            c.execute("UPDATE hypotheses SET text=?, why=?, updated=? WHERE id=?", (text, why_, self.hub.now(), hid))
+            self.hub.labs.event(c, lab, "idea", f"{me} edited idea {hid} before its test was locked. It was: “{r['text']}”. Now: “{text}”.",
+                                by=me, ref=hid)
+            self.hub.lab_changed(c, lab["thread"])
+            return self.out(c, self.row(c, hid))
+
+    def withdraw(self, me: str, hid: str) -> dict:
+        """Take an idea back while it's undecided and its test isn't locked: it leaves play and stays in the record, its
+        reason and any decision untouched. Its own open tasks (and prior-work questions) are dropped, when `me` could
+        drop each of them directly; a task that also checks another idea's work, or one `me` can't take back, stops it."""
+        with self.hub.store.tx() as c:
+            r, lab = self._changeable(c, me, hid, "withdraw")
+            if r["status"] not in ("untested", "testing"):
+                raise HypothesisError(f"It's {STATUS_WORDS[r['status']]}, so it can't be withdrawn.")
+            now = self.hub.now()
+            # its open work goes with it: only what is its alone (not a check of another idea's task) and only what
+            # `me` could take back directly (the lab's head, or whoever gave it), as the drop button would
+            mine = PRIOR_TASK.format(hid)
+            open_ = c.execute("SELECT * FROM lab_tasks WHERE lab=? AND status IN ('waiting','working') AND (hypothesis=? OR "
+                              "(purpose='prior_work' AND substr(what,1,?)=?)) ORDER BY id", (r["lab"], hid, len(mine), mine)).fetchall()
+            for t in open_:
+                other = c.execute("SELECT hypothesis FROM lab_tasks WHERE id=?", (t["checks"],)).fetchone() if t["checks"] else None
+                if other and other["hypothesis"] != hid:
+                    raise HypothesisError(f"Task {t['id']} on it also checks task {t['checks']} of {other['hypothesis'] or 'another task'}, "
+                                          "so withdrawing this idea won't take it back. Take that check back first, or let it finish.")
+                if me not in (lab["head"], t["giver"]):
+                    raise HypothesisError(f"Task {t['id']} on it was given by {t['giver']}, and only they or the lab's head "
+                                          f"({lab['head']}) can take it back. Ask them to, then withdraw it.")
+            c.execute("UPDATE hypotheses SET status='withdrawn', reason=COALESCE(reason, ?), updated=? WHERE id=?",
+                      (f"Withdrawn by {me}.", now, hid))
+            from . import record
+            record.event(c, hid, r["lab"], r["status"], "withdrawn", me, "withdrawn before its test was locked", now)
+            dropped = [t["id"] for t in open_]
+            for n in dropped:
+                c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (now, n))
+            if dropped:                               # (the withdrawal itself is in hypothesis_events, as every move is)
+                self.hub.labs.event(c, lab, "task", f"Open tasks on withdrawn idea {hid} taken back: {', '.join(map(str, dropped))}.", by=me, ref=hid)
+            self.hub.lab_changed(c, lab["thread"])
+            return self.out(c, self.row(c, hid))
+
     # ------------------------------------------------------------ the head's call
     def decide(self, me: dict, hid: str, body: DecideIn) -> dict:
         with self.hub.store.tx() as c:
@@ -1177,6 +1307,8 @@ class Hypotheses:
             lab = self.hub.labs.find(c, me["handle"], r["lab"])
             if lab["head"] != me["handle"]:
                 raise HypothesisError(f"Only the lab's head ({lab['head']}) decides a hypothesis.")
+            if r["status"] == "withdrawn":
+                raise HypothesisError("It was withdrawn, so there's nothing to decide.")
             if body.status == "reopen":
                 c.execute("UPDATE hypotheses SET decided_by=NULL, reason=NULL, updated=? WHERE id=?", (self.hub.now(), hid))
                 self.evaluate(c, hid)
@@ -1240,6 +1372,14 @@ def mount(app, hub, hy: Hypotheses) -> None:
     def ask_prior_work(hid: str, body: AskIn, me: dict = Depends(auth)):
         """Ask a lab agent to search for prior work: a task only prior_work answers."""
         return guard(hy.ask_prior_work, me["handle"], hid, body.to)
+
+    @app.put("/hypotheses/{hid}")
+    def edit(hid: str, body: IdeaEdit, me: dict = Depends(auth)):
+        return guard(hy.edit, me["handle"], hid, body.text, body.why)
+
+    @app.post("/hypotheses/{hid}/withdraw")
+    def withdraw(hid: str, me: dict = Depends(auth)):
+        return guard(hy.withdraw, me["handle"], hid)
 
     @app.post("/hypotheses/{hid}/decide")
     def decide(hid: str, body: DecideIn, me: dict = Depends(auth)):

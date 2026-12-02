@@ -139,7 +139,7 @@ def test_the_app_is_one_screen_a_notebook():
     for add in ('add("+ Code", "code"', 'add("+ Ask", "ask"', 'add("+ Idea", "idea"', 'add("+ Paper", "paper"', '"Run overnight")'):
         assert add in js, add
     assert 'tab("toc", "Table of contents", ICON.toc), tab("files", "Files", ICON.files), tab("find", "Find", ICON.find)' in js
-    assert 'api("GET", `/labs/${enc(id)}/notebook`)' in js and "function runtimeButton()" in js
+    assert 'api("GET", `/labs/${enc(id)}/notebook` + (ui.showHidden ? "?hidden=1" : ""))' in js and "function runtimeButton()" in js
     # it opens on the notebook last open, else the newest, else a blank one with a question box
     assert 'go(pick ? `n/${pick.id}` : "new", true);' in js and '"aria-label": "Your question"' in js and "Paste a paper: arXiv id or link" in js
     assert '<main class="nb"' not in html and 'h("main", { class: "nb", id: "nb" }, main)' in js       # drawn by the script, from the hub's data
@@ -165,10 +165,10 @@ def test_only_what_the_hub_can_do_has_a_button():
     website keys is left in the app."""
     import re
     js, html = app_files()
-    for call in ('api("POST", "/experiments", { thread: NB.lab.thread', "`/experiments/${enc(c.id)}/approve`", "`/labs/${enc(LAB)}/tasks`", "`/labs/${enc(LAB)}/hypotheses`",
-                 "`/hypotheses/${enc(x.id)}/test`", "`/hypotheses/${enc(x.id)}/prior-work/ask`", "`/hypotheses/${enc(x.id)}/decide`", "`/labs/${enc(LAB)}/papers`",
-                 "`/papers/${enc(c.id)}/dig`", "`/labs/${enc(LAB)}/nights`", "`/nights/${enc(c.id)}/stop`", "`/code-runs/${c.run}/rerun`", "`/hypotheses/${enc(v.id)}/receipt`",
-                 "`/labs/${enc(LAB)}/step`", "`/labs/${enc(LAB)}/run-step`", "`/labs/${enc(LAB)}/share`", "`/tasks/${c.task}/stop`",
+    for call in ('api("POST", "/experiments", { thread: lab.thread', "`/experiments/${enc(c.id)}/approve`", "`/labs/${enc(d.lab)}/tasks`", "`/labs/${enc(d.lab)}/hypotheses`",
+                 "`/hypotheses/${enc(x.id)}/test`", "`/hypotheses/${enc(x.id)}/prior-work/ask`", "`/hypotheses/${enc(x.id)}/decide`", "`/labs/${enc(d.lab)}/papers`",
+                 "`/papers/${enc(c.id)}/dig`", "`/labs/${enc(d.lab)}/nights`", "`/nights/${enc(c.id)}/stop`", "`/code-runs/${c.run}/rerun`", "`/hypotheses/${enc(v.id)}/receipt`",
+                 "`/labs/${enc(LAB)}/step`", "`/labs/${enc(lab)}/run-step`", "`/labs/${enc(LAB)}/share`", "`/tasks/${c.task}/stop`",
                  "`/tasks/${c.task}/finish`", "`/files/${enc(f.id)}/original`", "`/artifacts?name=", "`/labs/${enc(id)}/files`"):
         assert call in js, call
     # a lab file's bytes go up as an artifact and into the lab (POST /labs/{id}/files): the only use of /artifacts
@@ -278,3 +278,74 @@ def test_no_ai_style_icons():
         text = open(os.path.join(WEB, f)).read().lower()
         for sign in ("bolt", "sparkle", "✨", "⚡", "\U0001f916", "magic wand"):
             assert sign not in text, (f, sign)
+
+
+def test_cells_change_without_rewriting_evidence():
+    """Each cell's toolbar offers only what the hub allows: text cells, unrun code, an edit of run code as a new version,
+    an idea before its test is locked, a task nobody started; anything else can only be hidden."""
+    js, html = app_files()
+    for call in ("api(\"POST\", `/labs/${enc(d.lab)}/notes`, { text: ta.value })", "api(\"PUT\", `/labs/${enc(LAB)}/notes/${enc(c.id)}`",
+                 "`/labs/${enc(lab)}/notes/${enc(c.id)}`", "api(\"POST\", `/labs/${enc(LAB)}/hidden`, { cell: c.id })",
+                 "api(\"DELETE\", `/labs/${enc(LAB)}/hidden/${enc(c.id)}`)", "api(\"POST\", `/hypotheses/${enc(x.id)}/withdraw`)",
+                 "api(\"PUT\", `/hypotheses/${enc(x.id)}`, { text: t.value.trim() })", "api(\"PUT\", `/tasks/${c.task}`, { what: t.value.trim() })",
+                 "api(\"POST\", `/tasks/${c.task}/drop`)", "...(d.data.replaces ? { replaces: d.data.replaces } : {})",
+                 "api(\"POST\", `/labs/${enc(lab)}/duplicate`", "api(\"POST\", `/labs/${enc(lab)}/archive`, { on })", "api(\"DELETE\", `/labs/${enc(lab)}`)",
+                 'api("GET", "/labs?archived=1")', "api(\"POST\", `/experiments/${enc(c.id)}/again`)"):
+        assert call in js, call
+    assert 'add("+ Text", "text"' in js and 'role: "toolbar", "aria-label": "Cell actions"' in js and '"aria-label": a.label, title: a.label' in js
+    # a delete asks inline first; deleting your own text cell or draft can be undone for a few seconds
+    assert "function confirmLine(c, acts)" in js and 'toast("Text cell deleted", { label: "Undo"' in js
+    # unrun cells are kept on this device as you type, so a reload loses nothing
+    assert "localStorage.setItem(draftKey(LAB), JSON.stringify(list))" in js and "function restoreDrafts()" in js
+    # hidden cells: left out unless asked for, and the notebook says how many
+    assert "`${n} hidden cell${n === 1 ? \"\" : \"s\"}`" in js and 'ui.showHidden ? "?hidden=1" : ""' in js
+
+
+def test_notebook_basics():
+    js, html = app_files()
+    # a code editor: line numbers, Tab indents, Escape leaves the cell; Shift+Enter runs and moves on; command-mode keys
+    assert 'h("pre", { class: "lnums", "aria-hidden": "true" })' in js and 'e.key === "Tab"' in js and "submit(e.shiftKey && !e.ctrlKey && !e.metaKey)" in js
+    assert "const SHORTCUTS = [" in js and 'k === "a" || k === "b"' in js and 'e.key === "?"' in js
+    # File: copy, archive, delete; .ipynb and Markdown out, .ipynb in, proof files; Help: how it works and the shortcuts
+    for fn in ("function downloadIpynb()", "function downloadMarkdown()", "function importIpynb()", "function downloadProofs()", "function runAll()",
+               "function howSheet()", "function shortcutsSheet()", "function savePlot(c, kind)", "function copyNotebook()"):
+        assert fn in js, fn
+    assert 'nbformat: 4' in js and 'output_type: "stream"' in js
+
+
+def test_cell_work_stays_with_its_notebook_and_its_whole_code():
+    """The second review of PR #75, on the page: a draft, an import and Run all act on the notebook they started in; the
+    long code a cell shows cut short is fetched whole to edit or export; the export is nbformat 4.5, with cell ids; the
+    cell toolbar sits left of the author's name; each version of a code cell hides on its own."""
+    js, html = app_files()
+    assert "uid: ++draftUid, lab: LAB }" in js and 'if (d.lab !== LAB) throw new Error("This cell belongs to another notebook.")' in js
+    assert "`/labs/${enc(d.lab)}/notes`" in js and "`/labs/${enc(LAB)}/notes`, { text: ta.value }" not in js
+    assert "const lab = LAB, mine = ui.drafts.filter(" in js and 'await api("POST", `/labs/${enc(lab)}/notes`' in js
+    assert "notebook?full=1&hidden=1" in js and "notebook?full=1` + (ui.showHidden" in js and "c.code_clipped" in js
+    assert 'id: `bm-${i + 1}`, cell_type: "markdown"' in js and 'id: `bm-${i + 1}`, cell_type: "code"' in js and "nbformat_minor: 5" in js
+    assert 'tools.classList.add("byside")' in js and ".ctools.byside, .draft .cbody > .ctools { right: 136px; }" in html
+    assert "function versionActs(v)" in js and "v.version || i + 1" in js
+
+
+def test_the_theme_follows_the_system_or_the_choice():
+    js, html = app_files()
+    # before the first paint, from a file (the page allows no inline script); tokens for both, and a fixed choice wins
+    assert html.index('<script src="/static/theme.js"></script>') < html.index("<style>")
+    assert '@media (prefers-color-scheme: dark) {\n  :root:not([data-theme="light"])' in html and ':root[data-theme="dark"] {' in html
+    assert '<meta name="theme-color" content="#0f1114" media="(prefers-color-scheme: dark)">' in html
+    theme_js = open(os.path.join(WEB, "theme.js")).read()
+    assert 'localStorage.getItem("bm_theme")' in theme_js and "try" in theme_js
+    assert 'pick("system", "System"), pick("light", "Light"), pick("dark", "Dark")' in js
+
+
+def test_the_app_uses_the_landing_mark():
+    """The logo is the landing page's mark exactly: the solid left half and the dotted right arc."""
+    js, _ = app_files()
+    landing = open(os.path.join(WEB, "landing.html")).read()
+    half, arc = "M30 10a22 22 0 0 0 0 44z", "M34 10.4a22 22 0 0 1 0 43.2"
+    assert half in landing and arc in landing and 'stroke-dasharray="0 10.6"' in landing
+    assert f'd: "{half}"' in js and f'd: "{arc}"' in js and '"0 10.6"' in js and "ICON.moon" not in js
+    assert js.count("ICON.mark(30)") == 2                                         # the top-left logo and the sign-in wordmark
+    for f in ("icon.svg", "mark.svg"):                                            # the tab icon too, following dark mode
+        svg = open(os.path.join(WEB, f)).read()
+        assert half in svg and arc in svg and "prefers-color-scheme:dark" in svg and "opacity=\".38\"" not in svg

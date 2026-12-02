@@ -148,6 +148,14 @@ class MoveIn(BaseModel):
     to: int
 
 
+class ArchiveIn(BaseModel):
+    on: bool = True
+
+
+class CopyIn(BaseModel):
+    name: Optional[str] = Field(default=None, max_length=80)
+
+
 class Labs:
     def __init__(self, hub):
         """hub: store, now, SYSTEM, can_see, person_of, lab_changed, experiments, files, files_ok."""
@@ -160,6 +168,8 @@ class Labs:
             for col in ("stance", "would_change", "runtime"):   # where it leans, what would change its mind, where code runs
                 if col not in cols:
                     c.execute(f"ALTER TABLE labs ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+            if "archived" not in cols:                # put away by its head: out of the list, everything in it kept
+                c.execute("ALTER TABLE labs ADD COLUMN archived REAL")
             self._from_before(c)
 
     def _from_before(self, c) -> None:
@@ -230,7 +240,8 @@ class Labs:
                 if "budget" in r.keys() else 0,
                 "method": r["method_name"], "steps": steps, "step": r["step"],
                 "current": steps[r["step"]] if 0 <= r["step"] < len(steps) else None,
-                "rules": json.loads(r["rules"]), "members": members, "created": r["created"], "updated": r["updated"]}
+                "rules": json.loads(r["rules"]), "members": members, "created": r["created"], "updated": r["updated"],
+                "archived": r["archived"] if "archived" in r.keys() else None}
         x["problems"] = self.problems(c, r, x)
         return x
 
@@ -407,8 +418,10 @@ class Labs:
         limit = max(1, min(int(limit), 500))
         with self.hub.store.ro() as c:
             r = self.find(c, me, ref)
+            unseen = self._blind_refs(c, r, me)
             out = [{"at": e["at"], "by": e["by"], "kind": e["kind"], "text": e["text"], "ref": e["ref"]} for e in c.execute(
-                "SELECT * FROM lab_events WHERE lab=? AND at>? ORDER BY id DESC LIMIT ?", (r["id"], after, limit))]
+                "SELECT * FROM lab_events WHERE lab=? AND at>? ORDER BY id DESC LIMIT ?", (r["id"], after, limit))
+                if not unseen(e)]
             if c.execute("SELECT 1 FROM sqlite_master WHERE name='hypothesis_events'").fetchone():
                 texts = {h["id"]: h["text"] for h in c.execute("SELECT id, text FROM hypotheses WHERE lab=?", (r["id"],))} \
                     if c.execute("SELECT 1 FROM sqlite_master WHERE name='hypotheses'").fetchone() else {}
@@ -421,11 +434,118 @@ class Labs:
         out.sort(key=lambda e: e["at"])
         return {"lab": r["id"], "events": out[-limit:]}
 
-    def mine(self, me: str) -> list:
+    def _blind_refs(self, c, r, me: str):
+        """A blind step, for someone who isn't the head: which activity lines are about the others' text cells from it
+        (added, edited, hidden, removed) or about hiding their tasks and runs in it. Those wait, like the cells do; the
+        test returns False for every line outside a blind step."""
+        labd = step_of(r)
+        if me == r["head"] or not (labd["current"] and is_blind(labd["current"])):
+            return lambda e: False
+        have = {x["name"] for x in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        notes, seen = set(), set()
+        cl = getattr(self.hub, "cells", None)
+        if cl and "lab_notes" in have:
+            notes = {n["id"] for n in c.execute("SELECT id FROM lab_notes WHERE lab=?", (r["id"],))}
+            seen = {n["id"] for n in cl.notes_of(c, labd, me)}
+        cells = set()
+        tasks = self.blind_hidden(c, labd, me)["tasks"]
+        for n in tasks:
+            cells |= {f"t{n}", f"s{n}"}
+            if "code_runs" in have:
+                cells |= {f"r{x['id']}" for x in c.execute("SELECT id FROM code_runs WHERE task=?", (n,))}
+            if "experiments" in have:
+                cells |= {x["id"] for x in c.execute("SELECT id FROM experiments WHERE task=?", (n,))}
+        entered = c.execute("SELECT MAX(at) FROM lab_events WHERE lab=? AND kind='step'", (r["id"],)).fetchone()[0] or r["created"]
+
+        def unseen(e) -> bool:
+            ref = e["ref"] or ""
+            if e["kind"] in ("note", "hide") and ref.startswith("tx_") and ref not in seen and e["by"] != me:
+                return ref in notes or e["at"] >= entered        # still there and held back, or removed during this step
+            return e["kind"] == "hide" and ref in cells
+        return unseen
+
+    def mine(self, me: str, archived: bool = False) -> list:
+        """The labs `me` is in, newest change first; archived ones only when asked for."""
         with self.hub.store.ro() as c:
-            rows = c.execute("SELECT l.* FROM labs l WHERE l.id IN (SELECT lab FROM lab_members WHERE handle=?)"
-                             " OR l.head=? ORDER BY l.updated DESC", (me, me)).fetchall()
+            rows = c.execute("SELECT l.* FROM labs l WHERE (l.id IN (SELECT lab FROM lab_members WHERE handle=?)"
+                             " OR l.head=?)" + ("" if archived else " AND l.archived IS NULL") + " ORDER BY l.updated DESC", (me, me)).fetchall()
             return [self.out(c, r) for r in rows if self.visible(c, me, r)]
+
+    # ------------------------------------------------------------ putting a lab away, copying one, deleting an empty one
+    EVIDENCE = (("lab_tasks", "lab=?"), ("hypotheses", "lab=?"), ("code_runs", "lab=?"), ("papers", "lab=?"), ("campaigns", "lab=?"),
+                ("lab_files", "lab=?"), ("metrics", "lab=?"), ("experiments", "thread=?#"), ("messages", "thread=?#"))
+
+    def evidence(self, c, r) -> list:
+        """What in a lab is record (work given, ideas, runs, papers, files, nights, old messages): a lab with any of it is
+        archived, never deleted, so no proof file can ever point at nothing."""
+        have = {x["name"] for x in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        out = []
+        for table, where in self.EVIDENCE:
+            if table in have and c.execute(f"SELECT 1 FROM {table} WHERE {where.rstrip('#')} LIMIT 1",
+                                           (r["thread"] if where.endswith("#") else r["id"],)).fetchone():
+                out.append(table)
+        return out
+
+    def archive(self, me: dict, lab_id: str, on: bool) -> dict:
+        with self.hub.store.tx() as c:
+            r = self.find(c, me["handle"], lab_id)
+            if r["head"] != me["handle"]:
+                raise LabError(f"Only the notebook's head ({r['head']}) can archive it.")
+            if on and r["archived"] is None:
+                c.execute("UPDATE labs SET archived=? WHERE id=?", (self.hub.now(), r["id"]))
+                self.event(c, r, "lab", f"{me['handle']} archived the notebook. Everything in it is kept.", by=me["handle"])
+            elif not on and r["archived"] is not None:
+                c.execute("UPDATE labs SET archived=NULL WHERE id=?", (r["id"],))
+                self.event(c, r, "lab", f"{me['handle']} took the notebook out of the archive.", by=me["handle"])
+            self.hub.lab_changed(c, r["thread"])
+            return self.out(c, self.row(c, r["id"]))
+
+    def delete(self, me: dict, lab_id: str) -> dict:
+        """Delete a notebook that holds no evidence yet (only its question, members, text cells and settings)."""
+        with self.hub.store.tx() as c:
+            r = self.find(c, me["handle"], lab_id)
+            if r["head"] != me["handle"]:
+                raise LabError(f"Only the notebook's head ({r['head']}) can delete it.")
+            if self.evidence(c, r):
+                raise LabError("This notebook holds evidence (work, ideas, runs, papers or files), and proof files may point at it. "
+                               "Archive it instead: it leaves your list and everything in it is kept.")
+            have = {x["name"] for x in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            for table in ("lab_members", "lab_events", "lab_notes", "lab_hidden", "lab_step_notes"):
+                if table in have:
+                    c.execute(f"DELETE FROM {table} WHERE lab=?", (r["id"],))
+            self._numbered(c, r["thread"])              # its number is never handed out again
+            c.execute("DELETE FROM labs WHERE id=?", (r["id"],))
+            home = c.execute("SELECT value FROM meta WHERE key='home_lab'").fetchone()
+            if home and home["value"] == r["id"]:
+                c.execute("DELETE FROM meta WHERE key='home_lab'")
+            return {"deleted": r["id"]}
+
+    def duplicate(self, me: dict, lab_id: str, name: Optional[str] = None) -> dict:
+        """A new notebook with the same question, plan, members and the text cells its maker sees now (in a blind step,
+        not the others' notes from it): none of the evidence comes along."""
+        if me["role"] != "human":
+            raise LabError("A person starts a notebook.")
+        with self.hub.store.tx() as c:
+            r = self.find(c, me["handle"], lab_id)
+            if me["handle"] != r["head"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (r["id"], me["handle"])).fetchone():
+                raise LabError("You're not a member of this notebook.")
+            new, now = "lab_" + uuid.uuid4().hex[:10], self.hub.now()
+            title = (" ".join((name or "").split()) or f"Copy of {r['name']}")[:80]
+            c.execute("INSERT INTO labs(id,name,question,thread,head,method_name,steps,rules,step,created,updated,stance,would_change)"
+                      " VALUES (?,?,?,?,?,?,?,?,0,?,?,?,?)", (new, title, r["question"], self._number(c), me["handle"], r["method_name"],
+                                                             r["steps"], r["rules"], now, now, r["stance"], r["would_change"]))
+            c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?)", (new, me["handle"], "head", now))
+            for m in c.execute("SELECT handle, role FROM lab_members WHERE lab=? AND handle!=? ORDER BY joined, rowid", (r["id"], me["handle"])).fetchall():
+                c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?)", (new, m["handle"], "member" if m["role"] == "head" else m["role"], now))
+            cl = getattr(self.hub, "cells", None)
+            if cl and c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_notes'").fetchone():
+                # only the text cells the copier sees now: in a blind step, the others' notes from it stay where they are
+                for n in cl.notes_of(c, step_of(r), me["handle"]):
+                    c.execute("INSERT INTO lab_notes(id,lab,by,text,step,created,updated) VALUES (?,?,?,?,0,?,?)",
+                              ("tx_" + uuid.uuid4().hex[:10], new, n["by"], n["text"], now, now))
+            self.event(c, new, "lab", f"{me['handle']} made this notebook as a copy of {r['name']} ({r['id']}): its question, plan, "
+                       "members and the text cells its maker could see. None of its evidence was copied.", by=me["handle"])
+            return self.out(c, self.row(c, new))
 
     # ------------------------------------------------------------ methods
     def method_of(self, c, me: str, mid: Optional[str]) -> tuple:
@@ -498,12 +618,23 @@ class Labs:
             return self.out(c, self.row(c, lab_id))
 
     def _number(self, c) -> int:
-        """The next lab's number: above every lab's, and above every message number a hub from before ever gave out
-        (a lab's number was its conversation's then), so no two labs ever share one."""
-        top = c.execute("SELECT COALESCE(MAX(thread), 0) FROM labs").fetchone()[0]
+        """The next lab's number: above every lab's, above every message number a hub from before ever gave out (a lab's
+        number was its conversation's then), and above every number handed out before (kept in meta), so no two labs
+        ever share one, and a deleted notebook's number never comes back for another."""
+        top = max(c.execute("SELECT COALESCE(MAX(thread), 0) FROM labs").fetchone()[0], self._numbered(c))
         if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'").fetchone():
             top = max(top, c.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0])
+        self._numbered(c, top + 1)
         return top + 1
+
+    @staticmethod
+    def _numbered(c, n: Optional[int] = None) -> int:
+        """The highest lab number ever handed out; with n, raised to n."""
+        if n is not None:
+            c.execute("INSERT INTO meta(key,value) VALUES ('lab_number', ?) ON CONFLICT(key) DO UPDATE SET "
+                      "value=MAX(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER))", (str(n),))
+        got = c.execute("SELECT value FROM meta WHERE key='lab_number'").fetchone()
+        return int(got[0]) if got else 0
 
     def _entered(self, c, r) -> None:
         """The lab is on a new step (or just started): whoever runs it gets to work (see hosted.kickoff)."""
@@ -870,8 +1001,8 @@ def mount(app, hub, labs: Labs) -> None:
         return me
 
     @app.get("/labs")
-    def list_labs(me: dict = Depends(auth)):
-        return labs.mine(who(me)["handle"])
+    def list_labs(archived: int = 0, me: dict = Depends(auth)):
+        return labs.mine(who(me)["handle"], bool(archived))
 
     @app.post("/labs")
     def new_lab(body: LabIn, me: dict = Depends(auth)):
@@ -888,6 +1019,18 @@ def mount(app, hub, labs: Labs) -> None:
     @app.put("/labs/{lab_id}")
     def edit(lab_id: str, body: LabEdit, me: dict = Depends(auth)):
         return guard(labs.edit, who(me), lab_id, body)
+
+    @app.delete("/labs/{lab_id}")
+    def delete(lab_id: str, me: dict = Depends(auth)):
+        return guard(labs.delete, who(me), lab_id)
+
+    @app.post("/labs/{lab_id}/archive")
+    def archive(lab_id: str, body: ArchiveIn, me: dict = Depends(auth)):
+        return guard(labs.archive, who(me), lab_id, body.on)
+
+    @app.post("/labs/{lab_id}/duplicate")
+    def duplicate(lab_id: str, body: CopyIn, me: dict = Depends(auth)):
+        return guard(labs.duplicate, who(me), lab_id, body.name)
 
     @app.post("/labs/{lab_id}/members")
     def add(lab_id: str, body: MemberIn, me: dict = Depends(auth)):

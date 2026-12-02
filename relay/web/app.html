@@ -8,6 +8,7 @@
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0f1114" media="(prefers-color-scheme: dark)">
 <title>BouncingMoon</title>
+<script src="/static/theme.js"></script>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="alternate icon" href="/favicon.ico" sizes="32x32">
 <link rel="manifest" href="/manifest.webmanifest">
@@ -31,12 +32,18 @@
   --s1: #1F77B4; --s2: #D9690B; --bad: #D62728; --mute: #7F7F7F;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #0F1114; --ink: #E6E8EB; --ink2: #A3ABB6; --line: #2A2F36; --line2: #23272D; --edge: #3A4048;
+  :root:not([data-theme="light"]) { --bg: #0F1114; --ink: #E6E8EB; --ink2: #A3ABB6; --line: #2A2F36; --line2: #23272D; --edge: #3A4048;
     --code: #171A1F; --hover: #1C2027; --blue: #8FB1FA; --blue-ink: #B5CBFC; --wash: #1B2438;
     --green: #63C492; --red: #F28B82; --amber: #E0AC4A; --hl: #5A4A00; --btn: #E6E8EB; --on-btn: #0F1114;
     --k: #D8A0E6; --s: #7FD1A3; --n: #E0AC4A; --c: #98A1AD; --shadow: 0 6px 24px rgba(0, 0, 0, .6);
     --s1: #6FB1E4; --s2: #F59A4A; --bad: #F2726F; --mute: #9AA1AB; }
 }
+:root[data-theme="dark"] { --bg: #0F1114; --ink: #E6E8EB; --ink2: #A3ABB6; --line: #2A2F36; --line2: #23272D; --edge: #3A4048;
+    --code: #171A1F; --hover: #1C2027; --blue: #8FB1FA; --blue-ink: #B5CBFC; --wash: #1B2438;
+    --green: #63C492; --red: #F28B82; --amber: #E0AC4A; --hl: #5A4A00; --btn: #E6E8EB; --on-btn: #0F1114;
+    --k: #D8A0E6; --s: #7FD1A3; --n: #E0AC4A; --c: #98A1AD; --shadow: 0 6px 24px rgba(0, 0, 0, .6);
+    --s1: #6FB1E4; --s2: #F59A4A; --bad: #F2726F; --mute: #9AA1AB; }
+:root[data-theme="dark"] { color-scheme: dark; } :root[data-theme="light"] { color-scheme: light; }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 var(--sans); }
@@ -209,6 +216,40 @@ a.chk { text-decoration: none; }
 .verdict { margin-top: 12px; font-size: 15px; }
 .verdict b { font-weight: 600; }
 .acts { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0 12px; }
+
+/* a cell's own toolbar (top right, on hover or focus), the inline question before a delete, hidden cells, versions */
+.cbody { position: relative; }
+.ctools { position: absolute; top: -13px; right: 4px; z-index: 2; display: flex; gap: 1px; padding: 2px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); box-shadow: var(--shadow);
+  opacity: 0; pointer-events: none; transition: opacity .12s; }
+.cell:hover > .cbody > .ctools, .cell:focus-within > .cbody > .ctools, .cell:focus > .cbody > .ctools { opacity: 1; pointer-events: auto; }
+@media (hover: none) { .ctools { position: static; opacity: 1; pointer-events: auto; box-shadow: none; border: 0; justify-content: flex-end; margin: -4px 0 4px; padding: 0; background: transparent; } }
+/* a cell with its author's name at the top right: the toolbar sits left of it (the name is at most 120px wide, 10px in) */
+.ctools.byside, .draft .cbody > .ctools { right: 136px; }
+.ct { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 26px; padding: 0; border: 0; border-radius: 3px; background: transparent; color: var(--ink2); }
+.ct:hover { background: var(--hover); color: var(--ink); }
+.cell:focus { outline: none; } .cell:focus > .gut { box-shadow: inset 3px 0 0 var(--blue); }
+.cell:focus-visible > .cbody > .box, .cell:focus-visible > .cbody > .textcell { outline: 1px solid var(--blue); outline-offset: 2px; }
+.confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 0 12px; padding: 8px 10px; border: 1px solid var(--line); border-left: 3px solid var(--red); border-radius: 4px; font-size: 13.5px; }
+.confirm span { margin-right: auto; }
+.hiddencell > .cbody > :not(.ctools):not(.hiddenline):not(.confirm) { opacity: .5; }
+.hiddencell > .gut { opacity: .5; }
+.hiddenline { margin: 0 0 6px 12px; font-size: 13px; color: var(--ink2); }
+.hiddennote { margin: 14px 0 0 64px; font-size: 13.5px; color: var(--ink2); }
+.versions { margin: 8px 0 0 12px; padding-left: 12px; border-left: 2px solid var(--line); }
+.versions .version + .version { margin-top: 14px; }
+.versions .version > .hint { margin-bottom: 2px; }
+.versions .version.hiddencell > :not(.hint) { opacity: .5; }
+.versions .cell { margin-top: 0; } .versions .gut { flex-basis: 48px; }
+.textcell { padding-top: 2px; } .noteby { padding: 4px 0 0 12px; font-size: 12.5px; color: var(--ink2); }
+.cell.note .ctools { top: -14px; }
+.editor { display: flex; align-items: flex-start; gap: 10px; }
+.box .editor pre.lnums { padding: 0; }
+.editor .lnums { flex: none; margin: 0; min-width: 1.6em; text-align: right; font: 13.5px/1.55 var(--mono); color: var(--ink2); user-select: none; }
+.draft textarea.plain.code { flex: 1 1 auto; white-space: pre; overflow-x: auto; tab-size: 4; }
+.draft textarea.plain.prose { font: 15px/1.6 var(--sans); }
+.toast .tact { margin-left: 14px; padding: 0; border: 0; background: none; color: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+.toast { display: flex; align-items: baseline; }
+.toast[hidden] { display: none; }
 
 /* the title cell and the forms that add a cell */
 .title h1 { font-size: 28px; line-height: 1.2; font-weight: 600; letter-spacing: -.01em; overflow-wrap: anywhere; }

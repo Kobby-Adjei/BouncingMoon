@@ -140,21 +140,28 @@ class Sharing:
             if not r:
                 raise ShareError("This link was turned off, or never existed.")
             lab = hub.labs.out(c, r)
-            runs = [hub.experiments.out(x, full=True) for x in
-                    c.execute("SELECT * FROM experiments WHERE thread=? ORDER BY created", (r["thread"],))]
             has = lambda t: bool(c.execute("SELECT 1 FROM sqlite_master WHERE name=?", (t,)).fetchone())
-            tasks = c.execute("SELECT * FROM lab_tasks WHERE lab=? AND kind!='signoff' AND status IN ('done','stuck') ORDER BY id",
-                              (r["id"],)).fetchall() if has("lab_tasks") else []
+            # cells hidden from the notebook view are hidden here too (the record still has them: the proof files say so)
+            hid = {h["cell"] for h in c.execute("SELECT cell FROM lab_hidden WHERE lab=?", (r["id"],))} if has("lab_hidden") else set()
+            runs = [hub.experiments.out(x, full=True) for x in
+                    c.execute("SELECT * FROM experiments WHERE thread=? ORDER BY created", (r["thread"],)) if x["id"] not in hid]
+            tasks = [t for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND kind!='signoff' AND status IN ('done','stuck') ORDER BY id",
+                                          (r["id"],)).fetchall() if f"t{t['id']}" not in hid] if has("lab_tasks") else []
             notes = {x["step"]: x for x in c.execute("SELECT * FROM lab_step_notes WHERE lab=?", (r["id"],))} if has("lab_step_notes") else {}
             code = {}
             if has("code_runs"):
-                for x in c.execute("SELECT task, by, code, stdout, stderr, exit_code, seconds FROM code_runs WHERE lab=? ORDER BY id", (r["id"],)):
-                    code.setdefault(x["task"], []).append(x)
+                for x in c.execute("SELECT id, task, by, code, stdout, stderr, exit_code, seconds FROM code_runs WHERE lab=? ORDER BY id", (r["id"],)):
+                    if f"r{x['id']}" not in hid:
+                        code.setdefault(x["task"], []).append(x)
             prov = getattr(hub, "provenance", None)
             claims = {t["id"]: prov.of_task(c, t["id"]) for t in tasks} if prov and has("claims") else {}
             hy = getattr(hub, "hypotheses", None)
             board = [{k: v for k, v in hy.out(c, x).items() if k in ("id", "text", "status", "status_words", "reason", "bar", "gates", "decided_by")}
-                     for x in c.execute("SELECT * FROM hypotheses WHERE lab=? ORDER BY updated DESC", (r["id"],))] if hy and has("hypotheses") else []
+                     for x in c.execute("SELECT * FROM hypotheses WHERE lab=? ORDER BY updated DESC", (r["id"],)) if x["id"] not in hid] \
+                if hy and has("hypotheses") else []
+            for x in board:                       # its verdict cell hidden: the idea shows, its verdict's words don't
+                if f"v_{x['id']}" in hid:
+                    x.update(reason=None, gates={})
             task_files = {}
             for f in c.execute("SELECT task, file FROM lab_files WHERE lab=? AND task IS NOT NULL ORDER BY id", (r["id"],)):
                 task_files.setdefault(f["task"], []).append(f["file"])
@@ -211,6 +218,7 @@ class Sharing:
             "files": [{"name": f["name"], "kind": f["kind"], "page": hub.files.link(f["id"], scope=scope) + "/original", "size": f["size"], "from": f["from"],
                        "time": f["time"], "versions": f["versions"]} for f in files],
             "activity": [{"at": e["at"], "by": e["by"], "kind": e["kind"], "text": e["text"]} for e in activity],
+            "hidden": len(hid),
         }
 
 
@@ -275,6 +283,10 @@ def lab_body(s: dict, about: str = "") -> str:
     """The lab as one page of plain HTML. Every value from the lab is escaped."""
     lab, out = s["lab"], []
     out.append(about)
+    if s.get("hidden"):
+        n = s["hidden"]
+        out.append(f"<p class=s>{n} hidden cell{'s' if n != 1 else ''} · hidden from this view by the notebook's people. "
+                   "Nothing was removed: the proof files still carry everything.</p>")
     out.append(f"<p class=lname>{esc(lab['name'])}</p><h1 class=q>{esc(lab['question'] or lab['name'])}</h1>")
     lean = ""
     if lab["stance"]:
@@ -292,7 +304,7 @@ def lab_body(s: dict, about: str = "") -> str:
                     + (f"<span class=s>{esc(x['reason'])}</span>" if x.get("reason") else "")
                     + (f"<span class=s>{gates}</span>" if gates and x["status"] == "survived" else "") + "</li>")
         alive = [x for x in board if x["status"] in ("survived", "testing", "untested", "inconclusive")]
-        dead = [x for x in board if x["status"] == "falsified"]
+        dead = [x for x in board if x["status"] in ("falsified", "withdrawn")]
         out.append("<section><h2>Hypotheses</h2>" + (f"<ul class=plain>{''.join(item(x) for x in alive)}</ul>" if alive else "")
                    + (f"<details><summary>Dead ends <span class=s>· {len(dead)}, kept so nobody repeats them</span></summary>"
                       f"<ul class=plain>{''.join(item(x) for x in dead)}</ul></details>" if dead else "") + "</section>")
@@ -393,6 +405,7 @@ def lab_body(s: dict, about: str = "") -> str:
 def page(title: str, body: str, right: str = "") -> str:
     return ("<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
             "<meta name=robots content='noindex,nofollow'><meta name=color-scheme content='light dark'>"
+            "<meta name=theme-color content='#f2efe8' media='(prefers-color-scheme: light)'><meta name=theme-color content='#131210' media='(prefers-color-scheme: dark)'>"
             "<link rel=icon href='/icon.svg' type='image/svg+xml'><link rel=stylesheet href='/static/relay.css'>"
             f"<title>{esc(title)}</title><style>{PAGE_CSS}</style></head><body>"
             f"<nav class=top>{BRAND}{right}</nav><main class=wrap>{body}</main></body></html>")

@@ -6,7 +6,15 @@ with the test locked before any result, each piece of code that ran with its own
 from the METRIC lines, a second opinion, a prior-work search, a night's run. This module only reads, and only joins
 what labs.py, tasks.py, hypotheses.py, sandbox.py, experiments.py, campaigns.py and papers.py already keep.
 
-    GET /labs/{id}/notebook  ->  {lab, me, people, ideas, cells}
+    GET /labs/{id}/notebook[?hidden=1][&full=1]  ->  {lab, me, people, ideas, hidden, cells}
+
+Text cells are a member's own notes (cells.py). A code cell edited after it ran is a new run that names the one it
+replaces: the newest version is the cell, and the earlier ones ride along under it in `versions`, oldest first, each with
+its `version` number (each stays in the record and still counts as it did). A cell someone hid (cells.py) is left out
+unless asked for with ?hidden=1, when it comes marked `hidden`; `hidden` at the top level lists them either way, with who
+hid each. Hiding a version of a code cell hides that version only: the newest version still in view is the cell, and a
+run that replaces a hidden one leaves the hidden one hidden. Code is cut at TEXT_MAX (`code_clipped` says so); ?full=1
+gives every cell's whole code, for editing it as a new version and for exporting.
 
 During a blind step ("Search alone") a researcher's notebook leaves out the others' tasks in it, and the code and runs
 they made, exactly as the lab's briefing and its search do (labs.blind_hidden); the lab's head sees everything.
@@ -87,9 +95,11 @@ def stats(test: Optional[dict]) -> Optional[dict]:
     return out
 
 
-def build(hub, me: dict, lab_id: str) -> dict:
-    """hub: store, labs, tasks, hypotheses, provenance, experiments, nights, papers (any of the last five may be missing)."""
+def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = False) -> dict:
+    """hub: store, labs, tasks, hypotheses, provenance, experiments, nights, papers, cells (any of the last six may be
+    missing). show_hidden: include the cells someone hid, marked. full: each code cell's whole code, uncut."""
     name = me["handle"]
+    code_of = lambda code: {"code": (code or "") if full else _clip(code), "code_clipped": not full and len(code or "") > TEXT_MAX}
     hy, prov, tk = getattr(hub, "hypotheses", None), getattr(hub, "provenance", None), hub.tasks
     cells, ideas, paper_ids = [], [], []
     with hub.store.ro() as c:
@@ -99,6 +109,8 @@ def build(hub, me: dict, lab_id: str) -> dict:
         has = lambda t: bool(c.execute("SELECT 1 FROM sqlite_master WHERE name=?", (t,)).fetchone())
         from .providers import known_company
         agents = {a["handle"]: a for a in c.execute("SELECT * FROM agents")}
+        boss = next((a["handle"] for a in agents.values() if "owner" in a.keys() and a["owner"]), None)
+        person_of = lambda h: None if h not in agents else h if agents[h]["role"] == "human" else (agents[h]["person"] or boss)
         people = {}
         for m in lab["members"]:
             a = agents.get(m["handle"])
@@ -171,7 +183,7 @@ def build(hub, me: dict, lab_id: str) -> dict:
                 t = by_id.get(x["task"])
                 cells.append({"kind": "run", "id": f"r{x['id']}", "run": x["id"], "ref": f"code_run:{x['id']}", "time": x["created"], "by": x["by"],
                               "task": x["task"], "idea": idea_of(t) if t else None, "check": bool(t and t["kind"] == "check"),
-                              "code": _clip(x["code"]), "stdout": _tail(x["stdout"]), "stderr": _tail(x["stderr"], 3000),
+                              **code_of(x["code"]), "stdout": _tail(x["stdout"]), "stderr": _tail(x["stderr"], 3000),
                               "exit_code": x["exit_code"], "seconds": x["seconds"], "rerun": dict(last) if last else None,
                               "can_rerun": bool(json.loads(x["manifest"] or "{}").get("box")) if "manifest" in x.keys() else False})
 
@@ -188,11 +200,11 @@ def build(hub, me: dict, lab_id: str) -> dict:
                     continue
                 t = by_id.get(e["task"]) if e["task"] else None
                 cells.append({"kind": "experiment", "id": e["id"], "ref": e["id"], "time": e["created"], "by": e["proposed_by"], "title": e["title"],
-                              "why": e["why"], "code": _clip(e["code"]), "log": _tail(e["log"]), "status": e["status"], "minutes": e["minutes"],
+                              "why": e["why"], **code_of(e["code"]), "log": _tail(e["log"]), "status": e["status"], "minutes": e["minutes"],
                               "seconds": e["seconds"], "runner": e["runner"], "error": e["error"], "exit_code": e["exit_code"],
                               "approved_by": e["approved_by"], "network": e["network"], "gpu": e["gpu"], "preset": e["preset_label"],
                               "filename": e["filename"], "task": e["task"], "idea": idea_of(t) if t else linked.get(e["id"]),
-                              "stop_requested": e["stop_requested"]})
+                              "stop_requested": e["stop_requested"], "replaces": e.get("replaces")})
 
         # ---- ideas: the claim, its test and when it was locked, the checks, novelty
         if hy and has("hypotheses"):
@@ -222,6 +234,13 @@ def build(hub, me: dict, lab_id: str) -> dict:
             cells.append({"kind": "discussion", "id": "discussion", "time": said[0]["time"], "by": None, "messages": said})
         if has("papers"):
             paper_ids = [p["id"] for p in c.execute("SELECT id FROM papers WHERE lab=? ORDER BY created", (r["id"],))]
+        # ---- text cells: the members' own notes
+        cl = getattr(hub, "cells", None)
+        if cl and has("lab_notes"):
+            for x in cl.notes_of(c, lab, name):
+                cells.append({"kind": "note", "id": x["id"], "time": x["created"], "by": x["by"], "text": x["text"], "updated": x["updated"]})
+        hid_rows = cl.hidden_of(c, r["id"]) if cl and has("lab_hidden") else {}
+        mine = lambda x: bool(x.get("by")) and (x["by"] == name or person_of(x["by"]) == name) or x.get("giver") == name
 
     # ---- papers someone opened: the sentences worth a look (a source retracted, a source that doesn't say it, a mark)
     papers = getattr(hub, "papers", None)
@@ -246,24 +265,83 @@ def build(hub, me: dict, lab_id: str) -> dict:
 
     order = {"discussion": -1, "paper": 0, "task": 1, "idea": 2, "run": 3, "experiment": 3, "verdict": 4, "check": 5, "novelty": 6, "night": 7, "signoff": 8}
     cells.sort(key=lambda x: (x["time"] or 0, order.get(x["kind"], 9)))
-    return {"lab": lab, "me": {"handle": name, "head": lab["head"] == name, "member": any(m["handle"] == name for m in lab["members"]),
-                               "person": me.get("role") == "human"},
-            "people": people, "ideas": ideas, "cells": cells}
+    for x in cells:
+        x["mine"] = mine(x)
+        if hid_rows.get(x["id"]):
+            x["hidden"] = hid_rows[x["id"]]
+    seen = {x["id"]: x["kind"] for x in cells}       # every cell this person sees, each version of a code cell included
+    shown = []
+    for x in versions(cells):
+        if x["kind"] in ("run", "experiment") and x.get("versions"):
+            # hiding a version hides that version only: the newest one left in view is the cell, the rest ride under it
+            chain = x.pop("versions") + [x]
+            if not show_hidden:
+                chain = [v for v in chain if not v.get("hidden")]
+            if not chain:
+                continue
+            x = chain[-1]
+            x.pop("versions", None)
+            if len(chain) > 1:
+                x["versions"] = chain[:-1]
+        elif x.get("hidden") and not show_hidden:
+            continue
+        shown.append(x)
+    return {"lab": lab, "hidden": [{"cell": k, "kind": seen[k], **v} for k, v in hid_rows.items() if k in seen], "cells": shown,
+            "me": {"handle": name, "head": lab["head"] == name, "member": any(m["handle"] == name for m in lab["members"]),
+                   "person": me.get("role") == "human"},
+            "people": people, "ideas": ideas}
+
+
+def versions(cells: list) -> list:
+    """An edited code cell is a chain of runs, each naming the one it replaces: keep the newest as the cell, with the
+    earlier ones (oldest first) under it in `versions`, and its number in the chain as `version`."""
+    code = {x["ref"]: x for x in cells if x["kind"] in ("run", "experiment")}
+    later = {x["replaces"]: x["ref"] for x in code.values() if x.get("replaces") in code}
+    used, out = set(), []
+    for x in cells:
+        if x["kind"] not in ("run", "experiment"):
+            out.append(x)
+            continue
+        if x["ref"] in later and later[x["ref"]] in code:
+            continue                                     # an earlier version: it rides under the newest
+        chain, at = [], x.get("replaces")
+        while at in code and at not in used:
+            used.add(at)
+            chain.append(code[at])
+            at = code[at].get("replaces")
+        if chain:
+            x["versions"] = list(reversed(chain))
+            for i, v in enumerate(x["versions"], 1):
+                v["version"] = i
+            x["version"] = len(chain) + 1
+        out.append(x)
+    return out
+
+
+def every(cells: list):
+    """Each cell, and each earlier version riding under a code cell."""
+    for x in cells:
+        yield x
+        yield from x.get("versions") or ()
+
+
+def parts(app):
+    """What build reads, from app.state (each part is set there as the hub builds it)."""
+    from types import SimpleNamespace
+    s = app.state
+    return SimpleNamespace(store=s.store, labs=s.labs, tasks=s.tasks, **{k: getattr(s, k, None) for k in (
+        "hypotheses", "provenance", "experiments", "nights", "papers", "cells")})
 
 
 def mount(app, auth) -> None:
     """Reads the hub's parts from app.state (set as each is built), so mounting takes one line."""
-    from types import SimpleNamespace
 
     @app.get("/labs/{lab_id}/notebook")
-    def notebook(lab_id: str, me: dict = Depends(auth)):
+    def notebook(lab_id: str, hidden: int = 0, full: int = 0, me: dict = Depends(auth)):
         if me["role"] == "admin":
             raise HTTPException(403, "use your own key")
-        s = app.state
-        hub = SimpleNamespace(store=s.store, labs=s.labs, tasks=s.tasks, **{k: getattr(s, k, None) for k in (
-            "hypotheses", "provenance", "experiments", "nights", "papers")})
         try:
-            return build(hub, me, lab_id)
+            return build(parts(app), me, lab_id, show_hidden=bool(hidden), full=bool(full))
         except Exception as e:
             if type(e).__name__ == "LabError":
                 raise HTTPException(400, str(e)) from None

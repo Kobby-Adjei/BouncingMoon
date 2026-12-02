@@ -893,7 +893,7 @@ def mount(app, hub) -> None:
 
     def tool_run_experiment(me, args):
         try:
-            body = ExperimentIn(**{k: v for k, v in args.items() if k in ExperimentIn.model_fields})
+            body = ExperimentIn(**{k: v for k, v in args.items() if k in ExperimentIn.model_fields and k != "replaces"})   # new versions: the app's, not a tool's
             x = hub.experiments.propose(me, body)
         except ExperimentError as e:
             raise ToolError(str(e))
