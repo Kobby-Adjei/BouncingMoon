@@ -749,8 +749,12 @@ function findPanel() {
   function show() {
     const q = ui.find.trim().toLowerCase();
     if (q.length < 2) return fill(out, h("span", { class: "hint", text: "Type two letters or more." }));
-    const hits = (NB ? NB.cells : []).map((c) => { const t = text(c), i = t.toLowerCase().indexOf(q); return i < 0 ? null : [c, t.slice(Math.max(0, i - 24), i + 60).replace(/\s+/g, " ")]; }).filter(Boolean);
-    fill(out, ...(hits.length ? hits.slice(0, 40).map(([c, snip]) => anchor(c.id, "", `${NAME[c.kind] || c.kind}: ${snip}`)) : [h("span", { class: "hint", text: "Nothing found." })]));
+    // each hit: what kind of cell, then the words around the match, starting on a word, with the match marked
+    const hits = (NB ? NB.cells : []).map((c) => { const t = text(c).replace(/\s+/g, " "), i = t.toLowerCase().indexOf(q); if (i < 0) return null;
+      let a = Math.max(0, i - 30); if (a > 0) { const sp = t.indexOf(" ", a); if (sp >= 0 && sp < i) a = sp + 1; }
+      return [c, (a > 0 ? "…" : "") + t.slice(a, i), t.slice(i, i + q.length), t.slice(i + q.length, i + q.length + 50) + (i + q.length + 50 < t.length ? "…" : "")]; }).filter(Boolean);
+    fill(out, ...(hits.length ? hits.slice(0, 40).map(([c, pre, hit, post]) => h("a", { class: "hit", href: "#c-" + c.id, onclick: (e) => { e.preventDefault(); jump(c.id); } },
+      h("span", { class: "dim", text: NAME[c.kind] || c.kind }), pre, h("mark", { text: hit }), post)) : [h("span", { class: "hint", text: "Nothing found." })]));
   }
   box.addEventListener("input", () => { ui.find = box.value; show(); });
   show();
@@ -767,7 +771,10 @@ function draw() {
   const kids = [titleCell(), ...cells];
   if (!NB.cells.length && !ui.drafts.length) kids.push(emptyCell());
   kids.push(...ui.drafts.map((d) => d.node));
+  const vw = $("viewer"), pn = app.querySelector(".panel");          // panes that scroll on their own keep their place across a redraw
+  const keep = { v: vw && vw.dataset.key === (viewed && viewed.key) ? vw.scrollTop : 0, p: pn ? pn.scrollTop : 0 };
   fill(app, shell(kids, viewerPane()));
+  { const v2 = $("viewer"), p2 = app.querySelector(".panel"); if (v2) v2.scrollTop = keep.v; if (p2) p2.scrollTop = keep.p; }
   if (keepFind) { const f = $("find"); if (f) { f.focus(); f.setSelectionRange(...keepFind); } }
   else if (k) { const el = app.querySelector(`[data-k="${CSS.escape(k)}"]`); if (el && !el.disabled) el.focus({ preventScroll: true }); }
 }
@@ -1168,7 +1175,7 @@ function paperCell(c, n) {
   const pending = c.pending.map((p) => h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: `${p.owner} is reading the cited source…` })));
   return cell(c.id, { cls: "gap", run, n, mark: c.digging ? star() : sc.total && !todo ? tick() : null },
     cmdBox(c.by, kw("paper"), ` arXiv:${c.arxiv}`, c.title ? ["\n", c.title] : null),
-    h("pre", { class: "out", text: facts }),
+    h("pre", { class: "out wrap", text: facts }),
     c.digging ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: "Looking its sources up for retractions and withdrawals…" })) : null,
     weak.length ? h("div", { class: "outp" }, ...weak) : null, ...pending,
     h("div", { class: "checks" }, sc.bad ? h("span", null, m("fail"), ` ${sc.bad} retracted or withdrawn`) : sc.clean ? h("span", null, m("pass"), " none retracted so far") : null,
@@ -1262,7 +1269,7 @@ function viewerPane() {
   else if (data.error) body = h("div", { class: "empty", role: "alert", text: data.error });
   else if (v.kind === "proof") { body = proofBody(data.data, name); acts.push(h("button", { class: "btn small", type: "button", "data-k": "dl", onclick: () => download(data.data.text, name) }, "Download")); }
   else body = paperBody(data.data);
-  return h("aside", { class: "viewer", id: "viewer", "aria-label": "File viewer" },
+  return h("aside", { class: "viewer", id: "viewer", "aria-label": "File viewer", "data-key": `${v.kind}:${v.id}` },
     h("div", { class: "vhead" }, h("span", { class: "vtab", text: name }), h("span", { class: "row" }, ...acts,
       h("button", { class: "x", type: "button", "data-k": "vclose", "aria-label": "Close the file", onclick: closeViewer }, ICON.x()))), body);
 }
@@ -1377,7 +1384,7 @@ const DRAFT = {
       if (x.status === "proposed" && isHead()) { try { await api("POST", `/experiments/${enc(x.id)}/approve`, {}); } catch (e) { toast(e.message); } }
       else if (x.status === "proposed") return `It waits for ${NB.lab.head}'s OK`;
     }, code, h("div", { class: "row" }, h("div", { class: "grow" }, title), h("div", null, mins)),
-      h("p", { class: "hint", text: "Python, on the notebook's machine with no internet. Print METRIC lines and the hub counts them: METRIC name=… value=… seed=… arm=…" }));
+      h("p", { class: "hint", text: "Python, on the notebook's machine with no internet. Lines like METRIC name=… value=… seed=… arm=… are recorded by the hub. Only runs done to test an idea count toward its verdict: use Test it on the idea." }));
   },
   ask(d, preset) {
     const ags = agentsIn();

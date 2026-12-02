@@ -76,7 +76,7 @@ label.lab { display: block; margin: 0 0 4px; font-weight: 500; }
 .err:empty { display: none; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .grow { flex: 1 1 auto; min-width: 0; }
-.stack { display: grid; gap: 12px; }
+.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }   /* one column that never grows past its box */
 .stack.tight { gap: 8px; }
 
 /* the top: file name and menus, who is here, the machine */
@@ -115,7 +115,8 @@ label.lab { display: block; margin: 0 0 4px; font-weight: 500; }
 .work { display: flex; align-items: stretch; min-height: calc(100vh - var(--top, 86px)); }
 .side { flex: 0 0 280px; display: flex; border-right: 1px solid var(--line); min-width: 0; }
 .side.shut { flex-basis: 45px; }
-.rail { flex: 0 0 44px; display: flex; flex-direction: column; align-items: center; gap: 6px; padding-top: 10px; border-right: 1px solid var(--line2); }
+.rail { flex: 0 0 44px; display: flex; flex-direction: column; align-items: center; gap: 6px; padding-top: 10px; border-right: 1px solid var(--line2);
+        position: sticky; top: var(--top, 86px); align-self: flex-start; height: calc(100vh - var(--top, 86px)); }   /* stays with the panel as the notebook scrolls */
 .side.shut .rail { border-right: 0; }
 .rail button { display: flex; align-items: center; justify-content: center; width: 34px; height: 34px; border: 0; border-radius: 4px; background: transparent; color: var(--ink2); }
 .rail button:hover { background: var(--hover); }
@@ -128,6 +129,9 @@ label.lab { display: block; margin: 0 0 4px; font-weight: 500; }
 .toc a:hover { background: var(--hover); }
 .toc a.l1 { padding-left: 14px; } .toc a.l2 { padding-left: 28px; }
 .toc .st { flex: none; font-size: 13.5px; font-weight: 600; }
+.toc a.hit { display: block; white-space: normal; line-height: 1.45; padding: 5px 6px 5px 0; }
+.toc a.hit .dim { display: block; font-size: 12.5px; }
+.toc a.hit mark { padding: 0 1px; }
 .files { display: flex; flex-direction: column; font-family: var(--mono); font-size: 13.5px; }
 .files .dir { padding: 2px 0; }
 .files a, .files span.f { padding: 2px 0 2px 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -136,8 +140,9 @@ label.lab { display: block; margin: 0 0 4px; font-weight: 500; }
 .files span.f { color: var(--ink2); }
 .files a[aria-current="true"] { background: var(--wash); border-radius: 4px; font-weight: 500; }
 .nb { flex: 999 1 640px; min-width: 0; padding: 22px 32px 160px 0; }
-.viewer { flex: 1 1 420px; min-width: 0; max-width: 560px; display: flex; flex-direction: column; border-left: 1px solid var(--line); }
-.viewer .vhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 8px 0 0; border-bottom: 1px solid var(--line); position: sticky; top: var(--top, 86px); background: var(--bg); z-index: 1; }
+.viewer { flex: 1 1 420px; min-width: 0; max-width: 560px; display: flex; flex-direction: column; border-left: 1px solid var(--line);
+          position: sticky; top: var(--top, 86px); align-self: flex-start; height: calc(100vh - var(--top, 86px)); overflow-y: auto; }   /* its own scroll: a file opens at its top wherever the notebook is */
+.viewer .vhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 8px 0 0; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); z-index: 1; flex: none; }
 .viewer .vtab { display: inline-flex; align-items: center; height: 38px; padding: 0 14px; border-bottom: 2px solid var(--blue); font-family: var(--mono); font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .viewer .vbody { overflow-x: auto; }
 .lines { display: flex; }
@@ -278,13 +283,13 @@ label.check { display: inline-flex; align-items: center; gap: 8px; }
   .toolbar { padding: 2px 8px 4px; }
   .work { display: block; }
   .side, .side.shut { display: block; border-right: 0; flex-basis: auto; }
-  .rail { flex-direction: row; padding: 4px 10px; border-right: 0; border-bottom: 1px solid var(--line2); }
+  .rail { flex-direction: row; padding: 4px 10px; border-right: 0; border-bottom: 1px solid var(--line2); position: static; height: auto; }
   .panel { position: static; max-height: 46vh; padding: 12px 16px; border-bottom: 1px solid var(--line); }
   .side.shut .panel { display: none; }
   .nb { padding: 16px 16px 140px 0; }
   .gut { flex-basis: 44px; }
   .box.by pre { padding-right: 12px; padding-top: 32px; }
-  .viewer { max-width: none; border-left: 0; border-top: 1px solid var(--line); }
+  .viewer { max-width: none; border-left: 0; border-top: 1px solid var(--line); position: static; height: auto; overflow: visible; }
   .viewer .vhead { top: 0; position: static; }
   .door .about, .door .enter { padding: 28px 16px; border-right: 0; }
   .door .about { border-bottom: 1px solid var(--line); }
