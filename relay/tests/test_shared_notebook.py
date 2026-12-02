@@ -38,10 +38,11 @@ def test_a_shared_lab_shows_its_findings_checks_and_code(lab):
     assert page.index("Measure the seed spread") < page.index("<h2>Activity")
 
 
-def test_the_app_opens_on_labs():
-    js, html = (WEB / "app.js").read_text(), (WEB / "app.html").read_text()
-    assert 'let route = "labs"' in js and "goTab(agents)" not in js and "goTab(home())" in js
-    assert '<button data-go="labs" aria-pressed="true">Labs</button>' in html
+def test_the_app_opens_on_a_notebook():
+    js = (WEB / "app.js").read_text()
+    # no notebook named: the one last open, else the newest, else a blank one with the question first
+    assert "LABS.find((l) => l.id === last) || LABS[0]" in js and 'go(pick ? `n/${pick.id}` : "new", true)' in js
+    assert 'placeholder: "What do you want to find out?"' in js
 
 
 def test_a_hub_owner_can_give_every_lab_cloud_time(lab, monkeypatch):

@@ -1625,6 +1625,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     experiments.hub.on_cloud_run = cloud.run_experiment
     sandbox_mod.mount(app, SimpleNamespace(auth=auth, tasks=tasks), cloud)
     hosted_mod.mount(app, SimpleNamespace(auth=auth), hosted)
+    from . import notebook as notebook_mod; notebook_mod.mount(app, auth)    # a lab as cells in order, one read (notebook.py)
 
     @app.get("/labs/{lab_id}/search")
     def search_lab(lab_id: str, q: str = Query(..., min_length=1, max_length=300), me: dict = Depends(auth)):
