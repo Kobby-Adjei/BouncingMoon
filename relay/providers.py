@@ -73,3 +73,36 @@ def handle_for(pid: Optional[str]) -> str:
 def table() -> list:
     """What the web app needs: ids, labels, the words, and which have a logo file."""
     return [{"id": p, "label": lab, "handle": h, "words": list(w), "logo": p in LOGOS} for p, lab, h, w in PROVIDERS]
+
+
+HELPER_APPS = {"claude-code": "Claude Code", "codex": "Codex"}
+
+
+def describe(r, listening: bool) -> dict:
+    """What kind of agent a row of `agents` is, said the same way everywhere it shows, and whether it works on its own:
+    a person; one BouncingMoon runs on a model key ("Claude Opus 5.5 · runs here", works the moment it's given something);
+    Claude Code or Codex through the helper on someone's computer ("Claude Code · on kobby-mac", on its own while the
+    helper listens); a computer that runs experiments; else an app connected through the connector, which acts only when
+    someone asks it there ("Claude · chat app")."""
+    import json
+    keys = r.keys()
+    col = lambda k: r[k] if k in keys else None
+    if r["role"] == "human":
+        return {"kind": "person", "kind_label": "Person", "works_alone": False}
+    cfg = json.loads(col("hosted")) if col("hosted") else None
+    if cfg:
+        return {"kind": "hosted", "kind_label": f"{cfg.get('label') or label(cfg.get('provider'))} · runs here", "works_alone": True}
+    if col("listener_app") or col("listener_seen"):
+        app = HELPER_APPS.get(col("listener_app") or "", "Helper")
+        where = col("listener_machine")
+        return {"kind": "helper", "kind_label": f"{app} · on {where}" if where else f"{app} · on a computer", "works_alone": bool(listening)}
+    if "experiment" in (json.loads(col("caps") or "[]") or []):
+        return {"kind": "machine", "kind_label": "Computer for experiments", "works_alone": bool(listening)}
+    name = label(col("provider"))
+    return {"kind": "chat_app", "kind_label": f"{name} · chat app" if name != "Other" else "Chat app", "works_alone": False}
+
+
+def machine_name(v) -> Optional[str]:
+    """A computer's name as its helper reports it, kept short and plain: the host name before any domain."""
+    v = re.sub(r"[^A-Za-z0-9 ._'-]", "", str(v or "")).strip().split(".")[0].strip()
+    return v[:40] or None

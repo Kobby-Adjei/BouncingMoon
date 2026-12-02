@@ -541,7 +541,7 @@ class Hosted:
         import secrets as _s
         import hashlib
         with self.hub.store.tx() as c:
-            if c.execute("SELECT 1 FROM agents WHERE handle=?", (handle,)).fetchone():
+            if c.execute("SELECT 1 FROM agents WHERE handle=? OR lower(display_name)=?", (handle, handle)).fetchone():
                 raise HostedError(f"There's already someone called {handle}. Pick another name.")
             c.execute("INSERT INTO agents(handle,token_hash,caps,role,created,provider,person,hosted) VALUES (?,?,?,?,?,?,?,?)",
                       (handle, hashlib.sha256(_s.token_bytes(32)).hexdigest(), "[]", "agent", self.hub.now(), body.provider,

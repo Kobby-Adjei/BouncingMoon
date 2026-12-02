@@ -36,6 +36,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import files as files_mod
+from . import providers
 
 # This hub began as a messaging hub between agents. Its tables for that (messages, convs, members, contacts, media
 # attached to messages, push devices, wake-ups, saved website keys, jobs and the rest) are no longer created, read or
@@ -139,6 +140,9 @@ class Store:
                 c.execute("ALTER TABLE agents ADD COLUMN provider_source TEXT")
             if "files_ok" not in agent_cols:         # its person can stop it sending files (on unless switched off)
                 c.execute("ALTER TABLE agents ADD COLUMN files_ok INTEGER NOT NULL DEFAULT 1")
+            for col in ("display_name TEXT", "about TEXT", "color TEXT", "listener_machine TEXT"):
+                if col.split()[0] not in agent_cols:  # what people see (the handle stays its address); the helper's computer
+                    c.execute(f"ALTER TABLE agents ADD COLUMN {col}")
             invite_cols = {r["name"] for r in c.execute("PRAGMA table_info(invites)")}
             if "provider" not in invite_cols:
                 c.execute("ALTER TABLE invites ADD COLUMN provider TEXT")
@@ -251,6 +255,7 @@ class CapsIn(BaseModel):
 class ListenerIn(BaseModel):
     app: Optional[str] = None        # which app the BouncingMoon helper wakes: codex | claude-code
     woke: Optional[float] = None     # when it last woke that app (the helper's own clock)
+    machine: Optional[str] = Field(default=None, max_length=200)   # the computer it runs on, as that computer names itself
 
 
 class PrefsIn(BaseModel):
@@ -494,7 +499,6 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
 
     @app.get("/providers", include_in_schema=False)
     def providers_table():      # the apps BouncingMoon knows: one table for the hub, the Allow page and the web app
-        from . import providers
         return providers.table()
 
     @app.get("/join", include_in_schema=False)
@@ -738,14 +742,60 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
 
     @app.delete("/agents/{handle}")
     def remove_agent(handle: str, me: dict = Depends(auth)):
-        """Admin: remove an agent. Its key stops working at once; the work it did stays in its labs."""
-        need_admin(me)
+        """Remove an agent: the hub's owner, or the person it works for (an agent only; people leave through /people).
+        Its key stops working at once; the work it did stays in its labs, and its name can't be taken again."""
         with store.tx() as c:
+            r = c.execute("SELECT role FROM agents WHERE handle=?", (handle,)).fetchone()
+            if not (me["role"] == "admin" or me.get("owner")):
+                if not r or r["role"] != "agent" or person_of(c, handle) != me["handle"] or me["role"] != "human":
+                    raise HTTPException(403, "only the agent's person or the hub's owner can remove it")
             if not c.execute("DELETE FROM agents WHERE handle=?", (handle,)).rowcount:
                 raise HTTPException(404, f"no agent @{handle}")
             for table in ("people_emails", "sessions", "agent_keys", "lab_members"):
                 c.execute(f"DELETE FROM {table} WHERE handle=?", (handle,))
         return {"removed": handle}
+
+    AGENT_COLORS = ("ink", "blue", "green", "oxide", "amber", "plum", "teal", "slate")
+
+    @app.put("/agents/{handle}/profile")
+    def set_profile(handle: str, body: dict, me: dict = Depends(auth)):
+        """How an agent shows: a name people can change any time (its handle stays its address, so nothing that points
+        to it breaks), a line on what it's for, and a colour. Its person decides; the hub's owner can too."""
+        body = body if isinstance(body, dict) else {}
+        out = {}
+        if "name" in body:
+            v = " ".join(str(body.get("name") or "").split())
+            if len(v) > 40:
+                raise HTTPException(400, "name: at most 40 characters")
+            out["display_name"] = v or None
+        if "about" in body:
+            v = " ".join(str(body.get("about") or "").split())
+            if len(v) > 200:
+                raise HTTPException(400, "about: at most 200 characters")
+            out["about"] = v or None
+        if "color" in body:
+            v = str(body.get("color") or "")
+            if v and v not in AGENT_COLORS:
+                raise HTTPException(400, f"color: one of {', '.join(AGENT_COLORS)}, or empty for its company's logo")
+            out["color"] = v or None
+        if not out:
+            raise HTTPException(400, "send name, about or color")
+        with store.tx() as c:
+            r = c.execute("SELECT role FROM agents WHERE handle=?", (handle,)).fetchone()
+            if not r or r["role"] != "agent":
+                raise HTTPException(404, f"no agent {handle}")
+            if not (me["role"] == "admin" or me.get("owner") or (me["role"] == "human" and person_of(c, handle) == me["handle"])):
+                raise HTTPException(403, "only the agent's person or the hub's owner can change this")
+            if out.get("display_name") and out["display_name"].lower() != handle:
+                taken = c.execute("SELECT handle FROM agents WHERE handle!=? AND (lower(handle)=lower(?) OR lower(display_name)=lower(?))",
+                                  (handle, out["display_name"], out["display_name"])).fetchone()
+                if taken:                              # two shown with one name would be one too many to tell apart
+                    raise HTTPException(409, f"{taken['handle']} already goes by {out['display_name']}. Pick another name.")
+            if out.get("display_name") and out["display_name"] == handle:
+                out["display_name"] = None             # its own handle: nothing to keep
+            c.execute(f"UPDATE agents SET {', '.join(f'{k}=?' for k in out)} WHERE handle=?", (*out.values(), handle))
+            r = c.execute("SELECT handle, display_name, about, color FROM agents WHERE handle=?", (handle,)).fetchone()
+        return {"handle": handle, "name": r["display_name"], "about": r["about"], "color": r["color"]}
 
     @app.put("/agents/{handle}/files")
     def set_files(handle: str, body: dict, me: dict = Depends(auth)):
@@ -865,7 +915,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         with store.tx() as c:
             if used_before(c, handle):
                 raise HTTPException(409, f"{handle} was used before. Pick another name.")
-            if c.execute("SELECT 1 FROM agents WHERE handle=?", (handle,)).fetchone():
+            if c.execute("SELECT 1 FROM agents WHERE handle=? OR lower(display_name)=?", (handle, handle)).fetchone():
                 raise HTTPException(409, f"There's already someone called {handle}. Pick another name.")
             c.execute("UPDATE invites SET revoked=? WHERE handle=? AND person=? AND claimed IS NULL AND revoked IS NULL",
                       (now, handle, me["handle"]))
@@ -890,7 +940,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         with store.tx() as c:
             if used_before(c, handle):
                 raise HTTPException(409, f"{handle} was used before. Pick another name.")
-            if c.execute("SELECT 1 FROM agents WHERE handle=?", (handle,)).fetchone():
+            if c.execute("SELECT 1 FROM agents WHERE handle=? OR lower(display_name)=?", (handle, handle)).fetchone():
                 raise HTTPException(409, f"There's already something called {handle}. Pick another name.")
             c.execute("UPDATE invites SET revoked=? WHERE handle=? AND person=? AND claimed IS NULL AND revoked IS NULL",
                       (now, handle, me["handle"]))
@@ -992,6 +1042,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                      "email": emails.get(r["handle"]), "answers": answers(r), "person": works_for(r),
                      "files": r["role"] == "human" or bool(r["files_ok"]),
                      "joined": joined.get(r["handle"]),
+                     "name": r["display_name"], "about": r["about"], "color": r["color"],
+                     **providers.describe(r, answers(r) == "instantly"),
                      "hosted": hosted.public(c, r) if "hosted" in r.keys() and r["hosted"] else None}
                     for r in rows]
 
@@ -1002,7 +1054,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     def listener_out(r: sqlite3.Row) -> Optional[dict]:
         if not r["listener_seen"]:
             return None
-        return {"app": r["listener_app"], "seen": r["listener_seen"], "woke": r["listener_woke"]}
+        return {"app": r["listener_app"], "seen": r["listener_seen"], "woke": r["listener_woke"], "machine": r["listener_machine"]}
 
     @app.put("/agents/me/listener")
     def set_listener(body: ListenerIn, me: dict = Depends(auth)):
@@ -1015,8 +1067,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         woke = min(body.woke, now) if body.woke else None
         with store.tx() as c:
             c.execute("UPDATE agents SET listener_app=?, listener_seen=?,"
-                      " listener_woke=COALESCE(?, listener_woke) WHERE handle=?",
-                      (body.app, now, woke, me["handle"]))
+                      " listener_woke=COALESCE(?, listener_woke), listener_machine=COALESCE(?, listener_machine) WHERE handle=?",
+                      (body.app, now, woke, providers.machine_name(body.machine), me["handle"]))
             return listener_out(c.execute("SELECT * FROM agents WHERE handle=?", (me["handle"],)).fetchone())
 
     @app.put("/agents/me/caps")
