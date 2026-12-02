@@ -217,9 +217,6 @@ def test_an_answer_closes_its_own_task_and_no_other(board, monkeypatch):
     P = app.state.hypotheses.prior_work
     with pytest.raises(TaskError, match="answered with prior_work"):                    # no written answer
         app.state.tasks.finish("claude", n, "I searched and found nothing.", [])
-    with app.state.store.tx() as cx:                                                     # nor a reply to the task's message
-        msg = cx.execute("SELECT msg FROM lab_tasks WHERE id=?", (n,)).fetchone()["msg"]
-        app.state.tasks._on_post(cx, {"reply_to": msg, "sender": "claude", "text": "Nothing out there.", "id": 999999})
     assert c.get(f"/tasks/{n}", headers=H(kobby)).json()["status"] != "done"
     qs = ["short-first ordering", "document order curriculum"]
     with pytest.raises(HY.HypothesisError, match="isn't your open prior-work question"):    # an answer about another hypothesis

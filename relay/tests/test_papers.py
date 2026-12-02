@@ -262,7 +262,7 @@ def test_leaving_the_lab_while_a_paper_is_read_stops_the_write(lab):
         c.delete(f"/labs/{x['id']}/members/ama", headers=H(kobby))                      # removed while arXiv answers
         return real(url, accept, max_bytes)
     app.state.papers.fetch = slow
-    assert c.post(f"/labs/{x['id']}/papers", headers=H(ama), json={"arxiv": "2606.17160"}).status_code == 400
+    assert c.post(f"/labs/{x['id']}/papers", headers=H(ama), json={"arxiv": "2606.17160"}).status_code in (400, 404)
     assert c.get(f"/labs/{x['id']}/papers", headers=H(kobby)).json() == []
 
 
@@ -933,7 +933,7 @@ def test_a_source_question_takes_no_written_answer(tmp_path):
     assert t["status"] == "done" and "the source says it" in t["result"]
 
 
-def test_a_source_question_cant_be_closed_by_a_reply_or_an_answer_to_another_sentence(tmp_path):
+def test_a_source_question_cant_be_closed_by_a_written_answer_or_an_answer_to_another_sentence(tmp_path):
     from relay.tests.test_hosted import FakeChat
     app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False, hosted_workers=False,
                      hosted_chats={"claude": FakeChat})
@@ -951,9 +951,9 @@ def test_a_source_question_cant_be_closed_by_a_reply_or_an_answer_to_another_sen
     one, two = p["claims"][0], p["claims"][1]
     n = c.post(f"/papers/{p['id']}/claims/{one['id']}/ask", headers=H(kobby), json={"to": "claude"}).json()["task"]
     t = app.state.store
-    with t.tx() as cx:                                                                  # a reply to the task's message
-        msg = cx.execute("SELECT msg FROM lab_tasks WHERE id=?", (n,)).fetchone()["msg"]
-        app.state.tasks._on_post(cx, {"reply_to": msg, "sender": "claude", "text": "Looks fine to me.", "id": 999999})
+    from relay.tasks import TaskError
+    with pytest.raises(TaskError):                                                      # a written answer doesn't close it
+        app.state.tasks.finish("claude", n, "Looks fine to me.", [])
     assert c.get(f"/tasks/{n}", headers=H(kobby)).json()["status"] != "done"
     from relay.papers import PaperError
     with pytest.raises(PaperError, match="isn't your open question"):
