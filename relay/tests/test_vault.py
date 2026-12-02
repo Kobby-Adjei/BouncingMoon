@@ -312,3 +312,11 @@ def test_a_no_in_the_last_five_means_no_offer(hub):
         req = call(c, t["claude"], "call_api", post)["structuredContent"]["request"]
         offers.append(c.post(f"/approvals/{req}/approve", headers=H(t["kobby"])).json()["offer_trust"])
     assert offers == [None] * 4
+
+
+def test_a_saved_key_never_reaches_a_private_address_even_if_the_name_resolves_differently():
+    """The vault's own request refuses a socket that lands on a private address (DNS rebinding), not only a name that
+    resolved privately when it was checked."""
+    import pytest
+    with pytest.raises(V.VaultError, match="private network"):
+        V._http("GET", "http://127.0.0.1:9/", {}, None)

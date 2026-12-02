@@ -56,7 +56,6 @@ def sha(text) -> str:
 class Signer:
     """The hub's receipt key: made once, kept in its data folder, never sent anywhere. Its public half is published."""
     def __init__(self, data_dir: str):
-        from .cli import ed25519_public
         path = os.path.join(data_dir, "receipt-key")
         if not os.path.exists(path):              # written whole to a private temporary file, then linked in: never half a key
             tmp = f"{path}.{os.getpid()}.{os.urandom(4).hex()}"
@@ -80,12 +79,14 @@ class Signer:
         if len(text) != 64:
             raise RuntimeError(f"{path} isn't a receipt key (64 hex characters). Move it aside to make a new one.")
         self.seed = bytes.fromhex(text)
-        self.public = ed25519_public(self.seed)
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        self._key = Ed25519PrivateKey.from_private_bytes(self.seed)    # a vetted, constant-time signer for the hub's secret
+        self.public = self._key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
         self.key_id = hashlib.sha256(self.public).hexdigest()[:16]
 
     def sign(self, body: dict) -> dict:
-        from .cli import ed25519_sign
-        sig = ed25519_sign(self.seed, canonical(body))
+        sig = self._key.sign(canonical(body))      # Ed25519 is deterministic: byte-identical to before, so old receipts hold
         return {**body, "signature": {"alg": "ed25519", "key": self.public.hex(), "key_id": self.key_id,
                                       "value": base64.b64encode(sig).decode()}}
 

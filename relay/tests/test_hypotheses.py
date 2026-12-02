@@ -219,3 +219,26 @@ def test_a_title_is_for_people_and_instructions_are_for_the_agent(board):
     app.state.tasks.finish("claude", n, "Nothing at 2B either way.", [], finding="inconclusive")
     x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
     assert x["status"] == "inconclusive" and x["reason"].startswith("claude: Nothing at 2B")     # every test over, none settled it
+
+
+def test_the_welch_test_matches_scipy_and_a_fixed_table():
+    """Our t-test is hand-written on purpose (the hub and the receipt verifier stay plain Python). It's pinned to a fixed
+    table here, offline, and checked against scipy wherever scipy is installed."""
+    import random
+    TABLE = [  # (a, b, one-sided p that mean(a) > mean(b)), from scipy.stats.ttest_ind(equal_var=False)
+        ([42.0, 42.3, 42.5], [40.0, 40.4, 40.8], 0.0021823808442541603),
+        ([40.6, 41.0, 40.1], [40.0, 41.5, 40.2], 0.5),
+    ]
+    for a, b, p in TABLE:
+        assert abs(HY.welch(a, b)["p_above"] - p) < 1e-9
+    try:
+        from scipy import stats
+    except ImportError:
+        return
+    rng = random.Random(1)
+    for _ in range(300):
+        n, m = rng.randint(3, 12), rng.randint(3, 12)
+        a = [rng.gauss(rng.uniform(-2, 2), rng.uniform(0.1, 3)) for _ in range(n)]
+        b = [rng.gauss(0, rng.uniform(0.1, 3)) for _ in range(m)]
+        ref = stats.ttest_ind(a, b, equal_var=False, alternative="greater").pvalue
+        assert abs(HY.welch(a, b)["p_above"] - ref) <= 1e-8 * max(1.0, ref)

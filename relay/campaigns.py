@@ -20,11 +20,13 @@ another's. Everything else is code:
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import weakref
 import time
 import uuid
 from typing import Optional
+log = logging.getLogger("relay")
 
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -100,8 +102,8 @@ class Campaigns:
             for nights in list(_LIVE):
                 try:
                     nights.tick()
-                except Exception:
-                    pass                          # a bad night never takes the loop down; the next tick tries again
+                except Exception:                 # a bad night never takes the loop down; the next tick tries again
+                    log.exception("overnight tick failed")
 
     # ------------------------------------------------------------ reading
     def row(self, c, cid: str):
@@ -276,7 +278,7 @@ class Campaigns:
                 pusher.notify(k["head"], "night", title, (bar or survivors)[0]["text"][:200], f"/app#labs/{k['lab']}/night/{k['id']}",
                               tag=f"n{k['id']}")
             except Exception:
-                pass
+                log.exception("morning push failed")
 
     # ------------------------------------------------------------ the loop
     def tick(self) -> None:

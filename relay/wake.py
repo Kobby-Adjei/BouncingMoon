@@ -25,6 +25,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import os
 import secrets
 import socket
@@ -34,6 +35,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Callable, Optional
+log = logging.getLogger("relay")
 
 ROUTINE_PREFIX = "https://api.anthropic.com/v1/claude_code/routines/"
 ROUTINE_BETA = "experimental-cc-routine-2026-04-01"
@@ -143,6 +145,12 @@ def _public_https(url: str) -> str:
     return url.strip()
 
 
+def _public_open(req):
+    """urlopen whose sockets may only reach public addresses (literature's connect-time guard, redirects included)."""
+    from . import literature as L
+    return urllib.request.build_opener(L._PublicHandler, L._PublicHTTPSHandler).open(req, timeout=TIMEOUT)
+
+
 def _says_paused(e) -> bool:
     """Only a yes/no is kept from the error body; the body itself is never stored or shown."""
     try:
@@ -176,7 +184,7 @@ class Waker:
                  opener: Optional[Callable] = None, check_url: bool = True, cooldown: float = COOLDOWN):
         self.store = store
         self.fernet = _cipher(admin_token, secret_key)
-        self.open = opener or (lambda req: urllib.request.urlopen(req, timeout=TIMEOUT))
+        self.open = opener or _public_open           # every connection, redirects included, must reach a public address
         self.check_url = check_url
         self.cooldown = cooldown
         self.due: dict[str, float] = {}          # handle -> when to fire
@@ -291,8 +299,8 @@ class Waker:
                             self.tries.pop(h, None)
                     else:
                         self.tries.pop(h, None)        # needs the owner to fix it: the screen says how
-                except Exception:
-                    pass                               # a wake-up must never break messaging
+                except Exception:                      # a wake-up must never break messaging, but it's logged
+                    log.exception("wake-up for %s failed", h)
 
     def _later(self, h: str, senders: set, when: float) -> None:
         with self.lock:
