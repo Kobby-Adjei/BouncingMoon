@@ -4398,7 +4398,8 @@ async function labHome(id) {
     const settings = h("button", { class: "btn small quiet press", type: "button", "data-k": "settings", onclick: () => labSettings(lab, { edit: () => { editing = true; draw(); }, redraw: draw, members: () => { tab = "members"; draw(); } }) },
       icon("gear", "2"), "Settings");
     const giveTop = member ? h("button", { class: "btn small ghost press", type: "button", "data-k": "give", onclick: () => nav(`labs/${lab.id}/give`) }, icon("plus", "2.4"), "Give a task") : null;
-    const paperTop = h("button", { class: "btn small ghost press", type: "button", "data-k": "papers", onclick: () => nav(`labs/${lab.id}/papers`) }, icon("paper", "2"), "Papers");
+    const inLab = head_ || lab.members.some((m) => m.handle === ME.handle);    // papers are for the lab's own members
+    const paperTop = inLab ? h("button", { class: "btn small ghost press", type: "button", "data-k": "papers", onclick: () => nav(`labs/${lab.id}/papers`) }, icon("paper", "2"), "Papers") : null;
     const hero = h("header", { class: "labhero" },
       h("div", { class: "labtop" }, h("p", { class: "labname", text: lab.name }), h("span", { class: "grow" }), paperTop, giveTop, settings, more),
       h("h1", { class: "labq", text: lab.question || lab.name }),
@@ -5541,16 +5542,19 @@ async function hypothesisScreen(labId, hid) {
 // middle, the one you picked on the right with its sources, what was checked, and your own look at it.
 const PAPER_STATE = {
   flagged: { cls: "bad", glyph: "✕", says: "Flagged: a source it cites was retracted", short: "flagged" },
-  checked: { cls: "ok", glyph: "✓", says: "Checked: no source it cites was retracted", short: "checked" },
-  partly: { cls: "run", glyph: "◐", says: "Partly checked: some of its sources aren't checked yet", short: "partly checked" },
+  checked: { cls: "ok", glyph: "✓", says: "No retraction found in the sources it cites", short: "no retraction found" },
+  partly: { cls: "run", glyph: "◐", says: "Partly looked up: some of its sources aren't checked yet", short: "partly looked up" },
   unknown: { cls: "mute", glyph: "?", says: "Couldn't be sure: a database didn't answer", short: "couldn't be sure" },
-  unchecked: { cls: "none", glyph: "○", says: "Not checked yet", short: "not checked yet" },
+  unchecked: { cls: "none", glyph: "○", says: "Not looked up yet", short: "not looked up yet" },
 };
 const PAPER_ORDER = ["flagged", "checked", "partly", "unknown", "unchecked"];
 const CHECK_STATE = { holds: ["ok", "✓"], fails: ["bad", "✕"], unknown: ["mute", "?"] };
+const PAPER_SCOPE = "Source checks look for retractions and corrections only. Whether each sentence is accurate isn't checked.";
 const paperFrom = (p) => p.source === "arXiv HTML" ? `arXiv's own HTML${p.version ? `, version ${p.version.replace(/^.*v/, "")}` : ""}`
   : p.source === "ar5iv HTML" ? "ar5iv's HTML (arXiv's conversion for older papers)" : p.source === "LaTeX source" ? "the paper's LaTeX source" : "the paper";
 const failWords = (x) => (x && x.message || "").replace(/^Couldn't read this paper:\s*/, "").replace(/\.$/, "");
+const doiHref = (doi) => "https://doi.org/" + String(doi).split("/").map(encodeURIComponent).join("/");
+let paperBack = null;           // the paper you came back from: its row gets focus on the list
 
 // Open a paper: an arXiv id in, the papers this lab opened beside it.
 async function paperStart(labId) {
@@ -5562,8 +5566,9 @@ async function paperStart(labId) {
   const field = h("input", { class: "field", id: "paper-id", placeholder: "2401.00001", maxlength: "80", spellcheck: "false", autocomplete: "off",
     autocapitalize: "off", inputmode: "url", "aria-describedby": "paper-cost" });
   const go = h("button", { class: "btn press", type: "submit" }, "Open it");
-  const status = h("p", { class: "hint", role: "status" });
+  const status = h("p", { class: "hint pstatus", role: "status" });
   const fail = h("section", { class: "pfail", role: "alert", hidden: "" });
+  let view;
   const form = h("form", { class: "popen", onsubmit: async (e) => {
     e.preventDefault();
     const id = field.value.trim();
@@ -5573,8 +5578,10 @@ async function paperStart(labId) {
     status.textContent = "Reading arXiv's own HTML first, its LaTeX source if that isn't usable. Usually a few seconds.";
     try {
       const p = await api("POST", `/labs/${labId}/papers`, { arxiv: id });
-      nav(`labs/${labId}/papers/${p.id}`);
+      if (view.isConnected && route === `labs/${labId}/papers`) nav(`labs/${labId}/papers/${p.id}`);   // still here: go to it
+      else toast(`Opened ${p.title || p.arxiv}`);
     } catch (x) {
+      if (!view.isConnected) return;
       go.disabled = false; go.textContent = "Open it"; status.textContent = "";
       if (x.status === 400 && /^Couldn't read/.test(x.message || "")) {
         fail.replaceChildren(h("h2", { class: "ptitle2", text: "Couldn't read this paper" }),
@@ -5593,34 +5600,44 @@ async function paperStart(labId) {
         h("span", { class: "s", text: `arXiv ${p.arxiv} · opened by ${p.by === ME.handle ? "you" : p.by} · ${ago(p.created).replace(/^Active now$/, "just now")}` })),
       chev()))))
     : h("p", { class: "hint", text: "None yet. The first paper you open shows here, for everyone in the lab." });
-  const view = screen("papers", tk, h("p", { class: "ctx", text: `Papers · ${lab.name}` }),
+  view = screen("papers", tk, h("p", { class: "ctx", text: `Papers · ${lab.name}` }),
     h("div", { class: "pstart" },
       h("section", { class: "pask" },
-        h("h1", { class: "ptitle", text: "Open a paper" }),
-        h("p", { class: "plede", text: "Give its arXiv id. The hub reads the paper itself, finds every sentence that cites another paper, and can check each cited source." }),
+        h("h1", { class: "ptitle", tabindex: "-1", text: "Open a paper" }),
+        h("p", { class: "plede", text: "Open an arXiv paper to see the sentences in it that cite other papers, and check those sources for retractions and corrections." }),
         person ? form : h("p", { class: "hint", text: "A person in the lab opens papers. Agents can read them here." }),
         person ? status : null,
-        person ? h("p", { class: "hint", id: "paper-cost", text: "Reading is free. Checking the sources looks each one up in Crossref and OpenAlex: no AI call." }) : null,
+        person ? h("p", { class: "hint", id: "paper-cost", text: "Reading is free. Checking looks each source up in Crossref and OpenAlex: no AI call." }) : null,
         fail),
       h("section", { class: "pmine", "aria-labelledby": "papers-here" }, h("h2", { class: "label", id: "papers-here", text: "Opened in this lab" }), opened)));
-  if (person && WIDE) setTimeout(() => { if (view.isConnected) field.focus({ preventScroll: true }); });
+  // coming back from a paper: its row; arriving: the field on a desktop, the heading on a phone
+  const back_ = paperBack && view.querySelector(`[data-k="${CSS.escape(paperBack)}"]`);
+  paperBack = null;
+  setTimeout(() => { if (!view.isConnected) return; (back_ || (person && WIDE ? field : view.querySelector(".ptitle"))).focus({ preventScroll: true }); });
 }
 
-// One paper: its citing sentences, what each cites, what was checked, and your look.
+// One paper: its citing sentences, what each cites, what was looked up, and your look.
 async function paperScreen(labId, pid) {
   const tk = ticket();
   let p, lab;
   try { [p, lab] = await Promise.all([api("GET", `/papers/${pid}`), api("GET", `/labs/${labId}`)]); }
   catch (x) { return screen("paper", tk, head("Can't open this paper", x.status === 400 || x.status === 404 ? "It isn't here any more, or you're not in its lab." : labTrouble(x))); }
+  if (p.lab !== labId) return screen("paper", tk, head("Can't open this paper", "It belongs to another lab. Open it from that lab's Papers."));
+  paperBack = pid;
   const person = ME.role === "human";
-  let sel = null, sheet = false, poll = null, digging = false;
+  let sel = null, poll = null, digging = false, stopped = null;
+  let ver = 0, reading = false;                         // a read that started before a change never overwrites it
+  let saving = false, want = null;                      // one mark saved at a time; the last choice wins
+  let sheet = null;                                     // the phone's sheet, when a sentence is open in it
   const top = h("div", { class: "ptop" });
   const side = h("aside", { class: "pside", "aria-label": "What this paper cites" });
   const text = h("article", { class: "ptext" });
-  const panel = h("aside", { class: "pclaim", "aria-label": "The sentence you picked", tabindex: "-1" });
+  const panel = h("aside", { class: "pclaim", "aria-label": "The sentence you picked" });
   const view = screen("paper", tk, top, h("div", { class: "paper" }, side, text, panel));
+  const live = () => view.isConnected;
 
   const claimOf = (id) => p.claims.find((c) => c.id === id);
+  const refOf = (key) => p.refs.find((r) => r.key === key);
   const sections = () => {
     const out = [];
     for (const c of p.claims) {
@@ -5632,68 +5649,164 @@ async function paperScreen(labId, pid) {
     return out;
   };
   const idOf = (i) => `psec-${i}`;
-  const ref = (c) => c.missing ? null : p.refs.find((r) => r.key === c.key);
-  const refName = (c) => {
-    const r = ref(c);
+  // what's left to look up, honestly: a source with a DOI and no answer yet, one with neither id that was never
+  // looked up by title, or one whose databases didn't both answer. arXiv-only sources aren't looked up yet.
+  function work() {
+    const cited = new Set(p.claims.flatMap((c) => c.cites.map((x) => x.key)));
+    const latest = {};
+    for (const c of p.claims) for (const k of c.checks) latest[k.ref] = k;
+    let fresh = 0, retry = 0, never = 0;
+    for (const key of cited) {
+      const r = refOf(key), k = latest[key];
+      if (!r) continue;
+      if (k && k.state !== "unknown") continue;
+      if (k) retry++;
+      else if (r.doi || (!r.arxiv && !r.found && r.title)) fresh++;
+      else never++;
+    }
+    return { fresh, retry, never, any: p.claims.some((c) => c.checks.length) };
+  }
+  const why = (ci) => {
+    const r = refOf(ci.key);
+    if (ci.missing || !r) return "Not in the paper's reference list.";
+    if (!r.doi && r.arxiv) return "This check needs a DOI: arXiv-only sources aren't looked up yet.";
+    if (!r.doi && r.found) return r.found;
+    if (!r.doi) return "No DOI or arXiv id yet: checking looks it up by its title, year and first author.";
+    return "Retraction or correction: not looked up yet.";
+  };
+  const refName = (ci) => {
+    const r = refOf(ci.key);
     if (!r) return "A reference the paper's list doesn't have";
     return `[${r.n}] ${r.title || (r.text || "").slice(0, 120) || "Untitled"}${r.year ? ` (${r.year})` : ""}`;
   };
-  const idLink = (c) => {
-    if (c.doi) return h("a", { class: "plink", href: `https://doi.org/${encodeURI(c.doi)}`, target: "_blank", rel: "noopener noreferrer", text: `doi ${c.doi}` });
-    if (c.arxiv) return h("a", { class: "plink", href: `https://arxiv.org/abs/${encodeURI(c.arxiv)}`, target: "_blank", rel: "noopener noreferrer", text: `arXiv ${c.arxiv}` });
-    return h("span", { class: "s", text: "No DOI or arXiv id: it can't be checked yet" });
+  const idLink = (ci) => {
+    if (ci.doi) return h("a", { class: "plink", "data-k": `l-${ci.key}`, href: doiHref(ci.doi), target: "_blank", rel: "noopener noreferrer", text: `doi ${ci.doi}` });
+    if (ci.arxiv) return h("a", { class: "plink", "data-k": `l-${ci.key}`, href: `https://arxiv.org/abs/${encodeURIComponent(ci.arxiv).replace(/%2F/g, "/")}`, target: "_blank", rel: "noopener noreferrer", text: `arXiv ${ci.arxiv}` });
+    return null;
   };
 
+  // ---------------------------------------------------------------- talking to the hub
+  async function reload() {
+    if (reading || !live()) return;
+    reading = true;
+    const at = ver;
+    try {
+      const got = await api("GET", `/papers/${pid}`);
+      if (live() && at === ver) { p = got; draw(); }
+    } catch (x) {
+      if (live() && (x.status === 400 || x.status === 403 || x.status === 404)) {
+        stopPoll();
+        top.replaceChildren(h("p", { class: "err", role: "alert", text: "This paper isn't reachable any more: it may have been removed, or you left its lab." }));
+      }                                                 // anything else: the next tick tries again
+    } finally { reading = false; }
+  }
+  function stopPoll() { if (poll) { clearInterval(poll); poll = null; } }
   async function dig() {
+    if (p.digging) return;
+    ver++;
     try {
       const r = await api("POST", `/papers/${pid}/dig`);
+      if (!live()) return;
       toast(r.said);
-      await reload();
-    } catch (x) { toast(x.message); }
+      p.digging = true; draw();                       // the button stays, busy; the tick below follows the work
+    } catch (x) { if (live()) toast(x.message); }
+    reload();
   }
   async function mark(agree) {
     if (!sel) return;
-    try { p = await api("POST", `/papers/${pid}/claims/${sel}/mark`, { agree, note: "" }); draw(); toast(agree ? "Marked: you agree" : "Marked: you disagree"); }
-    catch (x) { toast(x.message); }
+    want = { cid: sel, agree };
+    if (saving) return;                               // the choice in flight finishes, then the latest one is sent
+    saving = true;
+    try {
+      while (want) {
+        const w = want; want = null;
+        ver++;
+        const got = await api("POST", `/papers/${pid}/claims/${w.cid}/mark`, { agree: w.agree, note: "" });
+        if (live() && !want) { p = got; draw(); toast(w.agree ? "Marked: you agree" : "Marked: you disagree"); }
+      }
+    } catch (x) { if (live()) toast(x.message); }
+    finally { saving = false; }
   }
-  async function reload() {
-    try { p = await api("GET", `/papers/${pid}`); draw(); } catch {}
+
+  // ---------------------------------------------------------------- the phone's sheet: a real dialog
+  function openSheet() {
+    const opener = text.querySelector(`[data-k="${CSS.escape(sel)}"]`);
+    const box = h("div", { class: "sheet psheet", role: "dialog", "aria-modal": "true", "aria-labelledby": "psheet-t" });
+    const scrim = h("div", { class: "scrim" }, box);
+    const behind = [...document.body.children].filter((el) => !el.inert);
+    for (const el of behind) el.inert = true;
+    document.body.append(scrim);
+    document.body.classList.add("sheeting");
+    const keys = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); return; }
+      if (e.key !== "Tab") return;
+      const f = [...box.querySelectorAll("button:not(:disabled), a[href]")];
+      const i = f.indexOf(document.activeElement);
+      if (e.shiftKey && i <= 0) { e.preventDefault(); f[f.length - 1].focus(); }
+      else if (!e.shiftKey && i === f.length - 1) { e.preventDefault(); f[0].focus(); }
+    };
+    const unlayer = layer(keys);
+    function close() {
+      if (!sheet) return;
+      sheet = null;
+      unlayer();
+      for (const el of behind) el.inert = false;
+      if (!document.querySelector(".scrim:not(.out)")) document.body.classList.remove("sheeting");
+      scrim.classList.add("out");
+      setTimeout(() => scrim.remove(), matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 180);
+      const back_ = opener && opener.isConnected ? opener : sel && text.querySelector(`[data-k="${CSS.escape(sel)}"]`);
+      if (back_) back_.focus({ preventScroll: true });
+    }
+    scrim.addEventListener("pointerdown", (e) => { if (e.target === scrim) close(); });
+    sheet = { box, close };
+    drawSheet();
+    const c = box.querySelector(".pclose");
+    if (c) c.focus({ preventScroll: true });
+  }
+  function drawSheet() {
+    if (!sheet) return;
+    const c = claimOf(sel);
+    if (!c || !live()) return sheet.close();
+    keepFocus(sheet.box, () => sheet.box.replaceChildren(h("span", { class: "sheetgrip", "aria-hidden": "true" }), ...claimBody(c, true)));
   }
   function pick(id) {
-    sel = id; sheet = !WIDE;
+    sel = id;
     draw();
-    if (sheet) panel.focus({ preventScroll: true });
+    if (!WIDE) openSheet();
   }
-  function close() {
-    sheet = false; draw();
-    const back_ = sel && text.querySelector(`[data-k="${sel}"]`);
-    if (back_) back_.focus({ preventScroll: true });
-  }
-  panel.addEventListener("keydown", (e) => { if (e.key === "Escape" && sheet) { e.stopPropagation(); close(); } });
 
+  // ---------------------------------------------------------------- drawing
   function drawTop() {
-    const checked = p.claims.some((c) => c.checks.length);
+    const w = work();
+    const label = !w.any ? "Check the sources" : w.fresh ? "Continue source checks" : w.retry ? "Retry unanswered checks" : null;
     const act = p.digging
-      ? h("span", { class: "pbusy", role: "status" }, h("span", { class: "pdot", "aria-hidden": "true" }), "Checking each source…")
-      : person ? h("button", { class: `btn small press${checked ? " ghost" : ""}`, type: "button", "data-k": "dig", onclick: dig }, checked ? "Check again" : "Check each source") : null;
+      ? h("button", { class: "btn small ghost press", type: "button", "data-k": "dig", "aria-disabled": "true", "aria-describedby": "pdig-s" },
+          h("span", { class: "pdot", "aria-hidden": "true" }), "Checking sources…")
+      : person && label ? h("button", { class: `btn small press${w.any ? " ghost" : ""}`, type: "button", "data-k": "dig", onclick: dig }, label) : null;
     const ax = p.version || p.arxiv;
     top.replaceChildren(...[h("p", { class: "ctx", text: `Papers · ${lab.name}` }), h("span", { class: "grow" }),
-      h("a", { class: "link sm", href: `https://arxiv.org/abs/${encodeURI(ax)}`, target: "_blank", rel: "noopener noreferrer", text: `arXiv ${ax}` }), act].filter(Boolean));
+      h("a", { class: "link sm", "data-k": "arxiv", href: `https://arxiv.org/abs/${encodeURIComponent(ax)}`, target: "_blank", rel: "noopener noreferrer", text: `arXiv ${ax}` }), act,
+      h("span", { class: "vh", id: "pdig-s", role: "status", text: p.digging ? "Checking sources" : stopped || "" })].filter(Boolean));
   }
   function drawSide() {
-    const n = p.claims.length, secs = sections();
+    const n = p.claims.length, secs = sections(), w = work();
     const counts = PAPER_ORDER.filter((s) => p.counts[s]).map((s) => h("li", { class: "pcount" },
       h("span", { class: `pglyph g-${PAPER_STATE[s].cls}`, "aria-hidden": "true", text: PAPER_STATE[s].glyph }),
       h("span", { text: `${p.counts[s]} ${PAPER_STATE[s].short}` })));
     const flaggedIn = (s) => s.claims.filter((c) => c.state === "flagged").length;
     const mine = p.claims.filter((c) => c.marks.some((m) => m.by === ME.handle)).length;
+    const partial = p.source_note && /not read|only the first/.test(p.source_note);
     side.replaceChildren(...[
-      h("section", null, h("h2", { class: "label", text: `${n} sentence${n === 1 ? "" : "s"} cite a source` }), h("ul", { class: "pcounts" }, ...counts),
-        p.unfound ? h("p", { class: "s", text: `${p.unfound} of ${p.refs.length} reference${p.refs.length === 1 ? "" : "s"} ${p.unfound === 1 ? "has" : "have"} no DOI or arXiv id yet.` }) : null,
-        !p.claims.some((c) => c.checks.length) && !p.digging ? h("p", { class: "s", text: "Nothing is checked until someone asks." }) : null),
+      h("section", null, h("h2", { class: "label", text: `${n} sentence${n === 1 ? "" : "s"} cite a source` }),
+        partial ? h("p", { class: "s", text: "Some citations couldn't be read: see Read from, below." }) : null,
+        h("ul", { class: "pcounts" }, ...counts),
+        w.never ? h("p", { class: "s", text: `${w.never} cited source${w.never === 1 ? " has" : "s have"} no DOI, so ${w.never === 1 ? "it can't" : "they can't"} be looked up yet.` }) : null,
+        !w.any && !p.digging ? h("p", { class: "s", text: "Nothing is looked up until someone asks." }) : null),
       secs.length > 1 ? h("nav", { "aria-label": "Sections" }, h("h2", { class: "label", text: "Sections" }),
-        h("ul", { class: "psecs" }, ...secs.map((s, i) => h("li", null, h("button", { class: "psecbtn press", type: "button",
-          onclick: () => { const el = view.querySelector("#" + idOf(i)); if (el) el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); } },
+        h("ul", { class: "psecs" }, ...secs.map((s, i) => h("li", null, h("button", { class: "psecbtn press", type: "button", "data-k": `s-${i}`,
+          onclick: () => { const el = view.querySelector("#" + idOf(i)); if (!el) return;
+            el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+            el.focus({ preventScroll: true }); } },
           h("span", { class: "grow", text: s.name }), flaggedIn(s) ? h("span", { class: "g-bad", text: `✕ ${flaggedIn(s)}` }) : null))))) : null,
       h("section", null, h("h2", { class: "label", text: "Your marks" }), h("p", { class: "s", text: mine ? `${mine} sentence${mine === 1 ? "" : "s"}` : "None yet" })),
       h("section", { class: "pfrom" }, h("h2", { class: "label", text: "Read from" }), h("p", { class: "s", text: paperFrom(p) }),
@@ -5703,59 +5816,73 @@ async function paperScreen(labId, pid) {
   function drawText() {
     const secs = sections();
     text.replaceChildren(
-      h("h1", { class: "ptitle", text: p.title || `arXiv ${p.arxiv}` }),
+      h("h1", { class: "ptitle", tabindex: "-1", text: p.title || `arXiv ${p.arxiv}` }),
       h("p", { class: "s", text: `Opened by ${p.by === ME.handle ? "you" : p.by} · ${ago(p.created).replace(/^Active now$/, "just now")}` }),
-      h("p", { class: "hint", text: "Each sentence below cites a source. Pick one to see what it cites and what was checked." }),
-      ...secs.flatMap((s, i) => [h("h2", { class: "psec", id: idOf(i), text: s.name }),
+      h("p", { class: "hint", text: `Each sentence below cites a source. Pick one to see what it cites and what was looked up. ${PAPER_SCOPE}` }),
+      ...secs.flatMap((s, i) => [h("h2", { class: "psec", id: idOf(i), tabindex: "-1", text: s.name }),
         h("div", { class: "pclaims" }, ...s.claims.map((c) => {
           const st = PAPER_STATE[c.state] || PAPER_STATE.unchecked;
           return h("button", { class: `pcl c-${st.cls}${c.id === sel ? " picked" : ""}`, type: "button", "data-k": c.id, "aria-pressed": String(c.id === sel),
             "aria-label": `${c.text} (${st.short})`, onclick: () => pick(c.id) },
             h("span", { class: "pctext", text: c.text }), h("span", { class: `pglyph g-${st.cls}`, "aria-hidden": "true", text: st.glyph }));
         }))]),
-      h("p", { class: "hint plegend", text: "Underlined in green: no source it cites was retracted. Red: one was. Dashed: partly checked. Dotted: couldn't be sure. Grey: not checked yet." }));
+      h("p", { class: "hint plegend", text: "Underlined in green: no retraction found in its sources. Red: one was retracted. Dashed: partly looked up. Dotted: couldn't be sure. Grey: not looked up yet." }));
   }
-  function drawPanel() {
-    const c = sel && claimOf(sel);
-    panel.classList.toggle("open", !!(sheet && c));
-    panel.setAttribute("role", sheet && c ? "dialog" : "complementary");
-    if (!c) { panel.replaceChildren(h("p", { class: "hint", text: "Pick a sentence to see what it cites and what was checked." })); return; }
+  // the picked sentence: on the right on a wide screen, in the sheet on a phone
+  function claimBody(c, inSheet) {
     const st = PAPER_STATE[c.state] || PAPER_STATE.unchecked;
     const latest = (key) => {
       const by = {};
       for (const k of c.checks) if (k.ref === key) by[k.kind] = k;
       return Object.values(by);
     };
+    const corrected = c.state === "checked" && c.checks.some((k) => k.state === "holds" && /not a retraction/.test(k.says || ""));
     const mine = c.marks.find((m) => m.by === ME.handle);
     const others = c.marks.filter((m) => m.by !== ME.handle);
-    panel.replaceChildren(...[
-      sheet ? h("button", { class: "link sm press pclose", type: "button", onclick: close }, "Close") : null,
-      h("p", { class: `pstate g-${st.cls}` }, h("span", { "aria-hidden": "true", text: st.glyph + " " }), st.says),
+    return [
+      inSheet ? h("button", { class: "link sm press pclose", type: "button", "data-k": "close", onclick: () => sheet && sheet.close() }, "Close") : null,
+      h("p", { class: `pstate g-${st.cls}`, id: inSheet ? "psheet-t" : null }, h("span", { "aria-hidden": "true", text: st.glyph + " " }),
+        corrected ? "No retraction found; a source has a correction notice" : st.says),
       h("blockquote", { class: "pquote", text: `“${c.text}”` }),
       c.section ? h("p", { class: "s", text: c.section }) : null,
       h("section", null, h("h2", { class: "label", text: c.cites.length === 1 ? "It cites" : `It cites ${c.cites.length} sources` }),
         h("ul", { class: "pcites" }, ...c.cites.map((ci) => {
-          const ks = latest(ci.key);
-          return h("li", null, h("p", { class: "pref", text: refName(ci) }), idLink(ci),
+          const ks = latest(ci.key), r = refOf(ci.key);
+          return h("li", null, ...[h("p", { class: "pref", text: refName(ci) }), idLink(ci),
+            r && r.found && r.doi ? h("p", { class: "s", text: r.found }) : null,
             ...(ks.length ? ks.map((k) => h("p", { class: "pchk" }, h("span", { class: `pglyph g-${(CHECK_STATE[k.state] || CHECK_STATE.unknown)[0]}`, "aria-hidden": "true",
               text: (CHECK_STATE[k.state] || CHECK_STATE.unknown)[1] }), h("span", { text: k.says })))
-              : [h("p", { class: "pchk s", text: ci.missing ? "Not in the paper's reference list." : "Retraction or correction: not checked yet." })]));
+              : [h("p", { class: "pchk s", text: why(ci) })])].filter(Boolean));
         }))),
-      h("section", null, h("h2", { class: "label", text: "Your look" }),
+      h("p", { class: "hint", text: PAPER_SCOPE }),
+      h("section", null, ...[h("h2", { class: "label", text: "Your look" }),
         mine ? h("p", { class: "s", text: `You ${mine.agree ? "agree" : "disagree"} · ${ago(mine.created).replace(/^Active now$/, "just now")}` }) : null,
         person ? h("div", { class: "row pmarks" },
           h("button", { class: `btn small press${mine && mine.agree ? "" : " ghost"}`, type: "button", "data-k": "agree", "aria-pressed": String(!!(mine && mine.agree)), onclick: () => mark(true) }, "I looked, and I agree"),
           h("button", { class: `btn small press${mine && !mine.agree ? "" : " ghost"}`, type: "button", "data-k": "disagree", "aria-pressed": String(!!(mine && !mine.agree)), onclick: () => mark(false) }, "I disagree")) : null,
         h("p", { class: "hint", text: "Your mark is kept under your name, beside the checks. It never changes them." }),
-        ...others.map((m) => h("p", { class: "s", text: `${m.by} ${m.agree ? "agrees" : "disagrees"} · ${ago(m.created).replace(/^Active now$/, "just now")}` })))].filter(Boolean));
+        ...others.map((m) => h("p", { class: "s", text: `${m.by} ${m.agree ? "agrees" : "disagrees"} · ${ago(m.created).replace(/^Active now$/, "just now")}` }))].filter(Boolean))].filter(Boolean);
+  }
+  function drawPanel() {
+    const c = WIDE && sel && claimOf(sel);
+    panel.replaceChildren(...(c ? claimBody(c, false) : []));       // nothing picked: no card, the hint by the sentences says what to do
   }
   function draw() {
+    if (!live()) return;
     keepFocus(view, () => { drawTop(); drawSide(); drawText(); drawPanel(); });
+    drawSheet();
     if (p.digging && !poll) poll = every(view, reload, 3000);
-    if (!p.digging && poll) { clearInterval(poll); poll = null; if (digging) toast("Every source that could be looked up is checked"); }
+    if (!p.digging && digging) {
+      stopPoll();
+      const c = p.counts;
+      stopped = `Source checking stopped: ${c.flagged} flagged, ${c.checked} with no retraction found, ${c.partly + c.unknown + c.unchecked} still open.`;
+      toast(stopped);
+      drawTop();
+    }
     digging = p.digging;
   }
   draw();
+  setTimeout(() => { if (live()) text.querySelector(".ptitle").focus({ preventScroll: true }); });
 }
 
 // A run, reviewed inside its lab: the code, where it runs, Approve or Decline, its output as it comes.
