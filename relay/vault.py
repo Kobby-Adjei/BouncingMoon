@@ -114,8 +114,9 @@ def _public(host: str, resolve: Callable) -> bool:
         infos = resolve(host)
     except OSError:
         return False
+    from . import literature as L
     addrs = {i[4][0] for i in infos}
-    return bool(addrs) and all(ipaddress.ip_address(a.split("%")[0]).is_global for a in addrs)
+    return bool(addrs) and all(L.public_ip(a) for a in addrs)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):

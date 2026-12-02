@@ -91,6 +91,9 @@ def wake_problem(kind: str, state: str, last_status: Optional[str]) -> Optional[
     if state != "failed":
         return None
     code, st = _code(last_status), last_status or ""
+    if code and 300 <= code < 400:                 # wake-ups never follow a redirect: the saved address has to be the real one
+        return {"code": "moved", "fix": "form", "text": "That address answered with a redirect, and wake-ups don't follow "
+                "redirects. Save the address it moved to, then press Test."}
     if routine:
         if code in (401, 403):
             return {"code": "token", "fix": "form", "text": "That token doesn't match this task. In Claude, "
@@ -139,8 +142,9 @@ def _public_https(url: str) -> str:
         infos = socket.getaddrinfo(host, u.port or 443, proto=socket.IPPROTO_TCP)
     except OSError:
         raise WakeError(f"can't resolve {host}")
+    from . import literature as L
     for info in infos:
-        if not ipaddress.ip_address(info[4][0]).is_global:
+        if not L.public_ip(info[4][0]):
             raise WakeError("the wake-up URL must be a public address")
     return url.strip()
 

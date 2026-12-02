@@ -84,20 +84,22 @@ def _connect_public(conn) -> None:
     except OSError as e:
         raise FetchError(f"Couldn't find {conn.host}: {e}") from None
     import time
-    budget = conn.timeout if isinstance(conn.timeout, (int, float)) else None
+    t = conn.timeout
+    budget = t if isinstance(t, (int, float)) and t > 0 else None
     until = time.monotonic() + budget if budget else None
+    ok = [i for i in infos if public_ip(i[4][0])]
     tried, last = False, None
-    for fam, kind, proto, _, addr in infos:               # each public answer in turn, as create_connection would
-        if not public_ip(addr[0]):
-            continue
+    for k, (fam, kind, proto, _, addr) in enumerate(ok):  # each public answer in turn, as create_connection would
         left = None if until is None else until - time.monotonic()
         if left is not None and left <= 0:
             break
         tried = True
         try:
             sock = socket.socket(fam, kind, proto)
-            if left is not None:
-                sock.settimeout(left)
+            if left is not None:                          # a share of what's left, so one dead address can't spend it all
+                sock.settimeout(left / (len(ok) - k))
+            elif t is None or isinstance(t, (int, float)):
+                sock.settimeout(t)                        # None blocks, 0 doesn't wait, as asked
             try:
                 sock.connect(addr)
             except OSError:
