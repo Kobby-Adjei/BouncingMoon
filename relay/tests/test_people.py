@@ -378,18 +378,14 @@ def test_download_my_data_is_everything_of_mine_and_nothing_of_anyone_elses(tmp_
     claude = c.post("/agents", headers=H(owner), json={"handle": "claude"}).json()["token"]
     inv = c.post("/invites", headers=H(owner), json={"handle": "ama", "role": "human"}).json()
     ama = c.post("/invites/claim", json={"code": inv["code"]}).json()["token"]
-    mine = c.post("/messages", headers=H(owner), json={"channel": "direct", "text": "@claude my plan", "mentions": ["claude"]}).json()
-    c.post("/messages", headers=H(ama), json={"channel": "direct", "text": "ama's private note", "mentions": []})
+    mine = c.post("/labs", headers=H(owner), json={"name": "My plan", "members": [{"handle": "claude", "role": "lead"}]}).json()
+    c.post(f"/labs/{mine['id']}/tasks", headers=H(owner), json={"to": "claude", "what": "Read my plan"})
+    c.post("/labs", headers=H(ama), json={"name": "ama's private lab"})
     z = _zip.ZipFile(_io.BytesIO(c.get("/me/export", headers=H(owner)).content))
     names = z.namelist()
-    assert {"README.txt", "me.json", "agents.json", "shortcuts.json", "devices.json"} <= set(names)
+    assert {"README.txt", "me.json", "agents.json", "labs.json", "devices.json"} <= set(names)
     assert _json.loads(z.read("me.json"))["name"] == "kobby" and [a["name"] for a in _json.loads(z.read("agents.json"))] == ["claude"]
-    convo = _json.loads(z.read(f"conversations/{mine['thread']}.json"))
-    assert convo[0]["text"] == "@claude my plan"
-    # readable without a developer: an index page, and each conversation as plain text with dates
-    assert "my plan" in z.read("index.html").decode() and "ama's private note" not in z.read("index.html").decode()
-    [txt] = [n for n in names if n.endswith(".txt") and n.startswith("conversations/")]
-    assert "my plan" in txt and "(claude, kobby)" in txt and " UTC · kobby:" in z.read(txt).decode()
-    assert convo[0]["when"].endswith("Z") and z.read("README.txt").decode().startswith("Your data from BouncingMoon.\n\nOpen index.html")
-    assert not any("ama's private note" in z.read(n).decode() for n in names if n.startswith("conversations/"))
+    labs = _json.loads(z.read("labs.json"))
+    assert [x["name"] for x in labs] == ["My plan"] and labs[0]["tasks"][0]["what"] == "Read my plan"   # nothing of ama's
+    assert z.read("README.txt").decode().startswith("Your data from BouncingMoon.")
     assert c.get("/me/export", headers=H(claude)).status_code == 403

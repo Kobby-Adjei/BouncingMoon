@@ -941,7 +941,7 @@ class Hosted:
         if name == "search_lab":
             from .memory import said
             labd = hub.labs.get(me, lab["id"])
-            found = hub.labs.hide_blind(hub.memory.search(labd, str(args["query"])[:300], include_mine=True), labd, me)
+            found = hub.labs.hide_blind(hub.memory.search(labd, str(args["query"])[:300]), labd, me)
             return said(found, labd, open_doc="read_file")
         if name == "lab_files":
             x = hub.labs.files(me, lab["id"])

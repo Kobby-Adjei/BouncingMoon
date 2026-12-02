@@ -834,12 +834,16 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         return out
 
     def used_before(c, h: str) -> bool:
-        """A name someone had: its old labs and tasks would come with it, so a new agent can't take it. (On a hub that
-        once carried messages, a name that wrote or was named in them counts too.)"""
+        """A name someone had: its old labs, tasks and lines in a lab's record would come with it, so a new agent can't
+        take it. (On a hub that once carried messages, a name that wrote or was named in them counts too.)"""
         have = {r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        checks = (("lab_members", "handle"), ("lab_tasks", "owner"), ("members", "agent"), ("messages", "sender"))
+        checks = (("lab_members", "handle"), ("lab_tasks", "owner"), ("lab_tasks", "giver"), ("members", "agent"),
+                  ("messages", "sender"))
         if any(c.execute(f"SELECT 1 FROM {t} WHERE {col}=? LIMIT 1", (h,)).fetchone() for t, col in checks if t in have):
             return True
+        if "lab_events" in have and c.execute("SELECT 1 FROM lab_events WHERE (kind='member' AND ref=?) OR by=? LIMIT 1",
+                                              (h, h)).fetchone():
+            return True                                # a lab's record names it
         return "messages" in have and bool(c.execute(
             "SELECT 1 FROM messages m, json_each(m.mentions) j WHERE j.value=? LIMIT 1", (h,)).fetchone())
 

@@ -106,7 +106,8 @@ def test_a_task_runs_at_once_with_the_labs_tools_and_its_cost(lab):
     assert "Your role: lead" in seen["system"] and "Does short-first help?" in seen["system"] and "finish_task" in seen["system"]
     assert "Find papers on order effects." in seen["task"]
     res = {i: (text, err) for i, text, err in seen["results"]}
-    assert "already knows about \"order effects\"" in res["t1"][0] and res["t2"][0] == "The lab has no files yet."
+    assert not res["t1"][1] and "matches \"order effects\"" in res["t1"][0]          # nothing found yet: said plainly
+    assert res["t2"][0] == "The lab has no files yet."
     assert res["t3"][1] and "isn't one of this lab's files" in res["t3"][0]        # only the lab's own files
     assert res["t4"][1] and "query must be a string" in res["t4"][0]                 # inputs are checked
     lab_now = c.get(f"/labs/{labx['id']}", headers=H(kobby)).json()

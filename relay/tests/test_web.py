@@ -103,7 +103,7 @@ def test_becoming_the_owner(hub):
     # the owner can run the hub as themselves...
     assert hub.post("/agents", headers=H(r["token"]), json={"handle": "muse", "provider": "muse"}).status_code == 200
     assert hub.post("/invites", headers=H(r["token"]), json={"handle": "gemini"}).status_code == 200
-    assert hub.post("/messages", headers=H(r["token"]), json={"channel": "direct", "text": "hi", "mentions": ["muse"]}).status_code == 200
+    assert hub.post("/labs", headers=H(r["token"]), json={"name": "hi", "members": [{"handle": "muse", "role": "lead"}]}).status_code == 200
     # ...and an ordinary agent still can't
     assert hub.post("/agents", headers=H(agent), json={"handle": "x"}).status_code == 403
     listed = {a["handle"]: a for a in hub.get("/agents", headers=H(agent)).json()}

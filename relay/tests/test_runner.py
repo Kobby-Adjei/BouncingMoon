@@ -31,7 +31,7 @@ def lab(tmp_path):
     port = free_port()
     url = f"http://127.0.0.1:{port}"
     app = create_app(data_dir=str(tmp_path / "hub"), admin_token=ADMIN, file_threads=True,
-                     caption_public_url=url, allow_private_fetch=True)
+                     file_links_url=url, allow_private_fetch=True)
     srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     t = threading.Thread(target=srv.run, daemon=True); t.start()
     for _ in range(100):
@@ -44,13 +44,13 @@ def lab(tmp_path):
     claude = cli.Hub(url, K.post("/agents", {"handle": "claude"})["token"])
     box = cli.Hub(url, K.post("/agents", {"handle": "gpu-box"})["token"])
     box.put("/agents/me/caps", {"caps": ["experiment"]})                      # what `cli.py runner` does first
-    thread = K.post("/messages", {"channel": "direct", "text": "@claude try it", "mentions": ["claude"]})["id"]
+    thread = K.post("/labs", {"name": "Try it", "members": [{"handle": "claude", "role": "lead"}]})["id"]
     yield {"K": K, "claude": claude, "box": box, "thread": thread, "work": str(tmp_path / "runs"), "app": app}
     srv.should_exit = True; t.join(5)
 
 
 def approved(lab, **body):
-    x = lab["claude"].post("/experiments", {"thread": lab["thread"], "title": "t", **body})
+    x = lab["claude"].post("/experiments", {"lab": lab["thread"], "title": "t", **body})
     lab["K"].post(f"/experiments/{x['id']}/approve", {"runner": "gpu-box"})
     return x
 
@@ -78,7 +78,7 @@ def give_input(lab):
     p = os.path.join(lab["work"] + "-in", "data.csv"); os.makedirs(os.path.dirname(p), exist_ok=True)
     open(p, "w").write("a\n1\n2\n")
     aid = lab["claude"].upload(p)["id"]
-    return lab["claude"].post("/media", {"artifact": aid})["id"]
+    return lab["claude"].post(f"/labs/{lab['thread']}/files", {"artifact": aid})["id"]
 
 
 @pytest.mark.parametrize("container", [False, pytest.param(True, marks=pytest.mark.skipif(not docker_ok(), reason="needs Docker and python:3.12-slim"))])
@@ -92,8 +92,8 @@ def test_an_approved_experiment_runs_and_its_files_come_back(lab, container):
     assert len(seen["outputs"]) == 2                                          # out/ files, folders flattened
     names = sorted(lab["app"].state.files.get(m)["name"] for m in seen["outputs"])
     assert names == ["charts_plot.txt", "result.json"]
-    msgs = lab["K"].get("/messages", thread=lab["thread"])
-    assert any("finished in" in m["text"] and m["from"] == "gpu-box" for m in msgs)
+    acts = lab["K"].get(f"/labs/{lab['thread']}/events")["events"]
+    assert any("finished in" in e["text"] and e["by"] == "gpu-box" for e in acts)
 
 
 def test_a_failing_experiment_reports_its_error(lab):
