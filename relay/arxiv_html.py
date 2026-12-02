@@ -195,7 +195,7 @@ class _Reader(HTMLParser):
         elif tag == "math":
             role = "math"
             if a.get("display") != "block":
-                self._emit(" " + (a.get("alttext") or "").translate(_PUA) + " ")
+                self._emit((a.get("alttext") or "").translate(_PUA))   # the page's own spaces sit around it
         elif tag == "title" and not self.roles["para"]:
             role, p = "title", {"words": []}
         elif tag in ("section", "article"):
