@@ -163,7 +163,7 @@ def test_layers_take_the_keyboard_one_at_a_time():
     html = open(os.path.join(WEB, "app.html")).read()
     assert 'document.addEventListener("keydown", (e) => { const top = LAYERS[LAYERS.length - 1]; if (top) top(e); }, true);' in js
     assert 'document.addEventListener("keydown", keys, true)' not in js                 # no layer listens for itself
-    assert js.count("= layer(keys);") == 3                                               # the menu, the choices, the sheet
+    assert js.count("= layer(keys);") == 4                                               # the menu, the choices, the sheet, a paper's sentence sheet
     assert js.count("floatHost().append(") == 2
     assert "max-height: calc(100svh - 12px); overflow-y: auto;" in html and "max-height: calc(100svh - 48px)" in html
     assert "@media (max-width: 600px) { .labtop .labname { flex-basis: 100%; }" in html   # a phone gives the lab name its own row
