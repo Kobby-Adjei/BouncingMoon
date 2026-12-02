@@ -309,7 +309,8 @@ TOOLS = [
             "why": {"type": "string"}, "bar": {"type": "boolean"},
             "metric": {"type": "string", "description": "The METRIC name that decides it"}, "arm": {"type": "string", "description": "The arm that should win"},
             "baseline": {"type": "string", "description": "The arm it should beat"}, "higher": {"type": "boolean", "description": "Required with a test: true if higher is better, false if lower"},
-                "seeds": {"type": "integer", "minimum": 3, "maximum": 200, "description": "Seeds per arm the verdict is taken on, fixed now (default 3; 5 or more is better). Seeds past this number don't move the verdict."}},
+                "seeds": {"type": "integer", "minimum": 3, "maximum": 200, "description": "Seeds per arm the verdict is taken on, fixed now (default 3; 5 or more is better). Seeds past this number don't move the verdict."},
+                "predicted": {"type": "number", "description": "Optional: the gain you expect, in the metric's units (arm minus baseline, positive when the arm is better). Logged beside the measured gain and how far off it was; it never changes the verdict."}},
             "required": ["lab", "text"], "additionalProperties": False},
     },
     {
@@ -332,7 +333,8 @@ TOOLS = [
             "id": {"type": "string", "description": "The hypothesis id, hy_…"},
             "metric": {"type": "string"}, "arm": {"type": "string"}, "baseline": {"type": "string"},
             "higher": {"type": "boolean", "description": "true if a higher metric is better, false if lower"},
-            "seeds": {"type": "integer", "minimum": 3, "maximum": 200, "description": "Seeds per arm the verdict is taken on (default 3; 5 or more is better)"}},
+            "seeds": {"type": "integer", "minimum": 3, "maximum": 200, "description": "Seeds per arm the verdict is taken on (default 3; 5 or more is better)"},
+            "predicted": {"type": "number", "description": "Optional: the gain you expect, in the metric's units (arm minus baseline, positive when the arm is better). Logged beside the measured gain and how far off it was; it never changes the verdict."}},
             "required": ["id", "metric", "arm", "baseline", "higher"], "additionalProperties": False},
     },
     {
@@ -1268,7 +1270,7 @@ def mount(app, hub) -> None:
         try:
             with store.tx() as c:
                 x = hub.hypotheses.propose(c, me, str(args.get("lab", "")), str(args.get("text") or ""), args.get("why"), bool(args.get("bar")),
-                                           {k: args.get(k) for k in ("metric", "arm", "baseline", "higher", "seeds")})
+                                           {k: args.get(k) for k in ("metric", "arm", "baseline", "higher", "seeds", "predicted")})
         except Exception as e:
             if type(e).__name__ in ("HypothesisError", "LabError"):
                 raise ToolError(str(e))
@@ -1283,6 +1285,11 @@ def mount(app, hub) -> None:
             lines.append(f"Decided by {x['decided_by']}, the lab's head, overriding the gates.")
         lines.append(f"Test: {t['arm']} beats {t['baseline']} on {t['metric']}, {'higher' if t['higher'] else 'lower'} is better, "
                      f"over {t.get('seeds') or 3} seeds per arm." if t else "No declared test: runs don't decide it.")
+        pr = x.get("prediction")
+        if pr:
+            g_ = lambda v: f"{v:+.4g}"
+            lines.append(f"Expected gain {g_(pr['predicted'])}; measured {g_(pr['observed'])}, off by {g_(pr['miss'])} (logged, never part of the verdict)."
+                         if pr["complete"] else f"Expected gain {g_(pr['predicted'])} (logged; measured once every planned seed is in).")
         for name, g in (x.get("gates") or {}).items():
             lines.append(f"{name}: {g.get('state')} — {g.get('says')}")
             d = g.get("test") if name == "code" else None
@@ -1310,7 +1317,7 @@ def mount(app, hub) -> None:
 
     def tool_declare_test(me, args, session=None):
         try:
-            x = hub.hypotheses.declare(me, str(args.get("id") or ""), {k: args.get(k) for k in ("metric", "arm", "baseline", "higher", "seeds")})
+            x = hub.hypotheses.declare(me, str(args.get("id") or ""), {k: args.get(k) for k in ("metric", "arm", "baseline", "higher", "seeds", "predicted")})
         except (TypeError, ValueError):
             raise ToolError("A test: metric, arm and baseline (words), higher (true or false), seeds (a whole number, 3 to 200).")
         except Exception as e:

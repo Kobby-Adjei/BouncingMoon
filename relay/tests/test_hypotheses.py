@@ -242,3 +242,26 @@ def test_the_welch_test_matches_scipy_and_a_fixed_table():
         b = [rng.gauss(0, rng.uniform(0.1, 3)) for _ in range(m)]
         ref = stats.ttest_ind(a, b, equal_var=False, alternative="greater").pvalue
         assert abs(HY.welch(a, b)["p_above"] - ref) <= 1e-8 * max(1.0, ref)
+
+
+def test_a_predicted_gain_is_logged_beside_the_measured_one_and_never_moves_the_verdict():
+    from relay.hypotheses import clean_test, Hypotheses
+    t = clean_test({"metric": "acc", "arm": "new", "baseline": "base", "higher": True, "seeds": 3, "predicted": "2.5"})
+    assert t["predicted"] == 2.5
+    assert clean_test({"metric": "acc", "arm": "new", "baseline": "base", "higher": True})["predicted"] is None
+    import pytest
+    from relay.hypotheses import HypothesisError
+    for bad in ("lots", float("inf"), float("nan")):
+        with pytest.raises(HypothesisError, match="predicted"):
+            clean_test({"metric": "acc", "arm": "new", "baseline": "base", "higher": True, "predicted": bad})
+    import json
+    row = {"predicted": 2.0, "metric": "acc", "gates": json.dumps({"code": {"test": {"seeds_ok": True, "effect": 0.5, "spread": 0.3, "broken": False}}})}
+    class R(dict):
+        def keys(self):
+            return super().keys()
+    got = Hypotheses.prediction(R(row))
+    assert got == {"predicted": 2.0, "observed": 0.5, "miss": -1.5, "spread": 0.3, "complete": True}
+    row["gates"] = json.dumps({"code": {"test": {"seeds_ok": False, "effect": 9.0}}})
+    assert Hypotheses.prediction(R(row))["observed"] is None                          # not every planned seed is in yet
+    row["predicted"] = None
+    assert Hypotheses.prediction(R(row)) is None

@@ -5402,12 +5402,17 @@ function testFields() {
   // how many seeds per arm the verdict is taken on, fixed now: more seeds, more power; looking again after each one, none
   const seeds = h("select", { class: "field tf", "aria-label": "Seeds per arm" }, ...["3", "5", "10", "20"].map((n) => h("option", { value: n, text: n })));
   seeds.value = "5";
+  // the gain you expect, said now: logged beside what's measured, never part of the verdict
+  const pred = h("input", { class: "field tf", placeholder: "+2.0", "aria-label": "The gain you expect (arm minus baseline, positive when the arm is better)",
+    inputmode: "decimal", maxlength: "24", spellcheck: "false", style: "width:7ch" });
   return {
     node: h("div", { class: "testsentence" }, h("span", { class: "s", text: "Test (optional):" }), arm, h("span", { text: "beats" }), base,
-      h("span", { text: "on" }), metric, h("span", { text: "," }), dir, h("span", { text: "is better, over" }), seeds, h("span", { text: "seeds per arm" })),
+      h("span", { text: "on" }), metric, h("span", { text: "," }), dir, h("span", { text: "is better, over" }), seeds, h("span", { text: "seeds per arm." }),
+      h("span", { text: "I expect a gain of" }), pred, h("span", { class: "s", text: "(optional)" })),
     value: () => (arm.value.trim() || base.value.trim() || metric.value.trim())
-      ? { metric: metric.value.trim(), arm: arm.value.trim(), baseline: base.value.trim(), higher: dir.value === "1", seeds: Number(seeds.value) } : {},
-    clear: () => { arm.value = base.value = metric.value = ""; dir.value = "1"; seeds.value = "5"; },
+      ? { metric: metric.value.trim(), arm: arm.value.trim(), baseline: base.value.trim(), higher: dir.value === "1", seeds: Number(seeds.value),
+          ...(pred.value.trim() ? { predicted: ((n) => Number.isFinite(n) ? n : pred.value.trim())(Number(pred.value.trim().replace(/^\+/, ""))) } : {}) } : {},
+    clear: () => { arm.value = base.value = metric.value = pred.value = ""; dir.value = "1"; seeds.value = "5"; },
   };
 }
 // Each arm's seeds as dots on one line, on one shared scale: is the gap between arms bigger than the scatter within them?
@@ -5477,6 +5482,12 @@ async function hypothesisScreen(labId, hid) {
       h("div", { class: "grow" }, h("div", { class: "t", text: GATE_NAME[k] }), h("div", { class: "s", text: g.says }))); }));
   const declared = x.test ? h("p", { class: "s testline" }, h("b", { text: "Its test: " }),
       `${x.test.arm} beats ${x.test.baseline} on ${x.test.metric}, ${x.test.higher ? "higher" : "lower"} is better. Said before any results.`) : null;
+  // what was expected beside what the gate measured: kept so the lab can see how good its guesses are
+  const num = (v) => `${v >= 0 ? "+" : ""}${Math.abs(v) >= 100 ? v.toFixed(0) : Number(v.toPrecision(3))}`;
+  const pr = x.prediction;
+  const predicted = pr ? h("p", { class: "s testline" }, h("b", { text: "Expected gain: " }), pr.complete
+    ? `${num(pr.predicted)}. Measured ${num(pr.observed)}, so the guess was off by ${num(pr.miss)}${pr.spread != null ? ` (seeds spread ${Number(pr.spread.toPrecision(3))})` : ""}. The verdict doesn't use it.`
+    : `${num(pr.predicted)}, said with the test. The measured gain shows here once every planned seed is in.`) : null;
   const tf = testFields();
   const declare = !x.test && (lab.head === ME.handle || x.by === ME.handle) && !Object.keys(x.metrics || {}).length ? h("form", { class: "stack tight", onsubmit: async (e) => {
     e.preventDefault();
@@ -5534,7 +5545,7 @@ async function hypothesisScreen(labId, hid) {
   const headActs = null;
   screen("hypothesis", tk, h("p", { class: "ctx", text: `Hypothesis · ${lab.name}` }), h("div", { class: "labtop dtop" }, h("h1", { class: "twhat big", text: x.text }), h("span", { class: "grow" }), test, more),
     h("div", { class: "stack" }, h("div", { class: "row" }, stamp(...HY_STAMP[x.status]), x.decided_by ? h("span", { class: "s", text: `decided by ${x.decided_by}` }) : null),
-      x.reason ? h("p", { class: "s", text: x.reason }) : null, x.why ? h("p", { class: "s", text: x.why }) : null, declared, declare,
+      x.reason ? h("p", { class: "s", text: x.reason }) : null, x.why ? h("p", { class: "s", text: x.why }) : null, declared, predicted, declare,
       h("section", { class: "facts" }, h("h2", { class: "label", text: "Gates" }), gates), strip, ...metrics, tasks));
 }
 // ------------------------------------------------------------------ papers: open one, see every sentence that cites
