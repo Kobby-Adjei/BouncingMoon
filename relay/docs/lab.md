@@ -126,7 +126,7 @@ Ways to provide the machine, in the order to build them:
   on up to three tasks; it says what's next or to stop). `check_replies` and `lab` lead with the caller's
   tasks and who the lab is waiting on. A failing check gives the author a fix task. Nobody checks their own
   task. `next_step` refuses while the step has open tasks, and at a sign-off step makes one sign-off task for
-  the head instead of an error. A plain `reply` to a task's message by its owner counts as the result.
+  the head instead of an error.
   `set_task` is out of the tool list (it still answers old chats). App: one "Needs you" card (a sign-off, a
   run to OK, your task, or "open Claude and say Check BouncingMoon"), the step's tasks, a task screen (send back,
   take back, mark done) and "Give a task". `GET /labs/{id}/work`, `POST /labs/{id}/tasks`,
