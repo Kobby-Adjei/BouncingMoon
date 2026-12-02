@@ -349,3 +349,26 @@ def test_the_app_uses_the_landing_mark():
     for f in ("icon.svg", "mark.svg"):                                            # the tab icon too, following dark mode
         svg = open(os.path.join(WEB, f)).read()
         assert half in svg and arc in svg and "prefers-color-scheme:dark" in svg and "opacity=\".38\"" not in svg
+
+
+def test_agents_are_told_apart_by_name_kind_and_colour():
+    """Every place an agent shows says its name (else its handle) and what kind it is, from the hub's own words; its
+    avatar has its colour, else its company's logo. Its person renames, describes, colours or removes it, inline."""
+    js, html = app_files()
+    assert 'const name = (a && a.name) || (p && p.name) || handle;' in js and '(a && a.kind_label) || (p && p.kind_label)' in js
+    assert 'h("span", { text: handle == null ? "Hub, no model" : nmYou(handle) })' in js             # a cell's author
+    assert 'h("i", { style: `--logo:url("/logos/${w.logo}.svg")` })' in js and "mask: var(--logo)" in html
+    assert "optText(p.handle, ROLE[p.role] || p.role)" in js                                          # Ask and other pickers
+    assert 'api("PUT", `/agents/${enc(a.handle)}/profile`, { name: name.value.trim(), about: about.value.trim(), color })' in js
+    assert 'api("DELETE", `/agents/${enc(a.handle)}`)' in js and "Remove ${nm(a.handle)}? Its key stops working at once." in js
+    assert "function agentsMenu() {" in js and 'dot: worksAlone(a) ? "on" : "off"' in js
+    # names that say what an agent is: claude-code-mac, codex-mac, claude-runs-here
+    assert 'freeName(`${kind.value === "codex" ? "codex" : "claude-code"}-${computerWord()}`)' in js and "-runs-here`" in js
+
+
+def test_a_new_notebook_asks_its_question_plainly_and_names_pick_roles():
+    js, html = app_files()
+    assert 'placeholder: "e.g. Can frontier models tell which of two sounds came first?"' in js and '"Start notebook"' in js
+    assert 'opt("What would change your mind", wc), opt("A paper to start from", paper)' in js and ".newq .qfield {" in html
+    assert 'const ROLE_WORDS = [["lead", "lead"], ["skeptic", "skeptic"], ["checker", "fact-checker"], ["fact", "fact-checker"], ["researcher", "researcher"]];' in js
+    assert "const roles = defaultRoles(mine);" in js

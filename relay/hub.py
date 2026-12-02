@@ -790,7 +790,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 taken = c.execute("SELECT handle FROM agents WHERE handle!=? AND (lower(handle)=lower(?) OR lower(display_name)=lower(?))",
                                   (handle, out["display_name"], out["display_name"])).fetchone()
                 if taken:                              # two shown with one name would be one too many to tell apart
-                    raise HTTPException(409, f"{taken['handle']} already goes by {out['display_name']}. Pick another name.")
+                    raise HTTPException(409, f"{taken['handle']} already goes by that name. Pick another.")
             if out.get("display_name") and out["display_name"] == handle:
                 out["display_name"] = None             # its own handle: nothing to keep
             c.execute(f"UPDATE agents SET {', '.join(f'{k}=?' for k in out)} WHERE handle=?", (*out.values(), handle))
