@@ -25,6 +25,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import os
 import secrets
 import socket
@@ -34,6 +35,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Callable, Optional
+log = logging.getLogger("relay")
 
 ROUTINE_PREFIX = "https://api.anthropic.com/v1/claude_code/routines/"
 ROUTINE_BETA = "experimental-cc-routine-2026-04-01"
@@ -89,6 +91,9 @@ def wake_problem(kind: str, state: str, last_status: Optional[str]) -> Optional[
     if state != "failed":
         return None
     code, st = _code(last_status), last_status or ""
+    if code and 300 <= code < 400:                 # wake-ups never follow a redirect: the saved address has to be the real one
+        return {"code": "moved", "fix": "form", "text": "That address answered with a redirect, and wake-ups don't follow "
+                "redirects. Save the address it moved to, then press Test."}
     if routine:
         if code in (401, 403):
             return {"code": "token", "fix": "form", "text": "That token doesn't match this task. In Claude, "
@@ -137,10 +142,18 @@ def _public_https(url: str) -> str:
         infos = socket.getaddrinfo(host, u.port or 443, proto=socket.IPPROTO_TCP)
     except OSError:
         raise WakeError(f"can't resolve {host}")
+    from . import literature as L
     for info in infos:
-        if not ipaddress.ip_address(info[4][0]).is_global:
+        if not L.public_ip(info[4][0]):
             raise WakeError("the wake-up URL must be a public address")
     return url.strip()
+
+
+def _public_open(req):
+    """urlopen whose sockets may only reach public addresses (literature's connect-time guard), never through a proxy,
+    and never following a redirect: a wake-up goes to the address that was saved, with its token, or nowhere."""
+    from . import literature as L
+    return L.public_opener(L._Hop).open(req, timeout=TIMEOUT)
 
 
 def _says_paused(e) -> bool:
@@ -176,7 +189,7 @@ class Waker:
                  opener: Optional[Callable] = None, check_url: bool = True, cooldown: float = COOLDOWN):
         self.store = store
         self.fernet = _cipher(admin_token, secret_key)
-        self.open = opener or (lambda req: urllib.request.urlopen(req, timeout=TIMEOUT))
+        self.open = opener or _public_open           # every connection, redirects included, must reach a public address
         self.check_url = check_url
         self.cooldown = cooldown
         self.due: dict[str, float] = {}          # handle -> when to fire
@@ -291,8 +304,8 @@ class Waker:
                             self.tries.pop(h, None)
                     else:
                         self.tries.pop(h, None)        # needs the owner to fix it: the screen says how
-                except Exception:
-                    pass                               # a wake-up must never break messaging
+                except Exception:                      # a wake-up must never break messaging, but it's logged
+                    log.exception("wake-up for %s failed", h)
 
     def _later(self, h: str, senders: set, when: float) -> None:
         with self.lock:

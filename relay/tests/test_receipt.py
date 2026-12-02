@@ -85,3 +85,20 @@ def test_the_key_is_made_once_whole_and_private(tmp_path):
     import pytest
     with pytest.raises(RuntimeError):
         RC.Signer(str(tmp_path))                                                           # half a key is refused, never used
+
+
+def test_signing_uses_a_vetted_library_and_matches_the_plain_python_verifier(tmp_path):
+    """The hub signs with the cryptography library (constant-time). Ed25519 is deterministic, so its signatures are
+    byte-identical to the plain-Python signer's: every receipt issued before still verifies, and anyone can still
+    check one with nothing installed. RFC 8032 section 7.1, test 1, pins both."""
+    from relay import cli
+    seed = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    pub = bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+    sig = bytes.fromhex("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b")
+    assert cli.ed25519_public(seed) == pub and cli.ed25519_sign(seed, b"") == sig and cli.ed25519_verify(pub, b"", sig)
+    (tmp_path / "receipt-key").write_text(seed.hex())
+    s = RC.Signer(str(tmp_path))
+    assert s.public == pub
+    r = s.sign({"kind": RC.KIND, "v": 1, "x": "y"})
+    import base64
+    assert base64.b64decode(r["signature"]["value"]) == cli.ed25519_sign(seed, RC.canonical({"kind": RC.KIND, "v": 1, "x": "y"}))

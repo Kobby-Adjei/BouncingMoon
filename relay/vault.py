@@ -114,8 +114,9 @@ def _public(host: str, resolve: Callable) -> bool:
         infos = resolve(host)
     except OSError:
         return False
+    from . import literature as L
     addrs = {i[4][0] for i in infos}
-    return bool(addrs) and all(ipaddress.ip_address(a.split("%")[0]).is_global for a in addrs)
+    return bool(addrs) and all(L.public_ip(a) for a in addrs)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -124,14 +125,22 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _http(method: str, url: str, headers: dict, body: Optional[bytes]) -> tuple:
-    """(status, headers, body bytes) for one request; no redirects, 30 s timeout, at most MAX_READ."""
-    opener = urllib.request.build_opener(_NoRedirect)
-    req = urllib.request.Request(url, data=body, method=method, headers=headers)
+    """(status, headers, body bytes) for one request; no redirects, 30 s timeout, at most MAX_READ. The socket itself
+    must reach a public address (literature's connect-time guard): a name that resolves differently between the check
+    and the connection (DNS rebinding) can't carry a saved key to a private address."""
+    from . import literature as L
+    import http.client
+    opener = L.public_opener(_NoRedirect)
     try:
+        req = urllib.request.Request(url, data=body, method=method, headers=headers)
         with opener.open(req, timeout=30) as r:
             return r.status, dict(r.headers), r.read(MAX_READ)
     except urllib.error.HTTPError as e:
         return e.code, dict(e.headers or {}), e.read(MAX_READ)
+    except L.FetchError as e:
+        raise VaultError(f"The call didn't reach the website: {e}") from None
+    except (http.client.InvalidURL, ValueError):         # their text can hold the URL, and the URL can hold the key
+        raise VaultError("That address isn't a valid URL.") from None
     except (urllib.error.URLError, OSError) as e:
         raise VaultError(f"The call didn't reach the website: {getattr(e, 'reason', e)}") from None
 

@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import queue
 import re
 import threading
 import time
 from typing import Callable, Optional
+log = logging.getLogger("relay")
 
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -554,10 +556,11 @@ class Hosted:
             try:
                 self.run(n)
             except Exception as e:                       # never take a worker down: the task says what happened
+                log.error("hosted task %s failed: %s", n, type(e).__name__)   # the class only: the text can hold a key
                 try:
-                    self._stuck(n, f"BouncingMoon couldn't run this: {str(e)[:300]}")
-                except Exception:
-                    pass
+                    self._stuck(n, f"BouncingMoon couldn't run this ({type(e).__name__}). Try again; if it keeps happening, tell the lab's head.")
+                except Exception as e2:
+                    log.error("couldn't mark task %s stuck: %s", n, type(e2).__name__)
             finally:
                 with self.lock:
                     self.running.discard(n)
