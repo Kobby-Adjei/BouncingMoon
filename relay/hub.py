@@ -605,7 +605,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     @functools.lru_cache(maxsize=1)
     def shell_version() -> str:
         d = hashlib.sha256()
-        for n in ("app.html", "app.js", "relay.css", "fuse.js", "icon.svg", "icon-192.png", "sw.js"):
+        for n in ("app.html", "app.js", "theme.js", "relay.css", "fuse.js", "icon.svg", "icon-192.png", "favicon.ico", "sw.js"):
             try:
                 with open(os.path.join(web_dir, n), "rb") as f:
                     d.update(f.read())
@@ -619,9 +619,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         return Response(json.dumps({
             "name": "BouncingMoon", "short_name": "BouncingMoon", "description": "A shared lab for research with AI agents.",
             "start_url": "/app", "scope": "/", "display": "standalone",
-            "background_color": "#eef0eb", "theme_color": "#eef0eb",
-            "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
-                      {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"},
+            "background_color": "#f2efe8", "theme_color": "#f2efe8",
+            "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+                      {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
                       {"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}]}),
             media_type="application/manifest+json", headers={"Cache-Control": "public, max-age=3600"})
 

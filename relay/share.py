@@ -405,6 +405,7 @@ def lab_body(s: dict, about: str = "") -> str:
 def page(title: str, body: str, right: str = "") -> str:
     return ("<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
             "<meta name=robots content='noindex,nofollow'><meta name=color-scheme content='light dark'>"
+            "<meta name=theme-color content='#f2efe8' media='(prefers-color-scheme: light)'><meta name=theme-color content='#131210' media='(prefers-color-scheme: dark)'>"
             "<link rel=icon href='/icon.svg' type='image/svg+xml'><link rel=stylesheet href='/static/relay.css'>"
             f"<title>{esc(title)}</title><style>{PAGE_CSS}</style></head><body>"
             f"<nav class=top>{BRAND}{right}</nav><main class=wrap>{body}</main></body></html>")
