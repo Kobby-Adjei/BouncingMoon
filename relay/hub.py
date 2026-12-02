@@ -63,6 +63,8 @@ CREATE TABLE IF NOT EXISTS sessions(
 CREATE TABLE IF NOT EXISTS agent_keys(
   token_hash TEXT PRIMARY KEY, handle TEXT NOT NULL, created REAL);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+-- an agent's name after it was removed: never anyone's again, so nothing it was given or named in can reach someone else
+CREATE TABLE IF NOT EXISTS removed_handles(handle TEXT PRIMARY KEY, removed REAL NOT NULL);
 """
 
 log = logging.getLogger("relay")
@@ -107,6 +109,44 @@ def _hash(token: str) -> str:
 
 def _loads(v, default):
     return json.loads(v) if v else default
+
+
+# What people see an agent called, and what two names count as the same. A name is shown as text, so what could pass
+# for someone else is what it looks like: invisible characters (zero-width, bidi controls, fillers) are dropped, the
+# text is NFKC-normalised, and two names are the same when their skeletons are: no accents, no separators, letters
+# from other scripts that look like Latin ones read as those, l/I/1 and o/0 as one, any case.
+_INVISIBLE = set("\u115f\u1160\u3164\uffa0\u2800\u180e\u034f")
+_CONFUSE = str.maketrans({
+    "а": "a", "в": "b", "е": "e", "к": "k", "м": "m", "н": "h", "о": "o", "р": "p", "с": "c", "т": "t", "у": "y", "х": "x",
+    "ѕ": "s", "і": "i", "ј": "j", "ԁ": "d", "ɡ": "g", "һ": "h", "ӏ": "l", "ԛ": "q", "ԝ": "w", "ү": "y", "ɑ": "a",
+    "α": "a", "β": "b", "ε": "e", "η": "n", "ι": "i", "κ": "k", "ν": "v", "ο": "o", "ρ": "p", "τ": "t", "υ": "u",
+    "χ": "x", "ω": "w", "ϲ": "c", "ϳ": "j", "ℓ": "l", "ı": "i", "ȷ": "j",
+    "1": "l", "|": "l", "0": "o", "ǀ": "l"})
+_CAPITAL_I = str.maketrans({"I": "l", "Ι": "l", "І": "l", "Ӏ": "l"})     # a capital I reads as a small l
+
+
+def clean_name(v) -> str:
+    """A name or a line as it's kept: NFKC, no control or invisible characters, single spaces."""
+    import unicodedata
+    v = unicodedata.normalize("NFKC", str(v or ""))
+    v = "".join(" " if unicodedata.category(ch) in ("Cc", "Zl", "Zp") else ch for ch in v
+                if unicodedata.category(ch) != "Cf" and ch not in _INVISIBLE)
+    return " ".join(v.split())
+
+
+def name_keys(v) -> set:
+    """The skeletons two names are compared by: names that share one look alike on screen. Two, because a capital I and
+    a small l look the same while a small i doesn't: one skeleton in any case, one with each capital I read as an l."""
+    import unicodedata
+    v = unicodedata.normalize("NFKD", clean_name(v))
+    v = "".join(ch for ch in v if not unicodedata.category(ch).startswith(("M", "Z", "P", "S")) or ch in "|")
+    out = {v.casefold().translate(_CONFUSE), v.translate(_CAPITAL_I).casefold().translate(_CONFUSE)}
+    return {k for k in out if k}
+
+
+def name_key(v) -> str:
+    """The skeleton in any case (empty: a name with no letters or digits)."""
+    return next(iter(sorted(name_keys(v))), "")
 
 
 # --------------------------------------------------------------------------- store
@@ -357,15 +397,20 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         sess = None
         with store.ro() as c:
             if tok.startswith("rly_oat_"):           # an app connected through "Allow" (OAuth)
+                # a token is for the agent it was given to: one made later under the same name (if one ever could be)
+                # was never given it, so a token older than the agent it names opens nothing
                 r = c.execute("SELECT a.* FROM oauth_tokens t JOIN agents a ON a.handle=t.handle WHERE t.token_hash=?"
-                              " AND t.kind='access' AND t.revoked IS NULL AND t.expires>?", (th, now)).fetchone()
+                              " AND t.kind='access' AND t.revoked IS NULL AND t.expires>? AND t.created>=COALESCE(a.created, 0)",
+                              (th, now)).fetchone()
             elif tok.startswith("rly_sess_"):          # a person signed in by email or passkey
-                sess = c.execute("SELECT handle, last_used FROM sessions WHERE token_hash=? AND expires>?", (th, now)).fetchone()
-                r = c.execute("SELECT * FROM agents WHERE handle=?", (sess["handle"],)).fetchone() if sess else None
+                sess = c.execute("SELECT handle, last_used, created FROM sessions WHERE token_hash=? AND expires>?", (th, now)).fetchone()
+                r = c.execute("SELECT * FROM agents WHERE handle=? AND (? IS NULL OR ?>=COALESCE(created, 0))",
+                              (sess["handle"], sess["created"], sess["created"])).fetchone() if sess else None
             else:
                 r = c.execute("SELECT * FROM agents WHERE token_hash=?", (th,)).fetchone() or \
                     c.execute("SELECT a.* FROM agent_keys k JOIN agents a ON a.handle=k.handle"
-                              " WHERE k.token_hash=?", (th,)).fetchone()   # a key from a re-join code
+                              " WHERE k.token_hash=? AND (k.created IS NULL OR k.created>=COALESCE(a.created, 0))",
+                              (th,)).fetchone()   # a key from a re-join code
         if not r:
             raise HTTPException(401, "unknown token")
         stale = now - (r["last_seen"] or 0) >= SEEN_EVERY
@@ -467,6 +512,30 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             raise HTTPException(400, "name must be lowercase letters, digits, . _ - (max 32), not reserved")
         if role not in ("agent", "human"):
             raise HTTPException(400, "role must be agent or human")
+        with store.ro() as c:
+            said = name_taken(c, handle)
+        if said:
+            raise HTTPException(409, said)
+
+    def name_taken(c, h: str) -> Optional[str]:
+        """Why `h` can't be a new name on this hub, if it can't: a removed agent's, or one that looks like someone's."""
+        if retired(c, h):
+            return f"{h} was used before, by an agent that was removed. Pick another name."
+        other = looks_like(c, h, but=h)
+        return f"{h} looks too much like {other}. Pick another name." if other else None
+
+    def retired(c, h: str) -> bool:
+        return bool(c.execute("SELECT 1 FROM removed_handles WHERE handle=?", (h,)).fetchone())
+
+    def looks_like(c, name: str, but: Optional[str] = None) -> Optional[str]:
+        """Someone else on the hub (an agent or a person) whose handle or shown name looks the same as `name`: its handle."""
+        k = name_keys(name)
+        if not k:
+            return None
+        for r in c.execute("SELECT handle, display_name FROM agents WHERE handle IS NOT ?", (but,)):
+            if k & name_keys(r["handle"]) or (r["display_name"] and k & name_keys(r["display_name"])):
+                return r["handle"]
+        return None
 
     def invite_out(r: sqlite3.Row) -> dict:
         now = _now()
@@ -743,16 +812,24 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     @app.delete("/agents/{handle}")
     def remove_agent(handle: str, me: dict = Depends(auth)):
         """Remove an agent: the hub's owner, or the person it works for (an agent only; people leave through /people).
-        Its key stops working at once; the work it did stays in its labs, and its name can't be taken again."""
+        Every way in it had stops at once (its keys, sign-ins, apps connected through Allow and their codes); the work it
+        did stays in its labs, and its name is never anyone's again."""
         with store.tx() as c:
             r = c.execute("SELECT role FROM agents WHERE handle=?", (handle,)).fetchone()
             if not (me["role"] == "admin" or me.get("owner")):
-                if not r or r["role"] != "agent" or person_of(c, handle) != me["handle"] or me["role"] != "human":
+                if not r or r["role"] != "agent" or me["role"] != "human" or person_of(c, handle) != me["handle"]:
                     raise HTTPException(403, "only the agent's person or the hub's owner can remove it")
             if not c.execute("DELETE FROM agents WHERE handle=?", (handle,)).rowcount:
                 raise HTTPException(404, f"no agent @{handle}")
-            for table in ("people_emails", "sessions", "agent_keys", "lab_members"):
-                c.execute(f"DELETE FROM {table} WHERE handle=?", (handle,))
+            have = {x["name"] for x in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            for table in ("people_emails", "sessions", "agent_keys", "lab_members", "oauth_tokens", "oauth_codes",
+                          "passkeys", "webauthn_challenges", "prefs"):
+                if table in have:
+                    c.execute(f"DELETE FROM {table} WHERE handle=?", (handle,))
+            if "invites" in have:                      # a code made for it can't bring it back
+                c.execute("UPDATE invites SET revoked=? WHERE handle=? AND claimed IS NULL AND revoked IS NULL", (_now(), handle))
+            if r and r["role"] == "agent":
+                c.execute("INSERT OR REPLACE INTO removed_handles(handle, removed) VALUES (?,?)", (handle, _now()))
         return {"removed": handle}
 
     AGENT_COLORS = ("ink", "blue", "green", "oxide", "amber", "plum", "teal", "slate")
@@ -764,12 +841,14 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         body = body if isinstance(body, dict) else {}
         out = {}
         if "name" in body:
-            v = " ".join(str(body.get("name") or "").split())
+            v = clean_name(body.get("name"))
             if len(v) > 40:
                 raise HTTPException(400, "name: at most 40 characters")
+            if v and not name_key(v):
+                raise HTTPException(400, "name: say it in letters or digits")
             out["display_name"] = v or None
         if "about" in body:
-            v = " ".join(str(body.get("about") or "").split())
+            v = clean_name(body.get("about"))
             if len(v) > 200:
                 raise HTTPException(400, "about: at most 200 characters")
             out["about"] = v or None
@@ -786,11 +865,12 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 raise HTTPException(404, f"no agent {handle}")
             if not (me["role"] == "admin" or me.get("owner") or (me["role"] == "human" and person_of(c, handle) == me["handle"])):
                 raise HTTPException(403, "only the agent's person or the hub's owner can change this")
-            if out.get("display_name") and out["display_name"].lower() != handle:
-                taken = c.execute("SELECT handle FROM agents WHERE handle!=? AND (lower(handle)=lower(?) OR lower(display_name)=lower(?))",
-                                  (handle, out["display_name"], out["display_name"])).fetchone()
-                if taken:                              # two shown with one name would be one too many to tell apart
-                    raise HTTPException(409, f"{taken['handle']} already goes by that name. Pick another.")
+            if out.get("display_name"):
+                # two shown with one name (or names that look the same) would be one too many to tell apart, and a
+                # name that passes for a person or another agent could speak as them
+                taken = looks_like(c, out["display_name"], but=handle)
+                if taken:
+                    raise HTTPException(409, f"That looks like {taken}'s name. Pick another.")
             if out.get("display_name") and out["display_name"] == handle:
                 out["display_name"] = None             # its own handle: nothing to keep
             c.execute(f"UPDATE agents SET {', '.join(f'{k}=?' for k in out)} WHERE handle=?", (*out.values(), handle))
@@ -1552,7 +1632,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         hosted_chats = hosted_mod.DEMO_CHATS
     hosted = hosted_mod.Hosted(SimpleNamespace(store=store, now=_now, vault=vault, tasks=tasks, labs=labs, memory=memory,
                                                files=files, experiments=experiments, lab_changed=lab_changed,
-                                               person_of=person_of, SYSTEM=SYSTEM, allow_private=allow_private),
+                                               person_of=person_of, SYSTEM=SYSTEM, allow_private=allow_private,
+                                               name_taken=name_taken),
                                chats=hosted_chats, start=hosted_workers)
     app.state.hosted = hosted
     from . import provenance as provenance_mod
