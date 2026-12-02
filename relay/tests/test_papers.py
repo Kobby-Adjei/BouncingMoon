@@ -511,9 +511,12 @@ def test_nested_citations_footnotes_and_math_keep_their_place():
 
 
 def test_citations_to_nowhere_or_outside_sentences_are_counted():
-    page = BIB + '<p class="ltx_p">One ' + cite("bib.a") + '. Two ' + cite("missing") + '.</p><div>' + cite("bib.b") + '</div>'
-    q = AH.read(page)["quality"]
-    assert q["unresolved"] == 1 and q["outside"] == 1 and q["citations"] == 3
+    page = BIB + ('<p class="ltx_p">One ' + cite("bib.a") + '. Two ' + cite("bib.missing") + '. Three ' + cite("fig1") + '. Four '
+                  + cite("bib.b", "fig1") + '.</p><div>' + cite("bib.b") + '</div>')
+    got = AH.read(page)
+    q = got["quality"]
+    assert q["unresolved"] == 1 and q["outside"] == 1 and q["unlinked"] == 1 and q["citations"] == 5
+    assert got["claims"][-1]["keys"] == ["bib.b"]                                       # a figure link isn't a citation
 
 
 def test_bibliography_ids_and_titles_are_read_by_host_and_path():
@@ -572,3 +575,62 @@ def test_equal_length_lists_in_another_order_never_swap_ids():
 def test_a_page_too_large_to_read_whole_is_refused():
     with pytest.raises(ValueError):
         AH.read("x" * (AH.PAGE_MAX + 1))
+
+
+def test_fix_check_repros_stay_fixed():
+    def q(page):
+        return AH.read(page)
+    # a citation after a full stop closes that sentence; one that starts a sentence as its subject stays
+    cl = q(BIB + '<p class="ltx_p">Known before.' + cite("bib.a") + ' This is unrelated. ' + cite("bib.b") + ' showed it.</p>')["claims"]
+    assert [(c["text"], c["keys"]) for c in cl] == [("Known before.[1x]", ["bib.a"]), ("[1x] showed it.", ["bib.b"])]
+    # a label ending in an abbreviation doesn't end the sentence
+    cl = q(BIB + '<p class="ltx_p">According to <cite class="ltx_cite">Acme Inc.<a href="#bib.a"></a></cite> GPU costs fell.</p>')["claims"]
+    assert cl[0]["text"] == "According to Acme Inc. GPU costs fell."
+    # an unclosed figure closed only by its ancestor still counts as swallowed
+    page = BIB + '<article><p class="ltx_p">One ' + cite("bib.a") + '.</p><figure>caption<p class="ltx_p">Two ' + cite("bib.b") + '.</p></article>'
+    assert q(page)["quality"]["swallowed"] == 1
+    # a footnote's own paragraph stays inside the footnote and the sentence around it survives
+    page = BIB + ('<p class="ltx_p">Body ' + cite("bib.a") + '<span class="ltx_note ltx_role_footnote"><span class="ltx_note_outer">'
+                  '<p class="ltx_p">Note ' + cite("bib.b") + '.</p></span></span> tail.</p>')
+    assert q(page)["claims"][0]["keys"] == ["bib.a", "bib.b"] and q(page)["claims"][0]["text"].endswith("tail.")
+    # a second article doesn't inherit the first one's heading
+    page = BIB + ('<article><h2 class="ltx_title ltx_title_section">First</h2></article><article><p class="ltx_p">X ' + cite("bib.a") + '.</p></article>')
+    assert q(page)["claims"][0]["section"] is None
+    # ids: a link styled as a block keeps its DOI; a malformed link is skipped; a too-long id isn't cut short
+    page = ('<p class="ltx_p">X ' + cite("bib.1", "bib.2") + '.</p><ul><li id="bib.1" class="ltx_bibitem"><a href="http://[/">bad</a>'
+            '<a class="ltx_bibblock" href="https://doi.org/10.1234/test;">T.</a></li>'
+            '<li id="bib.2" class="ltx_bibitem">A. B. Title two. arXiv:2401.123456 <a href="https://doi.org/10.not-a-doi">x</a></li></ul>')
+    r = q(page)["refs"]
+    assert r["bib.1"]["doi"] == "10.1234/test;" and r["bib.2"]["arxiv"] is None and r["bib.2"]["doi"] is None
+    # the title is the second block even when a later block quotes a venue
+    page = ('<p class="ltx_p">X ' + cite("bib.1") + '.</p><ul><li id="bib.1" class="ltx_bibitem"><span class="ltx_bibblock">A. Author.</span>'
+            '<span class="ltx_bibblock">The actual title.</span><span class="ltx_bibblock">In “Proceedings of Something Big”, 2020.</span></li></ul>')
+    assert q(page)["refs"]["bib.1"]["title"] == "The actual title"
+    # a repeated entry doesn't push a real one past the limit
+    import time
+    t = time.time(); AH._trim_doi("10.1234/x" + ")" * 20000); assert time.time() - t < 0.05
+
+
+def test_versions_ids_and_charsets_are_what_was_served():
+    from relay.papers import Papers
+    from relay.literature import FetchError
+    p = Papers.__new__(Papers)
+    def raising(url, accept="*/*", max_bytes=None):
+        if "export" in url:
+            raise FetchError("403")
+        return url, "text/html", b'<div class="submission-history"><strong>[v2]</strong></div><aside><strong>[v9]</strong></aside>'
+    p.fetch = raising
+    assert p._version("2401.00001") == "2401.00001v2"
+    # an explicit version served as another one is turned down
+    def served_other(url, accept="*/*", max_bytes=None):
+        if "/html/" in url and "ar5iv" not in url:
+            return "https://arxiv.org/html/2401.00001v3", "text/html", HTML.encode()
+        raise FetchError("404")
+    p.fetch = served_other
+    got = p._read("2401.00001v2")
+    assert got["source"] is None and "served 2401.00001v3 instead of 2401.00001v2" in got["note"]
+    # a query string on the final URL doesn't lose the version
+    p.fetch = lambda url, accept="*/*", max_bytes=None: (url + "?download=1", "text/html", HTML.encode()) if "arxiv.org/html/" in url else (_ for _ in ()).throw(FetchError("404"))
+    assert p._read("2401.00001v2")["version"] == "2401.00001v2"
+    # a charset named only by the page itself
+    assert Papers._text("text/html", '<meta charset="windows-1252"><p>Café</p>'.encode("cp1252")).endswith("Café</p>")

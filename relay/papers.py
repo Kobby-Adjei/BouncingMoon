@@ -33,6 +33,7 @@ import re
 import threading
 import unicodedata
 import uuid
+from urllib.parse import urlsplit
 from typing import Optional
 
 from fastapi import Depends, HTTPException
@@ -451,7 +452,8 @@ class Papers:
         try:                                          # the export API refuses some callers
             _, _, data = self._get(f"https://arxiv.org/abs/{aid}", accept="text/html", max_bytes=4 * 2 ** 20)
             page = data.decode("utf-8", "replace")
-            hist = page[page.find("submission-history"):] if "submission-history" in page else ""
+            at = page.find("submission-history")
+            hist = page[at:page.find("</div>", at)] if at >= 0 else ""          # this paper's own history, nothing after it
             vs = [int(v) for v in re.findall(r'href="/abs/' + own + r'v(\d+)"', hist)]          # earlier versions are links
             vs += [int(v) for v in re.findall(r"<strong>\s*\[v(\d+)\]\s*</strong>", hist)]       # the current one is bold
             return f"{aid}v{max(vs)}" if vs else aid
@@ -460,9 +462,14 @@ class Papers:
 
     @staticmethod
     def _text(ctype: str, data: bytes) -> str:
+        """The page as text, in the charset the server named, else the one the page names, else UTF-8."""
         m = re.search(r"charset=[\"']?([\w.:-]+)", ctype or "", flags=re.I)
+        name = m.group(1) if m else None
+        if not name:
+            mm = re.search(rb"<meta[^>]{0,200}?charset=[\"']?([\w.:-]+)", data[:4096], flags=re.I)
+            name = mm.group(1).decode("ascii", "replace") if mm else None
         try:
-            return data.decode(m.group(1) if m else "utf-8", "replace")
+            return data.decode(name or "utf-8", "replace")
         except LookupError:
             return data.decode("utf-8", "replace")
 
@@ -480,7 +487,9 @@ class Papers:
             pass
         latex_claims = claims_of(tex) if tex else []
         latex_cites = sum(len(c["keys"]) for c in latex_claims)
-        bbl_refs = refs_of(bbl or "") or (refs_of(tex[tex.find("\\begin{thebibliography}"):]) if tex and "\\begin{thebibliography}" in tex else {})
+        bib_text = bbl if bbl and refs_of(bbl) else (tex[tex.find("\\begin{thebibliography}"):] if tex and "\\begin{thebibliography}" in tex else "")
+        bib_from = ".bbl" if bib_text and bib_text is bbl else "inline bibliography"
+        bbl_refs = refs_of(bib_text) if bib_text else {}
         failed = []                                   # why each HTML candidate was turned down
         for url, src in ((f"https://arxiv.org/html/{vid}", "arXiv HTML"), (f"https://ar5iv.labs.arxiv.org/html/{aid}", "ar5iv HTML")):
             try:
@@ -515,17 +524,30 @@ class Papers:
                 continue
             # which version was served: the one asked for, unless arXiv answered with another
             served = None
+            base = re.sub(r"v\d+$", "", aid)
             if src == "arXiv HTML":
-                m = re.search(r"/html/(" + re.escape(aid) + r"v\d+)", final or "")
-                served = m.group(1) if m else (vid if re.search(r"v\d+$", vid) and (final or url).rstrip("/").endswith(vid) else None)
+                try:
+                    path = urlsplit(final or url).path.rstrip("/")
+                except ValueError:
+                    path = ""
+                m = re.fullmatch(r"/html/(" + re.escape(base) + r")(v\d+)?", path)
+                if not m:
+                    failed.append(f"{src} answered for another paper")
+                    continue
+                served = base + m.group(2) if m.group(2) else (vid if re.search(r"v\d+$", vid) and path.endswith("/" + vid) else None)
+                if re.search(r"v\d+$", aid) and served != aid:
+                    failed.append(f"{src} served {served or 'an unnumbered version'} instead of {aid}")
+                    continue
             refs, filled = got["refs"], 0
             for r in refs.values():                   # ids the HTML lacks, from the .bbl, only where one entry fits exactly
                 if r.get("doi") and r.get("arxiv"):
                     continue
                 fits = [b for b in bbl_refs.values()
-                        if (r.get("arxiv") and b.get("arxiv") == r["arxiv"])
+                        if not (r.get("arxiv") and b.get("arxiv") and b["arxiv"] != r["arxiv"])   # conflicting ids never merge
+                        and not (r.get("doi") and b.get("doi") and b["doi"].lower() != r["doi"].lower())
+                        and (r.get("arxiv") and b.get("arxiv") == r["arxiv"]
                         or (r.get("title") and b.get("title") and same_title(r["title"], b["title"])
-                            and (not r.get("year") or not b.get("year") or r["year"] == b["year"]))]
+                            and (not r.get("year") or not b.get("year") or r["year"] == b["year"])))]
                 if len(fits) == 1:
                     for f in ("doi", "arxiv"):
                         if not r.get(f) and fits[0].get(f):
@@ -543,10 +565,10 @@ class Papers:
             if failed:
                 notes.append("; ".join(failed))
             digest = hashlib.sha256(data)
-            if filled:                                # the record depends on the .bbl too: the digest covers both
-                digest.update(b"\n--bbl--\n" + (bbl or "").encode())
-                notes.append(f"{filled} DOI or arXiv id{'s' if filled > 1 else ''} came from the paper's .bbl, matched by title; the sha256 covers both")
-            return {"id": served or aid, "version": served, "source": src,
+            if filled:                                # the record depends on the bibliography too: the digest covers both
+                digest.update(b"\n--bbl--\n" + bib_text.encode())
+                notes.append(f"{filled} DOI or arXiv id{'s' if filled > 1 else ''} came from the paper's {bib_from}, matched by title; the sha256 covers both")
+            return {"id": served or base, "version": served, "source": src,
                     "title": html_title(got["title"]) or title, "claims": got["claims"], "refs": refs,
                     "sha256": digest.hexdigest(), "note": "; ".join(notes) or None}
         why = "; ".join(failed) if failed else None
