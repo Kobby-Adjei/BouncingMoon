@@ -75,7 +75,49 @@ h1, h2, h3, p { margin: 0; }
 .link:hover { color: var(--blue-ink); }
 .field { width: 100%; min-height: 34px; padding: 6px 10px; border: 1px solid var(--edge); border-radius: 4px; background: var(--bg); color: var(--ink); }
 textarea.field { resize: vertical; line-height: 1.5; }
-select.field { padding-right: 6px; }
+.field { -webkit-appearance: none; appearance: none; }
+/* numbers are typed, never nudged: no spinner arrows; a search box's clear button is the app's own x */
+input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+input::-webkit-inner-spin-button, input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; }
+input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; width: 12px; height: 12px; margin-left: 6px; cursor: pointer; background: var(--ink2);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2 2l8 8M10 2l-8 8' stroke='black' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2 2l8 8M10 2l-8 8' stroke='black' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat; }
+/* a tick box of the app's own: the real checkbox underneath (the keyboard, a screen reader and a label all work), drawn plainly */
+input[type="checkbox"] { -webkit-appearance: none; appearance: none; flex: none; display: inline-grid; place-content: center; width: 16px; height: 16px; margin: 0;
+  border: 1.5px solid var(--ink2); border-radius: 3px; background: var(--bg); cursor: pointer; vertical-align: -3px; }
+input[type="checkbox"]::before { content: ""; width: 8px; height: 4px; margin-top: -2px; border-left: 2px solid var(--on-btn); border-bottom: 2px solid var(--on-btn); transform: rotate(-45deg); visibility: hidden; }
+input[type="checkbox"]:checked { border-color: var(--btn); background: var(--btn); }
+input[type="checkbox"]:checked::before { visibility: visible; }
+input[type="checkbox"]:hover:not(:disabled):not(:checked) { border-color: var(--ink); }
+input[type="checkbox"]:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+input[type="checkbox"]:disabled { opacity: .55; cursor: default; }
+label.check:has(input:disabled) { cursor: default; }
+/* a drop-down (app.js select): a field that shows the choice and a chevron, and its list */
+.pick { display: flex; align-items: center; gap: 8px; padding-right: 9px; text-align: left; cursor: pointer; }
+.pick .pv { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick .chev { flex: none; display: inline-flex; color: var(--ink2); }
+.pick:hover:not(:disabled) { border-color: var(--ink2); }
+.pick[aria-expanded="true"] { border-color: var(--blue); }
+.lbpop { position: fixed; z-index: 30; display: flex; flex-direction: column; max-width: min(420px, calc(100vw - 16px)); border: 1px solid var(--edge); border-radius: 6px;
+  background: var(--bg); color: var(--ink); box-shadow: var(--shadow); overflow: hidden; font: 14px/1.45 var(--sans); }
+.lb { position: relative; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px 0; }
+.lbo { display: flex; align-items: flex-start; gap: 8px; min-height: 34px; padding: 7px 14px 7px 10px; cursor: pointer; }
+.lbo.on { background: var(--hover); }
+.lbo .tick { flex: none; display: inline-flex; width: 14px; padding-top: 3px; color: var(--ink); }
+.lbo .lbt { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.lbo[aria-selected="true"] .lbt > :first-child { font-weight: 500; }
+.lbo .sub { font-size: 12.5px; line-height: 1.35; color: var(--ink2); }
+.lbhead { flex: none; padding: 12px 16px 8px; border-bottom: 1px solid var(--line2); font-weight: 600; }
+.lbpop.sheetlist { left: 0; right: 0; bottom: 0; max-width: none; max-height: 62vh; border-width: 1px 0 0; border-radius: 8px 8px 0 0; padding-bottom: env(safe-area-inset-bottom); }
+.sheetlist .lbo { min-height: 44px; padding: 10px 16px 10px 12px; align-items: center; }
+.sheetlist .lbo .tick { padding-top: 0; }
+.lbscrim { position: fixed; inset: 0; z-index: 29; background: rgba(31, 35, 40, .32); }
+/* scrollbars inside what floats: thin, in the page's colours */
+.lb, .menu, dialog.sheet { scrollbar-width: thin; scrollbar-color: var(--edge) transparent; }
+.lb::-webkit-scrollbar, .menu::-webkit-scrollbar { width: 8px; }
+.lb::-webkit-scrollbar-thumb, .menu::-webkit-scrollbar-thumb { border: 2px solid var(--bg); border-radius: 4px; background: var(--edge); }
+.lb::-webkit-scrollbar-track, .menu::-webkit-scrollbar-track { background: transparent; }
 .field.code { font-family: var(--mono); font-size: 13.5px; background: var(--code); }
 label.lab { display: block; margin: 0 0 4px; font-weight: 500; }
 ::placeholder { color: var(--ink2); opacity: 1; }
@@ -262,7 +304,7 @@ a.chk { text-decoration: none; }
 .draft .big input.plain { font: 15px/1.6 var(--sans); }
 .spec { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; align-items: center; font: 13.5px var(--mono); }
 .spec .field { max-width: 260px; min-height: 30px; padding: 3px 8px; font: 13.5px var(--mono); }
-.spec select.field { width: auto; }
+.spec .pick { width: auto; }
 .spec .pair { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .hint { font-size: 13.5px; color: var(--ink2); }
 .empty { padding: 9px 12px; font: 13.5px/1.55 var(--mono); color: var(--ink2); }
@@ -433,7 +475,7 @@ label.check { display: inline-flex; align-items: center; gap: 8px; }
   table.t.teamt td { padding: 0; border: 0; } .teamt .now { white-space: normal; }
   .teamt td:first-child { grid-column: 1 / -1; }
   .teamt td:empty { display: none; }
-  .teamt select.field { width: auto; max-width: 52vw; }
+  .teamt .pick { width: auto; max-width: 52vw; }
 }
 </style>
 </head>

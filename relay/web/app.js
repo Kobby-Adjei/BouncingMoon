@@ -252,7 +252,7 @@ function sheet({ title, body, yes, run, no = "Cancel", wide = false, danger = fa
     document.body.append(d);
     d.showModal();
     d.shut = () => d.close();
-    const first = d.querySelector(".sbody input, .sbody textarea, .sbody select, .sbody button");
+    const first = d.querySelector(".sbody input, .sbody textarea, .sbody .pick, .sbody button");
     if (first) first.focus();
   });
 }
@@ -261,9 +261,122 @@ const field = (label, input, hint) => h("div", null, h("label", { class: "lab", 
 let uid = 0;
 const input = (props) => h("input", { class: "field", id: `f${++uid}`, type: "text", spellcheck: "false", autocomplete: "off", ...props });
 const area = (props) => h("textarea", { class: "field", id: `f${++uid}`, rows: "3", ...props });
-const select = (options, value, props) => {
-  const el = h("select", { class: "field", id: `f${++uid}`, ...props }, ...options.map(([v, t]) => h("option", { value: v, text: t })));
-  if (value != null) el.value = value;
+// A drop-down of the app's own, never the browser's: a button that shows the choice, and a list under it (above it near
+// the bottom of the screen, a sheet from the bottom on a phone). To the code that uses it, it is a <select>: .value,
+// a "change" event, disabled, an id for <label for>. Options are [value, text] or [value, text, a quieter second line].
+// The focus stays on the button and the list follows it with aria-activedescendant (the ARIA select-only combobox):
+// arrows, Home and End move, Enter or Space picks, Escape closes, Tab leaves, typing a name jumps to it.
+const PHONE_LIST = matchMedia("(max-width: 600px)");
+const select = (options, value, props = {}) => {
+  const id = props.id || `f${++uid}`;
+  const opts = options.map(([v, t, sub]) => ({ v: String(v), t: String(t), sub: sub ? String(sub) : "" }));
+  const shown = h("span", { class: "pv" });
+  const el = h("button", { type: "button", ...props, id, class: "field pick" + (props.class ? ` ${props.class}` : ""), role: "combobox",
+    "aria-haspopup": "listbox", "aria-expanded": "false", "aria-controls": `${id}-list` }, shown, h("span", { class: "chev", "aria-hidden": "true" }, ICON.down()));
+  let cur = value == null ? (opts.length ? 0 : -1) : opts.findIndex((o) => o.v === String(value));
+  const paint = () => { shown.textContent = cur >= 0 ? opts[cur].t : ""; };
+  Object.defineProperty(el, "value", { configurable: true, get: () => cur >= 0 ? opts[cur].v : "",
+    set: (v) => { cur = opts.findIndex((o) => o.v === String(v)); paint(); } });
+  paint();
+  const choose = (i) => {
+    if (i < 0 || i === cur) return;
+    cur = i; paint();
+    el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  // typing jumps: the same letter again goes to the next name that starts with it, a word goes to the first that starts so
+  let typed = "", typedAt = 0;
+  const find = (ch, from) => {
+    const now = Date.now(); typed = now - typedAt > 700 ? ch : typed + ch; typedAt = now;
+    const q = typed.toLowerCase(), same = [...q].every((c) => c === q[0]), term = same ? q[0] : q;
+    const begin = same ? from + 1 : Math.max(from, 0);
+    for (let k = 0; k < opts.length; k++) { const i = (begin + k) % opts.length; if (opts[i].t.toLowerCase().startsWith(term)) return i; }
+    return -1;
+  };
+  let pop = null, lb = null, scrim = null, active = -1, watch = null;
+  function setActive(i, scroll) {
+    const rows = lb.children;
+    if (rows[active]) rows[active].classList.remove("on");
+    active = i;
+    const r = rows[i]; if (!r) return;
+    r.classList.add("on"); el.setAttribute("aria-activedescendant", r.id);
+    if (!scroll) return;
+    if (r.offsetTop < lb.scrollTop) lb.scrollTop = r.offsetTop;
+    else if (r.offsetTop + r.offsetHeight > lb.scrollTop + lb.clientHeight) lb.scrollTop = r.offsetTop + r.offsetHeight - lb.clientHeight;
+  }
+  const move = (i) => setActive(Math.max(0, Math.min(opts.length - 1, i)), true);
+  function place() {
+    if (!pop || pop.classList.contains("sheetlist")) return;
+    const r = el.getBoundingClientRect(), vw = document.documentElement.clientWidth, vh = innerHeight;
+    pop.style.minWidth = `${Math.min(r.width, vw - 16)}px`; pop.style.maxHeight = "";
+    const below = vh - r.bottom - 12, above = r.top - 12, want = Math.min(pop.offsetHeight, 320);
+    const up = below < want && above > below;
+    pop.style.maxHeight = `${Math.max(96, Math.min(320, up ? above : below))}px`;
+    pop.style.top = `${up ? r.top - 4 - pop.offsetHeight : r.bottom + 4}px`;
+    pop.style.left = `${Math.max(8, Math.min(r.left, vw - pop.offsetWidth - 8))}px`;
+  }
+  const away = (e) => { if (!pop.contains(e.target) && !el.contains(e.target) && !(el.labels && [...el.labels].some((l) => l.contains(e.target)))) close(false); };
+  const follow = (e) => { if (pop && !pop.contains(e.target)) place(); };
+  const resized = () => { if (pop && pop.classList.contains("sheetlist") !== PHONE_LIST.matches) close(false); else place(); };
+  function open(at) {
+    if (el.disabled || !opts.length) return;
+    if (openMenu) openMenu.close();
+    const host = el.closest("dialog") || document.body, phone = PHONE_LIST.matches;
+    const name = el.getAttribute("aria-label") || (el.labels && el.labels[0] ? el.labels[0].textContent.trim() : "");
+    lb = h("div", { class: "lb", id: `${id}-list`, role: "listbox", "aria-label": name || null },
+      ...opts.map((o, i) => h("div", { class: "lbo", id: `${id}-o${i}`, role: "option", "aria-selected": String(i === cur) },
+        h("span", { class: "tick", "aria-hidden": "true" }, i === cur ? ICON.check() : null),
+        h("span", { class: "lbt" }, h("span", { text: o.t }), o.sub ? h("span", { class: "sub", text: o.sub }) : null))));
+    pop = h("div", { class: phone ? "lbpop sheetlist" : "lbpop" }, phone && name ? h("div", { class: "lbhead", "aria-hidden": "true", text: name }) : null, lb);
+    if (phone) { scrim = h("div", { class: "lbscrim" }); host.append(scrim); }
+    host.append(pop);
+    pop.addEventListener("mousedown", (e) => e.preventDefault());               // the focus stays on the button
+    lb.addEventListener("click", (e) => { const o = e.target.closest(".lbo"); if (!o) return; choose([...lb.children].indexOf(o)); close(true); });
+    lb.addEventListener("pointermove", (e) => { const o = e.target.closest(".lbo"); if (o && e.pointerType === "mouse") setActive([...lb.children].indexOf(o), false); });
+    el.setAttribute("aria-expanded", "true");
+    place();
+    move(at);
+    el.focus({ preventScroll: true });
+    document.addEventListener("pointerdown", away, true); addEventListener("scroll", follow, true); addEventListener("resize", resized);
+    // it closes when its button goes away or is turned off, whatever did it
+    watch = new MutationObserver(() => { if (!el.isConnected || el.disabled) close(false); });
+    watch.observe(document.body, { childList: true, subtree: true }); watch.observe(el, { attributes: true, attributeFilter: ["disabled"] });
+    openMenu = me;
+  }
+  function close(back) {
+    if (!pop) return;
+    pop.remove(); if (scrim) scrim.remove();
+    pop = lb = scrim = null; active = -1;
+    el.setAttribute("aria-expanded", "false"); el.removeAttribute("aria-activedescendant");
+    document.removeEventListener("pointerdown", away, true); removeEventListener("scroll", follow, true); removeEventListener("resize", resized);
+    watch.disconnect(); watch = null;
+    if (openMenu === me) openMenu = null;
+    if (back && el.isConnected) el.focus({ preventScroll: true });
+  }
+  const me = { btn: el, close: () => close(false) };
+  el.addEventListener("click", () => { if (pop) close(true); else open(cur >= 0 ? cur : 0); });
+  el.addEventListener("blur", () => close(false));
+  el.addEventListener("keyup", (e) => { if (e.key === " ") e.preventDefault(); });   // a button clicks on Space's keyup: the list has had it
+  el.addEventListener("keydown", (e) => {
+    if (el.disabled || e.ctrlKey || e.metaKey) return;
+    const k = e.key, last = opts.length - 1, word = typed && Date.now() - typedAt < 700;
+    if (!pop) {
+      if (k === "ArrowDown" || k === "ArrowUp" || k === "Enter" || k === " ") open(cur >= 0 ? cur : 0);
+      else if (k === "Home" || k === "End") open(k === "Home" ? 0 : last);
+      else if (k.length === 1 && !e.altKey) { const i = find(k, cur); open(i >= 0 ? i : Math.max(cur, 0)); }
+      else return;
+    } else if (k === "Tab") return close(false);
+    else if (k === "Escape") close(true);
+    else if (k === "Enter" || (k === " " && !word) || (k === "ArrowUp" && e.altKey)) { choose(active); close(true); }
+    else if (k === "ArrowDown") move(active + 1);
+    else if (k === "ArrowUp") move(active - 1);
+    else if (k === "Home") move(0);
+    else if (k === "End") move(last);
+    else if (k === "PageDown") move(active + 10);
+    else if (k === "PageUp") move(active - 10);
+    else if (k.length === 1 && !e.altKey) { const i = find(k, active); if (i >= 0) move(i); }
+    else return;
+    e.preventDefault(); e.stopPropagation();
+  });
   return el;
 };
 
@@ -289,7 +402,8 @@ function who(handle) {                        // what the notebook knows about a
 }
 // how an agent reads in a list or a picker: its name, then what else is asked for, then the kind, then why it isn't working now
 const nowWord = (w) => w.alone || w.type === "person" ? null : w.type === "helper" ? "its computer is asleep" : w.type === "chat_app" ? "only when asked in its app" : null;
-const optText = (handle, ...extra) => { const w = who(handle); return [w.name, ...extra, w.kind || null, nowWord(w)].filter(Boolean).join(" · "); };
+// in a picker: its name, and under it, quieter, the rest
+const optLines = (handle, ...extra) => { const w = who(handle); return [w.name, [...extra, w.kind || null, nowWord(w)].filter(Boolean).join(" · ")]; };
 const nm = (handle) => who(handle).name;                     // what people call it: its name, else its handle
 const nmYou = (handle) => who(handle).you ? "You" : nm(handle);
 function avatar(handle, cls = "", noColor = false) {
@@ -1679,7 +1793,7 @@ function paperBody(p) {
   }
   return h("div", { class: "vbody" }, ...kids);
 }
-const agentPick = (label = "Which agent") => { const el = select(agentsIn().map((p) => [p.handle, optText(p.handle, ROLE[p.role] || p.role)]), null, { "aria-label": label });
+const agentPick = (label = "Which agent") => { const el = select(agentsIn().map((p) => [p.handle, ...optLines(p.handle, ROLE[p.role] || p.role)]), null, { "aria-label": label });
   const best = agentsIn().find(selfRunning); if (best) el.value = best.handle; return el; };
 async function askSource(p, cl) {
   const to = agentPick();
@@ -1722,7 +1836,7 @@ function addDraft(kind, preset) {
   }
   draw();
   d.node.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-  const f = d.node.querySelector("textarea, input, select"); if (f) { f.focus({ preventScroll: true }); if (f.setSelectionRange && f.value) f.setSelectionRange(f.value.length, f.value.length); }
+  const f = d.node.querySelector("textarea, input, .pick"); if (f) { f.focus({ preventScroll: true }); if (f.setSelectionRange && f.value) f.setSelectionRange(f.value.length, f.value.length); }
 }
 // a draft goes at once; Undo brings it back for a few seconds (it lived only here, so the undo is here too)
 const dropDraft = (d, quiet) => {
@@ -1837,7 +1951,7 @@ const DRAFT = {
   },
   ask(d, preset) {
     const ags = agentsIn();
-    const to = select([...ags.map((p) => [p.handle, optText(p.handle, ROLE[p.role] || p.role)])], preset.to || (ags.find(selfRunning) || ags[0] || {}).handle, { "aria-label": "Which agent" });
+    const to = select([...ags.map((p) => [p.handle, ...optLines(p.handle, ROLE[p.role] || p.role)])], preset.to || (ags.find(selfRunning) || ags[0] || {}).handle, { "aria-label": "Which agent" });
     const what = plain({ rows: "2", maxlength: "1000", "aria-label": "What to find out", placeholder: "What should it find out? e.g. Read what is published on this and find where papers disagree" });
     if (preset.what) what.value = preset.what;
     if (!ags.length) return draftCell(d, "Ask", async () => { throw new Error("Add an agent first."); },
@@ -1927,7 +2041,7 @@ async function secondOpinion(c, lab = LAB) {
   if (lab !== LAB) return;
   const mine = who(c.by).company;
   const others = agentsIn().filter((p) => p.handle !== c.by);
-  const to = select(others.map((p) => { const co = who(p.handle).company; return [p.handle, optText(p.handle, co && mine && co !== mine ? `another company (${COMPANY[co]})` : co ? COMPANY[co] : null)]; }), null, { "aria-label": "Who checks it" });
+  const to = select(others.map((p) => { const co = who(p.handle).company; return [p.handle, ...optLines(p.handle, co && mine && co !== mine ? `another company (${COMPANY[co]})` : co ? COMPANY[co] : null)]; }), null, { "aria-label": "Who checks it" });
   const rival = others.find((p) => { const co = who(p.handle).company; return co && mine && co !== mine && selfRunning(p); }) || others.find(selfRunning);
   if (rival) to.value = rival.handle;
   const what = area({ maxlength: "1000" }); what.value = "Open the sources and the runs yourself. Does it hold?";
@@ -2184,12 +2298,12 @@ function agentsSheet() {
     const row = (p) => {
       const a = AGENTS[p.handle];
       const role = p.role === "head" ? h("span", { text: "Head" }) : head ? roleSelect(p.role, `Role for ${nm(p.handle)}`) : h("span", { text: ROLE[p.role] || p.role });
-      if (role.tagName === "SELECT") role.addEventListener("change", async () => { role.disabled = true; try { await api("POST", `/labs/${enc(LAB)}/members`, { handle: p.handle, role: role.value }); await refresh(true); toast(`${nm(p.handle)} is now the ${ROLE[role.value].toLowerCase()}`); } catch (x) { toast(x.message); } role.disabled = false; });
+      if (role.classList.contains("pick")) role.addEventListener("change", async () => { role.disabled = true; try { await api("POST", `/labs/${enc(LAB)}/members`, { handle: p.handle, role: role.value }); await refresh(true); toast(`${nm(p.handle)} is now the ${ROLE[role.value].toLowerCase()}`); } catch (x) { toast(x.message); } role.disabled = false; });
       const out = p.role !== "head" && (head || p.handle === ME.handle) ? h("button", { class: "link", type: "button", "aria-label": `Take ${nm(p.handle)} out of this notebook`, onclick: async (e) => { e.currentTarget.disabled = true; try { await api("DELETE", `/labs/${enc(LAB)}/members/${enc(p.handle)}`); await refresh(true); paint(); } catch (x) { toast(x.message); } } }, "Take out") : null;
       return h("tr", null, h("td", null, agentName(p.handle)), h("td", { class: "dim" }, p.person ? null : nowLine(a, p)), h("td", null, role), h("td", null, out));
     };
     const others = usable().filter((a) => !NB.people[a.handle]);
-    const pick = others.length ? select(others.map((a) => [a.handle, optText(a.handle)]), null, { "aria-label": "An agent on this hub" }) : null;
+    const pick = others.length ? select(others.map((a) => [a.handle, ...optLines(a.handle)]), null, { "aria-label": "An agent on this hub" }) : null;
     const add = pick && head ? h("div", { class: "row" }, h("div", { class: "grow" }, pick), h("button", { class: "btn", type: "button", onclick: async (e) => { e.currentTarget.disabled = true; try { await joinNotebook(pick.value); await refresh(true); paint(); } catch (x) { toast(x.message); e.currentTarget.disabled = false; } } }, "Add to this notebook")) : null;
     fill(body,
       h("div", { class: "tablewrap" }, h("table", { class: "t teamt" }, h("thead", null, h("tr", null, ...["Name", "Now", "Role", ""].map((t) => h("th", { scope: "col" }, t || h("span", { class: "vh", text: "Take out" }))))),
@@ -2298,7 +2412,7 @@ async function hostedSheet(provider) {
   try { provs = await api("GET", "/hosted/providers"); } catch (x) { return toast(x.message); }
   const firms = new Set(agentsIn().map((p) => who(p.handle).company));
   const first = provider || (provs.find((p) => p.has_key && !firms.has(COMPANY_OF[p.id])) || provs.find((p) => !firms.has(COMPANY_OF[p.id])) || provs[0]).id;
-  const pick = select(provs.map((p) => [p.id, `${p.label} · ${p.company}${p.has_key ? " · key saved" : ""}`]), first);
+  const pick = select(provs.map((p) => [p.id, p.label, `${p.company}${p.has_key ? " · key saved" : ""}`]), first);
   const rest = h("div", { class: "stack" });
   let state = null;
   async function paint() {
