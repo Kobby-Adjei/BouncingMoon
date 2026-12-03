@@ -190,7 +190,7 @@ def test_only_the_approved_providers_model_endpoints_are_forwarded(hub, monkeypa
     no = lambda r, status: r.status_code == status and r.json()["error"]["by"] == "BouncingMoon"
     assert no(call(t, eid, tok, "openai", "v1/chat/completions", {"model": "gpt-4o-audio-preview", "messages": []}), 403)
     assert no(call(t, eid, tok, "gemini", "v1beta/files"), 404)
-    assert no(call(t, eid, tok, "gemini", "v1beta/models/gemini-2.5-flash:streamGenerateContent"), 404)
+    assert no(call(t, eid, tok, "gemini", "v1beta/models/gemini-3-flash-preview:streamGenerateContent"), 404)
     assert no(call(t, eid, tok, "gemini", "v1beta/models/../../v1beta/files"), 404)
     assert no(call(t, eid, tok, "gemini", "v1beta/models/gpt-4o:generateContent"), 400)            # not a Gemini model
     assert no(call(t, eid, tok, "gemini", FLASH, {**gem_body(), "tools": [{"google_search": {}}]}), 400)
@@ -369,7 +369,7 @@ def test_bm_helper_calls_through_the_proxy(hub, monkeypatch):
 
     monkeypatch.setattr(bm.urllib.request, "urlopen", urlopen)
     clip = bm.audio(data=b"RIFF0000WAVE", format="wav")
-    r = bm.model("gemini", "gemini-2.5-flash", [{"role": "user", "content": ["Which sounds, in order?", clip]}], max_tokens=200)
+    r = bm.model("gemini", "gemini-3-flash-preview", [{"role": "user", "content": ["Which sounds, in order?", clip]}], max_tokens=200)
     assert r["text"] == "dog, then rain" and r["usage"]["promptTokenCount"] == 1000
     sent = json.loads(t.p.calls[-1]["data"])
     assert sent["contents"][0]["parts"][1]["inlineData"]["mimeType"] == "audio/wav" and sent["generationConfig"] == {"maxOutputTokens": 200}
@@ -387,7 +387,7 @@ def test_the_guidance_agents_read_says_how():
     from relay.hosted import TOOLS
     spec = next(x for x in TOOLS if x["name"] == "run_experiment")
     assert "import bm" in spec["description"] and set(spec["schema"]["properties"]) >= {"models", "model_cap"}
-    assert MC.pretty("gemini-2.5-flash") == "Gemini 2.5 Flash" and MC.pretty("gpt-4o-audio-preview") == "GPT-4o Audio Preview"
+    assert MC.pretty("gemini-3-flash-preview") == "Gemini 3 Flash Preview" and MC.pretty("gpt-4o-audio-preview") == "GPT-4o Audio Preview"
     assert MC.pretty("claude-opus-5-5") == "Claude Opus 5.5"
 
 
@@ -856,3 +856,13 @@ def test_fix8_a_cap_is_at_least_a_cent_absent_means_the_default_and_a_rerun_keep
         box2 = until(lambda: BOXES[-1] if os.path.exists(os.path.join(BOXES[-1].dir, "seen.json")) else None)
         end(t, y["id"], box2)
     assert MC.cap_cents(None) is None and MC.cap_of(None) == 2.0 and MC.cap_of(0.01) == 0.01
+
+
+def test_the_run_log_names_its_approver_never_none(hub):
+    """The run started before its approval was committed, so it read no approver: "with None's keys"."""
+    t = hub
+    for _ in range(3):                                   # it raced: try more than once
+        eid, env, box = start(t)
+        x = end(t, eid, box)
+        assert "through the hub with kobby's keys" in x["log"] and "None's" not in x["log"]
+        assert x["approved_by"] == "kobby"

@@ -49,10 +49,12 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import logging
 import math
 import os
 import re
 import secrets
+import socket
 import ssl
 import threading
 import time
@@ -626,14 +628,104 @@ def default_send(url: str, headers: dict, data: bytes, timeout: float) -> tuple:
         conn.close()
 
 
-def proxy_base() -> Optional[str]:
-    """The hub's own https address, where a run's machine reaches it: RELAY_MODEL_URL, RELAY_PUBLIC_URL, or the domain
-    Railway gives it. Never one taken from a request."""
-    for v in (os.environ.get("RELAY_MODEL_URL"), os.environ.get("RELAY_PUBLIC_URL")):
-        if v and v.strip().startswith("https://"):
-            return v.strip().rstrip("/")
+LOG = logging.getLogger("relay.modelcalls")
+RESOLVE_OK_FOR = 600          # seconds a host that resolved is trusted before it's looked up again
+RESOLVE_BAD_FOR = 60          # and one that didn't, before it's tried again
+_resolved: dict = {}          # host -> (resolves, when looked up)
+_warned: set = set()
+_lock = threading.Lock()
+
+
+def lookup(host: str) -> None:
+    """Raise OSError when the host has no address (replaced in tests)."""
+    socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
+
+
+def resolves(host: str) -> bool:
+    """Whether a host has a DNS record, cached: a run's machine can only reach the hub at an address that resolves."""
+    now = time.monotonic()
+    with _lock:
+        hit = _resolved.get(host)
+    if hit and now - hit[1] < (RESOLVE_OK_FOR if hit[0] else RESOLVE_BAD_FOR):
+        return hit[0]
+    try:
+        lookup(host)
+        ok = True
+    except (OSError, UnicodeError):
+        ok = False
+    with _lock:
+        _resolved[host] = (ok, now)
+    return ok
+
+
+def _host(base: str) -> str:
+    return re.sub(r"^https://", "", base).split("/")[0].split(":")[0].lower()
+
+
+def proxy_choice() -> dict:
+    """Where a run's machine reaches the hub: {base, source, problem}. In order RELAY_MODEL_URL, RELAY_PUBLIC_URL, then
+    the domain Railway gives it; never one taken from a request. An address whose host doesn't resolve is passed over
+    for the next one that does (with a warning in the log, and a problem the owner sees in Next step), so one missing
+    DNS record doesn't break every run's model calls. When none resolves, the first is kept as it was."""
+    cands = []
+    for var in ("RELAY_MODEL_URL", "RELAY_PUBLIC_URL"):
+        v = (os.environ.get(var) or "").strip()
+        if v.startswith("https://"):
+            cands.append((var, v.rstrip("/")))
     dom = (os.environ.get("RAILWAY_PUBLIC_DOMAIN") or "").strip().lower()
-    return f"https://{dom}" if re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", dom) else None
+    if re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", dom):
+        cands.append(("RAILWAY_PUBLIC_DOMAIN", f"https://{dom}"))
+    if not cands:
+        return {"base": None, "source": None, "problem": None}
+    if len(cands) == 1:                          # nothing to fall back to: use it as configured
+        return {"base": cands[0][1], "source": cands[0][0], "problem": None}
+    bad = []
+    for var, base in cands:
+        if resolves(_host(base)):
+            problem = None
+            if bad:
+                problem = (f"{bad[0][0]} is {_host(bad[0][1])}, which has no DNS record, so runs reach the hub at "
+                           f"{_host(base)} instead. Add the DNS record, or unset {bad[0][0]}.")
+                if bad[0][1] not in _warned:
+                    _warned.add(bad[0][1])
+                    LOG.warning("model calls: %s (%s) doesn't resolve; runs use %s (%s) instead", bad[0][0], _host(bad[0][1]), var, _host(base))
+            return {"base": base, "source": var, "problem": problem}
+        bad.append((var, base))
+    return {"base": cands[0][1], "source": cands[0][0],
+            "problem": f"None of the hub's addresses resolves ({', '.join(_host(b) for _, b in cands)}): runs can't call models."}
+
+
+def proxy_base() -> Optional[str]:
+    """The hub's own https address, where a run's machine reaches it (proxy_choice)."""
+    return proxy_choice()["base"]
+
+
+def warm(every: float = RESOLVE_OK_FOR) -> None:
+    """Look the addresses up at startup and then now and then, off the request path."""
+    def loop():
+        while True:
+            try:
+                proxy_choice()
+            except Exception:
+                pass
+            time.sleep(every)
+    threading.Thread(target=loop, daemon=True, name="relay-hub-address").start()
+
+
+MODEL_FIELDS = ("id", "name", "maker", "inputs", "context", "tools", "prices")   # bm.models(): each model's fields, stable
+
+
+def model_fields(row: dict, raw: Optional[dict] = None) -> dict:
+    """One model as bm.models() gives it: id, name, maker, inputs, context, tools and prices {in, out, audio (dollars
+    per million tokens; audio None when it takes none), per_request (dollars per call)}; group, company and the flat
+    price_in, price_out and price_audio too, as before."""
+    rates = (raw or {}).get("rates") or {}
+    prices = {"in": row.get("price_in"), "out": row.get("price_out"), "audio": row.get("price_audio"),
+              "per_request": round(rates.get("request") or 0.0, 9)}
+    return {"id": row["id"], "name": row.get("name"), "maker": row.get("maker"), "inputs": list(row.get("inputs") or []),
+            "context": row.get("context"), "tools": bool(row.get("tools")), "prices": prices,
+            "group": row.get("group"), "company": row.get("company"),
+            "price_in": prices["in"], "price_out": prices["out"], "price_audio": prices["audio"]}
 
 
 def token_hash(tok: str) -> str:
@@ -646,6 +738,8 @@ class ModelCalls:
         self.hub = hub
         self.send = send or default_send
         self.base: Optional[str] = None             # set in tests; else proxy_base()
+        if sum(bool((os.environ.get(v) or "").strip()) for v in ("RELAY_MODEL_URL", "RELAY_PUBLIC_URL", "RAILWAY_PUBLIC_DOMAIN")) > 1:
+            warm()                                  # more than one address: which one resolves is known before a run asks
         self.open: dict = {}                        # run -> requests past the door (body being read, or call open)
         self.buckets: dict = {}                     # token hash -> [allowance, when]
         self.dropped: dict = {}                     # token hash -> requests turned away at the door, not yet counted
@@ -667,6 +761,10 @@ class ModelCalls:
 
     def url(self) -> Optional[str]:
         return self.base or proxy_base()
+
+    def address_problem(self) -> Optional[str]:
+        """Why runs may not reach the hub at its configured address, for the owner (None when all is well)."""
+        return None if self.base else proxy_choice()["problem"]
 
     # ------------------------------------------------------------ before a run: may it, and with whose keys
     def ready(self, head: str, providers: list) -> None:
@@ -972,8 +1070,7 @@ class ModelCalls:
             models = OR.CATALOG.all(key)
         except OR.OpenRouterError as e:
             raise Refused(503, f"Couldn't get OpenRouter's model list ({scrub(str(e), key)}).", retry=True) from None
-        keep = ("id", "name", "group", "maker", "company", "inputs", "tools", "price_in", "price_out", "price_audio", "context")
-        return {"data": [{k: x[k] for k in keep} for x in OR.listing(models)]}
+        return {"data": [model_fields(x, models.get(x["id"])) for x in OR.listing(models)]}
 
     # ------------------------------------------------------------ reading the record
     def log_of(self, c, eid: str) -> list:
@@ -1123,11 +1220,18 @@ in OpenRouter's list by its id, maker/model). Requests up to 16 MB.
 
 OpenRouter's models change: pick one from the live list, never from memory.
 
-    ms = bm.models("openrouter")                      # [{"id", "name", "inputs", "price_in", "price_out", ...}]
-    hears = next(m["id"] for m in ms if "audio" in m["inputs"])     # one that takes audio
-    r = bm.model("openrouter", hears, [{"role": "user", "content": ["Which sounds, in order?", clip]}])
+    ms = bm.models("openrouter")                      # a list of dicts, each with the fields below
+    hears = [m for m in ms if "audio" in m["inputs"]]                # the ones that take audio
+    cheap = min(hears, key=lambda m: m["prices"]["in"] + m["prices"]["out"])
+    r = bm.model("openrouter", cheap["id"], [{"role": "user", "content": ["Which sounds, in order?", clip]}])
 
-Audio and images go only to a model whose inputs list them; prices are dollars per million tokens.
+Each model from bm.models has these fields, always:
+    id       "maker/model", what bm.model takes          name     its name, for people
+    maker    who makes it (google, openai, ...)          inputs   what it takes: ["text", "image", "audio", ...]
+    context  its context window, in tokens (or None)     tools    True when it can call tools
+    prices   {"in": $ per million input tokens, "out": $ per million output tokens,
+              "audio": $ per million audio tokens (None when it takes no audio), "per_request": $ per call}
+Audio and images go only to a model whose inputs list them.
 For the provider's own request shape, use bm.post(provider, path, body) with path v1/chat/completions,
 v1/messages, v1beta/models/<model>:generateContent or (openrouter) api/v1/chat/completions.
 Before each call the hub sets aside its most it could cost (its size and its max output tokens: max_tokens, 1024 by
@@ -1262,8 +1366,9 @@ def post(provider, path, body, timeout=300, retries=2):
 
 
 def models(provider="openrouter", timeout=60):
-    """OpenRouter's models this run may call, from its live list: each {"id", "name", "group", "inputs", "tools",
-    "price_in", "price_out", "price_audio" (dollars per million tokens), "context"}. Costs nothing."""
+    """OpenRouter's models this run may call, from its live list: each {"id", "name", "maker", "inputs", "context",
+    "tools", "prices": {"in", "out", "audio" (dollars per million tokens), "per_request" (dollars per call)}}.
+    Costs nothing."""
     url, token = os.environ.get("BM_MODEL_URL"), os.environ.get("BM_MODEL_TOKEN")
     if provider != "openrouter":
         raise ValueError("bm.models lists OpenRouter's models: bm.models(\"openrouter\")")

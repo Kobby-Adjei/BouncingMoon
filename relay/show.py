@@ -1,0 +1,474 @@
+"""Show: an agent attaches a few structured blocks to its task, and the app draws them in its own style.
+
+Instead of a long paragraph, an agent shows what it means: a decision as 2 to 4 buttons (choices), a plan as a
+checklist, results as a metric, a table or a chart, two options side by side (compare), a note or a warning (callout),
+and a link to a cell, a run, a paper, a file or an http(s) page.
+
+What an agent sends is data, never markup: every block is checked against a strict shape with size limits, text is plain
+(no HTML; the app and the shared page escape it anyway), a link is http(s) or one of the lab's own ids, and nothing the
+agent sends runs. Blocks belong to the agent's own open task, and show wherever that task's cell shows (a blind step
+hides them with the task). The shared read-only page draws the blocks that need no click.
+
+Choices are a question: showing them asks the task's person (talk.ask), and a press sends the option back as the answer
+to that task, never as a new one. A button may also carry ONE action from a short allowlist: approve this run, lock
+this idea, run overnight, open a cell. The action happens only when the person presses it, as that person and under the
+rules that already hold (only the head approves a cloud run, a night's limits are set in its own sheet): an agent can't
+trigger anything by showing a button.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+from typing import Optional
+from urllib.parse import urlsplit
+
+from fastapi import Depends, HTTPException
+from pydantic import BaseModel, Field
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS task_shows(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, task INTEGER NOT NULL, lab TEXT NOT NULL, by TEXT NOT NULL, at REAL NOT NULL,
+  blocks TEXT NOT NULL, ask INTEGER, chosen INTEGER, chosen_by TEXT);
+CREATE INDEX IF NOT EXISTS task_shows_by_task ON task_shows(task, id);
+CREATE INDEX IF NOT EXISTS task_shows_by_lab ON task_shows(lab);
+"""
+TYPES = ("choices", "checklist", "table", "compare", "metric", "chart", "callout", "link")
+INTERACTIVE = ("choices",)               # what the shared page leaves out
+ACTIONS = ("approve_run", "lock_idea", "run_overnight", "open_cell")
+ACTION_WORDS = {"approve_run": "approves the run", "lock_idea": "locks the idea", "run_overnight": "opens Run overnight",
+                "open_cell": "opens the cell"}
+BLOCKS_MAX = 6                           # blocks in one show
+JSON_MAX = 16_000                        # bytes of one show, as stored
+SHOWS_MAX = 12                           # shows on one task
+TITLE_MAX, TEXT_MAX, CELL_MAX, LABEL_MAX = 120, 600, 120, 60
+OPTIONS = (2, 4)
+ITEMS_MAX, COLS_MAX, ROWS_MAX, SIDE_MAX = 12, 6, 20, 8
+SERIES_MAX, POINTS_MAX = 4, 200
+CHART_KINDS = ("strip", "bar", "line")
+
+# what agents read: the tool's description and its arguments (the same for MCP and for agents BouncingMoon runs)
+DESCRIPTION = (
+    "Show the person a decision, a plan or a result on your task's cell, drawn by the app, instead of long prose. "
+    "blocks: 1 to 6 of: "
+    "{type: choices, prompt, options: 2-4 of {label, reply?, primary?, action?}} (a decision: the press comes back to "
+    "this task as the answer; an action is approve_run with ref ex_…, lock_idea with ref id_…, run_overnight, or "
+    "open_cell with ref, and happens only when the person presses it); "
+    "{type: checklist, title?, items: [{text, done?}]} (a plan); "
+    "{type: table, title?, columns: [..], rows: [[..]]}; "
+    "{type: compare, title?, left: {title, items}, right: {title, items}}; "
+    "{type: metric, label, value, unit?, delta?, delta_label?, better?: up|down}; "
+    "{type: chart, kind: strip|bar|line, title?, x_label?, y_label?, series: [{name?, points: [[x, y], ...] or [y, ...]}]}; "
+    "{type: callout, tone: note|warning, text}; "
+    "{type: link, label, to: {kind: cell|run|paper|file, id} or {kind: url, url: https://…}}. "
+    "Plain text only, no HTML. With choices, blocking true stops you until they press one, like ask_person.")
+ARGS = {"type": "object", "properties": {
+    "task": {"type": "integer", "description": "Your open task this is on"},
+    "blocks": {"type": "array", "minItems": 1, "maxItems": 6,
+               "items": {"type": "object", "properties": {"type": {"type": "string", "enum": ["choices", "checklist", "table", "compare",
+                                                                                              "metric", "chart", "callout", "link"]}},
+                         "required": ["type"]},
+               "description": "The blocks, as described above"},
+    "blocking": {"type": "boolean", "description": "With choices: true to stop until the person presses one (default false)"}},
+    "required": ["task", "blocks"], "additionalProperties": False}
+
+RUN_ID = re.compile(r"^(ex_[0-9a-f]{10}|code_run:\d{1,9})$")
+FILE_ID = re.compile(r"^m_[0-9a-f]{16}$")
+DRAFT_ID = re.compile(r"^id_[0-9a-f]{10}$")
+CELL_ID = re.compile(r"^[A-Za-z0-9_:.-]{1,64}$")
+PAPER_ID = re.compile(r"^(arxiv:\d{4}\.\d{4,5}(v\d{1,3})?|doi:10\.\d{4,9}/[^\s<>\"']{1,200})$", re.I)
+TAG = re.compile(r"<\s*/?\s*[A-Za-z!?]")          # something that reads as markup
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+class ShowError(Exception):
+    pass
+
+
+# ------------------------------------------------------------------ the shape of each block
+def _keys(b: dict, where: str, allowed: set, required: set = frozenset()) -> None:
+    extra = set(b) - allowed
+    if extra:
+        raise ShowError(f"{where}: no field {sorted(extra)[0]!r} (it takes {', '.join(sorted(allowed))}).")
+    missing = required - set(b)
+    if missing:
+        raise ShowError(f"{where}: {sorted(missing)[0]} is required.")
+
+
+def _text(v, where: str, n: int, required: bool = True) -> Optional[str]:
+    if v is None and not required:
+        return None
+    if not isinstance(v, str):
+        raise ShowError(f"{where}: plain text.")
+    v = CONTROL.sub("", v).strip()
+    if not v and required:
+        raise ShowError(f"{where}: write something.")
+    if len(v) > n:
+        raise ShowError(f"{where}: at most {n} characters.")
+    if TAG.search(v):
+        raise ShowError(f"{where}: plain text only, no HTML or markup.")
+    return v or None
+
+
+def _num(v, where: str) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        raise ShowError(f"{where}: a number.")
+    return v
+
+
+def _cell(v, where: str):
+    if v is None or (isinstance(v, (int, float)) and not isinstance(v, bool)):
+        return None if v is None else _num(v, where)
+    return _text(v, where, CELL_MAX, required=False) or ""
+
+
+def _list(v, where: str, lo: int, hi: int) -> list:
+    if not isinstance(v, list):
+        raise ShowError(f"{where}: a list.")
+    if not lo <= len(v) <= hi:
+        raise ShowError(f"{where}: {lo} to {hi} of them." if lo != hi else f"{where}: exactly {lo}.")
+    return v
+
+
+def url_ok(u: str) -> bool:
+    try:
+        p = urlsplit(u)
+    except ValueError:
+        return False
+    return p.scheme in ("http", "https") and bool(p.hostname) and not p.username and not p.password \
+        and not any(ch.isspace() for ch in u) and len(u) <= 500
+
+
+def target(v, where: str) -> dict:
+    """Where a link goes: {kind: cell|run|paper|file, id} inside the lab, or {kind: url, url} for an http(s) page."""
+    if not isinstance(v, dict):
+        raise ShowError(f"{where}: {{kind, id}} or {{kind: url, url}}.")
+    kind = v.get("kind")
+    if kind == "url":
+        _keys(v, where, {"kind", "url"}, {"url"})
+        u = v["url"].strip() if isinstance(v["url"], str) else ""
+        if not url_ok(u):
+            raise ShowError(f"{where}: url must be an http(s) address.")
+        return {"kind": "url", "url": u}
+    _keys(v, where, {"kind", "id"}, {"id"})
+    raw = v["id"]
+    s = str(raw).strip() if isinstance(raw, (str, int)) and not isinstance(raw, bool) else ""
+    ok = {"cell": CELL_ID, "run": RUN_ID, "paper": PAPER_ID, "file": FILE_ID}.get(kind)
+    if not ok:
+        raise ShowError(f"{where}: kind is cell, run, paper, file or url.")
+    if not ok.match(s):
+        raise ShowError(f"{where}: {s[:40]!r} isn't a {kind} id here" + {"cell": " (a task number or a cell's id).", "run": " (ex_… or code_run:N).",
+                                                                      "paper": " (arxiv:2401.01234 or doi:10.…).", "file": " (m_…)."}[kind])
+    return {"kind": kind, "id": s}
+
+
+def action(v, where: str) -> dict:
+    if not isinstance(v, dict):
+        raise ShowError(f"{where}: {{kind, ref}}.")
+    _keys(v, where, {"kind", "ref"}, {"kind"})
+    kind = v["kind"]
+    if kind not in ACTIONS:
+        raise ShowError(f"{where}: an action is one of {', '.join(ACTIONS)}.")
+    ref = str(v.get("ref") or "").strip()
+    need = {"approve_run": RUN_ID, "lock_idea": DRAFT_ID, "open_cell": CELL_ID}.get(kind)
+    if need and not need.match(ref):
+        raise ShowError(f"{where}: {kind} needs ref, " + {"approve_run": "the run's id (ex_…)", "lock_idea": "the drafted idea's id (id_…)",
+                                                          "open_cell": "the cell's id or task number"}[kind] + ".")
+    if kind == "approve_run" and not ref.startswith("ex_"):
+        raise ShowError(f"{where}: approve_run is for a proposed run (ex_…).")
+    return {"kind": kind, **({"ref": ref} if need else {})}
+
+
+def block(b, i: int) -> dict:
+    where = f"blocks[{i}]"
+    if not isinstance(b, dict) or b.get("type") not in TYPES:
+        raise ShowError(f"{where}: type is one of {', '.join(TYPES)}.")
+    t = b["type"]
+    if t == "choices":
+        _keys(b, where, {"type", "prompt", "options"}, {"options"})
+        opts = []
+        for j, o in enumerate(_list(b["options"], f"{where}.options", *OPTIONS)):
+            w = f"{where}.options[{j}]"
+            if isinstance(o, str):
+                o = {"label": o}
+            if not isinstance(o, dict):
+                raise ShowError(f"{w}: {{label, reply, action}}.")
+            _keys(o, w, {"label", "reply", "action", "primary"}, {"label"})
+            x = {"label": _text(o["label"], f"{w}.label", LABEL_MAX)}
+            if o.get("reply") is not None:
+                x["reply"] = _text(o["reply"], f"{w}.reply", TEXT_MAX)
+            if o.get("action") is not None:
+                x["action"] = action(o["action"], f"{w}.action")
+            if o.get("primary"):
+                x["primary"] = True
+            opts.append(x)
+        if len({o["label"].lower() for o in opts}) != len(opts):
+            raise ShowError(f"{where}.options: each label once.")
+        if sum(1 for o in opts if o.get("primary")) > 1:
+            raise ShowError(f"{where}.options: at most one primary.")
+        return {"type": t, "prompt": _text(b.get("prompt"), f"{where}.prompt", TEXT_MAX, required=False), "options": opts}
+    if t == "checklist":
+        _keys(b, where, {"type", "title", "items"}, {"items"})
+        items = []
+        for j, it in enumerate(_list(b["items"], f"{where}.items", 1, ITEMS_MAX)):
+            if isinstance(it, str):
+                it = {"text": it}
+            if not isinstance(it, dict):
+                raise ShowError(f"{where}.items[{j}]: {{text, done}}.")
+            _keys(it, f"{where}.items[{j}]", {"text", "done"}, {"text"})
+            items.append({"text": _text(it["text"], f"{where}.items[{j}].text", TITLE_MAX * 2), "done": bool(it.get("done"))})
+        return {"type": t, "title": _text(b.get("title"), f"{where}.title", TITLE_MAX, required=False), "items": items}
+    if t == "table":
+        _keys(b, where, {"type", "title", "columns", "rows"}, {"columns", "rows"})
+        cols = [_text(c, f"{where}.columns[{j}]", LABEL_MAX) for j, c in enumerate(_list(b["columns"], f"{where}.columns", 1, COLS_MAX))]
+        rows = []
+        for j, r in enumerate(_list(b["rows"], f"{where}.rows", 1, ROWS_MAX)):
+            if not isinstance(r, list) or len(r) != len(cols):
+                raise ShowError(f"{where}.rows[{j}]: a list of {len(cols)} values, one per column.")
+            rows.append([_cell(v, f"{where}.rows[{j}][{k}]") for k, v in enumerate(r)])
+        return {"type": t, "title": _text(b.get("title"), f"{where}.title", TITLE_MAX, required=False), "columns": cols, "rows": rows}
+    if t == "compare":
+        _keys(b, where, {"type", "title", "left", "right"}, {"left", "right"})
+        sides = {}
+        for side in ("left", "right"):
+            s = b[side]
+            if not isinstance(s, dict):
+                raise ShowError(f"{where}.{side}: {{title, items}}.")
+            _keys(s, f"{where}.{side}", {"title", "items"}, {"title", "items"})
+            sides[side] = {"title": _text(s["title"], f"{where}.{side}.title", LABEL_MAX),
+                           "items": [_text(x, f"{where}.{side}.items[{j}]", TITLE_MAX * 2)
+                                     for j, x in enumerate(_list(s["items"], f"{where}.{side}.items", 1, SIDE_MAX))]}
+        return {"type": t, "title": _text(b.get("title"), f"{where}.title", TITLE_MAX, required=False), **sides}
+    if t == "metric":
+        _keys(b, where, {"type", "label", "value", "unit", "delta", "delta_label", "better"}, {"label", "value"})
+        v = b["value"]
+        value = _num(v, f"{where}.value") if isinstance(v, (int, float)) and not isinstance(v, bool) else _text(v, f"{where}.value", 24)
+        better = b.get("better")
+        if better not in (None, "up", "down"):
+            raise ShowError(f"{where}.better: up or down (which way is good).")
+        return {"type": t, "label": _text(b["label"], f"{where}.label", LABEL_MAX), "value": value,
+                "unit": _text(b.get("unit"), f"{where}.unit", 12, required=False),
+                "delta": None if b.get("delta") is None else _num(b["delta"], f"{where}.delta"),
+                "delta_label": _text(b.get("delta_label"), f"{where}.delta_label", LABEL_MAX, required=False), "better": better}
+    if t == "chart":
+        _keys(b, where, {"type", "kind", "title", "x_label", "y_label", "series"}, {"kind", "series"})
+        if b["kind"] not in CHART_KINDS:
+            raise ShowError(f"{where}.kind: strip, bar or line.")
+        series, total = [], 0
+        for j, s in enumerate(_list(b["series"], f"{where}.series", 1, SERIES_MAX)):
+            w = f"{where}.series[{j}]"
+            if not isinstance(s, dict):
+                raise ShowError(f"{w}: {{name, points}}.")
+            _keys(s, w, {"name", "points"}, {"points"})
+            pts = []
+            for k, p in enumerate(_list(s["points"], f"{w}.points", 1, POINTS_MAX)):
+                if isinstance(p, (int, float)) and not isinstance(p, bool):
+                    p = [k, p]                               # a bare number: its place is its x
+                if not isinstance(p, list) or len(p) != 2:
+                    raise ShowError(f"{w}.points[{k}]: [x, y] (or just y).")
+                x = p[0] if isinstance(p[0], (int, float)) and not isinstance(p[0], bool) else _text(p[0], f"{w}.points[{k}][0]", 24)
+                if isinstance(x, (int, float)):
+                    _num(x, f"{w}.points[{k}][0]")
+                pts.append([x, _num(p[1], f"{w}.points[{k}][1]")])
+            total += len(pts)
+            series.append({"name": _text(s.get("name"), f"{w}.name", LABEL_MAX, required=False), "points": pts})
+        if total > POINTS_MAX * 2:
+            raise ShowError(f"{where}.series: at most {POINTS_MAX * 2} points in all.")
+        if b["kind"] == "line" and any(isinstance(p[0], str) for s in series for p in s["points"]):
+            raise ShowError(f"{where}: a line chart's x values are numbers.")
+        return {"type": t, "kind": b["kind"], "title": _text(b.get("title"), f"{where}.title", TITLE_MAX, required=False),
+                "x_label": _text(b.get("x_label"), f"{where}.x_label", LABEL_MAX, required=False),
+                "y_label": _text(b.get("y_label"), f"{where}.y_label", LABEL_MAX, required=False), "series": series}
+    if t == "callout":
+        _keys(b, where, {"type", "tone", "text"}, {"text"})
+        tone = b.get("tone") or "note"
+        if tone not in ("note", "warning"):
+            raise ShowError(f"{where}.tone: note or warning.")
+        return {"type": t, "tone": tone, "text": _text(b["text"], f"{where}.text", TEXT_MAX)}
+    _keys(b, where, {"type", "label", "to"}, {"label", "to"})          # link
+    return {"type": t, "label": _text(b["label"], f"{where}.label", TITLE_MAX), "to": target(b["to"], f"{where}.to")}
+
+
+def validate(blocks) -> list:
+    """The blocks as stored, or ShowError saying what's wrong, in words an agent can fix."""
+    if isinstance(blocks, str):
+        try:
+            blocks = json.loads(blocks)
+        except ValueError:
+            raise ShowError("blocks: a list of blocks, as JSON.") from None
+    out = [block(b, i) for i, b in enumerate(_list(blocks, "blocks", 1, BLOCKS_MAX))]
+    if sum(1 for b in out if b["type"] == "choices") > 1:
+        raise ShowError("blocks: one choices block per show (one decision at a time).")
+    if len(json.dumps(out).encode()) > JSON_MAX:
+        raise ShowError(f"blocks: too big ({JSON_MAX // 1000} KB at most). Show less, or put the rest in a file.")
+    return out
+
+
+def public(blocks: list) -> list:
+    """What the shared read-only page draws: the blocks that need no click."""
+    return [b for b in blocks if b["type"] not in INTERACTIVE]
+
+
+class ChooseIn(BaseModel):
+    option: int = Field(ge=0, lt=OPTIONS[1])
+
+
+class Show:
+    def __init__(self, hub):
+        """hub: store, now, labs, tasks, talk, lab_changed; experiments and ideas for the allowlisted actions."""
+        self.hub = hub
+        with hub.store.tx() as c:
+            for stmt in SCHEMA.split(";"):
+                if stmt.strip():
+                    c.execute(stmt)
+
+    # ------------------------------------------------------------ an agent shows
+    def show(self, me: str, n: int, blocks, question: Optional[str] = None, blocking: bool = False, runs: bool = False) -> dict:
+        """Attach blocks to the agent's own open task. With a choices block, the person is asked (talk.ask): its prompt
+        (or `question`) is the question and its labels the answers to tap."""
+        hub = self.hub
+        out = validate(blocks)
+        with hub.store.ro() as c:
+            r = c.execute("SELECT * FROM lab_tasks WHERE id=?", (int(n),)).fetchone()
+            if not r or r["owner"] != me or r["status"] not in ("waiting", "working"):
+                raise ShowError(f"Task {n} isn't an open task of yours: show inside the task you're working on.")
+            lab = hub.labs.row(c, r["lab"])
+            if c.execute("SELECT COUNT(*) FROM task_shows WHERE task=?", (r["id"],)).fetchone()[0] >= SHOWS_MAX:
+                raise ShowError(f"This task has shown {SHOWS_MAX} times already: finish it, and say the rest in its result.")
+            for b in out:                        # an action's target is this lab's: a run proposed here, an idea drafted here
+                for o in b.get("options") or []:
+                    a = o.get("action") or {}
+                    if a.get("kind") == "approve_run" and not c.execute(
+                            "SELECT 1 FROM experiments WHERE id=? AND thread=?", (a["ref"], lab["thread"])).fetchone():
+                        raise ShowError(f"No run {a['ref']} in this lab: propose it first (run_experiment), then show its Approve button.")
+                    if a.get("kind") == "lock_idea" and not (c.execute("SELECT 1 FROM sqlite_master WHERE name='idea_drafts'").fetchone() and c.execute(
+                            "SELECT 1 FROM idea_drafts WHERE id=? AND lab=?", (a["ref"], lab["id"])).fetchone()):
+                        raise ShowError(f"No drafted idea {a['ref']} in this lab.")
+        ask, to, said = None, None, "Shown on your task's cell."
+        choice = next((b for b in out if b["type"] == "choices"), None)
+        if choice:
+            q = choice["prompt"] or _text(question, "question", TEXT_MAX, required=False)
+            if not q:
+                raise ShowError("choices: give a prompt (the question the buttons answer).")
+            choice["prompt"] = q
+            x = hub.talk.ask(me, int(n), q, [o["label"] for o in choice["options"]], blocking, runs=runs)
+            ask, to, said = x["ask"], x["to"], "Shown on your task's cell, with its buttons. " + x["said"]
+            if choice and any(o.get("action") for o in choice["options"]):
+                said += " A button's action happens only when the person presses it."
+        with hub.store.tx() as c:
+            sid = c.execute("INSERT INTO task_shows(task,lab,by,at,blocks,ask) VALUES (?,?,?,?,?,?)",
+                            (int(n), lab["id"], me, hub.now(), json.dumps(out), ask)).lastrowid
+            c.execute("UPDATE lab_tasks SET touched=? WHERE id=?", (hub.now(), int(n)))
+            hub.lab_changed(c, lab["thread"])
+        return {"show": sid, "ask": ask, "to": to, "blocking": bool(choice and x["blocking"]), "said": said}
+
+    # ------------------------------------------------------------ reading: on the task's cell
+    def for_tasks(self, c, ids, public_only: bool = False) -> dict:
+        """task id -> its shows, oldest first: {id, at, by, blocks, ask, open, chosen}. Only the tasks asked for, so a
+        caller that hides a task (a blind step) hides its blocks with it."""
+        ids = [int(i) for i in ids]
+        if not ids or not c.execute("SELECT 1 FROM sqlite_master WHERE name='task_shows'").fetchone():
+            return {}
+        out: dict = {}
+        q = ",".join("?" * len(ids))
+        rows = c.execute(f"SELECT s.*, n.closed AS ask_closed FROM task_shows s LEFT JOIN task_notes n ON n.id=s.ask"
+                         f" WHERE s.task IN ({q}) ORDER BY s.id", ids).fetchall()
+        for r in rows:
+            blocks = json.loads(r["blocks"])
+            if public_only:
+                blocks = public(blocks)
+                if not blocks:
+                    continue
+            out.setdefault(r["task"], []).append({
+                "id": r["id"], "at": r["at"], "by": r["by"], "blocks": blocks,
+                **({} if public_only else {"ask": r["ask"], "open": bool(r["ask"]) and r["ask_closed"] is None, "chosen": r["chosen"],
+                                           "chosen_by": r["chosen_by"]})})
+        return out
+
+    def text(self, blocks: list) -> str:
+        """The blocks in words, for an agent reading the task back (its own results, a checker's view)."""
+        lines = []
+        for b in blocks:
+            t = b["type"]
+            if t == "choices":
+                lines.append(f"Choices: {b['prompt']} [" + " | ".join(o["label"] for o in b["options"]) + "]")
+            elif t == "checklist":
+                lines.append((b["title"] or "Checklist") + ": " + "; ".join(("[x] " if i["done"] else "[ ] ") + i["text"] for i in b["items"]))
+            elif t == "table":
+                lines.append((b["title"] or "Table") + ": " + " | ".join(b["columns"]) + " / " + " / ".join(
+                    " | ".join("" if v is None else str(v) for v in r) for r in b["rows"][:5]) + (" …" if len(b["rows"]) > 5 else ""))
+            elif t == "compare":
+                lines.append(f"{b['left']['title']} vs {b['right']['title']}")
+            elif t == "metric":
+                lines.append(f"{b['label']}: {b['value']}{b['unit'] or ''}" + (f" ({b['delta']:+g} {b['delta_label'] or ''})".rstrip() if b["delta"] is not None else ""))
+            elif t == "chart":
+                lines.append(f"Chart ({b['kind']}): {b['title'] or ', '.join(s['name'] or 'series' for s in b['series'])}")
+            elif t == "callout":
+                lines.append(("Warning: " if b["tone"] == "warning" else "Note: ") + b["text"])
+            else:
+                lines.append(f"Link: {b['label']}")
+        return "\n".join(lines)
+
+    # ------------------------------------------------------------ a person presses a choice
+    def choose(self, me: dict, sid: int, option: int) -> dict:
+        """The person pressed option `option`: its action first (as that person, under the rules that already hold),
+        then its words go back to the task as the answer to the question the choices asked."""
+        hub = self.hub
+        if me.get("role") != "human":
+            raise ShowError("A choice is a person's to make.")
+        with hub.store.ro() as c:
+            s = c.execute("SELECT * FROM task_shows WHERE id=?", (int(sid),)).fetchone()
+            if not s or not s["ask"]:
+                raise ShowError("No choice to make here.")
+            hub.labs.find(c, me["handle"], s["lab"])            # a lab this person can see, or it says no
+            q = c.execute("SELECT * FROM task_notes WHERE id=?", (s["ask"],)).fetchone()
+        choice = next((b for b in json.loads(s["blocks"]) if b["type"] == "choices"), None)
+        if not choice or not 0 <= option < len(choice["options"]):
+            raise ShowError("That option isn't there.")
+        if not q or q["closed"] is not None:
+            raise ShowError("This was answered already, or its task ended.")
+        o = choice["options"][option]
+        a, did = o.get("action") or {}, None
+        if a.get("kind") == "approve_run":                       # the existing approval, as this person: only who may approve can
+            from .experiments import ExperimentError
+            try:
+                hub.experiments.approve(me, a["ref"], None)
+            except ExperimentError as e:
+                raise ShowError(str(e)) from None
+            did = "approved the run"
+        elif a.get("kind") == "lock_idea":
+            ideas = getattr(hub, "ideas", None)
+            if not ideas:
+                raise ShowError("This hub can't lock ideas.")
+            try:
+                ideas.lock(me["handle"], a["ref"])
+            except Exception as e:
+                if type(e).__name__ in ("DraftError", "HypothesisError", "LabError"):
+                    raise ShowError(str(e)) from None
+                raise
+            did = "locked the idea"
+        words = o.get("reply") or o["label"]
+        x = hub.talk.reply(me["handle"], s["task"], words, ask=s["ask"])
+        with hub.store.tx() as c:
+            c.execute("UPDATE task_shows SET chosen=?, chosen_by=? WHERE id=?", (option, me["handle"], s["id"]))
+        return {**x, "option": option, "label": o["label"], "action": a.get("kind"), "did": did or x.get("did"),
+                "then": a.get("kind") if a.get("kind") in ("run_overnight", "open_cell") else None, "ref": a.get("ref")}
+
+
+def mount(app, hub, show: Show) -> None:
+    auth = hub.auth
+
+    @app.post("/shows/{sid}/choose")
+    def choose(sid: int, body: ChooseIn, me: dict = Depends(auth)):
+        """A person pressed one of an agent's buttons: its action (if any, from the allowlist, as this person) and its words
+        back to the task as the answer."""
+        if me["role"] == "admin":
+            raise HTTPException(403, "use your own key")
+        try:
+            return show.choose(me, sid, body.option)
+        except ShowError as e:
+            raise HTTPException(400, str(e)) from None
+        except Exception as e:
+            if type(e).__name__ in ("TalkError", "TaskError", "LabError"):
+                raise HTTPException(400, str(e)) from None
+            raise

@@ -169,7 +169,8 @@ def test_only_what_the_hub_can_do_has_a_button():
     left in the app. Notifications are back only as "needs you" (test_needs.py)."""
     import re
     js, html = app_files()
-    for call in ('api("POST", "/experiments", { thread: lab.thread', "`/experiments/${enc(c.id)}/approve`", "`/labs/${enc(lab)}/tasks`, { to, what: m.what", "`/labs/${enc(d.lab)}/hypotheses`",
+    for call in ('api("POST", "/experiments", { thread: lab.thread', "`/experiments/${enc(c.id)}/approve`", "`/labs/${enc(lab)}/tasks`, { to, what: m.what", "`/labs/${enc(d.lab)}/idea-drafts`", "`/idea-drafts/${enc(id)}/lock`",
+                 "`/idea-drafts/${enc(id)}/change`", "`/idea-drafts/${enc(id)}/hub`", "`/idea-drafts/${enc(id)}`",
                  "`/hypotheses/${enc(x.id)}/test`", "`/hypotheses/${enc(x.id)}/prior-work/ask`", "`/hypotheses/${enc(x.id)}/decide`", "`/labs/${enc(d.lab)}/papers`",
                  "`/papers/${enc(c.id)}/dig`", "`/labs/${enc(d.lab)}/nights`", "`/nights/${enc(c.id)}/stop`", "`/code-runs/${c.run}/rerun`", "`/hypotheses/${enc(v.id)}/receipt`",
                  "`/labs/${enc(LAB)}/step`", "`/labs/${enc(lab)}/run-step`", "`/labs/${enc(LAB)}/share`", "`/tasks/${c.task}/stop`",
@@ -459,4 +460,70 @@ def test_where_each_run_came_from():
     assert ".viewer.cmpv { position: fixed; inset: 0;" in html and ".dl.add {" in html and ".dl.del {" in html
     # a verdict says which runs it counted; an idea says what it refines
     assert "plot, countedLine(x)," in js and '"counted: "' in js and "function seedWords(seeds)" in js
-    assert 'kw("refines:")' in js and "...(parent && parent.value ? { from: parent.value } : {})" in js
+    assert 'kw("refines:")' in js and 'save("from", parent.value || null)' in js
+
+
+def test_an_idea_is_one_plain_box_and_its_test_one_sentence_to_approve():
+    """+ Idea asks one thing, "What do you think is true?"; the test comes back drafted as one sentence, worked out from
+    the fields the same way the hub does (ideas.sentence), with Lock it and Change…; the fields fold under details."""
+    js, html = app_files()
+    box = js[js.index("  idea(d) {"):js.index("  paper(d) {")]
+    assert '"What do you think is true?"' in box and "/idea-drafts`" in box and '"Draft its test"' in box
+    for gone in ('"new"', '"current"', '"metric"', "seeds", "expect"):                   # no test fields in the box itself
+        assert gone not in box, gone
+    assert 'draft: draftIdeaCell' in js
+    cell = js[js.index("function draftIdeaCell(c)"):js.index("// ---- code that ran in the notebook")]
+    assert '"Lock it"' in cell and '"Change…"' in cell and 'h("summary", { "data-k": "details-" + id }, "details")' in cell
+    assert "Don't wait: draft it here" in cell and "is drafting its test…" in cell
+    # the sentence, from the fields alone, as the hub words it
+    assert ("`It counts as true if ${f.arm} gets a ${f.higher ? \"higher\" : \"lower\"} ${f.metric} than ${f.baseline}, over ${f.seeds} runs`"
+            in js) and '`, by about ${gainNum(f.predicted)}`' in js
+    from relay import ideas
+    src = open(ideas.__file__).read()
+    assert 'f"It counts as true if {f[\'arm\']} gets a {\'higher\' if f[\'higher\'] else \'lower\'} {f[\'metric\']} than "' in src
+    assert ".sentence {" in html and ".ddetails > summary {" in html
+
+
+def test_what_agents_write_is_tidied_for_the_person():
+    """References an agent left (m_…, task 31, ex_…, hy_…, pw_…, code_run:N) become the plain names they stand for, linked,
+    or go; long agent text folds after about five lines with "more"; a plan reads as a short checklist. The shared page
+    does the same (readonly.py)."""
+    js, html = app_files()
+    assert "const REF = /\\b(?:m_[0-9a-f]{8,}|ex_[0-9a-f]{6,}|hy_[0-9a-f]{6,}|pw_[0-9a-f]{6,}|ev_[0-9a-f]{6,}|pa_[0-9a-f]{6,}|lab_[0-9a-f]{6,}|code_run:\\d+|[Tt]ask\\s+#?\\d+)\\b/g;" in js
+    assert "if (hit.index > last) out.push(...tidy(text.slice(last, hit.index)));" in js           # every piece of an agent's text
+    assert 'h("p", { class: "ttext" }, ...tidy(x.text))' in js                                  # what was said on a task too
+    assert 'return owner && !said ? h("span", null, agentRef(owner), "’s ", to(c.id, words, c.what)) : to(c.id, words, c.what);' in js
+    assert "const FOLD_LINES = 5, LINE_CHARS = 110;" in js and 'moreBtn("fold-" + key, open ? "less" : "more")' in js
+    assert "t.length > 2400" not in js                                                           # the old 2,400-character cut is gone
+    # a plan: four labelled parts (asked of the agents), else read by sentence; shown as a checklist
+    assert "function planOf(text)" in js and "function planGuess(text)" in js and "function planBlock(p, key)" in js
+    for label in ('"What we test"', '"Pass rule"', 'row("Steps"', 'row("Open questions"'):
+        assert label in js, label
+    assert "const plan = planOf(text) || planGuess(text);" in js and "c.summary ||" in js
+    assert ".plan { display: grid;" in html and ".plist.ticks li::before" in html and ".fold:has(> details[open]) > .cut { display: none; }" in html
+    from relay import readonly
+    src = open(readonly.__file__).read()
+    assert "def plan_of(text)" in src and "def plan_guess(text)" in src and "def fold_prose(text)" in src and "def tidy(self, text: str)" in src
+
+
+def test_the_app_marks_names_the_same_way():
+    """An agent named in running text: its own colour per theme, its small mark, a link to its latest cell; a person bold.
+    In every agent's text, what was said on a task, Next step and Now (test_clear_names.py checks the colours)."""
+    js, html = app_files()
+    assert "function agentRef(handle, text, still)" in js and "function names(text, still)" in js and "function nameRx()" in js
+    assert 'style: `--al:${inkFor(c, "light")};--ad:${inkFor(c, "dark")}`' in js and 'avatar(handle, "xs"), text || w.name' in js
+    assert 'if (w.person) return h("b", { class: "pn"' in js
+    assert "return tidyPunct(out + text.slice(last)).split(/\\u0001(\\d+)\\u0002/).flatMap((p, i) => i % 2 ? [nodes[Number(p)]] : names(p));" in js
+    assert 'h("p", { class: "nwhy" }, ...names(top.why))' in js and 'h("span", { class: "doing" }, ...names(n.doing, true))' in js   # Next step and Now
+    assert ".an { color: var(--al);" in html and ':root[data-theme="dark"] .an { color: var(--ad); }' in html
+    assert ':root:not([data-theme="light"]) .an { color: var(--ad); }' in html and ".av.xs {" in html
+    assert "chip" not in html.split(".an {")[1].split("}")[0] and "background" not in html.split(".an {")[1].split("}")[0]   # plain coloured text
+
+
+def test_a_new_notebook_measures_early_and_can_be_a_reading_only_review():
+    """The default method is Experiment first; Standard review stays a choice for a question only sources can settle."""
+    js, _ = app_files()
+    assert 'opt("What would change your mind", wc), opt("A paper to start from", paper), opt("How the agents work", how)' in js
+    assert '["", "Experiment first", "a short plan, a quick prior-work check, a pilot run, then the full test"]' in js
+    assert '["ready_standard", "Standard review", "reading only: for a question only sources can settle"]' in js
+    assert "...(how.value ? { method: how.value } : {})" in js

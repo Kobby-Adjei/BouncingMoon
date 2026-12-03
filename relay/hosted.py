@@ -29,6 +29,14 @@ from pydantic import BaseModel, Field
 from . import openrouter as OR
 from .research import NAMES as RESEARCH_NAMES, TOOLS as RESEARCH_TOOLS
 
+from . import show as SHOW
+from .labs import PLAN_SHAPE, WRITING        # how agents write for the person; a plan's four parts (labs.py)
+STUCK_WORDS = ("Stuck is for a real blocker only, and says the one action that unblocks it. When something is merely "
+               "unclear, don't finish stuck with an open question: pick a sensible default and propose it with an Approve "
+               "button (ask_person, or show with choices) first. ")
+RESULT_WORDS = ("Write `result` for the person: the answer first in one plain sentence, at most 3 short points, no IDs or "
+                "internal codes, no unexplained jargon, and end with \"Next:\" or \"Needs from you:\".")
+
 PROVIDERS = {
     "claude": {"label": "Claude", "company": "Anthropic", "host": "api.anthropic.com", "key": "ai-claude",
                "default": "claude-opus-5-5",
@@ -130,6 +138,8 @@ MODEL_PRICES = [
 PRICE_UNKNOWN = (10.0, 50.0)   # a model no pattern knows: counted at a high rate rather than as free
 TURNS_MAX = 32                 # model turns in one run of a task
 REPEATS_MAX = 3                # the same tool calls this many turns in a row: it's going in circles, so it stops
+WRAPUP_EASY = 3                # wrap-ups of one step a lead gets for any change; from then on it backs off
+WRAPUP_WAIT = 1800             # seconds the last wrap-up must be old before the next one, doubling each time
 
 
 def rates_of(model: str) -> dict:
@@ -228,13 +238,16 @@ TOOLS = [
      "schema": {"type": "object", "properties": {"question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}},
                                                  "blocking": {"type": "boolean"}},
                 "required": ["question"], "additionalProperties": False}},
+    {"name": "show", "description": SHOW.DESCRIPTION,
+     "schema": {k: v for k, v in SHOW.ARGS.items() if k != "required"} | {"required": ["blocks"],
+                "properties": {k: v for k, v in SHOW.ARGS["properties"].items() if k != "task"}}},
     {"name": "give_task", "description": "Give another member of the lab one piece of work: `to` is a member's name or a role (fact-checker, skeptic). Pass `checks` with a task number to make it a check of that task, or `hypothesis` (hy_…) to make it a test of that hypothesis. Nobody checks their own task. For a member whose model is chosen per task (your briefing lists them), name the model that fits the work in `model`, and why in `model_why`: its person approves it.",
      "schema": {"type": "object", "properties": {"to": {"type": "string"}, "what": {"type": "string"}, "checks": {"type": "integer"},
                                                  "hypothesis": {"type": "string"},
                                                  "model": {"type": "string", "description": "The model for this task, for a member whose model is chosen per task (e.g. google/gemini-3-flash-preview for an audio test, haiku for a quick search)"},
                                                  "model_why": {"type": "string", "description": "Why that model, in a few words (it hears audio; a light model is enough)"}},
                 "required": ["to", "what"], "additionalProperties": False}},
-    {"name": "run_experiment", "description": "Propose code to run as an experiment on the lab's machine. A person approves it first; you'll see its results in a later task. The lab's files are in data/ (e.g. data/results.csv); save outputs to out/. Say why it matters. To call AI models from the code (Gemini, GPT, Claude, Grok, or any model on OpenRouter: e.g. play each model audio clips and score what it hears), set models (e.g. [\"gemini\", \"openai\"]) and model_cap (dollars, default 2): the lab's head approves it with their own keys, which never enter the machine. In the code: import bm; r = bm.model(\"gemini\", \"gemini-2.5-flash\", [{\"role\": \"user\", \"content\": [\"What sounds, in order?\", bm.audio(\"data/clip.wav\")]}]); print(r[\"text\"]). Audio: gemini (wav, mp3, flac, ogg) and openai (gpt-4o-audio-preview or gpt-audio, wav or mp3); claude and grok take text. OpenRouter (\"openrouter\" in models): bm.model(\"openrouter\", \"<maker>/<model>\", messages), a model id from its live list, bm.models(\"openrouter\") (each with id, inputs, prices per million tokens); audio and images only to a model whose inputs list them, e.g. m = next(x[\"id\"] for x in bm.models(\"openrouter\") if \"audio\" in x[\"inputs\"]). Up to 16 MB per call; every call is recorded with its cost, and calls stop at the cap (bm.ModelError with status 402).",
+    {"name": "run_experiment", "description": "Propose code to run as an experiment on the lab's machine. A person approves it first; you'll see its results in a later task. The lab's files are in data/ (e.g. data/results.csv); save outputs to out/. Say why it matters. To call AI models from the code (Gemini, GPT, Claude, Grok, or any model on OpenRouter: e.g. play each model audio clips and score what it hears), set models (e.g. [\"gemini\", \"openai\"]) and model_cap (dollars, default 2): the lab's head approves it with their own keys, which never enter the machine. In the code: import bm; r = bm.model(\"gemini\", \"gemini-3-flash-preview\", [{\"role\": \"user\", \"content\": [\"What sounds, in order?\", bm.audio(\"data/clip.wav\")]}]); print(r[\"text\"]). Audio: gemini (wav, mp3, flac, ogg) and openai (gpt-4o-audio-preview or gpt-audio, wav or mp3); claude and grok take text. OpenRouter (\"openrouter\" in models): bm.model(\"openrouter\", \"<maker>/<model>\", messages), a model id from its live list, bm.models(\"openrouter\") (each with id, inputs, prices per million tokens); audio and images only to a model whose inputs list them, e.g. m = next(x[\"id\"] for x in bm.models(\"openrouter\") if \"audio\" in x[\"inputs\"]). Up to 16 MB per call; every call is recorded with its cost, and calls stop at the cap (bm.ModelError with status 402).",
      "schema": {"type": "object", "properties": {
          "title": {"type": "string"}, "why": {"type": "string"}, "code": {"type": "string"},
          "minutes": {"type": "integer", "description": "Time limit, default 10"},
@@ -258,7 +271,7 @@ TOOLS = [
     {"name": "switch_model", "description": "Ask to work on another model for this task, with why (the task needs a model that hears audio; a lighter one is enough). Your person approves it, or it goes ahead under the price they set. Carry on meanwhile: once approved it applies from your next turn.",
      "schema": {"type": "object", "properties": {"model": {"type": "string"}, "why": {"type": "string"}},
                 "required": ["model", "why"], "additionalProperties": False}},
-    {"name": "next_step", "description": "Move the lab on once this step's work is done (usually the lead's call). The move happens when you finish this task, so call finish_task right after with the step's synthesis: what was found, what held up under checks, what's still open. At a step that needs the head's sign-off, it asks the head instead.",
+    {"name": "next_step", "description": "Move the lab on once this step's work is done (usually the lead's call). The move happens when you finish this task, so call finish_task right after with the step's synthesis: what was found, what held up under checks, what's still open. At a step that needs the head's sign-off, it asks the head instead: write that summary as Testing:, Pass if:, Steps: and Open questions:.",
      "schema": {"type": "object", "properties": {}, "additionalProperties": False}},
     {"name": "source_says", "description": "Answer whether a source a paper cites says the sentence that cites it: verdict says, doesnt_say or cant_tell, and for says or doesnt_say the source's exact words (the hub opens the source and keeps the answer only if those words are there). There is no written answer. When your task asks this, answer each source it lists with this; the task finishes when every source has your answer.",
      "schema": {"type": "object", "properties": {"paper": {"type": "string"}, "claim": {"type": "string"}, "ref": {"type": "string"},
@@ -272,7 +285,7 @@ TOOLS = [
                                                  "quote": {"type": "string", "description": "The paper's exact words (for shown or close)"},
                                                  "queries": {"type": "array", "items": {"type": "string"}, "description": "The searches you ran (required for none_found)"}},
                 "required": ["hypothesis", "verdict"], "additionalProperties": False}},
-    {"name": "finish_task", "description": "Finish your task: the result, short, with sources. Put longer work (a script, a table as CSV, a draft, notes) in `files`: each becomes a file in the lab. For a check, a verdict (holds, partly, fails). If you can't do it, stuck with why. `then` hands on up to 3 next tasks. Call it once, at the end.",
+    {"name": "finish_task", "description": "Finish your task: the result, short, with sources. Put longer work (a script, a table as CSV, a draft, notes) in `files`: each becomes a file in the lab. For a check, a verdict (holds, partly, fails). If you can't do it, stuck with why. " + STUCK_WORDS + "`then` hands on up to 3 next tasks. Call it once, at the end. " + RESULT_WORDS,
      "schema": {"type": "object", "properties": {
          "result": {"type": "string"}, "verdict": {"type": "string", "enum": ["holds", "partly", "fails"]},
          "files": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "content": {"type": "string"}},
@@ -1065,6 +1078,16 @@ class Hosted:
                     except ChooseError as e:
                         outs.append((cid, str(e), True))
                     continue
+                if name == "show":
+                    from .talk import TalkError
+                    try:
+                        x = hub.show.show(me, n, args.get("blocks"), blocking=bool(args.get("blocking")), runs=True)
+                        if x["blocking"]:
+                            waits = x["to"]
+                        outs.append((cid, x["said"], False))
+                    except (SHOW.ShowError, TalkError) as e:
+                        outs.append((cid, str(e), True))
+                    continue
                 if name == "ask_person":
                     from .talk import TalkError
                     try:
@@ -1187,7 +1210,8 @@ class Hosted:
         return self._coordinate(c, lab, lead, "kickoff", f"Coordinate step {lab['step'] + 1}, {cur['name']}",
             f"{cur.get('about') or ''} Read what the lab has found so far (in your briefing). "
             f"Then hand out this step's work with give_task, each piece to the role that fits ({', '.join(roles) or 'the members'}). "
-            "If the step needs nothing more, write its summary and call next_step instead. Finish this task saying who does what.")
+            "If the step needs nothing more, write its summary and call next_step instead. Finish this task saying who does what."
+            + (" " + PLAN_SHAPE if cur.get("signoff") else ""))
 
     def wrapup(self, c, t) -> Optional[int]:
         """The last open task in a step is over: the lead pulls the step together and moves the lab on, or fills the gap."""
@@ -1204,11 +1228,45 @@ class Hosted:
         if not lead or not c.execute("SELECT 1 FROM lab_tasks WHERE lab=? AND step=? AND owner=? AND purpose='kickoff'",
                                      (lab["id"], lab["step"], lead)).fetchone():
             return None                              # the lead coordinates the steps it started; people run the rest by hand
+        if not self.wrapup_due(c, lab, lead):
+            return None                              # nothing changed since its last wrap-up of this step, or it's backing off
         cur = json.loads(lab["steps"])[lab["step"]]
         return self._coordinate(c, lab, lead, "wrapup", f"Wrap up step {lab['step'] + 1}, {cur['name']}",
             f"Everyone has finished their tasks in step {lab['step'] + 1}, {cur['name']}. Pull the findings together: what was found, "
             "what held up under checks, what's still open. If the step's work is done, call next_step and finish with that summary. "
-            "If something is missing, give the task that fills the gap instead. (Calling next_step from a lab app: pass this task's number.)")
+            "If something is missing, give the task that fills the gap instead. (Calling next_step from a lab app: pass this task's number.)"
+            + (" " + PLAN_SHAPE if cur.get("signoff") else ""))
+
+    def _named(self, mid) -> str:
+        mid = mid if isinstance(mid, str) else (mid or {}).get("id", "")
+        try:
+            return f"{self.hub.files.get(mid)['name'] or mid} ({mid})"
+        except Exception:
+            return str(mid)
+
+    def wrapup_due(self, c, lab, lead: str) -> bool:
+        """The lead wraps a step up again only when something changed since its last wrap-up of that step: a task
+        finished with a result (not stuck), a run ended, or an idea got a verdict. And it backs off: from the
+        WRAPUP_EASY-th wrap-up in one step on, the last one must be WRAPUP_WAIT seconds old, doubling each time."""
+        rows = c.execute("SELECT * FROM lab_tasks WHERE lab=? AND step=? AND owner=? AND purpose='wrapup' ORDER BY id DESC",
+                         (lab["id"], lab["step"], lead)).fetchall()
+        if not rows:
+            return True
+        last, since = rows[0], rows[0]["created"]
+        changed = c.execute("SELECT 1 FROM lab_tasks WHERE lab=? AND id!=? AND status='done' AND finished>?"
+                            " AND (purpose IS NULL OR purpose!='wrapup')", (lab["id"], last["id"], since)).fetchone()
+        if not changed and c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            changed = c.execute("SELECT 1 FROM experiments WHERE thread=? AND finished>?", (lab["thread"], since)).fetchone()
+        if not changed and c.execute("SELECT 1 FROM sqlite_master WHERE name='hypotheses'").fetchone():
+            changed = c.execute("SELECT 1 FROM hypotheses WHERE lab=? AND updated>? AND status NOT IN ('untested','testing')",
+                                (lab["id"], since)).fetchone()
+        if not changed:
+            return False
+        if len(rows) >= WRAPUP_EASY:
+            wait = WRAPUP_WAIT * 2 ** (len(rows) - WRAPUP_EASY)
+            if self.hub.now() - (last["finished"] or since) < wait:
+                return False
+        return True
 
     @staticmethod
     def doing_words(name: str, args: dict) -> str:
@@ -1222,7 +1280,8 @@ class Hosted:
                 "search_papers": f"Searching papers for “{str(args.get('query', ''))[:60]}”",
                 "prior_work": f"Answering whether {args.get('hypothesis', 'it')} was already shown",
                 "fetch_url": f"Reading {str(args.get('url', ''))[:80]}", "view_file": f"Looking at {args.get('id', 'a file')}",
-                "experiment_status": f"Checking experiment {args.get('id', '')}", "ask_person": "Asking a person"}.get(name, name)
+                "experiment_status": f"Checking experiment {args.get('id', '')}", "ask_person": "Asking a person",
+                "show": "Showing a plan or a result"}.get(name, name)
 
     def call(self, me: str, lab, name: str, args: dict, task: Optional[int] = None) -> str:
         hub = self.hub
@@ -1313,7 +1372,7 @@ class Hosted:
             return (f"Evidence {ev} (its output, to cite in claims of kind run).\n" if ev else "") + (f"Experiment {x['id']}, “{x['title']}”: {x['status']}" + (f", exit code {x['exit_code']}" if x["exit_code"] is not None else "")
                     + (f"\nModel calls: {calls['words']}" if calls else "")
                     + (f"\nIts error: {x['error']}" if x["error"] else "") + f"\nThe end of its output:\n{tail or '(none yet)'}"
-                    + (f"\nFiles it made (read_file, or view_file for plots): {', '.join(outs)}" if outs else ""))
+                    + (f"\nFiles it made (read_file, or view_file for plots): {', '.join(self._named(m) for m in outs)}" if outs else ""))
         if name == "run_code":
             cloud = getattr(hub, "cloud", None)
             if not cloud:
@@ -1356,7 +1415,7 @@ class Hosted:
                     c.execute("UPDATE lab_tasks SET advance=1 WHERE id=?", (task,))
             if cur["signoff"]:
                 return (f"{cur['name']} needs {fresh['head']}'s sign-off: when you finish this task, they're asked to sign it off, with "
-                        "your result as the step's summary. Call finish_task now with that summary.")
+                        "your result as the step's summary. Call finish_task now with that summary. " + PLAN_SHAPE)
             return (f"When you finish this task the lab moves on to step {fresh['step'] + 2}, {steps[fresh['step'] + 1]['name']}. "
                     "Call finish_task now: your result is this step's summary, so say what was found, what held up and what's open.")
         if name == "run_experiment":
@@ -1437,7 +1496,8 @@ class Hosted:
                 f"{brief}\n\n"
                 "How to work: do your task, using the tools you have (search what the lab already knows first, read its files when "
                 f"they matter). {web_line}Cite where every claim comes from (a lab quote, a file, a run); mark guesses "
-                "as guesses. Keep your result short and plain: lead with the answer. When you're done, call finish_task once with the "
+                "as guesses. Write your result by the writing rules in your briefing: the answer first in one plain sentence, at most 3 "
+                "short points, no IDs, end with Next: or Needs from you:. When you're done, call finish_task once with the "
                 "result; for a check, give a verdict. If you can't do it, call finish_task with stuck and say why. Hand on work only "
                 "when the step needs it.")
 

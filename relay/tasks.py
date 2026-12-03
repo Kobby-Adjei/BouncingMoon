@@ -67,6 +67,7 @@ class GiveIn(BaseModel):
     hypothesis: Optional[str] = None             # the hypothesis this task tests
     model: Optional[str] = Field(default=None, max_length=120)      # for an agent whose model is chosen per task (choose.py)
     model_why: Optional[str] = Field(default=None, max_length=200)
+    context: Optional[bool] = None               # a person's short message: what is open in the lab goes with it (talk.context)
 
 
 class FinishIn(BaseModel):
@@ -210,9 +211,14 @@ class Tasks:
             return {}
         pick = chooser.pick_of(r) or {}
         s = chooser.setting(c, r["owner"])
-        return {"model": chooser.model_of(c, r), "model_label": pick.get("label") or chooser.model_of(c, r),
+        model = chooser.model_of(c, r)
+        own = r["model"] if "model" in r.keys() else None
+        # on the agent's usual model (its plan's default, or the one model it is set to), not chosen or switched for this
+        # task: the cell doesn't say so every time
+        usual = bool(s) and not pick.get("approved") and (s["mode"] == "plan" and not own or s["mode"] == "pick" and own in (None, s["model"]))
+        return {"model": model, "model_label": pick.get("label") or model,
                 "model_pick": {k: pick.get(k) for k in ("by", "why", "approved_by", "words", "history")} if pick.get("approved") else None,
-                "model_mode": s["mode"] if s else None}
+                "model_mode": s["mode"] if s else None, "model_usual": usual}
 
     def open_of(self, c, owner: str, lab: Optional[str] = None) -> list:
         q = "SELECT * FROM lab_tasks WHERE owner=? AND status IN ('waiting','working')" + (" AND lab=?" if lab else "") + " ORDER BY id"
@@ -634,7 +640,7 @@ class Tasks:
             done = [x for x in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND step=? AND kind!='signoff' AND status IN ('done','stuck')",
                                          (lab["id"], lab["step"]))]
             summary = "; ".join(f"task {x['id']} ({x['owner']}): {x['summary'] or first_line(x['result'] or '') or x['status']}" for x in done)
-            said = (f" {me}'s summary: {' '.join(synthesis.split())[:700]}" if synthesis.strip()
+            said = (f" {me}'s summary: {' '.join(synthesis.split())[:700]}" if synthesis.strip()     # whole, with its lines: lab_step_notes
                     else f" Done in this step: {summary}." if summary else "")
             self.give(c, me, lab["id"], lab["head"], f"Sign off {cur['name']} to move on.{said}", kind="signoff")
         return (f"Asked {lab['head']} to sign off {cur['name']}. Stop until they do: you'll be told when the lab moves on.")
@@ -690,6 +696,8 @@ class Tasks:
             out.append(f"Your tasks in lab {lid} ({lab['name']}):")
             if brief and brief_of(lab).strip():
                 out.append(f"The brief for agents, from {lab['head']} (the head). Follow it:\n{brief_of(lab).strip()}")
+            if brief:                              # my_tasks: what the agent can do in this lab, from its real state
+                out.append(self.hub.labs.capabilities(c, lab))
             for r in rs:
                 what = r["what"]
                 if r["kind"] == "check":
@@ -704,7 +712,11 @@ class Tasks:
                     if shown is not None:
                         shown += talk.ids(c, r["id"])
         out.append("Do one: start_task, do the work, then finish_task with the result (a check needs a verdict). "
-                   "If you can't, finish_task with stuck.")
+                   "If something is unclear, propose a default with an Approve button (ask_person or show) instead of "
+                   "stopping. Finish with stuck only for a real blocker, naming the one action that unblocks it.")
+        if brief:                                  # my_tasks: how to write the result, as in the lab's briefing
+            from .labs import WRITING
+            out.append(WRITING)
         return "\n".join(out)
 
     def mine(self, me: str, after: Optional[int] = None, wait: float = 0, model: Optional[str] = None) -> dict:
@@ -822,8 +834,15 @@ def mount(app, hub, tasks: Tasks) -> None:
     def give(lab_id: str, body: GiveIn, me: dict = Depends(auth)):
         def run():
             with hub.store.tx() as c:
+                brief = None
+                talk = getattr(tasks.hub, "talk", None)
+                if talk and me["role"] == "human" and not body.checks and not body.hypothesis and body.context is not False:
+                    from .talk import answerish
+                    if body.context or answerish(body.what):     # "approved all": it answers something, so say what
+                        lab = tasks.hub.labs.find(c, who(me)["handle"], lab_id)
+                        brief = talk.context(c, lab, who(me)["handle"], body.to.strip().lstrip("@").lower()) or None
                 return tasks.give(c, who(me)["handle"], lab_id, body.to, body.what, body.checks, hypothesis=body.hypothesis,
-                                  model=body.model, model_why=body.model_why)
+                                  model=body.model, model_why=body.model_why, brief=brief)
         return guard(run)
 
     @app.get("/tasks/mine")

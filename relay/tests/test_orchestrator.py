@@ -117,7 +117,7 @@ def test_a_lead_moves_the_lab_and_stops_for_the_heads_sign_off(hub):
 
 def test_next_step_waits_for_the_steps_open_work(hub):
     c, kobby = hub
-    lab = c.post("/labs", headers=H(kobby), json={"name": "Order", "question": "Q?",
+    lab = c.post("/labs", headers=H(kobby), json={"method": "ready_standard", "name": "Order", "question": "Q?",
                                                   "members": [{"handle": "claude", "role": "lead"}, {"handle": "gpt", "role": "researcher"}]}).json()
     lid = lab["id"]
     assert not c.get(f"/labs/{lid}/work", headers=H(kobby)).json()["tasks"]               # without start, nothing runs by itself
@@ -136,7 +136,7 @@ def test_next_step_waits_for_the_steps_open_work(hub):
 def test_run_step_gives_each_role_its_own_part(hub):
     c, kobby = hub
     c.post("/hosted/agents", headers=H(kobby), json={"provider": "claude", "name": "skeptic"})
-    lab = c.post("/labs", headers=H(kobby), json={"name": "Order", "question": "Q?",
+    lab = c.post("/labs", headers=H(kobby), json={"method": "ready_standard", "name": "Order", "question": "Q?",
                                                   "members": [{"handle": "claude", "role": "researcher"}, {"handle": "skeptic", "role": "skeptic"},
                                                               {"handle": "gpt", "role": "writer"}]}).json()
     lid = lab["id"]

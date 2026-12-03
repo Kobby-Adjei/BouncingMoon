@@ -37,7 +37,7 @@ def hub(tmp_path):
         t[p] = c.post("/invites/claim", json={"code": inv["code"]}).json()["token"]
     with app.state.store.tx() as db:                                    # amabot is ama's own agent
         db.execute("UPDATE agents SET person='ama' WHERE handle='amabot'")
-    lab = c.post("/labs", headers=H(t["kobby"]), json={"name": "Shift", "question": "Does smoothing help under shift?",
+    lab = c.post("/labs", headers=H(t["kobby"]), json={"method": "ready_standard", "name": "Shift", "question": "Does smoothing help under shift?",
                                                        "members": [{"handle": "codex", "role": "researcher"}, {"handle": "gemini", "role": "skeptic"},
                                                                    {"handle": "amabot", "role": "researcher"}, {"handle": "ama", "role": "member"}]}).json()
     c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"stance": "it hurts under heavy shift.", "would_change": "a fix that removes the damage."})
@@ -302,7 +302,7 @@ def runs(tmp_path):
     kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
     c.post("/hosted/keys", headers=H(kobby), json={"provider": "claude", "key": "sk-ant-real-secret-123"})
     c.post("/hosted/agents", headers=H(kobby), json={"provider": "claude", "name": "claude"})
-    lab = c.post("/labs", headers=H(kobby), json={"name": "Order", "question": "Does short-first help?",
+    lab = c.post("/labs", headers=H(kobby), json={"method": "ready_standard", "name": "Order", "question": "Does short-first help?",
                                                   "members": [{"handle": "claude", "role": "researcher"}]}).json()
     c.put(f"/labs/{lab['id']}", headers=H(kobby), json={"brief": "Report numbers to 3 decimals."})
     return app, c, kobby, lab

@@ -28,7 +28,7 @@ def lab(tmp_path):
     c.put("/agents/me/caps", headers=H(gpu), json={"caps": ["experiment"]})
     inv = c.post("/invites", headers=H(kobby), json={"handle": "ama", "role": "human"}).json()
     ama = c.post("/invites/claim", json={"code": inv["code"]}).json()["token"]
-    thread = c.post("/labs", headers=H(kobby), json={"name": "Hypothesis", "question": "Does it hold?",
+    thread = c.post("/labs", headers=H(kobby), json={"method": "ready_standard", "name": "Hypothesis", "question": "Does it hold?",
                                                       "members": [{"handle": "claude", "role": "lead"}]}).json()["id"]
     return c, app, {"kobby": kobby, "claude": claude, "gpu": gpu, "ama": ama}, thread
 

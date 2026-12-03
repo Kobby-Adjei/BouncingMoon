@@ -160,6 +160,14 @@ label.lab { display: block; margin: 0 0 4px; font-weight: 500; }
   background: #59636E; color: #FFFFFF; font-size: 13px; font-weight: 600; line-height: 1; }
 .av.sm { width: 20px; height: 20px; border: 0; font-size: 12px; }
 .av.hub { border-radius: 4px; }
+.av.xs { width: 14px; height: 14px; border: 0; font-size: 8.5px; font-weight: 600; vertical-align: -2px; margin-right: 3px; }
+/* an agent named in running text: plain text in its own colour (worked out per theme for 4.5:1), its small mark, a link to
+   its latest cell; a person named: bold, in the ink */
+.an { color: var(--al); font-weight: 600; text-decoration: none; white-space: nowrap; }
+a.an:hover { text-decoration: underline; text-underline-offset: 2px; }
+.pn { font-weight: 600; color: var(--ink); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .an { color: var(--ad); } }
+:root[data-theme="dark"] .an { color: var(--ad); }
 .av.logo i { width: 62%; height: 62%; background: #FFFFFF; -webkit-mask: var(--logo) center / contain no-repeat; mask: var(--logo) center / contain no-repeat; }
 .av.busy { box-shadow: 0 0 0 2px var(--blue); animation: pulse 1.6s ease-in-out infinite; }
 @keyframes pulse { 50% { box-shadow: 0 0 0 2px transparent; } }
@@ -375,6 +383,34 @@ a.chk { text-decoration: none; }
 .spec .field { max-width: 260px; min-height: 30px; padding: 3px 8px; font: 13.5px var(--mono); }
 .spec .pick { width: auto; }
 .spec .pair { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* a plan as a short checklist: label on the left, the words on the right, like a table in a lab notebook */
+.plan { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 18px; margin: 0; max-width: 820px; }
+.plan dt { color: var(--ink2); font-size: 13.5px; line-height: 1.6; padding-top: 1px; }
+.plan dd { margin: 0; }
+.plan > dt, .plan > dd { padding-bottom: 8px; border-bottom: 1px solid var(--line2); }
+.plan > dt:last-of-type, .plan > dd:last-of-type { border-bottom: 0; padding-bottom: 0; }
+.plist { margin: 0; padding: 0; list-style: none; }
+.plist li + li { margin-top: 4px; }
+.plist.ticks li { position: relative; padding-left: 22px; }
+.plist.ticks li::before { content: ""; position: absolute; left: 0; top: .42em; width: 11px; height: 11px; border: 1.5px solid var(--ink2); border-radius: 2px; }
+.plist.qs li { position: relative; padding-left: 22px; }
+.plist.qs li::before { content: "?"; position: absolute; left: 2px; top: 0; color: var(--amber); font-weight: 600; }
+a.ref, .link.ref { color: inherit; text-decoration: underline; text-decoration-color: var(--edge); text-underline-offset: 2px; }
+a.ref:hover, .link.ref:hover { text-decoration-color: currentColor; }
+.fold:has(> details[open]) > .cut { display: none; }
+.fold > details > summary { cursor: pointer; color: var(--blue); width: max-content; margin-top: 6px; }
+.fold > details:not([open]) .le, .fold > details[open] .mo { display: none; }
+.fold > details.more { margin-left: 0; }
+@media (max-width: 760px) { .plan { grid-template-columns: minmax(0, 1fr); gap: 2px; } .plan > dt { border-bottom: 0; padding-bottom: 0; } }
+/* an idea in plain words: the question, then the drafted test as one sentence to approve; the fields fold under details */
+.ideaq { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
+.sentence { margin: 0; font-size: 16px; line-height: 1.5; max-width: 72ch; }
+.dsaid { margin: 4px 0 0; }
+.ddetails { margin: 12px 0 0 12px; }
+.ddetails > summary { cursor: pointer; color: var(--ink2); font-size: 13.5px; width: max-content; }
+.ddetails > summary:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.ddetails[open] > summary { margin-bottom: 8px; }
+.ddetails .row { margin-top: 8px; }
 .hint { font-size: 13.5px; color: var(--ink2); }
 .empty { padding: 9px 12px; font: 13.5px/1.55 var(--mono); color: var(--ink2); }
 
@@ -550,6 +586,51 @@ label.opt:has(input:focus-visible) { box-shadow: inset 0 0 0 2px var(--blue); }
 .trow .pick { width: auto; min-width: 160px; }
 .thint { margin: 0; flex: 1 1 220px; font-size: 13.5px; }
 .tbtns { display: inline-flex; align-items: center; gap: 14px; margin-left: auto; }
+
+/* What an agent showed (show.py): a decision, a plan, a result, drawn in the notebook's own style. Plain text only. */
+.shows { display: grid; gap: 12px; margin-top: 10px; max-width: 760px; }
+.sblk { display: grid; gap: 12px; }
+.sb { min-width: 0; }
+.sb-title { margin: 0 0 6px; font-size: 15px; font-weight: 600; color: var(--ink); line-height: 1.4; }
+.sb-choices { padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; }
+.sb-choices.open { border-color: var(--amber); }
+.sb-opts { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; }
+.sb-opt { display: grid; gap: 3px; justify-items: start; max-width: 100%; }
+.sb-act { font-size: 12.5px; max-width: 300px; }
+.sb-choices > p.dim { margin: 8px 0 0; font-size: 13px; }
+.btn.chosen { outline: 2px solid var(--blue); outline-offset: 1px; }
+.sb-checklist ul, .sb-compare ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.sb-checklist li { display: grid; grid-template-columns: 18px 1fr; gap: 8px; align-items: baseline; font-size: 15px; line-height: 1.45; }
+.sb-checklist li.done > span:last-child { color: var(--ink2); }
+.sb-box { display: inline-grid; place-items: center; width: 14px; height: 14px; border: 1.5px solid var(--edge); border-radius: 3px; font-size: 11px; line-height: 1; color: var(--green); transform: translateY(2px); }
+.sb-scroll { overflow-x: auto; max-width: 100%; }
+.sb-table { border-collapse: collapse; font-size: 14px; min-width: 100%; }
+.sb-table th, .sb-table td { padding: 5px 12px 5px 0; border-bottom: 1px solid var(--line2); text-align: left; vertical-align: top; }
+.sb-table th { font-weight: 600; color: var(--ink2); font-size: 13px; border-bottom-color: var(--line); white-space: nowrap; }
+.sb-table .n { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.sb-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 0; border: 1px solid var(--line); border-radius: 6px; }
+.sb-col { padding: 10px 12px; min-width: 0; }
+.sb-col + .sb-col { border-left: 1px solid var(--line); }
+.sb-ctitle { margin: 0 0 6px; font-weight: 600; font-size: 14px; }
+.sb-compare li { font-size: 14px; line-height: 1.45; padding-left: 12px; position: relative; overflow-wrap: anywhere; }
+.sb-compare li::before { content: "–"; position: absolute; left: 0; color: var(--ink2); }
+.sb-metric { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
+.sb-mlabel { flex-basis: 100%; font-size: 13px; color: var(--ink2); }
+.sb-mvalue b { font-size: 30px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.sb-unit { margin-left: 3px; font-size: 15px; color: var(--ink2); }
+.sb-delta { font-size: 14px; font-family: var(--mono); color: var(--ink2); }
+.sb-delta.ok { color: var(--green); } .sb-delta.no { color: var(--red); }
+.sb-chartbox .plot { max-width: 520px; width: 100%; }
+.sb-callout { padding: 8px 12px; border-left: 3px solid var(--blue); background: var(--wash); font-size: 14.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.sb-callout.warning { border-left-color: var(--amber); background: var(--code); }
+.sb-callout b { font-weight: 600; margin-right: 4px; }
+.sb-link { margin: 0; font-size: 14.5px; overflow-wrap: anywhere; }
+.askans b { color: var(--ink); }
+@media (max-width: 520px) {
+  .sb-cols { grid-template-columns: 1fr; }
+  .sb-col + .sb-col { border-left: 0; border-top: 1px solid var(--line); }
+  .sb-mvalue b { font-size: 26px; }
+}
 
 /* Ask or tell: the box at the bottom, kept in view while the notebook scrolls */
 .askbar { position: sticky; bottom: 0; z-index: 3; display: flex; margin-top: 26px; padding: 10px 0 12px; background: linear-gradient(to bottom, transparent, var(--bg) 14px); }

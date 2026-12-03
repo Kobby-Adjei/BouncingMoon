@@ -18,6 +18,8 @@ from typing import Optional
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from .keys import KEYS
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS labs(
   id TEXT PRIMARY KEY, name TEXT NOT NULL, question TEXT NOT NULL DEFAULT '', thread INTEGER NOT NULL UNIQUE,
@@ -69,10 +71,29 @@ DEFAULT_STEPS = [
     {"name": "Experiment", "about": "Test the best idea for real.", "signoff": True},
     {"name": "Write-up", "about": "Write the findings, every claim tied to its source.", "signoff": True},
 ]
+# The default for a new notebook: measure early. A short plan, a quick look at prior work, a small pilot run, then the
+# full test of an idea with its test locked, a second opinion, and deeper on what held. The plan and the full test wait
+# for the head's OK. A notebook keeps the method it was made with, so older notebooks go on as they were.
+EXPERIMENT_STEPS = [
+    {"name": "Plan", "about": "Agree what to test, how it will be measured and what counts as a pass.", "signoff": True},
+    {"name": "Quick prior-work check", "about": "A short search: has this been shown, and with what setup? A few sources, not a survey.",
+     "signoff": False},
+    {"name": "Pilot run", "about": "A small, cheap run that shows the code, the data and the metric work, before anything big.",
+     "signoff": False},
+    {"name": "Full test", "about": "An idea with its test locked before any result, run with every planned seed.", "signoff": True},
+    {"name": "Second opinion", "about": "Another agent, from another company when there is one, opens the runs and says whether they hold.",
+     "signoff": False},
+    {"name": "Go deeper", "about": "Follow what held: a harder setting, a bigger model, or the next idea.", "signoff": False},
+]
+EXPERIMENT_RULES = ["Measure early: a small pilot run beats a long search.", "Cite every claim with a source you opened or a run.",
+                    "Run every setup with at least three seeds.", "Report the result even if it fails."]
 STEPS_MAX = 20
-# Ready-made methods to start from; a person copies one and makes it their own.
+# Ready-made methods to start from; a person copies one and makes it their own. The first is a new notebook's default;
+# Standard review stays for questions only sources can settle.
 READY = [
-    {"id": None, "name": "Standard review", "steps": DEFAULT_STEPS, "rules": DEFAULT_RULES},
+    {"id": None, "name": "Experiment first", "steps": EXPERIMENT_STEPS, "rules": EXPERIMENT_RULES},
+    {"id": "ready_standard", "name": "Standard review", "about": "For a question only sources can settle: search, debate, score, write up.",
+     "steps": DEFAULT_STEPS, "rules": DEFAULT_RULES},
     {"id": "ready_fast", "name": "Fast check", "rules": ["Cite every claim with a source you opened.", "Say how sure you are."],
      "steps": [{"name": "Search", "about": "Find the best sources on the question.", "signoff": False},
                {"name": "Cross-check", "about": "A second member checks each claim against its source.", "signoff": False},
@@ -88,6 +109,36 @@ READY = [
 
 
 BRIEF_MAX = 4000             # characters of the brief for agents
+# How every agent writes for the person, in every briefing (the lab tool, my_tasks, the hosted agents' system context)
+# and in finish_task's description: the app tidies what slips through (IDs become names, long text folds), but text
+# written this way needs none of that.
+WRITING = ("How to write for the person (every result, summary and plan): 1) the answer first, in one plain sentence; "
+           "2) then at most 3 short points; 3) no IDs or internal codes (no m_…, task numbers, ex_…, hy_…, ev_…, pw_…, "
+           "code_run:N): name things by their own words; 4) no jargon a newcomer wouldn't know, or say in a few plain words "
+           "what it means; 5) end with \"Next:\" (what happens next) or \"Needs from you:\" (what only the person can decide).")
+# How agents spend their time: measure, don't read forever (in every briefing, after the capability card)
+WORK_RULE = "Working rule: read at most about 5 sources, then propose a small pilot run. Prefer measuring over reading."
+# How agents meet a question they can't settle alone: decide, propose, and let the person press one button
+DECIDE_RULE = ("Decide and propose: when something is unclear, choose a sensible default and propose it as ONE concrete plan "
+               "with an Approve button (ask_person with options, or show with a choices block). Don't stop as stuck to ask an "
+               "open question; ask only when there is no reasonable default. Stuck is for real blockers only, and says the one "
+               "action that unblocks it (e.g. \"Needs from you: add an OpenRouter key in Keys\").")
+SHOW_RULE = ("Show, don't narrate: use show for decisions (choices), plans (checklist) and results (metric, table, chart), "
+             "instead of long prose.")
+# what an agent can't do here, said plainly: the line agents kept getting wrong
+REACH_LINE = ("fetch_dataset brings public datasets into data/ for runs; runs have no open internet; model calls go through "
+              "bm.model.")
+ESC50 = "https://raw.githubusercontent.com/karolpiczak/ESC-50/master/meta/esc50.csv"
+ESC50_CLIP = "https://github.com/karolpiczak/ESC-50/raw/master/audio/1-100032-A-0.wav"
+DATASET_SOURCES = ("huggingface", "zenodo", "openml", "url")          # research.fetch_dataset's sources
+# vault key -> its row in Keys (keys.py): the company's name, and its name in bm.model and run_experiment's models
+KEY_PROVIDERS = {k["vault"]: k for k in KEYS if k["provider"]}
+# A plan (the summary of a step that waits for the head's OK) in four labelled parts: the app shows it as a checklist.
+PLAN_SHAPE = ("Write the summary of a step that needs the head's sign-off in these four parts, each label on its own line:\n"
+              "Testing: <what we test, in one plain sentence>\n"
+              "Pass if: <the pass rule, in one plain sentence>\n"
+              "Steps:\n- <each step, a few words>\n"
+              "Open questions:\n- <each question only the head can answer, or none>")
 
 
 class LabError(Exception):
@@ -379,6 +430,11 @@ class Labs:
         if cloud and x.get("cloud_limit") is not None and (rt and rt.get("cloud") or x.get("cloud_seconds")) and cloud.lab_left(c, r) <= 0:
             out.append({"kind": "cloud_limit", "who": None, "fix": "cloud_limit",
                         "text": f"The lab used its {x['cloud_limit']} minutes of cloud time. Code waits until it's raised."})
+        mc = getattr(hub, "modelcalls", None)            # runs call models at the hub's own address: it must resolve
+        if mc and rt and rt.get("cloud") and me is not None and me in rows and "owner" in rows[me].keys() and rows[me]["owner"]:
+            why = mc.address_problem()
+            if why:
+                out.append({"kind": "hub_address", "who": None, "fix": "hub_address", "text": why})
         return out
 
     def get(self, me: str, ref) -> dict:
@@ -632,9 +688,7 @@ class Labs:
 
     # ------------------------------------------------------------ methods
     def method_of(self, c, me: str, mid: Optional[str]) -> tuple:
-        if not mid:
-            return "Standard review", DEFAULT_STEPS, DEFAULT_RULES
-        ready = next((m for m in READY if m["id"] == mid), None)
+        ready = next((m for m in READY if m["id"] == (mid or None)), None)        # none named: the default, Experiment first
         if ready:
             return ready["name"], ready["steps"], ready["rules"]
         r = c.execute("SELECT * FROM methods WHERE id=? AND owner=?", (mid, me)).fetchone()
@@ -1001,6 +1055,72 @@ class Labs:
                  "text": m["text"] if len(m["text"] or "") <= 4000 else m["text"][:4000] + "…"}
                 for m in reversed(rows) if m["id"] not in hide and (m["text"] or "").strip()]
 
+    def capabilities(self, c, r, x: Optional[dict] = None) -> str:
+        """What you can do here: a short card, from the lab's real state, so an agent measures instead of only searching.
+        The compute (the cloud machine, and each computer the head connected, with its GPUs), the presets and whether a
+        GPU is really there, the model keys the head saved (their names only, never a secret), where fetch_dataset reads
+        from, the money and cloud minutes left, and what needs the head's OK. Ends with the working rule."""
+        hub = self.hub
+        x = x or self.out(c, r)
+        from .sandbox import CALL_SECONDS, GPU, SPEC, TASK_SECONDS
+        lines, gpus = ["What you can do here:"], []
+        cloud = getattr(hub, "cloud", None)
+        rule = bool(r["cloud_rule"]) if "cloud_rule" in r.keys() else True
+        if r["runtime"] == "cloud":
+            ready = bool(cloud and cloud.has_key(r["head"]))
+            lines.append(f"- Compute: the cloud (Modal), a fresh machine for each run: {SPEC['cpus']} CPUs, {SPEC['memory_gb']:g} GB, no internet, "
+                         f"up to {CALL_SECONDS // 60} minutes per run_code call and {TASK_SECONDS // 60} per task; an approved run_experiment "
+                         f"with preset pytorch-gpu gets a {GPU} GPU." + ("" if ready else " (Not ready: the head has no cloud key yet.)"))
+            if ready:
+                gpus.append(f"a {GPU} in the cloud, for an approved run_experiment")
+        ex = getattr(hub, "experiments", None)
+        if ex and c.execute("SELECT 1 FROM sqlite_master WHERE name='runner_machines'").fetchone():
+            mine = [m for m in (ex.machine(c, h) for h in ex.runners_of(c, r["head"])) if m]
+            if r["runtime"] and r["runtime"] != "cloud" and r["runtime"] not in {m["handle"] for m in mine}:
+                m = ex.machine(c, r["runtime"])
+                mine = ([m] if m else []) + mine
+            for m in mine:
+                lines.append(f"- Computer: {machine_line(m)}" + (" (Windows)" if (m.get("os") or "").lower().startswith("win") and "Windows" not in machine_line(m) else "")
+                             + (" (the lab's machine)" if m["handle"] == r["runtime"] else ""))
+                if m["gpus"] and m["online"]:
+                    gpus.append(f"{', '.join(m['gpus'])} on {m['handle']}")
+        if len(lines) == 1:
+            lines.append("- Compute: no machine yet. The head connects one (the cloud, or a computer of theirs); until then, plan the run.")
+        lines.append("- Presets for run_experiment: python (plain Python 3.12), data (numpy, pandas, scipy, scikit-learn, statsmodels, "
+                     "matplotlib), pytorch-gpu (PyTorch on a GPU). " + (f"GPU available now: {'; '.join(gpus)}." if gpus else
+                                                                         "No GPU is available now: use python or data."))
+        keys = [KEY_PROVIDERS[k["name"]] for k in c.execute("SELECT name FROM vault_keys WHERE owner=? ORDER BY name", (r["head"],))
+                if k["name"] in KEY_PROVIDERS] if c.execute("SELECT 1 FROM sqlite_master WHERE name='vault_keys'").fetchone() else []
+        keys.sort(key=lambda k: KEYS.index(k))
+        lines.append("- Model keys the head saved in Keys, for bm.model calls from a run (name them in run_experiment's models): "
+                     + (", ".join(f"{k['name']} (\"{k['provider']}\")" for k in keys) + ". " if keys else "none yet: the head adds them in Keys. ")
+                     + "e.g. import bm; bm.model(\"gemini\", \"gemini-3-flash-preview\", [{\"role\": \"user\", \"content\": \"…\"}]).")
+        lines.append("- OpenRouter (models from many makers on one key" + ("" if any(k["provider"] == "openrouter" for k in keys)
+                                                                          else "; needs the head's OpenRouter key in Keys")
+                     + "): in the run, list them, then call one. ms = bm.models(\"openrouter\"); "
+                     "hears = [m for m in ms if \"audio\" in m[\"inputs\"]]; m = min(hears, key=lambda m: m[\"prices\"][\"in\"]); "
+                     "r = bm.model(\"openrouter\", m[\"id\"], messages); print(r[\"text\"]). Each model has id, name, maker, inputs, "
+                     "context, tools and prices {in, out, audio: $ per million tokens; per_request: $ per call}.")
+        lines.append(f"- Data: {REACH_LINE} Sources: {', '.join(DATASET_SOURCES[:-1])} or a direct url, one file of up to 50 MB "
+                     f"per call. Audio example (ESC-50): fetch_dataset source url, id {ESC50} (the labels), then each clip you "
+                     f"need by its url, e.g. {ESC50_CLIP}; the run reads data/esc50.csv and data/1-100032-A-0.wav. "
+                     "A Zenodo record works the same way (source zenodo, its record number, file to pick one).")
+        left = []
+        if x.get("budget") is not None:
+            left.append(f"${max(0.0, (x['budget'] or 0) - (x.get('spent') or 0)):.2f} of ${x['budget']:.2f} left for models")
+        if x.get("cloud_limit") is not None and r["runtime"] == "cloud":
+            left.append(f"{max(0, x['cloud_limit'] - round((x.get('cloud_seconds') or 0) / 60))} of {x['cloud_limit']} cloud minutes left")
+        if left:
+            lines.append("- Budget: " + "; ".join(left) + ".")
+        lines.append("- Approval: " + ("run_code in the cloud runs without asking; " if r["runtime"] == "cloud" and rule else
+                                       "run_code waits for the head's OK; " if r["runtime"] == "cloud" else "")
+                     + "every run_experiment waits for the head's OK (a night approves short ones inside its limits); "
+                     "a run that needs the internet or calls models always waits for the head.")
+        lines.append(DECIDE_RULE)
+        lines.append(SHOW_RULE)
+        lines.append(WORK_RULE)
+        return "\n".join(lines)
+
     def briefing(self, me: str, ref) -> str:
         """The lab as one agent should see it: the question, its own role, the step, the rules, who's doing what."""
         x = self.get(me, ref)
@@ -1041,6 +1161,8 @@ class Labs:
             lines.append("Holding the lab up: " + " ".join(p["text"] for p in x["problems"]))
         lines.append("Runs on: " + (machine_line(x["runtime"]) if x["runtime"] else
                                     "no machine chosen yet. Experiments wait until the head approves them on one."))
+        with self.hub.store.ro() as c:
+            lines.append(self.capabilities(c, self.row(c, x["id"]), x))
         chooser = getattr(self.hub, "chooser", None)
         if chooser:                                   # who works on a model chosen per task, and how to name it
             with self.hub.store.ro() as c:
@@ -1049,13 +1171,17 @@ class Labs:
         for m in x["members"]:
             lines.append(f"- {m['handle']} ({m['role']}{', person' if m['person'] else ''})"
                          + (f": {m['task']}" if m["task"] else "") + ("" if m["active"] else " · not active lately"))
+        lines.append(WRITING)
+        if x["current"] and x["current"]["signoff"]:
+            lines.append(PLAN_SHAPE)
         lines.append("How this lab works: work is done as tasks. Do your own tasks: start_task, then finish_task with the "
                      "result. To pass work on, use finish_task with then, or give_task (to a member or a role, like "
                      "fact-checker). Don't do someone else's task. When you have no task, say so to your user and stop: "
                      "my_tasks shows when something is yours. Check what the lab already knows with search_lab before you research. "
                      "Propose experiments with run_experiment (lab: the lab's id). When a step's work is done, its lead "
                      "sums it up and calls next_step (at a sign-off step, that asks the head). If you need a person's "
-                     "decision, ask_person.")
+                     "decision, pick a default and propose it with an Approve button (ask_person, or show with choices); "
+                     "the person's press comes back to your task as the answer.")
         talk = getattr(self.hub, "talk", None)
         if talk and shown:
             talk.deliver(shown)

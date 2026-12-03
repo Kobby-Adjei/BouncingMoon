@@ -12,6 +12,7 @@ sign kept; "lower is better" said in words), formatted with hypotheses.num so th
 """
 from __future__ import annotations
 
+import contextvars
 import html
 import math
 import pathlib
@@ -88,6 +89,137 @@ def list_words(xs: list) -> str:
     return "".join(xs) if len(xs) < 2 else f"{', '.join(xs[:-1])} and {xs[-1]}"
 
 
+# ---------------------------------------------------------------- an agent's text, tidied for the person (as the app does)
+# References an agent left in its text (a file's m_…, "task 31", a run's ex_… or code_run:N, an idea's hy_…, a prior-work
+# answer's pw_…, a paper's pa_…, evidence ev_…) become the plain names they stand for, linked to their cell, or go; the
+# punctuation they leave is tidied. Long text folds after about five lines. A plan reads as a checklist.
+REF = re.compile(r"\b(?:m_[0-9a-f]{8,}|ex_[0-9a-f]{6,}|hy_[0-9a-f]{6,}|pw_[0-9a-f]{6,}|ev_[0-9a-f]{6,}|pa_[0-9a-f]{6,}|lab_[0-9a-f]{6,}"
+                 r"|code_run:\d+|[Tt]ask\s+#?\d+)\b")
+REF_ONLY = re.compile(r"^(?:m_[0-9a-f]{8,}|ex_[0-9a-f]{6,}|hy_[0-9a-f]{6,}|pw_[0-9a-f]{6,}|ev_[0-9a-f]{6,}|pa_[0-9a-f]{6,}|lab_[0-9a-f]{6,}|code_run:\d+)$")
+PAGE: contextvars.ContextVar = contextvars.ContextVar("page", default=None)    # the Page being drawn: what references name
+FOLD_LINES, LINE_CHARS = 5, 110
+
+
+GROUNDS = {"light": ("#FFFFFF", "#F6F7F8", "#F0F3F8"), "dark": ("#0F1114", "#171A1F", "#1C2027")}   # page, code cell, hover
+
+
+def _lum(hexc: str) -> float:
+    v = [int(hexc[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    v = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in v]
+    return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]
+
+
+def contrast(a: str, b: str) -> float:
+    hi, lo = sorted((_lum(a), _lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def ink_for(hexc: str, theme: str) -> str:
+    """An agent's colour as text: darkened (light theme) or lightened (dark) until it reads at 4.5:1 on every ground.
+    The same steps as the app's inkFor."""
+    rgb = [float(int(hexc[i:i + 2], 16)) for i in (1, 3, 5)]
+    out = lambda: "#" + "".join(f"{round(v):02X}" for v in rgb)
+    for _ in range(60):
+        if all(contrast(out(), g) >= 4.5 for g in GROUNDS[theme]):
+            break
+        rgb = [v + (255 - v) * 0.08 if theme == "dark" else v * 0.92 for v in rgb]
+    return out()
+
+
+def tidy_punct(s: str) -> str:
+    """What a removed reference leaves: "( , )", "(, x", "x ,)", double commas and spaces."""
+    s = re.sub(r"\(\s*(?:[,;]\s*)*\)", "", s)
+    s = re.sub(r"\(\s*[,;]\s*", "(", s)
+    s = re.sub(r"\s*[,;]\s*\)", ")", s)
+    s = re.sub(r",(\s*,)+", ",", s)
+    s = re.sub(r"[ \t]{2,}", " ", s)
+    s = re.sub(r"[ \t]+([,.;:)])", r"\1", s)
+    return re.sub(r"^\s*[,;:]\s*", "", s)
+
+
+def plain(text: str) -> str:
+    """Plain words from an agent, escaped, with its references named (or gone) and the names in it marked."""
+    page = PAGE.get()
+    return page.tidy(text) if page else esc(text)
+
+
+def fold_cut(text: str) -> Optional[str]:
+    """The first ~5 lines of a text, cut at a sentence or a word; None when it's short enough to show whole."""
+    src = str(text or "").replace("\r", "").strip().split("\n")
+    if sum(max(1, math.ceil(len(x) / LINE_CHARS)) for x in src if x.strip()) <= FOLD_LINES + 1:
+        return None
+    out, lines = [], 0
+    for x in src:
+        if not x.strip():
+            out.append(x)
+            continue
+        need = max(1, math.ceil(len(x) / LINE_CHARS))
+        if lines + need <= FOLD_LINES:
+            out.append(x)
+            lines += need
+            continue
+        room = (FOLD_LINES - lines) * LINE_CHARS
+        if room >= 40:
+            part = x[:room]
+            end = max(part.rfind(". "), part.rfind("? "), part.rfind("! "))
+            out.append(part[:end + 1] if end > room / 3 else re.sub(r"\s+\S*$", "", part) + " …")
+        break
+    return "\n".join(out).strip()
+
+
+PLAN_LABELS = [("test", r"testing|what we(?:'re| are)? test(?:ing)?|we test|what we test|tests?|the test|question|goal"),
+               ("pass", r"pass(?:es)? if|pass rule|pass criteri(?:on|a)|passing|(?:it )?counts as true if|success(?: criteri(?:on|a))?"),
+               ("steps", r"steps|plan|the plan|how|method|next steps"),
+               ("questions", r"open questions?|questions?|needs from you|for you|to decide"),
+               ("next", r"next")]
+PLAN_LINE = re.compile(r"^(?:#{1,6}\s*)?(?:\*\*)?([A-Za-z' ]{2,40}?)(?:\*\*)?\s*:(?:\*\*)?\s*(.*)$")
+
+
+def plan_of(text) -> Optional[dict]:
+    """A plan written in its labelled parts (Testing:, Pass if:, Steps:, Open questions:), or None."""
+    plan, at, found = {"test": "", "pass": "", "steps": [], "questions": [], "next": "", "guessed": False}, None, set()
+    for raw in str(text or "").replace("\r", "").split("\n"):
+        line = raw.strip()
+        if not line:
+            continue
+        m = PLAN_LINE.match(line)
+        kind = next((k for k, rx in PLAN_LABELS if m and re.fullmatch(rx, m.group(1).strip(), re.I)), None)
+        if kind:
+            at = kind
+            found.add(kind)
+            line = m.group(2).strip()
+            if not line:
+                continue
+        elif not at:
+            continue
+        line = re.sub(r"^(?:[-*•]|\d+[.)]|\[[ xX]\])\s+", "", line)
+        if at in ("test", "pass", "next"):
+            plan[at] = f"{plan[at]} {line}".strip()
+        elif not re.fullmatch(r"none\.?", line, re.I):
+            plan[at].append(line)
+    return plan if len(found & {"test", "pass", "steps", "questions"}) >= 2 else None
+
+
+def plan_guess(text) -> Optional[dict]:
+    """A plan written as running text: its pass rule, what it tests, its other points and its questions, by sentence."""
+    t = " ".join(str(text or "").split())
+    if not t or t.startswith("Done in this step:"):
+        return None
+    sents = [x.strip() for x in re.split(r"(?<=[.!?…])\s+(?=[A-Z0-9“\"(])", t) if x.strip()]
+    sents = [x for x in sents if not re.fullmatch(r"(?:the\s+)?(?:plan|this)(?:\s+step)?\s+(?:is\s+)?done[.!]?", x, re.I)]
+    if len(sents) < 2:
+        return None
+    rule = (next((x for x in sents if re.match(r"(?:pass(?:es)?\s+(?:criteri\w*|rule|if)|(?:it\s+)?counts as true if|success criteri\w*)\b", x, re.I)), None)
+            or next((x for x in sents if re.search(r"\bpass(?:es)? if\b|\bcounts as true\b|\bmust beat\b", x, re.I)), None))
+    rest = [x for x in sents if x is not rule]
+    qs = [x for x in rest if x.endswith("?")]
+    rest = [x for x in rest if not x.endswith("?")]
+    if not rule and not qs:
+        return None
+    return {"test": rest[0] if rest else "", "pass": re.sub(r"^(?:pass(?:es)?\s+(?:criteri\w*|rule)|success criteri\w*)\s*:\s*", "", rule or "", flags=re.I),
+            "steps": rest[1:7], "questions": qs, "next": "", "guessed": True}
+
+
 # ---------------------------------------------------------------- an agent's text: escaped first, then a few marks
 INLINE = re.compile(r"\*\*([^*\n]+)\*\*|`([^`\n]+)`|\[([^\]\n]+)\]\((https?://[^\s)]+)\)|(https?://[^\s<>()]+[^\s<>().,;:!?'\"])")
 
@@ -95,16 +227,16 @@ INLINE = re.compile(r"\*\*([^*\n]+)\*\*|`([^`\n]+)`|\[([^\]\n]+)\]\((https?://[^
 def inline(text: str) -> str:
     out, last = [], 0
     for m in INLINE.finditer(text):
-        out.append(esc(text[last:m.start()]))
+        out.append(plain(text[last:m.start()]))
         if m.group(1):
-            out.append(f"<b>{esc(m.group(1))}</b>")
+            out.append(f"<b>{plain(m.group(1))}</b>")
         elif m.group(2):
-            out.append(f"<code>{esc(m.group(2))}</code>")
+            out.append(plain(m.group(2)) if REF_ONLY.match(m.group(2)) else f"<code>{esc(m.group(2))}</code>")
         else:
             url = m.group(4) or m.group(5)
             out.append(f"<a href=\"{esc(url)}\" target=_blank rel=\"noopener noreferrer\">{esc(m.group(3) or m.group(5))}</a>")
         last = m.end()
-    out.append(esc(text[last:]))
+    out.append(plain(text[last:]))
     return "".join(out)
 
 
@@ -161,14 +293,32 @@ def prose(text) -> str:
     return "".join(out)
 
 
+def fold_prose(text) -> str:
+    """Text that folds after about five lines: the start, and a "more" that shows all of it in its place."""
+    cut = fold_cut(text)
+    if not cut:
+        return prose(text)
+    return (f"<div class=fold><div class=cut>{prose(cut)}</div><details class=more><summary><span class=mo>more</span><span class=le>less</span></summary>"
+            f"<div class=whole>{prose(text)}</div></details></div>")
+
+
 def prose_out(text) -> str:
     t = str(text or "")
     if not t.strip():
         return ""
-    if len(t) <= 2400:
-        return f"<div class=outp>{prose(t)}</div>"
-    cut = re.sub(r"\s+\S*$", "", t[:1800]) + " …"
-    return f"<div class=outp>{prose(cut)}</div><details class=more><summary>Show all of it</summary><div class=outp>{prose(t)}</div></details>"
+    return f"<div class=outp>{fold_prose(t)}</div>"
+
+
+def plan_html(p: dict) -> str:
+    """A plan as a short checklist: what we test, the pass rule in one sentence, the steps, the open questions."""
+    row = lambda label, v: f"<dt>{esc(label)}</dt><dd>{v}</dd>"
+    lst = lambda xs, cls: f"<ul class='plist {cls}'>" + "".join(f"<li>{inline(x)}</li>" for x in xs) + "</ul>"
+    out = [row("The plan" if p.get("guessed") else "What we test", inline(p["test"])) if p["test"] else "",
+           row("Pass rule", inline(p["pass"]) if p["pass"] else "<span class=dim>not said</span>"),
+           row("Steps", lst(p["steps"], "ticks")) if p["steps"] else "",
+           row("Open questions", lst(p["questions"], "qs") if p["questions"] else "<span class=dim>none</span>"),
+           row("Next", inline(p["next"])) if p.get("next") else ""]
+    return f"<dl class=plan>{''.join(out)}</dl>"
 
 
 PY = set("False None True and as assert async await break class continue def del elif else except finally for from global if import in is "
@@ -291,6 +441,100 @@ class Page:
     def iname(self, x) -> str:
         return gist(x["text"])
 
+    # ---- an agent's references, named: the app's tidy(), as HTML
+    def ref_html(self, ref: str, before: str, after: str = "") -> Optional[str]:
+        """The thing a reference names, linked to its cell in its own words; None: it is left out."""
+        cells = self.nb["cells"]
+        link = lambda cid, text, title="": f"<a class=ref href='#c-{esc(cid)}'" + (f" title='{esc(title)}'" if title else "") + f">{esc(text)}</a>"
+        m = re.fullmatch(r"[Tt]ask\s+#?(\d+)", ref)
+        if m:
+            c = next((k for k in cells if k.get("task") == int(m.group(1)) and k["kind"] in ("task", "check", "signoff")), None)
+            if not c:
+                return None
+            words = f"“{gist(c['what'], 5)}”"
+            owner = None if c["kind"] == "signoff" else c["by"]
+            said = owner and any(re.search(r"(^|[^\w-])" + re.escape(w.lower()) + r"([^\w-]|$)", near)        # its owner is named there
+                                 for w in {owner, self.nm(owner)} for near in (before[-60:].lower(), after[:40].lower()))
+            return (f"{self.name_html(owner)}’s " if owner and not said else "") + link(c["id"], words, c["what"])
+        if ref.startswith(("ex_", "code_run:")):
+            return self.to(ref) if ref in self.labels else None
+        if ref.startswith("hy_"):
+            x = self.ideas.get(ref)
+            return link(x["id"], f"{x['label']} “{self.iname(x)}”", x["text"]) if x else None
+        if ref.startswith("pw_"):
+            x = next((y for y in self.ideas.values() if any(a.get("id") == ref for a in (y.get("novelty") or {}).get("answers") or [])), None)
+            c = x and next((k for k in cells if k["kind"] == "novelty" and k.get("idea") == x["id"]), None)
+            return (link(c["id"], f"the prior-work answer on {x['label']}") if c else esc(f"the prior-work answer on {x['label']}")) if x else None
+        if ref.startswith("pa_"):
+            c = next((k for k in cells if k["kind"] == "paper" and k["id"] == ref), None)
+            return link(c["id"], c.get("title") or f"arXiv:{c['arxiv']}") if c else None
+        if ref.startswith("lab_"):
+            return "this notebook" if ref == self.lab.get("id") else None
+        if ref.startswith("m_"):
+            f = (self.nb.get("files") or {}).get(ref)          # a file the page lists: its name, linked to it
+            return f"<a class=ref href='{esc(f['page'])}'>{esc(f['name'])}</a>" if f else None
+        return None                                       # evidence: its quote shows with the claims
+
+    def name_html(self, handle, text: Optional[str] = None) -> str:
+        """A name in running text: an agent in its own colour with its small mark, linked to its latest cell; a person bold."""
+        w = self.who(handle)
+        if w["person"]:
+            return f"<b class=pn>{esc(text or w['name'])}</b>"
+        color = w["color"] or w["tint"]
+        last = next((k["id"] for k in reversed(self.nb["cells"]) if k.get("by") == handle), None)
+        attrs = f"class=an style='--al:{ink_for(color, 'light')};--ad:{ink_for(color, 'dark')}' title='{esc(w['title'])}'"
+        inner = self.avatar(handle, "xs") + esc(text or w["name"])
+        return f"<a {attrs} href='#c-{esc(last)}'>{inner}</a>" if last else f"<span {attrs}>{inner}</span>"
+
+    def name_rx(self):
+        """The names to mark, as the app's nameRx: handles (any case when they have a hyphen, digit or underscore; a
+        person's capitalised too) and display names."""
+        if getattr(self, "_names", None) is None:
+            of, alts = {}, []
+            for k in self.people:
+                w = self.who(k)
+                forms = {k} | ({k[:1].upper() + k[1:]} if w["person"] else set()) | ({w["name"]} if w["name"] != k and len(w["name"]) >= 2 else set())
+                for f in forms:
+                    ci = bool(re.search(r"[-_\d]", f)) and f == k
+                    of[f.lower() if ci else f] = k
+                    alts.append((f, ci))
+            alts.sort(key=lambda x: -len(x[0]))
+            body = "|".join((("(?i:" + re.escape(f) + ")") if ci else re.escape(f)) for f, ci in alts)
+            self._names = (re.compile(r"(?<![\w@./-])@?(" + body + r")(?![\w-]|\.\w)") if body else None, of)
+        return self._names
+
+    def names(self, text: str) -> str:
+        rx, of = self.name_rx()
+        if not rx or not text:
+            return esc(text)
+        out, last = [], 0
+        for m in rx.finditer(text):
+            handle = of.get(m.group(1)) or of.get(m.group(1).lower())
+            if not handle:
+                continue
+            out.append(esc(text[last:m.start()]))
+            out.append(self.name_html(handle, m.group(0)))
+            last = m.end()
+        out.append(esc(text[last:]))
+        return "".join(out)
+
+    def tidy(self, text: str) -> str:
+        """Plain text, escaped: references named or left out, and what they leave tidied."""
+        text = str(text or "")
+        nodes, out, last = [], "", 0
+        for m in REF.finditer(text):
+            out += text[last:m.start()]
+            got = self.ref_html(m.group(0), text[:m.start()], text[m.end():])
+            if got is not None:
+                nodes.append(got)
+                out += f"\x01{len(nodes) - 1}\x02"
+            last = m.end()
+        if not nodes and last == 0:
+            return self.names(text)
+        out = tidy_punct(out + text[last:])
+        parts = re.split(r"\x01(\d+)\x02", out)
+        return "".join(nodes[int(x)] if i % 2 else self.names(x) for i, x in enumerate(parts))
+
     def standing(self, x) -> tuple:
         if x["status"] == "survived":
             nv = x["novelty"]["state"]
@@ -309,7 +553,7 @@ class Page:
     def task(self, c, n) -> str:
         x = self.ideas.get(c.get("idea") or "")
         mark = self.tick(c["seconds"]) if c["status"] == "done" else self.cross("stuck") if c["status"] == "stuck" else self.star() if c["status"] == "working" else ""
-        what = (f"{self.kw('test:')} {esc(self.iname(x))}\n" if x else "") + esc(c["what"])
+        what = (f"{self.kw('test:')} {esc(self.iname(x))}\n" if x else "") + self.tidy(c["what"])
         quotes = "".join(
             "<blockquote>" + (f"<mark>{esc(k['quote'])}</mark>" if k["status"] in ("verified", "abstract") else f"<span>{esc(k['quote'])}</span>")
             + f"<span class=src>{self.source(k.get('source'))}"
@@ -339,6 +583,7 @@ class Page:
             live = f"<div class=live>Waiting for {esc(self.nm(c['by']))}.</div>"
         body = (self.cmd_box(c["by"], what) + live
                 + (f"<div class=outp><p><b class=no>Stuck. </b>{esc(c.get('result') or '')}</p></div>" if c["status"] == "stuck" else prose_out(c.get("result")))
+                + shows_html(c.get("shows"), self)
                 + (f"<div class=outp>{quotes}</div>" if quotes else "") + (f"<div class=checks>{''.join(checks)}</div>" if checks else ""))
         return self.cell(c["id"], body, "" if x else "gap", n, mark)
 
@@ -664,9 +909,11 @@ class Page:
         return self.cell(c["id"], body, "gap report", n, self.tick())
 
     def signoff(self, c, n) -> str:
-        what = re.sub(r"^Sign off [^.]*\.\s*", "", c["what"]) or f"{self.nm(c['by'])} finished {c['step_name']}."
+        what = c.get("summary") or re.sub(r"^[\w.@-]+'s summary:\s*", "", re.sub(r"^Sign off [^.]*\.\s*", "", c["what"]))
+        what = what or f"{self.nm(c['by'])} finished {c['step_name']}."
+        plan = plan_of(what) or plan_guess(what)
         return self.cell(c["id"], self.cmd_box(c["by"], f"{self.kw('plan')} {esc(c['step_name'])}<span class=c>   # step {c['step'] + 1} of {len(self.lab['steps'])}, waits for {esc(self.lab['head'])}'s OK</span>")
-                         + f"<div class=outp>{prose(what)}</div>", "gap", None, self.star())
+                         + f"<div class=outp>{plan_html(plan) if plan else fold_prose(what)}</div>", "gap", None, self.star())
 
     def discussion(self, c, n) -> str:
         ms = c["messages"]
@@ -882,6 +1129,15 @@ def page(nb: dict, snap: dict, about: str = "") -> str:
     """The shared notebook: the app's cells, read-only, then the lab's activity folded away at the bottom."""
     pg = Page(nb)
     lab = snap["lab"]
+    held = PAGE.set(pg)                                  # what an agent's references name, while the page is drawn
+    try:
+        return _page(pg, nb, snap, about)
+    finally:
+        PAGE.reset(held)
+
+
+def _page(pg, nb: dict, snap: dict, about: str = "") -> str:
+    lab = snap["lab"]
     title = f"<section class='cell title' id=c-title><div class=gut></div><div class=cbody><h1>{esc(lab['question'] or lab['name'])}</h1></div></section>"
     brief = (lab.get("brief") or "").strip()            # the same text the agents read (labs.brief_of), not the old fields
     if brief:
@@ -919,3 +1175,126 @@ def page(nb: dict, snap: dict, about: str = "") -> str:
             + (f"<div><h2>Plan · step {at + 1} of {len(steps)}</h2><ol>{plan}</ol></div>" if steps else "")
             + (f"<div><h2>Files</h2><div class=files>{files}</div></div>" if files else "") + "</div></nav>")
     return document(lab["question"] or lab["name"], main, side, "<span class=ro>Read-only</span>")
+
+
+# ---------------------------------------------------------------- what agents showed (show.py), drawn without a click
+def _numtxt(v) -> str:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return esc(v)
+    if float(v).is_integer():
+        return esc(f"{int(v):,}")
+    return esc(f"{float(f'{v:.4g}')}")
+
+
+def show_chart(b: dict) -> str:
+    """An agent's chart as the app draws it (showChart in app.js): strip, bar or line, from numbers only."""
+    ser = b["series"]
+    vals = [p[1] for x in ser for p in x["points"]]
+    lo, hi = min(vals + ([0] if b["kind"] == "bar" else [])), max(vals + ([0] if b["kind"] == "bar" else []))
+    ax = ticks(lo, hi if hi > lo else lo + 1)
+    if lo >= 0 and ax["min"] < 0:                       # counts start at zero
+        ax["list"] = [v for v in ax["list"] if v >= 0]
+        ax["min"] = 0
+    X0, Y0, W, H = 58, 28, 368, 200
+    y = lambda v: Y0 + H - (v - ax["min"]) / (ax["max"] - ax["min"]) * H
+    cols = ["var(--s1)", "var(--s2)", "var(--green)", "var(--k)"]
+    marks, xl = [], []
+    if b["kind"] == "line":
+        xs = [p[0] for x in ser for p in x["points"]]
+        x0, x1 = min(xs), max(xs)
+        px = lambda v: X0 + (W / 2 if x1 == x0 else (v - x0) / (x1 - x0) * W)
+        for k, x in enumerate(ser):
+            pts = " ".join(f"{px(p[0]):.1f},{y(p[1]):.1f}" for p in x["points"])
+            marks.append(f"<g style='stroke:{cols[k % 4]};fill:{cols[k % 4]}'><polyline points='{pts}' fill=none stroke-width=1.8 />"
+                         + "".join(f"<circle cx='{px(p[0]):.1f}' cy='{y(p[1]):.1f}' r=3 />" for p in x["points"][:40]) + "</g>")
+        xt = ticks(x0, x1 if x1 > x0 else x0 + 1, 5)
+        xl = [f"<text x='{px(v):.1f}' y='{Y0 + H + 16}'>{esc(xt['fmt'](v))}</text>" for v in xt["list"] if x0 <= v <= x1]
+    else:
+        cats = list(dict.fromkeys(str(p[0]) for x in ser for p in x["points"]))[:24]
+        bw = W / len(cats)
+        cx = lambda i: X0 + bw * (i + 0.5)
+        for k, x in enumerate(ser):
+            g = []
+            for j, p in enumerate(x["points"]):
+                if str(p[0]) not in cats:
+                    continue
+                i = cats.index(str(p[0]))
+                if b["kind"] == "bar":
+                    one = max(2, bw * 0.72 / len(ser))
+                    top, bot = y(max(p[1], 0)), y(min(p[1], 0))
+                    g.append(f"<rect x='{cx(i) - one * len(ser) / 2 + one * k:.1f}' y='{top:.1f}' width='{one - 1:.1f}' height='{max(0.5, bot - top):.1f}' />")
+                else:
+                    jit = [-6, 5, -2, 3, 8, -8, 0, 4, -4, 7][j % 10]
+                    off = (k - (len(ser) - 1) / 2) * 10 if len(ser) > 1 else 0
+                    g.append(f"<circle cx='{cx(i) + off + jit:.1f}' cy='{y(p[1]):.1f}' r=4 />")
+            marks.append(f"<g style='fill:{cols[k % 4]}'>" + "".join(g) + "</g>")
+        xl = [f"<text x='{cx(i):.1f}' y='{Y0 + H + 16}'>{esc(short(t, max(4, int(bw // 7))))}</text>" for i, t in enumerate(cats)]
+    named = len(ser) > 1 and any(x["name"] for x in ser)
+    legend, lx = "", X0
+    for k, x in enumerate(ser if named else []):
+        t = short(x["name"] or "", 22)
+        legend += (f"<rect x='{lx:.0f}' y=8 width=10 height=10 style='fill:{cols[k % 4]}' />"
+                   f"<text x='{lx + 14:.0f}' y=17 font-size=11 style='{FILL_INK}'>{esc(t)}</text>")
+        lx += 24 + len(t) * 6.4
+    say = ". ".join(f"{x['name'] or 'values'}: {len(x['points'])} points" for x in ser)
+    return (f"<svg class='plot sb-chart' viewBox='0 0 440 268' role=img aria-label='{esc((b['title'] + '. ') if b['title'] else '')}{esc(say)}.'>"
+            + (f"<text x='{X0 + W / 2}' y=18 font-size=12 text-anchor=middle style='{FILL_INK}'>{esc(short(b['title'], 60))}</text>" if b["title"] and not named else "")
+            + legend + f"<rect x='{X0}' y='{Y0}' width='{W}' height='{H}' style='fill:var(--bg);{INK}' stroke-width=0.9 />"
+            + f"<g style='{INK}' stroke-width=0.9>" + "".join(f"<line x1='{X0 - 4}' x2='{X0}' y1='{y(v):.1f}' y2='{y(v):.1f}' />" for v in ax["list"]) + "</g>"
+            + f"<g font-size=11 style='{FILL_INK}' text-anchor=end>" + "".join(f"<text x='{X0 - 8}' y='{y(v) + 4:.1f}'>{esc(ax['fmt'](v))}</text>" for v in ax["list"]) + "</g>"
+            + f"<g font-size=11 style='{FILL_INK}' text-anchor=middle>" + "".join(xl)
+            + (f"<text x='{X0 + W / 2}' y='{Y0 + H + 34}'>{esc(short(b['x_label'], 50))}</text>" if b.get("x_label") else "") + "</g>"
+            + (f"<text x=14 y='{Y0 + H / 2}' font-size=11 style='{FILL_INK}' text-anchor=middle transform='rotate(-90 14 {Y0 + H / 2})'>{esc(short(b['y_label'], 28))}</text>" if b.get("y_label") else "")
+            + "".join(marks) + "</svg>")
+
+
+def show_block(b: dict, page=None) -> str:
+    t = b["type"]
+    title = lambda x: f"<p class=sb-title>{esc(x)}</p>" if x else ""
+    if t == "checklist":
+        return ("<div class='sb sb-checklist'>" + title(b.get("title")) + "<ul>" + "".join(
+            f"<li class='{'done' if i['done'] else ''}'><span class=sb-box aria-hidden=true>{'✓' if i['done'] else ''}</span>"
+            f"<span class=vh>{'Done: ' if i['done'] else 'To do: '}</span><span>{esc(i['text'])}</span></li>" for i in b["items"]) + "</ul></div>")
+    if t == "table":
+        numcol = [all(r[k] is None or (isinstance(r[k], (int, float)) and not isinstance(r[k], bool)) for r in b["rows"]) for k in range(len(b["columns"]))]
+        return ("<div class='sb sb-tablebox'>" + title(b.get("title")) + "<div class=sb-scroll><table class=sb-table><thead><tr>"
+                + "".join(f"<th scope=col class='{'n' if numcol[k] else ''}'>{esc(col)}</th>" for k, col in enumerate(b["columns"])) + "</tr></thead><tbody>"
+                + "".join("<tr>" + "".join(f"<td class='{'n' if isinstance(v, (int, float)) and not isinstance(v, bool) else ''}'>{'–' if v is None else _numtxt(v)}</td>" for v in r) + "</tr>"
+                          for r in b["rows"]) + "</tbody></table></div></div>")
+    if t == "compare":
+        side = lambda x: f"<div class=sb-col><p class=sb-ctitle>{esc(x['title'])}</p><ul>" + "".join(f"<li>{esc(i)}</li>" for i in x["items"]) + "</ul></div>"
+        return "<div class='sb sb-compare'>" + title(b.get("title")) + "<div class=sb-cols>" + side(b["left"]) + side(b["right"]) + "</div></div>"
+    if t == "metric":
+        d = b.get("delta")
+        good = "" if d is None or not b.get("better") or d == 0 else "ok" if (d > 0) == (b["better"] == "up") else "no"
+        delta = (f"<span class='sb-delta {good}'>{'+' if d > 0 else '−' if d < 0 else '±'}{_numtxt(abs(d))}"
+                 f"{(' ' + esc(b['delta_label'])) if b.get('delta_label') else ''}</span>") if d is not None else ""
+        return (f"<div class='sb sb-metric'><span class=sb-mlabel>{esc(b['label'])}</span><span class=sb-mvalue><b>{_numtxt(b['value'])}</b>"
+                + (f"<span class=sb-unit>{esc(b['unit'])}</span>" if b.get("unit") else "") + f"</span>{delta}</div>")
+    if t == "chart":
+        return f"<div class='sb sb-chartbox'>{show_chart(b)}</div>"
+    if t == "callout":
+        return (f"<div class='sb sb-callout {'warning' if b['tone'] == 'warning' else 'note'}'><b>{'Warning' if b['tone'] == 'warning' else 'Note'} </b>"
+                f"<span>{esc(b['text'])}</span></div>")
+    if t == "link":
+        to = b["to"]
+        url = to.get("url") if to["kind"] == "url" else None
+        if to["kind"] == "paper":
+            m = re.match(r"^(arxiv|doi):(.+)$", to["id"], re.I)
+            url = m and (f"https://arxiv.org/abs/{m.group(2)}" if m.group(1).lower() == "arxiv" else f"https://doi.org/{m.group(2)}")
+        if url and re.match(r"^https?://", url, re.I):
+            return f"<p class='sb sb-link'><a href='{esc(url)}' target=_blank rel='noopener noreferrer'>{esc(b['label'])}</a></p>"
+        if to["kind"] == "cell":
+            cid = f"t{to['id']}" if str(to["id"]).isdigit() else str(to["id"])
+            return f"<p class='sb sb-link'><a href='#c-{esc(cid)}'>{esc(b['label'])}</a></p>"
+        if to["kind"] == "run":
+            return f"<p class='sb sb-link'><a href='#c-{esc(to['id'] if not str(to['id']).startswith('code_run:') else 'r' + str(to['id']).split(':')[1])}'>{esc(b['label'])}</a></p>"
+        return f"<p class='sb sb-link'><span>{esc(b['label'])}</span></p>"
+    return ""                                          # choices: a click, so not on a page nobody can press
+
+
+def shows_html(shows, page=None) -> str:
+    if not shows:
+        return ""
+    return "<div class=shows>" + "".join("<div class=sblk>" + "".join(show_block(b, page) for b in x["blocks"] if b["type"] != "choices") + "</div>"
+                                         for x in shows) + "</div>"

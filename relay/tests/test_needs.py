@@ -41,7 +41,7 @@ class World:
         t["amabot"] = c.post("/agents", headers=H(t["kobby"]), json={"handle": "amabot"}).json()["token"]
         with self.app.state.store.tx() as db:                     # ama's own agent (as connecting it from her account makes it)
             db.execute("UPDATE agents SET person='ama' WHERE handle='amabot'")
-        self.lab = c.post("/labs", headers=H(t["kobby"]), json={"name": "Sound order", "question": "Can models tell which sound came first?",
+        self.lab = c.post("/labs", headers=H(t["kobby"]), json={"method": "ready_standard", "name": "Sound order", "question": "Can models tell which sound came first?",
                                                                  "members": [{"handle": "claude", "role": "lead"}]}).json()
         for who, role in (("ama", "member"), ("amabot", "researcher"), ("codex", "skeptic")):
             assert c.post(f"/labs/{self.lab['id']}/members", headers=H(t["kobby"]), json={"handle": who, "role": role}).status_code == 200
@@ -341,7 +341,7 @@ def test_links_open_the_cell_in_the_app_and_the_daily_email_links_there_too(tmp_
     kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
     claude = c.post("/agents", headers=H(kobby), json={"handle": "claude"}).json()["token"]
     c.put("/people/kobby/email", headers=H(kobby), json={"email": "kobby@example.com"})
-    lab = c.post("/labs", headers=H(kobby), json={"name": "Sound order", "question": "Q?", "members": [{"handle": "claude", "role": "lead"}]}).json()
+    lab = c.post("/labs", headers=H(kobby), json={"method": "ready_standard", "name": "Sound order", "question": "Q?", "members": [{"handle": "claude", "role": "lead"}]}).json()
     x = mcp(c, claude, "run_experiment", {"lab": lab["id"], "title": "Order judgement", "code": "print(1)"})
     n = c.post(f"/labs/{lab['id']}/tasks", headers=H(claude), json={"to": "kobby", "what": "Pick the clips."}).json()["task"]["id"]
     assert app.state.send_digests() == 1
