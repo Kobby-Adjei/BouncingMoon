@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from relay import hosted as HO
 from relay.hub import create_app
+from relay.tests.test_hypotheses import board  # noqa: F401  (a fixture: a lab of agents BouncingMoon runs, played by the test)
 from relay.tests.test_needs import World, lines
 
 ADMIN = "talk-admin"
@@ -351,3 +352,36 @@ def test_a_stopped_hosted_task_tries_again_from_a_reply(runs):
     assert c.post(f"/tasks/{n}/reply", headers=H(kobby), json={"text": "Try the arXiv copy."}).json()["did"] == "retry"
     t = until(lambda: (lambda t: t if t["status"] == "done" else None)(c.get(f"/tasks/{n}", headers=H(kobby)).json()))
     assert t["result"] == "Second try worked." and "Note from kobby: Try the arXiv copy." in SEEN["claude"][-1]["task"] + SEEN["claude"][-1]["system"]
+
+
+# ------------------------------------------------------------------ the shared page, and overnight runs
+def test_the_shared_page_shows_the_brief_agents_read_not_the_old_fields(hub):
+    app, c, t, lab = hub
+    token = c.post(f"/labs/{lab['id']}/share", headers=H(t["kobby"])).json()["url"].rsplit("/l/", 1)[1]
+    page = c.get(f"/l/{token}").text                                                           # not written yet: made from the old fields
+    assert "Brief for agents" in page and "Would change my mind: a fix that removes the damage." in page
+    c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"brief": "Use CIFAR-10-C at severity 5 only."})
+    page = c.get(f"/l/{token}").text
+    assert "Use CIFAR-10-C at severity 5 only." in page and "Leaning" not in page and "Would change my mind" not in page
+    snap = c.get(f"/l/{token}.json").json()["lab"]
+    assert snap["brief"] == "Use CIFAR-10-C at severity 5 only." and "stance" not in snap and "would_change" not in snap
+
+
+def test_an_overnight_run_never_stops_for_a_question(board):
+    c, app, kobby, labx = board
+    lid = labx["id"]
+    r = c.post(f"/labs/{lid}/nights", headers=H(kobby), json={"budget": 4, "rounds": 2, "per_round": 2})
+    assert r.status_code == 200, r.text
+    with app.state.store.tx() as cx:
+        n = app.state.tasks.give(cx, "kobby", lid, "claude", "Find the 2023 paper.")["task"]["id"]
+    app.state.tasks.start("claude", n)
+    x = app.state.talk.ask("claude", n, "Use 3 or 5 seeds?", ["3", "5"], blocking=True, runs=True)
+    assert x["night"] and not x["blocking"] and "asked without blocking: kobby sees it in the morning" in x["said"]
+    with app.state.store.ro() as cx:
+        assert app.state.talk.blocked(cx, n) is None                                            # nothing waits on it tonight
+    assert [i["kind"] for i in c.get("/me/needs", headers=H(kobby)).json()["items"]].count("question") == 1   # it's there in the morning
+    c.post(f"/nights/{r.json()['id']}/stop", headers=H(kobby))
+    with app.state.store.tx() as cx:
+        k = app.state.tasks.give(cx, "kobby", lid, "claude", "And the 2024 one.")["task"]["id"]
+    app.state.tasks.start("claude", k)
+    assert app.state.talk.ask("claude", k, "Which venue?", blocking=True, runs=True)["blocking"]   # by day it waits as asked

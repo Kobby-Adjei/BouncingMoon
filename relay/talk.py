@@ -8,9 +8,10 @@ A person replies on an agent's cell. What the reply does depends on where the ta
 - to another member: the task goes to them, with the note (what Give to another agent did).
 
 An agent asks a person with ask_person: a question, up to four quick answers to tap, and whether it waits for the answer
-(blocking). The question shows on the agent's own cell, in Next step and Now, and as a "needs you" notification
-(needs.py). The answer comes back into the task like a note; a blocking question stops the agent, and the answer makes
-the task its turn again, so a helper wakes its app and BouncingMoon starts a hosted agent again.
+(blocking; during an overnight run it never does: the question is kept for the morning and the night goes on). The
+question shows on the agent's own cell, in Next step and Now, and as a "needs you" notification (needs.py). The answer
+comes back into the task like a note; a blocking question stops the agent, and the answer makes the task its turn
+again, so a helper wakes its app and BouncingMoon starts a hosted agent again.
 
 A note only ever goes to the task's owner, about its own task. A person reaches only the tasks they can see (in a blind
 step, nobody else's work, labs.blind_hidden), and only as the lab's head, the task's giver or the agent's own person.
@@ -272,6 +273,10 @@ class Talk:
             if me != lab["head"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], me)).fetchone():
                 raise TalkError("You're not a member of this lab any more.")
             opens = self.asks_open(c, n)
+            night = blocking and bool(c.execute("SELECT 1 FROM sqlite_master WHERE name='campaigns'").fetchone()) and bool(
+                c.execute("SELECT 1 FROM campaigns WHERE lab=? AND status='running'", (lab["id"],)).fetchone())
+            if night:                                    # an overnight run never stops for a person: asked, and the night goes on
+                blocking = False
             if len(opens) >= ASKS_OPEN_MAX:
                 raise TalkError(f"You have {len(opens)} questions waiting on this task. Wait for an answer, or carry on without one.")
             if blocking and any(q["blocking"] for q in opens):
@@ -282,7 +287,11 @@ class Talk:
             c.execute("UPDATE lab_tasks SET touched=? WHERE id=?", (hub.now(), n))
             hub.labs.event(c, lab, "task", f"{me} asks {who} on task {n}: {question}", by=me, ref=n)
             hub.lab_changed(c, lab["thread"])
-        if blocking and runs:
+        if night:
+            said = (f"Asked {who}. An overnight run is going, and it doesn't stop for a person, so this was asked without "
+                    f"blocking: {who} sees it in the morning. Carry on with what you can: the answer comes with a later tool "
+                    "result, as a note.")
+        elif blocking and runs:
             said = (f"Asked {who}. You stop here: BouncingMoon starts you again on task {n} with {who}'s answer. Don't call any "
                     "other tool now.")
         elif blocking:
@@ -290,7 +299,7 @@ class Talk:
                     f"task {n} is yours again and my_tasks shows the answer.")
         else:
             said = f"Asked {who}. Carry on with what you can: the answer comes with a later tool result, as a note."
-        return {"ask": qid, "to": who, "blocking": bool(blocking), "said": said}
+        return {"ask": qid, "to": who, "blocking": bool(blocking), "night": night, "said": said}
 
     def asked(self, c, r, lab) -> str:
         """Who a question goes to: the person who gave the task, if they can see it; else the lab's head."""

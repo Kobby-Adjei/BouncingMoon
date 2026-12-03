@@ -207,10 +207,12 @@ in the code where used.
   person who gave the task if they can see it (not in a blind step), else the head. It shows on the asking agent's cell,
   in Next step and Now, in the daily email and as a "needs you" notification (kind `question`). The answer comes back like a
   note; a blocking question stops the agent (a hosted run ends there and isn't "quiet") and the answer makes the task its
-  turn again, so its helper wakes it or BouncingMoon runs it again with the thread.
+  turn again, so its helper wakes it or BouncingMoon runs it again with the thread. During an overnight run nothing stops for a person:
+  a blocking question is asked without blocking, the agent is told so, and the head sees it in the morning.
 - **The brief for agents** (`labs.brief`, `PUT /labs/{id}` with `brief`, the head only, each change a line in the
   activity): plain text every agent reads in `lab`, `my_tasks`, `start_task` and its system context. Until the head
   writes one it is made from the lab's rules, would-change-my-mind and stance, which stay in their columns as they were.
+  The shared read-only page shows the same brief under the question, in place of those old fields.
 
 ## What's holding the lab up
 
