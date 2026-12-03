@@ -65,6 +65,8 @@ class GiveIn(BaseModel):
     what: str = Field(min_length=1, max_length=1000)
     checks: Optional[int] = None
     hypothesis: Optional[str] = None             # the hypothesis this task tests
+    model: Optional[str] = Field(default=None, max_length=120)      # for an agent whose model is chosen per task (choose.py)
+    model_why: Optional[str] = Field(default=None, max_length=200)
 
 
 class FinishIn(BaseModel):
@@ -198,7 +200,19 @@ class Tasks:
                 "brief": r["brief"] if "brief" in r.keys() else None, "hypothesis": r["hypothesis"] if "hypothesis" in r.keys() else None,
                 "files": files, "note": r["note"], "created": r["created"], "started": r["started"],
                 "finished": r["finished"], "touched": r["touched"], "reach": how, "reach_person": person, "seen": seen,
-                "checked_by": checked, **{k: r[k] for k in ("progress", "doing", "tokens_in", "tokens_out", "cost") if k in r.keys()}}
+                "checked_by": checked, **{k: r[k] for k in ("progress", "doing", "tokens_in", "tokens_out", "cost") if k in r.keys()},
+                **self.model_out(c, r)}
+
+    def model_out(self, c, r) -> dict:
+        """The model the task runs on (None: its agent's app default), how it was chosen, and every switch."""
+        chooser = getattr(self.hub, "chooser", None)
+        if not chooser:
+            return {}
+        pick = chooser.pick_of(r) or {}
+        s = chooser.setting(c, r["owner"])
+        return {"model": chooser.model_of(c, r), "model_label": pick.get("label") or chooser.model_of(c, r),
+                "model_pick": {k: pick.get(k) for k in ("by", "why", "approved_by", "words", "history")} if pick.get("approved") else None,
+                "model_mode": s["mode"] if s else None}
 
     def open_of(self, c, owner: str, lab: Optional[str] = None) -> list:
         q = "SELECT * FROM lab_tasks WHERE owner=? AND status IN ('waiting','working')" + (" AND lab=?" if lab else "") + " ORDER BY id"
@@ -211,10 +225,6 @@ class Tasks:
     # ------------------------------------------------------------ giving
     def _member(self, c, lab_id: str, h: str):
         return c.execute("SELECT role FROM lab_members WHERE lab=? AND handle=?", (lab_id, h)).fetchone()
-
-    def _provider(self, c, h: str) -> Optional[str]:
-        r = c.execute("SELECT provider FROM agents WHERE handle=?", (h,)).fetchone()
-        return r["provider"] if r else None
 
     def _pick(self, c, lab, to: str, avoid: Optional[str]) -> str:
         """`to` is a member's name or a role. For a role: someone other than `avoid`, from a different company
@@ -230,13 +240,14 @@ class Tasks:
         cands = [h for h in cands if h != avoid]
         if not cands:
             raise TaskError(f"Nobody in this lab is a {role}" + (" other than the task's author." if avoid else "."))
-        from .providers import company
-        theirs = company(self._provider(c, avoid)) if avoid else None
+        from .providers import agent_company
+        theirs = agent_company(c, avoid) if avoid else None
         load = lambda h: c.execute("SELECT COUNT(*) FROM lab_tasks WHERE owner=? AND status IN ('waiting','working')", (h,)).fetchone()[0]
-        return sorted(cands, key=lambda h: (theirs is not None and company(self._provider(c, h)) == theirs, load(h)))[0]
+        return sorted(cands, key=lambda h: (theirs is not None and agent_company(c, h) == theirs, load(h)))[0]
 
     def give(self, c, me: str, lab_ref, to: str, what: str, checks: Optional[int] = None, kind: str = "work",
-             run: Optional[str] = None, hypothesis: Optional[str] = None, brief: Optional[str] = None) -> dict:
+             run: Optional[str] = None, hypothesis: Optional[str] = None, brief: Optional[str] = None,
+             model: Optional[str] = None, model_why: Optional[str] = None) -> dict:
         labs = self.hub.labs
         lab = labs.find(c, me, lab_ref)
         if me != self.hub.SYSTEM and me != lab["head"] and not self._member(c, lab["id"], me):
@@ -276,12 +287,15 @@ class Tasks:
             brief = (f"It tests {hypothesis} ({hy_text}): finish with finding supports, refutes or inconclusive. " + (brief or "")).strip()
         if brief:
             c.execute("UPDATE lab_tasks SET brief=? WHERE id=?", (brief[:2000], n))
+        chooser = getattr(self.hub, "chooser", None)
+        unused = chooser.lead_proposes(c, n, me, model, model_why) if chooser and model else None   # the model it should run on
         about = f" It checks task {target['id']} by {target['owner']}." if target else ""
         self.hub.labs.event(c, lab, "task", f"Sign-off for {owner}: {what}" if kind == "signoff" else f"Task {n} for {owner}: {what}{about}",
                             by=None if me == self.hub.SYSTEM else me, ref=n)
         self._woke(owner, n)
         self.hub.lab_changed(c, lab["thread"])
-        return {"task": self.out(c, self.row(c, n)), "said": f"Task {n} given to {owner}. " + self.reach_words(c, owner)}
+        return {"task": self.out(c, self.row(c, n)), "said": f"Task {n} given to {owner}. " + self.reach_words(c, owner)
+                + (f" {unused}" if unused else "")}
 
     def _turn(self, c) -> int:
         """The next turn number: one counter for the hub, so a helper waiting for work only ever looks for a higher one."""
@@ -326,9 +340,27 @@ class Tasks:
                 return hid
         return None
 
-    def start(self, me: str, n: int) -> dict:
+    def runs_on(self, c, r, model: Optional[str]) -> Optional[str]:
+        """Why this task can't be started now (its model waits for its person's OK; or the app was woken on another
+        model, `model` being what the helper says it runs on: a name, or "default"), else None."""
+        chooser = getattr(self.hub, "chooser", None)
+        if not chooser:
+            return None
+        if chooser.pending(c, r):
+            return f"Task {r['id']} waits for {self.hub.person_of(c, r['owner'])}'s OK on its model. Leave it: BouncingMoon wakes you for it once it has one."
+        if model is not None:
+            want = chooser.model_of(c, r)
+            if (want or "default") != model:
+                return (f"Task {r['id']} runs on {want or 'your plan default'}, not on the model you were started on. Leave it: "
+                        "BouncingMoon wakes you on its model next.")
+        return None
+
+    def start(self, me: str, n: int, model: Optional[str] = None) -> dict:
         with self.hub.store.tx() as c:
             r = self._mine(c, me, n)
+            why = self.runs_on(c, r, model)
+            if why:
+                raise TaskError(why)
             gone = self.withdrawn_idea(c, r)
             if gone:
                 raise TaskError(f"Task {n} works on {gone}, which was withdrawn: it takes no new work. Its giver or the head can take the task back.")
@@ -680,7 +712,7 @@ class Tasks:
             out.append(WRITING)
         return "\n".join(out)
 
-    def mine(self, me: str, after: Optional[int] = None, wait: float = 0) -> dict:
+    def mine(self, me: str, after: Optional[int] = None, wait: float = 0, model: Optional[str] = None) -> dict:
         """The caller's open tasks, oldest turn first, and the highest turn among them: reading them marks them seen.
         With `after` (a helper watching for work, not reading it): only open tasks whose turn came later than that (a
         wake that failed asks again from before it, so a task its agent started but never finished comes back), for up
@@ -690,7 +722,9 @@ class Tasks:
         while True:
             seen_writes = store.writes
             with store.ro() as c:
-                rows = [r for r in self.open_of(c, me) if after is None or r["turn"] > after]
+                # a task whose model waits for its person's OK isn't anyone's to do yet; an app woken on one model sees
+                # only the tasks that run on it (the others get their own wake)
+                rows = [r for r in self.open_of(c, me) if (after is None or r["turn"] > after) and not self.runs_on(c, r, model)]
                 out = [self.out(c, r) for r in sorted(rows, key=lambda r: (r["turn"], r["id"]))]
                 turns = {r["id"]: r["turn"] for r in rows}
             if out or time.monotonic() >= deadline:
@@ -793,7 +827,8 @@ def mount(app, hub, tasks: Tasks) -> None:
     def give(lab_id: str, body: GiveIn, me: dict = Depends(auth)):
         def run():
             with hub.store.tx() as c:
-                return tasks.give(c, who(me)["handle"], lab_id, body.to, body.what, body.checks, hypothesis=body.hypothesis)
+                return tasks.give(c, who(me)["handle"], lab_id, body.to, body.what, body.checks, hypothesis=body.hypothesis,
+                                  model=body.model, model_why=body.model_why)
         return guard(run)
 
     @app.get("/tasks/mine")

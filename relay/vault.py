@@ -27,6 +27,17 @@ CREATE TABLE IF NOT EXISTS vault_keys(
 AI_ONLY = "-relay-runtime-"          # an agent name no one can have: these keys are for BouncingMoon's runtime alone
 
 
+def scrub(text, secret: Optional[str]) -> str:
+    """Text with a credential taken out: the whole of it, and each part of one made of parts (Modal's id:secret)."""
+    text = str(text or "")
+    if not secret:
+        return text
+    for part in sorted({secret, *secret.split(":")}, key=len, reverse=True):
+        if len(part) >= 4:
+            text = text.replace(part, "[key]")
+    return text
+
+
 class VaultError(Exception):
     """Something the person can fix; the text says how."""
 
@@ -43,6 +54,11 @@ class Vault:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(vault_keys)")}
+            if "checked" not in cols:                 # when the provider last took the key (saved, or Test in Keys)
+                c.execute("ALTER TABLE vault_keys ADD COLUMN checked REAL")
+            if "problem" not in cols:                 # why it last didn't work, in the provider's plain words
+                c.execute("ALTER TABLE vault_keys ADD COLUMN problem TEXT")
 
     def rekey(self, old_secret: str) -> int:
         """Re-seal saved keys an older secret sealed (the admin token, before the hub had its own).
@@ -77,6 +93,13 @@ class Vault:
             raise VaultError(f"The hub can't open the key '{row['name']}' any more (its vault key changed). "
                              f"Ask {row['owner']} to save it again.") from None
 
+    def held(self, owner: str, name: str) -> tuple:
+        """(secret, its id) of the owner's key called `name`, or (None, None): the id names this very key, so what is
+        learned about it (a refusal) is never pinned on a key saved in its place meanwhile."""
+        with self.store.ro() as c:
+            r = c.execute("SELECT * FROM vault_keys WHERE owner=? AND name=?", (owner, name)).fetchone()
+        return (self._open(r), r["id"]) if r else (None, None)
+
     def ai_key(self, owner: str, name: str) -> Optional[str]:
         """The secret of the owner's key called `name` (ai-claude, ai-openai, modal), for the hub's runtime."""
         with self.store.ro() as c:
@@ -91,11 +114,33 @@ class Vault:
         kid, now = "k_" + secrets.token_hex(6), self.now()
         with self.store.tx() as c:
             c.execute("DELETE FROM vault_keys WHERE owner=? AND name=?", (owner, name))
-            c.execute("INSERT INTO vault_keys(id,owner,name,hosts,place,field,sealed,hint,ask,agents,created)"
-                      " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            c.execute("INSERT INTO vault_keys(id,owner,name,hosts,place,field,sealed,hint,ask,agents,created,checked)"
+                      " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                       (kid, owner, name, json.dumps([host]), "bearer", None, self._seal(kid, owner, secret),
-                       secret[-4:] if len(secret) >= 12 else None, "always", json.dumps([AI_ONLY]), now))
+                       secret[-4:] if len(secret) >= 12 else None, "always", json.dumps([AI_ONLY]), now, now))
         return {"id": kid, "name": name, "hosts": [host], "created": now}
+
+    def states(self, owner: str) -> dict:
+        """The owner's saved keys by name, as Keys shows them: when saved and last checked, why it last failed, and the
+        last 4 characters when the key is long enough to keep them. Never the key."""
+        with self.store.ro() as c:
+            rows = c.execute("SELECT name, hint, created, checked, problem FROM vault_keys WHERE owner=?", (owner,)).fetchall()
+        return {r["name"]: {"last4": r["hint"], "saved": r["created"], "checked": r["checked"], "problem": r["problem"]} for r in rows}
+
+    def mark(self, owner: str, name: str, problem: Optional[str], kid: Optional[str] = None) -> bool:
+        """The provider took the key just now (problem None), or didn't, and why. With `kid`, only that very key:
+        if it was replaced meanwhile, nothing is marked (returns False)."""
+        only, args = (" AND id=?", (kid,)) if kid else ("", ())
+        with self.store.tx() as c:
+            if problem is None:
+                n = c.execute("UPDATE vault_keys SET checked=?, problem=NULL WHERE owner=? AND name=?" + only, (self.now(), owner, name, *args)).rowcount
+            else:
+                n = c.execute("UPDATE vault_keys SET problem=? WHERE owner=? AND name=?" + only, (problem[:300], owner, name, *args)).rowcount
+        return n > 0
+
+    def remove(self, owner: str, name: str) -> bool:
+        with self.store.tx() as c:
+            return c.execute("DELETE FROM vault_keys WHERE owner=? AND name=?", (owner, name)).rowcount > 0
 
     def forget(self, owner: str) -> None:
         """Every key this person saved, gone (they deleted their account)."""

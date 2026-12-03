@@ -274,7 +274,7 @@ def test_a_person_approves_the_providers_and_the_cap_and_an_agent_cannot(hub, mo
     no = t.c.post(f"/experiments/{x['id']}/approve", headers=H(codex), json={})
     assert no.status_code == 400 and "Only a person" in no.json()["detail"]
     missing = t.c.post(f"/experiments/{x['id']}/approve", headers=H(t.kobby), json={})      # no OpenAI key saved
-    assert missing.status_code == 400 and "Save your OpenAI key first" in missing.json()["detail"]
+    assert missing.status_code == 400 and "Add your OpenAI key in Keys first" in missing.json()["detail"]
     assert t.c.get(f"/experiments/{x['id']}", headers=H(t.kobby)).json()["status"] == "proposed"
 
     # an agent BouncingMoon runs proposes one: it waits for the head, and says so

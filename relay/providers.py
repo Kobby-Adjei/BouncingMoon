@@ -24,16 +24,46 @@ PROVIDERS = (
     ("cursor", "Cursor", "cursor", ("cursor",)),
     ("copilot", "Copilot", "copilot", ("copilot", "visual studio code", "vscode")),
     ("muse", "Muse", "muse", ("muse", "meta ai", "meta")),
+    ("openrouter", "OpenRouter", "openrouter", ("openrouter",)),
 )
 # The company behind each kind of agent: two agents from the same company share a model family, so one checking the
 # other isn't a rival's check (Codex and GPT are both OpenAI; Claude Code and Claude are both Anthropic).
-# Cursor and Copilot run models from several companies, so they say nothing about the model family: None.
+# Cursor and Copilot run models from several companies, so they say nothing about the model family: None. OpenRouter
+# also runs models from many makers, but an agent BouncingMoon runs on it has one model, whose maker is its company
+# (company_of with the model: anthropic/claude-… is Anthropic).
 COMPANY = {"claude": "anthropic", "claude-code": "anthropic", "codex": "openai", "openai": "openai", "gemini": "google",
            "grok": "xai", "muse": "meta"}
+# how a company reads on screen (a maker not here shows by its OpenRouter prefix)
+COMPANY_NAMES = {"anthropic": "Anthropic", "openai": "OpenAI", "google": "Google", "xai": "xAI", "meta": "Meta",
+                 "mistral": "Mistral AI", "alibaba": "Alibaba (Qwen)", "deepseek": "DeepSeek", "cohere": "Cohere",
+                 "microsoft": "Microsoft", "amazon": "Amazon", "nvidia": "NVIDIA", "moonshot": "Moonshot AI",
+                 "zhipu": "Zhipu (Z.ai)", "minimax": "MiniMax", "perplexity": "Perplexity"}
 
 
 def company(provider: Optional[str]) -> Optional[str]:
     return COMPANY.get(provider) if provider else None
+
+
+def company_of(provider: Optional[str], model: Optional[str] = None) -> Optional[str]:
+    """The company behind an agent on this provider running this model: for OpenRouter, the model's maker."""
+    if provider == "openrouter":
+        from .openrouter import maker_company
+        return maker_company(model)
+    return company(provider)
+
+
+def agent_company(c, handle: Optional[str]) -> Optional[str]:
+    """The company an agent's row points to, whoever said it: the model an agent BouncingMoon runs, else its provider."""
+    import json
+    if not handle:
+        return None
+    r = c.execute("SELECT * FROM agents WHERE handle=?", (handle,)).fetchone()
+    if not r:
+        return None
+    if "hosted" in r.keys() and r["hosted"]:
+        cfg = json.loads(r["hosted"])
+        return company_of(cfg.get("provider"), cfg.get("model"))
+    return company(r["provider"])
 
 
 def known_company(c, handle: str) -> Optional[str]:
@@ -44,13 +74,14 @@ def known_company(c, handle: str) -> Optional[str]:
     if not r or r["role"] != "agent":
         return None
     if "hosted" in r.keys() and r["hosted"]:
-        return company(json.loads(r["hosted"]).get("provider"))
+        cfg = json.loads(r["hosted"])
+        return company_of(cfg.get("provider"), cfg.get("model"))
     if "provider_source" in r.keys() and r["provider_source"] == "owner":
         return company(r["provider"])
     return None
 
 
-LOGOS = ("claude", "codex", "gemini", "copilot", "muse", "openai", "grok", "cursor")     # files in relay/logos
+LOGOS = ("claude", "codex", "gemini", "copilot", "muse", "openai", "grok", "cursor", "openrouter")     # files in relay/logos
 _RX = [(pid, re.compile(r"(?<![a-z0-9])(" + "|".join(re.escape(w) for w in words) + r")(?![a-z0-9])"))
        for pid, _label, _handle, words in PROVIDERS]
 
@@ -117,6 +148,9 @@ def describe(r, listening: bool, twin: bool = False) -> dict:
         app = HELPER_APPS.get(col("listener_app") or "", "Helper")
         where = machine_name(col("listener_machine"))
         label_ = f"{app} · on {where}" if where else f"{app} · on a computer"
+        if col("model"):                          # its model, when its person set one (choose.py): else its plan's default
+            from .choose import AUTO, helper_label
+            label_ += " · chosen per task" if col("model") == AUTO else f" · {helper_label(col('listener_app') or '', col('model'))}"
         return {"kind": "helper", "kind_label": f"{label_} ({r['handle']})" if twin else label_, "works_alone": bool(listening)}
     if "experiment" in (json.loads(col("caps") or "[]") or []):
         return {"kind": "machine", "kind_label": "Computer for experiments", "works_alone": bool(listening)}

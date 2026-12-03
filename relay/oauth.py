@@ -787,7 +787,7 @@ const canPasskey=!!(window.PublicKeyCredential&&navigator.credentials);
 const G={print:'<svg viewBox="0 0 26 26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6.5 15.5a6.5 6.5 0 0 1 13 0"/><path d="M9.3 17.5v-2a3.7 3.7 0 0 1 7.4 0v3.5"/><path d="M13 15.3v6"/><path d="M4 11a9.6 9.6 0 0 1 18 0" opacity=".55"/></svg>',
  add:'<svg viewBox="0 0 58 58" fill="none"><path d="M27 8a21 21 0 0 0 0 42" stroke="currentColor" stroke-width="1.6" stroke-dasharray="3 3.4"/><path d="M31 8a21 21 0 0 1 0 42z" fill="currentColor" opacity=".14"/><path d="M36 29h-7M32.5 25.5v7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
  tick:'<svg viewBox="0 0 30 30" fill="none"><path d="M8 15.5l4.6 4.6L22.5 10" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>'};
-const LOGOS=['claude','codex','gemini','copilot','muse','openai','grok','cursor'];
+const LOGOS=['claude','codex','gemini','copilot','muse','openai','grok','cursor','openrouter'];
 const mark=(p,name)=>LOGOS.includes(p)?$('img',{src:'/logos/'+p+'.svg',alt:''}):$('b',{text:(name||'?')[0].toUpperCase()});
 // the right half is always BouncingMoon's: the app joins BouncingMoon. The chosen name shows in the picker, not in the orb
 function right(){}

@@ -23,13 +23,13 @@ from typing import Optional
 from .hypotheses import num, signed
 
 WEB = pathlib.Path(__file__).resolve().parent / "web"
-COMPANY = {"anthropic": "Anthropic", "openai": "OpenAI", "google": "Google", "xai": "xAI"}
+from .providers import COMPANY_NAMES as COMPANY  # noqa: E402  (a maker only OpenRouter names shows by its own name)
 COMPANY_OF = {"claude": "anthropic", "openai": "openai", "codex": "openai", "gemini": "google", "grok": "xai"}
 TINT = {"anthropic": "#B5562B", "openai": "#0E7C66", "google": "#7B4AB8", "xai": "#4A5560", "person": "#3B5BA9", "agent": "#6B5B3E"}
 AGENT_COLORS = {"ink": "#3B3833", "blue": "#1E4F90", "green": "#1A6B4C", "oxide": "#8A3B24", "amber": "#835300", "plum": "#6B3A78",
                 "teal": "#1F6870", "slate": "#4F5966"}
 LOGO = {"claude": "claude", "claude-code": "claude", "codex": "codex", "openai": "openai", "gemini": "gemini", "grok": "grok",
-        "muse": "muse", "cursor": "cursor", "copilot": "copilot"}
+        "muse": "muse", "cursor": "cursor", "copilot": "copilot", "openrouter": "openrouter"}
 HUB = "Worked out by the hub from the record. No model is involved."
 
 
@@ -370,9 +370,9 @@ class Page:
         name = p.get("name") or handle
         kind = "" if person else (p.get("kind_label") or "")
         return {"name": name, "person": person, "company": company, "color": AGENT_COLORS.get(p.get("color") or ""),
-                "logo": None if person else LOGO.get(p.get("provider") or ""), "tint": TINT["person" if person else company or "agent"],
+                "logo": None if person else LOGO.get(p.get("provider") or ""), "tint": TINT.get("person" if person else company or "agent", TINT["agent"]),
                 "title": handle if person else " · ".join(x for x in [handle if name == handle else f"{name} ({handle})", kind,
-                                                                       COMPANY.get(company or "")] if x)}
+                                                                       COMPANY.get(company or "", company)] if x)}
 
     def nm(self, handle) -> str:
         return self.who(handle)["name"] if handle else "the hub"

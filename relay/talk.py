@@ -64,6 +64,8 @@ class Talk:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
+            if "proposal" not in {r["name"] for r in c.execute("PRAGMA table_info(task_notes)")}:
+                c.execute("ALTER TABLE task_notes ADD COLUMN proposal TEXT")   # a question proposing the task's model (choose.py)
 
     # ------------------------------------------------------------ reading
     def asks_open(self, c, n: int) -> list:
@@ -84,6 +86,8 @@ class Talk:
         for r in rows:
             x = {"id": r["id"], "kind": r["kind"], "by": r["by"], "at": r["at"], "text": r["text"], "seen": r["delivered"],
                  "effect": r["effect"]}
+            if "proposal" in r.keys() and r["proposal"]:          # a model proposal: the app offers Approve and Pick another
+                x["proposal"] = json.loads(r["proposal"])
             if r["kind"] == "ask":
                 x.update(options=json.loads(r["options"] or "[]"), blocking=bool(r["blocking"]), to=r["ask_for"],
                          open=r["closed"] is None,
@@ -176,6 +180,13 @@ class Talk:
         text = "\n".join(l.rstrip() for l in (text or "").replace("\r", "").strip().split("\n"))[:NOTE_MAX]
         if not text:
             raise TalkError("Write what to tell it.")
+        chooser, pre = getattr(hub, "chooser", None), None
+        if chooser:                                  # a model picked as an answer is checked first, outside the transaction
+            from .choose import ChooseError
+            try:
+                pre = chooser.prepare(me, n, text, ask)
+            except ChooseError as e:
+                raise TalkError(str(e)) from None
         with hub.store.tx() as c:
             r = tasks.row(c, n)
             lab = hub.labs.find(c, me, r["lab"])
@@ -215,6 +226,14 @@ class Talk:
                 else:
                     opens = self.asks_open(c, n)
                     q = opens[-1] if opens else None
+                if q and "proposal" in q.keys() and q["proposal"]:     # it proposed the task's model: Approve, or another
+                    if not chooser:
+                        raise TalkError("This hub can't choose models.")
+                    from .choose import ChooseError
+                    try:
+                        text = chooser.answer(c, me, r, q, text, pre)
+                    except ChooseError as e:
+                        raise TalkError(str(e)) from None
                 if q:                                        # the agent asked: this is the answer
                     a = self._note(c, n, lab["id"], me, text, kind="answer", answers=q["id"])
                     c.execute("UPDATE task_notes SET closed=? WHERE id=?", (hub.now(), q["id"]))
@@ -248,8 +267,11 @@ class Talk:
             raise TalkError(f"Task {n} was taken back: there's nothing to reply to.")
 
     # ------------------------------------------------------------ an agent asks a person
-    def ask(self, me: str, n: int, question: str, options=None, blocking: bool = False, runs: bool = False) -> dict:
-        """`runs`: BouncingMoon runs the agent, so a blocking question ends its run here and the answer starts it again."""
+    def ask(self, me: str, n: int, question: str, options=None, blocking: bool = False, runs: bool = False,
+            ask_for: Optional[str] = None, proposal: Optional[dict] = None) -> dict:
+        """`runs`: BouncingMoon runs the agent, so a blocking question ends its run here and the answer starts it again.
+        `proposal`: the hub asks for the agent which model its task runs on (choose.py), to `ask_for`, whose key or plan
+        pays: the task can't start without one, so even an overnight run waits for it."""
         hub = self.hub
         question = " ".join((question or "").split())
         if len(question) < 3:
@@ -273,7 +295,7 @@ class Talk:
             if me != lab["head"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], me)).fetchone():
                 raise TalkError("You're not a member of this lab any more.")
             opens = self.asks_open(c, n)
-            night = blocking and bool(c.execute("SELECT 1 FROM sqlite_master WHERE name='campaigns'").fetchone()) and bool(
+            night = blocking and not proposal and bool(c.execute("SELECT 1 FROM sqlite_master WHERE name='campaigns'").fetchone()) and bool(
                 c.execute("SELECT 1 FROM campaigns WHERE lab=? AND status='running'", (lab["id"],)).fetchone())
             if night:                                    # an overnight run never stops for a person: asked, and the night goes on
                 blocking = False
@@ -281,9 +303,12 @@ class Talk:
                 raise TalkError(f"You have {len(opens)} questions waiting on this task. Wait for an answer, or carry on without one.")
             if blocking and any(q["blocking"] for q in opens):
                 raise TalkError("You're already waiting for an answer on this task. Stop until it comes.")
-            who = self.asked(c, r, lab)
-            qid = c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,options,blocking,ask_for) VALUES (?,?,?,?,?,?,?,?,?)",
-                            (n, lab["id"], me, "ask", question, hub.now(), json.dumps(opts) if opts else None, 1 if blocking else 0, who)).lastrowid
+            if proposal and any(q["proposal"] for q in opens):
+                raise TalkError("A model for this task is already waiting for its OK.")
+            who = ask_for or self.asked(c, r, lab)
+            qid = c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,options,blocking,ask_for,proposal) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                            (n, lab["id"], me, "ask", question, hub.now(), json.dumps(opts) if opts else None, 1 if blocking else 0, who,
+                             json.dumps(proposal) if proposal else None)).lastrowid
             c.execute("UPDATE lab_tasks SET touched=? WHERE id=?", (hub.now(), n))
             hub.labs.event(c, lab, "task", f"{me} asks {who} on task {n}: {question}", by=me, ref=n)
             hub.lab_changed(c, lab["thread"])

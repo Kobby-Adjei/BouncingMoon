@@ -33,7 +33,7 @@ def test_the_card_says_what_the_lab_really_has(tmp_path):
     # nothing connected yet: it says so, and that no GPU is there
     card = card_of(mcp(c, codex, "lab", {"lab": labx["id"]}))
     assert "Compute: no machine yet." in card and "No GPU is available now: use python or data." in card
-    assert "Model keys the head saved, for bm.model calls from a run (set models on run_experiment): none yet." in card
+    assert "Model keys the head saved in Keys, for bm.model calls from a run (name them in run_experiment's models): none yet: the head adds them in Keys." in card
     assert "huggingface, zenodo, openml or a direct url" in card and card.endswith(WORK_RULE)
     assert "gemini-3-flash-preview" in card and "gemini-2.5" not in card
     # a GPU box and a Windows PC of the head's, a saved key, a budget
@@ -49,7 +49,7 @@ def test_the_card_says_what_the_lab_really_has(tmp_path):
     assert "- Computer: kobby-gpu (connected; Linux, 16 CPUs, 64 GB, NVIDIA RTX 4090, each run in a fresh container)" in card
     assert "- Computer: kobby-pc (connected; Windows, 8 CPUs, 32 GB, no GPU, runs directly on the machine)" in card
     assert "GPU available now: NVIDIA RTX 4090 on kobby-gpu." in card and "pytorch-gpu (PyTorch on a GPU)" in card
-    assert "Model keys the head saved, for bm.model calls from a run (set models on run_experiment): gemini." in card
+    assert "Model keys the head saved in Keys, for bm.model calls from a run (name them in run_experiment's models): Google (\"gemini\")." in card
     assert SECRET not in text and SECRET[-4:] not in text                                    # the name only, never the key
     assert "$10.00 of $10.00 left for models" in card and "every run_experiment waits for the head's OK" in card
     # my_tasks carries it too, for each lab with a task
@@ -70,5 +70,5 @@ def test_a_cloud_lab_says_its_machine_minutes_and_rule_to_a_hosted_agent(lab):
     assert "Compute: the cloud (Modal), a fresh machine for each run: 2 CPUs, 4 GB, no internet, up to 10 minutes per run_code call" in card
     assert "a T4 GPU" in card and "GPU available now: a T4 in the cloud, for an approved run_experiment." in card
     assert "120 of 120 cloud minutes left" in card and "run_code in the cloud runs without asking" in card
-    assert "Model keys the head saved, for bm.model calls from a run (set models on run_experiment): claude." in card
+    assert "Model keys the head saved in Keys, for bm.model calls from a run (name them in run_experiment's models): Anthropic (\"claude\")." in card
     assert "sk-ant-real-secret-123" not in SEEN["claude"]["system"]

@@ -18,6 +18,8 @@ from typing import Optional
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from .keys import KEYS
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS labs(
   id TEXT PRIMARY KEY, name TEXT NOT NULL, question TEXT NOT NULL DEFAULT '', thread INTEGER NOT NULL UNIQUE,
@@ -117,7 +119,8 @@ WRITING = ("How to write for the person (every result, summary and plan): 1) the
 # How agents spend their time: measure, don't read forever (in every briefing, after the capability card)
 WORK_RULE = "Working rule: read at most about 5 sources, then propose a small pilot run. Prefer measuring over reading."
 DATASET_SOURCES = ("huggingface", "zenodo", "openml", "url")          # research.fetch_dataset's sources
-KEY_PROVIDERS = {"ai-gemini": "gemini", "ai-openai": "openai", "ai-claude": "claude", "ai-grok": "grok"}   # vault key -> bm.model name
+# vault key -> its row in Keys (keys.py): the company's name, and its name in bm.model and run_experiment's models
+KEY_PROVIDERS = {k["vault"]: k for k in KEYS if k["provider"]}
 # A plan (the summary of a step that waits for the head's OK) in four labelled parts: the app shows it as a checklist.
 PLAN_SHAPE = ("Write the summary of a step that needs the head's sign-off in these four parts, each label on its own line:\n"
               "Testing: <what we test, in one plain sentence>\n"
@@ -316,6 +319,14 @@ class Labs:
         x["problems"] = self.problems(c, r, x, me)
         return x
 
+    @staticmethod
+    def _calls(e) -> str:
+        """The models a run waiting for its OK calls, by their exact ids when it names them."""
+        ids = json.loads(e["model_ids"]) if "model_ids" in e.keys() and e["model_ids"] else None
+        if ids:
+            return f" It calls {', '.join(ids)}, up to ${e['model_cap'] if e['model_cap'] is not None else 2:.2f}."
+        return ""
+
     def problems(self, c, r, x, me: Optional[str] = None) -> list:
         """What is keeping the lab from moving, in plain words: the app shows it on the lab with the one button that fixes
         it, agents read it in their briefing. Each is {kind, who, text, fix}; fix names that one thing (key, add_agent,
@@ -392,11 +403,11 @@ class Labs:
                          else r["head"] if e["runner"] == "cloud" or rt == "cloud"
                          else hub.person_of(c, rt) if rt and ex and ex.is_runner(c, rt) else None) or r["head"]
                 out.append({"kind": "approval", "who": e["proposed_by"], "run": e["id"], "fix": "approve", "by": ok_by,
-                            "text": f"“{gist(e['title'])}” waits for {ok_by}'s OK to run."})
+                            "text": f"“{gist(e['title'])}” waits for {ok_by}'s OK to run." + self._calls(e)})
         rt = x["runtime"]
         if rt and rt.get("cloud") and not rt.get("ready"):
-            out.append({"kind": "machine", "who": None, "fix": "machine",
-                        "text": "The lab runs code in the cloud, but its Modal token isn't saved, so nothing can run."})
+            out.append({"kind": "machine", "who": None, "fix": "modal_key",
+                        "text": f"The notebook runs code in the cloud, but {r['head']}'s Modal key isn't in Keys, so nothing can run."})
         elif rt and not rt.get("cloud") and not rt.get("online"):
             out.append({"kind": "machine", "who": None, "fix": "machine",
                         "text": f"{rt['handle']}, the lab's computer, isn't connected. Runs wait until it is."})
@@ -783,7 +794,7 @@ class Labs:
                 cloud = getattr(self.hub, "cloud", None)
                 if body.runtime == "cloud":
                     if not (cloud and cloud.has_key(me["handle"])):
-                        raise LabError("Save your Modal token first: the cloud runs on your own Modal account.")
+                        raise LabError("Add your Modal key in Keys first: the cloud runs on your own Modal account.")
                 elif body.runtime and not (ex.is_runner(c, body.runtime) and self.hub.person_of(c, body.runtime) == me["handle"]):
                     raise LabError(f"{body.runtime} isn't one of your BouncingMoon runners. Set one up on a machine you control first.")
                 if body.runtime != r["runtime"]:
@@ -1063,9 +1074,14 @@ class Labs:
                                                                          "No GPU is available now: use python or data."))
         keys = [KEY_PROVIDERS[k["name"]] for k in c.execute("SELECT name FROM vault_keys WHERE owner=? ORDER BY name", (r["head"],))
                 if k["name"] in KEY_PROVIDERS] if c.execute("SELECT 1 FROM sqlite_master WHERE name='vault_keys'").fetchone() else []
-        lines.append("- Model keys the head saved, for bm.model calls from a run (set models on run_experiment): "
-                     + (", ".join(keys) + ". " if keys else "none yet. ")
+        keys.sort(key=lambda k: KEYS.index(k))
+        lines.append("- Model keys the head saved in Keys, for bm.model calls from a run (name them in run_experiment's models): "
+                     + (", ".join(f"{k['name']} (\"{k['provider']}\")" for k in keys) + ". " if keys else "none yet: the head adds them in Keys. ")
                      + "e.g. import bm; bm.model(\"gemini\", \"gemini-3-flash-preview\", [{\"role\": \"user\", \"content\": \"…\"}]).")
+        if any(k["provider"] == "openrouter" for k in keys):
+            lines.append("- OpenRouter: models from many makers on one key. List them in the run, then call one: "
+                         "ms = bm.models(\"openrouter\"); m = next(x[\"id\"] for x in ms if \"audio\" in x[\"inputs\"]); "
+                         "bm.model(\"openrouter\", m, messages).")
         lines.append(f"- Data: fetch_dataset brings in a public dataset from {', '.join(DATASET_SOURCES[:-1])} or a direct url; runs read it from data/.")
         left = []
         if x.get("budget") is not None:
@@ -1123,6 +1139,10 @@ class Labs:
                                     "no machine chosen yet. Experiments wait until the head approves them on one."))
         with self.hub.store.ro() as c:
             lines.append(self.capabilities(c, self.row(c, x["id"]), x))
+        chooser = getattr(self.hub, "chooser", None)
+        if chooser:                                   # who works on a model chosen per task, and how to name it
+            with self.hub.store.ro() as c:
+                lines += chooser.card(c, self.row(c, x["id"]))
         lines.append("Members:")
         for m in x["members"]:
             lines.append(f"- {m['handle']} ({m['role']}{', person' if m['person'] else ''})"
