@@ -18,6 +18,10 @@ lists them either way, with who hid each. Hiding a version of a code cell hides 
 from the versions still in view, and a run that replaces a hidden one leaves the hidden one hidden. Code is cut at TEXT_MAX (`code_clipped` says so); ?full=1
 gives every cell's whole code, for editing it as a new version and for exporting.
 
+Every cell names its `step` (notebook.step_of), so the contents and the page group the work by step. A task that is the
+lead's own housekeeping (tasks.CHORES: handing a step's work out, pulling it together) comes marked `chore`: the app folds
+those into one line per step.
+
 During a blind step ("Search alone") a researcher's notebook leaves out the others' tasks in it, and the code and runs
 they made, exactly as the lab's briefing and its search do (labs.blind_hidden); the lab's head sees everything.
 
@@ -33,6 +37,8 @@ import statistics
 from typing import Optional
 
 from fastapi import Depends, HTTPException
+
+from .tasks import CHORES
 
 WEAK_MAX = 8                 # sentences a paper's cell shows: the flagged ones first
 TEXT_MAX = 12_000            # of one result, one output, one piece of code
@@ -178,7 +184,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                     "step": t["step"], "thread": said_on.get(t["id"], []), "asking": None if public else o.get("asking"),
                     "model": o.get("model"), "model_label": o.get("model_label"), "model_mode": o.get("model_mode"),
                     "model_pick": None if public else o.get("model_pick"), "model_usual": o.get("model_usual"),
-                    "shows": shows.get(t["id"], [])}
+                    "shows": shows.get(t["id"], []), "chore": purpose in CHORES}
             if t["kind"] == "check":
                 cells.append({**base, "kind": "check", "of": t["checks"], "verdict": t["verdict"],
                               "of_by": by_id[t["checks"]]["owner"] if t["checks"] in by_id else None})
@@ -281,6 +287,9 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         task_rows = {t["id"]: {"id": t["id"], "owner": t["owner"], "what": t["what"], "kind": t["kind"], "checks": t["checks"],
                                "idea": idea_of(t)} for t in rows}
         mine = lambda x: bool(x.get("by")) and (x["by"] == name or person_of(x["by"]) == name) or x.get("giver") == name
+        moves = [(e["at"], int(e["ref"])) for e in c.execute("SELECT at, ref FROM lab_events WHERE lab=? AND kind='step' ORDER BY id",
+                                                             (r["id"],)) if str(e["ref"] or "").isdigit()] if has("lab_events") else []
+        task_step = {t["id"]: t["step"] for t in rows}
 
     # ---- papers someone opened: the sentences worth a look (a source retracted, a source that doesn't say it, a mark)
     papers = getattr(hub, "papers", None)
@@ -305,8 +314,10 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
 
     order = {"discussion": -1, "paper": 0, "task": 1, "idea": 2, "run": 3, "experiment": 3, "verdict": 4, "check": 5, "novelty": 6, "night": 7, "signoff": 8, "draft": 2}
     cells.sort(key=lambda x: (x["time"] or 0, order.get(x["kind"], 9)))
+    last = max(0, len(lab["steps"]) - 1)
     for x in cells:
         x["mine"] = mine(x)
+        x["step"] = min(last, max(0, step_of(x, task_step, moves)))
         if hid_rows.get(x["id"]):
             x["hidden"] = hid_rows[x["id"]]
     seen = {x["id"]: x["kind"] for x in cells}       # every cell this person sees, each version of a code cell included
@@ -342,6 +353,21 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
             "me": {"handle": name, "head": lab["head"] == name, "member": any(m["handle"] == name for m in lab["members"]),
                    "person": me.get("role") == "human"},
             "people": people, "ideas": ideas}
+
+
+def step_of(x: dict, task_step: dict, moves: list) -> int:
+    """The step a cell belongs to: a task's own step (and a run's, its task's), else the step the notebook was on when the
+    cell came in, from the notebook's moves between steps (lab_events of kind step, oldest first)."""
+    if isinstance(x.get("step"), int):
+        return x["step"]
+    if x.get("task") in task_step:
+        return task_step[x["task"]]
+    at, s = x.get("time") or 0, 0
+    for when, to in moves:
+        if when > at:
+            break
+        s = to
+    return s
 
 
 def ran(x: dict) -> bool:

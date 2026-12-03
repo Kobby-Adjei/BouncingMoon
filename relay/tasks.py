@@ -47,6 +47,9 @@ VERDICTS = ("holds", "partly", "fails")
 TYPED = {"source_says": "for each source, says, doesnt_say or cant_tell, with the source's exact words",
          "prior_work": "shown or close with the paper's arXiv id or DOI and its exact words, or none_found with the searches you ran"}
 VERDICT_WORDS = {"holds": "holds", "partly": "partly holds", "fails": "doesn't hold"}
+# the lead's own housekeeping (hosted.py gives them): purpose -> what it does. The notebook folds these into one quiet line
+# per step, and its contents leave them out: they move the work, they aren't the research.
+CHORES = {"kickoff": "hands out the step's work", "wrapup": "pulls the step together"}
 
 
 class _Refused(Exception):

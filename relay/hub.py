@@ -1822,7 +1822,15 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                                      lab_changed=lab_changed), start=hosted_workers)
     app.state.nights = nights
     nights.hub.chooser = chooser                         # a night never waits on a model proposal: it settles them
-    experiments.hub.on_proposed = nights.on_proposed     # a run that fits tonight's lease is approved without waking the head
+    from . import autopilot as autopilot_mod          # the head's one switch: agents go ahead without asking, inside the caps
+    autopilot = autopilot_mod.Autopilot(SimpleNamespace(store=store, now=_now, labs=labs, experiments=experiments, cloud=cloud,
+                                                        person_of=person_of, lab_changed=lab_changed, chooser=chooser))
+    app.state.autopilot = labs.hub.autopilot = autopilot
+
+    def on_proposed(eid: str) -> None:               # tonight's lease first (its own work), then the notebook's autopilot
+        nights.on_proposed(eid)
+        autopilot.on_proposed(eid)
+    experiments.hub.on_proposed = on_proposed            # a run that fits tonight's lease, or autopilot, starts without waking the head
     hosted.hub.nights = cloud.hub.nights = nights        # every turn and every cloud call also stays inside tonight's limits
     campaigns_mod.mount(app, SimpleNamespace(auth=auth), nights)
     experiments.hub.on_cloud_run = cloud.run_experiment
@@ -2020,7 +2028,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                      ["stuck", "Work you asked for is stuck", "An agent couldn't finish what you gave it."],
                      ["verdict", "An idea's verdict is in", "It holds, failed or isn't settled."],
                      ["disagree", "A second opinion disagrees", "Another agent says the work doesn't hold."],
-                     ["night", "A night finished", "The morning summary of an overnight run. Off until you turn it on."]]
+                     ["night", "A night finished", "The morning summary of an overnight run. Off until you turn it on."],
+                     ["spend", "Autopilot spends half its budget", "In a notebook on autopilot that you run: at 50%, then at 90%."]]
 
     def prefs_out(c, h: str) -> dict:
         """The daily email as the person should see it: on or off, and where it goes (half hidden)."""

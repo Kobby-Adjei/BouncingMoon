@@ -33,6 +33,8 @@ from typing import Optional
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from .autopilot import runs_code
+
 CLOUD = "cloud"                    # a lab's runtime when it runs in the cloud
 KEY_NAME, KEY_HOST = "cloud-modal", "api.modal.com"
 CALL_SECONDS = 600                 # one run_code call
@@ -238,7 +240,7 @@ class Cloud:
         return {"handle": "Cloud", "cloud": True, "provider": "Modal", "online": True, "busy": None, "queued": 0,
                 "os": "Linux", "arch": "x86_64", "cpus": SPEC["cpus"], "memory_gb": SPEC["memory_gb"], "gpus": [],
                 "docker": True, "release": None, "reported": True, "last_seen": None,
-                "rule": bool(lab["cloud_rule"]) if "cloud_rule" in lab.keys() else True,
+                "rule": runs_code(lab),
                 "ready": self.has_key(lab["head"])}
 
     # ------------------------------------------------------------ the lab's files, in every run
@@ -340,7 +342,7 @@ class Cloud:
         if lab["runtime"] != CLOUD:
             raise SandboxError("This lab's machine isn't the cloud, so code can't run here. Propose it with run_experiment instead: "
                                "a person approves it and it runs on the lab's machine.")
-        if not lab["cloud_rule"]:
+        if not runs_code(lab):
             raise SandboxError(f"{lab['head']} asks to approve each run in this lab. Propose it with run_experiment instead.")
         token = self.token(lab["head"])
         if not token:

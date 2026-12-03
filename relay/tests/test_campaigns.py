@@ -101,7 +101,7 @@ def test_the_lease_approves_only_what_it_covers(board):
     assert short["status"] in ("approved", "running", "done") and short["approved_by"] == "kobby"      # under the lease
     assert long_["status"] == "proposed" and online["status"] == "proposed"                            # these wait for the head
     msgs = " ".join(e["text"] for e in c.get(f"/labs/{labx['id']}/events", headers=H(kobby)).json()["events"])
-    assert "Approved under tonight's limits: “Seeds”" in msgs and "tonight's runs get up to 15" in msgs and "needs the internet" in msgs
+    assert "Ran on autopilot, inside tonight's limits: “Seeds”" in msgs and "tonight's runs get up to 15" in msgs and "needs the internet" in msgs
 
 
 def test_only_the_head_starts_a_night_and_it_stops_at_the_budget(board):

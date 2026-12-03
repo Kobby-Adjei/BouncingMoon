@@ -146,7 +146,7 @@ def test_the_app_is_one_screen_a_notebook():
     assert 'api("GET", `/labs/${enc(id)}/notebook` + (ui.showHidden ? "?hidden=1" : ""))' in js and "function runtimeButton()" in js
     # it opens on the notebook last open, else the newest, else a blank one with a question box
     assert 'go(pick ? `n/${pick.id}` : "new", true);' in js and '"aria-label": "Your question"' in js and "Paste a paper: arXiv id or link" in js
-    assert '<main class="nb"' not in html and 'h("main", { class: "nb", id: "nb" }, ui.side === "now" ? null : nowStrip(), main)' in js       # drawn by the script, from the hub's data
+    assert '<main class="nb"' not in html and 'h("main", { class: "nb", id: "nb" }, main)' in js       # drawn by the script, from the hub's data
     assert "/static/relay.css" not in html and "max-width: 680px" not in html                          # its own plain page: no centred column
 
 
@@ -428,12 +428,12 @@ def test_what_holds_a_notebook_up_has_its_one_button():
 def test_now_says_what_each_agent_is_doing_and_the_next_step_is_one_button():
     js, html = app_files()
     assert 'const STATE_WORDS = { work: "working", wait: "waiting for you", stuck: "stuck", idle: "idle" };' in js
-    assert "function nowPanel()" in js and "function nowStrip()" in js and ".nowstrip { display: flex;" in html
+    assert "function nowPanel()" in js and "function nowStrip()" not in js and ".nowstrip" not in html      # a phone's Now strip went: the count says it
     assert "const kids = [stand(titleCell()), stand(briefCell()), nextCard(), hiddenNote(), ...cells];" in js and '"Next step"' in js
     for step in ('"Add an idea"', '"Lock its test"', '"Test it"', '"Get a second opinion"', '"Search prior work"', '"Run overnight"', '"Write it up"'):
         assert step in js, step
     # ideas and tasks by their own words: no "H1" or task numbers in headers and the contents
-    assert "const iname = (x) => gist(x.text);" in js and 'rows.push(anchor(c.id, "l1", iname(x), standing(x)));' in js
+    assert "const iname = (x) => gist(x.text);" in js and 'put(c, anchor(c.id, "l1", iname(x), standing(x)));' in js
     assert 'fill(ideaLine, kw("test:"), ` ${iname(x)} `' in js and "`${nm(c.task_by)}'s task “${gist(c.task_what, 4)}”`" in js   # a run's task: whose, and its words
     assert "[task ${c.of}]" not in js and "`test ${x.label}`" not in js
 
@@ -527,3 +527,55 @@ def test_a_new_notebook_measures_early_and_can_be_a_reading_only_review():
     assert '["", "Experiment first", "a short plan, a quick prior-work check, a pilot run, then the full test"]' in js
     assert '["ready_standard", "Standard review", "reading only: for a question only sources can settle"]' in js
     assert "...(how.value ? { method: how.value } : {})" in js
+
+
+def test_the_contents_and_the_notebook_show_research_not_plumbing():
+    """The contents: the question, then each step as a heading that folds (the current one open), with only the research
+    under it. The lead's chores (marked by the hub, never guessed from their words) leave the contents and fold into one
+    quiet line per step in the notebook, which opens; going to one opens its fold. The shared page folds the same way."""
+    js, html = app_files()
+    from relay import notebook, readonly, tasks
+    assert tasks.CHORES.keys() == {"kickoff", "wrapup"} and '"chore": purpose in CHORES' in open(notebook.__file__).read()
+    toc = js[js.index("function tocPanel()"):js.index("// ---- Runs: an indented tree")]
+    assert "if (c.chore || c.kind === \"check\"" in toc and "Coordinate" not in toc and "Wrap up" not in toc      # by the field, not by words
+    assert 'h("details", { class: "tstep"' in toc and "const stepOpen = (i) => ui.toc && i in ui.toc ? ui.toc[i] : i === NB.lab.step;" in js
+    assert "RUN_MARK[r.state], shortNum(r.metric)" in toc and '`${nm(c.by)} asks you: ${short(ask.text, 40)}`' in toc
+    assert "function choresBy()" in js and "function choreLine(step, cs)" in js and 'coordinated"} this step · ${cs.length} task' in js
+    assert '!openAsks(c).some((q) => q.to === ME.handle)' in js                      # a chore asking you something stays in view
+    assert 'if (ch) { ui.open.add("chores-" + (ch.step || 0)); draw(); }' in js
+    assert "details.tstep > summary" in html and ".choreline {" in html
+    src = open(readonly.__file__).read()
+    assert "def chores(self, cs: list)" in src and "<details class=chorefold>" in src and "<details class='tstep" in src
+
+
+def test_autopilot_is_one_switch_by_the_runtime():
+    """One notebook-level switch next to the runtime, the head's; its popover says what On does and what still asks; the old
+    Runtime tick box lives there now. Each approval offers "Approve and turn on autopilot" beside Approve."""
+    js, html = app_files()
+    assert "autopilotButton(), runtimeButton());" in js and '`Autopilot: ${on ? "On" : "Off"}`' in js
+    assert 'api("PUT", `/labs/${enc(lab)}`, { autopilot: on })' in js and "disabled: !head" in js
+    assert "runs over ${LONG_RUN} minutes and anything past a cap still ask" in js and "const LONG_RUN = 30;" in js
+    from relay.autopilot import LONG_MINUTES
+    assert LONG_MINUTES == 30
+    assert "Agents may run code without asking" not in js and '{ cloud_rule: box.checked }' in js        # moved, not doubled
+    assert js.count('"Approve and turn on autopilot"') == 4                         # a run's cell, a model's ask, and both in Next step
+    assert "const autoOffer = () => isHead() && NB && !NB.lab.autopilot;" in js
+    assert ".btn.autopilot.on .apdot" in html and ".menu.pop {" in html
+
+
+def test_nothing_pops_up_unasked():
+    """One place for "needs you". A success is a ✓ that fades on the thing itself, not a toast; the notification prompt
+    waits for something new, never on the first load, at most once a week; nothing grabs the focus by itself."""
+    import re
+    js, html = app_files()
+    assert "function done(where, text)" in js and ".donemark {" in html and "animation: donefade" in html
+    assert 'await refresh(true); done(b, typeof said === "string" ? said : "Done");' in js and 'if (typeof said === "string") toast(said)' not in js
+    for gone in ('toast("Saved', 'toast("Passkey added")', 'toast("Link turned off")', 'toast(`Copied', 'toast("Notifications on',
+                 'toast("Deleted")', 'toast(`Made ', 'toast(`Asked ', '"This run waits for your OK."'):
+        assert gone not in js, gone
+    # toasts left: errors, Undo, and why nothing happened (96 before, every success among them)
+    assert js.count("toast(") <= 58, js.count("toast(")
+    assert "const PUSH_EVERY = 7 * 86400000" in js.replace("askedKey = \"relay-push-asked\", ", "const ")
+    assert "if (ui.pushAsk !== true || !NEEDS.count) return null;" in js and "needsSeen !== null && NEEDS.count > needsSeen" in js
+    assert "if (document.activeElement === document.body) ta.focus();" not in js
+    assert '.toprow > .btn[data-k="share"], .toprow > .btn[data-k="agents"]:not(.call) { display: none; }' in html

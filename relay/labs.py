@@ -205,7 +205,8 @@ class LabEdit(BaseModel):
     runtime: Optional[str] = Field(default=None, max_length=32)          # the head's runner it runs on; "" for none
     budget: Optional[float] = Field(default=None, ge=0, le=10_000)       # dollars the lab's BouncingMoon-run agents may spend
     web: Optional[bool] = None                                           # may BouncingMoon-run agents search the web
-    cloud_rule: Optional[bool] = None                                    # may agents run code in the cloud without asking
+    cloud_rule: Optional[bool] = None                                    # quick sealed cloud cells (run_code) without asking
+    autopilot: Optional[bool] = None                                     # agents go ahead without asking, inside the caps (autopilot.py)
     cloud_limit: Optional[int] = Field(default=None, ge=0, le=100_000)   # minutes of cloud time the lab may use
 
 
@@ -323,6 +324,7 @@ class Labs:
                 "budget": r["budget"] if "budget" in r.keys() else None,
                 "cloud_limit": r["cloud_limit"] if "cloud_limit" in r.keys() else None,
                 "web": bool(r["web"]) if "web" in r.keys() else True,
+                "autopilot": bool(r["autopilot"]) if "autopilot" in r.keys() else False,
                 "cloud_seconds": round(c.execute("SELECT COALESCE(SUM(seconds), 0) FROM code_runs WHERE lab=?", (r["id"],)).fetchone()[0])
                 if c.execute("SELECT 1 FROM sqlite_master WHERE name='code_runs'").fetchone() else 0,
                 "spent": round(lab_spent(c, r["id"]), 4) if "budget" in r.keys() else 0,
@@ -830,6 +832,15 @@ class Labs:
                 sets.append("web=?"); args.append(1 if body.web else 0)
             if body.cloud_rule is not None:
                 sets.append("cloud_rule=?"); args.append(1 if body.cloud_rule else 0)
+            turned_on = False
+            if body.autopilot is not None and "autopilot" in r.keys() and bool(r["autopilot"]) != body.autopilot:
+                from .autopilot import LONG_MINUTES
+                sets.append("autopilot=?"); args.append(1 if body.autopilot else 0)
+                turned_on = body.autopilot
+                self.event(c, r, "settings", f"{me['handle']} turned autopilot " + (
+                    "on: agents run code, pick models and start their runs without asking, inside the notebook's budget, its cloud "
+                    f"minutes and each run's model cap. Runs on a GPU, with the internet or over {LONG_MINUTES} minutes still wait."
+                    if body.autopilot else "off: runs and models wait for an OK again."), by=me["handle"])
             if body.cloud_limit is not None:
                 sets.append("cloud_limit=?"); args.append(int(body.cloud_limit))
             for col in ("stance", "would_change"):
@@ -853,6 +864,9 @@ class Labs:
             if sets:
                 c.execute(f"UPDATE labs SET {', '.join(sets)}, updated=? WHERE id=?", (*args, self.hub.now(), r["id"]))
                 self.hub.lab_changed(c, r["thread"])
+            ap = getattr(self.hub, "autopilot", None)
+            if turned_on and ap:                    # what already waits and fits goes now, once this is written
+                self.hub.store.after_commit(lambda: ap.settle(r["id"]))
             return self.out(c, self.row(c, r["id"]), me["handle"])
 
     def raise_limit(self, me: dict, lab_id: str, body: RaiseIn) -> dict:
@@ -1067,7 +1081,8 @@ class Labs:
         from .sandbox import CALL_SECONDS, GPU, SPEC, TASK_SECONDS
         lines, gpus = ["What you can do here:"], []
         cloud = getattr(hub, "cloud", None)
-        rule = bool(r["cloud_rule"]) if "cloud_rule" in r.keys() else True
+        from .autopilot import LONG_MINUTES, on as autopilot_on, runs_code
+        rule = runs_code(r)
         if r["runtime"] == "cloud":
             ready = bool(cloud and cloud.has_key(r["head"]))
             lines.append(f"- Compute: the cloud (Modal), a fresh machine for each run: {SPEC['cpus']} CPUs, {SPEC['memory_gb']:g} GB, no internet, "
@@ -1114,10 +1129,15 @@ class Labs:
             left.append(f"{max(0, x['cloud_limit'] - round((x.get('cloud_seconds') or 0) / 60))} of {x['cloud_limit']} cloud minutes left")
         if left:
             lines.append("- Budget: " + "; ".join(left) + ".")
-        lines.append("- Approval: " + ("run_code in the cloud runs without asking; " if r["runtime"] == "cloud" and rule else
-                                       "run_code waits for the head's OK; " if r["runtime"] == "cloud" else "")
-                     + "every run_experiment waits for the head's OK (a night approves short ones inside its limits); "
-                     "a run that needs the internet or calls models always waits for the head.")
+        if autopilot_on(r):
+            lines.append("- Autopilot is on: submit runs; they start without approval within the caps (the budget, the cloud minutes, "
+                         f"each run's model cap), and your task's model is approved too. A run on a GPU, one that needs the internet, "
+                         f"one over {LONG_MINUTES} minutes or one past a cap still waits for the head.")
+        else:
+            lines.append("- Approval: " + ("run_code in the cloud runs without asking; " if r["runtime"] == "cloud" and rule else
+                                           "run_code waits for the head's OK; " if r["runtime"] == "cloud" else "")
+                         + "every run_experiment waits for the head's OK (a night approves short ones inside its limits); "
+                         "a run that needs the internet or calls models always waits for the head.")
         lines.append(DECIDE_RULE)
         lines.append(SHOW_RULE)
         lines.append(WORK_RULE)
