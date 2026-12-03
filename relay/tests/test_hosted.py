@@ -79,7 +79,7 @@ def setup(c, kobby, **lab_kw):
     a = c.post("/hosted/agents", headers=H(kobby), json={"provider": "claude", "name": "claude"}).json()
     assert a["model"] == "claude-opus-5-5" and a["label"] == "Claude Opus 5.5"
     lab = c.post("/labs", headers=H(kobby), json={"name": "Order", "question": "Does short-first help?",
-                                                  "members": [{"handle": "claude", "role": "lead"}], **lab_kw}).json()
+                                                  "members": [{"handle": "claude", "role": "lead"}], **{"method": "ready_standard", **lab_kw}}).json()
     return lab
 
 

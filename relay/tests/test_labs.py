@@ -37,7 +37,7 @@ def acts(c, tok, lab):
 
 
 def new_lab(c, t, **kw):
-    body = {"name": "Long documents, small models", "question": "Does training on short documents first help?",
+    body = {"method": "ready_standard", "name": "Long documents, small models", "question": "Does training on short documents first help?",
             "members": [{"handle": "claude", "role": "lead"}, {"handle": "grok", "role": "skeptic"},
                         {"handle": "ama", "role": "member"}], **kw}
     r = c.post("/labs", headers=H(t["kobby"]), json=body)
@@ -126,7 +126,7 @@ def test_a_saved_method_shapes_a_new_lab(hub):
                                                                     {"name": "Check", "signoff": True},
                                                                     {"name": "Report"}]}).json()
     names = [x["name"] for x in c.get("/methods", headers=H(t["kobby"])).json()]
-    assert names == ["Standard review", "Fast check", "Replicate a result", "Quick check"]
+    assert names == ["Experiment first", "Standard review", "Fast check", "Replicate a result", "Quick check"]
     lab = new_lab(c, t, method=m["id"])
     assert lab["method"] == "Quick check" and [s["name"] for s in lab["steps"]] == ["Search", "Check", "Report"]
     assert lab["rules"] == ["Two sources per claim."]
@@ -332,7 +332,7 @@ def test_the_lab_says_what_is_holding_it_up(tmp_path):
     t = {"kobby": kobby}
     for h in ("claude", "muse"):
         t[h] = c.post("/agents", headers=H(kobby), json={"handle": h}).json()["token"]
-    lab = c.post("/labs", headers=H(kobby), json={"name": "multimodal models", "question": "Do models hear non-speech sounds?",
+    lab = c.post("/labs", headers=H(kobby), json={"method": "ready_standard", "name": "multimodal models", "question": "Do models hear non-speech sounds?",
                                                   "members": [{"handle": "claude", "role": "lead"},
                                                               {"handle": "muse", "role": "skeptic"}]}).json()
     kinds = [p["kind"] for p in lab["problems"]]

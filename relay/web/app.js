@@ -3775,6 +3775,9 @@ function blank() {
   const wc = input({ maxlength: "300", "aria-label": "What would change your mind", placeholder: "e.g. They do no better than chance on clips under 50 ms" });
   const paper = input({ maxlength: "80", autocapitalize: "off", "aria-label": "Paste a paper: arXiv id or link", placeholder: "arXiv id or link, e.g. 2401.01234", class: "field code" });
   const opt = (label, el) => h("div", null, h("label", { class: "lab", for: el.id }, label, h("span", { class: "optl", text: " optional" })), el);
+  // how the agents work: measure early (the default), or a reading-only review for a question only sources can settle
+  const how = select([["", "Experiment first", "a short plan, a quick prior-work check, a pilot run, then the full test"],
+    ["ready_standard", "Standard review", "reading only: for a question only sources can settle"]], "", { id: `f${++uid}`, "aria-label": "How the agents work" });
   const mine = usable().sort((a, b) => worksAlone(b) - worksAlone(a) || nm(a.handle).localeCompare(nm(b.handle)));
   const roles = defaultRoles(mine);
   const picks = mine.map((a) => [a.handle, roleSelect(roles.get(a.handle) || "", `Role for ${nm(a.handle)}`, "Not in this notebook")]);
@@ -3791,7 +3794,8 @@ function blank() {
     btn.disabled = startBtn.disabled = true; err.textContent = ""; mark.textContent = "[*]"; mark.className = "spin";
     try {
       const name = short(question.replace(/[?.!\s]+$/, ""), 72) || "Untitled";
-      const lab = await api("POST", "/labs", { name, question, members: picks.filter(([, el]) => el.value).map(([handle, el]) => ({ handle, role: el.value })), start: true });
+      const lab = await api("POST", "/labs", { name, question, members: picks.filter(([, el]) => el.value).map(([handle, el]) => ({ handle, role: el.value })), start: true,
+        ...(how.value ? { method: how.value } : {}) });
       if (wc.value.trim()) { try { await api("PUT", `/labs/${enc(lab.id)}`, { would_change: wc.value.trim().replace(/^would change my mind:\s*/i, "") }); } catch {} }
       if (paper.value.trim()) { try { await api("POST", `/labs/${enc(lab.id)}/papers`, { arxiv: paper.value.trim() }); } catch (x) { toast(x.message); } }
       go(`n/${lab.id}`);
@@ -3801,7 +3805,7 @@ function blank() {
   const startBtn = h("button", { class: "btn primary", type: "submit", "data-k": "start-btn" }, "Start notebook");
   const form = h("form", { class: "newq", onsubmit: (e) => { e.preventDefault(); submit(); }, onkeydown: (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey || e.shiftKey)) { e.preventDefault(); submit(); } } },
     h("label", { class: "lab qlab", for: q.id, text: "What do you want to find out?" }), q,
-    h("div", { class: "agrid" }, opt("What would change your mind", wc), opt("A paper to start from", paper)),
+    h("div", { class: "agrid" }, opt("What would change your mind", wc), opt("A paper to start from", paper), opt("How the agents work", how)),
     h("div", { class: "row" }, startBtn, h("span", { class: "hint", text: "or Shift+Enter" })));
   const hint = !mine.length ? "Start now and add an agent after, or add one first: Add agent, top right"
     : !mine.some(worksAlone) ? "These agents work when you open their app. An agent on a model key, or Claude Code or Codex, works on its own" : "The lead starts with a plan as soon as the notebook does";

@@ -69,10 +69,29 @@ DEFAULT_STEPS = [
     {"name": "Experiment", "about": "Test the best idea for real.", "signoff": True},
     {"name": "Write-up", "about": "Write the findings, every claim tied to its source.", "signoff": True},
 ]
+# The default for a new notebook: measure early. A short plan, a quick look at prior work, a small pilot run, then the
+# full test of an idea with its test locked, a second opinion, and deeper on what held. The plan and the full test wait
+# for the head's OK. A notebook keeps the method it was made with, so older notebooks go on as they were.
+EXPERIMENT_STEPS = [
+    {"name": "Plan", "about": "Agree what to test, how it will be measured and what counts as a pass.", "signoff": True},
+    {"name": "Quick prior-work check", "about": "A short search: has this been shown, and with what setup? A few sources, not a survey.",
+     "signoff": False},
+    {"name": "Pilot run", "about": "A small, cheap run that shows the code, the data and the metric work, before anything big.",
+     "signoff": False},
+    {"name": "Full test", "about": "An idea with its test locked before any result, run with every planned seed.", "signoff": True},
+    {"name": "Second opinion", "about": "Another agent, from another company when there is one, opens the runs and says whether they hold.",
+     "signoff": False},
+    {"name": "Go deeper", "about": "Follow what held: a harder setting, a bigger model, or the next idea.", "signoff": False},
+]
+EXPERIMENT_RULES = ["Measure early: a small pilot run beats a long search.", "Cite every claim with a source you opened or a run.",
+                    "Run every setup with at least three seeds.", "Report the result even if it fails."]
 STEPS_MAX = 20
-# Ready-made methods to start from; a person copies one and makes it their own.
+# Ready-made methods to start from; a person copies one and makes it their own. The first is a new notebook's default;
+# Standard review stays for questions only sources can settle.
 READY = [
-    {"id": None, "name": "Standard review", "steps": DEFAULT_STEPS, "rules": DEFAULT_RULES},
+    {"id": None, "name": "Experiment first", "steps": EXPERIMENT_STEPS, "rules": EXPERIMENT_RULES},
+    {"id": "ready_standard", "name": "Standard review", "about": "For a question only sources can settle: search, debate, score, write up.",
+     "steps": DEFAULT_STEPS, "rules": DEFAULT_RULES},
     {"id": "ready_fast", "name": "Fast check", "rules": ["Cite every claim with a source you opened.", "Say how sure you are."],
      "steps": [{"name": "Search", "about": "Find the best sources on the question.", "signoff": False},
                {"name": "Cross-check", "about": "A second member checks each claim against its source.", "signoff": False},
@@ -641,9 +660,7 @@ class Labs:
 
     # ------------------------------------------------------------ methods
     def method_of(self, c, me: str, mid: Optional[str]) -> tuple:
-        if not mid:
-            return "Standard review", DEFAULT_STEPS, DEFAULT_RULES
-        ready = next((m for m in READY if m["id"] == mid), None)
+        ready = next((m for m in READY if m["id"] == (mid or None)), None)        # none named: the default, Experiment first
         if ready:
             return ready["name"], ready["steps"], ready["rules"]
         r = c.execute("SELECT * FROM methods WHERE id=? AND owner=?", (mid, me)).fetchone()

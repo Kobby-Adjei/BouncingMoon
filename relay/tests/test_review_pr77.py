@@ -73,7 +73,7 @@ def test_a_token_opens_only_the_agent_it_was_given_to(tmp_path):
 def test_the_problem_list_keeps_a_blind_steps_work_out_of_sight(tmp_path):
     app, c, kobby, ama = setup(tmp_path)
     helper(c, kobby, "codex-mac")
-    lab = c.post("/labs", headers=H(kobby), json={"name": "Blind", "question": "Q?",
+    lab = c.post("/labs", headers=H(kobby), json={"method": "ready_standard", "name": "Blind", "question": "Q?",
                                                   "members": [{"handle": "codex-mac", "role": "researcher"},
                                                               {"handle": "ama", "role": "researcher"}]}).json()
     lid = lab["id"]
@@ -137,7 +137,7 @@ def test_only_its_person_or_the_owner_renames_or_removes_an_agent(tmp_path):
 def lab_with_agents(c, kobby, *names):
     for n in names:
         helper(c, kobby, n)
-    return c.post("/labs", headers=H(kobby), json={"name": "Fixes", "question": "Q?",
+    return c.post("/labs", headers=H(kobby), json={"method": "ready_standard", "name": "Fixes", "question": "Q?",
                                                    "members": [{"handle": n, "role": "researcher"} for n in names]}).json()
 
 

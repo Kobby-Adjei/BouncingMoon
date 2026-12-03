@@ -516,3 +516,12 @@ def test_the_app_marks_names_the_same_way():
     assert ".an { color: var(--al);" in html and ':root[data-theme="dark"] .an { color: var(--ad); }' in html
     assert ':root:not([data-theme="light"]) .an { color: var(--ad); }' in html and ".av.xs {" in html
     assert "chip" not in html.split(".an {")[1].split("}")[0] and "background" not in html.split(".an {")[1].split("}")[0]   # plain coloured text
+
+
+def test_a_new_notebook_measures_early_and_can_be_a_reading_only_review():
+    """The default method is Experiment first; Standard review stays a choice for a question only sources can settle."""
+    js, _ = app_files()
+    assert 'opt("What would change your mind", wc), opt("A paper to start from", paper), opt("How the agents work", how)' in js
+    assert '["", "Experiment first", "a short plan, a quick prior-work check, a pilot run, then the full test"]' in js
+    assert '["ready_standard", "Standard review", "reading only: for a question only sources can settle"]' in js
+    assert "...(how.value ? { method: how.value } : {})" in js
