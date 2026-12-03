@@ -109,6 +109,11 @@ class Pusher:
                     c.execute(stmt)
             if "cred" not in {r["name"] for r in c.execute("PRAGMA table_info(push_subs)")}:
                 c.execute("ALTER TABLE push_subs ADD COLUMN cred TEXT")      # the sign-in that turned it on
+            # Devices from when notifications carried messages and approvals go, once: everyone turns "needs you" on
+            # afresh. Nothing else is touched; the marker keeps it from running again (a restored database has it too).
+            if not c.execute("SELECT 1 FROM meta WHERE key='push_needs_only'").fetchone():
+                c.execute("DELETE FROM push_subs")
+                c.execute("INSERT INTO meta(key,value) VALUES ('push_needs_only', ?)", (str(time.time()),))
         self.q: "queue.Queue" = queue.Queue()
         self.background = background
         self.started = False
@@ -126,13 +131,13 @@ class Pusher:
                   cred: Optional[str] = None) -> dict:
         """Add or refresh a device, tied to the sign-in that turned it on."""
         if not push_host_ok(endpoint):
-            raise ValueError("That isn't a push service this hub sends to.")
+            raise ValueError("This browser's notifications go through a service BouncingMoon can't send to. Try Chrome, Edge, Firefox or Safari.")
         try:
             ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), unb64u(p256dh))
             if len(unb64u(auth)) != 16:
                 raise ValueError
         except Exception:
-            raise ValueError("The device's push keys don't look right.") from None
+            raise ValueError("This browser didn't set up notifications properly. Turn them off and on again.") from None
         with self.store.tx() as c:
             had = c.execute("SELECT handle, label FROM push_subs WHERE endpoint=?", (endpoint,)).fetchone()
             label = (label or "")[:60] or (had["label"] if had and had["handle"] == handle else None)

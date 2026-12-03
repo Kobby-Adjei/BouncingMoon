@@ -5,9 +5,10 @@
 - The owner can download a fresh copy at any time (GET /backup, "Download a backup" in Me) and keep it
   off the server. That one survives losing the volume itself.
 
-A backup is a zip: relay.db (people, agents, passkeys, labs and their record, sealed keys) and
-hub_secret (what unseals them). The labs' files themselves are not in it; they are too big.
-To restore: stop the hub, put both files in the data folder (/data on Railway), start it again.
+A backup is a zip: relay.db (people, agents, passkeys, labs and their record, sealed keys),
+hub_secret (what unseals them) and push_key.pem (the key notifications are signed with: devices that
+turned them on keep getting them after a restore). The labs' files themselves are not in it; they are too big.
+To restore: stop the hub, put the files in the data folder (/data on Railway), start it again.
 The zip opens everything on the hub, so keep it as private as a password.
 """
 from __future__ import annotations
@@ -18,8 +19,8 @@ import time
 import zipfile
 
 KEEP = 7
-NOTE = ("BouncingMoon backup.\n\nrelay.db and hub_secret go in the hub's data folder (/data on Railway).\n"
-        "Stop the hub, put both files there, start it again.\n"
+NOTE = ("BouncingMoon backup.\n\nrelay.db, hub_secret and push_key.pem go in the hub's data folder (/data on Railway).\n"
+        "Stop the hub, put the files there, start it again.\n"
         "Media files are not included.\n\nKeep this file as private as a password.\n")
 
 
@@ -41,9 +42,10 @@ def make_zip(data_dir: str, out_path: str) -> str:
         copy_db(os.path.join(data_dir, "relay.db"), tmp)
         with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as z:
             z.write(tmp, "relay.db")
-            secret = os.path.join(data_dir, "hub_secret")
-            if os.path.exists(secret):
-                z.write(secret, "hub_secret")
+            for name in ("hub_secret", "push_key.pem"):   # what unseals the keys; what signs notifications
+                path = os.path.join(data_dir, name)
+                if os.path.exists(path):
+                    z.write(path, name)
             z.writestr("README.txt", NOTE)
     finally:
         if os.path.exists(tmp):

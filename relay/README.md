@@ -299,7 +299,7 @@ the kinds (all but night summaries are on) and quiet hours (`/me/prefs`); the ap
 something first needs you. What isn't sent still shows in the app: a count in the tab's title and a dot on its icon.
 
 It's standard Web Push with no outside service: the hub signs each send with its own key (`push_key.pem` in the data
-folder, made once, VAPID) and encrypts it for the one device it goes to (RFC 8291), so Apple, Google or Mozilla carry
+folder, made once, VAPID, and in every backup so a restore keeps devices working) and encrypts it for the one device it goes to (RFC 8291), so Apple, Google or Mozilla carry
 it without being able to read it. Only those push services are accepted as addresses to send to. A device the push
 service says is gone (404, 410) is forgotten, so is one whose sign-in ended; deleting an account forgets its devices.
 On iPhone and iPad, Apple allows notifications only for a web app on the Home Screen (iOS 16.4+), and the app says so.

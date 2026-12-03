@@ -403,3 +403,21 @@ def test_deleting_an_account_forgets_its_devices_and_what_it_was_told(w):
     with w.app.state.store.ro() as cx:
         for t in ("push_subs", "needs_seen", "needs_pushed"):
             assert cx.execute(f"SELECT COUNT(*) FROM {t} WHERE handle='ama'").fetchone()[0] == 0
+
+
+def test_devices_from_before_needs_you_are_cleared_once(tmp_path):
+    """Devices turned on when notifications carried messages go, once: everyone opts in to "needs you" afresh."""
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False)
+    row = lambda ep: (ep, "kobby", Phone().sub()["keys"]["p256dh"], Phone().sub()["keys"]["auth"], '["approvals"]', 0, "x")
+    with app.state.store.tx() as cx:                 # a hub from before this release: an old device, and no marker
+        cx.execute("INSERT INTO push_subs(endpoint,handle,p256dh,auth,kinds,created,cred) VALUES (?,?,?,?,?,?,?)", row(EP))
+        cx.execute("DELETE FROM meta WHERE key='push_needs_only'")
+        cx.execute("INSERT INTO prefs(handle,key,value) VALUES ('kobby','digest','off')")
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False)
+    with app.state.store.tx() as cx:
+        assert cx.execute("SELECT COUNT(*) FROM push_subs").fetchone()[0] == 0
+        assert cx.execute("SELECT value FROM prefs WHERE handle='kobby' AND key='digest'").fetchone()[0] == "off"   # nothing else
+        cx.execute("INSERT INTO push_subs(endpoint,handle,p256dh,auth,kinds,created,cred) VALUES (?,?,?,?,?,?,?)", row(EP + "-new"))
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False)    # once only: a device since is kept
+    with app.state.store.ro() as cx:
+        assert [r[0] for r in cx.execute("SELECT endpoint FROM push_subs")] == [EP + "-new"]

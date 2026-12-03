@@ -32,7 +32,7 @@ def test_the_owners_download_restores_everything_on_a_new_server(tmp_path):
     r = c.get("/backup", headers=H(owner))
     assert r.status_code == 200 and r.headers["content-type"] == "application/zip"
     z = zipfile.ZipFile(io.BytesIO(r.content))
-    assert set(z.namelist()) == {"relay.db", "hub_secret", "README.txt"}
+    assert set(z.namelist()) == {"relay.db", "hub_secret", "push_key.pem", "README.txt"}
 
     new = tmp_path / "new"                           # the volume is gone: a new server, the backup unzipped into it
     new.mkdir()
@@ -40,6 +40,7 @@ def test_the_owners_download_restores_everything_on_a_new_server(tmp_path):
     c2, app2 = hub(new)
     assert c2.get(f"/labs/{lab['id']}", headers=H(claude)).json()["name"] == "remember this"
     assert app2.state.vault.ai_key("kobby", "ai-claude") == "s3cret"       # the saved key still unseals
+    assert app2.state.pusher.public == app.state.pusher.public              # notifications are signed with the same key
 
 
 def test_only_the_owner_downloads_a_backup(tmp_path):
