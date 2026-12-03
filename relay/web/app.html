@@ -93,13 +93,14 @@ input[type="checkbox"]:hover:not(:disabled):not(:checked) { border-color: var(--
 input[type="checkbox"]:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 input[type="checkbox"]:disabled { opacity: .55; cursor: default; }
 label.check:has(input:disabled) { cursor: default; }
-/* a drop-down (app.js select): a field that shows the choice and a chevron, and its list */
+/* a drop-down (app.js select): a field that shows the choice and a chevron, and its list. What floats, in order: the page,
+   the shade under a phone's list (39), a word at the bottom (40, lifted above a phone's list), an open list (42) */
 .pick { display: flex; align-items: center; gap: 8px; padding-right: 9px; text-align: left; cursor: pointer; }
 .pick .pv { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pick .chev { flex: none; display: inline-flex; color: var(--ink2); }
 .pick:hover:not(:disabled) { border-color: var(--ink2); }
 .pick[aria-expanded="true"] { border-color: var(--blue); }
-.lbpop { position: fixed; z-index: 30; display: flex; flex-direction: column; max-width: min(420px, calc(100vw - 16px)); border: 1px solid var(--edge); border-radius: 6px;
+.lbpop { position: fixed; z-index: 42; display: flex; flex-direction: column; max-width: min(420px, calc(100vw - 16px)); border: 1px solid var(--edge); border-radius: 6px;
   background: var(--bg); color: var(--ink); box-shadow: var(--shadow); overflow: hidden; font: 14px/1.45 var(--sans); }
 .lb { position: relative; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px 0; }
 .lbo { display: flex; align-items: flex-start; gap: 8px; min-height: 34px; padding: 7px 14px 7px 10px; cursor: pointer; }
@@ -109,10 +110,18 @@ label.check:has(input:disabled) { cursor: default; }
 .lbo[aria-selected="true"] .lbt > :first-child { font-weight: 500; }
 .lbo .sub { font-size: 12.5px; line-height: 1.35; color: var(--ink2); }
 .lbhead { flex: none; padding: 12px 16px 8px; border-bottom: 1px solid var(--line2); font-weight: 600; }
-.lbpop.sheetlist { left: 0; right: 0; bottom: 0; max-width: none; max-height: 62vh; border-width: 1px 0 0; border-radius: 8px 8px 0 0; padding-bottom: env(safe-area-inset-bottom); }
+.lbpop.sheetlist { left: 0; bottom: 0; width: 100%; max-width: none; max-height: 62vh; border-width: 1px 0 0; border-radius: 8px 8px 0 0; padding-bottom: env(safe-area-inset-bottom); }
 .sheetlist .lbo { min-height: 44px; padding: 10px 16px 10px 12px; align-items: center; }
 .sheetlist .lbo .tick { padding-top: 0; }
-.lbscrim { position: fixed; inset: 0; z-index: 29; background: rgba(31, 35, 40, .32); }
+.lbscrim { position: fixed; inset: 0; z-index: 39; background: rgba(31, 35, 40, .32); touch-action: none; }
+/* while the sheet is open the page under it stays still */
+html.lbopen, html.lbopen body { overflow: hidden; overscroll-behavior: none; }
+/* high contrast (forced colours): the highlighted row keeps a visible mark, in the system's own colours */
+@media (forced-colors: active) {
+  .lbo.on { forced-color-adjust: none; background: Highlight; color: HighlightText; outline: 2px solid CanvasText; outline-offset: -2px; }
+  .lbo.on .sub, .lbo.on .tick { color: HighlightText; }
+  .pick .chev { color: CanvasText; }
+}
 /* scrollbars inside what floats: thin, in the page's colours */
 .lb, .menu, dialog.sheet { scrollbar-width: thin; scrollbar-color: var(--edge) transparent; }
 .lb::-webkit-scrollbar, .menu::-webkit-scrollbar { width: 8px; }
@@ -350,7 +359,7 @@ button.opt:hover:not(:disabled) { background: var(--hover); }
 .opt .about { display: block; font-size: 13.5px; color: var(--ink2); }
 .opt[aria-checked="true"] { background: var(--wash); }
 .cmd { margin: 0; padding: 10px 12px; border: 1px solid var(--line2); border-radius: 4px; background: var(--code); font: 13.5px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-.toast { position: fixed; z-index: 40; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%); max-width: calc(100vw - 32px); padding: 9px 14px; border-radius: 4px; background: var(--btn); color: var(--on-btn); box-shadow: var(--shadow); }
+.toast { position: fixed; z-index: 40; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom) + var(--lift, 0px)); transform: translateX(-50%); max-width: calc(100vw - 32px); padding: 9px 14px; border-radius: 4px; background: var(--btn); color: var(--on-btn); box-shadow: var(--shadow); }
 .offnote { display: none; padding: 4px 16px; background: var(--code); border-bottom: 1px solid var(--line); font-size: 13.5px; color: var(--ink2); }
 .offnote.show { display: block; }
 
