@@ -15,7 +15,7 @@ the storage company can't read what it keeps. The last 7 nights are kept there t
 
 To restore: download the newest relay-YYYY-MM-DD.zip.enc from the bucket, then
   RELAY_ADMIN_TOKEN=<the token> python -m relay.offsite open relay-2026-11-25.zip.enc backup.zip
-and restore backup.zip as backup.py says (relay.db and hub_secret into the data folder).
+and restore backup.zip as backup.py says (relay.db, hub_secret and push_key.pem into the data folder).
 """
 from __future__ import annotations
 

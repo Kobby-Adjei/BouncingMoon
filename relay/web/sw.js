@@ -4,7 +4,8 @@
 // - What the app last loaded for you (who is on the hub) is kept too, and used only when the network can't
 //   be reached: only when you chose to stay signed in, kept apart per person, and deleted when you sign out or
 //   the app starts with nobody signed in. Never a key, an approval or a file. Everything else goes to the hub.
-// - Notifications: shows what the hub sent, and a tap opens the screen it's about.
+// - Notifications: only when something needs you (the hub decides, relay/needs.py). Shows what the hub sent, and a
+//   tap opens the app at the cell it's about.
 const VERSION = "__SHELL_VERSION__";
 const SHELL = "relay-shell-" + VERSION, DATA = "relay-data";
 const SHELL_FILES = ["/app", "/static/app.js", "/static/theme.js", "/icon.svg", "/icon-192.png", "/favicon.ico",
@@ -75,6 +76,7 @@ self.addEventListener("push", (e) => {
     tag: d.tag || undefined,          // a newer one about the same thing replaces the older
     renotify: !!d.tag,
     data: { url: d.url || "/app" },
+    timestamp: Date.now(),
   }));
 });
 
@@ -87,12 +89,13 @@ self.addEventListener("notificationclick", (e) => {
 
 async function openOrFocus(url) {
   const open = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    for (const c of open) {                     // BouncingMoon is already open: take it there
-      if (new URL(c.url).origin === self.location.origin && "focus" in c) {
-        await c.focus();
-        if ("navigate" in c) return c.navigate(url);
-        return c.postMessage({ relay: "open", url });
-      }
+  for (const c of open) {                     // BouncingMoon is already open: take it to that cell, without reloading
+    const at = new URL(c.url);
+    if (at.origin === self.location.origin && "focus" in c) {
+      await c.focus();
+      if (at.pathname === "/app") return c.postMessage({ relay: "open", url });
+      if ("navigate" in c) return c.navigate(url);
     }
+  }
   return self.clients.openWindow(url);
 }

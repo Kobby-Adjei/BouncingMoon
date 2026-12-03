@@ -1,0 +1,474 @@
+"""What needs a person, and a tap on the shoulder when something does.
+
+Only things a person has to do or decide, and only for the people it is about:
+- approval  a run waits for their OK (they are who may approve it: the lab's `approval` problem names them)
+- limit     a notebook they head reached its AI budget or its cloud time (the `budget` and `cloud_limit` problems)
+- task      a task given to them, a sign-off included
+- stuck     a task they gave (they, or an agent of theirs) is stuck (the `stuck` problem)
+- verdict   an idea's verdict is in: holds, failed, not settled (in a notebook they head, or for an idea they proposed)
+- disagree  a second opinion says the work doesn't hold, or only partly (for the head and the work's author)
+- night     a night finished, with its summary (the head; off unless they turn it on)
+
+Each is read from what the hub already keeps (labs.py's problems, the lab's tasks, hypotheses and nights), as the person
+sees it: their labs only, and in a blind step nothing of the others' work (labs.blind_hidden). Before anything is sent,
+the notebook is read as that person reads it, and a cell they can't see is never named.
+
+Never for agents. Never for what the person just did themselves. The same thing again within COLLAPSE seconds is one
+notification; at most PER_HOUR an hour reach a person; their own choice of kinds and quiet hours is kept. What isn't
+sent still counts in the app (the tab's title, the icon's dot): the app is where it is acted on.
+"""
+import json
+import logging
+import threading
+import time
+from typing import Optional
+
+from fastapi import Depends, HTTPException
+from pydantic import BaseModel, Field
+
+log = logging.getLogger("relay.needs")
+
+KINDS = ("approval", "limit", "task", "stuck", "verdict", "disagree", "night")
+OFF_UNLESS_ASKED = ("night",)
+OPEN = ("approval", "limit", "task", "stuck")      # what waits for the person to act: the count the app shows
+COLLAPSE = 600            # seconds: the same thing back within this is the same notification
+PER_HOUR = 6              # notifications a person gets in an hour, at most
+DEBOUNCE = 2.0            # a burst of changes in a lab is read once, after it settles
+SWEEP = 600               # and every lab is read again this often, in case a change was missed
+DECIDED = ("survived", "falsified", "inconclusive")
+VERDICT = {"survived": "holds", "falsified": "failed", "inconclusive": "isn't settled"}
+PLURAL = {"approval": "{n} runs wait for your OK", "task": "{n} tasks for you", "stuck": "{n} tasks you gave are stuck",
+          "verdict": "{n} verdicts are in", "disagree": "{n} second opinions disagree", "night": "{n} nights finished"}
+
+SCHEMA = """
+-- what this person was already told about (or would have been): one row per thing, so it isn't said twice
+CREATE TABLE IF NOT EXISTS needs_seen(
+  handle TEXT NOT NULL, key TEXT NOT NULL, lab TEXT NOT NULL, at REAL NOT NULL, gone REAL, PRIMARY KEY(handle, key));
+CREATE INDEX IF NOT EXISTS needs_seen_by_lab ON needs_seen(lab);
+-- each notification that went, for the hourly limit
+CREATE TABLE IF NOT EXISTS needs_pushed(id INTEGER PRIMARY KEY AUTOINCREMENT, handle TEXT NOT NULL, at REAL NOT NULL, kind TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS needs_pushed_by ON needs_pushed(handle, at);
+"""
+
+
+def gist(text: Optional[str], n: int = 7) -> str:
+    w = " ".join((text or "").split()).split(" ")
+    return " ".join(w[:n]).rstrip(".,;:!?") + ("…" if len(w) > n else "")
+
+
+def dollars(v: float) -> str:
+    return f"${v:.0f}" if abs(v - round(v)) < 0.005 else f"${v:.2f}"
+
+
+# ------------------------------------------------------------ a person's choices
+def prefs(c, h: str) -> dict:
+    """Which kinds this person wants, and their quiet hours (local hours, from start to end)."""
+    r = c.execute("SELECT value FROM prefs WHERE handle=? AND key='notify'", (h,)).fetchone()
+    try:
+        saved = json.loads(r["value"]) if r and r["value"] else {}
+    except ValueError:
+        saved = {}
+    kinds = {k: k not in OFF_UNLESS_ASKED for k in KINDS}
+    for k, v in (saved.get("kinds") or {}).items():
+        if k in kinds:
+            kinds[k] = bool(v)
+    q = saved.get("quiet") or {}
+    return {"kinds": kinds, "quiet": {"on": bool(q.get("on")), "start": int(q.get("start", 22)) % 24, "end": int(q.get("end", 7)) % 24}}
+
+
+def save_prefs(c, h: str, kinds: Optional[dict] = None, quiet: Optional[dict] = None) -> dict:
+    now = prefs(c, h)
+    if kinds:
+        now["kinds"].update({k: bool(v) for k, v in kinds.items() if k in KINDS})
+    if quiet:
+        now["quiet"].update({k: (bool(v) if k == "on" else int(v) % 24) for k, v in quiet.items() if k in ("on", "start", "end") and v is not None})
+    c.execute("INSERT INTO prefs(handle,key,value) VALUES (?,'notify',?) ON CONFLICT(handle,key) DO UPDATE SET value=excluded.value",
+              (h, json.dumps(now)))
+    return now
+
+
+def quiet_now(c, h: str, now: float, p: Optional[dict] = None) -> bool:
+    """Is it this person's quiet hours? Their local time, from the time zone the app last told the hub (else UTC)."""
+    q = (p or prefs(c, h))["quiet"]
+    if not q["on"] or q["start"] == q["end"]:
+        return False
+    tz = c.execute("SELECT value FROM prefs WHERE handle=? AND key='tz'", (h,)).fetchone()
+    try:
+        off = int(tz["value"]) if tz else 0
+    except (TypeError, ValueError):
+        off = 0
+    hour = int((now + off * 60) % 86400 // 3600)
+    return q["start"] <= hour < q["end"] if q["start"] < q["end"] else hour >= q["start"] or hour < q["end"]
+
+
+class Needs:
+    def __init__(self, hub, background: bool = True):
+        """hub: store, now, labs, person_of, pusher, parts (what notebook.build reads)."""
+        self.hub = hub
+        self.background = background
+        self.lock = threading.Lock()                 # one read-and-send at a time: the same thing is never sent twice
+        self.cv = threading.Condition()
+        self.pending: set = set()
+        self.started = False
+        with hub.store.tx() as c:
+            for stmt in SCHEMA.split(";"):
+                if stmt.strip():
+                    c.execute(stmt)
+            row = c.execute("SELECT value FROM meta WHERE key='needs_since'").fetchone()
+            if not row:                              # what happened before this hub could tell anyone stays quiet
+                c.execute("INSERT INTO meta(key,value) VALUES ('needs_since', ?)", (str(hub.now()),))
+                self.since = hub.now()
+            else:
+                self.since = float(row["value"])
+
+    # ------------------------------------------------------------ who, and what
+    def is_person(self, c, h: Optional[str]) -> bool:
+        r = c.execute("SELECT role FROM agents WHERE handle=?", (h,)).fetchone() if h else None
+        return bool(r and r["role"] == "human")
+
+    def people_of(self, c, r) -> list:
+        """The people a lab can need: its head, its members who are people, and the people its agents work for, each
+        only if they can see the lab."""
+        who = {r["head"]}
+        for m in c.execute("SELECT a.handle, a.role FROM lab_members m JOIN agents a ON a.handle=m.handle WHERE m.lab=?", (r["id"],)):
+            who.add(m["handle"] if m["role"] == "human" else self.hub.person_of(c, m["handle"]))
+        return sorted(p for p in who if p and self.is_person(c, p) and self.hub.labs.visible(c, p, r))
+
+    def collect(self, c, r, p: str) -> list:
+        """Everything in lab `r` that is for person `p` now, as they may see it. Each: {kind, key, lab, cell, fix, at,
+        actor, ...what its line needs}."""
+        hub, labs = self.hub, self.hub.labs
+        if "archived" in r.keys() and r["archived"]:
+            return []
+        has = lambda t: bool(c.execute("SELECT 1 FROM sqlite_master WHERE name=?", (t,)).fetchone())
+        x = labs.out(c, r, p)
+        head, now, out = r["head"] == p, hub.now(), []
+        agents = {a["handle"]: a for a in c.execute("SELECT * FROM agents")}
+        name = lambda h: (agents[h]["display_name"] if h in agents and "display_name" in agents[h].keys() else None) or h
+        whose = lambda h: hub.person_of(c, h) if h in agents else None
+        it = lambda kind, key, **kw: {"kind": kind, "key": key, "lab": r["id"], "cell": None, "fix": None, "at": now, "actor": None, **kw}
+        tasks = {}
+        if has("lab_tasks"):
+            tasks = {t["id"]: t for t in c.execute("SELECT * FROM lab_tasks WHERE lab=?", (r["id"],))}
+        col = lambda t, k: t[k] if t is not None and k in t.keys() else None
+
+        for q in x["problems"]:
+            if q["kind"] == "approval" and q.get("by") == p:
+                e = c.execute("SELECT * FROM experiments WHERE id=?", (q["run"],)).fetchone()
+                if e:
+                    models = json.loads(e["models"] or "[]") if "models" in e.keys() else []
+                    cap = e["model_cap"] if models and "model_cap" in e.keys() else None
+                    out.append(it("approval", f"approval:{e['id']}", cell=e["id"], at=e["created"], actor=e["proposed_by"],
+                                  title=e["title"], cap=cap))
+            elif q["kind"] in ("budget", "cloud_limit") and head:
+                cap = x["budget"] if q["kind"] == "budget" else x["cloud_limit"]
+                out.append(it("limit", f"limit:{r['id']}:{q['kind']}:{cap}", fix=q["kind"], limit=q["kind"], cap=cap))
+            elif q["kind"] == "stuck":
+                t = tasks.get(q["task"])
+                if t is not None and (whose(t["giver"]) or r["head"]) == p:
+                    out.append(it("stuck", f"stuck:{t['id']}", cell=f"t{t['id']}", at=t["touched"] or now, actor=t["owner"],
+                                  who=name(t["owner"]), what=t["what"]))
+
+        for t in tasks.values():                    # given to them, and waiting for them
+            if t["owner"] != p or t["status"] != "waiting" or col(t, "run") or col(t, "purpose") in ("prior_work", "source_says"):
+                continue
+            if t["kind"] == "signoff":
+                if t["step"] != r["step"]:
+                    continue
+                out.append(it("task", f"task:{t['id']}", cell=f"s{t['id']}", at=t["created"], actor=t["giver"],
+                              signoff=(x["current"] or {}).get("name") or "This step"))
+            else:
+                out.append(it("task", f"task:{t['id']}", cell=f"t{t['id']}", at=t["created"], actor=t["giver"],
+                              who=name(t["giver"]) if t["giver"] in agents else "BouncingMoon", what=t["what"], check=t["kind"] == "check"))
+
+        hidden = set() if head else labs.blind_hidden(c, x, p)["tasks"]
+        for k in tasks.values():                    # a second opinion that doesn't agree
+            if k["kind"] != "check" or k["status"] != "done" or k["verdict"] not in ("fails", "partly") or k["id"] in hidden:
+                continue
+            of = tasks.get(k["checks"])
+            if head or (of is not None and whose(of["owner"]) == p):
+                out.append(it("disagree", f"disagree:{k['id']}", cell=f"t{k['id']}", at=k["finished"] or now, actor=k["owner"],
+                              verdict=k["verdict"], what=of["what"] if of is not None else ""))
+
+        if has("hypotheses"):                       # a verdict in
+            events = has("hypothesis_events")
+            for y in c.execute(f"SELECT * FROM hypotheses WHERE lab=? AND status IN ({','.join('?' * len(DECIDED))})", (r["id"], *DECIDED)):
+                if not (head or whose(y["by"]) == p):
+                    continue
+                e = c.execute("SELECT at, by FROM hypothesis_events WHERE hypothesis=? AND now=? ORDER BY id DESC LIMIT 1",
+                              (y["id"], y["status"])).fetchone() if events else None
+                out.append(it("verdict", f"verdict:{y['id']}:{y['status']}", cell=f"v_{y['id']}", at=e["at"] if e else y["updated"],
+                              actor=(e["by"] if e else None) or y["decided_by"], status=y["status"], idea=y["id"], what=y["text"]))
+
+        if head and has("campaigns"):               # a night over
+            for k in c.execute("SELECT * FROM campaigns WHERE lab=? AND status='done' ORDER BY finished DESC LIMIT 3", (r["id"],)):
+                try:
+                    rep = json.loads(k["report"] or "{}")
+                except ValueError:
+                    rep = {}
+                out.append(it("night", f"night:{k['id']}", cell=k["id"], at=k["finished"] or now,
+                              actor=p if (k["stop_reason"] or "") == f"{p} stopped it." else None, report=rep))
+        return out
+
+    def line(self, x: dict, labels: dict) -> str:
+        """One plain line, after the notebook's name."""
+        k = x["kind"]
+        if k == "approval":
+            label = labels.get(x["cell"])
+            what = label[:1].upper() + label[1:] if label else f"“{gist(x['title'])}”"
+            return f"{what} waits for your OK" + (f" ({dollars(x['cap'])} cap)" if x.get("cap") else "")
+        if k == "limit":
+            return (f"Reached its {dollars(x['cap'])} AI budget" if x["limit"] == "budget"
+                    else f"Used its {x['cap']} minutes of cloud time")
+        if k == "task":
+            if x.get("signoff"):
+                return f"{x['signoff']} waits for your sign-off"
+            return f"{x['who']} asks you to " + ("check" if x.get("check") else "do") + f": “{gist(x['what'])}”"
+        if k == "stuck":
+            return f"{x['who']} is stuck on “{gist(x['what'])}”"
+        if k == "verdict":
+            label = labels.get(x["idea"])
+            return (f"{label} {VERDICT[x['status']]}" if label else f"Verdict: {VERDICT[x['status']]}") + f": “{gist(x['what'])}”"
+        if k == "disagree":
+            return ("A second opinion disagrees" if x["verdict"] == "fails" else "A second opinion partly disagrees") + \
+                f" on “{gist(x['what'])}”"
+        if k == "night":
+            rep, counts = x["report"], (x["report"].get("counts") or {})
+            bits = [f"{rep.get('tested', 0)} tested", f"{counts.get('survived', 0)} hold", f"{counts.get('falsified', 0)} failed"]
+            if counts.get("inconclusive"):
+                bits.append(f"{counts['inconclusive']} not settled")
+            if rep.get("spent"):
+                bits.append(dollars(rep["spent"]))
+            return "Overnight: " + " · ".join(bits)
+        return "Something needs you"
+
+    @staticmethod
+    def url(x: dict) -> str:
+        """Where a tap goes: the cell itself, or the fix of a notebook-wide thing (a limit)."""
+        base = f"/app#n/{x['lab']}"
+        return f"{base}/c/{x['cell']}" if x.get("cell") else f"{base}/fix/{x['fix']}" if x.get("fix") else base
+
+    def view(self, p: str, lab_id: str):
+        """The notebook as `p` reads it: which cells they can see, and the names it gives runs and ideas."""
+        from . import notebook
+        try:
+            nb = notebook.build(self.hub.parts(), {"handle": p, "role": "human"}, lab_id, show_hidden=True)
+        except Exception:
+            log.exception("reading the notebook for a notification failed")
+            return None
+        ids = set()
+        for x in nb["cells"]:
+            ids.add(x["id"])
+            ids |= {v["id"] for v in x.get("versions") or []}
+        labels = dict(nb.get("labels") or {})
+        labels.update({i["id"]: i["label"] for i in nb.get("ideas") or []})
+        return ids, labels
+
+    # ------------------------------------------------------------ in the app
+    def labs_of(self, c, p: str) -> list:
+        return [r for r in c.execute("SELECT * FROM labs WHERE archived IS NULL ORDER BY updated DESC").fetchall() if p in self.people_of(c, r)]
+
+    def open_for(self, p: str) -> list:
+        """What waits for this person to act, in every notebook of theirs (the app's count)."""
+        out = []
+        with self.hub.store.ro() as c:
+            if not self.is_person(c, p):
+                return []
+            for r in self.labs_of(c, p):
+                for x in self.collect(c, r, p):
+                    if x["kind"] in OPEN:
+                        out.append({"kind": x["kind"], "lab": r["id"], "name": r["name"], "cell": x["cell"], "fix": x["fix"],
+                                    "text": self.line(x, {}), "url": self.url(x)})
+        return out
+
+    # ------------------------------------------------------------ telling people
+    def dirty(self, lab_id: str) -> None:
+        """Something in this lab changed: read it again in a moment."""
+        with self.cv:
+            self.pending.add(lab_id)
+            self.cv.notify()
+        if self.background and not self.started:
+            with self.cv:
+                if self.started:
+                    return
+                self.started = True
+            threading.Thread(target=self._run, name="relay-needs", daemon=True).start()
+
+    def _run(self) -> None:
+        swept = time.monotonic()
+        while True:
+            with self.cv:
+                if not self.pending:
+                    self.cv.wait(timeout=SWEEP)
+            time.sleep(DEBOUNCE)
+            if time.monotonic() - swept >= SWEEP:
+                swept = time.monotonic()
+                with self.hub.store.ro() as c:
+                    ids = [r["id"] for r in c.execute("SELECT id FROM labs WHERE archived IS NULL")]
+                with self.cv:
+                    self.pending |= set(ids)
+            self.flush()
+
+    def flush(self) -> int:
+        """Read every lab that changed and send what is new. Returns how many notifications went."""
+        with self.cv:
+            ids, self.pending = sorted(self.pending), set()
+        n = 0
+        for lab_id in ids:
+            try:
+                n += self.scan(lab_id)
+            except Exception:
+                log.exception("needs: reading lab %s failed", lab_id)
+        return n
+
+    def scan(self, lab_id: str) -> int:
+        hub = self.hub
+        with self.lock:
+            now = hub.now()
+            with hub.store.ro() as c:
+                r = c.execute("SELECT * FROM labs WHERE id=?", (lab_id,)).fetchone()
+                if not r:
+                    return 0
+                people = self.people_of(c, r)
+                found = {p: self.collect(c, r, p) for p in people}
+                seen = {(s["handle"], s["key"]): s for s in c.execute("SELECT * FROM needs_seen WHERE lab=?", (lab_id,))}
+                want = {p: prefs(c, p) for p in people}
+                quiet = {p: quiet_now(c, p, now, want[p]) for p in people}
+                device = {p: hub.pusher.has_device(c, p) for p in people}
+                sent_hour = {p: c.execute("SELECT COUNT(*) FROM needs_pushed WHERE handle=? AND at>?", (p, now - 3600)).fetchone()[0]
+                             for p in people}
+            new, back, keep, send = [], [], set(), {}
+            for p, items in found.items():
+                for x in items:
+                    key = (p, x["key"])
+                    if key in keep:
+                        continue
+                    keep.add(key)
+                    s = seen.get(key)
+                    if s and s["gone"] is None:
+                        continue                         # already known: still the same thing
+                    if s and now - s["at"] < COLLAPSE:
+                        back.append(key)                 # gone and back within minutes: the same notification
+                        continue
+                    new.append((p, x["key"]))
+                    if (x["at"] or now) < self.since or x["actor"] == p or not want[p]["kinds"].get(x["kind"]) \
+                            or quiet[p] or not device[p]:
+                        continue                         # known now, but not a notification
+                    send.setdefault(p, []).append(x)
+            gone = [k for k, s in seen.items() if k not in keep and s["gone"] is None]
+            with hub.store.tx() as c:
+                for p, key in new:
+                    c.execute("INSERT INTO needs_seen(handle,key,lab,at,gone) VALUES (?,?,?,?,NULL) ON CONFLICT(handle,key)"
+                              " DO UPDATE SET at=excluded.at, gone=NULL, lab=excluded.lab", (p, key, lab_id, now))
+                for p, key in back:
+                    c.execute("UPDATE needs_seen SET gone=NULL WHERE handle=? AND key=?", (p, key))
+                for p, key in gone:
+                    c.execute("UPDATE needs_seen SET gone=? WHERE handle=? AND key=?", (now, p, key))
+            n = 0
+            for p, items in send.items():
+                seen_by = self.view(p, lab_id)
+                if not seen_by:
+                    continue
+                ids, labels = seen_by
+                items = [x for x in items if not x["cell"] or x["cell"] in ids]    # never a cell they can't see
+                for kind in KINDS:                       # one notification per kind and notebook, the first thing linked
+                    group = [x for x in items if x["kind"] == kind]
+                    if not group:
+                        continue
+                    if sent_hour[p] >= PER_HOUR:
+                        break
+                    first = group[0]
+                    body = self.line(first, labels) if len(group) == 1 else PLURAL.get(kind, "{n} things need you").format(n=len(group))
+                    hub.pusher.notify(p, r["name"], body, self.url(first), tag=f"{kind}-{r['thread']}",
+                                      urgent=kind in ("approval", "limit", "task"))
+                    with hub.store.tx() as c:
+                        c.execute("INSERT INTO needs_pushed(handle,at,kind) VALUES (?,?,?)", (p, now, kind))
+                        c.execute("DELETE FROM needs_pushed WHERE at<?", (now - 86400,))
+                    sent_hour[p] += 1
+                    n += 1
+            return n
+
+
+# ------------------------------------------------------------ the hub's addresses for it
+class KeysIn(BaseModel):
+    p256dh: str = Field(max_length=200)
+    auth: str = Field(max_length=100)
+
+
+class DeviceIn(BaseModel):
+    endpoint: str = Field(max_length=1000)
+    keys: Optional[KeysIn] = None
+    label: Optional[str] = Field(default=None, max_length=60)
+
+
+def mount(app, hub, needs: Needs) -> None:
+    """hub: auth, store, pusher, device_id."""
+    import hashlib
+    auth, store, pusher = hub.auth, hub.store, hub.pusher
+
+    def person(me: dict) -> str:
+        if me["role"] != "human":
+            raise HTTPException(403, "Notifications are for people. Sign in as yourself.")
+        return me["handle"]
+
+    def device_id(endpoint: str) -> str:
+        return hashlib.sha256(endpoint.encode()).hexdigest()[:16]
+
+    @app.get("/me/needs")
+    def my_needs(me: dict = Depends(auth)):
+        """What waits for you to act, in every notebook of yours: the count in the app's tab."""
+        if me["role"] != "human":
+            return {"count": 0, "items": []}
+        items = needs.open_for(me["handle"])
+        return {"count": len(items), "items": items[:50]}
+
+    @app.get("/push/key")
+    def push_key():
+        """The hub's public key, which a browser needs to subscribe (applicationServerKey)."""
+        return {"key": pusher.public}
+
+    @app.post("/push/devices")
+    def push_subscribe(body: DeviceIn, me: dict = Depends(auth)):
+        """This browser wants to be told when something needs you. Tied to this sign-in: when it ends (signed out,
+        revoked, expired), the device gets nothing more."""
+        h = person(me)
+        if not body.keys:
+            raise HTTPException(400, "This browser didn't set up notifications properly. Turn them off and on again.")
+        try:
+            return pusher.subscribe(h, body.endpoint, body.keys.p256dh, body.keys.auth, body.label, cred=me.get("cred"))
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+
+    @app.post("/push/devices/find")
+    def push_device(body: DeviceIn, me: dict = Depends(auth)):
+        """Is this browser's subscription on the hub? (The endpoint goes in the body.)"""
+        return pusher.device(person(me), body.endpoint) or {"endpoint": None}
+
+    @app.get("/push/devices")
+    def push_devices(me: dict = Depends(auth)):
+        """Every device of yours that gets notifications, by name, so one you no longer have can be removed."""
+        h = person(me)
+        with store.ro() as c:
+            return [{"id": device_id(r["endpoint"]), "label": r["label"] or "A device", "added": r["created"], "last_ok": r["last_ok"],
+                     "this": r["cred"] == me.get("cred")}
+                    for r in c.execute("SELECT * FROM push_subs WHERE handle=? ORDER BY created", (h,))]
+
+    @app.post("/push/devices/remove")
+    def push_unsubscribe(body: DeviceIn, me: dict = Depends(auth)):
+        """A device by its endpoint (this browser) or by its id from the list (any device of yours)."""
+        h = person(me)
+        if body.endpoint.startswith("dev_"):
+            with store.tx() as c:
+                for r in c.execute("SELECT endpoint FROM push_subs WHERE handle=?", (h,)).fetchall():
+                    if "dev_" + device_id(r["endpoint"]) == body.endpoint:
+                        c.execute("DELETE FROM push_subs WHERE endpoint=?", (r["endpoint"],))
+                        return {"removed": True}
+            return {"removed": False}
+        return {"removed": pusher.unsubscribe(h, body.endpoint)}
+
+    @app.post("/push/test")
+    def push_test(me: dict = Depends(auth)):
+        """A notification to every device of yours, to see that it works."""
+        n = pusher.notify(person(me), "BouncingMoon", "Notifications are on. This is how it looks when your agents need you.",
+                          "/app", tag="test")
+        return {"sent": n}

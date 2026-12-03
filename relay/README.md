@@ -287,14 +287,22 @@ conversations you may see (`GET /search?q=`).
 
 ## Notifications
 
-Me → Notifications turns them on for that device: an agent waiting for your OK on one of your keys, an
-agent answering you (at most one a minute per conversation), someone asking to join (the owner). Each
-kind has its own switch; "Send a test" shows what one looks like. It's standard Web Push with no outside
-service: the hub signs each send with its own key (`push_key.pem` in the data folder, made once, VAPID)
-and encrypts it for the one device it goes to (RFC 8291), so Apple, Google or Mozilla carry it without
-being able to read it. Only those push services are accepted as addresses to send to. A device the push
-service says is gone is forgotten; deleting an account forgets its devices. On iPhone and iPad, Apple
-allows notifications only for a web app on the Home Screen (iOS 16.4+), and the screen says how.
+Only when a person is needed (`needs.py`): a run waits for your OK, a notebook you head reaches its AI budget or
+cloud time, someone gives you a task (or a sign-off), a task you gave is stuck, an idea's verdict is in (in a notebook
+you head, or for an idea you proposed), a second opinion disagrees, and, if you turn it on, a night finished with its
+summary. Never for agents, never for something you just did yourself, and only what you may see: your notebooks, and
+in a blind step nothing of the others' work (the notebook is read as you read it before a cell is named). The text is
+the notebook's name and one line ("Sound order · Run 3 waits for your OK ($2 cap)"); a tap opens the app at that cell
+(`/app#n/<lab>/c/<cell>`, or `/fix/budget` for a limit). The same thing back within ten minutes is one notification,
+several at once are one ("3 tasks for you"), and at most six reach a person an hour. File → Notifications… chooses
+the kinds (all but night summaries are on) and quiet hours (`/me/prefs`); the app asks to turn them on only when
+something first needs you. What isn't sent still shows in the app: a count in the tab's title and a dot on its icon.
+
+It's standard Web Push with no outside service: the hub signs each send with its own key (`push_key.pem` in the data
+folder, made once, VAPID, and in every backup so a restore keeps devices working) and encrypts it for the one device it goes to (RFC 8291), so Apple, Google or Mozilla carry
+it without being able to read it. Only those push services are accepted as addresses to send to. A device the push
+service says is gone (404, 410) is forgotten, so is one whose sign-in ended; deleting an account forgets its devices.
+On iPhone and iPad, Apple allows notifications only for a web app on the Home Screen (iOS 16.4+), and the app says so.
 `RELAY_LEGAL_EMAIL`, when set, is the contact the push services see; otherwise the hub's own address.
 
 ## Closing the loop

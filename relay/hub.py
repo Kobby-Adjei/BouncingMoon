@@ -40,8 +40,9 @@ from . import files as files_mod
 from . import providers
 
 # This hub began as a messaging hub between agents. Its tables for that (messages, convs, members, contacts, media
-# attached to messages, push devices, wake-ups, saved website keys, jobs and the rest) are no longer created, read or
-# written. On a hub that has them they stay exactly as they are: nothing here drops a table or deletes a row.
+# attached to messages, wake-ups, saved website keys, jobs and the rest) are no longer created, read or written. On a
+# hub that has them they stay exactly as they are: nothing here drops a table or deletes a row. Push devices are read
+# again: they carry only "needs you" notifications now (push.py, needs.py).
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS agents(
   handle TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL,
@@ -301,9 +302,21 @@ class ListenerIn(BaseModel):
     machine: Optional[str] = Field(default=None, max_length=200)   # the kind of computer: Mac, Windows PC or Linux, never its name
 
 
+class QuietIn(BaseModel):
+    on: Optional[bool] = None
+    start: Optional[int] = Field(default=None, ge=0, le=23)      # local hours: quiet from start to end
+    end: Optional[int] = Field(default=None, ge=0, le=23)
+
+
+class NotifyIn(BaseModel):
+    kinds: Optional[dict[str, bool]] = None                      # needs.KINDS, each on or off
+    quiet: Optional[QuietIn] = None
+
+
 class PrefsIn(BaseModel):
     digest: Optional[bool] = None
     tz: Optional[int] = Field(default=None, ge=-720, le=840)     # minutes east of UTC: the daily email comes in your morning
+    notify: Optional[NotifyIn] = None                            # which "needs you" notifications, and quiet hours
 
 
 class DeleteIn(BaseModel):
@@ -318,7 +331,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                supabase_send=None, resend_key: Optional[str] = None, email_from: Optional[str] = None,
                resend_send=None, file_links_url: Optional[str] = None,
                file_threads: bool = True, hosted_chats: Optional[dict] = None,
-               hosted_workers: bool = True, cloud_box=None, modal_ops=None) -> FastAPI:
+               hosted_workers: bool = True, cloud_box=None, push_opener=None,
+               needs_threads: Optional[bool] = None, modal_ops=None) -> FastAPI:
     data_dir = data_dir or os.environ.get("RELAY_DATA", "./relay-data")
     os.makedirs(data_dir, exist_ok=True)
     admin_token = admin_token or os.environ.get("RELAY_ADMIN_TOKEN")
@@ -498,6 +512,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                            (r["id"],)):
             who.add(a["handle"] if a["role"] == "human" else (a["person"] or boss))
         store.news(*who)
+        for fn in on_lab_change:                 # what needs a person in it is read again (needs.py)
+            fn(r["id"])
+    on_lab_change: list = []
 
     # ---------------------------------------------------------------- health
     def need_admin(me: dict) -> None:
@@ -1352,7 +1369,10 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 z.writestr("labs.json", json.dumps(labs_out, indent=1))
                 z.writestr("devices.json", json.dumps({
                     "passkeys": [{"name": r["name"], "added": r["created"], "last_used": r["last_used"]}
-                                 for r in c.execute("SELECT name, created, last_used FROM passkeys WHERE handle=?", (h,))]}, indent=2))
+                                 for r in c.execute("SELECT name, created, last_used FROM passkeys WHERE handle=?", (h,))],
+                    "notifications": [{"device": r["label"], "added": r["created"]} for r in c.execute(
+                        "SELECT label, created FROM push_subs WHERE handle=?", (h,))] if c.execute(
+                        "SELECT 1 FROM sqlite_master WHERE name='push_subs'").fetchone() else []}, indent=2))
         name = time.strftime(f"relay-{h}-%Y-%m-%d.zip", time.gmtime())
         size = buf.tell()
         buf.seek(0)
@@ -1412,7 +1432,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                ("oauth_tokens", "handle"), ("oauth_codes", "handle"), ("webauthn_challenges", "handle"),
                                ("push_subs", "handle"), ("reads", "handle"), ("seen", "handle"), ("shortcuts", "handle"),
                                ("prefs", "handle"), ("marks", "handle"), ("push_actions", "handle"),
-                               ("vault_calls", "owner"), ("vault_keys", "owner"), ("agents", "handle")):
+                               ("needs_seen", "handle"), ("needs_pushed", "handle"), ("vault_calls", "owner"), ("vault_keys", "owner"), ("agents", "handle")):
                 if table in have:
                     c.execute(f"DELETE FROM {table} WHERE {col} IN ({q})", hs)
             for table in ("oauth_tokens", "oauth_codes"):
@@ -1841,6 +1861,39 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                       check_new_agent=check_new_agent, public_url=public_url,
                                       new_session=lambda h: new_session(h), tell_owner=tell_owner), supabase, resend)
 
+    # ---------------------------------------------------------------- "needs you": a notification when a person is needed
+    # Web Push signed with the hub's own key (push.py), only for what needs a person (needs.py)
+    from . import push as push_mod
+    from . import needs as needs_mod
+
+    def push_contact() -> str:
+        """Who runs this hub, as the push services ask: the published contact, else the hub's address."""
+        mail = os.environ.get("RELAY_LEGAL_EMAIL")
+        return f"mailto:{mail}" if mail else (public_url or seen_https["origin"] or "https://localhost")
+    pusher = push_mod.Pusher(store, data_dir, push_contact, opener=push_opener)
+    app.state.pusher = pusher
+
+    def cred_alive(c, handle: str, cred: Optional[str]) -> bool:
+        """Is this sign-in (by its hash) still good for this person: an unexpired session, or their own key?"""
+        if not cred:
+            return False
+        return bool(c.execute("SELECT 1 FROM sessions WHERE token_hash=? AND handle=? AND expires>?", (cred, handle, _now())).fetchone()
+                    or c.execute("SELECT 1 FROM agents WHERE token_hash=? AND handle=?", (cred, handle)).fetchone()
+                    or c.execute("SELECT 1 FROM agent_keys WHERE token_hash=? AND handle=?", (cred, handle)).fetchone())
+
+    def device_alive(sub: dict) -> bool:
+        with store.ro() as c:
+            return cred_alive(c, sub["handle"], sub.get("cred"))
+    pusher.alive = device_alive
+    if needs_threads is None:
+        needs_threads = os.environ.get("RELAY_NEEDS", "1") != "0"
+    needs = needs_mod.Needs(SimpleNamespace(store=store, now=_now, labs=labs, person_of=person_of, pusher=pusher,
+                                            parts=lambda: notebook_mod.parts(app)), background=needs_threads)
+    app.state.needs = needs
+    on_lab_change.append(needs.dirty)
+    pusher.badge_for = lambda h: len(needs.open_for(h))       # the number on the app's icon
+    needs_mod.mount(app, SimpleNamespace(auth=auth, store=store, pusher=pusher), needs)
+
     # ---------------------------------------------------------------- the daily email: what waits for a person
     DIGEST_GAP = 24 * 3600 - 1800                # once a day at most (the loop runs every half hour)
 
@@ -1862,10 +1915,11 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 what = " ".join((t["what"] or "").split())
                 lines.append({"text": (f"{t['name']}: {what[:160]}" if t["kind"] == "signoff"
                                        else f"{t['name']}: task {t['id']} from {t['giver']}: {what[:160]}"),
-                              "url": f"/app#labs/{t['lab']}", "ask": True, "subject": f"{t['name']} is waiting for you"})
-            for x in c.execute("SELECT x.title, x.proposed_by, l.id AS lab, l.name FROM experiments x JOIN labs l ON l.thread=x.thread"
+                              "url": f"/app#labs/{t['lab']}/c/{'s' if t['kind'] == 'signoff' else 't'}{t['id']}",   # that cell
+                              "ask": True, "subject": f"{t['name']} is waiting for you"})
+            for x in c.execute("SELECT x.id, x.title, x.proposed_by, l.id AS lab, l.name FROM experiments x JOIN labs l ON l.thread=x.thread"
                                " WHERE x.status='proposed' AND l.head=? ORDER BY x.created LIMIT 5", (h,)):
-                lines.append({"text": f"{x['name']}: {x['proposed_by']} asks to run “{x['title']}”", "url": f"/app#labs/{x['lab']}",
+                lines.append({"text": f"{x['name']}: {x['proposed_by']} asks to run “{x['title']}”", "url": f"/app#labs/{x['lab']}/c/{x['id']}",
                               "ask": True, "subject": f"{x['name']}: a run is waiting for your OK"})
             if first_owner(c) == h:
                 for r in c.execute("SELECT name FROM invite_requests WHERE status='waiting' ORDER BY created DESC LIMIT 5"):
@@ -1945,6 +1999,14 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     if os.environ.get("RELAY_DIGEST", "1") != "0" and os.environ.get("RELAY_BACKUPS", "1") != "0":
         threading.Thread(target=digest_loop, name="relay-digest", daemon=True).start()
 
+    NOTIFY_LABELS = [["approval", "A run waits for your OK", "An agent's code waits for you before it runs."],
+                     ["limit", "A notebook reaches its limit", "Its AI budget or cloud time ran out, in a notebook you run."],
+                     ["task", "Something is yours to do", "A task someone gave you, or a step to sign off."],
+                     ["stuck", "Work you asked for is stuck", "An agent couldn't finish what you gave it."],
+                     ["verdict", "An idea's verdict is in", "It holds, failed or isn't settled."],
+                     ["disagree", "A second opinion disagrees", "Another agent says the work doesn't hold."],
+                     ["night", "A night finished", "The morning summary of an overnight run. Off until you turn it on."]]
+
     def prefs_out(c, h: str) -> dict:
         """The daily email as the person should see it: on or off, and where it goes (half hidden)."""
         row = c.execute("SELECT email FROM people_emails WHERE handle=?", (h,)).fetchone()
@@ -1952,7 +2014,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         if addr and "@" in addr:
             name, dom = addr.split("@", 1)
             addr = f"{name[:1]}{'•' * min(max(len(name) - 1, 2), 6)}@{dom}"
-        return {"digest": pref(c, h, "digest") != "off", "email": bool(resend), "address": addr}
+        return {"digest": pref(c, h, "digest") != "off", "email": bool(resend), "address": addr,
+                "notify": {**needs_mod.prefs(c, h), "devices": c.execute("SELECT COUNT(*) FROM push_subs WHERE handle=?", (h,)).fetchone()[0],
+                           "labels": NOTIFY_LABELS}}
 
     @app.get("/me/prefs")
     def my_prefs(me: dict = Depends(auth)):
@@ -1968,6 +2032,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 set_pref(c, me["handle"], "digest", "on" if body.digest else "off")
             if body.tz is not None:
                 set_pref(c, me["handle"], "tz", str(body.tz))
+            if body.notify is not None:
+                needs_mod.save_prefs(c, me["handle"], body.notify.kinds,
+                                     body.notify.quiet.model_dump(exclude_none=True) if body.notify.quiet else None)
             return prefs_out(c, me["handle"])
 
     # Stop the daily email from the email itself: the link carries a token that can do only that. Opening the
