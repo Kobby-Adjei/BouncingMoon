@@ -592,7 +592,7 @@ class Cloud:
             reach = (", with internet" if network else f", reaching only the hub ({calls['hosts'][0]})" if models else ", no internet")
             ex.cloud_log(eid, f"Cloud machine: {SPEC['cpus']} CPUs, {SPEC['memory_gb']} GB" + (f", a {gpu} GPU" if gpu else "")
                          + reach + (f". Installed: {', '.join(extra)}" if extra else "") + ".\n"
-                         + (f"Model calls: {', '.join(label(p) for p in models)} through the hub with {x['approved_by']}'s keys, "
+                         + (f"Model calls: {', '.join(label(p) for p in models)} through the hub with {x['approved_by'] or lab['head']}'s keys, "
                             f"up to ${cap_of(x['model_cap']):.2f} (import bm).\n" if models else ""))
             staged = self.stage(box, lab, tuple(json.loads(x["inputs"] or "[]")))
             ex.set_staged(eid, [f"{f['name']}:{f['sha256']}" for f in staged])     # what a run again has to match

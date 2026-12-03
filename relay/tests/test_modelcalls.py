@@ -856,3 +856,13 @@ def test_fix8_a_cap_is_at_least_a_cent_absent_means_the_default_and_a_rerun_keep
         box2 = until(lambda: BOXES[-1] if os.path.exists(os.path.join(BOXES[-1].dir, "seen.json")) else None)
         end(t, y["id"], box2)
     assert MC.cap_cents(None) is None and MC.cap_of(None) == 2.0 and MC.cap_of(0.01) == 0.01
+
+
+def test_the_run_log_names_its_approver_never_none(hub):
+    """The run started before its approval was committed, so it read no approver: "with None's keys"."""
+    t = hub
+    for _ in range(3):                                   # it raced: try more than once
+        eid, env, box = start(t)
+        x = end(t, eid, box)
+        assert "through the hub with kobby's keys" in x["log"] and "None's" not in x["log"]
+        assert x["approved_by"] == "kobby"

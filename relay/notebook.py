@@ -140,6 +140,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         by_id = {t["id"]: t for t in rows}
         talk = getattr(hub, "talk", None)
         said_on = talk.threads(c, r["id"]) if talk and not public and has("task_notes") else {}   # replies, questions, answers
+        sh = getattr(hub, "show", None)                  # what agents showed on their tasks: only on the tasks shown here
+        shows = sh.for_tasks(c, list(by_id), public_only=public) if sh else {}
         col = lambda t, k: t[k] if k in t.keys() else None
         idea_of = lambda t: col(t, "hypothesis") or (col(by_id[t["checks"]], "hypothesis") if t["checks"] in by_id else None)
         asks = {}                                        # idea -> open prior-work searches; paper -> open source questions
@@ -175,7 +177,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                     "quiet": o["quiet"], "reach": o["reach"], "cost": o.get("cost") or 0, "idea": idea_of(t), "purpose": purpose,
                     "step": t["step"], "thread": said_on.get(t["id"], []), "asking": None if public else o.get("asking"),
                     "model": o.get("model"), "model_label": o.get("model_label"), "model_mode": o.get("model_mode"),
-                    "model_pick": None if public else o.get("model_pick")}
+                    "model_pick": None if public else o.get("model_pick"), "model_usual": o.get("model_usual"),
+                    "shows": shows.get(t["id"], [])}
             if t["kind"] == "check":
                 cells.append({**base, "kind": "check", "of": t["checks"], "verdict": t["verdict"],
                               "of_by": by_id[t["checks"]]["owner"] if t["checks"] in by_id else None})
@@ -542,7 +545,7 @@ def parts(app):
     from types import SimpleNamespace
     s = app.state
     return SimpleNamespace(store=s.store, labs=s.labs, tasks=s.tasks, drafts=getattr(s, "ideas", None), **{k: getattr(s, k, None) for k in (
-        "hypotheses", "provenance", "experiments", "nights", "papers", "cells", "talk")})
+        "hypotheses", "provenance", "experiments", "nights", "papers", "cells", "talk", "show")})
 
 
 def mount(app, auth) -> None:

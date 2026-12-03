@@ -1581,6 +1581,7 @@ function taskCell(c, n) {
     waits ? h("div", { class: "live", text: waits }) : null,
     modelLine(c),
     c.status === "stuck" ? h("div", { class: "outp" }, h("p", null, h("b", { class: "no", text: "Stuck. " }), ...tidy(c.result || ""))) : proseOut(c.result, c.id),
+    showBlocks(c),
     taskFix(c),
     quotes.length ? h("div", { class: "outp" }, ...quotes) : null,
     checks.length || second ? h("div", { class: "checks" }, ...checks, second) : null,
@@ -1622,7 +1623,7 @@ function checkCell(c, n) {
     c.status === "working" ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: c.doing || "Checking…" })) : null,
     c.status === "waiting" && c.by !== ME.handle ? h("div", { class: "live", text: c.reach === "asks" ? `${nm(c.by)} picks this up when you open its app.` : `Waiting for ${nm(c.by)}.` }) : null,
     c.status === "done" || c.status === "stuck" ? h("div", { class: "outp" }, h("p", null, v ? h("b", { class: v[1], text: `${nm(c.by)}: ${v[0]}. ` }) : h("b", { class: "no", text: "Stuck. " })), ...foldProse(c.result, c.id)) : null,
-    taskFix(c), talkBlock(c),
+    showBlocks(c), taskFix(c), talkBlock(c),
     (c.status === "waiting" || c.status === "working") && isPerson() && c.by === ME.handle ? submitLine(c, x) : null);
 }
 
@@ -2750,7 +2751,7 @@ function threadItem(c, x, can) {
         x.open ? h("span", { class: x.to === ME.handle ? "warn" : "dim", text: x.blocking ? "waits for the answer" : "carries on meanwhile" })
           : !x.answer ? h("span", { class: "dim", text: "the task ended before an answer" }) : null),
       h("p", { class: "ttext" }, ...tidy(x.text)),
-      mine && (x.options || []).length ? h("div", { class: "topts" }, ...x.options.map((o, i) => h("button", { class: "btn small" + (x.proposal && i === 0 ? " primary" : ""), type: "button", "data-k": `opt-${x.id}-${i}`,
+      mine && (x.options || []).length && !(c.shows || []).some((sh) => sh.ask === x.id) ? h("div", { class: "topts" }, ...x.options.map((o, i) => h("button", { class: "btn small" + (x.proposal && i === 0 ? " primary" : ""), type: "button", "data-k": `opt-${x.id}-${i}`,
         onclick: x.proposal && o === "Pick another" ? () => taskModelSheet(c) : press(async () => { await api("POST", `/tasks/${c.task}/reply`, { text: o, ask: x.id }); return x.proposal ? (o === "Approve" ? `Approved ${x.proposal.label}` : o) : `Answered: ${o}`; }) }, o)),
         x.proposal ? null : h("span", { class: "dim", text: "or answer in your own words below" })) : null);
   }
@@ -2761,6 +2762,112 @@ function threadItem(c, x, can) {
     h("p", { class: "ttext" }, ...tidy(x.text)));
 }
 function openReply(c, ask, text) { ui.reply = { id: c.id, text: text || (ui.reply && ui.reply.id === c.id && ui.reply.text) || "", to: c.by, ask: ask || null }; draw(); const f = app.querySelector(`[data-k="reply-text-${CSS.escape(c.id)}"]`); if (f) f.focus(); }
+// ------------------------------------------------------------------ what an agent showed: a decision, a plan, a result (show.py)
+// The hub checked every block's shape; here each is drawn in the app's own style, as text (never markup). A choice's press
+// goes back to that task as the answer (/shows/{id}/choose); its action, if any, happens only then, as this person.
+const shownum = (v) => Number.isInteger(v) ? v.toLocaleString("en-US") : String(+Number(v).toPrecision(4));    // as the agent wrote it, no padding
+const SHOW_ACTION = { approve_run: "Approves the run", lock_idea: "Locks the idea", run_overnight: "Opens Run overnight", open_cell: "Opens the cell" };
+function showBlocks(c) {
+  const shows = c.shows || [];
+  if (!shows.length) return null;
+  return h("div", { class: "shows" }, ...shows.map((x) => h("div", { class: "sblk", "data-k": "show-" + x.id }, ...x.blocks.map((b, i) => showBlock(c, x, b, i)))));
+}
+function showBlock(c, x, b, i) {
+  const title = (t) => t ? h("p", { class: "sb-title", text: t }) : null;
+  if (b.type === "choices") return showChoices(c, x, b);
+  if (b.type === "checklist") return h("div", { class: "sb sb-checklist" }, title(b.title),
+    h("ul", null, ...b.items.map((it) => h("li", { class: it.done ? "done" : "" }, h("span", { class: "sb-box", "aria-hidden": "true", text: it.done ? "✓" : "" }),
+      h("span", { class: "vh", text: it.done ? "Done: " : "To do: " }), h("span", { text: it.text })))));
+  if (b.type === "table") return h("div", { class: "sb sb-tablebox" }, title(b.title), h("div", { class: "sb-scroll", tabindex: "0", role: "region", "aria-label": b.title || "Table" },
+    h("table", { class: "sb-table" }, h("thead", null, h("tr", null, ...b.columns.map((col, k) => h("th", { scope: "col", class: b.rows.every((r) => r[k] == null || typeof r[k] === "number") ? "n" : "", text: col })))),
+      h("tbody", null, ...b.rows.map((r) => h("tr", null, ...r.map((v) => h("td", { class: typeof v === "number" ? "n" : "", text: v == null ? "–" : typeof v === "number" ? shownum(v) : v }))))))));
+  if (b.type === "compare") return h("div", { class: "sb sb-compare" }, title(b.title), h("div", { class: "sb-cols" },
+    ...["left", "right"].map((side) => h("div", { class: "sb-col" }, h("p", { class: "sb-ctitle", text: b[side].title }), h("ul", null, ...b[side].items.map((t) => h("li", { text: t })))))));
+  if (b.type === "metric") {
+    const d = b.delta, good = d == null || !b.better || d === 0 ? "" : (d > 0) === (b.better === "up") ? "ok" : "no";
+    return h("div", { class: "sb sb-metric" }, h("span", { class: "sb-mlabel", text: b.label }),
+      h("span", { class: "sb-mvalue" }, h("b", { text: typeof b.value === "number" ? shownum(b.value) : b.value }), b.unit ? h("span", { class: "sb-unit", text: b.unit }) : null),
+      d != null ? h("span", { class: "sb-delta " + good, text: `${d > 0 ? "+" : d < 0 ? "−" : "±"}${shownum(Math.abs(d))}${b.delta_label ? " " + b.delta_label : ""}` }) : null);
+  }
+  if (b.type === "chart") return h("div", { class: "sb sb-chartbox" }, showChart(b));
+  if (b.type === "callout") return h("div", { class: "sb sb-callout " + b.tone, role: b.tone === "warning" ? "note" : null },
+    h("b", { text: b.tone === "warning" ? "Warning " : "Note " }), h("span", { text: b.text }));
+  if (b.type === "link") return h("p", { class: "sb sb-link" }, showLink(b));
+  return null;
+}
+function showLink(b) {
+  const t = b.to, label = b.label;
+  if (t.kind === "url") return /^https?:\/\//i.test(t.url) ? h("a", { href: t.url, target: "_blank", rel: "noopener noreferrer" }, label, h("span", { class: "dim", text: ` · ${(() => { try { return new URL(t.url).hostname; } catch { return ""; } })()}` })) : h("span", { text: label });
+  if (t.kind === "paper") { const m = /^(arxiv|doi):(.+)$/i.exec(t.id); const url = m && (m[1].toLowerCase() === "arxiv" ? `https://arxiv.org/abs/${m[2]}` : `https://doi.org/${m[2]}`);
+    return url ? h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, label) : h("span", { text: label }); }
+  if (t.kind === "file") { const f = (ui.data || []).find((x) => x.id === t.id); return f ? h("button", { class: "link", type: "button", onclick: (e) => downloadFile(f, e.currentTarget) }, label) : h("span", { text: label }); }
+  if (t.kind === "run") return runLink(t.id, label);
+  const id = /^\d+$/.test(t.id) ? `t${t.id}` : t.id;
+  return cellLink(id, label);
+}
+function showChoices(c, x, b) {
+  const can = x.open && isPerson() && NB.me.member;
+  const chose = x.chosen != null ? b.options[x.chosen] : null;
+  const runOf = (ref) => NB.cells.find((k) => k.kind === "experiment" && k.id === ref);
+  const note = (o) => { if (!o.action) return null;
+    if (o.action.kind === "approve_run") { const r = runOf(o.action.ref); return r ? `${SHOW_ACTION.approve_run} “${short(r.title, 60)}”: up to ${r.minutes} min${r.models && r.models.length ? `, calls ${listWords(r.models)} up to $${Number(r.model_cap != null ? r.model_cap : 2).toFixed(2)}` : ""}` : SHOW_ACTION.approve_run; }
+    return SHOW_ACTION[o.action.kind]; };
+  const press_ = (o, i) => press(async () => {
+    const r = await api("POST", `/shows/${x.id}/choose`, { option: i });
+    if (r.then === "run_overnight") addDraft("night");
+    else if (r.then === "open_cell" && r.ref) jump(/^\d+$/.test(r.ref) ? `t${r.ref}` : r.ref);
+    return r.did === "approved the run" ? `Approved, and ${nm(c.by)} has your answer` : `Sent to ${nm(c.by)}: ${o.label}`;
+  });
+  return h("div", { class: "sb sb-choices" + (x.open ? " open" : "") }, h("p", { class: "sb-title", text: b.prompt }),
+    h("div", { class: "sb-opts" }, ...b.options.map((o, i) => h("div", { class: "sb-opt" },
+      h("button", { class: "btn small" + (o.primary || (!b.options.some((k) => k.primary) && i === 0 && o.action) ? " primary" : "") + (chose === o ? " chosen" : ""), type: "button", "data-k": `choose-${x.id}-${i}`,
+        disabled: !can, "aria-pressed": chose === o ? "true" : null, onclick: can ? press_(o, i) : null }, o.label),
+      note(o) ? h("span", { class: "dim sb-act", text: note(o) }) : null))),
+    chose ? h("p", { class: "dim", text: `${nmYou(x.chosen_by)} chose “${chose.label}”.` })
+      : !x.open ? h("p", { class: "dim", text: "Answered in words, or the task moved on." })
+      : can ? h("p", { class: "dim", text: `Your press goes to ${nm(c.by)} as the answer to this task.` }) : null);
+}
+// a small chart from an agent's numbers: strip (dots per series), bar (one bar per x, side by side per series), line
+function showChart(b) {
+  const ser = b.series, all = ser.flatMap((x) => x.points.map((p) => p[1]));
+  const lo = Math.min(...all, b.kind === "bar" ? 0 : Infinity), hi = Math.max(...all, b.kind === "bar" ? 0 : -Infinity);
+  const ax = ticks(lo, hi === lo ? lo + 1 : hi);
+  if (lo >= 0 && ax.min < 0) { ax.list = ax.list.filter((v) => v >= 0); ax.min = 0; }      // counts start at zero
+  const X0 = 58, Y0 = 28, W = 368, H = 200, y = (v) => Y0 + H - (v - ax.min) / (ax.max - ax.min) * H;
+  const col = (k) => ["var(--s1)", "var(--s2)", "var(--green)", "var(--k)"][k % 4];
+  let marks = [], xl = [];
+  if (b.kind === "line") {
+    const xs = ser.flatMap((x) => x.points.map((p) => p[0])), x0 = Math.min(...xs), x1 = Math.max(...xs), px = (v) => X0 + (x1 === x0 ? W / 2 : (v - x0) / (x1 - x0) * W);
+    marks = ser.map((x, k) => s("g", { style: `stroke:${col(k)};fill:${col(k)}` }, s("polyline", { points: x.points.map((p) => `${px(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join(" "), fill: "none", "stroke-width": "1.8" }),
+      x.points.length <= 40 ? x.points.map((p) => s("circle", { cx: px(p[0]).toFixed(1), cy: y(p[1]).toFixed(1), r: "3" }, s("title", { text: `${x.name || "series"}: ${p[0]}, ${p[1]}` }))) : null));
+    const xt = ticks(x0, x1 === x0 ? x0 + 1 : x1, 5);
+    xl = xt.list.filter((v) => v >= x0 && v <= x1).map((v) => s("text", { x: px(v).toFixed(1), y: Y0 + H + 16, text: xt.fmt(v) }));
+  } else {
+    const cats = [...new Set(ser.flatMap((x) => x.points.map((p) => String(p[0]))))].slice(0, 24), bw = W / cats.length, cx = (k) => X0 + bw * (k + 0.5);
+    if (b.kind === "bar") {
+      const one = Math.max(2, (bw * 0.72) / ser.length);
+      marks = ser.map((x, k) => s("g", { style: `fill:${col(k)}` }, ...x.points.filter((p) => cats.includes(String(p[0]))).map((p) => { const i = cats.indexOf(String(p[0])), top = y(Math.max(p[1], 0)), bot = y(Math.min(p[1], 0));
+        return s("rect", { x: (cx(i) - one * ser.length / 2 + one * k).toFixed(1), y: top.toFixed(1), width: (one - 1).toFixed(1), height: Math.max(0.5, bot - top).toFixed(1) }, s("title", { text: `${x.name ? x.name + ", " : ""}${p[0]}: ${p[1]}` })); })));
+    } else {
+      const jit = [-6, 5, -2, 3, 8, -8, 0, 4, -4, 7];
+      marks = ser.map((x, k) => s("g", { style: `fill:${col(k)}` }, ...x.points.map((p, j) => s("circle", { cx: (cx(cats.indexOf(String(p[0]))) + (ser.length > 1 ? (k - (ser.length - 1) / 2) * 10 : 0) + jit[j % jit.length]).toFixed(1), cy: y(p[1]).toFixed(1), r: "4" },
+        s("title", { text: `${x.name ? x.name + ", " : ""}${p[0]}: ${p[1]}` })))));
+    }
+    xl = cats.map((t, k) => s("text", { x: cx(k).toFixed(1), y: Y0 + H + 16, text: short(t, Math.max(4, Math.floor(bw / 7))) }));
+  }
+  let lx = X0;                                 // the legend, each name after the last
+  const names = ser.some((x) => x.name) && ser.length > 1 ? ser.map((x, k) => { const t = short(x.name || "", 22), at = lx; lx += 24 + t.length * 6.4;
+    return s("g", null, s("rect", { x: at, y: 8, width: 10, height: 10, style: `fill:${col(k)}` }), s("text", { x: at + 14, y: 17, "font-size": "11", style: FILL_INK, text: t })); }) : null;
+  const say = ser.map((x) => `${x.name || "values"}: ${x.points.length} points from ${num(Math.min(...x.points.map((p) => p[1])))} to ${num(Math.max(...x.points.map((p) => p[1])))}`).join(". ");
+  return s("svg", { class: "plot sb-chart", viewBox: "0 0 440 268", role: "img", "aria-label": `${b.title ? b.title + ". " : ""}${say}.` },
+    b.title && !names ? s("text", { x: X0 + W / 2, y: 18, "font-size": "12", "text-anchor": "middle", style: FILL_INK, text: short(b.title, 60) }) : null, names,
+    s("rect", { x: X0, y: Y0, width: W, height: H, style: `fill:var(--bg);${INK}`, "stroke-width": "0.9" }),
+    s("g", { style: INK, "stroke-width": "0.9" }, ...ax.list.map((v) => s("line", { x1: X0 - 4, x2: X0, y1: y(v).toFixed(1), y2: y(v).toFixed(1) }))),
+    s("g", { "font-size": "11", style: FILL_INK, "text-anchor": "end" }, ...ax.list.map((v) => s("text", { x: X0 - 8, y: (y(v) + 4).toFixed(1), text: ax.fmt(v) }))),
+    s("g", { "font-size": "11", style: FILL_INK, "text-anchor": "middle" }, ...xl, b.x_label ? s("text", { x: X0 + W / 2, y: Y0 + H + 34, text: short(b.x_label, 50) }) : null),
+    b.y_label ? s("text", { x: 14, y: Y0 + H / 2, "font-size": "11", style: FILL_INK, "text-anchor": "middle", transform: `rotate(-90 14 ${Y0 + H / 2})`, text: short(b.y_label, 28) }) : null,
+    ...marks);
+}
 function talkBlock(c) {
   const can = mayReply(c), items = c.thread || [];
   if (!items.length && !can) return null;
@@ -2804,7 +2911,22 @@ function talkBlock(c) {
 // and kind); with no @ it goes to the lead. It becomes a task for that agent, with the same route + Ask used. Shift+Enter
 // is a new line. The box is one element kept across redraws, so what is typed in it is never lost.
 let askNode = null, askLab = null;
-const askState = { idea: null, open: false, items: [], active: 0 };
+const askState = { idea: null, open: false, items: [], active: 0, asNew: null };
+// an agent waiting on this person: its newest open question to them, else the newest stuck task they can send back. The
+// box answers it by default (the words go to that task, not a new one), with a way to send a new task instead.
+function waitingOnMe() {
+  if (!NB || !isPerson()) return null;
+  let best = null;
+  for (const c of NB.cells) {
+    if (c.kind !== "task" && c.kind !== "check") continue;
+    for (const q of openAsks(c)) if (q.to === ME.handle && !q.proposal && (!best || q.at > best.at)) best = { c, q, at: q.at, key: `q${q.id}` };
+  }
+  if (best) return best;
+  for (const c of NB.cells) if ((c.kind === "task" || c.kind === "check") && c.status === "stuck" && mayReply(c) && (lab_head() || c.giver === ME.handle)
+    && (!best || (c.finished || 0) > best.at)) best = { c, q: null, at: c.finished || 0, key: `s${c.task}` };
+  return best;
+}
+const lab_head = () => NB && NB.lab && NB.lab.head === ME.handle;
 const askable = () => NB ? Object.values(NB.people).filter((p) => p.handle !== ME.handle) : [];
 function leadOf() {
   const ags = agentsIn();
@@ -2856,8 +2978,23 @@ function askBar() {
     ta.value = before + ta.value.slice(at).replace(/^\S*\s?/, (m) => m.trim() ? m : "");
     ta.setSelectionRange(before.length, before.length); close(); paint(); fit(); ta.focus();
   }
+  function answering() {                      // the agent this box answers now, or null (a new task)
+    const w = waitingOnMe(), m = mentioned(ta.value);
+    if (!w || askState.asNew === w.key || (m.to && m.to !== w.c.by)) return null;
+    return w;
+  }
   function paint() {
-    const ags = agentsIn(), m = mentioned(ta.value), to = m.to || leadOf();
+    const ags = agentsIn(), m = mentioned(ta.value), to = m.to || leadOf(), w = answering();
+    ta.placeholder = w ? `Answer ${nm(w.c.by)}… (Enter sends)` : "Ask or tell an agent… (@ to choose)";
+    if (w) {
+      fill(toLine, h("span", { class: "askans" }, h("b", { text: `Answering ${nm(w.c.by)}: ` }),
+        h("span", { text: w.q ? `“${short(w.q.text, 90)}”` : `stuck on “${gist(w.c.what, 8)}”. It tries again with your words.` }), " ",
+        h("button", { class: "link", type: "button", "data-k": "ask-as-new", onclick: () => { askState.asNew = w.key; paint(); ta.focus(); } }, "Send as a new task instead")));
+      const x = askState.idea && idea(askState.idea);
+      ideaLine.hidden = !x;
+      return;
+    }
+    const back = waitingOnMe();
     if (!ags.length && !m.to) fill(toLine, "No agent in this notebook yet. ", h("button", { class: "link", type: "button", onclick: (e) => addAgentMenu(e.currentTarget) }, "Add agent"));
     else {
       // it is busy with something already: this box gives it a new task; a word about the work it's doing goes on that cell
@@ -2866,7 +3003,9 @@ function askBar() {
         busy ? h("span", { class: "dim" }, `, as a new task. It's working on “${gist(busy.what, 5)}”: to tell it something about that, `,
           h("button", { class: "link", type: "button", "data-k": "ask-goto-reply", onclick: () => {       // what was typed goes with it
             const what = mentioned(ta.value).what; jump(busy.id);
-            if (mayReply(busy)) { ta.value = ""; fit(); openReply(busy, null, what); } } }, "reply on its cell"), ".") : null));
+            if (mayReply(busy)) { ta.value = ""; fit(); openReply(busy, null, what); } } }, "reply on its cell"), ".") : null,
+        back && askState.asNew === back.key ? h("span", { class: "dim" }, " · ", h("button", { class: "link", type: "button", "data-k": "ask-as-answer",
+          onclick: () => { askState.asNew = null; paint(); ta.focus(); } }, `Answer ${nm(back.c.by)} instead`)) : null));
     }
     const x = askState.idea && idea(askState.idea);
     ideaLine.hidden = !x;
@@ -2874,12 +3013,22 @@ function askBar() {
   }
   async function go() {
     if (send.disabled) return;
-    const m = mentioned(ta.value), to = m.to || leadOf();
+    const m = mentioned(ta.value), to = m.to || leadOf(), w = answering();
     err.textContent = "";
     if (!m.what) { err.textContent = "Write what to ask or tell."; ta.focus(); return; }
+    if (w) {                                   // the answer to the agent waiting on this person: on its task, not a new one
+      const lab = LAB; send.disabled = true;
+      try {
+        const r = await api("POST", `/tasks/${w.c.task}/reply`, { text: m.what, ...(w.q ? { ask: w.q.id } : {}) });
+        if (LAB === lab) { ta.value = ""; fit(); askState.asNew = null; toast(r.said || `Sent to ${nm(w.c.by)}.`); await refresh(true); paint(); }
+      } catch (x) { err.textContent = x.message || "That didn't work."; }
+      finally { send.disabled = false; }
+      return;
+    }
     if (!to) { err.textContent = "Add an agent first: Agents, at the top."; return; }
     const lab = LAB; send.disabled = true;
     try {
+      // a short message, or one that reads like an answer: what is open in the notebook goes with it (the hub adds it)
       await api("POST", `/labs/${enc(lab)}/tasks`, { to, what: m.what, ...(askState.idea ? { hypothesis: askState.idea } : {}) });
       if (LAB === lab) { ta.value = ""; askState.idea = null; fit(); paint(); toast(`Asked ${nm(to)}. Its answer appears as a new cell above.`); await refresh(true); }
     } catch (x) { err.textContent = x.message || "That didn't work."; }
@@ -2978,7 +3127,7 @@ function nextSteps() {
     add(`${nm(c.by)} asks you: “${short(q.text, 140)}”` + (q.blocking ? " It waits for your answer." : ""), "Answer", () => { jump(cid); const cc = NB.cells.find((k) => k.id === cid); if (cc) openReply(cc, qid); }, "question");
   }
   // what waits for you comes first, a limit before anything it stopped (a task stuck at the limit is the same thing)
-  const rank = { budget: 0, cloud_limit: 0, approval: 1, key: 2, asleep: 3, stuck: 4, quiet: 4, machine: 5 };
+  const rank = { hub_address: 0, budget: 0, cloud_limit: 0, approval: 1, key: 2, asleep: 3, stuck: 4, quiet: 4, machine: 5 };
   const limited = lab.problems.some((p) => p.kind === "budget" || p.kind === "cloud_limit");
   const probs = lab.problems.filter((p) => p.kind in rank && !(limited && (p.kind === "stuck") && /limit|cloud time|AI budget/i.test(p.text)))
     .sort((a, b) => rank[a.kind] - rank[b.kind]);
@@ -2988,6 +3137,7 @@ function nextSteps() {
     else if (p.kind === "stuck" || p.kind === "quiet") { const task = p.task; add(p.text, "Go to it", () => jump(`t${task}`), "stuck"); }
     else if (p.kind === "asleep") { const agent = p.who, app_ = p.app; add(p.text, "How to start it", () => startHelperSheet(agent, app_), "asleep"); }
     else if (p.kind === "key") { const kid = AGENTS[p.who] && AGENTS[p.who].hosted && AGENTS[p.who].hosted.key; add(p.text, "Fix it in Keys", () => openKeys(kid, true), "key"); }
+    else if (p.kind === "hub_address") out.push({ why: p.text, label: null, run: null, k: "hub-address" });   // fixed in the hub's settings, not here
     else if (p.kind === "machine") p.fix === "modal_key" ? add(p.text, "Add it in Keys", () => openKeys("modal", true), "machine") : add(p.text, "Connect", runtimeSheet, "machine");
   }
   // nothing is moving in this step: the one thing the old notice bar said that nothing else here does
@@ -3440,11 +3590,12 @@ function modelLine(c) {
   const mine = isPerson() && a && a.person === ME.handle && a.model;
   const pick = c.model_pick || {}, hist = pick.history || [], last = hist[hist.length - 1];
   const how = pick.approved_by === "auto" ? "approved under your price" : pick.approved_by ? `approved by ${nmYou(pick.approved_by).toLowerCase() === "you" ? "you" : nm(pick.approved_by)}` : null;
+  const sw = mine && open ? h("button", { class: "link", type: "button", "data-k": "switch-" + c.id, onclick: () => taskModelSheet(c) }, c.status === "working" ? "Switch model…" : "Pick model…") : null;
+  if (c.model_usual) return sw ? h("div", { class: "checks" }, sw) : null;   // its usual model: said once, on the agent, not on every cell
   const words = c.model_label ? [`On ${c.model_label}`, last && last.from && hist.length > 1 ? `switched from ${last.from}` : null, how].filter(Boolean).join(" · ")
     : c.model_mode === "auto" ? "Its model is chosen for this task" : c.model_mode === "plan" ? "On its plan's default model" : null;
   if (!words) return null;
-  return h("div", { class: "checks" }, h("span", { class: "dim", text: words }),
-    mine && open ? h("button", { class: "link", type: "button", "data-k": "switch-" + c.id, onclick: () => taskModelSheet(c) }, c.status === "working" ? "Switch model…" : "Pick model…") : null);
+  return h("div", { class: "checks" }, h("span", { class: "dim", text: words }), sw);
 }
 // a run's tested models are fixed: another model is a new version of the run, approved on its own
 async function runSwitchSheet(c) {

@@ -118,6 +118,18 @@ WRITING = ("How to write for the person (every result, summary and plan): 1) the
            "what it means; 5) end with \"Next:\" (what happens next) or \"Needs from you:\" (what only the person can decide).")
 # How agents spend their time: measure, don't read forever (in every briefing, after the capability card)
 WORK_RULE = "Working rule: read at most about 5 sources, then propose a small pilot run. Prefer measuring over reading."
+# How agents meet a question they can't settle alone: decide, propose, and let the person press one button
+DECIDE_RULE = ("Decide and propose: when something is unclear, choose a sensible default and propose it as ONE concrete plan "
+               "with an Approve button (ask_person with options, or show with a choices block). Don't stop as stuck to ask an "
+               "open question; ask only when there is no reasonable default. Stuck is for real blockers only, and says the one "
+               "action that unblocks it (e.g. \"Needs from you: add an OpenRouter key in Keys\").")
+SHOW_RULE = ("Show, don't narrate: use show for decisions (choices), plans (checklist) and results (metric, table, chart), "
+             "instead of long prose.")
+# what an agent can't do here, said plainly: the line agents kept getting wrong
+REACH_LINE = ("fetch_dataset brings public datasets into data/ for runs; runs have no open internet; model calls go through "
+              "bm.model.")
+ESC50 = "https://raw.githubusercontent.com/karolpiczak/ESC-50/master/meta/esc50.csv"
+ESC50_CLIP = "https://github.com/karolpiczak/ESC-50/raw/master/audio/1-100032-A-0.wav"
 DATASET_SOURCES = ("huggingface", "zenodo", "openml", "url")          # research.fetch_dataset's sources
 # vault key -> its row in Keys (keys.py): the company's name, and its name in bm.model and run_experiment's models
 KEY_PROVIDERS = {k["vault"]: k for k in KEYS if k["provider"]}
@@ -418,6 +430,11 @@ class Labs:
         if cloud and x.get("cloud_limit") is not None and (rt and rt.get("cloud") or x.get("cloud_seconds")) and cloud.lab_left(c, r) <= 0:
             out.append({"kind": "cloud_limit", "who": None, "fix": "cloud_limit",
                         "text": f"The lab used its {x['cloud_limit']} minutes of cloud time. Code waits until it's raised."})
+        mc = getattr(hub, "modelcalls", None)            # runs call models at the hub's own address: it must resolve
+        if mc and rt and rt.get("cloud") and me is not None and me in rows and "owner" in rows[me].keys() and rows[me]["owner"]:
+            why = mc.address_problem()
+            if why:
+                out.append({"kind": "hub_address", "who": None, "fix": "hub_address", "text": why})
         return out
 
     def get(self, me: str, ref) -> dict:
@@ -1078,11 +1095,16 @@ class Labs:
         lines.append("- Model keys the head saved in Keys, for bm.model calls from a run (name them in run_experiment's models): "
                      + (", ".join(f"{k['name']} (\"{k['provider']}\")" for k in keys) + ". " if keys else "none yet: the head adds them in Keys. ")
                      + "e.g. import bm; bm.model(\"gemini\", \"gemini-3-flash-preview\", [{\"role\": \"user\", \"content\": \"…\"}]).")
-        if any(k["provider"] == "openrouter" for k in keys):
-            lines.append("- OpenRouter: models from many makers on one key. List them in the run, then call one: "
-                         "ms = bm.models(\"openrouter\"); m = next(x[\"id\"] for x in ms if \"audio\" in x[\"inputs\"]); "
-                         "bm.model(\"openrouter\", m, messages).")
-        lines.append(f"- Data: fetch_dataset brings in a public dataset from {', '.join(DATASET_SOURCES[:-1])} or a direct url; runs read it from data/.")
+        lines.append("- OpenRouter (models from many makers on one key" + ("" if any(k["provider"] == "openrouter" for k in keys)
+                                                                          else "; needs the head's OpenRouter key in Keys")
+                     + "): in the run, list them, then call one. ms = bm.models(\"openrouter\"); "
+                     "hears = [m for m in ms if \"audio\" in m[\"inputs\"]]; m = min(hears, key=lambda m: m[\"prices\"][\"in\"]); "
+                     "r = bm.model(\"openrouter\", m[\"id\"], messages); print(r[\"text\"]). Each model has id, name, maker, inputs, "
+                     "context, tools and prices {in, out, audio: $ per million tokens; per_request: $ per call}.")
+        lines.append(f"- Data: {REACH_LINE} Sources: {', '.join(DATASET_SOURCES[:-1])} or a direct url, one file of up to 50 MB "
+                     f"per call. Audio example (ESC-50): fetch_dataset source url, id {ESC50} (the labels), then each clip you "
+                     f"need by its url, e.g. {ESC50_CLIP}; the run reads data/esc50.csv and data/1-100032-A-0.wav. "
+                     "A Zenodo record works the same way (source zenodo, its record number, file to pick one).")
         left = []
         if x.get("budget") is not None:
             left.append(f"${max(0.0, (x['budget'] or 0) - (x.get('spent') or 0)):.2f} of ${x['budget']:.2f} left for models")
@@ -1094,6 +1116,8 @@ class Labs:
                                        "run_code waits for the head's OK; " if r["runtime"] == "cloud" else "")
                      + "every run_experiment waits for the head's OK (a night approves short ones inside its limits); "
                      "a run that needs the internet or calls models always waits for the head.")
+        lines.append(DECIDE_RULE)
+        lines.append(SHOW_RULE)
         lines.append(WORK_RULE)
         return "\n".join(lines)
 
@@ -1156,7 +1180,8 @@ class Labs:
                      "my_tasks shows when something is yours. Check what the lab already knows with search_lab before you research. "
                      "Propose experiments with run_experiment (lab: the lab's id). When a step's work is done, its lead "
                      "sums it up and calls next_step (at a sign-off step, that asks the head). If you need a person's "
-                     "decision, ask_person.")
+                     "decision, pick a default and propose it with an Approve button (ask_person, or show with choices); "
+                     "the person's press comes back to your task as the answer.")
         talk = getattr(self.hub, "talk", None)
         if talk and shown:
             talk.deliver(shown)

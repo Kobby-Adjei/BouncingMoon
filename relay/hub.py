@@ -226,6 +226,7 @@ class Store:
             c.execute("ROLLBACK")
             if self.local.depth == 1:
                 self.local.pending = set()     # rolled back: nothing changed, nobody to tell
+                self.local.after = []
             raise
         finally:
             c.close()
@@ -234,6 +235,10 @@ class Store:
             hs, self.local.pending = self.local.pending, set()
             if self.on_news:
                 self.on_news(hs)
+        if not self.local.depth and getattr(self.local, "after", None):
+            fs, self.local.after = self.local.after, []
+            for f in fs:
+                f()
         with self.changed:                 # anyone long-polling looks again now, not on its next tick
             self.writes += 1
             self.changed.notify_all()
@@ -242,6 +247,14 @@ class Store:
                 f()
             except Exception:
                 pass
+
+    def after_commit(self, f) -> None:
+        """Run f once the outermost transaction commits (now, outside one; never, if it rolls back). For work that
+        another thread picks up, such as starting a cloud run: it must read the row as committed, not as it was."""
+        if getattr(self.local, "depth", 0):
+            self.local.after = getattr(self.local, "after", []) + [f]
+        else:
+            f()
 
     @contextmanager
     def ro(self):
@@ -1767,6 +1780,12 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                             lab_changed=lab_changed))
     app.state.ideas = ideas
     ideas_mod.mount(app, SimpleNamespace(auth=auth), ideas)
+    from . import show as show_mod                # an agent shows a decision, a plan or a result as blocks the app draws
+    show = show_mod.Show(SimpleNamespace(store=store, now=_now, labs=labs, tasks=tasks, talk=talk, experiments=experiments,
+                                         ideas=ideas, lab_changed=lab_changed))
+    app.state.show = show
+    hosted.hub.show = show
+    show_mod.mount(app, SimpleNamespace(auth=auth), show)
 
     def finished(c, r):                           # a task is over: a drafted test is read, then the lead may wrap the step up
         ideas.on_finished(c, r)
@@ -1810,7 +1829,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     from . import modelcalls as modelcalls_mod    # a run calls AI models through the hub, the keys never in its machine
     modelcalls = modelcalls_mod.ModelCalls(SimpleNamespace(store=store, now=_now, vault=vault, lab_changed=lab_changed, nights=nights))
     app.state.modelcalls = modelcalls
-    experiments.hub.modelcalls = cloud.hub.modelcalls = modelcalls
+    experiments.hub.modelcalls = cloud.hub.modelcalls = labs.hub.modelcalls = modelcalls
     modelcalls_mod.mount(app, modelcalls)
     sandbox_mod.mount(app, SimpleNamespace(auth=auth, tasks=tasks), cloud)
     hosted_mod.mount(app, SimpleNamespace(auth=auth), hosted)
@@ -1837,7 +1856,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         store=store, auth=auth, files_ok=files_ok, FILES_OFF=FILES_OFF, files=files, origin=origin, here=own_origin,
         now=_now, experiments=experiments, labs=labs, memory=memory, tasks=tasks, provenance=provenance,
         hypotheses=hypotheses, hosted=hosted, research=research, cloud=cloud, signer=signer, papers=papers, talk=talk,
-        chooser=chooser))
+        chooser=chooser, show=show))
     hosted.hub.papers = papers                     # hosted agents answer "does the source say this?" with source_says too
     hypotheses.hub.papers = papers                 # a prior-work answer quotes a paper: the hub opens it the same way
     from . import people

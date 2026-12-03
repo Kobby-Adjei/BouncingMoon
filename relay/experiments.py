@@ -737,8 +737,8 @@ class Experiments:
                 hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} approved “{r['title']}”{said}.", by=me["handle"], ref=eid)
                 hub.lab_changed(c, r["thread"])
                 hook = getattr(hub, "on_cloud_run", None)
-                if hook:
-                    hook(eid)
+                if hook:                              # after the commit: the run reads its approver from the row
+                    hub.store.after_commit(lambda: hook(eid))
                 return self.out(self.row(c, eid))
             if not runner:
                 lab_machine = self.lab_runtime(c, r["thread"])

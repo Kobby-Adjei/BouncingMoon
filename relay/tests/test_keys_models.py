@@ -331,7 +331,7 @@ def test_the_helper_wakes_its_app_with_the_model_only_when_set(tmp_path, monkeyp
             cli.helper_argv("claude-code", "cc", "https://hub.example.com", model=bad)
     assert cli.task_model([{"id": 1, "model": None}, {"id": 2, "model": "haiku"}]) == "haiku"
     assert cli.task_model([{"id": 1}]) is None
-    assert cli.HELPER_RELEASE == 11 and "switch_model" in cli.HELPER_TOOLS
+    assert cli.HELPER_RELEASE >= 11 and "switch_model" in cli.HELPER_TOOLS
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")

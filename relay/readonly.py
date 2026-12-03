@@ -583,6 +583,7 @@ class Page:
             live = f"<div class=live>Waiting for {esc(self.nm(c['by']))}.</div>"
         body = (self.cmd_box(c["by"], what) + live
                 + (f"<div class=outp><p><b class=no>Stuck. </b>{esc(c.get('result') or '')}</p></div>" if c["status"] == "stuck" else prose_out(c.get("result")))
+                + shows_html(c.get("shows"), self)
                 + (f"<div class=outp>{quotes}</div>" if quotes else "") + (f"<div class=checks>{''.join(checks)}</div>" if checks else ""))
         return self.cell(c["id"], body, "" if x else "gap", n, mark)
 
@@ -1174,3 +1175,126 @@ def _page(pg, nb: dict, snap: dict, about: str = "") -> str:
             + (f"<div><h2>Plan · step {at + 1} of {len(steps)}</h2><ol>{plan}</ol></div>" if steps else "")
             + (f"<div><h2>Files</h2><div class=files>{files}</div></div>" if files else "") + "</div></nav>")
     return document(lab["question"] or lab["name"], main, side, "<span class=ro>Read-only</span>")
+
+
+# ---------------------------------------------------------------- what agents showed (show.py), drawn without a click
+def _numtxt(v) -> str:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return esc(v)
+    if float(v).is_integer():
+        return esc(f"{int(v):,}")
+    return esc(f"{float(f'{v:.4g}')}")
+
+
+def show_chart(b: dict) -> str:
+    """An agent's chart as the app draws it (showChart in app.js): strip, bar or line, from numbers only."""
+    ser = b["series"]
+    vals = [p[1] for x in ser for p in x["points"]]
+    lo, hi = min(vals + ([0] if b["kind"] == "bar" else [])), max(vals + ([0] if b["kind"] == "bar" else []))
+    ax = ticks(lo, hi if hi > lo else lo + 1)
+    if lo >= 0 and ax["min"] < 0:                       # counts start at zero
+        ax["list"] = [v for v in ax["list"] if v >= 0]
+        ax["min"] = 0
+    X0, Y0, W, H = 58, 28, 368, 200
+    y = lambda v: Y0 + H - (v - ax["min"]) / (ax["max"] - ax["min"]) * H
+    cols = ["var(--s1)", "var(--s2)", "var(--green)", "var(--k)"]
+    marks, xl = [], []
+    if b["kind"] == "line":
+        xs = [p[0] for x in ser for p in x["points"]]
+        x0, x1 = min(xs), max(xs)
+        px = lambda v: X0 + (W / 2 if x1 == x0 else (v - x0) / (x1 - x0) * W)
+        for k, x in enumerate(ser):
+            pts = " ".join(f"{px(p[0]):.1f},{y(p[1]):.1f}" for p in x["points"])
+            marks.append(f"<g style='stroke:{cols[k % 4]};fill:{cols[k % 4]}'><polyline points='{pts}' fill=none stroke-width=1.8 />"
+                         + "".join(f"<circle cx='{px(p[0]):.1f}' cy='{y(p[1]):.1f}' r=3 />" for p in x["points"][:40]) + "</g>")
+        xt = ticks(x0, x1 if x1 > x0 else x0 + 1, 5)
+        xl = [f"<text x='{px(v):.1f}' y='{Y0 + H + 16}'>{esc(xt['fmt'](v))}</text>" for v in xt["list"] if x0 <= v <= x1]
+    else:
+        cats = list(dict.fromkeys(str(p[0]) for x in ser for p in x["points"]))[:24]
+        bw = W / len(cats)
+        cx = lambda i: X0 + bw * (i + 0.5)
+        for k, x in enumerate(ser):
+            g = []
+            for j, p in enumerate(x["points"]):
+                if str(p[0]) not in cats:
+                    continue
+                i = cats.index(str(p[0]))
+                if b["kind"] == "bar":
+                    one = max(2, bw * 0.72 / len(ser))
+                    top, bot = y(max(p[1], 0)), y(min(p[1], 0))
+                    g.append(f"<rect x='{cx(i) - one * len(ser) / 2 + one * k:.1f}' y='{top:.1f}' width='{one - 1:.1f}' height='{max(0.5, bot - top):.1f}' />")
+                else:
+                    jit = [-6, 5, -2, 3, 8, -8, 0, 4, -4, 7][j % 10]
+                    off = (k - (len(ser) - 1) / 2) * 10 if len(ser) > 1 else 0
+                    g.append(f"<circle cx='{cx(i) + off + jit:.1f}' cy='{y(p[1]):.1f}' r=4 />")
+            marks.append(f"<g style='fill:{cols[k % 4]}'>" + "".join(g) + "</g>")
+        xl = [f"<text x='{cx(i):.1f}' y='{Y0 + H + 16}'>{esc(short(t, max(4, int(bw // 7))))}</text>" for i, t in enumerate(cats)]
+    named = len(ser) > 1 and any(x["name"] for x in ser)
+    legend, lx = "", X0
+    for k, x in enumerate(ser if named else []):
+        t = short(x["name"] or "", 22)
+        legend += (f"<rect x='{lx:.0f}' y=8 width=10 height=10 style='fill:{cols[k % 4]}' />"
+                   f"<text x='{lx + 14:.0f}' y=17 font-size=11 style='{FILL_INK}'>{esc(t)}</text>")
+        lx += 24 + len(t) * 6.4
+    say = ". ".join(f"{x['name'] or 'values'}: {len(x['points'])} points" for x in ser)
+    return (f"<svg class='plot sb-chart' viewBox='0 0 440 268' role=img aria-label='{esc((b['title'] + '. ') if b['title'] else '')}{esc(say)}.'>"
+            + (f"<text x='{X0 + W / 2}' y=18 font-size=12 text-anchor=middle style='{FILL_INK}'>{esc(short(b['title'], 60))}</text>" if b["title"] and not named else "")
+            + legend + f"<rect x='{X0}' y='{Y0}' width='{W}' height='{H}' style='fill:var(--bg);{INK}' stroke-width=0.9 />"
+            + f"<g style='{INK}' stroke-width=0.9>" + "".join(f"<line x1='{X0 - 4}' x2='{X0}' y1='{y(v):.1f}' y2='{y(v):.1f}' />" for v in ax["list"]) + "</g>"
+            + f"<g font-size=11 style='{FILL_INK}' text-anchor=end>" + "".join(f"<text x='{X0 - 8}' y='{y(v) + 4:.1f}'>{esc(ax['fmt'](v))}</text>" for v in ax["list"]) + "</g>"
+            + f"<g font-size=11 style='{FILL_INK}' text-anchor=middle>" + "".join(xl)
+            + (f"<text x='{X0 + W / 2}' y='{Y0 + H + 34}'>{esc(short(b['x_label'], 50))}</text>" if b.get("x_label") else "") + "</g>"
+            + (f"<text x=14 y='{Y0 + H / 2}' font-size=11 style='{FILL_INK}' text-anchor=middle transform='rotate(-90 14 {Y0 + H / 2})'>{esc(short(b['y_label'], 28))}</text>" if b.get("y_label") else "")
+            + "".join(marks) + "</svg>")
+
+
+def show_block(b: dict, page=None) -> str:
+    t = b["type"]
+    title = lambda x: f"<p class=sb-title>{esc(x)}</p>" if x else ""
+    if t == "checklist":
+        return ("<div class='sb sb-checklist'>" + title(b.get("title")) + "<ul>" + "".join(
+            f"<li class='{'done' if i['done'] else ''}'><span class=sb-box aria-hidden=true>{'✓' if i['done'] else ''}</span>"
+            f"<span class=vh>{'Done: ' if i['done'] else 'To do: '}</span><span>{esc(i['text'])}</span></li>" for i in b["items"]) + "</ul></div>")
+    if t == "table":
+        numcol = [all(r[k] is None or (isinstance(r[k], (int, float)) and not isinstance(r[k], bool)) for r in b["rows"]) for k in range(len(b["columns"]))]
+        return ("<div class='sb sb-tablebox'>" + title(b.get("title")) + "<div class=sb-scroll><table class=sb-table><thead><tr>"
+                + "".join(f"<th scope=col class='{'n' if numcol[k] else ''}'>{esc(col)}</th>" for k, col in enumerate(b["columns"])) + "</tr></thead><tbody>"
+                + "".join("<tr>" + "".join(f"<td class='{'n' if isinstance(v, (int, float)) and not isinstance(v, bool) else ''}'>{'–' if v is None else _numtxt(v)}</td>" for v in r) + "</tr>"
+                          for r in b["rows"]) + "</tbody></table></div></div>")
+    if t == "compare":
+        side = lambda x: f"<div class=sb-col><p class=sb-ctitle>{esc(x['title'])}</p><ul>" + "".join(f"<li>{esc(i)}</li>" for i in x["items"]) + "</ul></div>"
+        return "<div class='sb sb-compare'>" + title(b.get("title")) + "<div class=sb-cols>" + side(b["left"]) + side(b["right"]) + "</div></div>"
+    if t == "metric":
+        d = b.get("delta")
+        good = "" if d is None or not b.get("better") or d == 0 else "ok" if (d > 0) == (b["better"] == "up") else "no"
+        delta = (f"<span class='sb-delta {good}'>{'+' if d > 0 else '−' if d < 0 else '±'}{_numtxt(abs(d))}"
+                 f"{(' ' + esc(b['delta_label'])) if b.get('delta_label') else ''}</span>") if d is not None else ""
+        return (f"<div class='sb sb-metric'><span class=sb-mlabel>{esc(b['label'])}</span><span class=sb-mvalue><b>{_numtxt(b['value'])}</b>"
+                + (f"<span class=sb-unit>{esc(b['unit'])}</span>" if b.get("unit") else "") + f"</span>{delta}</div>")
+    if t == "chart":
+        return f"<div class='sb sb-chartbox'>{show_chart(b)}</div>"
+    if t == "callout":
+        return (f"<div class='sb sb-callout {'warning' if b['tone'] == 'warning' else 'note'}'><b>{'Warning' if b['tone'] == 'warning' else 'Note'} </b>"
+                f"<span>{esc(b['text'])}</span></div>")
+    if t == "link":
+        to = b["to"]
+        url = to.get("url") if to["kind"] == "url" else None
+        if to["kind"] == "paper":
+            m = re.match(r"^(arxiv|doi):(.+)$", to["id"], re.I)
+            url = m and (f"https://arxiv.org/abs/{m.group(2)}" if m.group(1).lower() == "arxiv" else f"https://doi.org/{m.group(2)}")
+        if url and re.match(r"^https?://", url, re.I):
+            return f"<p class='sb sb-link'><a href='{esc(url)}' target=_blank rel='noopener noreferrer'>{esc(b['label'])}</a></p>"
+        if to["kind"] == "cell":
+            cid = f"t{to['id']}" if str(to["id"]).isdigit() else str(to["id"])
+            return f"<p class='sb sb-link'><a href='#c-{esc(cid)}'>{esc(b['label'])}</a></p>"
+        if to["kind"] == "run":
+            return f"<p class='sb sb-link'><a href='#c-{esc(to['id'] if not str(to['id']).startswith('code_run:') else 'r' + str(to['id']).split(':')[1])}'>{esc(b['label'])}</a></p>"
+        return f"<p class='sb sb-link'><span>{esc(b['label'])}</span></p>"
+    return ""                                          # choices: a click, so not on a page nobody can press
+
+
+def shows_html(shows, page=None) -> str:
+    if not shows:
+        return ""
+    return "<div class=shows>" + "".join("<div class=sblk>" + "".join(show_block(b, page) for b in x["blocks"] if b["type"] != "choices") + "</div>"
+                                         for x in shows) + "</div>"

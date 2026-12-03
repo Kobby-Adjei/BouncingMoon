@@ -587,6 +587,51 @@ label.opt:has(input:focus-visible) { box-shadow: inset 0 0 0 2px var(--blue); }
 .thint { margin: 0; flex: 1 1 220px; font-size: 13.5px; }
 .tbtns { display: inline-flex; align-items: center; gap: 14px; margin-left: auto; }
 
+/* What an agent showed (show.py): a decision, a plan, a result, drawn in the notebook's own style. Plain text only. */
+.shows { display: grid; gap: 12px; margin-top: 10px; max-width: 760px; }
+.sblk { display: grid; gap: 12px; }
+.sb { min-width: 0; }
+.sb-title { margin: 0 0 6px; font-size: 15px; font-weight: 600; color: var(--ink); line-height: 1.4; }
+.sb-choices { padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; }
+.sb-choices.open { border-color: var(--amber); }
+.sb-opts { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; }
+.sb-opt { display: grid; gap: 3px; justify-items: start; max-width: 100%; }
+.sb-act { font-size: 12.5px; max-width: 300px; }
+.sb-choices > p.dim { margin: 8px 0 0; font-size: 13px; }
+.btn.chosen { outline: 2px solid var(--blue); outline-offset: 1px; }
+.sb-checklist ul, .sb-compare ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.sb-checklist li { display: grid; grid-template-columns: 18px 1fr; gap: 8px; align-items: baseline; font-size: 15px; line-height: 1.45; }
+.sb-checklist li.done > span:last-child { color: var(--ink2); }
+.sb-box { display: inline-grid; place-items: center; width: 14px; height: 14px; border: 1.5px solid var(--edge); border-radius: 3px; font-size: 11px; line-height: 1; color: var(--green); transform: translateY(2px); }
+.sb-scroll { overflow-x: auto; max-width: 100%; }
+.sb-table { border-collapse: collapse; font-size: 14px; min-width: 100%; }
+.sb-table th, .sb-table td { padding: 5px 12px 5px 0; border-bottom: 1px solid var(--line2); text-align: left; vertical-align: top; }
+.sb-table th { font-weight: 600; color: var(--ink2); font-size: 13px; border-bottom-color: var(--line); white-space: nowrap; }
+.sb-table .n { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.sb-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 0; border: 1px solid var(--line); border-radius: 6px; }
+.sb-col { padding: 10px 12px; min-width: 0; }
+.sb-col + .sb-col { border-left: 1px solid var(--line); }
+.sb-ctitle { margin: 0 0 6px; font-weight: 600; font-size: 14px; }
+.sb-compare li { font-size: 14px; line-height: 1.45; padding-left: 12px; position: relative; overflow-wrap: anywhere; }
+.sb-compare li::before { content: "–"; position: absolute; left: 0; color: var(--ink2); }
+.sb-metric { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
+.sb-mlabel { flex-basis: 100%; font-size: 13px; color: var(--ink2); }
+.sb-mvalue b { font-size: 30px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.sb-unit { margin-left: 3px; font-size: 15px; color: var(--ink2); }
+.sb-delta { font-size: 14px; font-family: var(--mono); color: var(--ink2); }
+.sb-delta.ok { color: var(--green); } .sb-delta.no { color: var(--red); }
+.sb-chartbox .plot { max-width: 520px; width: 100%; }
+.sb-callout { padding: 8px 12px; border-left: 3px solid var(--blue); background: var(--wash); font-size: 14.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.sb-callout.warning { border-left-color: var(--amber); background: var(--code); }
+.sb-callout b { font-weight: 600; margin-right: 4px; }
+.sb-link { margin: 0; font-size: 14.5px; overflow-wrap: anywhere; }
+.askans b { color: var(--ink); }
+@media (max-width: 520px) {
+  .sb-cols { grid-template-columns: 1fr; }
+  .sb-col + .sb-col { border-left: 0; border-top: 1px solid var(--line); }
+  .sb-mvalue b { font-size: 26px; }
+}
+
 /* Ask or tell: the box at the bottom, kept in view while the notebook scrolls */
 .askbar { position: sticky; bottom: 0; z-index: 3; display: flex; margin-top: 26px; padding: 10px 0 12px; background: linear-gradient(to bottom, transparent, var(--bg) 14px); }
 .askbar .gut { visibility: hidden; }

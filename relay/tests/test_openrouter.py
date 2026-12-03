@@ -309,6 +309,13 @@ def test_a_run_calls_openrouter_priced_from_its_list_and_the_key_stays_in_the_hu
     ids = [m["id"] for m in ls.json()["data"]]
     assert SONNET in ids and FLASH in ids and "openrouter/auto" not in ids
     assert next(m for m in ls.json()["data"] if m["id"] == FLASH)["inputs"] == ["text", "image", "audio"]
+    # bm.models' fields are documented and always there: m.get("prices") is never None
+    for m in ls.json()["data"]:
+        assert set(MC.MODEL_FIELDS) <= set(m) and set(m["prices"]) == {"in", "out", "audio", "per_request"}
+    fl = next(m for m in ls.json()["data"] if m["id"] == FLASH)
+    assert fl["prices"]["in"] == pytest.approx(0.3) and fl["prices"]["out"] == pytest.approx(2.5) and fl["prices"]["audio"] == pytest.approx(1.0)
+    assert fl["maker"] == "google" and fl["context"] == 200000 and isinstance(fl["tools"], bool) and fl["prices"]["per_request"] == 0
+    assert all(f'"{k}"' in MC.HELPER for k in ("in", "out", "audio", "per_request")) and 'm["prices"]' in MC.HELPER
     assert t.c.get(f"/v1/model-proxy/{eid}/openrouter/models").status_code == 401
     x = end(t, eid, box)
     assert OR_KEY not in json.dumps(x) and OR_KEY not in t.c.get(f"/labs/{t.lab['id']}/notebook", headers=H(t.kobby)).text

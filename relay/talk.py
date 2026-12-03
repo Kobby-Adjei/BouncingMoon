@@ -19,6 +19,7 @@ step, nobody else's work, labs.blind_hidden), and only as the lab's head, the ta
 from __future__ import annotations
 
 import json
+import re
 from typing import Optional
 
 from fastapi import Depends, HTTPException
@@ -49,6 +50,17 @@ class ReplyIn(BaseModel):
     text: str = Field(min_length=1, max_length=NOTE_MAX)
     to: Optional[str] = Field(default=None, max_length=40)        # another member: the task goes to them
     ask: Optional[int] = None                                       # the question this answers (else the newest open one)
+
+
+ANSWERISH = re.compile(r"^\s*(yes|yeah|yep|no|nope|ok|okay|sure|approved?|go( ahead)?|do it|use|pick|option|the (first|second|"
+                       r"third|last)|both|all|none|agreed|fine|continue|proceed|sounds good|that one|this one)\b", re.I)
+CONTEXT_WORDS = 12         # a message this short reads as an answer to what's open, not a task of its own
+
+
+def answerish(text: str) -> bool:
+    """A message that reads like an answer ("approved all", "use open router") rather than a task of its own."""
+    t = " ".join((text or "").split())
+    return bool(t) and (len(t.split(" ")) <= CONTEXT_WORDS or bool(ANSWERISH.match(t)))
 
 
 def gist(text: str, n: int = 12) -> str:
@@ -334,6 +346,32 @@ class Talk:
             if r["id"] not in self.hub.labs.blind_hidden(c, step_of(lab), r["giver"])["tasks"]:
                 return r["giver"]
         return lab["head"]
+
+    def context(self, c, lab, viewer: str, to: Optional[str] = None) -> str:
+        """What a short message sent as a new task is likely answering, for the agent that gets it: the lab's open
+        questions, the most recent stuck task, and the last few results, only what both the person who wrote it and the
+        agent that reads it may see (a blind step hides the others' work from each)."""
+        from .labs import step_of
+        hidden = set()
+        for who in {viewer, to} - {None, lab["head"]}:
+            hidden |= self.hub.labs.blind_hidden(c, step_of(lab), who)["tasks"]
+        out = []
+        for q in self.open_for(c, lab["id"])[-3:]:
+            if q["task"] not in hidden:
+                out.append(f"- {q['owner']} asked on task {q['task']}: {gist(q['text'], 40)}"
+                           + (f" (options: {', '.join(json.loads(q['options']))})" if q["options"] else ""))
+        st = c.execute("SELECT * FROM lab_tasks WHERE lab=? AND status='stuck' ORDER BY finished DESC, id DESC LIMIT 3", (lab["id"],)).fetchall()
+        st = [t for t in st if t["id"] not in hidden][:1]
+        for t in st:
+            out.append(f"- {t['owner']} is stuck on task {t['id']} (“{gist(t['what'], 14)}”): {gist(t['result'] or '', 40)}")
+        done = c.execute("SELECT * FROM lab_tasks WHERE lab=? AND status='done' AND kind!='signoff' ORDER BY finished DESC, id DESC LIMIT 6",
+                         (lab["id"],)).fetchall()
+        for t in [t for t in done if t["id"] not in hidden][:3]:
+            out.append(f"- Task {t['id']} by {t['owner']} (“{gist(t['what'], 10)}”): {gist(t['summary'] or t['result'] or '', 30)}")
+        if not out:
+            return ""
+        return ("The person's message is short: it most likely answers or follows on from what is open in the lab. "
+                "Read it in that light, and act on it (don't ask what it refers to when this says):\n" + "\n".join(out))
 
     def close_asks(self, c, n: int) -> None:
         """The task ended: what it asked needs no answer now."""

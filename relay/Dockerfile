@@ -13,7 +13,7 @@ RUN apt-get update \
 
 RUN pip install --no-cache-dir fastapi==0.164.0 uvicorn==0.54.0 cryptography==50.0.1 anthropic==2.14.0 openai==3.60.0 modal==1.6.4
 
-COPY __init__.py hub.py talk.py connector.py files.py people.py oauth.py webauthn.py vault.py providers.py backup.py offsite.py experiments.py labs.py memory.py share.py tasks.py hosted.py literature.py provenance.py hypotheses.py research.py campaigns.py sandbox.py record.py planted.py receipt.py modelcalls.py openrouter.py choose.py keys.py papers.py arxiv_html.py notebook.py readonly.py cells.py lineage.py push.py needs.py ideas.py cli.py cli.sig.json /app/relay/
+COPY __init__.py hub.py talk.py connector.py files.py people.py oauth.py webauthn.py vault.py providers.py backup.py offsite.py experiments.py labs.py memory.py share.py tasks.py hosted.py literature.py provenance.py hypotheses.py research.py campaigns.py sandbox.py record.py planted.py receipt.py modelcalls.py openrouter.py choose.py keys.py papers.py arxiv_html.py notebook.py readonly.py cells.py lineage.py push.py needs.py ideas.py show.py cli.py cli.sig.json /app/relay/
 COPY logos/*.svg /app/relay/logos/
 COPY web/ /app/relay/web/
 ENV RELAY_DATA=/data PYTHONUNBUFFERED=1

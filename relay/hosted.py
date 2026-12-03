@@ -29,7 +29,11 @@ from pydantic import BaseModel, Field
 from . import openrouter as OR
 from .research import NAMES as RESEARCH_NAMES, TOOLS as RESEARCH_TOOLS
 
+from . import show as SHOW
 from .labs import PLAN_SHAPE, WRITING        # how agents write for the person; a plan's four parts (labs.py)
+STUCK_WORDS = ("Stuck is for a real blocker only, and says the one action that unblocks it. When something is merely "
+               "unclear, don't finish stuck with an open question: pick a sensible default and propose it with an Approve "
+               "button (ask_person, or show with choices) first. ")
 RESULT_WORDS = ("Write `result` for the person: the answer first in one plain sentence, at most 3 short points, no IDs or "
                 "internal codes, no unexplained jargon, and end with \"Next:\" or \"Needs from you:\".")
 
@@ -134,6 +138,8 @@ MODEL_PRICES = [
 PRICE_UNKNOWN = (10.0, 50.0)   # a model no pattern knows: counted at a high rate rather than as free
 TURNS_MAX = 32                 # model turns in one run of a task
 REPEATS_MAX = 3                # the same tool calls this many turns in a row: it's going in circles, so it stops
+WRAPUP_EASY = 3                # wrap-ups of one step a lead gets for any change; from then on it backs off
+WRAPUP_WAIT = 1800             # seconds the last wrap-up must be old before the next one, doubling each time
 
 
 def rates_of(model: str) -> dict:
@@ -232,6 +238,9 @@ TOOLS = [
      "schema": {"type": "object", "properties": {"question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}},
                                                  "blocking": {"type": "boolean"}},
                 "required": ["question"], "additionalProperties": False}},
+    {"name": "show", "description": SHOW.DESCRIPTION,
+     "schema": {k: v for k, v in SHOW.ARGS.items() if k != "required"} | {"required": ["blocks"],
+                "properties": {k: v for k, v in SHOW.ARGS["properties"].items() if k != "task"}}},
     {"name": "give_task", "description": "Give another member of the lab one piece of work: `to` is a member's name or a role (fact-checker, skeptic). Pass `checks` with a task number to make it a check of that task, or `hypothesis` (hy_…) to make it a test of that hypothesis. Nobody checks their own task. For a member whose model is chosen per task (your briefing lists them), name the model that fits the work in `model`, and why in `model_why`: its person approves it.",
      "schema": {"type": "object", "properties": {"to": {"type": "string"}, "what": {"type": "string"}, "checks": {"type": "integer"},
                                                  "hypothesis": {"type": "string"},
@@ -276,7 +285,7 @@ TOOLS = [
                                                  "quote": {"type": "string", "description": "The paper's exact words (for shown or close)"},
                                                  "queries": {"type": "array", "items": {"type": "string"}, "description": "The searches you ran (required for none_found)"}},
                 "required": ["hypothesis", "verdict"], "additionalProperties": False}},
-    {"name": "finish_task", "description": "Finish your task: the result, short, with sources. Put longer work (a script, a table as CSV, a draft, notes) in `files`: each becomes a file in the lab. For a check, a verdict (holds, partly, fails). If you can't do it, stuck with why. `then` hands on up to 3 next tasks. Call it once, at the end. " + RESULT_WORDS,
+    {"name": "finish_task", "description": "Finish your task: the result, short, with sources. Put longer work (a script, a table as CSV, a draft, notes) in `files`: each becomes a file in the lab. For a check, a verdict (holds, partly, fails). If you can't do it, stuck with why. " + STUCK_WORDS + "`then` hands on up to 3 next tasks. Call it once, at the end. " + RESULT_WORDS,
      "schema": {"type": "object", "properties": {
          "result": {"type": "string"}, "verdict": {"type": "string", "enum": ["holds", "partly", "fails"]},
          "files": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "content": {"type": "string"}},
@@ -1069,6 +1078,16 @@ class Hosted:
                     except ChooseError as e:
                         outs.append((cid, str(e), True))
                     continue
+                if name == "show":
+                    from .talk import TalkError
+                    try:
+                        x = hub.show.show(me, n, args.get("blocks"), blocking=bool(args.get("blocking")), runs=True)
+                        if x["blocking"]:
+                            waits = x["to"]
+                        outs.append((cid, x["said"], False))
+                    except (SHOW.ShowError, TalkError) as e:
+                        outs.append((cid, str(e), True))
+                    continue
                 if name == "ask_person":
                     from .talk import TalkError
                     try:
@@ -1209,12 +1228,45 @@ class Hosted:
         if not lead or not c.execute("SELECT 1 FROM lab_tasks WHERE lab=? AND step=? AND owner=? AND purpose='kickoff'",
                                      (lab["id"], lab["step"], lead)).fetchone():
             return None                              # the lead coordinates the steps it started; people run the rest by hand
+        if not self.wrapup_due(c, lab, lead):
+            return None                              # nothing changed since its last wrap-up of this step, or it's backing off
         cur = json.loads(lab["steps"])[lab["step"]]
         return self._coordinate(c, lab, lead, "wrapup", f"Wrap up step {lab['step'] + 1}, {cur['name']}",
             f"Everyone has finished their tasks in step {lab['step'] + 1}, {cur['name']}. Pull the findings together: what was found, "
             "what held up under checks, what's still open. If the step's work is done, call next_step and finish with that summary. "
             "If something is missing, give the task that fills the gap instead. (Calling next_step from a lab app: pass this task's number.)"
             + (" " + PLAN_SHAPE if cur.get("signoff") else ""))
+
+    def _named(self, mid) -> str:
+        mid = mid if isinstance(mid, str) else (mid or {}).get("id", "")
+        try:
+            return f"{self.hub.files.get(mid)['name'] or mid} ({mid})"
+        except Exception:
+            return str(mid)
+
+    def wrapup_due(self, c, lab, lead: str) -> bool:
+        """The lead wraps a step up again only when something changed since its last wrap-up of that step: a task
+        finished with a result (not stuck), a run ended, or an idea got a verdict. And it backs off: from the
+        WRAPUP_EASY-th wrap-up in one step on, the last one must be WRAPUP_WAIT seconds old, doubling each time."""
+        rows = c.execute("SELECT * FROM lab_tasks WHERE lab=? AND step=? AND owner=? AND purpose='wrapup' ORDER BY id DESC",
+                         (lab["id"], lab["step"], lead)).fetchall()
+        if not rows:
+            return True
+        last, since = rows[0], rows[0]["created"]
+        changed = c.execute("SELECT 1 FROM lab_tasks WHERE lab=? AND id!=? AND status='done' AND finished>?"
+                            " AND (purpose IS NULL OR purpose!='wrapup')", (lab["id"], last["id"], since)).fetchone()
+        if not changed and c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            changed = c.execute("SELECT 1 FROM experiments WHERE thread=? AND finished>?", (lab["thread"], since)).fetchone()
+        if not changed and c.execute("SELECT 1 FROM sqlite_master WHERE name='hypotheses'").fetchone():
+            changed = c.execute("SELECT 1 FROM hypotheses WHERE lab=? AND updated>? AND status NOT IN ('untested','testing')",
+                                (lab["id"], since)).fetchone()
+        if not changed:
+            return False
+        if len(rows) >= WRAPUP_EASY:
+            wait = WRAPUP_WAIT * 2 ** (len(rows) - WRAPUP_EASY)
+            if self.hub.now() - (last["finished"] or since) < wait:
+                return False
+        return True
 
     @staticmethod
     def doing_words(name: str, args: dict) -> str:
@@ -1228,7 +1280,8 @@ class Hosted:
                 "search_papers": f"Searching papers for “{str(args.get('query', ''))[:60]}”",
                 "prior_work": f"Answering whether {args.get('hypothesis', 'it')} was already shown",
                 "fetch_url": f"Reading {str(args.get('url', ''))[:80]}", "view_file": f"Looking at {args.get('id', 'a file')}",
-                "experiment_status": f"Checking experiment {args.get('id', '')}", "ask_person": "Asking a person"}.get(name, name)
+                "experiment_status": f"Checking experiment {args.get('id', '')}", "ask_person": "Asking a person",
+                "show": "Showing a plan or a result"}.get(name, name)
 
     def call(self, me: str, lab, name: str, args: dict, task: Optional[int] = None) -> str:
         hub = self.hub
@@ -1319,7 +1372,7 @@ class Hosted:
             return (f"Evidence {ev} (its output, to cite in claims of kind run).\n" if ev else "") + (f"Experiment {x['id']}, “{x['title']}”: {x['status']}" + (f", exit code {x['exit_code']}" if x["exit_code"] is not None else "")
                     + (f"\nModel calls: {calls['words']}" if calls else "")
                     + (f"\nIts error: {x['error']}" if x["error"] else "") + f"\nThe end of its output:\n{tail or '(none yet)'}"
-                    + (f"\nFiles it made (read_file, or view_file for plots): {', '.join(outs)}" if outs else ""))
+                    + (f"\nFiles it made (read_file, or view_file for plots): {', '.join(self._named(m) for m in outs)}" if outs else ""))
         if name == "run_code":
             cloud = getattr(hub, "cloud", None)
             if not cloud:
