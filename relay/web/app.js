@@ -269,13 +269,17 @@ const input = (props) => h("input", { class: "field", id: `f${++uid}`, type: "te
 const area = (props) => h("textarea", { class: "field", id: `f${++uid}`, rows: "3", ...props });
 // A drop-down of the app's own, never the browser's: a button that shows the choice, and a list under it (above it near
 // the bottom of the screen, a sheet from the bottom on a phone). To the code that uses it, it is a <select>: .value,
-// a "change" event, disabled, an id for <label for>. Options are [value, text] or [value, text, a quieter second line].
+// a "change" event, disabled, an id for <label for>. Options are [value, text] or [value, text, a quieter second line],
+// and a fourth, a group: consecutive options of one group sit under its name. With { filter: true } (a long list, like
+// OpenRouter's hundreds of models) the open list has a box on top: typing there keeps the options whose words match.
 // The focus stays on the button and the list follows it with aria-activedescendant (the ARIA select-only combobox):
 // arrows, Home and End move, Enter or Space picks, Escape closes, Tab picks and leaves, typing a name jumps to it.
 const PHONE_LIST = matchMedia("(max-width: 600px)");
-const select = (options, value, props = {}) => {
+const select = (options, value, allProps = {}) => {
+  const { filter: filterable, ...props } = allProps;
   const id = props.id || `f${++uid}`;
-  const opts = options.map(([v, t, sub]) => ({ v: String(v), t: String(t), sub: sub ? String(sub) : "" }));
+  const opts = options.map(([v, t, sub, g]) => ({ v: String(v), t: String(t), sub: sub ? String(sub) : "", g: g ? String(g) : "" }));
+  const words = opts.map((o) => `${o.t} ${o.sub} ${o.g} ${o.v}`.toLowerCase());
   const shown = h("span", { class: "pv" });
   const el = h("button", { type: "button", ...props, id, class: "field pick" + (props.class ? ` ${props.class}` : ""), role: "combobox",
     "aria-haspopup": "listbox", "aria-expanded": "false", "aria-controls": `${id}-list` }, shown, h("span", { class: "chev", "aria-hidden": "true" }, ICON.down()));
@@ -298,23 +302,36 @@ const select = (options, value, props = {}) => {
     for (let k = 0; k < opts.length; k++) { const i = (begin + k) % opts.length; if (opts[i].t.toLowerCase().startsWith(term)) return i; }
     return -1;
   };
-  let pop = null, lb = null, scrim = null, active = -1, watch = null, tap = null;
+  let pop = null, lb = null, scrim = null, active = -1, watch = null, tap = null, rows = [], fq = null, none = null;
   // the open list says which option is the value: its tick and aria-selected follow every change, from a pick or from code
   function mark() {
     if (!lb) return;
-    [...lb.children].forEach((r, i) => { r.setAttribute("aria-selected", String(i === cur)); fill(r.firstChild, i === cur ? ICON.check() : null); });
+    rows.forEach((r, i) => { r.setAttribute("aria-selected", String(i === cur)); fill(r.firstChild, i === cur ? ICON.check() : null); });
   }
   function setActive(i, scroll) {
-    const rows = lb.children;
     if (rows[active]) rows[active].classList.remove("on");
     active = i;
-    const r = rows[i]; if (!r) return;
-    r.classList.add("on"); el.setAttribute("aria-activedescendant", r.id);
+    const r = rows[i]; if (!r) { el.removeAttribute("aria-activedescendant"); if (fq) fq.removeAttribute("aria-activedescendant"); return; }
+    r.classList.add("on"); el.setAttribute("aria-activedescendant", r.id); if (fq) fq.setAttribute("aria-activedescendant", r.id);
     if (!scroll) return;
     if (r.offsetTop < lb.scrollTop) lb.scrollTop = r.offsetTop;
     else if (r.offsetTop + r.offsetHeight > lb.scrollTop + lb.clientHeight) lb.scrollTop = r.offsetTop + r.offsetHeight - lb.clientHeight;
   }
   const move = (i) => setActive(Math.max(0, Math.min(opts.length - 1, i)), true);
+  // with a filter, the keys move among the options still shown
+  const shownIdx = () => opts.map((_, i) => i).filter((i) => !rows[i] || !rows[i].hidden);
+  const step = (d) => { const sh = shownIdx(); if (!sh.length) return; const k = sh.indexOf(active); setActive(sh[k < 0 ? 0 : Math.max(0, Math.min(sh.length - 1, k + d))], true); };
+  function narrow() {
+    const terms = fq.value.toLowerCase().split(/\s+/).filter(Boolean);
+    rows.forEach((r, i) => { r.hidden = !terms.every((t) => words[i].includes(t)); });
+    [...lb.querySelectorAll(".lbg")].forEach((g) => { let n = g.nextElementSibling, any = false; while (n && !n.classList.contains("lbg")) { if (n.classList.contains("lbo") && !n.hidden) { any = true; break; } n = n.nextElementSibling; } g.hidden = !any; });
+    const sh = shownIdx();
+    none.hidden = sh.length > 0;
+    if (!sh.includes(active)) setActive(sh.length ? sh[0] : -1, false);
+    lb.scrollTop = 0;
+    if (active >= 0) setActive(active, true);
+    place();
+  }
   // what is on screen: the visual viewport (a pinch zoom shows only part of the page), in the page's fixed coordinates
   const seen = () => { const v = window.visualViewport;
     return v ? { left: v.offsetLeft, top: v.offsetTop, width: v.width, height: v.height } : { left: 0, top: 0, width: document.documentElement.clientWidth, height: innerHeight }; };
@@ -354,11 +371,28 @@ const select = (options, value, props = {}) => {
     if (openMenu) openMenu.close();
     const host = el.closest("dialog") || document.body, phone = PHONE_LIST.matches;
     const name = el.getAttribute("aria-label") || (el.labels && el.labels[0] ? el.labels[0].textContent.trim() : "");
-    lb = h("div", { class: "lb", id: `${id}-list`, role: "listbox", "aria-label": name || null },
-      ...opts.map((o, i) => h("div", { class: "lbo", id: `${id}-o${i}`, role: "option", "aria-selected": String(i === cur) },
-        h("span", { class: "tick", "aria-hidden": "true" }, i === cur ? ICON.check() : null),
-        h("span", { class: "lbt" }, h("span", { text: o.t }), o.sub ? h("span", { class: "sub", text: o.sub }) : null))));
-    pop = h("div", { class: phone ? "lbpop sheetlist" : "lbpop" }, phone && name ? h("div", { class: "lbhead", "aria-hidden": "true", text: name }) : null, lb);
+    lb = h("div", { class: "lb", id: `${id}-list`, role: "listbox", "aria-label": name || null });
+    rows = opts.map((o, i) => h("div", { class: "lbo", id: `${id}-o${i}`, role: "option", "aria-selected": String(i === cur) },
+      h("span", { class: "tick", "aria-hidden": "true" }, i === cur ? ICON.check() : null),
+      h("span", { class: "lbt" }, h("span", { text: o.t }), o.sub ? h("span", { class: "sub", text: o.sub }) : null)));
+    rows.forEach((r, i) => { if (opts[i].g && (i === 0 || opts[i - 1].g !== opts[i].g)) lb.append(h("div", { class: "lbg", role: "presentation", "aria-hidden": "true", text: opts[i].g })); lb.append(r); });
+    if (filterable) {
+      none = h("div", { class: "lbnone", hidden: true, text: "Nothing matches." }); lb.append(none);
+      fq = h("input", { class: "lbq", type: "search", placeholder: "Type to filter", autocomplete: "off", spellcheck: "false", role: "combobox",
+        "aria-label": `Filter ${name ? name.toLowerCase() : "the list"}`, "aria-controls": `${id}-list`, "aria-expanded": "true", "aria-autocomplete": "list" });
+      fq.addEventListener("input", narrow);
+      fq.addEventListener("keydown", (e) => {
+        const k = e.key;
+        if (k === "ArrowDown") step(1); else if (k === "ArrowUp") step(-1); else if (k === "PageDown") step(10); else if (k === "PageUp") step(-10);
+        else if (k === "Enter") { choose(active); close(true); }
+        else if (k === "Escape") close(true);
+        else if (k === "Tab") { choose(active); close(false); return; }
+        else return;
+        e.preventDefault(); e.stopPropagation();
+      });
+      fq.addEventListener("blur", (e) => { if (e.relatedTarget !== el) close(false); });
+    }
+    pop = h("div", { class: phone ? "lbpop sheetlist" : "lbpop" }, phone && name ? h("div", { class: "lbhead", "aria-hidden": "true", text: name }) : null, fq, lb);
     if (phone) {
       // the sheet's shade: a tap closes it, a swipe does nothing (and never scrolls the page under it, which stays still)
       scrim = h("div", { class: "lbscrim" }); host.append(scrim);
@@ -368,11 +402,11 @@ const select = (options, value, props = {}) => {
       document.documentElement.classList.add("lbopen");
     }
     host.append(pop);
-    pop.addEventListener("mousedown", (e) => e.preventDefault());               // the focus stays on the button
-    lb.addEventListener("click", (e) => { const o = e.target.closest(".lbo"); if (!o) return; choose([...lb.children].indexOf(o)); close(true); });
-    lb.addEventListener("pointermove", (e) => { const o = e.target.closest(".lbo"); if (o && e.pointerType === "mouse") setActive([...lb.children].indexOf(o), false); });
+    pop.addEventListener("mousedown", (e) => { if (e.target !== fq) e.preventDefault(); });   // the focus stays on the button (or the filter)
+    lb.addEventListener("click", (e) => { const o = e.target.closest(".lbo"); if (!o) return; choose(rows.indexOf(o)); close(true); });
+    lb.addEventListener("pointermove", (e) => { const o = e.target.closest(".lbo"); if (o && e.pointerType === "mouse") setActive(rows.indexOf(o), false); });
     el.setAttribute("aria-expanded", "true");
-    el.focus({ preventScroll: true });
+    if (fq) fq.focus({ preventScroll: true }); else el.focus({ preventScroll: true });
     document.addEventListener("pointerdown", away, true); addEventListener("scroll", follow, true); addEventListener("resize", resized);
     if (window.visualViewport) { visualViewport.addEventListener("resize", follow); visualViewport.addEventListener("scroll", follow); }
     // it closes when its button goes away or is turned off, whatever did it
@@ -385,8 +419,10 @@ const select = (options, value, props = {}) => {
   }
   function close(back) {
     if (!pop) return;
-    pop.remove(); if (scrim) scrim.remove();
-    pop = lb = scrim = tap = null; active = -1;
+    const was = pop, shade = scrim;
+    pop = null;                                   // first: removing a focused filter box blurs it, which closes again
+    was.remove(); if (shade) shade.remove();
+    lb = scrim = tap = fq = none = null; active = -1; rows = [];
     document.documentElement.classList.remove("lbopen"); document.documentElement.style.removeProperty("--lift");
     el.setAttribute("aria-expanded", "false"); el.removeAttribute("aria-activedescendant");
     document.removeEventListener("pointerdown", away, true); removeEventListener("scroll", follow, true); removeEventListener("resize", resized);
@@ -397,7 +433,7 @@ const select = (options, value, props = {}) => {
   }
   const me = { btn: el, close: () => close(false) };
   el.addEventListener("click", () => { if (pop) close(true); else open(cur >= 0 ? cur : 0); });
-  el.addEventListener("blur", () => close(false));
+  el.addEventListener("blur", (e) => { if (!fq || e.relatedTarget !== fq) close(false); });
   el.addEventListener("keyup", (e) => { if (e.key === " ") e.preventDefault(); });   // a button clicks on Space's keyup: the list has had it
   el.addEventListener("keydown", (e) => {
     if (el.disabled || e.ctrlKey || e.metaKey) return;
@@ -405,6 +441,7 @@ const select = (options, value, props = {}) => {
     if (!pop) {
       if (k === "ArrowDown" || k === "ArrowUp" || k === "Enter" || k === " ") open(cur >= 0 ? cur : 0);
       else if (k === "Home" || k === "End") open(k === "Home" ? 0 : last);
+      else if (k.length === 1 && !e.altKey && filterable && k !== " ") { open(Math.max(cur, 0)); if (fq) { fq.value = k; narrow(); } }
       else if (k.length === 1 && !e.altKey) { const i = find(k, cur); open(i >= 0 ? i : Math.max(cur, 0)); }
       else return;
     } else if (k === "Tab") { choose(active); return close(false); }   // Tab keeps what is highlighted, as a <select> does
@@ -424,24 +461,26 @@ const select = (options, value, props = {}) => {
 };
 
 // ------------------------------------------------------------------ who wrote a cell: a letter in their company's colour
-const COMPANY = { anthropic: "Anthropic", openai: "OpenAI", google: "Google", xai: "xAI" };
+// a maker only OpenRouter runs shows by its own name (mistral, deepseek…); its agents get the neutral agent colour
+const COMPANY = { anthropic: "Anthropic", openai: "OpenAI", google: "Google", xai: "xAI", meta: "Meta", mistral: "Mistral AI", alibaba: "Alibaba (Qwen)",
+  deepseek: "DeepSeek", cohere: "Cohere", microsoft: "Microsoft", amazon: "Amazon", nvidia: "NVIDIA", moonshot: "Moonshot AI", zhipu: "Zhipu (Z.ai)", minimax: "MiniMax", perplexity: "Perplexity" };
 const COMPANY_OF = { claude: "anthropic", openai: "openai", codex: "openai", gemini: "google", grok: "xai" };
 const TINT = { anthropic: "#B5562B", openai: "#0E7C66", google: "#7B4AB8", xai: "#4A5560", person: "#3B5BA9", agent: "#6B5B3E" };
 // An agent's own colour, chosen by its person (the letter on it is white): else its company's logo on the company's colour
 const AGENT_COLORS = { ink: "#3B3833", blue: "#1E4F90", green: "#1A6B4C", oxide: "#8A3B24", amber: "#835300", plum: "#6B3A78", teal: "#1F6870", slate: "#4F5966" };
-const LOGO = { claude: "claude", "claude-code": "claude", codex: "codex", openai: "openai", gemini: "gemini", grok: "grok", muse: "muse", cursor: "cursor", copilot: "copilot" };
+const LOGO = { claude: "claude", "claude-code": "claude", codex: "codex", openai: "openai", gemini: "gemini", grok: "grok", muse: "muse", cursor: "cursor", copilot: "copilot", openrouter: "openrouter" };
 function who(handle) {                        // what the notebook knows about a name
   const p = (NB && NB.people[handle]) || null, a = AGENTS[handle] || null, q = p || a;
   const person = q ? (q.person === true || q.role === "human") : ME && handle === ME.handle;
-  const company = q ? (q.company || (a && a.hosted && COMPANY_OF[a.hosted.provider]) || COMPANY_OF[q.provider] || null) : null;
+  const company = q ? (q.company || (a && a.hosted && (a.hosted.maker || COMPANY_OF[a.hosted.provider])) || COMPANY_OF[q.provider] || null) : null;
   const name = (a && a.name) || (p && p.name) || handle;
   const kind = person ? "" : (a && a.kind_label) || (p && p.kind_label) || "";
   const color = (a ? a.color : p && p.color) || null;
   const logo = person ? null : LOGO[(a && a.hosted && a.hosted.provider) || (q && q.provider)] || null;
-  return { handle, name, kind, color, logo, person, company, tint: TINT[person ? "person" : company || "agent"], you: ME && handle === ME.handle,
+  return { handle, name, kind, color, logo, person, company, tint: TINT[person ? "person" : company || "agent"] || TINT.agent, you: ME && handle === ME.handle,
     about: (a && a.about) || "", alone: a ? !!a.works_alone : !!(p && (p.runs || p.listening)),
     type: person ? "person" : (a && a.kind) || (p && (p.model ? "hosted" : p.helper ? "helper" : "chat_app")) || "chat_app",
-    title: person ? (ME && handle === ME.handle ? "You" : handle) : [name === handle ? handle : `${name} (${handle})`, kind, company ? COMPANY[company] : null].filter(Boolean).join(" · ") };
+    title: person ? (ME && handle === ME.handle ? "You" : handle) : [name === handle ? handle : `${name} (${handle})`, kind, company ? COMPANY[company] || company : null].filter(Boolean).join(" · ") };
 }
 // how an agent reads in a list or a picker: its name, then what else is asked for, then the kind, then why it isn't working now
 const nowWord = (w) => w.alone || w.type === "person" ? null : w.type === "helper" ? "its computer is asleep" : w.type === "chat_app" ? "only when asked in its app" : null;
@@ -2241,14 +2280,16 @@ const DRAFT = {
     if (tests) tests.addEventListener("change", () => { d.data.idea = tests.value; keepDrafts(); });
     // in a cloud notebook, the code may call AI models through the hub (import bm), with the head's keys, up to a cap
     const inCloud = !!(NB && NB.lab.runtime && NB.lab.runtime.cloud);
-    const MODELS = { gemini: "Gemini", openai: "GPT", claude: "Claude", grok: "Grok" };
+    const MODELS = { gemini: "Gemini", openai: "GPT", claude: "Claude", grok: "Grok", openrouter: "OpenRouter" };
     const models = inCloud ? select([["", "calls no models"], ["gemini", "calls Gemini"], ["openai", "calls GPT"], ["gemini,openai", "calls Gemini and GPT"],
-      ["gemini,openai,claude", "calls Gemini, GPT and Claude"], ["claude", "calls Claude"], ["grok", "calls Grok"]], d.data.models, { "aria-label": "AI models the code calls" }) : null;
+      ["gemini,openai,claude", "calls Gemini, GPT and Claude"], ["claude", "calls Claude"], ["grok", "calls Grok"],
+      ["openrouter", "calls OpenRouter", "any model in its list, by its maker/model id"], ["gemini,openrouter", "calls Gemini and OpenRouter"]], d.data.models, { "aria-label": "AI models the code calls" }) : null;
     const cap = inCloud ? select(["1", "2", "5", "10", "20"].map((x) => [x, `up to $${x}`]), d.data.cap, { "aria-label": "Most its model calls may spend" }) : null;
     const consent = h("p", { class: "hint warn" });
     const sayConsent = () => {
       const ms = models && models.value ? models.value.split(",") : [];
-      consent.textContent = ms.length ? `This run calls ${listWords(ms.map((x) => MODELS[x]))} with ${isHead() ? "your" : `${NB.lab.head}'s`} key${ms.length > 1 ? "s" : ""}, up to $${Number(cap.value).toFixed(2)}. In the code: import bm, then bm.model("gemini", "gemini-3-flash-preview", messages).` : "";
+      const how = ms[0] === "openrouter" ? `bm.model("openrouter", "<maker>/<model>", messages), with an id from bm.models("openrouter")` : `bm.model("gemini", "gemini-3-flash-preview", messages)`;
+      consent.textContent = ms.length ? `This run calls ${listWords(ms.map((x) => MODELS[x]))} with ${isHead() ? "your" : `${NB.lab.head}'s`} key${ms.length > 1 ? "s" : ""}, up to $${Number(cap.value).toFixed(2)}. In the code: import bm, then ${how}.` : "";
       if (cap) cap.hidden = !ms.length;
     };
     if (models) { models.addEventListener("change", () => { d.data.models = models.value; keepDrafts(); sayConsent(); }); cap.addEventListener("change", () => { d.data.cap = cap.value; keepDrafts(); sayConsent(); }); sayConsent(); }
@@ -2773,7 +2814,7 @@ const roleSelect = (value, label, none) => select([...(none ? [["", none]] : [])
 function agentState(a, p) {
   if (!a) return "";
   if (a.role === "human") return "Person";
-  if (a.answers === "relay") { const st = a.hosted && a.hosted.state; return st === "no_key" ? `Needs a ${a.hosted.company} key` : st === "key_problem" ? "Its key was refused" : p && p.working ? "Working" : "Works on its own"; }
+  if (a.answers === "relay") { const st = a.hosted && a.hosted.state; return st === "no_key" ? `Needs ${/^[AEIOU]/.test(a.hosted.company || "") ? "an" : "a"} ${a.hosted.company} key` : st === "key_problem" ? "Its key was refused" : p && p.working ? "Working" : "Works on its own"; }
   if (a.answers === "instantly") return p && p.working ? "Working" : "Works on its own";
   return a.listener && a.listener.app ? "Its computer is asleep" : "Only when asked in its app";
 }
@@ -2877,7 +2918,7 @@ function addAgentMenu(btn) {
   const others = LAB && NB ? usable().filter((a) => !NB.people[a.handle]) : [];
   menu(btn, [
     { label: "Claude Code or Codex", about: "on this computer", run: () => helperSheet() },
-    { label: "A model key", about: "Anthropic, OpenAI, Google, xAI", run: () => hostedSheet() },
+    { label: "A model key", about: "Anthropic, OpenAI, Google, xAI, OpenRouter", run: () => hostedSheet() },
     others.length && isHead() ? { label: "One already on this hub", about: `${others.length} to choose from`, run: agentsSheet } : null,
     LAB && agentsIn().length ? "-" : null,
     LAB && agentsIn().length ? { label: "Agents in this notebook", run: agentsSheet } : null]);
@@ -2913,16 +2954,21 @@ async function hostedSheet(provider) {
   let state = null;
   async function paint() {
     const p = provs.find((x) => x.id === pick.value);
-    const name = freeName(`${{ openai: "gpt", claude: "claude", gemini: "gemini", grok: "grok" }[p.id] || p.id}-runs-here`);
-    const key = input({ type: "password", placeholder: { openai: "sk-…", claude: "sk-ant-…", gemini: "AIza…", grok: "xai-…" }[p.id] || "" });
+    const name = freeName(`${{ openai: "gpt", claude: "claude", gemini: "gemini", grok: "grok", openrouter: "or" }[p.id] || p.id}-runs-here`);
+    const key = input({ type: "password", placeholder: { openai: "sk-…", claude: "sk-ant-…", gemini: "AIza…", grok: "xai-…", openrouter: "sk-or-…" }[p.id] || "" });
     const nm = input({ value: name, maxlength: "32" }); slug(nm);
-    let models = p.models;
-    if (!models.length && p.has_key) { try { models = await api("GET", `/hosted/models?provider=${enc(p.id)}`); } catch {} }
-    const model = models.length ? select(models.map((x) => [x.id, x.label])) : null;
+    let models = p.models, missed = null;
+    if (!models.length && (p.has_key || p.lists_models)) { try { models = await api("GET", `/hosted/models?provider=${enc(p.id)}`); } catch (x) { missed = x.message; } }
+    if (pick.value !== p.id) return;                 // another family was picked while this one loaded
+    // OpenRouter's hundreds: by maker, with the price per million tokens and what each takes in; type to filter
+    const many = p.id === "openrouter";
+    const model = models.length ? select(models.map((x) => many ? [x.id, x.label, x.sub, x.group] : [x.id, x.label]), null, many ? { filter: true } : {}) : null;
     state = { p, key, nm, model };
     fill(rest, ...[
       p.has_key ? null : field(`Your ${p.company} API key`, key, `From ${p.where}. Kept sealed and used only to call ${p.label}: no agent ever sees it. You pay ${p.company} directly.`),
-      field("Its address here", nm, "Lowercase, and it stays. Rename it any time after: Agents, All agents."), model ? field("Model", model) : h("p", { class: "hint", text: `The newest ${p.label} model your key can use.` })].filter(Boolean));
+      field("Its address here", nm, "Lowercase, and it stays. Rename it any time after: Agents, All agents."),
+      model ? field("Model", model, many ? "Only models that can call tools are listed: BouncingMoon's agents work through tools. Its maker counts as its company when a check must come from another one." : undefined)
+        : h("p", { class: "hint", text: many ? (missed || "Couldn't load OpenRouter's models. Try again in a moment.") : `The newest ${p.label} model your key can use.` })].filter(Boolean));
   }
   pick.addEventListener("change", paint);
   await paint();
@@ -2931,6 +2977,7 @@ async function hostedSheet(provider) {
       const { p, key, nm, model } = state;
       if (!p.has_key && !key.value.trim()) throw new Error(`Paste your ${p.company} key.`);
       if (!nm.value.trim()) throw new Error("Give it a name.");
+      if (p.id === "openrouter" && !(model && model.value)) throw new Error("Pick a model.");
       if (!p.has_key) { await api("POST", "/hosted/keys", { provider: p.id, key: key.value.trim() }); p.has_key = true; }
       return (await api("POST", "/hosted/agents", { provider: p.id, name: nm.value.trim(), model: model ? model.value : null })).handle;
     } });
