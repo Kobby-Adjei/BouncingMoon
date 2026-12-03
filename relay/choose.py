@@ -330,10 +330,12 @@ class Chooser:
             s = self.setting(c, t["owner"])
             if not s or s["mode"] != AUTO:
                 return self.model_of(c, t)
-            if c.execute("SELECT 1 FROM task_notes WHERE task=? AND kind='ask' AND proposal IS NOT NULL AND closed IS NULL", (n,)).fetchone():
-                return None
+            waiting = c.execute("SELECT 1 FROM task_notes WHERE task=? AND kind='ask' AND proposal IS NOT NULL AND closed IS NULL", (n,)).fetchone()
             person = hub.person_of(c, t["owner"])
             lab = hub.labs.row(c, t["lab"])
+        if waiting:                              # asked already; a night that began since settles it now
+            return self.settle_night(t["lab"], n)
+        with hub.store.ro() as c:
             under = self.ok_under(c, person)
         text = f"{t['what']} {t['brief'] or ''}"
         needs = needs_of(text)
@@ -360,10 +362,9 @@ class Chooser:
             if night["left"] <= 0:
                 hub.tasks.finish(t["owner"], n, "Tonight's AI budget is spent, so no model was chosen for this task.", [], None, True)
                 return None
-            self.record(n, {**pick, "night": night["id"]}, "auto", "overnight")
-            return info["model"]
-        if under is not None and info["price_in"] <= under:
-            self.record(n, pick, "auto", f"under {person}'s {money(under)}/M OK")
+            if self.record(n, {**pick, "night": night["id"]}, "auto", "overnight"):
+                return info["model"]
+        if under is not None and info["price_in"] <= under and self.record(n, pick, "auto", "under the OK price"):
             return info["model"]
         what = " ".join((t["what"] or "").split())
         short = " ".join(what.split(" ")[:8]) + ("…" if len(what.split(" ")) > 8 else "")
@@ -377,6 +378,35 @@ class Chooser:
             return None
         return None
 
+    def settle_night(self, lab_id: str, only: Optional[int] = None) -> Optional[str]:
+        """An overnight run is going: every model proposal still waiting in the lab goes ahead (it was checked when it
+        was proposed), within the night's budget, and its question is closed with that answer. Nobody is woken for it.
+        Returns the model of task `only`, when it has one now."""
+        hub, done = self.hub, []
+        if not self.night(lab_id):
+            return None
+        with hub.store.tx() as c:
+            k = c.execute("SELECT * FROM campaigns WHERE lab=? AND status='running'", (lab_id,)).fetchone()
+            if not k:
+                return None
+            for q in c.execute("SELECT n.* FROM task_notes n JOIN lab_tasks t ON t.id=n.task WHERE n.lab=? AND n.kind='ask'"
+                               " AND n.proposal IS NOT NULL AND n.closed IS NULL AND t.status IN ('waiting','working')"
+                               + (" AND n.task=?" if only else "") + " ORDER BY n.id", (lab_id, only) if only else (lab_id,)).fetchall():
+                pick = {k_: v for k_, v in json.loads(q["proposal"]).items() if k_ != "switch_from"}
+                if not self.record(q["task"], {**pick, "night": k["id"]}, "auto", "overnight", c=c):
+                    break                          # the night's budget is spent: the rest wait for the morning
+                now = hub.now()
+                c.execute("UPDATE task_notes SET closed=? WHERE id=?", (now, q["id"]))
+                c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,answers) VALUES (?,?,?,?,?,?,?)",
+                          (q["task"], lab_id, hub.SYSTEM, "answer", f"Approved {pick['label']} automatically: an overnight run is going.",
+                           now, q["id"]))
+                done.append((c.execute("SELECT owner FROM lab_tasks WHERE id=?", (q["task"],)).fetchone()["owner"], q["task"]))
+            got = c.execute("SELECT model FROM lab_tasks WHERE id=?", (only,)).fetchone()["model"] if only else None
+        for owner, n in done:
+            if n != only:
+                hub.tasks._woke(owner, n)
+        return got
+
     def night(self, lab_id: str) -> Optional[dict]:
         """The overnight run going in this lab, and the dollars it still allows; None when no night runs."""
         with self.hub.store.ro() as c:
@@ -388,13 +418,31 @@ class Chooser:
             from .modelcalls import lab_spent
             return {"id": k["id"], "left": k["budget"] - max(0.0, lab_spent(c, lab_id) - k["spent0"])}
 
-    def record(self, n: int, pick: dict, approved_by: str, how: str = "", c=None) -> None:
+    def still_ok(self, c, t, pick: dict, how: str) -> bool:
+        """Inside the transaction that records an automatic approval: is it still allowed? The night still runs with
+        budget left, or the person's OK price (read now: they may have just lowered or cleared it) still covers it."""
+        if how == "overnight":
+            k = c.execute("SELECT * FROM campaigns WHERE id=? AND status='running'", (pick.get("night"),)).fetchone()
+            if not k:
+                return False
+            from .modelcalls import lab_spent
+            return k["budget"] - max(0.0, lab_spent(c, t["lab"]) - k["spent0"]) > 0
+        under = self.ok_under(c, self.hub.person_of(c, t["owner"]))
+        return under is not None and pick["price_in"] <= under
+
+    def record(self, n: int, pick: dict, approved_by: str, how: str = "", c=None) -> bool:
         """The task's model, approved: kept on the task with its history (every switch: from, to, who, why, when), said
         in the lab's activity, and the task is its agent's turn again (a helper waiting for it wakes now; a helper
         working on it restarts on the new model; an agent BouncingMoon runs takes it from its next model turn)."""
         hub = self.hub
         def go(c):
             t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
+            if approved_by == "auto" and not self.still_ok(c, t, pick, how):
+                return None
+            if approved_by == "auto" and how != "overnight":
+                how_ = f"under {hub.person_of(c, t['owner'])}'s {money(self.ok_under(c, hub.person_of(c, t['owner'])))}/M OK"
+            else:
+                how_ = how
             s = self.setting(c, t["owner"])
             old = self.model_of(c, t)
             was = self.pick_of(t) or {}
@@ -420,18 +468,37 @@ class Chooser:
                                "note", f"Your model for this task is now {pick['label']}{why}. Carry on from what the task already "
                                        "has: its notes, runs and sources.", now, "model switched"))
             else:
-                text = f"Task {n} for {t['owner']} runs on {pick['label']} ({pick['words']}): {src}{why}; {who}{' ' + how if how else ''}."
+                text = f"Task {n} for {t['owner']} runs on {pick['label']} ({pick['words']}): {src}{why}; {who}{' ' + how_ if how_ else ''}."
             hub.labs.event(c, lab, "task", text, by=None if approved_by == "auto" else approved_by, ref=n)
             hub.lab_changed(c, lab["thread"])
             return t["owner"]
         if c is not None:
-            go(c)
-            return
+            return go(c) is not None
         with hub.store.tx() as c_:
             owner = go(c_)
+        if owner is None:
+            return False
         hub.tasks._woke(owner, n)
+        return True
 
-    def answer(self, c, me: str, t, q, text: str) -> str:
+    def prepare(self, me: str, n: int, text: str, ask: Optional[int]) -> Optional[dict]:
+        """Before talk.reply opens its write transaction: a model the person typed or picked as the answer to a
+        proposal, checked now (that may ask the provider, so never inside a transaction). None when nothing to check."""
+        said = " ".join((text or "").split())
+        with self.hub.store.ro() as c:
+            q = c.execute("SELECT * FROM task_notes WHERE task=? AND kind='ask' AND closed IS NULL" + (" AND id=?" if ask is not None else "")
+                          + " ORDER BY id DESC LIMIT 1", (n, int(ask)) if ask is not None else (n,)).fetchone()
+            if not q or not q["proposal"]:
+                return None
+            prop = json.loads(q["proposal"])
+            low = said.lower()
+            if not said or low in ("approve", "approved", "ok", "yes", "pick another", prop["model"].lower()) or (
+                    prop.get("switch_from") is not None and low.startswith("keep")) or me != q["ask_for"]:
+                return None
+            t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
+            return self.picked(c, me, t, said)
+
+    def answer(self, c, me: str, t, q, text: str, pre: Optional[dict] = None) -> str:
         """The person answered a model proposal (inside talk.reply's transaction): Approve, Keep (a switch the agent asked
         for), or the model they picked. Records it; returns the answer's words. Raises ChooseError and leaves the
         question open otherwise."""
@@ -445,8 +512,10 @@ class Chooser:
             pick = prop
         elif said.lower() == "pick another" or not said:
             raise ChooseError("Pick the model to use instead (its name, like google/gemini-3-flash-preview or opus).")
+        elif pre and pre["model"] == said:
+            pick = pre                           # checked before the transaction began (talk.reply)
         else:
-            pick = self.picked(c, me, t, said)
+            raise ChooseError("That model wasn't checked yet. Pick it again.")
         self.record(t["id"], pick, me, c=c)
         return f"Approved {pick['label']}" if pick is prop else f"Use {pick['label']} instead"
 
@@ -520,11 +589,9 @@ class Chooser:
                 "words": info["words"], "plan": info["plan"], "switch_from": cur}
         later = "from your next turn" if s["kind"] == "hosted" else "when BouncingMoon restarts you on it, with this task's record"
         night = self.night(t["lab"])
-        if night and night["left"] > 0:          # overnight: nobody is asked, the night's budget holds it
-            self.record(n, {**pick, "night": night["id"]}, "auto", "overnight")
+        if night and night["left"] > 0 and self.record(n, {**pick, "night": night["id"]}, "auto", "overnight"):
             return f"Switched to {info['label']} (overnight, within tonight's budget): it applies {later}."
-        if under is not None and info["price_in"] <= under:
-            self.record(n, pick, "auto", f"under {person}'s {money(under)}/M OK")
+        if under is not None and info["price_in"] <= under and self.record(n, pick, "auto", "under the OK price"):
             return f"Switched to {info['label']}: it applies {later}."
         q = f"Switch from {cur} to {info['label']}" + (f": {why}" if why else "") + f"? {info['words'][:1].upper() + info['words'][1:]}."
         x = hub.talk.ask(agent, n, q, ["Approve", "Pick another", f"Keep {cur}"], blocking=False, ask_for=person, proposal=pick)

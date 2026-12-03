@@ -1793,6 +1793,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                                      hypotheses=hypotheses, hosted=hosted, experiments=experiments, cloud=cloud,
                                                      lab_changed=lab_changed), start=hosted_workers)
     app.state.nights = nights
+    nights.hub.chooser = chooser                         # a night never waits on a model proposal: it settles them
     experiments.hub.on_proposed = nights.on_proposed     # a run that fits tonight's lease is approved without waking the head
     hosted.hub.nights = cloud.hub.nights = nights        # every turn and every cloud call also stays inside tonight's limits
     campaigns_mod.mount(app, SimpleNamespace(auth=auth), nights)

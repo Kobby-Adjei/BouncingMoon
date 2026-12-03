@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from relay import cli
 from relay import hosted as HO
 from relay.hub import create_app
+from relay.tests.test_helper import fake_bin, home  # noqa: F401  (fixtures)
 from relay.tests.test_hosted import ADMIN, H, SCRIPT, SEEN, FakeChat, until
 
 SECRET = "sk-ant-real-secret-123456"
@@ -460,3 +461,220 @@ def test_overnight_with_its_budget_spent_no_model_is_chosen(lab):
     n = c.post(f"/labs/{x['id']}/tasks", headers=H(kobby), json={"to": "claude", "what": "Find papers."}).json()["task"]["id"]
     t = until(lambda: (lambda t: t if t["status"] == "stuck" else None)(task(c, kobby, n)))
     assert "budget is spent" in t["result"] and not t["model"] and "claude" not in SEEN
+
+
+# ---------------------------------------------------------------- the review's findings, each held
+def test_no_network_call_while_the_hub_holds_its_write_transaction(cloud_lab, monkeypatch):
+    c, app, kobby, x = cloud_lab
+    from relay import openrouter as OR
+    from relay.tests.test_openrouter import models_doc
+    depths = []
+    def get(url, hdrs, timeout=20):
+        depths.append(getattr(app.state.store.local, "depth", 0))
+        return 200, json.dumps(models_doc()).encode()
+    OR.CATALOG.reset()
+    monkeypatch.setattr(OR, "http_get", get)
+    c.post("/hosted/keys", headers=H(kobby), json={"provider": "openrouter", "key": "sk-or-v1-x-0001"})
+    OR.CATALOG.reset()
+    code = 'import bm\nprint(bm.model("openrouter", "google/gemini-2.5-flash", [{"role": "user", "content": ["hi"]}]))\n'
+    e = c.post("/experiments", headers=H(kobby), json={"lab": x["id"], "title": "OR", "code": code}).json()
+    assert e["model_ids"] == ["google/gemini-2.5-flash"] and depths and set(depths) == {0}
+    bad = c.post("/experiments", headers=H(kobby), json={"lab": x["id"], "title": "OR", "code": code.replace("google/gemini-2.5-flash", "acme/none")})
+    assert bad.status_code == 400 and "no price" in bad.text
+    OR.CATALOG.reset()
+    # a model typed as the answer to a proposal is checked before the reply's transaction
+    y = auto_lab(c, kobby, name="claude-b")
+    seen = []
+    original = app.state.chooser.check
+    monkeypatch.setattr(app.state.chooser, "check", lambda *a, **k: seen.append(getattr(app.state.store.local, "depth", 0)) or original(*a, **k))
+    n = c.post(f"/labs/{y['id']}/tasks", headers=H(kobby), json={"to": "claude-b", "what": "Find papers."}).json()["task"]["id"]
+    q = until(lambda: next((q for q in thread(c, kobby, y["id"], n) if q.get("proposal") and q["open"]), None))
+    seen.clear()
+    assert c.post(f"/tasks/{n}/reply", headers=H(kobby), json={"text": "claude-haiku-5-5", "ask": q["id"]}).status_code == 200
+    assert seen and set(seen) == {0}
+
+
+def test_a_helper_sees_and_starts_only_approved_tasks_of_the_model_it_was_woken_on(lab):
+    c, app, kobby = lab
+    cc = helper(c, kobby, "cc", "claude-code")
+    c.put("/agents/cc/model", headers=H(kobby), json={"model": "auto"})
+    x = c.post("/labs", headers=H(kobby), json={"name": "Order", "question": "Q?", "members": [{"handle": "cc", "role": "researcher"}]}).json()
+    n1 = c.post(f"/labs/{x['id']}/tasks", headers=H(kobby), json={"to": "cc", "what": "Find papers."}).json()["task"]["id"]
+    until(lambda: next((q for q in thread(c, kobby, x["id"], n1) if q.get("proposal")), None))
+    tasks = app.state.hosted.hub.tasks
+    assert tasks.mine("cc")["tasks"] == []                                         # my_tasks: not yet anyone's
+    from relay.tasks import TaskError
+    with pytest.raises(TaskError, match="waits for kobby's OK on its model"):
+        tasks.start("cc", n1)
+    c.post(f"/tasks/{n1}/reply", headers=H(kobby), json={"text": "haiku"})
+    n2 = c.post(f"/labs/{x['id']}/tasks", headers=H(kobby), json={"to": "cc", "what": "Analyse the results."}).json()["task"]["id"]
+    q2 = until(lambda: next((q for q in thread(c, kobby, x["id"], n2) if q.get("proposal") and q["open"]), None))
+    c.post(f"/tasks/{n2}/reply", headers=H(kobby), json={"text": "opus", "ask": q2["id"]})
+    assert [t["id"] for t in tasks.mine("cc", model="haiku")["tasks"]] == [n1]
+    assert [t["id"] for t in tasks.mine("cc", model="opus")["tasks"]] == [n2]
+    with pytest.raises(TaskError, match="runs on opus"):
+        tasks.start("cc", n2, model="haiku")
+    # the helper wakes once per model, oldest first, each told its model
+    got = c.get("/tasks/mine?after=0", headers=H(cc)).json()["tasks"]
+    assert [[t["id"] for t in b] for b in cli.by_model(got)] == [[n1], [n2]]
+    assert [cli.batch_model(b) for b in cli.by_model(got)] == ["haiku", "opus"]
+    assert cli.batch_model([{"id": 1, "model": None}]) == "default"
+    # over MCP, the app woken on haiku (X-Relay-Model) sees and starts only haiku's task
+    def mcp(name, args, model):
+        return c.post("/mcp", headers={**H(cc), "X-Relay-Model": model}, json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                                                             "params": {"name": name, "arguments": args}}).json()["result"]
+    listed = mcp("my_tasks", {}, "haiku")
+    assert f"task {n1}" in listed["content"][0]["text"].lower() or str(n1) in json.dumps(listed["structuredContent"])
+    assert n2 not in [t["id"] for t in listed["structuredContent"]["tasks"]]
+    no = mcp("start_task", {"task": n2}, "haiku")
+    assert no["isError"] and "runs on opus" in no["content"][0]["text"]
+    assert not mcp("start_task", {"task": n2}, "opus")["isError"]
+
+
+def test_the_helpers_header_says_its_model_only_when_safe(home, monkeypatch, capsys):
+    cli.save_config("https://hub.example", "cc", "rly_secret")
+    for env, want in (("haiku", "haiku"), ("default", "default"), ("--evil", None), ("", None)):
+        monkeypatch.setenv("RELAY_MODEL", env)
+        assert cli.main(["--as", "cc", "mcp-headers"]) == 0
+        got = json.loads(capsys.readouterr().out)
+        assert got.get("X-Relay-Model") == want and got["Authorization"] == "Bearer rly_secret"
+
+
+def test_the_listener_wakes_each_model_batch_in_turn(home, fake_bin, monkeypatch):
+    from relay.tests.test_helper import FakeHub
+    hub = FakeHub([{"id": 3, "turn": 5, "giver": "kobby", "what": "a", "model": "haiku"},
+                   {"id": 4, "turn": 6, "giver": "kobby", "what": "b", "model": "opus"},
+                   {"id": 5, "turn": 7, "giver": "kobby", "what": "c", "model": "haiku"}])
+    woke = []
+    monkeypatch.setattr(cli, "_wake", lambda run, app, hub_, me, env, out, timeout, log, tasks, started: woke.append(
+        (env["RELAY_MODEL"], env["RELAY_NEW_TASKS"])) or started() or 0)
+    cli.listen(hub, app="codex", once=True, log=lambda m: None)
+    assert woke == [("haiku", "3,5"), ("opus", "4")]
+
+
+def test_an_auto_ok_cleared_meanwhile_is_not_used(lab, monkeypatch):
+    c, app, kobby = lab
+    x = auto_lab(c, kobby)
+    chooser = app.state.chooser
+    c.put("/me/keys/ok-under", headers=H(kobby), json={"under": 5})
+    original = chooser.check
+    def clearing(*a, **k):                                   # the person clears their OK while the model is checked
+        chooser.save_ok_under("kobby", None)
+        return original(*a, **k)
+    monkeypatch.setattr(chooser, "check", clearing)
+    n = c.post(f"/labs/{x['id']}/tasks", headers=H(kobby), json={"to": "claude", "what": "Find papers."}).json()["task"]["id"]
+    q = until(lambda: next((q for q in thread(c, kobby, x["id"], n) if q.get("proposal")), None))
+    assert q["open"] and not task(c, kobby, n)["model"]                            # asked, not auto-approved
+    c.post(f"/tasks/{n}/reply", headers=H(kobby), json={"text": "Approve", "ask": q["id"]})
+    with app.state.store.tx() as db:
+        db.execute("UPDATE lab_tasks SET status='working' WHERE id=?", (n,))
+    chooser.save_ok_under("kobby", 5)
+    said = chooser.request("claude", n, "claude-haiku-5-5", "lighter")               # cleared again during the check
+    assert said.startswith("Asked kobby") and task(c, kobby, n)["model"] == "claude-opus-5-5"
+
+
+def test_the_switch_poll_counts_only_its_own_tasks_and_never_leaves_the_app_running(tmp_path, monkeypatch):
+    class Hub:
+        url = "https://hub.example.com"
+        def __init__(self, answer):
+            self.answer = answer
+        def get(self, path, **kw):
+            if isinstance(self.answer, BaseException):
+                raise self.answer
+            return self.answer
+        def put(self, *a):
+            pass
+    other = Hub({"tasks": [{"id": 9, "turn": 12, "model": "opus"}]})              # another task's edit: not a switch
+    assert cli._switched(other, {7}, 5, "haiku") is False
+    assert cli._switched(Hub(TimeoutError("read timed out")), {7}, 5, "haiku") is False
+    assert cli._switched(Hub({"tasks": [{"id": 7, "turn": 12, "model": "opus"}]}), {7}, 5, "haiku") is True
+    if os.name == "nt":
+        return
+    pidfile = tmp_path / "child.pid"
+    monkeypatch.setattr(cli, "SWITCH_LOOK", 0.2)
+    monkeypatch.setattr(cli, "helper_argv", lambda *a, **k: (["sh", "-c", f"sleep 30 & echo $! > {pidfile}; wait"], str(tmp_path)))
+    monkeypatch.setattr(cli, "_switched", lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        cli._wake(None, "claude-code", other, "cc", dict(os.environ), None, 20, lambda m: None, [{"id": 7, "turn": 5, "model": "haiku"}])
+    time.sleep(0.3)
+    child = int(pidfile.read_text())
+    try:
+        os.kill(child, 0)
+        alive = subprocess.run(["ps", "-o", "stat=", "-p", str(child)], capture_output=True, text=True).stdout.strip()
+        assert alive.startswith("Z") or not alive, alive
+    except ProcessLookupError:
+        pass
+
+
+def test_switching_a_runs_models_rewrites_only_the_calls_all_at_once():
+    from relay.experiments import ExperimentError, rewrite_models
+    code = ('import bm\nLABEL = "model-a"  # the control\n'
+            'a = bm.model("openrouter", "model-a", [])\nb = bm.model("openrouter", "model-b", [])\n'
+            'c = bm.model("openrouter", model="model-a", messages=[])\n')
+    out = rewrite_models(code.replace("model-a", "x/model-a").replace("model-b", "x/model-b"),
+                         {"x/model-a": "x/model-b", "x/model-b": "x/model-c"})
+    assert 'LABEL = "x/model-a"' in out                                             # a label is left alone
+    assert 'a = bm.model("openrouter", "x/model-b", [])' in out and 'b = bm.model("openrouter", "x/model-c", [])' in out
+    assert 'model="x/model-b"' in out
+    with pytest.raises(ExperimentError, match="names x/none"):
+        rewrite_models('import bm\nm = "x/none"\nbm.model("openrouter", m, [])\n', {"x/none": "x/two"})
+    with pytest.raises(ExperimentError, match="can't read"):
+        rewrite_models("def (:\n", {"a": "b"})
+
+
+def test_a_night_settles_a_proposal_made_before_it_began(lab):
+    c, app, kobby = lab
+    x = auto_lab(c, kobby)
+    SCRIPT["claude"] = [{"text": "Done.", "calls": [("t1", "finish_task", {"result": "Done."})]}]
+    n = c.post(f"/labs/{x['id']}/tasks", headers=H(kobby), json={"to": "claude", "what": "Find papers."}).json()["task"]["id"]
+    until(lambda: next((q for q in thread(c, kobby, x["id"], n) if q.get("proposal") and q["open"]), None))
+    night_on(app, x["id"])
+    try:
+        app.state.nights.tick()
+    except Exception:
+        pass
+    t = until(lambda: (lambda t: t if t["status"] == "done" else None)(task(c, kobby, n)))
+    assert t["model"] == "claude-opus-5-5" and t["model_pick"]["approved_by"] == "auto"
+    assert not [q for q in thread(c, kobby, x["id"], n) if q.get("proposal") and q["open"]]
+    assert any("automatically: an overnight run is going" in m["text"] for m in thread(c, kobby, x["id"], n) if m["kind"] == "answer")
+
+
+def test_no_part_of_a_key_survives_a_providers_error(lab, monkeypatch):
+    c, app, kobby = lab
+    original = FakeChat.check_key
+    FakeChat.check_key = staticmethod(lambda key: (_ for _ in ()).throw(RuntimeError(f"500 upstream: bad {key}")))
+    try:
+        r = c.post("/hosted/keys", headers=H(kobby), json={"provider": "claude", "key": SECRET})
+    finally:
+        FakeChat.check_key = original
+    assert r.status_code == 400 and SECRET not in r.text and "RuntimeError" in r.text
+    tid, sec = "ak-idpart-777", "as-secretpart-888"
+    assert c.post("/cloud/key", headers=H(kobby), json={"token_id": tid, "token_secret": sec}).json()["saved"]
+    from relay import sandbox
+    monkeypatch.setattr(sandbox.LocalBox, "check", staticmethod(lambda token: (_ for _ in ()).throw(
+        sandbox.SandboxError(f"Modal didn't accept {token.split(':')[1]} for {token.split(':')[0]}"))))
+    got = c.post("/me/keys/modal/test", headers=H(kobby))
+    assert got.status_code == 200 and tid not in got.text and sec not in got.text and got.json()["status"] == "bad"
+    with app.state.store.ro() as db:
+        problem = db.execute("SELECT problem FROM vault_keys WHERE name='cloud-modal'").fetchone()["problem"]
+    assert tid not in problem and sec not in problem and "[key]" in problem
+    bad = c.post("/cloud/key", headers=H(kobby), json={"token_id": tid, "token_secret": sec})
+    assert bad.status_code == 400 and tid not in bad.text and sec not in bad.text
+    monkeypatch.setattr(sandbox.LocalBox, "check", staticmethod(lambda token: (_ for _ in ()).throw(ValueError(token))))
+    odd = c.post("/me/keys/modal/test", headers=H(kobby))
+    assert odd.status_code == 400 and sec not in odd.text and "ValueError" in odd.text
+
+
+def test_a_key_replaced_during_its_test_is_not_marked_bad(lab):
+    c, app, kobby = lab
+    c.post("/hosted/keys", headers=H(kobby), json={"provider": "claude", "key": SECRET})
+    original = FakeChat.check_key
+    def rotate_then_refuse(key):
+        app.state.vault.save_ai_key("kobby", "ai-claude", "api.anthropic.com", "sk-ant-the-new-one-99999")
+        raise HO.HostedError("Anthropic didn't accept that key.")
+    FakeChat.check_key = staticmethod(rotate_then_refuse)
+    try:
+        r = c.post("/me/keys/claude/test", headers=H(kobby)).json()
+    finally:
+        FakeChat.check_key = original
+    assert r["status"] == "ok" and r["last4"] == "9999"

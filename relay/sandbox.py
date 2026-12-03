@@ -137,7 +137,9 @@ class ModalBox:
             client = modal.Client.from_credentials(tid, secret)
             modal.App.lookup("relay-sandboxes", create_if_missing=True, client=client)
         except Exception as e:
-            raise SandboxError(f"Modal didn't accept that token: {str(e)[:160]}. Copy both parts again from modal.com → Settings → API tokens.")
+            from .vault import scrub
+            raise SandboxError(f"Modal didn't accept that key: {scrub(str(e), token)[:160]}. Copy both parts again from "
+                               "modal.com → Settings → API tokens.") from None
 
 
 class LocalBox:
@@ -221,7 +223,13 @@ class Cloud:
         if me["role"] != "human":
             raise SandboxError("A person adds their own Modal key.")
         token = f"{body.token_id.strip()}:{body.token_secret.strip()}"
-        self.Box.check(token)
+        from .vault import scrub
+        try:
+            self.Box.check(token)
+        except SandboxError as e:
+            raise SandboxError(scrub(str(e), token)) from None
+        except Exception as e:                    # Modal's own error, caught here: its words may echo a part of the key
+            raise SandboxError(f"Couldn't check the key with Modal ({type(e).__name__}). Try again in a moment.") from None
         self.hub.vault.save_ai_key(me["handle"], KEY_NAME, KEY_HOST, token)
         return {"saved": True}
 

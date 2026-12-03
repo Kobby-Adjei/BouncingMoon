@@ -199,6 +199,50 @@ def provider_of_id(model: str) -> Optional[str]:
     return next((p for p, rx in FAMILY.items() if p != "openrouter" and re.match(rx, model)), None)
 
 
+def rewrite_models(code: str, to: dict, filename: str = "main.py") -> str:
+    """The code with each bm.model call's model argument changed, all at once (a swap of A to B and B to C stays a
+    swap), and nothing else: a label or a comment that happens to say the same name is left alone. Only Python the
+    hub can read, where every call to a changed model names it in its own words; otherwise it refuses, rather than
+    guess."""
+    import ast
+    if not filename.endswith(".py"):
+        raise ExperimentError("Only a .py run's models can be switched here: edit the notebook's code to call the new model.")
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        raise ExperimentError("The hub can't read this code as Python, so it won't rewrite it: edit it to call the new model.") from None
+    lines = code.splitlines(keepends=True)
+    starts, at = [], 0
+    for ln in lines:
+        starts.append(at)
+        at += len(ln)
+    def offset(row, col):                          # ast's columns count UTF-8 bytes
+        return starts[row - 1] + len(lines[row - 1].encode()[:col].decode(errors="ignore"))
+    edits, seen = [], set()
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "model"
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "bm"):
+            continue
+        arg = node.args[1] if len(node.args) > 1 else next((k.value for k in node.keywords if k.arg == "model"), None)
+        if not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
+            continue
+        if arg.value in to:
+            if arg.lineno != arg.end_lineno:
+                raise ExperimentError(f"The call to {arg.value} spans lines: edit it to call the new model.")
+            a, b = offset(arg.lineno, arg.col_offset), offset(arg.end_lineno, arg.end_col_offset)
+            src = code[a:b]
+            if len(src) < 2 or src[0] not in "\"'" or src[-1] != src[0] or src[1:-1] != arg.value:
+                raise ExperimentError(f"The call to {arg.value} isn't a plain string: edit it to call the new model.")
+            edits.append((a, b, src[0] + to[arg.value] + src[0]))
+            seen.add(arg.value)
+    missing = [m for m in to if m not in seen]
+    if missing:
+        raise ExperimentError(f"No bm.model call names {', '.join(missing)} in its own words, so the hub can't switch it: edit the code.")
+    for a, b, new in sorted(edits, reverse=True):
+        code = code[:a] + new + code[b:]
+    return code
+
+
 def models_words(models: list, cap, whose: str = "your", ids: Optional[list] = None) -> str:
     """What the approver reads: "calls Gemini (gemini-3-flash-preview) and GPT with your keys, up to $2.00"."""
     from .modelcalls import cap_of, label
@@ -426,6 +470,7 @@ class Experiments:
         if bad:
             raise ExperimentError(f"Not a package name: {bad[0][:60]}. List packages like pandas or numpy==2.1.")
         models = self.models_of(body)
+        self.fetch_listing(body)                       # any network first: the transaction below holds the hub's writes
         if body.replaces and body.from_run:
             raise ExperimentError("A run is a new version of one run (replaces) or a variant of one (from_run), not both.")
         hub = self.hub
@@ -597,16 +642,26 @@ class Experiments:
             p = provider_of_id(m)
             if not p or (p != "openrouter" and not (MODEL_RE.match(m) and re.match(FAMILY[p], m))) or (p == "openrouter" and not OR.ID_RE.match(m)):
                 raise ExperimentError(f"model_ids: {m[:80]} isn't a model id the hub knows (like gemini-3-flash-preview, or maker/model on OpenRouter).")
-            if p == "openrouter":                      # OpenRouter's list must price it (when the list can be had)
-                try:
-                    hit = OR.CATALOG.find(m, self.hub.vault.ai_key(head, "ai-openrouter") if getattr(self.hub, "vault", None) else None)
-                except OR.OpenRouterError:
-                    hit = True
+            if p == "openrouter":                      # OpenRouter's list must price it: the list fetched before the transaction
+                listed = OR.CATALOG.cached()           # never fetched here: this runs inside the hub's write transaction
+                hit = listed.get(m) if listed else True
                 if hit is None or (isinstance(hit, dict) and not hit["rates"]):
                     raise ExperimentError(f"OpenRouter lists no price the hub can count for {m[:80]}, so a run can't call it.")
             if p not in out:
                 out.append(p)
         return out, (ids if (declared or exact) else None) or None
+
+    @staticmethod
+    def fetch_listing(body: ExperimentIn) -> None:
+        """OpenRouter's model list, fetched (or its cache kept) before propose opens its write transaction, when the run
+        names an OpenRouter model: the check inside then reads the cache only."""
+        from . import openrouter as OR
+        names = list(body.model_ids) + [m for p, m in LITERAL_CALL.findall(body.code) if p.lower() == "openrouter"]
+        if any("/" in str(m) for m in names) or "openrouter" in [str(p).lower() for p in body.models]:
+            try:
+                OR.CATALOG.all()
+            except OR.OpenRouterError:
+                pass
 
     def switch(self, me: str, eid: str, body: SwitchIn) -> dict:
         """Another model to test: a new version of the run (replaces) that calls it instead, waiting for its OK as any
@@ -621,17 +676,19 @@ class Experiments:
             linked = [x["hypothesis"] for x in c.execute("SELECT hypothesis FROM hypothesis_runs WHERE run=? AND task IS NULL", (eid,))] \
                 if c.execute("SELECT 1 FROM sqlite_master WHERE name='hypothesis_runs'").fetchone() else []
             lab = c.execute("SELECT id FROM labs WHERE thread=?", (r["thread"],)).fetchone()
-        code, new_ids = r["code"], list(ids)
+        to = {}
         for old, new in body.to.items():
             new = str(new).strip()
             if old not in ids:
                 raise ExperimentError(f"{old[:80]} isn't one of this run's models ({', '.join(ids)}).")
-            if not new or new == old:
-                continue
-            code = re.sub(r"""(["'])""" + re.escape(old) + r"\1", lambda m_: m_.group(1) + new + m_.group(1), code)
-            new_ids[new_ids.index(old)] = new
-        if new_ids == ids:
+            if new and new != old:
+                to[old] = new
+        if not to:
             raise ExperimentError("Pick a different model to test.")
+        new_ids = [to.get(m, m) for m in ids]
+        if len(set(new_ids)) != len(new_ids):
+            raise ExperimentError("Two of the run's models would become the same one. Pick distinct models.")
+        code = rewrite_models(r["code"], to, r["filename"])
         why = "Switched the tested model: " + ", ".join(f"{a} → {b}" for a, b in zip(ids, new_ids) if a != b) + ". " + (r["why"] or "")
         return self.propose(me, ExperimentIn(
             lab=lab["id"] if lab else None, title=r["title"], code=code, why=why.strip()[:1000], filename=r["filename"],

@@ -295,6 +295,12 @@ class Campaigns:
 
     # ------------------------------------------------------------ the loop
     def tick(self) -> None:
+        chooser = getattr(self.hub, "chooser", None)
+        if chooser:                                # a model waiting for a person's OK never holds a night up
+            with self.hub.store.ro() as c:
+                labs = [r["lab"] for r in c.execute("SELECT lab FROM campaigns WHERE status='running'")]
+            for lab in labs:
+                chooser.settle_night(lab)
         with self.lock:
             with self.hub.store.tx() as c:
                 for k in c.execute("SELECT * FROM campaigns WHERE status='running'").fetchall():

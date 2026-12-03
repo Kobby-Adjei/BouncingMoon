@@ -509,14 +509,25 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
             if not (run or app):
                 keep()                                 # printed: that was the whole of it
             else:
-                env = {**os.environ, "RELAY_AGENT": me, "RELAY_NEW_TASKS": ",".join(str(t["id"]) for t in new)}
-                wakes.append(time.time())
-                if app:
-                    _report(hub, app, time.time())
-                # the cursor moves on only once the app has started: a helper stopped before that wakes for these again
-                code = _wake(run, app, hub, me, env, out, timeout, log, new, keep)
+                # one wake per model, oldest first: the app runs on the model its tasks were approved for, and sees
+                # only those tasks (X-Relay-Model); the others wait for their own wake right after
+                batches = by_model(new) if app else [new]
+                code = 0
+                for i, batch in enumerate(batches):
+                    env = {**os.environ, "RELAY_AGENT": me, "RELAY_NEW_TASKS": ",".join(str(t["id"]) for t in batch)}
+                    if app:
+                        env["RELAY_MODEL"] = batch_model(batch)
+                    wakes.append(time.time())
+                    if app:
+                        _report(hub, app, time.time())
+                    # the cursor moves on only once the last batch's app has started: a helper stopped before that
+                    # wakes for these again (finished tasks aren't open any more, so only what's left)
+                    code = _wake(run, app, hub, me, env, out, timeout, log, batch, keep if i == len(batches) - 1 else (lambda: None))
+                    if code != 0:
+                        break
                 if code == SWITCHED:
-                    keep()                             # the switched task has a newer turn: the next look wakes it on its new model
+                    seen = before                      # every task still open is woken again, the switched one on its new model
+                    keep(before)
                     log("a task's model was switched: stopped the agent to wake it again on the new model")
                     continue
                 if code == 0:
@@ -547,6 +558,22 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
 
 SWITCHED = 75            # _wake: a task's model was switched while the app worked on it, so it was stopped
 SWITCH_LOOK = 20.0       # seconds between looks for a switched model while the app works
+
+
+def by_model(tasks) -> list:
+    """Tasks in batches that share one model, in the order their first task came (turn), each batch in turn order."""
+    out: dict = {}
+    for t in sorted(tasks, key=lambda t: (t.get("turn") or 0, t.get("id") or 0)):
+        out.setdefault(t.get("model") or None, []).append(t)
+    return list(out.values())
+
+
+def batch_model(tasks) -> str:
+    """What a batch's app runs on, as the helper tells the hub (X-Relay-Model): the model, or "default"."""
+    try:
+        return task_model(tasks) or "default"
+    except BouncingMoonError:
+        return "default"
 
 
 def task_model(tasks) -> Optional[str]:
@@ -610,27 +637,35 @@ def _wake(run, app, hub, me, env, out, timeout, log, tasks=None, started=None) -
     last_report = time.time()
     while True:
         try:
-            return p.wait(timeout=max(1.0, min(SWITCH_LOOK if ids else 60.0, deadline - time.time())))
-        except subprocess.TimeoutExpired:
-            if time.time() < deadline:
-                if ids and _switched(hub, ids, after, model):
-                    _kill_tree(p)
-                    log(f"a task was switched to another model; stopped {app} to start it again on it")
-                    return SWITCHED
-                if time.time() - last_report >= 60:
-                    last_report = time.time()
-                    _report(hub, app, None)      # still running: keep "running" fresh for the owner
-                continue
+            try:
+                return p.wait(timeout=max(1.0, min(SWITCH_LOOK if ids else 60.0, deadline - time.time())))
+            except subprocess.TimeoutExpired:
+                if time.time() < deadline:
+                    if ids and _switched(hub, ids, after, model):
+                        _kill_tree(p)
+                        log(f"a task was switched to another model; stopped {app} to start it again on it")
+                        return SWITCHED
+                    if time.time() - last_report >= 60:
+                        last_report = time.time()
+                        _report(hub, app, None)  # still running: keep "running" fresh for the owner
+                    continue
+        except BaseException:
+            _kill_tree(p)                        # anything going wrong here never leaves the app running unwatched
+            raise
         _kill_tree(p)
         log(f"the agent ran for over {timeout:.0f} s; stopped it")
         return 124
 
 
 def _switched(hub, ids, after, model) -> bool:
-    """Did one of these tasks get a new model since the wake? (Its turn moved on, and it names another model.)"""
+    """Did one of the tasks this app was woken for get another approved model since the wake? Only these tasks
+    count: another task's edit moves turns too, and isn't a switch. A failed look (any error, a timeout reading the
+    answer included) is not a switch."""
     try:
         box = hub.get("/tasks/mine", after=after, wait=0)
-    except BouncingMoonError:
+        if not isinstance(box, dict):
+            return False
+    except Exception:
         return False
     for t in box.get("tasks") or []:
         if t.get("id") in ids and t.get("model") and t.get("model") != model:
@@ -1814,7 +1849,11 @@ def main(argv=None):
         if a.cmd == "helper":                       # install
             return _helper_done(helper_install(hub, a.app))
         if a.cmd == "mcp-headers":
-            print(json.dumps({"Authorization": f"Bearer {hub.token}"}))
+            out = {"Authorization": f"Bearer {hub.token}"}
+            m = os.environ.get("RELAY_MODEL") or ""        # set by the helper's wake: the model the app runs on
+            if m == "default" or MODEL_OK.match(m):
+                out["X-Relay-Model"] = m
+            print(json.dumps(out))
             return 0
         show = lambda x: print(json.dumps(x, indent=1))
         if a.cmd == "register":

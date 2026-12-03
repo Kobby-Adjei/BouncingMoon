@@ -99,7 +99,8 @@ class Keys:
         k = BY_ID.get(kid)
         if not k:
             raise KeysError(f"No key called {kid}.")
-        secret = self.hub.vault.ai_key(me, k["vault"])
+        from .vault import scrub
+        secret, held = self.hub.vault.held(me, k["vault"])      # this very key: a replacement meanwhile isn't marked
         if not secret:
             raise KeysError(f"You haven't added a {k['name']} key.")
         try:
@@ -108,14 +109,14 @@ class Keys:
             else:
                 self.hub.cloud.Box.check(secret)
         except Exception as e:
-            if type(e).__name__ not in ("HostedError", "SandboxError"):
-                raise
-            why = str(e).replace(secret, "[key]")
+            if type(e).__name__ not in ("HostedError", "SandboxError"):     # a provider's own error: its words may hold the key
+                raise KeysError(f"Couldn't check it with {k['name']} ({type(e).__name__}). Try again in a moment.") from None
+            why = scrub(str(e), secret)
             if "reach" in why.lower() or "try again" in why.lower():     # couldn't ask: the key's state is unknown, not bad
                 raise KeysError(why) from None
-            self.hub.vault.mark(me, k["vault"], why)
+            self.hub.vault.mark(me, k["vault"], why, held)
             return self.one(me, kid)
-        self.hub.vault.mark(me, k["vault"], None)
+        self.hub.vault.mark(me, k["vault"], None, held)
         return self.one(me, kid)
 
     def remove(self, me: str, kid: str, sure: bool) -> dict:

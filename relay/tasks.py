@@ -340,9 +340,27 @@ class Tasks:
                 return hid
         return None
 
-    def start(self, me: str, n: int) -> dict:
+    def runs_on(self, c, r, model: Optional[str]) -> Optional[str]:
+        """Why this task can't be started now (its model waits for its person's OK; or the app was woken on another
+        model, `model` being what the helper says it runs on: a name, or "default"), else None."""
+        chooser = getattr(self.hub, "chooser", None)
+        if not chooser:
+            return None
+        if chooser.pending(c, r):
+            return f"Task {r['id']} waits for {self.hub.person_of(c, r['owner'])}'s OK on its model. Leave it: BouncingMoon wakes you for it once it has one."
+        if model is not None:
+            want = chooser.model_of(c, r)
+            if (want or "default") != model:
+                return (f"Task {r['id']} runs on {want or 'your plan default'}, not on the model you were started on. Leave it: "
+                        "BouncingMoon wakes you on its model next.")
+        return None
+
+    def start(self, me: str, n: int, model: Optional[str] = None) -> dict:
         with self.hub.store.tx() as c:
             r = self._mine(c, me, n)
+            why = self.runs_on(c, r, model)
+            if why:
+                raise TaskError(why)
             gone = self.withdrawn_idea(c, r)
             if gone:
                 raise TaskError(f"Task {n} works on {gone}, which was withdrawn: it takes no new work. Its giver or the head can take the task back.")
@@ -689,7 +707,7 @@ class Tasks:
                    "If you can't, finish_task with stuck.")
         return "\n".join(out)
 
-    def mine(self, me: str, after: Optional[int] = None, wait: float = 0) -> dict:
+    def mine(self, me: str, after: Optional[int] = None, wait: float = 0, model: Optional[str] = None) -> dict:
         """The caller's open tasks, oldest turn first, and the highest turn among them: reading them marks them seen.
         With `after` (a helper watching for work, not reading it): only open tasks whose turn came later than that (a
         wake that failed asks again from before it, so a task its agent started but never finished comes back), for up
@@ -699,8 +717,9 @@ class Tasks:
         while True:
             seen_writes = store.writes
             with store.ro() as c:
-                chooser = getattr(self.hub, "chooser", None)       # a helper is woken for a task once it has its model
-                rows = [r for r in self.open_of(c, me) if after is None or (r["turn"] > after and not (chooser and chooser.pending(c, r)))]
+                # a task whose model waits for its person's OK isn't anyone's to do yet; an app woken on one model sees
+                # only the tasks that run on it (the others get their own wake)
+                rows = [r for r in self.open_of(c, me) if (after is None or r["turn"] > after) and not self.runs_on(c, r, model)]
                 out = [self.out(c, r) for r in sorted(rows, key=lambda r: (r["turn"], r["id"]))]
                 turns = {r["id"]: r["turn"] for r in rows}
             if out or time.monotonic() >= deadline:

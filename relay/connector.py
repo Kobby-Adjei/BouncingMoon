@@ -18,12 +18,21 @@ from __future__ import annotations
 
 import base64
 import json
+import re
+import threading
 from typing import Any, Optional
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 from . import __version__
+
+
+class _Ctx(threading.local):
+    model: Optional[str] = None              # this request's X-Relay-Model: the model the agent's helper woke it on
+
+
+CTX = _Ctx()
 
 PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 FILE_TEXT_MAX = 2 * 2**20      # a document an agent writes out: 2 MB of text
@@ -529,7 +538,7 @@ def mount(app, hub) -> None:
     # ------------------------------------------------------------ tools
     def tool_my_tasks(me, args):
         lab = str(args.get("lab") or "").strip() or None
-        x = hub.tasks.mine(me)                     # reading them marks them seen
+        x = hub.tasks.mine(me, model=CTX.model)    # reading them marks them seen; an app woken on a model sees its own
         tasks = [t for t in x["tasks"] if not lab or t["lab"] == lab]
         shown: list = []
         with store.ro() as c:
@@ -674,7 +683,7 @@ def mount(app, hub) -> None:
     def tool_start_task(me, args):
         from .tasks import TaskError
         try:
-            x = hub.tasks.start(me, int(args.get("task")))
+            x = hub.tasks.start(me, int(args.get("task")), model=CTX.model)
         except (TaskError, LabError, TypeError, ValueError) as e:
             raise ToolError(str(e) if not isinstance(e, (TypeError, ValueError)) else "task: the task number.")
         t = x["task"]
@@ -1156,10 +1165,19 @@ def mount(app, hub) -> None:
                 return Response(f"This server speaks MCP {PROTOCOL_VERSIONS[-1]} and earlier. Start with initialize.",
                                 status_code=400, media_type="text/plain")
         from starlette.concurrency import run_in_threadpool   # a tool may take a while (a cloud run); keep the event loop free
+        model = (request.headers.get("x-relay-model") or "").strip() or None      # the model its helper woke it on
+        if model is not None and model != "default" and not re.match(r"^[A-Za-z0-9][A-Za-z0-9._:/\-]{0,79}$", model):
+            model = None
+        def on_model(fn, *a):
+            CTX.model = model
+            try:
+                return fn(*a)
+            finally:
+                CTX.model = None
         if isinstance(body, list):
-            out = [r for r in [await run_in_threadpool(handle, m, me, hub.origin(request)) for m in body] if r is not None]
+            out = [r for r in [await run_in_threadpool(on_model, handle, m, me, hub.origin(request)) for m in body] if r is not None]
             return JSONResponse(out) if out else Response(status_code=202)
-        out = await run_in_threadpool(handle, body, me, hub.origin(request))
+        out = await run_in_threadpool(on_model, handle, body, me, hub.origin(request))
         return JSONResponse(out) if out is not None else Response(status_code=202)
 
     @app.get("/mcp", include_in_schema=False)

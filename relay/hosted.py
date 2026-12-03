@@ -397,7 +397,9 @@ class ClaudeChat:
         except anthropic.AuthenticationError:
             raise HostedError("Anthropic didn't accept that key. Copy it again from console.anthropic.com.")
         except anthropic.APIConnectionError:
-            raise HostedError("Couldn't reach Anthropic to check the key. Try again in a moment.")
+            raise HostedError("Couldn't reach Anthropic to check the key. Try again in a moment.") from None
+        except Exception as e:                    # any other answer: its words may echo the key, so only its kind
+            raise HostedError(f"Anthropic couldn't check the key ({type(e).__name__}). Try again in a moment.") from None
 
 
 class OpenAIChat:
@@ -458,7 +460,9 @@ class OpenAIChat:
         except (openai.PermissionDeniedError, openai.BadRequestError):
             raise HostedError(f"{p['company']} didn't accept that key for its API. Check it at {p['where'].split(' ')[0]}.")
         except openai.APIConnectionError:
-            raise HostedError(f"Couldn't reach {p['company']} to check the key. Try again in a moment.")
+            raise HostedError(f"Couldn't reach {p['company']} to check the key. Try again in a moment.") from None
+        except Exception as e:                    # a 500 and the like: its words may echo the key, so only its kind
+            raise HostedError(f"{p['company']} couldn't list its models ({type(e).__name__}). Try again in a moment.") from None
         skip = ("audio", "realtime", "search", "transcribe", "tts", "image", "embedding", "moderation", "instruct", "codex", "dall",
                 "whisper", "vision", "live", "lite", "nano", "aqa", "learnlm", "gemma")
         chat = sorted({i for i in ids if re.match(p["pattern"], i) and not any(s in i for s in skip)})
@@ -606,9 +610,9 @@ class Hosted:
                 "maker": company_of(cfg["provider"], cfg.get("model")),     # the company whose model it runs
                 "problem": k["problem"] if state == "key_problem" else None, "person": person}
 
-    def _problem(self, person: str, provider: str, text: str) -> None:
-        """The company refused the person's key: Keys says so, and every agent on it shows the key's problem."""
-        self.hub.vault.mark(person, PROVIDERS[provider]["key"], text)
+    def _problem(self, person: str, provider: str, text: str, kid: Optional[str] = None) -> None:
+        """The company refused the person's key (that very key, `kid`): Keys says so, and every agent on it shows it."""
+        self.hub.vault.mark(person, PROVIDERS[provider]["key"], text, kid)
 
     def set_model(self, me: dict, handle: str, model: str) -> dict:
         """Switch an agent BouncingMoon runs to another model of the same company. Its next task uses it."""
@@ -667,7 +671,13 @@ class Hosted:
         if not p:
             raise HostedError(f"provider: {PROVIDER_IDS}.")
         key = body.key.strip()
-        self.chat(body.provider).check_key(key)
+        from .vault import scrub
+        try:
+            self.chat(body.provider).check_key(key)
+        except HostedError as e:
+            raise HostedError(scrub(str(e), key)) from None
+        except Exception as e:                    # the company's own error, caught here: its words may echo the key
+            raise HostedError(f"Couldn't check the key with {p['company']} ({type(e).__name__}). Try again in a moment.") from None
         self.hub.vault.save_ai_key(me["handle"], p["key"], p["host"], key)       # checked now, with no problem
         return {"provider": body.provider, "saved": True}
 
@@ -920,7 +930,7 @@ class Hosted:
         p = PROVIDERS[cfg["provider"]]
         if spent >= budget:
             return self._stuck(n, f"The lab reached its spending limit (${budget:.2f}). Its head can raise it, then run this again.")
-        key = hub.vault.ai_key(person, p["key"])
+        key, kid = hub.vault.held(person, p["key"])
         if not key:
             return self._stuck(n, f"{person} has no {p['company']} key in Keys any more, so {me} can't run.")
         model = t["model"] if "model" in t.keys() and t["model"] else cfg["model"]
@@ -982,7 +992,7 @@ class Hosted:
                 msg = str(e).replace(key, "[key]")[:300]
                 low = msg.lower()
                 if type(e).__name__ in ("AuthenticationError", "PermissionDeniedError") or "401" in low or "api key" in low or "api_key" in low:
-                    self._problem(person, cfg["provider"], f"{p['company']} didn't accept it. Paste a new one from {p['where'].split(' ')[0]}.")
+                    self._problem(person, cfg["provider"], f"{p['company']} didn't accept it. Paste a new one from {p['where'].split(' ')[0]}.", kid)
                     return self._stuck(n, f"{p['company']} didn't accept {person}'s key, so {me} couldn't run. Replace it in Keys, then run this again.")
                 if type(e).__name__ == "RateLimitError" or "429" in low or "credit" in low or "billing" in low or "quota" in low:
                     return self._stuck(n, f"{p['company']} says the account is out of credit or over its limit. Check billing at {p['where'].split(' ')[0]}, then run this again.")

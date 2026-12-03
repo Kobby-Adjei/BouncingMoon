@@ -180,6 +180,13 @@ class Talk:
         text = "\n".join(l.rstrip() for l in (text or "").replace("\r", "").strip().split("\n"))[:NOTE_MAX]
         if not text:
             raise TalkError("Write what to tell it.")
+        chooser, pre = getattr(hub, "chooser", None), None
+        if chooser:                                  # a model picked as an answer is checked first, outside the transaction
+            from .choose import ChooseError
+            try:
+                pre = chooser.prepare(me, n, text, ask)
+            except ChooseError as e:
+                raise TalkError(str(e)) from None
         with hub.store.tx() as c:
             r = tasks.row(c, n)
             lab = hub.labs.find(c, me, r["lab"])
@@ -220,12 +227,11 @@ class Talk:
                     opens = self.asks_open(c, n)
                     q = opens[-1] if opens else None
                 if q and "proposal" in q.keys() and q["proposal"]:     # it proposed the task's model: Approve, or another
-                    chooser = getattr(hub, "chooser", None)
                     if not chooser:
                         raise TalkError("This hub can't choose models.")
                     from .choose import ChooseError
                     try:
-                        text = chooser.answer(c, me, r, q, text)
+                        text = chooser.answer(c, me, r, q, text, pre)
                     except ChooseError as e:
                         raise TalkError(str(e)) from None
                 if q:                                        # the agent asked: this is the answer
