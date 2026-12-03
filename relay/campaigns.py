@@ -374,8 +374,8 @@ class Campaigns:
         lab = self.hub.labs.row(c, k["lab"])
         brief = (f"Overnight run, round {n} of {k['rounds']}. Propose up to {k['per_round']} new hypotheses for the lab's question "
                  f"({lab['question'] or lab['name']}) with propose_hypothesis, each with its test (metric, arm, baseline, higher): each one testable tonight with code on the lab's data or with "
-                 "sources, and genuinely different from what's been tried (near-copies of dead ends are refused). Then finish this task, "
-                 "listing the ids you proposed."
+                 "sources, and genuinely different from what's been tried (near-copies of dead ends are refused). Go deeper on what held: when "
+                 "one refines an idea on the board, name it in `from` (its hy_… id). Then finish this task, listing the ids you proposed."
                  + ("\nDead ends so far (don't repeat them):\n" + "\n".join(dead[-30:]) if dead else "")
                  + ("\nOn the board:\n" + "\n".join(alive[-30:]) if alive else ""))
         t = self.hub.tasks.give(c, self.hub.SYSTEM, k["lab"], proposer, f"Propose hypotheses for round {n} of the overnight run", brief=brief)["task"]["id"]

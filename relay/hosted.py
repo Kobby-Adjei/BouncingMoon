@@ -197,7 +197,8 @@ TOOLS = [
                 "arm": {"type": "string", "description": "The arm that should win (the arm= value in METRIC lines)"},
                 "baseline": {"type": "string", "description": "The arm it should beat"},
                 "higher": {"type": "boolean", "description": "Required with a test: true if a higher metric is better, false if lower"},
-                "seeds": {"type": "integer", "minimum": 3, "maximum": 200, "description": "Seeds per arm the verdict is taken on, fixed now (default 3; 5 or more is better). Seeds past this number don't move the verdict."}},
+                "seeds": {"type": "integer", "minimum": 3, "maximum": 200, "description": "Seeds per arm the verdict is taken on, fixed now (default 3; 5 or more is better). Seeds past this number don't move the verdict."},
+                "from": {"type": "string", "description": "The idea on the board this one refines or goes deeper on (hy_…), if any"}},
                 "required": ["text"], "additionalProperties": False}},
     *RESEARCH_TOOLS,
     {"name": "give_task", "description": "Give another member of the lab one piece of work: `to` is a member's name or a role (fact-checker, skeptic). Pass `checks` with a task number to make it a check of that task, or `hypothesis` (hy_…) to make it a test of that hypothesis. Nobody checks their own task.",
@@ -216,11 +217,13 @@ TOOLS = [
          "network": {"type": "boolean", "description": "It needs the internet (to download a public dataset). Say why in `why`."},
          "models": {"type": "array", "items": {"type": "string", "enum": ["gemini", "openai", "claude", "grok"]}, "maxItems": 4,
                     "description": "AI providers the code calls through the hub with import bm (only in a lab on the cloud)"},
-         "model_cap": {"type": "number", "description": "Dollars its model calls may spend in all (at least 0.01, at most 100; left out, 2)"}},
+         "model_cap": {"type": "number", "description": "Dollars its model calls may spend in all (at least 0.01, at most 100; left out, 2)"},
+         "builds_on": {"type": "array", "items": {"type": "string"}, "maxItems": 5, "description": "Runs this one builds on (ex_… or code_run:N) when you didn't open them in this task: the notebook shows where it came from. A run you opened here with experiment_status is recorded by itself."}},
                 "required": ["title", "code"], "additionalProperties": False}},
     {"name": "run_code", "description": "Run Python in this task's own cloud machine (only when the lab runs in the cloud): no internet, 2 CPUs, numpy, pandas, scipy, matplotlib, seaborn, scikit-learn, statsmodels, and for audio, images and video ffmpeg, librosa, soundfile, pillow, opencv and imageio (extra pip packages with `packages`, on your first call). The lab's files are in data/ (read them, e.g. pandas.read_csv('data/<name>')). To report a measurement the hub can test, print lines like `METRIC name=accuracy value=41.2 seed=1 arm=short-first` (each arm needs 3+ seeds). Files you write in /work stay for this task (variables don't, so save what you need). Save results, tables and plots in /work/out: they become lab files when you finish. Each call runs up to 10 minutes; check your numbers before you report them.",
      "schema": {"type": "object", "properties": {"code": {"type": "string", "description": "A complete Python script"},
-                "packages": {"type": "array", "items": {"type": "string"}, "maxItems": 20, "description": "Extra pip packages, for your first call"}},
+                "packages": {"type": "array", "items": {"type": "string"}, "maxItems": 20, "description": "Extra pip packages, for your first call"},
+                "builds_on": {"type": "array", "items": {"type": "string"}, "maxItems": 5, "description": "Runs this one builds on (ex_… or code_run:N) when you didn't open them in this task: the notebook shows where it came from. A run you opened here with experiment_status is recorded by itself."}},
                 "required": ["code"], "additionalProperties": False}},
     {"name": "next_step", "description": "Move the lab on once this step's work is done (usually the lead's call). The move happens when you finish this task, so call finish_task right after with the step's synthesis: what was found, what held up under checks, what's still open. At a step that needs the head's sign-off, it asks the head instead.",
      "schema": {"type": "object", "properties": {}, "additionalProperties": False}},
@@ -1114,7 +1117,7 @@ class Hosted:
                 raise HostedError("This hub has no cloud machine.")
             with hub.store.ro() as c:
                 fresh = c.execute("SELECT * FROM labs WHERE id=?", (lab["id"],)).fetchone()
-            return cloud.run_code(me, fresh, task, str(args["code"]), tuple(args.get("packages") or ()))
+            return cloud.run_code(me, fresh, task, str(args["code"]), tuple(args.get("packages") or ()), args.get("builds_on"))
         research = getattr(hub, "research", None)
         if research and name in RESEARCH_NAMES:
             from .research import ResearchError
@@ -1129,7 +1132,7 @@ class Hosted:
         if name == "propose_hypothesis":
             with hub.store.tx() as c:
                 x = hub.hypotheses.propose(c, me, lab["id"], str(args["text"]), args.get("why"), bool(args.get("bar")),
-                                           {k: args.get(k) for k in ("metric", "arm", "baseline", "higher", "seeds")})
+                                           {k: args.get(k) for k in ("metric", "arm", "baseline", "higher", "seeds")}, refines=args.get("from"))
             return (f"{x['id']} is on the board, untested. Test it with give_task (hypothesis={x['id']}), or say in your result "
                     "which tasks should.")
         if name == "next_step":
@@ -1160,7 +1163,7 @@ class Hosted:
                 why=(str(args.get("why") or "")[:1000] or None), minutes=int(args.get("minutes") or 10), task=task,
                 preset=str(args.get("preset") or "data"), requirements=[str(r) for r in (args.get("requirements") or [])][:40],
                 inputs=[str(i) for i in (args.get("inputs") or [])][:10], filename=str(args.get("filename") or "main.py"),
-                network=bool(args.get("network")), models=[str(m) for m in (args.get("models") or [])][:4],
+                network=bool(args.get("network")), models=[str(m) for m in (args.get("models") or [])][:4], builds_on=args.get("builds_on"),
                 model_cap=float(args["model_cap"]) if args.get("model_cap") is not None else None))
             return (f"Proposed {x['id']}: it waits for {lab['head']}'s OK, then runs on the lab's machine"
                     + (f" and {x['model_words'].replace('your', lab['head'] + chr(39) + 's', 1)}" if x.get("models") else "")

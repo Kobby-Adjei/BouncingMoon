@@ -214,7 +214,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                               "seconds": e["seconds"], "runner": e["runner"], "error": e["error"], "exit_code": e["exit_code"],
                               "approved_by": e["approved_by"], "network": e["network"], "gpu": e["gpu"], "preset": e["preset_label"],
                               "filename": e["filename"], "task": e["task"], "idea": idea_of(t) if t else linked.get(e["id"]),
-                              "stop_requested": e["stop_requested"], "replaces": e.get("replaces"),
+                              "stop_requested": e["stop_requested"], "replaces": e.get("replaces"), "from_run": e.get("from_run"),
+                              "check": bool(t and t["kind"] == "check"),
                               **({"models": e["model_labels"], "model_cap": e["model_cap"], "model_calls": calls_summary(c, e["id"])}
                                  if e.get("models") else {})})
 
@@ -225,7 +226,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                 test = (o["gates"].get("code") or {}).get("test")
                 declared = x["declared_at"] if "declared_at" in x.keys() else None
                 o.update({"n": n, "label": f"H{n}", "declared_at": declared, "decided_why": x["decided_why"] if "decided_why" in x.keys() else None,
-                          "stats": stats(test)})
+                          "stats": stats(test), "counted": counted_runs(test)})
                 ideas.append(o)
                 cells.append({"kind": "idea", "id": o["id"], "idea": o["id"], "time": x["created"], "by": x["by"]})
                 refs = sorted({u["run"] for u in (test or {}).get("rows") or [] if u.get("run")})      # the runs its verdict was taken on
@@ -252,6 +253,15 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
             for x in cl.notes_of(c, lab, viewer):
                 cells.append({"kind": "note", "id": x["id"], "time": x["created"], "by": x["by"], "text": x["text"], "updated": x["updated"]})
         hid_rows = cl.hidden_of(c, r["id"]) if cl and has("lab_hidden") else {}
+        from . import lineage                            # where each run came from (lineage.py)
+        links = lineage.edges(c, r["id"])
+        seeds = lineage.seeds_of(c, r["id"])
+        measured = {}
+        if has("metrics"):
+            for m in c.execute("SELECT run, name, value, seed, arm FROM metrics WHERE lab=? ORDER BY id", (r["id"],)):
+                measured.setdefault(m["run"], []).append(dict(m))
+        task_rows = {t["id"]: {"id": t["id"], "owner": t["owner"], "what": t["what"], "kind": t["kind"], "checks": t["checks"],
+                               "idea": idea_of(t)} for t in rows}
         mine = lambda x: bool(x.get("by")) and (x["by"] == name or person_of(x["by"]) == name) or x.get("giver") == name
 
     # ---- papers someone opened: the sentences worth a look (a source retracted, a source that doesn't say it, a mark)
@@ -282,8 +292,18 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         if hid_rows.get(x["id"]):
             x["hidden"] = hid_rows[x["id"]]
     seen = {x["id"]: x["kind"] for x in cells}       # every cell this person sees, each version of a code cell included
+    out_of = {}
+    for e in links:
+        out_of.setdefault(e["from_run"], []).append(e)
+    for x in cells:
+        if x["kind"] in ("run", "experiment"):
+            mine_ = out_of.get(x["ref"], [])
+            x["builds_on"] = [e["to_run"] for e in mine_ if e["kind"] == "builds_on"]
+            x["checks"] = [e["to_run"] for e in mine_ if e["kind"] == "check"]
+    chained = versions(cells)
+    labels = run_labels(chained)                     # "run 1", "run 1 v2": numbered where each chain started
     shown = []
-    for x in versions(cells):
+    for x in chained:
         if x["kind"] in ("run", "experiment") and x.get("versions"):
             # hiding a version hides that version only: the cell is picked from the versions left in view, the rest ride with it
             chain = x.pop("versions") + [x]
@@ -298,7 +318,9 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         elif x.get("hidden") and not show_hidden:
             continue
         shown.append(x)
+    tree = lineage_view(shown, ideas, labels, task_rows, seeds, measured)
     return {"lab": lab, "hidden": [{"cell": k, "kind": seen[k], **v} for k, v in hid_rows.items() if k in seen], "cells": shown,
+            "labels": labels, "runs": tree,
             "me": {"handle": name, "head": lab["head"] == name, "member": any(m["handle"] == name for m in lab["members"]),
                    "person": me.get("role") == "human"},
             "people": people, "ideas": ideas}
@@ -351,6 +373,155 @@ def every(cells: list):
         yield from x.get("versions") or ()
 
 
+# ---------------------------------------------------------------- lineage: where each run came from (lineage.py)
+def run_labels(chained: list) -> dict:
+    """ref -> "run 1", "run 1 v2": each chain of versions is one run, numbered in the order the chains started, its
+    versions after it. Worked out from every run this reader may see (hidden cells too), so hiding one renames none."""
+    out, k = {}, 0
+    for x in chained:
+        if x["kind"] not in ("run", "experiment"):
+            continue
+        k += 1
+        for v in sorted([x, *(x.get("versions") or [])], key=lambda v: v.get("version") or 1):
+            out[v["ref"]] = f"run {k}" + (f" v{v['version']}" if (v.get("version") or 1) > 1 else "")
+    for x in chained:
+        for v in [x, *(x.get("versions") or [])]:
+            if v["kind"] in ("run", "experiment"):
+                v["label"] = out[v["ref"]]
+    return out
+
+
+def counted_runs(test: Optional[dict]) -> list:
+    """The runs a verdict counted, in the order their numbers came in, each with the seeds it gave: the gate's own rows."""
+    out = {}
+    for u in (test or {}).get("rows") or []:
+        if u.get("run"):
+            x = out.setdefault(u["run"], {"run": u["run"], "seeds": [], "n": 0})
+            x["n"] += 1
+            if u.get("seed") is not None and str(u["seed"]) not in x["seeds"]:
+                x["seeds"].append(str(u["seed"]))
+    return list(out.values())
+
+
+def _state(x: dict) -> str:
+    """✓ ran, … waiting, ✕ failed (or never ran)."""
+    if x["kind"] == "run":
+        return "ok" if x.get("exit_code") == 0 else "fail"
+    if x.get("status") in ("proposed", "approved", "running"):
+        return "wait"
+    return "ok" if x.get("status") == "done" and x.get("exit_code") in (0, None) else "fail"
+
+
+def _metric(rows: list, test: Optional[dict]) -> Optional[str]:
+    """A run's main number: Δ (new minus current) on its idea's metric when it measured both arms, else its first metric's
+    mean. The first value for each arm and seed stands, as in the gates."""
+    from .hypotheses import num, seed_key, signed
+    if not rows:
+        return None
+    first = {}
+    for m in rows:
+        first.setdefault((m["name"], " ".join(str(m["arm"] or "").split()), seed_key(m["seed"])), m["value"])
+    def mean(name, arm=None):
+        v = [val for (n, a, _), val in first.items() if n == name and (arm is None or a == arm)]
+        return sum(v) / len(v) if v else None
+    if test and test.get("metric"):
+        a, b = mean(test["metric"], test["arm"]), mean(test["metric"], test["baseline"])
+        if a is not None and b is not None:
+            return f"Δ {signed(a - b)}"
+    name = rows[0]["name"]
+    m = mean(name)
+    return f"{name} {num(m)}" if m is not None else None
+
+
+def lineage_view(shown: list, ideas: list, labels: dict, tasks: dict, seeds: dict, measured: dict) -> dict:
+    """Each run cell's lineage, said for its `from` line (only runs this reader may see), and the Runs tree: idea → task →
+    run, with each run's versions, and the variants, checks and runs built on it nested under it; ideas that refine an
+    idea under it; and the nights that ran them."""
+    by_idea = {x["id"]: x for x in ideas}
+    code = [x for x in shown if x["kind"] in ("run", "experiment")]
+    cells = {x["id"] for x in shown}
+    for x in code:
+        for v in [x, *(x.get("versions") or [])]:
+            v["from_run"] = v.get("from_run") if v.get("from_run") in labels else None
+            v["builds_on"] = [r for r in v.get("builds_on") or [] if r in labels]
+            v["checks"] = [r for r in v.get("checks") or [] if r in labels]
+            if v.get("task") is not None and v["task"] not in tasks:
+                v["task"] = None                         # a task this reader doesn't see (or a person's "read your run")
+            if v.get("task") is not None:                # the task by whose it is and what it asked, not by its number
+                v["task_by"], v["task_what"] = tasks[v["task"]]["owner"], tasks[v["task"]]["what"]
+            if v["checks"]:
+                mine, theirs = seeds.get(v["ref"]) or set(), set().union(*[seeds.get(r) or set() for r in v["checks"]])
+                v["check_seeds"] = (None if not mine or not theirs else "on new seeds" if not mine & theirs
+                                    else "on the same seeds" if mine == theirs else "on some new seeds")
+    # ---- the tree: a node per chain of versions, the version in view as its row
+    nodes, of_ref = [], {}
+    for x in code:
+        chain = sorted([x, *(x.get("versions") or [])], key=lambda v: v.get("version") or 1)
+        test = (by_idea.get(x.get("idea")) or {}).get("test")
+        row = lambda v: {"ref": v["ref"], "cell": v["id"], "label": v["label"], "by": v["by"], "state": _state(v),
+                         "metric": _metric(measured.get(v["ref"]) or [], test), "hidden": bool(v.get("hidden"))}
+        n = {"kind": "run", **row(x), "versions": [dict(row(v), label=f"v{v.get('version') or 1}") for v in chain if v is not x],
+             "time": chain[0]["time"], "task": next((v["task"] for v in chain if v.get("task") is not None), None),   # where the work started
+             "idea": next((v["idea"] for v in chain if v.get("idea")), None), "children": [], "rel": None, "of": None, "also": []}
+        nodes.append(n)
+        for v in chain:
+            of_ref[v["ref"]] = n
+        n["_chain"] = chain
+    for n in nodes:                                       # nested under the run it came from: a variant, a check, a build
+        out = []
+        for v in n.pop("_chain"):
+            out += [("variant", v["from_run"])] if v.get("from_run") else []
+            out += [("check", r) for r in v.get("checks") or []] + [("builds_on", r) for r in v.get("builds_on") or []]
+        out = [(k, r) for k, r in out if r in of_ref and of_ref[r] is not n]
+        rank = {"variant": 0, "check": 1, "builds_on": 2}
+        best = min(out, key=lambda kr: rank[kr[0]]) if out else None
+        if best:
+            n["rel"], n["of"] = best[0], best[1]
+            of_ref[best[1]]["children"].append(n)
+        n["also"] = [{"kind": k, "ref": r} for k, r in out if (k, r) != best]
+    roots = [n for n in nodes if not n["rel"]]
+    task_nodes, idea_nodes, loose = {}, {}, []
+    def idea_node(hid):
+        if hid not in idea_nodes:
+            x = by_idea[hid]
+            idea_nodes[hid] = {"kind": "idea", "idea": hid, "label": x["label"], "cell": hid if hid in cells else None,
+                               "from": x.get("from") if x.get("from") in by_idea else None, "children": [], "nights": []}
+        return idea_nodes[hid]
+    for n in roots:
+        t = tasks.get(n["task"]) if n["task"] is not None else None
+        if t:
+            if t["id"] not in task_nodes:
+                task_nodes[t["id"]] = {"kind": "task", "task": t["id"], "cell": f"t{t['id']}" if f"t{t['id']}" in cells else None,
+                                       "by": t["owner"], "what": t["what"], "check": t["kind"] == "check", "children": [], "idea": t["idea"]}
+            task_nodes[t["id"]]["children"].append(n)
+        elif n["idea"] in by_idea:
+            idea_node(n["idea"])["children"].append(n)
+        else:
+            loose.append(n)
+    top = []
+    for tn in sorted(task_nodes.values(), key=lambda k: k["task"]):
+        (idea_node(tn["idea"])["children"] if tn["idea"] in by_idea else top).append(tn)
+    for x in ideas:                                       # an idea that refines another goes under it
+        if x.get("from") in by_idea:
+            idea_node(x["id"]), idea_node(x["from"])
+    nights = []
+    for k in (x for x in shown if x["kind"] == "night"):
+        rounds = {}
+        for h in k.get("hypotheses") or []:
+            if h.get("id") in by_idea:
+                rounds.setdefault(h.get("round") or 1, []).append(h["id"])
+                idea_node(h["id"])["nights"].append({"night": k["id"], "round": h.get("round") or 1, "started": k["started"]})
+        nights.append({"kind": "night", "id": k["id"], "cell": k["id"], "started": k["started"], "status": k["status"],
+                       "rounds": [{"round": r, "ideas": v} for r, v in sorted(rounds.items())]})
+    order = {x["id"]: i for i, x in enumerate(ideas)}
+    for hid in sorted(idea_nodes, key=lambda h: order[h], reverse=True):
+        nd = idea_nodes[hid]
+        if nd["from"] and nd["from"] in idea_nodes:
+            idea_nodes[nd["from"]]["children"].insert(0, nd)
+    ideas_top = [idea_nodes[h] for h in sorted(idea_nodes, key=lambda h: order[h]) if not (idea_nodes[h]["from"] and idea_nodes[h]["from"] in idea_nodes)]
+    return {"tree": ideas_top + top + loose, "nights": nights}
+
+
 def parts(app):
     """What build reads, from app.state (each part is set there as the hub builds it)."""
     from types import SimpleNamespace
@@ -361,6 +532,29 @@ def parts(app):
 
 def mount(app, auth) -> None:
     """Reads the hub's parts from app.state (set as each is built), so mounting takes one line."""
+
+    @app.get("/labs/{lab_id}/compare")
+    def compare(lab_id: str, a: str, b: str, me: dict = Depends(auth)):
+        """Two of a notebook's runs side by side: a line diff of their code, and their METRIC values per arm and seed.
+        Only runs this person can see (in a blind step, nobody else's work in it)."""
+        from . import lineage
+        if me["role"] == "admin":
+            raise HTTPException(403, "use your own key")
+        hub = parts(app)
+        with hub.store.ro() as c:
+            try:
+                r = hub.labs.find(c, me["handle"], lab_id)
+            except Exception as e:
+                if type(e).__name__ == "LabError":
+                    raise HTTPException(400, str(e)) from None
+                raise
+            x, y = (lineage.visible(c, hub.labs, r, me["handle"], ref) for ref in (a, b))
+            if not x or not y:
+                raise HTTPException(404, "No such run in this notebook that you can see.")
+            test = lineage.test_of(c, x) or lineage.test_of(c, y)
+            d = lineage.compare(x, y, test["metric"] if test else None)
+        side = lambda v: {k: v[k] for k in ("ref", "by", "title", "status", "created", "kind")}
+        return {"a": side(x), "b": side(y), "test": test, **d}
 
     @app.get("/labs/{lab_id}/notebook")
     def notebook(lab_id: str, hidden: int = 0, full: int = 0, me: dict = Depends(auth)):
