@@ -219,7 +219,7 @@ class Cloud:
 
     def save_key(self, me: dict, body: KeyIn) -> dict:
         if me["role"] != "human":
-            raise SandboxError("A person saves their own Modal token.")
+            raise SandboxError("A person adds their own Modal key.")
         token = f"{body.token_id.strip()}:{body.token_secret.strip()}"
         self.Box.check(token)
         self.hub.vault.save_ai_key(me["handle"], KEY_NAME, KEY_HOST, token)
@@ -336,7 +336,7 @@ class Cloud:
             raise SandboxError(f"{lab['head']} asks to approve each run in this lab. Propose it with run_experiment instead.")
         token = self.token(lab["head"])
         if not token:
-            raise SandboxError(f"{lab['head']} has no Modal token saved any more, so the cloud can't run code.")
+            raise SandboxError(f"{lab['head']} has no Modal key in Keys any more, so the cloud can't run code.")
         with hub.store.ro() as c:
             if not self.task_open(c, me, task, lab["id"]):
                 raise SandboxError(f"Task {task} isn't an open task of yours in this lab.")
@@ -496,8 +496,8 @@ class Cloud:
         token = self.token(lab["head"])
         if not token:
             with hub.store.tx() as c:
-                c.execute("UPDATE code_reruns SET status='failed', stderr=? WHERE id=?", ("No Modal token saved.", rid))
-            raise SandboxError(f"{lab['head']} has no Modal token saved, so the cloud can't run it again.")
+                c.execute("UPDATE code_reruns SET status='failed', stderr=? WHERE id=?", ("No Modal key in Keys.", rid))
+            raise SandboxError(f"{lab['head']} has no Modal key in Keys, so the cloud can't run it again.")
         threading.Thread(target=self._rerun, args=(rid, r, cells, m, token), daemon=True, name="relay-rerun").start()
         return {"rerun": rid, "status": "running"}
 
@@ -556,7 +556,7 @@ class Cloud:
             return
         token = self.token(lab["head"])
         if not token:
-            return ex.cloud_finish(eid, None, f"{lab['head']} has no Modal token saved, so the cloud couldn't run it.", [])
+            return ex.cloud_finish(eid, None, f"{lab['head']} has no Modal key in Keys, so the cloud couldn't run it.", [])
         with hub.store.ro() as c:
             lab_left = self.lab_left(c, lab)
         if lab_left < x["minutes"] * 60:

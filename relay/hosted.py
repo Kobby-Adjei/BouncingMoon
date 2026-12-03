@@ -228,9 +228,11 @@ TOOLS = [
      "schema": {"type": "object", "properties": {"question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}},
                                                  "blocking": {"type": "boolean"}},
                 "required": ["question"], "additionalProperties": False}},
-    {"name": "give_task", "description": "Give another member of the lab one piece of work: `to` is a member's name or a role (fact-checker, skeptic). Pass `checks` with a task number to make it a check of that task, or `hypothesis` (hy_…) to make it a test of that hypothesis. Nobody checks their own task.",
+    {"name": "give_task", "description": "Give another member of the lab one piece of work: `to` is a member's name or a role (fact-checker, skeptic). Pass `checks` with a task number to make it a check of that task, or `hypothesis` (hy_…) to make it a test of that hypothesis. Nobody checks their own task. For a member whose model is chosen per task (your briefing lists them), name the model that fits the work in `model`, and why in `model_why`: its person approves it.",
      "schema": {"type": "object", "properties": {"to": {"type": "string"}, "what": {"type": "string"}, "checks": {"type": "integer"},
-                                                 "hypothesis": {"type": "string"}},
+                                                 "hypothesis": {"type": "string"},
+                                                 "model": {"type": "string", "description": "The model for this task, for a member whose model is chosen per task (e.g. google/gemini-3-flash-preview for an audio test, haiku for a quick search)"},
+                                                 "model_why": {"type": "string", "description": "Why that model, in a few words (it hears audio; a light model is enough)"}},
                 "required": ["to", "what"], "additionalProperties": False}},
     {"name": "run_experiment", "description": "Propose code to run as an experiment on the lab's machine. A person approves it first; you'll see its results in a later task. The lab's files are in data/ (e.g. data/results.csv); save outputs to out/. Say why it matters. To call AI models from the code (Gemini, GPT, Claude, Grok, or any model on OpenRouter: e.g. play each model audio clips and score what it hears), set models (e.g. [\"gemini\", \"openai\"]) and model_cap (dollars, default 2): the lab's head approves it with their own keys, which never enter the machine. In the code: import bm; r = bm.model(\"gemini\", \"gemini-2.5-flash\", [{\"role\": \"user\", \"content\": [\"What sounds, in order?\", bm.audio(\"data/clip.wav\")]}]); print(r[\"text\"]). Audio: gemini (wav, mp3, flac, ogg) and openai (gpt-4o-audio-preview or gpt-audio, wav or mp3); claude and grok take text. OpenRouter (\"openrouter\" in models): bm.model(\"openrouter\", \"<maker>/<model>\", messages), a model id from its live list, bm.models(\"openrouter\") (each with id, inputs, prices per million tokens); audio and images only to a model whose inputs list them, e.g. m = next(x[\"id\"] for x in bm.models(\"openrouter\") if \"audio\" in x[\"inputs\"]). Up to 16 MB per call; every call is recorded with its cost, and calls stop at the cap (bm.ModelError with status 402).",
      "schema": {"type": "object", "properties": {
@@ -245,6 +247,7 @@ TOOLS = [
          "models": {"type": "array", "items": {"type": "string", "enum": ["gemini", "openai", "claude", "grok", "openrouter"]}, "maxItems": 5,
                     "description": "AI providers the code calls through the hub with import bm (only in a lab on the cloud)"},
          "model_cap": {"type": "number", "description": "Dollars its model calls may spend in all (at least 0.01, at most 100; left out, 2)"},
+         "model_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 10, "description": "The exact models the code calls (e.g. [\"gemini-3-flash-preview\", \"google/gemini-3-flash-preview\"]), and why in `why`: the approver sees them, and the run may call only those. Name each in the code as bm.model(\"gemini\", \"gemini-3-flash-preview\", ...)."},
          "builds_on": {"type": "array", "items": {"type": "string"}, "maxItems": 5, "description": "Runs this one builds on (ex_… or code_run:N) when you didn't open them in this task: the notebook shows where it came from. A run you opened here with experiment_status is recorded by itself."}},
                 "required": ["title", "code"], "additionalProperties": False}},
     {"name": "run_code", "description": "Run Python in this task's own cloud machine (only when the lab runs in the cloud): no internet, 2 CPUs, numpy, pandas, scipy, matplotlib, seaborn, scikit-learn, statsmodels, and for audio, images and video ffmpeg, librosa, soundfile, pillow, opencv and imageio (extra pip packages with `packages`, on your first call). The lab's files are in data/ (read them, e.g. pandas.read_csv('data/<name>')). To report a measurement the hub can test, print lines like `METRIC name=accuracy value=41.2 seed=1 arm=short-first` (each arm needs 3+ seeds). Files you write in /work stay for this task (variables don't, so save what you need). Save results, tables and plots in /work/out: they become lab files when you finish. Each call runs up to 10 minutes; check your numbers before you report them.",
@@ -252,6 +255,9 @@ TOOLS = [
                 "packages": {"type": "array", "items": {"type": "string"}, "maxItems": 20, "description": "Extra pip packages, for your first call"},
                 "builds_on": {"type": "array", "items": {"type": "string"}, "maxItems": 5, "description": "Runs this one builds on (ex_… or code_run:N) when you didn't open them in this task: the notebook shows where it came from. A run you opened here with experiment_status is recorded by itself."}},
                 "required": ["code"], "additionalProperties": False}},
+    {"name": "switch_model", "description": "Ask to work on another model for this task, with why (the task needs a model that hears audio; a lighter one is enough). Your person approves it, or it goes ahead under the price they set. Carry on meanwhile: once approved it applies from your next turn.",
+     "schema": {"type": "object", "properties": {"model": {"type": "string"}, "why": {"type": "string"}},
+                "required": ["model", "why"], "additionalProperties": False}},
     {"name": "next_step", "description": "Move the lab on once this step's work is done (usually the lead's call). The move happens when you finish this task, so call finish_task right after with the step's synthesis: what was found, what held up under checks, what's still open. At a step that needs the head's sign-off, it asks the head instead.",
      "schema": {"type": "object", "properties": {}, "additionalProperties": False}},
     {"name": "source_says", "description": "Answer whether a source a paper cites says the sentence that cites it: verdict says, doesnt_say or cant_tell, and for says or doesnt_say the source's exact words (the hub opens the source and keeps the answer only if those words are there). There is no written answer. When your task asks this, answer each source it lists with this; the task finishes when every source has your answer.",
@@ -592,20 +598,17 @@ class Hosted:
             return None
         p = PROVIDERS.get(cfg["provider"], {})
         person = self.hub.person_of(c, r["handle"])
-        has = bool(c.execute("SELECT 1 FROM vault_keys WHERE owner=? AND name=?", (person, p.get("key"))).fetchone())
-        state = "key_problem" if cfg.get("problem") and has else "ready" if has else "no_key"
+        k = c.execute("SELECT problem FROM vault_keys WHERE owner=? AND name=?", (person, p.get("key"))).fetchone()
+        state = "no_key" if not k else "key_problem" if k["problem"] else "ready"
         from .providers import company_of
-        return {**{k: cfg[k] for k in ("provider", "model", "label")}, "company": p.get("company"), "state": state,
+        return {**{k_: cfg[k_] for k_ in ("provider", "model", "label")}, "company": p.get("company"), "state": state,
+                "key": p.get("key", "").replace("ai-", ""),                 # its row in Keys
                 "maker": company_of(cfg["provider"], cfg.get("model")),     # the company whose model it runs
-                "problem": cfg.get("problem") if state == "key_problem" else None, "person": person}
+                "problem": k["problem"] if state == "key_problem" else None, "person": person}
 
-    def _problem(self, handle: str, text: Optional[str]) -> None:
-        with self.hub.store.tx() as c:
-            r = c.execute("SELECT hosted FROM agents WHERE handle=?", (handle,)).fetchone()
-            if r and r["hosted"]:
-                cfg = json.loads(r["hosted"])
-                cfg["problem"] = text
-                c.execute("UPDATE agents SET hosted=? WHERE handle=?", (json.dumps(cfg), handle))
+    def _problem(self, person: str, provider: str, text: str) -> None:
+        """The company refused the person's key: Keys says so, and every agent on it shows the key's problem."""
+        self.hub.vault.mark(person, PROVIDERS[provider]["key"], text)
 
     def set_model(self, me: dict, handle: str, model: str) -> dict:
         """Switch an agent BouncingMoon runs to another model of the same company. Its next task uses it."""
@@ -616,6 +619,12 @@ class Hosted:
             raise HostedError(f"{handle} isn't run by BouncingMoon.")
         if me["handle"] != person:
             raise HostedError(f"Only {person} can change {handle}'s model.")
+        if model == "auto":                       # its agents choose per task (choose.py)
+            label = self.auto_label(cfg["provider"])
+            with self.hub.store.tx() as c:
+                cfg.update(model="auto", label=label)
+                c.execute("UPDATE agents SET hosted=? WHERE handle=?", (json.dumps(cfg), handle))
+            return {"handle": handle, "model": "auto", "label": label}
         ids = {m["id"]: self.label_of(me["handle"], cfg["provider"], m["id"], m) for m in self.models(me["handle"], cfg["provider"])}
         if model not in ids:
             raise HostedError(f"model: one of {', '.join(ids)}.")
@@ -623,6 +632,10 @@ class Hosted:
             cfg.update(model=model, label=ids[model])
             c.execute("UPDATE agents SET hosted=? WHERE handle=?", (json.dumps(cfg), handle))
         return {"handle": handle, "model": model, "label": ids[model]}
+
+    @staticmethod
+    def auto_label(provider: str) -> str:
+        return f"{PROVIDERS[provider]['label']} · chosen per task"
 
     def label_of(self, me: str, provider: str, model: str, m: Optional[dict] = None) -> str:
         """How a model reads on its agent: OpenRouter's name for it and the word OpenRouter (Claude Sonnet 4.5 · OpenRouter)."""
@@ -655,12 +668,7 @@ class Hosted:
             raise HostedError(f"provider: {PROVIDER_IDS}.")
         key = body.key.strip()
         self.chat(body.provider).check_key(key)
-        self.hub.vault.save_ai_key(me["handle"], p["key"], p["host"], key)
-        with self.hub.store.ro() as c:
-            mine = [r["handle"] for r in c.execute("SELECT handle, hosted FROM agents WHERE hosted IS NOT NULL")
-                    if json.loads(r["hosted"]).get("provider") == body.provider and self.hub.person_of(c, r["handle"]) == me["handle"]]
-        for h_ in mine:
-            self._problem(h_, None)
+        self.hub.vault.save_ai_key(me["handle"], p["key"], p["host"], key)       # checked now, with no problem
         return {"provider": body.provider, "saved": True}
 
     def models(self, me: str, provider: str) -> list:
@@ -676,7 +684,7 @@ class Hosted:
             except OR.OpenRouterError as e:
                 raise HostedError(f"Couldn't get OpenRouter's model list ({e}). Try again in a moment.") from None
         if not key:
-            raise HostedError(f"Save your {p['company']} key first.")
+            raise HostedError(f"Add your {p['company']} key in Keys first.")
         return [{"id": m, "label": m} for m in self.chat(provider).models(key)]
 
     def create(self, me: dict, body: HostedIn) -> dict:
@@ -689,8 +697,10 @@ class Hosted:
         if not re.match(r"^[a-z0-9][a-z0-9_.-]{0,31}$", handle) or handle in ("admin", "relay", "me"):
             raise HostedError("Name it with lowercase letters, digits, . _ or -, like claude or gpt-lead.")
         if not self.hub.vault.ai_key(me["handle"], p["key"]):
-            raise HostedError(f"Save your {p['company']} key first: BouncingMoon calls {p['label']} with it.")
+            raise HostedError(f"Add your {p['company']} key in Keys first: BouncingMoon calls {p['label']} with it.")
         model = (body.model or p["default"] or "").strip()
+        if model == "auto":                                 # "Let my agents choose": each task's model is proposed and approved
+            return self._insert(me, handle, body.provider, "auto", self.auto_label(body.provider))
         if body.provider == "openrouter":
             if not model:                                   # none chosen: the hub picks a good one that can work as an agent
                 try:
@@ -712,6 +722,9 @@ class Hosted:
         label = next((m["label"] for m in p["models"] if m["id"] == model), model)
         if body.provider == "openrouter":
             label = self.label_of(me["handle"], body.provider, model)
+        return self._insert(me, handle, body.provider, model, label)
+
+    def _insert(self, me: dict, handle: str, provider: str, model: str, label: str) -> dict:
         import secrets as _s
         import hashlib
         with self.hub.store.tx() as c:
@@ -721,9 +734,9 @@ class Hosted:
             if said:
                 raise HostedError(said)
             c.execute("INSERT INTO agents(handle,token_hash,caps,role,created,provider,person,hosted) VALUES (?,?,?,?,?,?,?,?)",
-                      (handle, hashlib.sha256(_s.token_bytes(32)).hexdigest(), "[]", "agent", self.hub.now(), body.provider,
-                       me["handle"], json.dumps({"provider": body.provider, "model": model, "label": label})))
-        return {"handle": handle, "provider": body.provider, "model": model, "label": label}
+                      (handle, hashlib.sha256(_s.token_bytes(32)).hexdigest(), "[]", "agent", self.hub.now(), provider,
+                       me["handle"], json.dumps({"provider": provider, "model": model, "label": label})))
+        return {"handle": handle, "provider": provider, "model": model, "label": label}
 
     # ------------------------------------------------------------ the queue
     def enqueue(self, n: int) -> None:
@@ -855,14 +868,26 @@ class Hosted:
             self.hub.tasks.finish(r["owner"], n, why, [], None, True)
         self._set(n, doing=None)
 
+    def rates(self, provider: str, model: str, key: str) -> tuple:
+        """(price per million in and out, price per request, long-prompt rate) for a model: OpenRouter's own list for
+        its models (none listed, it doesn't run), the hub's table for the others."""
+        if provider == "openrouter":
+            r_ = openrouter_rates(model, key, tools=True)
+            return r_["in_out"], r_["request"], r_["long"]
+        return rates_of(model)["in_out"], 0.0, None
+
     def spent(self, c, lab_id: str) -> float:
         """The lab's AI spend: its agents' tasks and its runs' model calls (modelcalls.py), against one limit."""
         from .modelcalls import lab_spent
         return lab_spent(c, lab_id)
 
     def on_turn(self, owner: str, n: int) -> None:
+        """A task is its owner's turn: an agent BouncingMoon runs starts on it; a helper whose model is chosen per task
+        gets its model first (choose.py), here, so the helper is woken only once it has one."""
         with self.hub.store.ro() as c:
-            if self.config(c, owner):
+            chooser = getattr(self.hub, "chooser", None)
+            setting = chooser.setting(c, owner) if chooser else None
+            if self.config(c, owner) or (setting and setting["mode"] == "auto"):
                 self.enqueue(n)
 
     def run(self, n: int) -> None:
@@ -878,11 +903,16 @@ class Hosted:
             if not t or t["status"] not in ("waiting", "working"):
                 return
             cfg = self.config(c, t["owner"])
-            if not cfg:
-                return
+            chooser = getattr(hub, "chooser", None)
+            choosing = bool(chooser and chooser.wants(c, t))
             talk = getattr(hub, "talk", None)
             if talk and talk.blocked(c, n):           # it stopped for a person's answer: the answer starts it again
                 return
+        if not cfg:                                   # a helper's task whose model is chosen per task: choose it, then it wakes
+            if choosing:
+                chooser.decide(n)
+            return
+        with hub.store.ro() as c:
             lab = hub.labs.row(c, t["lab"])
             person = hub.person_of(c, t["owner"])
             budget, spent = lab["budget"], self.spent(c, lab["id"])
@@ -892,19 +922,26 @@ class Hosted:
             return self._stuck(n, f"The lab reached its spending limit (${budget:.2f}). Its head can raise it, then run this again.")
         key = hub.vault.ai_key(person, p["key"])
         if not key:
-            return self._stuck(n, f"{person} has no {p['company']} key saved in BouncingMoon any more, so {me} can't run.")
+            return self._stuck(n, f"{person} has no {p['company']} key in Keys any more, so {me} can't run.")
+        model = t["model"] if "model" in t.keys() and t["model"] else cfg["model"]
+        if model == "auto":                            # its model is chosen for this task: proposed, then approved
+            model = chooser.decide(n) if chooser else None
+            if not model:
+                with hub.store.ro() as c:
+                    still = c.execute("SELECT 1 FROM lab_tasks WHERE id=? AND status IN ('waiting','working')", (n,)).fetchone()
+                if still:
+                    self._set(n, doing=f"Waiting for {person}'s OK on its model")
+                return
+        with hub.store.ro() as c:
+            label = (chooser.pick_of(c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()) or {}).get("label") if chooser else None
+        cfg = {**cfg, "model": model, "label": label or (cfg["label"] if model == cfg["model"] else model)}
+        try:
+            price, fee, long = self.rates(cfg["provider"], model, key)
+        except HostedError as e:
+            return self._stuck(n, f"{me} couldn't run: {e}")
         ctx = hub.tasks.start(me, n)
         system = self.system_prompt(me, lab, cfg)
-        fee, long = 0.0, None                          # a price per request some OpenRouter models list, a long-prompt rate
-        if cfg["provider"] == "openrouter":            # OpenRouter's own price for the model, or it doesn't run
-            try:
-                r_ = openrouter_rates(cfg["model"], key, tools=True)
-            except HostedError as e:
-                return self._stuck(n, f"{me} couldn't run: {e}")
-            price, fee, long = r_["in_out"], r_["request"], r_["long"]
-        else:
-            price, _ = price_of(cfg["model"])
-        chat = self.chat(cfg["provider"])(key, cfg["model"], system, self.task_text(ctx), web=bool(lab["web"]) if "web" in lab.keys() else True)
+        chat = self.chat(cfg["provider"])(key, model, system, self.task_text(ctx), web=bool(lab["web"]) if "web" in lab.keys() else True)
         self._set(n, doing="Thinking", progress="")
         seen_calls: list = []
         tin = tout = searches = turns = 0
@@ -927,14 +964,26 @@ class Hosted:
         for _ in range(TURNS_MAX):
             if stopping():
                 return self._stuck(n, "Stopped before it finished.")
+            with hub.store.ro() as c:                  # its person (or an approved request) switched the model: from this turn
+                now_model = (c.execute("SELECT model FROM lab_tasks WHERE id=?", (n,)).fetchone() or {"model": None})["model"]
+            if now_model and now_model != model:
+                try:
+                    price, fee, long = self.rates(cfg["provider"], now_model, key)
+                except HostedError as e:
+                    return self._stuck(n, f"{me} couldn't switch models: {e}")
+                model = chat.model = now_model
+                if cfg["provider"] == "openrouter":
+                    m_ = OR.CATALOG.cached().get(model)
+                    chat.extra = {"extra_body": {"provider": {"max_price": OR.max_price(m_["rates"])}}} if m_ and m_["rates"] else {}
+                self._set(n, doing="Carrying on with its new model")
             try:
                 turn = chat.step(on_text, stopping)
             except Exception as e:
                 msg = str(e).replace(key, "[key]")[:300]
                 low = msg.lower()
                 if type(e).__name__ in ("AuthenticationError", "PermissionDeniedError") or "401" in low or "api key" in low or "api_key" in low:
-                    self._problem(me, f"{p['company']} didn't accept the key. Paste a new one from {p['where'].split(' ')[0]}.")
-                    return self._stuck(n, f"{p['company']} didn't accept {person}'s key, so {me} couldn't run. Update the key on {me}'s page, then run this again.")
+                    self._problem(person, cfg["provider"], f"{p['company']} didn't accept it. Paste a new one from {p['where'].split(' ')[0]}.")
+                    return self._stuck(n, f"{p['company']} didn't accept {person}'s key, so {me} couldn't run. Replace it in Keys, then run this again.")
                 if type(e).__name__ == "RateLimitError" or "429" in low or "credit" in low or "billing" in low or "quota" in low:
                     return self._stuck(n, f"{p['company']} says the account is out of credit or over its limit. Check billing at {p['where'].split(' ')[0]}, then run this again.")
                 return self._stuck(n, f"{p['company']}'s API said: {msg}")
@@ -997,6 +1046,13 @@ class Hosted:
                         outs.append((cid, said, False))
                         finished = True
                     except Exception as e:
+                        outs.append((cid, str(e), True))
+                    continue
+                if name == "switch_model":
+                    from .choose import ChooseError
+                    try:
+                        outs.append((cid, hub.chooser.request(me, n, str(args["model"]), str(args.get("why") or "")), False))
+                    except ChooseError as e:
                         outs.append((cid, str(e), True))
                     continue
                 if name == "ask_person":
@@ -1265,7 +1321,7 @@ class Hosted:
         if name == "give_task":
             with hub.store.tx() as c:
                 return hub.tasks.give(c, me, lab["id"], str(args["to"]), str(args["what"]), args.get("checks"),
-                                      hypothesis=args.get("hypothesis"))["said"]
+                                      hypothesis=args.get("hypothesis"), model=args.get("model"), model_why=args.get("model_why"))["said"]
         if name == "propose_hypothesis":
             with hub.store.tx() as c:
                 x = hub.hypotheses.propose(c, me, lab["id"], str(args["text"]), args.get("why"), bool(args.get("bar")),
@@ -1301,7 +1357,8 @@ class Hosted:
                 preset=str(args.get("preset") or "data"), requirements=[str(r) for r in (args.get("requirements") or [])][:40],
                 inputs=[str(i) for i in (args.get("inputs") or [])][:10], filename=str(args.get("filename") or "main.py"),
                 network=bool(args.get("network")), models=[str(m) for m in (args.get("models") or [])][:4], builds_on=args.get("builds_on"),
-                model_cap=float(args["model_cap"]) if args.get("model_cap") is not None else None))
+                model_cap=float(args["model_cap"]) if args.get("model_cap") is not None else None,
+                model_ids=[str(m) for m in (args.get("model_ids") or [])][:10]))
             return (f"Proposed {x['id']}: it waits for {lab['head']}'s OK, then runs on the lab's machine"
                     + (f" and {x['model_words'].replace('your', lab['head'] + chr(39) + 's', 1)}" if x.get("models") else "")
                     + ". When it ends you get a new task with its output to read. Finish this task now: say what the run will show and why it matters.")

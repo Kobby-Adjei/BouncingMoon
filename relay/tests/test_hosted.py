@@ -413,8 +413,10 @@ def test_switch_the_model_and_a_rejected_key_says_what_to_do(lab):
         t = until(lambda: (lambda x: x if x["status"] == "stuck" else None)(c.get(f"/tasks/{m}", headers=H(kobby)).json()))
     finally:
         FakeChat.step = original
-    assert "didn't accept kobby's key" in t["result"] and "Update the key" in t["result"]
+    assert "didn't accept kobby's key" in t["result"] and "Replace it in Keys" in t["result"]
     hz = {a["handle"]: a for a in c.get("/agents", headers=H(kobby)).json()}["claude"]["hosted"]
     assert hz["state"] == "key_problem" and "console.anthropic.com" in hz["problem"]
+    row = {k["id"]: k for k in c.get("/me/keys", headers=H(kobby)).json()["keys"]}["claude"]    # Keys says so too
+    assert row["status"] == "bad" and "console.anthropic.com" in row["problem"]
     c.post("/hosted/keys", headers=H(kobby), json={"provider": "claude", "key": "sk-ant-new-key-999"})
     assert {a["handle"]: a for a in c.get("/agents", headers=H(kobby)).json()}["claude"]["hosted"]["state"] == "ready"

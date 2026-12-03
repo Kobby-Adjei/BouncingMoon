@@ -168,7 +168,9 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                     "seconds": round(t["finished"] - (t["started"] or t["created"])) if t["finished"] else None,
                     "doing": o.get("doing"), "progress": _tail(o.get("progress"), 2000) if t["status"] == "working" else None,
                     "quiet": o["quiet"], "reach": o["reach"], "cost": o.get("cost") or 0, "idea": idea_of(t), "purpose": purpose,
-                    "step": t["step"], "thread": said_on.get(t["id"], []), "asking": None if public else o.get("asking")}
+                    "step": t["step"], "thread": said_on.get(t["id"], []), "asking": None if public else o.get("asking"),
+                    "model": o.get("model"), "model_label": o.get("model_label"), "model_mode": o.get("model_mode"),
+                    "model_pick": None if public else o.get("model_pick")}
             if t["kind"] == "check":
                 cells.append({**base, "kind": "check", "of": t["checks"], "verdict": t["verdict"],
                               "of_by": by_id[t["checks"]]["owner"] if t["checks"] in by_id else None})
@@ -218,7 +220,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                               "filename": e["filename"], "task": e["task"], "idea": idea_of(t) if t else linked.get(e["id"]),
                               "stop_requested": e["stop_requested"], "replaces": e.get("replaces"), "from_run": e.get("from_run"),
                               "check": bool(t and t["kind"] == "check"),
-                              **({"models": e["model_labels"], "model_cap": e["model_cap"], "model_calls": calls_summary(c, e["id"])}
+                              **({"models": e["model_labels"], "model_cap": e["model_cap"], "model_ids": e["model_ids"], "model_calls": calls_summary(c, e["id"])}
                                  if e.get("models") else {})})
 
         # ---- ideas: the claim, its test and when it was locked, the checks, novelty

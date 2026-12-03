@@ -142,6 +142,12 @@ class ExperimentIn(BaseModel):
     builds_on: Optional[list[str] | str] = None                      # runs it builds on, named by the agent (checked: lineage.py)
     models: list[str] = Field(default_factory=list, max_length=5)    # AI providers it calls through the hub (modelcalls.py)
     model_cap: Optional[float] = Field(default=None, ge=0.01, le=100)  # dollars its model calls may spend (left out: $2)
+    model_ids: list[str] = Field(default_factory=list, max_length=10)  # the exact models it calls: only those (see model_ids_of)
+
+
+class SwitchIn(BaseModel):
+    """A run's tested models, changed: a new version of it with these instead (old id → new id)."""
+    to: dict[str, str] = Field(min_length=1, max_length=10)
 
 
 class MachineIn(BaseModel):
@@ -180,10 +186,26 @@ def clock(seconds: float) -> str:
     return f"{s // 3600}h {s % 3600 // 60}m" if s >= 3600 else f"{s // 60}m {s % 60}s" if s >= 60 else f"{s}s"
 
 
-def models_words(models: list, cap, whose: str = "your") -> str:
-    """What the approver reads: "calls Gemini and GPT with your keys, up to $2.00"."""
+# a model call the code names in its own words: bm.model("gemini", "gemini-3-flash-preview", ...)
+LITERAL_CALL = re.compile(r"""\bbm\.model\(\s*["']([a-z]+)["']\s*,\s*["']([^"'\s]{1,160})["']""")
+ANY_CALL = re.compile(r"\bbm\.model\(")
+
+
+def provider_of_id(model: str) -> Optional[str]:
+    """The provider a model id belongs to: maker/model is OpenRouter's; else the company its name starts with."""
+    from .modelcalls import FAMILY
+    if "/" in model:
+        return "openrouter"
+    return next((p for p, rx in FAMILY.items() if p != "openrouter" and re.match(rx, model)), None)
+
+
+def models_words(models: list, cap, whose: str = "your", ids: Optional[list] = None) -> str:
+    """What the approver reads: "calls Gemini (gemini-3-flash-preview) and GPT with your keys, up to $2.00"."""
     from .modelcalls import cap_of, label
-    names = [label(p) for p in models]
+    by = {}
+    for m in ids or []:
+        by.setdefault(provider_of_id(m), []).append(m)
+    names = [label(p) + (f" ({', '.join(by[p])})" if by.get(p) else "") for p in models]
     said = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
     owner = whose if whose in ("your", "their") else f"{whose}'s"
     return f"calls {said} with {owner} key{'s' if len(names) > 1 else ''}, up to ${cap_of(cap):.2f}"
@@ -216,6 +238,8 @@ class Experiments:
                 c.execute("ALTER TABLE experiments ADD COLUMN model_cap REAL")
             if "from_run" not in cols:                # a variant: a branch from another run, not a new version of it
                 c.execute("ALTER TABLE experiments ADD COLUMN from_run TEXT")
+            if "model_ids" not in cols:               # the exact models its calls may use (NULL: any of its providers')
+                c.execute("ALTER TABLE experiments ADD COLUMN model_ids TEXT")
             from . import lineage
             lineage.setup(c)                          # where each run came from: versions, variants, builds-on, checks
         self._last_news: dict = {}
@@ -251,10 +275,11 @@ class Experiments:
              "from_run": r["from_run"] if "from_run" in r.keys() else None,
              "models": json.loads(r["models"] or "[]") if "models" in r.keys() else [],
              "model_cap": r["model_cap"] if "model_cap" in r.keys() else None,
+             "model_ids": json.loads(r["model_ids"]) if "model_ids" in r.keys() and r["model_ids"] else None,
              "lab_files": self.in_lab(r["thread"], r["runner"])}
         if d["models"]:
             from .modelcalls import label
-            d["model_words"] = models_words(d["models"], d["model_cap"])
+            d["model_words"] = models_words(d["models"], d["model_cap"], ids=d["model_ids"])
             d["model_labels"] = [label(p) for p in d["models"]]
         if full:
             d["code"] = r["code"]
@@ -439,6 +464,9 @@ class Experiments:
             approver = hub.person_of(c, runner) if runner else hub.person_of(c, me)
             if not runner and lab_machine == CLOUD_RUNNER:      # a lab in the cloud: its head approves (their Modal account)
                 approver = lab["head"]
+            models, model_ids = self.model_ids_of(body, models, lab_machine == CLOUD_RUNNER and not runner, lab["head"])
+            if body.model_cap is not None and not models:
+                raise ExperimentError("model_cap is for a run that calls models: name them in models, or call bm.model in the code.")
             if models and (runner or lab_machine != CLOUD_RUNNER):
                 raise ExperimentError("Model calls run only in the lab's cloud machine, where the hub keeps the keys out of the "
                                       "machine. This lab's machine isn't the cloud: its head can switch it, or leave models out.")
@@ -454,7 +482,8 @@ class Experiments:
             if models:                                # in whole cents, rounded half up; left out, the default
                 from .modelcalls import CAP_DEFAULT, cap_cents
                 cap = cap_cents(CAP_DEFAULT if body.model_cap is None else body.model_cap) / 100
-                c.execute("UPDATE experiments SET models=?, model_cap=? WHERE id=?", (json.dumps(models), cap, eid))
+                c.execute("UPDATE experiments SET models=?, model_cap=?, model_ids=? WHERE id=?",
+                          (json.dumps(models), cap, json.dumps(model_ids) if model_ids else None, eid))
             if again_of:
                 c.execute("UPDATE experiments SET again_of=? WHERE id=?", (again_of, eid))
             old_title = None
@@ -488,7 +517,7 @@ class Experiments:
                     + (f"A variant of “{parent['title']}” ({parent['ref']}): its own run; the first stays as it was. " if parent else "")
                     + f"Experiment: {title}. {PRESETS[body.preset]['label']}{where}, up to {body.minutes} min."
                     + (" Needs the internet." if body.network else "")
-                    + (" C" + models_words(models, cap, lab["head"])[1:] + "." if models else "")
+                    + (" C" + models_words(models, cap, lab["head"], model_ids)[1:] + "." if models else "")
                     + (f" {body.why}" if body.why else "") + " Waiting for approval.")
             hub.labs.event(c, lab, "run", text + (f" (for {approver} to approve)" if approver and approver != me else ""), by=me, ref=eid)
             hub.lab_changed(c, thread)
@@ -538,9 +567,78 @@ class Experiments:
                 raise ExperimentError(f"models: each one of {', '.join(ENDPOINTS)} (not {p[:20]!r}).")
             if p not in out:
                 out.append(p)
-        if body.model_cap is not None and not out:
-            raise ExperimentError("model_cap is for a run that calls models: name them in models.")
         return out
+
+    def model_ids_of(self, body: ExperimentIn, models: list, cloud: bool, head: str) -> tuple:
+        """(providers, exact model ids) a run calls. Declared (model_ids): every bm.model call the code names in its own
+        words must be one of them, and its calls may use only those. Not declared: the ids the code names, when every
+        call names its model in its own words (else None: the approver is told it picks as it runs). With no providers
+        asked for in a lab on the cloud, the code's own calls say which (the code decides)."""
+        from . import openrouter as OR
+        from .modelcalls import ENDPOINTS, FAMILY, MODEL_RE
+        literal = [(p.lower(), m) for p, m in LITERAL_CALL.findall(body.code)]
+        exact = len(literal) == len(ANY_CALL.findall(body.code))
+        declared = []
+        for m in body.model_ids:
+            m = str(m).strip()
+            if m and m not in declared:
+                declared.append(m)
+        out = list(models)
+        if declared:
+            for p, m in literal:
+                if m not in declared:
+                    raise ExperimentError(f"The code calls {m}, which model_ids doesn't name. Name every model it calls.")
+            ids = declared
+        else:
+            if not out and cloud:
+                out = [p for p in dict.fromkeys(p for p, _ in literal) if p in ENDPOINTS]
+            ids = [m for p, m in dict.fromkeys(literal) if p in out] if exact and literal else []
+        for m in ids:
+            p = provider_of_id(m)
+            if not p or (p != "openrouter" and not (MODEL_RE.match(m) and re.match(FAMILY[p], m))) or (p == "openrouter" and not OR.ID_RE.match(m)):
+                raise ExperimentError(f"model_ids: {m[:80]} isn't a model id the hub knows (like gemini-3-flash-preview, or maker/model on OpenRouter).")
+            if p == "openrouter":                      # OpenRouter's list must price it (when the list can be had)
+                try:
+                    hit = OR.CATALOG.find(m, self.hub.vault.ai_key(head, "ai-openrouter") if getattr(self.hub, "vault", None) else None)
+                except OR.OpenRouterError:
+                    hit = True
+                if hit is None or (isinstance(hit, dict) and not hit["rates"]):
+                    raise ExperimentError(f"OpenRouter lists no price the hub can count for {m[:80]}, so a run can't call it.")
+            if p not in out:
+                out.append(p)
+        return out, (ids if (declared or exact) else None) or None
+
+    def switch(self, me: str, eid: str, body: SwitchIn) -> dict:
+        """Another model to test: a new version of the run (replaces) that calls it instead, waiting for its OK as any
+        run does. The run stays exactly as it was, and still counts: results on different models never mix."""
+        with self.hub.store.ro() as c:
+            r = self.row(c, eid)
+            if not self.hub.can_see(c, me, r["thread"]):
+                raise ExperimentError(f"No experiment {eid}.")
+            ids = json.loads(r["model_ids"]) if "model_ids" in r.keys() and r["model_ids"] else None
+            if not ids:
+                raise ExperimentError("This run doesn't name its models, so they can't be switched here: edit its code.")
+            linked = [x["hypothesis"] for x in c.execute("SELECT hypothesis FROM hypothesis_runs WHERE run=? AND task IS NULL", (eid,))] \
+                if c.execute("SELECT 1 FROM sqlite_master WHERE name='hypothesis_runs'").fetchone() else []
+            lab = c.execute("SELECT id FROM labs WHERE thread=?", (r["thread"],)).fetchone()
+        code, new_ids = r["code"], list(ids)
+        for old, new in body.to.items():
+            new = str(new).strip()
+            if old not in ids:
+                raise ExperimentError(f"{old[:80]} isn't one of this run's models ({', '.join(ids)}).")
+            if not new or new == old:
+                continue
+            code = re.sub(r"""(["'])""" + re.escape(old) + r"\1", lambda m_: m_.group(1) + new + m_.group(1), code)
+            new_ids[new_ids.index(old)] = new
+        if new_ids == ids:
+            raise ExperimentError("Pick a different model to test.")
+        why = "Switched the tested model: " + ", ".join(f"{a} → {b}" for a, b in zip(ids, new_ids) if a != b) + ". " + (r["why"] or "")
+        return self.propose(me, ExperimentIn(
+            lab=lab["id"] if lab else None, title=r["title"], code=code, why=why.strip()[:1000], filename=r["filename"],
+            preset=r["preset"], requirements=json.loads(r["requirements"]), inputs=json.loads(r["inputs"]), minutes=r["minutes"],
+            network=bool(r["network"]), replaces=eid, model_ids=new_ids, model_cap=r["model_cap"],
+            models=[p for p in json.loads(r["models"] or "[]") if p in {provider_of_id(m) for m in new_ids}],
+            hypothesis=linked[0] if linked else None))
 
     def models_ready(self, c, lab, models: list) -> None:
         """Before a run that calls models is approved: the head has each key, the hub can be reached, money is left."""
@@ -577,7 +675,8 @@ class Experiments:
                 now = hub.now()
                 c.execute("UPDATE experiments SET status='approved', runner=?, approved_by=?, decided=?, updated=? WHERE id=?",
                           (CLOUD_RUNNER, me["handle"], now, now, eid))
-                said = f": it runs in the cloud and {models_words(models, r['model_cap'], 'their')}" if models else ": it runs in the cloud"
+                ids_ = json.loads(r["model_ids"]) if "model_ids" in r.keys() and r["model_ids"] else None
+                said = f": it runs in the cloud and {models_words(models, r['model_cap'], 'their', ids_)}" if models else ": it runs in the cloud"
                 hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} approved “{r['title']}”{said}.", by=me["handle"], ref=eid)
                 hub.lab_changed(c, r["thread"])
                 hook = getattr(hub, "on_cloud_run", None)
@@ -839,6 +938,13 @@ def mount(app, hub, ex: Experiments) -> None:
         if me["role"] == "admin":
             raise HTTPException(403, "use your own key")
         return guard(ex.propose, me["handle"], body)
+
+    @app.post("/experiments/{eid}/switch")
+    def switch(eid: str, body: SwitchIn, me: dict = Depends(auth)):
+        """Test another model: a new version of the run calling it instead (the run itself never changes)."""
+        if me["role"] == "admin":
+            raise HTTPException(403, "use your own key")
+        return guard(ex.switch, me["handle"], eid, body)
 
     @app.get("/experiments/presets")
     def presets(me: dict = Depends(auth)):

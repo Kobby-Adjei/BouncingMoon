@@ -1142,7 +1142,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                      "joined": joined.get(r["handle"]),
                      "name": r["display_name"], "about": r["about"], "color": r["color"],
                      **providers.describe(r, answers(r) == "instantly", r["handle"] in twin),
-                     "hosted": hosted.public(c, r) if "hosted" in r.keys() and r["hosted"] else None}
+                     "hosted": hosted.public(c, r) if "hosted" in r.keys() and r["hosted"] else None,
+                     "model": chooser.describe(c, r["handle"]) if r["role"] == "agent" else None}
                     for r in rows]
 
     @app.get("/agents/me")
@@ -1662,6 +1663,12 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                chats=hosted_chats, start=hosted_workers)
     app.state.hosted = hosted
     hosted.hub.talk = talk                          # notes reach a running agent in its next model turn
+    from . import choose as choose_mod             # which model an agent works with, per task when its agents choose
+    chooser = choose_mod.Chooser(SimpleNamespace(store=store, now=_now, SYSTEM=SYSTEM, vault=vault, labs=labs, tasks=tasks,
+                                                 talk=talk, person_of=person_of, lab_changed=lab_changed, hosted=hosted))
+    app.state.chooser = chooser
+    tasks.hub.chooser = talk.hub.chooser = hosted.hub.chooser = labs.hub.chooser = chooser
+    choose_mod.mount(app, SimpleNamespace(auth=auth), chooser)
     from . import provenance as provenance_mod
     provenance = provenance_mod.Provenance(SimpleNamespace(store=store, now=_now, room_for=files.room_for))
     app.state.provenance = provenance
@@ -1764,6 +1771,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                               lab_changed=lab_changed), box=box)
     app.state.cloud = cloud
     labs.hub.cloud = cloud
+    from . import keys as keys_mod                  # Keys: one place for a person's provider keys
+    keys_mod.mount(app, SimpleNamespace(auth=auth), keys_mod.Keys(SimpleNamespace(
+        store=store, vault=vault, person_of=person_of, hosted=hosted, cloud=cloud, chooser=chooser)))
     hosted.hub.cloud = cloud
     cloud.hub.provenance = provenance            # a run's output is evidence a claim can cite
     cloud.hub.hypotheses = hypotheses            # and its METRIC lines are data the gates read
@@ -1816,7 +1826,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     connector.mount(app, SimpleNamespace(
         store=store, auth=auth, files_ok=files_ok, FILES_OFF=FILES_OFF, files=files, origin=origin, here=own_origin,
         now=_now, experiments=experiments, labs=labs, memory=memory, tasks=tasks, provenance=provenance,
-        hypotheses=hypotheses, hosted=hosted, research=research, cloud=cloud, signer=signer, papers=papers, talk=talk))
+        hypotheses=hypotheses, hosted=hosted, research=research, cloud=cloud, signer=signer, papers=papers, talk=talk,
+        chooser=chooser))
     hosted.hub.papers = papers                     # hosted agents answer "does the source say this?" with source_says too
     hypotheses.hub.papers = papers                 # a prior-work answer quotes a paper: the hub opens it the same way
     from . import people

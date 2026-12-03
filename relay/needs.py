@@ -159,8 +159,9 @@ class Needs:
                 if e:
                     models = json.loads(e["models"] or "[]") if "models" in e.keys() else []
                     cap = e["model_cap"] if models and "model_cap" in e.keys() else None
+                    ids = json.loads(e["model_ids"]) if "model_ids" in e.keys() and e["model_ids"] else None
                     out.append(it("approval", f"approval:{e['id']}", cell=e["id"], at=e["created"], actor=e["proposed_by"],
-                                  title=e["title"], cap=cap))
+                                  title=e["title"], cap=cap, ids=ids))
             elif q["kind"] in ("budget", "cloud_limit") and head:
                 cap = x["budget"] if q["kind"] == "budget" else x["cloud_limit"]
                 out.append(it("limit", f"limit:{r['id']}:{q['kind']}:{cap}", fix=q["kind"], limit=q["kind"], cap=cap))
@@ -225,7 +226,8 @@ class Needs:
         if k == "approval":
             label = labels.get(x["cell"])
             what = label[:1].upper() + label[1:] if label else f"“{gist(x['title'])}”"
-            return f"{what} waits for your OK" + (f" ({dollars(x['cap'])} cap)" if x.get("cap") else "")
+            return f"{what} waits for your OK" + (f": calls {', '.join(x['ids'][:2])}{' and more' if len(x['ids']) > 2 else ''}" if x.get("ids") else "") \
+                + (f" ({dollars(x['cap'])} cap)" if x.get("cap") else "")
         if k == "limit":
             return (f"Reached its {dollars(x['cap'])} AI budget" if x["limit"] == "budget"
                     else f"Used its {x['cap']} minutes of cloud time")

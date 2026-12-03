@@ -43,6 +43,11 @@ class Vault:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(vault_keys)")}
+            if "checked" not in cols:                 # when the provider last took the key (saved, or Test in Keys)
+                c.execute("ALTER TABLE vault_keys ADD COLUMN checked REAL")
+            if "problem" not in cols:                 # why it last didn't work, in the provider's plain words
+                c.execute("ALTER TABLE vault_keys ADD COLUMN problem TEXT")
 
     def rekey(self, old_secret: str) -> int:
         """Re-seal saved keys an older secret sealed (the admin token, before the hub had its own).
@@ -91,11 +96,30 @@ class Vault:
         kid, now = "k_" + secrets.token_hex(6), self.now()
         with self.store.tx() as c:
             c.execute("DELETE FROM vault_keys WHERE owner=? AND name=?", (owner, name))
-            c.execute("INSERT INTO vault_keys(id,owner,name,hosts,place,field,sealed,hint,ask,agents,created)"
-                      " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            c.execute("INSERT INTO vault_keys(id,owner,name,hosts,place,field,sealed,hint,ask,agents,created,checked)"
+                      " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                       (kid, owner, name, json.dumps([host]), "bearer", None, self._seal(kid, owner, secret),
-                       secret[-4:] if len(secret) >= 12 else None, "always", json.dumps([AI_ONLY]), now))
+                       secret[-4:] if len(secret) >= 12 else None, "always", json.dumps([AI_ONLY]), now, now))
         return {"id": kid, "name": name, "hosts": [host], "created": now}
+
+    def states(self, owner: str) -> dict:
+        """The owner's saved keys by name, as Keys shows them: when saved and last checked, why it last failed, and the
+        last 4 characters when the key is long enough to keep them. Never the key."""
+        with self.store.ro() as c:
+            rows = c.execute("SELECT name, hint, created, checked, problem FROM vault_keys WHERE owner=?", (owner,)).fetchall()
+        return {r["name"]: {"last4": r["hint"], "saved": r["created"], "checked": r["checked"], "problem": r["problem"]} for r in rows}
+
+    def mark(self, owner: str, name: str, problem: Optional[str]) -> None:
+        """The provider took the key just now (problem None), or didn't, and why."""
+        with self.store.tx() as c:
+            if problem is None:
+                c.execute("UPDATE vault_keys SET checked=?, problem=NULL WHERE owner=? AND name=?", (self.now(), owner, name))
+            else:
+                c.execute("UPDATE vault_keys SET problem=? WHERE owner=? AND name=?", (problem[:300], owner, name))
+
+    def remove(self, owner: str, name: str) -> bool:
+        with self.store.tx() as c:
+            return c.execute("DELETE FROM vault_keys WHERE owner=? AND name=?", (owner, name)).rowcount > 0
 
     def forget(self, owner: str) -> None:
         """Every key this person saved, gone (they deleted their account)."""
