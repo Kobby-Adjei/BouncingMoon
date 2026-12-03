@@ -169,6 +169,10 @@ class Tasks:
         if how == "runs":
             return f"BouncingMoon runs {h}: it starts now."
         if how == "wakes":
+            a = c.execute("SELECT * FROM agents WHERE handle=?", (h,)).fetchone()
+            on_modal = json.loads(a["modal"]) if a and "modal" in a.keys() and a["modal"] else None
+            if on_modal:                     # the owner's helper on Modal looks for its tasks every few minutes
+                return f"{h} checks for its tasks every {on_modal.get('every')} min by itself, so it starts within that."
             return f"{h} answers by itself, so it can start now."
         if how == "asks":
             return (f"{h} reads BouncingMoon only when {person} asks it, so this waits for {person}. Don't wait for it: "

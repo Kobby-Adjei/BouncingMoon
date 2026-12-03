@@ -586,6 +586,8 @@ class Labs:
             c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?)", (new, me["handle"], "head", now))
             for m in c.execute("SELECT handle, role FROM lab_members WHERE lab=? AND handle!=? ORDER BY joined, rowid", (r["id"], me["handle"])).fetchall():
                 c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?)", (new, m["handle"], "member" if m["role"] == "head" else m["role"], now))
+            for h in self.owner_only_left(c, new):       # the owner's helpers on Modal only where the owner is
+                c.execute("DELETE FROM lab_members WHERE lab=? AND handle=?", (new, h))
             cl = getattr(self.hub, "cells", None)
             if cl and c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_notes'").fetchone():
                 # only the text cells the copier sees now: in a blind step, the others' notes from it stay where they are
@@ -650,6 +652,7 @@ class Labs:
                     raise LabError(f"No one called {m.handle} on this hub.")
                 members[m.handle] = m.role
             members.pop(me["handle"], None)
+            self.owner_only(c, me["handle"], set(members), list(members))
             question = " ".join(body.question.split())
             lab_id = "lab_" + uuid.uuid4().hex[:10]
             now = hub.now()
@@ -797,6 +800,8 @@ class Labs:
                 raise LabError(f"role must be one of: {', '.join(x for x in ROLES if x != 'head')}.")
             if not c.execute("SELECT 1 FROM agents WHERE handle=?", (body.handle,)).fetchone():
                 raise LabError(f"No one called {body.handle} on this hub.")
+            self.owner_only(c, r["head"], {m["handle"] for m in c.execute("SELECT handle FROM lab_members WHERE lab=?", (r["id"],))},
+                            [body.handle])
             known = c.execute("SELECT role FROM lab_members WHERE lab=? AND handle=?", (r["id"], body.handle)).fetchone()
             now = hub.now()
             c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?) ON CONFLICT(lab,handle)"
@@ -807,6 +812,35 @@ class Labs:
             hub.lab_changed(c, r["thread"])
             return self.out(c, self.row(c, r["id"]), me["handle"])
 
+    # ------------------------------------------------------------ the owner's helpers on Modal (modalhelper.py)
+    @staticmethod
+    def _boss(c) -> Optional[str]:
+        o = c.execute("SELECT handle FROM agents WHERE owner=1 ORDER BY created, handle LIMIT 1").fetchone()
+        return o["handle"] if o else None
+
+    @staticmethod
+    def _on_modal(c, handles) -> list:
+        if "modal" not in {r["name"] for r in c.execute("PRAGMA table_info(agents)")} or not handles:
+            return []
+        hs = list(handles)
+        return [r["handle"] for r in c.execute(f"SELECT handle FROM agents WHERE modal IS NOT NULL AND handle IN ({','.join('?' * len(hs))})", hs)]
+
+    def owner_only(self, c, head: str, members: set, adding: list) -> None:
+        """The owner's Claude Code and Codex on Modal are the owner's alone: they join only notebooks the owner is in."""
+        mine = self._on_modal(c, adding)
+        boss = self._boss(c)
+        if mine and boss not in {head} | set(members):
+            raise LabError(f"{mine[0]} works only in notebooks {boss or 'the hub owner'} is in.")
+
+    def owner_only_left(self, c, lab_id: str) -> list:
+        """The owner's helpers on Modal in a notebook the owner isn't in (any more)."""
+        r = c.execute("SELECT head FROM labs WHERE id=?", (lab_id,)).fetchone()
+        members = [m["handle"] for m in c.execute("SELECT handle FROM lab_members WHERE lab=?", (lab_id,))]
+        boss = self._boss(c)
+        if r and (boss == r["head"] or boss in members):
+            return []
+        return self._on_modal(c, members)
+
     def remove_member(self, me: dict, lab_id: str, handle: str) -> dict:
         hub = self.hub
         with hub.store.tx() as c:
@@ -816,9 +850,13 @@ class Labs:
             if handle == r["head"]:
                 raise LabError("The head can't leave their own lab.")
             c.execute("DELETE FROM lab_members WHERE lab=? AND handle=?", (r["id"], handle))
+            gone = [handle] + self.owner_only_left(c, r["id"])     # the owner left: their helpers on Modal go with them
+            for x in gone[1:]:
+                c.execute("DELETE FROM lab_members WHERE lab=? AND handle=?", (r["id"], x))
             if c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone():   # its open work here is taken back
-                c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE lab=? AND owner=? AND status IN ('waiting','working')",
-                          (hub.now(), r["id"], handle))
+                for h in gone:
+                    c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE lab=? AND owner=? AND status IN ('waiting','working')",
+                              (hub.now(), r["id"], h))
                 hy = getattr(hub, "hypotheses", None)
                 if hy:
                     hy.refresh_lab(c, r["id"])
