@@ -183,7 +183,9 @@ function copyBlock(text, label = "Copy") {
 let toastEl = null, toastTimer = null;
 function toast(text, act) {
   if (!act) act = limitAct(text);
-  if (!toastEl) { toastEl = h("div", { class: "toast", role: "status", "aria-live": "polite" }); document.body.append(toastEl); }
+  if (!toastEl) toastEl = h("div", { class: "toast", role: "status", "aria-live": "polite" });
+  const host = [...document.querySelectorAll("dialog[open]")].pop() || document.body;   // a sheet hides what is outside it
+  if (toastEl.parentNode !== host) host.append(toastEl);
   fill(toastEl, h("span", { text }), act ? h("button", { class: "tact", type: "button", "data-k": "toast-act", onclick: () => { toastEl.hidden = true; act.run(); } }, act.label) : null);
   toastEl.hidden = false;
   clearTimeout(toastTimer);
@@ -248,7 +250,7 @@ function sheet({ title, body, yes, run, no = "Cancel", wide = false, danger = fa
       h("div", { class: "sbody" }, body, err),
       yes || no ? h("div", { class: "sacts" }, no ? h("button", { class: "btn", type: "button", onclick: () => d.close() }, no) : null, go) : null);
     d.append(form);
-    d.addEventListener("close", () => { d.remove(); done(result); });
+    d.addEventListener("close", () => { if (toastEl && d.contains(toastEl)) document.body.append(toastEl); d.remove(); done(result); });
     document.body.append(d);
     d.showModal();
     d.shut = () => d.close();
@@ -265,7 +267,7 @@ const area = (props) => h("textarea", { class: "field", id: `f${++uid}`, rows: "
 // the bottom of the screen, a sheet from the bottom on a phone). To the code that uses it, it is a <select>: .value,
 // a "change" event, disabled, an id for <label for>. Options are [value, text] or [value, text, a quieter second line].
 // The focus stays on the button and the list follows it with aria-activedescendant (the ARIA select-only combobox):
-// arrows, Home and End move, Enter or Space picks, Escape closes, Tab leaves, typing a name jumps to it.
+// arrows, Home and End move, Enter or Space picks, Escape closes, Tab picks and leaves, typing a name jumps to it.
 const PHONE_LIST = matchMedia("(max-width: 600px)");
 const select = (options, value, props = {}) => {
   const id = props.id || `f${++uid}`;
@@ -276,11 +278,11 @@ const select = (options, value, props = {}) => {
   let cur = value == null ? (opts.length ? 0 : -1) : opts.findIndex((o) => o.v === String(value));
   const paint = () => { shown.textContent = cur >= 0 ? opts[cur].t : ""; };
   Object.defineProperty(el, "value", { configurable: true, get: () => cur >= 0 ? opts[cur].v : "",
-    set: (v) => { cur = opts.findIndex((o) => o.v === String(v)); paint(); } });
+    set: (v) => { cur = opts.findIndex((o) => o.v === String(v)); paint(); mark(); } });
   paint();
   const choose = (i) => {
     if (i < 0 || i === cur) return;
-    cur = i; paint();
+    cur = i; paint(); mark();
     el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true }));
   };
   // typing jumps: the same letter again goes to the next name that starts with it, a word goes to the first that starts so
@@ -292,7 +294,12 @@ const select = (options, value, props = {}) => {
     for (let k = 0; k < opts.length; k++) { const i = (begin + k) % opts.length; if (opts[i].t.toLowerCase().startsWith(term)) return i; }
     return -1;
   };
-  let pop = null, lb = null, scrim = null, active = -1, watch = null;
+  let pop = null, lb = null, scrim = null, active = -1, watch = null, tap = null;
+  // the open list says which option is the value: its tick and aria-selected follow every change, from a pick or from code
+  function mark() {
+    if (!lb) return;
+    [...lb.children].forEach((r, i) => { r.setAttribute("aria-selected", String(i === cur)); fill(r.firstChild, i === cur ? ICON.check() : null); });
+  }
   function setActive(i, scroll) {
     const rows = lb.children;
     if (rows[active]) rows[active].classList.remove("on");
@@ -304,18 +311,39 @@ const select = (options, value, props = {}) => {
     else if (r.offsetTop + r.offsetHeight > lb.scrollTop + lb.clientHeight) lb.scrollTop = r.offsetTop + r.offsetHeight - lb.clientHeight;
   }
   const move = (i) => setActive(Math.max(0, Math.min(opts.length - 1, i)), true);
+  // what is on screen: the visual viewport (a pinch zoom shows only part of the page), in the page's fixed coordinates
+  const seen = () => { const v = window.visualViewport;
+    return v ? { left: v.offsetLeft, top: v.offsetTop, width: v.width, height: v.height } : { left: 0, top: 0, width: document.documentElement.clientWidth, height: innerHeight }; };
+  // its button is out of sight: scrolled off the screen, or out of a box that scrolls (a sheet, the side panel)
+  const gone = (r, vp) => {
+    if (r.bottom <= vp.top || r.top >= vp.top + vp.height || r.right <= vp.left || r.left >= vp.left + vp.width) return true;
+    for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
+      if (!/(auto|scroll|hidden)/.test(getComputedStyle(a).overflowY)) continue;
+      const b = a.getBoundingClientRect(); if (r.bottom <= b.top || r.top >= b.bottom) return true;
+    }
+    return false;
+  };
   function place() {
-    if (!pop || pop.classList.contains("sheetlist")) return;
-    const r = el.getBoundingClientRect(), vw = document.documentElement.clientWidth, vh = innerHeight;
-    pop.style.minWidth = `${Math.min(r.width, vw - 16)}px`; pop.style.maxHeight = "";
-    const below = vh - r.bottom - 12, above = r.top - 12, want = Math.min(pop.offsetHeight, 320);
+    if (!pop) return;
+    const vp = seen();
+    if (pop.classList.contains("sheetlist")) {             // the sheet: across the bottom of what is on screen, zoomed or not
+      pop.style.left = `${vp.left}px`; pop.style.width = `${vp.width}px`; pop.style.maxHeight = `${Math.round(vp.height * .62)}px`;
+      const tall = pop.getBoundingClientRect().height; pop.style.bottom = "auto"; pop.style.top = `${vp.top + vp.height - tall}px`;
+      document.documentElement.style.setProperty("--lift", `${pop.offsetHeight}px`);   // a word at the bottom goes above it
+      return;
+    }
+    const r = el.getBoundingClientRect();
+    if (gone(r, vp)) return close(false);
+    const right = vp.left + vp.width, bottom = vp.top + vp.height;
+    pop.style.minWidth = `${Math.min(r.width, vp.width - 16)}px`; pop.style.maxHeight = "";
+    const below = bottom - r.bottom - 12, above = r.top - vp.top - 12, want = Math.min(pop.offsetHeight, 320);
     const up = below < want && above > below;
     pop.style.maxHeight = `${Math.max(96, Math.min(320, up ? above : below))}px`;
     pop.style.top = `${up ? r.top - 4 - pop.offsetHeight : r.bottom + 4}px`;
-    pop.style.left = `${Math.max(8, Math.min(r.left, vw - pop.offsetWidth - 8))}px`;
+    pop.style.left = `${Math.max(vp.left + 8, Math.min(r.left, right - pop.offsetWidth - 8))}px`;
   }
-  const away = (e) => { if (!pop.contains(e.target) && !el.contains(e.target) && !(el.labels && [...el.labels].some((l) => l.contains(e.target)))) close(false); };
-  const follow = (e) => { if (pop && !pop.contains(e.target)) place(); };
+  const away = (e) => { if (e.target === scrim) return; if (!pop.contains(e.target) && !el.contains(e.target) && !(el.labels && [...el.labels].some((l) => l.contains(e.target)))) close(false); };
+  const follow = (e) => { if (pop && !(e.target instanceof Node && pop.contains(e.target))) place(); };
   const resized = () => { if (pop && pop.classList.contains("sheetlist") !== PHONE_LIST.matches) close(false); else place(); };
   function open(at) {
     if (el.disabled || !opts.length) return;
@@ -327,28 +355,39 @@ const select = (options, value, props = {}) => {
         h("span", { class: "tick", "aria-hidden": "true" }, i === cur ? ICON.check() : null),
         h("span", { class: "lbt" }, h("span", { text: o.t }), o.sub ? h("span", { class: "sub", text: o.sub }) : null))));
     pop = h("div", { class: phone ? "lbpop sheetlist" : "lbpop" }, phone && name ? h("div", { class: "lbhead", "aria-hidden": "true", text: name }) : null, lb);
-    if (phone) { scrim = h("div", { class: "lbscrim" }); host.append(scrim); }
+    if (phone) {
+      // the sheet's shade: a tap closes it, a swipe does nothing (and never scrolls the page under it, which stays still)
+      scrim = h("div", { class: "lbscrim" }); host.append(scrim);
+      scrim.addEventListener("pointerdown", (e) => { tap = { x: e.clientX, y: e.clientY }; });
+      scrim.addEventListener("pointerup", (e) => { if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 10) close(false); tap = null; });
+      scrim.addEventListener("touchmove", (e) => e.preventDefault(), { passive: false });
+      document.documentElement.classList.add("lbopen");
+    }
     host.append(pop);
     pop.addEventListener("mousedown", (e) => e.preventDefault());               // the focus stays on the button
     lb.addEventListener("click", (e) => { const o = e.target.closest(".lbo"); if (!o) return; choose([...lb.children].indexOf(o)); close(true); });
     lb.addEventListener("pointermove", (e) => { const o = e.target.closest(".lbo"); if (o && e.pointerType === "mouse") setActive([...lb.children].indexOf(o), false); });
     el.setAttribute("aria-expanded", "true");
-    place();
-    move(at);
     el.focus({ preventScroll: true });
     document.addEventListener("pointerdown", away, true); addEventListener("scroll", follow, true); addEventListener("resize", resized);
+    if (window.visualViewport) { visualViewport.addEventListener("resize", follow); visualViewport.addEventListener("scroll", follow); }
     // it closes when its button goes away or is turned off, whatever did it
     watch = new MutationObserver(() => { if (!el.isConnected || el.disabled) close(false); });
     watch.observe(document.body, { childList: true, subtree: true }); watch.observe(el, { attributes: true, attributeFilter: ["disabled"] });
     openMenu = me;
+    if (!phone) el.scrollIntoView({ block: "nearest" });
+    place();
+    if (pop) move(at);
   }
   function close(back) {
     if (!pop) return;
     pop.remove(); if (scrim) scrim.remove();
-    pop = lb = scrim = null; active = -1;
+    pop = lb = scrim = tap = null; active = -1;
+    document.documentElement.classList.remove("lbopen"); document.documentElement.style.removeProperty("--lift");
     el.setAttribute("aria-expanded", "false"); el.removeAttribute("aria-activedescendant");
     document.removeEventListener("pointerdown", away, true); removeEventListener("scroll", follow, true); removeEventListener("resize", resized);
-    watch.disconnect(); watch = null;
+    if (window.visualViewport) { visualViewport.removeEventListener("resize", follow); visualViewport.removeEventListener("scroll", follow); }
+    if (watch) watch.disconnect(); watch = null;
     if (openMenu === me) openMenu = null;
     if (back && el.isConnected) el.focus({ preventScroll: true });
   }
@@ -364,7 +403,7 @@ const select = (options, value, props = {}) => {
       else if (k === "Home" || k === "End") open(k === "Home" ? 0 : last);
       else if (k.length === 1 && !e.altKey) { const i = find(k, cur); open(i >= 0 ? i : Math.max(cur, 0)); }
       else return;
-    } else if (k === "Tab") return close(false);
+    } else if (k === "Tab") { choose(active); return close(false); }   // Tab keeps what is highlighted, as a <select> does
     else if (k === "Escape") close(true);
     else if (k === "Enter" || (k === " " && !word) || (k === "ArrowUp" && e.altKey)) { choose(active); close(true); }
     else if (k === "ArrowDown") move(active + 1);
