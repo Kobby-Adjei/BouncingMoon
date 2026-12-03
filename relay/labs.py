@@ -117,7 +117,9 @@ WRITING = ("How to write for the person (every result, summary and plan): 1) the
            "code_run:N): name things by their own words; 4) no jargon a newcomer wouldn't know, or say in a few plain words "
            "what it means; 5) end with \"Next:\" (what happens next) or \"Needs from you:\" (what only the person can decide).")
 # How agents spend their time: measure, don't read forever (in every briefing, after the capability card)
-WORK_RULE = "Working rule: read at most about 5 sources, then propose a small pilot run. Prefer measuring over reading."
+WORK_RULE = ("Working rule: read at most about 5 sources, then propose a small pilot run. Prefer measuring over reading. "
+             "Proposing a run means SUBMITTING it with run_experiment (fetch its data first with fetch_dataset): that is what "
+             "shows the person the Approve button. Never end with \"I'd propose…\" for a run you could submit now.")
 # How agents meet a question they can't settle alone: decide, propose, and let the person press one button
 DECIDE_RULE = ("Decide and propose: when something is unclear, choose a sensible default and propose it as ONE concrete plan "
                "with an Approve button (ask_person with options, or show with a choices block). Don't stop as stuck to ask an "
