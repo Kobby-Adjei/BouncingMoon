@@ -150,8 +150,9 @@ def test_where_the_lab_leans_and_what_would_change_its_mind(hub):
     out = c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"stance": "Leaning no: gains fade by 3B.",
                                                                   "would_change": "A 1B gain bigger than the seed spread."}).json()
     assert out["stance"].startswith("Leaning no") and out["would_change"].startswith("A 1B gain")
-    said = tool(c, t["grok"], "lab", {"lab": lab["id"]})["content"][0]["text"]
-    assert "Where the lab leans now: Leaning no" in said and "What would change the lab's mind: A 1B gain" in said
+    said = tool(c, t["grok"], "lab", {"lab": lab["id"]})["content"][0]["text"]   # until the head writes a brief, it is made from them
+    assert "The brief for agents, from kobby (the head)" in said
+    assert "Leaning: Leaning no" in said and "Would change my mind: A 1B gain" in said
 
 
 def test_a_ready_made_method_starts_a_lab_and_saved_ones_can_go(hub):

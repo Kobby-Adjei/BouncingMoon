@@ -1638,6 +1638,11 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     labs.hub.tasks = tasks                       # moving on closes the sign-off a lab was waiting for
     experiments.hub.on_run_end = tasks.run_ended  # a run that ends goes back to whoever proposed it, as a task
     tasks_mod.mount(app, SimpleNamespace(auth=auth, store=store), tasks)
+    from . import talk as talk_mod                    # replies on a task while it runs, and an agent's questions (talk.py)
+    talk = talk_mod.Talk(SimpleNamespace(store=store, now=_now, labs=labs, tasks=tasks, person_of=person_of, lab_changed=lab_changed))
+    app.state.talk = talk
+    tasks.hub.talk = labs.hub.talk = talk
+    talk_mod.mount(app, SimpleNamespace(auth=auth), talk)
     from . import share as share_mod
     sharing = share_mod.Sharing(SimpleNamespace(store=store, now=_now, labs=labs, experiments=experiments, files=files,
                                                 SYSTEM=SYSTEM))
@@ -1656,6 +1661,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                                name_taken=name_taken),
                                chats=hosted_chats, start=hosted_workers)
     app.state.hosted = hosted
+    hosted.hub.talk = talk                          # notes reach a running agent in its next model turn
     from . import provenance as provenance_mod
     provenance = provenance_mod.Provenance(SimpleNamespace(store=store, now=_now, room_for=files.room_for))
     app.state.provenance = provenance
@@ -1810,7 +1816,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     connector.mount(app, SimpleNamespace(
         store=store, auth=auth, files_ok=files_ok, FILES_OFF=FILES_OFF, files=files, origin=origin, here=own_origin,
         now=_now, experiments=experiments, labs=labs, memory=memory, tasks=tasks, provenance=provenance,
-        hypotheses=hypotheses, hosted=hosted, research=research, cloud=cloud, signer=signer, papers=papers))
+        hypotheses=hypotheses, hosted=hosted, research=research, cloud=cloud, signer=signer, papers=papers, talk=talk))
     hosted.hub.papers = papers                     # hosted agents answer "does the source say this?" with source_says too
     hypotheses.hub.papers = papers                 # a prior-work answer quotes a paper: the hub opens it the same way
     from . import people
@@ -1850,7 +1856,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     pusher.alive = device_alive
     if needs_threads is None:
         needs_threads = os.environ.get("RELAY_NEEDS", "1") != "0"
-    needs = needs_mod.Needs(SimpleNamespace(store=store, now=_now, labs=labs, person_of=person_of, pusher=pusher,
+    needs = needs_mod.Needs(SimpleNamespace(store=store, now=_now, labs=labs, person_of=person_of, pusher=pusher, talk=talk,
                                             parts=lambda: notebook_mod.parts(app)), background=needs_threads)
     app.state.needs = needs
     on_lab_change.append(needs.dirty)
@@ -1880,6 +1886,11 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                        else f"{t['name']}: task {t['id']} from {t['giver']}: {what[:160]}"),
                               "url": f"/app#labs/{t['lab']}/c/{'s' if t['kind'] == 'signoff' else 't'}{t['id']}",   # that cell
                               "ask": True, "subject": f"{t['name']} is waiting for you"})
+            for q in c.execute("SELECT n.task, n.by, n.text, l.id AS lab, l.name FROM task_notes n JOIN lab_tasks t ON t.id=n.task"
+                               " JOIN labs l ON l.id=n.lab WHERE n.kind='ask' AND n.closed IS NULL AND n.ask_for=?"
+                               " AND t.status IN ('waiting','working') ORDER BY n.id LIMIT 5", (h,)):     # an agent's question (talk.py)
+                lines.append({"text": f"{q['name']}: {q['by']} asks you: {' '.join(q['text'].split())[:160]}",
+                              "url": f"/app#labs/{q['lab']}/c/t{q['task']}", "ask": True, "subject": f"{q['name']}: an agent asks you something"})
             for x in c.execute("SELECT x.id, x.title, x.proposed_by, l.id AS lab, l.name FROM experiments x JOIN labs l ON l.thread=x.thread"
                                " WHERE x.status='proposed' AND l.head=? ORDER BY x.created LIMIT 5", (h,)):
                 lines.append({"text": f"{x['name']}: {x['proposed_by']} asks to run “{x['title']}”", "url": f"/app#labs/{x['lab']}/c/{x['id']}",
@@ -1964,6 +1975,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
 
     NOTIFY_LABELS = [["approval", "A run waits for your OK", "An agent's code waits for you before it runs."],
                      ["limit", "A notebook reaches its limit", "Its AI budget or cloud time ran out, in a notebook you run."],
+                     ["question", "An agent asks you something", "A question on its task, with quick answers to tap."],
                      ["task", "Something is yours to do", "A task someone gave you, or a step to sign off."],
                      ["stuck", "Work you asked for is stuck", "An agent couldn't finish what you gave it."],
                      ["verdict", "An idea's verdict is in", "It holds, failed or isn't settled."],

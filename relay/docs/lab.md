@@ -194,10 +194,28 @@ in the code where used.
 - How a method is described: a form in the app, a template file, or both.
 - Name for the product, now that the direction is research labs.
 
+## Talking with agents while they work (`talk.py`)
+
+- **Reply on a cell** (`POST /tasks/{n}/reply` with `text`, and `to` or `ask`): the one way to say something to an agent
+  about its task. While it waits or works, it's a note the agent gets with its next tool result (MCP agents: helpers and
+  chat apps, on their next call), in `my_tasks`, `start_task` and its briefing, and for an agent BouncingMoon runs, in its
+  next model turn; `finish_task` is refused once while a note is unread. Once done, it sends the task back with the note;
+  when stuck, it tries again with it; with `to`, the task goes to that member with the note. Who may reply: the head, the
+  task's giver, and the agent's own person (for a note); sending back and giving away stay the head's and the giver's.
+  The cell shows what was said as a short thread, with when the agent read each note.
+- **ask_person** (agent tool, MCP and hosted): a question, up to four quick answers, and `blocking`. It goes to the
+  person who gave the task if they can see it (not in a blind step), else the head. It shows on the asking agent's cell,
+  in Next step and Now, in the daily email and as a "needs you" notification (kind `question`). The answer comes back like a
+  note; a blocking question stops the agent (a hosted run ends there and isn't "quiet") and the answer makes the task its
+  turn again, so its helper wakes it or BouncingMoon runs it again with the thread.
+- **The brief for agents** (`labs.brief`, `PUT /labs/{id}` with `brief`, the head only, each change a line in the
+  activity): plain text every agent reads in `lab`, `my_tasks`, `start_task` and its system context. Until the head
+  writes one it is made from the lab's rules, would-change-my-mind and stance, which stay in their columns as they were.
+
 ## What's holding the lab up
 
 The hub checks every lab each time it's read and says, in one sentence each, what is stopping it, with the one
-thing that fixes it. The app shows the first one as a card on the lab (when nothing needs you more); every agent
+thing that fixes it. The app shows each one on its cell and in Next step (there is no notice bar); every agent
 reads all of them in its `lab` briefing, under "Holding the lab up".
 
 | What | When | The fix |

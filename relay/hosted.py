@@ -201,6 +201,10 @@ TOOLS = [
                 "from": {"type": "string", "description": "The idea on the board this one refines or goes deeper on (hy_…), if any"}},
                 "required": ["text"], "additionalProperties": False}},
     *RESEARCH_TOOLS,
+    {"name": "ask_person", "description": "Ask the person behind your task one question, when only they can decide (which data, whether to go on, what they meant). Give up to 4 short options they can tap. With blocking true you stop here: BouncingMoon starts you again on this task with their answer. Without it, carry on: the answer comes with a later tool result. Don't ask what you can find out yourself.",
+     "schema": {"type": "object", "properties": {"question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}},
+                                                 "blocking": {"type": "boolean"}},
+                "required": ["question"], "additionalProperties": False}},
     {"name": "give_task", "description": "Give another member of the lab one piece of work: `to` is a member's name or a role (fact-checker, skeptic). Pass `checks` with a task number to make it a check of that task, or `hypothesis` (hy_…) to make it a test of that hypothesis. Nobody checks their own task.",
      "schema": {"type": "object", "properties": {"to": {"type": "string"}, "what": {"type": "string"}, "checks": {"type": "integer"},
                                                  "hypothesis": {"type": "string"}},
@@ -493,6 +497,7 @@ class Hosted:
         self.chats = chats or CHATS
         self.q: "queue.Queue[int]" = queue.Queue()
         self.running: set = set()
+        self.again: set = set()                   # turned again while running (an answer came as it stopped): runs once more
         self.lock = threading.Lock()
         with hub.store.tx() as c:
             acols = {r["name"] for r in c.execute("PRAGMA table_info(agents)")}
@@ -635,6 +640,7 @@ class Hosted:
     def enqueue(self, n: int) -> None:
         with self.lock:
             if n in self.running:
+                self.again.add(n)
                 return
             self.running.add(n)
             if self.start_workers and not self.started:      # workers start with the first piece of work
@@ -657,6 +663,10 @@ class Hosted:
             finally:
                 with self.lock:
                     self.running.discard(n)
+                    more = n in self.again
+                    self.again.discard(n)
+                if more:                                  # its turn came again while it ran: look at it once more
+                    self.enqueue(n)
 
     def step_crew(self, c, lab, cur: dict) -> list:
         """Who a step goes to: the members whose role fits it, among those who work on their own; everyone, if none fit."""
@@ -781,6 +791,9 @@ class Hosted:
             cfg = self.config(c, t["owner"])
             if not cfg:
                 return
+            talk = getattr(hub, "talk", None)
+            if talk and talk.blocked(c, n):           # it stopped for a person's answer: the answer starts it again
+                return
             lab = hub.labs.row(c, t["lab"])
             person = hub.person_of(c, t["owner"])
             budget, spent = lab["budget"], self.spent(c, lab["id"])
@@ -813,7 +826,7 @@ class Hosted:
                 r = c.execute("SELECT stop_requested FROM lab_tasks WHERE id=?", (n,)).fetchone()
             return bool(r and r["stop_requested"])
 
-        finished = False
+        finished, waits = False, None
         for _ in range(TURNS_MAX):
             if stopping():
                 return self._stuck(n, "Stopped before it finished.")
@@ -870,7 +883,7 @@ class Hosted:
                     name == "finish_task" for _, name, _ in turn.calls):
                 return self._stuck(n, f"Stopped: it made the same call {REPEATS_MAX} times in a row "
                                       f"({', '.join(sorted({name for _, name, _ in turn.calls}))}) without getting further.")
-            outs, pics = [], {}
+            outs, pics, waits = [], {}, None
             for cid, name, args in turn.calls:
                 err = valid(name, args)
                 if err:
@@ -884,6 +897,16 @@ class Hosted:
                     except Exception as e:
                         outs.append((cid, str(e), True))
                     continue
+                if name == "ask_person":
+                    from .talk import TalkError
+                    try:
+                        x = hub.talk.ask(me, n, str(args["question"]), args.get("options"), bool(args.get("blocking")), runs=True)
+                        if x["blocking"]:
+                            waits = x["to"]
+                        outs.append((cid, x["said"], False))
+                    except TalkError as e:
+                        outs.append((cid, str(e), True))
+                    continue
                 self._set(n, doing=self.doing_words(name, args))
                 try:
                     got = self.call(me, lab, name, args, n)
@@ -894,9 +917,21 @@ class Hosted:
                     outs.append((cid, got, False))
                 except Exception as e:
                     outs.append((cid, str(e)[:500], True))
+            heard = hub.talk.take(me, n) if getattr(hub, "talk", None) and outs and not finished else ""
+            if heard:                                 # a person wrote to it while it worked: it reads it in this turn
+                cid, text, bad = outs[-1]
+                outs[-1] = (cid, f"{text}\n\n{heard}", bad)
             chat.results(outs, pics) if pics else chat.results(outs)
             if finished:
                 break
+            if waits:                                 # it asked and waits: it stops here, and the answer starts it again
+                break
+        if waits and not finished:
+            cloud = getattr(hub, "cloud", None)
+            if cloud:
+                cloud.close(n)
+            self._set(n, doing=f"Waiting for {waits}'s answer")
+            return
         if not finished:
             self._stuck(n, f"Stopped after {TURNS_MAX} steps without finishing.")
         cloud = getattr(hub, "cloud", None)
@@ -1019,7 +1054,7 @@ class Hosted:
                 "search_papers": f"Searching papers for “{str(args.get('query', ''))[:60]}”",
                 "prior_work": f"Answering whether {args.get('hypothesis', 'it')} was already shown",
                 "fetch_url": f"Reading {str(args.get('url', ''))[:80]}", "view_file": f"Looking at {args.get('id', 'a file')}",
-                "experiment_status": f"Checking experiment {args.get('id', '')}"}.get(name, name)
+                "experiment_status": f"Checking experiment {args.get('id', '')}", "ask_person": "Asking a person"}.get(name, name)
 
     def call(self, me: str, lab, name: str, args: dict, task: Optional[int] = None) -> str:
         hub = self.hub
@@ -1254,6 +1289,8 @@ class Hosted:
                     lines.append(f"Files it made (read them with read_file): {', '.join(outs)}")
         if ctx.get("step"):
             lines.append(f"The lab is at step: {ctx['step']['name']}. {ctx['step'].get('about', '')}")
+        if ctx.get("thread"):                          # what was said on it before: notes, its questions and the answers
+            lines.append("Said on this task so far (carry on from there):\n" + "\n".join(ctx["thread"]))
         if ctx.get("checking"):
             k = ctx["checking"]
             from .tasks import checking_text

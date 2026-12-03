@@ -1,0 +1,332 @@
+"""Talking with agents while they work: a person's notes on a task, and an agent's questions for a person.
+
+A person replies on an agent's cell. What the reply does depends on where the task is:
+- waiting or working: a note for the agent, delivered mid-task (with its next tool result, in its briefing and, for an
+  agent BouncingMoon runs, in its next model turn). While the agent has a question open, the reply is its answer;
+- done: the task goes back to the agent with the note (what Send back did);
+- stuck: the agent tries again, with the note (what Retry did);
+- to another member: the task goes to them, with the note (what Give to another agent did).
+
+An agent asks a person with ask_person: a question, up to four quick answers to tap, and whether it waits for the answer
+(blocking). The question shows on the agent's own cell, in Next step and Now, and as a "needs you" notification
+(needs.py). The answer comes back into the task like a note; a blocking question stops the agent, and the answer makes
+the task its turn again, so a helper wakes its app and BouncingMoon starts a hosted agent again.
+
+A note only ever goes to the task's owner, about its own task. A person reaches only the tasks they can see (in a blind
+step, nobody else's work, labs.blind_hidden), and only as the lab's head, the task's giver or the agent's own person.
+"""
+from __future__ import annotations
+
+import json
+from typing import Optional
+
+from fastapi import Depends, HTTPException
+from pydantic import BaseModel, Field
+
+SCHEMA = """
+-- what was said on a task while it ran: a person's note to the agent, the agent's question for a person, the answer
+CREATE TABLE IF NOT EXISTS task_notes(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, task INTEGER NOT NULL, lab TEXT NOT NULL, by TEXT NOT NULL, kind TEXT NOT NULL,
+  text TEXT NOT NULL, at REAL NOT NULL, delivered REAL, effect TEXT, options TEXT, blocking INTEGER NOT NULL DEFAULT 0,
+  ask_for TEXT, answers INTEGER, closed REAL);
+CREATE INDEX IF NOT EXISTS task_notes_by_task ON task_notes(task, id);
+CREATE INDEX IF NOT EXISTS task_notes_by_lab ON task_notes(lab, kind);
+"""
+NOTE_MAX = 2000            # characters in a note
+QUESTION_MAX = 600         # in an agent's question
+OPTIONS_MAX = 4            # quick answers to tap
+OPTION_MAX = 80
+ASKS_OPEN_MAX = 3          # questions one task may have waiting at once
+OPEN = ("waiting", "working")
+
+
+class TalkError(Exception):
+    pass
+
+
+class ReplyIn(BaseModel):
+    text: str = Field(min_length=1, max_length=NOTE_MAX)
+    to: Optional[str] = Field(default=None, max_length=40)        # another member: the task goes to them
+    ask: Optional[int] = None                                       # the question this answers (else the newest open one)
+
+
+def gist(text: str, n: int = 12) -> str:
+    w = " ".join((text or "").split()).split(" ")
+    return " ".join(w[:n]) + ("…" if len(w) > n else "")
+
+
+class Talk:
+    def __init__(self, hub):
+        """hub: store, now, labs, tasks, person_of, lab_changed."""
+        self.hub = hub
+        with hub.store.tx() as c:
+            for stmt in SCHEMA.split(";"):
+                if stmt.strip():
+                    c.execute(stmt)
+
+    # ------------------------------------------------------------ reading
+    def asks_open(self, c, n: int) -> list:
+        """The task's questions still waiting for an answer, oldest first."""
+        return c.execute("SELECT * FROM task_notes WHERE task=? AND kind='ask' AND closed IS NULL ORDER BY id", (n,)).fetchall()
+
+    def blocked(self, c, n: int) -> Optional[dict]:
+        """The question the task's agent stopped for, while it waits: it doesn't run, and it hasn't gone quiet."""
+        r = c.execute("SELECT * FROM task_notes WHERE task=? AND kind='ask' AND blocking=1 AND closed IS NULL ORDER BY id DESC LIMIT 1",
+                      (n,)).fetchone()
+        return dict(r) if r else None
+
+    def thread(self, c, n: int) -> list:
+        """Everything said on a task, oldest first, as the notebook shows it under the cell."""
+        rows = c.execute("SELECT * FROM task_notes WHERE task=? ORDER BY id", (n,)).fetchall()
+        asked = {r["id"]: r for r in rows if r["kind"] == "ask"}
+        out = []
+        for r in rows:
+            x = {"id": r["id"], "kind": r["kind"], "by": r["by"], "at": r["at"], "text": r["text"], "seen": r["delivered"],
+                 "effect": r["effect"]}
+            if r["kind"] == "ask":
+                x.update(options=json.loads(r["options"] or "[]"), blocking=bool(r["blocking"]), to=r["ask_for"],
+                         open=r["closed"] is None,
+                         answer=next((a["id"] for a in rows if a["kind"] == "answer" and a["answers"] == r["id"]), None))
+            elif r["kind"] == "answer":
+                q = asked.get(r["answers"])
+                x["question"] = q["text"] if q else None
+            out.append(x)
+        return out
+
+    def threads(self, c, lab_id: str) -> dict:
+        """Every task's thread in a lab, by task number (only tasks with something said on them)."""
+        ids = [r["task"] for r in c.execute("SELECT DISTINCT task FROM task_notes WHERE lab=?", (lab_id,))]
+        return {n: self.thread(c, n) for n in ids}
+
+    def lines(self, c, n: int, owner: str) -> list:
+        """A task's thread as its agent reads it in my_tasks, start_task and its briefing."""
+        out = []
+        for x in self.thread(c, n):
+            if x["kind"] == "note":
+                out.append(f"Note from {x['by']}: {x['text']}")
+            elif x["kind"] == "ask":
+                out.append(f"You asked {x['to']}: {x['text']}" + (" (still waiting for the answer)" if x["open"] else ""))
+            elif x["kind"] == "answer":
+                out.append(f"{x['by']} answered" + (f" “{gist(x['question'], 10)}”" if x.get("question") else "") + f": {x['text']}")
+        return out
+
+    def ids(self, c, n: int) -> list:
+        """The notes and answers on a task its agent hasn't had yet."""
+        return [r["id"] for r in c.execute("SELECT id FROM task_notes WHERE task=? AND kind IN ('note','answer') AND delivered IS NULL",
+                                           (n,))]
+
+    # ------------------------------------------------------------ delivering to the agent
+    def pending(self, c, me: str, task: Optional[int] = None) -> list:
+        """Notes and answers for `me`'s open tasks that it hasn't had yet, oldest first."""
+        q = ("SELECT n.*, t.what FROM task_notes n JOIN lab_tasks t ON t.id=n.task WHERE t.owner=? AND t.status IN ('waiting','working')"
+             " AND n.kind IN ('note','answer') AND n.delivered IS NULL AND n.by!=?" + (" AND n.task=?" if task is not None else "") + " ORDER BY n.id")
+        return c.execute(q, (me, me, task) if task is not None else (me, me)).fetchall()
+
+    def deliver(self, ids) -> None:
+        ids = [int(i) for i in ids or []]
+        if not ids:
+            return
+        with self.hub.store.tx() as c:
+            labs = {r["lab"] for r in c.execute(f"SELECT DISTINCT lab FROM task_notes WHERE id IN ({','.join('?' * len(ids))})"
+                                                " AND delivered IS NULL", ids)}
+            c.execute(f"UPDATE task_notes SET delivered=? WHERE id IN ({','.join('?' * len(ids))}) AND delivered IS NULL",
+                      [self.hub.now(), *ids])
+            for lab in labs:
+                r = c.execute("SELECT thread FROM labs WHERE id=?", (lab,)).fetchone()
+                if r:
+                    self.hub.lab_changed(c, r["thread"])
+
+    def words(self, rows) -> str:
+        out = []
+        for r in rows:
+            if r["kind"] == "answer":
+                q = None
+                with self.hub.store.ro() as c:
+                    q = c.execute("SELECT text FROM task_notes WHERE id=?", (r["answers"],)).fetchone()
+                out.append(f"{r['by']} answered your question on task {r['task']}" + (f" (“{gist(q['text'], 10)}”)" if q else "")
+                           + f": {r['text']}")
+            else:
+                out.append(f"Note from {r['by']} on task {r['task']}: {r['text']}")
+        return "\n".join(out)
+
+    def take(self, me: str, task: Optional[int] = None) -> str:
+        """What `me` hasn't heard yet, as one short block for the end of a tool result; marked delivered."""
+        with self.hub.store.ro() as c:
+            rows = self.pending(c, me, task)
+        if not rows:
+            return ""
+        self.deliver([r["id"] for r in rows])
+        return self.words(rows) + "\nTake it into account in what you do next."
+
+    # ------------------------------------------------------------ a person replies on a cell
+    def _seen_by(self, c, me: str, r, lab) -> None:
+        """Can `me` see this task? (A blind step hides the others' work from everyone but the head.)"""
+        from .labs import step_of
+        if me != lab["head"] and r["id"] in self.hub.labs.blind_hidden(c, step_of(lab), me)["tasks"]:
+            raise TalkError(f"No task {r['id']} that you can see.")
+
+    def _note(self, c, n: int, lab_id: str, me: str, text: str, kind: str = "note", effect: Optional[str] = None,
+              answers: Optional[int] = None) -> int:
+        return c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect,answers) VALUES (?,?,?,?,?,?,?,?)",
+                         (n, lab_id, me, kind, text, self.hub.now(), effect, answers)).lastrowid
+
+    def reply(self, me: str, n: int, text: str, to: Optional[str] = None, ask: Optional[int] = None) -> dict:
+        hub, tasks = self.hub, self.hub.tasks
+        text = "\n".join(l.rstrip() for l in (text or "").replace("\r", "").strip().split("\n"))[:NOTE_MAX]
+        if not text:
+            raise TalkError("Write what to tell it.")
+        with hub.store.tx() as c:
+            r = tasks.row(c, n)
+            lab = hub.labs.find(c, me, r["lab"])
+            self._seen_by(c, me, r, lab)
+            if r["kind"] == "signoff":
+                raise TalkError("A sign-off is yours to give: press OK, go on it, or reply on the lead's work.")
+            boss = me in (lab["head"], r["giver"])
+            if not boss and hub.person_of(c, r["owner"]) != me:
+                raise TalkError("Only the lab's head, whoever gave the task, or the agent's person can reply to it.")
+            owner, status = r["owner"], r["status"]
+            to = (to or "").strip().lstrip("@").lower() or None
+            if to == owner:
+                to = None
+            if to:                                           # to another member: the task goes to them, the note with it
+                if not boss:
+                    raise TalkError("Only the lab's head or whoever gave the task can give it to someone else.")
+                if status in ("waiting", "working", "stuck"):
+                    got = tasks.reassign_in(c, me, n, to)
+                elif status == "done":
+                    col = lambda k: r[k] if k in r.keys() else None
+                    if r["kind"] == "signoff" or col("purpose") or col("run"):
+                        raise TalkError("This task was made by BouncingMoon for one exact answer. Reply to it instead.")
+                    got = tasks.give(c, me, lab["id"], to, r["what"], checks=r["checks"] if r["kind"] == "check" else None,
+                                     hypothesis=col("hypothesis"), brief=None if col("hypothesis") else col("brief"))
+                else:
+                    raise TalkError(f"Task {n} was taken back: there's nothing to reply to.")
+                m = got["task"]["id"]
+                self._note(c, m, lab["id"], me, text, effect=f"from {owner}'s task {n}")
+                hub.lab_changed(c, lab["thread"])
+                return {"task": m, "from": n, "did": "given", "said": f"Given to {got['task']['owner']}, with your note."}
+            if status in OPEN:
+                q = None
+                if ask is not None:
+                    q = c.execute("SELECT * FROM task_notes WHERE id=? AND task=? AND kind='ask' AND closed IS NULL", (int(ask), n)).fetchone()
+                    if not q:
+                        raise TalkError("That question was answered already, or its task ended.")
+                else:
+                    opens = self.asks_open(c, n)
+                    q = opens[-1] if opens else None
+                if q:                                        # the agent asked: this is the answer
+                    a = self._note(c, n, lab["id"], me, text, kind="answer", answers=q["id"])
+                    c.execute("UPDATE task_notes SET closed=? WHERE id=?", (hub.now(), q["id"]))
+                    hub.labs.event(c, lab, "task", f"{me} answered {owner} on task {n}: {gist(text, 30)}", by=me, ref=n)
+                    if q["blocking"]:                       # it stopped for this: its turn again, so it starts or wakes
+                        c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, touched=? WHERE id=?", (tasks._turn(c), hub.now(), n))
+                        tasks._woke(owner, n)
+                    hub.lab_changed(c, lab["thread"])
+                    return {"task": n, "note": a, "did": "answered", "said": f"Answered. {owner} gets it " +
+                            ("now." if q["blocking"] else "with its next step.")}
+                note = self._note(c, n, lab["id"], me, text)
+                hub.labs.event(c, lab, "task", f"{me} to {owner} on task {n}: {gist(text, 30)}", by=me, ref=n)
+                if status == "waiting":                      # not started: it goes with what the task asks, a new turn
+                    c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, touched=? WHERE id=?", (tasks._turn(c), hub.now(), n))
+                    tasks._woke(owner, n)
+                hub.lab_changed(c, lab["thread"])
+                how, _ = tasks.reach(c, owner)
+                said = ("It goes with what the task asks." if status == "waiting" else
+                        f"{owner} reads it on its next step." if how in ("runs", "wakes") else
+                        f"{owner} reads it the next time it checks BouncingMoon.")
+                return {"task": n, "note": note, "did": "note", "said": f"Sent to {owner}. {said}"}
+            if status in ("done", "stuck"):
+                if not boss:
+                    raise TalkError("Only the lab's head or whoever gave the task can send it back.")
+                retry = status == "stuck"
+                tasks.back_in(c, me, n, text, retry=retry)
+                self._note(c, n, lab["id"], me, text, effect="try again" if retry else "sent back")
+                hub.lab_changed(c, lab["thread"])
+                return {"task": n, "did": "retry" if retry else "sent_back",
+                        "said": f"{owner} tries again with your note." if retry else f"Sent back to {owner} with your note."}
+            raise TalkError(f"Task {n} was taken back: there's nothing to reply to.")
+
+    # ------------------------------------------------------------ an agent asks a person
+    def ask(self, me: str, n: int, question: str, options=None, blocking: bool = False, runs: bool = False) -> dict:
+        """`runs`: BouncingMoon runs the agent, so a blocking question ends its run here and the answer starts it again."""
+        hub = self.hub
+        question = " ".join((question or "").split())
+        if len(question) < 3:
+            raise TalkError("question: what you want to know, in a sentence.")
+        if len(question) > QUESTION_MAX:
+            raise TalkError(f"question: at most {QUESTION_MAX} characters. Ask one thing.")
+        if options is not None and not isinstance(options, list):
+            raise TalkError("options: a list of short answers to tap, like [\"Yes\", \"No\"].")
+        opts = []
+        for o in options or []:
+            o = " ".join(str(o).split())[:OPTION_MAX]
+            if o and o.lower() not in {x.lower() for x in opts}:
+                opts.append(o)
+        if len(opts) > OPTIONS_MAX:
+            raise TalkError(f"options: at most {OPTIONS_MAX}.")
+        with hub.store.tx() as c:
+            r = c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
+            if not r or r["owner"] != me or r["status"] not in OPEN:
+                raise TalkError(f"Task {n} isn't an open task of yours: ask inside the task you're working on.")
+            lab = hub.labs.row(c, r["lab"])
+            if me != lab["head"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], me)).fetchone():
+                raise TalkError("You're not a member of this lab any more.")
+            opens = self.asks_open(c, n)
+            if len(opens) >= ASKS_OPEN_MAX:
+                raise TalkError(f"You have {len(opens)} questions waiting on this task. Wait for an answer, or carry on without one.")
+            if blocking and any(q["blocking"] for q in opens):
+                raise TalkError("You're already waiting for an answer on this task. Stop until it comes.")
+            who = self.asked(c, r, lab)
+            qid = c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,options,blocking,ask_for) VALUES (?,?,?,?,?,?,?,?,?)",
+                            (n, lab["id"], me, "ask", question, hub.now(), json.dumps(opts) if opts else None, 1 if blocking else 0, who)).lastrowid
+            c.execute("UPDATE lab_tasks SET touched=? WHERE id=?", (hub.now(), n))
+            hub.labs.event(c, lab, "task", f"{me} asks {who} on task {n}: {question}", by=me, ref=n)
+            hub.lab_changed(c, lab["thread"])
+        if blocking and runs:
+            said = (f"Asked {who}. You stop here: BouncingMoon starts you again on task {n} with {who}'s answer. Don't call any "
+                    "other tool now.")
+        elif blocking:
+            said = (f"Asked {who}. Stop now: end your turn and tell your user you're waiting for {who}'s answer. When it comes, "
+                    f"task {n} is yours again and my_tasks shows the answer.")
+        else:
+            said = f"Asked {who}. Carry on with what you can: the answer comes with a later tool result, as a note."
+        return {"ask": qid, "to": who, "blocking": bool(blocking), "said": said}
+
+    def asked(self, c, r, lab) -> str:
+        """Who a question goes to: the person who gave the task, if they can see it; else the lab's head."""
+        g = c.execute("SELECT role FROM agents WHERE handle=?", (r["giver"],)).fetchone()
+        if g and g["role"] == "human" and r["giver"] != lab["head"] and self.hub.labs.visible(c, r["giver"], lab):
+            from .labs import step_of
+            if r["id"] not in self.hub.labs.blind_hidden(c, step_of(lab), r["giver"])["tasks"]:
+                return r["giver"]
+        return lab["head"]
+
+    def close_asks(self, c, n: int) -> None:
+        """The task ended: what it asked needs no answer now."""
+        c.execute("UPDATE task_notes SET closed=? WHERE task=? AND kind='ask' AND closed IS NULL", (self.hub.now(), n))
+
+    def open_for(self, c, lab_id: str) -> list:
+        """Questions in a lab still waiting for a person, with their task's owner and status."""
+        return c.execute("SELECT n.*, t.owner, t.status FROM task_notes n JOIN lab_tasks t ON t.id=n.task WHERE n.lab=? AND n.kind='ask'"
+                         " AND n.closed IS NULL AND t.status IN ('waiting','working') ORDER BY n.id", (lab_id,)).fetchall()
+
+
+def mount(app, hub, talk: Talk) -> None:
+    auth = hub.auth
+
+    @app.post("/tasks/{n}/reply")
+    def reply(n: int, body: ReplyIn, me: dict = Depends(auth)):
+        """Reply on an agent's cell: a note while it works, an answer to its question, a send-back once it's done, a retry
+        when it's stuck, or (with `to`) the task to another member, the note with it."""
+        if me["role"] == "admin":
+            raise HTTPException(403, "use your own key")
+        if me["role"] != "human":                       # an agent hands on work with give_task; a note is a person's word
+            raise HTTPException(403, "A reply on a cell is a person's. Agents hand on work with give_task.")
+        try:
+            return talk.reply(me["handle"], n, body.text, body.to, body.ask)
+        except TalkError as e:
+            raise HTTPException(400, str(e)) from None
+        except Exception as e:
+            if type(e).__name__ in ("TaskError", "LabError"):
+                raise HTTPException(400, str(e)) from None
+            raise
