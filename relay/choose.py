@@ -16,6 +16,7 @@ For an agent whose model is chosen per task:
   3. Approved. Under its person's "always OK under $X per million input tokens", it goes ahead and the lab's activity
      says so. Otherwise the agent asks its person on the task (Approve, or Pick another): Next step, Now and a "needs
      you" notification show it, as any question an agent asks. Only that person answers: their key pays, or their plan.
+     A notebook on autopilot (autopilot.py) approves it too, while the notebook has budget left; so does a night.
   4. Recorded on the task (lab_tasks.model, and model_pick: who proposed it, why, who approved). A task BouncingMoon runs
      uses it and costs that model's price; a helper's app is woken with it (--model, or -m for Codex).
 
@@ -364,6 +365,8 @@ class Chooser:
                 return None
             if self.record(n, {**pick, "night": night["id"]}, "auto", "overnight"):
                 return info["model"]
+        if self.autopilot(t["lab"]) and self.record(n, pick, "auto", "autopilot"):
+            return info["model"]
         if under is not None and info["price_in"] <= under and self.record(n, pick, "auto", "under the OK price"):
             return info["model"]
         what = " ".join((t["what"] or "").split())
@@ -407,6 +410,31 @@ class Chooser:
                 hub.tasks._woke(owner, n)
         return got
 
+    def autopilot(self, lab_id: str) -> bool:
+        """Is the notebook on autopilot with budget left: a task's model then goes ahead without asking (autopilot.py)."""
+        from .autopilot import models_ok
+        with self.hub.store.ro() as c:
+            return models_ok(c, lab_id)
+
+    def settle_autopilot(self, lab_id: str) -> None:
+        """Autopilot just went on: every model proposal still waiting in the notebook goes ahead within its budget, its
+        question closed with that answer."""
+        hub, done = self.hub, []
+        with hub.store.tx() as c:
+            for q in c.execute("SELECT n.* FROM task_notes n JOIN lab_tasks t ON t.id=n.task WHERE n.lab=? AND n.kind='ask'"
+                               " AND n.proposal IS NOT NULL AND n.closed IS NULL AND t.status IN ('waiting','working') ORDER BY n.id",
+                               (lab_id,)).fetchall():
+                pick = {k_: v for k_, v in json.loads(q["proposal"]).items() if k_ != "switch_from"}
+                if not self.record(q["task"], pick, "auto", "autopilot", c=c):
+                    break                          # the budget is spent: the rest wait
+                now = hub.now()
+                c.execute("UPDATE task_notes SET closed=? WHERE id=?", (now, q["id"]))
+                c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,answers) VALUES (?,?,?,?,?,?,?)",
+                          (q["task"], lab_id, hub.SYSTEM, "answer", f"Approved {pick['label']} on autopilot.", now, q["id"]))
+                done.append((c.execute("SELECT owner FROM lab_tasks WHERE id=?", (q["task"],)).fetchone()["owner"], q["task"]))
+        for owner, n in done:
+            hub.tasks._woke(owner, n)
+
     def night(self, lab_id: str) -> Optional[dict]:
         """The overnight run going in this lab, and the dollars it still allows; None when no night runs."""
         with self.hub.store.ro() as c:
@@ -427,6 +455,9 @@ class Chooser:
                 return False
             from .modelcalls import lab_spent
             return k["budget"] - max(0.0, lab_spent(c, t["lab"]) - k["spent0"]) > 0
+        if how == "autopilot":                       # still on, and the notebook has budget left
+            from .autopilot import models_ok
+            return models_ok(c, t["lab"])
         under = self.ok_under(c, self.hub.person_of(c, t["owner"]))
         return under is not None and pick["price_in"] <= under
 
@@ -439,7 +470,7 @@ class Chooser:
             t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
             if approved_by == "auto" and not self.still_ok(c, t, pick, how):
                 return None
-            if approved_by == "auto" and how != "overnight":
+            if approved_by == "auto" and how not in ("overnight", "autopilot"):
                 how_ = f"under {hub.person_of(c, t['owner'])}'s {money(self.ok_under(c, hub.person_of(c, t['owner'])))}/M OK"
             else:
                 how_ = how
@@ -457,7 +488,8 @@ class Chooser:
             c.execute("UPDATE lab_tasks SET model=?, model_pick=?, turn=?, touched=? WHERE id=?",
                       (pick["model"], json.dumps(pick_), hub.tasks._turn(c), now, n))
             lab = hub.labs.row(c, t["lab"])
-            who = ("approved automatically" if how == "overnight" else "approved under the OK price") if approved_by == "auto" else f"approved by {approved_by}"
+            who = ("approved automatically" if how == "overnight" else "approved on autopilot" if how == "autopilot"
+                   else "approved under the OK price") if approved_by == "auto" else f"approved by {approved_by}"
             src = f"proposed by {pick['by']}" if pick.get("by") not in (None, "hub") else "picked by the hub"
             why = f": {pick['why']}" if pick.get("why") else ""
             if switch and history[-1]["from"]:
@@ -469,6 +501,9 @@ class Chooser:
                                        "has: its notes, runs and sources.", now, "model switched"))
             else:
                 text = f"Task {n} for {t['owner']} runs on {pick['label']} ({pick['words']}): {src}{why}; {who}{' ' + how_ if how_ else ''}."
+            if how == "autopilot":                   # every step autopilot takes is said the same way
+                text = (f"On autopilot: task {n} for {t['owner']} " + (f"switched from {history[-1]['from']} to {pick['label']}"
+                        if switch and history[-1]["from"] else f"runs on {pick['label']} ({pick['words']})") + f" ({src}{why}).")
             hub.labs.event(c, lab, "task", text, by=None if approved_by == "auto" else approved_by, ref=n)
             hub.lab_changed(c, lab["thread"])
             return t["owner"]
@@ -591,6 +626,8 @@ class Chooser:
         night = self.night(t["lab"])
         if night and night["left"] > 0 and self.record(n, {**pick, "night": night["id"]}, "auto", "overnight"):
             return f"Switched to {info['label']} (overnight, within tonight's budget): it applies {later}."
+        if self.autopilot(t["lab"]) and self.record(n, pick, "auto", "autopilot"):
+            return f"Switched to {info['label']} (on autopilot, within the notebook's budget): it applies {later}."
         if under is not None and info["price_in"] <= under and self.record(n, pick, "auto", "under the OK price"):
             return f"Switched to {info['label']}: it applies {later}."
         q = f"Switch from {cur} to {info['label']}" + (f": {why}" if why else "") + f"? {info['words'][:1].upper() + info['words'][1:]}."

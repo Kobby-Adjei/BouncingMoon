@@ -590,7 +590,7 @@ class Hosted:
             for col, kind in (("progress", "TEXT"), ("doing", "TEXT"), ("tokens_in", "INTEGER NOT NULL DEFAULT 0"),
                               ("tokens_out", "INTEGER NOT NULL DEFAULT 0"), ("cost", "REAL NOT NULL DEFAULT 0"),
                               ("stop_requested", "INTEGER NOT NULL DEFAULT 0"),
-                              ("purpose", "TEXT"),                          # kickoff or wrapup: the lead's own coordinating tasks
+                              ("purpose", "TEXT"),                          # kickoff or wrapup (tasks.CHORES): the lead's own coordinating tasks
                               ("advance", "INTEGER NOT NULL DEFAULT 0")):   # it called next_step: the lab moves on when it finishes
                 if col not in tcols:
                     c.execute(f"ALTER TABLE lab_tasks ADD COLUMN {col} {kind}")
@@ -1479,7 +1479,8 @@ class Hosted:
         web_line += ("Look at plots and images with view_file. For an arXiv paper, read its LaTeX (read_arxiv_source); before a paper "
                      "backs a key claim, check_integrity on its DOI. Bring public data in with fetch_dataset, and profile_data a table "
                      "before you trust it. ")
-        if ("runtime" in lab.keys() and lab["runtime"] == "cloud" and lab["cloud_rule"]):
+        from .autopilot import runs_code
+        if "runtime" in lab.keys() and lab["runtime"] == "cloud" and runs_code(lab):
             web_line += ("You can run Python with run_code in your own cloud machine: test your analysis there and report numbers "
                          "the code really produced. ")
         with self.hub.store.ro() as c:

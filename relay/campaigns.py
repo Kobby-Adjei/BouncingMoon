@@ -531,7 +531,7 @@ class Campaigns:
                 now = hub.now()
                 c.execute("UPDATE experiments SET status='approved', runner=?, approved_by=?, decided=?, updated=?, sealed_only=1"
                           " WHERE id=? AND status='proposed'", (runner, lab["head"], now, now, eid))   # only a runner that cuts the net claims it
-                note = f"Approved under tonight's limits: “{x['title']}”, up to {x['minutes']} min, no internet, on {runner}."
+                note = f"Ran on autopilot, inside tonight's limits: “{x['title']}”, up to {x['minutes']} min, no internet, on {runner}."
                 cloud_run = runner == "cloud"
                 hub.lab_changed(c, lab["thread"])
             hub.labs.event(c, lab, "run", note, ref=eid)

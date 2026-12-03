@@ -9,6 +9,7 @@ Only things a person has to do or decide, and only for the people it is about:
 - verdict   an idea's verdict is in: holds, failed, not settled (in a notebook they head, or for an idea they proposed)
 - disagree  a second opinion says the work doesn't hold, or only partly (for the head and the work's author)
 - night     a night finished, with its summary (the head; off unless they turn it on)
+- spend     a notebook on autopilot has spent half, then 90%, of its AI budget (the head)
 
 Each is read from what the hub already keeps (labs.py's problems, the lab's tasks, hypotheses and nights), as the person
 sees it: their labs only, and in a blind step nothing of the others' work (labs.blind_hidden). Before anything is sent,
@@ -29,7 +30,8 @@ from pydantic import BaseModel, Field
 
 log = logging.getLogger("relay.needs")
 
-KINDS = ("approval", "limit", "question", "task", "stuck", "verdict", "disagree", "night")
+KINDS = ("approval", "limit", "question", "task", "stuck", "verdict", "disagree", "night", "spend")
+SPEND_AT = (50, 90)       # percent of a notebook's AI budget: on autopilot, its head is told as spending passes each
 OFF_UNLESS_ASKED = ("night",)
 OPEN = ("approval", "limit", "question", "task", "stuck")      # what waits for the person to act: the count the app shows
 COLLAPSE = 600            # seconds: the same thing back within this is the same notification
@@ -39,7 +41,8 @@ SWEEP = 600               # and every lab is read again this often, in case a ch
 DECIDED = ("survived", "falsified", "inconclusive")
 VERDICT = {"survived": "holds", "falsified": "failed", "inconclusive": "isn't settled"}
 PLURAL = {"approval": "{n} runs wait for your OK", "question": "{n} questions for you", "task": "{n} tasks for you", "stuck": "{n} tasks you gave are stuck",
-          "verdict": "{n} verdicts are in", "disagree": "{n} second opinions disagree", "night": "{n} nights finished"}
+          "verdict": "{n} verdicts are in", "disagree": "{n} second opinions disagree", "night": "{n} nights finished",
+          "spend": "{n} notebooks passed a share of their budget"}
 
 SCHEMA = """
 -- what this person was already told about (or would have been): one row per thing, so it isn't said twice
@@ -210,6 +213,12 @@ class Needs:
                 out.append(it("verdict", f"verdict:{y['id']}:{y['status']}", cell=f"v_{y['id']}", at=e["at"] if e else y["updated"],
                               actor=(e["by"] if e else None) or y["decided_by"], status=y["status"], idea=y["id"], what=y["text"]))
 
+        if head and x.get("autopilot") and x.get("budget") and x["spent"] < x["budget"]:   # autopilot spending: half, then 90%
+            share = 100 * x["spent"] / x["budget"]
+            at = max((p_ for p_ in SPEND_AT if share >= p_), default=None)
+            if at:
+                out.append(it("spend", f"spend:{r['id']}:{at}:{x['budget']}", at=now, pct=at, spent=x["spent"], cap=x["budget"]))
+
         if head and has("campaigns"):               # a night over
             for k in c.execute("SELECT * FROM campaigns WHERE lab=? AND status='done' ORDER BY finished DESC LIMIT 3", (r["id"],)):
                 try:
@@ -228,6 +237,8 @@ class Needs:
             what = label[:1].upper() + label[1:] if label else f"“{gist(x['title'])}”"
             return f"{what} waits for your OK" + (f": calls {', '.join(x['ids'][:2])}{' and more' if len(x['ids']) > 2 else ''}" if x.get("ids") else "") \
                 + (f" ({dollars(x['cap'])} cap)" if x.get("cap") else "")
+        if k == "spend":
+            return f"Autopilot has spent {dollars(x['spent'])} of its {dollars(x['cap'])} AI budget ({x['pct']}%)"
         if k == "limit":
             return (f"Reached its {dollars(x['cap'])} AI budget" if x["limit"] == "budget"
                     else f"Used its {x['cap']} minutes of cloud time")
