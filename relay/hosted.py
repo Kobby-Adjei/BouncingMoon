@@ -261,7 +261,8 @@ TOOLS = [
                     "description": "AI providers the code calls through the hub with import bm (only in a lab on the cloud)"},
          "model_cap": {"type": "number", "description": "Dollars its model calls may spend in all (at least 0.01, at most 100; left out, 2)"},
          "model_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 10, "description": "The exact models the code calls (e.g. [\"gemini-3-flash-preview\", \"google/gemini-3-flash-preview\"]), and why in `why`: the approver sees them, and the run may call only those. Name each in the code as bm.model(\"gemini\", \"gemini-3-flash-preview\", ...)."},
-         "builds_on": {"type": "array", "items": {"type": "string"}, "maxItems": 5, "description": "Runs this one builds on (ex_… or code_run:N) when you didn't open them in this task: the notebook shows where it came from. A run you opened here with experiment_status is recorded by itself."}},
+         "builds_on": {"type": "array", "items": {"type": "string"}, "maxItems": 5, "description": "Runs this one builds on (ex_… or code_run:N) when you didn't open them in this task: the notebook shows where it came from. A run you opened here with experiment_status is recorded by itself."},
+         "pilot": {"type": "boolean", "description": "A pilot: it checks that the code and the data work; its numbers count toward no idea. Leave out for a run that answers the question: it must test an idea with a locked test (task, or the hub drafts one for the person to lock with the run)."}},
                 "required": ["title", "code"], "additionalProperties": False}},
     {"name": "run_code", "description": "Run Python in this task's own cloud machine (only when the lab runs in the cloud): no internet, 2 CPUs, numpy, pandas, scipy, matplotlib, seaborn, scikit-learn, statsmodels, and for audio, images and video ffmpeg, librosa, soundfile, pillow, opencv and imageio (extra pip packages with `packages`, on your first call). The lab's files are in data/ (read them, e.g. pandas.read_csv('data/<name>')). To report a measurement the hub can test, print lines like `METRIC name=accuracy value=41.2 seed=1 arm=short-first` (each arm needs 3+ seeds). Files you write in /work stay for this task (variables don't, so save what you need). Save results, tables and plots in /work/out: they become lab files when you finish. Each call runs up to 10 minutes; check your numbers before you report them.",
      "schema": {"type": "object", "properties": {"code": {"type": "string", "description": "A complete Python script"},
@@ -1277,6 +1278,7 @@ class Hosted:
                 "propose_hypothesis": f"Proposing: {str(args.get('text', ''))[:60]}",
                 "read_arxiv_source": f"Reading arXiv:{args.get('arxiv_id', '')}'s LaTeX", "check_integrity": f"Checking {args.get('doi', '')} for retractions",
                 "fetch_dataset": f"Fetching {args.get('source', '')}:{args.get('id', '')}", "profile_data": f"Profiling {args.get('id', 'a file')}",
+                "inspect_data": "Checking the data",
                 "search_papers": f"Searching papers for “{str(args.get('query', ''))[:60]}”",
                 "prior_work": f"Answering whether {args.get('hypothesis', 'it')} was already shown",
                 "fetch_url": f"Reading {str(args.get('url', ''))[:80]}", "view_file": f"Looking at {args.get('id', 'a file')}",
@@ -1294,8 +1296,12 @@ class Hosted:
             x = hub.labs.files(me, lab["id"])
             if not x["files"]:
                 return "The lab has no files yet."
-            return "\n".join(f"- {f['name']} ({f['id']}), from {f['from']}" + (f", {f['words']:,} words" if f.get("words") else "")
-                             for f in x["files"])
+            from .datacheck import LIST_MAX
+            more = len(x["files"]) - LIST_MAX
+            return "\n".join(f"- {f['name']} ({f['id']}), " + (f"“{f['friendly']}”, " if f.get("friendly") and f["friendly"] != f["name"] else "")
+                             + (f.get("origin") or f"from {f['from']}") + (", checked" if f.get("checked") else "")
+                             + (f", {f['words']:,} words" if f.get("words") else "")
+                             for f in x["files"][:LIST_MAX]) + (f"\n…and {more} more." if more > 0 else "")
         if name == "source_says":
             papers = getattr(hub, "papers", None)
             if papers is None:
@@ -1427,9 +1433,11 @@ class Hosted:
                 inputs=[str(i) for i in (args.get("inputs") or [])][:10], filename=str(args.get("filename") or "main.py"),
                 network=bool(args.get("network")), models=[str(m) for m in (args.get("models") or [])][:4], builds_on=args.get("builds_on"),
                 model_cap=float(args["model_cap"]) if args.get("model_cap") is not None else None,
-                model_ids=[str(m) for m in (args.get("model_ids") or [])][:10]))
+                model_ids=[str(m) for m in (args.get("model_ids") or [])][:10], pilot=bool(args.get("pilot"))))
             return (f"Proposed {x['id']}: it waits for {lab['head']}'s OK, then runs on the lab's machine"
                     + (f" and {x['model_words'].replace('your', lab['head'] + chr(39) + 's', 1)}" if x.get("models") else "")
+                    + (". It tests no idea, so the hub drafted one from its METRIC lines: the person locks it and approves the run with "
+                       "one press, and then its numbers count" if x.get("idea_draft") else ". A pilot: its numbers count toward no idea" if x.get("pilot") else "")
                     + ". When it ends you get a new task with its output to read. Finish this task now: say what the run will show and why it matters.")
         raise HostedError(f"There is no tool called {name}.")
 

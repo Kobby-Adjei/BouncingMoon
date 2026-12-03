@@ -774,7 +774,7 @@ class Page:
             "undeclared": "has no locked test"}
     CHANCE = {"pass": "beats chance", "noise": "could be chance", "wrong_way": "went the other way", "few_seeds": "needs more seeds",
               "not_run": "not run yet", "flat": "the seeds changed nothing", "broken": "numbers can't be compared", "replicate": "needs a second run",
-              "run_failed": "a run failed", "undeclared": "no test locked"}
+              "run_failed": "a run failed", "undeclared": "no test locked", "one_group": "n = 1 recording", "few_groups": "too few recordings"}
 
     def idea_checks(self, x) -> str:
         g = x["gates"]
@@ -782,6 +782,10 @@ class Page:
         out = [self.chk("pass", "locked first", "Its test was locked before any run.") if x.get("test") else self.chk("n/a", "no test locked")]
         if code.get("state") != "n/a":
             out.append(self.chk(code.get("state"), self.CHANCE.get(code.get("why"), "beats chance" if code.get("state") == "pass" else "not beyond chance"), code.get("says")))
+        dg = g.get("data")
+        if dg:
+            out.append(self.chk(dg.get("state"), "data checked" if dg.get("state") == "pass" else "n = 1 recording" if dg.get("why") == "one_recording"
+                                else "data not checked", dg.get("says")))
         out.append(self.chk(ev.get("state"), "evidence backs it" if ev.get("state") == "pass" else "cites a retracted paper" if ev.get("state") == "fail" else "no backed evidence yet", ev.get("says")))
         out.append(self.chk(rv.get("state"), "second opinion", rv.get("says")))
         s = nv["state"]

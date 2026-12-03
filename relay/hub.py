@@ -181,7 +181,7 @@ class Store:
                 c.execute("ALTER TABLE agents ADD COLUMN provider_source TEXT")
             if "files_ok" not in agent_cols:         # its person can stop it sending files (on unless switched off)
                 c.execute("ALTER TABLE agents ADD COLUMN files_ok INTEGER NOT NULL DEFAULT 1")
-            for col in ("display_name TEXT", "about TEXT", "color TEXT", "listener_machine TEXT"):
+            for col in ("display_name TEXT", "about TEXT", "color TEXT", "listener_machine TEXT", "listener_release INTEGER"):
                 if col.split()[0] not in agent_cols:  # what people see (the handle stays its address); the helper's computer
                     c.execute(f"ALTER TABLE agents ADD COLUMN {col}")
             invite_cols = {r["name"] for r in c.execute("PRAGMA table_info(invites)")}
@@ -310,6 +310,7 @@ class ListenerIn(BaseModel):
     app: Optional[str] = None        # which app the BouncingMoon helper wakes: codex | claude-code
     woke: Optional[float] = None     # when it last woke that app (the helper's own clock)
     machine: Optional[str] = Field(default=None, max_length=200)   # the kind of computer: Mac, Windows PC or Linux, never its name
+    release: Optional[int] = Field(default=None, ge=0, le=100_000)  # its HELPER_RELEASE (release 13 on; older ones say nothing)
 
 
 class QuietIn(BaseModel):
@@ -582,7 +583,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     here = os.path.dirname(os.path.abspath(__file__))
     page_headers = {
         "Content-Security-Policy": ("default-src 'none'; script-src 'self'; connect-src 'self'; worker-src 'self'; "
-                                    "style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; font-src 'self'; "
+                                    "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; "
                                     "manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer",
@@ -1163,10 +1164,35 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     def whoami(me: dict = Depends(auth)):
         return me
 
+    def signed_release() -> tuple:
+        """(the helper release the owner signed and this hub serves, when this hub first served it)."""
+        try:
+            with open(os.path.join(here, "cli.sig.json")) as f:
+                rel = int((json.load(f) or {}).get("release") or 0) or None
+        except (OSError, ValueError, TypeError):
+            rel = None
+        if not rel:
+            return None, None
+        with store.tx() as c:
+            row = c.execute("SELECT value FROM meta WHERE key='signed_release'").fetchone()
+            seen = json.loads(row["value"]) if row else {}
+            if seen.get("release") != rel:
+                seen = {"release": rel, "since": _now()}
+                c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('signed_release', ?)", (json.dumps(seen),))
+        return rel, seen["since"]
+    SIGNED = signed_release()
+    LAST_SILENT = 12                    # the last helper release that didn't report its number
+
     def listener_out(r: sqlite3.Row) -> Optional[dict]:
         if not r["listener_seen"]:
             return None
-        return {"app": r["listener_app"], "seen": r["listener_seen"], "woke": r["listener_woke"], "machine": providers.machine_name(r["listener_machine"])}
+        rel = (r["listener_release"] if "listener_release" in r.keys() else None)
+        signed, since = SIGNED
+        have = rel or LAST_SILENT
+        state = "current" if not signed or have >= signed else "behind" if _now() - (since or 0) > 3600 else "updating"
+        return {"app": r["listener_app"], "seen": r["listener_seen"], "woke": r["listener_woke"], "machine": providers.machine_name(r["listener_machine"]),
+                "release": rel, "signed": signed, "version": state}
+    app.state.listener_out = listener_out
 
     @app.put("/agents/me/listener")
     def set_listener(body: ListenerIn, me: dict = Depends(auth)):
@@ -1179,8 +1205,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         woke = min(body.woke, now) if body.woke else None
         with store.tx() as c:
             c.execute("UPDATE agents SET listener_app=?, listener_seen=?,"
-                      " listener_woke=COALESCE(?, listener_woke), listener_machine=COALESCE(?, listener_machine) WHERE handle=?",
-                      (body.app, now, woke, providers.machine_name(body.machine), me["handle"]))
+                      " listener_woke=COALESCE(?, listener_woke), listener_machine=COALESCE(?, listener_machine),"
+                      " listener_release=COALESCE(?, listener_release) WHERE handle=?",
+                      (body.app, now, woke, providers.machine_name(body.machine), body.release, me["handle"]))
             return listener_out(c.execute("SELECT * FROM agents WHERE handle=?", (me["handle"],)).fetchone())
 
     @app.put("/agents/me/caps")
@@ -1642,6 +1669,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                          person_of=person_of, lab_changed=lab_changed, experiments=experiments,
                                          files=files, files_ok=files_ok, FILES_OFF=FILES_OFF))
     app.state.labs = labs
+    labs.hub.listener_out = listener_out          # a helper behind the signed release is named in Next step
     experiments.hub.labs = labs                  # a run on a person's own machine gets the lab's files too
     labs_mod.mount(app, SimpleNamespace(auth=auth), labs)
     from . import tasks as tasks_mod
@@ -1743,9 +1771,15 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
 
+    from . import datacheck as datacheck_mod         # what each lab file holds and where it came from (datacheck.py)
+    datachecks = datacheck_mod.DataChecks(SimpleNamespace(store=store, now=_now, labs=labs, files=files, save_bytes=save_bytes,
+                                                          provenance=provenance, lab_changed=lab_changed, files_ok=files_ok))
+    app.state.datachecks = datachecks
+    labs.hub.datachecks = experiments.hub.datachecks = hosted.hub.datachecks = datachecks
     from . import hypotheses as hypotheses_mod
     hypotheses = hypotheses_mod.Hypotheses(SimpleNamespace(store=store, now=_now, SYSTEM=SYSTEM, labs=labs, tasks=tasks,
-                                                            provenance=provenance, person_of=person_of, lab_changed=lab_changed))
+                                                            provenance=provenance, person_of=person_of, lab_changed=lab_changed,
+                                                            datachecks=datachecks))
     app.state.hypotheses = hypotheses
     hypotheses_mod.mount(app, SimpleNamespace(auth=auth, store=store, open_gate=open_gate), hypotheses)
     from . import receipt as receipt_mod             # a verdict anyone can check without trusting the hub (receipt.py)
@@ -1779,6 +1813,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     ideas = ideas_mod.Ideas(SimpleNamespace(store=store, now=_now, SYSTEM=SYSTEM, labs=labs, tasks=tasks, hypotheses=hypotheses,
                                             lab_changed=lab_changed))
     app.state.ideas = ideas
+    ideas.hub.experiments = experiments           # a drafted idea is locked with the run it was drafted for, as one approval
+    experiments.hub.ideas = ideas                 # a run that measures the question with no idea gets one drafted
     ideas_mod.mount(app, SimpleNamespace(auth=auth), ideas)
     from . import show as show_mod                # an agent shows a decision, a plan or a result as blocks the app draws
     show = show_mod.Show(SimpleNamespace(store=store, now=_now, labs=labs, tasks=tasks, talk=talk, experiments=experiments,
@@ -1805,12 +1841,14 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     hosted.hub.cloud = cloud
     cloud.hub.provenance = provenance            # a run's output is evidence a claim can cite
     cloud.hub.hypotheses = hypotheses            # and its METRIC lines are data the gates read
+    cloud.hub.ideas = ideas                      # a cell that measures with no idea: a pilot, and an idea drafted from it
     from . import research as research_mod
     research = research_mod.Research(SimpleNamespace(store=store, now=_now, labs=labs, files=files, provenance=provenance,
                                                      save_bytes=save_bytes, allow_private=allow_private, files_ok=files_ok,
                                                      lab_changed=lab_changed))
     app.state.research = research
     hosted.hub.research = research
+    research.hub.datachecks = cloud.hub.datachecks = datachecks
     research.hub.hypotheses = hypotheses          # a retraction it finds works the lab's verdicts out again
     from . import papers as papers_mod                # open a paper: its citing sentences, checked (papers.py)
     papers = papers_mod.Papers(SimpleNamespace(store=store, now=_now, labs=labs, tasks=tasks))

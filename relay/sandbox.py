@@ -281,7 +281,7 @@ class Cloud:
 
     def staged_note(self, staged: list) -> str:
         names = [x["name"] if isinstance(x, dict) else x for x in staged]
-        return (f"The lab's files are in data/: {', '.join(names[:20])}" + (f" and {len(names) - 20} more" if len(names) > 20 else "")
+        return (f"The lab's files are in data/: {', '.join(names[:12])}" + (f" and {len(names) - 12} more" if len(names) > 12 else "")
                 + ". Read them from there (e.g. pandas.read_csv('data/<name>')).\n") if names else ""
 
     # ------------------------------------------------------------ run_code, for agents BouncingMoon runs
@@ -423,6 +423,12 @@ class Cloud:
             hy = getattr(hub, "hypotheses", None)
             if hy and r["exit_code"] == 0:
                 hy.record_metrics(c, lab["id"], task, f"code_run:{cur.lastrowid}", r["stdout"] or "")
+            drafted = None
+            ideas = getattr(hub, "ideas", None)
+            t_hy = c.execute("SELECT hypothesis FROM lab_tasks WHERE id=?", (task,)).fetchone()
+            if ideas and r["exit_code"] == 0 and "METRIC" in (r["stdout"] or "") and not (t_hy and t_hy["hypothesis"]):
+                drafted = ideas.for_run(c, me, c.execute("SELECT * FROM labs WHERE id=?", (lab["id"],)).fetchone(),
+                                        f"code_run:{cur.lastrowid}", code, output=r["stdout"] or "")
             hub.lab_changed(c, lab["thread"])
         try:
             names = [n for n, _ in box.outputs()]
@@ -435,7 +441,10 @@ class Cloud:
                 + f"Run code_run:{cur.lastrowid} (a checker opens it by that id). Exit code {r['exit_code']} after {took} s."
                 + (f"\nOutput:\n{out}" if out.strip() else "\n(no output)")
                 + (f"\nErrors:\n{err}" if err.strip() else "")
-                + (f"\nFiles in /work/out (they come back to the lab when you finish): {', '.join(names)}" if names else ""))
+                + (f"\nFiles in /work/out (they come back to the lab when you finish): {', '.join(names)}" if names else "")
+                + ("\nThis run printed METRIC lines but tests no idea, so it's a pilot: its numbers count toward nothing. The hub "
+                   "drafted an idea with a test from it for the person to lock; once it's locked, run it again for the numbers to count."
+                   if drafted else ""))
 
     def collect(self, me: str, task: int, keep: bool = False) -> list:
         """Files in /work/out become lab files (file ids, m_…). The task is ending: its sandbox stops, unless `keep` (a finish
@@ -457,6 +466,18 @@ class Cloud:
         finally:
             if not keep:
                 box.close()
+        dc = getattr(self.hub, "datachecks", None)
+        if dc and ids:                                 # made by this task's code, from the data files its cells read
+            try:
+                with self.hub.store.tx() as c:
+                    t = c.execute("SELECT lab FROM lab_tasks WHERE id=?", (task,)).fetchone()
+                    runs = [f"code_run:{x['id']}" for x in c.execute("SELECT id FROM code_runs WHERE task=? ORDER BY id", (task,))]
+                    if t and runs:
+                        read = list(dict.fromkeys(f for ref in runs for f in dc.run_files(c, t["lab"], ref)))
+                        for mid in ids:
+                            dc.made(c, t["lab"], mid, me, runs[-1], read)
+            except Exception as e:
+                print(f"[relay] couldn't record where task {task}'s files came from: {e}", flush=True)
         return ids
 
     def close(self, task: int) -> None:

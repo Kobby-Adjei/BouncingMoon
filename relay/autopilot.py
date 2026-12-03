@@ -68,6 +68,9 @@ class Autopilot:
         t = c.execute("SELECT purpose FROM lab_tasks WHERE id=?", (x["task"],)).fetchone() if "task" in x.keys() and x["task"] else None
         if t and t["purpose"] == "night":
             return "it's tonight's work, and tonight's limits decide it."
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='idea_drafts'").fetchone() and c.execute(
+                "SELECT 1 FROM idea_drafts WHERE run=? AND status IN ('drafting','ready')", (x["id"],)).fetchone():
+            return "its idea's test isn't locked yet: lock it and the run starts with it, so its numbers count."
         if x["preset"] == GPU_PRESET:
             return "it runs on a GPU."
         if "network" in x.keys() and x["network"]:

@@ -1,0 +1,664 @@
+"""Data checks, and where each lab file came from.
+
+A run's numbers are only as good as the files it read. Two records make that checkable:
+
+- Where a file came from (`file_sources`, one row per stored file): the dataset, record and link fetch_dataset brought it
+  from, its licence when the source says one, its original name, the dataset's own label for it (an ESC-50 clip's
+  category, read from the dataset's metadata table when the lab has it), and the source recording it was cut from, so
+  clips from one recording count as one. A file a run wrote records that run and the files it read.
+- What a file holds (`data_checks`): inspect_data opens a lab file and measures it. Audio: duration, sample rate,
+  channels, loudness (RMS and peak, dBFS), how much is silent, clipped samples, energy by frequency band, the spectral
+  centroid over time and how noise-like it is, and a small spectrogram kept as a lab file. A table: profile_data's
+  report (research.profile).
+
+An untrusted file is decoded in a separate process with a time limit and size caps: ffmpeg when the machine has it (the
+hub's image does), else Python's own wave reader. The numbers are worked out in that process with the standard library
+only (no numpy in the hub), so a malformed file can only fail that process.
+
+The gates read both (hypotheses.gates): an idea's runs count only when every data file they read was checked and its
+source is known, and clips that all come from one source recording are said to be n = 1.
+
+Run as a script (`python -I datacheck.py --audio <path>`), this file is that separate process: it prints the report as
+JSON and writes the spectrogram's PNG bytes, base64, in it.
+"""
+from __future__ import annotations
+
+import array
+import base64
+import json
+import math
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import zlib
+from typing import Optional
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS file_sources(
+  file TEXT PRIMARY KEY, lab TEXT, source TEXT, dataset TEXT, record TEXT, url TEXT, license TEXT, original TEXT,
+  label TEXT, recording TEXT, run TEXT, made_from TEXT, by TEXT, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS data_checks(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, lab TEXT NOT NULL, file TEXT NOT NULL, by TEXT NOT NULL, task INTEGER,
+  kind TEXT NOT NULL, report TEXT NOT NULL, image TEXT, words TEXT, at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS data_checks_by_lab ON data_checks(lab, file);
+"""
+AUDIO_EXT = (".wav", ".wave", ".flac", ".mp3", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".aif", ".aiff", ".webm")
+TABLE_EXT = (".csv", ".tsv", ".jsonl", ".json")
+DATA_EXT = AUDIO_EXT + TABLE_EXT + (".parquet", ".arff", ".npy", ".npz")
+SIZE_MAX = 50 * 2 ** 20            # bytes of one file inspect_data opens (a dataset file's cap)
+SECONDS_MAX = 60                   # of audio analysed (the whole file's length is still said)
+RATE = 16_000                      # the analysis rate: bands up to 8 kHz
+TIMEOUT = 45                       # seconds for the whole check of one file, in its own process
+FFT = 512
+FRAMES_MAX = 240                   # spectrogram columns
+SILENT_DB = -50.0                  # a 50 ms frame quieter than this (dBFS) is silent
+BANDS = ((0, 250), (250, 500), (500, 1000), (1000, 2000), (2000, 4000), (4000, 8000))
+IDS_MAX = 12                       # files one inspect_data call checks
+LIST_MAX = 40                      # files an agent's file list names (the rest are counted)
+# a run's code that lists data/ rather than naming files reads every data file there
+LISTS_DIR = re.compile(r"\b(?:listdir|scandir|iterdir|glob|walk)\s*\(")
+
+
+# ================================================================ the separate process: decode and measure audio
+def _probe(path: str) -> dict:
+    """The file's own sample rate, channels and length, from ffprobe (or the WAV header)."""
+    if shutil.which("ffprobe"):
+        try:
+            r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,sample_rate,channels:format=duration,format_name",
+                                "-of", "json", path], capture_output=True, timeout=15)
+            d = json.loads(r.stdout or b"{}")
+            st = next((s for s in d.get("streams") or [] if s.get("codec_type") == "audio"), None)
+            if st:
+                dur = (d.get("format") or {}).get("duration")
+                return {"rate": int(st.get("sample_rate") or 0) or None, "channels": int(st.get("channels") or 0) or None,
+                        "codec": st.get("codec_name"), "format": (d.get("format") or {}).get("format_name"),
+                        "duration": float(dur) if dur not in (None, "N/A") else None}
+            return {"error": "no audio stream in it"}
+        except (subprocess.TimeoutExpired, ValueError, OSError):
+            return {"error": "it couldn't be read as audio"}
+    import wave
+    try:
+        with wave.open(path, "rb") as w:
+            return {"rate": w.getframerate(), "channels": w.getnchannels(), "codec": f"pcm_{8 * w.getsampwidth()}", "format": "wav",
+                    "duration": w.getnframes() / float(w.getframerate() or 1)}
+    except (wave.Error, EOFError, OSError, struct.error):
+        return {"error": "it isn't a WAV file Python can read (and this machine has no ffmpeg for other formats)"}
+
+
+def _decode(path: str, rate: Optional[int], channels: Optional[int]) -> tuple:
+    """(original-rate interleaved s16 samples, 16 kHz mono s16 samples), the first SECONDS_MAX seconds."""
+    if shutil.which("ffmpeg"):
+        base = ["ffmpeg", "-nostdin", "-v", "error", "-t", str(SECONDS_MAX), "-i", path, "-map", "0:a:0", "-f", "s16le", "-acodec", "pcm_s16le"]
+        raw = subprocess.run(base + ["-"], capture_output=True, timeout=25)
+        mono = subprocess.run(base + ["-ac", "1", "-ar", str(RATE), "-"], capture_output=True, timeout=25)
+        if raw.returncode != 0 or mono.returncode != 0:
+            raise ValueError((raw.stderr or mono.stderr or b"").decode("utf-8", "replace").strip().splitlines()[-1:] or ["it couldn't be decoded"])
+        a, m = array.array("h"), array.array("h")
+        a.frombytes(raw.stdout[:len(raw.stdout) // 2 * 2])
+        m.frombytes(mono.stdout[:len(mono.stdout) // 2 * 2])
+        if sys.byteorder == "big":
+            a.byteswap(); m.byteswap()
+        return a, m
+    import wave
+    with wave.open(path, "rb") as w:
+        width, ch, sr = w.getsampwidth(), w.getnchannels(), w.getframerate()
+        data = w.readframes(int(min(w.getnframes(), sr * SECONDS_MAX)))
+    if width == 2:
+        a = array.array("h")
+        a.frombytes(data[:len(data) // 2 * 2])
+        if sys.byteorder == "big":
+            a.byteswap()
+    elif width == 1:                                  # unsigned 8-bit
+        a = array.array("h", ((b - 128) << 8 for b in data))
+    elif width in (3, 4):                             # keep the top 16 bits
+        a = array.array("h", (int.from_bytes(data[i + width - 2:i + width], "little", signed=True) for i in range(0, len(data) - width + 1, width)))
+    else:
+        raise ValueError(f"{8 * width}-bit samples")
+    mono = [sum(a[i:i + ch]) / ch for i in range(0, len(a) - ch + 1, ch)] if ch > 1 else list(a)
+    step = max(1, sr // RATE)                         # a boxcar down to about 16 kHz: enough for coarse bands
+    m = array.array("h", (int(sum(mono[i:i + step]) / step) for i in range(0, len(mono) - step + 1, step)))
+    return a, m
+
+
+def _fft(re_: list, im: list) -> None:
+    """In-place radix-2 FFT (len a power of two)."""
+    n = len(re_)
+    j = 0
+    for i in range(1, n):
+        bit = n >> 1
+        while j & bit:
+            j ^= bit
+            bit >>= 1
+        j |= bit
+        if i < j:
+            re_[i], re_[j] = re_[j], re_[i]
+            im[i], im[j] = im[j], im[i]
+    size = 2
+    while size <= n:
+        half, ang = size // 2, -2 * math.pi / size
+        wr = [math.cos(ang * k) for k in range(half)]
+        wi = [math.sin(ang * k) for k in range(half)]
+        for start in range(0, n, size):
+            for k in range(half):
+                a, b = start + k, start + k + half
+                tr = wr[k] * re_[b] - wi[k] * im[b]
+                ti = wr[k] * im[b] + wi[k] * re_[b]
+                re_[b], im[b] = re_[a] - tr, im[a] - ti
+                re_[a] += tr
+                im[a] += ti
+        size *= 2
+
+
+def _png(rows: list, width: int) -> bytes:
+    """A greyscale-on-paper PNG (RGB): each row a list of 0..1 intensities, top row first."""
+    paper, ink = (255, 255, 255), (28, 30, 34)
+    raw = bytearray()
+    for row in rows:
+        raw.append(0)
+        for v in row:
+            v = min(1.0, max(0.0, v))
+            raw += bytes(int(round(p + (q - p) * v)) for p, q in zip(paper, ink))
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, len(rows), 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b""))
+
+
+def _db(x: float) -> Optional[float]:
+    return round(20 * math.log10(x), 1) if x > 0 else None
+
+
+def measure(path: str) -> dict:
+    """The audio report and the spectrogram's PNG (base64), for one file. Runs in the separate process."""
+    info = _probe(path)
+    if info.get("error"):
+        return {"error": info["error"]}
+    try:
+        a, m = _decode(path, info.get("rate"), info.get("channels"))
+    except (ValueError, OSError, struct.error, EOFError) as e:
+        return {"error": f"it couldn't be decoded ({str(e)[:160]})"}
+    except subprocess.TimeoutExpired:
+        return {"error": "decoding it took too long"}
+    if not len(a) or not len(m):
+        return {"error": "it holds no audio samples"}
+    full = 32768.0
+    peak = max(abs(max(a)), abs(min(a))) / full
+    rms = math.sqrt(math.fsum(x * x for x in a) / len(a)) / full
+    clipped = a.count(32767) + a.count(-32768)
+    frame = RATE // 20                                     # 50 ms
+    silent = total = 0
+    for i in range(0, len(m) - frame + 1, frame):
+        seg = m[i:i + frame]
+        r = math.sqrt(math.fsum(x * x for x in seg) / frame) / full
+        total += 1
+        silent += (r <= 0 or 20 * math.log10(r) < SILENT_DB)
+    # the spectrum: Hann-windowed frames spread across the analysed span
+    n_frames = max(1, min(FRAMES_MAX, (len(m) - FFT) // (FFT // 2) + 1)) if len(m) >= FFT else 1
+    hop = (len(m) - FFT) / (n_frames - 1) if n_frames > 1 and len(m) > FFT else 0
+    win = [0.5 - 0.5 * math.cos(2 * math.pi * k / (FFT - 1)) for k in range(FFT)]
+    hz = RATE / FFT
+    bands = [0.0] * len(BANDS)
+    cents, flats, cols = [], [], []
+    for f in range(n_frames):
+        s = int(round(f * hop))
+        seg = list(m[s:s + FFT]) + [0] * max(0, FFT - len(m[s:s + FFT]))
+        re_ = [seg[k] / full * win[k] for k in range(FFT)]
+        im = [0.0] * FFT
+        _fft(re_, im)
+        p = [re_[k] * re_[k] + im[k] * im[k] for k in range(FFT // 2)]
+        tot = math.fsum(p)
+        for b, (lo, hi) in enumerate(BANDS):
+            bands[b] += math.fsum(p[int(lo / hz):int(hi / hz)])
+        if tot > 1e-12:
+            cents.append(math.fsum(k * hz * p[k] for k in range(len(p))) / tot)
+            pos = [x for x in p[1:] if x > 0]
+            if pos:
+                flats.append(math.exp(math.fsum(math.log(x) for x in pos) / len(pos)) / (math.fsum(pos) / len(pos)))
+        cols.append([10 * math.log10(p[2 * k] + p[2 * k + 1] + 1e-12) for k in range(FFT // 4)])
+    btot = math.fsum(bands) or 1.0
+    seg_n = min(10, len(cents)) or 1
+    over = [cents[int(i * len(cents) / seg_n):int((i + 1) * len(cents) / seg_n)] for i in range(seg_n)] if cents else []
+    top = max((max(c) for c in cols), default=0.0)
+    rows = [[(cols[x][y] - (top - 80)) / 80 for x in range(len(cols))] for y in range(FFT // 4 - 1, -1, -1)]
+    png = _png(rows, len(cols))
+    analysed = len(m) / RATE
+    return {"kind": "audio", "codec": info.get("codec"), "format": info.get("format"),
+            "duration": round(info["duration"], 3) if info.get("duration") else round(len(a) / max(1, (info.get("rate") or RATE) * (info.get("channels") or 1)), 3),
+            "analysed": round(analysed, 3), "rate": info.get("rate"), "channels": info.get("channels"),
+            "rms_dbfs": _db(rms), "peak_dbfs": _db(peak), "silent": round(silent / total, 3) if total else None,
+            "clipped": clipped, "clipped_share": round(clipped / len(a), 5),
+            "bands": [{"from": lo, "to": hi, "share": round(b / btot, 3)} for (lo, hi), b in zip(BANDS, bands)],
+            "centroid": [round(math.fsum(o) / len(o)) for o in over if o], "centroid_mean": round(math.fsum(cents) / len(cents)) if cents else None,
+            "flatness": round(math.fsum(flats) / len(flats), 3) if flats else None,
+            "png": base64.b64encode(png).decode()}
+
+
+def _limit_self() -> None:
+    try:
+        import resource
+        resource.setrlimit(resource.RLIMIT_AS, (1 << 31, 1 << 31))     # 2 GB: a hostile file can't eat the machine
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":                              # the separate process
+    _limit_self()
+    if len(sys.argv) == 3 and sys.argv[1] == "--audio":
+        try:
+            out = measure(sys.argv[2])
+        except Exception as e:                          # never a traceback: one line the hub passes on
+            out = {"error": f"it couldn't be measured ({type(e).__name__})"}
+        sys.stdout.write(json.dumps(out))
+        sys.exit(0)
+    sys.exit(2)
+
+
+# ================================================================ the hub's side
+class DataCheckError(Exception):
+    pass
+
+
+def is_audio(name: str) -> bool:
+    return os.path.splitext(name or "")[1].lower() in AUDIO_EXT
+
+
+def is_table(name: str) -> bool:
+    return os.path.splitext(name or "")[1].lower() in TABLE_EXT
+
+
+def is_data(name: str) -> bool:
+    return os.path.splitext(name or "")[1].lower() in DATA_EXT
+
+
+def inspect_audio(path: str, timeout: float = TIMEOUT) -> dict:
+    """Measure an audio file in its own process. The report, with `png` (bytes) or `error`."""
+    if os.path.getsize(path) > SIZE_MAX:
+        return {"error": f"it's over {SIZE_MAX // 2 ** 20} MB"}
+    try:
+        r = subprocess.run([sys.executable, "-I", os.path.abspath(__file__), "--audio", path], capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return {"error": f"checking it took over {int(timeout)} seconds"}
+    try:
+        out = json.loads(r.stdout or b"{}")
+    except ValueError:
+        out = {}
+    if not out:
+        return {"error": "it couldn't be measured"}
+    if out.get("png"):
+        try:
+            out["png"] = base64.b64decode(out["png"])
+        except ValueError:
+            out.pop("png")
+    return out
+
+
+def khz(v) -> str:
+    return "–" if v is None else f"{v / 1000:.1f} kHz" if v >= 1000 else f"{int(v)} Hz"
+
+
+def audio_words(name: str, r: dict) -> str:
+    """The report in a few lines, for an agent and the notebook."""
+    if r.get("error"):
+        return f"{name}: {r['error']}."
+    dur = r.get("duration") or 0
+    lines = [f"{name}: {dur:.2f} s of audio" + (f" (the first {r['analysed']:.0f} s measured)" if r.get("analysed") and r["analysed"] + 0.5 < dur else "")
+             + f", {r.get('rate') or '?'} Hz, {r.get('channels') or '?'} channel{'s' if (r.get('channels') or 0) != 1 else ''}"
+             + (f", {r['codec']}" if r.get("codec") else "") + "."]
+    lines.append(f"Loudness: RMS {r['rms_dbfs'] if r.get('rms_dbfs') is not None else '-inf'} dBFS, peak {r['peak_dbfs'] if r.get('peak_dbfs') is not None else '-inf'} dBFS; "
+                 f"{round(100 * (r.get('silent') or 0))}% silent (50 ms frames under {SILENT_DB:g} dBFS); "
+                 f"{r.get('clipped', 0):,} clipped sample{'s' if r.get('clipped') != 1 else ''}.")
+    if r.get("bands"):
+        lines.append("Energy by band: " + ", ".join(f"{khz(b['from'])}–{khz(b['to'])} {round(100 * b['share'])}%" for b in r["bands"]) + ".")
+    if r.get("centroid"):
+        flat = r.get("flatness")
+        lines.append(f"Spectral centroid over time: {', '.join(khz(x) for x in r['centroid'])} (mean {khz(r['centroid_mean'])})"
+                     + (f"; flatness {flat:.2f} ({'noise-like, broadband' if flat >= 0.3 else 'tonal or structured' if flat < 0.1 else 'mixed'})" if flat is not None else "") + ".")
+    warn = []
+    if (r.get("silent") or 0) > 0.5:
+        warn.append("mostly silence")
+    if (r.get("clipped_share") or 0) > 0.001:
+        warn.append("clipped")
+    if r.get("rms_dbfs") is not None and r["rms_dbfs"] < -45:
+        warn.append("very quiet")
+    if dur and dur < 0.5:
+        warn.append("under half a second")
+    if warn:
+        lines.append("Watch out: " + ", ".join(warn) + ".")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- known datasets: their name, record, licence, recordings
+KNOWN = [
+    # (pattern on the source link or id, dataset, licence, how a clip's name gives its source recording)
+    (re.compile(r"karolpiczak/ESC-50", re.I), "ESC-50", "CC BY-NC 3.0", re.compile(r"^\d+-(\w+)-[A-Z]-\d+\.\w+$")),
+    (re.compile(r"zenodo\.org/(?:api/)?records?/4060432|^zenodo:4060432$|Fhrozen/FSD50k", re.I), "FSD50K", "CC BY 4.0", re.compile(r"^(\d+)\.\w+$")),
+    (re.compile(r"zenodo\.org/(?:api/)?records?/1203745|^zenodo:1203745$|urbansound8k", re.I), "UrbanSound8K", "CC BY-NC 3.0",
+     re.compile(r"^(\d+)-\d+-\d+-\d+\.\w+$")),
+]
+LABEL_COLS = ("category", "label", "labels", "class", "class_name", "classname", "tag")
+NAME_COLS = ("filename", "fname", "file", "file_name", "slice_file_name", "path", "audio", "clip")
+
+
+def known(where: str) -> Optional[tuple]:
+    for rx, name, lic, rec in KNOWN:
+        if rx.search(where or ""):
+            return name, lic, rec
+    return None
+
+
+class DataChecks:
+    def __init__(self, hub):
+        """hub: store, now, labs, files, save_bytes, research, provenance, lab_changed."""
+        self.hub = hub
+        with hub.store.tx() as c:
+            for stmt in SCHEMA.split(";"):
+                if stmt.strip():
+                    c.execute(stmt)
+
+    # ------------------------------------------------------------ where a file came from
+    def fetched(self, c, lab_id: str, mid: str, by: str, source: str, ident: str, url: str, name: str,
+                license: Optional[str] = None) -> None:
+        """fetch_dataset brought this file in: its dataset, record, link, licence and original name."""
+        k = known(url) or known(ident) or known(f"{source}:{ident}")
+        dataset = k[0] if k else (ident if source == "huggingface" else f"{source} {ident}" if source in ("zenodo", "openml") else None)
+        rec = None
+        if k and k[2]:
+            m = k[2].match(name)
+            rec = f"{k[0]}:{m.group(1)}" if m else None
+        c.execute("INSERT OR REPLACE INTO file_sources(file,lab,source,dataset,record,url,license,original,label,recording,run,made_from,by,at)"
+                  " VALUES (?,?,?,?,?,?,?,?,NULL,?,NULL,NULL,?,?)",
+                  (mid, lab_id, source, dataset, None if source == "url" else ident, url, license or (k[1] if k else None), name, rec, by,
+                   self.hub.now()))
+        self.label_lab(c, lab_id)
+
+    def made(self, c, lab_id: str, mid: str, by: str, run: Optional[str], made_from: list, what: str = "run") -> None:
+        """A file a run (or a data check) wrote: which run, and the files it read. Clips cut from one recording keep it."""
+        recs = sorted({x for f in made_from for x in [self.recording(c, lab_id, f)] if x})
+        c.execute("INSERT OR REPLACE INTO file_sources(file,lab,source,dataset,record,url,license,original,label,recording,run,made_from,by,at)"
+                  " VALUES (?,?,?,NULL,NULL,NULL,NULL,NULL,NULL,?,?,?,?,?)",
+                  (mid, lab_id, what, recs[0] if len(recs) == 1 else None, run, json.dumps(list(made_from)[:40]), by, self.hub.now()))
+
+    def source(self, c, mid: str):
+        return c.execute("SELECT * FROM file_sources WHERE file=?", (mid,)).fetchone()
+
+    def recording(self, c, lab_id: str, mid: str, depth: int = 0) -> Optional[str]:
+        """The source recording a file is (or was cut from): a dataset's own recording id, else the file itself."""
+        s = self.source(c, mid)
+        if s and s["recording"]:
+            return s["recording"]
+        if s and s["made_from"] and depth < 4:
+            recs = {self.recording(c, lab_id, f, depth + 1) for f in json.loads(s["made_from"] or "[]")}
+            recs.discard(None)
+            if len(recs) == 1:
+                return recs.pop()
+        return f"file:{mid}"
+
+    def label_lab(self, c, lab_id: str) -> int:
+        """Labels from a dataset's own metadata table in the lab (ESC-50's esc50.csv, FSD50K's dev.csv…), for its clips."""
+        from .research import ResearchError, records
+        rows = c.execute("SELECT s.file, s.original FROM file_sources s JOIN lab_files f ON f.file=s.file AND f.lab=? "
+                         "WHERE s.label IS NULL AND s.original IS NOT NULL", (lab_id,)).fetchall()
+        clips = {}
+        for r in rows:
+            if is_audio(r["original"]):
+                clips.setdefault(r["original"], []).append(r["file"])
+                clips.setdefault(os.path.splitext(r["original"])[0], []).append(r["file"])
+        if not clips:
+            return 0
+        tables = c.execute("SELECT s.file, s.original FROM file_sources s JOIN lab_files f ON f.file=s.file AND f.lab=? "
+                           "WHERE s.source IN ('url','zenodo','huggingface','openml')", (lab_id,)).fetchall()
+        n = 0
+        for t in tables:
+            if not is_table(t["original"] or ""):
+                continue
+            try:
+                path = self.hub.files.blob(self.hub.files.row(t["file"])["artifact"])
+                if not path or os.path.getsize(path) > SIZE_MAX:
+                    continue
+                with open(path, "rb") as f:
+                    data = f.read()
+                for rec in records(data, t["original"]):
+                    low = {k.lower(): v for k, v in rec.items()}
+                    key = next((str(low[k]).strip() for k in NAME_COLS if k in low and str(low[k]).strip()), None)
+                    lab = next((str(low[k]).strip() for k in LABEL_COLS if k in low and str(low[k]).strip()), None)
+                    if not key or not lab:
+                        continue
+                    for mid in clips.get(os.path.basename(key), []) + clips.get(os.path.splitext(os.path.basename(key))[0], []):
+                        first = lab.split(",")[0].strip().replace("_", " ")      # FSD50K lists the most specific label first
+                        c.execute("UPDATE file_sources SET label=? WHERE file=? AND label IS NULL", (first[:120], mid))
+                        n += 1
+            except (ResearchError, OSError, ValueError, Exception):
+                continue
+        return n
+
+    def origin(self, c, lab_id: str, mid: str, name: str, by: Optional[str] = None, run: Optional[str] = None,
+               task: Optional[int] = None) -> dict:
+        """Where a lab file came from, for a list: kind (fetched | run | check | uploaded | written), a friendly name,
+        and the plain words."""
+        s = self.source(c, mid)
+        stem = os.path.splitext(name or "")[0]
+        if s and s["source"] in ("url", "zenodo", "huggingface", "openml"):
+            ds = s["dataset"] or s["source"]
+            friendly = " · ".join(x for x in (s["label"], f"{ds} {stem}" if ds else stem) if x)
+            words = (f"from {ds}" + (f" (record {s['record']})" if s["record"] and s["record"] not in (ds or "") else "")
+                     + (f", labelled “{s['label']}”" if s["label"] else "") + (f", licence {s['license']}" if s["license"] else ""))
+            return {"kind": "fetched", "friendly": friendly, "words": words, "url": s["url"], "dataset": ds, "label": s["label"],
+                    "license": s["license"], "record": s["record"], "recording": s["recording"], "known": True}
+        made_run = (s["run"] if s and s["run"] else None) or run
+        if s and s["source"] == "check":
+            src = json.loads(s["made_from"] or "[]")
+            return {"kind": "check", "friendly": name, "words": "made by a data check", "from_files": src, "known": True}
+        if made_run or (s and s["source"] == "run"):
+            title = None
+            if made_run and not made_run.startswith("code_run:") and c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+                x = c.execute("SELECT title FROM experiments WHERE id=?", (made_run,)).fetchone()
+                title = x["title"] if x else None
+            src = json.loads(s["made_from"] or "[]") if s else []
+            names = [r["name"] for f in src[:3] for r in [c.execute("SELECT name FROM media WHERE id=?", (f,)).fetchone()] if r and r["name"]]
+            words = (f"made by run “{title}”" if title else "made by a run's code") + (f" from {', '.join(names)}" if names else "")
+            return {"kind": "run", "friendly": name, "words": words, "run": made_run, "from_files": src, "known": True}
+        who = by
+        person = bool(who and c.execute("SELECT 1 FROM agents WHERE handle=? AND role='human'", (who,)).fetchone())
+        if person:
+            return {"kind": "uploaded", "friendly": name, "words": f"uploaded by {who}; where it was recorded isn't said", "known": True}
+        return {"kind": "written", "friendly": name, "words": f"added by {who}" + (" with a task" if task else "") + "; its source isn't recorded",
+                "known": False}
+
+    # ------------------------------------------------------------ inspect_data
+    def checks_of(self, c, lab_id: str, mid: str):
+        return c.execute("SELECT * FROM data_checks WHERE lab=? AND file=? ORDER BY id DESC LIMIT 1", (lab_id, mid)).fetchone()
+
+    def inspect(self, me: str, lab: dict, task: Optional[int], ids: list) -> str:
+        """inspect_data: each file measured, the report kept (with a spectrogram for audio) and evidence for claims."""
+        hub = self.hub
+        ids = [str(i).strip() for i in ids if str(i).strip()]
+        if not ids:
+            raise DataCheckError("id: a lab file's id (from lab_files), or ids: up to 12 of them.")
+        if len(ids) > IDS_MAX:
+            raise DataCheckError(f"ids: at most {IDS_MAX} files in one call.")
+        out = []
+        for mid in dict.fromkeys(ids):
+            with hub.store.ro() as c:
+                f = hub.labs.has_file(c, lab["id"], mid)
+            if not f or f["revoked"]:
+                raise DataCheckError(f"{mid} isn't one of this lab's files. Its files are listed by lab_files.")
+            name = f["name"] or mid
+            path = hub.files.blob(hub.files.row(mid)["artifact"])
+            if not path:
+                out.append(f"{name}: it has no content BouncingMoon can read.")
+                continue
+            if os.path.getsize(path) > SIZE_MAX:
+                out.append(f"{name}: it's over {SIZE_MAX // 2 ** 20} MB, more than inspect_data opens. Measure it with run_code.")
+                continue
+            if is_audio(name) or (not is_table(name) and self._sniff_audio(path)):
+                r = inspect_audio(path)
+                png = r.pop("png", None)
+                words = audio_words(name, r)
+                image = None
+                if png and not r.get("error"):
+                    image = self._keep_image(me, lab, task, mid, name, png)
+                    if image:
+                        words += f"\nSpectrogram: {os.path.splitext(name)[0]}.spectrogram.png ({image}), in the lab's files."
+                self._record(me, lab, task, mid, "audio" if not r.get("error") else "error", r, image, words)
+            elif is_table(name):
+                from .research import ResearchError, profile, profile_text
+                with open(path, "rb") as fh:
+                    data = fh.read(SIZE_MAX)
+                try:
+                    p = profile(data, name)
+                    words = profile_text(p)
+                    self._record(me, lab, task, mid, "table", {k: p[k] for k in ("rows", "columns", "duplicates", "truncated")}, None, words)
+                except ResearchError as e:
+                    words = f"{name}: {e}"
+                    self._record(me, lab, task, mid, "error", {"error": str(e)}, None, words)
+                except Exception:
+                    words = f"{name}: it couldn't be read as a table."
+                    self._record(me, lab, task, mid, "error", {"error": "unreadable"}, None, words)
+            else:
+                words = (f"{name}: inspect_data reads audio ({', '.join(e.strip('.') for e in AUDIO_EXT[:6])}…) and tables "
+                         "(csv, tsv, jsonl, json). Look at other files with run_code.")
+            with hub.store.ro() as c:
+                o = self.origin(c, lab["id"], mid, name, f["created_by"], *self._lab_row(c, lab["id"], mid))
+            out.append(words + f"\nSource: {o['words']}.")
+        text = "\n\n".join(out)
+        prov = getattr(hub, "provenance", None)
+        ev = prov.keep(lab["id"], task, me, "run", "inspect:" + ",".join(ids)[:200], text, title="Data check") if prov and task else None
+        with hub.store.tx() as c:
+            hub.lab_changed(c, lab["thread"])
+        return ((f"Evidence {ev} (this check: cite it in claims of kind run).\n" if ev else "") + text
+                + "\nBefore a forced-choice test, ask a model to describe a few clips in its own words first: if it doesn't hear "
+                  "what the label says, the test can't either.")
+
+    def _lab_row(self, c, lab_id: str, mid: str) -> tuple:
+        r = c.execute("SELECT run, task FROM lab_files WHERE lab=? AND file=? ORDER BY id LIMIT 1", (lab_id, mid)).fetchone()
+        return (r["run"], r["task"]) if r else (None, None)
+
+    @staticmethod
+    def _sniff_audio(path: str) -> bool:
+        with open(path, "rb") as f:
+            head = f.read(12)
+        return head[:4] in (b"RIFF", b"fLaC", b"OggS", b"FORM") or head[:3] == b"ID3" or head[4:8] == b"ftyp"
+
+    def _keep_image(self, me: str, lab: dict, task: Optional[int], mid: str, name: str, png: bytes) -> Optional[str]:
+        hub = self.hub
+        files_ok = getattr(hub, "files_ok", None)
+        try:
+            with hub.store.ro() as c:
+                if files_ok and not files_ok(c, me):
+                    return None
+            hub.files.room_for(len(png))
+            aid = hub.save_bytes(f"{os.path.splitext(name)[0]}.spectrogram.png", png, "image/png", me)
+            img = hub.files.from_artifact(me, aid, check=False)["id"]
+            with hub.store.tx() as c:
+                hub.labs.attach(c, lab["id"], me, [img], task=task)
+                self.made(c, lab["id"], img, me, None, [mid], what="check")
+            return img
+        except Exception as e:
+            print(f"[relay] couldn't keep a spectrogram for {mid}: {e}", flush=True)
+            return None
+
+    def _record(self, me, lab, task, mid, kind, report, image, words) -> None:
+        with self.hub.store.tx() as c:
+            c.execute("INSERT INTO data_checks(lab,file,by,task,kind,report,image,words,at) VALUES (?,?,?,?,?,?,?,?,?)",
+                      (lab["id"], mid, me, task, kind, json.dumps(report), image, words[:4000], self.hub.now()))
+            self.hub.labs.event(c, self.hub.labs.row(c, lab["id"]), "file", f"{me} checked {words.split(':', 1)[0]}: "
+                                + (words.split("\n", 1)[0].split(": ", 1)[-1])[:200], by=me)
+
+    def cells(self, c, lab_id: str, hidden_tasks: set) -> list:
+        """The notebook's data-check cells: the latest check of each file, with its picture."""
+        out, seen = [], set()
+        for r in c.execute("SELECT * FROM data_checks WHERE lab=? ORDER BY id DESC", (lab_id,)):
+            if r["file"] in seen or (r["task"] in hidden_tasks):
+                continue
+            seen.add(r["file"])
+            m = c.execute("SELECT name, created_by FROM media WHERE id=?", (r["file"],)).fetchone()
+            name = (m["name"] if m else None) or r["file"]
+            run, task = self._lab_row(c, lab_id, r["file"])
+            o = self.origin(c, lab_id, r["file"], name, m["created_by"] if m else None, run, task)
+            rep = json.loads(r["report"] or "{}")
+            out.append({"kind": "datacheck", "id": f"d{r['id']}", "time": r["at"], "by": r["by"], "task": r["task"], "file": r["file"],
+                        "name": name, "friendly": o["friendly"], "origin": o["words"], "audio": r["kind"] == "audio" or is_audio(name),
+                        "check": r["kind"], "report": rep, "words": r["words"], "image": r["image"]})
+        return sorted(out, key=lambda x: x["time"])
+
+    # ------------------------------------------------------------ what a run read, and whether it was checked
+    def run_files(self, c, lab_id: str, ref: str) -> list:
+        """The lab's data files a run read: its named inputs, and every data file its code names (all of them when the
+        code lists data/ instead of naming files)."""
+        code, inputs = "", []
+        if ref.startswith("code_run:"):
+            n = ref.split(":", 1)[1]
+            x = c.execute("SELECT code FROM code_runs WHERE id=?", (int(n),)).fetchone() if n.isdigit() and c.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='code_runs'").fetchone() else None
+            code = x["code"] if x else ""
+        elif c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            x = c.execute("SELECT code, inputs FROM experiments WHERE id=?", (ref,)).fetchone()
+            if x:
+                code, inputs = x["code"], json.loads(x["inputs"] or "[]")
+        files = {}
+        for r in c.execute("SELECT f.file, m.name FROM lab_files f JOIN media m ON m.id=f.file WHERE f.lab=? AND m.revoked IS NULL "
+                           "ORDER BY f.id", (lab_id,)):
+            if r["name"] and (is_audio(r["name"]) or is_table(r["name"])):
+                files.setdefault(r["name"], r["file"])
+        made = {r["file"] for r in c.execute("SELECT file FROM file_sources WHERE run=?", (ref,))}
+        lists = bool(LISTS_DIR.search(code or "")) and "data" in (code or "")
+        out = [m for m in inputs if c.execute("SELECT 1 FROM lab_files WHERE lab=? AND file=?", (lab_id, m)).fetchone()]
+        for name, mid in files.items():
+            if mid in made or mid in out:
+                continue
+            if lists or re.search(r"(?<![\w.-])" + re.escape(name) + r"(?![\w-])", code or ""):
+                out.append(mid)
+        return out
+
+    def gate(self, c, lab_id: str, runs: list) -> Optional[dict]:
+        """The data gate for an idea's counted runs: every data file they read was checked and its source is known.
+        None when the runs read no data file (nothing to check)."""
+        files = []
+        for ref in runs:
+            for f in self.run_files(c, lab_id, ref):
+                if f not in files:
+                    files.append(f)
+        if not files:
+            return None
+        names = {f: (r["name"] if r else f) for f in files for r in [c.execute("SELECT name, created_by FROM media WHERE id=?", (f,)).fetchone()]}
+        unchecked = [f for f in files if not c.execute("SELECT 1 FROM data_checks WHERE lab=? AND file=? AND kind!='error'", (lab_id, f)).fetchone()]
+        unknown = []
+        for f in files:
+            m = c.execute("SELECT created_by FROM media WHERE id=?", (f,)).fetchone()
+            run, task = self._lab_row(c, lab_id, f)
+            if not self.origin(c, lab_id, f, names[f], m["created_by"] if m else None, run, task)["known"]:
+                unknown.append(f)
+        recs = {self.recording(c, lab_id, f) for f in files if is_audio(names[f])}
+        audio = [f for f in files if is_audio(names[f])]
+        one = len(audio) > 1 and len(recs) == 1
+        lst = lambda fs: ", ".join(names[f] for f in fs[:4]) + (f" and {len(fs) - 4} more" if len(fs) > 4 else "")
+        if unchecked:
+            return {"state": "waiting", "why": "unchecked", "files": len(files), "one_recording": one,
+                    "says": f"Data not checked: {lst(unchecked)} {'was' if len(unchecked) == 1 else 'were'} never inspected (inspect_data)."}
+        if unknown:
+            return {"state": "waiting", "why": "unknown_source", "files": len(files), "one_recording": one,
+                    "says": f"Data not checked: where {lst(unknown)} came from isn't recorded. Fetch it from its source with fetch_dataset."}
+        if one:
+            src = next(iter(recs))
+            root = c.execute("SELECT name FROM media WHERE id=?", (src[5:],)).fetchone() if src.startswith("file:") else None
+            src_name = (root["name"] if root and root["name"] else src[5:]) if src.startswith("file:") else src.replace(":", " ", 1)
+            return {"state": "waiting", "why": "one_recording", "files": len(files), "one_recording": True,
+                    "says": f"n = 1 recording: the {len(audio)} clips it reads all come from one source recording ({src_name}), so they "
+                            "count as one. Test clips from several recordings."}
+        return {"state": "pass", "why": "checked", "files": len(files), "one_recording": False,
+                "says": f"{len(files)} data file{'s' if len(files) != 1 else ''} checked, each with a known source"
+                        + (f", from {len(recs)} recordings" if len(recs) > 1 else "") + "."}
+
+    # ------------------------------------------------------------ an agent's list of the lab's files
+    def listing(self, files: list, lab_id: str) -> list:
+        """Each file with its friendly name and where it came from, for an agent's file list (at most LIST_MAX)."""
+        out = []
+        with self.hub.store.ro() as c:
+            for f in files[:LIST_MAX]:
+                o = self.origin(c, lab_id, f["id"], f["name"], f.get("from"), f.get("run"), f.get("task"))
+                chk = self.checks_of(c, lab_id, f["id"])
+                out.append({**f, "friendly": o["friendly"], "origin": o["words"], "origin_kind": o["kind"], "checked": bool(chk and chk["kind"] != "error")})
+        return out

@@ -19,6 +19,7 @@ See docs/lab.md.
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Optional
 
@@ -97,6 +98,44 @@ class EditIn(BaseModel):
     what: str = Field(min_length=1, max_length=1000)
 
 
+# a result that hands the person a chore a public dataset could do: collect, record, upload data, or run a human study
+CHORE = re.compile(r"\b(?:arrange|collect|record|upload|gather|recruit|organi[sz]e|provide|send|share)\b[^.\n]{0,80}?"
+                   r"\b(?:recordings?|clips?|samples?|audio|data(?:set)?|files?|ratings|raters|listeners|participants|annotators|"
+                   r"survey|stud(?:y|ies))\b"
+                   r"|\b(?:run|conduct|set up|arrange|organi[sz]e)\b[^.\n]{0,40}?\b(?:human|blinded|user|listening|listener)\s+"
+                   r"(?:stud(?:y|ies)|ratings?|tests?|evaluations?|panel|judg(?:e)?ments?)\b", re.I)
+CHORE_OK = re.compile(r"\b(?:no|none of the|not a|can't find a|couldn't find a|searched)\b[^.\n]{0,60}\bpublic\b|\bpublic (?:data(?:sets?)?|"
+                      r"datasets?)\b[^.\n]{0,60}\b(?:won't|can't|cannot|don't|doesn't|do not|does not|isn't|aren't|lacks?|has no|have no)\b", re.I)
+REPEAT_SHARE = 0.6           # of a result's 3-word runs already in the agent's last result here: it says the same again
+CHORE_SAID = ("Before you finish: your result asks the person to collect data, upload recordings or arrange a human study. "
+              "Look for a public dataset first (search_papers, or fetch_url on dataset pages; the capability card lists good "
+              "sources) and bring it in with fetch_dataset. If none will do, say what you searched and why in the result, then "
+              "call finish_task again.")
+REPEAT_SAID = ("Before you finish: this result mostly repeats your last one here. Say only what changed, or act (submit the run "
+               "with run_experiment, check the data), then call finish_task again.")
+
+
+def chore_ask(text: str) -> bool:
+    """A result that asks the person for data or a human study, without saying why public data won't do."""
+    t = text or ""
+    if "needs from you" in t.lower():                 # what it asks the person for
+        asks = [t[t.lower().rfind("needs from you"):]]
+    else:                                             # else only sentences addressed to the person
+        asks = [x for x in re.split(r"(?<=[.!?\n])\s+", t) if re.search(r"\b(?:you|your|please)\b", x, re.I)]
+    return any(CHORE.search(a) for a in asks) and not CHORE_OK.search(t)
+
+
+def shingles(text: str) -> set:
+    w = re.findall(r"[a-z0-9]+", (text or "").lower())
+    return {" ".join(w[i:i + 3]) for i in range(max(0, len(w) - 2))}
+
+
+def repeats(text: str, before: str) -> bool:
+    """Most of a result's 3-word runs were in the previous result: a summary said again."""
+    a, b = shingles(text), shingles(before)
+    return len(a) >= 25 and bool(b) and len(a & b) / len(a) >= REPEAT_SHARE
+
+
 def first_line(text: str, n: int = 240) -> str:
     line = next((l.strip() for l in (text or "").splitlines() if l.strip()), "")
     return line if len(line) <= n else line[: n - 1].rstrip() + "…"
@@ -151,6 +190,8 @@ class Tasks:
                               " WHERE msg IS NOT NULL")
             if "note" not in cols:                                               # why it was sent back, for its owner
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN note TEXT")
+            if "nudged" not in cols:                                             # reminders finish_task gave once (chore, repeat)
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN nudged TEXT")
 
     # ------------------------------------------------------------ reading
     def row(self, c, n: int):
@@ -218,7 +259,8 @@ class Tasks:
         own = r["model"] if "model" in r.keys() else None
         # on the agent's usual model (its plan's default, or the one model it is set to), not chosen or switched for this
         # task: the cell doesn't say so every time
-        usual = bool(s) and not pick.get("approved") and (s["mode"] == "plan" and not own or s["mode"] == "pick" and own in (None, s["model"]))
+        usual = bool(s) and (not pick.get("approved") and (s["mode"] == "plan" and not own or s["mode"] == "pick" and own in (None, s["model"]))
+                             or s["mode"] == "plan" and not model)   # on its plan's default, however it got there: nothing to say
         return {"model": model, "model_label": pick.get("label") or model,
                 "model_pick": {k: pick.get(k) for k in ("by", "why", "approved_by", "words", "history")} if pick.get("approved") else None,
                 "model_mode": s["mode"] if s else None, "model_usual": usual}
@@ -411,10 +453,39 @@ class Tasks:
                 raise TaskError("Not finished yet: a person wrote to you while you worked.\n" + talk.words(late)
                                 + "\nTake it into account, then call finish_task again.")
         result = (result or "").strip()
+        nudge = self.nudge(me, n, result, typed)
+        if nudge:
+            raise TaskError(nudge)
         out = self._finish(me, n, result, media, verdict, stuck, then, claims, finding, typed)
         if isinstance(out, _Refused):                 # nothing of the finish was written; the refusal was, in the same transaction
             raise TaskError(out.problems)
         return out
+
+    def nudge(self, me: str, n: int, result: str, typed: bool = False) -> Optional[str]:
+        """A reminder an agent gets once per task before its finish goes through (like a note it hadn't read): a chore for
+        the person that a public dataset could do, or a result that only repeats its last one."""
+        if typed or not result:
+            return None
+        with self.hub.store.tx() as c:
+            agent = c.execute("SELECT 1 FROM agents WHERE handle=? AND role!='human'", (me,)).fetchone()
+            r = c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
+            if not agent or not r or r["owner"] != me or r["status"] not in OPEN or ("purpose" in r.keys() and r["purpose"] in TYPED):
+                return None
+            done = set(json.loads(r["nudged"] or "[]")) if "nudged" in r.keys() and r["nudged"] else set()
+            said = None
+            if "chore" not in done and r["kind"] == "work" and chore_ask(result):
+                said, done = CHORE_SAID, done | {"chore"}
+            elif "repeat" not in done:
+                before = r["result"] or ""
+                if not before:                         # its last result in this notebook, in the last few hours
+                    prev = c.execute("SELECT result FROM lab_tasks WHERE lab=? AND owner=? AND status='done' AND id!=? AND finished>? "
+                                     "AND kind=? ORDER BY finished DESC LIMIT 1", (r["lab"], me, n, self.hub.now() - 6 * 3600, r["kind"])).fetchone()
+                    before = prev["result"] if prev else ""
+                if repeats(result, before):
+                    said, done = REPEAT_SAID, done | {"repeat"}
+            if said:
+                c.execute("UPDATE lab_tasks SET nudged=? WHERE id=?", (json.dumps(sorted(done)), n))
+            return said
 
     def _finish(self, me, n, result, media, verdict, stuck, then, claims, finding, typed=False) -> dict:
         with self.hub.store.tx() as c:
@@ -612,9 +683,13 @@ class Tasks:
             what = (f"Your run “{x['title']}” ({x['id']}) {said}. Read its output and say what it shows for the lab's question, "
                     "with the numbers. If it failed, say why and whether to try again.")
         orig = c.execute("SELECT hypothesis FROM lab_tasks WHERE id=?", (x["task"],)).fetchone() if "task" in x.keys() and x["task"] else None
+        hid = orig["hypothesis"] if orig and "hypothesis" in orig.keys() else None
+        if not hid and c.execute("SELECT 1 FROM sqlite_master WHERE name='hypothesis_runs'").fetchone():
+            linked = c.execute("SELECT h.id FROM hypothesis_runs r JOIN hypotheses h ON h.id=r.hypothesis WHERE r.run=? AND h.status!='withdrawn' "
+                               "ORDER BY r.created LIMIT 1", (x["id"],)).fetchone()     # locked with its idea: reading it tests that idea
+            hid = linked["id"] if linked else None
         try:
-            self.give(c, self.hub.SYSTEM, lab["id"], x["proposed_by"], what, run=x["id"],
-                      hypothesis=orig["hypothesis"] if orig and "hypothesis" in orig.keys() else None)
+            self.give(c, self.hub.SYSTEM, lab["id"], x["proposed_by"], what, run=x["id"], hypothesis=hid)
         except TaskError:
             pass
 

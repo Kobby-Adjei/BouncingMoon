@@ -166,5 +166,5 @@ def test_the_helper_reports_only_the_kind_of_computer(monkeypatch):
     for platform, label in (("darwin", "Mac"), ("win32", "Windows PC"), ("linux", "Linux")):
         monkeypatch.setattr(cli.sys, "platform", platform)
         cli._report(Hub(), "codex", None)
-        assert sent["/agents/me/listener"] == {"app": "codex", "woke": None, "machine": label}
+        assert sent["/agents/me/listener"] == {"app": "codex", "woke": None, "machine": label, "release": cli.HELPER_RELEASE}
     assert "socket" not in open(cli.__file__).read().split("def _computer", 1)[1].split("\ndef ", 1)[0]
