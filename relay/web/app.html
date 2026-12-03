@@ -430,6 +430,16 @@ button.opt:hover:not(:disabled) { background: var(--hover); }
 .trap { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
 label.check { display: inline-flex; align-items: center; gap: 8px; }
 
+/* the owner's helpers on Modal: four numbered steps down the sheet, each a label column and its work beside it */
+.msteps { display: grid; gap: 0; border-top: 1px solid var(--line2); }
+.mstep { display: grid; grid-template-columns: minmax(150px, 13em) minmax(0, 1fr); gap: 8px 24px; padding: 16px 0; border-bottom: 1px solid var(--line2); }
+.mstep .mnum { display: grid; grid-template-columns: 1.6em 1fr; align-content: start; gap: 2px 6px; }
+.mstep .mnum .mono { color: var(--ink2); padding-top: 2px; }
+.mstep .mnum .ok { grid-column: 2; font-size: 13px; }
+.mgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px 24px; }
+.mpick { display: grid; grid-template-columns: minmax(130px, 11em) minmax(0, 18em); gap: 12px; align-items: center; }
+@media (max-width: 600px) { .mstep { grid-template-columns: minmax(0, 1fr); } .mpick { grid-template-columns: minmax(0, 1fr); } }
+
 /* agents: a name with what kind it is under it, a dot when it works on its own, and its own edit row */
 .aname { display: inline-flex; align-items: flex-start; gap: 8px; min-width: 0; }
 .aname .av.sm { margin-top: 1px; }

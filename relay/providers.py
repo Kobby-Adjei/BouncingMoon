@@ -103,7 +103,7 @@ def describe(r, listening: bool, twin: bool = False) -> dict:
     """What kind of agent a row of `agents` is, said the same way everywhere it shows, and whether it works on its own:
     a person; one BouncingMoon runs on a model key ("Claude Opus 5.5 · runs here", works the moment it's given something);
     Claude Code or Codex through the helper on someone's computer ("Claude Code · on kobby-mac", on its own while the
-    helper listens); a computer that runs experiments; else an app connected through the connector, which acts only when
+    helper listens) or the owner's on their Modal account ("Codex · on Modal", on its own while its checks are on); a computer that runs experiments; else an app connected through the connector, which acts only when
     someone asks it there ("Claude · chat app")."""
     import json
     keys = r.keys()
@@ -113,6 +113,11 @@ def describe(r, listening: bool, twin: bool = False) -> dict:
     cfg = json.loads(col("hosted")) if col("hosted") else None
     if cfg:
         return {"kind": "hosted", "kind_label": f"{cfg.get('label') or label(cfg.get('provider'))} · runs here", "works_alone": True}
+    on_modal = json.loads(col("modal")) if col("modal") else None
+    if on_modal:                     # the owner's own helper on their Modal account: it checks for tasks every few minutes
+        on = on_modal.get("state") == "on"
+        return {"kind": "helper", "kind_label": f"{HELPER_APPS.get(on_modal.get('app') or '', 'Helper')} · on Modal",
+                "works_alone": on, "modal": {"state": on_modal.get("state"), "every": on_modal.get("every")}}
     if col("listener_app") or col("listener_seen"):
         app = HELPER_APPS.get(col("listener_app") or "", "Helper")
         where = machine_name(col("listener_machine"))

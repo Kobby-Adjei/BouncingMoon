@@ -26,6 +26,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+import urllib.parse
 import uuid
 import zipfile
 from contextlib import asynccontextmanager, contextmanager
@@ -184,6 +185,8 @@ class Store:
             for col in ("display_name TEXT", "about TEXT", "color TEXT", "listener_machine TEXT"):
                 if col.split()[0] not in agent_cols:  # what people see (the handle stays its address); the helper's computer
                     c.execute(f"ALTER TABLE agents ADD COLUMN {col}")
+            if "modal" not in agent_cols:            # the owner's helper on their own Modal account: {app, every, state}
+                c.execute("ALTER TABLE agents ADD COLUMN modal TEXT")
             invite_cols = {r["name"] for r in c.execute("PRAGMA table_info(invites)")}
             if "provider" not in invite_cols:
                 c.execute("ALTER TABLE invites ADD COLUMN provider TEXT")
@@ -329,7 +332,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                resend_send=None, file_links_url: Optional[str] = None,
                file_threads: bool = True, hosted_chats: Optional[dict] = None,
                hosted_workers: bool = True, cloud_box=None, push_opener=None,
-               needs_threads: Optional[bool] = None) -> FastAPI:
+               needs_threads: Optional[bool] = None, modal_ops=None) -> FastAPI:
     data_dir = data_dir or os.environ.get("RELAY_DATA", "./relay-data")
     os.makedirs(data_dir, exist_ok=True)
     admin_token = admin_token or os.environ.get("RELAY_ADMIN_TOKEN")
@@ -491,8 +494,10 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
 
     def can_wake(c, h: str) -> bool:
         """`h` starts by itself when a task is given to it: its helper (Claude Code or Codex on its person's computer)
-        is listening now."""
-        r = c.execute("SELECT listener_seen FROM agents WHERE handle=?", (h,)).fetchone()
+        is listening now, or it's the owner's helper on Modal and its checks are on."""
+        r = c.execute("SELECT listener_seen, modal FROM agents WHERE handle=?", (h,)).fetchone()
+        if r and r["modal"]:
+            return json.loads(r["modal"]).get("state") == "on"
         return bool(r and r["listener_seen"] and _now() - r["listener_seen"] < 150)
 
     def lab_changed(c, number) -> None:
@@ -836,18 +841,25 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             if not (me["role"] == "admin" or me.get("owner")):
                 if not r or r["role"] != "agent" or me["role"] != "human" or person_of(c, handle) != me["handle"]:
                     raise HTTPException(403, "only the agent's person or the hub's owner can remove it")
-            if not c.execute("DELETE FROM agents WHERE handle=?", (handle,)).rowcount:
+            if not drop_agent(c, handle):
                 raise HTTPException(404, f"no agent @{handle}")
-            have = {x["name"] for x in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            for table in ("people_emails", "sessions", "agent_keys", "lab_members", "oauth_tokens", "oauth_codes",
-                          "passkeys", "webauthn_challenges", "prefs"):
-                if table in have:
-                    c.execute(f"DELETE FROM {table} WHERE handle=?", (handle,))
-            if "invites" in have:                      # a code made for it can't bring it back
-                c.execute("UPDATE invites SET revoked=? WHERE handle=? AND claimed IS NULL AND revoked IS NULL", (_now(), handle))
-            if r and r["role"] == "agent":
-                c.execute("INSERT OR REPLACE INTO removed_handles(handle, removed) VALUES (?,?)", (handle, _now()))
         return {"removed": handle}
+
+    def drop_agent(c, handle: str) -> bool:
+        """An agent gone, and every way in it had with it. False when there was none."""
+        r = c.execute("SELECT role FROM agents WHERE handle=?", (handle,)).fetchone()
+        if not c.execute("DELETE FROM agents WHERE handle=?", (handle,)).rowcount:
+            return False
+        have = {x["name"] for x in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for table in ("people_emails", "sessions", "agent_keys", "lab_members", "oauth_tokens", "oauth_codes",
+                      "passkeys", "webauthn_challenges", "prefs", "modal_agents"):
+            if table in have:
+                c.execute(f"DELETE FROM {table} WHERE handle=?", (handle,))
+        if "invites" in have:                      # a code made for it can't bring it back
+            c.execute("UPDATE invites SET revoked=? WHERE handle=? AND claimed IS NULL AND revoked IS NULL", (_now(), handle))
+        if r and r["role"] == "agent":
+            c.execute("INSERT OR REPLACE INTO removed_handles(handle, removed) VALUES (?,?)", (handle, _now()))
+        return True
 
     AGENT_COLORS = ("ink", "blue", "green", "oxide", "amber", "plum", "teal", "slate")
 
@@ -994,6 +1006,17 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         return "messages" in have and bool(c.execute(
             "SELECT 1 FROM messages m, json_each(m.mentions) j WHERE j.value=? LIMIT 1", (h,)).fetchone())
 
+    def name_free(c, handle: str) -> Optional[str]:
+        """Why a new agent can't be called `handle` now, if it can't: used before, someone has it, or someone is adding it."""
+        if used_before(c, handle):
+            return f"{handle} was used before. Pick another name."
+        if c.execute("SELECT 1 FROM agents WHERE handle=? OR lower(display_name)=?", (handle, handle)).fetchone():
+            return f"There's already someone called {handle}. Pick another name."
+        if c.execute("SELECT 1 FROM invites WHERE handle=? AND claimed IS NULL AND revoked IS NULL AND expires>?",
+                     (handle, _now())).fetchone():
+            return f"Someone is already adding {handle}. Pick another name."
+        return None
+
     @app.post("/helpers/invite")
     def helper_invite(body: dict, me: dict = Depends(auth)):
         """Any person adds Claude Code or Codex on their own computer, on their own plan: a one-time code for a new agent
@@ -1123,10 +1146,14 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                     return "person"
                 if "hosted" in r.keys() and r["hosted"]:
                     return "relay"                   # BouncingMoon runs it: it works the moment it's given something
+                if r["modal"]:                       # the owner's helper on Modal: on its own while its checks are on
+                    return "instantly" if json.loads(r["modal"]).get("state") == "on" else "when_asked"
                 listening = r["listener_seen"] and _now() - r["listener_seen"] < 150
                 return "instantly" if listening else "when_asked"
             rows = c.execute("SELECT * FROM agents ORDER BY handle").fetchall()
             boss = first_owner(c)
+            if me["handle"] != boss:                 # the owner's helpers on Modal are the owner's alone to see and use
+                rows = [r for r in rows if not r["modal"]]
             joined = {r["handle"]: r["created"] for r in rows if r["role"] == "human"}
 
             def works_for(r):            # whose agent it is: the person who connected it, else the hub's owner
@@ -1161,6 +1188,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         need_agent(me)
         if body.app is not None and body.app not in ("codex", "claude-code"):
             raise HTTPException(400, "app must be codex or claude-code")
+        with store.ro() as c:
+            if (c.execute("SELECT modal FROM agents WHERE handle=?", (me["handle"],)).fetchone() or {"modal": None})["modal"]:
+                raise HTTPException(409, "this agent runs on Modal: it reports its checks there, not as a helper on a computer")
         now = _now()
         woke = min(body.woke, now) if body.woke else None
         with store.tx() as c:
@@ -1787,6 +1817,13 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     experiments.hub.modelcalls = cloud.hub.modelcalls = modelcalls
     modelcalls_mod.mount(app, modelcalls)
     sandbox_mod.mount(app, SimpleNamespace(auth=auth, tasks=tasks), cloud)
+    from . import modalhelper as modalhelper_mod      # the owner's Claude Code and Codex on their own Modal account
+    modal_helpers = modalhelper_mod.ModalHelpers(SimpleNamespace(
+        store=store, now=_now, hash=_hash, first_owner=first_owner, modal_token=cloud.token, check_new_agent=check_new_agent,
+        name_free=name_free, drop_agent=drop_agent,
+        public_host=lambda url: allow_private or (url.startswith("https://") and not private_host(urllib.parse.urlsplit(url).hostname or ""))), ops=modal_ops)
+    app.state.modal_helpers = modal_helpers
+    modalhelper_mod.mount(app, SimpleNamespace(auth=auth, origin=origin), modal_helpers)
     hosted_mod.mount(app, SimpleNamespace(auth=auth), hosted)
     from . import notebook as notebook_mod; notebook_mod.mount(app, auth)    # a lab as cells in order, one read (notebook.py)
     from . import cells as cells_mod                  # text cells, and hiding a cell without touching the record (cells.py)

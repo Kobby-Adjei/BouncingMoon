@@ -148,6 +148,7 @@ function forgetKept() {                       // signing out: what was kept on t
 }
 
 const isOwner = () => ME && (ME.owner || ME.role === "admin");
+const isHubOwner = () => !!(ME && ME.owner && ME.role === "human");      // the person who runs this hub, signed in as themselves
 const slug = (input) => input.addEventListener("input", () => { const v = input.value.toLowerCase().replace(/\s+/g, "-"); if (v !== input.value) input.value = v; });
 const hhmm = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
 const hhmmss = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
@@ -439,12 +440,12 @@ function who(handle) {                        // what the notebook knows about a
   const color = (a ? a.color : p && p.color) || null;
   const logo = person ? null : LOGO[(a && a.hosted && a.hosted.provider) || (q && q.provider)] || null;
   return { handle, name, kind, color, logo, person, company, tint: TINT[person ? "person" : company || "agent"], you: ME && handle === ME.handle,
-    about: (a && a.about) || "", alone: a ? !!a.works_alone : !!(p && (p.runs || p.listening)),
+    about: (a && a.about) || "", alone: a ? !!a.works_alone : !!(p && (p.runs || p.listening)), modal: (a && a.modal) || null,
     type: person ? "person" : (a && a.kind) || (p && (p.model ? "hosted" : p.helper ? "helper" : "chat_app")) || "chat_app",
     title: person ? (ME && handle === ME.handle ? "You" : handle) : [name === handle ? handle : `${name} (${handle})`, kind, company ? COMPANY[company] : null].filter(Boolean).join(" · ") };
 }
 // how an agent reads in a list or a picker: its name, then what else is asked for, then the kind, then why it isn't working now
-const nowWord = (w) => w.alone || w.type === "person" ? null : w.type === "helper" ? "its computer is asleep" : w.type === "chat_app" ? "only when asked in its app" : null;
+const nowWord = (w) => w.alone || w.type === "person" ? null : w.modal ? (w.modal.state === "paused" ? "paused" : "not deployed yet") : w.type === "helper" ? "its computer is asleep" : w.type === "chat_app" ? "only when asked in its app" : null;
 // in a picker: its name, and under it, quieter, the rest
 const optLines = (handle, ...extra) => { const w = who(handle); return [w.name, [...extra, w.kind || null, nowWord(w)].filter(Boolean).join(" · ")]; };
 const nm = (handle) => who(handle).name;                     // what people call it: its name, else its handle
@@ -2583,6 +2584,7 @@ function agentState(a, p) {
   if (!a) return "";
   if (a.role === "human") return "Person";
   if (a.answers === "relay") { const st = a.hosted && a.hosted.state; return st === "no_key" ? `Needs a ${a.hosted.company} key` : st === "key_problem" ? "Its key was refused" : p && p.working ? "Working" : "Works on its own"; }
+  if (a.modal) return a.modal.state !== "on" ? (a.modal.state === "paused" ? "Paused" : "Not deployed yet") : p && p.working ? "Working" : `Checks every ${a.modal.every} min`;
   if (a.answers === "instantly") return p && p.working ? "Working" : "Works on its own";
   return a.listener && a.listener.app ? "Its computer is asleep" : "Only when asked in its app";
 }
@@ -2675,7 +2677,8 @@ function allAgentsSheet(focus) {
     fill(body, list.length ? h("ul", { class: "alist" }, ...list.map(row)) : h("p", { class: "hint", text: "No agents yet." }),
       h("p", { class: "hint", text: "A filled dot: it works on its own, the moment it's given something. An open dot: it waits, for its app to be opened, or for its computer to be back on." }),
       isPerson() ? h("div", { class: "row" }, h("button", { class: "btn", type: "button", onclick: () => { closeSheets(); helperSheet(); } }, "Add Claude Code or Codex"),
-        h("button", { class: "btn", type: "button", onclick: () => { closeSheets(); hostedSheet(); } }, "Add an agent on a model key")) : null);
+        h("button", { class: "btn", type: "button", onclick: () => { closeSheets(); hostedSheet(); } }, "Add an agent on a model key"),
+        isHubOwner() ? h("button", { class: "btn", type: "button", "data-k": "modal-helpers", onclick: () => { closeSheets(); modalSheet(); } }, "Claude Code or Codex on Modal") : null) : null);
   }
   paint();
   const done = sheet({ title: "Agents", body, yes: null, no: "Done", wide: true });
@@ -2687,6 +2690,7 @@ function addAgentMenu(btn) {
   menu(btn, [
     { label: "Claude Code or Codex", about: "on this computer", run: () => helperSheet() },
     { label: "A model key", about: "Anthropic, OpenAI, Google, xAI", run: () => hostedSheet() },
+    isHubOwner() ? { label: "Claude Code or Codex", about: "on Modal, with your Mac off", run: () => modalSheet() } : null,
     others.length && isHead() ? { label: "One already on this hub", about: `${others.length} to choose from`, run: agentsSheet } : null,
     LAB && agentsIn().length ? "-" : null,
     LAB && agentsIn().length ? { label: "Agents in this notebook", run: agentsSheet } : null]);
@@ -2776,6 +2780,97 @@ async function helperSheet() {
   await sheet({ title: "Claude Code or Codex on a computer", body: [h("p", { class: "hint", text: "Free with the plan you already have. It joins the notebook like any agent." }), ask, h("div", null, go_), err, out], yes: null, no: "Close" });
   clearInterval(poll);
   if (made) { toast(`${made} is ready`); await madeAgent(made); } else loadAgents();
+}
+
+// The hub owner's own Claude Code and Codex on their own Modal account: they keep checking for tasks while the Mac is off.
+// Owner only. The sign-ins go from the owner's Mac into their Modal account; BouncingMoon only names that secret.
+async function modalSheet() {
+  if (!isHubOwner()) return;
+  let st = null, busy = false, removing = false;
+  const load = async () => { st = await api("GET", "/modal-helpers"); };
+  try { await load(); } catch (x) { return toast(x.message); }
+  const steps = h("div", { class: "msteps" }), status = h("div", { class: "stack tight" });
+  const body = h("div", { class: "stack" }, h("p", { class: "hint", text: "Your Claude Code and Codex, on your own plans, run on your own Modal account every few minutes, so your notebooks keep moving when your Mac is off. Only you see this." }), steps);
+  const act = async (fn, said) => { if (busy) return; busy = true; try { await fn(); await load(); if (said) toast(said); } catch (x) { toast(x.message); try { await load(); } catch {} } busy = false; try { await loadAgents(); } catch {} paint(); };
+  const step = (n, title, done, ...kids) => h("section", { class: "mstep" + (done ? " done" : ""), "data-k": `modal-step-${n}` },
+    h("div", { class: "mnum" }, h("span", { class: "mono", text: String(n) }), h("b", { text: title }), done ? h("span", { class: "ok", text: "Done" }) : null),
+    h("div", { class: "stack tight" }, ...kids.filter(Boolean)));
+  const APPS = [["claude-code", "Claude Code", "claude-code-modal"], ["codex", "Codex", "codex-modal"]];
+  function paintStatus() {
+    const when = (t) => t ? day(t) : "—";
+    const on = st.state === "on";
+    fill(status, ...[
+      h("div", { class: "tablewrap" }, h("table", { class: "t" },
+        h("thead", null, h("tr", null, ...["Helper", "Last check", "Last run", "Next check"].map((t, i) => h("th", { scope: "col", style: i ? null : "min-width:12em", text: t })))),
+        h("tbody", null, ...st.agents.map((a) => h("tr", { "data-agent": a.handle },
+          h("td", null, agentName(a.handle)),
+          h("td", { class: "num", text: when(a.last_tick) }),
+          h("td", { class: "num", text: a.last_run ? `${when(a.last_run)} · ${a.last_ran} task${a.last_ran === 1 ? "" : "s"}` : "—" }),
+          h("td", { class: "num", text: a.running ? "running now" : on && st.next_tick ? `about ${hhmm(st.next_tick)}` : "—" })))))),
+      ...st.agents.filter((a) => a.problem).map((a) => h("p", { role: "alert", "data-k": `modal-problem-${a.handle}` }, h("b", { text: `${nm(a.handle)}: ` }), h("span", { class: "no", text: a.problem.text }), " ", h("span", { text: a.problem.fix }))),
+      h("p", { class: "hint", text: `Modal time today: ${st.used_today} of ${st.cap} min${st.over_cap ? ". The cap is reached: checks skip until tomorrow (UTC)." : "."}` })]);
+  }
+  function paint() {
+    const have = new Set(st.agents.map((a) => a.app));
+    // 1: the Modal token the cloud machine uses, or a new one
+    const tid = input({ placeholder: "ak-…", "data-k": "modal-tid" }), sec = input({ type: "password", placeholder: "as-…", "data-k": "modal-sec" });
+    const one = step(1, "Your Modal token", st.has_key,
+      st.has_key ? h("p", { class: "hint", text: "Uses the Modal token you saved for the cloud machine. Modal bills that account." })
+        : h("div", { class: "stack tight" }, h("p", { class: "hint" }, "Make a free account at modal.com, then a token under ", h("a", { href: "https://modal.com/settings/tokens", target: "_blank", rel: "noopener noreferrer", text: "Settings → API tokens" }), ". Kept sealed; no agent ever sees it."),
+          h("div", { class: "mgrid" }, field("Token ID", tid), field("Token secret", sec)),
+          h("div", null, h("button", { class: "btn primary", type: "button", onclick: () => act(async () => {
+            if (!tid.value.trim() || !sec.value.trim()) throw new Error("Paste both parts of the token.");
+            await api("POST", "/cloud/key", { token_id: tid.value.trim(), token_secret: sec.value.trim() }); }, "Modal token saved") }, "Save the token"))));
+    // 2: which helpers, and their names
+    const picks = APPS.filter(([app]) => !have.has(app)).map(([app, label, base]) => {
+      const box = h("input", { type: "checkbox", id: `f${++uid}`, checked: !st.agents.length, "data-k": `modal-pick-${app}` });
+      const name = input({ value: freeName(base), maxlength: "32", "data-k": `modal-name-${app}`, "aria-label": `${label}'s address` }); slug(name);
+      return { app, box, name, row: h("div", { class: "mpick" }, h("label", { class: "check", for: box.id }, box, label), name) };
+    });
+    const two = step(2, "Claude Code, Codex or both", st.agents.length > 0,
+      st.agents.length ? h("ul", { class: "alist" }, ...st.agents.map((a) => h("li", { class: "arow" }, h("div", { class: "amain" }, agentName(a.handle))))) : null,
+      picks.length ? h("div", { class: "stack tight" }, ...picks.map((p) => p.row),
+        h("div", null, h("button", { class: st.agents.length ? "btn" : "btn primary", type: "button", disabled: !st.has_key, "data-k": "modal-make", onclick: () => act(async () => {
+          const want = {}; picks.forEach((p) => { if (p.box.checked) want[p.app] = p.name.value.trim(); });
+          if (!Object.keys(want).length) throw new Error("Pick Claude Code, Codex or both.");
+          await api("POST", "/modal-helpers/agents", want); }, "Made. Next: your sign-ins") }, st.agents.length ? "Add it" : "Make them")),
+        st.has_key ? null : h("p", { class: "hint", text: "After step 1." })) : null);
+    // 3: the sign-ins, from the Mac into the owner's Modal account
+    const three = step(3, "Your sign-ins, into your Modal account", false,
+      st.setup_command ? h("p", null, "On your Mac, where you're signed in, paste this into Terminal. ", h("b", { text: `Your sign-ins go from your Mac to your own Modal account (the secret ${st.secret}), never to BouncingMoon.` })) : h("p", { class: "hint", text: "After step 2." }),
+      st.setup_command ? copyBlock(st.setup_command) : null,
+      st.setup_command ? h("p", { class: "hint", text: `It opens the browser to sign in${have.has("codex") ? " (Codex gets a sign-in of its own for Modal, so your Mac's stays as it is)" : ""}, and asks you to paste the Claude token it shows. Run it again whenever a sign-in expires.` }) : null);
+    // 4: deploy, and how it's doing
+    const every = input({ value: String(st.every), inputmode: "numeric", style: "width:5em", "data-k": "modal-every" });
+    const cap = input({ value: String(st.cap), inputmode: "numeric", style: "width:6em", "data-k": "modal-cap" });
+    const save = (key, el, lo, hi) => el.addEventListener("change", () => { const v = Math.round(Number(el.value)); if (!(v >= lo && v <= hi)) { toast(`Between ${lo} and ${hi}.`); el.value = String(st[key]); return; } act(() => api("PUT", "/modal-helpers/settings", { [key]: v }), key === "every" ? `Checks every ${v} min` : `Daily cap ${v} min`); });
+    save("every", every, ...st.limits.every); save("cap", cap, ...st.limits.cap);
+    const state = { new: "Not deployed", deploying: "Deploying… the first one builds its image, which takes a few minutes", on: `On: checks every ${st.every} min`, paused: "Paused: nothing runs, and its keys in Modal are revoked", error: "Not running" }[st.state] || st.state;
+    const go = (label, path, said, primary = true) => h("button", { class: "btn" + (primary ? " primary" : ""), type: "button", "data-k": `modal-${label.toLowerCase()}`, disabled: busy || st.state === "deploying" || !st.agents.length, onclick: () => act(() => api("POST", path), said) }, label);
+    const four = step(4, "Deploy", st.state === "on",
+      h("div", { class: "mgrid" }, field("Check every (minutes)", every, `${st.limits.every[0]} to ${st.limits.every[1]}`), field("Daily cap (Modal minutes)", cap, "All helpers together. When it's reached, checks skip until tomorrow.")),
+      h("p", { class: "hint", text: st.estimate }),
+      h("div", { class: "row" }, h("span", { class: "now" }, h("span", { class: "dot" + (st.state === "on" ? " on" : ""), "aria-hidden": "true" }), h("span", { "data-k": "modal-state", text: state })),
+        st.state === "on" ? go("Pause", "/modal-helpers/pause", "Paused", false) : st.state === "paused" ? go("Resume", "/modal-helpers/resume", "Resuming") : st.state === "deploying" ? null : go("Deploy", "/modal-helpers/deploy", "Deploying to your Modal account")),
+      st.error ? h("p", { class: "no", role: "alert" }, st.error, " ", h("span", { class: "hint", text: st.fix || "" })) : null,
+      st.agents.length ? status : null);
+    if (st.agents.length) paintStatus();
+    const remove = st.agents.length || st.state !== "new" ? (removing
+      ? h("div", { class: "confirm", role: "alert" }, h("span", { text: "Remove everything? The Modal app, your sign-ins secret and the helpers go; their keys stop at once. What they did stays in the notebooks." }),
+          h("button", { class: "btn small danger", type: "button", "data-k": "modal-remove-yes", onclick: () => act(async () => { const r = await api("DELETE", "/modal-helpers"); removing = false; if (r.note) toast(r.note); }, "Removed") }, "Remove"),
+          h("button", { class: "btn small", type: "button", onclick: () => { removing = false; paint(); } }, "Keep it"))
+      : h("div", null, h("button", { class: "link danger", type: "button", "data-k": "modal-remove", onclick: () => { removing = true; paint(); } }, "Remove from Modal"))) : null;
+    fill(steps, one, two, three, four, remove);
+  }
+  paint();
+  const poll = setInterval(async () => {
+    if (!body.isConnected) return clearInterval(poll);
+    if (busy || !st.agents.length) return;
+    try { const was = st.state; await load(); if (st.state !== was) paint(); else paintStatus(); } catch {}
+  }, 5000);
+  await sheet({ title: "Claude Code and Codex on Modal", body, yes: null, no: "Done", wide: true });
+  clearInterval(poll);
+  loadAgents();
 }
 
 // ------------------------------------------------------------------ the machine: where code runs, and the limits
