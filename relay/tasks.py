@@ -602,7 +602,7 @@ class Tasks:
             done = [x for x in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND step=? AND kind!='signoff' AND status IN ('done','stuck')",
                                          (lab["id"], lab["step"]))]
             summary = "; ".join(f"task {x['id']} ({x['owner']}): {x['summary'] or first_line(x['result'] or '') or x['status']}" for x in done)
-            said = (f" {me}'s summary: {' '.join(synthesis.split())[:700]}" if synthesis.strip()
+            said = (f" {me}'s summary: {' '.join(synthesis.split())[:700]}" if synthesis.strip()     # whole, with its lines: lab_step_notes
                     else f" Done in this step: {summary}." if summary else "")
             self.give(c, me, lab["id"], lab["head"], f"Sign off {cur['name']} to move on.{said}", kind="signoff")
         return (f"Asked {lab['head']} to sign off {cur['name']}. Stop until they do: you'll be told when the lab moves on.")
@@ -673,6 +673,9 @@ class Tasks:
                         shown += talk.ids(c, r["id"])
         out.append("Do one: start_task, do the work, then finish_task with the result (a check needs a verdict). "
                    "If you can't, finish_task with stuck.")
+        if brief:                                  # my_tasks: how to write the result, as in the lab's briefing
+            from .labs import WRITING
+            out.append(WRITING)
         return "\n".join(out)
 
     def mine(self, me: str, after: Optional[int] = None, wait: float = 0) -> dict:

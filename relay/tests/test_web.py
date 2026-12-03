@@ -480,3 +480,25 @@ def test_an_idea_is_one_plain_box_and_its_test_one_sentence_to_approve():
     src = open(ideas.__file__).read()
     assert 'f"It counts as true if {f[\'arm\']} gets a {\'higher\' if f[\'higher\'] else \'lower\'} {f[\'metric\']} than "' in src
     assert ".sentence {" in html and ".ddetails > summary {" in html
+
+
+def test_what_agents_write_is_tidied_for_the_person():
+    """References an agent left (m_…, task 31, ex_…, hy_…, pw_…, code_run:N) become the plain names they stand for, linked,
+    or go; long agent text folds after about five lines with "more"; a plan reads as a short checklist. The shared page
+    does the same (readonly.py)."""
+    js, html = app_files()
+    assert "const REF = /\\b(?:m_[0-9a-f]{8,}|ex_[0-9a-f]{6,}|hy_[0-9a-f]{6,}|pw_[0-9a-f]{6,}|ev_[0-9a-f]{6,}|pa_[0-9a-f]{6,}|lab_[0-9a-f]{6,}|code_run:\\d+|[Tt]ask\\s+#?\\d+)\\b/g;" in js
+    assert "if (hit.index > last) out.push(...tidy(text.slice(last, hit.index)));" in js           # every piece of an agent's text
+    assert 'h("p", { class: "ttext" }, ...tidy(x.text))' in js                                  # what was said on a task too
+    assert 'return owner && !said ? h("span", null, agentRef(owner), "’s ", to(c.id, words, c.what)) : to(c.id, words, c.what);' in js
+    assert "const FOLD_LINES = 5, LINE_CHARS = 110;" in js and 'moreBtn("fold-" + key, open ? "less" : "more")' in js
+    assert "t.length > 2400" not in js                                                           # the old 2,400-character cut is gone
+    # a plan: four labelled parts (asked of the agents), else read by sentence; shown as a checklist
+    assert "function planOf(text)" in js and "function planGuess(text)" in js and "function planBlock(p, key)" in js
+    for label in ('"What we test"', '"Pass rule"', 'row("Steps"', 'row("Open questions"'):
+        assert label in js, label
+    assert "const plan = planOf(text) || planGuess(text);" in js and "c.summary ||" in js
+    assert ".plan { display: grid;" in html and ".plist.ticks li::before" in html and ".fold:has(> details[open]) > .cut { display: none; }" in html
+    from relay import readonly
+    src = open(readonly.__file__).read()
+    assert "def plan_of(text)" in src and "def plan_guess(text)" in src and "def fold_prose(text)" in src and "def tidy(self, text: str)" in src

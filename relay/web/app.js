@@ -1223,17 +1223,64 @@ function output(text, key, cls = "") {
   return [h("pre", { class: "out " + cls, text: shown }), more];
 }
 
+// ---- what agents write, tidied for the person. References an agent left in its text (a file's m_…, "task 31", a run's
+// ex_… or code_run:N, an idea's hy_…, a prior-work answer's pw_…, a paper's pa_…, evidence ev_…) become the plain names
+// they stand for, linked to their cell, or go, with the punctuation they leave tidied. Nothing else is reworded.
+const REF = /\b(?:m_[0-9a-f]{8,}|ex_[0-9a-f]{6,}|hy_[0-9a-f]{6,}|pw_[0-9a-f]{6,}|ev_[0-9a-f]{6,}|pa_[0-9a-f]{6,}|lab_[0-9a-f]{6,}|code_run:\d+|[Tt]ask\s+#?\d+)\b/g;
+const REF_ONLY = /^(?:m_[0-9a-f]{8,}|ex_[0-9a-f]{6,}|hy_[0-9a-f]{6,}|pw_[0-9a-f]{6,}|ev_[0-9a-f]{6,}|pa_[0-9a-f]{6,}|lab_[0-9a-f]{6,}|code_run:\d+)$/;
+const escRx = (t) => String(t).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function refNode(ref, before, after) {         // what a reference names, as a link in its own words; null: it is left out
+  if (!NB) return null;
+  const to = (id, text, title) => h("a", { href: "#c-" + id, class: "ref", title: title || null, onclick: (e) => { e.preventDefault(); jump(id); } }, text);
+  let m;
+  if ((m = /^[Tt]ask\s+#?(\d+)$/.exec(ref))) {
+    const n = Number(m[1]), c = NB.cells.find((k) => k.task === n && ["task", "check", "signoff"].includes(k.kind));
+    if (!c) return null;
+    const owner = c.kind === "signoff" ? null : c.by, words = `“${gist(c.what, 5)}”`;
+    const near = owner && new RegExp(`(^|[^\\w-])(${[owner, nm(owner)].map(escRx).join("|")})([^\\w-]|$)`, "i");
+    const said = near && (near.test(before.slice(-60)) || near.test(after.slice(0, 40)));      // its owner is named right there
+    return owner && !said ? h("span", null, agentRef(owner), "’s ", to(c.id, words, c.what)) : to(c.id, words, c.what);
+  }
+  if (/^(ex_|code_run:)/.test(ref)) return NB.labels && NB.labels[ref] ? runLink(ref, NB.labels[ref]) : null;
+  if (/^hy_/.test(ref)) { const x = idea(ref); return x ? to(x.id, `${x.label} “${iname(x)}”`, x.text) : null; }
+  if (/^pw_/.test(ref)) {
+    const x = NB.ideas.find((y) => ((y.novelty || {}).answers || []).some((a) => a.id === ref)), c = x && NB.cells.find((k) => k.kind === "novelty" && k.idea === x.id);
+    return x ? (c ? to(c.id, `the prior-work answer on ${x.label}`) : `the prior-work answer on ${x.label}`) : null;
+  }
+  if (/^pa_/.test(ref)) { const c = NB.cells.find((k) => k.kind === "paper" && k.id === ref); return c ? to(c.id, c.title || `arXiv:${c.arxiv}`) : null; }
+  if (/^m_/.test(ref)) { const f = (ui.data || []).find((x) => x.id === ref);
+    return f ? h("button", { class: "link ref", type: "button", title: "Download it", onclick: (e) => downloadFile(f, e.currentTarget) }, f.name) : null; }
+  if (/^lab_/.test(ref)) return ref === LAB ? "this notebook" : null;
+  return null;                                   // ev_…: the quote it stands for shows with the claims
+}
+const tidyPunct = (t) => t.replace(/\(\s*(?:[,;]\s*)*\)/g, "").replace(/\(\s*[,;]\s*/g, "(").replace(/\s*[,;]\s*\)/g, ")").replace(/,(\s*,)+/g, ",")
+  .replace(/[ \t]{2,}/g, " ").replace(/[ \t]+([,.;:)])/g, "$1").replace(/^\s*[,;:]\s*/, "");
+function tidy(text) {                            // plain words: references named or left out, then the names in them marked
+  text = String(text == null ? "" : text);
+  const found = [...text.matchAll(REF)];
+  if (!NB || !found.length) return names(text);
+  const nodes = []; let out = "", last = 0;
+  for (const hit of found) {
+    out += text.slice(last, hit.index);
+    const n = refNode(hit[0], text.slice(0, hit.index), text.slice(hit.index + hit[0].length));
+    if (n != null) { nodes.push(n); out += `\u0001${nodes.length - 1}\u0002`; }
+    last = hit.index + hit[0].length;
+  }
+  return tidyPunct(out + text.slice(last)).split(/\u0001(\d+)\u0002/).flatMap((p, i) => i % 2 ? [nodes[Number(p)]] : names(p));
+}
+const names = (text) => text ? [text] : [];        // (names are marked in their own colour: see agentRef)
+
 // what an agent wrote, as text: headings, lists, bold, code and links, and nothing else
 function inline(text) {
   const out = [], rx = /\*\*([^*\n]+)\*\*|`([^`\n]+)`|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
   let last = 0, hit;
   while ((hit = rx.exec(text))) {
-    if (hit.index > last) out.push(text.slice(last, hit.index));
-    out.push(hit[1] ? h("b", { text: hit[1] }) : hit[2] ? h("code", { text: hit[2] })
+    if (hit.index > last) out.push(...tidy(text.slice(last, hit.index)));
+    out.push(hit[1] ? h("b", null, ...tidy(hit[1])) : hit[2] ? (REF_ONLY.test(hit[2]) ? tidy(hit[2]) : h("code", { text: hit[2] }))
       : h("a", { href: hit[4] || hit[5], target: "_blank", rel: "noopener noreferrer", text: hit[3] || hit[5] }));
     last = rx.lastIndex;
   }
-  if (last < text.length) out.push(text.slice(last));
+  if (last < text.length) out.push(...tidy(text.slice(last)));
   return out;
 }
 function prose(text) {
@@ -1259,11 +1306,79 @@ function prose(text) {
   flush();
   return out;
 }
+// long agent text folds after about five lines, with "more"
+const FOLD_LINES = 5, LINE_CHARS = 110;
+function foldCut(text) {                         // the first ~5 lines, cut at a sentence or a word; null when it's short enough
+  const src = String(text || "").replace(/\r/g, "").trim().split("\n");
+  const est = src.reduce((n, l) => n + (l.trim() ? Math.max(1, Math.ceil(l.length / LINE_CHARS)) : 0), 0);
+  if (est <= FOLD_LINES + 1) return null;
+  const out = []; let lines = 0;
+  for (const l of src) {
+    if (!l.trim()) { out.push(l); continue; }
+    const need = Math.max(1, Math.ceil(l.length / LINE_CHARS));
+    if (lines + need <= FOLD_LINES) { out.push(l); lines += need; continue; }
+    const room = (FOLD_LINES - lines) * LINE_CHARS;
+    if (room >= 40) { const part = l.slice(0, room), end = Math.max(part.lastIndexOf(". "), part.lastIndexOf("? "), part.lastIndexOf("! "));
+      out.push(end > room / 3 ? part.slice(0, end + 1) : part.replace(/\s+\S*$/, "") + " …"); }
+    break;
+  }
+  return out.join("\n").trim();
+}
+function foldProse(text, key) {
+  const cut = foldCut(text), open = ui.open.has("fold-" + key);
+  return [...prose(cut && !open ? cut : text), cut ? moreBtn("fold-" + key, open ? "less" : "more") : null];
+}
 function proseOut(text, key) {
   const t = String(text || "");
   if (!t.trim()) return null;
-  const long = t.length > 2400 && !ui.open.has("res-" + key);
-  return h("div", { class: "outp" }, ...prose(long ? t.slice(0, 1800).replace(/\s+\S*$/, "") + " …" : t), t.length > 2400 ? moreBtn("res-" + key, long ? "Show all of it" : "Show less") : null);
+  const plan = planOf(t);                         // a result written as a plan reads as its checklist
+  return h("div", { class: "outp" }, ...(plan ? [planBlock(plan, key)] : foldProse(t, "res-" + key)));
+}
+
+// ---- a plan (a step's summary that waits for the head's OK) as a short checklist: what we test, the pass rule in one
+// sentence, the steps, the open questions. Agents are asked for those four labelled parts (labs.PLAN_SHAPE); a plan
+// written as running text is read by sentence (planGuess).
+const PLAN_LABELS = [["test", /^(?:testing|what we(?:'re| are)? test(?:ing)?|we test|what we test|tests?|the test|question|goal)$/i],
+  ["pass", /^(?:pass(?:es)? if|pass rule|pass criteri(?:on|a)|passing|(?:it )?counts as true if|success(?: criteri(?:on|a))?)$/i],
+  ["steps", /^(?:steps|plan|the plan|how|method|next steps)$/i], ["questions", /^(?:open questions?|questions?|needs from you|for you|to decide)$/i], ["next", /^next$/i]];
+function planOf(text) {
+  const plan = { test: "", pass: "", steps: [], questions: [], next: "", guessed: false }, found = new Set();
+  let at = null;
+  for (const raw of String(text || "").replace(/\r/g, "").split("\n")) {
+    let l = raw.trim(); if (!l) continue;
+    const m = /^(?:#{1,6}\s*)?(?:\*\*)?([A-Za-z' ]{2,40}?)(?:\*\*)?\s*:(?:\*\*)?\s*(.*)$/.exec(l);
+    const kind = m && (PLAN_LABELS.find(([, rx]) => rx.test(m[1].trim())) || [])[0];
+    if (kind) { at = kind; found.add(kind); l = m[2].trim(); if (!l) continue; }
+    else if (!at) continue;
+    l = l.replace(/^(?:[-*•]|\d+[.)]|\[[ xX]\])\s+/, "");
+    if (["test", "pass", "next"].includes(at)) plan[at] = `${plan[at]} ${l}`.trim();
+    else if (!/^none\.?$/i.test(l)) plan[at].push(l);
+  }
+  return ["test", "pass", "steps", "questions"].filter((k) => found.has(k)).length >= 2 ? plan : null;
+}
+function planGuess(text) {
+  const t = String(text || "").replace(/\s+/g, " ").trim();
+  if (!t || t.startsWith("Done in this step:")) return null;
+  let sents = t.split(/(?<=[.!?…])\s+(?=[A-Z0-9“"(])/).map((x) => x.trim()).filter(Boolean);
+  sents = sents.filter((x) => !/^(?:the\s+)?(?:plan|this)(?:\s+step)?\s+(?:is\s+)?done[.!]?$/i.test(x));
+  if (sents.length < 2) return null;
+  const rule = sents.find((x) => /^(?:pass(?:es)?\s+(?:criteri\w*|rule|if)|(?:it\s+)?counts as true if|success criteri\w*)\b/i.test(x))
+    || sents.find((x) => /\bpass(?:es)? if\b|\bcounts as true\b|\bmust beat\b/i.test(x));
+  let rest = sents.filter((x) => x !== rule);
+  const qs = rest.filter((x) => x.endsWith("?")); rest = rest.filter((x) => !x.endsWith("?"));
+  if (!rule && !qs.length) return null;
+  return { test: rest[0] || "", pass: (rule || "").replace(/^(?:pass(?:es)?\s+(?:criteri\w*|rule)|success criteri\w*)\s*:\s*/i, ""), steps: rest.slice(1, 7), questions: qs, next: "", guessed: true };
+}
+function planBlock(p, key) {
+  const row = (label, ...v) => [h("dt", { text: label }), h("dd", null, ...v)];
+  const list = (xs, cls) => h("ul", { class: "plist " + cls }, ...xs.map((x) => h("li", null, ...inline(x))));
+  const many = p.steps.length > 6 && !ui.open.has("plan-" + key);
+  return h("dl", { class: "plan" },
+    p.test ? row(p.guessed ? "The plan" : "What we test", ...inline(p.test)) : null,
+    row("Pass rule", ...(p.pass ? inline(p.pass) : [h("span", { class: "dim", text: "not said" })])),
+    p.steps.length ? row("Steps", list(many ? p.steps.slice(0, 6) : p.steps, "ticks"), p.steps.length > 6 ? moreBtn("plan-" + key, many ? "more" : "less") : null) : null,
+    row("Open questions", p.questions.length ? list(p.questions, "qs") : h("span", { class: "dim", text: "none" })),
+    p.next ? row("Next", ...inline(p.next)) : null);
 }
 const sourceLink = (src) => !src ? null : /^https?:\/\//.test(src.url || "") ? h("a", { href: src.url, target: "_blank", rel: "noopener noreferrer", text: src.title || src.url }) : h("span", { text: src.title || src.ref || "a source" });
 
@@ -1368,11 +1483,11 @@ function taskCell(c, n) {
   const second = c.status === "done" && isPerson() && NB.me.member && !c.purpose && agentsIn().some((a) => a.handle !== c.by)
     ? h("button", { class: "link", type: "button", "data-k": "second-" + c.id, onclick: () => secondOpinion(c) }, c.checks.length ? "Another second opinion" : "Get a second opinion") : null;
   return cell(c.id, { cls: x ? "" : "gap", run, n, mark },
-    cmdBox(c.by, x ? [kw("test:"), ` ${iname(x)}`, "\n"] : null, what), more,
+    cmdBox(c.by, x ? [kw("test:"), ` ${iname(x)}`, "\n"] : null, ...tidy(what)), more,
     c.status === "working" ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: c.asking ? `Waiting for ${c.asking.to === ME.handle ? "your" : nm(c.asking.to) + "'s"} answer` : c.doing || (c.quiet ? "Quiet for a while." : "Working…") })) : null,
     c.status === "working" && c.progress && !c.asking ? h("pre", { class: "out wrap dim", text: c.progress }) : null,
     waits ? h("div", { class: "live", text: waits }) : null,
-    c.status === "stuck" ? h("div", { class: "outp" }, h("p", null, h("b", { class: "no", text: "Stuck. " }), c.result || "")) : proseOut(c.result, c.id),
+    c.status === "stuck" ? h("div", { class: "outp" }, h("p", null, h("b", { class: "no", text: "Stuck. " }), ...tidy(c.result || ""))) : proseOut(c.result, c.id),
     taskFix(c),
     quotes.length ? h("div", { class: "outp" }, ...quotes) : null,
     checks.length || second ? h("div", { class: "checks" }, ...checks, second) : null,
@@ -1413,7 +1528,7 @@ function checkCell(c, n) {
     cmdBox(c.by, kw("check:"), ` ${x ? iname(x) : (() => { const of = NB.cells.find((k) => k.task === c.of && k.kind === "task"); return of ? tname(of) : "the work"; })()}`, c.of_by ? h("span", { class: "c", text: `   # ${nm(c.of_by)}'s work` + (mine && theirs ? mine !== theirs ? `, checked from ${COMPANY[mine]}` : ", same company" : "") }) : null),
     c.status === "working" ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: c.doing || "Checking…" })) : null,
     c.status === "waiting" && c.by !== ME.handle ? h("div", { class: "live", text: c.reach === "asks" ? `${nm(c.by)} picks this up when you open its app.` : `Waiting for ${nm(c.by)}.` }) : null,
-    c.status === "done" || c.status === "stuck" ? h("div", { class: "outp" }, h("p", null, v ? h("b", { class: v[1], text: `${nm(c.by)}: ${v[0]}. ` }) : h("b", { class: "no", text: "Stuck. " })), ...prose(c.result)) : null,
+    c.status === "done" || c.status === "stuck" ? h("div", { class: "outp" }, h("p", null, v ? h("b", { class: v[1], text: `${nm(c.by)}: ${v[0]}. ` }) : h("b", { class: "no", text: "Stuck. " })), ...foldProse(c.result, c.id)) : null,
     taskFix(c), talkBlock(c),
     (c.status === "waiting" || c.status === "working") && isPerson() && c.by === ME.handle ? submitLine(c, x) : null);
 }
@@ -2025,7 +2140,11 @@ function signoffCell(c) {
   const go = NB.me.head && c.next ? h("button", { class: "btn primary", type: "button", "data-k": "ok-" + c.id, onclick: press(async () => { await api("POST", `/labs/${enc(LAB)}/step`, { to: c.step + 1 }); return `Now at ${c.next}`; }) }, "OK, go") : null;
   return cell(c.id, { cls: "gap", run: h("span", { class: "runbtn stop", "aria-hidden": "true" }, h("span", { class: "sq" })), mark: star() },
     cmdBox(c.by, kw("plan"), ` ${c.step_name}`, h("span", { class: "c", text: `   # step ${c.step + 1} of ${NB.lab.steps.length}, waits for ${NB.me.head ? "your" : NB.lab.head + "'s"} OK` })),
-    h("div", { class: "outp" }, ...prose(c.what.replace(/^Sign off [^.]*\.\s*/, "") || `${nm(c.by)} finished ${c.step_name}.`)),
+    h("div", { class: "outp" }, ...(() => {
+      const text = c.summary || c.what.replace(/^Sign off [^.]*\.\s*/, "").replace(/^[\w.@-]+'s summary:\s*/, "") || `${nm(c.by)} finished ${c.step_name}.`;
+      const plan = planOf(text) || planGuess(text);
+      return plan ? [planBlock(plan, c.id)] : foldProse(text, c.id);
+    })()),
     h("div", { class: "acts" }, go, NB.me.head ? h("button", { class: "btn", type: "button", "data-k": "change-" + c.id, onclick: () => askAgent({ to: c.by, what: "Change the plan: " }) }, "Change the plan") : null));
 }
 Object.assign(RENDER, { verdict: verdictCell, novelty: noveltyCell, paper: paperCell, night: nightCell, signoff: signoffCell });
@@ -2526,7 +2645,7 @@ function threadItem(c, x, can) {
       h("div", { class: "thead" }, h("b", { text: `${nm(x.by)} asks ${x.to === ME.handle ? "you" : nm(x.to)}` }), t,
         x.open ? h("span", { class: x.to === ME.handle ? "warn" : "dim", text: x.blocking ? "waits for the answer" : "carries on meanwhile" })
           : !x.answer ? h("span", { class: "dim", text: "the task ended before an answer" }) : null),
-      h("p", { class: "ttext", text: x.text }),
+      h("p", { class: "ttext" }, ...tidy(x.text)),
       mine && (x.options || []).length ? h("div", { class: "topts" }, ...x.options.map((o, i) => h("button", { class: "btn small", type: "button", "data-k": `opt-${x.id}-${i}`,
         onclick: press(async () => { await api("POST", `/tasks/${c.task}/reply`, { text: o, ask: x.id }); return `Answered: ${o}`; }) }, o)),
         h("span", { class: "dim", text: "or answer in your own words below" })) : null);
@@ -2535,7 +2654,7 @@ function threadItem(c, x, can) {
   return h("li", { class: "tmsg" },
     h("div", { class: "thead" }, h("b", { text: head }), t, x.effect ? h("span", { class: "dim", text: x.effect }) : null,
       x.seen ? h("span", { class: "dim", text: `${nm(c.by)} read it at ${hhmm(x.seen)}` }) : ["waiting", "working"].includes(c.status) ? h("span", { class: "dim", text: `${nm(c.by)} hasn't read it yet` }) : null),
-    h("p", { class: "ttext", text: x.text }));
+    h("p", { class: "ttext" }, ...tidy(x.text)));
 }
 function openReply(c, ask, text) { ui.reply = { id: c.id, text: text || (ui.reply && ui.reply.id === c.id && ui.reply.text) || "", to: c.by, ask: ask || null }; draw(); const f = app.querySelector(`[data-k="reply-text-${CSS.escape(c.id)}"]`); if (f) f.focus(); }
 function talkBlock(c) {

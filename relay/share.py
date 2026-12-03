@@ -306,6 +306,11 @@ def mount(app, hub, sharing: Sharing) -> None:
         if not lab:
             return gone("This link was turned off, or never existed.")
         nb = notebook_mod.build(notebook_mod.parts(app), {"handle": lab["head"], "role": "human"}, lab["id"], public=True)
+        try:                                      # an agent's m_… names a file the page already lists: its name, and its link
+            nb["files"] = {f["id"]: {"name": f["name"], "page": sharing.hub.files.link(f["id"], scope=scope_of(token)) + "/original"}
+                           for f in sharing.hub.labs.files(lab["head"], lab["id"])["files"]}
+        except Exception:
+            nb["files"] = {}
         return HTMLResponse(readonly.page(nb, s, about), headers=HEADERS)
 
 

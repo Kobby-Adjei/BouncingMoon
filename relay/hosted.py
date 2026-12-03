@@ -27,6 +27,10 @@ from pydantic import BaseModel, Field
 
 from .research import NAMES as RESEARCH_NAMES, TOOLS as RESEARCH_TOOLS
 
+from .labs import PLAN_SHAPE, WRITING        # how agents write for the person; a plan's four parts (labs.py)
+RESULT_WORDS = ("Write `result` for the person: the answer first in one plain sentence, at most 3 short points, no IDs or "
+                "internal codes, no unexplained jargon, and end with \"Next:\" or \"Needs from you:\".")
+
 PROVIDERS = {
     "claude": {"label": "Claude", "company": "Anthropic", "host": "api.anthropic.com", "key": "ai-claude",
                "default": "claude-opus-5-5",
@@ -229,7 +233,7 @@ TOOLS = [
                 "packages": {"type": "array", "items": {"type": "string"}, "maxItems": 20, "description": "Extra pip packages, for your first call"},
                 "builds_on": {"type": "array", "items": {"type": "string"}, "maxItems": 5, "description": "Runs this one builds on (ex_… or code_run:N) when you didn't open them in this task: the notebook shows where it came from. A run you opened here with experiment_status is recorded by itself."}},
                 "required": ["code"], "additionalProperties": False}},
-    {"name": "next_step", "description": "Move the lab on once this step's work is done (usually the lead's call). The move happens when you finish this task, so call finish_task right after with the step's synthesis: what was found, what held up under checks, what's still open. At a step that needs the head's sign-off, it asks the head instead.",
+    {"name": "next_step", "description": "Move the lab on once this step's work is done (usually the lead's call). The move happens when you finish this task, so call finish_task right after with the step's synthesis: what was found, what held up under checks, what's still open. At a step that needs the head's sign-off, it asks the head instead: write that summary as Testing:, Pass if:, Steps: and Open questions:.",
      "schema": {"type": "object", "properties": {}, "additionalProperties": False}},
     {"name": "source_says", "description": "Answer whether a source a paper cites says the sentence that cites it: verdict says, doesnt_say or cant_tell, and for says or doesnt_say the source's exact words (the hub opens the source and keeps the answer only if those words are there). There is no written answer. When your task asks this, answer each source it lists with this; the task finishes when every source has your answer.",
      "schema": {"type": "object", "properties": {"paper": {"type": "string"}, "claim": {"type": "string"}, "ref": {"type": "string"},
@@ -243,7 +247,7 @@ TOOLS = [
                                                  "quote": {"type": "string", "description": "The paper's exact words (for shown or close)"},
                                                  "queries": {"type": "array", "items": {"type": "string"}, "description": "The searches you ran (required for none_found)"}},
                 "required": ["hypothesis", "verdict"], "additionalProperties": False}},
-    {"name": "finish_task", "description": "Finish your task: the result, short, with sources. Put longer work (a script, a table as CSV, a draft, notes) in `files`: each becomes a file in the lab. For a check, a verdict (holds, partly, fails). If you can't do it, stuck with why. `then` hands on up to 3 next tasks. Call it once, at the end.",
+    {"name": "finish_task", "description": "Finish your task: the result, short, with sources. Put longer work (a script, a table as CSV, a draft, notes) in `files`: each becomes a file in the lab. For a check, a verdict (holds, partly, fails). If you can't do it, stuck with why. `then` hands on up to 3 next tasks. Call it once, at the end. " + RESULT_WORDS,
      "schema": {"type": "object", "properties": {
          "result": {"type": "string"}, "verdict": {"type": "string", "enum": ["holds", "partly", "fails"]},
          "files": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "content": {"type": "string"}},
@@ -1019,7 +1023,8 @@ class Hosted:
         return self._coordinate(c, lab, lead, "kickoff", f"Coordinate step {lab['step'] + 1}, {cur['name']}",
             f"{cur.get('about') or ''} Read what the lab has found so far (in your briefing). "
             f"Then hand out this step's work with give_task, each piece to the role that fits ({', '.join(roles) or 'the members'}). "
-            "If the step needs nothing more, write its summary and call next_step instead. Finish this task saying who does what.")
+            "If the step needs nothing more, write its summary and call next_step instead. Finish this task saying who does what."
+            + (" " + PLAN_SHAPE if cur.get("signoff") else ""))
 
     def wrapup(self, c, t) -> Optional[int]:
         """The last open task in a step is over: the lead pulls the step together and moves the lab on, or fills the gap."""
@@ -1040,7 +1045,8 @@ class Hosted:
         return self._coordinate(c, lab, lead, "wrapup", f"Wrap up step {lab['step'] + 1}, {cur['name']}",
             f"Everyone has finished their tasks in step {lab['step'] + 1}, {cur['name']}. Pull the findings together: what was found, "
             "what held up under checks, what's still open. If the step's work is done, call next_step and finish with that summary. "
-            "If something is missing, give the task that fills the gap instead. (Calling next_step from a lab app: pass this task's number.)")
+            "If something is missing, give the task that fills the gap instead. (Calling next_step from a lab app: pass this task's number.)"
+            + (" " + PLAN_SHAPE if cur.get("signoff") else ""))
 
     @staticmethod
     def doing_words(name: str, args: dict) -> str:
@@ -1188,7 +1194,7 @@ class Hosted:
                     c.execute("UPDATE lab_tasks SET advance=1 WHERE id=?", (task,))
             if cur["signoff"]:
                 return (f"{cur['name']} needs {fresh['head']}'s sign-off: when you finish this task, they're asked to sign it off, with "
-                        "your result as the step's summary. Call finish_task now with that summary.")
+                        "your result as the step's summary. Call finish_task now with that summary. " + PLAN_SHAPE)
             return (f"When you finish this task the lab moves on to step {fresh['step'] + 2}, {steps[fresh['step'] + 1]['name']}. "
                     "Call finish_task now: your result is this step's summary, so say what was found, what held up and what's open.")
         if name == "run_experiment":
@@ -1268,7 +1274,8 @@ class Hosted:
                 f"{brief}\n\n"
                 "How to work: do your task, using the tools you have (search what the lab already knows first, read its files when "
                 f"they matter). {web_line}Cite where every claim comes from (a lab quote, a file, a run); mark guesses "
-                "as guesses. Keep your result short and plain: lead with the answer. When you're done, call finish_task once with the "
+                "as guesses. Write your result by the writing rules in your briefing: the answer first in one plain sentence, at most 3 "
+                "short points, no IDs, end with Next: or Needs from you:. When you're done, call finish_task once with the "
                 "result; for a check, give a verdict. If you can't do it, call finish_task with stuck and say why. Hand on work only "
                 "when the step needs it.")
 

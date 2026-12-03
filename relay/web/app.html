@@ -369,6 +369,25 @@ a.chk { text-decoration: none; }
 .spec .field { max-width: 260px; min-height: 30px; padding: 3px 8px; font: 13.5px var(--mono); }
 .spec .pick { width: auto; }
 .spec .pair { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* a plan as a short checklist: label on the left, the words on the right, like a table in a lab notebook */
+.plan { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 18px; margin: 0; max-width: 820px; }
+.plan dt { color: var(--ink2); font-size: 13.5px; line-height: 1.6; padding-top: 1px; }
+.plan dd { margin: 0; }
+.plan > dt, .plan > dd { padding-bottom: 8px; border-bottom: 1px solid var(--line2); }
+.plan > dt:last-of-type, .plan > dd:last-of-type { border-bottom: 0; padding-bottom: 0; }
+.plist { margin: 0; padding: 0; list-style: none; }
+.plist li + li { margin-top: 4px; }
+.plist.ticks li { position: relative; padding-left: 22px; }
+.plist.ticks li::before { content: ""; position: absolute; left: 0; top: .42em; width: 11px; height: 11px; border: 1.5px solid var(--ink2); border-radius: 2px; }
+.plist.qs li { position: relative; padding-left: 22px; }
+.plist.qs li::before { content: "?"; position: absolute; left: 2px; top: 0; color: var(--amber); font-weight: 600; }
+a.ref, .link.ref { color: inherit; text-decoration: underline; text-decoration-color: var(--edge); text-underline-offset: 2px; }
+a.ref:hover, .link.ref:hover { text-decoration-color: currentColor; }
+.fold:has(> details[open]) > .cut { display: none; }
+.fold > details > summary { cursor: pointer; color: var(--blue); width: max-content; margin-top: 6px; }
+.fold > details:not([open]) .le, .fold > details[open] .mo { display: none; }
+.fold > details.more { margin-left: 0; }
+@media (max-width: 760px) { .plan { grid-template-columns: minmax(0, 1fr); gap: 2px; } .plan > dt { border-bottom: 0; padding-bottom: 0; } }
 /* an idea in plain words: the question, then the drafted test as one sentence to approve; the fields fold under details */
 .ideaq { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
 .sentence { margin: 0; font-size: 16px; line-height: 1.5; max-width: 72ch; }

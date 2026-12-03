@@ -88,6 +88,19 @@ READY = [
 
 
 BRIEF_MAX = 4000             # characters of the brief for agents
+# How every agent writes for the person, in every briefing (the lab tool, my_tasks, the hosted agents' system context)
+# and in finish_task's description: the app tidies what slips through (IDs become names, long text folds), but text
+# written this way needs none of that.
+WRITING = ("How to write for the person (every result, summary and plan): 1) the answer first, in one plain sentence; "
+           "2) then at most 3 short points; 3) no IDs or internal codes (no m_…, task numbers, ex_…, hy_…, ev_…, pw_…, "
+           "code_run:N): name things by their own words; 4) no jargon a newcomer wouldn't know, or say in a few plain words "
+           "what it means; 5) end with \"Next:\" (what happens next) or \"Needs from you:\" (what only the person can decide).")
+# A plan (the summary of a step that waits for the head's OK) in four labelled parts: the app shows it as a checklist.
+PLAN_SHAPE = ("Write the summary of a step that needs the head's sign-off in these four parts, each label on its own line:\n"
+              "Testing: <what we test, in one plain sentence>\n"
+              "Pass if: <the pass rule, in one plain sentence>\n"
+              "Steps:\n- <each step, a few words>\n"
+              "Open questions:\n- <each question only the head can answer, or none>")
 
 
 class LabError(Exception):
@@ -1037,6 +1050,9 @@ class Labs:
         for m in x["members"]:
             lines.append(f"- {m['handle']} ({m['role']}{', person' if m['person'] else ''})"
                          + (f": {m['task']}" if m["task"] else "") + ("" if m["active"] else " · not active lately"))
+        lines.append(WRITING)
+        if x["current"] and x["current"]["signoff"]:
+            lines.append(PLAN_SHAPE)
         lines.append("How this lab works: work is done as tasks. Do your own tasks: start_task, then finish_task with the "
                      "result. To pass work on, use finish_task with then, or give_task (to a member or a role, like "
                      "fact-checker). Don't do someone else's task. When you have no task, say so to your user and stop: "

@@ -158,9 +158,12 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
             if t["kind"] == "signoff":
                 if t["status"] in OPEN and t["step"] == lab["step"]:
                     nxt = lab["steps"][lab["step"] + 1]["name"] if lab["step"] + 1 < len(lab["steps"]) else None
+                    # the lead's summary of the step, whole and with its lines (the task's words are one line, cut short)
+                    note = c.execute("SELECT summary, by FROM lab_step_notes WHERE lab=? AND step=?", (r["id"], lab["step"])).fetchone() \
+                        if has("lab_step_notes") else None
                     cells.append({"kind": "signoff", "id": f"s{t['id']}", "time": t["created"], "by": t["giver"], "task": t["id"],
                                   "what": _clip(t["what"], 4000), "step": lab["step"], "step_name": lab["current"]["name"] if lab["current"] else "",
-                                  "next": nxt, "yours": t["owner"] == name})
+                                  "summary": _clip(note["summary"], 6000) if note else None, "next": nxt, "yours": t["owner"] == name})
                 continue
             if col(t, "run") and people.get(t["owner"], {}).get("person"):
                 continue                                 # "read your run's output", given to a person: the output is right there in its cell
