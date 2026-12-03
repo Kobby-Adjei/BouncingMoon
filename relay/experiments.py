@@ -140,7 +140,7 @@ class ExperimentIn(BaseModel):
     replaces: Optional[str] = Field(default=None, max_length=40)     # a code cell edited: the run it is a new version of
     from_run: Optional[str] = Field(default=None, max_length=40)     # a variant: the run whose code it starts from (lineage.py)
     builds_on: Optional[list[str] | str] = None                      # runs it builds on, named by the agent (checked: lineage.py)
-    models: list[str] = Field(default_factory=list, max_length=4)    # AI providers it calls through the hub (modelcalls.py)
+    models: list[str] = Field(default_factory=list, max_length=5)    # AI providers it calls through the hub (modelcalls.py)
     model_cap: Optional[float] = Field(default=None, ge=0.01, le=100)  # dollars its model calls may spend (left out: $2)
 
 
@@ -529,7 +529,7 @@ class Experiments:
         return title
 
     def models_of(self, body: ExperimentIn) -> list:
-        """The providers a proposed run asks to call, checked: the four the hub knows, each once."""
+        """The providers a proposed run asks to call, checked: the ones the hub knows, each once."""
         from .modelcalls import ENDPOINTS
         out = []
         for p in body.models:

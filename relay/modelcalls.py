@@ -1,5 +1,5 @@
-"""Model calls from a run: an approved experiment's code calls Claude, GPT, Gemini or Grok with the lab head's saved
-key, through the hub. The key never enters the machine.
+"""Model calls from a run: an approved experiment's code calls Claude, GPT, Gemini, Grok or a model on OpenRouter with
+the lab head's saved key, through the hub. The key never enters the machine.
 
 How it holds together:
 
@@ -18,17 +18,23 @@ How it holds together:
   for this run, the token's rate (RATE a second), and the run's open calls (INFLIGHT_MAX). Then the body is read up to
   its declared size and no further. A request that fails there costs the hub a hash and one read.
 - The proxy. POST {BM_MODEL_URL}/{provider}/{path}. Only each provider's one model endpoint, by host and path:
-  OpenAI chat completions, Gemini generateContent, Anthropic messages, xAI chat completions. Only models of that
-  provider's family. Each body is checked against an allowlist: the fields a plain model call needs, and content
-  parts that carry their own bytes (text; images as base64 or data: URLs; audio inline, to Gemini and OpenAI). Nothing
-  the provider would fetch by address, no file ids, no tools, no streaming, no audio or image output: every cost
-  comes back as tokens the hub can count. The hub talks to the provider itself and never follows a redirect.
+  OpenAI chat completions, Gemini generateContent, Anthropic messages, xAI chat completions, OpenRouter chat
+  completions. Only models of that provider's family; on OpenRouter, only a model its own list prices (openrouter.py),
+  and audio or images only to one whose input modalities list them. Each body is checked against an allowlist: the
+  fields a plain model call needs, and content parts that carry their own bytes (text; images as base64 or data: URLs;
+  audio inline, to Gemini and OpenAI). Nothing the provider would fetch by address, no file ids, no tools, no
+  streaming, no audio or image output: every cost comes back as tokens the hub can count. The hub talks to the
+  provider itself and never follows a redirect. On OpenRouter, no web plugins, transforms, fallback model lists or
+  routes, and only a safe part of provider routing; the hub adds provider.max_price at the listed price, so no call is
+  routed to a dearer provider than it reserved for.
 - Money. Before a call goes out, the hub reserves its worst case: its input estimated from its size (text, images,
   audio by length) and its output at its max tokens (OUT_DEFAULT when the body names none, at most OUT_MAX). The
   reservation, the run's call count and its open calls are checked and written in one transaction, against the run's
   cap, the lab's spending limit and tonight's budget, so concurrent calls and runs can't spend the same dollars. When
   the reply comes back the call is settled to what the provider reports. A call the provider may have taken but whose
-  reply was lost (or unreadable) is kept at its reserved cost and marked uncertain.
+  reply was lost (or unreadable) is kept at its reserved cost and marked uncertain. An OpenRouter call is priced from
+  OpenRouter's list (per million tokens, audio, per image and per request), and settled at the higher of that and the
+  cost OpenRouter reports; a model it lists no price for is refused.
 - The record. Every call the proxy takes from a valid token is logged on its run: provider, model, request and response
   sizes, tokens, cost, state, status, time, and the sha256 of the request and response bodies (never the bodies: no
   audio is kept). Refused calls are logged up to REFUSALS_MAX; past that the run's token is refused at the door and the
@@ -57,6 +63,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from . import openrouter as OR
 from .hosted import PROVIDERS, rates_of
 
 PROXY = "/v1/model-proxy"           # + /{experiment}/{provider}/{path}
@@ -84,8 +91,10 @@ ENDPOINTS = {
                "paths": (r"v1(?:beta)?/models/(?P<model>[A-Za-z0-9][A-Za-z0-9.\-]{0,80}):generateContent",), "audio": True},
     "claude": {"host": "api.anthropic.com", "paths": (r"v1/messages",), "audio": False},
     "grok": {"host": "api.x.ai", "paths": (r"v1/chat/completions",), "audio": False},
+    # audio and images: by the model's own input modalities in OpenRouter's list
+    "openrouter": {"host": OR.HOST, "paths": (re.escape(OR.CHAT_PATH),), "audio": True},
 }
-FAMILY = {"openai": r"^(gpt-|o\d)", "gemini": r"^gemini-", "claude": r"^claude-", "grok": r"^grok-"}
+FAMILY = {"openai": r"^(gpt-|o\d)", "gemini": r"^gemini-", "claude": r"^claude-", "grok": r"^grok-", "openrouter": OR.ID_RE.pattern}
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-_]{0,80}$")
 # Audio input for a model whose price lists no audio rate: the highest its family lists.
 AUDIO_FALLBACK = [(r"^(gpt-|o\d)", 40.0), (r"^gemini-", 4.0)]
@@ -158,7 +167,11 @@ def label(provider: str) -> str:
 
 
 def pretty(model: str) -> str:
-    """A model's id as people say it: gemini-3-flash-preview is Gemini 3 Flash Preview."""
+    """A model's id as people say it: gemini-3-flash-preview is Gemini 3 Flash Preview; an OpenRouter id, by
+    OpenRouter's own name for it."""
+    if "/" in (model or ""):
+        m = OR.CATALOG.cached().get(model)
+        return m["short"] if m else model
     for p in PROVIDERS.values():
         for m in p.get("models") or []:
             if m["id"] == model:
@@ -177,17 +190,29 @@ def pretty(model: str) -> str:
     return re.sub(r"^GPT (\d)", r"GPT-\1", out)
 
 
-def cost_of(model: str, tokens_in: int, tokens_out: int, audio_in: int = 0) -> float:
+def cost_of(model: str, tokens_in: int, tokens_out: int, audio_in: int = 0, rates: Optional[dict] = None, images: int = 0) -> float:
     """Dollars for a call: its text and image input, its audio input at the model's audio rate, and its output; the
-    whole call at the long-prompt rate when its prompt is past the model's threshold."""
-    r = rates_of(model)
+    whole call at the long-prompt rate when its prompt is past the model's threshold. `rates`: the model's prices when
+    they come from elsewhere (OpenRouter's list), with its price per image and per request."""
+    r = rates or rates_of(model)
     pin, pout = r["in_out"]
     if r["long"] and tokens_in > r["long"][0]:
         pin, pout = r["long"][1]
-    audio_rate = r["audio"] if r["audio"] is not None else next((x for p, x in AUDIO_FALLBACK if re.match(p, model or "")), pin)
+    if r["audio"] is not None:
+        audio_rate = r["audio"]
+    else:
+        audio_rate = pin if rates else next((x for p, x in AUDIO_FALLBACK if re.match(p, model or "")), pin)
     pa = max(pin, audio_rate)
     audio_in = max(0, min(audio_in, tokens_in))
-    return ((tokens_in - audio_in) * pin + audio_in * pa + tokens_out * pout) / 1e6
+    return ((tokens_in - audio_in) * pin + audio_in * pa + tokens_out * pout) / 1e6 \
+        + max(0, images) * r.get("image", 0.0) + r.get("request", 0.0)
+
+
+def reported_cost(reply) -> Optional[float]:
+    """What OpenRouter said a call cost (usage.cost, in its credits: dollars), when it says."""
+    u = reply.get("usage") if isinstance(reply, dict) else None
+    v = u.get("cost") if isinstance(u, dict) else None
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0 else None
 
 
 def usage_of(provider: str, reply) -> Optional[tuple]:
@@ -225,6 +250,11 @@ CHAT_TOP = {"model", "messages", "max_completion_tokens", "max_tokens", "tempera
             "reasoning_effort", "verbosity", "stream", "modalities", "user", "store"}
 CLAUDE_TOP = {"model", "messages", "max_tokens", "system", "temperature", "top_p", "top_k", "stop_sequences", "metadata",
               "stream", "thinking"}
+# OpenRouter: OpenAI's fields, its own sampling ones, `reasoning`, and `provider` routing within PROVIDER_OK. Never
+# tools, plugins (web search, files), transforms, models (fallbacks to other models), route, prediction or streaming.
+ROUTER_TOP = (CHAT_TOP - {"store", "verbosity", "reasoning_effort"}) | {"provider", "reasoning", "top_k", "repetition_penalty",
+                                                                       "min_p", "top_a"}
+PROVIDER_OK = {"order", "only", "ignore", "allow_fallbacks", "require_parameters", "data_collection", "zdr", "quantizations", "sort"}
 GEMINI_TOP = {"contents", "systemInstruction", "generationConfig", "safetySettings"}
 GEMINI_GEN = {"maxOutputTokens", "temperature", "topP", "topK", "candidateCount", "stopSequences", "responseMimeType",
               "responseSchema", "responseJsonSchema", "presencePenalty", "frequencyPenalty", "seed", "responseModalities",
@@ -284,9 +314,43 @@ def _text(v, where: str) -> None:
         _no(f"{where} must be text.")
 
 
-def _chat(provider: str, body: dict, media: Media) -> int:
-    """OpenAI and xAI chat completions. Returns the output tokens it may use; sets the default when it names none."""
-    _only(body, CHAT_TOP, "the request")
+def _routing(body: dict) -> int:
+    """OpenRouter's own fields: provider routing (a safe part: which providers, never a price above the list's) and
+    reasoning. Returns the reasoning tokens it asks for on top of its answer."""
+    pr = body.get("provider")
+    if pr is not None:
+        _only(pr, PROVIDER_OK, "provider")
+        for k in ("order", "only", "ignore", "quantizations"):
+            v = pr.get(k)
+            if v is not None and (not isinstance(v, list) or len(v) > 20 or any(not isinstance(x, str) or not re.fullmatch(r"[A-Za-z0-9._/\-]{1,60}", x) for x in v)):
+                _no(f"provider.{k} must be a list of provider names.")
+        for k in ("allow_fallbacks", "require_parameters", "zdr"):
+            if pr.get(k) is not None and not isinstance(pr.get(k), bool):
+                _no(f"provider.{k} must be true or false.")
+        if pr.get("data_collection") not in (None, "allow", "deny"):
+            _no("provider.data_collection: allow or deny.")
+        if pr.get("sort") not in (None, "price", "throughput", "latency"):
+            _no("provider.sort: price, throughput or latency.")
+    rs = body.get("reasoning")
+    if rs is None:
+        return 0
+    _only(rs, {"effort", "max_tokens", "exclude", "enabled"}, "reasoning")
+    if rs.get("effort") is not None and rs.get("effort") not in ("none", "minimal", "low", "medium", "high", "xhigh"):
+        _no("reasoning.effort: none, minimal, low, medium, high or xhigh.")
+    for k in ("exclude", "enabled"):
+        if rs.get(k) is not None and not isinstance(rs.get(k), bool):
+            _no(f"reasoning.{k} must be true or false.")
+    return _count(rs["max_tokens"], "reasoning.max_tokens", OUT_MAX) if rs.get("max_tokens") is not None else 0
+
+
+def _chat(provider: str, body: dict, media: Media, om: Optional[dict] = None) -> int:
+    """OpenAI, xAI and OpenRouter chat completions. Returns the output tokens it may use; sets the default when it
+    names none. `om`: the OpenRouter model, whose inputs say whether it takes audio and images."""
+    router = provider == "openrouter"
+    _only(body, ROUTER_TOP if router else CHAT_TOP, "the request")
+    thinking = _routing(body) if router else 0
+    hears = ("audio" in om["inputs"]) if router else ENDPOINTS[provider]["audio"]
+    sees = ("image" in om["inputs"]) if router else True
     if body.get("stream") not in (None, False):
         _no("Streaming isn't allowed through the hub: send stream false (the hub counts each reply's tokens).")
     mods = body.get("modalities")
@@ -318,6 +382,8 @@ def _chat(provider: str, body: dict, media: Media) -> int:
                 _text(part.get("text"), where + ".text")
             elif kind == "refusal" and m.get("role") == "assistant":
                 _only(part, {"type", "refusal"}, where)
+            elif kind == "image_url" and not sees:
+                _no(f"{om['id']} doesn't take images (OpenRouter lists its inputs as {', '.join(om['inputs'])}).")
             elif kind == "image_url":
                 _only(part, {"type", "image_url"}, where)
                 img = _only(part.get("image_url"), {"url", "detail"}, where + ".image_url")
@@ -327,23 +393,26 @@ def _chat(provider: str, body: dict, media: Media) -> int:
                     _no(f"{where}: an image goes as a data: URL (data:image/png;base64,...), never an address the "
                         "provider would fetch.")
                 media.image(data, where + ".image_url.url")
-            elif kind == "input_audio" and ENDPOINTS[provider]["audio"]:
+            elif kind == "input_audio" and hears:
                 _only(part, {"type", "input_audio"}, where)
                 a = _only(part.get("input_audio"), {"data", "format"}, where + ".input_audio")
                 fmt = a.get("format")
                 if not isinstance(fmt, str) or not FORMAT.fullmatch(fmt):
                     _no(f"{where}.input_audio.format: wav or mp3.")
                 media.audio(a.get("data"), fmt, where + ".input_audio.data")
+            elif kind in ("input_audio", "audio") and router:
+                _no(f"{om['id']} doesn't take audio (OpenRouter lists its inputs as {', '.join(om['inputs'])}). Pick one whose "
+                    "inputs list audio: bm.models(\"openrouter\").")
             elif kind in ("input_audio", "audio"):
                 _no(f"{label(provider)} doesn't take audio through the hub. Use gemini or openai for audio.")
             else:
                 _no(f"{where}: part type {str(kind)[:30]!r} isn't allowed through the hub (text, image_url as a data: URL"
-                    + (", input_audio" if ENDPOINTS[provider]["audio"] else "") + ").")
+                    + (", input_audio" if hears else "") + ").")
     outs = [_count(body[k], k, OUT_MAX) for k in ("max_completion_tokens", "max_tokens") if body.get(k) is not None]
     if not outs:
         body["max_completion_tokens" if provider == "openai" else "max_tokens"] = OUT_DEFAULT
-        return OUT_DEFAULT
-    return max(outs)
+        return OUT_DEFAULT + thinking
+    return max(outs) + thinking
 
 
 def _claude(body: dict, media: Media) -> int:
@@ -462,16 +531,23 @@ def _gemini(body: dict, media: Media) -> int:
     return _count(gen["maxOutputTokens"], "generationConfig.maxOutputTokens", OUT_MAX) + budget
 
 
-def check_body(provider: str, body) -> dict:
+def check_body(provider: str, body, m: Optional[dict] = None) -> dict:
     """Refuse anything a body holds beyond a plain model call: tools, streaming, audio or image output, files or
     addresses the provider would fetch, audio to a provider that doesn't hear it, unknown fields. Returns what the
     call's worst case is made of: {out (max output tokens), chars, images, seconds}. Fills in a max output when the
-    body names none (`changed`)."""
+    body names none (`changed`). `m`: an OpenRouter model from its list (else the cached list is read); its call gets
+    provider.max_price at the listed price."""
     if not isinstance(body, dict):
         raise Refused(400, "The request body must be a JSON object.")
     before = json.dumps(body, sort_keys=True)
     media = Media()
-    if provider in ("openai", "grok"):
+    if provider == "openrouter":
+        m = m or OR.CATALOG.cached().get(body.get("model"))
+        if not m or not m["rates"]:
+            raise Refused(400, f"OpenRouter lists no price the hub can count for {str(body.get('model'))[:80]!r}, so it won't call it.")
+        out = _chat(provider, body, media, m)
+        body["provider"] = {**(body.get("provider") or {}), "max_price": OR.max_price(m["rates"])}
+    elif provider in ("openai", "grok"):
         out = _chat(provider, body, media)
     elif provider == "claude":
         out = _claude(body, media)
@@ -481,14 +557,14 @@ def check_body(provider: str, body) -> dict:
             "changed": json.dumps(body, sort_keys=True) != before}
 
 
-def worst_case(model: str, size: int, info: dict) -> tuple:
+def worst_case(model: str, size: int, info: dict, rates: Optional[dict] = None) -> tuple:
     """(dollars, input tokens, audio tokens, output tokens) a call could cost at most: text at one token for every two
     bytes, each image at IMAGE_TOKENS, audio at AUDIO_TOKENS_PER_SECOND of its length (at the lowest bitrate its format
     allows), and the output at its max."""
     audio = math.ceil(info["seconds"] * AUDIO_TOKENS_PER_SECOND)
     tin = min(CONTEXT_MAX, max(0, size - info["chars"]) // 2 + 1 + info["images"] * IMAGE_TOKENS + audio)
     audio = min(audio, tin)
-    return cost_of(model, tin, info["out"], audio), tin, audio, info["out"]
+    return cost_of(model, tin, info["out"], audio, rates, info["images"]), tin, audio, info["out"]
 
 
 def route(provider: str, path: str, body) -> str:
@@ -503,9 +579,30 @@ def route(provider: str, path: str, body) -> str:
     model = m.groupdict().get("model") if m.groupdict() else None
     if model is None:
         model = body.get("model") if isinstance(body, dict) else None
+    if provider == "openrouter":
+        if not isinstance(model, str) or not OR.ID_RE.match(model):
+            raise Refused(400, f"Not an OpenRouter model id (maker/model): {str(model)[:80]!r}.")
+        if model.rpartition(":")[2] in OR.VARIANTS_REFUSED and ":" in model:
+            raise Refused(400, f"{model[:80]}: the :online, :nitro and :floor variants search the web or route on their own: "
+                               "call the model itself.")
+        return model
     if not isinstance(model, str) or not MODEL_RE.match(model) or not re.match(FAMILY[provider], model):
         raise Refused(400, f"Not a {PROVIDERS[provider]['company']} model: {str(model)[:80]!r}.")
     return model
+
+
+def openrouter_model(model: str, key: Optional[str] = None) -> dict:
+    """An OpenRouter model from its list, only when the list prices it. Raises Refused otherwise."""
+    try:
+        m = OR.CATALOG.find(model, key)
+    except OR.OpenRouterError as e:
+        raise Refused(503, f"Couldn't get OpenRouter's model list ({scrub(str(e), key)}), so the hub can't price the call.",
+                      retry=True) from None
+    if not m:
+        raise Refused(400, f"OpenRouter doesn't list {model[:80]}. Pick one from bm.models(\"openrouter\").")
+    if not m["rates"]:
+        raise Refused(400, f"OpenRouter lists no price the hub can count for {model[:80]}, so it won't call it.")
+    return m
 
 
 def default_send(url: str, headers: dict, data: bytes, timeout: float) -> tuple:
@@ -753,9 +850,14 @@ class ModelCalls:
             except ValueError:
                 raise Refused(400, "The request body must be JSON.") from None
             model = route(provider, path, body)
-            info = check_body(provider, body)
-            worst, _, _, _ = worst_case(model, len(data), info)
-            key = hub.vault.ai_key(t["owner"], PROVIDERS[provider]["key"])
+            orm = None
+            if provider == "openrouter":                # its price, from OpenRouter's own list, or no call
+                key = hub.vault.ai_key(t["owner"], PROVIDERS[provider]["key"])
+                orm = openrouter_model(model, key)
+            info = check_body(provider, body, orm)
+            rates = orm["rates"] if orm else None
+            worst, _, _, _ = worst_case(model, len(data), info, rates)
+            key = key or hub.vault.ai_key(t["owner"], PROVIDERS[provider]["key"])
             if not key:
                 raise Refused(403, f"{t['owner']} has no {PROVIDERS[provider]['company']} key saved any more.")
             row = self._reserve(ctx, provider, path, model, len(data), digest, worst, info["out"])
@@ -792,7 +894,9 @@ class ModelCalls:
                 self._settle(ctx, row, "uncertain", status, worst, response=out, started=started,
                              error="The reply didn't say what it used, so it counts at its most.")
             else:
-                self._settle(ctx, row, "done", status, cost_of(model, *u), tokens=u, response=out, started=started)
+                cost = cost_of(model, *u, rates=rates, images=info["images"])
+                said = reported_cost(reply) if provider == "openrouter" else None
+                self._settle(ctx, row, "done", status, max(cost, said or 0.0), tokens=u, response=out, started=started)
             return status, out
         msg = (reply or {}).get("error") if isinstance(reply, dict) else None
         err = scrub(str((msg or {}).get("message") if isinstance(msg, dict) else msg or out[:300].decode("utf-8", "replace"))[:300], key)
@@ -847,9 +951,25 @@ class ModelCalls:
             headers.update({"x-api-key": key, "anthropic-version": "2023-06-01"})
         elif provider == "gemini":
             headers["x-goog-api-key"] = key                 # a header, never the address: addresses end up in logs
+        elif provider == "openrouter":
+            headers.update(OR.headers(key))                 # the key, and the app's attribution: nothing about a person
         else:
             headers["Authorization"] = f"Bearer {key}"
         return self.send(f"https://{ep['host']}/{path}", headers, data, TIMEOUT)
+
+    def openrouter_models(self, ctx: dict) -> dict:
+        """OpenRouter's priced models, for a run approved to call it (bm.models): id, name, maker, inputs, prices per
+        million tokens, tools, context. Nothing is sent to a model and nothing is spent."""
+        t = ctx["t"]
+        if "openrouter" not in json.loads(t["providers"]):
+            raise Refused(403, "This run wasn't approved to call OpenRouter.")
+        key = self.hub.vault.ai_key(t["owner"], PROVIDERS["openrouter"]["key"])
+        try:
+            models = OR.CATALOG.all(key)
+        except OR.OpenRouterError as e:
+            raise Refused(503, f"Couldn't get OpenRouter's model list ({scrub(str(e), key)}).", retry=True) from None
+        keep = ("id", "name", "group", "maker", "company", "inputs", "tools", "price_in", "price_out", "price_audio", "context")
+        return {"data": [{k: x[k] for k in keep} for x in OR.listing(models)]}
 
     # ------------------------------------------------------------ reading the record
     def log_of(self, c, eid: str) -> list:
@@ -932,6 +1052,22 @@ def mount(app, mc: ModelCalls) -> None:
     def no(e: Refused) -> JSONResponse:
         return JSONResponse({"error": {"message": e.why, "by": "BouncingMoon", "retry": e.retry}}, status_code=e.status)
 
+    @app.get(PROXY + "/{eid}/openrouter/models")
+    async def openrouter_models(eid: str, request: Request):
+        """OpenRouter's priced models, for a run approved to call it: the run's own token, as for a call."""
+        h = request.headers
+        tok = (h.get("authorization") or "").removeprefix("Bearer ").strip()
+        try:
+            ctx = await run_in_threadpool(mc.admit, eid, tok)
+        except Refused as e:
+            return no(e)
+        try:
+            return JSONResponse(await run_in_threadpool(mc.openrouter_models, ctx))
+        except Refused as e:
+            return no(e)
+        finally:
+            mc.release(ctx)
+
     @app.post(PROXY + "/{eid}/{provider}/{path:path}")
     async def proxy(eid: str, provider: str, path: str, request: Request):
         """A run's model call. Its bearer token is the run's own (BM_MODEL_TOKEN); never a person's or an agent's. The
@@ -977,9 +1113,18 @@ what went and came back), and calls stop once the run reaches the cap its approv
     print(r["text"])                                  # the answer; r["raw"] is the provider's whole reply, r["usage"] its tokens
 
 Providers: gemini (generateContent, hears audio), openai (chat completions; audio with gpt-4o-audio-preview or
-gpt-audio: wav or mp3), claude (messages: text), grok (chat completions: text). Requests up to 16 MB.
+gpt-audio: wav or mp3), claude (messages: text), grok (chat completions: text), openrouter (chat completions, any model
+in OpenRouter's list by its id, maker/model). Requests up to 16 MB.
+
+OpenRouter's models change: pick one from the live list, never from memory.
+
+    ms = bm.models("openrouter")                      # [{"id", "name", "inputs", "price_in", "price_out", ...}]
+    hears = next(m["id"] for m in ms if "audio" in m["inputs"])     # one that takes audio
+    r = bm.model("openrouter", hears, [{"role": "user", "content": ["Which sounds, in order?", clip]}])
+
+Audio and images go only to a model whose inputs list them; prices are dollars per million tokens.
 For the provider's own request shape, use bm.post(provider, path, body) with path v1/chat/completions,
-v1/messages or v1beta/models/<model>:generateContent.
+v1/messages, v1beta/models/<model>:generateContent or (openrouter) api/v1/chat/completions.
 Before each call the hub sets aside its most it could cost (its size and its max output tokens: max_tokens, 1024 by
 default here, 4096 when a raw body names none), so ask for fewer output tokens to use the last of the cap. A call that
 reached the provider is never sent again by this module: only one the hub turned away before sending is retried.
@@ -992,7 +1137,7 @@ import urllib.error
 import urllib.request
 
 PATHS = {"openai": "v1/chat/completions", "grok": "v1/chat/completions", "claude": "v1/messages",
-         "gemini": "v1beta/models/{model}:generateContent"}
+         "gemini": "v1beta/models/{model}:generateContent", "openrouter": "api/v1/chat/completions"}
 MIME = {"wav": "audio/wav", "mp3": "audio/mp3", "flac": "audio/flac", "ogg": "audio/ogg", "aac": "audio/aac",
         "aiff": "audio/aiff", "m4a": "audio/mp4"}
 
@@ -1109,6 +1254,27 @@ def post(provider, path, body, timeout=300, retries=2):
                 time.sleep(2 ** attempt * 2)
                 continue
             raise ModelError(e.code, msg) from None
+
+
+def models(provider="openrouter", timeout=60):
+    """OpenRouter's models this run may call, from its live list: each {"id", "name", "group", "inputs", "tools",
+    "price_in", "price_out", "price_audio" (dollars per million tokens), "context"}. Costs nothing."""
+    url, token = os.environ.get("BM_MODEL_URL"), os.environ.get("BM_MODEL_TOKEN")
+    if provider != "openrouter":
+        raise ValueError("bm.models lists OpenRouter's models: bm.models(\"openrouter\")")
+    if not url or not token:
+        raise ModelError(0, "This run wasn't approved to call models (no BM_MODEL_URL). Propose it with models.")
+    req = urllib.request.Request(f"{url}/openrouter/models", headers={"Authorization": f"Bearer {token}"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read())["data"]
+    except urllib.error.HTTPError as e:
+        raw = e.read()
+        try:
+            msg = json.loads(raw)["error"]["message"]
+        except Exception:
+            msg = raw[:300].decode("utf-8", "replace")
+        raise ModelError(e.code, msg) from None
 
 
 def model(provider, model, messages, system=None, max_tokens=None, temperature=None, timeout=300, retries=2):

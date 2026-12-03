@@ -345,12 +345,14 @@ TOOLS = [
                        "a BouncingMoon runner they control: their laptop, GPU server or cluster), never on the hub. The lab's "
                        "files and those you list in `inputs` are given to it; anything it writes to the `out/` folder comes "
                        "back to the lab as files, and its printed output is the log. Check progress with experiment_status. "
-                       "Say what the experiment is for in `why`. To call AI models from the code (Gemini, GPT, Claude, Grok), "
+                       "Say what the experiment is for in `why`. To call AI models from the code (Gemini, GPT, Claude, Grok, or any model on OpenRouter), "
                        "in a lab that runs in the cloud: set `models` and `model_cap`; the head approves it with their own keys, "
                        "which never enter the machine, and the code calls them with the bm module: "
                        "import bm; r = bm.model(\"gemini\", \"gemini-3-flash-preview\", [{\"role\": \"user\", \"content\": "
                        "[\"What sounds, in order?\", bm.audio(\"data/clip.wav\")]}]); print(r[\"text\"]). Audio goes to gemini "
-                       "and openai (gpt-4o-audio-preview, gpt-audio); claude and grok take text. Up to 16 MB a call; each call "
+                       "and openai (gpt-4o-audio-preview, gpt-audio); claude and grok take text. OpenRouter: bm.model(\"openrouter\", "
+                       "\"<maker>/<model>\", messages) with an id from bm.models(\"openrouter\") (each with id, inputs, prices); "
+                       "audio and images only to a model whose inputs list them. Up to 16 MB a call; each call "
                        "is recorded with its cost, and calls stop at the cap (bm.ModelError, status 402).",
         "inputSchema": {"type": "object", "properties": {
             "lab": {"type": "string", "description": "The lab's id (lab_…) the experiment belongs to"},
@@ -368,7 +370,7 @@ TOOLS = [
             "runner": {"type": "string", "description": "A specific machine (runner name). Leave out to let the approver choose."},
             "why": {"type": "string", "description": "One or two sentences: what it tests and why"},
             "task": {"type": "integer", "description": "The lab task you're running it for: its METRIC lines then count toward that task's hypothesis"},
-            "models": {"type": "array", "items": {"type": "string", "enum": ["gemini", "openai", "claude", "grok"]}, "maxItems": 4,
+            "models": {"type": "array", "items": {"type": "string", "enum": ["gemini", "openai", "claude", "grok", "openrouter"]}, "maxItems": 5,
                        "description": "AI providers the code calls through the hub (import bm), with the approver's keys"},
             "model_cap": {"type": "number", "minimum": 0.01, "maximum": 100,
                           "description": "Dollars its model calls may spend in all (left out: 2)"},
