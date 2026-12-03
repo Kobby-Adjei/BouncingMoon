@@ -883,7 +883,7 @@ function topRow() {
   return h("div", { class: "toprow" },
     h("button", { class: "logo", type: "button", "data-k": "logo", "aria-label": "BouncingMoon, all notebooks", onclick: openSheet }, ICON.mark(30)),
     h("div", { class: "titlebox" }, h("span", { class: "fname", text: lab ? lab.name : "Untitled" }), bar),
-    people, share, isPerson() ? agentBtn : null, runtimeButton());
+    needsButton(), people, share, isPerson() ? agentBtn : null, runtimeButton());
 }
 function runtimeButton() {
   const lab = NB && NB.lab, m = lab && lab.runtime;
@@ -3244,7 +3244,8 @@ function pushAsk() {
   } }, "Allow");
   return h("div", { class: "pushask", role: "region", "aria-label": "Notifications" },
     h("span", { class: "grow" }, h("b", { text: "Get notified when your agents need you." }), " ",
-      h("span", { class: "dim", text: ios ? "On iPhone and iPad, add BouncingMoon to your Home Screen first: Share, then Add to Home Screen. Then open it from there." : "Only for runs that wait for your OK, tasks for you, limits and verdicts. You choose which." })),
+      h("span", { class: "dim", text: ios ? "On iPhone and iPad, add BouncingMoon to your Home Screen first: tap Share, then Add to Home Screen, and open it from there."
+        : `Only when you're needed: a run waits for your OK, a task is yours, a limit is reached. A few a day at most.${NEEDS.items[0] ? ` For example: ${NEEDS.items[0].name} · ${NEEDS.items[0].text}` : ""}` })),
     allow, h("button", { class: "link", type: "button", "data-k": "push-later", onclick: notNow }, "Not now"),
     h("button", { class: "link", type: "button", "data-k": "push-settings", onclick: notifySheet }, "Settings"), err);
 }
@@ -3259,10 +3260,10 @@ async function notifySheet() {
     catch (x) { toast(x.message); paint(); }
   };
   const err = h("p", { class: "err", role: "alert" });
-  const hours = Array.from({ length: 24 }, (_, i) => [i, `${String(i).padStart(2, "0")}:00`]);
+  const hours = Array.from({ length: 24 }, (_, i) => [i, new Date(2000, 0, 1, i).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })]);
   async function paint() {
     const st = await pushState(), n = prefs.notify;
-    const say = { on: "On for this device.", off: "Off for this device.", blocked: "Blocked in this browser's settings for BouncingMoon. Allow notifications there, then come back.",
+    const say = { on: "On for this device. You'll get a notification when something below needs you.", off: "Off for this device. Allow it to get a notification when something below needs you.", blocked: "Blocked in this browser's settings for BouncingMoon. Allow notifications there, then come back.",
       ios: "On iPhone and iPad, notifications work only from the Home Screen: in Safari, tap Share, then Add to Home Screen, and open BouncingMoon from the new icon.",
       none: "This browser can't show notifications. Chrome, Edge, Firefox and Safari can." }[st];
     const dev = h("div", { class: "row" }, h("span", { class: "grow" + (st === "on" ? "" : " dim"), "data-k": "push-state", text: say }));
@@ -3274,14 +3275,14 @@ async function notifySheet() {
       h("button", { class: "btn small", type: "button", "data-k": "push-test", onclick: async (e) => {
         const b = e.currentTarget; b.disabled = true;
         try { await api("POST", "/push/test"); b.textContent = "Sent"; } catch (x) { err.textContent = x.message; }
-        setTimeout(() => { b.disabled = false; b.textContent = "Send a test"; }, 3000); } }, "Send a test"),
+        setTimeout(() => { b.disabled = false; b.textContent = "Send a test notification"; }, 3000); } }, "Send a test notification"),
       h("button", { class: "link", type: "button", "data-k": "push-off", onclick: async () => {
         try { const sub = await pushSub(); if (sub) { await api("POST", "/push/devices/remove", { endpoint: sub.endpoint }); await sub.unsubscribe(); } } catch {}
-        prefs = await api("GET", "/me/prefs").catch(() => prefs); paint(); } }, "Turn off here"));
+        prefs = await api("GET", "/me/prefs").catch(() => prefs); paint(); } }, "Turn off on this device"));
     const kinds = n.labels.map(([k, label, sub]) => {
       const box = h("input", { type: "checkbox", id: `f${++uid}`, "data-k": "kind-" + k, checked: !!n.kinds[k] });
       box.addEventListener("change", () => save({ notify: { kinds: { [k]: box.checked } } }));
-      return h("label", { class: "check", for: box.id }, box, h("span", null, label, sub ? h("span", { class: "hint", text: ` ${sub}` }) : null));
+      return h("label", { class: "check", for: box.id }, box, h("span", null, h("span", { class: "kname", text: label }), sub ? h("span", { class: "hint ksub", text: sub }) : null));
     });
     const qOn = h("input", { type: "checkbox", id: `f${++uid}`, "data-k": "quiet-on", checked: n.quiet.on });
     const from = select(hours, n.quiet.start, { "aria-label": "Quiet from", "data-k": "quiet-start" });
@@ -3296,13 +3297,24 @@ async function notifySheet() {
     fill(body,
       h("section", { class: "nsec" }, h("h3", { class: "tlabel", text: "This device" }), dev, err),
       h("section", { class: "nsec" }, h("h3", { class: "tlabel", text: "Tell me when" }), h("div", { class: "nkinds" }, ...kinds),
-        h("p", { class: "hint", text: "Only for notebooks you're in, and never for something you just did. The same thing twice in ten minutes is one notification; at most six an hour." })),
+        h("p", { class: "hint", text: "Only for your notebooks, never for something you just did yourself, and never more than six an hour." })),
       h("section", { class: "nsec" }, h("h3", { class: "tlabel", text: "Quiet hours" }),
-        h("div", { class: "row" }, h("label", { class: "check", for: qOn.id }, qOn, "Nothing between"), from, h("span", { class: "dim", text: "and" }), to),
-        h("p", { class: "hint", text: "Your time. What comes in then waits in the app." })),
+        h("div", { class: "row" }, h("label", { class: "check", for: qOn.id }, qOn, "No notifications from"), from, h("span", { class: "dim", text: "to" }), to),
+        h("p", { class: "hint", text: "In your own time. Anything that comes in then waits for you in the app." })),
       mail ? h("section", { class: "nsec" }, h("h3", { class: "tlabel", text: "Email" }), mail) : null);
   }
   paint();
+}
+// the count, in the app too: a button that lists what needs you, each going to its cell
+function needsButton() {
+  if (!isPerson() || !NEEDS.count) return null;
+  const n = NEEDS.count;
+  return h("button", { class: "btn needs", type: "button", "data-k": "needs", "aria-haspopup": "menu", title: "What needs you",
+    "aria-label": `${n} ${n === 1 ? "thing needs" : "things need"} you`, onclick: (e) => menu(e.currentTarget, [
+      ...NEEDS.items.slice(0, 12).map((x) => ({ label: x.text, about: x.name, run: () => { const hsh = x.url.split("#")[1]; if (location.hash === "#" + hsh) route(); else location.hash = hsh; } })),
+      NEEDS.items.length > 12 ? { label: `${NEEDS.items.length - 12} more in the notebooks' Next step`, off: true, run: () => {} } : null,
+      "-", { label: "Notifications…", run: notifySheet }]) },
+    h("span", { class: "ndot", "aria-hidden": "true" }), `${n} need${n === 1 ? "s" : ""} you`);
 }
 // a notification tapped while the app is open: the service worker asks it to go there
 if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", (e) => {
@@ -3321,7 +3333,11 @@ function goTarget() {
     if (!el) return toast(t.cell ? "That isn't in this notebook any more, or it's done." : "That's sorted already.");
     if (t.cell) jump(t.cell); else { el.scrollIntoView({ block: "nearest" }); el.focus({ preventScroll: true }); }
     el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
-    setTimeout(() => el.classList.remove("flash"), 2400);
+    setTimeout(() => el.classList.remove("flash"), 4000);
+    // a run waiting for your OK: its one action, said in words next to the cell's ▶ (which is the same button)
+    const p = t.cell && NB.lab.problems.find((q) => q.kind === "approval" && q.run === t.cell && q.by === ME.handle);
+    if (p) { const go_ = el.querySelector(`[data-k="run-${CSS.escape(t.cell)}"]`); if (go_) go_.focus({ preventScroll: true });
+      toast("This run waits for your OK.", { label: "Approve and run", run: () => go_ && go_.click(), ms: 12000 }); }
     loadNeeds(true);
   });
 }

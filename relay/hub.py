@@ -1962,10 +1962,13 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     if os.environ.get("RELAY_DIGEST", "1") != "0" and os.environ.get("RELAY_BACKUPS", "1") != "0":
         threading.Thread(target=digest_loop, name="relay-digest", daemon=True).start()
 
-    NOTIFY_LABELS = [["approval", "A run waits for your OK", None], ["limit", "A notebook you run reaches a limit", "Its AI budget or its cloud time"],
-                     ["task", "Someone gives you a task", "A sign-off too"], ["stuck", "Work you gave is stuck", None],
-                     ["verdict", "An idea's verdict is in", "Holds, failed or not settled"], ["disagree", "A second opinion disagrees", None],
-                     ["night", "A night finished", "With its summary"]]
+    NOTIFY_LABELS = [["approval", "A run waits for your OK", "An agent's code waits for you before it runs."],
+                     ["limit", "A notebook reaches its limit", "Its AI budget or cloud time ran out, in a notebook you run."],
+                     ["task", "Something is yours to do", "A task someone gave you, or a step to sign off."],
+                     ["stuck", "Work you asked for is stuck", "An agent couldn't finish what you gave it."],
+                     ["verdict", "An idea's verdict is in", "It holds, failed or isn't settled."],
+                     ["disagree", "A second opinion disagrees", "Another agent says the work doesn't hold."],
+                     ["night", "A night finished", "The morning summary of an overnight run. Off until you turn it on."]]
 
     def prefs_out(c, h: str) -> dict:
         """The daily email as the person should see it: on or off, and where it goes (half hidden)."""

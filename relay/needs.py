@@ -433,7 +433,7 @@ def mount(app, hub, needs: Needs) -> None:
         revoked, expired), the device gets nothing more."""
         h = person(me)
         if not body.keys:
-            raise HTTPException(400, "send the subscription's keys (p256dh and auth)")
+            raise HTTPException(400, "This browser didn't set up notifications properly. Turn them off and on again.")
         try:
             return pusher.subscribe(h, body.endpoint, body.keys.p256dh, body.keys.auth, body.label, cred=me.get("cred"))
         except ValueError as e:
