@@ -18,3 +18,4 @@ def quiet_background(monkeypatch):
     thread limit, so tests run without them (the tests about backups and emails call those directly)."""
     monkeypatch.setenv("RELAY_BACKUPS", "0")
     monkeypatch.setenv("RELAY_DIGEST", "0")
+    monkeypatch.setenv("RELAY_NEEDS", "0")      # "needs you" notifications: tests read a lab with needs.flush()
