@@ -161,7 +161,7 @@ def openrouter_rates(model: str, key: Optional[str] = None, tools: bool = False)
     if not m["rates"]:
         raise HostedError(f"OpenRouter lists no price BouncingMoon can count for {model}, so it won't run it.")
     if tools and not m["tools"]:
-        raise HostedError(f"{model} can't call tools on OpenRouter, and BouncingMoon's agents work through tools. Pick a model marked tools.")
+        raise HostedError(f"{model} can't work as an agent. Choose another model.")
     return m["rates"]
 BUDGET_DEFAULT = 5.0           # a lab's spending limit, in dollars, until its head changes it
 DOC_CHARS = 20_000             # how much of a file one read_file call returns
@@ -692,8 +692,13 @@ class Hosted:
             raise HostedError(f"Save your {p['company']} key first: BouncingMoon calls {p['label']} with it.")
         model = (body.model or p["default"] or "").strip()
         if body.provider == "openrouter":
-            if not model:
-                raise HostedError("Pick the OpenRouter model it runs on: one that can call tools.")
+            if not model:                                   # none chosen: the hub picks a good one that can work as an agent
+                try:
+                    model = OR.recommended(OR.listing(OR.CATALOG.all(self.hub.vault.ai_key(me["handle"], p["key"])), tools_only=True)) or ""
+                except OR.OpenRouterError:
+                    model = ""
+                if not model:
+                    raise HostedError("Couldn't load OpenRouter's models. Try again in a moment.")
             openrouter_rates(model, self.hub.vault.ai_key(me["handle"], p["key"]), tools=True)
         if not model:
             ms = self.models(me["handle"], body.provider)

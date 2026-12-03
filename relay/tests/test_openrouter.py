@@ -160,10 +160,12 @@ def test_agents_run_only_on_models_that_call_tools_priced_from_the_list(lab, orx
     assert c.post("/hosted/agents", headers=H(kobby), json={"provider": "openrouter", "name": "or-claude", "model": SONNET}).status_code == 400
     assert c.post("/hosted/keys", headers=H(kobby), json={"provider": "openrouter", "key": OR_KEY}).json()["saved"]
     no_tools = c.post("/hosted/agents", headers=H(kobby), json={"provider": "openrouter", "name": "or-small", "model": SMALL})
-    assert no_tools.status_code == 400 and "can't call tools" in no_tools.text
-    for model in ("openrouter/auto", "acme/unknown-model", None):
+    assert no_tools.status_code == 400 and "can't work as an agent" in no_tools.text
+    for model in ("openrouter/auto", "acme/unknown-model"):
         r = c.post("/hosted/agents", headers=H(kobby), json={"provider": "openrouter", "name": "or-x", "model": model})
         assert r.status_code == 400, model
+    auto = c.post("/hosted/agents", headers=H(kobby), json={"provider": "openrouter", "name": "or-auto"})   # none chosen: a good one
+    assert auto.status_code == 200 and auto.json()["model"] == SONNET, auto.text
     a = c.post("/hosted/agents", headers=H(kobby), json={"provider": "openrouter", "name": "or-claude", "model": SONNET}).json()
     assert a["model"] == SONNET and a["label"] == "Claude Sonnet 4.5 · OpenRouter"
     ags = {x["handle"]: x for x in c.get("/agents", headers=H(kobby)).json()}
@@ -390,3 +392,13 @@ def test_bm_builds_openrouter_requests_and_the_guidance_says_how():
     from relay.connector import TOOLS as CT
     ex = next(x for x in CT if x["name"] == "run_experiment")
     assert "openrouter" in ex["inputSchema"]["properties"]["models"]["items"]["enum"]
+
+
+def test_a_good_model_is_picked_when_none_is_chosen():
+    rows = [{"id": "qwen/qwen-night", "price_in": 0.1, "price_out": 0.2},
+            {"id": "google/gemini-3-flash-preview", "price_in": 0.5, "price_out": 3.0},
+            {"id": "anthropic/claude-sonnet-4.5", "price_in": 3.0, "price_out": 15.0}]
+    from relay import openrouter as OR
+    assert OR.recommended(rows) == "anthropic/claude-sonnet-4.5"
+    assert OR.recommended(rows[:1]) == "qwen/qwen-night"
+    assert OR.recommended([]) is None

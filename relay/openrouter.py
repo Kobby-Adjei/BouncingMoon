@@ -315,6 +315,20 @@ def _money(x: float) -> str:
     return "free" if x == 0 else f"${x:.2f}" if x >= 0.1 else f"${x:.3f}".rstrip("0")
 
 
+# the model picked for you when you don't choose one: a strong, well-known agent model first, else the cheapest that works
+PREFERRED = ("anthropic/claude-sonnet", "openai/gpt-5", "google/gemini-3-flash", "google/gemini-3", "anthropic/claude", "openai/gpt")
+
+
+def recommended(rows: list) -> Optional[str]:
+    """The default model in a listing: the first preferred family present (its newest-looking id), else the cheapest."""
+    for pre in PREFERRED:
+        hits = [r for r in rows if r["id"].startswith(pre)]
+        if hits:
+            return sorted(hits, key=lambda r: r["id"], reverse=True)[0]["id"]
+    priced = [r for r in rows if r.get("price_in") is not None]
+    return min(priced, key=lambda r: (r["price_in"] or 0) + (r["price_out"] or 0))["id"] if priced else None
+
+
 def listing(models: dict, tools_only: bool = False) -> list:
     """The models people pick from: priced ones only, grouped by maker (then by name), each with its price per million
     tokens, what it takes in, and whether it can call tools."""
@@ -334,4 +348,7 @@ def listing(models: dict, tools_only: bool = False) -> list:
                      "sub": sub, "maker": m["maker"], "company": m["company"], "inputs": m["inputs"], "tools": m["tools"],
                      "price_in": pin, "price_out": pout, "price_audio": r["audio"], "context": m["context"]})
     rows.sort(key=lambda x: (x["group"].lower(), x["label"].lower()))
+    best = recommended(rows)
+    for r in rows:
+        r["recommended"] = r["id"] == best
     return rows

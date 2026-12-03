@@ -2962,12 +2962,13 @@ async function hostedSheet(provider) {
     if (pick.value !== p.id) return;                 // another family was picked while this one loaded
     // OpenRouter's hundreds: by maker, with the price per million tokens and what each takes in; type to filter
     const many = p.id === "openrouter";
-    const model = models.length ? select(models.map((x) => many ? [x.id, x.label, x.sub, x.group] : [x.id, x.label]), null, many ? { filter: true } : {}) : null;
+    const best = many ? (models.find((x) => x.recommended) || {}).id : null;     // a good default, so nothing has to be explained
+    const model = models.length ? select(models.map((x) => many ? [x.id, x.label, x.sub, x.group] : [x.id, x.label]), best || null, many ? { filter: true } : {}) : null;
     state = { p, key, nm, model };
     fill(rest, ...[
       p.has_key ? null : field(`Your ${p.company} API key`, key, `From ${p.where}. Kept sealed and used only to call ${p.label}: no agent ever sees it. You pay ${p.company} directly.`),
       field("Its address here", nm, "Lowercase, and it stays. Rename it any time after: Agents, All agents."),
-      model ? field("Model", model, many ? "Only models that can call tools are listed: BouncingMoon's agents work through tools. Its maker counts as its company when a check must come from another one." : undefined)
+      model ? field("Model", model, many ? "A good one is picked. Type to find another." : undefined)
         : h("p", { class: "hint", text: many ? (missed || "Couldn't load OpenRouter's models. Try again in a moment.") : `The newest ${p.label} model your key can use.` })].filter(Boolean));
   }
   pick.addEventListener("change", paint);
