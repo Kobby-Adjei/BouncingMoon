@@ -162,7 +162,9 @@ class Campaigns:
         saved = json.loads(k["report"]) if k["report"] else None
         if saved:                                 # a finished night is what it was when it ended, not what the lab is now
             hyps, counts = saved.get("hypotheses", hyps), saved["counts"]
+        models = saved.get("models", []) if saved else self.models_chosen(c, k)
         return {"id": k["id"], "lab": k["lab"], "head": k["head"], "status": k["status"], "started": k["started"], "ends": k["ends"],
+                "models": models,
                 "finished": k["finished"], "stop_reason": k["stop_reason"], "round": k["round"], "rounds": k["rounds"], "per_round": k["per_round"],
                 "lease": {"budget": k["budget"], "cloud_minutes": k["cloud_min"], "gpu_minutes": k["gpu_min"], "run_minutes": k["run_min"]},
                 "spent": saved["spent"] if saved else round(self.spent(c, k), 4),
@@ -171,6 +173,23 @@ class Campaigns:
                 "proposing": bool(k["proposing"]), "tested": saved["tested"] if saved else sum(1 for h in hyps if h["status"] not in ("untested", "withdrawn")),
                 "counts": counts, "hypotheses": hyps,
                 "report": json.loads(k["report"]) if k["report"] else None}
+
+    def models_chosen(self, c, k) -> list:
+        """The models this night chose for its tasks without asking anyone (choose.py), as the morning summary says them."""
+        out = []
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(lab_tasks)")}
+        if "model_pick" not in cols:
+            return out
+        for t in c.execute("SELECT id, what, model_pick FROM lab_tasks WHERE lab=? AND model_pick IS NOT NULL ORDER BY id", (k["lab"],)):
+            try:
+                hist = json.loads(t["model_pick"]).get("history") or []
+            except ValueError:
+                continue
+            for x in hist:
+                if x.get("by") == "auto" and x.get("night") == k["id"]:
+                    w = " ".join((t["what"] or "").split()).split(" ")
+                    out.append({"task": t["id"], "model": x.get("model"), "line": f"Chose {x['to']} for “{' '.join(w[:8])}{'…' if len(w) > 8 else ''}” (auto, overnight)"})
+        return out
 
     def of_lab(self, me: str, lab_ref) -> list:
         with self.hub.store.ro() as c:
@@ -264,16 +283,24 @@ class Campaigns:
                   "rounds": x["round"], "stop_reason": why, "hypotheses": x["hypotheses"],
                   "survivors": [{**h, "gates": json.loads(c.execute("SELECT gates FROM hypotheses WHERE id=?", (h["id"],)).fetchone()["gates"] or "{}")}
                                 for h in survivors],
-                  "dead_ends": [h for h in x["hypotheses"] if h["status"] in ("falsified", "inconclusive")]}
+                  "dead_ends": [h for h in x["hypotheses"] if h["status"] in ("falsified", "inconclusive")],
+                  "models": self.models_chosen(c, k)}
         c.execute("UPDATE campaigns SET report=? WHERE id=?", (json.dumps(report), k["id"]))
         lab = hub.labs.row(c, k["lab"])
         line = (f"Overnight run ended: {x['tested']} tested · {x['counts']['survived']} survived · {x['counts']['falsified']} falsified · "
-                f"{x['counts']['inconclusive']} inconclusive · ${x['spent']:.2f} · {x['cloud_used']:.0f} cloud min. {why}")
+                f"{x['counts']['inconclusive']} inconclusive · ${x['spent']:.2f} · {x['cloud_used']:.0f} cloud min. {why}"
+                + "".join(f" {m['line']}." for m in report["models"][:5]))
         hub.labs.event(c, lab, "night", line, ref=k["id"])            # the summary; the full report is kept on the run itself
         hub.lab_changed(c, lab["thread"])
 
     # ------------------------------------------------------------ the loop
     def tick(self) -> None:
+        chooser = getattr(self.hub, "chooser", None)
+        if chooser:                                # a model waiting for a person's OK never holds a night up
+            with self.hub.store.ro() as c:
+                labs = [r["lab"] for r in c.execute("SELECT lab FROM campaigns WHERE status='running'")]
+            for lab in labs:
+                chooser.settle_night(lab)
         with self.lock:
             with self.hub.store.tx() as c:
                 for k in c.execute("SELECT * FROM campaigns WHERE status='running'").fetchall():

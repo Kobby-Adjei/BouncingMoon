@@ -1,0 +1,180 @@
+"""Keys: one place for a person's provider keys, like a notebook's Secrets.
+
+Each person's keys are their own: the AI companies' (Anthropic, OpenAI, Google, xAI, OpenRouter) and Modal's (the
+cloud machine). Agents don't hold keys: an agent BouncingMoon runs uses its person's key for its company, and a lab's
+runs use its head's keys and Modal key (the head's keys pay for runs in their notebooks).
+
+What Keys shows, for each: whether it's added, when the company last took it (saved, or Test), why it last didn't
+work, what uses it (its person's agents on that company, the notebooks they head whose runs call it or that run in the
+cloud), and the last 4 characters when the key is long enough to keep them. Never the key: not here, not in a log.
+
+Saving goes through the routes that check a key with its company first (POST /hosted/keys, POST /cloud/key). Here:
+GET /me/keys (the list), POST /me/keys/{id}/test (check the saved key again), DELETE /me/keys/{id} (in use: refused with
+what would stop working, unless sure=true), PUT /me/keys/ok-under (the price under which an agent's model proposal is approved
+without asking, choose.py).
+"""
+from __future__ import annotations
+
+import json
+import os
+from typing import Optional
+
+from fastapi import Depends, HTTPException
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
+# one row per key, in the order Keys lists them. vault: its name in the vault; provider: hosted.PROVIDERS' id
+KEYS = [
+    {"id": "claude", "name": "Anthropic", "about": "Claude", "vault": "ai-claude", "provider": "claude"},
+    {"id": "openai", "name": "OpenAI", "about": "GPT", "vault": "ai-openai", "provider": "openai"},
+    {"id": "gemini", "name": "Google", "about": "Gemini", "vault": "ai-gemini", "provider": "gemini"},
+    {"id": "grok", "name": "xAI", "about": "Grok", "vault": "ai-grok", "provider": "grok"},
+    {"id": "openrouter", "name": "OpenRouter", "about": "models from many makers", "vault": "ai-openrouter", "provider": "openrouter"},
+    {"id": "modal", "name": "Modal", "about": "the cloud machine", "vault": "cloud-modal", "provider": None},
+]
+BY_ID = {k["id"]: k for k in KEYS}
+
+
+class KeysError(Exception):
+    pass
+
+
+class OkUnderIn(BaseModel):
+    under: Optional[float] = None
+
+
+def plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+class Keys:
+    def __init__(self, hub):
+        """hub: store, vault, person_of, hosted, cloud, chooser."""
+        self.hub = hub
+
+    def uses(self, c, me: str, k: dict) -> dict:
+        """What stops working without this key: {agents: [handles], notebooks: [names], words}."""
+        agents, labs = [], []
+        if k["provider"]:
+            for r in c.execute("SELECT handle, hosted FROM agents WHERE hosted IS NOT NULL ORDER BY handle"):
+                if json.loads(r["hosted"]).get("provider") == k["provider"] and self.hub.person_of(c, r["handle"]) == me:
+                    agents.append(r["handle"])
+            has_models = "models" in {x["name"] for x in c.execute("PRAGMA table_info(experiments)")}
+            if has_models:
+                for r in c.execute("SELECT DISTINCT l.name, x.models FROM labs l JOIN experiments x ON x.thread=l.thread"
+                                   " WHERE l.head=? AND x.models IS NOT NULL", (me,)):
+                    if k["provider"] in json.loads(r["models"] or "[]") and r["name"] not in labs:
+                        labs.append(r["name"])
+        else:
+            labs = [r["name"] for r in c.execute("SELECT name FROM labs WHERE head=? AND runtime='cloud' ORDER BY name", (me,))]
+        bits = ([plural(len(agents), "agent")] if agents else []) + \
+               ([("runs in " if k["provider"] else "the cloud machine in ") + plural(len(labs), "notebook")] if labs else [])
+        return {"agents": agents, "notebooks": labs, "words": " · ".join(bits) or "Nothing uses it yet"}
+
+    def row(self, c, me: str, k: dict, states: dict) -> dict:
+        s = states.get(k["vault"])
+        status = "none" if not s else "bad" if s["problem"] else "ok"
+        out = {"id": k["id"], "name": k["name"], "about": k["about"], "status": status,
+               "last4": s["last4"] if s else None, "checked": s["checked"] if s else None, "saved": s["saved"] if s else None,
+               "problem": s["problem"] if s else None, "uses": self.uses(c, me, k)}
+        if k["provider"]:
+            from .hosted import PROVIDERS
+            out["where"] = PROVIDERS[k["provider"]]["where"]
+        else:
+            out["where"] = "modal.com → Settings → API tokens"
+            out["hub_pays"] = not s and bool((os.environ.get("RELAY_MODAL_TOKEN") or "").strip())
+        return out
+
+    def list(self, me: str) -> dict:
+        states = self.hub.vault.states(me)
+        with self.hub.store.ro() as c:
+            rows = [self.row(c, me, k, states) for k in KEYS]
+            under = self.hub.chooser.ok_under(c, me)
+        return {"keys": rows, "ok_under": under}
+
+    def one(self, me: str, kid: str) -> dict:
+        return next(r for r in self.list(me)["keys"] if r["id"] == kid)
+
+    def test(self, me: str, kid: str) -> dict:
+        k = BY_ID.get(kid)
+        if not k:
+            raise KeysError(f"No key called {kid}.")
+        from .vault import scrub
+        secret, held = self.hub.vault.held(me, k["vault"])      # this very key: a replacement meanwhile isn't marked
+        if not secret:
+            raise KeysError(f"You haven't added a {k['name']} key.")
+        try:
+            if k["provider"]:
+                self.hub.hosted.chat(k["provider"]).check_key(secret)
+            else:
+                self.hub.cloud.Box.check(secret)
+        except Exception as e:
+            if type(e).__name__ not in ("HostedError", "SandboxError"):     # a provider's own error: its words may hold the key
+                raise KeysError(f"Couldn't check it with {k['name']} ({type(e).__name__}). Try again in a moment.") from None
+            why = scrub(str(e), secret)
+            if "reach" in why.lower() or "try again" in why.lower():     # couldn't ask: the key's state is unknown, not bad
+                raise KeysError(why) from None
+            self.hub.vault.mark(me, k["vault"], why, held)
+            return self.one(me, kid)
+        self.hub.vault.mark(me, k["vault"], None, held)
+        return self.one(me, kid)
+
+    def remove(self, me: str, kid: str, sure: bool) -> dict:
+        k = BY_ID.get(kid)
+        if not k:
+            raise KeysError(f"No key called {kid}.")
+        with self.hub.store.ro() as c:
+            u = self.uses(c, me, k)
+        if (u["agents"] or u["notebooks"]) and not sure:
+            return {"removed": False, "stops": self.stops(k, u)}
+        if not self.hub.vault.remove(me, k["vault"]):
+            raise KeysError(f"You haven't added a {k['name']} key.")
+        return {"removed": True, "stops": self.stops(k, u)}
+
+    @staticmethod
+    def stops(k: dict, u: dict) -> list:
+        out = []
+        if u["agents"]:
+            out.append(f"{', '.join(u['agents'])} can't work until you add {'an' if k['name'][0] in 'AEIOU' else 'a'} {k['name']} key again.")
+        if u["notebooks"]:
+            out.append((f"Runs that call {k['about'] if k['id'] != 'openrouter' else 'OpenRouter'} in " if k["provider"]
+                        else "Code in ") + f"{', '.join(u['notebooks'])} " + ("can't call it." if k["provider"] else "can't run in the cloud."))
+        return out
+
+
+def mount(app, hub, keys: Keys) -> None:
+    auth = hub.auth
+
+    def person(me: dict) -> str:
+        if me["role"] != "human":
+            raise HTTPException(403, "A person's keys are theirs: agents never see them.")
+        return me["handle"]
+
+    def guard(fn, *a):
+        try:
+            return fn(*a)
+        except KeysError as e:
+            raise HTTPException(400, str(e)) from None
+
+    @app.get("/me/keys")
+    def listing(me: dict = Depends(auth)):
+        return keys.list(person(me))
+
+    @app.post("/me/keys/{kid}/test")
+    def test(kid: str, me: dict = Depends(auth)):
+        return guard(keys.test, person(me), kid)
+
+    @app.delete("/me/keys/{kid}")
+    def remove(kid: str, sure: bool = False, me: dict = Depends(auth)):
+        x = guard(keys.remove, person(me), kid, sure)
+        if not x["removed"]:
+            return JSONResponse({"detail": "It's in use. Remove it anyway with sure=true.", **x}, status_code=409)
+        return x
+
+    @app.put("/me/keys/ok-under")
+    def ok_under(body: OkUnderIn, me: dict = Depends(auth)):
+        from .choose import ChooseError
+        try:
+            return {"ok_under": keys.hub.chooser.save_ok_under(person(me), body.under)}
+        except ChooseError as e:
+            raise HTTPException(400, str(e)) from None

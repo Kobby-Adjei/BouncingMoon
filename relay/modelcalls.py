@@ -677,8 +677,8 @@ class ModelCalls:
                                "it to call models.")
         missing = [p for p in providers if not self.hub.vault.ai_key(head, PROVIDERS[p]["key"])]
         if missing:
-            raise Refused(403, f"Save your {', '.join(PROVIDERS[p]['company'] for p in missing)} key first (in BouncingMoon, "
-                               "where you add an agent): this run calls it with your key.")
+            raise Refused(403, f"Add your {', '.join(PROVIDERS[p]['company'] for p in missing)} key in Keys first: this run calls it "
+                               "with your key.")
 
     # ------------------------------------------------------------ a run's token
     def grant(self, eid: str) -> dict:
@@ -797,7 +797,8 @@ class ModelCalls:
         if self.dropped.get(h):
             with self.hub.store.tx() as c:
                 self._flush(c, eid, [h])
-        return {"eid": eid, "hash": h, "t": t, "lab": lab["id"], "thread": lab["thread"]}
+        ids = json.loads(x["model_ids"]) if "model_ids" in x.keys() and x["model_ids"] else None
+        return {"eid": eid, "hash": h, "t": t, "lab": lab["id"], "thread": lab["thread"], "ids": ids}
 
     def release(self, ctx: dict) -> None:
         with self.lock:
@@ -850,6 +851,9 @@ class ModelCalls:
             except ValueError:
                 raise Refused(400, "The request body must be JSON.") from None
             model = route(provider, path, body)
+            if ctx.get("ids") and model not in ctx["ids"]:     # approved for these exact models, and only these
+                raise Refused(403, f"This run was approved to call only {', '.join(ctx['ids'])}, not {model[:80]}. "
+                                   "Testing another model is a new version of the run, approved on its own.")
             orm = None
             if provider == "openrouter":                # its price, from OpenRouter's own list, or no call
                 key = hub.vault.ai_key(t["owner"], PROVIDERS[provider]["key"])
@@ -1034,6 +1038,7 @@ def receipt_part(c, eid: str, x) -> dict:
     s = summary(c, eid) or {"calls": 0, "failed": 0, "uncertain": 0, "pending": 0, "refused": 0, "turned_away": 0, "cost": 0.0}
     total = c.execute("SELECT COUNT(*) FROM model_calls WHERE experiment=?", (eid,)).fetchone()[0] if has_table(c) else 0
     return {"providers": json.loads(x["models"]), "cap": cap_of(x["model_cap"]),
+            "approved_models": json.loads(x["model_ids"]) if "model_ids" in x.keys() and x["model_ids"] else None,
             "totals": {k: s[k] for k in ("calls", "failed", "uncertain", "pending", "refused", "turned_away", "cost")},
             "logged": total, "calls": call_log(c, eid, 0, LOG_SHOWN), "log_sha256": log_sha256(c, eid)}
 

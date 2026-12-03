@@ -65,6 +65,7 @@ const ICON = {
   runs: () => pic(16, 15, s("path", { d: "M2 1.5v12M2 4.5h4M6 4.5v5.5M6 7.5h4M6 10h4M2 13.5h6", ...line, "stroke-width": "1.5" })),
   branch: () => pic(13, 13, s("circle", { cx: "3", cy: "2.5", r: "1.4", ...line, "stroke-width": "1.3" }), s("circle", { cx: "3", cy: "10.5", r: "1.4", ...line, "stroke-width": "1.3" }),
     s("circle", { cx: "10", cy: "4.5", r: "1.4", ...line, "stroke-width": "1.3" }), s("path", { d: "M3 3.9v5.2M10 5.9c0 2.6-4.2 1.6-6.4 3.6", ...line, "stroke-width": "1.3" })),
+  key: () => pic(16, 15, s("circle", { cx: "5", cy: "10", r: "3.4", ...line, "stroke-width": "1.5" }), s("path", { d: "M7.5 7.6L14 1.2M11.4 3.8l1.8 1.8M9.6 5.6l1.4 1.4", ...line, "stroke-width": "1.5" })),
   compare: () => pic(14, 13, s("path", { d: "M4.5 1v11M9.5 1v11M1 4h3.5M9.5 9H13", ...line, "stroke-width": "1.3" })),
 };
 
@@ -128,7 +129,7 @@ async function api(method, path, body, key = KEY) {
     const e = new Error((data && typeof data.detail === "string") ? data.detail
       : [502, 503, 504].includes(r.status) ? (again ? "BouncingMoon is restarting for an update. Try again in a moment." : "BouncingMoon is restarting for an update. Check whether that went through, then try again in a moment.")
       : r.status >= 500 ? "Something went wrong on BouncingMoon's side. Try again in a moment." : "That didn't work. Try again.");
-    e.status = r.status;
+    e.status = r.status; e.data = data;
     if (r.status === 401 && key && key === KEY) signOut(key.startsWith("rly_sess_") ? "Your session ended. Sign in again." : undefined);
     throw e;
   }
@@ -932,7 +933,7 @@ function runtimeButton() {
   const up = m.cloud ? m.ready : m.online;
   const mins = Math.round((lab.cloud_seconds || 0) / 60);
   const meter = (label, used, cap) => cap ? h("span", null, label, h("span", { class: "meter" + (used >= cap ? " full" : ""), "aria-hidden": "true" }, h("i", { style: `width:${Math.min(100, Math.round(used / cap * 100))}%` }))) : null;
-  const say = `${m.cloud ? "Cloud machine: sealed, no internet" : m.handle}. ${up ? (m.busy ? "Running" : "Connected") : m.cloud ? "Its Modal token is missing" : "Not connected"}.`
+  const say = `${m.cloud ? "Cloud machine: sealed, no internet" : m.handle}. ${up ? (m.busy ? "Running" : "Connected") : m.cloud ? "Its Modal key is missing" : "Not connected"}.`
     + (m.cloud && lab.cloud_limit ? ` ${mins} of ${lab.cloud_limit} cloud minutes used.` : "") + (lab.budget ? ` ${money(lab.spent || 0)} of ${money(lab.budget)} spent on models.` : "");
   return h("button", { class: "btn runtime", type: "button", "data-k": "rt", title: say, "aria-label": say, onclick: runtimeSheet },
     up ? h("span", { class: "ok" }, ICON.check()) : h("span", { class: "warn", text: "!" }),
@@ -970,10 +971,10 @@ function standing(x) {                        // one word for where an idea stan
 }
 function sidebar() {
   const tab = (id, label, icon) => h("button", { type: "button", "data-k": "side-" + id, "aria-label": label, title: label, "aria-pressed": String(ui.side === id),
-    onclick: () => { ui.side = ui.side === id ? null : id; draw(); if (ui.side === "find") { const f = $("find"); if (f) f.focus(); } } }, icon());
-  const rail = h("div", { class: "rail" }, tab("toc", "Table of contents", ICON.toc), tab("runs", "Runs: where each one came from", ICON.runs), tab("now", "Now: what each agent is doing", ICON.now), tab("files", "Files", ICON.files), tab("find", "Find", ICON.find));
-  const panel = !ui.side ? null : h("div", { class: "panel" }, ui.side === "toc" ? tocPanel() : ui.side === "runs" ? runsPanel() : ui.side === "now" ? (NB ? nowPanel() : h("p", { class: "hint", text: "Start the notebook first." })) : ui.side === "files" ? filesPanel() : findPanel());
-  return h("nav", { class: "side" + (ui.side ? "" : " shut") + (ui.side === "runs" ? " wide" : ""), "aria-label": "Table of contents and files" }, rail, panel);
+    onclick: () => { ui.side = ui.side === id ? null : id; if (id === "keys") { ui.keyOpen = null; ui.keyAt = null; KEYS = null; } if (NB || [null, "keys", "toc"].includes(ui.side)) drawSide(); if (ui.side === "find") { const f = $("find"); if (f) f.focus(); } } }, icon());
+  const rail = h("div", { class: "rail" }, tab("toc", "Table of contents", ICON.toc), tab("runs", "Runs: where each one came from", ICON.runs), tab("now", "Now: what each agent is doing", ICON.now), tab("files", "Files", ICON.files), tab("find", "Find", ICON.find), tab("keys", "Keys", ICON.key));
+  const panel = !ui.side ? null : h("div", { class: "panel" }, ui.side === "toc" ? tocPanel() : ui.side === "runs" ? runsPanel() : ui.side === "now" ? (NB ? nowPanel() : h("p", { class: "hint", text: "Start the notebook first." })) : ui.side === "files" ? filesPanel() : ui.side === "keys" ? keysPanel() : findPanel());
+  return h("nav", { class: "side" + (ui.side ? "" : " shut") + (ui.side === "runs" || ui.side === "keys" ? " wide" : ""), "aria-label": "Table of contents and files" }, rail, panel);
 }
 const anchor = (id, cls, label, st) => h("a", { class: cls, href: "#c-" + id, onclick: (e) => { e.preventDefault(); jump(id); } },
   h("span", { text: label }), st ? h("span", { class: "st " + st[1], text: st[0] }) : null);
@@ -1409,6 +1410,7 @@ function taskCell(c, n) {
     c.status === "working" ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: c.asking ? `Waiting for ${c.asking.to === ME.handle ? "your" : nm(c.asking.to) + "'s"} answer` : c.doing || (c.quiet ? "Quiet for a while." : "Working…") })) : null,
     c.status === "working" && c.progress && !c.asking ? h("pre", { class: "out wrap dim", text: c.progress }) : null,
     waits ? h("div", { class: "live", text: waits }) : null,
+    modelLine(c),
     c.status === "stuck" ? h("div", { class: "outp" }, h("p", null, h("b", { class: "no", text: "Stuck. " }), c.result || "")) : proseOut(c.result, c.id),
     taskFix(c),
     quotes.length ? h("div", { class: "outp" }, ...quotes) : null,
@@ -1506,9 +1508,11 @@ function experimentCell(c, n) {
     h("span", { text: `up to ${c.minutes} min` }), h("span", { class: c.network ? "warn" : "", text: c.network ? "needs the internet" : c.models ? "reaches only the hub" : "no internet" }), c.gpu ? h("span", { text: "needs a GPU" }) : null,
     mine ? h("button", { class: "link", type: "button", "data-k": "decline-" + c.id, onclick: press(() => api("POST", `/experiments/${enc(c.id)}/decline`)) }, "Decline") : null) : null;
   // a run that calls AI models: before the OK, whose keys and how much; after, what its calls cost
-  const keys = c.models && c.models.length ? h("div", { class: "checks" }, h("span", { class: waiting ? "warn" : "",
-    text: `${waiting ? "This run calls" : "Calls"} ${listWords(c.models)} with ${waiting ? (mine ? "your" : `${lab.head}'s`) : `${c.approved_by || lab.head}'s`} key${c.models.length > 1 ? "s" : ""}, up to $${Number(c.model_cap != null ? c.model_cap : 2).toFixed(2)}` }),
-    c.model_calls ? h("span", { text: c.model_calls.words }) : null) : null;
+  const ids = c.model_ids && c.model_ids.length ? c.model_ids : null;
+  const keys = c.models && c.models.length ? h("div", { class: "checks" }, h("span", { class: waiting ? "warn" : "", "data-k": "run-models-" + c.id,
+    text: `${waiting ? "This run calls" : "Calls"} ${ids ? listWords(ids) : `${listWords(c.models)}, picking models as it runs,`} with ${waiting ? (mine ? "your" : `${lab.head}'s`) : `${c.approved_by || lab.head}'s`} key${c.models.length > 1 ? "s" : ""}, up to $${Number(c.model_cap != null ? c.model_cap : 2).toFixed(2)}` }),
+    c.model_calls ? h("span", { text: c.model_calls.words }) : null,
+    ids && !going && isPerson() && NB.me.member ? h("button", { class: "link", type: "button", "data-k": "run-switch-" + c.id, title: "Changing the tested model makes a new version, so results don't mix.", onclick: () => runSwitchSheet(c) }, "Test another model…") : null) : null;
   return cell(c.id, { run, n, mark },
     ...codeBox(c.code, c.by, c.id, head), keys, facts,
     going && !c.log.trim() ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: c.status === "approved" ? "Waiting for the machine…" : "Running…" })) : null,
@@ -1979,7 +1983,8 @@ function nightCell(c, n) {
     h("div", { class: "box by" }, h("pre", { class: "wrap" }, kw("overnight"), " report"), byline(null)),
     h("div", { class: "outp" }, h("h2", { text: "Overnight report" }),
       h("p", { class: "mono dim", text: `${hhmm(c.started)} to ${hhmm(c.finished || c.ends)} · ${c.round} round${c.round === 1 ? "" : "s"} · ${c.tested} idea${c.tested === 1 ? "" : "s"} · ${used}` }),
-      c.stop_reason ? h("p", { class: "dim", text: c.stop_reason }) : null),
+      c.stop_reason ? h("p", { class: "dim", text: c.stop_reason }) : null,
+      (c.models || []).length ? h("ul", { class: "dim", "aria-label": "Models chosen overnight", style: "margin:4px 0 0;padding-left:18px" }, ...c.models.map((m) => h("li", { text: m.line }))) : null),
     h("div", { style: "padding-left:12px" }, group("Held", ["survived"], "Shown before?"), group("Failed", ["falsified"], "Why"), group("Not settled", ["inconclusive"], "Why"), group("Still open", ["testing", "untested"], "Where it stands"),
       !mine.length ? h("p", { class: "dim", style: "margin-top:10px", text: "No idea was tested." }) : null),
     plot ? h("div", { class: "plotrow" }, plot) : null);
@@ -2269,7 +2274,8 @@ const plain = (props) => { const t = h("textarea", { class: "plain", rows: "2", 
 const DRAFT = {
   code(d, preset) {
     d.data = { code: preset.code || "", title: preset.title || "", mins: preset.mins || "10", idea: preset.idea || "", replaces: preset.replaces || null, from_run: preset.from_run || null, of: preset.of || null, models: preset.models || "", cap: preset.cap || "2" };
-    const [editor, code] = codeArea(d.data.code, (v) => { d.data.code = v; keepDrafts(); }, { "aria-label": "Code", placeholder: "print(\"METRIC name=acc value=0.91 seed=0 arm=new\")" });
+    let sayConsent = () => {};
+    const [editor, code] = codeArea(d.data.code, (v) => { d.data.code = v; keepDrafts(); sayConsent(); }, { "aria-label": "Code", placeholder: "print(\"METRIC name=acc value=0.91 seed=0 arm=new\")" });
     const title = input({ class: "field", placeholder: "What it does", maxlength: "120", "aria-label": "What it does", value: d.data.title });
     const mins = select([2, 5, 10, 30, 60].map((x) => [String(x), `up to ${x} min`]), String(d.data.mins), { "aria-label": "Time limit" });
     // a run can test one of the notebook's ideas that has a locked test: its METRIC lines then count toward it
@@ -2278,19 +2284,24 @@ const DRAFT = {
     title.addEventListener("input", () => { d.data.title = title.value; keepDrafts(); });
     mins.addEventListener("change", () => { d.data.mins = mins.value; keepDrafts(); });
     if (tests) tests.addEventListener("change", () => { d.data.idea = tests.value; keepDrafts(); });
-    // in a cloud notebook, the code may call AI models through the hub (import bm), with the head's keys, up to a cap
+    // in a cloud notebook, the code may call AI models through the hub (import bm), with the head's keys, up to a cap.
+    // By default the code decides: the models it names in bm.model("gemini", "gemini-3-flash-preview", …) are what the
+    // run asks for, and all it may call. A person can still pick the companies instead (for code that picks as it runs).
     const inCloud = !!(NB && NB.lab.runtime && NB.lab.runtime.cloud);
     const MODELS = { gemini: "Gemini", openai: "GPT", claude: "Claude", grok: "Grok", openrouter: "OpenRouter" };
-    const models = inCloud ? select([["", "calls no models"], ["gemini", "calls Gemini"], ["openai", "calls GPT"], ["gemini,openai", "calls Gemini and GPT"],
-      ["gemini,openai,claude", "calls Gemini, GPT and Claude"], ["claude", "calls Claude"], ["grok", "calls Grok"],
-      ["openrouter", "calls OpenRouter", "any model in its list, by its maker/model id"], ["gemini,openrouter", "calls Gemini and OpenRouter"]], d.data.models, { "aria-label": "AI models the code calls" }) : null;
+    const models = inCloud ? select([["", "models: as the code names them"], ["gemini", "calls Gemini"], ["openai", "calls GPT"], ["gemini,openai", "calls Gemini and GPT"],
+      ["claude", "calls Claude"], ["grok", "calls Grok"], ["openrouter", "calls OpenRouter", "any model in its list, by its maker/model id"]], d.data.models, { "aria-label": "AI models the code calls" }) : null;
     const cap = inCloud ? select(["1", "2", "5", "10", "20"].map((x) => [x, `up to $${x}`]), d.data.cap, { "aria-label": "Most its model calls may spend" }) : null;
     const consent = h("p", { class: "hint warn" });
-    const sayConsent = () => {
-      const ms = models && models.value ? models.value.split(",") : [];
-      const how = ms[0] === "openrouter" ? `bm.model("openrouter", "<maker>/<model>", messages), with an id from bm.models("openrouter")` : `bm.model("gemini", "gemini-3-flash-preview", messages)`;
-      consent.textContent = ms.length ? `This run calls ${listWords(ms.map((x) => MODELS[x]))} with ${isHead() ? "your" : `${NB.lab.head}'s`} key${ms.length > 1 ? "s" : ""}, up to $${Number(cap.value).toFixed(2)}. In the code: import bm, then ${how}.` : "";
-      if (cap) cap.hidden = !ms.length;
+    const named = () => [...new Set([...code.value.matchAll(/\bbm\.model\(\s*["']([a-z]+)["']\s*,\s*["']([^"'\s]{1,160})["']/g)].map((m) => m[2]))];
+    sayConsent = () => {
+      if (!models) return;
+      const ms = models.value ? models.value.split(",") : [], ids = ms.length ? [] : named();
+      const whose = `${isHead() ? "your" : `${NB.lab.head}'s`} key`;
+      consent.textContent = ms.length ? `This run calls ${listWords(ms.map((x) => MODELS[x]))} with ${whose}${ms.length > 1 ? "s" : ""}, up to $${Number(cap.value).toFixed(2)}.`
+        : ids.length ? `This run calls ${listWords(ids)} with ${whose}${ids.length > 1 ? "s" : ""}, up to $${Number(cap.value).toFixed(2)}, and only those.`
+        : /\bbm\.model\(/.test(code.value) ? "Name each model in the code, like bm.model(\"gemini\", \"gemini-3-flash-preview\", messages), or pick the companies it calls." : "";
+      cap.hidden = !ms.length && !ids.length;
     };
     if (models) { models.addEventListener("change", () => { d.data.models = models.value; keepDrafts(); sayConsent(); }); cap.addEventListener("change", () => { d.data.cap = cap.value; keepDrafts(); sayConsent(); }); sayConsent(); }
     const replacing = d.data.replaces ? h("p", { class: "hint" }, `A new version of ${d.data.of || d.data.replaces}. Running it makes a new run; the earlier one stays in the record and still counts.`)
@@ -2300,7 +2311,7 @@ const DRAFT = {
       const lab = NB.lab, head = isHead();
       if (!lab.runtime) { runtimeSheet(); throw new Error("Connect a machine first: code runs there, not here."); }
       const x = await api("POST", "/experiments", { thread: lab.thread, title: title.value.trim() || "Code cell", code: code.value, minutes: Number(mins.value), ...(tests && tests.value ? { hypothesis: tests.value } : {}), ...(d.data.replaces ? { replaces: d.data.replaces } : {}), ...(d.data.from_run ? { from_run: d.data.from_run } : {}),
-        ...(models && models.value ? { models: models.value.split(","), model_cap: Number(cap.value) } : {}) });
+        ...(models && models.value ? { models: models.value.split(","), model_cap: Number(cap.value) } : models && named().length ? { model_cap: Number(cap.value) } : {}) });
       if (x.status === "proposed" && head) { try { await api("POST", `/experiments/${enc(x.id)}/approve`, {}); } catch (e) { toast(e.message); } }
       else if (x.status === "proposed") return `It waits for ${lab.head}'s OK`;
     }, replacing, editor, h("div", { class: "row" }, h("div", { class: "grow" }, title), tests ? h("div", null, tests) : null, models ? h("div", null, models) : null, cap ? h("div", null, cap) : null, h("div", null, mins)), consent,
@@ -2361,7 +2372,7 @@ const DRAFT = {
     const endAt = (hr) => { const at = new Date(), e = new Date(at); e.setHours(hr, 0, 0, 0); if (e <= at) e.setDate(e.getDate() + 1); return e.getTime() / 1000; };
     const row = (k, ...v) => [h("span", { text: k }), h("span", { class: "pair" }, ...v)];
     return draftCell(d, "Start the night", async () => {
-      if (!agentsIn().some(selfRunning)) throw new Error("A night needs an agent that works on its own: one on a model key, or Claude Code or Codex listening on a computer.");
+      if (!agentsIn().some(selfRunning)) throw new Error("A night needs an agent that works on its own: one on your keys, or Claude Code or Codex listening on a computer.");
       await api("POST", `/labs/${enc(d.lab)}/nights`, { ends: endAt(Number(until.value)), budget: val(spend), run_minutes: Number(ask.value), cloud_minutes: Math.round(val(cloud)), gpu_minutes: Math.round(val(gpu)), rounds: Number(rounds.value), per_round: Number(per.value) });
       return "The night has started";
     }, h("p", { class: "mono" }, kw("overnight")),
@@ -2513,9 +2524,9 @@ function threadItem(c, x, can) {
         x.open ? h("span", { class: x.to === ME.handle ? "warn" : "dim", text: x.blocking ? "waits for the answer" : "carries on meanwhile" })
           : !x.answer ? h("span", { class: "dim", text: "the task ended before an answer" }) : null),
       h("p", { class: "ttext", text: x.text }),
-      mine && (x.options || []).length ? h("div", { class: "topts" }, ...x.options.map((o, i) => h("button", { class: "btn small", type: "button", "data-k": `opt-${x.id}-${i}`,
-        onclick: press(async () => { await api("POST", `/tasks/${c.task}/reply`, { text: o, ask: x.id }); return `Answered: ${o}`; }) }, o)),
-        h("span", { class: "dim", text: "or answer in your own words below" })) : null);
+      mine && (x.options || []).length ? h("div", { class: "topts" }, ...x.options.map((o, i) => h("button", { class: "btn small" + (x.proposal && i === 0 ? " primary" : ""), type: "button", "data-k": `opt-${x.id}-${i}`,
+        onclick: x.proposal && o === "Pick another" ? () => taskModelSheet(c) : press(async () => { await api("POST", `/tasks/${c.task}/reply`, { text: o, ask: x.id }); return x.proposal ? (o === "Approve" ? `Approved ${x.proposal.label}` : o) : `Answered: ${o}`; }) }, o)),
+        x.proposal ? null : h("span", { class: "dim", text: "or answer in your own words below" })) : null);
   }
   const head = x.kind === "answer" ? `${nmYou(x.by)} answered` : nmYou(x.by);
   return h("li", { class: "tmsg" },
@@ -2701,7 +2712,16 @@ function nowOf(p) {
 }
 function nowPanel() {
   const ags = agentsIn();
-  const row = (p) => { const n = nowOf(p), w = who(p.handle);
+  const row = (p) => { const n = nowOf(p), w = who(p.handle), a = AGENTS[p.handle];
+    const on = n.at && NB.cells.find((c) => c.id === n.at && c.kind === "task" && ["waiting", "working"].includes(c.status));
+    const mine = isPerson() && a && a.model && a.person === ME.handle;
+    // its kind already says its model setting; here, the model of the task it's on, and the one way to change either
+    const task = on && on.model_mode;
+    const mline = (task && on.model_label) || mine ? h("div", { class: "nowmodel" }, task && on.model_label ? h("span", { class: "dim", text: `On ${on.model_label}` }) : null,
+      mine ? h("button", { class: "link", type: "button", "data-k": "now-model-" + p.handle, onclick: () => task ? taskModelSheet(on) : modelSheet(p.handle) },
+        task ? (on.status === "working" ? "Switch model…" : "Pick model…") : "Change model…") : null) : null;
+    return h("div", { class: "nowitem" }, nowBtn(p, n, w), mline); };
+  const nowBtn = (p, n, w) => {
     return h("button", { class: "nowrow", type: "button", "data-k": "now-" + p.handle, title: n.at ? "Go to it" : w.title,
       onclick: () => { if (n.at) { if (matchMedia("(max-width: 760px)").matches) { ui.side = null; draw(); } jump(n.at); } else agentsSheet(); } },
       avatar(p.handle, "sm" + (n.state === "work" ? " busy" : "")),
@@ -2723,7 +2743,12 @@ function nextSteps() {
   const add = (why, label, run, k) => out.push({ why, label: can || !run ? label : null, run: run && here(id, run), k });
   // an agent asked you something: its answer comes first, it may be waiting on it
   for (const c of NB.cells) for (const q of openAsks(c)) if (q.to === ME.handle) {
-    const cid = c.id, qid = q.id;
+    const cid = c.id, qid = q.id, task = c.task;
+    if (q.proposal) {                          // the model a task runs on: approve it here, or pick another
+      out.push({ why: `${nm(c.by)}: ${q.text}`, label: can ? "Approve" : null, k: "model", run: here(id, press(async () => { await api("POST", `/tasks/${task}/reply`, { text: "Approve", ask: qid }); return `Approved ${q.proposal.label}`; })),
+        alt: can ? { label: "Pick another", run: () => { const cc = NB.cells.find((k) => k.id === cid); if (cc) taskModelSheet(cc); } } : null });
+      continue;
+    }
     add(`${nm(c.by)} asks you: “${short(q.text, 140)}”` + (q.blocking ? " It waits for your answer." : ""), "Answer", () => { jump(cid); const cc = NB.cells.find((k) => k.id === cid); if (cc) openReply(cc, qid); }, "question");
   }
   // what waits for you comes first, a limit before anything it stopped (a task stuck at the limit is the same thing)
@@ -2736,8 +2761,8 @@ function nextSteps() {
     else if (p.kind === "budget" || p.kind === "cloud_limit") { const f = limitFix(p.kind); out.push({ why: f.label ? p.text : `${p.text} ${f.text}`, label: f.label, run: f.run, k: p.kind }); }
     else if (p.kind === "stuck" || p.kind === "quiet") { const task = p.task; add(p.text, "Go to it", () => jump(`t${task}`), "stuck"); }
     else if (p.kind === "asleep") { const agent = p.who, app_ = p.app; add(p.text, "How to start it", () => startHelperSheet(agent, app_), "asleep"); }
-    else if (p.kind === "key") add(p.text, "Fix the key", () => agentsSheet(), "key");
-    else if (p.kind === "machine") add(p.text, "Connect", runtimeSheet, "machine");
+    else if (p.kind === "key") { const kid = AGENTS[p.who] && AGENTS[p.who].hosted && AGENTS[p.who].hosted.key; add(p.text, "Fix it in Keys", () => openKeys(kid, true), "key"); }
+    else if (p.kind === "machine") p.fix === "modal_key" ? add(p.text, "Add it in Keys", () => openKeys("modal", true), "machine") : add(p.text, "Connect", runtimeSheet, "machine");
   }
   // nothing is moving in this step: the one thing the old notice bar said that nothing else here does
   for (const p of lab.problems) if (p.kind === "idle") add(p.text, p.fix === "run_step" ? "Run this step" : "Ask an agent", p.fix === "run_step" ? () => runStep(id) : () => askAgent(), "idle");
@@ -2768,7 +2793,8 @@ function nextCard() {
   const all = nextSteps();
   if (!all.length) return null;
   const [top, ...rest] = all, open = ui.open.has("next-all");
-  const act = (x, primary) => x.label && x.run ? h("button", { class: primary ? "btn small primary" : "link", type: "button", "data-k": `next-${x.k}${primary ? "" : "-all"}`, onclick: x.run }, x.label) : null;
+  const act = (x, primary) => x.label && x.run ? [h("button", { class: primary ? "btn small primary" : "link", type: "button", "data-k": `next-${x.k}${primary ? "" : "-all"}`, onclick: x.run }, x.label),
+    x.alt ? h("button", { class: "link", type: "button", "data-k": `next-${x.k}-alt${primary ? "" : "-all"}`, onclick: x.alt.run }, x.alt.label) : null] : null;
   return h("section", { class: "cell nextcell", id: "c-next", "aria-label": "Next step" }, h("div", { class: "gut" }),
     h("div", { class: "cbody" }, h("div", { class: "nextcard" },
       h("span", { class: "nlabel", text: "Next step" }), h("p", { class: "nwhy", text: top.why }), act(top, true),
@@ -2873,14 +2899,33 @@ function allAgentsSheet(focus) {
     const swatches = h("div", { class: "swatches", role: "radiogroup", "aria-label": "Colour" }, sw("", "Its company's logo"), ...Object.keys(AGENT_COLORS).map((k) => sw(k, k[0].toUpperCase() + k.slice(1))));
     const err = h("p", { class: "err", role: "alert" });
     const save = h("button", { class: "btn primary small", type: "submit", "data-k": "agent-save" }, "Save");
+    // its model, when it has one to choose and it's yours: the same control as Add agent and Now
+    let mc = null;
+    const mbox = h("div", { class: "stack tight" });
+    if (a.model && a.person === ME.handle) {
+      fill(mbox, h("span", { class: "lab", text: "Model" }), h("p", { class: "hint", text: "Loading its models…" }));
+      api("GET", `/agents/${enc(a.handle)}/models`).then((o) => {
+        mc = modelChoice({ plan: o.kind === "helper", models: o.models, mode: a.model.mode, model: a.model.model, best: o.default, other: o.other });
+        fill(mbox, h("span", { class: "lab", text: "Model" }), mc.el, h("p", { class: "hint", text: `From its next task.${o.kind === "helper" ? " It runs on your Claude Code or Codex plan." : ""}` }));
+      }).catch((x) => fill(mbox, h("span", { class: "lab", text: "Model" }), h("p", { class: "hint", text: x.message })));
+    }
     return h("form", { class: "aedit", onsubmit: async (e) => {
       e.preventDefault(); save.disabled = true; err.textContent = "";
       const color = (swatches.querySelector("input:checked") || {}).value || "";
-      try { await api("PUT", `/agents/${enc(a.handle)}/profile`, { name: name.value.trim(), about: about.value.trim(), color }); toast(`Saved. Its address is still ${a.handle}.`); await after(a.handle); }
+      try {
+        await api("PUT", `/agents/${enc(a.handle)}/profile`, { name: name.value.trim(), about: about.value.trim(), color });
+        const v = mc && mc.value();
+        if (v && (v.mode !== a.model.mode || (v.mode === "pick" && v.model !== a.model.model))) {
+          if (v.mode === "pick" && !v.model) throw new Error("Pick a model.");
+          await api("PUT", `/agents/${enc(a.handle)}/model`, { model: v.model });
+        }
+        toast(`Saved. Its address is still ${a.handle}.`); await after(a.handle);
+      }
       catch (x) { err.textContent = x.message; save.disabled = false; }
     }, onkeydown: (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); open = null; paint(); } } },
       h("div", { class: "agrid" }, field("Name", name, `At most 40 characters. Its address stays ${a.handle}.`), field("What it's for", about)),
       h("div", null, h("span", { class: "lab", text: "Colour" }), swatches),
+      a.model && a.person === ME.handle ? mbox : null,
       h("div", { class: "row" }, save, h("button", { class: "btn small", type: "button", onclick: () => { open = null; paint(); } }, "Cancel"), err));
   }
   function removeLine(a) {
@@ -2907,7 +2952,7 @@ function allAgentsSheet(focus) {
     fill(body, list.length ? h("ul", { class: "alist" }, ...list.map(row)) : h("p", { class: "hint", text: "No agents yet." }),
       h("p", { class: "hint", text: "A filled dot: it works on its own, the moment it's given something. An open dot: it waits, for its app to be opened, or for its computer to be back on." }),
       isPerson() ? h("div", { class: "row" }, h("button", { class: "btn", type: "button", onclick: () => { closeSheets(); helperSheet(); } }, "Add Claude Code or Codex"),
-        h("button", { class: "btn", type: "button", onclick: () => { closeSheets(); hostedSheet(); } }, "Add an agent on a model key")) : null);
+        h("button", { class: "btn", type: "button", onclick: () => { closeSheets(); hostedSheet(); } }, "Add an agent on your keys")) : null);
   }
   paint();
   const done = sheet({ title: "Agents", body, yes: null, no: "Done", wide: true });
@@ -2918,13 +2963,14 @@ function addAgentMenu(btn) {
   const others = LAB && NB ? usable().filter((a) => !NB.people[a.handle]) : [];
   menu(btn, [
     { label: "Claude Code or Codex", about: "on this computer", run: () => helperSheet() },
-    { label: "A model key", about: "Anthropic, OpenAI, Google, xAI, OpenRouter", run: () => hostedSheet() },
+    { label: "On your keys", about: "Anthropic, OpenAI, Google, xAI, OpenRouter", run: () => hostedSheet() },
     others.length && isHead() ? { label: "One already on this hub", about: `${others.length} to choose from`, run: agentsSheet } : null,
     LAB && agentsIn().length ? "-" : null,
     LAB && agentsIn().length ? { label: "Agents in this notebook", run: agentsSheet } : null]);
 }
 // after an agent is made: into the open notebook (the head adds; anyone else is told), and onto a blank one's list
 async function madeAgent(handle) {
+  KEYS = null;                                  // Keys says what uses each key: it reads again
   await loadAgents();
   if (LAB && NB) {
     if (isHead()) { try { await joinNotebook(handle); } catch (x) { toast(x.message); } }
@@ -2943,43 +2989,44 @@ function computerWord() {                     // the kind of computer this brows
   const p = String((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "").toLowerCase();
   return /mac/.test(p) ? "mac" : /win/.test(p) ? "windows" : /linux|x11|cros/.test(p) ? "linux" : "computer";
 }
-// An agent BouncingMoon runs: your key for that company (once), a name, a model. It works the moment it's given something.
+// An agent on your keys: its company (your key for it is in Keys), a name, and its model: chosen per task, or yours to
+// pick. It works the moment it's given something.
 async function hostedSheet(provider) {
   let provs = [];
-  try { provs = await api("GET", "/hosted/providers"); } catch (x) { return toast(x.message); }
+  try { [provs] = await Promise.all([api("GET", "/hosted/providers"), loadKeys()]); } catch (x) { return toast(x.message); }
   const firms = new Set(agentsIn().map((p) => who(p.handle).company));
-  const first = provider || (provs.find((p) => p.has_key && !firms.has(COMPANY_OF[p.id])) || provs.find((p) => !firms.has(COMPANY_OF[p.id])) || provs[0]).id;
-  const pick = select(provs.map((p) => [p.id, p.label, `${p.company}${p.has_key ? " · key saved" : ""}`]), first);
+  const first = provider || (provs.find((p) => p.has_key && !firms.has(COMPANY_OF[p.id])) || provs.find((p) => p.has_key) || provs.find((p) => !firms.has(COMPANY_OF[p.id])) || provs[0]).id;
+  const pick = select(provs.map((p) => [p.id, p.company, `${p.id === "openrouter" ? "models from many makers" : p.label} · ${p.has_key ? "your key is in Keys" : "needs your key"}`]), first);
   const rest = h("div", { class: "stack" });
   let state = null;
   async function paint() {
-    const p = provs.find((x) => x.id === pick.value);
+    const p = provs.find((x) => x.id === pick.value), k = keyOf(p.id);
     const name = freeName(`${{ openai: "gpt", claude: "claude", gemini: "gemini", grok: "grok", openrouter: "or" }[p.id] || p.id}-runs-here`);
-    const key = input({ type: "password", placeholder: { openai: "sk-…", claude: "sk-ant-…", gemini: "AIza…", grok: "xai-…", openrouter: "sk-or-…" }[p.id] || "" });
-    const nm = input({ value: name, maxlength: "32" }); slug(nm);
-    let models = p.models, missed = null;
-    if (!models.length && (p.has_key || p.lists_models)) { try { models = await api("GET", `/hosted/models?provider=${enc(p.id)}`); } catch (x) { missed = x.message; } }
-    if (pick.value !== p.id) return;                 // another family was picked while this one loaded
-    // OpenRouter's hundreds: by maker, with the price per million tokens and what each takes in; type to filter
+    const nm_ = input({ value: name, maxlength: "32" }); slug(nm_);
+    let models = p.models;
+    if (!models.length && (p.has_key || p.lists_models)) { try { models = await api("GET", `/hosted/models?provider=${enc(p.id)}`); } catch { models = []; } }
+    if (pick.value !== p.id) return;                 // another company was picked while this one loaded
+    const best = (models.find((x) => x.recommended) || {}).id || p.default || null;
     const many = p.id === "openrouter";
-    const model = models.length ? select(models.map((x) => many ? [x.id, x.label, x.sub, x.group] : [x.id, x.label]), null, many ? { filter: true } : {}) : null;
-    state = { p, key, nm, model };
-    fill(rest, ...[
-      p.has_key ? null : field(`Your ${p.company} API key`, key, `From ${p.where}. Kept sealed and used only to call ${p.label}: no agent ever sees it. You pay ${p.company} directly.`),
-      field("Its address here", nm, "Lowercase, and it stays. Rename it any time after: Agents, All agents."),
-      model ? field("Model", model, many ? "Only models that can call tools are listed: BouncingMoon's agents work through tools. Its maker counts as its company when a check must come from another one." : undefined)
-        : h("p", { class: "hint", text: many ? (missed || "Couldn't load OpenRouter's models. Try again in a moment.") : `The newest ${p.label} model your key can use.` })].filter(Boolean));
+    const mc = modelChoice({ plan: false, models: models.map((x) => many ? x : { id: x.id, label: x.label }), mode: "auto", best });
+    const bad = k && k.status === "bad";
+    const keyLine = p.has_key
+      ? h("p", { class: bad ? "warn" : "ok", "data-k": "uses-key" }, bad ? `Your ${p.company} key didn't work: ${k.problem} ` : `Uses your ${p.company} key `, bad ? null : ICON.check(),
+          bad ? h("button", { class: "link", type: "button", onclick: () => openKeys(p.id, true) }, "Replace it in Keys") : null)
+      : h("p", { "data-k": "needs-key" }, `Add ${anA(p.company)} key first: `, h("button", { class: "link", type: "button", "data-k": "to-keys", onclick: () => openKeys(p.id, true) }, "Keys"));
+    state = { p, nm: nm_, mc };
+    fill(rest, keyLine, field("Its address here", nm_, "Lowercase, and it stays. Rename it any time after: Agents, All agents."),
+      h("div", null, h("span", { class: "lab", text: "Model" }), mc.el));
   }
   pick.addEventListener("change", paint);
   await paint();
-  const made = await sheet({ title: "New agent on a model key", yes: "Add it", busy: "Checking the key…", body: [field("Model family", pick), rest],
+  const made = await sheet({ title: "Add an agent on your keys", yes: "Add it", busy: "Adding…", body: [field("Company", pick), rest],
     run: async () => {
-      const { p, key, nm, model } = state;
-      if (!p.has_key && !key.value.trim()) throw new Error(`Paste your ${p.company} key.`);
-      if (!nm.value.trim()) throw new Error("Give it a name.");
-      if (p.id === "openrouter" && !(model && model.value)) throw new Error("Pick a model.");
-      if (!p.has_key) { await api("POST", "/hosted/keys", { provider: p.id, key: key.value.trim() }); p.has_key = true; }
-      return (await api("POST", "/hosted/agents", { provider: p.id, name: nm.value.trim(), model: model ? model.value : null })).handle;
+      const { p, nm: nm_, mc } = state, v = mc.value();
+      if (!p.has_key) throw new Error(`Add your ${p.company} key in Keys first.`);
+      if (!nm_.value.trim()) throw new Error("Give it a name.");
+      if (v.mode === "pick" && !v.model) throw new Error("Pick a model.");
+      return (await api("POST", "/hosted/agents", { provider: p.id, name: nm_.value.trim(), model: v.model })).handle;
     } });
   if (made) { toast(`${made} is ready`); await madeAgent(made); }
 }
@@ -3016,6 +3063,175 @@ async function helperSheet() {
   if (made) { toast(`${made} is ready`); await madeAgent(made); } else loadAgents();
 }
 
+// ------------------------------------------------------------------ keys: one place for a person's provider keys
+// Like a notebook's Secrets: each company's key once (and Modal's, for the cloud machine), its state, what uses it.
+// Agents don't hold keys: an agent on your keys uses yours for its company. A key is never shown back.
+let KEYS = null;                               // { keys, ok_under } once loaded
+// the side panel drawn again: with the notebook, or on its own on a blank page (Keys is the first thing a new hub needs)
+function drawSide() {
+  if (NB) return draw();
+  const old = app.querySelector("nav.side");
+  if (old) old.replaceWith(sidebar());
+}
+async function loadKeys() {
+  try { KEYS = await api("GET", "/me/keys"); } catch (x) { KEYS = { keys: [], ok_under: null, err: x.message }; }
+  return KEYS;
+}
+const keyOf = (id) => (KEYS ? KEYS.keys : []).find((k) => k.id === id) || null;
+const anA = (word) => /^[AEIOU]/.test(word) ? `an ${word}` : `a ${word}`;
+// open Keys at one row (its add form open when `add`): from Add agent, Next step, the machine's settings
+async function openKeys(id, add) {
+  closeSheets();
+  ui.side = "keys"; ui.keyAt = id || null; ui.keyOpen = id && add ? { id, what: "add" } : null;
+  await loadKeys(); drawSide();
+  const r = id && app.querySelector(`[data-key="${CSS.escape(id)}"]`);
+  if (r) { r.scrollIntoView({ block: "nearest" }); const f = r.querySelector("input") || r; f.focus(); }
+}
+function keyMark(k) {
+  const logo = { claude: "claude", openai: "openai", gemini: "gemini", grok: "grok", openrouter: "openrouter" }[k.id];
+  return logo ? h("span", { class: "av logo sm", style: `background:${TINT[COMPANY_OF[k.id] || "agent"] || TINT.agent}`, "aria-hidden": "true" }, h("i", { style: `--logo:url("/logos/${logo}.svg")` }))
+    : h("span", { class: "av sm", style: `background:${TINT.agent}`, "aria-hidden": "true", text: k.name[0] });
+}
+function keyState(k) {
+  if (k.status === "none") return [k.hub_pays ? "Not added · this hub's own Modal account is used meanwhile" : "Not added", "dim"];
+  if (k.status === "bad") return [`Didn't work: ${k.problem}`, "warn"];
+  return [`Saved${k.last4 ? ` · ends ${k.last4}` : ""}${k.checked ? ` · checked ${day(k.checked)}` : ""}`, "ok"];
+}
+function keyRow(k) {
+  const open = ui.keyOpen && ui.keyOpen.id === k.id ? ui.keyOpen.what : null;
+  const [state, tone] = keyState(k);
+  const reload = async (said) => { await loadKeys(); ui.keyOpen = null; await loadAgents(); if (NB) await refresh(true); else drawSide(); if (said) toast(said); };
+  const act = (label, run, k_) => h("button", { class: "link", type: "button", "data-k": `key-${k_}-${k.id}`, "aria-label": `${label} the ${k.name} key`, onclick: run }, label);
+  const acts = k.status === "none" ? [act("Add", () => { ui.keyOpen = { id: k.id, what: "add" }; drawSide(); focusKey(k.id); }, "add")]
+    : [act("Replace", () => { ui.keyOpen = { id: k.id, what: "add" }; drawSide(); focusKey(k.id); }, "replace"),
+      act("Test", press(async () => { const r = await api("POST", `/me/keys/${enc(k.id)}/test`); await loadKeys(); drawSide(); return r.status === "ok" ? `${k.name} took the key` : `${k.name} didn't take it`; }), "test"),
+      act("Remove", async () => {
+        try { await api("DELETE", `/me/keys/${enc(k.id)}`); await reload(`${k.name} key removed`); }
+        catch (x) { if (x.status === 409 && x.data) { ui.keyOpen = { id: k.id, what: "remove", stops: x.data.stops }; drawSide(); focusKey(k.id, "[data-k^=key-remove-yes]"); } else toast(x.message); } }, "remove")];
+  let form = null;
+  if (open === "add") {
+    const err = h("p", { class: "err", role: "alert" });
+    const modal = k.id === "modal";
+    const one = modal ? null : input({ type: "password", "aria-label": `Your ${k.name} key`, placeholder: "Paste the key", "data-k": "key-input" });
+    const tid = modal ? input({ placeholder: "ak-…", "aria-label": "Modal token ID", "data-k": "key-input" }) : null;
+    const sec = modal ? input({ type: "password", placeholder: "as-…", "aria-label": "Modal token secret" }) : null;
+    const save = h("button", { class: "btn primary small", type: "submit", "data-k": "key-save" }, "Save");
+    form = h("form", { class: "kform", onsubmit: async (e) => {
+      e.preventDefault(); err.textContent = ""; save.disabled = true; save.textContent = "Checking…";
+      try {
+        if (modal) { if (!tid.value.trim() || !sec.value.trim()) throw new Error("Paste both parts of the token."); await api("POST", "/cloud/key", { token_id: tid.value.trim(), token_secret: sec.value.trim() }); }
+        else { if (!one.value.trim()) throw new Error(`Paste your ${k.name} key.`); await api("POST", "/hosted/keys", { provider: k.id, key: one.value.trim() }); }
+        await reload(`Saved. ${k.name} took it.`);
+      } catch (x) { err.textContent = x.message; save.disabled = false; save.textContent = "Save"; }
+    }, onkeydown: (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); ui.keyOpen = null; drawSide(); focusKey(k.id); } } },
+      modal ? [field("Token ID", tid), field("Token secret", sec)] : one,
+      h("p", { class: "hint", text: `From ${k.where}. Checked with ${k.name} now, then kept sealed: never shown again, never in a log.` }),
+      h("div", { class: "row" }, save, h("button", { class: "btn small", type: "button", onclick: () => { ui.keyOpen = null; drawSide(); focusKey(k.id); } }, "Cancel")), err);
+  } else if (open === "remove") {
+    const yes = h("button", { class: "btn small danger", type: "button", "data-k": "key-remove-yes", onclick: press(async () => {
+      await api("DELETE", `/me/keys/${enc(k.id)}?sure=true`); await reload(); return `${k.name} key removed`; }) }, "Remove anyway");
+    form = h("div", { class: "confirm", role: "alert" }, h("span", null, h("b", { text: "This stops: " }), ui.keyOpen.stops.join(" ")),
+      yes, h("button", { class: "btn small", type: "button", onclick: () => { ui.keyOpen = null; drawSide(); focusKey(k.id); } }, "Keep it"));
+  }
+  return h("li", { class: "krow" + (ui.keyAt === k.id ? " at" : ""), "data-key": k.id, tabindex: "-1" },
+    h("div", { class: "kmain" }, keyMark(k),
+      h("span", { class: "grow" }, h("span", { class: "kname" }, h("b", { text: k.name }), h("span", { class: "dim", text: ` · ${k.about}` })),
+        h("span", { class: "kstate " + tone, text: state }), h("span", { class: "dim kuse", text: k.uses.words }))),
+    h("div", { class: "kacts" }, ...acts), form);
+}
+function focusKey(id, sel) { requestAnimationFrame(() => { const r = app.querySelector(`[data-key="${CSS.escape(id)}"]`); if (!r) return; const f = (sel && r.querySelector(sel)) || r.querySelector("form input") || r; f.focus(); }); }
+function keysPanel() {
+  if (!KEYS) { loadKeys().then(() => { if (ui.side === "keys") drawSide(); }); return h("div", null, h("h2", { text: "Keys" }), h("p", { class: "hint", text: "Loading…" })); }
+  if (!isPerson()) return h("div", null, h("h2", { text: "Keys" }), h("p", { class: "hint", text: "Keys belong to people. An agent never sees one." }));
+  const under = input({ inputmode: "decimal", value: KEYS.ok_under == null ? "" : String(KEYS.ok_under), style: "width:6em", "aria-label": "Price in dollars per million input tokens", "data-k": "ok-under" });
+  under.addEventListener("change", async () => {
+    const raw = String(under.value).replace(/[$,\s]/g, ""), v = raw === "" ? null : Number(raw);
+    if (v !== null && !(v >= 0)) return toast("Type a price, like 1, or leave it empty.");
+    try { KEYS.ok_under = (await api("PUT", "/me/keys/ok-under", { under: v })).ok_under; toast(v === null ? "You're asked about every model" : `Models under $${v}/M go ahead without asking`); } catch (x) { toast(x.message); }
+  });
+  return h("div", { class: "keys" }, h("h2", { text: "Keys" }),
+    h("p", { class: "hint", text: "Your own keys, for you alone. Your agents use them through BouncingMoon and never see them." }),
+    KEYS.err ? h("p", { class: "err", text: KEYS.err }) : null,
+    h("ul", { class: "klist" }, ...KEYS.keys.map(keyRow)),
+    h("div", { class: "kok" }, h("h2", { text: "Models your agents choose" }),
+      h("label", { class: "lab", for: under.id, text: "Approve without asking under" }),
+      h("div", { class: "row" }, h("span", { text: "$" }), under, h("span", { class: "dim", text: "per million input tokens" })),
+      h("p", { class: "hint", text: "Leave it empty to be asked every time. Claude Code and Codex count at their company's price for the same model." })));
+}
+
+// ------------------------------------------------------------------ an agent's model: one way to choose it, everywhere
+// Add agent, Agents › All agents › Edit, Now, a task's cell. Plan default (Claude Code and Codex: the app's own),
+// Let my agents choose (each task gets a model that fits it, and you approve it), or I'll pick.
+function modelPicker({ models, model, best, other }) {
+  const rows = models.map((x) => [x.id, x.label, x.sub || "", x.group || ""]);
+  if (other) rows.push(["__other", "Other…", "a model name the app takes"]);
+  const known = models.some((x) => x.id === model);
+  const pick = rows.length ? select(rows, model && !known && other ? "__other" : known ? model : best || (rows[0] || [])[0], { "aria-label": "Model", filter: rows.length > 12 }) : null;
+  const typed = other ? input({ value: model && !known ? model : "", placeholder: "e.g. claude-opus-5-5", maxlength: "80", "aria-label": "Model name" }) : null;
+  const sync = () => { if (typed) typed.hidden = !(pick && pick.value === "__other"); };
+  if (pick) pick.addEventListener("change", sync);
+  sync();
+  return { el: h("div", { class: "mpick" }, pick, typed), value: () => pick && pick.value === "__other" ? typed.value.trim() : pick ? pick.value : null };
+}
+function modelChoice({ plan, models, mode, model, best, other }) {
+  const name = `mc${++uid}`;
+  const picker = modelPicker({ models, model, best, other });
+  const opt = (v, label, about) => h("label", { class: "opt" }, h("input", { type: "radio", name, value: v, checked: (mode || "auto") === v, "data-k": "model-" + v }),
+    h("span", { class: "grow" }, h("span", { text: label }), h("span", { class: "about", text: about })));
+  const box = h("div", { class: "opts", role: "radiogroup", "aria-label": "Model" },
+    plan ? opt("plan", "Plan default", "Its app's own default model, on your plan") : null,
+    opt("auto", "Let my agents choose", "Each task gets a model that fits it. You approve it, or set a price under which it goes ahead"),
+    opt("pick", "I'll pick", models.length ? "One model for every task" : "Add the key first to see its models"));
+  const value = () => { const m = (box.querySelector("input:checked") || {}).value || "auto"; return { mode: m, model: m === "pick" ? picker.value() : m === "auto" ? "auto" : null }; };
+  const sync = () => { picker.el.hidden = value().mode !== "pick"; };
+  box.addEventListener("change", sync); sync();
+  return { el: h("div", { class: "stack tight" }, box, picker.el), value };
+}
+// the agent's model, from its next task
+async function modelSheet(handle) {
+  let o; try { o = await api("GET", `/agents/${enc(handle)}/models`); } catch (x) { return toast(x.message); }
+  const cur = (AGENTS[handle] && AGENTS[handle].model) || {};
+  const mc = modelChoice({ plan: o.kind === "helper", models: o.models, mode: cur.mode, model: cur.model, best: o.default, other: o.other });
+  const ok = await sheet({ title: `${nm(handle)}'s model`, yes: "Save", body: [mc.el, h("p", { class: "hint", text: `From its next task.${o.kind === "helper" ? " It runs on your Claude Code or Codex plan." : ""}` })],
+    run: () => { const v = mc.value(); if (v.mode === "pick" && !v.model) throw new Error("Pick a model."); return api("PUT", `/agents/${enc(handle)}/model`, { model: v.model }); } });
+  if (ok) { await loadAgents(); if (NB) await refresh(true); toast(`${nm(handle)}: ${ok.label}`); }
+}
+// one task's model, now: a working agent BouncingMoon runs takes it from its next step; Claude Code or Codex restarts
+// on it, carrying on from the task's record. An open proposal on the task is answered by it.
+async function taskModelSheet(c) {
+  let o; try { o = await api("GET", `/agents/${enc(c.by)}/models`); } catch (x) { return toast(x.message); }
+  const p = modelPicker({ models: o.models, model: c.model, best: o.default, other: o.other });
+  const when = c.status === "working" ? (o.kind === "helper" ? `${nm(c.by)} restarts on it, carrying on from this task's notes, runs and sources.` : `${nm(c.by)} uses it from its next step.`) : `${nm(c.by)} starts on it.`;
+  const ok = await sheet({ title: c.status === "working" ? "Switch model" : "Pick the model", yes: "Use it", body: [h("div", null, h("span", { class: "lab", text: "Model" }), p.el), h("p", { class: "hint", text: when })],
+    run: () => { const m = p.value(); if (!m) throw new Error("Pick a model."); return api("POST", `/tasks/${c.task}/model`, { model: m }); } });
+  if (ok) { await refresh(true); toast(`${nm(c.by)} on ${ok.label || ok.model}`); }
+}
+// a task's model, in its cell: what it runs on, how that was decided, and a switch
+function modelLine(c) {
+  if (!c.model_label && !c.model_mode) return null;
+  if (openAsks(c).some((q) => q.proposal)) return null;      // a proposal waits: Approve and Pick another are right there
+  const a = AGENTS[c.by], open = c.status === "waiting" || c.status === "working";
+  const mine = isPerson() && a && a.person === ME.handle && a.model;
+  const pick = c.model_pick || {}, hist = pick.history || [], last = hist[hist.length - 1];
+  const how = pick.approved_by === "auto" ? "approved under your price" : pick.approved_by ? `approved by ${nmYou(pick.approved_by).toLowerCase() === "you" ? "you" : nm(pick.approved_by)}` : null;
+  const words = c.model_label ? [`On ${c.model_label}`, last && last.from && hist.length > 1 ? `switched from ${last.from}` : null, how].filter(Boolean).join(" · ")
+    : c.model_mode === "auto" ? "Its model is chosen for this task" : c.model_mode === "plan" ? "On its plan's default model" : null;
+  if (!words) return null;
+  return h("div", { class: "checks" }, h("span", { class: "dim", text: words }),
+    mine && open ? h("button", { class: "link", type: "button", "data-k": "switch-" + c.id, onclick: () => taskModelSheet(c) }, c.status === "working" ? "Switch model…" : "Pick model…") : null);
+}
+// a run's tested models are fixed: another model is a new version of the run, approved on its own
+async function runSwitchSheet(c) {
+  const ins = c.model_ids.map((m) => input({ value: m, "aria-label": `Instead of ${m}`, class: "field code" }));
+  const ok = await sheet({ title: "Test another model", yes: "Make the new version", busy: "Making it…",
+    body: [h("p", { text: "Changing the tested model makes a new version, so results don't mix." }),
+      ...c.model_ids.map((m, i) => field(`Instead of ${m}`, ins[i])),
+      h("p", { class: "hint", text: "The new version waits for its OK like any run. This one stays as it is, and still counts." })],
+    run: () => { const to = {}; c.model_ids.forEach((m, i) => { if (ins[i].value.trim() && ins[i].value.trim() !== m) to[m] = ins[i].value.trim(); });
+      if (!Object.keys(to).length) throw new Error("Change at least one model."); return api("POST", `/experiments/${enc(c.id)}/switch`, { to }); } });
+  if (ok) { await refresh(true); jump(ok.id); toast("New version made. It waits for its OK."); }
+}
+
 // ------------------------------------------------------------------ the machine: where code runs, and the limits
 async function runtimeSheet() {
   if (!NB) return;
@@ -3031,16 +3247,9 @@ async function runtimeSheet() {
     const opt = (value, name, about, onPick) => h("button", { class: "opt", type: "button", role: "radio", "aria-checked": String(cur === value), disabled: !head,
       onclick: async (e) => { if (cur === value && value !== "cloud") return; const b = e.currentTarget; b.disabled = true; try { await onPick(); } catch (x) { toast(x.message); } b.disabled = !head; } },
       h("span", { class: "grow" }, h("span", { text: name }), h("span", { class: "about", text: about })), cur === value ? h("span", { class: "ok" }, ICON.check()) : null);
-    const tid = input({ placeholder: "ak-…" }), sec = input({ type: "password", placeholder: "as-…" });
-    const needToken = adding === "cloud";
-    const tokenForm = needToken ? h("div", { class: "stack tight", style: "padding:10px 12px" },
-      h("p", { class: "hint", text: "The cloud machines run on Modal. Make a free account at modal.com, create a token under Settings → API tokens, and paste its two parts. It is kept sealed: no agent ever sees it." }),
-      field("Token ID", tid), field("Token secret", sec),
-      h("div", null, h("button", { class: "btn primary", type: "button", onclick: async (e) => {
-        if (!tid.value.trim() || !sec.value.trim()) return toast("Paste both parts of the token.");
-        const b = e.currentTarget; b.disabled = true; b.textContent = "Checking the token…";
-        try { await api("POST", "/cloud/key", { token_id: tid.value.trim(), token_secret: sec.value.trim() }); cloud.has_key = true; adding = null; await set({ runtime: "cloud" }, "Code in this notebook now runs in the cloud"); }
-        catch (x) { toast(x.message); b.disabled = false; b.textContent = "Use the cloud"; } } }, "Use the cloud"))) : null;
+    const tokenForm = adding === "cloud" ? h("div", { class: "stack tight", style: "padding:10px 12px" },
+      h("p", { class: "hint", text: "The cloud machine runs on Modal, with your own Modal key: a free account at modal.com. Add it in Keys, then pick Cloud here." }),
+      h("div", null, h("button", { class: "btn primary", type: "button", "data-k": "modal-to-keys", onclick: () => openKeys("modal", true) }, "Add your Modal key in Keys"))) : null;
     const name = input({ placeholder: "lab-4090", maxlength: "32" }); slug(name);
     const own = adding === "own" ? h("div", { class: "stack tight", style: "padding:10px 12px" }, field("Name this computer", name),
       h("div", null, h("button", { class: "btn primary", type: "button", onclick: async (e) => {
@@ -3070,7 +3279,7 @@ async function runtimeSheet() {
     fill(body, ...[
       head ? null : h("p", { class: "hint", text: `${now.head}, who started this notebook, chooses where its code runs.` }),
       h("div", { class: "opts", role: "radiogroup", "aria-label": "Where code runs" },
-        opt("cloud", "Cloud", cloud.has_key || cur === "cloud" ? spec : "No computer needed. Set up once with a free Modal account.", async () => { if (cloud.has_key || (now.runtime && now.runtime.cloud && now.runtime.ready)) { if (cur !== "cloud") await set({ runtime: "cloud" }, "Code in this notebook now runs in the cloud"); } else { adding = adding === "cloud" ? null : "cloud"; paint(); } }),
+        opt("cloud", "Cloud", cloud.has_key || cur === "cloud" ? spec : "No computer needed. It uses your Modal key, from Keys.", async () => { if (cloud.has_key || (now.runtime && now.runtime.cloud && now.runtime.ready)) { if (cur !== "cloud") await set({ runtime: "cloud" }, "Code in this notebook now runs in the cloud"); } else { adding = adding === "cloud" ? null : "cloud"; paint(); } }),
         tokenForm,
         ...mine.map((mm) => opt(mm.handle, mm.handle, [mm.busy ? `Running “${mm.busy.title}”` : mm.online ? "Connected" : "Not connected", facts(mm)].filter(Boolean).join(" · "), () => set({ runtime: mm.handle }, `Code now runs on ${mm.handle}`))),
         head ? h("button", { class: "opt", type: "button", "aria-expanded": String(adding === "own"), onclick: () => { adding = adding === "own" ? null : "own"; paint(); } }, h("span", { class: "grow" }, h("span", { text: "A computer of your own" }), h("span", { class: "about", text: "Good for GPUs and long jobs. One command there, and it shows up here." }))) : null,
@@ -3386,7 +3595,7 @@ function agentsMenu() {                      // each agent: its name, what kind 
     shown.length ? "-" : null,
     ...shown.map((a) => ({ label: nm(a.handle), about: who(a.handle).kind, dot: worksAlone(a) ? "on" : "off", title: [who(a.handle).title, agentState(a)].join(" · "), run: () => allAgentsSheet(a.handle) })),
     list.length > shown.length ? { label: `${list.length - shown.length} more…`, run: () => allAgentsSheet() } : null, "-",
-    { label: "Add Claude Code or Codex", about: "on this computer", off: !isPerson(), run: () => helperSheet() }, { label: "Add an agent on a model key", off: !isPerson(), run: () => hostedSheet() }];
+    { label: "Add Claude Code or Codex", about: "on this computer", off: !isPerson(), run: () => helperSheet() }, { label: "Add an agent on your keys", off: !isPerson(), run: () => hostedSheet() }];
 }
 // ------------------------------------------------------------------ "needs you": a count in the tab, a dot on the icon, and notifications
 // What waits for you (a run for your OK, a task, a limit, stuck work) is counted across your notebooks: "(2) Sound order" in
@@ -3625,7 +3834,7 @@ function blank() {
     h("div", { class: "agrid" }, opt("What would change your mind", wc), opt("A paper to start from", paper)),
     h("div", { class: "row" }, startBtn, h("span", { class: "hint", text: "or Shift+Enter" })));
   const hint = !mine.length ? "Start now and add an agent after, or add one first: Add agent, top right"
-    : !mine.some(worksAlone) ? "These agents work when you open their app. An agent on a model key, or Claude Code or Codex, works on its own" : "The lead starts with a plan as soon as the notebook does";
+    : !mine.some(worksAlone) ? "These agents work when you open their app. An agent on your keys, or Claude Code or Codex, works on its own" : "The lead starts with a plan as soon as the notebook does";
   fill(app, shell([
     h("section", { class: "cell draft", id: "c-title" }, h("div", { class: "gut" }, btn, mark), h("div", { class: "cbody" }, form, h("div", { class: "checks" }, err), team)),
     cell("empty", { n: " " }, h("div", { class: "box" }, h("div", { class: "empty", text: hint })))]));

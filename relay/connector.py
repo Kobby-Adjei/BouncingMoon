@@ -18,12 +18,21 @@ from __future__ import annotations
 
 import base64
 import json
+import re
+import threading
 from typing import Any, Optional
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 from . import __version__
+
+
+class _Ctx(threading.local):
+    model: Optional[str] = None              # this request's X-Relay-Model: the model the agent's helper woke it on
+
+
+CTX = _Ctx()
 
 PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 FILE_TEXT_MAX = 2 * 2**20      # a document an agent writes out: 2 MB of text
@@ -113,8 +122,24 @@ TOOLS = [
             "to": {"type": "string", "description": "A member's name, or a role"},
             "what": {"type": "string", "description": "The ask, in one or two sentences"},
             "checks": {"type": "integer", "description": "Optional: the task this one checks"},
-            "hypothesis": {"type": "string", "description": "Optional: the hypothesis (hy_…) this task tests"}},
+            "hypothesis": {"type": "string", "description": "Optional: the hypothesis (hy_…) this task tests"},
+            "model": {"type": "string", "description": "Optional, for a member whose model is chosen per task (the lab's briefing "
+                                                       "lists them): the model that fits this work, e.g. google/gemini-3-flash-preview "
+                                                       "for an audio test, haiku for a quick search. Its person approves it."},
+            "model_why": {"type": "string", "description": "Optional: why that model, in a few words"}},
             "required": ["lab", "to", "what"], "additionalProperties": False},
+    },
+    {
+        "name": "switch_model",
+        "title": "Ask to switch your task's model",
+        "description": "Ask to work on another model for one of your open tasks, with why (it needs a model that hears audio; "
+                       "a lighter one is enough). Your person approves it, or it goes ahead under the price they set. Carry on "
+                       "meanwhile: once approved, BouncingMoon restarts you on it with the task's record (notes, runs, sources).",
+        "inputSchema": {"type": "object", "properties": {
+            "task": {"type": "integer", "description": "Your open task"},
+            "model": {"type": "string", "description": "The model to switch to"},
+            "why": {"type": "string", "description": "Why, in a sentence"}},
+            "required": ["task", "model", "why"], "additionalProperties": False},
     },
     {
         "name": "ask_person",
@@ -374,6 +399,9 @@ TOOLS = [
                        "description": "AI providers the code calls through the hub (import bm), with the approver's keys"},
             "model_cap": {"type": "number", "minimum": 0.01, "maximum": 100,
                           "description": "Dollars its model calls may spend in all (left out: 2)"},
+            "model_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 10,
+                          "description": "The exact models the code calls (e.g. [\"gemini-3-flash-preview\"]): the approver sees them "
+                                         "with `why`, and the run may call only those. Name each in the code: bm.model(\"gemini\", \"gemini-3-flash-preview\", ...)."},
             "builds_on": {"type": "array", "items": {"type": "string"}, "maxItems": 5,
                           "description": "Runs this one builds on (ex_… or code_run:N), when you didn't open them in this task: the notebook "
                                          "shows where each run came from. A run you opened in this task with experiment_status is recorded by itself."}},
@@ -413,6 +441,7 @@ HINTS = {
     "lab_files":      dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "give_task":      dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
     "ask_person":     dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
+    "switch_model":   dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
     "start_task":     dict(readOnlyHint=False, destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "finish_task":    dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
     "set_task":       dict(readOnlyHint=False, destructiveHint=False, idempotentHint=True,  openWorldHint=False),
@@ -509,7 +538,7 @@ def mount(app, hub) -> None:
     # ------------------------------------------------------------ tools
     def tool_my_tasks(me, args):
         lab = str(args.get("lab") or "").strip() or None
-        x = hub.tasks.mine(me)                     # reading them marks them seen
+        x = hub.tasks.mine(me, model=CTX.model)    # reading them marks them seen; an app woken on a model sees its own
         tasks = [t for t in x["tasks"] if not lab or t["lab"] == lab]
         shown: list = []
         with store.ro() as c:
@@ -625,10 +654,21 @@ def mount(app, hub) -> None:
             with store.tx() as c:
                 x = hub.tasks.give(c, me, str(args.get("lab", "")), str(args.get("to") or ""), str(args.get("what") or ""),
                                    int(args["checks"]) if args.get("checks") not in (None, "") else None,
-                                   hypothesis=args.get("hypothesis") or None)
+                                   hypothesis=args.get("hypothesis") or None, model=args.get("model") or None,
+                                   model_why=args.get("model_why") or None)
         except (TaskError, LabError, ValueError) as e:
             raise ToolError(str(e))
         return x["said"], x["task"]
+
+    def tool_switch_model(me, args):
+        from .choose import ChooseError
+        try:
+            said = hub.chooser.request(me, int(args.get("task")), str(args.get("model") or ""), str(args.get("why") or ""))
+            return said, {"said": said}
+        except ChooseError as e:
+            raise ToolError(str(e))
+        except (TypeError, ValueError):
+            raise ToolError("task: the number of your open task.")
 
     def tool_ask_person(me, args):
         from .talk import TalkError
@@ -643,7 +683,7 @@ def mount(app, hub) -> None:
     def tool_start_task(me, args):
         from .tasks import TaskError
         try:
-            x = hub.tasks.start(me, int(args.get("task")))
+            x = hub.tasks.start(me, int(args.get("task")), model=CTX.model)
         except (TaskError, LabError, TypeError, ValueError) as e:
             raise ToolError(str(e) if not isinstance(e, (TypeError, ValueError)) else "task: the task number.")
         t = x["task"]
@@ -1013,7 +1053,7 @@ def mount(app, hub) -> None:
     handlers = {"my_tasks": tool_my_tasks, "read_file": tool_read_file, "run_experiment": tool_run_experiment,
               "experiment_status": tool_experiment_status, "stop_experiment": tool_stop_experiment,
               "lab": tool_lab, "set_task": tool_set_task, "next_step": tool_next_step, "search_lab": tool_search_lab, "lab_files": tool_lab_files,
-              "give_task": tool_give_task, "ask_person": tool_ask_person, "start_task": tool_start_task, "finish_task": tool_finish_task,
+              "give_task": tool_give_task, "ask_person": tool_ask_person, "switch_model": tool_switch_model, "start_task": tool_start_task, "finish_task": tool_finish_task,
               "search_papers": tool_search_papers, "fetch_url": tool_fetch_url, "propose_hypothesis": tool_propose_hypothesis,
               "hypothesis": tool_hypothesis, "declare_test": tool_declare_test, "source_says": tool_source_says, "prior_work": tool_prior_work, "lab_record": tool_lab_record, "run_code": tool_run_code,
               "verdict": tool_verdict, "receipt": tool_receipt,
@@ -1125,10 +1165,19 @@ def mount(app, hub) -> None:
                 return Response(f"This server speaks MCP {PROTOCOL_VERSIONS[-1]} and earlier. Start with initialize.",
                                 status_code=400, media_type="text/plain")
         from starlette.concurrency import run_in_threadpool   # a tool may take a while (a cloud run); keep the event loop free
+        model = (request.headers.get("x-relay-model") or "").strip() or None      # the model its helper woke it on
+        if model is not None and model != "default" and not re.match(r"^[A-Za-z0-9][A-Za-z0-9._:/\-]{0,79}$", model):
+            model = None
+        def on_model(fn, *a):
+            CTX.model = model
+            try:
+                return fn(*a)
+            finally:
+                CTX.model = None
         if isinstance(body, list):
-            out = [r for r in [await run_in_threadpool(handle, m, me, hub.origin(request)) for m in body] if r is not None]
+            out = [r for r in [await run_in_threadpool(on_model, handle, m, me, hub.origin(request)) for m in body] if r is not None]
             return JSONResponse(out) if out else Response(status_code=202)
-        out = await run_in_threadpool(handle, body, me, hub.origin(request))
+        out = await run_in_threadpool(on_model, handle, body, me, hub.origin(request))
         return JSONResponse(out) if out is not None else Response(status_code=202)
 
     @app.get("/mcp", include_in_schema=False)

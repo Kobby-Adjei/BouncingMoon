@@ -280,6 +280,14 @@ class Labs:
         x["problems"] = self.problems(c, r, x, me)
         return x
 
+    @staticmethod
+    def _calls(e) -> str:
+        """The models a run waiting for its OK calls, by their exact ids when it names them."""
+        ids = json.loads(e["model_ids"]) if "model_ids" in e.keys() and e["model_ids"] else None
+        if ids:
+            return f" It calls {', '.join(ids)}, up to ${e['model_cap'] if e['model_cap'] is not None else 2:.2f}."
+        return ""
+
     def problems(self, c, r, x, me: Optional[str] = None) -> list:
         """What is keeping the lab from moving, in plain words: the app shows it on the lab with the one button that fixes
         it, agents read it in their briefing. Each is {kind, who, text, fix}; fix names that one thing (key, add_agent,
@@ -356,11 +364,11 @@ class Labs:
                          else r["head"] if e["runner"] == "cloud" or rt == "cloud"
                          else hub.person_of(c, rt) if rt and ex and ex.is_runner(c, rt) else None) or r["head"]
                 out.append({"kind": "approval", "who": e["proposed_by"], "run": e["id"], "fix": "approve", "by": ok_by,
-                            "text": f"“{gist(e['title'])}” waits for {ok_by}'s OK to run."})
+                            "text": f"“{gist(e['title'])}” waits for {ok_by}'s OK to run." + self._calls(e)})
         rt = x["runtime"]
         if rt and rt.get("cloud") and not rt.get("ready"):
-            out.append({"kind": "machine", "who": None, "fix": "machine",
-                        "text": "The lab runs code in the cloud, but its Modal token isn't saved, so nothing can run."})
+            out.append({"kind": "machine", "who": None, "fix": "modal_key",
+                        "text": f"The notebook runs code in the cloud, but {r['head']}'s Modal key isn't in Keys, so nothing can run."})
         elif rt and not rt.get("cloud") and not rt.get("online"):
             out.append({"kind": "machine", "who": None, "fix": "machine",
                         "text": f"{rt['handle']}, the lab's computer, isn't connected. Runs wait until it is."})
@@ -749,7 +757,7 @@ class Labs:
                 cloud = getattr(self.hub, "cloud", None)
                 if body.runtime == "cloud":
                     if not (cloud and cloud.has_key(me["handle"])):
-                        raise LabError("Save your Modal token first: the cloud runs on your own Modal account.")
+                        raise LabError("Add your Modal key in Keys first: the cloud runs on your own Modal account.")
                 elif body.runtime and not (ex.is_runner(c, body.runtime) and self.hub.person_of(c, body.runtime) == me["handle"]):
                     raise LabError(f"{body.runtime} isn't one of your BouncingMoon runners. Set one up on a machine you control first.")
                 if body.runtime != r["runtime"]:
@@ -1033,6 +1041,10 @@ class Labs:
             lines.append("Holding the lab up: " + " ".join(p["text"] for p in x["problems"]))
         lines.append("Runs on: " + (machine_line(x["runtime"]) if x["runtime"] else
                                     "no machine chosen yet. Experiments wait until the head approves them on one."))
+        chooser = getattr(self.hub, "chooser", None)
+        if chooser:                                   # who works on a model chosen per task, and how to name it
+            with self.hub.store.ro() as c:
+                lines += chooser.card(c, self.row(c, x["id"]))
         lines.append("Members:")
         for m in x["members"]:
             lines.append(f"- {m['handle']} ({m['role']}{', person' if m['person'] else ''})"

@@ -148,6 +148,9 @@ def describe(r, listening: bool, twin: bool = False) -> dict:
         app = HELPER_APPS.get(col("listener_app") or "", "Helper")
         where = machine_name(col("listener_machine"))
         label_ = f"{app} · on {where}" if where else f"{app} · on a computer"
+        if col("model"):                          # its model, when its person set one (choose.py): else its plan's default
+            from .choose import AUTO, helper_label
+            label_ += " · chosen per task" if col("model") == AUTO else f" · {helper_label(col('listener_app') or '', col('model'))}"
         return {"kind": "helper", "kind_label": f"{label_} ({r['handle']})" if twin else label_, "works_alone": bool(listening)}
     if "experiment" in (json.loads(col("caps") or "[]") or []):
         return {"kind": "machine", "kind_label": "Computer for experiments", "works_alone": bool(listening)}

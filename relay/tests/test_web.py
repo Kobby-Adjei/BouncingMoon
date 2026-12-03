@@ -218,7 +218,9 @@ def test_sign_in_and_adding_agents_are_kept():
                  '"Use a recovery code"', '"Use the setup code"', 'history.replaceState(null, "", "/join")', "Copy your recovery code first"):
         assert kept in js, kept
     # an agent on a model key, or Claude Code or Codex through the one-line helper; each takes a role in the notebook
-    assert 'api("POST", "/hosted/keys", { provider: p.id, key: key.value.trim() })' in js and 'api("POST", "/hosted/agents"' in js
+    # a person's keys are saved in Keys (checked with the company first); Add agent asks for none, it uses them
+    assert 'await api("POST", "/hosted/keys", { provider: k.id, key: one.value.trim() })' in js and 'api("POST", "/hosted/agents"' in js
+    assert 'api("POST", "/cloud/key", { token_id: tid.value.trim(), token_secret: sec.value.trim() })' in js
     assert 'api("POST", "/helpers/invite", { name: nm.value.trim(), app: kind.value })' in js
     assert "const installLine = (code, kind) => `curl -fsSL ${ORIGIN}/install.sh | sh -s -- ${code} ${kind}`;" in js
     assert 'const ROLE_ORDER = ["lead", "researcher", "skeptic", "fact-checker", "statistician", "writer", "member"];' in js
