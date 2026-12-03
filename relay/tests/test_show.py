@@ -175,7 +175,7 @@ def test_blocks_hide_with_their_task_in_a_blind_step_and_the_shared_page_draws_o
 def test_the_tool_is_offered_everywhere_and_briefings_say_when_to_use_it(hub):
     app, c, t, lab = hub
     from relay import cli, connector, hosted
-    assert {"show", "ask_person"} <= set(cli.HELPER_TOOLS) and cli.HELPER_RELEASE == 12
+    assert {"show", "ask_person"} <= set(cli.HELPER_TOOLS) and cli.HELPER_RELEASE >= 12
     assert any(x["name"] == "show" for x in connector.TOOLS) and any(x["name"] == "show" for x in hosted.TOOLS)
     names = {x["name"] for x in c.post("/mcp", headers=H(t["codex"]), json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).json()["result"]["tools"]}
     assert set(cli.HELPER_TOOLS) <= names                                             # every helper tool exists on the hub

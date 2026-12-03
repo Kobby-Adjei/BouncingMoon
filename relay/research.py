@@ -41,9 +41,13 @@ TOOLS = [
      "schema": {"type": "object", "properties": {"source": {"type": "string", "enum": ["huggingface", "zenodo", "openml", "url"]},
                                                  "id": {"type": "string"}, "file": {"type": "string"}},
                 "required": ["source", "id"], "additionalProperties": False}},
-    {"name": "profile_data", "description": "Check a lab file that's a table (CSV, TSV or JSON lines) before trusting it: rows, columns, missing values, duplicate rows, ID-like and constant columns. `against`: another file's id, to count shared rows (train/test leakage). `target`: the column you predict, to flag columns that give it away. The report is evidence you can cite as a run.",
+    {"name": "profile_data", "description": "Check a lab file that's a table (CSV, TSV or JSON lines) before trusting it: rows, columns, missing values, duplicate rows, ID-like and constant columns. `against`: another file's id, to count shared rows (train/test leakage). `target`: the column you predict, to flag columns that give it away. The report is evidence you can cite as a run. An audio file gets inspect_data's check instead.",
      "schema": {"type": "object", "properties": {"id": {"type": "string"}, "against": {"type": "string"}, "target": {"type": "string"}},
                 "required": ["id"], "additionalProperties": False}},
+    {"name": "inspect_data", "description": "Check lab files before a run counts on them (an idea's runs count only once every data file they read was inspected and its source is known). Audio: duration, sample rate, channels, loudness (RMS and peak dBFS), how much is silent, clipping, energy by frequency band, the spectral centroid over time, and a spectrogram image kept in the lab's files. A table (CSV, TSV, JSON): its profile. Also says where each file came from. `ids`: up to 12 files at once.",
+     "schema": {"type": "object", "properties": {"id": {"type": "string", "description": "A lab file's id (m_…)"},
+                                                 "ids": {"type": "array", "items": {"type": "string"}, "description": "Several lab files' ids"}},
+                "required": [], "additionalProperties": False}},
 ]
 NAMES = {t["name"] for t in TOOLS}
 
@@ -53,9 +57,10 @@ class ResearchError(Exception):
 
 
 # ---------------------------------------------------------------- datasets
-def resolve(source: str, ident: str, file: Optional[str], fetch: Callable) -> list:
-    """[(name, url)] of the files to fetch for a dataset."""
+def resolve(source: str, ident: str, file: Optional[str], fetch: Callable, meta: Optional[dict] = None) -> list:
+    """[(name, url)] of the files to fetch for a dataset. `meta` gets what the source says about it (its licence)."""
     ident = ident.strip()
+    meta = meta if meta is not None else {}
     if source == "url":
         if not re.match(r"^https?://", ident):
             raise ResearchError("id: a direct http(s) link to the file.")
@@ -64,7 +69,10 @@ def resolve(source: str, ident: str, file: Optional[str], fetch: Callable) -> li
         if not re.match(r"^[\w.-]+(/[\w.-]+)?$", ident):
             raise ResearchError("id: a HuggingFace dataset id, like stanfordnlp/imdb.")
         _, _, data = fetch(f"https://huggingface.co/api/datasets/{ident}", accept="application/json")
-        names = [s["rfilename"] for s in json.loads(data).get("siblings", []) if s.get("rfilename", "").lower().endswith(DATA_EXT)]
+        info = json.loads(data)
+        lic = (info.get("cardData") or {}).get("license")
+        meta["license"] = (", ".join(lic) if isinstance(lic, list) else str(lic))[:80] if lic else None
+        names = [s["rfilename"] for s in info.get("siblings", []) if s.get("rfilename", "").lower().endswith(DATA_EXT)]
         if file:
             names = [n for n in names if n == file or n.endswith("/" + file)]
         if not names:
@@ -74,7 +82,11 @@ def resolve(source: str, ident: str, file: Optional[str], fetch: Callable) -> li
         if not ident.isdigit():
             raise ResearchError("id: a Zenodo record number.")
         _, _, data = fetch(f"https://zenodo.org/api/records/{ident}", accept="application/json")
-        files = [(f.get("key"), (f.get("links") or {}).get("self")) for f in json.loads(data).get("files", [])]
+        info = json.loads(data)
+        lic = (info.get("metadata") or {}).get("license")
+        meta["license"] = (lic.get("id") if isinstance(lic, dict) else str(lic))[:80] if lic else None
+        meta["title"] = str((info.get("metadata") or {}).get("title") or "")[:200] or None
+        files = [(f.get("key"), (f.get("links") or {}).get("self")) for f in info.get("files", [])]
         files = [(n, u) for n, u in files if n and u and (not file or n == file)]
         if not files:
             raise ResearchError("That record has no files" + (f" called {file}." if file else "."))
@@ -84,6 +96,7 @@ def resolve(source: str, ident: str, file: Optional[str], fetch: Callable) -> li
             raise ResearchError("id: an OpenML dataset id (a number).")
         _, _, data = fetch(f"https://www.openml.org/api/v1/json/data/{ident}", accept="application/json")
         d = json.loads(data).get("data_set_description") or {}
+        meta["license"] = str(d.get("licence") or "")[:80] or None
         if not d.get("url"):
             raise ResearchError("OpenML lists no file for that dataset.")
         return [(f"{d.get('name') or 'openml-' + ident}.arff", d["url"])]
@@ -94,6 +107,15 @@ def resolve(source: str, ident: str, file: Optional[str], fetch: Callable) -> li
 def records(data: bytes, name: str):
     """Each row of a CSV, TSV or JSON-lines file as a dict, read one at a time (never the whole file parsed at once)."""
     text = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8-sig", errors="replace", newline="")
+    if name.lower().endswith(".json"):
+        try:                                      # one JSON document: a list of records (or one record); else JSON lines
+            whole = json.loads(data.decode("utf-8-sig", "replace"))
+        except ValueError:
+            whole = None
+        if isinstance(whole, (list, dict)):
+            rows = whole if isinstance(whole, list) else [whole]
+            return ({str(k): ("" if v is None else v if isinstance(v, str) else json.dumps(v)) for k, v in r.items()}
+                    for r in rows if isinstance(r, dict))
     if name.lower().endswith((".jsonl", ".json")):
         def jl():
             for line in text:
@@ -229,6 +251,11 @@ class Research:
         with open(path, "rb") as f:
             return m["name"] or mid, f.read(DATASET_MAX + 1)[:DATASET_MAX]
 
+    def _name_of(self, lab: dict, mid: str) -> str:
+        with self.hub.store.ro() as c:
+            ok = self.hub.labs.has_file(c, lab["id"], mid)
+        return (ok["name"] or "") if ok else ""
+
     def call(self, me: str, lab: dict, task: Optional[int], name: str, args: dict) -> str:
         try:
             return getattr(self, "_" + name)(me, lab, task, args)
@@ -267,7 +294,8 @@ class Research:
             with hub.store.ro() as c:
                 if not files_ok(c, me):
                     raise ResearchError("Your person switched off files for you, so you can't bring a dataset in.")
-        files = resolve(str(args["source"]), str(args["id"]), args.get("file"), fetch=self.fetch)
+        meta: dict = {}
+        files = resolve(str(args["source"]), str(args["id"]), args.get("file"), fetch=self.fetch, meta=meta)
         got, total = [], 0
         for name, url in files:
             try:
@@ -286,14 +314,37 @@ class Research:
             got.append((name, mid, sha, final, len(data)))
         with hub.store.tx() as c:
             hub.labs.attach(c, lab["id"], me, [m for _, m, _, _, _ in got], task=task)
+            dc = getattr(hub, "datachecks", None)
+            for (n, m, _, u, _), (orig, _) in zip(got, files):      # where each came from, with its dataset's label when known
+                if dc:
+                    dc.fetched(c, lab["id"], m, me, str(args["source"]), str(args["id"]), u, os.path.basename(orig) or n, meta.get("license"))
             hub.labs.event(c, lab, "file", f"{me} brought in dataset {args['source']}:{args['id']}: " + "; ".join(
                 f"{n} from {u} (sha256 {s[:16]}…, {b:,} bytes)" for n, _, s, u, b in got), by=me)
             hub.lab_changed(c, lab["thread"])
+        labels = {}
+        dc = getattr(hub, "datachecks", None)
+        if dc:
+            with hub.store.ro() as c:
+                labels = {m: dc.origin(c, lab["id"], m, n, me)["words"] for n, m, _, _, _ in got}
         return ("In the lab's files now (runs read them from data/<name>, up to 200 MB of the lab's files per run):\n" + "\n".join(
-            f"- {n} ({m}), {b:,} bytes, sha256 {s[:16]}…, from {u}" for n, m, s, u, b in got)
-            + "\nCheck a table with profile_data before you trust it.")
+            f"- {n} ({m}), {b:,} bytes, sha256 {s[:16]}…, from {u}" + (f"; {labels[m]}" if labels.get(m) else "") for n, m, s, u, b in got)
+            + "\nCheck each file with inspect_data before a run counts on it (audio: what it holds; a table: its profile).")
+
+    def _inspect_data(self, me, lab, task, args) -> str:
+        dc = getattr(self.hub, "datachecks", None)
+        if not dc:
+            raise ResearchError("This hub can't check data files.")
+        from .datacheck import DataCheckError
+        ids = list(args.get("ids") or []) + ([args["id"]] if args.get("id") else [])
+        try:
+            return dc.inspect(me, lab, task, ids)
+        except DataCheckError as e:
+            raise ResearchError(str(e)) from None
 
     def _profile_data(self, me, lab, task, args) -> str:
+        from .datacheck import is_audio
+        if is_audio(self._name_of(lab, str(args["id"]))) and getattr(self.hub, "datachecks", None):
+            return self._inspect_data(me, lab, task, {"id": args["id"]})     # audio: what inspect_data measures
         name, data = self.lab_file(lab, str(args["id"]))
         if name.lower().endswith((".parquet", ".arff", ".zip", ".gz")):
             raise ResearchError(f"{name} isn't plain text: profile it with run_code (pandas reads it).")
@@ -302,4 +353,7 @@ class Research:
         text = profile_text(p, against[0] if against else None)
         ev = self.evidence(lab, task, me, "run", f"profile:{args['id']}" + (f":{args['against']}" if args.get("against") else ""), text,
                            title=f"Profile of {name}")
+        dc = getattr(self.hub, "datachecks", None)
+        if dc:                                    # a profiled table counts as checked, as inspect_data's would
+            dc._record(me, lab, task, str(args["id"]), "table", {k: p[k] for k in ("rows", "columns", "duplicates", "truncated")}, None, text)
         return (f"Evidence {ev} (this report: cite it in claims of kind run).\n" if ev else "") + text

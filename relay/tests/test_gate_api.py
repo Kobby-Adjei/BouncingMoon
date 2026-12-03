@@ -34,7 +34,7 @@ def test_the_planted_set_through_the_api_alone(hub):
 def test_a_verdict_says_what_it_was_taken_on(hub):
     c, tok = hub
     r = c.post("/v1/verdict", headers=H(tok), json={"test": TEST, "rows": rows([40.0, 40.4, 40.8], [42.0, 42.3, 42.5])}).json()
-    assert r["gates_version"] == 2 and r["state"] == "pass" and "p = 0.0022" in r["says"]
+    assert r["gates_version"] == 3 and r["state"] == "pass" and "p = 0.0022" in r["says"]
     k = r["counted"]
     assert k["planned"] == 3 and k["alpha"] == 0.01 and len(k["rows"]) == 6 and round(k["p_win"], 4) == 0.0022
     later = rows([40.0, 41.5, 40.2], [40.6, 41.0, 40.1]) + [{"arm": "new", "seed": 9, "value": 99.0}, {"arm": "base", "seed": 9, "value": 1.0}]

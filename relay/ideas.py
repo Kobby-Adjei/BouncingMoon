@@ -243,6 +243,42 @@ def clean(f: dict) -> dict:
     return out
 
 
+BASELINE_WORDS = re.compile(r"base|control|chance|random|silen|current|old|none|null|default|no[-_]?audio|empty", re.I)
+
+
+def from_code(code: str, output: str = "") -> dict:
+    """A test read from a run: the metric its METRIC lines name, the arms they print (from the code's literals, and the
+    output when it already ran), which looks like the baseline, and how many seeds. Deterministic; only what it finds."""
+    from .hypotheses import parse_metrics
+    out, arms = {}, []
+    ms = parse_metrics(output or "")
+    names = [m["name"] for m in ms]
+    lit = re.findall(r"METRIC[^\n\"']*?\bname=([A-Za-z_][\w.\-]*)", code or "")
+    metric = (names[0] if names else None) or (lit[0] if lit else None)
+    if not metric:
+        return out
+    out["metric"] = metric[:80]
+    for m in ms:
+        if m["name"] == metric and m.get("arm") and m["arm"] not in arms:
+            arms.append(m["arm"])
+    for a in re.findall(r"\barm=([A-Za-z0-9_][\w.\-]*)", code or ""):
+        if a not in arms:
+            arms.append(a)
+    if len(arms) >= 2:
+        base = next((a for a in arms if BASELINE_WORDS.search(a)), arms[-1])
+        out["baseline"] = base[:80]
+        out["arm"] = next(a for a in arms if a != base)[:80]
+    elif arms:
+        out["arm"] = arms[0][:80]
+    seeds = {m.get("seed") for m in ms if m["name"] == metric and m.get("seed") not in (None, "")}
+    n = re.search(r"\bseeds?\s*=\s*(?:range\(\s*)?(\d{1,3})", code or "")
+    k = len(seeds) or (int(n.group(1)) if n else 0)
+    if k:
+        out["seeds"] = min(200, max(3, k))
+    out["higher"] = metric.lower().replace("-", "_") not in LOWER
+    return out
+
+
 def ask_words(text: str, fields: Optional[dict] = None, note: str = "") -> tuple:
     """The drafter's task: what it asks, and the brief that says exactly how to answer."""
     what = f"Draft the test for this idea, before any result: “{' '.join(text.split())[:400]}”"
@@ -262,12 +298,14 @@ def ask_words(text: str, fields: Optional[dict] = None, note: str = "") -> tuple
 
 class Ideas:
     def __init__(self, hub):
-        """hub: store, now, SYSTEM, labs, tasks, hypotheses, lab_changed."""
+        """hub: store, now, SYSTEM, labs, tasks, hypotheses, lab_changed (and experiments, to approve a run with its idea)."""
         self.hub = hub
         with hub.store.tx() as c:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
+            if "run" not in {r["name"] for r in c.execute("PRAGMA table_info(idea_drafts)")}:
+                c.execute("ALTER TABLE idea_drafts ADD COLUMN run TEXT")     # drafted by the hub from a run that measures the question
 
     # ------------------------------------------------------------ reading
     def row(self, c, did: str):
@@ -282,10 +320,17 @@ class Ideas:
         if r["task"]:
             t = c.execute("SELECT status FROM lab_tasks WHERE id=?", (r["task"],)).fetchone()
             task = t["status"] if t else None
+        run = r["run"] if "run" in r.keys() else None
+        run_out = None
+        if run and not run.startswith("code_run:") and c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            x = c.execute("SELECT id, title, status FROM experiments WHERE id=?", (run,)).fetchone()
+            run_out = {"id": x["id"], "title": x["title"], "status": x["status"]} if x else None
+        elif run:
+            run_out = {"id": run, "title": "code run", "status": "done"}
         return {"id": r["id"], "lab": r["lab"], "by": r["by"], "text": r["text"], "bar": bool(r["bar"]), "from": r["refines"],
                 "drafter": r["drafter"], "status": r["status"], "fields": f, "sentence": sentence(f) if r["status"] != "drafting" else None,
                 "complete": complete(f), "notes": json.loads(r["notes"] or "[]"), "said": r["said"], "hypothesis": r["hypothesis"],
-                "task": r["task"], "task_status": task, "created": r["created"], "updated": r["updated"]}
+                "task": r["task"], "task_status": task, "created": r["created"], "updated": r["updated"], "run": run_out}
 
     def of_lab(self, c, lab_id: str) -> list:
         """The open drafts of a lab, oldest first: each is a cell in the notebook until it is locked or dropped."""
@@ -419,8 +464,22 @@ class Ideas:
             self.hub.lab_changed(c, lab["thread"])
             return self.out(c, self.row(c, did))
 
-    def lock(self, me: str, did: str, untested: bool = False) -> dict:
-        """Lock it: the idea goes on the board with its test, through hypotheses.propose and all of its rules."""
+    def lock(self, me: str, did: str, untested: bool = False, with_run: bool = True) -> dict:
+        """Lock it: the idea goes on the board with its test, through hypotheses.propose and all of its rules. A draft the
+        hub made for a run waiting for its OK: the run is linked to the idea and approved with it, as one approval."""
+        out = self._lock(me, did, untested)
+        run = out["draft"].get("run") or {}
+        if with_run and not untested and run.get("status") == "proposed":
+            ex = getattr(self.hub, "experiments", None)
+            if ex:
+                me_row = {"handle": me, "role": "human"}
+                try:
+                    out["run"] = ex.approve(me_row, run["id"], None)
+                except Exception as e:                # someone else approves runs there: the idea is locked, the run waits for them
+                    out["run_error"] = str(e)
+        return out
+
+    def _lock(self, me: str, did: str, untested: bool = False) -> dict:
         from .hypotheses import HypothesisError
         with self.hub.store.tx() as c:
             r, lab = self._mine(c, me, did)
@@ -436,6 +495,14 @@ class Ideas:
                 raise DraftError(str(e)) from None
             self._drop_task(c, r)
             c.execute("UPDATE idea_drafts SET status='locked', hypothesis=?, updated=? WHERE id=?", (x["id"], self.hub.now(), did))
+            run = r["run"] if "run" in r.keys() else None
+            if run and test and not run.startswith("code_run:"):   # the run it was drafted for counts toward it, if it hasn't run yet
+                st = c.execute("SELECT status FROM experiments WHERE id=?", (run,)).fetchone()
+                if st and st["status"] in ("proposed", "approved"):
+                    try:
+                        self.hub.hypotheses.link_run(c, lab["head"], lab, x["id"], run)
+                    except HypothesisError:
+                        pass
             self.hub.lab_changed(c, lab["thread"])
             return {"draft": self.out(c, self.row(c, did)), "hypothesis": x}
 
@@ -446,6 +513,38 @@ class Ideas:
             c.execute("UPDATE idea_drafts SET status='dropped', updated=? WHERE id=?", (self.hub.now(), did))
             self.hub.lab_changed(c, lab["thread"])
             return self.out(c, self.row(c, did))
+
+    # ------------------------------------------------------------ a run that measures the question, with no idea
+    def for_run(self, c, by: str, lab, run: str, code: str, title: str = "", output: str = "") -> Optional[str]:
+        """An agent submitted a run that prints METRIC lines without testing an idea: the hub drafts the idea and its
+        test from the run's own metric and arms (from its code, and its output when it already ran), for the person to
+        lock with the run as one approval. One open draft per notebook and metric: a later run takes its place."""
+        f = from_code(code, output)
+        if not f.get("metric"):
+            return None
+        q = " ".join(str(lab["question"] or "").split()) if "question" in lab.keys() else ""
+        fields = {"metric": f["metric"], "arm": f.get("arm") or "new", "baseline": f.get("baseline") or "current",
+                  "higher": f.get("higher") if f.get("higher") in (True, False) else f["metric"] not in LOWER,
+                  "seeds": f.get("seeds") or SEEDS, "predicted": None}
+        if fields["arm"] == fields["baseline"]:
+            fields["arm"] = "new"
+        text = (f"{fields['arm']} gets a {'higher' if fields['higher'] else 'lower'} {fields['metric']} than {fields['baseline']}"
+                + (f" ({q[:200]})" if q else "") )[:600]
+        now = self.hub.now()
+        old = c.execute("SELECT id FROM idea_drafts WHERE lab=? AND status IN ('drafting','ready') AND run IS NOT NULL", (lab["id"],)).fetchall()
+        for o in old:
+            r = self.row(c, o["id"])
+            if json.loads(r["fields"] or "{}").get("metric") == fields["metric"]:
+                c.execute("UPDATE idea_drafts SET run=?, fields=?, text=?, updated=? WHERE id=?",
+                          (run, json.dumps(clean(fields)), text, now, o["id"]))
+                return o["id"]
+        if c.execute("SELECT COUNT(*) FROM idea_drafts WHERE lab=? AND status IN ('drafting','ready')", (lab["id"],)).fetchone()[0] >= OPEN_MAX:
+            return None
+        did = "id_" + uuid.uuid4().hex[:10]
+        c.execute("INSERT INTO idea_drafts(id,lab,by,text,bar,status,fields,said,created,updated,run) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                  (did, lab["id"], by, text, 0, "ready", json.dumps(clean(fields)),
+                   f"Drafted by the hub from {by}'s run: its numbers count only toward an idea with a locked test.", now, now, run))
+        return did
 
     # ------------------------------------------------------------ the lead's answer
     def on_finished(self, c, t) -> None:
@@ -499,6 +598,7 @@ class NoteIn(BaseModel):
 
 class LockIn(BaseModel):
     untested: bool = False
+    with_run: bool = True          # a draft made for a run: approve that run with it
 
 
 def mount(app, hub, ideas: Ideas) -> None:
@@ -536,7 +636,7 @@ def mount(app, hub, ideas: Ideas) -> None:
 
     @app.post("/idea-drafts/{did}/lock")
     def lock(did: str, body: LockIn, me: dict = Depends(auth)):
-        return guard(ideas.lock, me["handle"], did, body.untested)
+        return guard(ideas.lock, me["handle"], did, body.untested, body.with_run)
 
     @app.delete("/idea-drafts/{did}")
     def drop(did: str, me: dict = Depends(auth)):

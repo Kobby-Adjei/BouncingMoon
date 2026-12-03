@@ -143,6 +143,7 @@ class ExperimentIn(BaseModel):
     models: list[str] = Field(default_factory=list, max_length=5)    # AI providers it calls through the hub (modelcalls.py)
     model_cap: Optional[float] = Field(default=None, ge=0.01, le=100)  # dollars its model calls may spend (left out: $2)
     model_ids: list[str] = Field(default_factory=list, max_length=10)  # the exact models it calls: only those (see model_ids_of)
+    pilot: bool = False                        # a pilot: it checks the code and data work; its numbers count toward nothing
 
 
 class SwitchIn(BaseModel):
@@ -284,6 +285,8 @@ class Experiments:
                 c.execute("ALTER TABLE experiments ADD COLUMN from_run TEXT")
             if "model_ids" not in cols:               # the exact models its calls may use (NULL: any of its providers')
                 c.execute("ALTER TABLE experiments ADD COLUMN model_ids TEXT")
+            if "pilot" not in cols:                   # said to be a pilot by its proposer: it never counts toward an idea
+                c.execute("ALTER TABLE experiments ADD COLUMN pilot INTEGER NOT NULL DEFAULT 0")
             from . import lineage
             lineage.setup(c)                          # where each run came from: versions, variants, builds-on, checks
         self._last_news: dict = {}
@@ -320,7 +323,8 @@ class Experiments:
              "models": json.loads(r["models"] or "[]") if "models" in r.keys() else [],
              "model_cap": r["model_cap"] if "model_cap" in r.keys() else None,
              "model_ids": json.loads(r["model_ids"]) if "model_ids" in r.keys() and r["model_ids"] else None,
-             "lab_files": self.in_lab(r["thread"], r["runner"])}
+             "lab_files": self.in_lab(r["thread"], r["runner"]),
+             "pilot": bool(r["pilot"]) if "pilot" in r.keys() else False}
         if d["models"]:
             from .modelcalls import label
             d["model_words"] = models_words(d["models"], d["model_cap"], ids=d["model_ids"])
@@ -557,16 +561,27 @@ class Experiments:
                     if type(e).__name__ != "HypothesisError":
                         raise
                     raise ExperimentError(str(e)) from None
+            if body.pilot:
+                c.execute("UPDATE experiments SET pilot=1 WHERE id=?", (eid,))
+            drafted = None
+            tested = body.hypothesis or (task is not None and (c.execute("SELECT hypothesis FROM lab_tasks WHERE id=?", (task,)).fetchone() or {"hypothesis": None})["hypothesis"])
+            if "METRIC" in body.code and not tested and not body.pilot and not again_of:
+                ideas = getattr(hub, "ideas", None)       # it measures the question with no idea: the hub drafts one to lock with it
+                if ideas:
+                    drafted = ideas.for_run(c, me, lab, eid, body.code, title)
             where = f" on {runner}" if runner else ""
             text = ((f"New version of “{old_title}” ({body.replaces}): the earlier run stays in the record. " if body.replaces else "")
                     + (f"A variant of “{parent['title']}” ({parent['ref']}): its own run; the first stays as it was. " if parent else "")
                     + f"Experiment: {title}. {PRESETS[body.preset]['label']}{where}, up to {body.minutes} min."
                     + (" Needs the internet." if body.network else "")
                     + (" C" + models_words(models, cap, lab["head"], model_ids)[1:] + "." if models else "")
-                    + (f" {body.why}" if body.why else "") + " Waiting for approval.")
+                    + (f" {body.why}" if body.why else "") + " Waiting for approval."
+                    + (" Its numbers count once its idea is locked: the hub drafted the test from the run." if drafted else
+                       " A pilot: its numbers don't count toward any idea." if body.pilot else ""))
             hub.labs.event(c, lab, "run", text + (f" (for {approver} to approve)" if approver and approver != me else ""), by=me, ref=eid)
             hub.lab_changed(c, thread)
             out = self.out(self.row(c, eid))
+            out["idea_draft"] = drafted
         hook = getattr(hub, "on_proposed", None)      # an overnight run may approve it under its lease (campaigns.py)
         if hook:
             try:
@@ -574,7 +589,7 @@ class Experiments:
             except Exception:
                 pass
             with hub.store.ro() as c:
-                out = self.out(self.row(c, eid))
+                out = {**self.out(self.row(c, eid)), "idea_draft": drafted}
         return out
 
     def _replaces(self, c, me: str, lab, ref: str, eid: str) -> str:
@@ -896,6 +911,11 @@ class Experiments:
         lab = self.hub.labs.of_thread(c, r["thread"])
         if lab:
             self.hub.labs.attach(c, lab["id"], by, files, run=r["id"])
+            dc = getattr(self.hub, "datachecks", None)
+            if dc and files:                          # each file it wrote: made by this run, from the files it read
+                read = dc.run_files(c, lab["id"], r["id"])
+                for mid in files:
+                    dc.made(c, lab["id"], mid, by, r["id"], read)
             self.hub.labs.event(c, lab, "run", text, by=None if by == self.hub.SYSTEM else by, ref=r["id"])
 
     # ------------------------------------------------------------ the cloud's side (sandbox.py runs it)

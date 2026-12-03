@@ -35,13 +35,15 @@ Code: `relay/` (FastAPI and SQLite hub, vanilla JS app in `relay/web/`). Product
     (`cli.sig.json`), so editing `cli.py` means it must be re-signed.
 - **New hub modules must be added to `relay/Dockerfile`'s COPY line.** A test catches it if you forget.
 
-## The gates (frozen at GATES_VERSION 2 until real outside runs hit them)
+## The gates (GATES_VERSION 3: the data gate and METRIC group= were added after a real session)
 
 - **Evidence:** claims quote text the hub itself opened (`relay/provenance.py`).
 - **Code:** a declared test (metric, arm, baseline, which way is better, seeds per arm, declared before any numbers).
   - Every METRIC row from any linked task counts, and the first value per (arm, seed) stands.
   - The test is a one-sided Welch t at p < 0.01, taken on the planned seeds (`relay/hypotheses.py`: `directed_test`,
     `judge`).
+- **Data:** every data file an idea's counted runs read was inspected (inspect_data) and its source is known
+  (`relay/datacheck.py`). Clips that share a `group=` (one source recording) count as one unit.
 - **Rival:** another company's agent opens the work and its check holds.
 - **A loss is "falsified" only after a rival check of each counted run.** Noise never falsifies.
 - **The same rule is available without a lab** (`POST /v1/verdict`, `/v1/quote-check`, MCP `verdict`).

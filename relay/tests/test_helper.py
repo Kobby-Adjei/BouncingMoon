@@ -280,7 +280,7 @@ def test_a_failed_wake_is_retried_not_forgotten(home, fake_bin, monkeypatch):
     cli.listen(hub, app="codex", once=True, log=lambda m: None)
     assert open(os.path.join(cli.relay_dir(), "codex.tasks")).read().strip() == "5"
     assert hub.asked[-1] == ("/tasks/mine", {"after": 0, "wait": 45})        # it watches for tasks after its last wake
-    assert ("/agents/me/listener", {"app": "codex", "woke": None, "machine": cli._computer()}) in hub.puts
+    assert ("/agents/me/listener", {"app": "codex", "woke": None, "machine": cli._computer(), "release": cli.HELPER_RELEASE}) in hub.puts
     assert cli._read_json(cli.helper_files("codex")["state"])["last_exit"] == 0
 
 

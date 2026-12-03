@@ -66,7 +66,7 @@ DECIDED = ("survived", "falsified", "inconclusive")
 FINDINGS = ("supports", "refutes", "inconclusive")
 SEEDS_MIN = 3
 ALPHA = 0.01                 # one-sided, each way: a win or a loss must be this unlikely by chance alone
-GATES_VERSION = 2            # bump when the rules change: stored verdicts are worked out again on start
+GATES_VERSION = 3            # bump when the rules change: stored verdicts are worked out again on start
 ROWS_MAX = 4000              # measurements one open verdict call takes
 METRIC_LINE = re.compile(r"^\s*METRIC\s+(.+)$", re.M)
 PAIR = re.compile(r"(\w+)=(\"[^\"]*\"|\S+)")
@@ -174,7 +174,8 @@ def parse_metrics(text: str) -> list:
         if not math.isfinite(value):              # nan and inf aren't measurements, and can't be compared or sent
             continue
         if kv.get("name"):
-            out.append({"name": kv["name"][:80], "value": value, "seed": (kv.get("seed") or None), "arm": (kv.get("arm") or None)})
+            out.append({"name": kv["name"][:80], "value": value, "seed": (kv.get("seed") or None), "arm": (kv.get("arm") or None),
+                        **({"group": kv["group"]} if kv.get("group") else {})})
     return out[:2000]
 
 
@@ -327,30 +328,64 @@ def seed_key(seed) -> Optional[str]:
     return s
 
 
+def group_key(group) -> Optional[str]:
+    """A METRIC line's group (its source recording), as one name: blank is no group."""
+    g = " ".join(str(group if group is not None else "")[:200].split())[:80]
+    return g or None
+
+
 def directed_test(rows: list, arm: str, baseline: str, higher: bool, seeds: Optional[int] = SEEDS_MIN) -> dict:
     """The declared test: does `arm` beat `baseline` on this metric, in the declared direction, beyond chance (a one-sided
     Welch t-test at p < ALPHA, each arm at least SEEDS_MIN seeds that differ)? A win the other way is a loss, not a pass. The first value reported for each (arm, seed) is the one that
     counts, a rule fixed before any run: reporting a seed again (a retry, a relabel) can't replace it, and how many
     repeats there were is said. The rows used and the runs they came from are returned, so a run again can be judged
     on exactly them."""
+    # rows with a group (METRIC … group=<source recording>): clips of one recording aren't independent, so each group
+    # is one unit, its values averaged, and n is the number of groups. A value counts once per (arm, seed, group).
+    grouped = any(group_key(r.get("group")) for r in rows if " ".join(str(r.get("arm") or "").split()) in (arm, baseline))
     by, reported, seen = {}, {}, []
     for r in rows:
         a_ = " ".join(str(r.get("arm") or "").split())
         sk = seed_key(r.get("seed"))
         if a_ in (arm, baseline) and sk is not None:
-            k = (a_, sk)
+            g = (group_key(r.get("group")) or f"seed {sk}") if grouped else None
+            k = (a_, sk, g) if grouped else (a_, sk)
             if k not in by:
                 by[k] = r["value"]
-                seen.append({"arm": a_, "seed": sk, "value": r["value"], "run": r.get("run"), "task": r.get("task")})
+                u = {"arm": a_, "seed": sk, "value": r["value"], "run": r.get("run"), "task": r.get("task")}
+                if grouped:
+                    u["group"] = g
+                seen.append(u)
             reported[k] = reported.get(k, 0) + 1
     # the verdict is taken on the first `seeds` seeds of each arm, a number fixed with the test: no looking again after
     # every new seed until it passes. Later seeds are kept (a replication can use them) but don't move the verdict.
-    used, count = [], {arm: 0, baseline: 0}
+    used, count, firsts = [], {arm: 0, baseline: 0}, {arm: [], baseline: []}
     for u in seen:
+        if grouped:                               # the first `seeds` distinct seeds of the arm, every group in them
+            if u["seed"] not in firsts[u["arm"]] and (seeds is None or len(firsts[u["arm"]]) < seeds):
+                firsts[u["arm"]].append(u["seed"])
+            if u["seed"] in firsts[u["arm"]]:
+                used.append(u)
+            continue
         if seeds is None or count[u["arm"]] < seeds:
             count[u["arm"]] += 1
             used.append(u)
-    vals = {a: [u["value"] for u in used if u["arm"] == a] for a in (arm, baseline)}
+    groups = {}
+    if grouped:                                   # one value per group: the mean of its clips, in the order groups first came
+        vals = {}
+        for a in (arm, baseline):
+            means = {}
+            for u in used:
+                if u["arm"] == a:
+                    means.setdefault(u["group"], []).append(u["value"])
+            try:
+                vals[a] = [statistics.fmean(v) for v in means.values()]
+            except (OverflowError, ValueError):
+                vals[a] = []
+            groups[a] = list(means)
+        seeds_in = {a: len(firsts[a]) for a in (arm, baseline)}
+    else:
+        vals = {a: [u["value"] for u in used if u["arm"] == a] for a in (arm, baseline)}
     def _mean(v):
         try:
             m = statistics.fmean(v)
@@ -364,7 +399,10 @@ def directed_test(rows: list, arm: str, baseline: str, higher: bool, seeds: Opti
         except OverflowError:
             return None
     stats = {a: {"n": len(v), "mean": _mean(v) if v else None, "spread": _spread(v) if len(v) > 1 else None} for a, v in vals.items()}
-    enough = all(stats[a]["n"] >= (seeds or SEEDS_MIN) for a in (arm, baseline))
+    if grouped:                                   # every planned seed in, and enough independent recordings to compare
+        enough = all(seeds_in[a] >= (seeds or SEEDS_MIN) and stats[a]["n"] >= SEEDS_MIN for a in (arm, baseline))
+    else:
+        enough = all(stats[a]["n"] >= (seeds or SEEDS_MIN) for a in (arm, baseline))
     spreads = [stats[a]["spread"] for a in (arm, baseline) if stats[a]["spread"] is not None]
     spread = max(spreads) if spreads else None
     effect = None
@@ -383,7 +421,9 @@ def directed_test(rows: list, arm: str, baseline: str, higher: bool, seeds: Opti
             "extra": len(seen) - len(used), "repeats": sum(n - 1 for n in reported.values()), "rows": used, "all_rows": seen,
             "runs": sorted({u["run"] for u in used if u["run"]}),
             "beats_noise": bool(p_win is not None and p_win < ALPHA),
-            "wrong_way": bool(p_loss is not None and p_loss < ALPHA)}
+            "wrong_way": bool(p_loss is not None and p_loss < ALPHA),
+            **({"grouped": True, "groups": {a: len(groups[a]) for a in (arm, baseline)},
+                "seeds_in": seeds_in, "one_group": len(set(groups[arm]) | set(groups[baseline])) == 1} if grouped else {})}
 
 
 def _p(x: float) -> str:
@@ -446,7 +486,7 @@ def replications(d: dict) -> int:
         by.setdefault(u["run"] or f"task:{u.get('task')}", []).append(u)
     n, seen = 0, []
     for us in by.values():
-        one = directed_test([{"arm": u["arm"], "seed": u["seed"], "value": u["value"]} for u in us], d["arm"], d["baseline"], d["higher"],
+        one = directed_test([{"arm": u["arm"], "seed": u["seed"], "value": u["value"], "group": u.get("group")} for u in us], d["arm"], d["baseline"], d["higher"],
                             d.get("planned"))
         values = sorted((u["arm"], u["value"]) for u in one["rows"])
         if one["beats_noise"] and values not in seen:
@@ -461,11 +501,19 @@ def judge(d: dict, metric: str, bar: bool = False, planned: Optional[int] = None
     arm, base = d["arm"], d["baseline"]
     repeats = (f" {d['repeats']} value{'s were' if d['repeats'] != 1 else ' was'} reported again for a seed already counted; "
                "the first one stood.") if d["repeats"] else ""
+    unit = "recordings" if d.get("grouped") else "seeds"
     if d["arms"][arm]["n"] == 0 or d["arms"][base]["n"] == 0:
         out = {"state": "waiting", "why": "not_run", "says": f"Its declared test hasn't run yet: no METRIC {metric} lines for both "
                                                              f"{arm} and {base} since it was declared."}
+    elif d.get("one_group"):
+        out = {"state": "fail", "why": "one_group", "says": "n = 1 recording: every value comes from one source recording (one group), "
+                                                            "so its clips count as one. Test clips from several recordings."}
+    elif d.get("grouped") and min(d["groups"].values()) < SEEDS_MIN:
+        few = min(d["groups"].values())
+        out = {"state": "fail", "why": "few_groups", "says": f"n = {few} recording{'s' if few != 1 else ''} for the arm with fewest: clips from one "
+                                                             f"recording count as one, and each arm needs at least {SEEDS_MIN} recordings."}
     elif not d["seeds_ok"]:
-        have = min(d["arms"][arm]["n"], d["arms"][base]["n"])
+        have = min(d["seeds_in"].values()) if d.get("grouped") else min(d["arms"][arm]["n"], d["arms"][base]["n"])
         out = {"state": "fail", "why": "few_seeds", "says": (f"Its test is taken on {planned} seeds per arm, fixed when it was declared; "
                                                              f"{have} {'is' if have == 1 else 'are'} in for the arm with fewest.") if planned else
                f"Each arm needs at least {SEEDS_MIN} different seeds before the effect can be told from chance."}
@@ -484,7 +532,7 @@ def judge(d: dict, metric: str, bar: bool = False, planned: Optional[int] = None
                                                               "change the lab's mind, so a second run on fresh seeds must clear the bar by itself too." + repeats}
     else:
         out = {"state": "pass", "why": "pass", "says": f"{arm} beat {base}: {delta_words(d, metric)}, {_p(d['p_win'])} "
-                                                       f"(one-sided Welch t, {d['arms'][arm]['n']} and {d['arms'][base]['n']} seeds)." + repeats}
+                                                       f"(one-sided Welch t, {d['arms'][arm]['n']} and {d['arms'][base]['n']} {unit})." + repeats}
     if d["extra"]:
         out["says"] += (f" {d['extra']} more seed value{'s' if d['extra'] != 1 else ''} came in after the planned {planned} per arm; "
                         "they don't move the verdict.")
@@ -533,12 +581,14 @@ def verdict(test: dict, rows: list) -> dict:
         if not math.isfinite(v):
             raise HypothesisError(f"rows[{i}].value: a finite number.")
         clean.append({"arm": " ".join(str(x.get("arm") or "").split())[:80], "seed": x.get("seed"), "value": v,
-                      "run": (str(x["run"])[:120] if x.get("run") not in (None, "") else None), "task": None})
+                      "run": (str(x["run"])[:120] if x.get("run") not in (None, "") else None), "task": None,
+                      "group": group_key(x.get("group"))})
     d = directed_test(clean, t["arm"], t["baseline"], t["higher"], t["seeds"])
     j = judge(d, t["metric"], False, t["seeds"])
-    keep = ("arms", "effect", "spread", "seeds_ok", "flat", "broken", "p_win", "p_loss", "alpha", "planned", "extra", "repeats", "rows", "runs")
+    keep = ("arms", "effect", "spread", "seeds_ok", "flat", "broken", "p_win", "p_loss", "alpha", "planned", "extra", "repeats", "rows", "runs",
+            "grouped", "groups", "one_group")
     return {"gates_version": GATES_VERSION, "test": t, "verdict": j["why"], "state": j["state"], "says": j["says"],
-            "counted": {k: d[k] for k in keep}}
+            "counted": {k: d[k] for k in keep if k in d}}
 
 
 # ---------------------------------------------------------------- novelty: has someone shown this already?
@@ -658,6 +708,8 @@ class Hypotheses:
                               ("predicted", "REAL"), ("from_idea", "TEXT")):   # from_idea: the idea this one refines
                 if col not in hcols:                   # the declared test (directed_test)
                     c.execute(f"ALTER TABLE hypotheses ADD COLUMN {col} {kind}")
+            if "grp" not in {r["name"] for r in c.execute("PRAGMA table_info(metrics)")}:
+                c.execute("ALTER TABLE metrics ADD COLUMN grp TEXT")      # METRIC … group=: the source recording it measured
             tcols = {r["name"] for r in c.execute("PRAGMA table_info(lab_tasks)")}
             for col, kind in (("hypothesis", "TEXT"), ("finding", "TEXT")):
                 if col not in tcols:
@@ -743,11 +795,13 @@ class Hypotheses:
             q.append(f"run IN ({','.join('?' * len(run_refs))})"); args += run_refs
         if not q:
             return []
-        rows = [dict(m) for m in c.execute(f"SELECT name, value, seed, arm, run, task FROM metrics WHERE ({' OR '.join(q)}) AND name=? AND created>? ORDER BY id",
+        rows = [dict(m) for m in c.execute(f"SELECT name, value, seed, arm, run, task, grp AS 'group' FROM metrics WHERE ({' OR '.join(q)}) AND name=? AND created>? ORDER BY id",
                                            args + [r["metric"], since])]
-        # a run proposed before the test was declared could have been watched first: its numbers aren't prospective
+        # a run that started before the test was declared could have been watched first: its numbers aren't prospective.
+        # One proposed before but still waiting to start (a run locked with its idea, as one approval) printed nothing yet.
         if since and c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='experiments'").fetchone():
-            early = {x["id"] for x in c.execute("SELECT id FROM experiments WHERE created<=?", (since,))}
+            early = {x["id"] for x in c.execute("SELECT id FROM experiments WHERE created<=? AND (started IS NULL OR started<=?)",
+                                                (since, since))}
             rows = [m for m in rows if m["run"] not in early]
         return rows
 
@@ -846,8 +900,8 @@ class Hypotheses:
     def record_metrics(self, c, lab: str, task: Optional[int], run: str, output: str) -> int:
         ms = parse_metrics(output)
         for m in ms:
-            c.execute("INSERT INTO metrics(lab,task,run,name,value,seed,arm,created) VALUES (?,?,?,?,?,?,?,?)",
-                      (lab, task, run, m["name"], m["value"], m["seed"], m["arm"], self.hub.now()))
+            c.execute("INSERT INTO metrics(lab,task,run,name,value,seed,arm,created,grp) VALUES (?,?,?,?,?,?,?,?,?)",
+                      (lab, task, run, m["name"], m["value"], m["seed"], m["arm"], self.hub.now(), group_key(m.get("group"))))
         if ms:                                    # new numbers: every hypothesis they could count for is worked out again
             for h in self._touched_by(c, task, run):
                 self.safe_evaluate(c, h)
@@ -935,6 +989,11 @@ class Hypotheses:
             else:
                 g["code"] = judge(d, declared, bool(r["bar"]), planned)
             g["code"]["test"] = d
+            dc = getattr(self.hub, "datachecks", None)
+            if dc and d["runs"]:                   # data: every data file the counted runs read was checked, its source known
+                dg = dc.gate(c, r["lab"], d["runs"])
+                if dg:
+                    g["data"] = dg
         elif cited or any(c.execute("SELECT 1 FROM metrics WHERE task=?", (t["id"],)).fetchone() for t in sup):
             g["code"] = ({"state": "fail", "why": "run_failed", "says": f"A run it cites {failed[0]}."} if failed else
                          {"state": "waiting", "why": "undeclared", "says": "Runs only count toward a declared test: say which metric, which arm should win, "

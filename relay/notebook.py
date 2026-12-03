@@ -198,9 +198,20 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                                    "quote": x["quote"], "checks": [{"by": k["by"], "verdict": k["verdict"]} for k in x["checks"]],
                                    "source": {"title": ev["title"], "url": ev["url"], "ref": ev["ref"], "kind": ev["kind"],
                                               "abstract_only": ev["abstract_only"], "retracted": bool(bad and bad["retracted"])} if ev else None})
+            if t["status"] == "done" and not public:   # it ended asking to go ahead in words: the app draws Approve / Not yet
+                from .talk import closing_ask, proposes_run
+                ask = closing_ask(t["result"] or "")
+                after = t["finished"] or 0
+                answered = any(x["at"] >= after for x in said_on.get(t["id"], []))
+                ran_since = has("experiments") and c.execute("SELECT 1 FROM experiments WHERE task=? AND created>=?", (t["id"], after)).fetchone()
+                if ask and not base["shows"] and not answered and not ran_since:
+                    base["closing_ask"] = {"text": ask, "run": proposes_run(t["result"] or ""), "options": ["Approve", "Not yet"]}
             cells.append({**base, "kind": "task", "finding": col(t, "finding"), "claims": claims,
                           "checks": [{"task": k["id"], "by": k["owner"], "status": k["status"], "verdict": k["verdict"]} for k in o["checked_by"]]})
 
+        # runs counted toward an idea, whatever linked them (a task testing it, a claim citing them, locked with it)
+        ran_for = {u["run"]: u["hypothesis"] for u in c.execute("SELECT run, hypothesis FROM hypothesis_runs")} if has("hypothesis_runs") else {}
+        measures = lambda text: "METRIC " in (text or "")
         # ---- code an agent ran in the lab's cloud machine: the code, and the output the hub itself saw
         if has("code_runs"):
             for x in c.execute("SELECT * FROM code_runs WHERE lab=? ORDER BY id", (r["id"],)):
@@ -208,8 +219,10 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                     continue
                 last = c.execute("SELECT status, same, exit_code, seconds, by FROM code_reruns WHERE run=? ORDER BY id DESC LIMIT 1", (x["id"],)).fetchone()
                 t = by_id.get(x["task"])
+                counts = (idea_of(t) if t else None) or ran_for.get(f"code_run:{x['id']}")
                 cells.append({"kind": "run", "id": f"r{x['id']}", "run": x["id"], "ref": f"code_run:{x['id']}", "time": x["created"], "by": x["by"],
-                              "task": x["task"], "idea": idea_of(t) if t else None, "check": bool(t and t["kind"] == "check"),
+                              "task": x["task"], "idea": counts, "check": bool(t and t["kind"] == "check"),
+                              "pilot": bool(not counts and measures(x["stdout"]) and not (t and t["kind"] == "check")),
                               **code_of(x["code"]), "stdout": _tail(x["stdout"]), "stderr": _tail(x["stderr"], 3000),
                               "exit_code": x["exit_code"], "seconds": x["seconds"], "rerun": dict(last) if last else None,
                               "can_rerun": bool(json.loads(x["manifest"] or "{}").get("box")) if "manifest" in x.keys() else False})
@@ -227,16 +240,22 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                 if e["task"] in hidden:
                     continue
                 t = by_id.get(e["task"]) if e["task"] else None
+                counts = (idea_of(t) if t else None) or linked.get(e["id"]) or ran_for.get(e["id"])
                 cells.append({"kind": "experiment", "id": e["id"], "ref": e["id"], "time": e["created"], "by": e["proposed_by"], "title": e["title"],
+                              "pilot": bool(not counts and (e.get("pilot") or measures(e["code"]) or measures(e["log"]))),
                               "why": e["why"], **code_of(e["code"]), "log": _tail(e["log"]), "status": e["status"], "minutes": e["minutes"],
                               "seconds": e["seconds"], "runner": e["runner"], "error": e["error"], "exit_code": e["exit_code"],
                               "approved_by": e["approved_by"], "network": e["network"], "gpu": e["gpu"], "preset": e["preset_label"],
-                              "filename": e["filename"], "task": e["task"], "idea": idea_of(t) if t else linked.get(e["id"]),
+                              "filename": e["filename"], "task": e["task"], "idea": counts,
                               "stop_requested": e["stop_requested"], "replaces": e.get("replaces"), "from_run": e.get("from_run"),
                               "check": bool(t and t["kind"] == "check"),
                               **({"models": e["model_labels"], "model_cap": e["model_cap"], "model_ids": e["model_ids"], "model_calls": calls_summary(c, e["id"])}
                                  if e.get("models") else {})})
 
+        # ---- data checks: what each file holds (inspect_data), with its spectrogram and where it came from
+        dc = getattr(hub, "datachecks", None)
+        if dc and has("data_checks"):
+            cells += dc.cells(c, r["id"], hidden)
         # ---- ideas: the claim, its test and when it was locked, the checks, novelty
         if hy and has("hypotheses"):
             for n, x in enumerate(c.execute("SELECT * FROM hypotheses WHERE lab=? ORDER BY created, rowid", (r["id"],)).fetchall(), 1):
@@ -571,7 +590,7 @@ def parts(app):
     from types import SimpleNamespace
     s = app.state
     return SimpleNamespace(store=s.store, labs=s.labs, tasks=s.tasks, drafts=getattr(s, "ideas", None), **{k: getattr(s, k, None) for k in (
-        "hypotheses", "provenance", "experiments", "nights", "papers", "cells", "talk", "show")})
+        "hypotheses", "provenance", "experiments", "nights", "papers", "cells", "talk", "show", "datachecks")})
 
 
 def mount(app, auth) -> None:

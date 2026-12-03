@@ -417,7 +417,8 @@ TOOLS = [
                                          "with `why`, and the run may call only those. Name each in the code: bm.model(\"gemini\", \"gemini-3-flash-preview\", ...)."},
             "builds_on": {"type": "array", "items": {"type": "string"}, "maxItems": 5,
                           "description": "Runs this one builds on (ex_… or code_run:N), when you didn't open them in this task: the notebook "
-                                         "shows where each run came from. A run you opened in this task with experiment_status is recorded by itself."}},
+                                         "shows where each run came from. A run you opened in this task with experiment_status is recorded by itself."},
+            "pilot": {"type": "boolean", "description": "A pilot: it checks that the code and the data work; its numbers count toward no idea. Leave out for a run that answers the question: it must test an idea with a locked test (task, or the hub drafts one for the person to lock with the run)."}},
             "required": ["lab", "title", "code"], "additionalProperties": False},
     },
     {
@@ -477,13 +478,15 @@ HINTS = {
     "check_integrity":   dict(readOnlyHint=False, destructiveHint=False, idempotentHint=True,  openWorldHint=True),
     "fetch_dataset":     dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True),
     "profile_data":      dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=False),
+    "inspect_data":      dict(readOnlyHint=False, destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "fetch_url":      dict(readOnlyHint=True,  destructiveHint=False, idempotentHint=True,  openWorldHint=True),
 }
 def _research_tools() -> list:
     """The research tools (research.py), as MCP tools: each needs the open task it's for, which says which lab."""
     from .research import TOOLS as R
     titles = {"read_arxiv_source": "Read an arXiv paper's LaTeX", "check_integrity": "Check a paper for retraction",
-              "fetch_dataset": "Bring a public dataset into the lab", "profile_data": "Check a data table before trusting it"}
+              "fetch_dataset": "Bring a public dataset into the lab", "profile_data": "Check a data table before trusting it",
+              "inspect_data": "Check data files: what they hold, where they came from"}
     out = []
     for t in R:
         props = {**t["schema"]["properties"], "task": {"type": "integer", "description": "The open task this is for (says which lab)"}}
@@ -664,13 +667,19 @@ def mount(app, hub) -> None:
                     "in BouncingMoon."), x
         def size(n):
             return "" if not n else f"{n / 1e6:.1f} MB" if n >= 1e6 else f"{max(1, round(n / 1e3))} KB"
+        from .datacheck import LIST_MAX
         lines = [f"Files in lab {x['id']} ({x['name']}), latest first:"]
-        for f in x["files"]:
+        for f in x["files"][:LIST_MAX]:
             extra = [f.get("kind"), size(f.get("size")), f"{f['words']:,} words" if f.get("words") else None,
                      f"version {f['version']} of {f['versions']}" if f["versions"] > 1 else None,
-                     f"from {f['from']}", "still being read" if f["status"] != "ready" else None]
-            lines.append(f"- {f['name']} ({f['id']}): " + ", ".join(e for e in extra if e))
-        lines.append("Read one with read_file(id). Give ids to run_experiment as inputs to use them in a run.")
+                     f.get("origin") or f"from {f['from']}", ("checked" if f.get("checked") else None),
+                     "still being read" if f["status"] != "ready" else None]
+            friendly = f" “{f['friendly']}”" if f.get("friendly") and f["friendly"] != f["name"] else ""
+            lines.append(f"- {f['name']}{friendly} ({f['id']}): " + ", ".join(e for e in extra if e))
+        if len(x["files"]) > LIST_MAX:
+            lines.append(f"…and {len(x['files']) - LIST_MAX} more (search_lab finds a file by what it holds).")
+        lines.append("Read one with read_file(id). Check a data file with inspect_data before a run counts on it. "
+                     "Give ids to run_experiment as inputs to use them in a run.")
         return "\n".join(lines), x
 
     def tool_give_task(me, args):
@@ -1032,7 +1041,10 @@ def mount(app, hub) -> None:
         except Exception as e:                       # a bad argument shape: say which
             raise ToolError(f"Couldn't propose it: {str(e)[:300]}")
         return (f"Proposed {x['id']} in lab {body.lab or x['thread']}. It runs once a person approves it on a machine "
-                f"they control. Call experiment_status with id {x['id']} to follow it."), x
+                f"they control. Call experiment_status with id {x['id']} to follow it."
+                + (" It tests no idea, so the hub drafted one from its METRIC lines: the person locks the idea and approves the run "
+                   "with one press, and then its numbers count." if x.get("idea_draft") else
+                   " A pilot: its numbers count toward no idea." if x.get("pilot") else "")), x
 
     def open_run_for(me, task: int, rid: str):
         """Open a finished run inside one of your open lab tasks: kept as evidence there, so a check of it can hold."""
@@ -1104,7 +1116,7 @@ def mount(app, hub) -> None:
               "search_papers": tool_search_papers, "fetch_url": tool_fetch_url, "propose_hypothesis": tool_propose_hypothesis,
               "hypothesis": tool_hypothesis, "declare_test": tool_declare_test, "source_says": tool_source_says, "prior_work": tool_prior_work, "lab_record": tool_lab_record, "run_code": tool_run_code,
               "verdict": tool_verdict, "receipt": tool_receipt,
-              **{n: research_tool(n) for n in ("read_arxiv_source", "check_integrity", "fetch_dataset", "profile_data")}}
+              **{n: research_tool(n) for n in ("read_arxiv_source", "check_integrity", "fetch_dataset", "profile_data", "inspect_data")}}
     handlers["check_replies"] = tool_my_tasks      # a chat from before still asks this way: its tasks are what's waiting
     tool_list = [t for t in TOOLS if t["name"] != "set_task"]     # start_task replaced it; old chats can still call it
 

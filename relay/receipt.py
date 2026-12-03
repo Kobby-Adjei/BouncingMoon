@@ -180,7 +180,7 @@ def build(c, hid: str, origin: str = "") -> dict:
                            "of": known_company(c, next(x["owner"] for x in tasks if x["id"] == t)), "verdict": k["verdict"],
                            "status": k["status"], "finished": k["finished"],
                            "opened": sorted({e["ref"] for e in c.execute("SELECT ref FROM evidence WHERE task=?", (k["id"],))})})
-    keep = ("arm", "seed", "value", "run")
+    keep = ("arm", "seed", "value", "run") + (("group",) if d.get("grouped") else ())   # group: clips of one recording count once
     eligible = d.get("all_rows") or d.get("rows") or []
     from .hypotheses import novelty
     nov = novelty(c, r) if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prior_work'").fetchone() else None
@@ -236,8 +236,9 @@ def verify(receipt: dict, key_hex: Optional[str] = None, outputs: Optional[dict]
         from .hypotheses import directed_test, judge
         eligible = [dict(u, task=None) for u in (k.get("eligible") if k.get("eligible") is not None else k.get("rows")) or []]
         d = directed_test(eligible, t["arm"], t["baseline"], bool(t["higher"]), t.get("seeds"))
-        mine = [{x: u.get(x) for x in ("arm", "seed", "value", "run")} for u in d["rows"]]
-        theirs = [{x: u.get(x) for x in ("arm", "seed", "value", "run")} for u in k.get("rows") or []]
+        cols = ("arm", "seed", "value", "run") + (("group",) if d.get("grouped") else ())
+        mine = [{x: u.get(x) for x in cols} for u in d["rows"]]
+        theirs = [{x: u.get(x) for x in cols} for u in k.get("rows") or []]
         if mine != theirs:
             problems.append("The numbers it says were counted aren't the ones the rules pick from its eligible numbers.")
         for name in ("p_win", "p_loss"):
@@ -270,22 +271,25 @@ def verify(receipt: dict, key_hex: Optional[str] = None, outputs: Optional[dict]
             problems.append(f"{ref}: that output's sha256 isn't the one the receipt has.")
             continue
         from .hypotheses import parse_metrics, seed_key
-        first = {}                                 # the first value this run printed for each (arm, seed)
+        from .hypotheses import group_key
+        first = {}                                 # the first value this run printed for each (arm, seed), or (arm, seed, group)
+        grouped = any(u.get("group") for u in ((k or {}).get("eligible") or []))
+        key = lambda arm, seed, g: (" ".join(str(arm or "").split()), seed_key(seed)) + ((group_key(g) or f"seed {seed_key(seed)}",) if grouped else ())
         for m in parse_metrics(text):
             if (t or {}).get("metric") == m["name"]:
-                first.setdefault((" ".join(str(m["arm"] or "").split()), seed_key(m["seed"])), m["value"])
+                first.setdefault(key(m["arm"], m["seed"], m.get("group")), m["value"])
         for u in ((k or {}).get("eligible") or []):
-            if u.get("run") == ref and first.get((" ".join(str(u["arm"] or "").split()), seed_key(u["seed"]))) != u["value"]:
+            if u.get("run") == ref and first.get(key(u["arm"], u["seed"], u.get("group"))) != u["value"]:
                 problems.append(f"{ref}: the receipt lists {u['arm']} seed {u['seed']} = {u['value']}, which isn't what the run printed first.")
     # every run's output given: the eligible numbers are rebuilt from the outputs alone, in run order, and must match
     runs_in = list(dict.fromkeys(u.get("run") for u in ((k or {}).get("eligible") or []) if u.get("run")))
     if t and outputs and runs_in and all(r in outputs for r in runs_in) and not problems:
         from .hypotheses import directed_test, parse_metrics
-        rebuilt = [{"arm": m["arm"], "seed": m["seed"], "value": m["value"], "run": r, "task": None}
+        rebuilt = [{"arm": m["arm"], "seed": m["seed"], "value": m["value"], "run": r, "task": None, "group": m.get("group")}
                    for r in runs_in for m in parse_metrics(outputs[r]) if m["name"] == t["metric"]]
         d2 = directed_test(rebuilt, t["arm"], t["baseline"], bool(t["higher"]), t.get("seeds"))
-        if [{x: u.get(x) for x in ("arm", "seed", "value", "run")} for u in d2["all_rows"]] != \
-                [{x: u.get(x) for x in ("arm", "seed", "value", "run")} for u in k.get("eligible") or []]:
+        if [{x: u.get(x) for x in ("arm", "seed", "value", "run", "group")} for u in d2["all_rows"]] != \
+                [{x: u.get(x) for x in ("arm", "seed", "value", "run", "group")} for u in k.get("eligible") or []]:
             problems.append("The numbers rebuilt from the runs' outputs aren't the eligible numbers the receipt lists.")
     return problems
 

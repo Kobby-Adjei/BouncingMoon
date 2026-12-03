@@ -63,6 +63,45 @@ def answerish(text: str) -> bool:
     return bool(t) and (len(t.split(" ")) <= CONTEXT_WORDS or bool(ANSWERISH.match(t)))
 
 
+# a short "go ahead": every word one of these, at least one of them a yes, eight words at most
+GO_WORDS = set("ok okay yes yeah yep yup sure please now then great cool perfect thanks thank you sounds good fine alright all right "
+               "go ahead do it this that lets let's let us run submit proceed approved approve for ship start launch with".split())
+GO_YES = set("ok okay yes yeah yep yup sure go approved approve proceed do run submit ship lets let's start launch".split())
+# a result that proposes a run instead of submitting it ("Tell me if you want me to submit…", "Needs from you: approve…")
+PROPOSED = re.compile(r"\b(?:want me to|shall i|should i|tell me (?:if|when|whether)|let me know (?:if|when|whether)|if you (?:want|approve|agree|say)|"
+                      r"once you (?:approve|say|ok)|with your (?:ok|approval|go-ahead)|ready to|i(?:'d| would| can| will|'ll) (?:propose|run|submit|launch|start)|"
+                      r"needs from you:)[^\n]{0,160}?\b(?:run|runs|experiment|test|pilot|submit|launch)\b", re.I)
+# the closing ask the app turns into Approve / Not yet buttons when the agent didn't use ask_person or show
+CLOSING = re.compile(r"(?:^|[.!?\n]\s*)((?:tell me|let me know|shall i|should i|want me to|do you want|needs from you:|say (?:go|yes)|"
+                     r"approve|reply (?:go|yes))[^\n]{3,300})\s*$", re.I)
+GO_EFFECT = "go ahead: submit the run"
+SUBMIT = "Submit the run you proposed now with run_experiment (lab: the lab's id, task: this task), instead of describing it again."
+
+
+def go_ahead(text: str) -> bool:
+    """A short "go ahead", "do this", "sure lets go", "approved": deterministic, no model."""
+    w = re.findall(r"[a-z']+", (text or "").lower())
+    return 0 < len(w) <= 8 and all(x in GO_WORDS for x in w) and any(x in GO_YES for x in w)
+
+
+def proposes_run(result: str) -> bool:
+    return bool(PROPOSED.search(result or ""))
+
+
+def closing_ask(result: str) -> Optional[str]:
+    """The ask a result ends with ("Tell me if you want me to submit…", "Needs from you: approve…"), or None."""
+    tail = (result or "").strip()[-600:]
+    m = CLOSING.search(tail)
+    return " ".join(m.group(1).split())[:300] if m else None
+
+
+def actionish(text: str) -> bool:
+    """A reply that asks for something to be done (rather than a word about the check itself)."""
+    t = " ".join((text or "").split()).lower()
+    return go_ahead(t) or bool(re.match(r"^(?:please\s+)?(?:run|submit|launch|start|do|try|test|fetch|download|use|go|make|build|write|"
+                                        r"draft|add|compute|measure|redo|rerun|retry|repeat|propose|check the data|inspect)\b", t))
+
+
 def gist(text: str, n: int = 12) -> str:
     w = " ".join((text or "").split()).split(" ")
     return " ".join(w[:n]) + ("…" if len(w) > n else "")
@@ -120,7 +159,7 @@ class Talk:
         out = []
         for x in self.thread(c, n):
             if x["kind"] == "note":
-                out.append(f"Note from {x['by']}: {x['text']}")
+                out.append(f"Note from {x['by']}: {x['text']}" + (f" ({SUBMIT})" if x.get("effect") == GO_EFFECT else ""))
             elif x["kind"] == "ask":
                 out.append(f"You asked {x['to']}: {x['text']}" + (" (still waiting for the answer)" if x["open"] else ""))
             elif x["kind"] == "answer":
@@ -163,7 +202,7 @@ class Talk:
                 out.append(f"{r['by']} answered your question on task {r['task']}" + (f" (“{gist(q['text'], 10)}”)" if q else "")
                            + f": {r['text']}")
             else:
-                out.append(f"Note from {r['by']} on task {r['task']}: {r['text']}")
+                out.append(f"Note from {r['by']} on task {r['task']}: {r['text']}" + (f" ({SUBMIT})" if r["effect"] == GO_EFFECT else ""))
         return "\n".join(out)
 
     def take(self, me: str, task: Optional[int] = None) -> str:
@@ -199,12 +238,18 @@ class Talk:
                 pre = chooser.prepare(me, n, text, ask)
             except ChooseError as e:
                 raise TalkError(str(e)) from None
+        approved = self._approve_waiting(me, n, text, to, ask)
+        if approved:
+            return approved
         with hub.store.tx() as c:
             r = tasks.row(c, n)
             lab = hub.labs.find(c, me, r["lab"])
             self._seen_by(c, me, r, lab)
             if r["kind"] == "signoff":
                 raise TalkError("A sign-off is yours to give: press OK, go on it, or reply on the lead's work.")
+            rerouted = None if to or ask is not None else self._reroute(c, me, r, lab, text)
+            if rerouted:
+                return rerouted
             boss = me in (lab["head"], r["giver"])
             if not boss and hub.person_of(c, r["owner"]) != me:
                 raise TalkError("Only the lab's head, whoever gave the task, or the agent's person can reply to it.")
@@ -256,7 +301,8 @@ class Talk:
                     hub.lab_changed(c, lab["thread"])
                     return {"task": n, "note": a, "did": "answered", "said": f"Answered. {owner} gets it " +
                             ("now." if q["blocking"] else "with its next step.")}
-                note = self._note(c, n, lab["id"], me, text)
+                go = go_ahead(text) and proposes_run(r["result"] or "") if status == "working" else False
+                note = self._note(c, n, lab["id"], me, text, effect=GO_EFFECT if go else None)
                 hub.labs.event(c, lab, "task", f"{me} to {owner} on task {n}: {gist(text, 30)}", by=me, ref=n)
                 if status == "waiting":                      # not started: it goes with what the task asks, a new turn
                     c.execute("UPDATE lab_tasks SET turn=?, seen=NULL, touched=? WHERE id=?", (tasks._turn(c), hub.now(), n))
@@ -271,12 +317,74 @@ class Talk:
                 if not boss:
                     raise TalkError("Only the lab's head or whoever gave the task can send it back.")
                 retry = status == "stuck"
-                tasks.back_in(c, me, n, text, retry=retry)
-                self._note(c, n, lab["id"], me, text, effect="try again" if retry else "sent back")
+                go = go_ahead(text) and proposes_run(r["result"] or "")      # "go ahead" to a run it proposed: submit it
+                tasks.back_in(c, me, n, f"{text} — {SUBMIT}" if go else text, retry=retry)
+                self._note(c, n, lab["id"], me, text, effect=GO_EFFECT if go else "try again" if retry else "sent back")
                 hub.lab_changed(c, lab["thread"])
-                return {"task": n, "did": "retry" if retry else "sent_back",
-                        "said": f"{owner} tries again with your note." if retry else f"Sent back to {owner} with your note."}
+                return {"task": n, "did": "go" if go else "retry" if retry else "sent_back",
+                        "said": f"{owner} submits the run it proposed." if go else
+                                f"{owner} tries again with your note." if retry else f"Sent back to {owner} with your note."}
             raise TalkError(f"Task {n} was taken back: there's nothing to reply to.")
+
+    def _approve_waiting(self, me: str, n: int, text: str, to, ask) -> Optional[dict]:
+        """"Go ahead" on a task whose run already waits for this person's OK: that is the OK."""
+        if to or ask is not None or not go_ahead(text):
+            return None
+        hub = self.hub
+        ex = getattr(hub, "experiments", None) or getattr(hub.labs.hub, "experiments", None)
+        if not ex:
+            return None
+        with hub.store.ro() as c:
+            r = c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
+            if not r or self.asks_open(c, n):
+                return None
+            lab = hub.labs.find(c, me, r["lab"])
+            self._seen_by(c, me, r, lab)
+            x = c.execute("SELECT id, title FROM experiments WHERE task=? AND status='proposed' ORDER BY created DESC LIMIT 1", (n,)).fetchone() \
+                if c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone() else None
+        if not x:
+            return None
+        try:
+            ex.approve({"handle": me, "role": "human"}, x["id"], None)
+        except Exception:
+            return None                               # not theirs to approve: the reply goes on as a note
+        with hub.store.tx() as c:
+            self._note(c, n, lab["id"], me, text, effect=f"approved “{x['title']}”")
+            hub.lab_changed(c, lab["thread"])
+        return {"task": n, "did": "approved", "run": x["id"], "said": f"Approved “{x['title']}”: it runs now."}
+
+    def _reroute(self, c, me: str, r, lab, text: str) -> Optional[dict]:
+        """An instruction replied on a task that can't act on it (a check, or a task made for one exact answer) goes to
+        an agent that can: the author of the work it checks, else the lab's lead, as a new task that carries the context."""
+        col = lambda k: r[k] if k in r.keys() else None
+        cannot = r["kind"] == "check" or col("purpose") in ("draft_test", "source_says", "prior_work")
+        if not cannot or not actionish(text) or self.asks_open(c, r["id"]):
+            return None
+        tasks, target, base = self.hub.tasks, None, None
+        if r["kind"] == "check" and r["checks"]:
+            base = c.execute("SELECT * FROM lab_tasks WHERE id=?", (r["checks"],)).fetchone()
+            if base and base["owner"] != r["owner"] and c.execute("SELECT 1 FROM agents WHERE handle=? AND role='agent'", (base["owner"],)).fetchone():
+                target = base["owner"]
+        if not target:
+            for m in c.execute("SELECT handle FROM lab_members WHERE lab=? AND role='lead' ORDER BY joined, rowid", (lab["id"],)):
+                if m["handle"] != r["owner"] and c.execute("SELECT 1 FROM agents WHERE handle=? AND role='agent'", (m["handle"],)).fetchone():
+                    target = m["handle"]
+                    break
+        if not target:
+            return None
+        go = go_ahead(text) and proposes_run((base["result"] if base else None) or r["result"] or "")
+        kind = "check" if r["kind"] == "check" else "task"
+        what = (SUBMIT if go else text)[:1000]
+        brief = (f"{me} wrote “{gist(text, 40)}” on {r['owner']}'s {kind} (task {r['id']}: “{gist(r['what'], 20)}”), which can't act on it, "
+                 f"so it came to you." + (f"\n{r['owner']}'s {kind} said: {gist(r['result'] or '', 80)}" if r["result"] else "")
+                 + (f"\nYour work it {'checks' if r['kind'] == 'check' else 'is about'} (task {base['id']}): {gist(base['result'] or base['what'], 120)}" if base else ""))
+        got = tasks.give(c, me, lab["id"], target, what, brief=brief,
+                         hypothesis=(base["hypothesis"] if base and "hypothesis" in base.keys() else None))
+        m = got["task"]["id"]
+        self._note(c, r["id"], lab["id"], me, text, effect=f"sent to {target}")
+        self.hub.lab_changed(c, lab["thread"])
+        why = f"{r['owner']}'s check can't run things." if r["kind"] == "check" else f"{r['owner']}'s task takes one exact answer."
+        return {"task": m, "from": r["id"], "did": "rerouted", "to": target, "said": f"Sent to {target}: {why}"}
 
     # ------------------------------------------------------------ an agent asks a person
     def ask(self, me: str, n: int, question: str, options=None, blocking: bool = False, runs: bool = False,

@@ -71,8 +71,8 @@ DEFAULT_STEPS = [
     {"name": "Experiment", "about": "Test the best idea for real.", "signoff": True},
     {"name": "Write-up", "about": "Write the findings, every claim tied to its source.", "signoff": True},
 ]
-# The default for a new notebook: measure early. A short plan, a quick look at prior work, a small pilot run, then the
-# full test of an idea with its test locked, a second opinion, and deeper on what held. The plan and the full test wait
+# The default for a new notebook: measure early. A short plan, a quick look at prior work, a small pilot run, a check of
+# the data the test will read (the head sees what inspect_data found), then the full test of an idea with its test locked, a second opinion, and deeper on what held. The plan and the full test wait
 # for the head's OK. A notebook keeps the method it was made with, so older notebooks go on as they were.
 EXPERIMENT_STEPS = [
     {"name": "Plan", "about": "Agree what to test, how it will be measured and what counts as a pass.", "signoff": True},
@@ -80,6 +80,8 @@ EXPERIMENT_STEPS = [
      "signoff": False},
     {"name": "Pilot run", "about": "A small, cheap run that shows the code, the data and the metric work, before anything big.",
      "signoff": False},
+    {"name": "Check the data", "about": "Inspect every file the test will read (inspect_data): what it holds, where it came from, "
+                                        "and that it sounds or looks like its label. Clips from many recordings, not one.", "signoff": True},
     {"name": "Full test", "about": "An idea with its test locked before any result, run with every planned seed.", "signoff": True},
     {"name": "Second opinion", "about": "Another agent, from another company when there is one, opens the runs and says whether they hold.",
      "signoff": False},
@@ -130,6 +132,30 @@ SHOW_RULE = ("Show, don't narrate: use show for decisions (choices), plans (chec
 # what an agent can't do here, said plainly: the line agents kept getting wrong
 REACH_LINE = ("fetch_dataset brings public datasets into data/ for runs; runs have no open internet; model calls go through "
               "bm.model.")
+# How a run answers the question here (in every capability card): the hub, not the agent, decides what counts
+METHOD_RULE = ("To answer the question, propose an idea with a locked test first (propose_hypothesis with its test, or a "
+               "task that tests one); runs then count through the hub's checks. A run that prints METRIC lines without an "
+               "idea is a pilot: it counts toward nothing, and the hub drafts an idea from it for the person to lock with the "
+               "run as one approval. Say pilot: true for a run that only checks the code and data work.")
+DATA_RULE = ("Data before numbers: check every file a run reads with inspect_data (audio: what it holds, with a spectrogram; "
+             "a table: its profile) and bring data in with fetch_dataset so its source is recorded. An idea's verdict can't "
+             "hold until its runs' data was checked. Clips cut from one recording count as one: print group=<source "
+             "recording> on each METRIC line (METRIC name=correct value=1 seed=1 arm=gemini group=rec42) and use clips from "
+             "many recordings. For a test of what a model hears: first ask it to describe a few clips in its own words "
+             "(does it hear what the label says?); then shuffle the answer options on every call, include a silence clip "
+             "and an audio-removed control (the same prompt with no audio), and repeat each call (seeds).")
+CHORE_RULE = ("Never ask the person to collect data, upload recordings or arrange human ratings when a public dataset can "
+              "answer: search for one first (search_papers, fetch_url on dataset pages). Ask only after searching, and say "
+              "why the public data won't do.")
+# good public sources by topic, with what fetch_dataset can really bring in (checked Dec 2026)
+DATASETS = ("Public data by topic (look for others with search_papers, or fetch_url on a dataset's page). Everyday sounds: "
+            "FSD50K, labels from the AudioSet ontology (e.g. Water_tap_and_faucet: 280 dev clips): fetch_dataset source "
+            "huggingface, id Fhrozen/FSD50k, file labels/dev.csv (the labels), then each clip by url, e.g. "
+            "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/main/clips/dev/171076.wav (its Zenodo record 4060432 "
+            "holds the audio only as multi-GB zips, too big to fetch). ESC-50: 2,000 five-second clips in 50 classes, no "
+            "running-tap class (nearest: pouring_water, water_drops). UrbanSound8K: city sounds, Zenodo record 1203745, one "
+            "6 GB archive (too big). AudioSet: its labels include \"Water tap, faucet\", but its clips are YouTube videos the "
+            "hub can't fetch.")
 ESC50 = "https://raw.githubusercontent.com/karolpiczak/ESC-50/master/meta/esc50.csv"
 ESC50_CLIP = "https://github.com/karolpiczak/ESC-50/raw/master/audio/1-100032-A-0.wav"
 DATASET_SOURCES = ("huggingface", "zenodo", "openml", "url")          # research.fetch_dataset's sources
@@ -394,6 +420,14 @@ class Labs:
                         and tk.reach(c, t["owner"])[0] == "asks":
                     out.append({"kind": "asleep", "who": t["owner"], "task": t["id"], "fix": "start_helper", "app": a["listener_app"],
                                 "text": f"{name(t['owner'])} has “{gist(t['what'])}” waiting, but its computer isn't listening."})
+        lo = getattr(hub, "listener_out", None)
+        if lo:                                                       # a helper on an older release than the one signed here
+            for m in agents:
+                a = rows.get(m["handle"])
+                v = lo(a) if a is not None and a["listener_app"] else None
+                if v and v.get("version") == "behind":
+                    out.append({"kind": "helper_old", "who": m["handle"], "fix": "restart_helper", "app": a["listener_app"],
+                                "text": f"{name(m['handle'])} is on an older version: it updates itself when its computer is on."})
         if agents and not any(m["runs"] or m.get("listening") for m in agents):
             names = [name(m["handle"]) for m in agents]
             out.append({"kind": "nobody_runs", "who": None, "fix": "add_agent",
@@ -484,6 +518,18 @@ class Labs:
                     "words": m["digest"].get("words"), "pages": m["digest"].get("pages")}
             by_name[key] = item
             out.append(item)
+        dc = getattr(self.hub, "datachecks", None)
+        if dc and out:                                     # where each came from, and whether it was checked
+            with self.hub.store.ro() as c:
+                for item in out:
+                    try:
+                        o = dc.origin(c, r["id"], item["id"], item["name"], item["from"], item["run"], item["task"])
+                    except Exception:
+                        continue
+                    chk = dc.checks_of(c, r["id"], item["id"])
+                    item.update(friendly=o["friendly"], origin=o["words"], origin_kind=o["kind"], origin_url=o.get("url"),
+                                label=o.get("label"), dataset=o.get("dataset"), license=o.get("license"),
+                                made_by=o.get("run"), checked=bool(chk and chk["kind"] != "error"))
         return {**lab, "files": out}
 
     def has_file(self, c, lab_id: str, mid: str):
@@ -1121,7 +1167,9 @@ class Labs:
         lines.append(f"- Data: {REACH_LINE} Sources: {', '.join(DATASET_SOURCES[:-1])} or a direct url, one file of up to 50 MB "
                      f"per call. Audio example (ESC-50): fetch_dataset source url, id {ESC50} (the labels), then each clip you "
                      f"need by its url, e.g. {ESC50_CLIP}; the run reads data/esc50.csv and data/1-100032-A-0.wav. "
-                     "A Zenodo record works the same way (source zenodo, its record number, file to pick one).")
+                     "A Zenodo record works the same way (source zenodo, its record number, file to pick one). "
+                     "Each file records where it came from and its dataset's label (from the dataset's own table, when the lab has it).")
+        lines.append("- " + DATASETS)
         left = []
         if x.get("budget") is not None:
             left.append(f"${max(0.0, (x['budget'] or 0) - (x.get('spent') or 0)):.2f} of ${x['budget']:.2f} left for models")
@@ -1138,7 +1186,10 @@ class Labs:
                                            "run_code waits for the head's OK; " if r["runtime"] == "cloud" else "")
                          + "every run_experiment waits for the head's OK (a night approves short ones inside its limits); "
                          "a run that needs the internet or calls models always waits for the head.")
+        lines.append(METHOD_RULE)
+        lines.append(DATA_RULE)
         lines.append(DECIDE_RULE)
+        lines.append(CHORE_RULE)
         lines.append(SHOW_RULE)
         lines.append(WORK_RULE)
         return "\n".join(lines)
