@@ -502,3 +502,17 @@ def test_what_agents_write_is_tidied_for_the_person():
     from relay import readonly
     src = open(readonly.__file__).read()
     assert "def plan_of(text)" in src and "def plan_guess(text)" in src and "def fold_prose(text)" in src and "def tidy(self, text: str)" in src
+
+
+def test_the_app_marks_names_the_same_way():
+    """An agent named in running text: its own colour per theme, its small mark, a link to its latest cell; a person bold.
+    In every agent's text, what was said on a task, Next step and Now (test_clear_names.py checks the colours)."""
+    js, html = app_files()
+    assert "function agentRef(handle, text, still)" in js and "function names(text, still)" in js and "function nameRx()" in js
+    assert 'style: `--al:${inkFor(c, "light")};--ad:${inkFor(c, "dark")}`' in js and 'avatar(handle, "xs"), text || w.name' in js
+    assert 'if (w.person) return h("b", { class: "pn"' in js
+    assert "return tidyPunct(out + text.slice(last)).split(/\\u0001(\\d+)\\u0002/).flatMap((p, i) => i % 2 ? [nodes[Number(p)]] : names(p));" in js
+    assert 'h("p", { class: "nwhy" }, ...names(top.why))' in js and 'h("span", { class: "doing" }, ...names(n.doing, true))' in js   # Next step and Now
+    assert ".an { color: var(--al);" in html and ':root[data-theme="dark"] .an { color: var(--ad); }' in html
+    assert ':root:not([data-theme="light"]) .an { color: var(--ad); }' in html and ".av.xs {" in html
+    assert "chip" not in html.split(".an {")[1].split("}")[0] and "background" not in html.split(".an {")[1].split("}")[0]   # plain coloured text

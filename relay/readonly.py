@@ -100,6 +100,32 @@ PAGE: contextvars.ContextVar = contextvars.ContextVar("page", default=None)    #
 FOLD_LINES, LINE_CHARS = 5, 110
 
 
+GROUNDS = {"light": ("#FFFFFF", "#F6F7F8", "#F0F3F8"), "dark": ("#0F1114", "#171A1F", "#1C2027")}   # page, code cell, hover
+
+
+def _lum(hexc: str) -> float:
+    v = [int(hexc[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    v = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in v]
+    return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]
+
+
+def contrast(a: str, b: str) -> float:
+    hi, lo = sorted((_lum(a), _lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def ink_for(hexc: str, theme: str) -> str:
+    """An agent's colour as text: darkened (light theme) or lightened (dark) until it reads at 4.5:1 on every ground.
+    The same steps as the app's inkFor."""
+    rgb = [float(int(hexc[i:i + 2], 16)) for i in (1, 3, 5)]
+    out = lambda: "#" + "".join(f"{round(v):02X}" for v in rgb)
+    for _ in range(60):
+        if all(contrast(out(), g) >= 4.5 for g in GROUNDS[theme]):
+            break
+        rgb = [v + (255 - v) * 0.08 if theme == "dark" else v * 0.92 for v in rgb]
+    return out()
+
+
 def tidy_punct(s: str) -> str:
     """What a removed reference leaves: "( , )", "(, x", "x ,)", double commas and spaces."""
     s = re.sub(r"\(\s*(?:[,;]\s*)*\)", "", s)
@@ -416,7 +442,7 @@ class Page:
         return gist(x["text"])
 
     # ---- an agent's references, named: the app's tidy(), as HTML
-    def ref_html(self, ref: str, before: str) -> Optional[str]:
+    def ref_html(self, ref: str, before: str, after: str = "") -> Optional[str]:
         """The thing a reference names, linked to its cell in its own words; None: it is left out."""
         cells = self.nb["cells"]
         link = lambda cid, text, title="": f"<a class=ref href='#c-{esc(cid)}'" + (f" title='{esc(title)}'" if title else "") + f">{esc(text)}</a>"
@@ -427,8 +453,8 @@ class Page:
                 return None
             words = f"“{gist(c['what'], 5)}”"
             owner = None if c["kind"] == "signoff" else c["by"]
-            near = before[-60:].lower()
-            said = owner and any(re.search(r"(^|[^\w-])" + re.escape(w.lower()) + r"([^\w-]|$)", near) for w in {owner, self.nm(owner)})
+            said = owner and any(re.search(r"(^|[^\w-])" + re.escape(w.lower()) + r"([^\w-]|$)", near)        # its owner is named there
+                                 for w in {owner, self.nm(owner)} for near in (before[-60:].lower(), after[:40].lower()))
             return (f"{self.name_html(owner)}’s " if owner and not said else "") + link(c["id"], words, c["what"])
         if ref.startswith(("ex_", "code_run:")):
             return self.to(ref) if ref in self.labels else None
@@ -449,11 +475,48 @@ class Page:
             return f"<a class=ref href='{esc(f['page'])}'>{esc(f['name'])}</a>" if f else None
         return None                                       # evidence: its quote shows with the claims
 
-    def name_html(self, handle) -> str:
-        return f"<b>{esc(self.nm(handle))}</b>"
+    def name_html(self, handle, text: Optional[str] = None) -> str:
+        """A name in running text: an agent in its own colour with its small mark, linked to its latest cell; a person bold."""
+        w = self.who(handle)
+        if w["person"]:
+            return f"<b class=pn>{esc(text or w['name'])}</b>"
+        color = w["color"] or w["tint"]
+        last = next((k["id"] for k in reversed(self.nb["cells"]) if k.get("by") == handle), None)
+        attrs = f"class=an style='--al:{ink_for(color, 'light')};--ad:{ink_for(color, 'dark')}' title='{esc(w['title'])}'"
+        inner = self.avatar(handle, "xs") + esc(text or w["name"])
+        return f"<a {attrs} href='#c-{esc(last)}'>{inner}</a>" if last else f"<span {attrs}>{inner}</span>"
+
+    def name_rx(self):
+        """The names to mark, as the app's nameRx: handles (any case when they have a hyphen, digit or underscore; a
+        person's capitalised too) and display names."""
+        if getattr(self, "_names", None) is None:
+            of, alts = {}, []
+            for k in self.people:
+                w = self.who(k)
+                forms = {k} | ({k[:1].upper() + k[1:]} if w["person"] else set()) | ({w["name"]} if w["name"] != k and len(w["name"]) >= 2 else set())
+                for f in forms:
+                    ci = bool(re.search(r"[-_\d]", f)) and f == k
+                    of[f.lower() if ci else f] = k
+                    alts.append((f, ci))
+            alts.sort(key=lambda x: -len(x[0]))
+            body = "|".join((("(?i:" + re.escape(f) + ")") if ci else re.escape(f)) for f, ci in alts)
+            self._names = (re.compile(r"(?<![\w@./-])@?(" + body + r")(?![\w-]|\.\w)") if body else None, of)
+        return self._names
 
     def names(self, text: str) -> str:
-        return esc(text)
+        rx, of = self.name_rx()
+        if not rx or not text:
+            return esc(text)
+        out, last = [], 0
+        for m in rx.finditer(text):
+            handle = of.get(m.group(1)) or of.get(m.group(1).lower())
+            if not handle:
+                continue
+            out.append(esc(text[last:m.start()]))
+            out.append(self.name_html(handle, m.group(0)))
+            last = m.end()
+        out.append(esc(text[last:]))
+        return "".join(out)
 
     def tidy(self, text: str) -> str:
         """Plain text, escaped: references named or left out, and what they leave tidied."""
@@ -461,7 +524,7 @@ class Page:
         nodes, out, last = [], "", 0
         for m in REF.finditer(text):
             out += text[last:m.start()]
-            got = self.ref_html(m.group(0), text[:m.start()])
+            got = self.ref_html(m.group(0), text[:m.start()], text[m.end():])
             if got is not None:
                 nodes.append(got)
                 out += f"\x01{len(nodes) - 1}\x02"
@@ -490,7 +553,7 @@ class Page:
     def task(self, c, n) -> str:
         x = self.ideas.get(c.get("idea") or "")
         mark = self.tick(c["seconds"]) if c["status"] == "done" else self.cross("stuck") if c["status"] == "stuck" else self.star() if c["status"] == "working" else ""
-        what = (f"{self.kw('test:')} {esc(self.iname(x))}\n" if x else "") + esc(c["what"])
+        what = (f"{self.kw('test:')} {esc(self.iname(x))}\n" if x else "") + self.tidy(c["what"])
         quotes = "".join(
             "<blockquote>" + (f"<mark>{esc(k['quote'])}</mark>" if k["status"] in ("verified", "abstract") else f"<span>{esc(k['quote'])}</span>")
             + f"<span class=src>{self.source(k.get('source'))}"

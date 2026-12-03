@@ -456,8 +456,26 @@ function avatar(handle, cls = "", noColor = false) {
     h("i", { style: `--logo:url("/logos/${w.logo}.svg")` }));
   return h("span", { class: "av " + cls, style: `background:${own || w.tint}`, title: w.title, "aria-hidden": "true", text: (w.name[0] || "?").toUpperCase() });
 }
-// an agent named in running text: its own name, bold (agent names get their colour and mark in a later part)
-const agentRef = (handle) => h("b", { text: nm(handle) });
+// ---- a name in running text. An agent: plain text in its own colour (its colour, else its company's), made dark or light
+// enough for 4.5:1 on the page in each theme, with its small mark, linked to its latest cell. A person: bold, in the ink.
+const rgbOf = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+const lumOf = (rgb) => { const v = rgb.map((c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }); return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]; };
+const ratioOf = (a, b) => { const x = lumOf(a), y = lumOf(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+const GROUNDS = { light: ["#FFFFFF", "#F6F7F8", "#F0F3F8"], dark: ["#0F1114", "#171A1F", "#1C2027"] };   // the page, a code cell, a hover
+function inkFor(hex, theme) {                  // the colour, darkened (light theme) or lightened (dark) until it reads at 4.5:1
+  let rgb = rgbOf(hex);
+  const grounds = GROUNDS[theme].map(rgbOf), ok = () => grounds.every((g) => ratioOf(rgb, g) >= 4.5);
+  for (let i = 0; i < 60 && !ok(); i++) rgb = rgb.map((v) => theme === "dark" ? v + (255 - v) * 0.08 : v * 0.92);
+  return "#" + rgb.map((v) => Math.round(v).toString(16).padStart(2, "0")).join("").toUpperCase();
+}
+const colorOf = (handle) => { const w = who(handle); return (w.color && AGENT_COLORS[w.color]) || w.tint; };
+function agentRef(handle, text, still) {      // still: no link (inside a button)
+  const w = who(handle);
+  if (w.person) return h("b", { class: "pn", title: w.title, text: text || nmYou(handle) });
+  const c = colorOf(handle), last = NB && !still ? [...NB.cells].reverse().find((k) => k.by === handle) : null;
+  return h(last ? "a" : "span", { class: "an", style: `--al:${inkFor(c, "light")};--ad:${inkFor(c, "dark")}`, title: w.title,
+    href: last ? "#c-" + last.id : null, onclick: last ? (e) => { e.preventDefault(); jump(last.id); } : null }, avatar(handle, "xs"), text || w.name);
+}
 const byline = (handle) => h("span", { class: "who", title: handle == null ? "Worked out by the hub from the record. No model is involved." : who(handle).title },
   avatar(handle, "sm"), h("span", { text: handle == null ? "Hub, no model" : nmYou(handle) }));
 
@@ -1268,7 +1286,41 @@ function tidy(text) {                            // plain words: references name
   }
   return tidyPunct(out + text.slice(last)).split(/\u0001(\d+)\u0002/).flatMap((p, i) => i % 2 ? [nodes[Number(p)]] : names(p));
 }
-const names = (text) => text ? [text] : [];        // (names are marked in their own colour: see agentRef)
+// the names in plain text: every agent's and person's handle (and @handle) and display name, marked with agentRef.
+// A handle with a hyphen, a digit or an underscore is matched in any case ("Codex-pc"); others as written, or capitalised
+// for a person ("Kobby"), so a model's name in a sentence ("Claude", "GPT") isn't taken for an agent called claude.
+let nameMatch = { key: null, rx: null, of: {} };
+function nameRx() {
+  const all = { ...Object.fromEntries(Object.keys(AGENTS).map((k) => [k, true])), ...(NB ? NB.people : {}) };
+  const key = Object.keys(all).sort().map((k) => `${k}=${nm(k)}`).join("|") + (ME ? ME.handle : "");
+  if (nameMatch.key === key) return nameMatch;
+  const of = {}, alts = [];
+  for (const k of Object.keys(all)) {
+    const w = who(k), forms = new Set([k]);
+    if (w.person) forms.add(k[0].toUpperCase() + k.slice(1));
+    if (w.name && w.name !== k && w.name.length >= 2) forms.add(w.name);
+    for (const f of forms) { const ci = /[-_\d]/.test(f) && f === k; of[ci ? f.toLowerCase() : f] = k; alts.push([f, ci]); }
+  }
+  alts.sort((a, b) => b[0].length - a[0].length);
+  const body = alts.map(([f, ci]) => ci ? escRx(f).replace(/[a-z]/gi, (ch) => `[${ch.toLowerCase()}${ch.toUpperCase()}]`) : escRx(f)).join("|");
+  nameMatch = { key, of, rx: body ? new RegExp(`(?<![\\w@./-])@?(${body})(?![\\w-]|\\.\\w)`, "g") : null };
+  return nameMatch;
+}
+function names(text, still) {
+  if (!text) return [];
+  const m = nameRx();
+  if (!m.rx) return [text];
+  const out = []; let last = 0;
+  for (const hit of text.matchAll(m.rx)) {
+    const handle = m.of[hit[1]] || m.of[hit[1].toLowerCase()];
+    if (!handle) continue;
+    if (hit.index > last) out.push(text.slice(last, hit.index));
+    out.push(agentRef(handle, hit[0], still));
+    last = hit.index + hit[0].length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
 
 // what an agent wrote, as text: headings, lists, bold, code and links, and nothing else
 function inline(text) {
@@ -2838,7 +2890,7 @@ function nowPanel() {
     return h("button", { class: "nowrow", type: "button", "data-k": "now-" + p.handle, title: n.at ? "Go to it" : w.title,
       onclick: () => { if (n.at) { if (matchMedia("(max-width: 760px)").matches) { ui.side = null; draw(); } jump(n.at); } else agentsSheet(); } },
       avatar(p.handle, "sm" + (n.state === "work" ? " busy" : "")),
-      h("span", { class: "grow" }, h("b", { text: w.name }), h("span", { class: "kind", text: w.kind }), h("span", { class: "doing", text: n.doing })),
+      h("span", { class: "grow" }, h("b", { text: w.name }), h("span", { class: "kind", text: w.kind }), h("span", { class: "doing" }, ...names(n.doing, true))),
       h("span", { class: "nstate" }, h("span", { class: "dot s-" + n.state, "aria-hidden": "true" }), h("span", { text: STATE_WORDS[n.state] }), n.since != null ? h("span", { class: "dim", text: dur(n.since) }) : null)); };
   return h("div", null, h("h2", { text: "Now" }), ags.length ? h("div", { class: "nowlist" }, ...ags.map(row))
     : h("p", { class: "hint", text: "No agent is in this notebook yet." }, " ", isPerson() ? h("button", { class: "link", type: "button", onclick: (e) => addAgentMenu(e.currentTarget) }, "Add agent") : null));
@@ -2904,10 +2956,10 @@ function nextCard() {
   const act = (x, primary) => x.label && x.run ? h("button", { class: primary ? "btn small primary" : "link", type: "button", "data-k": `next-${x.k}${primary ? "" : "-all"}`, onclick: x.run }, x.label) : null;
   return h("section", { class: "cell nextcell", id: "c-next", "aria-label": "Next step" }, h("div", { class: "gut" }),
     h("div", { class: "cbody" }, h("div", { class: "nextcard" },
-      h("span", { class: "nlabel", text: "Next step" }), h("p", { class: "nwhy", text: top.why }), act(top, true),
+      h("span", { class: "nlabel", text: "Next step" }), h("p", { class: "nwhy" }, ...names(top.why)), act(top, true),
       rest.length ? h("button", { class: "link more", type: "button", "data-k": "next-more", "aria-expanded": String(open), onclick: () => { open ? ui.open.delete("next-all") : ui.open.add("next-all"); draw(); } },
         open ? "Hide the rest" : `See all ${all.length}`) : null),
-      open && rest.length ? h("ul", { class: "nextall" }, ...rest.map((x) => h("li", null, h("span", { text: x.why }), " ", act(x, false)))) : null));
+      open && rest.length ? h("ul", { class: "nextall" }, ...rest.map((x) => h("li", null, h("span", null, ...names(x.why)), " ", act(x, false)))) : null));
 }
 
 // ------------------------------------------------------------------ agents: who is in the notebook, in what role, and adding one

@@ -154,6 +154,14 @@ label.lab { display: block; margin: 0 0 4px; font-weight: 500; }
   background: #59636E; color: #FFFFFF; font-size: 13px; font-weight: 600; line-height: 1; }
 .av.sm { width: 20px; height: 20px; border: 0; font-size: 12px; }
 .av.hub { border-radius: 4px; }
+.av.xs { width: 14px; height: 14px; border: 0; font-size: 8.5px; font-weight: 600; vertical-align: -2px; margin-right: 3px; }
+/* an agent named in running text: plain text in its own colour (worked out per theme for 4.5:1), its small mark, a link to
+   its latest cell; a person named: bold, in the ink */
+.an { color: var(--al); font-weight: 600; text-decoration: none; white-space: nowrap; }
+a.an:hover { text-decoration: underline; text-underline-offset: 2px; }
+.pn { font-weight: 600; color: var(--ink); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .an { color: var(--ad); } }
+:root[data-theme="dark"] .an { color: var(--ad); }
 .av.logo i { width: 62%; height: 62%; background: #FFFFFF; -webkit-mask: var(--logo) center / contain no-repeat; mask: var(--logo) center / contain no-repeat; }
 .av.busy { box-shadow: 0 0 0 2px var(--blue); animation: pulse 1.6s ease-in-out infinite; }
 @keyframes pulse { 50% { box-shadow: 0 0 0 2px transparent; } }
