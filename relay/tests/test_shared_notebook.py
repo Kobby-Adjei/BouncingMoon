@@ -42,7 +42,7 @@ def test_the_app_opens_on_a_notebook():
     js = (WEB / "app.js").read_text()
     # no notebook named: the one last open, else the newest, else a blank one with the question first
     assert "LABS.find((l) => l.id === last) || LABS[0]" in js and 'go(pick ? `n/${pick.id}` : "new", true)' in js
-    assert 'placeholder: "What do you want to find out?"' in js
+    assert 'text: "What do you want to find out?"' in js and 'placeholder: "e.g. Can frontier models tell which of two sounds came first?"' in js
 
 
 def test_a_hub_owner_can_give_every_lab_cloud_time(lab, monkeypatch):

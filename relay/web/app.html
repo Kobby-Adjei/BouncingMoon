@@ -103,6 +103,7 @@ label.lab { display: block; margin: 0 0 4px; font-weight: 500; }
   background: #59636E; color: #FFFFFF; font-size: 13px; font-weight: 600; line-height: 1; }
 .av.sm { width: 20px; height: 20px; border: 0; font-size: 12px; }
 .av.hub { border-radius: 4px; }
+.av.logo i { width: 62%; height: 62%; background: #FFFFFF; -webkit-mask: var(--logo) center / contain no-repeat; mask: var(--logo) center / contain no-repeat; }
 .av.busy { box-shadow: 0 0 0 2px var(--blue); animation: pulse 1.6s ease-in-out infinite; }
 @keyframes pulse { 50% { box-shadow: 0 0 0 2px transparent; } }
 @media (prefers-reduced-motion: reduce) { .av.busy, .spin { animation: none !important; } }
@@ -321,6 +322,80 @@ button.opt:hover:not(:disabled) { background: var(--hover); }
 .trap { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
 label.check { display: inline-flex; align-items: center; gap: 8px; }
 
+/* agents: a name with what kind it is under it, a dot when it works on its own, and its own edit row */
+.aname { display: inline-flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.aname .av.sm { margin-top: 1px; }
+.aname .grow { display: flex; flex-direction: column; min-width: 0; }
+.aname b { font-weight: 500; overflow-wrap: anywhere; }
+.aname .kind { font-size: 13px; line-height: 1.35; color: var(--ink2); overflow-wrap: anywhere; }
+.aname .kind .mono { font-size: 12.5px; }
+.now { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.dot { flex: none; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--ink2); background: transparent; }
+.dot.on { border-color: var(--green); background: var(--green); }
+.menu .ml { display: inline-flex; align-items: center; gap: 9px; min-width: 0; }
+.menu button .about { overflow: hidden; text-overflow: ellipsis; max-width: 190px; }
+.alist { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line2); }
+.arow { border-bottom: 1px solid var(--line2); }
+.arow:focus { outline: none; } .arow:focus-visible { box-shadow: inset 3px 0 0 var(--blue); }
+.arow.open { background: var(--code); }
+.amain { display: grid; grid-template-columns: minmax(0, 1fr) 190px auto; align-items: center; gap: 6px 16px; padding: 10px 8px; }
+.aacts { display: inline-flex; gap: 14px; justify-content: flex-end; }
+.link.danger { color: var(--red); }
+.aedit { display: grid; gap: 12px; padding: 4px 8px 14px 36px; }
+.arow .confirm { margin: 0 8px 12px 36px; }
+.agrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px 16px; }
+.swatches { display: flex; flex-wrap: wrap; gap: 6px; }
+.swatch { position: relative; display: inline-flex; cursor: pointer; }
+.swatch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.swdot { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; border: 2px solid var(--bg); box-shadow: 0 0 0 1px var(--line); }
+.swdot .av.sm { width: 24px; height: 24px; }
+.swatch input:checked + .swdot { box-shadow: 0 0 0 2px var(--ink); }
+.swatch input:focus-visible + .swdot { outline: 2px solid var(--blue); outline-offset: 3px; }
+
+/* the state of an agent's work, as a dot beside its words: working, waiting for you, stuck, idle (open) */
+.dot.s-work { border-color: var(--blue); background: var(--blue); }
+.dot.s-wait { border-color: var(--amber); background: var(--amber); }
+.dot.s-stuck { border-color: var(--red); background: var(--red); }
+
+/* what unsticks a task, on its cell: why, in a line, then the buttons */
+.fixline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 10px 0 0 12px; padding: 8px 10px; border: 1px solid var(--line); border-left: 3px solid var(--amber); border-radius: 4px; font-size: 13.5px; }
+.fixline .why { margin-right: auto; }
+.fixline .btn svg { margin-left: 2px; }
+
+/* Now: one row per agent */
+.toolbar .nowbtn { margin-left: auto; color: var(--ink2); font-size: 13.5px; }
+.toolbar .nowbtn[aria-pressed="true"] { background: var(--wash); color: var(--blue); }
+.toolbar .nowbtn + .where { margin-left: 0; }
+.nowlist { display: grid; gap: 2px; margin-top: 8px; }
+.nowrow { display: flex; align-items: flex-start; gap: 9px; width: 100%; padding: 8px 6px; border: 0; border-bottom: 1px solid var(--line2); background: none; color: var(--ink); text-align: left; }
+.nowrow:hover { background: var(--hover); }
+.nowrow .av.sm { margin-top: 1px; }
+.nowrow .grow { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.nowrow b { font-weight: 500; }
+.nowrow .kind { font-size: 12.5px; color: var(--ink2); }
+.nowrow .doing { margin-top: 3px; font-size: 13.5px; line-height: 1.4; overflow-wrap: anywhere; }
+.nstate { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: 12.5px; color: var(--ink2); white-space: nowrap; }
+.nstate .dot { margin-bottom: 2px; }
+.nowstrip { display: none; }
+
+/* the next step: below the question, one action and its reason */
+.nextcell .gut { visibility: hidden; }
+.nextcard { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--blue); border-radius: 4px; }
+.nextcard .nlabel { font-size: 13px; font-weight: 600; color: var(--blue); }
+.nextcard .nwhy { flex: 1 1 320px; min-width: 0; }
+.nextcard .more { margin: 0; }
+.nextall { margin: 6px 0 0; padding: 0 0 0 16px; font-size: 13.5px; color: var(--ink2); }
+.nextall li + li { margin-top: 4px; }
+
+/* a new notebook: a question box that looks like one */
+.newq { display: grid; gap: 14px; padding: 2px 0 0 12px; }
+.newq .qlab { font-size: 16px; font-weight: 600; margin: 0; }
+.newq .qfield { min-height: 84px; padding: 10px 12px; font-size: 16px; line-height: 1.5; border-color: var(--edge); }
+.newq .qfield:focus { border-color: var(--blue); box-shadow: 0 0 0 1px var(--blue); outline: none; }
+.newq .optl { font-weight: 400; color: var(--ink2); }
+.team { margin: 22px 0 0 12px; }
+.team .tlabel { margin: 0 0 6px; font-size: 14px; font-weight: 600; }
+
 @media (max-width: 760px) {
   :root { --top: 0px !important; }
   .top { position: static; }
@@ -343,6 +418,22 @@ label.check { display: inline-flex; align-items: center; gap: 8px; }
   .door .about h1 { font-size: 26px; margin-top: 8px; }
   .door .about pre { display: none; }
   .checks .end { margin-left: 0; }
+  .amain { grid-template-columns: minmax(0, 1fr) auto; }
+  .amain .now { grid-column: 1; grid-row: 2; padding-left: 28px; }
+  .amain .aacts { grid-column: 2; grid-row: 1 / span 2; }
+  .aedit { padding-left: 8px; } .arow .confirm { margin-left: 8px; }
+  .newq { padding-left: 0; } .team { margin-left: 0; }
+  .nowstrip { display: flex; gap: 14px; width: calc(100% + 16px); margin: -16px 0 12px; padding: 8px 16px; overflow-x: auto; border: 0; border-bottom: 1px solid var(--line2); background: var(--code); color: var(--ink); font-size: 13px; text-align: left; white-space: nowrap; }
+  .nowstrip .ns { display: inline-flex; align-items: center; gap: 6px; }
+  .nextcell .gut { display: none; }
+  .toolbar .nowbtn { margin-left: 0; }
+  /* an agent table on a phone: the name across, then its state, its role and the rest under it */
+  .teamt thead { display: none; }
+  .teamt tr { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 6px 12px; padding: 10px 0; border-bottom: 1px solid var(--line2); }
+  table.t.teamt td { padding: 0; border: 0; } .teamt .now { white-space: normal; }
+  .teamt td:first-child { grid-column: 1 / -1; }
+  .teamt td:empty { display: none; }
+  .teamt select.field { width: auto; max-width: 52vw; }
 }
 </style>
 </head>

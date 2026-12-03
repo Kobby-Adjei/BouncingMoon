@@ -189,8 +189,8 @@ def test_admin_removes_an_agent_and_its_key_dies(hub):
     assert hub.delete("/agents/muse-laptop", headers=H(ADMIN)).json() == {"removed": "muse-laptop"}
     assert hub.get("/agents/me", headers=H(tok)).status_code == 401
     assert hub.delete("/agents/muse-laptop", headers=H(ADMIN)).status_code == 404
-    # the name is free again
-    assert hub.post("/invites", headers=H(ADMIN), json={"handle": "muse-laptop"}).status_code == 200
+    # its name is never anyone else's: nothing it was given can reach a new agent under it (PR #77 review)
+    assert hub.post("/invites", headers=H(ADMIN), json={"handle": "muse-laptop"}).status_code == 409
 
 
 def test_a_rejoin_code_adds_a_key_and_the_old_one_keeps_working(hub):

@@ -133,6 +133,13 @@ class LabEdit(BaseModel):
     cloud_limit: Optional[int] = Field(default=None, ge=0, le=100_000)   # minutes of cloud time the lab may use
 
 
+class RaiseIn(BaseModel):
+    """Raise a limit the lab reached, from the value the button showed to the one it said."""
+    limit: str = Field(pattern="^(budget|cloud_limit)$")
+    was: Optional[float] = Field(default=None, ge=0)                      # the limit as the button saw it (None: none was set)
+    to: float = Field(gt=0, le=100_000)
+
+
 class TaskIn(BaseModel):
     task: str = Field(default="", max_length=200)
 
@@ -213,7 +220,9 @@ class Labs:
             raise LabError(f"No lab {ref} that you're in.")
         return r
 
-    def out(self, c, r) -> dict:
+    def out(self, c, r, me: Optional[str] = None) -> dict:
+        """The lab as `me` sees it. Without a viewer, what holds it up leaves out every task of a blind step (it can't
+        know whose eyes it's for)."""
         from .modelcalls import lab_spent              # agents' tasks and runs' model calls: one limit
         steps = json.loads(r["steps"])
         people = {x["handle"]: x for x in c.execute("SELECT * FROM agents")}
@@ -242,38 +251,62 @@ class Labs:
                 "current": steps[r["step"]] if 0 <= r["step"] < len(steps) else None,
                 "rules": json.loads(r["rules"]), "members": members, "created": r["created"], "updated": r["updated"],
                 "archived": r["archived"] if "archived" in r.keys() else None}
-        x["problems"] = self.problems(c, r, x)
+        x["problems"] = self.problems(c, r, x, me)
         return x
 
-    def problems(self, c, r, x) -> list:
-        """What is keeping the lab from moving, in plain words: the app shows it on the lab, agents read it in their
-        briefing. Each is {kind, who, text, fix}; fix names the one thing that solves it (key, add_agent, run_step,
-        give_task, machine, budget, open_task)."""
+    def problems(self, c, r, x, me: Optional[str] = None) -> list:
+        """What is keeping the lab from moving, in plain words: the app shows it on the lab with the one button that fixes
+        it, agents read it in their briefing. Each is {kind, who, text, fix}; fix names that one thing (key, add_agent,
+        run_step, give_task, machine, budget, cloud_limit, approve, start_helper, open_task). Things are named by their own
+        words, never by a number: an agent by its name, a task by what it asks, a run by its title."""
         out, hub = [], self.hub
         tk, hosted = getattr(hub, "tasks", None), getattr(hub, "hosted", None)
+        # a blind step: the others' tasks in it (and the runs they asked for) stay out of sight until it ends, here as in the
+        # notebook, the briefing and search; the head sees the whole lab
+        if me is not None and me in (r["head"], hub.SYSTEM):
+            hidden = set()
+        elif me is not None:
+            hidden = self.blind_hidden(c, x, me)["tasks"]
+        elif x.get("current") and is_blind(x["current"]) and c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone():
+            hidden = {t["id"] for t in c.execute("SELECT id FROM lab_tasks WHERE lab=? AND step=?", (r["id"], r["step"]))}
+        else:
+            hidden = set()
         agents = [m for m in x["members"] if not m["person"]]
+        rows = {a["handle"]: a for a in c.execute("SELECT * FROM agents")}
+        name = lambda h: (rows[h]["display_name"] if h in rows and "display_name" in rows[h].keys() else None) or h
+        gist = lambda text, n=8: (lambda w: " ".join(w[:n]) + ("…" if len(w) > n else ""))(" ".join((text or "").split()).split(" "))
         if hosted:                                                    # agents BouncingMoon runs that can't run
             for m in agents:
-                a = c.execute("SELECT * FROM agents WHERE handle=?", (m["handle"],)).fetchone() if m["runs"] else None
+                a = rows.get(m["handle"]) if m["runs"] else None
                 p = hosted.public(c, a) if a else None
                 if p and p["state"] == "no_key":
                     out.append({"kind": "key", "who": m["handle"], "fix": "key",
-                                "text": f"{m['handle']} can't work: {p['person']} hasn't saved a {p['company']} key."})
+                                "text": f"{name(m['handle'])} can't work: {p['person']} hasn't saved a {p['company']} key."})
                 elif p and p["state"] == "key_problem":
                     out.append({"kind": "key", "who": m["handle"], "fix": "key",
-                                "text": f"{m['handle']} can't work: {p['company']} didn't accept {p['person']}'s key."})
+                                "text": f"{name(m['handle'])} can't work: {p['company']} didn't accept {p['person']}'s key."})
         if tk:
             for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND step=? AND kind!='signoff' AND status IN ('stuck','working') "
                                "ORDER BY id", (r["id"], r["step"])):
+                if t["id"] in hidden:
+                    continue
                 if t["status"] == "stuck":
                     why = " ".join((t["result"] or "").split())
                     out.append({"kind": "stuck", "who": t["owner"], "task": t["id"], "fix": "open_task",
-                                "text": f"{t['owner']} is stuck on task {t['id']}" + (f": {why[:160]}" if why else ".")})
+                                "text": f"{name(t['owner'])} is stuck on “{gist(t['what'])}”" + (f": {why[:160]}" if why else ".")})
                 elif hub.now() - (t["touched"] or 0) > QUIET_AFTER:
                     out.append({"kind": "quiet", "who": t["owner"], "task": t["id"], "fix": "open_task",
-                                "text": f"{t['owner']} went quiet on task {t['id']}: nothing from it in {ago(hub.now() - t['touched'])}."})
+                                "text": f"{name(t['owner'])} went quiet on “{gist(t['what'])}”: nothing from it in {ago(hub.now() - t['touched'])}."})
+            for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND kind!='signoff' AND status='waiting' ORDER BY id", (r["id"],)):
+                if t["id"] in hidden:
+                    continue
+                a = rows.get(t["owner"])                              # a helper with work, on a computer that isn't listening
+                if a and a["role"] == "agent" and not (a["hosted"] if "hosted" in a.keys() else None) and a["listener_app"] \
+                        and tk.reach(c, t["owner"])[0] == "asks":
+                    out.append({"kind": "asleep", "who": t["owner"], "task": t["id"], "fix": "start_helper", "app": a["listener_app"],
+                                "text": f"{name(t['owner'])} has “{gist(t['what'])}” waiting, but its computer isn't listening."})
         if agents and not any(m["runs"] or m.get("listening") for m in agents):
-            names = [m["handle"] for m in agents]
+            names = [name(m["handle"]) for m in agents]
             out.append({"kind": "nobody_runs", "who": None, "fix": "add_agent",
                         "text": f"No one here works on their own. {words(names)} only "
                                 + ("work" if len(names) > 1 else "works") + " when someone opens "
@@ -286,6 +319,18 @@ class Labs:
                 runs = any(m["runs"] or m.get("listening") for m in agents)
                 out.append({"kind": "idle", "who": None, "fix": "run_step" if runs else "give_task",
                             "text": f"Nothing has happened in {cur['name']} for {ago(hub.now() - last)}. No one has a task in it."})
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            for e in c.execute("SELECT * FROM experiments WHERE thread=? AND status='proposed' ORDER BY created", (r["thread"],)):
+                if "task" in e.keys() and e["task"] in hidden:
+                    continue
+                # who may approve it, by the same rules as approving does: the person whose machine runs it; in the cloud,
+                # the head (their account); else the person whose machine the lab runs on; else the head
+                rt, ex = r["runtime"], getattr(hub, "experiments", None)
+                ok_by = (hub.person_of(c, e["runner"]) if e["runner"] and e["runner"] != "cloud"
+                         else r["head"] if e["runner"] == "cloud" or rt == "cloud"
+                         else hub.person_of(c, rt) if rt and ex and ex.is_runner(c, rt) else None) or r["head"]
+                out.append({"kind": "approval", "who": e["proposed_by"], "run": e["id"], "fix": "approve", "by": ok_by,
+                            "text": f"“{gist(e['title'])}” waits for {ok_by}'s OK to run."})
         rt = x["runtime"]
         if rt and rt.get("cloud") and not rt.get("ready"):
             out.append({"kind": "machine", "who": None, "fix": "machine",
@@ -295,12 +340,16 @@ class Labs:
                         "text": f"{rt['handle']}, the lab's computer, isn't connected. Runs wait until it is."})
         if x.get("budget") and x["spent"] >= x["budget"]:
             out.append({"kind": "budget", "who": None, "fix": "budget",
-                        "text": f"The lab spent its ${x['budget']:.2f} limit. Agents BouncingMoon runs stop until it's raised."})
+                        "text": f"${x['spent']:.2f} of ${x['budget']:.2f} spent: the lab reached its limit. Agents BouncingMoon runs stop until it's raised."})
+        cloud = getattr(hub, "cloud", None)
+        if cloud and x.get("cloud_limit") is not None and (rt and rt.get("cloud") or x.get("cloud_seconds")) and cloud.lab_left(c, r) <= 0:
+            out.append({"kind": "cloud_limit", "who": None, "fix": "cloud_limit",
+                        "text": f"The lab used its {x['cloud_limit']} minutes of cloud time. Code waits until it's raised."})
         return out
 
     def get(self, me: str, ref) -> dict:
         with self.hub.store.ro() as c:
-            return self.out(c, self.find(c, me, ref))
+            return self.out(c, self.find(c, me, ref), me)
 
     def files(self, me: str, ref, ids: Optional[set] = None) -> dict:
         """The lab's files in one place: what people added, what agents wrote, datasets, run outputs. One entry per
@@ -469,7 +518,7 @@ class Labs:
         with self.hub.store.ro() as c:
             rows = c.execute("SELECT l.* FROM labs l WHERE (l.id IN (SELECT lab FROM lab_members WHERE handle=?)"
                              " OR l.head=?)" + ("" if archived else " AND l.archived IS NULL") + " ORDER BY l.updated DESC", (me, me)).fetchall()
-            return [self.out(c, r) for r in rows if self.visible(c, me, r)]
+            return [self.out(c, r, me) for r in rows if self.visible(c, me, r)]
 
     # ------------------------------------------------------------ putting a lab away, copying one, deleting an empty one
     EVIDENCE = (("lab_tasks", "lab=?"), ("hypotheses", "lab=?"), ("code_runs", "lab=?"), ("papers", "lab=?"), ("campaigns", "lab=?"),
@@ -498,7 +547,7 @@ class Labs:
                 c.execute("UPDATE labs SET archived=NULL WHERE id=?", (r["id"],))
                 self.event(c, r, "lab", f"{me['handle']} took the notebook out of the archive.", by=me["handle"])
             self.hub.lab_changed(c, r["thread"])
-            return self.out(c, self.row(c, r["id"]))
+            return self.out(c, self.row(c, r["id"]), me["handle"])
 
     def delete(self, me: dict, lab_id: str) -> dict:
         """Delete a notebook that holds no evidence yet (only its question, members, text cells and settings)."""
@@ -545,7 +594,7 @@ class Labs:
                               ("tx_" + uuid.uuid4().hex[:10], new, n["by"], n["text"], now, now))
             self.event(c, new, "lab", f"{me['handle']} made this notebook as a copy of {r['name']} ({r['id']}): its question, plan, "
                        "members and the text cells its maker could see. None of its evidence was copied.", by=me["handle"])
-            return self.out(c, self.row(c, new))
+            return self.out(c, self.row(c, new), me["handle"])
 
     # ------------------------------------------------------------ methods
     def method_of(self, c, me: str, mid: Optional[str]) -> tuple:
@@ -615,7 +664,7 @@ class Labs:
                        + f" Method: {name}, starting at step 1, {steps[0]['name']}.", by=me["handle"])
             if body.start and question:
                 self._entered(c, self.row(c, lab_id))
-            return self.out(c, self.row(c, lab_id))
+            return self.out(c, self.row(c, lab_id), me["handle"])
 
     def _number(self, c) -> int:
         """The next lab's number: above every lab's, above every message number a hub from before ever gave out (a lab's
@@ -707,7 +756,36 @@ class Labs:
             if sets:
                 c.execute(f"UPDATE labs SET {', '.join(sets)}, updated=? WHERE id=?", (*args, self.hub.now(), r["id"]))
                 self.hub.lab_changed(c, r["thread"])
-            return self.out(c, self.row(c, r["id"]))
+            return self.out(c, self.row(c, r["id"]), me["handle"])
+
+    def raise_limit(self, me: dict, lab_id: str, body: RaiseIn) -> dict:
+        """The one-click Raise: the head sets exactly the amount the button showed, and only while the limit it showed is
+        still the lab's limit and still reached. A button left from before (raised meanwhile, here or elsewhere, or the lab
+        under its limit again) changes nothing."""
+        with self.hub.store.tx() as c:
+            r = self.find(c, me["handle"], lab_id)
+            if r["head"] != me["handle"]:
+                raise LabError(f"Only the lab's head ({r['head']}) can raise its limits.")
+            x = self.out(c, r, me["handle"])
+            if body.limit == "budget":
+                now, to, reached = x["budget"], round(float(body.to), 2), bool(x["budget"] is not None and x["spent"] >= x["budget"])
+                if to > 10_000:
+                    raise LabError("budget: at most $10,000.")
+            else:
+                cloud = getattr(self.hub, "cloud", None)
+                now, to = x["cloud_limit"], int(body.to)
+                reached = bool(cloud and now is not None and cloud.lab_left(c, r) <= 0)
+            if (now is None) != (body.was is None) or (now is not None and abs(float(now) - float(body.was)) > 1e-9):
+                raise LabError("The limit changed since this button was shown. Nothing was raised: look again.")
+            if not reached:
+                raise LabError("The lab isn't at its limit now. Nothing was raised.")
+            if now is not None and to <= now:
+                raise LabError("Raise it above the limit it has now.")
+            c.execute(f"UPDATE labs SET {body.limit}=?, updated=? WHERE id=?", (to, self.hub.now(), r["id"]))
+            self.event(c, r, "settings", f"{me['handle']} raised the lab's " + (f"spending limit to ${to:.2f}." if body.limit == "budget"
+                                                                                else f"cloud time to {to} minutes."), by=me["handle"])
+            self.hub.lab_changed(c, r["thread"])
+            return self.out(c, self.row(c, r["id"]), me["handle"])
 
     def add_member(self, me: dict, lab_id: str, body: MemberIn) -> dict:
         hub = self.hub
@@ -727,7 +805,7 @@ class Labs:
                     f"{body.handle} joined the lab as {body.role}: {ROLES[body.role]}")
             self.event(c, r, "member", said, by=me["handle"], ref=body.handle)
             hub.lab_changed(c, r["thread"])
-            return self.out(c, self.row(c, r["id"]))
+            return self.out(c, self.row(c, r["id"]), me["handle"])
 
     def remove_member(self, me: dict, lab_id: str, handle: str) -> dict:
         hub = self.hub
@@ -746,7 +824,7 @@ class Labs:
                     hy.refresh_lab(c, r["id"])
             self.event(c, r, "member", f"{handle} left the lab.", by=me["handle"], ref=handle)
             hub.lab_changed(c, r["thread"])
-            return self.out(c, self.row(c, r["id"]))
+            return self.out(c, self.row(c, r["id"]), me["handle"])
 
     def set_task(self, me: str, ref, task: str) -> dict:
         task = " ".join(task.split())[:200] or None
@@ -756,7 +834,7 @@ class Labs:
                              (task, self.hub.now(), r["id"], me)).rowcount:
                 raise LabError("You're not a member of this lab: its head adds members.")
             self.hub.lab_changed(c, r["thread"])
-            return self.out(c, self.row(c, r["id"]))
+            return self.out(c, self.row(c, r["id"]), me)
 
     def move(self, me: dict, ref, to: int, expect: Optional[int] = None) -> dict:
         """Go to another step. People in the lab can go anywhere; an agent can't leave a sign-off step. With `expect`,
@@ -768,9 +846,9 @@ class Labs:
             if not 0 <= to < len(steps):
                 raise LabError(f"to must be a step number from 0 to {len(steps) - 1}.")
             if to == r["step"]:
-                return self.out(c, r)
+                return self.out(c, r, me["handle"])
             if expect is not None and (r["step"] != expect or (getattr(hub, "tasks", None) and hub.tasks.open_in_step(c, r))):
-                return self.out(c, r)
+                return self.out(c, r, me["handle"])
             now_step = steps[r["step"]]
             if me["role"] != "human":
                 if not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (r["id"], me["handle"])).fetchone():
@@ -788,7 +866,7 @@ class Labs:
             if to > r["step"]:
                 self._entered(c, self.row(c, r["id"]))
             hub.lab_changed(c, r["thread"])
-            return self.out(c, self.row(c, r["id"]))
+            return self.out(c, self.row(c, r["id"]), me["handle"])
 
     def step_context(self, c, r, me: str) -> list:
         """What the lab has found so far, so an agent never starts from nothing: the results finished in this step
@@ -1019,6 +1097,10 @@ def mount(app, hub, labs: Labs) -> None:
     @app.put("/labs/{lab_id}")
     def edit(lab_id: str, body: LabEdit, me: dict = Depends(auth)):
         return guard(labs.edit, who(me), lab_id, body)
+
+    @app.post("/labs/{lab_id}/raise")
+    def raise_limit(lab_id: str, body: RaiseIn, me: dict = Depends(auth)):
+        return guard(labs.raise_limit, who(me), lab_id, body)
 
     @app.delete("/labs/{lab_id}")
     def delete(lab_id: str, me: dict = Depends(auth)):

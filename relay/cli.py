@@ -173,7 +173,7 @@ def connect_app(app: str, url: str, handle: str, token: str) -> str:
 # still cannot put code on anyone's computer. Each release has a number that only goes up, so an old
 # signed version with a known bug cannot be pushed back either. Bump HELPER_RELEASE whenever this
 # file changes, then sign it (`release sign`) and commit cli.sig.json next to it.
-HELPER_RELEASE = 9
+HELPER_RELEASE = 10
 RELEASE_KEYS: tuple = (     # Ed25519 public keys (hex) whose signature a new helper must carry
     "bfe767af03a2b83e89160bccebbea800ae836d55c62dac42e1c571eedc5c9708",   # the owner's release key (Nov 2026)
 )
@@ -609,9 +609,15 @@ def _report(hub, app, woke) -> None:
     """Tell the hub this agent's helper is running (and when it last woke the agent), so
     the owner's app can say so. Older hubs don't know this call; that's fine."""
     try:
-        hub.put("/agents/me/listener", {"app": app, "woke": woke})
+        hub.put("/agents/me/listener", {"app": app, "woke": woke, "machine": _computer()})
     except BouncingMoonError:
         pass
+
+
+def _computer() -> str:
+    """The kind of computer this is, as a plain label (Mac, Windows PC, Linux), so its person can tell their helpers
+    apart. Never its host name: that is personal, and everyone on the hub would see it."""
+    return {"darwin": "Mac", "win32": "Windows PC", "cygwin": "Windows PC"}.get(sys.platform, "Linux" if sys.platform.startswith("linux") else "")
 
 
 class Hub:

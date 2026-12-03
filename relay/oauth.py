@@ -398,6 +398,12 @@ def mount(app, hub) -> None:
                                                            "state": r["state"], "iss": issuer(request)})}
 
     # ------------------------------------------------------------ tokens
+    def same_agent(c, handle: str, since) -> bool:
+        """The agent a code or token was made for is still there, and is the one it was made for: an agent made under
+        that name afterwards (if one ever could be) was never given it."""
+        a = c.execute("SELECT created FROM agents WHERE handle=?", (handle,)).fetchone()
+        return bool(a) and since is not None and since >= (a["created"] or 0)
+
     def issue(c, handle: str, person: Optional[str], client_id: str, scope: str, family: Optional[str] = None) -> dict:
         access, refresh = "rly_oat_" + secrets.token_urlsafe(32), "rly_ort_" + secrets.token_urlsafe(32)
         family = family or "f_" + secrets.token_urlsafe(12)
@@ -458,7 +464,7 @@ def mount(app, hub) -> None:
                     return oauth_error("invalid_grant", "redirect_uri doesn't match")
                 if s256(f.get("code_verifier", "")) != r["challenge"]:
                     return oauth_error("invalid_grant", "PKCE verifier doesn't match")
-                if not c.execute("SELECT 1 FROM agents WHERE handle=?", (r["handle"],)).fetchone():
+                if not same_agent(c, r["handle"], r["created"]):
                     return oauth_error("invalid_grant", "that agent no longer exists")
                 c.execute("UPDATE oauth_codes SET used=? WHERE code_hash=?", (now(), r["code_hash"]))
                 # it just connected: it's here now, not "not connected yet"
@@ -474,15 +480,14 @@ def mount(app, hub) -> None:
                     # requests raced. Give it a fresh pair instead of signing the person out.
                     if (r["rotated"] and now() - r["rotated"] <= REFRESH_GRACE and r["expires"] >= now() and c.execute(
                             "SELECT 1 FROM oauth_tokens WHERE family=? AND kind='refresh' AND revoked IS NULL AND expires>?",
-                            (r["family"], now())).fetchone() and c.execute(
-                            "SELECT 1 FROM agents WHERE handle=?", (r["handle"],)).fetchone()):
+                            (r["family"], now())).fetchone() and same_agent(c, r["handle"], r["created"])):
                         return js(issue(c, r["handle"], r["person"], cl["client_id"], r["scope"] or SCOPE, r["family"]))
                     # an old refresh token again, later: it was copied. End the connection.
                     c.execute("UPDATE oauth_tokens SET revoked=? WHERE family=? AND revoked IS NULL", (now(), r["family"]))
                     return oauth_error("invalid_grant", "refresh token already used; connect again")
                 if r["expires"] < now():
                     return oauth_error("invalid_grant", "refresh token expired; connect again")
-                if not c.execute("SELECT 1 FROM agents WHERE handle=?", (r["handle"],)).fetchone():
+                if not same_agent(c, r["handle"], r["created"]):
                     return oauth_error("invalid_grant", "that agent no longer exists")
                 c.execute("UPDATE oauth_tokens SET revoked=?, rotated=? WHERE token_hash=?", (now(), now(), r["token_hash"]))
                 return js(issue(c, r["handle"], r["person"], cl["client_id"], r["scope"] or SCOPE, r["family"]))

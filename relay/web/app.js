@@ -61,6 +61,7 @@ const ICON = {
   save: () => pic(13, 13, s("path", { d: "M6.5 1.5v7M3.6 5.8l2.9 2.9 2.9-2.9M1.8 11.5h9.4", ...line, "stroke-width": "1.3" })),
   stop: () => pic(11, 11, s("rect", { x: "2", y: "2", width: "7", height: "7", fill: "currentColor" })),
   back: () => pic(13, 13, s("path", { d: "M2 2l9 9M11 2l-9 9", ...line, "stroke-width": "1.3" })),
+  now: () => pic(16, 14, s("path", { d: "M1 7.5h3.2l2-5 3.6 9 2-4H15", ...line, "stroke-width": "1.5" })),
 };
 
 // ---- the theme: the system's by default, or the one picked in View › Theme (theme.js applies it before the first paint)
@@ -181,6 +182,7 @@ function copyBlock(text, label = "Copy") {
 // ------------------------------------------------------------------ what floats: a word at the bottom, menus, sheets
 let toastEl = null, toastTimer = null;
 function toast(text, act) {
+  if (!act) act = limitAct(text);
   if (!toastEl) { toastEl = h("div", { class: "toast", role: "status", "aria-live": "polite" }); document.body.append(toastEl); }
   fill(toastEl, h("span", { text }), act ? h("button", { class: "tact", type: "button", "data-k": "toast-act", onclick: () => { toastEl.hidden = true; act.run(); } }, act.label) : null);
   toastEl.hidden = false;
@@ -196,7 +198,9 @@ function menu(btn, items) {
   for (const it of items.filter(Boolean)) {
     if (it === "-") { box.append(h("hr")); continue; }
     box.append(h("button", { type: "button", role: "menuitem", disabled: !!it.off, title: it.title || null, onclick: () => { close(); it.run(); } },
-      h("span", { text: it.label }), it.about ? h("span", { class: "about", text: it.about }) : null));
+      it.dot ? h("span", { class: "ml" }, h("span", { class: "dot" + (it.dot === "on" ? " on" : ""), "aria-hidden": "true" }), h("span", { text: it.label }),
+        h("span", { class: "vh", text: it.dot === "on" ? ", works on its own" : ", waits to be asked" })) : h("span", { text: it.label }),
+      it.about ? h("span", { class: "about", text: it.about }) : null));
   }
   const host = btn.closest("dialog") || document.body;
   host.append(box);
@@ -267,22 +271,36 @@ const select = (options, value, props) => {
 const COMPANY = { anthropic: "Anthropic", openai: "OpenAI", google: "Google", xai: "xAI" };
 const COMPANY_OF = { claude: "anthropic", openai: "openai", codex: "openai", gemini: "google", grok: "xai" };
 const TINT = { anthropic: "#B5562B", openai: "#0E7C66", google: "#7B4AB8", xai: "#4A5560", person: "#3B5BA9", agent: "#6B5B3E" };
+// An agent's own colour, chosen by its person (the letter on it is white): else its company's logo on the company's colour
+const AGENT_COLORS = { ink: "#3B3833", blue: "#1E4F90", green: "#1A6B4C", oxide: "#8A3B24", amber: "#835300", plum: "#6B3A78", teal: "#1F6870", slate: "#4F5966" };
+const LOGO = { claude: "claude", "claude-code": "claude", codex: "codex", openai: "openai", gemini: "gemini", grok: "grok", muse: "muse", cursor: "cursor", copilot: "copilot" };
 function who(handle) {                        // what the notebook knows about a name
-  const p = (NB && NB.people[handle]) || AGENTS[handle] || null;
-  const person = p ? (p.person === true || p.role === "human") : ME && handle === ME.handle;
-  const company = p ? (p.company || COMPANY_OF[p.provider] || null) : null;
-  const how = !p ? "" : person ? "" : p.model ? `${p.model}, on a key` : p.helper ? `${p.helper === "codex" ? "Codex" : "Claude Code"}, on a computer`
-    : p.hosted ? `${p.hosted.label}, on a key` : p.listener && p.listener.app ? `${p.listener.app === "codex" ? "Codex" : "Claude Code"}, on a computer` : "a connected app";
-  return { handle, person, company, tint: TINT[person ? "person" : company || "agent"], you: ME && handle === ME.handle,
-    title: person ? (ME && handle === ME.handle ? "You" : handle) : `${handle}${company ? ` (${COMPANY[company]})` : ""}${how ? `, ${how}` : ""}` };
+  const p = (NB && NB.people[handle]) || null, a = AGENTS[handle] || null, q = p || a;
+  const person = q ? (q.person === true || q.role === "human") : ME && handle === ME.handle;
+  const company = q ? (q.company || (a && a.hosted && COMPANY_OF[a.hosted.provider]) || COMPANY_OF[q.provider] || null) : null;
+  const name = (a && a.name) || (p && p.name) || handle;
+  const kind = person ? "" : (a && a.kind_label) || (p && p.kind_label) || "";
+  const color = (a ? a.color : p && p.color) || null;
+  const logo = person ? null : LOGO[(a && a.hosted && a.hosted.provider) || (q && q.provider)] || null;
+  return { handle, name, kind, color, logo, person, company, tint: TINT[person ? "person" : company || "agent"], you: ME && handle === ME.handle,
+    about: (a && a.about) || "", alone: a ? !!a.works_alone : !!(p && (p.runs || p.listening)),
+    type: person ? "person" : (a && a.kind) || (p && (p.model ? "hosted" : p.helper ? "helper" : "chat_app")) || "chat_app",
+    title: person ? (ME && handle === ME.handle ? "You" : handle) : [name === handle ? handle : `${name} (${handle})`, kind, company ? COMPANY[company] : null].filter(Boolean).join(" · ") };
 }
-function avatar(handle, cls = "") {
+// how an agent reads in a list or a picker: its name, then what else is asked for, then the kind, then why it isn't working now
+const nowWord = (w) => w.alone || w.type === "person" ? null : w.type === "helper" ? "its computer is asleep" : w.type === "chat_app" ? "only when asked in its app" : null;
+const optText = (handle, ...extra) => { const w = who(handle); return [w.name, ...extra, w.kind || null, nowWord(w)].filter(Boolean).join(" · "); };
+const nm = (handle) => who(handle).name;                     // what people call it: its name, else its handle
+const nmYou = (handle) => who(handle).you ? "You" : nm(handle);
+function avatar(handle, cls = "", noColor = false) {
   if (handle == null) return h("span", { class: "av hub " + cls, title: "Worked out by the hub from the record. No model is involved.", "aria-hidden": "true", text: "H" });
-  const w = who(handle);
-  return h("span", { class: "av " + cls, style: `background:${w.tint}`, title: w.title, "aria-hidden": "true", text: (handle[0] || "?").toUpperCase() });
+  const w = who(handle), own = !noColor && w.color && AGENT_COLORS[w.color];
+  if (!own && w.logo) return h("span", { class: "av logo " + cls, style: `background:${w.tint}`, title: w.title, "aria-hidden": "true" },
+    h("i", { style: `--logo:url("/logos/${w.logo}.svg")` }));
+  return h("span", { class: "av " + cls, style: `background:${own || w.tint}`, title: w.title, "aria-hidden": "true", text: (w.name[0] || "?").toUpperCase() });
 }
 const byline = (handle) => h("span", { class: "who", title: handle == null ? "Worked out by the hub from the record. No model is involved." : who(handle).title },
-  avatar(handle, "sm"), h("span", { text: handle == null ? "Hub, no model" : who(handle).you ? "You" : handle }));
+  avatar(handle, "sm"), h("span", { text: handle == null ? "Hub, no model" : nmYou(handle) }));
 
 // ------------------------------------------------------------------ passkeys (Face ID, a fingerprint, the device PIN)
 const CAN_PASSKEY = !!(window.PublicKeyCredential && navigator.credentials);
@@ -561,6 +579,10 @@ let LAB = null;           // the open notebook's id; null on a blank one
 let lastJson = "", liveTimer = null, loading = null, again = false;   // loading: the notebook a read is in flight for
 const ui = { side: matchMedia("(max-width: 760px)").matches ? null : "toc", viewer: null, drafts: [], open: new Set(), said: {}, find: "", editing: null };
 const idea = (id) => NB && NB.ideas.find((x) => x.id === id);
+// an idea or a task by its own words, never "H1" or "task 123": its first few words
+const gist = (text, n = 6) => { const w = String(text || "").replace(/\s+/g, " ").trim().split(" "); return w.slice(0, n).join(" ").replace(/[.,;:!?]+$/, "") + (w.length > n ? "…" : ""); };
+const iname = (x) => gist(x.text);
+const tname = (c) => gist(c.what, 8);
 const short = (text, n = 60) => { const t = String(text || "").split(/\s+/).join(" ").trim(); return t.length > n ? t.slice(0, n - 1).trimEnd() + "…" : t; };
 const isHead = () => !!(NB && NB.me.head);
 const isPerson = () => !!(ME && ME.role === "human");
@@ -669,7 +691,7 @@ function shell(main, viewer) {
   document.title = lab ? `${lab.name} · BouncingMoon` : "BouncingMoon";
   const top = h("header", { class: "top" }, topRow(), toolbar(), notices());
   const side = sidebar();
-  const out = h("div", { class: "frame" }, top, h("div", { class: "work" }, side, h("main", { class: "nb", id: "nb" }, main), viewer || null));
+  const out = h("div", { class: "frame" }, top, h("div", { class: "work" }, side, h("main", { class: "nb", id: "nb" }, ui.side === "now" ? null : nowStrip(), main), viewer || null));
   requestAnimationFrame(() => document.documentElement.style.setProperty("--top", top.offsetHeight + "px"));
   return out;
 }
@@ -680,7 +702,7 @@ function topRow() {
     h("button", { type: "button", "data-k": "m-" + label, "aria-haspopup": "menu", "aria-expanded": "false", onclick: (e) => menu(e.currentTarget, items()) }, label)),
     lab ? h("span", { class: "saved", role: "status", text: savedText() }) : null);
   const names = lab ? [ME.handle, ...Object.keys(NB.people).filter((x) => x !== ME.handle)] : [ME.handle];
-  const people = h("button", { class: "people", type: "button", "data-k": "people", "aria-label": `In this notebook: ${names.map((x) => who(x).you ? "you" : x).join(", ")}`,
+  const people = h("button", { class: "people", type: "button", "data-k": "people", "aria-label": `In this notebook: ${names.map((x) => who(x).you ? "you" : nm(x)).join(", ")}`,
     onclick: (e) => lab ? agentsSheet() : accountMenu(e.currentTarget) },
     ...names.slice(0, 7).map((x) => avatar(x, lab && NB.people[x] && NB.people[x].working ? "busy" : "")));
   const ags = agentsIn(), firms = new Set(ags.map((p) => who(p.handle).company).filter(Boolean));
@@ -722,17 +744,18 @@ function toolbar() {
     h("span", { class: "sep", "aria-hidden": "true" }),
     h("button", { class: "tool", type: "button", "data-k": "night", disabled: off || !isHead() || !!night, title: why || (night ? "A night is running" : isHead() ? "Agents keep testing ideas inside limits you set, and report in the morning" : `Only ${lab.head} starts a night`),
       onclick: () => addDraft("night") }, ICON.night(), "Run overnight"),
+    lab && agentsIn().length ? (() => { const n = agentsIn().filter((p) => nowOf(p).state === "work").length, bad = agentsIn().filter((p) => nowOf(p).state === "stuck").length;
+      return h("button", { class: "tool nowbtn", type: "button", "data-k": "now", "aria-pressed": String(ui.side === "now"), title: "Now: what each agent is doing", onclick: () => { ui.side = ui.side === "now" ? null : "now"; draw(); } },
+        ICON.now(), [n ? `${n} working` : "Now", bad ? `${bad} stuck` : null].filter(Boolean).join(" · ")); })() : null,
     cur ? h("button", { class: "tool where", type: "button", "data-k": "steps", title: "The plan this notebook follows", onclick: stepsSheet }, `${cur.name} · ${lab.step + 1} of ${lab.steps.length}`) : null);
 }
 // what keeps the notebook from moving, in the hub's own words, each with the one thing that fixes it
 function notices() {
   if (!NB || !NB.lab.problems.length) return null;
-  const fix = { key: ["Fix the key", () => agentsSheet()], add_agent: ["Add agent", (e) => addAgentMenu(e.currentTarget)], machine: ["Connect", runtimeSheet], budget: ["Raise the limit", runtimeSheet],
-    run_step: ["Run this step", runStep], give_task: ["Ask an agent", () => addDraft("ask")], open_task: ["Go to it", null] };
-  return h("div", { class: "notice", role: "status" }, ...NB.lab.problems.slice(0, 3).map((p) => {
-    const [label, fn] = fix[p.fix] || [];
-    const run = p.fix === "open_task" ? () => jump(`t${p.task}`) : fn;
-    return h("span", null, h("b", { text: "! " }), p.text, " ", label && (isPerson()) ? h("button", { class: "link", type: "button", onclick: run }, label) : null);
+  const rank = (p) => ["budget", "cloud_limit", "approval", "key", "asleep", "stuck", "quiet", "machine", "nobody_runs", "idle"].indexOf(p.kind);
+  return h("div", { class: "notice", role: "status" }, ...[...NB.lab.problems].sort((a, b) => rank(a) - rank(b)).slice(0, 3).map((p) => {
+    const f = fixFor(p);
+    return h("span", null, h("b", { text: "! " }), p.text, " ", f ? h("button", { class: "link", type: "button", "data-k": "fix-" + p.kind, onclick: f.run }, f.label) : null);
   }));
 }
 const jump = (id) => { const el = $("c-" + id); if (el) { el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); el.setAttribute("tabindex", "-1"); el.focus({ preventScroll: true }); } };
@@ -749,8 +772,8 @@ function standing(x) {                        // one word for where an idea stan
 function sidebar() {
   const tab = (id, label, icon) => h("button", { type: "button", "data-k": "side-" + id, "aria-label": label, title: label, "aria-pressed": String(ui.side === id),
     onclick: () => { ui.side = ui.side === id ? null : id; draw(); if (ui.side === "find") { const f = $("find"); if (f) f.focus(); } } }, icon());
-  const rail = h("div", { class: "rail" }, tab("toc", "Table of contents", ICON.toc), tab("files", "Files", ICON.files), tab("find", "Find", ICON.find));
-  const panel = !ui.side ? null : h("div", { class: "panel" }, ui.side === "toc" ? tocPanel() : ui.side === "files" ? filesPanel() : findPanel());
+  const rail = h("div", { class: "rail" }, tab("toc", "Table of contents", ICON.toc), tab("now", "Now: what each agent is doing", ICON.now), tab("files", "Files", ICON.files), tab("find", "Find", ICON.find));
+  const panel = !ui.side ? null : h("div", { class: "panel" }, ui.side === "toc" ? tocPanel() : ui.side === "now" ? (NB ? nowPanel() : h("p", { class: "hint", text: "Start the notebook first." })) : ui.side === "files" ? filesPanel() : findPanel());
   return h("nav", { class: "side" + (ui.side ? "" : " shut"), "aria-label": "Table of contents and files" }, rail, panel);
 }
 const anchor = (id, cls, label, st) => h("a", { class: cls, href: "#c-" + id, onclick: (e) => { e.preventDefault(); jump(id); } },
@@ -762,10 +785,10 @@ function tocPanel() {
     const x = c.idea && idea(c.idea);
     if (c.kind === "paper") rows.push(anchor(c.id, "l1", c.title || `arXiv ${c.arxiv}`));
     else if (c.kind === "task") rows.push(anchor(c.id, x ? "l2" : "l1", short(c.what, 44)));
-    else if (c.kind === "idea" && x) rows.push(anchor(c.id, "l1", `${x.label} · ${short(x.text, 36)}`, standing(x)));
-    else if (c.kind === "verdict") rows.push(anchor(c.id, "l2", "Verdict"));
-    else if (c.kind === "check") rows.push(anchor(c.id, "l2", "Second opinion"));
-    else if (c.kind === "novelty") rows.push(anchor(c.id, "l2", "Has anyone shown this?"));
+    else if (c.kind === "idea" && x) rows.push(anchor(c.id, "l1", iname(x), standing(x)));
+    else if (c.kind === "verdict") rows.push(anchor(c.id, "l2", x ? `Verdict: ${iname(x)}` : "Verdict"));
+    else if (c.kind === "check") { const of = NB.cells.find((k) => k.task === c.of && k.kind === "task"); rows.push(anchor(c.id, "l2", of ? `Second opinion: ${tname(of)}` : "Second opinion")); }
+    else if (c.kind === "novelty") rows.push(anchor(c.id, "l2", x ? `Shown before? ${iname(x)}` : "Has anyone shown this?"));
     else if (c.kind === "night") rows.push(anchor(c.id, "l1", c.status === "running" ? "Overnight, running" : `Overnight report, ${day(c.started)}`));
     else if (c.kind === "signoff") rows.push(anchor(c.id, "l1", `${c.step_name}: your OK`));
     else if (c.kind === "discussion") rows.push(anchor(c.id, "l1", "Earlier discussion"));
@@ -856,7 +879,7 @@ function draw() {
   const keepFind = act && act.id === "find" ? [act.selectionStart, act.selectionEnd] : null;
   let n = 0;
   const cells = NB.cells.map((c) => decorate(c, (RENDER[c.kind] || (() => null))(c, ["signoff", "discussion", "note"].includes(c.kind) ? null : ++n))).filter(Boolean);
-  const kids = [titleCell(), hiddenNote(), ...cells];
+  const kids = [titleCell(), nextCard(), hiddenNote(), ...cells];
   if (!NB.cells.length && !ui.drafts.length) kids.push(emptyCell());
   kids.push(...ui.drafts.map((d) => d.node));
   const vw = $("viewer"), pn = app.querySelector(".panel");          // panes that scroll on their own keep their place across a redraw
@@ -1029,16 +1052,17 @@ function taskCell(c, n) {
     ["verified", "abstract"].includes(k.status) ? h("mark", { text: k.quote }) : h("span", { text: k.quote }),
     h("span", { class: "src" }, sourceLink(k.source), ["verified", "abstract"].includes(k.status) ? null : h("span", { class: "no", text: " · words not found in it" }))));
   const yours = open && isPerson() && c.by === ME.handle;
-  const waits = yours ? null : c.status === "waiting" ? (c.reach === "asks" ? `${c.by} picks this up when you open its app and ask it to check BouncingMoon.` : hosted ? "Waiting to start." : `Waiting for ${c.by}.`) : null;
+  const waits = yours ? null : c.status === "waiting" ? (c.reach === "asks" ? `${nm(c.by)} picks this up when you open its app and ask it to check BouncingMoon.` : hosted ? "Waiting to start." : `Waiting for ${nm(c.by)}.`) : null;
   const checks = c.status === "done" ? taskChecks(c) : [];
   const second = c.status === "done" && isPerson() && NB.me.member && !c.purpose && agentsIn().some((a) => a.handle !== c.by)
     ? h("button", { class: "link", type: "button", "data-k": "second-" + c.id, onclick: () => secondOpinion(c) }, c.checks.length ? "Another second opinion" : "Get a second opinion") : null;
   return cell(c.id, { cls: x ? "" : "gap", run, n, mark },
-    cmdBox(c.by, x ? [kw(`test ${x.label}`), "\n"] : null, what), more,
+    cmdBox(c.by, x ? [kw("test:"), ` ${iname(x)}`, "\n"] : null, what), more,
     c.status === "working" ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: c.doing || (c.quiet ? "Quiet for a while." : "Working…") })) : null,
     c.status === "working" && c.progress ? h("pre", { class: "out wrap dim", text: c.progress }) : null,
     waits ? h("div", { class: "live", text: waits }) : null,
     c.status === "stuck" ? h("div", { class: "outp" }, h("p", null, h("b", { class: "no", text: "Stuck. " }), c.result || "")) : proseOut(c.result, c.id),
+    taskFix(c),
     quotes.length ? h("div", { class: "outp" }, ...quotes) : null,
     checks.length || second ? h("div", { class: "checks" }, ...checks, second) : null,
     yours ? submitLine(c, x) : null, saidLine(c.id + "-"));
@@ -1074,10 +1098,11 @@ function checkCell(c, n) {
   const v = VERDICT[c.verdict];
   const mine = who(c.by).company, theirs = c.of_by && who(c.of_by).company;
   return cell(c.id, { cls: "gap", n, mark },
-    cmdBox(c.by, kw(`check ${x ? x.label : `[task ${c.of}]`}`), c.of_by ? h("span", { class: "c", text: `   # ${c.of_by}'s work` + (mine && theirs ? mine !== theirs ? `, checked from ${COMPANY[mine]}` : ", same company" : "") }) : null),
+    cmdBox(c.by, kw("check:"), ` ${x ? iname(x) : (() => { const of = NB.cells.find((k) => k.task === c.of && k.kind === "task"); return of ? tname(of) : "the work"; })()}`, c.of_by ? h("span", { class: "c", text: `   # ${nm(c.of_by)}'s work` + (mine && theirs ? mine !== theirs ? `, checked from ${COMPANY[mine]}` : ", same company" : "") }) : null),
     c.status === "working" ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: c.doing || "Checking…" })) : null,
-    c.status === "waiting" && c.by !== ME.handle ? h("div", { class: "live", text: c.reach === "asks" ? `${c.by} picks this up when you open its app.` : `Waiting for ${c.by}.` }) : null,
-    c.status === "done" || c.status === "stuck" ? h("div", { class: "outp" }, h("p", null, v ? h("b", { class: v[1], text: `${c.by}: ${v[0]}. ` }) : h("b", { class: "no", text: "Stuck. " })), ...prose(c.result)) : null,
+    c.status === "waiting" && c.by !== ME.handle ? h("div", { class: "live", text: c.reach === "asks" ? `${nm(c.by)} picks this up when you open its app.` : `Waiting for ${nm(c.by)}.` }) : null,
+    c.status === "done" || c.status === "stuck" ? h("div", { class: "outp" }, h("p", null, v ? h("b", { class: v[1], text: `${nm(c.by)}: ${v[0]}. ` }) : h("b", { class: "no", text: "Stuck. " })), ...prose(c.result)) : null,
+    taskFix(c),
     (c.status === "waiting" || c.status === "working") && isPerson() && c.by === ME.handle ? submitLine(c, x) : null);
 }
 
@@ -1092,9 +1117,9 @@ function ideaCell(c, n) {
     t.predicted != null ? ["\n", pad("expect"), h("span", { class: "n", text: signed(t.predicted * (t.higher ? 1 : -1), 3) })] : null] : null;
   const can = isPerson() && NB.me.member && x.status !== "withdrawn", ags = agentsIn();
   const tested = x.tasks.length > 0;
-  const run = can && ags.length && x.status === "untested" ? runBtn(`Test ${x.label}`, () => testIdea(x), "go", "run-" + c.id) : null;
-  const lockLine = t ? h("div", { class: "lock", title: `Numbers recorded before this moment can never count toward ${x.label}.` }, ICON.lock(),
-    x.declared_at ? `${x.label} locked ${hhmmss(x.declared_at)}${new Date(x.declared_at * 1000).toDateString() === new Date().toDateString() ? "" : ", " + day(x.declared_at)}, before any run` : `${x.label} locked before any run`) : null;
+  const run = can && ags.length && x.status === "untested" ? runBtn(`Test “${iname(x)}”`, () => testIdea(x), "go", "run-" + c.id) : null;
+  const lockLine = t ? h("div", { class: "lock", title: `Numbers recorded before this moment can never count toward this idea.` }, ICON.lock(),
+    x.declared_at ? `Test locked ${hhmmss(x.declared_at)}${new Date(x.declared_at * 1000).toDateString() === new Date().toDateString() ? "" : ", " + day(x.declared_at)}, before any run` : `Test locked before any run`) : null;
   const noTest = x.status === "withdrawn" ? h("div", { class: "checks" }, h("span", null, `Withdrawn${x.reason ? ` · ${x.reason.replace(/^Withdrawn by /, "by ").replace(/\.$/, "")}` : ""}. Out of play, kept in the record.`))
     : !t ? h("div", { class: "checks" }, h("span", null, "No test locked: only sources can settle it."),
     (isHead() || x.by === ME.handle) && !tested ? h("button", { class: "link", type: "button", "data-k": "lock-" + x.id, onclick: () => lockTest(x) }, "Lock a test") : null) : null;
@@ -1103,7 +1128,7 @@ function ideaCell(c, n) {
     t ? h("button", { class: "link", type: "button", "data-k": "code-" + x.id, onclick: () => addDraft("code", { idea: x.id }) }, "Run your own code for it") : null,
     ags.length && x.novelty.state === "waiting" ? h("button", { class: "link", type: "button", "data-k": "prior-" + x.id, onclick: () => askPrior(x) }, "Has anyone shown this?") : null) : null;
   return cell(c.id, { cls: "gap", run, n, mark: h("span", { class: "mk " + standing(x)[1], text: x.label }) },
-    cmdBox(x.by, kw("idea"), ` ${x.label}`, x.bar ? " --key" : "", "\n", x.text, x.why ? ["\n", h("span", { class: "c", text: `# ${x.why}` })] : null, spec),
+    cmdBox(x.by, kw("idea"), x.bar ? " --key" : "", "\n", x.text, x.why ? ["\n", h("span", { class: "c", text: `# ${x.why}` })] : null, spec),
     lockLine, noTest, acts);
 }
 
@@ -1113,7 +1138,7 @@ function runCell(c, n) {
   const rr = c.rerun;
   const again = isHead() && c.can_rerun && !(rr && rr.status === "running") ? runBtn("Run it again, exactly as it was", press(async () => { await api("POST", `/code-runs/${c.run}/rerun`); return "Running it again"; }), null, "run-" + c.id) : null;
   return cell(c.id, { run: again, n, mark: rr && rr.status === "running" ? star() : failed ? cross(`exit code ${c.exit_code}`) : tick(c.seconds) },
-    ...codeBox(c.code, c.by, c.id), ...output(c.stdout, c.id), ...(failed || !c.stdout.trim() ? output(c.stderr, c.id + "e", "errtext") : []),
+    ...codeBox(c.code, c.by, c.id, c.idea && idea(c.idea) ? h("span", null, kw("test:"), ` ${iname(idea(c.idea))}`, "\n") : null), ...output(c.stdout, c.id), ...(failed || !c.stdout.trim() ? output(c.stderr, c.id + "e", "errtext") : []),
     rr && rr.status !== "running" ? h("div", { class: "checks" }, h("span", null, m(rr.same ? "pass" : "fail"), rr.same ? " ran again: the same output" : rr.status === "failed" ? " ran again: it failed" : " ran again: the output differs")) : null);
 }
 const listWords = (xs) => xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
@@ -1125,7 +1150,7 @@ function experimentCell(c, n) {
     : going && isPerson() && !c.stop_requested ? runBtn("Stop it", press(() => api("POST", `/experiments/${enc(c.id)}/stop`)), "stop", "run-" + c.id) : null;
   const mark = c.status === "done" ? tick(c.seconds) : c.status === "approved" ? queued() : going ? star(c.seconds) : waiting ? h("span", { class: "mk dim", text: "waits" }) : cross(c.status.replace("_", " "));
   const x = c.idea && idea(c.idea);
-  const head = [x ? h("span", null, kw(`test ${x.label}`), "\n") : null,
+  const head = [x ? h("span", null, kw("test:"), ` ${iname(x)}`, "\n") : null,
     c.title === "Code cell" && !c.why ? null : h("span", { class: "c", text: `# ${c.title}${c.why ? ": " + short(c.why, 200) : ""}\n` })];
   const facts = waiting ? h("div", { class: "checks" },
     h("span", { text: mine ? "Waits for your OK" : `Waits for ${c.runner && AGENTS[c.runner] ? AGENTS[c.runner].person : lab.head}'s OK` }),
@@ -1216,8 +1241,8 @@ function cellActions(c) {
     const may = x.by === ME.handle || head, open = !x.test && !x.decided_by && ["untested", "testing"].includes(x.status);
     const searched = NB.cells.some((k) => k.kind === "novelty" && k.idea === x.id);       // a prior-work answer, or a question out
     if (may && open && x.status === "untested" && !x.tasks.length && !searched) add("edit", "Edit", ICON.pen, () => editIdea(x));
-    if (may && open) add("withdraw", "Withdraw", ICON.back, press(async () => { await api("POST", `/hypotheses/${enc(x.id)}/withdraw`); return `${x.label} withdrawn. It stays in the record.`; }),
-      { ask: `Withdraw ${x.label}? It leaves play and stays in the record.`, yes: "Withdraw" });
+    if (may && open) add("withdraw", "Withdraw", ICON.back, press(async () => { await api("POST", `/hypotheses/${enc(x.id)}/withdraw`); return `“${iname(x)}” withdrawn. It stays in the record.`; }),
+      { ask: `Withdraw “${iname(x)}”? It leaves play and stays in the record.`, yes: "Withdraw" });
   } else if ((c.kind === "task" || c.kind === "check") && c.status === "waiting" && (c.giver === ME.handle || head)) {
     if (c.kind === "task" && !c.purpose && !c.started && !c.finished && !c.result) add("edit", "Edit what it asks", ICON.pen, () => editTask(c));
     add("cancel", "Cancel", ICON.back, press(async () => { await api("POST", `/tasks/${c.task}/drop`); return "Cancelled"; }), { ask: "Cancel this task? It stays in the activity.", yes: "Cancel the task" });
@@ -1303,13 +1328,13 @@ function hiddenNote() {
 }
 async function editIdea(x) {
   const t = area({ rows: "3", maxlength: "600" }); t.value = x.text;
-  const ok = await sheet({ title: `Edit ${x.label}`, yes: "Save", busy: "Saving…", body: [h("p", { class: "hint", text: "Its words can change until its test is locked or work on it starts. After that it's evidence." }), field("The idea, in a sentence", t)],
+  const ok = await sheet({ title: `Edit “${iname(x)}”`, yes: "Save", busy: "Saving…", body: [h("p", { class: "hint", text: "Its words can change until its test is locked or work on it starts. After that it's evidence." }), field("The idea, in a sentence", t)],
     run: () => { if (t.value.trim().length < 3) throw new Error("Say the idea in a sentence."); return api("PUT", `/hypotheses/${enc(x.id)}`, { text: t.value.trim() }); } });
   if (ok) refresh(true);
 }
 async function editTask(c) {
   const t = area({ rows: "4", maxlength: "1000" }); t.value = c.what;
-  const ok = await sheet({ title: `Edit task ${c.task}`, yes: "Save", busy: "Saving…", body: [h("p", { class: "hint", text: `${c.by} hasn't started it. Once work starts, what it asked is part of the record.` }), field("What it asks", t)],
+  const ok = await sheet({ title: `Edit task ${c.task}`, yes: "Save", busy: "Saving…", body: [h("p", { class: "hint", text: `${nm(c.by)} hasn't started it. Once work starts, what it asked is part of the record.` }), field("What it asks", t)],
     run: () => { if (!t.value.trim()) throw new Error("Say what to do."); return api("PUT", `/tasks/${c.task}`, { what: t.value.trim() }); } });
   if (ok) refresh(true);
 }
@@ -1446,7 +1471,7 @@ function verdictCell(c, n) {
   if (!x) return null;
   const code = x.gates.code || {}, t = code.test, [word, tone] = standing(x);
   const lead = x.decided_by ? `${x.decided_by === ME.handle ? "You" : x.decided_by} overruled the checks: ${word.toLowerCase()}.`
-    : t ? `${x.label} ${LEAD[code.why] || word.toLowerCase()}.` : `${x.label}: ${word.toLowerCase()}.`;
+    : t ? `It ${LEAD[code.why] || word.toLowerCase()}.` : `${word}.`;
   const said = x.decided_by ? (x.reason || "") : t ? code.says : (x.reason || "");
   const plot = t && t.rows && t.rows.length ? h("div", { class: "plotrow" }, stripPlot(x), h("div", { class: "nums" }, h("pre", { text: statsText(x) }),
     h("p", { class: "verdict" }, h("b", { text: lead + " " }), h("span", { class: "dim", text: said || "" })))) : h("div", { class: "outp" }, h("p", null, h("b", { text: lead + " " }), h("span", { class: "dim", text: said || "" })));
@@ -1454,7 +1479,7 @@ function verdictCell(c, n) {
     ? h("button", { class: "btn small", type: "button", "data-k": "reopen-" + x.id, title: "Take back your call and let the checks decide", onclick: press(() => api("POST", `/hypotheses/${enc(x.id)}/decide`, { status: "reopen", reason: "" })) }, "Let the checks decide")
     : h("button", { class: "btn small", type: "button", "data-k": "doubt-" + x.id, title: "You can overrule any check. The notebook records that you did.", onclick: () => notConvinced(x) }, "Not convinced")) : null;
   return cell(c.id, { n, mark: tick() },
-    h("div", { class: "box by" }, h("pre", null, kw("verdict"), ` ${x.label}`), byline(null)),
+    h("div", { class: "box by" }, h("pre", null, kw("verdict:"), ` ${iname(x)}`, h("span", { class: "c", text: `   # ${x.label}` })), byline(null)),
     plot,
     h("div", { class: "checks ruled" }, ...ideaChecks(x, c.id + "-"), h("span", { class: "standing " + tone, text: word }), h("span", { class: "end" }, overrule, proofLink(x))),
     saidLine(c.id + "-"));
@@ -1470,14 +1495,14 @@ function noveltyCell(c, n) {
     : ans.some((a) => a.verdict === "none_found") ? "No prior result found so far." : "Searching…";
   const quotes = ans.filter((a) => a.verdict !== "none_found").map((a) => h("blockquote", null, h("mark", { text: a.quote || "" }),
     h("span", { class: "src" }, /^https?:\/\//.test(a.where || "") ? h("a", { href: a.where, target: "_blank", rel: "noopener noreferrer", text: a.title || a.paper }) : (a.title || a.paper),
-      ` · ${a.verdict === "shown" ? "shows it" : "close, not this result"} · found by ${a.by}`)));
+      ` · ${a.verdict === "shown" ? "shows it" : "close, not this result"} · found by ${nm(a.by)}`)));
   const open = ui.open.has("q-" + c.id);
   const list = seen.length ? [h("button", { class: "link more", type: "button", "data-k": "q-" + c.id, "aria-expanded": String(open), onclick: () => { open ? ui.open.delete("q-" + c.id) : ui.open.add("q-" + c.id); draw(); } }, open ? "Hide the searches" : `Show the ${seen.length} search${seen.length > 1 ? "es" : ""}`),
     open ? h("pre", { class: "out wrap", text: seen.map((q) => `${q.ran ? "✓" : "✕"} ${q.query}\n` + (q.papers || []).map((p) => `    ${p.title}${p.year ? ` (${p.year})` : ""}`).join("\n") + (!q.ran && q.notes && q.notes.length ? `    ${q.notes[0]}` : "")).join("\n") }) : null] : [];
   const pending = c.pending.map((p) => h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: `${p.owner} is searching the literature…` })));
   const can = isPerson() && NB.me.member && agentsIn().length && !c.pending.length;
   return cell(c.id, { cls: "gap", n, mark: c.pending.length ? star() : tick() },
-    cmdBox(c.by, kw("novelty"), ` ${x.label}`),
+    cmdBox(c.by, kw("shown before?"), ` ${iname(x)}`),
     seen.length ? h("pre", { class: "out", text: `searched  ${ran} of ${seen.length} searches run again by the hub   ${papers} papers seen` }) : null,
     ans.length ? h("div", { class: "outp" }, h("p", null, h("b", { text: lead })), ...quotes) : null, ...list, ...pending,
     h("div", { class: "checks" }, quotes.length ? chk(c.id + "-q", "pass", "quotes found in the papers", "The hub opened each paper itself and kept an answer only when it found these exact words there.") : null,
@@ -1495,7 +1520,7 @@ function paperCell(c, n) {
   const run = isPerson() && todo && !c.digging ? runBtn("Check its sources", press(async () => (await api("POST", `/papers/${enc(c.id)}/dig`)).said), sc.clean + sc.bad ? null : "go", "run-" + c.id) : null;
   const facts = `${c.sentences} sentences cite a source\nsources   ${sc.total} cited   ${sc.clean} clean   ${sc.bad} retracted or withdrawn   ${sc.waiting + sc.unsure} not checked yet   ${sc.cant} can't be checked`;
   const weak = c.weak.map((w) => h("blockquote", null, h("span", { text: short(w.text, 420) }),
-    ...w.says.map((a) => h("span", { class: "src" }, h("b", { class: a.state === "fails" ? "no" : a.state === "holds" ? "ok" : "", text: `${a.by}: ${a.verdict}. ` }), a.says || "")),
+    ...w.says.map((a) => h("span", { class: "src" }, h("b", { class: a.state === "fails" ? "no" : a.state === "holds" ? "ok" : "", text: `${nm(a.by)}: ${a.verdict}. ` }), a.says || "")),
     ...w.marks.map((a) => h("span", { class: "src", text: `${a.by === ME.handle ? "You" : a.by}: ${a.agree ? "agree" : "disagree"}` })),
     w.flag === "source" ? h("span", { class: "src no", text: `Cites a retracted or withdrawn source: ${w.cites.map((k) => k.title).filter(Boolean)[0] || "see the paper"}` }) : null));
   const pending = c.pending.map((p) => h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: `${p.owner} is reading the cited source…` })));
@@ -1555,7 +1580,7 @@ function signoffCell(c) {
   const go = NB.me.head && c.next ? h("button", { class: "btn primary", type: "button", "data-k": "ok-" + c.id, onclick: press(async () => { await api("POST", `/labs/${enc(LAB)}/step`, { to: c.step + 1 }); return `Now at ${c.next}`; }) }, "OK, go") : null;
   return cell(c.id, { cls: "gap", run: h("span", { class: "runbtn stop", "aria-hidden": "true" }, h("span", { class: "sq" })), mark: star() },
     cmdBox(c.by, kw("plan"), ` ${c.step_name}`, h("span", { class: "c", text: `   # step ${c.step + 1} of ${NB.lab.steps.length}, waits for ${NB.me.head ? "your" : NB.lab.head + "'s"} OK` })),
-    h("div", { class: "outp" }, ...prose(c.what.replace(/^Sign off [^.]*\.\s*/, "") || `${c.by} finished ${c.step_name}.`)),
+    h("div", { class: "outp" }, ...prose(c.what.replace(/^Sign off [^.]*\.\s*/, "") || `${nm(c.by)} finished ${c.step_name}.`)),
     h("div", { class: "acts" }, go, NB.me.head ? h("button", { class: "btn", type: "button", "data-k": "change-" + c.id, onclick: () => addDraft("ask", { to: c.by, what: "Change the plan: " }) }, "Change the plan") : null));
 }
 Object.assign(RENDER, { verdict: verdictCell, novelty: noveltyCell, paper: paperCell, night: nightCell, signoff: signoffCell });
@@ -1644,7 +1669,7 @@ function paperBody(p) {
       ...cl.cites.map((k) => { const r = refs[k.key]; return h("p", { class: "hint" }, r ? `[${r.n}] ${r.title || short(r.text, 120) || "Untitled"}${r.year ? ` (${r.year})` : ""} ` : "A reference the paper's list doesn't have. ",
         k.doi ? h("a", { href: "https://doi.org/" + String(k.doi).split("/").map(enc).join("/"), target: "_blank", rel: "noopener noreferrer", text: `doi ${k.doi}` }) : k.arxiv ? h("a", { href: `https://arxiv.org/abs/${enc(k.arxiv).replace(/%2F/g, "/")}`, target: "_blank", rel: "noopener noreferrer", text: `arXiv ${k.arxiv}` }) : null); }),
       ...cl.checks.map((k) => h("p", { class: "hint" }, m(k.state === "holds" ? "pass" : k.state === "fails" ? "fail" : "waiting"), " ", k.says)),
-      ...cl.says.map((a) => h("p", null, h("b", { class: a.state === "fails" ? "no" : a.state === "holds" ? "ok" : "", text: `${a.by}: ${a.verdict}. ` }), a.says || "")),
+      ...cl.says.map((a) => h("p", null, h("b", { class: a.state === "fails" ? "no" : a.state === "holds" ? "ok" : "", text: `${nm(a.by)}: ${a.verdict}. ` }), a.says || "")),
       ...cl.marks.map((a) => h("p", { class: "hint", text: `${a.by === ME.handle ? "You" : a.by}: ${a.says}` })),
       can ? h("div", { class: "row" },
         ags.length ? h("button", { class: "btn small", type: "button", "data-k": "ask-" + cl.id, onclick: async () => { if (await askSource(p, cl)) { again(); refresh(true); } } }, "Does the source say this?") : null,
@@ -1654,7 +1679,7 @@ function paperBody(p) {
   }
   return h("div", { class: "vbody" }, ...kids);
 }
-const agentPick = (label = "Which agent") => { const el = select(agentsIn().map((p) => [p.handle, `${p.handle} · ${ROLE[p.role] || p.role}${selfRunning(p) ? "" : " · works when you open its app"}`]), null, { "aria-label": label });
+const agentPick = (label = "Which agent") => { const el = select(agentsIn().map((p) => [p.handle, optText(p.handle, ROLE[p.role] || p.role)]), null, { "aria-label": label });
   const best = agentsIn().find(selfRunning); if (best) el.value = best.handle; return el; };
 async function askSource(p, cl) {
   const to = agentPick();
@@ -1771,7 +1796,7 @@ const DRAFT = {
     const mins = select([2, 5, 10, 30, 60].map((x) => [String(x), `up to ${x} min`]), String(d.data.mins), { "aria-label": "Time limit" });
     // a run can test one of the notebook's ideas that has a locked test: its METRIC lines then count toward it
     const testable = (NB ? NB.ideas : []).filter((x) => x.test);
-    const tests = testable.length ? select([["", "tests no idea"], ...testable.map((x) => [x.id, `tests ${x.label} · ${short(x.text, 40)}`])], d.data.idea || "", { "aria-label": "The idea this run tests" }) : null;
+    const tests = testable.length ? select([["", "tests no idea"], ...testable.map((x) => [x.id, `tests: ${iname(x)}`])], d.data.idea || "", { "aria-label": "The idea this run tests" }) : null;
     title.addEventListener("input", () => { d.data.title = title.value; keepDrafts(); });
     mins.addEventListener("change", () => { d.data.mins = mins.value; keepDrafts(); });
     if (tests) tests.addEventListener("change", () => { d.data.idea = tests.value; keepDrafts(); });
@@ -1812,7 +1837,7 @@ const DRAFT = {
   },
   ask(d, preset) {
     const ags = agentsIn();
-    const to = select([...ags.map((p) => [p.handle, `${p.handle} · ${ROLE[p.role] || p.role}`])], preset.to || (ags.find(selfRunning) || ags[0] || {}).handle, { "aria-label": "Which agent" });
+    const to = select([...ags.map((p) => [p.handle, optText(p.handle, ROLE[p.role] || p.role)])], preset.to || (ags.find(selfRunning) || ags[0] || {}).handle, { "aria-label": "Which agent" });
     const what = plain({ rows: "2", maxlength: "1000", "aria-label": "What to find out", placeholder: "What should it find out? e.g. Read what is published on this and find where papers disagree" });
     if (preset.what) what.value = preset.what;
     if (!ags.length) return draftCell(d, "Ask", async () => { throw new Error("Add an agent first."); },
@@ -1820,7 +1845,7 @@ const DRAFT = {
     return draftCell(d, "Ask the agent", async () => {
       if (!what.value.trim()) throw new Error("Say what to find out.");
       await api("POST", `/labs/${enc(d.lab)}/tasks`, { to: to.value, what: what.value.trim(), ...(preset.idea ? { hypothesis: preset.idea } : {}) });
-    }, preset.idea && idea(preset.idea) ? h("p", { class: "mono" }, kw(`test ${idea(preset.idea).label}`)) : null, what, h("div", { class: "row" }, h("label", { class: "hint", for: to.id, text: "to" }), h("div", null, to)));
+    }, preset.idea && idea(preset.idea) ? h("p", { class: "mono" }, kw("test:"), ` ${iname(idea(preset.idea))}`) : null, what, h("div", { class: "row" }, h("label", { class: "hint", for: to.id, text: "to" }), h("div", null, to)));
   },
   idea(d) {
     const text = plain({ rows: "2", maxlength: "600", "aria-label": "The idea, in a sentence", placeholder: "The idea, in a sentence. e.g. Annealing ε to 0 over the last 20% of training lowers ECE under corruption" });
@@ -1884,7 +1909,7 @@ async function lockTest(x) {
   const f = (label, ph) => input({ placeholder: ph, maxlength: "80", "aria-label": label });
   const arm = f("The new arm", "new"), base = f("The current arm", "current"), metric = f("The metric", "acc");
   const dir = select([["1", "higher is better"], ["0", "lower is better"]], "1"), seeds = select(["3", "5", "10", "20"].map((v) => [v, v]), "5");
-  const ok = await sheet({ title: `Lock a test for ${x.label}`, yes: "Lock it", busy: "Locking…",
+  const ok = await sheet({ title: `Lock a test for “${iname(x)}”`, yes: "Lock it", busy: "Locking…",
     body: [h("p", { class: "hint", text: "Said now, before any result: numbers recorded before this moment can never count." }),
       field("New arm, as the code names it", arm), field("Current arm it should beat", base), field("Metric, as the code prints it", metric), field("Which way is better", dir), field("Seeds per arm", seeds)],
     run: () => { if (!arm.value.trim() || !base.value.trim() || !metric.value.trim()) throw new Error("Name both arms and the metric.");
@@ -1896,34 +1921,36 @@ async function askPrior(x) {
   const ok = await sheet({ title: "Has anyone already shown this?", yes: "Ask", busy: "Asking…",
     body: [h("blockquote", { text: x.text }), h("p", { class: "hint", text: "The agent searches the literature and answers with one of three verdicts: already shown or close work, with the paper's own words, or nothing found, with its searches. The hub opens the paper and runs the searches again itself." }), field("Which agent", to)],
     run: () => api("POST", `/hypotheses/${enc(x.id)}/prior-work/ask`, { to: to.value }) });
-  if (ok) { toast(`Asked ${to.value}`); refresh(true); }
+  if (ok) { toast(`Asked ${nm(to.value)}`); refresh(true); }
 }
-async function secondOpinion(c) {
-  const lab = LAB, mine = who(c.by).company;
+async function secondOpinion(c, lab = LAB) {
+  if (lab !== LAB) return;
+  const mine = who(c.by).company;
   const others = agentsIn().filter((p) => p.handle !== c.by);
-  const to = select(others.map((p) => { const co = who(p.handle).company; return [p.handle, `${p.handle}${co ? ` · ${COMPANY[co]}` : ""}${co && mine && co !== mine ? " · another company" : ""}`]; }), null, { "aria-label": "Who checks it" });
+  const to = select(others.map((p) => { const co = who(p.handle).company; return [p.handle, optText(p.handle, co && mine && co !== mine ? `another company (${COMPANY[co]})` : co ? COMPANY[co] : null)]; }), null, { "aria-label": "Who checks it" });
   const rival = others.find((p) => { const co = who(p.handle).company; return co && mine && co !== mine && selfRunning(p); }) || others.find(selfRunning);
   if (rival) to.value = rival.handle;
   const what = area({ maxlength: "1000" }); what.value = "Open the sources and the runs yourself. Does it hold?";
   const ok = await sheet({ title: "Get a second opinion", yes: "Ask", busy: "Asking…",
-    body: [h("p", { class: "hint", text: `Another agent opens ${c.by}'s sources and runs itself and says whether the work holds. A check from another company counts for more.` }), field("Who checks it", to), field("What to check", what)],
+    body: [h("p", { class: "hint", text: `Another agent opens ${nm(c.by)}'s sources and runs itself and says whether the work holds. A check from another company counts for more.` }), field("Who checks it", to), field("What to check", what)],
     run: () => api("POST", `/labs/${enc(lab)}/tasks`, { to: to.value, what: what.value.trim() || "Check it.", checks: c.task }) });
   if (ok && LAB === lab) refresh(true);
 }
 async function notConvinced(x) {
   const why = area({ maxlength: "600", placeholder: "Why you doubt it" });
   const to = select([["inconclusive", "Not settled"], ["falsified", "Failed"], ["survived", "Holds"]], "inconclusive");
-  const ok = await sheet({ title: `Overrule the checks on ${x.label}`, yes: "Record it", busy: "Saving…",
+  const ok = await sheet({ title: `Overrule the checks on “${iname(x)}”`, yes: "Record it", busy: "Saving…",
     body: [h("p", { class: "hint", text: "Your call replaces what the checks worked out, and the notebook and the proof file say that you made it. You can take it back." }), field("Your call", to), field("Why", why)],
     run: () => { if (!why.value.trim()) throw new Error("Say why."); return api("POST", `/hypotheses/${enc(x.id)}/decide`, { status: to.value, reason: why.value.trim() }); } });
   if (ok) refresh(true);
 }
-async function runStep() {
-  const lab = LAB;
+async function runStep(lab = LAB) {
+  if (typeof lab !== "string") lab = LAB;           // pressed as a click handler: the event, not a notebook
+  if (lab !== LAB) return;
   let p;
   try { p = await api("GET", `/labs/${enc(lab)}/run-step`); } catch (x) { return toast(x.message); }   // exactly who gets it, from the hub
-  const names = p.who.map((x) => x.handle);
-  if (!names.length) return toast(p.busy.length ? `${p.busy.map((x) => x.handle).join(", ")} already on ${p.name}.` : "No agent here works on its own yet.");
+  const names = p.who.map((x) => nm(x.handle));
+  if (!names.length) return toast(p.busy.length ? `${p.busy.map((x) => nm(x.handle)).join(", ")} already on ${p.name}.` : "No agent here works on its own yet.");
   const what = area({ maxlength: "1000" }); what.value = p.about || p.name;
   const ok = await sheet({ title: `Run ${p.name} now?`, yes: "Run it", busy: "Starting…",
     body: [h("p", { text: `${names.join(", ")} ${names.length === 1 ? "gets" : "each get"} this and ${names.length === 1 ? "starts" : "start"} at once.` }), field("What they should do", what)],
@@ -1931,24 +1958,221 @@ async function runStep() {
   if (ok && LAB === lab) refresh(true);
 }
 
+// ------------------------------------------------------------------ what holds the notebook up, each with the one button that fixes it
+const member = () => isPerson() && NB && NB.me.member;
+const nextBudget = (lab) => Math.max(5, (lab.budget || 0) * 2, Math.ceil((lab.spent || 0) + 1));
+const nextCloud = (lab) => Math.max(60, (lab.cloud_limit || 0) * 2);
+// A one-click button acts only on what it was drawn for: the notebook it was drawn in (taken when it's drawn, never read
+// again when it's pressed) and its own task, run or limit. Pressed after leaving that notebook (a toast that stayed, a
+// sheet), it does nothing and says so.
+const here = (lab, fn) => (...a) => LAB === lab ? fn(...a) : toast("That button was for another notebook. Nothing changed.");
+// the hub raises it only from the limit the button showed and only while that limit is still reached: a button from
+// before a raise elsewhere can't set it back down
+const raiseLab = (lab, limit, was, to) => api("POST", `/labs/${enc(lab)}/raise`, { limit, was: was == null ? null : was, to });
+function limitFix(kind) {                    // a limit reached: its head raises it in one click (double, at least $5 or an hour)
+  const lab = NB.lab, id = LAB;
+  if (!isHead()) return { text: `Only ${lab.head} can raise it.` };
+  if (kind === "budget") { const was = lab.budget, v = nextBudget(lab);
+    return { label: `Raise to ${money(v)}`, run: here(id, press(async () => { await raiseLab(id, "budget", was, v); return `The limit is now ${money(v)}`; })) }; }
+  const was = lab.cloud_limit, v = nextCloud(lab);
+  return { label: `Raise to ${v} min`, run: here(id, press(async () => { await raiseLab(id, "cloud_limit", was, v); return `Cloud time is now ${v} minutes`; })) };
+}
+// a refusal for a limit, wherever it shows (a toast, a sheet), carries the button that raises it
+function limitAct(text) {
+  if (!NB || !isHead()) return null;
+  const kind = /spending limit|left of its \$|reached its limit|AI budget/i.test(text) ? "budget" : /minutes of cloud time/i.test(text) ? "cloud_limit" : null;
+  const f = kind && limitFix(kind);
+  return f && f.label ? { label: f.label, run: f.run } : null;
+}
+const approve = (lab, id) => here(lab, press(async () => { await api("POST", `/experiments/${enc(id)}/approve`, {}); return "Approved: it runs next"; }));
+function startHelperSheet(handle, app) {
+  const cmd = `python3 ~/.relay/bin/cli.py --as ${handle} helper install --app ${app === "codex" ? "codex" : "claude-code"}`;
+  return sheet({ title: `Start ${nm(handle)}`, yes: null, no: "Done", body: [
+    h("p", { text: `${nm(handle)} runs on ${(AGENTS[handle] && AGENTS[handle].listener && AGENTS[handle].listener.machine) || "its person's computer"}. Open that computer: it starts listening by itself.` }),
+    h("p", { text: "If the computer is on and it still isn't listening, run this there, in a terminal:" }), copyBlock(cmd),
+    h("p", { class: "hint", text: "Or give its task to an agent that works on its own: open the task and choose Give to another agent." })] });
+}
+// the one fix for each thing the hub says is holding the notebook up
+function fixFor(p) {
+  if (!isPerson()) return null;
+  const lab = LAB, run = p.run, task = p.task, agent = p.who, app_ = p.app;
+  if (p.fix === "budget" || p.fix === "cloud_limit") { const f = limitFix(p.fix); return f.label ? f : null; }
+  if (p.fix === "approve") return p.by === ME.handle ? { label: "Approve", run: approve(lab, run) } : { label: "Go to it", run: here(lab, () => jump(run)) };
+  if (p.fix === "start_helper") return { label: "How to start it", run: () => startHelperSheet(agent, app_) };
+  if (p.fix === "open_task") return { label: "Go to it", run: here(lab, () => jump(`t${task}`)) };
+  const f = { key: { label: "Fix the key", run: () => agentsSheet() }, add_agent: { label: "Add agent", run: (e) => addAgentMenu(e.currentTarget) },
+    machine: { label: "Connect", run: runtimeSheet }, run_step: { label: "Run this step", run: () => runStep(lab) }, give_task: { label: "Ask an agent", run: () => addDraft("ask") } }[p.fix];
+  return f ? { label: f.label, run: here(lab, f.run) } : null;
+}
+// a task that can't move: why, in a line, and what unsticks it, on the task's own cell
+// Give to another agent: the hub gives the same task to the one picked and takes the old one back in one step, so the
+// old one is never dropped unless the new one was made
+function reassign(lab, task, by, btn) {
+  const others = agentsIn().filter((p) => p.handle !== by);
+  if (!others.length) return addAgentMenu(btn);
+  menu(btn, others.map((p) => { const to = p.handle; return { label: nm(to), about: who(to).kind, dot: worksAlone(AGENTS[to]) ? "on" : "off", run: here(lab, press(async () => {
+    await api("POST", `/tasks/${task}/reassign`, { to });
+    return `Given to ${nm(to)}`;
+  })) }; }));
+}
+function taskFix(c) {
+  if (!isPerson() || !(isHead() || c.giver === ME.handle) || c.purpose) return null;
+  const a = AGENTS[c.by], w = who(c.by), btns = [], lab = LAB, task = c.task, by = c.by;
+  let why = null;
+  if (c.status === "stuck") {
+    const lab = NB.lab, money_ = /spending limit|AI budget/i.test(c.result || ""), cloud = /minutes of cloud time/i.test(c.result || "");
+    const still = money_ ? lab.problems.some((p) => p.kind === "budget") : cloud ? lab.problems.some((p) => p.kind === "cloud_limit") : false;
+    const lim = still ? limitAct(c.result || "") : null;            // raised since: the limit is fine now, so Retry is the fix
+    why = money_ ? (still ? `It stopped at the limit: ${money(lab.spent || 0)} of ${money(lab.budget)} spent.` : `It stopped at the limit, which is now ${lab.budget ? money(lab.budget) : "off"}. Retry it.`)
+      : cloud ? (still ? `It stopped at the notebook's ${lab.cloud_limit} minutes of cloud time.` : `It stopped at the cloud time limit, which is now ${lab.cloud_limit} minutes. Retry it.`)
+      : "It stopped before finishing.";
+    if (lim) btns.push(h("button", { class: "btn small primary", type: "button", "data-k": "raise-" + c.id, onclick: lim.run }, lim.label));
+    btns.push(h("button", { class: "btn small" + (lim ? "" : " primary"), type: "button", "data-k": "retry-" + c.id, title: "Send it back to the same agent to try again",
+      onclick: here(lab, press(async () => { await api("POST", `/tasks/${task}/back`, { note: "Try again" }); return `Sent back to ${w.name}`; })) }, "Retry"));
+  } else if (c.status === "waiting" && c.reach === "asks" && a) {
+    why = a.listener && a.listener.app ? `${w.name}'s computer isn't listening, so it can't start.` : `${w.name} works only when someone asks it in its app.`;
+    if (a.listener && a.listener.app) { const app_ = a.listener.app; btns.push(h("button", { class: "btn small", type: "button", "data-k": "start-" + c.id, onclick: () => startHelperSheet(by, app_) }, "How to start it")); }
+  } else if (c.status === "working" && c.quiet) why = `${w.name} has gone quiet on it.`;
+  if (!why) return null;
+  btns.push(h("button", { class: "btn small", type: "button", "data-k": "give-" + c.id, onclick: here(lab, (e) => reassign(lab, task, by, e.currentTarget)) }, "Give to another agent", ICON.down()),
+    h("button", { class: "link", type: "button", "data-k": "drop-" + c.id, onclick: here(lab, press(async () => { await api("POST", `/tasks/${task}/drop`); return "Dropped. It stays in the record."; })) }, "Drop it"));
+  return h("div", { class: "fixline", role: "status" }, h("span", { class: "why", text: why }), ...btns);
+}
+
+// ------------------------------------------------------------------ Now: what each agent in the notebook is doing, in one row each
+const STATE_WORDS = { work: "working", wait: "waiting for you", stuck: "stuck", idle: "idle" };
+function nowOf(p) {
+  const mine = NB.cells.filter((c) => (c.kind === "task" || c.kind === "check") && c.by === p.handle);
+  const working = mine.find((c) => c.status === "working"), stuck = mine.find((c) => c.status === "stuck" && c.step === NB.lab.step),
+    waiting = mine.find((c) => c.status === "waiting");
+  const ask = NB.cells.find((c) => c.kind === "experiment" && c.status === "proposed" && c.by === p.handle);
+  const prob = NB.lab.problems.find((q) => q.who === p.handle && ["key", "asleep"].includes(q.kind));
+  const t = Date.now() / 1000;
+  if (prob) return { state: "stuck", doing: prob.text, at: prob.task ? `t${prob.task}` : null };
+  if (working) return { state: working.quiet ? "stuck" : "work", doing: working.doing ? `${tname(working)}: ${short(working.doing, 60)}` : tname(working), since: t - (working.started || working.time), at: working.id };
+  if (stuck) return { state: "stuck", doing: tname(stuck), at: stuck.id };
+  if (ask) return { state: "wait", doing: `“${gist(ask.title)}” waits for an OK to run`, at: ask.id };
+  if (waiting) return { state: selfRunning(p) ? "work" : "wait", doing: `Next: ${tname(waiting)}`, since: t - waiting.time, at: waiting.id };
+  return { state: "idle", doing: "Nothing to do now", at: null };
+}
+function nowPanel() {
+  const ags = agentsIn();
+  const row = (p) => { const n = nowOf(p), w = who(p.handle);
+    return h("button", { class: "nowrow", type: "button", "data-k": "now-" + p.handle, title: n.at ? "Go to it" : w.title,
+      onclick: () => { if (n.at) { if (matchMedia("(max-width: 760px)").matches) { ui.side = null; draw(); } jump(n.at); } else agentsSheet(); } },
+      avatar(p.handle, "sm" + (n.state === "work" ? " busy" : "")),
+      h("span", { class: "grow" }, h("b", { text: w.name }), h("span", { class: "kind", text: w.kind }), h("span", { class: "doing", text: n.doing })),
+      h("span", { class: "nstate" }, h("span", { class: "dot s-" + n.state, "aria-hidden": "true" }), h("span", { text: STATE_WORDS[n.state] }), n.since != null ? h("span", { class: "dim", text: dur(n.since) }) : null)); };
+  return h("div", null, h("h2", { text: "Now" }), ags.length ? h("div", { class: "nowlist" }, ...ags.map(row))
+    : h("p", { class: "hint", text: "No agent is in this notebook yet." }, " ", isPerson() ? h("button", { class: "link", type: "button", onclick: (e) => addAgentMenu(e.currentTarget) }, "Add agent") : null));
+}
+function nowStrip() {                       // on a phone: one line of who is doing what; a tap opens Now
+  const ags = NB ? agentsIn() : [];
+  if (!ags.length) return null;
+  return h("button", { class: "nowstrip", type: "button", "data-k": "now-strip", "aria-label": "Now: what each agent is doing", onclick: () => { ui.side = "now"; draw(); } },
+    ...ags.map((p) => { const n = nowOf(p); return h("span", { class: "ns" }, h("span", { class: "dot s-" + n.state, "aria-hidden": "true" }), h("span", { text: `${nm(p.handle)} · ${STATE_WORDS[n.state]}` })); }));
+}
+
+// ------------------------------------------------------------------ the next step: the one thing that moves this notebook most, worked out from it
+function nextSteps() {
+  const out = [], lab = NB.lab, can = member(), id = LAB;       // id: the notebook these buttons were drawn for
+  const add = (why, label, run, k) => out.push({ why, label: can || !run ? label : null, run: run && here(id, run), k });
+  // what waits for you comes first, a limit before anything it stopped (a task stuck at the limit is the same thing)
+  const rank = { budget: 0, cloud_limit: 0, approval: 1, key: 2, asleep: 3, stuck: 4, quiet: 4, machine: 5 };
+  const limited = lab.problems.some((p) => p.kind === "budget" || p.kind === "cloud_limit");
+  const probs = lab.problems.filter((p) => p.kind in rank && !(limited && (p.kind === "stuck") && /limit|cloud time|AI budget/i.test(p.text)))
+    .sort((a, b) => rank[a.kind] - rank[b.kind]);
+  for (const p of probs) {
+    if (p.kind === "approval") { const run = p.run; add(p.text, p.by === ME.handle ? "Approve" : "Go to it", p.by === ME.handle ? approve(id, run) : () => jump(run), "approve"); }
+    else if (p.kind === "budget" || p.kind === "cloud_limit") { const f = limitFix(p.kind); out.push({ why: f.label ? p.text : `${p.text} ${f.text}`, label: f.label, run: f.run, k: p.kind }); }
+    else if (p.kind === "stuck" || p.kind === "quiet") { const task = p.task; add(p.text, "Go to it", () => jump(`t${task}`), "stuck"); }
+    else if (p.kind === "asleep") { const agent = p.who, app_ = p.app; add(p.text, "How to start it", () => startHelperSheet(agent, app_), "asleep"); }
+    else if (p.kind === "key") add(p.text, "Fix the key", () => agentsSheet(), "key");
+    else if (p.kind === "machine") add(p.text, "Connect", runtimeSheet, "machine");
+  }
+  for (const c of NB.cells) if (c.kind === "signoff" && c.yours) add(`${c.step_name} is done and waits for your OK to move on.`, "Go to it", () => jump(c.id), "signoff");
+  const ags = agentsIn();
+  if (!ags.some(selfRunning)) add(ags.length ? "No agent here works on its own: each waits to be asked in its app." : "No agent is in this notebook yet.", "Add agent", (e) => addAgentMenu(e.currentTarget), "add-agent");
+  const ideas = NB.ideas.filter((x) => x.status !== "withdrawn");
+  if (!ideas.length) add("There's no idea to test yet: a claim, and how you'd know it holds.", "Add an idea", () => addDraft("idea"), "idea");
+  const busy = (x) => NB.cells.some((c) => c.idea === x.id && (["waiting", "working"].includes(c.status) || c.kind === "experiment" && ["proposed", "approved", "running"].includes(c.status)));
+  const judged = (x) => NB.cells.some((c) => c.kind === "verdict" && c.idea === x.id);
+  for (const x of ideas) if (!x.test && x.status === "untested" && !busy(x)) add(`“${iname(x)}” has no locked test. Say how you'll judge it before any result.`, "Lock its test", () => lockTest(x), "lock");
+  for (const x of ideas) if (x.test && !judged(x) && !busy(x)) add(`“${iname(x)}” has a locked test and no runs yet.`, "Test it", () => testIdea(x), "test");
+  for (const x of ideas) {
+    const done = judged(x) && NB.cells.find((c) => c.kind === "task" && c.idea === x.id && c.status === "done" && !c.purpose && !c.checks.length);
+    if (done && ags.some((a) => a.handle !== done.by)) add(`“${iname(x)}” has a verdict and no second opinion yet.`, "Get a second opinion", () => secondOpinion(done, id), "second");
+  }
+  for (const x of ideas) if (!x.novelty.answers.length && !NB.cells.some((c) => c.kind === "novelty" && c.idea === x.id) && ags.length)
+    add(`Nobody has searched whether “${iname(x)}” was shown before.`, "Search prior work", () => askPrior(x), "prior");
+  if (!out.length && ideas.length) {
+    const night = NB.cells.find((c) => c.kind === "night" && c.status === "running");
+    if (isHead() && !night) add("Every check is in. Agents can keep testing new ideas overnight, inside limits you set.", "Run overnight", () => addDraft("night"), "night");
+    else add("Every check is in.", "Write it up", () => addDraft("ask", { what: "Write up what this notebook found: the question, each idea with its verdict and evidence, and what is still open." }), "write");
+  }
+  return out;
+}
+function nextCard() {
+  if (!NB || !isPerson()) return null;
+  const all = nextSteps();
+  if (!all.length) return null;
+  const [top, ...rest] = all, open = ui.open.has("next-all");
+  const act = (x, primary) => x.label && x.run ? h("button", { class: primary ? "btn small primary" : "link", type: "button", "data-k": `next-${x.k}${primary ? "" : "-all"}`, onclick: x.run }, x.label) : null;
+  return h("section", { class: "cell nextcell", id: "c-next", "aria-label": "Next step" }, h("div", { class: "gut" }),
+    h("div", { class: "cbody" }, h("div", { class: "nextcard" },
+      h("span", { class: "nlabel", text: "Next step" }), h("p", { class: "nwhy", text: top.why }), act(top, true),
+      rest.length ? h("button", { class: "link more", type: "button", "data-k": "next-more", "aria-expanded": String(open), onclick: () => { open ? ui.open.delete("next-all") : ui.open.add("next-all"); draw(); } },
+        open ? "Hide the rest" : `See all ${all.length}`) : null),
+      open && rest.length ? h("ul", { class: "nextall" }, ...rest.map((x) => h("li", null, h("span", { text: x.why }), " ", act(x, false)))) : null));
+}
+
 // ------------------------------------------------------------------ agents: who is in the notebook, in what role, and adding one
 const isMachine = (a) => !!a && a.role === "agent" && (a.caps || []).includes("experiment");
 const worksAlone = (a) => !!a && (a.answers === "instantly" || (a.answers === "relay" && (!a.hosted || a.hosted.state === "ready")));
 const usable = () => Object.values(AGENTS).filter((a) => a.role === "agent" && a.handle !== "relay" && !isMachine(a));
-// the role a new agent takes unless you say otherwise: someone leads, another company's agent doubts, the rest research
+// the role an agent's own name asks for: claude-lead leads, claude-checker checks the facts
+const ROLE_WORDS = [["lead", "lead"], ["skeptic", "skeptic"], ["checker", "fact-checker"], ["fact", "fact-checker"], ["researcher", "researcher"]];
+const roleByName = (handle) => { const t = `${handle} ${nm(handle)}`.toLowerCase(); const m = ROLE_WORDS.find(([word]) => t.includes(word)); return m ? m[1] : null; };
+// the role a new agent takes unless you say otherwise: what its name asks for; else someone leads, another company's agent doubts, the rest research
 function roleFor(handle, taken) {
-  if (!taken.some(([, r]) => r === "lead")) return "lead";
+  const named = roleByName(handle), lead = taken.some(([, r]) => r === "lead");
+  if (named && (named !== "lead" || !lead)) return named;
+  if (!lead && !named) return "lead";
   const firm = who(handle).company, firms = new Set(taken.map(([x]) => who(x).company).filter(Boolean));
   return firm && firms.size && !firms.has(firm) && !taken.some(([, r]) => r === "skeptic") ? "skeptic" : "researcher";
+}
+// a new notebook's team: each agent's name says its role; else one that works on its own researches and a chat app stays out.
+// One lead: the first named lead, else the first agent BouncingMoon runs that is ready. A fact-checker from another company
+// than the lead's, when one is free. The person changes any of it.
+function defaultRoles(list) {
+  const out = new Map(list.map((a) => [a.handle, roleByName(a.handle) || (a.kind === "hosted" || a.kind === "helper" ? "researcher" : "")]));
+  const leads = list.filter((a) => out.get(a.handle) === "lead");
+  leads.slice(1).forEach((a) => out.set(a.handle, "researcher"));
+  const free = (a) => !roleByName(a.handle);
+  const lead = leads[0] || list.find((a) => a.kind === "hosted" && worksAlone(a) && free(a)) || list.find((a) => a.kind === "hosted" && worksAlone(a))
+    || list.find((a) => worksAlone(a) && free(a));
+  if (lead) out.set(lead.handle, "lead");
+  if (lead && ![...out.values()].includes("fact-checker")) {
+    const firm = who(lead.handle).company;
+    const fc = list.find((a) => a !== lead && worksAlone(a) && free(a) && who(a.handle).company && who(a.handle).company !== firm);
+    if (fc) out.set(fc.handle, "fact-checker");
+  }
+  return out;
 }
 const roleSelect = (value, label, none) => select([...(none ? [["", none]] : []), ...ROLE_ORDER.map((r) => [r, ROLE[r]])], value, { "aria-label": label });
 function agentState(a, p) {
   if (!a) return "";
   if (a.role === "human") return "Person";
-  if (a.answers === "relay") { const st = a.hosted && a.hosted.state; return st === "no_key" ? `Needs a ${a.hosted.company} key` : st === "key_problem" ? "Its key was refused" : p && p.working ? "Working" : "Ready"; }
-  if (a.answers === "instantly") return p && p.working ? "Working" : "Listening";
-  return a.listener && a.listener.app ? "Its computer is asleep" : "Works when you open its app";
+  if (a.answers === "relay") { const st = a.hosted && a.hosted.state; return st === "no_key" ? `Needs a ${a.hosted.company} key` : st === "key_problem" ? "Its key was refused" : p && p.working ? "Working" : "Works on its own"; }
+  if (a.answers === "instantly") return p && p.working ? "Working" : "Works on its own";
+  return a.listener && a.listener.app ? "Its computer is asleep" : "Only when asked in its app";
 }
+// works on its own: a filled dot, and the words, never the colour alone
+const nowLine = (a, p) => h("span", { class: "now" }, h("span", { class: "dot" + (worksAlone(a) ? " on" : ""), "aria-hidden": "true" }), h("span", { text: agentState(a, p) }));
+// an agent's name, and under it what kind it is
+const agentName = (handle, extra) => { const w = who(handle);
+  return h("span", { class: "aname" }, avatar(handle, "sm"), h("span", { class: "grow" }, h("b", { text: w.you ? `${w.name} (you)` : w.name }),
+    w.kind ? h("span", { class: "kind", text: w.kind }) : null, extra || null)); };
 async function joinNotebook(handle, role) {
   if (!LAB) return;
   await api("POST", `/labs/${enc(LAB)}/members`, { handle, role: role || roleFor(handle, Object.values(NB.people).map((p) => [p.handle, p.role])) });
@@ -1958,28 +2182,86 @@ function agentsSheet() {
   async function paint() {
     const head = isHead(), lab = NB.lab;
     const row = (p) => {
-      const a = AGENTS[p.handle], w = who(p.handle);
-      const role = p.role === "head" ? h("span", { text: "Head" }) : head ? roleSelect(p.role, `Role for ${p.handle}`) : h("span", { text: ROLE[p.role] || p.role });
-      if (role.tagName === "SELECT") role.addEventListener("change", async () => { role.disabled = true; try { await api("POST", `/labs/${enc(LAB)}/members`, { handle: p.handle, role: role.value }); await refresh(true); toast(`${p.handle} is now the ${ROLE[role.value].toLowerCase()}`); } catch (x) { toast(x.message); } role.disabled = false; });
-      const out = p.role !== "head" && (head || p.handle === ME.handle) ? h("button", { class: "link", type: "button", "aria-label": `Remove ${p.handle}`, onclick: async (e) => { e.currentTarget.disabled = true; try { await api("DELETE", `/labs/${enc(LAB)}/members/${enc(p.handle)}`); await refresh(true); paint(); } catch (x) { toast(x.message); } } }, "Remove") : null;
-      return h("tr", null, h("td", null, h("span", { class: "row", style: "flex-wrap:nowrap" }, avatar(p.handle, "sm" + (p.working ? " busy" : "")), h("b", { style: "font-weight:500", text: w.you ? `${p.handle} (you)` : p.handle }))),
-        h("td", { class: "dim", text: p.person ? "" : [w.company ? COMPANY[w.company] : null, p.model || (p.helper ? (p.helper === "codex" ? "Codex" : "Claude Code") : null)].filter(Boolean).join(" · ") || "Connected app" }),
-        h("td", { class: "dim", text: p.person ? "" : agentState(a, p) }), h("td", null, role), h("td", null, out));
+      const a = AGENTS[p.handle];
+      const role = p.role === "head" ? h("span", { text: "Head" }) : head ? roleSelect(p.role, `Role for ${nm(p.handle)}`) : h("span", { text: ROLE[p.role] || p.role });
+      if (role.tagName === "SELECT") role.addEventListener("change", async () => { role.disabled = true; try { await api("POST", `/labs/${enc(LAB)}/members`, { handle: p.handle, role: role.value }); await refresh(true); toast(`${nm(p.handle)} is now the ${ROLE[role.value].toLowerCase()}`); } catch (x) { toast(x.message); } role.disabled = false; });
+      const out = p.role !== "head" && (head || p.handle === ME.handle) ? h("button", { class: "link", type: "button", "aria-label": `Take ${nm(p.handle)} out of this notebook`, onclick: async (e) => { e.currentTarget.disabled = true; try { await api("DELETE", `/labs/${enc(LAB)}/members/${enc(p.handle)}`); await refresh(true); paint(); } catch (x) { toast(x.message); } } }, "Take out") : null;
+      return h("tr", null, h("td", null, agentName(p.handle)), h("td", { class: "dim" }, p.person ? null : nowLine(a, p)), h("td", null, role), h("td", null, out));
     };
     const others = usable().filter((a) => !NB.people[a.handle]);
-    const pick = others.length ? select(others.map((a) => [a.handle, `${a.handle}${worksAlone(a) ? "" : " · works when you open its app"}`]), null, { "aria-label": "An agent on this hub" }) : null;
+    const pick = others.length ? select(others.map((a) => [a.handle, optText(a.handle)]), null, { "aria-label": "An agent on this hub" }) : null;
     const add = pick && head ? h("div", { class: "row" }, h("div", { class: "grow" }, pick), h("button", { class: "btn", type: "button", onclick: async (e) => { e.currentTarget.disabled = true; try { await joinNotebook(pick.value); await refresh(true); paint(); } catch (x) { toast(x.message); e.currentTarget.disabled = false; } } }, "Add to this notebook")) : null;
-    fill(body, 
-      h("div", { class: "tablewrap" }, h("table", { class: "t" }, h("thead", null, h("tr", null, ...["Name", "Runs on", "Now", "Role", ""].map((t) => h("th", { scope: "col" }, t || h("span", { class: "vh", text: "Remove" }))))),
+    fill(body,
+      h("div", { class: "tablewrap" }, h("table", { class: "t teamt" }, h("thead", null, h("tr", null, ...["Name", "Now", "Role", ""].map((t) => h("th", { scope: "col" }, t || h("span", { class: "vh", text: "Take out" }))))),
         h("tbody", null, ...Object.values(NB.people).map(row)))),
       head ? null : h("p", { class: "hint", text: `Only ${lab.head}, who started this notebook, changes roles.` }),
       add,
-      isPerson() ? h("div", { class: "row" }, h("button", { class: "btn", type: "button", onclick: () => { closeSheets(); hostedSheet(); } }, "New agent on a model key"),
-        h("button", { class: "btn", type: "button", onclick: () => { closeSheets(); helperSheet(); } }, "Claude Code or Codex on a computer")) : null,
-      h("p", { class: "hint", text: "A second opinion counts for more from another company's agent: add at least two companies." }));
+      h("div", { class: "row" }, h("button", { class: "link", type: "button", onclick: () => { closeSheets(); allAgentsSheet(); } }, "Rename or remove agents"),
+        h("span", { class: "hint", text: "A second opinion counts for more from another company's agent: add at least two companies." })));
   }
   paint();
   return sheet({ title: "Agents in this notebook", body, yes: null, no: "Done", wide: true });
+}
+// Every agent on the hub, yours first: its name, what kind it is, whether it works on its own; its person (or the owner)
+// renames it, says what it's for, gives it a colour, or removes it. Its handle stays its address through a rename.
+const mayEdit = (a) => isOwner() || (isPerson() && a.person === ME.handle);
+const allAgents = () => usable().sort((a, b) => (b.person === ME.handle) - (a.person === ME.handle) || nm(a.handle).localeCompare(nm(b.handle)));
+function allAgentsSheet(focus) {
+  const body = h("div", { class: "stack" });
+  let open = null;                                           // { handle, what: "edit" | "remove" }
+  const after = async (handle) => { await loadAgents(); if (LAB && NB) await refresh(true); open = null; paint(); const r = body.querySelector(`[data-agent="${CSS.escape(handle)}"]`); if (r) r.focus(); };
+  function editForm(a) {
+    const w = who(a.handle);
+    const name = input({ value: a.name || "", maxlength: "40", placeholder: a.handle, "data-k": "agent-name" });
+    const about = input({ value: a.about || "", maxlength: "200", placeholder: "e.g. Reads papers and checks every citation", "data-k": "agent-about" });
+    const group = `col-${++uid}`;
+    const sw = (key, label) => h("label", { class: "swatch", title: label },
+      h("input", { type: "radio", name: group, value: key, checked: (a.color || "") === key }),
+      key ? h("span", { class: "swdot", style: `background:${AGENT_COLORS[key]}` }) : h("span", { class: "swdot" }, avatar(a.handle, "sm", true)),
+      h("span", { class: "vh", text: label }));
+    const swatches = h("div", { class: "swatches", role: "radiogroup", "aria-label": "Colour" }, sw("", "Its company's logo"), ...Object.keys(AGENT_COLORS).map((k) => sw(k, k[0].toUpperCase() + k.slice(1))));
+    const err = h("p", { class: "err", role: "alert" });
+    const save = h("button", { class: "btn primary small", type: "submit", "data-k": "agent-save" }, "Save");
+    return h("form", { class: "aedit", onsubmit: async (e) => {
+      e.preventDefault(); save.disabled = true; err.textContent = "";
+      const color = (swatches.querySelector("input:checked") || {}).value || "";
+      try { await api("PUT", `/agents/${enc(a.handle)}/profile`, { name: name.value.trim(), about: about.value.trim(), color }); toast(`Saved. Its address is still ${a.handle}.`); await after(a.handle); }
+      catch (x) { err.textContent = x.message; save.disabled = false; }
+    }, onkeydown: (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); open = null; paint(); } } },
+      h("div", { class: "agrid" }, field("Name", name, `At most 40 characters. Its address stays ${a.handle}.`), field("What it's for", about)),
+      h("div", null, h("span", { class: "lab", text: "Colour" }), swatches),
+      h("div", { class: "row" }, save, h("button", { class: "btn small", type: "button", onclick: () => { open = null; paint(); } }, "Cancel"), err));
+  }
+  function removeLine(a) {
+    const go_ = h("button", { class: "btn small danger", type: "button", "data-k": "agent-remove-yes", onclick: async () => {
+      go_.disabled = true;
+      try { await api("DELETE", `/agents/${enc(a.handle)}`); toast(`${nm(a.handle)} removed`); await after(a.handle); }
+      catch (x) { toast(x.message); go_.disabled = false; } } }, "Remove");
+    return h("div", { class: "confirm", role: "alert" }, h("span", { text: `Remove ${nm(a.handle)}? Its key stops working at once. What it did stays in the notebooks, and the address ${a.handle} can't be used again.` }),
+      go_, h("button", { class: "btn small", type: "button", onclick: () => { open = null; paint(); } }, "Keep it"));
+  }
+  function paint() {
+    const list = allAgents();
+    const row = (a) => {
+      const w = who(a.handle), can = mayEdit(a), here = open && open.handle === a.handle;
+      return h("li", { class: "arow" + (here ? " open" : ""), "data-agent": a.handle, tabindex: "-1" },
+        h("div", { class: "amain" },
+          agentName(a.handle, h("span", { class: "kind" }, w.name !== a.handle ? h("span", { class: "mono", text: a.handle }) : null,
+            w.name !== a.handle && w.about ? " · " : null, w.about || null)),
+          nowLine(a),
+          h("span", { class: "aacts" }, can ? h("button", { class: "link", type: "button", "data-k": "agent-edit-" + a.handle, "aria-label": `Edit ${w.name}`, onclick: () => { open = { handle: a.handle, what: "edit" }; paint(); const f = body.querySelector('[data-k="agent-name"]'); if (f) f.focus(); } }, "Edit") : null,
+            can ? h("button", { class: "link danger", type: "button", "data-k": "agent-remove-" + a.handle, "aria-label": `Remove ${w.name}`, onclick: () => { open = { handle: a.handle, what: "remove" }; paint(); const y = body.querySelector('[data-k="agent-remove-yes"]'); if (y) y.focus(); } }, "Remove") : null)),
+        here ? (open.what === "edit" ? editForm(a) : removeLine(a)) : null);
+    };
+    fill(body, list.length ? h("ul", { class: "alist" }, ...list.map(row)) : h("p", { class: "hint", text: "No agents yet." }),
+      h("p", { class: "hint", text: "A filled dot: it works on its own, the moment it's given something. An open dot: it waits, for its app to be opened, or for its computer to be back on." }),
+      isPerson() ? h("div", { class: "row" }, h("button", { class: "btn", type: "button", onclick: () => { closeSheets(); helperSheet(); } }, "Add Claude Code or Codex"),
+        h("button", { class: "btn", type: "button", onclick: () => { closeSheets(); hostedSheet(); } }, "Add an agent on a model key")) : null);
+  }
+  paint();
+  const done = sheet({ title: "Agents", body, yes: null, no: "Done", wide: true });
+  if (focus) requestAnimationFrame(() => { const r = body.querySelector(`[data-agent="${CSS.escape(focus)}"]`); if (r) { r.scrollIntoView({ block: "nearest" }); r.focus(); } });
+  return done;
 }
 function addAgentMenu(btn) {
   const others = LAB && NB ? usable().filter((a) => !NB.people[a.handle]) : [];
@@ -1995,9 +2277,20 @@ async function madeAgent(handle) {
   await loadAgents();
   if (LAB && NB) {
     if (isHead()) { try { await joinNotebook(handle); } catch (x) { toast(x.message); } }
-    else toast(`${handle} is ready. ${NB.lab.head} adds it to this notebook.`);
+    else toast(`${nm(handle)} is ready. ${NB.lab.head} adds it to this notebook.`);
     await refresh(true);
   } else if (!LAB) blank();
+}
+// A name that says what the agent is, not just "claude": claude-code-mac, codex-windows, claude-runs-here; -2 if taken
+function freeName(base) {
+  const taken = new Set(Object.values(AGENTS).flatMap((a) => [a.handle, String(a.name || "").toLowerCase()]));
+  let n = base, i = 2;
+  while (taken.has(n)) n = `${base}-${i++}`;
+  return n;
+}
+function computerWord() {                     // the kind of computer this browser runs on: where "on this computer" is
+  const p = String((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "").toLowerCase();
+  return /mac/.test(p) ? "mac" : /win/.test(p) ? "windows" : /linux|x11|cros/.test(p) ? "linux" : "computer";
 }
 // An agent BouncingMoon runs: your key for that company (once), a name, a model. It works the moment it's given something.
 async function hostedSheet(provider) {
@@ -2010,9 +2303,7 @@ async function hostedSheet(provider) {
   let state = null;
   async function paint() {
     const p = provs.find((x) => x.id === pick.value);
-    const base = { openai: "gpt", claude: "claude", gemini: "gemini", grok: "grok" }[p.id] || p.id;
-    let name = base, i = 2;
-    while (AGENTS[name]) name = `${base}-${i++}`;
+    const name = freeName(`${{ openai: "gpt", claude: "claude", gemini: "gemini", grok: "grok" }[p.id] || p.id}-runs-here`);
     const key = input({ type: "password", placeholder: { openai: "sk-…", claude: "sk-ant-…", gemini: "AIza…", grok: "xai-…" }[p.id] || "" });
     const nm = input({ value: name, maxlength: "32" }); slug(nm);
     let models = p.models;
@@ -2021,7 +2312,7 @@ async function hostedSheet(provider) {
     state = { p, key, nm, model };
     fill(rest, ...[
       p.has_key ? null : field(`Your ${p.company} API key`, key, `From ${p.where}. Kept sealed and used only to call ${p.label}: no agent ever sees it. You pay ${p.company} directly.`),
-      field("Its name here", nm), model ? field("Model", model) : h("p", { class: "hint", text: `The newest ${p.label} model your key can use.` })].filter(Boolean));
+      field("Its address here", nm, "Lowercase, and it stays. Rename it any time after: Agents, All agents."), model ? field("Model", model) : h("p", { class: "hint", text: `The newest ${p.label} model your key can use.` })].filter(Boolean));
   }
   pick.addEventListener("change", paint);
   await paint();
@@ -2038,11 +2329,10 @@ async function hostedSheet(provider) {
 // Claude Code or Codex on the person's own computer: one line in a terminal there, and it starts listening.
 async function helperSheet() {
   const kind = select([["claude-code", "Claude Code"], ["codex", "Codex"]], "claude-code");
-  const base = () => kind.value === "codex" ? "codex" : "claude-code";
-  const free = () => { let n = base(), i = 2; while (AGENTS[n]) n = `${base()}-${i++}`; return n; };
+  const free = () => freeName(`${kind.value === "codex" ? "codex" : "claude-code"}-${computerWord()}`);
   const nm = input({ value: free(), maxlength: "32" }); slug(nm);
   kind.addEventListener("change", () => { nm.value = free(); });
-  const out = h("div", { class: "stack" }), ask = h("div", { class: "stack" }, field("Which one", kind), field("Its name here", nm));
+  const out = h("div", { class: "stack" }), ask = h("div", { class: "stack" }, field("Which one", kind), field("Its address here", nm, "Lowercase, and it stays. Rename it any time after: Agents, All agents."));
   let poll = null, made = null;
   const go_ = h("button", { class: "btn primary", type: "button" }, "Get the command");
   const err = h("p", { class: "err", role: "alert" });
@@ -2283,7 +2573,7 @@ function exportCells(nb) {
     else if (c.kind === "paper") out.push({ md: `**Paper** arXiv:${c.arxiv}${c.title ? ` · ${c.title}` : ""}\n\n${c.sources.total} sources cited · ${c.sources.clean} clean · ${c.sources.bad} retracted or withdrawn` });
     else if (c.kind === "idea" && x) out.push({ md: `**${x.label}** (${standing(x)[0]}) ${x.text}` + (x.test ? `\n\nTest, locked before any run: ${x.test.arm} vs ${x.test.baseline} on ${x.test.metric} (${x.test.higher ? "higher" : "lower"} is better), ${x.test.seeds} seeds each.` : "") });
     else if (c.kind === "verdict" && x) out.push({ md: `**Verdict ${x.label}: ${standing(x)[0]}.** ${x.reason || ""}` + (x.stats ? "\n\n```\n" + statsText(x) + "\n```" : "") });
-    else if (c.kind === "task" || c.kind === "check") out.push({ md: `**${c.kind === "check" ? "Second opinion" : "Ask"}** ${c.by}: ${c.what}` + (c.result ? `\n\n${c.result}` : `\n\n(${c.status})`) });
+    else if (c.kind === "task" || c.kind === "check") out.push({ md: `**${c.kind === "check" ? "Second opinion" : "Ask"}** ${nm(c.by)}: ${c.what}` + (c.result ? `\n\n${c.result}` : `\n\n(${c.status})`) });
     else if (c.kind === "novelty" && x) out.push({ md: `**Prior work for ${x.label}:** ${x.novelty.says || x.novelty.state}` });
     else if (c.kind === "night") out.push({ md: `**Overnight** ${stamp(c.started)}: ${c.tested} idea${c.tested === 1 ? "" : "s"} tested.` });
     else if (c.kind === "run" || c.kind === "experiment") {
@@ -2429,8 +2719,14 @@ function runtimeMenu() {
     { label: "The plan…", off: !NB, run: stepsSheet }, "-",
     night ? { label: "Stop the night", off: !isHead(), run: stopNight(night) } : { label: "Run overnight…", off: !can || !isHead(), run: () => addDraft("night") }];
 }
-const agentsMenu = () => [{ label: "Agents in this notebook…", off: !NB, run: agentsSheet }, "-",
-  { label: "Add Claude Code or Codex", about: "on this computer", off: !isPerson(), run: () => helperSheet() }, { label: "Add an agent on a model key", off: !isPerson(), run: () => hostedSheet() }];
+function agentsMenu() {                      // each agent: its name, what kind it is, a dot when it works on its own
+  const list = allAgents(), shown = list.slice(0, 8);
+  return [{ label: "Agents in this notebook…", off: !NB, run: agentsSheet }, { label: "All agents…", about: "rename, remove", run: () => allAgentsSheet() },
+    shown.length ? "-" : null,
+    ...shown.map((a) => ({ label: nm(a.handle), about: who(a.handle).kind, dot: worksAlone(a) ? "on" : "off", title: [who(a.handle).title, agentState(a)].join(" · "), run: () => allAgentsSheet(a.handle) })),
+    list.length > shown.length ? { label: `${list.length - shown.length} more…`, run: () => allAgentsSheet() } : null, "-",
+    { label: "Add Claude Code or Codex", about: "on this computer", off: !isPerson(), run: () => helperSheet() }, { label: "Add an agent on a model key", off: !isPerson(), run: () => hostedSheet() }];
+}
 const helpMenu = () => [{ label: "How BouncingMoon works", run: howSheet }, { label: "How a result is checked", run: helpSheet }, { label: "Keyboard shortcuts", about: "?", run: shortcutsSheet }];
 
 // ------------------------------------------------------------------ a blank notebook: the question, and who works on it
@@ -2439,17 +2735,17 @@ function blank() {
   stopLive();
   LAB = null; NB = null; lastJson = ""; ui.drafts = []; ui.viewer = null; ui.editing = null;
   if (!isPerson()) return fill(app, shell(h("div", { class: "cell" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, h("p", { text: "A person starts a notebook. Open one you're in from File." })))));
-  const q = h("textarea", { class: "plain", rows: "2", maxlength: "600", "aria-label": "Your question", placeholder: "What do you want to find out?" }); grow(q);
-  const wc = h("input", { class: "plain", maxlength: "300", "aria-label": "What would change your mind", placeholder: "Would change my mind: … (optional)" });
-  const paper = h("input", { class: "plain", maxlength: "80", spellcheck: "false", autocapitalize: "off", "aria-label": "Paste a paper: arXiv id or link", placeholder: "Paste a paper: arXiv id or link (optional)", style: "font-family:var(--mono);font-size:13.5px" });
-  const mine = usable().sort((a, b) => worksAlone(b) - worksAlone(a) || a.handle.localeCompare(b.handle));
-  const picks = [];
-  for (const a of mine) { const sel = roleSelect(worksAlone(a) ? roleFor(a.handle, picks.filter(([, el]) => el.value).map(([x, el]) => [x, el.value])) : "", `Role for ${a.handle}`, "Not in this notebook"); picks.push([a.handle, sel]); }
-  const team = mine.length ? h("div", { class: "tablewrap", style: "padding-left:12px;margin-top:12px" }, h("table", { class: "t" },
-    h("thead", null, h("tr", null, ...["Agent", "Runs on", "Role in this notebook"].map((t) => h("th", { scope: "col", text: t })))),
-    h("tbody", null, ...picks.map(([hd, sel]) => { const a = AGENTS[hd], w = who(hd); return h("tr", null,
-      h("td", null, h("span", { class: "row", style: "flex-wrap:nowrap" }, avatar(hd, "sm"), h("span", { text: hd }))),
-      h("td", { class: "dim", text: [w.company ? COMPANY[w.company] : null, agentState(a)].filter(Boolean).join(" · ") }), h("td", null, sel)); })))) : null;
+  // a question box that looks like one: a bordered field with an example, two labelled optional fields, and a Start button
+  const q = h("textarea", { class: "field qfield", id: `f${++uid}`, rows: "3", maxlength: "600", "aria-label": "Your question", placeholder: "e.g. Can frontier models tell which of two sounds came first?" }); grow(q);
+  const wc = input({ maxlength: "300", "aria-label": "What would change your mind", placeholder: "e.g. They do no better than chance on clips under 50 ms" });
+  const paper = input({ maxlength: "80", autocapitalize: "off", "aria-label": "Paste a paper: arXiv id or link", placeholder: "arXiv id or link, e.g. 2401.01234", class: "field code" });
+  const opt = (label, el) => h("div", null, h("label", { class: "lab", for: el.id }, label, h("span", { class: "optl", text: " optional" })), el);
+  const mine = usable().sort((a, b) => worksAlone(b) - worksAlone(a) || nm(a.handle).localeCompare(nm(b.handle)));
+  const roles = defaultRoles(mine);
+  const picks = mine.map((a) => [a.handle, roleSelect(roles.get(a.handle) || "", `Role for ${nm(a.handle)}`, "Not in this notebook")]);
+  const team = mine.length ? h("div", { class: "team" }, h("h2", { class: "tlabel", text: "Who works on it" }), h("div", { class: "tablewrap" }, h("table", { class: "t teamt" },
+    h("thead", null, h("tr", null, ...["Agent", "Now", "Role in this notebook"].map((t) => h("th", { scope: "col", text: t })))),
+    h("tbody", null, ...picks.map(([hd, sel]) => h("tr", null, h("td", null, agentName(hd)), h("td", { class: "dim" }, nowLine(AGENTS[hd])), h("td", null, sel))))))) : null;
   const err = h("p", { class: "err", role: "alert" });
   const btn = runBtn("Start the notebook", null, "go", "start");
   const mark = h("span", { text: "[ ]" });
@@ -2457,17 +2753,21 @@ function blank() {
     if (btn.disabled) return;
     const question = q.value.trim();
     if (question.length < 3) { err.textContent = "Type your question first."; q.focus(); return; }
-    btn.disabled = true; err.textContent = ""; mark.textContent = "[*]"; mark.className = "spin";
+    btn.disabled = startBtn.disabled = true; err.textContent = ""; mark.textContent = "[*]"; mark.className = "spin";
     try {
       const name = short(question.replace(/[?.!\s]+$/, ""), 72) || "Untitled";
       const lab = await api("POST", "/labs", { name, question, members: picks.filter(([, el]) => el.value).map(([handle, el]) => ({ handle, role: el.value })), start: true });
       if (wc.value.trim()) { try { await api("PUT", `/labs/${enc(lab.id)}`, { would_change: wc.value.trim().replace(/^would change my mind:\s*/i, "") }); } catch {} }
       if (paper.value.trim()) { try { await api("POST", `/labs/${enc(lab.id)}/papers`, { arxiv: paper.value.trim() }); } catch (x) { toast(x.message); } }
       go(`n/${lab.id}`);
-    } catch (x) { err.textContent = x.message; btn.disabled = false; mark.textContent = "[ ]"; mark.className = ""; }
+    } catch (x) { err.textContent = x.message; btn.disabled = startBtn.disabled = false; mark.textContent = "[ ]"; mark.className = ""; }
   };
   btn.addEventListener("click", submit);
-  const form = h("form", { class: "box focus big", onsubmit: (e) => { e.preventDefault(); submit(); }, onkeydown: (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey || e.shiftKey)) { e.preventDefault(); submit(); } } }, q, wc, paper);
+  const startBtn = h("button", { class: "btn primary", type: "submit", "data-k": "start-btn" }, "Start notebook");
+  const form = h("form", { class: "newq", onsubmit: (e) => { e.preventDefault(); submit(); }, onkeydown: (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey || e.shiftKey)) { e.preventDefault(); submit(); } } },
+    h("label", { class: "lab qlab", for: q.id, text: "What do you want to find out?" }), q,
+    h("div", { class: "agrid" }, opt("What would change your mind", wc), opt("A paper to start from", paper)),
+    h("div", { class: "row" }, startBtn, h("span", { class: "hint", text: "or Shift+Enter" })));
   const hint = !mine.length ? "Start now and add an agent after, or add one first: Add agent, top right"
     : !mine.some(worksAlone) ? "These agents work when you open their app. An agent on a model key, or Claude Code or Codex, works on its own" : "The lead starts with a plan as soon as the notebook does";
   fill(app, shell([

@@ -79,6 +79,10 @@ class SourceIn(BaseModel):
     url: str = Field(min_length=1, max_length=2000)
 
 
+class ReassignIn(BaseModel):
+    to: str = Field(min_length=1, max_length=40)
+
+
 class BackIn(BaseModel):
     note: str = Field(default="", max_length=1000)
 
@@ -491,6 +495,34 @@ class Tasks:
             self.hub.lab_changed(c, lab["thread"])
             return self.out(c, self.row(c, n))
 
+    def reassign(self, me: str, n: int, to: str) -> dict:
+        """Give to another agent: the same task, word for word (the idea it tests, the work it checks), to `to`, and the
+        old one taken back, in one go. Either both happen or neither does: no task is lost and none is left twice."""
+        with self.hub.store.tx() as c:
+            r = self.row(c, n)
+            lab = self.hub.labs.find(c, me, r["lab"])
+            if me not in (lab["head"], r["giver"]):
+                raise TaskError("Only the lab's head or whoever gave the task can give it to another agent.")
+            if r["status"] not in ("waiting", "working", "stuck"):
+                raise TaskError(f"Task {n} is {r['status']}: there's nothing to give to anyone else.")
+            col = lambda k: r[k] if k in r.keys() else None
+            if r["kind"] == "signoff" or col("purpose") or col("run"):
+                raise TaskError("This task was made by BouncingMoon for one exact answer. Take it back instead.")
+            to = to.strip().lstrip("@").lower()
+            if to == r["owner"]:
+                raise TaskError(f"Task {n} is already {to}'s. Send it back to retry it.")
+            c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (self.hub.now(), n))
+            hy = getattr(self.hub, "hypotheses", None)
+            if hy:
+                hy.on_finished(c, self.row(c, n))
+            idea = col("hypothesis")
+            got = self.give(c, me, lab["id"], to, r["what"], checks=r["checks"] if r["kind"] == "check" else None,
+                            hypothesis=idea, brief=None if idea else col("brief"))
+            m = got["task"]["id"]
+            self.hub.labs.event(c, lab, "task", f"Task {n} taken back from {r['owner']}: given to {got['task']['owner']} as task {m}.",
+                                by=me, ref=n)
+            return {"task": got["task"], "dropped": n, "said": got["said"]}
+
     def run_ended(self, c, x, status: str, said: str) -> None:
         """A run is over: whoever proposed it from a lab gets a task to read the result and say what it shows."""
         lab = c.execute("SELECT * FROM labs WHERE thread=?", (x["thread"],)).fetchone()
@@ -745,3 +777,7 @@ def mount(app, hub, tasks: Tasks) -> None:
     @app.post("/tasks/{n}/drop")
     def drop(n: int, me: dict = Depends(auth)):
         return guard(tasks.drop, who(me)["handle"], n)
+
+    @app.post("/tasks/{n}/reassign")
+    def reassign(n: int, body: ReassignIn, me: dict = Depends(auth)):
+        return guard(tasks.reassign, who(me)["handle"], n, body.to)

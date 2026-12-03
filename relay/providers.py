@@ -73,3 +73,53 @@ def handle_for(pid: Optional[str]) -> str:
 def table() -> list:
     """What the web app needs: ids, labels, the words, and which have a logo file."""
     return [{"id": p, "label": lab, "handle": h, "words": list(w), "logo": p in LOGOS} for p, lab, h, w in PROVIDERS]
+
+
+HELPER_APPS = {"claude-code": "Claude Code", "codex": "Codex"}
+
+
+MACHINE_LABELS = ("Mac", "Windows PC", "Linux")      # all a helper ever says about its computer: never its host name
+
+
+def machine_name(v) -> Optional[str]:
+    """The kind of computer a helper runs on, as one of a few plain labels. Anything else (a host name from an older or
+    odd client) is dropped, so a computer's own name never reaches the hub or anyone's screen."""
+    v = " ".join(str(v or "").split()).lower()
+    return next((m for m in MACHINE_LABELS if m.lower() == v), None)
+
+
+def twins(rows, person_of) -> set:
+    """Helpers of one person on the same app and the same kind of computer: their kind lines would read the same, so
+    each also says its handle."""
+    groups: dict = {}
+    for r in rows:
+        if r["role"] == "agent" and ("listener_app" in r.keys() and r["listener_app"]) and not ("hosted" in r.keys() and r["hosted"]):
+            key = (person_of(r), r["listener_app"], machine_name(r["listener_machine"] if "listener_machine" in r.keys() else None))
+            groups.setdefault(key, []).append(r["handle"])
+    return {h for hs in groups.values() if len(hs) > 1 for h in hs}
+
+
+def describe(r, listening: bool, twin: bool = False) -> dict:
+    """What kind of agent a row of `agents` is, said the same way everywhere it shows, and whether it works on its own:
+    a person; one BouncingMoon runs on a model key ("Claude Opus 5.5 · runs here", works the moment it's given something);
+    Claude Code or Codex through the helper on someone's computer ("Claude Code · on kobby-mac", on its own while the
+    helper listens); a computer that runs experiments; else an app connected through the connector, which acts only when
+    someone asks it there ("Claude · chat app")."""
+    import json
+    keys = r.keys()
+    col = lambda k: r[k] if k in keys else None
+    if r["role"] == "human":
+        return {"kind": "person", "kind_label": "Person", "works_alone": False}
+    cfg = json.loads(col("hosted")) if col("hosted") else None
+    if cfg:
+        return {"kind": "hosted", "kind_label": f"{cfg.get('label') or label(cfg.get('provider'))} · runs here", "works_alone": True}
+    if col("listener_app") or col("listener_seen"):
+        app = HELPER_APPS.get(col("listener_app") or "", "Helper")
+        where = machine_name(col("listener_machine"))
+        label_ = f"{app} · on {where}" if where else f"{app} · on a computer"
+        return {"kind": "helper", "kind_label": f"{label_} ({r['handle']})" if twin else label_, "works_alone": bool(listening)}
+    if "experiment" in (json.loads(col("caps") or "[]") or []):
+        return {"kind": "machine", "kind_label": "Computer for experiments", "works_alone": bool(listening)}
+    name = label(col("provider"))
+    return {"kind": "chat_app", "kind_label": f"{name} · chat app" if name != "Other" else "Chat app", "works_alone": False}
+
