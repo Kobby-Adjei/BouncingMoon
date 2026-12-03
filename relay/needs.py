@@ -4,6 +4,7 @@ Only things a person has to do or decide, and only for the people it is about:
 - approval  a run waits for their OK (they are who may approve it: the lab's `approval` problem names them)
 - limit     a notebook they head reached its AI budget or its cloud time (the `budget` and `cloud_limit` problems)
 - task      a task given to them, a sign-off included
+- question  an agent asks them something on its task (talk.py: the giver, if they can see it, else the head)
 - stuck     a task they gave (they, or an agent of theirs) is stuck (the `stuck` problem)
 - verdict   an idea's verdict is in: holds, failed, not settled (in a notebook they head, or for an idea they proposed)
 - disagree  a second opinion says the work doesn't hold, or only partly (for the head and the work's author)
@@ -28,16 +29,16 @@ from pydantic import BaseModel, Field
 
 log = logging.getLogger("relay.needs")
 
-KINDS = ("approval", "limit", "task", "stuck", "verdict", "disagree", "night")
+KINDS = ("approval", "limit", "question", "task", "stuck", "verdict", "disagree", "night")
 OFF_UNLESS_ASKED = ("night",)
-OPEN = ("approval", "limit", "task", "stuck")      # what waits for the person to act: the count the app shows
+OPEN = ("approval", "limit", "question", "task", "stuck")      # what waits for the person to act: the count the app shows
 COLLAPSE = 600            # seconds: the same thing back within this is the same notification
 PER_HOUR = 6              # notifications a person gets in an hour, at most
 DEBOUNCE = 2.0            # a burst of changes in a lab is read once, after it settles
 SWEEP = 600               # and every lab is read again this often, in case a change was missed
 DECIDED = ("survived", "falsified", "inconclusive")
 VERDICT = {"survived": "holds", "falsified": "failed", "inconclusive": "isn't settled"}
-PLURAL = {"approval": "{n} runs wait for your OK", "task": "{n} tasks for you", "stuck": "{n} tasks you gave are stuck",
+PLURAL = {"approval": "{n} runs wait for your OK", "question": "{n} questions for you", "task": "{n} tasks for you", "stuck": "{n} tasks you gave are stuck",
           "verdict": "{n} verdicts are in", "disagree": "{n} second opinions disagree", "night": "{n} nights finished"}
 
 SCHEMA = """
@@ -182,6 +183,14 @@ class Needs:
                               who=name(t["giver"]) if t["giver"] in agents else "BouncingMoon", what=t["what"], check=t["kind"] == "check"))
 
         hidden = set() if head else labs.blind_hidden(c, x, p)["tasks"]
+        talk = getattr(hub, "talk", None)
+        if talk and has("task_notes"):              # an agent asks them something, on a task they can see
+            for q in talk.open_for(c, r["id"]):
+                if q["ask_for"] != p or q["task"] in hidden:
+                    continue
+                out.append(it("question", f"question:{q['id']}", cell=f"t{q['task']}", at=q["at"], actor=q["by"],
+                              who=name(q["by"]), what=q["text"], blocking=bool(q["blocking"])))
+
         for k in tasks.values():                    # a second opinion that doesn't agree
             if k["kind"] != "check" or k["status"] != "done" or k["verdict"] not in ("fails", "partly") or k["id"] in hidden:
                 continue
@@ -226,6 +235,9 @@ class Needs:
             return f"{x['who']} asks you to " + ("check" if x.get("check") else "do") + f": “{gist(x['what'])}”"
         if k == "stuck":
             return f"{x['who']} is stuck on “{gist(x['what'])}”"
+        if k == "question":
+            q = " ".join((x["what"] or "").split())                     # a short question whole, with its question mark
+            return f"{x['who']} asks you: “{q if len(q.split()) <= 12 else gist(q, 12)}”" + (" It waits for your answer." if x.get("blocking") else "")
         if k == "verdict":
             label = labels.get(x["idea"])
             return (f"{label} {VERDICT[x['status']]}" if label else f"Verdict: {VERDICT[x['status']]}") + f": “{gist(x['what'])}”"
@@ -380,7 +392,7 @@ class Needs:
                     first = group[0]
                     body = self.line(first, labels) if len(group) == 1 else PLURAL.get(kind, "{n} things need you").format(n=len(group))
                     hub.pusher.notify(p, r["name"], body, self.url(first), tag=f"{kind}-{r['thread']}",
-                                      urgent=kind in ("approval", "limit", "task"))
+                                      urgent=kind in ("approval", "limit", "question", "task"))
                     with hub.store.tx() as c:
                         c.execute("INSERT INTO needs_pushed(handle,at,kind) VALUES (?,?,?)", (p, now, kind))
                         c.execute("DELETE FROM needs_pushed WHERE at<?", (now - 86400,))

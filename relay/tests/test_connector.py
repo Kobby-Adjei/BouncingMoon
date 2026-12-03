@@ -75,7 +75,7 @@ def test_handshake_auth_and_tool_list(hub):
     assert r.status_code == 202 and r.content == b""
     names = {t["name"] for t in rpc(hub, tok, "tools/list").json()["result"]["tools"]}
     assert names == {"my_tasks", "read_file", "run_experiment", "experiment_status", "stop_experiment",
-                     "lab", "next_step", "search_lab", "lab_files", "give_task", "start_task", "finish_task",
+                     "lab", "next_step", "search_lab", "lab_files", "give_task", "ask_person", "start_task", "finish_task",
                      "search_papers", "fetch_url", "propose_hypothesis", "hypothesis", "declare_test", "source_says", "prior_work", "lab_record", "run_code", "verdict", "receipt",
                      "read_arxiv_source", "check_integrity", "fetch_dataset", "profile_data"}
     for gone in ("contacts", "ask", "reply", "save_contact", "view_media", "get_files", "request_upload", "saved_keys", "call_api"):

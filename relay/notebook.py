@@ -138,6 +138,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         rows = c.execute("SELECT * FROM lab_tasks WHERE lab=? AND status!='dropped' ORDER BY id", (r["id"],)).fetchall() if has("lab_tasks") else []
         rows = [t for t in rows if t["id"] not in hidden]
         by_id = {t["id"]: t for t in rows}
+        talk = getattr(hub, "talk", None)
+        said_on = talk.threads(c, r["id"]) if talk and not public and has("task_notes") else {}   # replies, questions, answers
         col = lambda t, k: t[k] if k in t.keys() else None
         idea_of = lambda t: col(t, "hypothesis") or (col(by_id[t["checks"]], "hypothesis") if t["checks"] in by_id else None)
         asks = {}                                        # idea -> open prior-work searches; paper -> open source questions
@@ -166,7 +168,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                     "seconds": round(t["finished"] - (t["started"] or t["created"])) if t["finished"] else None,
                     "doing": o.get("doing"), "progress": _tail(o.get("progress"), 2000) if t["status"] == "working" else None,
                     "quiet": o["quiet"], "reach": o["reach"], "cost": o.get("cost") or 0, "idea": idea_of(t), "purpose": purpose,
-                    "step": t["step"]}
+                    "step": t["step"], "thread": said_on.get(t["id"], []), "asking": None if public else o.get("asking")}
             if t["kind"] == "check":
                 cells.append({**base, "kind": "check", "of": t["checks"], "verdict": t["verdict"],
                               "of_by": by_id[t["checks"]]["owner"] if t["checks"] in by_id else None})
@@ -527,7 +529,7 @@ def parts(app):
     from types import SimpleNamespace
     s = app.state
     return SimpleNamespace(store=s.store, labs=s.labs, tasks=s.tasks, **{k: getattr(s, k, None) for k in (
-        "hypotheses", "provenance", "experiments", "nights", "papers", "cells")})
+        "hypotheses", "provenance", "experiments", "nights", "papers", "cells", "talk")})
 
 
 def mount(app, auth) -> None:

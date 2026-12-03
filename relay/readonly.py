@@ -882,9 +882,12 @@ def page(nb: dict, snap: dict, about: str = "") -> str:
     """The shared notebook: the app's cells, read-only, then the lab's activity folded away at the bottom."""
     pg = Page(nb)
     lab = snap["lab"]
-    title = (f"<section class='cell title' id=c-title><div class=gut></div><div class=cbody><h1>{esc(lab['question'] or lab['name'])}</h1>"
-             + (f"<p>Would change my mind: {esc(lab['would_change'])}</p>" if lab.get("would_change") else "")
-             + (f"<p class=dim>Leaning: {esc(lab['stance'])}</p>" if lab.get("stance") else "") + "</div></section>")
+    title = f"<section class='cell title' id=c-title><div class=gut></div><div class=cbody><h1>{esc(lab['question'] or lab['name'])}</h1></div></section>"
+    brief = (lab.get("brief") or "").strip()            # the same text the agents read (labs.brief_of), not the old fields
+    if brief:
+        title += ("<section class='cell brief' id=c-brief><div class=gut></div><div class=cbody><div class=briefbox><div class=bhead>"
+                  "<span class=blabel>Brief for agents</span><span class=dim>Every agent in this notebook reads this before it works.</span>"
+                  f"</div><div class=bbody>{prose(brief)}</div></div></div></section>")
     hidden = ""
     if snap.get("hidden"):
         k = snap["hidden"]

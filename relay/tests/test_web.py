@@ -136,8 +136,11 @@ def test_the_app_is_one_screen_a_notebook():
     machine at the top right. A lab is a notebook, read in one call."""
     js, html = app_files()
     assert 'const menus = [["File", fileMenu], ["Edit", editMenu], ["View", viewMenu], ["Insert", insertMenu], ["Runtime", runtimeMenu], ["Agents", agentsMenu], ["Help", helpMenu]];' in js
-    for add in ('add("+ Code", "code"', 'add("+ Ask", "ask"', 'add("+ Idea", "idea"', 'add("+ Paper", "paper"', '"Run overnight")'):
+    for add in ('add("+ Code", "code"', 'add("+ Idea", "idea"', 'add("+ Paper", "paper"', '"Run overnight")'):
         assert add in js, add
+    # asking an agent is the box at the bottom, not a toolbar button and a draft cell; the plan's step counter is gone
+    assert '"+ Ask"' not in js and "ask(d, preset)" not in js and '"data-k": "steps"' not in js and "lab.steps.length}`) : null);" not in js
+    assert 'placeholder: "Ask or tell an agent… (@ to choose)"' in js and "stand(askBar())" in js and ".askbar { position: sticky; bottom: 0;" in html
     assert ('tab("toc", "Table of contents", ICON.toc), tab("runs", "Runs: where each one came from", ICON.runs), tab("now", "Now: what each agent is doing", ICON.now), '
             'tab("files", "Files", ICON.files), tab("find", "Find", ICON.find)') in js
     assert 'api("GET", `/labs/${enc(id)}/notebook` + (ui.showHidden ? "?hidden=1" : ""))' in js and "function runtimeButton()" in js
@@ -166,7 +169,7 @@ def test_only_what_the_hub_can_do_has_a_button():
     left in the app. Notifications are back only as "needs you" (test_needs.py)."""
     import re
     js, html = app_files()
-    for call in ('api("POST", "/experiments", { thread: lab.thread', "`/experiments/${enc(c.id)}/approve`", "`/labs/${enc(d.lab)}/tasks`", "`/labs/${enc(d.lab)}/hypotheses`",
+    for call in ('api("POST", "/experiments", { thread: lab.thread', "`/experiments/${enc(c.id)}/approve`", "`/labs/${enc(lab)}/tasks`, { to, what: m.what", "`/labs/${enc(d.lab)}/hypotheses`",
                  "`/hypotheses/${enc(x.id)}/test`", "`/hypotheses/${enc(x.id)}/prior-work/ask`", "`/hypotheses/${enc(x.id)}/decide`", "`/labs/${enc(d.lab)}/papers`",
                  "`/papers/${enc(c.id)}/dig`", "`/labs/${enc(d.lab)}/nights`", "`/nights/${enc(c.id)}/stop`", "`/code-runs/${c.run}/rerun`", "`/hypotheses/${enc(v.id)}/receipt`",
                  "`/labs/${enc(LAB)}/step`", "`/labs/${enc(lab)}/run-step`", "`/labs/${enc(LAB)}/share`", "`/tasks/${c.task}/stop`",
@@ -267,7 +270,7 @@ def test_drop_downs_and_tick_boxes_are_the_apps_own():
     assert "Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 10" in js
     # high contrast keeps the highlighted row; a word at the bottom never covers an option
     assert "@media (forced-colors: active)" in html and ".lbo.on { forced-color-adjust: none; background: Highlight;" in html
-    assert ".lbpop { position: fixed; z-index: 42;" in html and "var(--lift, 0px)" in html and ".toast { position: fixed; z-index: 40;" in html
+    assert ".lbpop { position: fixed; z-index: 42;" in html and "var(--lift, var(--askh, 0px))" in html and ".toast { position: fixed; z-index: 40;" in html
 
 
 def test_it_works_on_a_phone_and_for_people_who_ask_for_less_motion():
@@ -404,26 +407,31 @@ def test_a_new_notebook_asks_its_question_plainly_and_names_pick_roles():
 
 def test_what_holds_a_notebook_up_has_its_one_button():
     """A limit reached is raised in one click by the head; a run waiting for an OK is approved where it's said; a stuck
-    task is retried, given to another agent or dropped on its own cell; a helper whose computer isn't listening says how
-    to start it. A refusal for a limit, wherever it shows, carries the same Raise button."""
+    task says to Reply (to try again, or to another agent) or is dropped on its own cell; a helper whose computer isn't
+    listening says how to start it. A refusal for a limit, wherever it shows, carries the same Raise button. What holds the
+    notebook up shows on its cell and in Next step, never in a bar across the top."""
     js, html = app_files()
     assert 'raiseLab(id, "budget", was, v)' in js and 'raiseLab(id, "cloud_limit", was, v)' in js and "if (!act) act = limitAct(text);" in js
-    assert 'api("POST", `/tasks/${task}/back`, { note: "Try again" })' in js and '"Give to another agent"' in js and 'api("POST", `/tasks/${task}/drop`)' in js
+    assert "Reply to try again, or give it to another agent." in js and 'api("POST", `/tasks/${task}/drop`)' in js
+    assert '"Retry"' not in js and '"Give to another agent"' not in js and "/back`" not in js           # one Reply replaced them
     assert "function startHelperSheet(handle, app)" in js and "helper install --app" in js
-    for fix in ('p.fix === "approve"', 'p.fix === "start_helper"', 'p.fix === "budget" || p.fix === "cloud_limit"'):
-        assert fix in js, fix
+    # the notice bar is gone: every kind of problem the hub names has its place in Next step
+    assert "function notices()" not in js and 'class: "notice"' not in js and ".notice {" not in html
+    for kind in ("budget", "cloud_limit", "approval", "key", "asleep", "stuck", "quiet", "machine"):
+        assert f"{kind}:" in js[js.index("function nextSteps()"):js.index("function nextCard()")] or f'"{kind}"' in js, kind
+    assert 'if (p.kind === "idle") add(p.text' in js and 'if (!ags.some(selfRunning)) add(' in js          # idle; nobody works alone
 
 
 def test_now_says_what_each_agent_is_doing_and_the_next_step_is_one_button():
     js, html = app_files()
     assert 'const STATE_WORDS = { work: "working", wait: "waiting for you", stuck: "stuck", idle: "idle" };' in js
     assert "function nowPanel()" in js and "function nowStrip()" in js and ".nowstrip { display: flex;" in html
-    assert "const kids = [stand(titleCell()), nextCard(), hiddenNote(), ...cells];" in js and '"Next step"' in js
+    assert "const kids = [stand(titleCell()), stand(briefCell()), nextCard(), hiddenNote(), ...cells];" in js and '"Next step"' in js
     for step in ('"Add an idea"', '"Lock its test"', '"Test it"', '"Get a second opinion"', '"Search prior work"', '"Run overnight"', '"Write it up"'):
         assert step in js, step
     # ideas and tasks by their own words: no "H1" or task numbers in headers and the contents
     assert "const iname = (x) => gist(x.text);" in js and 'rows.push(anchor(c.id, "l1", iname(x), standing(x)));' in js
-    assert 'kw("test:"), ` ${iname(idea(preset.idea))}`' in js and "`${nm(c.task_by)}'s task “${gist(c.task_what, 4)}”`" in js   # a run's task: whose, and its words
+    assert 'fill(ideaLine, kw("test:"), ` ${iname(x)} `' in js and "`${nm(c.task_by)}'s task “${gist(c.task_what, 4)}”`" in js   # a run's task: whose, and its words
     assert "[task ${c.of}]" not in js and "`test ${x.label}`" not in js
 
 

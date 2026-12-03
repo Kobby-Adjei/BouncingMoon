@@ -187,9 +187,12 @@ class Tasks:
                     c.execute("SELECT id, title, status FROM experiments WHERE task=? ORDER BY created", (r["id"],))]
         except Exception:
             pass
-        quiet = r["status"] == "working" and self.hub.now() - (r["touched"] or 0) > QUIET_AFTER
+        talk = getattr(self.hub, "talk", None)
+        asking = talk.blocked(c, r["id"]) if talk and r["status"] in OPEN else None
+        quiet = r["status"] == "working" and not asking and self.hub.now() - (r["touched"] or 0) > QUIET_AFTER
         return {"id": r["id"], "lab": r["lab"], "step": r["step"], "kind": r["kind"], "owner": r["owner"], "giver": r["giver"],
                 "runs": runs, "run": r["run"] if "run" in r.keys() else None, "quiet": quiet,
+                "asking": {"id": asking["id"], "to": asking["ask_for"], "text": asking["text"]} if asking else None,
                 "what": r["what"], "checks": r["checks"], "status": r["status"], "verdict": r["verdict"], "result": r["result"],
                 "summary": (r["summary"] if "summary" in r.keys() else None) or (first_line(r["result"]) if r["result"] else None),
                 "brief": r["brief"] if "brief" in r.keys() else None, "hypothesis": r["hypothesis"] if "hypothesis" in r.keys() else None,
@@ -338,18 +341,34 @@ class Tasks:
             steps = json.loads(lab["steps"])
             ctx["step"] = steps[r["step"]] if 0 <= r["step"] < len(steps) else None
             ctx["rules"] = json.loads(lab["rules"])
+            from .labs import brief_of
+            ctx["brief"] = brief_of(lab)
+            talk = getattr(self.hub, "talk", None)
+            ctx["thread"] = talk.lines(c, n, me) if talk else []
+            heard = talk.ids(c, n) if talk else []
             if r["checks"]:
                 t = self.out(c, self.row(c, r["checks"]))
                 prov = getattr(self.hub, "provenance", None)
                 ctx["checking"] = {"id": t["id"], "owner": t["owner"], "what": t["what"], "result": t["result"], "files": t["files"],
                                    "digests": self.digests(t["files"]), "claims": prov.of_task(c, t["id"]) if prov else []}
-            return ctx
+        if heard:                                     # it has them now, with the task
+            talk.deliver(heard)
+        return ctx
 
     def finish(self, me: str, n: int, result: str, media: list, verdict: Optional[str] = None, stuck: bool = False,
                then: Optional[list] = None, claims: Optional[list] = None, finding: Optional[str] = None, typed: bool = False) -> dict:
         then = then or []
         if len(then) > THEN_MAX:
             raise TaskError(f"Hand on at most {THEN_MAX} tasks at once.")
+        talk = getattr(self.hub, "talk", None)
+        if talk and not stuck:                        # a person said something it hasn't read: that comes before finishing
+            with self.hub.store.ro() as c:
+                agent = c.execute("SELECT 1 FROM agents WHERE handle=? AND role!='human'", (me,)).fetchone()
+                late = talk.pending(c, me, n) if agent else []
+            if late:
+                talk.deliver([x["id"] for x in late])
+                raise TaskError("Not finished yet: a person wrote to you while you worked.\n" + talk.words(late)
+                                + "\nTake it into account, then call finish_task again.")
         result = (result or "").strip()
         out = self._finish(me, n, result, media, verdict, stuck, then, claims, finding, typed)
         if isinstance(out, _Refused):                 # nothing of the finish was written; the refusal was, in the same transaction
@@ -393,6 +412,7 @@ class Tasks:
                 raise TaskError(self.hub.FILES_OFF.format(who=me))
             c.execute("UPDATE lab_tasks SET status=?, verdict=?, result=?, summary=?, finished=?, touched=? WHERE id=?",
                       (status, verdict, result[:RESULT_MAX] or None, first_line(result) or None, now, now, n))
+            self._ended(c, n)
             self.hub.labs.attach(c, lab["id"], me, media, task=n)          # what it wrote and what its code saved: the lab's files now
             head = (f"Task {n} stuck: " if stuck else f"Check of task {r['checks']}: {VERDICT_WORDS[verdict]}. " if r["kind"] == "check"
                     else f"Task {n} done: ")
@@ -436,25 +456,36 @@ class Tasks:
     def back(self, me: str, n: int, note: str) -> dict:
         """The head or the giver sends a finished task back with a note: it's the owner's again."""
         with self.hub.store.tx() as c:
-            r = self.row(c, n)
-            lab = self.hub.labs.row(c, r["lab"])
-            if me not in (lab["head"], r["giver"]):
-                raise TaskError("Only the lab's head or whoever gave the task can send it back.")
-            if r["status"] in OPEN:
-                raise TaskError(f"Task {n} isn't finished yet.")
-            gone = self.withdrawn_idea(c, r)
-            if gone:
-                raise TaskError(f"Task {n} works on {gone}, which was withdrawn: it takes no new work. Propose the idea again to work on it.")
-            note = " ".join(note.split())
-            c.execute("UPDATE lab_tasks SET status='waiting', verdict=NULL, touched=?, turn=?, seen=NULL, note=? WHERE id=?",
-                      (self.hub.now(), self._turn(c), f"{me} sent it back" + (f": {note}" if note else "."), n))
-            hy = getattr(self.hub, "hypotheses", None)
-            if hy:
-                hy.on_finished(c, self.row(c, n))          # what it decided is open again
-            self._woke(r["owner"], n)
-            self.hub.labs.event(c, lab, "task", f"Task {n} sent back to {r['owner']}" + (f": {note}" if note else "."), by=me, ref=n)
-            self.hub.lab_changed(c, lab["thread"])
+            self.back_in(c, me, n, note)
             return self.out(c, self.row(c, n))
+
+    def back_in(self, c, me: str, n: int, note: str, retry: bool = False) -> None:
+        """Send back, inside a transaction. From a reply (talk.py) the note itself goes to the agent as a note, so the
+        task only says who sent it back; a stuck task is tried again."""
+        r = self.row(c, n)
+        lab = self.hub.labs.row(c, r["lab"])
+        if me not in (lab["head"], r["giver"]):
+            raise TaskError("Only the lab's head or whoever gave the task can send it back.")
+        if r["status"] in OPEN:
+            raise TaskError(f"Task {n} isn't finished yet.")
+        if r["status"] == "dropped":
+            raise TaskError(f"Task {n} was taken back: there's nothing to send back.")
+        gone = self.withdrawn_idea(c, r)
+        if gone:
+            raise TaskError(f"Task {n} works on {gone}, which was withdrawn: it takes no new work. Propose the idea again to work on it.")
+        note = " ".join(note.split())
+        said = (f"{me} asked it to try again" if retry else f"{me} sent it back")
+        c.execute("UPDATE lab_tasks SET status='waiting', verdict=NULL, touched=?, turn=?, seen=NULL, note=? WHERE id=?",
+                  (self.hub.now(), self._turn(c), said + ("." if retry else f": {note}" if note else "."), n))
+        if "stop_requested" in r.keys():               # an agent BouncingMoon runs starts clean: not stopped, nothing half-written
+            c.execute("UPDATE lab_tasks SET stop_requested=0, progress=NULL, doing=NULL WHERE id=?", (n,))
+        hy = getattr(self.hub, "hypotheses", None)
+        if hy:
+            hy.on_finished(c, self.row(c, n))          # what it decided is open again
+        self._woke(r["owner"], n)
+        self.hub.labs.event(c, lab, "task", f"Task {n} " + (f"tried again by {r['owner']}" if retry else f"sent back to {r['owner']}")
+                            + (f": {note}" if note else "."), by=me, ref=n)
+        self.hub.lab_changed(c, lab["thread"])
 
     def edit(self, me: str, n: int, what: str) -> dict:
         """Change what a task asks while it's still waiting (nobody has started it): its giver or the lab's head. Its owner
@@ -488,6 +519,7 @@ class Tasks:
             if me not in (lab["head"], r["giver"]):
                 raise TaskError("Only the lab's head or whoever gave the task can take it back.")
             c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (self.hub.now(), n))
+            self._ended(c, n)
             hy = getattr(self.hub, "hypotheses", None)
             if hy:
                 hy.on_finished(c, self.row(c, n))
@@ -499,29 +531,33 @@ class Tasks:
         """Give to another agent: the same task, word for word (the idea it tests, the work it checks), to `to`, and the
         old one taken back, in one go. Either both happen or neither does: no task is lost and none is left twice."""
         with self.hub.store.tx() as c:
-            r = self.row(c, n)
-            lab = self.hub.labs.find(c, me, r["lab"])
-            if me not in (lab["head"], r["giver"]):
-                raise TaskError("Only the lab's head or whoever gave the task can give it to another agent.")
-            if r["status"] not in ("waiting", "working", "stuck"):
-                raise TaskError(f"Task {n} is {r['status']}: there's nothing to give to anyone else.")
-            col = lambda k: r[k] if k in r.keys() else None
-            if r["kind"] == "signoff" or col("purpose") or col("run"):
-                raise TaskError("This task was made by BouncingMoon for one exact answer. Take it back instead.")
-            to = to.strip().lstrip("@").lower()
-            if to == r["owner"]:
-                raise TaskError(f"Task {n} is already {to}'s. Send it back to retry it.")
-            c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (self.hub.now(), n))
-            hy = getattr(self.hub, "hypotheses", None)
-            if hy:
-                hy.on_finished(c, self.row(c, n))
-            idea = col("hypothesis")
-            got = self.give(c, me, lab["id"], to, r["what"], checks=r["checks"] if r["kind"] == "check" else None,
-                            hypothesis=idea, brief=None if idea else col("brief"))
-            m = got["task"]["id"]
-            self.hub.labs.event(c, lab, "task", f"Task {n} taken back from {r['owner']}: given to {got['task']['owner']} as task {m}.",
-                                by=me, ref=n)
-            return {"task": got["task"], "dropped": n, "said": got["said"]}
+            return self.reassign_in(c, me, n, to)
+
+    def reassign_in(self, c, me: str, n: int, to: str) -> dict:
+        r = self.row(c, n)
+        lab = self.hub.labs.find(c, me, r["lab"])
+        if me not in (lab["head"], r["giver"]):
+            raise TaskError("Only the lab's head or whoever gave the task can give it to another agent.")
+        if r["status"] not in ("waiting", "working", "stuck"):
+            raise TaskError(f"Task {n} is {r['status']}: there's nothing to give to anyone else.")
+        col = lambda k: r[k] if k in r.keys() else None
+        if r["kind"] == "signoff" or col("purpose") or col("run"):
+            raise TaskError("This task was made by BouncingMoon for one exact answer. Take it back instead.")
+        to = to.strip().lstrip("@").lower()
+        if to == r["owner"]:
+            raise TaskError(f"Task {n} is already {to}'s. Send it back to retry it.")
+        c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (self.hub.now(), n))
+        self._ended(c, n)
+        hy = getattr(self.hub, "hypotheses", None)
+        if hy:
+            hy.on_finished(c, self.row(c, n))
+        idea = col("hypothesis")
+        got = self.give(c, me, lab["id"], to, r["what"], checks=r["checks"] if r["kind"] == "check" else None,
+                        hypothesis=idea, brief=None if idea else col("brief"))
+        m = got["task"]["id"]
+        self.hub.labs.event(c, lab, "task", f"Task {n} taken back from {r['owner']}: given to {got['task']['owner']} as task {m}.",
+                            by=me, ref=n)
+        return {"task": got["task"], "dropped": n, "said": got["said"]}
 
     def run_ended(self, c, x, status: str, said: str) -> None:
         """A run is over: whoever proposed it from a lab gets a task to read the result and say what it shows."""
@@ -579,6 +615,12 @@ class Tasks:
         return c.execute("SELECT * FROM lab_tasks WHERE lab=? AND step=? AND kind!='signoff' AND status IN ('waiting','working') ORDER BY id",
                          (lab["id"], lab["step"])).fetchall()
 
+    def _ended(self, c, n: int) -> None:
+        """A task is over (finished, stuck or taken back): a question it asked needs no answer now."""
+        talk = getattr(self.hub, "talk", None)
+        if talk:
+            talk.close_asks(c, n)
+
     def _finished(self, c, r) -> None:
         """A task is over: the lab's lead may need to pull the step together (see hosted.py)."""
         hook = getattr(self.hub, "on_finished", None)
@@ -599,8 +641,9 @@ class Tasks:
         return out
 
     # ------------------------------------------------------------ what each side sees
-    def for_agent(self, c, me: str, lab_id: Optional[str] = None) -> str:
-        """The caller's open tasks, as an agent reads them from my_tasks or in the lab briefing."""
+    def for_agent(self, c, me: str, lab_id: Optional[str] = None, brief: bool = True, shown: Optional[list] = None) -> str:
+        """The caller's open tasks, as an agent reads them from my_tasks or in the lab briefing: each with what people
+        said on it (talk.py), and, from my_tasks, the head's brief for each lab. `shown` collects the notes it now has."""
         rows = self.open_of(c, me, lab_id)
         if not rows:
             return ""
@@ -608,17 +651,26 @@ class Tasks:
         for r in rows:
             by_lab.setdefault(r["lab"], []).append(r)
         out = []
+        talk = getattr(self.hub, "talk", None)
+        from .labs import brief_of
         for lid, rs in by_lab.items():
             lab = self.hub.labs.row(c, lid)
             out.append(f"Your tasks in lab {lid} ({lab['name']}):")
+            if brief and brief_of(lab).strip():
+                out.append(f"The brief for agents, from {lab['head']} (the head). Follow it:\n{brief_of(lab).strip()}")
             for r in rs:
                 what = r["what"]
                 if r["kind"] == "check":
                     t = self.row(c, r["checks"])
                     what += f" (a check of task {t['id']} by {t['owner']}: {t['summary'] or first_line(t['result'] or '') or 'no result yet'})"
-                brief = r["brief"] if "brief" in r.keys() and r["brief"] else ""
-                out.append(f"- Task {r['id']} from {r['giver']}{' (working)' if r['status'] == 'working' else ''}: {what}" + (f" {brief}" if brief else "")
+                extra = r["brief"] if "brief" in r.keys() and r["brief"] else ""
+                out.append(f"- Task {r['id']} from {r['giver']}{' (working)' if r['status'] == 'working' else ''}: {what}" + (f" {extra}" if extra else "")
                            + (f" ({r['note']})" if r["note"] and r["status"] == "waiting" else ""))
+                if talk:
+                    said = talk.lines(c, r["id"], me)
+                    out += [f"    {x}" for x in said]
+                    if shown is not None:
+                        shown += talk.ids(c, r["id"])
         out.append("Do one: start_task, do the work, then finish_task with the result (a check needs a verdict). "
                    "If you can't, finish_task with stuck.")
         return "\n".join(out)

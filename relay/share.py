@@ -201,8 +201,8 @@ class Sharing:
         members = [{"handle": m["handle"], "role": m["role"], "person": m["person"], "task": m["task"]} for m in lab["members"]]
         rt = lab["runtime"]
         return {
-            "lab": {"name": lab["name"], "question": lab["question"], "head": lab["head"], "stance": lab["stance"],
-                    "would_change": lab["would_change"], "method": lab["method"], "steps": lab["steps"], "step": lab["step"],
+            "lab": {"name": lab["name"], "question": lab["question"], "head": lab["head"], "brief": lab["brief"],
+                    "method": lab["method"], "steps": lab["steps"], "step": lab["step"],
                     "rules": lab["rules"], "created": lab["created"], "updated": lab["updated"]},
             "runtime": {**{k: rt[k] for k in ("handle", "online", "os", "cpus", "memory_gb", "gpus", "docker")},
                         "cloud": bool(rt.get("cloud")), "rule": bool(rt.get("rule"))} if rt else None,

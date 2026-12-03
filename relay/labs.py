@@ -87,8 +87,30 @@ READY = [
 ]
 
 
+BRIEF_MAX = 4000             # characters of the brief for agents
+
+
 class LabError(Exception):
     pass
+
+
+def brief_of(r) -> str:
+    """The brief every agent reads before its work: what the head wrote, or, until they write one, what the lab already
+    said in its rules, where it leans and what would change its mind (those columns are kept as they were)."""
+    if "brief" in r.keys() and r["brief"] is not None:
+        return r["brief"]
+    try:
+        rules = json.loads(r["rules"] or "[]")
+    except ValueError:
+        rules = []
+    out = []
+    if rules:
+        out.append("Rules:\n" + "\n".join(f"- {x}" for x in rules))
+    if (r["would_change"] or "").strip():
+        out.append(f"Would change my mind: {r['would_change'].strip()}")
+    if (r["stance"] or "").strip():
+        out.append(f"Leaning: {r['stance'].strip()}")
+    return "\n\n".join(out)
 
 
 class StepIn(BaseModel):
@@ -126,6 +148,7 @@ class LabEdit(BaseModel):
     rules: Optional[list[str]] = Field(default=None, max_length=20)
     stance: Optional[str] = Field(default=None, max_length=300)
     would_change: Optional[str] = Field(default=None, max_length=300)
+    brief: Optional[str] = Field(default=None, max_length=BRIEF_MAX)       # the brief for agents: plain text, the head's
     runtime: Optional[str] = Field(default=None, max_length=32)          # the head's runner it runs on; "" for none
     budget: Optional[float] = Field(default=None, ge=0, le=10_000)       # dollars the lab's BouncingMoon-run agents may spend
     web: Optional[bool] = None                                           # may BouncingMoon-run agents search the web
@@ -177,6 +200,8 @@ class Labs:
                     c.execute(f"ALTER TABLE labs ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
             if "archived" not in cols:                # put away by its head: out of the list, everything in it kept
                 c.execute("ALTER TABLE labs ADD COLUMN archived REAL")
+            if "brief" not in cols:                   # the head's brief for agents; NULL: made from the rules, stance and bar
+                c.execute("ALTER TABLE labs ADD COLUMN brief TEXT")
             self._from_before(c)
 
     def _from_before(self, c) -> None:
@@ -238,6 +263,7 @@ class Labs:
                             "active": runs or listening or bool(a and a["last_seen"] and self.hub.now() - a["last_seen"] < 900)})
         x = {"id": r["id"], "name": r["name"], "question": r["question"], "thread": r["thread"], "head": r["head"],
                 "stance": r["stance"], "would_change": r["would_change"],
+                "brief": brief_of(r), "brief_written": "brief" in r.keys() and r["brief"] is not None,
                 "runtime": (self.hub.cloud.machine(r) if r["runtime"] == "cloud" and getattr(self.hub, "cloud", None)
                             else self.hub.experiments.machine(c, r["runtime"]) if r["runtime"] else None),
                 "shared": bool(r["share"]) if "share" in r.keys() else False,
@@ -294,7 +320,7 @@ class Labs:
                     why = " ".join((t["result"] or "").split())
                     out.append({"kind": "stuck", "who": t["owner"], "task": t["id"], "fix": "open_task",
                                 "text": f"{name(t['owner'])} is stuck on “{gist(t['what'])}”" + (f": {why[:160]}" if why else ".")})
-                elif hub.now() - (t["touched"] or 0) > QUIET_AFTER:
+                elif hub.now() - (t["touched"] or 0) > QUIET_AFTER and not (getattr(hub, "talk", None) and hub.talk.blocked(c, t["id"])):
                     out.append({"kind": "quiet", "who": t["owner"], "task": t["id"], "fix": "open_task",
                                 "text": f"{name(t['owner'])} went quiet on “{gist(t['what'])}”: nothing from it in {ago(hub.now() - t['touched'])}."})
             for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND kind!='signoff' AND status='waiting' ORDER BY id", (r["id"],)):
@@ -580,9 +606,9 @@ class Labs:
                 raise LabError("You're not a member of this notebook.")
             new, now = "lab_" + uuid.uuid4().hex[:10], self.hub.now()
             title = (" ".join((name or "").split()) or f"Copy of {r['name']}")[:80]
-            c.execute("INSERT INTO labs(id,name,question,thread,head,method_name,steps,rules,step,created,updated,stance,would_change)"
-                      " VALUES (?,?,?,?,?,?,?,?,0,?,?,?,?)", (new, title, r["question"], self._number(c), me["handle"], r["method_name"],
-                                                             r["steps"], r["rules"], now, now, r["stance"], r["would_change"]))
+            c.execute("INSERT INTO labs(id,name,question,thread,head,method_name,steps,rules,step,created,updated,stance,would_change,brief)"
+                      " VALUES (?,?,?,?,?,?,?,?,0,?,?,?,?,?)", (new, title, r["question"], self._number(c), me["handle"], r["method_name"],
+                                                               r["steps"], r["rules"], now, now, r["stance"], r["would_change"], r["brief"]))
             c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?)", (new, me["handle"], "head", now))
             for m in c.execute("SELECT handle, role FROM lab_members WHERE lab=? AND handle!=? ORDER BY joined, rowid", (r["id"], me["handle"])).fetchall():
                 c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?)", (new, m["handle"], "member" if m["role"] == "head" else m["role"], now))
@@ -745,6 +771,13 @@ class Labs:
             for col in ("stance", "would_change"):
                 if getattr(body, col) is not None:
                     sets.append(f"{col}=?"); args.append(" ".join(getattr(body, col).split()))
+            if body.brief is not None:
+                brief = "\n".join(l.rstrip() for l in body.brief.replace("\r", "").strip().split("\n"))
+                if brief != brief_of(r):
+                    sets.append("brief=?"); args.append(brief)
+                    said = (f"{me['handle']} changed the brief for agents. It says now:\n{brief[:1500]}" + ("…" if len(brief) > 1500 else "")
+                            if brief else f"{me['handle']} cleared the brief for agents.")
+                    self.event(c, r, "brief", said, by=me["handle"])
             if body.rules is not None:
                 rules = [" ".join(x.split())[:200] for x in body.rules if x.strip()]
                 if rules != json.loads(r["rules"]):
@@ -968,18 +1001,17 @@ class Labs:
         lines = [f"Lab {x['id']}: {x['name']} (head: {x['head']})"]
         if x["question"]:
             lines.append(f"Question: {x['question']}")
-        if x["stance"]:
-            lines.append(f"Where the lab leans now: {x['stance']}")
-        if x["would_change"]:
-            lines.append(f"What would change the lab's mind: {x['would_change']}")
+        if x["brief"].strip():
+            lines.append(f"The brief for agents, from {x['head']} (the head). Follow it:\n{x['brief'].strip()}")
         if mine:
             lines.append(f"Your role: {mine['role']}. {ROLES.get(mine['role'], '')}")
         else:
             lines.append("You're not a member of this lab: you can read it, but its head adds members.")
         tk = getattr(self.hub, "tasks", None)
+        shown: list = []                           # the notes from people it now reads: delivered (talk.py)
         if tk:                                     # what's yours, and who the lab is waiting on: before anything else
             with self.hub.store.ro() as c:
-                yours = tk.for_agent(c, me, x["id"])
+                yours = tk.for_agent(c, me, x["id"], brief=False, shown=shown)
                 waiting = [t for t in tk.waiting_on(c, x["id"]) if t["owner"] != me]
                 how = {t["owner"]: tk.reach_words(c, t["owner"]) for t in waiting}
             lines.append(yours or "You have no tasks in this lab now.")
@@ -992,8 +1024,6 @@ class Labs:
                      f"{x['current']['about']}" + (" (needs the head's sign-off to move on)" if x["current"]["signoff"] else ""))
         lines.append("Steps: " + " → ".join(f"{i + 1}. {s['name']}" + (" ✓sign-off" if s["signoff"] else "")
                                              for i, s in enumerate(steps)))
-        if x["rules"]:
-            lines.append("Rules: " + " ".join(x["rules"]))
         with self.hub.store.ro() as c:
             lines += self.step_context(c, self.row(c, x["id"]), me)
             hy = getattr(self.hub, "hypotheses", None)
@@ -1012,7 +1042,11 @@ class Labs:
                      "fact-checker). Don't do someone else's task. When you have no task, say so to your user and stop: "
                      "my_tasks shows when something is yours. Check what the lab already knows with search_lab before you research. "
                      "Propose experiments with run_experiment (lab: the lab's id). When a step's work is done, its lead "
-                     "sums it up and calls next_step (at a sign-off step, that asks the head).")
+                     "sums it up and calls next_step (at a sign-off step, that asks the head). If you need a person's "
+                     "decision, ask_person.")
+        talk = getattr(self.hub, "talk", None)
+        if talk and shown:
+            talk.deliver(shown)
         return "\n".join(lines)
 
 
