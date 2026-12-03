@@ -273,7 +273,7 @@ def test_drop_downs_and_tick_boxes_are_the_apps_own():
     assert "Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 10" in js
     # high contrast keeps the highlighted row; a word at the bottom never covers an option
     assert "@media (forced-colors: active)" in html and ".lbo.on { forced-color-adjust: none; background: Highlight;" in html
-    assert ".lbpop { position: fixed; z-index: 42;" in html and "var(--lift, var(--askh, 0px))" in html and ".toast { position: fixed; z-index: 40;" in html
+    assert ".lbpop { position: fixed; z-index: 42;" in html and "var(--lift, max(var(--askh, 0px), env(safe-area-inset-bottom)))" in html and ".toast { position: fixed; z-index: 40;" in html
 
 
 def test_it_works_on_a_phone_and_for_people_who_ask_for_less_motion():
@@ -597,3 +597,128 @@ def test_rigor_shows_data_checks_files_and_a_closing_ask_as_buttons():
     assert '"up to date" : "update waiting"' in js and "On its plan's default model" not in js
     assert "one_group: \"n = 1 recording\"" in js and '"data checked"' in js
     assert ".spectro {" in html and "filter: invert(1) hue-rotate(180deg)" in html and ".files .fitem {" in html and "pre.out.res {" in html
+
+
+def _route_js():
+    """The Ask box's routing, as the app runs it: RECENT_ASK, STATUS_Q, statusQuestion and routeAsk, cut from app.js."""
+    js, _ = app_files()
+    a = js.index("const RECENT_ASK")
+    b = js.index("\n}\n", js.index("function routeAsk")) + 3
+    return js[a:b]
+
+
+def _node(script):
+    import shutil
+    import subprocess
+    if not shutil.which("node"):
+        pytest.skip("node isn't installed")
+    out = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_the_ask_box_answers_only_a_recent_question_on_screen_or_one_you_chose():
+    """An old question nobody remembers is never where "what's next?" lands: the box answers a waiting task only when its
+    question is recent (two hours) and on screen, or Reply/Answer was pressed on it; a status question always goes to the
+    lead as a new ask; an @ to someone else is a new ask to them."""
+    got = _node(_route_js() + r"""
+const now = 1000000, H = 3600;
+const old = { key: "q1", c: { id: "t7", by: "claude-code-pc" }, at: now - 3 * 86400 };
+const fresh = { key: "q2", c: { id: "t11", by: "codex-pc" }, at: now - 300 };
+const on = (ids) => (w) => ids.includes(w.c.id);
+const r = (o) => { const x = routeAsk({ text: "", to: null, waiting: [], pinned: null, asNew: null, now, visible: on([]), ...o });
+  return { answer: x.answer ? x.answer.c.id : null, status: !!x.status, why: x.why || null, skipped: x.skipped ? x.skipped.c.id : null }; };
+console.log(JSON.stringify({
+  old_on_screen: r({ text: "use sox", waiting: [old], visible: on(["t7"]) }),
+  fresh_on_screen: r({ text: "rename them", waiting: [old, fresh], visible: on(["t7", "t11"]) }),
+  fresh_off_screen: r({ text: "rename them", waiting: [fresh], visible: on([]) }),
+  whats_next_fresh_on_screen: r({ text: "what's next?", waiting: [fresh], visible: on(["t11"]) }),
+  whats_next_old: r({ text: "what's next?", waiting: [old], visible: on(["t7"]) }),
+  pinned_old: r({ text: "sox, please", waiting: [old, fresh], pinned: old, visible: on([]) }),
+  pinned_status: r({ text: "what's next?", pinned: old }),
+  pinned_dismissed: r({ text: "sox", pinned: old, asNew: "q1" }),
+  dismissed_fresh: r({ text: "rename them", waiting: [fresh], asNew: "q2", visible: on(["t11"]) }),
+  mention_other: r({ text: "check the pilot", to: "claude-code-pc", waiting: [fresh], visible: on(["t11"]) }),
+  edge: r({ text: "ok", waiting: [{ ...fresh, at: now - 2 * H - 1 }], visible: on(["t11"]) }),
+  status: ["what's next?", "Whats next", "status", "where are we?", "summarise", "so what now", "What should I do next?", "how’s it going?"].map(statusQuestion),
+  not_status: ["use sox", "yes", "rerun the pilot", "what's the sample rate of clip 3 and can you convert it to wav and check it?"].map(statusQuestion),
+}));
+""")
+    assert got["old_on_screen"] == {"answer": None, "status": False, "why": None, "skipped": None}     # 3 days old: a new ask
+    assert got["fresh_on_screen"]["answer"] == "t11" and got["fresh_on_screen"]["why"] == "recent"
+    assert got["fresh_off_screen"]["answer"] is None and got["fresh_off_screen"]["skipped"] == "t11"   # offered, never the default
+    assert got["whats_next_fresh_on_screen"] == {"answer": None, "status": True, "why": None, "skipped": None}
+    assert got["whats_next_old"]["status"] and got["whats_next_old"]["answer"] is None
+    assert got["pinned_old"]["answer"] == "t7" and got["pinned_old"]["why"] == "pinned"                # explicit Reply wins
+    assert got["pinned_status"]["answer"] == "t7"
+    assert got["pinned_dismissed"]["answer"] is None and got["dismissed_fresh"]["answer"] is None      # × makes it a new ask
+    assert got["mention_other"]["answer"] is None
+    assert got["edge"]["answer"] is None
+    assert all(got["status"]) and not any(got["not_status"])
+
+
+def test_the_hub_and_the_app_agree_on_what_a_status_question_is():
+    from relay.talk import status_question
+    for t in ("what's next?", "Whats next", "status", "where are we?", "summarise", "so what now", "What should I do next?", "how’s it going?"):
+        assert status_question(t), t
+    for t in ("use sox", "yes", "rerun the pilot", "what's the sample rate of clip 3 and can you convert it to wav and check it?", ""):
+        assert not status_question(t), t
+
+
+def test_whats_next_goes_to_the_lead_with_the_next_step_and_open_items(hub):
+    """A short status question to the lead carries where the notebook stands: the step, what holds it up, the questions
+    waiting for the person (with how old they are), what's working, stuck, and the latest results; and it asks the lead
+    to answer with show (a checklist, and choices when a decision is the person's). Other short words keep the old
+    context; a task of its own gets none."""
+    import time as _t
+    owner = hub.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
+    tok = {h: hub.post("/agents", headers=H(owner), json={"handle": h}).json()["token"] for h in ("lead-a", "skep-b")}
+    lab = hub.post("/labs", headers=H(owner), json={"name": "Tap", "question": "Can models hear tap water?",
+                                                     "members": [{"handle": "lead-a", "role": "lead"}, {"handle": "skep-b", "role": "skeptic"}]}).json()["id"]
+
+    def mcp(who, name, args):
+        r = hub.post("/mcp", headers=H(tok[who]), json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}).json()["result"]
+        assert not r.get("isError"), r["content"][0]["text"]
+        return r["content"][0]["text"]
+
+    give = lambda who, what: hub.post(f"/labs/{lab}/tasks", headers=H(owner), json={"to": who, "what": what}).json()["task"]["id"]
+    n = give("lead-a", "Find tap clips.")
+    mcp("lead-a", "start_task", {"task": n}); mcp("lead-a", "finish_task", {"task": n, "result": "FSD50K has 280 tap clips."})
+    q = give("skep-b", "Check the controls.")
+    mcp("skep-b", "start_task", {"task": q})
+    mcp("skep-b", "ask_person", {"task": q, "question": "Is the file name a fair control?", "options": ["Rename them", "Keep the names"]})
+    s = give("skep-b", "Fetch ESC-50.")
+    mcp("skep-b", "start_task", {"task": s}); mcp("skep-b", "finish_task", {"task": s, "stuck": True, "result": "Rate-limited twice."})
+
+    m = give("lead-a", "what's next?")
+    brief = hub.get(f"/tasks/{m}", headers=H(owner)).json()["brief"]
+    assert "asks where the notebook stands" in brief and "Step 1 of" in brief
+    assert "Next step and open items:" in brief and "skep-b asked kobby on task" in brief and "Is the file name a fair control?" in brief
+    assert "options: Rename them, Keep the names" in brief and "(just now)" in brief
+    assert f"Working now: skep-b on task {q}" in brief and f"Stuck: skep-b on task {s}" in brief
+    assert "Latest results:" in brief and "FSD50K has 280 tap clips." in brief
+    assert "Call show on this task with a checklist" in brief and "choices with 2 to 4 options" in brief
+
+    other = give("lead-a", "use sox")                               # short, but an answer to something: the old context
+    b2 = hub.get(f"/tasks/{other}", headers=H(owner)).json()["brief"] or ""
+    assert "asks where the notebook stands" not in b2 and "most likely answers" in b2
+    own = give("lead-a", "Download the twelve FSD50K tap clips and convert each of them to sixteen kilohertz mono wav files.")
+    assert not hub.get(f"/tasks/{own}", headers=H(owner)).json()["brief"]
+
+
+def test_chat_works_on_a_phone_and_jump_to_now():
+    """On a phone the Ask box is a bar fixed at the bottom, above the home indicator and lifted over the keyboard
+    (visualViewport); 16px text so iOS doesn't zoom, a 44px Send and @ button for touch, the notebook makes room for it.
+    Jump to now is a button only while the live thing is off screen, and G; new cells while reading above are counted
+    ("1 new ↓"), never scrolled to. The target is always in sight, and a send goes to its cell and marks it."""
+    js, html = app_files()
+    assert ".askbar { position: fixed; left: 0; right: 0; bottom: var(--kb, 0px);" in html and "env(safe-area-inset-bottom)" in html
+    assert ".askta { font-size: 16px;" in html and ".askrow .btn { min-height: 44px; min-width: 64px; }" in html and ".askopt { min-height: 44px; }" in html
+    assert ".nb { padding-bottom: calc(var(--askh, 120px) + 32px); }" in html and ".jumpnow {" in html
+    assert 'visualViewport.addEventListener("resize", keyboardLift)' in js and 'root.classList.toggle("kbopen", on)' in js
+    assert 'else if (k === "g" || k === "G") { e.preventDefault(); jumpNow(); }' in js and '["G", "Jump to now' in js
+    assert "`${incoming.unseen} new ↓`" in js and '"↓ now"' in js and "function countNew()" in js
+    assert "scrollIntoView" not in js[js.index("function countNew()"):js.index("function placeNow()")]       # counted, never scrolled to
+    assert '"answering ", h("b", { text: nm(w.c.by) }), ` · ${what}`' in js and '"Send as a new ask instead"' in js
+    assert '" · with the Next step and what\'s open"' in js and "showSent(cid)" in js
+    assert 'if (e.pointerType === "mouse") pick(i); else { askState.touching = true;' in js

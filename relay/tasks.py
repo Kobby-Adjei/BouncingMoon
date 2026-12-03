@@ -915,10 +915,14 @@ def mount(app, hub, tasks: Tasks) -> None:
                 brief = None
                 talk = getattr(tasks.hub, "talk", None)
                 if talk and me["role"] == "human" and not body.checks and not body.hypothesis and body.context is not False:
-                    from .talk import answerish
-                    if body.context or answerish(body.what):     # "approved all": it answers something, so say what
+                    from .talk import answerish, status_question
+                    to = body.to.strip().lstrip("@").lower()
+                    if status_question(body.what):               # "what's next?": the Next step and what's open go with it
                         lab = tasks.hub.labs.find(c, who(me)["handle"], lab_id)
-                        brief = talk.context(c, lab, who(me)["handle"], body.to.strip().lstrip("@").lower()) or None
+                        brief = talk.status_context(c, lab, who(me)["handle"], to, body.what) or None
+                    elif body.context or answerish(body.what):   # "approved all": it answers something, so say what
+                        lab = tasks.hub.labs.find(c, who(me)["handle"], lab_id)
+                        brief = talk.context(c, lab, who(me)["handle"], to) or None
                 return tasks.give(c, who(me)["handle"], lab_id, body.to, body.what, body.checks, hypothesis=body.hypothesis,
                                   model=body.model, model_why=body.model_why, brief=brief)
         return guard(run)

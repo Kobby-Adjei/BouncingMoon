@@ -63,6 +63,24 @@ def answerish(text: str) -> bool:
     return bool(t) and (len(t.split(" ")) <= CONTEXT_WORDS or bool(ANSWERISH.match(t)))
 
 
+# a question about where the notebook stands ("what's next?", "status", "where are we", "summarise"): never an answer to
+# whichever task happens to be waiting. It goes to the lead as a new ask, with the Next step and what's open (status_context).
+STATUS = re.compile(
+    r"^\s*(?:(?:so|ok|okay|and|hey|hi|right|well|alright)[,!]?\s+)?(?:"
+    r"(?:what(?:'|\u2019)?s|what\s+is|whats)\s+(?:next|now|up|new|left|going\s+on|happening|the\s+(?:status|plan|next\s+step|state|latest)|our\s+status)"
+    r"|what\s+(?:now|next)|now\s+what|next\s+steps?|status(?:\s+(?:update|check|report))?|where\s+(?:are\s+we|do\s+we\s+stand|are\s+things|is\s+it|is\s+this)"
+    r"|summari[sz]e|summary|recap|progress|update\s+me|catch\s+me\s+up|any\s+(?:news|updates?|progress)|how(?:'|\u2019)?s\s+it\s+going|how\s+is\s+it\s+going"
+    r"|how\s+are\s+(?:we|things)\s+doing|what\s+(?:should|do|can|shall)\s+(?:i|we)\s+do(?:\s+(?:next|now))?|what\s+did\s+(?:we|you|they)\s+find)"
+    r"(?:\b|$)", re.I)
+STATUS_WORDS = 8           # longer than this, it is a task of its own, whatever its first words
+
+
+def status_question(text: str) -> bool:
+    """A short question about where things stand, deterministic, no model: "what's next?", "status", "where are we"."""
+    t = " ".join((text or "").split())
+    return bool(t) and len(t.split(" ")) <= STATUS_WORDS and bool(STATUS.match(t))
+
+
 # a short "go ahead": every word one of these, at least one of them a yes, eight words at most
 GO_WORDS = set("ok okay yes yeah yep yup sure please now then great cool perfect thanks thank you sounds good fine alright all right "
                "go ahead do it this that lets let's let us run submit proceed approved approve for ship start launch with".split())
@@ -480,6 +498,60 @@ class Talk:
             return ""
         return ("The person's message is short: it most likely answers or follows on from what is open in the lab. "
                 "Read it in that light, and act on it (don't ask what it refers to when this says):\n" + "\n".join(out))
+
+    def status_context(self, c, lab, viewer: str, to: Optional[str] = None, text: str = "") -> str:
+        """For "what's next?" sent to the lead: where the notebook stands, so its answer is useful and not a question back.
+        The step it's on, the Next step (what holds the lab up, the questions waiting for a person), what is being worked
+        on, what's stuck and the latest results: only what both the person who asked and the agent that reads it may
+        see. The lead answers with show: a checklist of where things stand, and choices when a decision is the person's."""
+        from .labs import step_of
+        hub, now = self.hub, self.hub.now()
+        hidden = set()
+        for who in {viewer, to} - {None, lab["head"]}:
+            hidden |= hub.labs.blind_hidden(c, step_of(lab), who)["tasks"]
+        ago = lambda t: ("just now" if now - t < 90 else f"{int((now - t) // 60)} min ago" if now - t < 3600 else
+                         f"{int((now - t) // 3600)} h ago" if now - t < 86400 else f"{int((now - t) // 86400)} days ago")
+        steps = json.loads(lab["steps"]) if lab["steps"] else []
+        at = lab["step"]
+        out = [f"{viewer} asks where the notebook stands" + (f" (“{gist(text, 20)}”)" if text else "") + ". This is what it stands on now:"]
+        if 0 <= at < len(steps):
+            out.append(f"- Step {at + 1} of {len(steps)}: {steps[at]['name']}.")
+        nxt = []
+        try:                                          # what holds the lab up, as the app's Next step says it
+            probs = hub.labs.out(c, lab, viewer).get("problems") or []
+        except Exception:
+            probs = []
+        for p in probs[:4]:
+            if p.get("task") in hidden:
+                continue
+            nxt.append(f"- {p['text']}")
+        asks = [q for q in self.open_for(c, lab["id"]) if q["task"] not in hidden]
+        for q in asks[-3:]:
+            nxt.append(f"- {q['owner']} asked {q['ask_for'] or lab['head']} on task {q['task']} ({ago(q['at'])}): {gist(q['text'], 40)}"
+                       + (f" (options: {', '.join(json.loads(q['options']))})" if q["options"] else ""))
+        if nxt:
+            out.append("Next step and open items:")
+            out += nxt
+        work = [t for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND status='working' ORDER BY id DESC LIMIT 6", (lab["id"],))
+                if t["id"] not in hidden][:3]
+        for t in work:
+            out.append(f"- Working now: {t['owner']} on task {t['id']} (“{gist(t['what'], 14)}”).")
+        st = [t for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND status='stuck' ORDER BY finished DESC, id DESC LIMIT 4", (lab["id"],))
+              if t["id"] not in hidden][:2]
+        for t in st:
+            out.append(f"- Stuck: {t['owner']} on task {t['id']} (“{gist(t['what'], 14)}”, {ago(t['finished'] or t['touched'])}): {gist(t['result'] or '', 30)}")
+        done = [t for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND status='done' AND kind!='signoff' ORDER BY finished DESC, id DESC LIMIT 8",
+                                     (lab["id"],)) if t["id"] not in hidden][:4]
+        if done:
+            out.append("Latest results:")
+            for t in done:
+                out.append(f"- Task {t['id']} by {t['owner']}" + (f" ({t['verdict']})" if t["verdict"] else "")
+                           + f" (“{gist(t['what'], 10)}”): {gist(t['summary'] or t['result'] or '', 30)}")
+        out.append(f"Answer {viewer} in a few lines, from this and the lab, without asking what they mean: what was found, what is "
+                   "happening now, and the one next step. Call show on this task with a checklist of where things stand (done, "
+                   "in progress, waiting), and when the next step is a decision that is theirs, choices with 2 to 4 options: "
+                   "the one they press comes back to you as the answer. Then finish the task.")
+        return "\n".join(out)
 
     def close_asks(self, c, n: int) -> None:
         """The task ended: what it asked needs no answer now."""
