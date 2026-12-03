@@ -162,8 +162,8 @@ def test_every_kind_of_cell_is_drawn():
 
 
 def test_only_what_the_hub_can_do_has_a_button():
-    """Each cell's action is a real call; nothing about conversations, shared media, wake-ups, notifications or saved
-    website keys is left in the app."""
+    """Each cell's action is a real call; nothing about conversations, shared media, wake-ups or saved website keys is
+    left in the app. Notifications are back only as "needs you" (test_needs.py)."""
     import re
     js, html = app_files()
     for call in ('api("POST", "/experiments", { thread: lab.thread', "`/experiments/${enc(c.id)}/approve`", "`/labs/${enc(d.lab)}/tasks`", "`/labs/${enc(d.lab)}/hypotheses`",
@@ -173,10 +173,12 @@ def test_only_what_the_hub_can_do_has_a_button():
                  "`/tasks/${c.task}/finish`", "`/files/${enc(f.id)}/original`", "`/artifacts?name=", "`/labs/${enc(id)}/files`"):
         assert call in js, call
     # a lab file's bytes go up as an artifact and into the lab (POST /labs/{id}/files): the only use of /artifacts
-    gone = re.findall(r'["`]/(threads|messages|contacts|push|media|approvals|inbox|shortcuts|keys|search|jobs|me/prefs)\b', js)
+    gone = re.findall(r'["`]/(threads|messages|contacts|media|approvals|inbox|shortcuts|keys|search|jobs)\b', js)
     assert gone == [], gone
-    for word in ("wake", "Notification", "PushManager", "conversation", "X-Relay-Keep"):
+    for word in ("wake", "conversation", "X-Relay-Keep", "/push/act", "/push/devices/kinds"):
         assert word not in js, word
+    pushes = set(re.findall(r'["`](/push/[a-z/]+)', js)) | set(re.findall(r'["`](/me/(?:prefs|needs))', js))
+    assert pushes == {"/push/key", "/push/devices", "/push/devices/remove", "/push/test", "/me/prefs", "/me/needs"}, pushes
     assert "%papers" not in js and "%%idea" not in js                        # the design's magic commands became buttons and cells
 
 

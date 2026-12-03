@@ -722,8 +722,17 @@ function signOut(message) {
 function userSignOut() {
   const k = KEY;
   KEY = null;    // first, so a 401 here can't loop back into signOut
-  if (k) fetch("/auth/signout", { method: "POST", headers: { Authorization: "Bearer " + k }, cache: "no-store" }).catch(() => {});   // ends a session on the hub
+  // this device stops getting notifications for this person: the next one to use it may not be them
+  pushSub().then(async (sub) => {
+    if (!sub) return;
+    if (k) await fetch("/push/devices/remove", { method: "POST", headers: { Authorization: "Bearer " + k, "Content-Type": "application/json" },
+      body: JSON.stringify({ endpoint: sub.endpoint }), cache: "no-store" }).catch(() => {});
+    await sub.unsubscribe().catch(() => {});
+  }).catch(() => {}).finally(() => {
+    if (k) fetch("/auth/signout", { method: "POST", headers: { Authorization: "Bearer " + k }, cache: "no-store" }).catch(() => {});   // ends a session on the hub
+  });
   history.replaceState(null, "", "/app");
+  NEEDS = { count: 0, items: [] }; clearInterval(needsTimer); paintNeeds();
   signOut();
 }
 
@@ -756,6 +765,7 @@ async function enter() {                      // signed in: the notebook
   if (ME.role === "admin") return claim(store.remember());
   await loadAgents();
   route();
+  relinkPush(); watchNeeds();
 }
 function go(hash, replace) {
   if (replace) history.replaceState(null, "", "/app" + (hash ? "#" + hash : "")); else location.hash = hash;
@@ -770,14 +780,16 @@ async function route() {
   if (openMenu) openMenu.close();
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   if (parts[0] === "new") return blank();
-  if (parts[0] === "labs" && parts[1]) return go(`n/${parts[1]}`, true);       // the daily email's links: that notebook
+  if (parts[0] === "labs" && parts[1]) return go(`n/${parts[1]}` + (parts[2] ? "/" + parts.slice(2).join("/") : ""), true);   // the daily email's links: that notebook, that cell
   if (parts[0] === "n" && parts[1]) {
     const id = decodeURIComponent(parts[1]);
+    // a notification's link: that cell, or a notebook-wide fix (a limit), shown once the notebook is drawn
+    ui.target = parts[2] === "c" && parts[3] ? { cell: decodeURIComponent(parts[3]) } : parts[2] === "fix" && parts[3] ? { fix: decodeURIComponent(parts[3]) } : null;
     ui.viewer = parts[2] === "proof" && parts[3] ? { kind: "proof", id: decodeURIComponent(parts[3]) }
       : parts[2] === "paper" && parts[3] ? { kind: "paper", id: decodeURIComponent(parts[3]) }
       : parts[2] === "compare" && parts[3] && parts[4] ? { kind: "compare", id: `${decodeURIComponent(parts[3])}|${decodeURIComponent(parts[4])}`, a: decodeURIComponent(parts[3]), b: decodeURIComponent(parts[4]) } : null;
-    if (LAB === id && NB) { draw(); return showViewer(); }
-    return openNotebook(id);
+    if (LAB === id && NB) { draw(); goTarget(); return showViewer(); }
+    return openNotebook(id).then(goTarget);
   }
   // no notebook named: the one last open, else the newest, else a blank one
   try { LABS = await api("GET", "/labs"); } catch (x) { if (x.status === 401) return; LABS = []; }
@@ -806,7 +818,7 @@ async function refresh(force) {
     const got = await api("GET", `/labs/${enc(id)}/notebook` + (ui.showHidden ? "?hidden=1" : ""));
     if (id !== LAB) return;
     const json = JSON.stringify(got);
-    if (force || json !== lastJson) { NB = got; lastJson = json; store.last(id); draw(force ? undefined : { live: true }); if (force) showViewer(); }
+    if (force || json !== lastJson) { NB = got; lastJson = json; store.last(id); draw(force ? undefined : { live: true }); if (force) showViewer(); loadNeeds(); }
     else if (pendingDraw) draw({ live: true });
   } catch (x) {
     if (id !== LAB || x.status === 401) return;
@@ -847,8 +859,8 @@ const press = (fn) => async (e) => {
 // ------------------------------------------------------------------ the frame: file name and menus, who's here, the machine
 function shell(main, viewer) {
   const lab = NB && NB.lab;
-  document.title = lab ? `${lab.name} · BouncingMoon` : "BouncingMoon";
-  const top = h("header", { class: "top" }, topRow(), toolbar(), notices());
+  titled(lab ? `${lab.name} · BouncingMoon` : "BouncingMoon");
+  const top = h("header", { class: "top" }, topRow(), toolbar(), notices(), pushAsk());
   const side = sidebar();
   const out = h("div", { class: "frame" }, top, h("div", { class: "work" }, side, h("main", { class: "nb", id: "nb" }, ui.side === "now" ? null : nowStrip(), main), viewer || null));
   requestAnimationFrame(() => { const t = app.querySelector("header.top"); if (t) document.documentElement.style.setProperty("--top", t.offsetHeight + "px"); });
@@ -2894,6 +2906,7 @@ async function addPasskey() {
 }
 function accountMenu(btn) {
   menu(btn, [{ label: ME.handle, about: ME.owner ? "runs this hub" : "", off: true, run: () => {} }, "-",
+    isPerson() ? { label: "Notifications…", run: notifySheet } : null,
     CAN_PASSKEY && isPerson() ? { label: "Add a passkey", run: addPasskey } : null,
     isPerson() ? { label: "Invite a person", run: invitePerson } : null,
     { label: "Sign out", run: userSignOut }]);
@@ -3096,7 +3109,7 @@ function fileMenu() {
     NB ? { label: "Download the proof files", run: downloadProofs } : null, member ? { label: "Upload a .ipynb…", about: "as text and code cells", run: importIpynb } : null,
     NB && isHead() ? "-" : null, NB && isHead() ? (NB.lab.archived ? { label: "Take out of the archive", run: () => archiveNotebook(false) } : { label: "Archive", about: "keeps everything", run: () => archiveNotebook(true) }) : null,
     NB && isHead() ? { label: "Delete…", about: "only with no evidence", run: deleteNotebook } : null,
-    "-", CAN_PASSKEY && isPerson() ? { label: "Add a passkey", run: addPasskey } : null, isPerson() ? { label: "Invite a person…", run: invitePerson } : null, { label: "Sign out", about: ME.handle, run: userSignOut }];
+    "-", isPerson() ? { label: "Notifications…", run: notifySheet } : null, CAN_PASSKEY && isPerson() ? { label: "Add a passkey", run: addPasskey } : null, isPerson() ? { label: "Invite a person…", run: invitePerson } : null, { label: "Sign out", about: ME.handle, run: userSignOut }];
 }
 function editMenu() {
   const c = NB && selCell(), acts = c ? cellActions(c) : [], has = (...k) => acts.some((a) => k.includes(a.key));
@@ -3134,6 +3147,185 @@ function agentsMenu() {                      // each agent: its name, what kind 
     list.length > shown.length ? { label: `${list.length - shown.length} more…`, run: () => allAgentsSheet() } : null, "-",
     { label: "Add Claude Code or Codex", about: "on this computer", off: !isPerson(), run: () => helperSheet() }, { label: "Add an agent on a model key", off: !isPerson(), run: () => hostedSheet() }];
 }
+// ------------------------------------------------------------------ "needs you": a count in the tab, a dot on the icon, and notifications
+// What waits for you (a run for your OK, a task, a limit, stuck work) is counted across your notebooks: "(2) Sound order" in
+// the tab and a dot on its icon. Notifications are asked for in context (the first time something needs you, or from
+// Notifications…), never on page load. The hub decides what is worth a tap; the app is where it's acted on.
+let NEEDS = { count: 0, items: [] }, needsTimer = null, baseTitle = "BouncingMoon", needsAt = 0;
+const pushable = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const homeScreen = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const askedKey = "relay-push-asked";
+function titled(t) { baseTitle = t; document.title = (NEEDS.count ? `(${NEEDS.count}) ` : "") + t; }
+function watchNeeds() {
+  clearInterval(needsTimer);
+  loadNeeds(true);
+  needsTimer = setInterval(() => { if (!document.hidden) loadNeeds(true); }, 60000);
+}
+async function loadNeeds(force) {
+  if (!ME || !isPerson() || (!force && Date.now() - needsAt < 8000)) return;
+  needsAt = Date.now();
+  try {
+    const got = await api("GET", "/me/needs");
+    const was = NEEDS.count;
+    NEEDS = got || { count: 0, items: [] };
+    paintNeeds();
+    if (!!was !== !!NEEDS.count && NB) draw({ live: true });      // the prompt to turn notifications on may show now
+  } catch {}
+}
+let iconPlain = null;
+function paintNeeds() {
+  titled(baseTitle);
+  const link = document.querySelector('link[rel="icon"]');
+  if (!link) return;
+  if (!iconPlain) iconPlain = { href: link.getAttribute("href"), type: link.getAttribute("type") };
+  if (!NEEDS.count) { link.setAttribute("href", iconPlain.href); if (iconPlain.type) link.setAttribute("type", iconPlain.type); return; }
+  const img = new Image();
+  img.onload = () => {
+    try {
+      const cv = document.createElement("canvas"); cv.width = cv.height = 64;
+      const g = cv.getContext("2d");
+      g.drawImage(img, 0, 0, 64, 64);
+      g.beginPath(); g.arc(48, 16, 15, 0, 2 * Math.PI); g.fillStyle = "#FFFFFF"; g.fill();
+      g.beginPath(); g.arc(48, 16, 11, 0, 2 * Math.PI); g.fillStyle = "#C5221F"; g.fill();
+      if (NEEDS.count) { link.setAttribute("href", cv.toDataURL("image/png")); link.setAttribute("type", "image/png"); }
+    } catch {}
+  };
+  img.src = "/icon-192.png";
+}
+async function pushSub() {
+  if (!pushable()) return null;
+  const reg = await navigator.serviceWorker.getRegistration("/");
+  return reg ? reg.pushManager.getSubscription() : null;
+}
+const tzMinutes = () => -new Date().getTimezoneOffset();
+// Each time the app opens signed in: this device's notifications are tied to this sign-in (so they stop when it ends)
+async function relinkPush() {
+  try {
+    if (!ME || !isPerson() || !pushable() || Notification.permission !== "granted") return;
+    const sub = await pushSub();
+    if (!sub) return;
+    const j = sub.toJSON();
+    await api("POST", "/push/devices", { endpoint: j.endpoint, keys: j.keys, label: deviceName() });
+  } catch {}
+}
+// Allow: the browser's own question, then this device is told about what needs you
+async function turnOnPush() {
+  if (await Notification.requestPermission() !== "granted") throw new Error("Notifications weren't allowed. You can allow them in this browser's site settings.");
+  const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+  await navigator.serviceWorker.ready;
+  const { key } = await api("GET", "/push/key", undefined, null);
+  const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u(key) });
+  const j = sub.toJSON();
+  await api("POST", "/push/devices", { endpoint: j.endpoint, keys: j.keys, label: deviceName() });
+  await api("PUT", "/me/prefs", { tz: tzMinutes() }).catch(() => {});
+  return sub;
+}
+// what this device can do, in one word: on, off (can ask), blocked, needs the Home Screen (iPhone), or can't
+async function pushState() {
+  if (isIOS() && !homeScreen()) return "ios";
+  if (!pushable()) return "none";
+  if (Notification.permission === "denied") return "blocked";
+  if (Notification.permission === "granted") { try { if (await pushSub()) return "on"; } catch {} }
+  return "off";
+}
+function asked() { try { return Number(localStorage.getItem(askedKey) || 0); } catch { return 0; } }
+function notNow() { try { localStorage.setItem(askedKey, String(Date.now())); } catch {} ui.pushAsk = false; if (NB) draw(); }
+// the small prompt under the notices: only when something needs you, notifications aren't on, and you haven't said not now
+function pushAsk() {
+  if (!isPerson() || !NEEDS.count || ui.pushAsk === false || Date.now() - asked() < 14 * 86400000) return null;
+  const ios = isIOS() && !homeScreen();
+  if (!ios && (!pushable() || Notification.permission !== "default")) return null;
+  const err = h("span", { class: "err", role: "alert" });
+  const allow = ios ? null : h("button", { class: "btn small primary", type: "button", "data-k": "push-allow", onclick: async (e) => {
+    const b = e.currentTarget; b.disabled = true; err.textContent = "";
+    try { await turnOnPush(); ui.pushAsk = false; toast("Notifications on for this device"); draw(); }
+    catch (x) { err.textContent = x.message || "That didn't work."; b.disabled = false; if (Notification.permission === "denied") notNow(); }
+  } }, "Allow");
+  return h("div", { class: "pushask", role: "region", "aria-label": "Notifications" },
+    h("span", { class: "grow" }, h("b", { text: "Get notified when your agents need you." }), " ",
+      h("span", { class: "dim", text: ios ? "On iPhone and iPad, add BouncingMoon to your Home Screen first: Share, then Add to Home Screen. Then open it from there." : "Only for runs that wait for your OK, tasks for you, limits and verdicts. You choose which." })),
+    allow, h("button", { class: "link", type: "button", "data-k": "push-later", onclick: notNow }, "Not now"),
+    h("button", { class: "link", type: "button", "data-k": "push-settings", onclick: notifySheet }, "Settings"), err);
+}
+// Notifications…: this device, which kinds, quiet hours, and the daily email
+async function notifySheet() {
+  const body = h("div", { class: "stack nset" }, h("p", { class: "hint", text: "Loading…" }));
+  sheet({ title: "Notifications", yes: null, no: "Done", body });
+  let prefs;
+  try { prefs = await api("GET", "/me/prefs"); } catch (x) { fill(body, h("p", { class: "err", text: x.message })); return; }
+  const save = async (patch, said) => {
+    try { prefs = await api("PUT", "/me/prefs", { tz: tzMinutes(), ...patch }); if (said) toast(said); }
+    catch (x) { toast(x.message); paint(); }
+  };
+  const err = h("p", { class: "err", role: "alert" });
+  const hours = Array.from({ length: 24 }, (_, i) => [i, `${String(i).padStart(2, "0")}:00`]);
+  async function paint() {
+    const st = await pushState(), n = prefs.notify;
+    const say = { on: "On for this device.", off: "Off for this device.", blocked: "Blocked in this browser's settings for BouncingMoon. Allow notifications there, then come back.",
+      ios: "On iPhone and iPad, notifications work only from the Home Screen: in Safari, tap Share, then Add to Home Screen, and open BouncingMoon from the new icon.",
+      none: "This browser can't show notifications. Chrome, Edge, Firefox and Safari can." }[st];
+    const dev = h("div", { class: "row" }, h("span", { class: "grow" + (st === "on" ? "" : " dim"), "data-k": "push-state", text: say }));
+    if (st === "off") dev.append(h("button", { class: "btn small primary", type: "button", "data-k": "push-on", onclick: async (e) => {
+      e.currentTarget.disabled = true; err.textContent = "";
+      try { await turnOnPush(); prefs = await api("GET", "/me/prefs"); toast("Notifications on for this device"); } catch (x) { err.textContent = x.message; }
+      paint(); if (NB) draw(); } }, "Allow"));
+    if (st === "on") dev.append(
+      h("button", { class: "btn small", type: "button", "data-k": "push-test", onclick: async (e) => {
+        const b = e.currentTarget; b.disabled = true;
+        try { await api("POST", "/push/test"); b.textContent = "Sent"; } catch (x) { err.textContent = x.message; }
+        setTimeout(() => { b.disabled = false; b.textContent = "Send a test"; }, 3000); } }, "Send a test"),
+      h("button", { class: "link", type: "button", "data-k": "push-off", onclick: async () => {
+        try { const sub = await pushSub(); if (sub) { await api("POST", "/push/devices/remove", { endpoint: sub.endpoint }); await sub.unsubscribe(); } } catch {}
+        prefs = await api("GET", "/me/prefs").catch(() => prefs); paint(); } }, "Turn off here"));
+    const kinds = n.labels.map(([k, label, sub]) => {
+      const box = h("input", { type: "checkbox", id: `f${++uid}`, "data-k": "kind-" + k, checked: !!n.kinds[k] });
+      box.addEventListener("change", () => save({ notify: { kinds: { [k]: box.checked } } }));
+      return h("label", { class: "check", for: box.id }, box, h("span", null, label, sub ? h("span", { class: "hint", text: ` ${sub}` }) : null));
+    });
+    const qOn = h("input", { type: "checkbox", id: `f${++uid}`, "data-k": "quiet-on", checked: n.quiet.on });
+    const from = select(hours, n.quiet.start, { "aria-label": "Quiet from", "data-k": "quiet-start" });
+    const to = select(hours, n.quiet.end, { "aria-label": "Quiet until", "data-k": "quiet-end" });
+    from.disabled = to.disabled = !n.quiet.on;
+    qOn.addEventListener("change", () => { from.disabled = to.disabled = !qOn.checked; save({ notify: { quiet: { on: qOn.checked } } }); });
+    from.addEventListener("change", () => save({ notify: { quiet: { start: Number(from.value) } } }));
+    to.addEventListener("change", () => save({ notify: { quiet: { end: Number(to.value) } } }));
+    const mail = prefs.email ? (() => { const box = h("input", { type: "checkbox", id: `f${++uid}`, "data-k": "digest", checked: prefs.digest });
+      box.addEventListener("change", () => save({ digest: box.checked }, box.checked ? "Daily email on" : "Daily email off"));
+      return h("label", { class: "check", for: box.id }, box, h("span", null, "A daily email when something waits", prefs.address ? h("span", { class: "hint", text: ` to ${prefs.address}` }) : null)); })() : null;
+    fill(body,
+      h("section", { class: "nsec" }, h("h3", { class: "tlabel", text: "This device" }), dev, err),
+      h("section", { class: "nsec" }, h("h3", { class: "tlabel", text: "Tell me when" }), h("div", { class: "nkinds" }, ...kinds),
+        h("p", { class: "hint", text: "Only for notebooks you're in, and never for something you just did. The same thing twice in ten minutes is one notification; at most six an hour." })),
+      h("section", { class: "nsec" }, h("h3", { class: "tlabel", text: "Quiet hours" }),
+        h("div", { class: "row" }, h("label", { class: "check", for: qOn.id }, qOn, "Nothing between"), from, h("span", { class: "dim", text: "and" }), to),
+        h("p", { class: "hint", text: "Your time. What comes in then waits in the app." })),
+      mail ? h("section", { class: "nsec" }, h("h3", { class: "tlabel", text: "Email" }), mail) : null);
+  }
+  paint();
+}
+// a notification tapped while the app is open: the service worker asks it to go there
+if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", (e) => {
+  const d = e.data || {};
+  if (d.relay !== "open" || typeof d.url !== "string") return;
+  try { const u = new URL(d.url, location.origin); if (u.origin === location.origin && u.pathname === "/app") { location.hash = u.hash; loadNeeds(true); } } catch {}
+});
+// a notification's link: the cell it is about, drawn and in view, or the fix of a notebook-wide thing (a limit)
+function goTarget() {
+  const t = ui.target;
+  if (!t || !NB) return;
+  ui.target = null;
+  history.replaceState(null, "", `/app#n/${enc(LAB)}`);
+  requestAnimationFrame(() => {
+    const el = t.cell ? ($("c-" + t.cell) || (baseOf(t.cell) && $("c-" + inView(baseOf(t.cell)).id))) : app.querySelector(`[data-k="fix-${CSS.escape(t.fix === "budget" || t.fix === "cloud_limit" ? t.fix : "")}"]`);
+    if (!el) return toast(t.cell ? "That isn't in this notebook any more, or it's done." : "That's sorted already.");
+    if (t.cell) jump(t.cell); else { el.scrollIntoView({ block: "nearest" }); el.focus({ preventScroll: true }); }
+    el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
+    setTimeout(() => el.classList.remove("flash"), 2400);
+    loadNeeds(true);
+  });
+}
+
 const helpMenu = () => [{ label: "How BouncingMoon works", run: howSheet }, { label: "How a result is checked", run: helpSheet }, { label: "Keyboard shortcuts", about: "?", run: shortcutsSheet }];
 
 // ------------------------------------------------------------------ a blank notebook: the question, and who works on it
