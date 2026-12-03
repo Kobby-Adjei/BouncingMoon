@@ -211,6 +211,39 @@ label.lab { display: block; margin: 0 0 4px; font-weight: 500; }
 .lines pre { margin: 0; padding: 10px 14px; font: 13.5px/1.55 var(--mono); }
 .lines pre.nums { padding: 10px 0 10px 10px; text-align: right; user-select: none; color: var(--ink2); }
 .vnote { padding: 10px 14px; border-top: 1px solid var(--line2); display: grid; gap: 8px; }
+/* lineage: a run's from line, the Runs tree, a verdict's counted runs, two runs compared */
+pre .fromln { display: block; color: var(--ink2); white-space: pre-wrap; overflow-wrap: anywhere; }
+pre .fromln .rl { color: var(--ink); font-weight: 500; }
+pre .fromln .f { color: var(--ink2); }
+.counted { padding: 8px 0 0 12px; color: var(--ink); overflow-wrap: anywhere; }
+.side.wide { flex-basis: 380px; }
+.rbar { display: flex; align-items: center; gap: 10px; margin: -2px 0 8px; }
+.rbar .hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rtree { display: flex; flex-direction: column; font-size: 12.5px; }
+.rrow { display: flex; align-items: center; gap: 7px; min-height: 26px; padding-right: 2px; white-space: nowrap; overflow: hidden; }
+.rrow a { text-decoration: none; } .rrow a:hover { text-decoration: underline; }
+.rrow .rl { flex: none; }
+.rrow .by, .rrow > .dim { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink2); }
+.rrow .num, .rrow a, .rrow input, .rrow .rel, .rrow.idea > .dim { flex: none; }
+.rrow .txt { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.rrow .num { margin-left: auto; color: var(--ink); }
+.rrow .mk { flex: none; width: 14px; text-align: center; }
+.rrow .num + .mk { margin-left: 0; } .rrow .by + .mk { margin-left: auto; }
+.rrow.idea { margin-top: 8px; font-weight: 500; } .rrow.idea:first-child { margin-top: 0; }
+.rrow.idea .txt { font-weight: 400; } .rrow .st { flex: none; font-weight: 600; }
+.rrow.dim, .rrow.dim a { color: var(--ink2); }
+.cmp h3 { font-size: 13.5px; font-weight: 600; }
+.cmpwho { font-family: var(--mono); font-size: 13.5px; }
+.diff { padding: 6px 0; font-size: 13px; line-height: 1.55; min-width: max-content; }
+.dl { display: grid; grid-template-columns: 3.2em 3.2em auto; }
+.dl .dn { padding-right: 8px; text-align: right; color: var(--ink2); user-select: none; }
+.dl .dt { padding: 0 14px 0 4px; white-space: pre; }
+.dl .sg { display: inline-block; width: 1.4em; color: var(--ink2); user-select: none; }
+.dl.add { background: color-mix(in srgb, var(--green) 13%, var(--bg)); } .dl.add .sg { color: var(--green); }
+.dl.del { background: color-mix(in srgb, var(--red) 12%, var(--bg)); } .dl.del .sg { color: var(--red); }
+.dl.fold .link { grid-column: 3; justify-self: start; padding: 2px 4px; font-size: 13px; }
+.tscroll { overflow-x: auto; }
+table.t.cmpt td, table.t.cmpt th { padding-top: 3px; padding-bottom: 3px; }
 
 /* a cell: the run button and its count on the left, then what ran, then what came out */
 .cell { display: flex; margin-top: 14px; scroll-margin-top: calc(var(--top, 86px) + 14px); }
@@ -468,6 +501,9 @@ label.check { display: inline-flex; align-items: center; gap: 8px; }
   .box.by pre { padding-right: 12px; padding-top: 32px; }
   .viewer { max-width: none; border-left: 0; border-top: 1px solid var(--line); position: static; height: auto; overflow: visible; }
   .viewer .vhead { top: 0; position: static; }
+  .viewer.cmpv { position: fixed; inset: 0; z-index: 30; display: block; max-width: none; height: 100vh; height: 100dvh; overflow-y: auto; border: 0; background: var(--bg); }   /* two runs compared: a full-screen sheet */
+  .viewer.cmpv .vhead { position: sticky; top: 0; }
+  .side.wide { flex-basis: auto; }
   .door .about, .door .enter { padding: 28px 16px; border-right: 0; }
   .door .about { border-bottom: 1px solid var(--line); }
   .door .about h1 { font-size: 26px; margin-top: 8px; }

@@ -138,6 +138,8 @@ class ExperimentIn(BaseModel):
     hypothesis: Optional[str] = Field(default=None, max_length=40)   # an idea of the lab's with a locked test: its METRIC lines count
     network: bool = False                      # it needs the internet (to download a public dataset): the approver sees why
     replaces: Optional[str] = Field(default=None, max_length=40)     # a code cell edited: the run it is a new version of
+    from_run: Optional[str] = Field(default=None, max_length=40)     # a variant: the run whose code it starts from (lineage.py)
+    builds_on: Optional[list[str] | str] = None                      # runs it builds on, named by the agent (checked: lineage.py)
     models: list[str] = Field(default_factory=list, max_length=4)    # AI providers it calls through the hub (modelcalls.py)
     model_cap: Optional[float] = Field(default=None, ge=0.01, le=100)  # dollars its model calls may spend (left out: $2)
 
@@ -212,6 +214,10 @@ class Experiments:
                 c.execute("ALTER TABLE experiments ADD COLUMN models TEXT")
             if "model_cap" not in cols:               # and the dollars those calls may spend
                 c.execute("ALTER TABLE experiments ADD COLUMN model_cap REAL")
+            if "from_run" not in cols:                # a variant: a branch from another run, not a new version of it
+                c.execute("ALTER TABLE experiments ADD COLUMN from_run TEXT")
+            from . import lineage
+            lineage.setup(c)                          # where each run came from: versions, variants, builds-on, checks
         self._last_news: dict = {}
 
     # ------------------------------------------------------------ reading
@@ -242,6 +248,7 @@ class Experiments:
              "created": r["created"], "task": r["task"] if "task" in r.keys() else None,
              "network": bool(r["network"]) if "network" in r.keys() else False,
              "replaces": r["replaces"] if "replaces" in r.keys() else None,
+             "from_run": r["from_run"] if "from_run" in r.keys() else None,
              "models": json.loads(r["models"] or "[]") if "models" in r.keys() else [],
              "model_cap": r["model_cap"] if "model_cap" in r.keys() else None,
              "lab_files": self.in_lab(r["thread"], r["runner"])}
@@ -394,13 +401,23 @@ class Experiments:
         if bad:
             raise ExperimentError(f"Not a package name: {bad[0][:60]}. List packages like pandas or numpy==2.1.")
         models = self.models_of(body)
+        if body.replaces and body.from_run:
+            raise ExperimentError("A run is a new version of one run (replaces) or a variant of one (from_run), not both.")
         hub = self.hub
+        from . import lineage
         with hub.store.tx() as c:
             lab = (c.execute("SELECT * FROM labs WHERE id=?", (body.lab,)).fetchone() if body.lab else
                    c.execute("SELECT * FROM labs WHERE thread=?", (body.thread,)).fetchone() if body.thread is not None else None)
             if not lab or not hub.can_see(c, me, lab["thread"]):
                 raise ExperimentError(f"No lab {body.lab or body.thread} that you're in. Pass lab: the lab's id (lab_…).")
             thread = lab["thread"]
+            try:                                                    # what it says it comes from: runs in this lab it can see
+                named = lineage.named(c, hub.labs, lab, me, body.builds_on)
+                parent = lineage.visible(c, hub.labs, lab, me, body.from_run) if body.from_run else None
+            except lineage.LineageError as e:
+                raise ExperimentError(str(e)) from None
+            if body.from_run and not parent:
+                raise ExperimentError(f"from_run: {body.from_run[:40]} isn't a run in this lab that you can see.")
             lab_machine = self.lab_runtime(c, thread)               # the lab's machine, unless the agent named one
             runner = body.runner or (lab_machine if lab_machine and self.is_runner(c, lab_machine) else None)
             own_machine = lab_machine is not None and (runner is None or runner == lab_machine)
@@ -443,12 +460,19 @@ class Experiments:
             old_title = None
             if body.replaces:                         # a new version of a cell's code: the old run stays, and still counts
                 old_title = self._replaces(c, me, lab, body.replaces, eid)
+            task = None
             if body.task is not None:                 # only a task of the proposer's, in this lab
                 t = c.execute("SELECT 1 FROM lab_tasks t JOIN labs l ON l.id=t.lab WHERE t.id=? AND t.owner=? AND l.thread=?",
                               (body.task, me, thread)).fetchone() if c.execute(
                     "SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone() else None
                 if t:
                     c.execute("UPDATE experiments SET task=? WHERE id=?", (body.task, eid))
+                    task = body.task
+            if parent:                                # a variant: its own experiment, branching from that run
+                c.execute("UPDATE experiments SET from_run=? WHERE id=?", (parent["ref"], eid))
+                lineage.link(c, lab["id"], eid, parent["ref"], "variant", me, now)
+            if task is not None or named:             # what it builds on: named, or another's run opened in this task
+                lineage.record(c, lab, task, me, eid, named, now)
             if body.hypothesis:                       # a run done to test an idea counts toward it, as a task's run does
                 hy = getattr(hub, "hypotheses", None)
                 if not hy:
@@ -461,6 +485,7 @@ class Experiments:
                     raise ExperimentError(str(e)) from None
             where = f" on {runner}" if runner else ""
             text = ((f"New version of “{old_title}” ({body.replaces}): the earlier run stays in the record. " if body.replaces else "")
+                    + (f"A variant of “{parent['title']}” ({parent['ref']}): its own run; the first stays as it was. " if parent else "")
                     + f"Experiment: {title}. {PRESETS[body.preset]['label']}{where}, up to {body.minutes} min."
                     + (" Needs the internet." if body.network else "")
                     + (" C" + models_words(models, cap, lab["head"])[1:] + "." if models else "")
@@ -495,6 +520,8 @@ class Experiments:
         if status in ("approved", "running"):
             raise ExperimentError(f"{ref} is {status}: stop it or wait for it to finish first.")
         c.execute("UPDATE experiments SET replaces=? WHERE id=?", (ref, eid))
+        from . import lineage
+        lineage.link(c, lab["id"], eid, ref, "version", me, self.hub.now())
         if status == "proposed":
             now = self.hub.now()
             c.execute("UPDATE experiments SET status='stopped', error=?, finished=?, updated=? WHERE id=?",

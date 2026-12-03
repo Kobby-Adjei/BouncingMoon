@@ -98,6 +98,8 @@ class HypothesisIn(BaseModel):
     higher: Optional[bool] = None                # said outright with a test: never assumed
     seeds: Optional[int] = Field(default=None, ge=3, le=200)    # seeds per arm the verdict is taken on, fixed in advance
     predicted: Optional[float] = None            # the gain the proposer expects (arm over baseline, in the good direction)
+    refines: Optional[str] = Field(default=None, max_length=40, alias="from")   # the idea on the board this one refines (hy_…)
+    model_config = {"populate_by_name": True}
 
 
 class TestIn(BaseModel):
@@ -653,7 +655,7 @@ class Hypotheses:
             hcols = {r["name"] for r in c.execute("PRAGMA table_info(hypotheses)")}
             for col, kind in (("metric", "TEXT"), ("arm", "TEXT"), ("baseline", "TEXT"), ("higher", "INTEGER NOT NULL DEFAULT 1"),
                               ("declared_at", "REAL"), ("seeds", "INTEGER"), ("decided_why", "TEXT"), ("gates_version", "INTEGER"),
-                              ("predicted", "REAL")):
+                              ("predicted", "REAL"), ("from_idea", "TEXT")):   # from_idea: the idea this one refines
                 if col not in hcols:                   # the declared test (directed_test)
                     c.execute(f"ALTER TABLE hypotheses ADD COLUMN {col} {kind}")
             tcols = {r["name"] for r in c.execute("PRAGMA table_info(lab_tasks)")}
@@ -688,7 +690,8 @@ class Hypotheses:
                           "seeds": (r["seeds"] if "seeds" in r.keys() and r["seeds"] else SEEDS_MIN),
                           "predicted": r["predicted"] if "predicted" in r.keys() else None}
                          if "metric" in r.keys() and r["metric"] else None),
-                "prediction": self.prediction(r), "novelty": novelty(c, r)}
+                "prediction": self.prediction(r), "novelty": novelty(c, r),
+                "from": r["from_idea"] if "from_idea" in r.keys() else None}
 
     @staticmethod
     def prediction(r) -> Optional[dict]:
@@ -756,7 +759,9 @@ class Hypotheses:
         return (["Hypotheses (tested ones stay, so nobody repeats a dead end):"] + lines) if lines else []
 
     # ------------------------------------------------------------ proposing and linking
-    def propose(self, c, me: str, lab_ref, text: str, why: Optional[str] = None, bar: bool = False, test: Optional[dict] = None) -> dict:
+    def propose(self, c, me: str, lab_ref, text: str, why: Optional[str] = None, bar: bool = False, test: Optional[dict] = None,
+                refines: Optional[str] = None) -> dict:
+        """refines: an idea of this lab's that the new one goes deeper on (hypotheses.from_idea), shown as "refines" with it."""
         lab = self.hub.labs.find(c, me, lab_ref)
         if me != self.hub.SYSTEM and me != lab["head"] and not c.execute(
                 "SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], me)).fetchone():
@@ -778,6 +783,9 @@ class Hypotheses:
                     raise HypothesisError(f"That's too close to {d['id']}, which was falsified" + (f": {d['reason']}" if d["reason"] else "")
                                           + ". Try something genuinely different.")
         test = clean_test(test)
+        refines = str(refines or "").strip() or None
+        if refines and not c.execute("SELECT 1 FROM hypotheses WHERE id=? AND lab=?", (refines, lab["id"])).fetchone():
+            raise HypothesisError(f"from: {refines[:40]} isn't an idea in this lab.")
         superseded = None
         if same and test and not same["metric"] and not same["decided_by"] and same["status"] in ("untested", "testing", "inconclusive"):
             superseded = same                         # the same idea, now with its test said first: a fresh, declared version
@@ -790,6 +798,8 @@ class Hypotheses:
         if test:
             c.execute("UPDATE hypotheses SET metric=?, arm=?, baseline=?, higher=?, seeds=?, predicted=?, declared_at=? WHERE id=?",
                       (test["metric"], test["arm"], test["baseline"], 1 if test["higher"] else 0, test["seeds"], test["predicted"], now, hid))
+        if refines:
+            c.execute("UPDATE hypotheses SET from_idea=? WHERE id=?", (refines, hid))
         from . import record
         record.event(c, hid, lab["id"], None, "untested", me, None, now)
         if superseded:
@@ -1412,7 +1422,7 @@ def mount(app, hub, hy: Hypotheses) -> None:
             with hub.store.tx() as c:
                 return hy.propose(c, me["handle"], lab_id, body.text, body.why, body.bar,
                                   {"metric": body.metric, "arm": body.arm, "baseline": body.baseline, "higher": body.higher, "seeds": body.seeds,
-                                   "predicted": body.predicted})
+                                   "predicted": body.predicted}, refines=body.refines)
         return guard(run)
 
     @app.post("/v1/verdict")

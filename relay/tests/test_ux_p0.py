@@ -230,7 +230,7 @@ def test_prose_escapes_first_then_marks():
 def test_live_updates_patch_only_what_changed_and_wait_while_the_reader_is_using_it():
     js = (WEB / "app.js").read_text()
     # each cell keyed by its id with a fingerprint of its data: an unchanged cell stays the very same element
-    assert 'el.setAttribute("data-h", hash(JSON.stringify([c, x || null]) + look));' in js
+    assert 'el.setAttribute("data-h", hash(JSON.stringify([c, x || null, namesIn(c, x)]) + look));' in js
     assert "if (o === nw || o.isEqualNode(nw)) return o;" in js and "function patch(parent, kids, apply, doomed)" in js
     # a live update waits while it would take a selection, a field being typed in, or an open menu's button
     assert "if (live && inUse(doomed)) { pendingDraw = true; return; }" in js

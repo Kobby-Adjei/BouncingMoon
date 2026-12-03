@@ -299,9 +299,10 @@ class Cloud:
         for t in gone:
             self.close(t)
 
-    def run_code(self, me: str, lab, task: int, code: str, packages: tuple = ()) -> str:
+    def run_code(self, me: str, lab, task: int, code: str, packages: tuple = (), builds_on=None) -> str:
         """One cell, one at a time a task; its minutes held while it runs; kept only if the task is still the caller's when
-        it ends. `packages`: extra pip packages, for the task's first cell (its machine is built with them)."""
+        it ends. `packages`: extra pip packages, for the task's first cell (its machine is built with them). `builds_on`:
+        runs the agent says this one builds on, checked before it runs (lineage.py)."""
         from .experiments import PACKAGE_RE
         packages = tuple(" ".join(str(x).split()) for x in (packages or ()) if str(x).strip())
         bad = [x for x in packages if not PACKAGE_RE.match(x) or x.startswith("-")]
@@ -309,17 +310,23 @@ class Cloud:
             raise SandboxError(f"Not a package name: {bad[0][:60]}. List packages like transformers or torchaudio==2.5.1.")
         if len(packages) > EXTRA_MAX:
             raise SandboxError(f"At most {EXTRA_MAX} extra packages.")
+        from . import lineage
+        with self.hub.store.ro() as c:                # a run it names must be one of this lab's that it can see, before it runs
+            try:
+                named = lineage.named(c, self.hub.labs, lab, me, builds_on)
+            except lineage.LineageError as e:
+                raise SandboxError(str(e)) from None
         with self.lock:
             if task in self.running:
                 raise SandboxError("A cell is already running for this task. Wait for it to finish, then run the next.")
             self.running.add(task)
         try:
-            return self._run_code(me, lab, task, code, packages)
+            return self._run_code(me, lab, task, code, packages, named)
         finally:
             with self.lock:
                 self.running.discard(task)
 
-    def _run_code(self, me: str, lab, task: int, code: str, packages: tuple = ()) -> str:
+    def _run_code(self, me: str, lab, task: int, code: str, packages: tuple = (), named: tuple = ()) -> str:
         hub = self.hub
         self.sweep()
         if lab["runtime"] != CLOUD:
@@ -401,6 +408,8 @@ class Cloud:
             prov = getattr(hub, "provenance", None)
             ev = prov.record(c, lab["id"], task, me, "run", f"code_run:{cur.lastrowid}", (r["stdout"] or "") + "\n" + (r["stderr"] or ""),
                              title=f"Code run {cur.lastrowid}") if prov else None
+            from . import lineage                    # what it built on: named, or another's run this task opened first
+            lineage.record(c, lab, task, me, f"code_run:{cur.lastrowid}", list(named), hub.now())
             hy = getattr(hub, "hypotheses", None)
             if hy and r["exit_code"] == 0:
                 hy.record_metrics(c, lab["id"], task, f"code_run:{cur.lastrowid}", r["stdout"] or "")

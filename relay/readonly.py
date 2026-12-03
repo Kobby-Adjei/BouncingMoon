@@ -207,6 +207,10 @@ class Page:
         self.ideas = {x["id"]: x for x in nb["ideas"]}
         self.people = nb["people"]
         self.lab = nb["lab"]
+        self.labels = nb.get("labels") or {}             # run ref -> "run 1", "run 1 v2"
+        self.cell_of = {v["ref"]: x["id"] for x in nb["cells"] if x["kind"] in ("run", "experiment")
+                        for v in [x, *(x.get("versions") or [])]}
+        self.cell_ids = {x["id"] for x in nb["cells"]}
 
     # ---- who wrote it
     def who(self, handle) -> dict:
@@ -376,7 +380,10 @@ class Page:
             spec = (f"\n\n{pad('new')}{esc(t['arm'])}\n{pad('current')}{esc(t['baseline'])}\n{pad('metric')}{esc(t['metric'])}"
                     f"<span class=c>   # {'higher' if t['higher'] else 'lower'} is better</span>\n{pad('runs')}<span class=n>{t['seeds']}</span> seeds each"
                     + (f"\n{pad('expect')}<span class=n>{signed(t['predicted'] * (1 if t['higher'] else -1), 3)}</span>" if t.get("predicted") is not None else ""))
-        inner = (f"{self.kw('idea')}{' --key' if x['bar'] else ''}\n{esc(x['text'])}" + (f"\n<span class=c># {esc(x['why'])}</span>" if x.get("why") else "") + spec)
+        parent = self.ideas.get(x.get("from") or "")
+        refines = (f"\n{self.kw('refines:')} <a href='#c-{esc(parent['id'])}'>{esc(parent['label'])}</a> {esc(gist(parent['text'], 6))}" if parent else "")
+        inner = (f"{self.kw('idea')}{' --key' if x['bar'] else ''}\n{esc(x['text'])}" + refines
+                 + (f"\n<span class=c># {esc(x['why'])}</span>" if x.get("why") else "") + spec)
         lock = (f"<div class=lock>Test locked {esc(stamp(x['declared_at']))}, before any run</div>" if x.get("declared_at") else "<div class=lock>Test locked before any run</div>") if t else ""
         extra = ""
         if x["status"] == "withdrawn":
@@ -386,10 +393,54 @@ class Page:
         word, tone = self.standing(x)
         return self.cell(c["id"], self.cmd_box(x["by"], inner) + lock + extra, "gap", n, f"<span class='mk {tone}'>{esc(x['label'])}</span>")
 
+    # ---- where a run came from: its from line, and what a verdict counted
+    def to(self, ref, text=None) -> str:
+        label = text or self.labels.get(ref) or ref
+        cid = self.cell_of.get(ref)
+        return f"<a href='#c-{esc(cid)}'>{esc(label)}</a>" if cid else esc(label)
+
+    def from_line(self, c) -> str:
+        """run 2  from: H1 Annealing lowers ECE · task 4 · v2 of run 1 · builds on run 3   (a check: check: run 1 on new seeds · …)"""
+        x = self.ideas.get(c.get("idea") or "")
+        parts = []
+        if x:
+            parts.append((f"<a href='#c-{esc(x['id'])}'>{esc(x['label'])}</a>" if x["id"] in self.cell_ids else esc(x["label"]))
+                         + f" {esc(gist(x['text'], 4))}")
+        if c.get("task") is not None:
+            said = esc(f"{self.nm(c.get('task_by'))}'s task “{gist(c.get('task_what'), 4)}”")
+            parts.append(f"<a href='#c-t{c['task']}'>{said}</a>" if f"t{c['task']}" in self.cell_ids else said)
+        label = c.get("label") or ""
+        if (c.get("version") or 1) > 1:
+            root = label.rsplit(" v", 1)[0]
+            parts.append(f"v{c['version']} of {self.to(c['ref'], root)}")
+        if c.get("from_run"):
+            parts.append(f"variant of {self.to(c['from_run'])}")
+        if c.get("builds_on"):
+            parts.append("builds on " + ", ".join(self.to(r) for r in c["builds_on"]))
+        ck = next((k for k in self.nb["cells"] if k["kind"] == "check" and k.get("task") == c.get("task")), None) if c.get("check") else None
+        of = next((k for k in self.nb["cells"] if k["kind"] == "task" and ck and k.get("task") == ck.get("of")), None)
+        if c.get("checks"):
+            head = f"{self.kw('check:')} " + ", ".join(self.to(r) for r in c["checks"]) + (f" {esc(c['check_seeds'])}" if c.get("check_seeds") else "")
+            line = " · ".join([head, *parts])
+        elif of:
+            line = " · ".join([f"{self.kw('check:')} <a href='#c-{esc(of['id'])}'>{esc(self.nm(of['by']))}'s task “{esc(gist(of['what'], 4))}”</a>", *parts])
+        else:
+            line = (f"{self.kw('from:')} " + " · ".join(parts)) if parts else ""
+        return f"<span class=fromln><span class=rl>{esc(label)}</span>{'  ' + line if line else ''}</span>" if label or line else ""
+
+    def counted_line(self, x) -> str:
+        """counted: run 1 v2 (seeds 1–5), run 3"""
+        from .lineage import seed_words
+        k = x.get("counted") or []
+        if not k:
+            return ""
+        return ("<p class='counted mono'><span class=dim>counted: </span>"
+                + ", ".join(self.to(u["run"]) + (f" <span class=dim>({esc(seed_words(u['seeds']))})</span>" if u.get("seeds") else "") for u in k)
+                + "</p>")
+
     def run(self, c, n) -> str:
         failed = c["exit_code"] != 0
-        x = self.ideas.get(c.get("idea") or "")
-        head = f"{self.kw('check:' if c.get('check') else 'test:')} {esc(self.iname(x))}\n" if x else ""
+        head = self.from_line(c)
         rr = c.get("rerun")
         mark = self.star() if rr and rr["status"] == "running" else self.cross(f"exit code {c['exit_code']}") if failed else self.tick(c.get("seconds"))
         body = (self.code_box(c["code"], c["by"], head) + self.output(c.get("stdout"))
@@ -403,8 +454,7 @@ class Page:
         waiting, going = c["status"] == "proposed", c["status"] in ("approved", "running")
         mark = (self.tick(c.get("seconds")) if c["status"] == "done" else "<span class='mk dim'>queued</span>" if c["status"] == "approved"
                 else self.star(c.get("seconds")) if going else "<span class='mk dim'>waits</span>" if waiting else self.cross(c["status"].replace("_", " ")))
-        x = self.ideas.get(c.get("idea") or "")
-        head = (f"{self.kw('test:')} {esc(self.iname(x))}\n" if x else "") + (
+        head = self.from_line(c) + (
             "" if c["title"] == "Code cell" and not c.get("why") else f"<span class=c># {esc(c['title'])}{(': ' + esc(short(c['why'], 200))) if c.get('why') else ''}\n</span>")
         facts = ""
         if waiting:
@@ -508,7 +558,7 @@ class Page:
         else:
             plot = f"<div class=outp><p>{sentence}</p></div>"
         head = f"{self.kw('verdict:')} {esc(self.iname(x))}<span class=c>   # {esc(x['label'])}</span>"
-        return self.cell(c["id"], f"<div class='box by'><pre>{head}</pre>{self.byline(None)}</div>{plot}"
+        return self.cell(c["id"], f"<div class='box by'><pre>{head}</pre>{self.byline(None)}</div>{plot}{self.counted_line(x)}"
                          f"<div class='checks ruled'>{self.idea_checks(x)}<span class='standing {tone}'>{esc(word)}</span>"
                          f"<span class=end><span class=mono>proof/{esc(x['label'])}.json</span></span></div>", "", n, self.tick())
 

@@ -10,6 +10,8 @@ A receipt is one JSON document for one hypothesis, signed with the hub's own Ed2
   the hub (provider, model, sizes, tokens, cost, status, and the sha256 of each request and reply, never their bodies),
   and its witness: "hub" when the
   hub ran it in the lab's cloud machine and saw its output itself, "runner" when the user's own machine reported it;
+- each counted run's lineage: every version of it back to the first (with the sha256 of each version's code), the run it
+  is a variant of (with that run's own chain), and the runs it builds on or checks (lineage.py);
 - each piece of evidence a claim quoted: its sha256, the quote and where it sits, and how the hub checked it;
 - each check: who did it, their company as the hub knows it, their verdict, and what they opened themselves;
 - novelty: whether a prior-work search found it already shown, close, or nothing, with every answer the hub kept (the
@@ -126,6 +128,13 @@ def _run(c, ref: str) -> Optional[dict]:
     return out
 
 
+def _lineage(c, refs: list) -> list:
+    from . import lineage
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='run_links'").fetchone():
+        return []
+    return lineage.receipt_part(c, sorted(refs))
+
+
 def _hidden(c, r, tasks: list, checks: list, runs: list) -> list:
     """The cells of this idea someone hid from the notebook view, and who: hiding changes nothing in the record, so the
     receipt still carries all of it and says what the notebook doesn't show."""
@@ -189,11 +198,12 @@ def build(c, hid: str, origin: str = "") -> dict:
                      "delta": delta(d) if d.get("arms") else None,
                      "extra": d.get("extra"), "repeats": d.get("repeats"), "seeds_min": SEEDS_MIN} if d else None),
         "runs": [x for x in (_run(c, ref) for ref in runs) if x],
+        "lineage": _lineage(c, d.get("runs") or []),     # where each counted run came from: versions, variant, builds-on
         "evidence": evidence,
         "checks": checks,
         "novelty": nov,                            # beside the verdict, never part of it: prior-work answers the hub kept
         "recomputed": ["the code gate's verdict and p-values, from counted.eligible"],
-        "attested": ["status", "the evidence and rival gates", "checks", "what runner-witnessed runs printed", "novelty"],
+        "attested": ["status", "the evidence and rival gates", "checks", "what runner-witnessed runs printed", "novelty", "lineage"],
     }
 
 
@@ -238,6 +248,18 @@ def verify(receipt: dict, key_hex: Optional[str] = None, outputs: Optional[dict]
         j = judge(d, t["metric"], bool((receipt.get("hypothesis") or {}).get("bar")), t.get("seeds"))["why"]
         if stated != "run_failed" and j != stated:            # a failed run is the hub's word; every other verdict recomputes
             problems.append(f"Its numbers give the verdict {j}, not the {stated} it states.")
+    if "lineage" in receipt and k is not None:              # each counted run carries its own chain, ending at itself
+        chains = {x.get("run"): x for x in receipt.get("lineage") or []}
+        for ref in sorted({u.get("run") for u in k.get("rows") or [] if u.get("run")}):
+            x = chains.get(ref)
+            if not x or not x.get("versions") or x["versions"][-1].get("id") != ref:
+                problems.append(f"{ref}: its lineage isn't in the receipt, or doesn't end at that run.")
+        by_id = {x["id"]: x for x in receipt.get("runs") or []}
+        for x in chains.values():
+            last = (x.get("versions") or [{}])[-1]
+            run = by_id.get(x.get("run"))
+            if run and last.get("code_sha256") and run.get("code_sha256") and last["code_sha256"] != run["code_sha256"]:
+                problems.append(f"{x['run']}: its lineage names other code than the run itself.")
     for ref, text in (outputs or {}).items():
         run = next((x for x in receipt.get("runs") or [] if x["id"] == ref), None)
         if not run:

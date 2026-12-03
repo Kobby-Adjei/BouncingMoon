@@ -138,7 +138,8 @@ def test_the_app_is_one_screen_a_notebook():
     assert 'const menus = [["File", fileMenu], ["Edit", editMenu], ["View", viewMenu], ["Insert", insertMenu], ["Runtime", runtimeMenu], ["Agents", agentsMenu], ["Help", helpMenu]];' in js
     for add in ('add("+ Code", "code"', 'add("+ Ask", "ask"', 'add("+ Idea", "idea"', 'add("+ Paper", "paper"', '"Run overnight")'):
         assert add in js, add
-    assert 'tab("toc", "Table of contents", ICON.toc), tab("now", "Now: what each agent is doing", ICON.now), tab("files", "Files", ICON.files), tab("find", "Find", ICON.find)' in js
+    assert ('tab("toc", "Table of contents", ICON.toc), tab("runs", "Runs: where each one came from", ICON.runs), tab("now", "Now: what each agent is doing", ICON.now), '
+            'tab("files", "Files", ICON.files), tab("find", "Find", ICON.find)') in js
     assert 'api("GET", `/labs/${enc(id)}/notebook` + (ui.showHidden ? "?hidden=1" : ""))' in js and "function runtimeButton()" in js
     # it opens on the notebook last open, else the newest, else a blank one with a question box
     assert 'go(pick ? `n/${pick.id}` : "new", true);' in js and '"aria-label": "Your question"' in js and "Paste a paper: arXiv id or link" in js
@@ -419,5 +420,31 @@ def test_now_says_what_each_agent_is_doing_and_the_next_step_is_one_button():
     for step in ('"Add an idea"', '"Lock its test"', '"Test it"', '"Get a second opinion"', '"Search prior work"', '"Run overnight"', '"Write it up"'):
         assert step in js, step
     # ideas and tasks by their own words: no "H1" or task numbers in headers and the contents
-    assert "const iname = (x) => gist(x.text);" in js and 'kw("test:"), ` ${iname(x)}`' in js and 'rows.push(anchor(c.id, "l1", iname(x), standing(x)));' in js
+    assert "const iname = (x) => gist(x.text);" in js and 'rows.push(anchor(c.id, "l1", iname(x), standing(x)));' in js
+    assert 'kw("test:"), ` ${iname(idea(preset.idea))}`' in js and "`${nm(c.task_by)}'s task “${gist(c.task_what, 4)}”`" in js   # a run's task: whose, and its words
     assert "[task ${c.of}]" not in js and "`test ${x.label}`" not in js
+
+
+def test_where_each_run_came_from():
+    """Lineage on the page: a from line on every run (each part a link to its cell), Try a variant beside Edit, a Runs
+    tab with an indented text tree (no graph canvas), two runs compared in the viewer (a line diff, one table, one plot),
+    the runs a verdict counted, and an idea that refines another."""
+    js, html = app_files()
+    assert "function fromLine(c)" in js and "...codeBox(c.code, c.by, c.id, fromLine(c))" in js and "const head = [fromLine(c)," in js
+    assert 'kw("from:")' in js and 'kw("check:")' in js and '"variant of "' in js and '"builds on "' in js and "`v${c.version} of `" in js
+    assert "function jumpRun(ref)" in js and "ui.ver[chainKey(b)] = v.id" in js
+    # versions stay Edit; a variant is a branch with its own draft and cell
+    assert 'add("variant", "Try a variant", ICON.branch' in js and "from_run: c.ref" in js and "...(d.data.from_run ? { from_run: d.data.from_run } : {})" in js
+    assert '"Run the variant"' in js
+    # the Runs tab: next to contents, Now, files and find; text rows, ticks to pick two, never a canvas
+    assert 'tab("runs", "Runs: where each one came from", ICON.runs)' in js and "function runsPanel()" in js
+    assert 'ui.side === "runs" ? runsPanel()' in js and ".rtree {" in html and ".side.wide {" in html
+    assert 'h("canvas"' not in js.replace('h("canvas", { width: String(w * 2)', "")             # (the PNG export draws on one; the tree never)
+    assert "ui.cmp = b.checked ? [...was, ref].slice(-2) : was;" in js and '"Tick two runs to compare them"' in js
+    # compare: the viewer, a diff with both line numbers, one table per arm and seed, one plot; a full-screen sheet on a phone
+    assert "function compareBody(d, v)" in js and "function comparePlot(d, A, B)" in js and 'parts[2] === "compare"' in js
+    assert "`/labs/${enc(LAB)}/compare?a=${enc(v.a)}&b=${enc(v.b)}`" in js and 'label: "Compare with…"' in js
+    assert ".viewer.cmpv { position: fixed; inset: 0;" in html and ".dl.add {" in html and ".dl.del {" in html
+    # a verdict says which runs it counted; an idea says what it refines
+    assert "plot, countedLine(x)," in js and '"counted: "' in js and "function seedWords(seeds)" in js
+    assert 'kw("refines:")' in js and "...(parent && parent.value ? { from: parent.value } : {})" in js

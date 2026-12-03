@@ -62,6 +62,10 @@ const ICON = {
   stop: () => pic(11, 11, s("rect", { x: "2", y: "2", width: "7", height: "7", fill: "currentColor" })),
   back: () => pic(13, 13, s("path", { d: "M2 2l9 9M11 2l-9 9", ...line, "stroke-width": "1.3" })),
   now: () => pic(16, 14, s("path", { d: "M1 7.5h3.2l2-5 3.6 9 2-4H15", ...line, "stroke-width": "1.5" })),
+  runs: () => pic(16, 15, s("path", { d: "M2 1.5v12M2 4.5h4M6 4.5v5.5M6 7.5h4M6 10h4M2 13.5h6", ...line, "stroke-width": "1.5" })),
+  branch: () => pic(13, 13, s("circle", { cx: "3", cy: "2.5", r: "1.4", ...line, "stroke-width": "1.3" }), s("circle", { cx: "3", cy: "10.5", r: "1.4", ...line, "stroke-width": "1.3" }),
+    s("circle", { cx: "10", cy: "4.5", r: "1.4", ...line, "stroke-width": "1.3" }), s("path", { d: "M3 3.9v5.2M10 5.9c0 2.6-4.2 1.6-6.4 3.6", ...line, "stroke-width": "1.3" })),
+  compare: () => pic(14, 13, s("path", { d: "M4.5 1v11M9.5 1v11M1 4h3.5M9.5 9H13", ...line, "stroke-width": "1.3" })),
 };
 
 // ---- the theme: the system's by default, or the one picked in View › Theme (theme.js applies it before the first paint)
@@ -770,7 +774,8 @@ async function route() {
   if (parts[0] === "n" && parts[1]) {
     const id = decodeURIComponent(parts[1]);
     ui.viewer = parts[2] === "proof" && parts[3] ? { kind: "proof", id: decodeURIComponent(parts[3]) }
-      : parts[2] === "paper" && parts[3] ? { kind: "paper", id: decodeURIComponent(parts[3]) } : null;
+      : parts[2] === "paper" && parts[3] ? { kind: "paper", id: decodeURIComponent(parts[3]) }
+      : parts[2] === "compare" && parts[3] && parts[4] ? { kind: "compare", id: `${decodeURIComponent(parts[3])}|${decodeURIComponent(parts[4])}`, a: decodeURIComponent(parts[3]), b: decodeURIComponent(parts[4]) } : null;
     if (LAB === id && NB) { draw(); return showViewer(); }
     return openNotebook(id);
   }
@@ -926,9 +931,9 @@ function standing(x) {                        // one word for where an idea stan
 function sidebar() {
   const tab = (id, label, icon) => h("button", { type: "button", "data-k": "side-" + id, "aria-label": label, title: label, "aria-pressed": String(ui.side === id),
     onclick: () => { ui.side = ui.side === id ? null : id; draw(); if (ui.side === "find") { const f = $("find"); if (f) f.focus(); } } }, icon());
-  const rail = h("div", { class: "rail" }, tab("toc", "Table of contents", ICON.toc), tab("now", "Now: what each agent is doing", ICON.now), tab("files", "Files", ICON.files), tab("find", "Find", ICON.find));
-  const panel = !ui.side ? null : h("div", { class: "panel" }, ui.side === "toc" ? tocPanel() : ui.side === "now" ? (NB ? nowPanel() : h("p", { class: "hint", text: "Start the notebook first." })) : ui.side === "files" ? filesPanel() : findPanel());
-  return h("nav", { class: "side" + (ui.side ? "" : " shut"), "aria-label": "Table of contents and files" }, rail, panel);
+  const rail = h("div", { class: "rail" }, tab("toc", "Table of contents", ICON.toc), tab("runs", "Runs: where each one came from", ICON.runs), tab("now", "Now: what each agent is doing", ICON.now), tab("files", "Files", ICON.files), tab("find", "Find", ICON.find));
+  const panel = !ui.side ? null : h("div", { class: "panel" }, ui.side === "toc" ? tocPanel() : ui.side === "runs" ? runsPanel() : ui.side === "now" ? (NB ? nowPanel() : h("p", { class: "hint", text: "Start the notebook first." })) : ui.side === "files" ? filesPanel() : findPanel());
+  return h("nav", { class: "side" + (ui.side ? "" : " shut") + (ui.side === "runs" ? " wide" : ""), "aria-label": "Table of contents and files" }, rail, panel);
 }
 const anchor = (id, cls, label, st) => h("a", { class: cls, href: "#c-" + id, onclick: (e) => { e.preventDefault(); jump(id); } },
   h("span", { text: label }), st ? h("span", { class: "st " + st[1], text: st[0] }) : null);
@@ -949,6 +954,55 @@ function tocPanel() {
     else if (c.kind === "note") { const head = /^#{1,6}\s+(.*)$/m.exec(c.text); rows.push(anchor(c.id, head ? "" : "l1", short(head ? head[1] : c.text, 44))); }
   }
   return h("div", null, h("h2", { text: "Table of contents" }), h("div", { class: "toc" }, ...rows));
+}
+// ---- Runs: an indented tree of where each run came from. idea → task → run, and under a run its versions, then the
+// variants, checks and runs built on it; ideas that refine an idea under it; the nights that ran them. Tick two to compare.
+const STATE_MARK = { ok: ["✓", "ok", "ran"], wait: ["…", "dim", "waiting"], fail: ["✕", "no", "failed"] };
+const REL = { variant: "variant", check: "check", builds_on: "builds on" };
+function runsPanel() {
+  if (!NB) return h("p", { class: "hint", text: "Start the notebook first." });
+  const tr = NB.runs || { tree: [], nights: [] }, rows = [], pick = ui.cmp || [];
+  const pickBox = (ref, label) => { const b = h("input", { type: "checkbox", "data-k": "cmp-" + ref, "aria-label": `Compare ${label}` }); b.checked = pick.includes(ref);
+    b.addEventListener("change", () => { const was = (ui.cmp || []).filter((r) => r !== ref); ui.cmp = b.checked ? [...was, ref].slice(-2) : was; draw(); }); return b; };
+  const pad = (d) => ({ style: `padding-left:${d * 12}px` });
+  const runRow = (n, d, rel) => {
+    const [mk, tone, word] = STATE_MARK[n.state] || STATE_MARK.fail;
+    rows.push(h("div", { class: "rrow" + (n.hidden ? " dim" : ""), ...pad(d) }, pickBox(n.ref, n.label),
+      h("a", { class: "rl", href: "#c-" + n.cell, "data-k": "rt-" + n.ref, onclick: (e) => { e.preventDefault(); jumpRun(n.ref); } }, d ? "└ " : "", n.label),
+      rel ? h("span", { class: "rel dim", text: REL[rel] }) : null, h("span", { class: "by", text: nm(n.by) }),
+      n.metric ? h("span", { class: "num", text: n.metric }) : null, h("span", { class: "mk " + tone, title: word, text: mk }, h("span", { class: "vh", text: " " + word }))));
+  };
+  const walk = (n, d) => {
+    if (n.kind === "idea") {
+      const x = idea(n.idea);
+      if (!x) return;
+      const st = standing(x);
+      rows.push(h("div", { class: "rrow idea", ...pad(d) }, h("a", { href: "#c-" + (n.cell || ""), onclick: (e) => { e.preventDefault(); if (n.cell) jump(n.cell); } }, x.label),
+        n.from && idea(n.from) ? h("span", { class: "dim", text: `← ${idea(n.from).label}` }) : null, h("span", { class: "txt", text: iname(x) }), h("span", { class: "st " + st[1], text: st[0] })));
+      for (const k of n.nights || []) rows.push(h("div", { class: "rrow dim", ...pad(d + 1) }, h("a", { href: "#c-" + k.night, onclick: (e) => { e.preventDefault(); jump(k.night); } }, `night ${day(k.started)}`), h("span", { text: `round ${k.round}` })));
+      for (const k of n.children) walk(k, d + 1);
+    } else if (n.kind === "task") {
+      const said = `${nm(n.by)}'s ${n.check ? "check" : "task"}`;
+      rows.push(h("div", { class: "rrow task", ...pad(d) }, n.cell ? h("a", { href: "#c-" + n.cell, onclick: (e) => { e.preventDefault(); jump(n.cell); } }, said) : h("span", { text: said }),
+        h("span", { class: "txt dim", text: gist(n.what, 6) })));
+      for (const k of n.children) walk(k, d + 1);
+    } else {
+      runRow(n, d, n.rel);
+      for (const v of n.versions || []) runRow({ ...v, label: v.label }, d + 1, null);
+      for (const k of n.children) walk(k, d + 1);
+    }
+  };
+  for (const n of tr.tree) walk(n, 0);
+  for (const k of tr.nights || []) {
+    rows.push(h("div", { class: "rrow idea" }, h("a", { href: "#c-" + k.cell, onclick: (e) => { e.preventDefault(); jump(k.cell); } }, `Overnight, ${day(k.started)}`), h("span", { class: "dim", text: k.status === "running" ? "running" : k.rounds.length ? "" : "no idea tested" })));
+    for (const r of k.rounds) rows.push(h("div", { class: "rrow", ...pad(1) }, h("span", { class: "dim", text: `round ${r.round}` }),
+      ...r.ideas.map((id) => idea(id) ? h("a", { href: "#c-" + id, onclick: (e) => { e.preventDefault(); jump(id); } }, idea(id).label) : null)));
+  }
+  const ready = pick.length === 2;
+  const bar = h("div", { class: "rbar" }, h("button", { class: "btn small", type: "button", "data-k": "cmp-go", disabled: !ready, onclick: () => compareRuns(pick[0], pick[1]) }, "Compare"),
+    h("span", { class: "hint", text: ready ? `${runLabel(pick[0])} with ${runLabel(pick[1])}` : pick.length ? `${runLabel(pick[0])} and one more` : "Tick two runs to compare them" }));
+  return h("div", null, h("h2", { text: "Runs" }), rows.length ? bar : null,
+    h("div", { class: "rtree mono", role: "list" }, ...(rows.length ? rows : [h("span", { class: "hint", text: "No code has run yet." })])));
 }
 function filesPanel() {
   const kids = [];
@@ -1044,7 +1098,7 @@ function draw(opts) {
     const v = inView(c), x = c.idea && idea(c.idea);
     const el = decorate(v, (RENDER[v.kind] || (() => null))(v, ["signoff", "discussion", "note"].includes(c.kind) ? null : ++n), c);
     if (!el) continue;
-    el.setAttribute("data-h", hash(JSON.stringify([c, x || null]) + look));
+    el.setAttribute("data-h", hash(JSON.stringify([c, x || null, namesIn(c, x)]) + look));
     cells.push(el);
     // a new version being written goes under the code it is a version of, not at the bottom
     for (const d of ui.drafts) if (d.data && d.data.replaces && baseOf(d.data.replaces) === c) { placed.add(d); cells.push(stand(d.node)); }
@@ -1349,7 +1403,8 @@ function ideaCell(c, n) {
     t ? h("button", { class: "link", type: "button", "data-k": "code-" + x.id, onclick: () => addDraft("code", { idea: x.id }) }, "Run your own code for it") : null,
     ags.length && x.novelty.state === "waiting" ? h("button", { class: "link", type: "button", "data-k": "prior-" + x.id, onclick: () => askPrior(x) }, "Has anyone shown this?") : null) : null;
   return cell(c.id, { cls: "gap", run, n, mark: h("span", { class: "mk " + standing(x)[1], text: x.label }) },
-    cmdBox(x.by, kw("idea"), x.bar ? " --key" : "", "\n", x.text, x.why ? ["\n", h("span", { class: "c", text: `# ${x.why}` })] : null, spec),
+    cmdBox(x.by, kw("idea"), x.bar ? " --key" : "", "\n", x.text, x.from && idea(x.from) ? ["\n", kw("refines:"), " ", cellLink(x.from, idea(x.from).label), ` ${iname(idea(x.from))}`] : null,
+      x.why ? ["\n", h("span", { class: "c", text: `# ${x.why}` })] : null, spec),
     lockLine, noTest, acts);
 }
 
@@ -1359,7 +1414,7 @@ function runCell(c, n) {
   const rr = c.rerun;
   const again = isHead() && c.can_rerun && !(rr && rr.status === "running") ? runBtn("Run it again, exactly as it was", press(async () => { await api("POST", `/code-runs/${c.run}/rerun`); return "Running it again"; }), null, "run-" + c.id) : null;
   return cell(c.id, { run: again, n, mark: rr && rr.status === "running" ? star() : failed ? cross(`exit code ${c.exit_code}`) : tick(c.seconds) },
-    ...codeBox(c.code, c.by, c.id, c.idea && idea(c.idea) ? h("span", null, kw("test:"), ` ${iname(idea(c.idea))}`, "\n") : null), ...output(c.stdout, c.id), ...(failed || !c.stdout.trim() ? output(c.stderr, c.id + "e", "errtext") : []),
+    ...codeBox(c.code, c.by, c.id, fromLine(c)), ...output(c.stdout, c.id), ...(failed || !c.stdout.trim() ? output(c.stderr, c.id + "e", "errtext") : []),
     rr && rr.status !== "running" ? h("div", { class: "checks" }, h("span", null, m(rr.same ? "pass" : "fail"), rr.same ? " ran again: the same output" : rr.status === "failed" ? " ran again: it failed" : " ran again: the output differs")) : null);
 }
 const listWords = (xs) => xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
@@ -1370,8 +1425,7 @@ function experimentCell(c, n) {
   const run = waiting && mine ? runBtn("Approve and run", press(() => api("POST", `/experiments/${enc(c.id)}/approve`, {})), "go", "run-" + c.id)
     : going && isPerson() && !c.stop_requested ? runBtn("Stop it", press(() => api("POST", `/experiments/${enc(c.id)}/stop`)), "stop", "run-" + c.id) : null;
   const mark = c.status === "done" ? tick(c.seconds) : c.status === "approved" ? queued() : going ? star(c.seconds) : waiting ? h("span", { class: "mk dim", text: "waits" }) : cross(c.status.replace("_", " "));
-  const x = c.idea && idea(c.idea);
-  const head = [x ? h("span", null, kw("test:"), ` ${iname(x)}`, "\n") : null,
+  const head = [fromLine(c),
     c.title === "Code cell" && !c.why ? null : h("span", { class: "c", text: `# ${c.title}${c.why ? ": " + short(c.why, 200) : ""}\n` })];
   const facts = waiting ? h("div", { class: "checks" },
     h("span", { text: mine ? "Waits for your OK" : `Waits for ${c.runner && AGENTS[c.runner] ? AGENTS[c.runner].person : lab.head}'s OK` }),
@@ -1440,7 +1494,7 @@ addEventListener("pagehide", () => {               // leaving with a delete stil
 // ---- what each cell lets you do: only what the hub allows this person, on that cell (the referee principle: change what
 // isn't evidence yet, never rewrite evidence; evidence can only be hidden from the view)
 function cellActions(c) {
-  if (!isPerson() || !NB.me.member) return c.kind === "run" || c.kind === "experiment" ? copyActs(c) : [];
+  if (!isPerson() || !NB.me.member) return c.kind === "run" || c.kind === "experiment" ? [...copyActs(c), ...compareAct(c)] : [];
   const head = isHead(), mine = !!c.mine, acts = [];
   const add = (key, label, icon, run, extra) => acts.push({ key, label, icon, run, ...extra });
   const x = c.idea && idea(c.idea);
@@ -1455,10 +1509,15 @@ function cellActions(c) {
       const b = baseOf(c.id), tip = b && b.versions && b.versions.length ? chainOf(b)[chainOf(b).length - 1] : c;      // a new version follows the newest
       addDraft("code", { code, title: c.title && c.title !== "Code cell" ? c.title : "", replaces: tip.ref, of: c.kind === "run" ? `code run ${c.run}` : `“${c.title}”`, idea: x && x.test ? x.id : "" });
     });
+    if (ranOne(c)) add("variant", "Try a variant", ICON.branch, async () => {      // a branch: its own run, from this code
+      const lab = LAB, code = await wholeCode(lab, c).catch((e) => { toast(e.message); return null; });
+      if (code == null || LAB !== lab) return;
+      addDraft("code", { code, title: c.title && c.title !== "Code cell" ? `${c.title}, variant` : "", from_run: c.ref, of: runLabel(c.ref) });
+    });
     if (c.kind === "experiment" && c.status === "proposed" && (mine || head)) add("cancel", "Cancel", ICON.back, press(() => api("POST", `/experiments/${enc(c.id)}/stop`)), { ask: "Cancel this run before it starts?", yes: "Cancel the run" });
     if (c.kind === "experiment" && !going && c.status !== "proposed" && c.status !== "declined") add("again", "Run again, exactly as it was", ICON.again, press(async () => { await api("POST", `/experiments/${enc(c.id)}/again`); return "Running it again"; }));
     if (c.kind === "run" && head && c.can_rerun && !(c.rerun && c.rerun.status === "running")) add("again", "Run again, exactly as it was", ICON.again, press(async () => { await api("POST", `/code-runs/${c.run}/rerun`); return "Running it again"; }));
-    acts.push(...copyActs(c));
+    acts.push(...copyActs(c), ...compareAct(c));
   } else if (c.kind === "idea" && x) {
     const may = x.by === ME.handle || head, open = !x.test && !x.decided_by && ["untested", "testing"].includes(x.status);
     const searched = NB.cells.some((k) => k.kind === "novelty" && k.idea === x.id);       // a prior-work answer, or a question out
@@ -1486,6 +1545,11 @@ const copyActs = (c) => { const out = (c.kind === "run" ? c.stdout : c.log) || "
   return [{ key: "copy", label: out.trim() ? "Copy the code or its output" : "Copy the code", icon: ICON.copy,
     run: (e) => out.trim() && e && e.currentTarget ? menu(e.currentTarget, [{ label: "Copy the code", run: () => copyText(c.code || "", "the code") }, { label: "Copy the output", run: () => copyText(out, "the output") }])
       : copyText(c.code || "", "the code") }]; };
+// Compare with…: the other runs, newest first, in a small menu
+const compareAct = (c) => { const others = NB.cells.flatMap((k) => k.kind === "run" || k.kind === "experiment" ? [k, ...(k.versions || [])] : []).filter((k) => k.ref !== c.ref && k.label);
+  return others.length ? [{ key: "compare", label: "Compare with…", icon: ICON.compare, run: (e) => e && e.currentTarget ? menu(e.currentTarget, others.slice(-12).reverse().map((k) =>
+    ({ label: k.label, about: `${nm(k.by)} · ${short(k.title && k.title !== "Code cell" ? k.title : (k.code || "").split("\n")[0], 36)}`, run: () => compareRuns(c.ref, k.ref) }))) : compareRuns(c.ref, others[others.length - 1].ref) }] : []; };
+const compareRuns = (a, b) => go(`n/${enc(LAB)}/compare/${enc(a)}/${enc(b)}`);
 // the toolbar at a cell's top right, shown on hover and on focus; a delete asks here, inline, first
 function ctools(c, acts) {
   if (!acts.length) return null;
@@ -1547,6 +1611,43 @@ function versionLine(c, base) {
   const note = c !== base ? h("p", { class: "hint vnote2", text: `Version ${c.version} of ${chain.length}` + (ranOne(c) ? ` · ran ${stamp(c.time)} · stays in the record` : ` · ${NOT_RUN[c.status] || "not run"}`) + (ranOne(base) ? ` · v${base.version} is the newest that ran` : "") }) : null;
   return [h("div", { class: "checks vers" }, h("span", { class: "dim", text: "versions" }), sw, ...waits), note];
 }
+// ---- where a run came from: "run 2  from: H1 … · task 4 · v2 of run 1 · builds on run 3", each part a link to its cell
+const runLabel = (ref) => (NB && NB.labels && NB.labels[ref]) || ref;
+// the names of the other runs a cell's from line or counted line shows: when one is renamed, the cell is drawn again
+const namesIn = (c, x) => [c, ...(c.versions || [])].flatMap((v) => [v.from_run, ...(v.builds_on || []), ...(v.checks || [])])
+  .concat(x && x.counted ? x.counted.map((u) => u.run) : []).filter(Boolean).map(runLabel);
+function jumpRun(ref) {                       // a version that isn't the one in view is switched to first
+  const b = baseOf(ref), v = b && chainOf(b).find((x) => x.ref === ref);
+  if (v && b.versions && b.versions.length) { if (v === b) delete ui.ver[chainKey(b)]; else ui.ver[chainKey(b)] = v.id; draw(); }
+  jump(ref);
+}
+const runLink = (ref, text) => baseOf(ref) ? h("a", { href: "#c-" + baseOf(ref).id, onclick: (e) => { e.preventDefault(); jumpRun(ref); } }, text || runLabel(ref)) : h("span", { text: text || runLabel(ref) });
+const cellLink = (id, text) => NB.cells.some((k) => k.id === id) ? h("a", { href: "#c-" + id, onclick: (e) => { e.preventDefault(); jump(id); } }, text) : text;
+const joined = (xs, sep = ", ") => xs.flatMap((x, i) => i ? [sep, x] : [x]);
+function fromLine(c) {
+  const x = c.idea && idea(c.idea), parts = [];
+  if (x) parts.push([cellLink(x.id, x.label), ` ${gist(x.text, 4)}`]);
+  if (c.task != null) parts.push(cellLink(`t${c.task}`, `${nm(c.task_by)}'s task “${gist(c.task_what, 4)}”`));
+  if ((c.version || 1) > 1) { const b = baseOf(c.ref), root = b ? chainOf(b)[0] : null; parts.push([`v${c.version} of `, root ? runLink(root.ref) : (c.label || "").replace(/ v\d+$/, "")]); }
+  if (c.from_run) parts.push(["variant of ", runLink(c.from_run)]);
+  if (c.builds_on && c.builds_on.length) parts.push(["builds on ", ...joined(c.builds_on.map((r) => runLink(r)))]);
+  const ck = c.check && !(c.checks && c.checks.length) ? NB.cells.find((k) => k.kind === "check" && k.task === c.task) : null,
+    of = ck && NB.cells.find((k) => k.kind === "task" && k.task === ck.of);
+  const line = c.checks && c.checks.length ? [kw("check:"), " ", ...joined(c.checks.map((r) => runLink(r))), c.check_seeds ? ` ${c.check_seeds}` : "", ...parts.flatMap((p) => [" · ", p])]
+    : of ? [kw("check:"), " ", cellLink(of.id, `${nm(of.by)}'s task “${gist(of.what, 4)}”`), ...parts.flatMap((p) => [" · ", p])]
+    : parts.length ? [kw("from:"), " ", ...joined(parts, " · ")] : [];
+  return h("span", { class: "fromln" }, h("span", { class: "rl", text: c.label || "" }), line.length ? "  " : null, ...line.flat(2));
+}
+function seedWords(seeds) {                  // "seeds 1–5", "seeds 1, 3 and 7", "seed 2"
+  const s = [...new Set(seeds)].sort((a, b) => (/^-?\d+$/.test(a) && /^-?\d+$/.test(b) ? a - b : String(a).localeCompare(String(b))));
+  if (!s.length) return "";
+  if (s.length === 1) return `seed ${s[0]}`;
+  if (s.every((v) => /^-?\d+$/.test(v)) && s.every((v, i) => +v === +s[0] + i)) return `seeds ${s[0]}–${s[s.length - 1]}`;
+  return s.length > 6 ? `${s.length} seeds` : `seeds ${listWords(s)}`;
+}
+// the runs a verdict was taken on, as the hub counted them
+const countedLine = (x) => x.counted && x.counted.length ? h("p", { class: "counted mono" }, h("span", { class: "dim", text: "counted: " }),
+  ...joined(x.counted.map((u) => h("span", null, runLink(u.run), u.seeds.length ? h("span", { class: "dim", text: ` (${seedWords(u.seeds)})` }) : null)))) : null;
 // a code cell's whole code: the notebook sends long code cut short, so ask for all of it when it was
 async function wholeCode(lab, c) {
   if (!c.code_clipped) return c.code;
@@ -1720,7 +1821,7 @@ function verdictCell(c, n) {
     : h("button", { class: "btn small", type: "button", "data-k": "doubt-" + x.id, title: "You can overrule any check. The notebook records that you did.", onclick: () => notConvinced(x) }, "Not convinced")) : null;
   return cell(c.id, { n, mark: tick() },
     h("div", { class: "box by" }, h("pre", null, kw("verdict:"), ` ${iname(x)}`, h("span", { class: "c", text: `   # ${x.label}` })), byline(null)),
-    plot,
+    plot, countedLine(x),
     h("div", { class: "checks ruled" }, ...ideaChecks(x, c.id + "-"), h("span", { class: "standing " + tone, text: word }), h("span", { class: "end" }, overrule, proofLink(x))),
     saidLine(c.id + "-"));
 }
@@ -1842,7 +1943,8 @@ async function showViewer(force) {
       if (!r.ok) throw new Error("Couldn't make this proof file.");
       const [text, key_] = await Promise.all([r.text(), api("GET", "/v1/receipt-key").catch(() => null)]);
       data = { text, key: key_ };                // the signed bytes exactly: writing the JSON again could change a number
-    } else data = await api("GET", `/papers/${enc(v.id)}`);
+    } else if (v.kind === "compare") data = await api("GET", `/labs/${enc(LAB)}/compare?a=${enc(v.a)}&b=${enc(v.b)}`);
+    else data = await api("GET", `/papers/${enc(v.id)}`);
     if (ui.viewer !== v) return;
     viewed = { key, data };
   } catch (x) { if (ui.viewer !== v) return; viewed = { key, data: null, error: x.message }; }
@@ -1852,15 +1954,17 @@ async function showViewer(force) {
 function viewerPane() {
   const v = ui.viewer;
   if (!v || !NB) return null;
-  const x = v.kind === "proof" ? idea(v.id) : null, name = v.kind === "proof" ? `${x ? x.label : v.id}.json` : `arXiv:${(NB.cells.find((c) => c.id === v.id) || {}).arxiv || ""}`;
+  const x = v.kind === "proof" ? idea(v.id) : null, name = v.kind === "proof" ? `${x ? x.label : v.id}.json` : v.kind === "compare" ? `${runLabel(v.a)} ↔ ${runLabel(v.b)}`
+    : `arXiv:${(NB.cells.find((c) => c.id === v.id) || {}).arxiv || ""}`;
   const data = viewed && viewed.key === `${v.kind}:${v.id}` ? viewed : null;
   const acts = [];
   let body;
   if (!data || (!data.data && !data.error)) body = h("div", { class: "empty", role: "status", text: "Loading…" });
   else if (data.error) body = h("div", { class: "empty", role: "alert", text: data.error });
   else if (v.kind === "proof") { body = proofBody(data.data, name); acts.push(h("button", { class: "btn small", type: "button", "data-k": "dl", onclick: () => download(data.data.text, name) }, "Download")); }
+  else if (v.kind === "compare") body = compareBody(data.data, v);
   else body = paperBody(data.data);
-  return h("aside", { class: "viewer", id: "viewer", "aria-label": "File viewer", "data-key": `${v.kind}:${v.id}` },
+  return h("aside", { class: "viewer" + (v.kind === "compare" ? " cmpv" : ""), id: "viewer", "aria-label": v.kind === "compare" ? "Two runs compared" : "File viewer", "data-key": `${v.kind}:${v.id}` },
     h("div", { class: "vhead" }, h("span", { class: "vtab", text: name }), h("span", { class: "row" }, ...acts,
       h("button", { class: "x", type: "button", "data-k": "vclose", "aria-label": "Close the file", onclick: closeViewer }, ICON.x()))), body);
 }
@@ -1892,6 +1996,66 @@ function proofBody(d, name) {
       h("pre", { class: "nums", "aria-hidden": "true", text: lines.slice(0, cut).map((_, i) => i + 1).join("\n") }), h("pre", null, ...jsonView(lines.slice(0, cut).join("\n"))))),
     cut < lines.length ? moreBtn("proof-all", `Show all ${lines.length} lines`) : null,
     h("div", { class: "vnote" }, h("p", { class: "hint", text: "Signed by this hub. Anyone can check it offline, without trusting the hub: the verdict is worked out again from the numbers in the file." }), copyBlock(cmd)));
+}
+// ---- two runs side by side: their code as one line diff, their METRIC values per arm and seed, and one plot of both
+function compareBody(d, v) {
+  const A = runLabel(d.a.ref), B = runLabel(d.b.ref);
+  const head = (x, sign, cls) => h("div", { class: "cmpwho" }, h("span", { class: cls, text: sign }), " ", runLink(x.ref, runLabel(x.ref)), h("span", { class: "dim", text: ` · ${nm(x.by)}${x.title && x.title !== "Code cell" && !/^Code run \d+$/.test(x.title) ? ` · ${short(x.title, 40)}` : ""}` }));
+  // the diff: unchanged stretches longer than 8 lines fold to one line, opened with a press
+  const out = [], key = "cmp-" + v.id, all = ui.open.has(key);
+  let i = 0;
+  while (i < d.diff.length) {
+    let j = i; while (j < d.diff.length && d.diff[j].op === " ") j++;
+    const run = j - i;
+    if (run > 8 && !all) {
+      const keepHead = i === 0 ? 0 : 3, keepTail = j === d.diff.length ? 0 : 3;
+      out.push(...d.diff.slice(i, i + keepHead), { fold: run - keepHead - keepTail }, ...d.diff.slice(j - keepTail, j));
+    } else out.push(...d.diff.slice(i, j));
+    i = j; while (i < d.diff.length && d.diff[i].op !== " ") out.push(d.diff[i++]);
+  }
+  const lines = out.map((l) => l.fold ? h("div", { class: "dl fold" }, h("span", { class: "dn" }), h("span", { class: "dn" }), h("button", { class: "link", type: "button", "data-k": "fold-" + key, onclick: () => { ui.open.add(key); draw(); } }, `⋯ ${l.fold} unchanged lines`))
+    : h("div", { class: "dl" + (l.op === "+" ? " add" : l.op === "-" ? " del" : "") }, h("span", { class: "dn", text: l.a == null ? "" : String(l.a) }), h("span", { class: "dn", text: l.b == null ? "" : String(l.b) }),
+      h("span", { class: "dt" }, h("span", { class: "sg", "aria-label": l.op === "+" ? "added" : l.op === "-" ? "removed" : null, text: l.op === " " ? " " : l.op }), l.text || " ")));
+  const diff = h("div", { class: "vbody" }, h("div", { class: "diff mono", role: "group", "aria-label": `Code: ${A} against ${B}` }, ...lines));
+  const said = d.same_code ? "The same code." : `${d.removed} line${d.removed === 1 ? "" : "s"} only in ${A}, ${d.added} only in ${B}.`;
+  // the numbers: one row per arm and seed (and metric, when they printed more than one)
+  const many = d.metrics.length > 1;
+  const table = d.rows.length ? h("table", { class: "t cmpt" }, h("thead", null, h("tr", null, many ? h("th", { text: "metric" }) : null, h("th", { text: "arm" }), h("th", { class: "num", text: "seed" }),
+      h("th", { class: "num", text: A }), h("th", { class: "num", text: B }))),
+    h("tbody", null, ...d.rows.map((r) => h("tr", null, many ? h("td", { class: "id", text: r.name }) : null, h("td", { class: "id", text: r.arm || "–" }), h("td", { class: "num", text: r.seed == null ? "–" : r.seed }),
+      h("td", { class: "num", text: r.a == null ? "–" : num(r.a) }), h("td", { class: "num", text: r.b == null ? "–" : num(r.b) })))))
+    : h("p", { class: "hint", text: "Neither printed METRIC lines, so there are no numbers to set side by side." });
+  return h("div", { class: "cmp" },
+    h("div", { class: "vnote" }, head(d.a, "−", "no"), head(d.b, "+", "ok"), h("p", { class: "hint", text: said })),
+    diff, all && d.diff.length > 40 ? moreBtn(key, "Fold unchanged lines") : null,
+    h("div", { class: "vnote" }, h("h3", { class: "mono", text: d.metric ? `METRIC ${d.metric}${many ? ` and ${d.metrics.length - 1} more` : ""}` : "METRIC" }),
+      d.rows.length ? comparePlot(d, A, B) : null, h("div", { class: "tscroll" }, table)));
+}
+// one plot of both runs: per arm, one column of dots for each run, its mean a short line, in the verdict plot's style
+function comparePlot(d, A, B) {
+  const rows = d.rows.filter((r) => r.name === d.metric), t = d.test && d.test.metric === d.metric ? d.test : null;
+  let arms = [...new Set(rows.map((r) => r.arm || "–"))];
+  if (t) arms = [t.baseline, t.arm, ...arms.filter((a) => a !== t.baseline && a !== t.arm)].filter((a) => rows.some((r) => (r.arm || "–") === a));
+  arms = arms.slice(0, 4);
+  const vals = rows.flatMap((r) => [r.a, r.b]).filter((x) => x != null);
+  if (!vals.length) return null;
+  const ax = ticks(Math.min(...vals), Math.max(...vals));
+  const X0 = 58, Y0 = 28, W = 368, H = 222, y = (v) => Y0 + H - (v - ax.min) / (ax.max - ax.min) * H, slot = W / arms.length;
+  const cx = (a, k) => X0 + slot * (a + 0.5) + (k ? 1 : -1) * Math.min(28, slot / 4.5);
+  const jit = [-6, 5, -2, 3, 7, -7, 0, 4, -4, 6];
+  const cols = arms.flatMap((arm, a) => ["a", "b"].map((side, k) => { const v = rows.filter((r) => (r.arm || "–") === arm && r[side] != null).map((r) => r[side]);
+    const mean = v.length ? v.reduce((p, q) => p + q, 0) / v.length : null;
+    return s("g", { style: `fill:var(--s${k + 1});stroke:var(--s${k + 1})` }, ...v.map((val, i) => s("circle", { cx: (cx(a, k) + jit[i % jit.length]).toFixed(1), cy: y(val).toFixed(1), r: "4.2", "stroke-width": "0" },
+      s("title", { text: `${k ? B : A}, ${arm}: ${val}` }))), mean != null ? s("line", { x1: cx(a, k) - 13, x2: cx(a, k) + 13, y1: y(mean).toFixed(1), y2: y(mean).toFixed(1), style: INK, "stroke-width": "1.4" }) : null); }));
+  return s("svg", { class: "plot", viewBox: "0 0 440 318", role: "img", "aria-label": `${d.metric} per arm: ${A} and ${B}, one dot per seed, a line at each mean.` },
+    s("rect", { x: X0, y: Y0, width: W, height: H, style: `fill:var(--bg);${INK}`, "stroke-width": "0.9" }),
+    s("g", { style: INK, "stroke-width": "0.9" }, ...ax.list.map((v) => s("line", { x1: X0 - 4, x2: X0, y1: y(v).toFixed(1), y2: y(v).toFixed(1) }))),
+    s("g", { "font-size": "11", style: FILL_INK, "text-anchor": "end" }, ...ax.list.map((v) => s("text", { x: X0 - 8, y: (y(v) + 4).toFixed(1), text: ax.fmt(v) }))),
+    s("g", { "font-size": "11", style: FILL_INK, "text-anchor": "middle" }, ...arms.map((arm, a) => s("text", { x: X0 + slot * (a + 0.5), y: Y0 + H + 18, text: short(arm, 20) })),
+      s("text", { x: X0 + W / 2, y: 18, "font-size": "12", text: t ? `${d.metric}, ${t.higher ? "higher" : "lower"} is better` : d.metric })),
+    s("g", { "font-size": "11", style: FILL_INK }, ...[A, B].map((lab, k) => [s("circle", { cx: X0 + 8 + k * 120, cy: Y0 + H + 38, r: "4.2", style: `fill:var(--s${k + 1})` }),
+      s("text", { x: X0 + 18 + k * 120, y: Y0 + H + 42, text: short(lab, 16) })])),
+    ...cols);
 }
 function paperBody(p) {
   const refs = Object.fromEntries(p.refs.map((r) => [r.key, r]));
@@ -2030,7 +2194,7 @@ function draftCell(d, label, run, ...kids) {
 const plain = (props) => { const t = h("textarea", { class: "plain", rows: "2", spellcheck: "false", ...props }); grow(t); return t; };
 const DRAFT = {
   code(d, preset) {
-    d.data = { code: preset.code || "", title: preset.title || "", mins: preset.mins || "10", idea: preset.idea || "", replaces: preset.replaces || null, of: preset.of || null, models: preset.models || "", cap: preset.cap || "2" };
+    d.data = { code: preset.code || "", title: preset.title || "", mins: preset.mins || "10", idea: preset.idea || "", replaces: preset.replaces || null, from_run: preset.from_run || null, of: preset.of || null, models: preset.models || "", cap: preset.cap || "2" };
     const [editor, code] = codeArea(d.data.code, (v) => { d.data.code = v; keepDrafts(); }, { "aria-label": "Code", placeholder: "print(\"METRIC name=acc value=0.91 seed=0 arm=new\")" });
     const title = input({ class: "field", placeholder: "What it does", maxlength: "120", "aria-label": "What it does", value: d.data.title });
     const mins = select([2, 5, 10, 30, 60].map((x) => [String(x), `up to ${x} min`]), String(d.data.mins), { "aria-label": "Time limit" });
@@ -2053,12 +2217,13 @@ const DRAFT = {
       if (cap) cap.hidden = !ms.length;
     };
     if (models) { models.addEventListener("change", () => { d.data.models = models.value; keepDrafts(); sayConsent(); }); cap.addEventListener("change", () => { d.data.cap = cap.value; keepDrafts(); sayConsent(); }); sayConsent(); }
-    const replacing = d.data.replaces ? h("p", { class: "hint" }, `A new version of ${d.data.of || d.data.replaces}. Running it makes a new run; the earlier one stays in the record and still counts.`) : null;
-    return draftCell(d, d.data.replaces ? "Run the new version" : "Run this code", async () => {
+    const replacing = d.data.replaces ? h("p", { class: "hint" }, `A new version of ${d.data.of || d.data.replaces}. Running it makes a new run; the earlier one stays in the record and still counts.`)
+      : d.data.from_run ? h("p", { class: "hint" }, `A variant of ${d.data.of || d.data.from_run}: its own run, starting from that code. ${d.data.of || "The first"} stays as it was. It counts toward an idea only if you pick one here.`) : null;
+    return draftCell(d, d.data.replaces ? "Run the new version" : d.data.from_run ? "Run the variant" : "Run this code", async () => {
       if (!code.value.trim()) throw new Error("Write some code first.");
       const lab = NB.lab, head = isHead();
       if (!lab.runtime) { runtimeSheet(); throw new Error("Connect a machine first: code runs there, not here."); }
-      const x = await api("POST", "/experiments", { thread: lab.thread, title: title.value.trim() || "Code cell", code: code.value, minutes: Number(mins.value), ...(tests && tests.value ? { hypothesis: tests.value } : {}), ...(d.data.replaces ? { replaces: d.data.replaces } : {}),
+      const x = await api("POST", "/experiments", { thread: lab.thread, title: title.value.trim() || "Code cell", code: code.value, minutes: Number(mins.value), ...(tests && tests.value ? { hypothesis: tests.value } : {}), ...(d.data.replaces ? { replaces: d.data.replaces } : {}), ...(d.data.from_run ? { from_run: d.data.from_run } : {}),
         ...(models && models.value ? { models: models.value.split(","), model_cap: Number(cap.value) } : {}) });
       if (x.status === "proposed" && head) { try { await api("POST", `/experiments/${enc(x.id)}/approve`, {}); } catch (e) { toast(e.message); } }
       else if (x.status === "proposed") return `It waits for ${lab.head}'s OK`;
@@ -2096,6 +2261,8 @@ const DRAFT = {
     const expect = input({ placeholder: "-0.010", "aria-label": "The change you expect, new minus current (optional)", inputmode: "decimal", maxlength: "24" });
     const key = h("input", { type: "checkbox", id: `f${++uid}` });
     const row = (k, ...v) => [h("span", { text: k }), h("span", { class: "pair" }, ...v)];
+    const others = (NB ? NB.ideas : []).filter((x) => x.status !== "withdrawn");      // an idea that goes deeper on one of these
+    const parent = others.length ? select([["", "refines no idea"], ...others.map((x) => [x.id, `refines ${x.label}: ${iname(x)}`])], "", { "aria-label": "The idea this one refines" }) : null;
     return draftCell(d, "Lock this idea and its test", async () => {
       if (text.value.trim().length < 3) throw new Error("Say the idea in a sentence.");
       const some = [arm, base, metric].filter((x) => x.value.trim()).length;
@@ -2103,11 +2270,11 @@ const DRAFT = {
       const higher = dir.value === "1", e = expect.value.trim().replace(/^\+/, "");
       if (e && !Number.isFinite(Number(e))) throw new Error("Expect: a number, like -0.010.");
       const test = some ? { metric: metric.value.trim(), arm: arm.value.trim(), baseline: base.value.trim(), higher, seeds: Number(seeds.value), ...(e ? { predicted: Number(e) * (higher ? 1 : -1) } : {}) } : {};
-      await api("POST", `/labs/${enc(d.lab)}/hypotheses`, { text: text.value.trim(), bar: key.checked, ...test });
+      await api("POST", `/labs/${enc(d.lab)}/hypotheses`, { text: text.value.trim(), bar: key.checked, ...test, ...(parent && parent.value ? { from: parent.value } : {}) });
       return some ? "Locked. Numbers from before now can't count toward it." : "Added";
     }, text, h("div", { class: "spec" }, ...row("new", arm), ...row("current", base), ...row("metric", metric, dir), ...row("runs", seeds, h("span", { text: "seeds each" })),
       ...row("expect", expect, h("span", { class: "c", text: "# new minus current, optional" }))),
-      h("label", { class: "check hint", for: key.id }, key, "It would change my mind"),
+      h("div", { class: "row" }, h("label", { class: "check hint", for: key.id }, key, "It would change my mind"), parent ? h("div", null, parent) : null),
       h("p", { class: "hint", text: "The test is locked when you run this cell, before any result. Leave new, current and metric empty for an idea only sources can settle." }));
   },
   paper(d) {

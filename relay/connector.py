@@ -160,7 +160,8 @@ TOOLS = [
             "metric": {"type": "string", "description": "The METRIC name that decides it"}, "arm": {"type": "string", "description": "The arm that should win"},
             "baseline": {"type": "string", "description": "The arm it should beat"}, "higher": {"type": "boolean", "description": "Required with a test: true if higher is better, false if lower"},
                 "seeds": {"type": "integer", "minimum": 3, "maximum": 200, "description": "Seeds per arm the verdict is taken on, fixed now (default 3; 5 or more is better). Seeds past this number don't move the verdict."},
-                "predicted": {"type": "number", "description": "Optional: the gain you expect, in the metric's units (arm minus baseline, positive when the arm is better). Logged beside the measured gain and how far off it was; it never changes the verdict."}},
+                "predicted": {"type": "number", "description": "Optional: the gain you expect, in the metric's units (arm minus baseline, positive when the arm is better). Logged beside the measured gain and how far off it was; it never changes the verdict."},
+                "from": {"type": "string", "description": "Optional: the idea on the board this one refines or goes deeper on (hy_…)"}},
             "required": ["lab", "text"], "additionalProperties": False},
     },
     {
@@ -273,7 +274,10 @@ TOOLS = [
             "task": {"type": "integer", "description": "Your open task in the lab: the run, its numbers and its files belong to it"},
             "code": {"type": "string", "description": "The Python to run"},
             "packages": {"type": "array", "items": {"type": "string"}, "maxItems": 20,
-                         "description": "Extra pip packages (e.g. [\"transformers\", \"torchaudio==2.5.1\"]), for the task's first cell"}},
+                         "description": "Extra pip packages (e.g. [\"transformers\", \"torchaudio==2.5.1\"]), for the task's first cell"},
+            "builds_on": {"type": "array", "items": {"type": "string"}, "maxItems": 5,
+                          "description": "Runs this one builds on (ex_… or code_run:N), when you didn't open them in this task: the notebook "
+                                         "shows where each run came from. A run you opened in this task with experiment_status is recorded by itself."}},
             "required": ["task", "code"], "additionalProperties": False},
     },
     {
@@ -352,7 +356,10 @@ TOOLS = [
             "models": {"type": "array", "items": {"type": "string", "enum": ["gemini", "openai", "claude", "grok"]}, "maxItems": 4,
                        "description": "AI providers the code calls through the hub (import bm), with the approver's keys"},
             "model_cap": {"type": "number", "minimum": 0.01, "maximum": 100,
-                          "description": "Dollars its model calls may spend in all (left out: 2)"}},
+                          "description": "Dollars its model calls may spend in all (left out: 2)"},
+            "builds_on": {"type": "array", "items": {"type": "string"}, "maxItems": 5,
+                          "description": "Runs this one builds on (ex_… or code_run:N), when you didn't open them in this task: the notebook "
+                                         "shows where each run came from. A run you opened in this task with experiment_status is recorded by itself."}},
             "required": ["lab", "title", "code"], "additionalProperties": False},
     },
     {
@@ -673,7 +680,8 @@ def mount(app, hub) -> None:
         try:
             with store.tx() as c:
                 x = hub.hypotheses.propose(c, me, str(args.get("lab", "")), str(args.get("text") or ""), args.get("why"), bool(args.get("bar")),
-                                           {k: args.get(k) for k in ("metric", "arm", "baseline", "higher", "seeds", "predicted")})
+                                           {k: args.get(k) for k in ("metric", "arm", "baseline", "higher", "seeds", "predicted")},
+                                           refines=args.get("from"))
         except Exception as e:
             if type(e).__name__ in ("HypothesisError", "LabError"):
                 raise ToolError(str(e))
@@ -813,7 +821,7 @@ def mount(app, hub) -> None:
                 raise ToolError(str(e))
         from .sandbox import SandboxError
         try:
-            return cloud.run_code(me, lab, t["id"], code, tuple(args.get("packages") or ())), {"task": t["id"]}
+            return cloud.run_code(me, lab, t["id"], code, tuple(args.get("packages") or ()), args.get("builds_on")), {"task": t["id"]}
         except SandboxError as e:
             raise ToolError(str(e))
         except Exception as e:                      # the provider failed: say so plainly, without its internals
@@ -906,7 +914,7 @@ def mount(app, hub) -> None:
 
     def tool_run_experiment(me, args):
         try:
-            body = ExperimentIn(**{k: v for k, v in args.items() if k in ExperimentIn.model_fields and k != "replaces"})   # new versions: the app's, not a tool's
+            body = ExperimentIn(**{k: v for k, v in args.items() if k in ExperimentIn.model_fields and k not in ("replaces", "from_run")})   # versions and variants: the app's; an agent says builds_on
             x = hub.experiments.propose(me, body)
         except ExperimentError as e:
             raise ToolError(str(e))
