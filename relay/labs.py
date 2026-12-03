@@ -95,6 +95,10 @@ WRITING = ("How to write for the person (every result, summary and plan): 1) the
            "2) then at most 3 short points; 3) no IDs or internal codes (no m_…, task numbers, ex_…, hy_…, ev_…, pw_…, "
            "code_run:N): name things by their own words; 4) no jargon a newcomer wouldn't know, or say in a few plain words "
            "what it means; 5) end with \"Next:\" (what happens next) or \"Needs from you:\" (what only the person can decide).")
+# How agents spend their time: measure, don't read forever (in every briefing, after the capability card)
+WORK_RULE = "Working rule: read at most about 5 sources, then propose a small pilot run. Prefer measuring over reading."
+DATASET_SOURCES = ("huggingface", "zenodo", "openml", "url")          # research.fetch_dataset's sources
+KEY_PROVIDERS = {"ai-gemini": "gemini", "ai-openai": "openai", "ai-claude": "claude", "ai-grok": "grok"}   # vault key -> bm.model name
 # A plan (the summary of a step that waits for the head's OK) in four labelled parts: the app shows it as a checklist.
 PLAN_SHAPE = ("Write the summary of a step that needs the head's sign-off in these four parts, each label on its own line:\n"
               "Testing: <what we test, in one plain sentence>\n"
@@ -1006,6 +1010,60 @@ class Labs:
                  "text": m["text"] if len(m["text"] or "") <= 4000 else m["text"][:4000] + "…"}
                 for m in reversed(rows) if m["id"] not in hide and (m["text"] or "").strip()]
 
+    def capabilities(self, c, r, x: Optional[dict] = None) -> str:
+        """What you can do here: a short card, from the lab's real state, so an agent measures instead of only searching.
+        The compute (the cloud machine, and each computer the head connected, with its GPUs), the presets and whether a
+        GPU is really there, the model keys the head saved (their names only, never a secret), where fetch_dataset reads
+        from, the money and cloud minutes left, and what needs the head's OK. Ends with the working rule."""
+        hub = self.hub
+        x = x or self.out(c, r)
+        from .sandbox import CALL_SECONDS, GPU, SPEC, TASK_SECONDS
+        lines, gpus = ["What you can do here:"], []
+        cloud = getattr(hub, "cloud", None)
+        rule = bool(r["cloud_rule"]) if "cloud_rule" in r.keys() else True
+        if r["runtime"] == "cloud":
+            ready = bool(cloud and cloud.has_key(r["head"]))
+            lines.append(f"- Compute: the cloud (Modal), a fresh machine for each run: {SPEC['cpus']} CPUs, {SPEC['memory_gb']:g} GB, no internet, "
+                         f"up to {CALL_SECONDS // 60} minutes per run_code call and {TASK_SECONDS // 60} per task; an approved run_experiment "
+                         f"with preset pytorch-gpu gets a {GPU} GPU." + ("" if ready else " (Not ready: the head has no cloud key yet.)"))
+            if ready:
+                gpus.append(f"a {GPU} in the cloud, for an approved run_experiment")
+        ex = getattr(hub, "experiments", None)
+        if ex and c.execute("SELECT 1 FROM sqlite_master WHERE name='runner_machines'").fetchone():
+            mine = [m for m in (ex.machine(c, h) for h in ex.runners_of(c, r["head"])) if m]
+            if r["runtime"] and r["runtime"] != "cloud" and r["runtime"] not in {m["handle"] for m in mine}:
+                m = ex.machine(c, r["runtime"])
+                mine = ([m] if m else []) + mine
+            for m in mine:
+                lines.append(f"- Computer: {machine_line(m)}" + (" (Windows)" if (m.get("os") or "").lower().startswith("win") and "Windows" not in machine_line(m) else "")
+                             + (" (the lab's machine)" if m["handle"] == r["runtime"] else ""))
+                if m["gpus"] and m["online"]:
+                    gpus.append(f"{', '.join(m['gpus'])} on {m['handle']}")
+        if len(lines) == 1:
+            lines.append("- Compute: no machine yet. The head connects one (the cloud, or a computer of theirs); until then, plan the run.")
+        lines.append("- Presets for run_experiment: python (plain Python 3.12), data (numpy, pandas, scipy, scikit-learn, statsmodels, "
+                     "matplotlib), pytorch-gpu (PyTorch on a GPU). " + (f"GPU available now: {'; '.join(gpus)}." if gpus else
+                                                                         "No GPU is available now: use python or data."))
+        keys = [KEY_PROVIDERS[k["name"]] for k in c.execute("SELECT name FROM vault_keys WHERE owner=? ORDER BY name", (r["head"],))
+                if k["name"] in KEY_PROVIDERS] if c.execute("SELECT 1 FROM sqlite_master WHERE name='vault_keys'").fetchone() else []
+        lines.append("- Model keys the head saved, for bm.model calls from a run (set models on run_experiment): "
+                     + (", ".join(keys) + ". " if keys else "none yet. ")
+                     + "e.g. import bm; bm.model(\"gemini\", \"gemini-3-flash-preview\", [{\"role\": \"user\", \"content\": \"…\"}]).")
+        lines.append(f"- Data: fetch_dataset brings in a public dataset from {', '.join(DATASET_SOURCES[:-1])} or a direct url; runs read it from data/.")
+        left = []
+        if x.get("budget") is not None:
+            left.append(f"${max(0.0, (x['budget'] or 0) - (x.get('spent') or 0)):.2f} of ${x['budget']:.2f} left for models")
+        if x.get("cloud_limit") is not None and r["runtime"] == "cloud":
+            left.append(f"{max(0, x['cloud_limit'] - round((x.get('cloud_seconds') or 0) / 60))} of {x['cloud_limit']} cloud minutes left")
+        if left:
+            lines.append("- Budget: " + "; ".join(left) + ".")
+        lines.append("- Approval: " + ("run_code in the cloud runs without asking; " if r["runtime"] == "cloud" and rule else
+                                       "run_code waits for the head's OK; " if r["runtime"] == "cloud" else "")
+                     + "every run_experiment waits for the head's OK (a night approves short ones inside its limits); "
+                     "a run that needs the internet or calls models always waits for the head.")
+        lines.append(WORK_RULE)
+        return "\n".join(lines)
+
     def briefing(self, me: str, ref) -> str:
         """The lab as one agent should see it: the question, its own role, the step, the rules, who's doing what."""
         x = self.get(me, ref)
@@ -1046,6 +1104,8 @@ class Labs:
             lines.append("Holding the lab up: " + " ".join(p["text"] for p in x["problems"]))
         lines.append("Runs on: " + (machine_line(x["runtime"]) if x["runtime"] else
                                     "no machine chosen yet. Experiments wait until the head approves them on one."))
+        with self.hub.store.ro() as c:
+            lines.append(self.capabilities(c, self.row(c, x["id"]), x))
         lines.append("Members:")
         for m in x["members"]:
             lines.append(f"- {m['handle']} ({m['role']}{', person' if m['person'] else ''})"

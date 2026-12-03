@@ -658,6 +658,8 @@ class Tasks:
             out.append(f"Your tasks in lab {lid} ({lab['name']}):")
             if brief and brief_of(lab).strip():
                 out.append(f"The brief for agents, from {lab['head']} (the head). Follow it:\n{brief_of(lab).strip()}")
+            if brief:                              # my_tasks: what the agent can do in this lab, from its real state
+                out.append(self.hub.labs.capabilities(c, lab))
             for r in rs:
                 what = r["what"]
                 if r["kind"] == "check":
