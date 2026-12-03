@@ -349,7 +349,7 @@ def test_cell_work_stays_with_its_notebook_and_its_whole_code():
     assert "notebook?full=1&hidden=1" in js and "notebook?full=1` + (ui.showHidden" in js and "c.code_clipped" in js
     assert 'id: `bm-${i + 1}`, cell_type: "markdown"' in js and 'id: `bm-${i + 1}`, cell_type: "code"' in js and "nbformat_minor: 5" in js
     assert 'tools.classList.add("byside")' in js and ".ctools.byside, .draft .cbody > .ctools { right: 136px; }" in html
-    assert "function versionActs(v)" in js and "v.version || i + 1" in js
+    assert "function versionLine(c, base)" in js and "function inView(base)" in js and ".vbtn[aria-pressed=\"true\"]" in html
 
 
 def test_the_theme_follows_the_system_or_the_choice():
@@ -415,7 +415,7 @@ def test_now_says_what_each_agent_is_doing_and_the_next_step_is_one_button():
     js, html = app_files()
     assert 'const STATE_WORDS = { work: "working", wait: "waiting for you", stuck: "stuck", idle: "idle" };' in js
     assert "function nowPanel()" in js and "function nowStrip()" in js and ".nowstrip { display: flex;" in html
-    assert "const kids = [titleCell(), nextCard(), hiddenNote(), ...cells];" in js and '"Next step"' in js
+    assert "const kids = [stand(titleCell()), nextCard(), hiddenNote(), ...cells];" in js and '"Next step"' in js
     for step in ('"Add an idea"', '"Lock its test"', '"Test it"', '"Get a second opinion"', '"Search prior work"', '"Run overnight"', '"Write it up"'):
         assert step in js, step
     # ideas and tasks by their own words: no "H1" or task numbers in headers and the contents

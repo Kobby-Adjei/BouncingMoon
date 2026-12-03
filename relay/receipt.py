@@ -3,7 +3,9 @@
 A receipt is one JSON document for one hypothesis, signed with the hub's own Ed25519 key. It carries:
 - the hypothesis, its declared test (metric, arms, direction, seeds per arm) and when it was declared;
 - the verdict, each gate's state and reason, and who (if anyone) overrode the gates;
-- every number the test counted, with the run it came from, and the p-values;
+- every number the test counted, with the run it came from, and the p-values; "delta" is Δ, the new arm's mean minus the
+  current one's, as the notebook prints it, and "effect" is that Δ with its sign flipped when lower is better (positive:
+  the predicted direction);
 - each run: who ran it, sha256 of its code and its output, the files it was given, every AI model call it made through
   the hub (provider, model, sizes, tokens, cost, status, and the sha256 of each request and reply, never their bodies),
   and its witness: "hub" when the
@@ -144,7 +146,8 @@ def build(c, hid: str, origin: str = "") -> dict:
     r = c.execute("SELECT * FROM hypotheses WHERE id=?", (hid,)).fetchone()
     if not r:
         raise LookupError(f"No hypothesis {hid}.")
-    g = json.loads(r["gates"] or "{}")
+    from .hypotheses import current_words, delta
+    g, reason = current_words(r, json.loads(r["gates"] or "{}"))
     code = g.get("code") or {}
     d = code.get("test") or {}
     test = ({"metric": r["metric"], "arm": r["arm"], "baseline": r["baseline"], "higher": bool(r["higher"]),
@@ -178,11 +181,12 @@ def build(c, hid: str, origin: str = "") -> dict:
         "gates_version": (r["gates_version"] if "gates_version" in r.keys() and r["gates_version"] else GATES_VERSION),
         "hypothesis": {"id": r["id"], "lab": r["lab"], "text": r["text"], "by": r["by"], "created": r["created"], "bar": bool(r["bar"])},
         "test": test, "declared_at": r["declared_at"] if "declared_at" in r.keys() else None,
-        "status": r["status"], "reason": r["reason"], "decided_by": r["decided_by"],
+        "status": r["status"], "reason": reason, "decided_by": r["decided_by"],
         "gates": {name: {"state": x.get("state"), "why": x.get("why"), "says": x.get("says")} for name, x in g.items()},
         "counted": ({"eligible": [{k: u.get(k) for k in keep} for u in eligible],
                      "rows": [{k: u.get(k) for k in keep} for u in d.get("rows") or []], "planned": d.get("planned"),
                      "p_win": d.get("p_win"), "p_loss": d.get("p_loss"), "alpha": d.get("alpha"), "effect": d.get("effect"),
+                     "delta": delta(d) if d.get("arms") else None,
                      "extra": d.get("extra"), "repeats": d.get("repeats"), "seeds_min": SEEDS_MIN} if d else None),
         "runs": [x for x in (_run(c, ref) for ref in runs) if x],
         "evidence": evidence,
