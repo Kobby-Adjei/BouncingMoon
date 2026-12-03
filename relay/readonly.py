@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from .hypotheses import num, signed
+from .tasks import first_line
 
 WEB = pathlib.Path(__file__).resolve().parent / "web"
 from .providers import COMPANY_NAMES as COMPANY  # noqa: E402  (a maker only OpenRouter names shows by its own name)
@@ -135,6 +136,11 @@ def tidy_punct(s: str) -> str:
     s = re.sub(r"[ \t]{2,}", " ", s)
     s = re.sub(r"[ \t]+([,.;:)])", r"\1", s)
     return re.sub(r"^\s*[,;:]\s*", "", s)
+
+
+def bare(line: Optional[str]) -> str:
+    """One line of an agent's text without its marks: no heading #s, bold stars or code ticks (for the contents)."""
+    return re.sub(r"\*\*|__|`", "", re.sub(r"^\s*#{1,6}\s+", "", line or "")).strip()
 
 
 def plain(text: str) -> str:
@@ -927,10 +933,22 @@ class Page:
 
     # ---- the whole notebook
     def cells(self) -> str:
-        out, n = [], 0
+        """Each cell in order. The lead's own housekeeping in a step (its chores: handing the work out, pulling it
+        together) folds into one quiet line where the first of them came in, as in the app."""
+        out, n, folded = [], 0, set()
+        chores = {}
+        for c in self.nb["cells"]:
+            if c.get("chore"):
+                chores.setdefault(c.get("step") or 0, []).append(c)
         for c in self.nb["cells"]:
             fn = getattr(self, c["kind"], None)
             if not fn:
+                continue
+            if c.get("chore"):
+                st = c.get("step") or 0
+                if st not in folded:
+                    folded.add(st)
+                    out.append(self.chores(chores[st]))
                 continue
             k = None if c["kind"] in ("signoff", "discussion", "note") else n + 1
             html_ = fn(c, k)
@@ -939,31 +957,72 @@ class Page:
                 out.append(html_)
         return "".join(out)
 
+    def chores(self, cs: list) -> str:
+        """One line for a step's coordination tasks, opening to them."""
+        by = {c["by"] for c in cs}
+        who = self.nm(next(iter(by))) if len(by) == 1 else "The lead"
+        busy = any(c["status"] in ("waiting", "working") for c in cs)
+        line = f"{who} {'is coordinating' if busy else 'coordinated'} this step · {len(cs)} task{'' if len(cs) == 1 else 's'}"
+        inner = "".join(self.task(c, None) for c in cs)
+        return (f"<section class='cell chores' id='c-chores-{cs[0].get('step') or 0}'><div class=gut></div><div class=cbody>"
+                f"<details class=chorefold><summary class=choreline>{esc(line)} <span class=chev aria-hidden=true>›</span></summary>"
+                f"<div class=folded>{inner}</div></details></div></section>")
+
+    def marks(self) -> dict:
+        """Each run's cell: its label, ✓/✕ and its main number (from the Runs tree, as the app reads it)."""
+        out = {}
+        def walk(nd):
+            if nd.get("kind") == "run" and nd.get("cell"):
+                out[nd["cell"]] = nd
+            for k in nd.get("children") or []:
+                walk(k)
+        for nd in (self.nb.get("runs") or {}).get("tree") or []:
+            walk(nd)
+        return out
+
     def toc(self) -> str:
+        """The question, then each step as a heading that folds (the current one open), with only what the research is:
+        ideas and where they stand, papers, runs with ✓/✕ and their number, findings, notes. The lead's chores and the
+        checks under a cell stay in the notebook, out of the contents."""
         rows = [f"<a href='#c-title'><span>{esc(self.lab.get('question') or self.lab['name'])}</span></a>"]
-        a = lambda cid, cls, label, st=None: (f"<a class='{cls}' href='#c-{esc(cid)}'><span>{esc(label)}</span>"
-                                             + (f"<span class='st {st[1]}'>{esc(st[0])}</span>" if st else "") + "</a>")
+        a = lambda cid, cls, label, st=None, num=None: (f"<a class='{cls}' href='#c-{esc(cid)}'><span>{esc(label)}</span>"
+                                                       + (f"<span class=num>{esc(num)}</span>" if num else "")
+                                                       + (f"<span class='st {st[1]}'>{esc(st[0])}</span>" if st else "") + "</a>")
+        runs, by_step = self.marks(), {}
         for c in self.nb["cells"]:
             x = self.ideas.get(c.get("idea") or "")
-            k = c["kind"]
+            k, row = c["kind"], None
+            if c.get("chore"):
+                continue
             if k == "paper":
-                rows.append(a(c["id"], "l1", c.get("title") or f"arXiv {c['arxiv']}"))
-            elif k == "task":
-                rows.append(a(c["id"], "l2" if x else "l1", short(c["what"], 44)))
+                row = a(c["id"], "l1", c.get("title") or f"arXiv {c['arxiv']}")
             elif k == "idea" and x:
-                rows.append(a(c["id"], "l1", self.iname(x), self.standing(x)))
-            elif k == "verdict":
-                rows.append(a(c["id"], "l2", f"Verdict: {self.iname(x)}" if x else "Verdict"))
-            elif k == "check":
-                of = next((t for t in self.nb["cells"] if t.get("task") == c.get("of") and t["kind"] == "task"), None)
-                rows.append(a(c["id"], "l2", f"Second opinion: {gist(of['what'], 8)}" if of else "Second opinion"))
-            elif k == "novelty":
-                rows.append(a(c["id"], "l2", f"Shown before? {self.iname(x)}" if x else "Has anyone shown this?"))
+                row = a(c["id"], "l1", self.iname(x), self.standing(x))
+            elif k in ("run", "experiment"):
+                nd = runs.get(c["id"])
+                if nd:
+                    mk = {"ok": ("✓", "ok"), "fail": ("✕", "no")}.get(nd["state"], ("…", "dim"))
+                    m_ = nd.get("metric") or ""
+                    row = a(c["id"], "l1", (c.get("title") or nd["label"]).strip(), mk, m_ if m_.startswith("Δ") else m_.split(" ")[-1])
+            elif k == "task" and c["status"] == "done":
+                row = a(c["id"], "l1", short(bare(first_line(c.get("result"))) or c["what"], 44), ("✓", "ok"))
+            elif k == "task" and c["status"] == "stuck":
+                row = a(c["id"], "l1", short(c["what"], 44), ("✕", "no"))
             elif k == "night":
-                rows.append(a(c["id"], "l1", "Overnight, running" if c["status"] == "running" else "Overnight report"))
+                row = a(c["id"], "l1", "Overnight, running" if c["status"] == "running" else "Overnight report")
             elif k == "note":
                 m = re.search(r"^#{1,6}\s+(.*)$", c["text"], re.M)
-                rows.append(a(c["id"], "" if m else "l1", short(m.group(1) if m else c["text"], 44)))
+                row = a(c["id"], "l1", short(m.group(1) if m else c["text"], 44))
+            elif k == "discussion":
+                row = a(c["id"], "l1", "Earlier discussion")
+            if row:
+                by_step.setdefault(c.get("step") or 0, []).append(row)
+        at = self.lab["step"]
+        for i, st in enumerate(self.lab["steps"]):
+            items = by_step.get(i, [])
+            done = "<span class='mk ok'>✓<span class=vh> done</span></span>" if i < at else "<span class=now>now</span>" if i == at else ""
+            head = f"<summary><span class=sn>{i + 1}</span><span class=sname>{esc(st['name'])}</span>{done}</summary>"
+            rows.append(f"<details class='tstep{'' if items else ' bare'}'{' open' if i == at else ''}>{head}{''.join(items)}</details>")
         return "".join(rows)
 
 
@@ -1106,6 +1165,9 @@ details.more .outp { padding-left: 0; }
 .activity .talk { display: grid; gap: 10px; margin-top: 10px; font-size: 13.5px; }
 .activity .when { font-family: var(--mono); font-size: 12.5px; color: var(--ink2); }
 .foot { margin: 40px 0 0 64px; font-size: 13px; color: var(--ink2); }
+details.chorefold > summary { cursor: pointer; list-style: none; }
+details.chorefold > summary::-webkit-details-marker { display: none; }
+details.chorefold .folded { margin-top: 6px; border-left: 2px solid var(--line2); }
 @media (max-width: 760px) {
   .work > .side { border-top: 1px solid var(--line); }
   .work > .side .panel { max-height: none; }
