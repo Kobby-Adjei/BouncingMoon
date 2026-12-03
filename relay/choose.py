@@ -355,6 +355,13 @@ class Chooser:
                 return None
         pick = {"model": info["model"], "label": info["label"], "why": why, "by": by, "price_in": info["price_in"],
                 "words": info["words"], "plan": info["plan"], "note": note.strip() or None}
+        night = self.night(t["lab"])
+        if night:                                # a night never stops for a person: the valid pick goes ahead, in its budget
+            if night["left"] <= 0:
+                hub.tasks.finish(t["owner"], n, "Tonight's AI budget is spent, so no model was chosen for this task.", [], None, True)
+                return None
+            self.record(n, {**pick, "night": night["id"]}, "auto", "overnight")
+            return info["model"]
         if under is not None and info["price_in"] <= under:
             self.record(n, pick, "auto", f"under {person}'s {money(under)}/M OK")
             return info["model"]
@@ -370,6 +377,17 @@ class Chooser:
             return None
         return None
 
+    def night(self, lab_id: str) -> Optional[dict]:
+        """The overnight run going in this lab, and the dollars it still allows; None when no night runs."""
+        with self.hub.store.ro() as c:
+            if not c.execute("SELECT 1 FROM sqlite_master WHERE name='campaigns'").fetchone():
+                return None
+            k = c.execute("SELECT * FROM campaigns WHERE lab=? AND status='running'", (lab_id,)).fetchone()
+            if not k:
+                return None
+            from .modelcalls import lab_spent
+            return {"id": k["id"], "left": k["budget"] - max(0.0, lab_spent(c, lab_id) - k["spent0"])}
+
     def record(self, n: int, pick: dict, approved_by: str, how: str = "", c=None) -> None:
         """The task's model, approved: kept on the task with its history (every switch: from, to, who, why, when), said
         in the lab's activity, and the task is its agent's turn again (a helper waiting for it wakes now; a helper
@@ -384,14 +402,14 @@ class Chooser:
             now = hub.now()
             switch = t["status"] == "working" or bool(t["model"])
             history.append({"from": was.get("label") or (old if old else "Plan default" if s and s["kind"] == "helper" else None),
-                            "to": pick["label"], "model": pick["model"], "by": approved_by, "proposed_by": pick.get("by"),
+                            "to": pick["label"], "model": pick["model"], "by": approved_by, "proposed_by": pick.get("by"), "night": pick.get("night"),
                             "why": pick.get("why") or None, "at": now})
             pick_ = {**{k: v for k, v in pick.items() if k not in ("history", "switch_from")}, "approved_by": approved_by,
                      "approved": now, "history": history[-20:]}
             c.execute("UPDATE lab_tasks SET model=?, model_pick=?, turn=?, touched=? WHERE id=?",
                       (pick["model"], json.dumps(pick_), hub.tasks._turn(c), now, n))
             lab = hub.labs.row(c, t["lab"])
-            who = "approved under the OK price" if approved_by == "auto" else f"approved by {approved_by}"
+            who = ("approved automatically" if how == "overnight" else "approved under the OK price") if approved_by == "auto" else f"approved by {approved_by}"
             src = f"proposed by {pick['by']}" if pick.get("by") not in (None, "hub") else "picked by the hub"
             why = f": {pick['why']}" if pick.get("why") else ""
             if switch and history[-1]["from"]:
@@ -501,6 +519,10 @@ class Chooser:
         pick = {"model": info["model"], "label": info["label"], "why": why or None, "by": agent, "price_in": info["price_in"],
                 "words": info["words"], "plan": info["plan"], "switch_from": cur}
         later = "from your next turn" if s["kind"] == "hosted" else "when BouncingMoon restarts you on it, with this task's record"
+        night = self.night(t["lab"])
+        if night and night["left"] > 0:          # overnight: nobody is asked, the night's budget holds it
+            self.record(n, {**pick, "night": night["id"]}, "auto", "overnight")
+            return f"Switched to {info['label']} (overnight, within tonight's budget): it applies {later}."
         if under is not None and info["price_in"] <= under:
             self.record(n, pick, "auto", f"under {person}'s {money(under)}/M OK")
             return f"Switched to {info['label']}: it applies {later}."

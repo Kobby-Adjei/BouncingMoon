@@ -414,3 +414,49 @@ def test_switching_a_runs_tested_model_makes_a_new_version(cloud_lab):
     with app.state.store.ro() as db:
         part = receipt_part(db, v["id"], db.execute("SELECT * FROM experiments WHERE id=?", (v["id"],)).fetchone())
     assert part["approved_models"] == ["gemini-3.1-pro-preview"] and part["providers"] == ["gemini"]
+
+
+# ---------------------------------------------------------------- overnight: nobody is asked
+def night_on(app, lab_id, budget=5.0):
+    with app.state.store.tx() as db:
+        now = time.time()
+        db.execute("INSERT INTO campaigns(id,lab,head,status,started,ends,budget,cloud_min,gpu_min,run_min,rounds,per_round)"
+                   " VALUES ('ni_test',?,'kobby','running',?,?,?,60,0,10,3,2)", (lab_id, now, now + 3600, budget))
+
+
+def test_overnight_a_valid_pick_goes_ahead_and_the_morning_report_says_so(lab):
+    c, app, kobby = lab
+    x = auto_lab(c, kobby)
+    c.post("/hosted/agents", headers=H(kobby), json={"provider": "claude", "name": "lead", "model": "claude-haiku-5-5"})
+    c.post(f"/labs/{x['id']}/members", headers=H(kobby), json={"handle": "lead", "role": "lead"})
+    night_on(app, x["id"])
+    SCRIPT["claude"] = [{"text": "Done.", "calls": [("t1", "finish_task", {"result": "Done."})]}]
+    with app.state.store.tx() as db:                                               # the lead's pick, valid: it goes ahead
+        n = app.state.hosted.hub.tasks.give(db, "lead", x["id"], "claude", "Compare the two runs.",
+                                            model="claude-sonnet-5-5", model_why="a careful model for the analysis")["task"]["id"]
+    t = until(lambda: (lambda t: t if t["status"] == "done" else None)(task(c, kobby, n)))
+    assert t["model"] == "claude-sonnet-5-5" and t["model_pick"]["approved_by"] == "auto"
+    assert not [q for q in thread(c, kobby, x["id"], n) if q.get("proposal")]                  # nobody was asked
+    assert any("runs on Claude Sonnet 5.5" in e and "approved automatically overnight" in e for e in events(app, x["id"]))
+    # the hub's own pick goes ahead the same way when the lead named none
+    m = c.post(f"/labs/{x['id']}/tasks", headers=H(kobby), json={"to": "claude", "what": "Summarize."}).json()["task"]["id"]
+    until(lambda: (lambda t: t if t["status"] == "done" else None)(task(c, kobby, m)))
+    with app.state.store.tx() as db:
+        app.state.nights.finish(db, app.state.nights.row(db, "ni_test"), "Morning.")
+    with app.state.store.ro() as db:
+        report = json.loads(db.execute("SELECT report FROM campaigns WHERE id='ni_test'").fetchone()["report"])
+    lines = [x_["line"] for x_ in report["models"]]
+    assert lines == ["Chose Claude Sonnet 5.5 for “Compare the two runs.” (auto, overnight)",
+                     "Chose Claude Opus 5.5 for “Summarize.” (auto, overnight)"]
+    assert any("Overnight run ended" in e and "Chose Claude Sonnet 5.5" in e for e in events(app, x["id"]))
+    cell = next(k for k in c.get(f"/labs/{x['id']}/notebook", headers=H(kobby)).json()["cells"] if k["kind"] == "night")
+    assert [m_["line"] for m_ in cell["models"]] == lines
+
+
+def test_overnight_with_its_budget_spent_no_model_is_chosen(lab):
+    c, app, kobby = lab
+    x = auto_lab(c, kobby)
+    night_on(app, x["id"], budget=0.0)
+    n = c.post(f"/labs/{x['id']}/tasks", headers=H(kobby), json={"to": "claude", "what": "Find papers."}).json()["task"]["id"]
+    t = until(lambda: (lambda t: t if t["status"] == "stuck" else None)(task(c, kobby, n)))
+    assert "budget is spent" in t["result"] and not t["model"] and "claude" not in SEEN

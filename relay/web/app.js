@@ -1983,7 +1983,8 @@ function nightCell(c, n) {
     h("div", { class: "box by" }, h("pre", { class: "wrap" }, kw("overnight"), " report"), byline(null)),
     h("div", { class: "outp" }, h("h2", { text: "Overnight report" }),
       h("p", { class: "mono dim", text: `${hhmm(c.started)} to ${hhmm(c.finished || c.ends)} · ${c.round} round${c.round === 1 ? "" : "s"} · ${c.tested} idea${c.tested === 1 ? "" : "s"} · ${used}` }),
-      c.stop_reason ? h("p", { class: "dim", text: c.stop_reason }) : null),
+      c.stop_reason ? h("p", { class: "dim", text: c.stop_reason }) : null,
+      (c.models || []).length ? h("ul", { class: "dim", "aria-label": "Models chosen overnight", style: "margin:4px 0 0;padding-left:18px" }, ...c.models.map((m) => h("li", { text: m.line }))) : null),
     h("div", { style: "padding-left:12px" }, group("Held", ["survived"], "Shown before?"), group("Failed", ["falsified"], "Why"), group("Not settled", ["inconclusive"], "Why"), group("Still open", ["testing", "untested"], "Where it stands"),
       !mine.length ? h("p", { class: "dim", style: "margin-top:10px", text: "No idea was tested." }) : null),
     plot ? h("div", { class: "plotrow" }, plot) : null);

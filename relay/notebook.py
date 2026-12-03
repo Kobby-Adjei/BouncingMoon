@@ -287,7 +287,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
     for k in (nights.of_lab(name, lab["id"]) if nights else []):
         cells.append({"kind": "night", "id": k["id"], "time": k["started"], "by": k["head"], **{x: k[x] for x in (
             "status", "started", "ends", "finished", "stop_reason", "round", "rounds", "per_round", "lease", "spent", "cloud_used",
-            "gpu_used", "proposing", "tested", "counts", "hypotheses")}})
+            "gpu_used", "proposing", "tested", "counts", "hypotheses", "models")}})
 
     order = {"discussion": -1, "paper": 0, "task": 1, "idea": 2, "run": 3, "experiment": 3, "verdict": 4, "check": 5, "novelty": 6, "night": 7, "signoff": 8}
     cells.sort(key=lambda x: (x["time"] or 0, order.get(x["kind"], 9)))
