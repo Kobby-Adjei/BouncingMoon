@@ -417,7 +417,7 @@ def test_what_holds_a_notebook_up_has_its_one_button():
     assert 'raiseLab(id, "budget", was, v)' in js and 'raiseLab(id, "cloud_limit", was, v)' in js and "if (!act) act = limitAct(text);" in js
     assert "Reply to try again, or give it to another agent." in js and 'api("POST", `/tasks/${task}/drop`)' in js
     assert '"Retry"' not in js and '"Give to another agent"' not in js and "/back`" not in js           # one Reply replaced them
-    assert "function startHelperSheet(handle, app)" in js and "helper install --app" in js
+    assert "function startHelperSheet(handle, app, old)" in js and "helper install --app" in js
     # the notice bar is gone: every kind of problem the hub names has its place in Next step
     assert "function notices()" not in js and 'class: "notice"' not in js and ".notice {" not in html
     for kind in ("budget", "cloud_limit", "approval", "key", "asleep", "stuck", "quiet", "machine"):
@@ -443,7 +443,7 @@ def test_where_each_run_came_from():
     tab with an indented text tree (no graph canvas), two runs compared in the viewer (a line diff, one table, one plot),
     the runs a verdict counted, and an idea that refines another."""
     js, html = app_files()
-    assert "function fromLine(c)" in js and "...codeBox(c.code, c.by, c.id, fromLine(c))" in js and "const head = [fromLine(c)," in js
+    assert "function fromLine(c)" in js and "...codeBox(c.code, c.by, c.id, fromLine(c), done_ ? 6 : 40)" in js and "const head = [fromLine(c)," in js
     assert 'kw("from:")' in js and 'kw("check:")' in js and '"variant of "' in js and '"builds on "' in js and "`v${c.version} of `" in js
     assert "function jumpRun(ref)" in js and "ui.ver[chainKey(b)] = v.id" in js
     # versions stay Edit; a variant is a branch with its own draft and cell
@@ -568,7 +568,7 @@ def test_nothing_pops_up_unasked():
     waits for something new, never on the first load, at most once a week; nothing grabs the focus by itself."""
     import re
     js, html = app_files()
-    assert "function done(where, text)" in js and ".donemark {" in html and "animation: donefade" in html
+    assert "function done(where, text, whole)" in js and ".donemark {" in html and "animation: donefade" in html
     assert 'await refresh(true); done(b, typeof said === "string" ? said : "Done");' in js and 'if (typeof said === "string") toast(said)' not in js
     for gone in ('toast("Saved', 'toast("Passkey added")', 'toast("Link turned off")', 'toast(`Copied', 'toast("Notifications on',
                  'toast("Deleted")', 'toast(`Made ', 'toast(`Asked ', '"This run waits for your OK."'):
@@ -579,3 +579,21 @@ def test_nothing_pops_up_unasked():
     assert "if (ui.pushAsk !== true || !NEEDS.count) return null;" in js and "needsSeen !== null && NEEDS.count > needsSeen" in js
     assert "if (document.activeElement === document.body) ta.focus();" not in js
     assert '.toprow > .btn[data-k="share"], .toprow > .btn[data-k="agents"]:not(.call) { display: none; }' in html
+
+
+def test_rigor_shows_data_checks_files_and_a_closing_ask_as_buttons():
+    """A data check is a cell with its spectrogram, a player and where the file came from; the Files panel groups files by
+    where they came from with a friendly name, size and play; a run's results come first, its machine header one quiet
+    line, a pilot says it doesn't count; a closing ask in words is Approve / Not yet; replies say where they went; Next step
+    locks a drafted idea with its run, asks for the data check and names an old helper; Agents says each helper's version."""
+    js, html = app_files()
+    assert "datacheck: datacheckCell" in js and 'spectro(c.image, `Spectrogram of ${c.name}' in js and "player(c.file, `Play ${c.name}`)" in js
+    assert 'for (const g of ["fetched", "made by runs", "uploaded"]) dir(g, data.filter((f) => group(f) === g).map(fileItem));' in js
+    assert 'open ? "Close" : audio ? "Play" : "Preview"' in js and "f.friendly || f.name" in js
+    assert 'text: "pilot: doesn\'t count"' in js and "resultsBox(o.res, c.id)" in js and "headLine(o.head, c.id)" in js
+    assert '}, "Approve"),' in js and '"Not yet")' in js and "closingAsk(c)" in js
+    assert '["rerouted", "go", "approved"].includes(x.did) ? x.said : "Sent"' in js
+    assert '"Lock the idea and run" : "Lock the idea for this run"' in js and '"Check the data"' in js and '"How to restart it"' in js
+    assert '"up to date" : "update waiting"' in js and "On its plan's default model" not in js
+    assert "one_group: \"n = 1 recording\"" in js and '"data checked"' in js
+    assert ".spectro {" in html and "filter: invert(1) hue-rotate(180deg)" in html and ".files .fitem {" in html and "pre.out.res {" in html

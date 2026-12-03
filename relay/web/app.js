@@ -200,10 +200,10 @@ function toast(text, act) {
 // data-k after a redraw), else on its cell, else beside the file name. Toasts are kept for errors with nowhere else to go.
 const doneWord = (text) => { const t = String(text || "Done").split(/: |\. /)[0].replace(/[.!]$/, ""), w = t.split(" ");
   return w.length > 5 ? w.slice(0, 5).join(" ") + "…" : t; };
-function done(where, text) {
+function done(where, text, whole) {          // whole: the hub's own sentence, said in full (where a reply went, and why)
   const el = where && where.nodeType === 1 ? where : null;
   const k = el ? el.dataset.k : null, cid = typeof where === "string" ? where : el && el.closest("section.cell") ? el.closest("section.cell").id : null;
-  const word = doneWord(text);
+  const word = whole ? String(text || "Done").replace(/[.!]$/, "") : doneWord(text);
   requestAnimationFrame(() => {
     const at = (el && el.isConnected && !el.closest(".menu") ? el : null) || (k && document.querySelector(`[data-k="${CSS.escape(k)}"]`));
     const box = !at && cid && document.getElementById(cid.startsWith("c-") ? cid : "c-" + cid);
@@ -211,7 +211,7 @@ function done(where, text) {
     if (at) at.after(mark);
     else if (box) (box.querySelector(".cbody") || box).prepend(mark);
     else { const s = app.querySelector(".menubar .saved") || app.querySelector(".menubar"); if (!s) return; s.after(mark); }
-    setTimeout(() => mark.remove(), 2200);
+    setTimeout(() => mark.remove(), whole ? 6000 : 2200);
   });
 }
 
@@ -896,7 +896,8 @@ async function refresh(force) {
     const got = await api("GET", `/labs/${enc(id)}/notebook` + (ui.showHidden ? "?hidden=1" : ""));
     if (id !== LAB) return;
     const json = JSON.stringify(got);
-    if (force || json !== lastJson) { NB = got; lastJson = json; store.last(id); draw(force ? undefined : { live: true }); if (force) showViewer(); loadNeeds(force); }
+    if (force || json !== lastJson) { NB = got; lastJson = json; store.last(id); draw(force ? undefined : { live: true }); if (force) showViewer(); loadNeeds(force);
+      if (ui.side === "files") loadFiles(id); }      // something changed: the Files list again (a file may have come in)
     else if (pendingDraw) draw({ live: true });
   } catch (x) {
     if (id !== LAB || x.status === 401) return;
@@ -1173,14 +1174,28 @@ function filesPanel() {
   const dir = (name, items) => { if (items.length) kids.push(h("span", { class: "dir", text: `▾ ${name}/` }), ...items); };
   const to = (id, label) => h("a", { href: "#c-" + id, onclick: (e) => { e.preventDefault(); jump(id); } }, label);
   dir("papers", cells.filter((c) => c.kind === "paper").map((c) => to(c.id, `${c.arxiv}`)));
-  dir("data", (ui.data || []).map((f) => h("button", { class: "f", type: "button", title: `Download · from ${f.from}${f.versions > 1 ? ` · version ${f.version}` : ""}`,
-    "data-k": "file-" + f.id, onclick: (e) => downloadFile(f, e.currentTarget) }, f.name)));
+  // the notebook's files by where they came from: fetched from a public source, made by runs (and data checks), uploaded
+  const data = ui.data || [];
+  const group = (f) => f.origin_kind === "fetched" ? "fetched" : f.origin_kind === "run" || f.origin_kind === "check" ? "made by runs" : "uploaded";
+  for (const g of ["fetched", "made by runs", "uploaded"]) dir(g, data.filter((f) => group(f) === g).map(fileItem));
   dir("runs", cells.filter((c) => c.kind === "run" || c.kind === "experiment" && c.log).map((c) => to(c.id, `${c.kind === "run" ? c.run : c.id.replace(/^ex_/, "")}_${c.by}.log`)));
   dir("proof", (NB ? NB.ideas : []).filter((x) => x.status !== "untested" || x.test).map((x) => h("a", { href: `#n/${enc(LAB)}/proof/${enc(x.id)}`,
     "aria-current": ui.viewer && ui.viewer.kind === "proof" && ui.viewer.id === x.id ? "true" : null, title: "Its signed proof file", text: `${x.label}.json` })));
   if (!kids.length) kids.push(h("span", { class: "f", style: "padding-left:0", text: "Nothing yet" }));
   const up = NB && NB.me.member ? h("button", { class: "link up", type: "button", "data-k": "upload", onclick: (e) => uploadFile(e.currentTarget) }, "Upload a file") : null;
   return h("div", null, h("h2", { text: "Files" }), up, h("div", { class: "files" }, ...kids));
+}
+const sizeWord = (n) => !n ? "" : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`;
+// one file in the Files panel: its friendly name (its label and source), size, what made it, and play or preview
+function fileItem(f) {
+  const audio = AUDIO_RX.test(f.name || ""), image = IMAGE_RX.test(f.name || ""), key = "play-" + f.id, open = ui.open.has(key);
+  const meta = [sizeWord(f.size), f.origin || `from ${f.from}`, f.checked ? "checked" : null, f.versions > 1 ? `version ${f.version}` : null].filter(Boolean).join(" · ");
+  return h("div", { class: "fitem" },
+    h("div", { class: "frow" }, h("button", { class: "f", type: "button", title: `Download ${f.name}`, "data-k": "file-" + f.id, onclick: (e) => downloadFile(f, e.currentTarget) }, f.friendly || f.name),
+      audio || image ? h("button", { class: "link fplay", type: "button", "data-k": key, "aria-expanded": String(open), onclick: () => { open ? ui.open.delete(key) : ui.open.add(key); draw(); } },
+        open ? "Close" : audio ? "Play" : "Preview") : null),
+    h("span", { class: "fmeta", text: f.friendly && f.friendly !== f.name ? `${f.name} · ${meta}` : meta }),
+    open ? (audio ? player(f.id, `Play ${f.name}`) : spectro(f.id, f.name)) : null);
 }
 // a notebook file's bytes, with your key (the hub never puts a file in a link that works without it)
 async function downloadFile(f, btn) {
@@ -1227,7 +1242,7 @@ function findPanel() {
   const box = h("input", { class: "field", id: "find", type: "search", placeholder: "Find in this notebook", "aria-label": "Find in this notebook", value: ui.find });
   const out = h("div", { class: "toc" });
   const text = (c) => { const x = c.idea && idea(c.idea); return [c.text, c.what, c.result, c.code, c.stdout, c.log, c.title, c.arxiv, x && c.kind !== "run" ? x.text : "", ...(c.claims || []).map((k) => `${k.text} ${k.quote || ""}`), ...(c.weak || []).map((k) => k.text), ...(c.messages || []).map((k) => `${k.from}: ${k.text}`)].filter(Boolean).join("\n"); };
-  const NAME = { task: "Ask", check: "Second opinion", run: "Code", experiment: "Code", idea: "Idea", draft: "Idea", verdict: "Verdict", novelty: "Prior work", paper: "Paper", night: "Overnight", signoff: "Plan", discussion: "Discussion", note: "Text" };
+  const NAME = { task: "Ask", check: "Second opinion", run: "Code", experiment: "Code", datacheck: "Data check", idea: "Idea", draft: "Idea", verdict: "Verdict", novelty: "Prior work", paper: "Paper", night: "Overnight", signoff: "Plan", discussion: "Discussion", note: "Text" };
   function show() {
     const q = ui.find.trim().toLowerCase();
     if (q.length < 2) return fill(out, h("span", { class: "hint", text: "Type two letters or more." }));
@@ -1398,8 +1413,8 @@ function python(code) {                       // enough colour to read code by: 
   if (last < code.length) out.push(code.slice(last));
   return out;
 }
-function codeBox(code, by, key, extra) {
-  const [shown, more] = folded(code, "code-" + key, 40);
+function codeBox(code, by, key, extra, max = 40) {
+  const [shown, more] = folded(code, "code-" + key, max);
   return [h("div", { class: "box" + (by !== undefined ? " by" : "") }, h("pre", null, extra || null, ...python(shown)), by !== undefined ? byline(by) : null), more];
 }
 const cmdBox = (by, ...kids) => h("div", { class: "box by" }, h("pre", { class: "wrap" }, ...kids), byline(by));
@@ -1710,12 +1725,27 @@ function taskCell(c, n) {
     waits ? h("div", { class: "live", text: waits }) : null,
     modelLine(c),
     c.status === "stuck" ? h("div", { class: "outp" }, h("p", null, h("b", { class: "no", text: "Stuck. " }), ...tidy(c.result || ""))) : proseOut(c.result, c.id),
-    showBlocks(c),
+    showBlocks(c), closingAsk(c),
     taskFix(c),
     quotes.length ? h("div", { class: "outp" }, ...quotes) : null,
     checks.length || second ? h("div", { class: "checks" }, ...checks, second) : null,
     talkBlock(c),
     yours ? submitLine(c, x) : null, saidLine(c.id + "-"));
+}
+// it ended asking to go ahead in words (no buttons of its own): Approve sends "Approve" back on the task, and the hub
+// turns that into "submit the run you proposed"; Not yet just puts the question away on this device
+const NOTYET = "relay-notyet";
+const notYet = () => { try { return new Set(JSON.parse(localStorage.getItem(NOTYET) || "[]")); } catch { return new Set(); } };
+function closingAsk(c) {
+  const a = c.closing_ask;
+  if (!a || !mayReply(c) || !(isHead() || c.giver === ME.handle) || notYet().has(`${LAB}:${c.task}`)) return null;
+  const lab = LAB, task = c.task;
+  return h("div", { class: "topts askclose", "aria-label": short(a.text, 160) },
+    h("span", { class: "tbtns" },
+      h("button", { class: "btn small primary", type: "button", "data-k": "close-yes-" + c.id, onclick: here(lab, async (e) => { const b = e.currentTarget; b.disabled = true;
+        try { const x = await api("POST", `/tasks/${task}/reply`, { text: "Approve" }); await refresh(true); done(c.id, x.said || "Approved", true); }
+        catch (x) { done(c.id, x.message || "That didn't work.", true); b.disabled = false; } }) }, "Approve"),
+      h("button", { class: "btn small", type: "button", "data-k": "close-no-" + c.id, onclick: () => { const s_ = notYet(); s_.add(`${lab}:${task}`); try { localStorage.setItem(NOTYET, JSON.stringify([...s_].slice(-200))); } catch {} draw(); } }, "Not yet")));
 }
 // a task given to you: say what you found, here (the same finish an agent's tools use)
 function submitLine(c, x) {
@@ -1817,11 +1847,11 @@ function draftIdeaCell(c) {
       ...row("expect", fld("predicted", "The gain you expect (optional)", "8em"), h("span", { class: "c", text: "# the gain, optional" }))),
     may ? h("div", { class: "row" }, h("label", { class: "check hint", for: key.id }, key, "It would change my mind"), parent ? h("div", null, parent) : null,
       h("button", { class: "link", type: "button", "data-k": "untested-" + id, onclick: here(lab, press(async () => { await api("POST", `/idea-drafts/${enc(id)}/lock`, { untested: true }); return "Added without a test: only sources can settle it"; })) }, "Only sources can settle it: add it without a test")) : null);
-  const who_ = c.drafter ? [agentRef(c.drafter), " drafted it"] : "Drafted by the hub from your words, no model";
+  const who_ = c.drafter ? [agentRef(c.drafter), " drafted it"] : c.run ? "Drafted by the hub from the run's own METRIC lines, no model" : "Drafted by the hub from your words, no model";
   const status = drafting ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }),
       h("span", null, agentRef(c.drafter), " is drafting its test…"), may ? h("button", { class: "link", type: "button", "data-k": "hubdraft-" + id,
         onclick: here(lab, press(async () => { await api("POST", `/idea-drafts/${enc(id)}/hub`); return "Drafted here, from your words"; })) }, "Don't wait: draft it here") : null)
-    : h("p", { class: "hint dsaid" }, who_, c.said ? ` · ${c.said}` : "", c.notes.length ? ` · you asked: “${short(c.notes[c.notes.length - 1].text, 80)}”` : "");
+    : h("p", { class: "hint dsaid" }, who_, c.said && !c.run ? ` · ${c.said}` : "", c.notes.length ? ` · you asked: “${short(c.notes[c.notes.length - 1].text, 80)}”` : "");
   const ch = ui.change && ui.change.id === id ? ui.change : null;
   let changeForm = null;
   if (ch) {
@@ -1840,21 +1870,86 @@ function draftIdeaCell(c) {
       ta, h("div", { class: "row trow" }, h("span", { class: "hint thint", text: c.drafter ? `${nm(c.drafter)} revises the test with your note.` : "The hub revises the test from your note." }),
         h("span", { class: "tbtns" }, h("button", { class: "link", type: "button", "data-k": "change-cancel-" + id, onclick: () => { ui.change = null; draw(); } }, "Cancel"), send)), err);
   }
+  const waitsRun = c.run && c.run.status === "proposed";
   const lock = may && !drafting ? h("button", { class: "btn primary", type: "button", "data-k": "lockit-" + id, disabled: !testComplete(c.fields) || null,
-    onclick: here(lab, press(async () => { await api("POST", `/idea-drafts/${enc(id)}/lock`, {}); return "Locked. Numbers from before now can't count toward it."; })) }, "Lock it") : null;
+    onclick: here(lab, press(async () => { const x = await api("POST", `/idea-drafts/${enc(id)}/lock`, {});
+      return x.run_error ? `Locked. The run still waits: ${x.run_error}` : waitsRun ? "Locked, and the run starts with it" : "Locked. Numbers from before now can't count toward it."; })) }, waitsRun ? "Lock it and run" : "Lock it") : null;
+  const forRun = c.run ? h("p", { class: "hint dsaid" }, "For ", h("a", { href: "#c-" + c.run.id, onclick: (e) => { e.preventDefault(); jump(c.run.id); } }, c.run.title === "code run" ? "a code run" : `“${c.run.title}”`),
+    waitsRun ? ": one press locks the test and approves the run, so its numbers count." : ": that run was a pilot. Once this is locked, run it again for its numbers to count.") : null;
   const change = may && !drafting && !ch ? h("button", { class: "btn", type: "button", "data-k": "change-" + id, onclick: () => { ui.change = { id, text: "" }; draw(); const t = app.querySelector(`[data-k="change-text-${CSS.escape(id)}"]`); if (t) t.focus(); } }, "Change…") : null;
   return cell(id, { cls: "gap", mark: drafting ? star() : null },
     cmdBox(c.by, kw("idea"), c.bar ? " --key" : "", "\n", c.text),
-    h("div", { class: "outp" }, drafting ? null : said, status), lock || change ? h("div", { class: "acts" }, lock, change) : null, changeForm, drafting ? null : details);
+    h("div", { class: "outp" }, drafting ? null : said, status, forRun), lock || change ? h("div", { class: "acts" }, lock, change) : null, changeForm, drafting ? null : details);
 }
 
+// ---- a notebook file's bytes in the page (a spectrogram, a sound): fetched once with your key, kept for this visit
+const MEDIA = new Map();
+function mediaUrl(id) {
+  const got = MEDIA.get(id);
+  if (typeof got === "string") return got;
+  if (!got) MEDIA.set(id, fetch(`/files/${enc(id)}/original`, { headers: { Authorization: "Bearer " + KEY }, cache: "no-store" })
+    .then((r) => r.ok ? r.blob() : Promise.reject(new Error(String(r.status))))
+    .then((b) => { const u = URL.createObjectURL(b); MEDIA.set(id, u); for (const el of document.querySelectorAll(`[data-media="${CSS.escape(id)}"]`)) el.src = u; return u; })
+    .catch(() => { MEDIA.delete(id); }));
+  return null;
+}
+const mediaEl = (tag, id, props) => { const u = mediaUrl(id); return h(tag, { ...props, "data-media": id, ...(u ? { src: u } : {}) }); };
+const spectro = (id, alt) => mediaEl("img", id, { class: "spectro", alt, loading: "lazy" });
+const player = (id, label) => mediaEl("audio", id, { class: "player", controls: true, preload: "metadata", "aria-label": label });
+const AUDIO_RX = /\.(wav|wave|flac|mp3|ogg|oga|opus|m4a|aac|aif|aiff)$/i, IMAGE_RX = /\.(png|jpe?g|gif|webp|svg)$/i;
+const khz = (v) => v == null ? "–" : v >= 1000 ? `${(v / 1000).toFixed(1)} kHz` : `${Math.round(v)} Hz`;
+// ---- a data check: what a notebook file holds (inspect_data), its picture and its sound, and where it came from
+function datacheckCell(c, n) {
+  const r = c.report || {}, bad = c.check === "error";
+  const rows = c.audio && !bad ? [
+    ["length", `${Number(r.duration || 0).toFixed(2)} s` + (r.analysed && r.analysed + 0.5 < r.duration ? ` (the first ${Math.round(r.analysed)} s measured)` : "")],
+    ["format", `${r.rate || "?"} Hz · ${r.channels || "?"} channel${r.channels === 1 ? "" : "s"}${r.codec ? " · " + r.codec : ""}`],
+    ["loudness", `RMS ${r.rms_dbfs != null ? r.rms_dbfs : "−∞"} dBFS · peak ${r.peak_dbfs != null ? r.peak_dbfs : "−∞"} dBFS`],
+    ["silent", `${Math.round(100 * (r.silent || 0))}% of 50 ms frames`],
+    ["clipped", r.clipped ? `${Number(r.clipped).toLocaleString("en-US")} samples` : "none"],
+    ["bands", (r.bands || []).map((b) => `${khz(b.from)}–${khz(b.to)} ${Math.round(100 * b.share)}%`).join(" · ")],
+    ["centroid", (r.centroid || []).map(khz).join(" → ") + (r.flatness != null ? ` · flatness ${Number(r.flatness).toFixed(2)}${r.flatness >= 0.3 ? ", noise-like" : r.flatness < 0.1 ? ", tonal" : ""}` : "")]] : [];
+  const stats = rows.length ? h("div", { class: "spec dcstats" }, ...rows.flatMap(([k, v]) => [h("span", { class: "dim", text: k }), h("span", { text: v })])) : null;
+  const warn = (c.words || "").split("\n").find((l) => l.startsWith("Watch out"));
+  return cell(c.id, { n, mark: bad ? cross("couldn't be read") : tick() },
+    cmdBox(c.by, kw("check:"), ` ${c.friendly || c.name}`, c.friendly && c.friendly !== c.name ? h("span", { class: "c", text: `   # ${c.name}` }) : null),
+    c.audio && !bad ? h("div", { class: "plotrow dcrow" }, c.image ? h("figure", { class: "dcfig" }, spectro(c.image, `Spectrogram of ${c.name}: time left to right, 0 to 8 kHz bottom to top`),
+      h("figcaption", { class: "dim", text: "0–8 kHz, bottom to top · time, left to right" })) : null, stats) : h("pre", { class: "out wrap", text: c.words || "" }),
+    warn ? h("p", { class: "says warn", text: warn }) : null,
+    h("div", { class: "checks" }, c.audio && !bad ? player(c.file, `Play ${c.name}`) : null, h("span", { text: c.origin ? c.origin[0].toUpperCase() + c.origin.slice(1) : "" })));
+}
+// ---- a run's output, results first: SUMMARY and METRIC lines, then the rest; the machine's own header lines, as one quiet line
+const BOILER = /^(Cloud machine:|Model calls:|The lab.s files are in data\/|Installed:)/;
+function splitRun(text) {
+  const lines = String(text || "").split("\n"), head = [], rest = [];
+  lines.forEach((l, i) => (i < 8 && BOILER.test(l) ? head : rest).push(l));
+  const said = rest.filter((l) => /^\s*(SUMMARY|RESULT)\b/i.test(l)), metric = rest.filter((l) => /^\s*METRIC\b/.test(l));
+  const res = (said.length ? said : metric).slice(0, 14), shown = new Set(res);
+  return { head, rest: rest.join("\n").replace(/^\n+/, ""), res,           // other: the rest without what the results box shows
+    other: rest.filter((l) => !shown.has(l)).join("\n").replace(/^\n+/, "") };
+}
+function headLine(head, key) {
+  if (!head.length) return null;
+  const files = head.find((l) => /^The lab.s files/.test(l)), m = files && files.match(/data\/: (.*?)(?: and (\d+) more)?\. Read/);
+  const nfiles = m ? m[1].split(", ").length + Number(m[2] || 0) : 0;
+  const box = head.find((l) => l.startsWith("Cloud machine:")), calls = head.some((l) => l.startsWith("Model calls:"));
+  const bits = [box ? box.replace(/^Cloud machine: /, "").split(".")[0] : null, calls ? "model calls through the hub" : null, nfiles ? `${nfiles} lab file${nfiles === 1 ? "" : "s"} in data/` : null].filter(Boolean);
+  const open = ui.open.has("head-" + key);
+  return [h("button", { class: "link quiet runhead", type: "button", "data-k": "head-" + key, "aria-expanded": String(open),
+    onclick: () => { open ? ui.open.delete("head-" + key) : ui.open.add("head-" + key); draw(); } }, (box ? "Cloud machine · " : "") + bits.join(" · ")),
+    open ? h("pre", { class: "out wrap dim", text: head.join("\n") }) : null];
+}
+const pilotMark = (c) => c.pilot ? h("span", { class: "pilot", title: "This run tests no idea with a locked test, so its numbers count toward no verdict.", text: "pilot: doesn't count" }) : null;
+function resultsBox(res, key) { return res.length ? h("pre", { class: "out res", "data-k": "res-" + key, text: res.join("\n") }) : null; }
 // ---- code that ran in the notebook's machine, and exactly what it printed
 function runCell(c, n) {
   const failed = c.exit_code !== 0;
   const rr = c.rerun;
   const again = isHead() && c.can_rerun && !(rr && rr.status === "running") ? runBtn("Run it again, exactly as it was", press(async () => { await api("POST", `/code-runs/${c.run}/rerun`); return "Running it again"; }), null, "run-" + c.id) : null;
+  const o = splitRun(c.stdout), done_ = !failed && o.res.length;
   return cell(c.id, { run: again, n, mark: rr && rr.status === "running" ? star() : failed ? cross(`exit code ${c.exit_code}`) : tick(c.seconds) },
-    ...codeBox(c.code, c.by, c.id, fromLine(c)), ...output(c.stdout, c.id), ...(failed || !c.stdout.trim() ? output(c.stderr, c.id + "e", "errtext") : []),
+    c.pilot ? h("div", { class: "checks" }, pilotMark(c)) : null, done_ ? resultsBox(o.res, c.id) : null,
+    ...codeBox(c.code, c.by, c.id, fromLine(c), done_ ? 6 : 40), ...output(done_ ? o.other : o.rest, c.id), ...(failed || !c.stdout.trim() ? output(c.stderr, c.id + "e", "errtext") : []),
     rr && rr.status !== "running" ? h("div", { class: "checks" }, h("span", null, m(rr.same ? "pass" : "fail"), rr.same ? " ran again: the same output" : rr.status === "failed" ? " ran again: it failed" : " ran again: the output differs")) : null);
 }
 const listWords = (xs) => xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
@@ -1879,10 +1974,18 @@ function experimentCell(c, n) {
     text: `${waiting ? "This run calls" : "Calls"} ${ids ? listWords(ids) : `${listWords(c.models)}, picking models as it runs,`} with ${waiting ? (mine ? "your" : `${lab.head}'s`) : `${c.approved_by || lab.head}'s`} key${c.models.length > 1 ? "s" : ""}, up to $${Number(c.model_cap != null ? c.model_cap : 2).toFixed(2)}` }),
     c.model_calls ? h("span", { text: c.model_calls.words }) : null,
     ids && !going && isPerson() && NB.me.member ? h("button", { class: "link", type: "button", "data-k": "run-switch-" + c.id, title: "Changing the tested model makes a new version, so results don't mix.", onclick: () => runSwitchSheet(c) }, "Test another model…") : null) : null;
+  const o = splitRun(c.log), ended = !waiting && !going, first = ended && o.res.length;
+  const draftFor = NB.cells.find((d) => d.kind === "draft" && d.run && d.run.id === c.id);
+  const lockNote = draftFor && waiting ? h("div", { class: "checks" }, h("span", { class: "warn", text: "It tests no idea yet: lock the drafted test and it runs with it, so its numbers count." }),
+    h("button", { class: "link", type: "button", "data-k": "goto-draft-" + c.id, onclick: () => jump(draftFor.id) }, "See the drafted test")) : null;
   return cell(c.id, { run, n, mark },
-    ...codeBox(c.code, c.by, c.id, head), keys, facts,
+    first ? h("div", { class: "box by" }, h("pre", null, ...head.filter(Boolean)), byline(c.by)) : null,
+    c.pilot && !draftFor ? h("div", { class: "checks" }, pilotMark(c)) : null, lockNote,
+    first ? resultsBox(o.res, c.id) : null, keys, facts,
+    ...headLine(o.head, c.id) || [],
+    ...codeBox(c.code, first ? undefined : c.by, c.id, first ? null : head, first ? 6 : 40),
     going && !c.log.trim() ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: c.status === "approved" ? "Waiting for the machine…" : "Running…" })) : null,
-    ...output(c.log, c.id), c.error && !going ? h("pre", { class: "out wrap errtext", text: c.error }) : null);
+    ...output(first ? o.other : o.rest, c.id), c.error && !going ? h("pre", { class: "out wrap errtext", text: c.error }) : null);
 }
 // ---- what its people said before the notebook (the old messages): read-only, folded until opened
 function discussionCell(c) {
@@ -2150,7 +2253,7 @@ function savedText() {
   const local = ui.drafts.some((d) => KEPT.has(d.kind) && d.data && (d.data.code || d.data.text || "").trim()) || !!ui.editNote;
   return `Saved ${day(NB.lab.updated)}` + (local ? " · unrun cells kept on this device" : "");
 }
-const RENDER = { task: taskCell, check: checkCell, idea: ideaCell, draft: draftIdeaCell, run: runCell, experiment: experimentCell, discussion: discussionCell, note: noteCell };
+const RENDER = { task: taskCell, check: checkCell, idea: ideaCell, draft: draftIdeaCell, run: runCell, experiment: experimentCell, discussion: discussionCell, note: noteCell, datacheck: datacheckCell };
 
 // ------------------------------------------------------------------ plots: drawn from the numbers the hub counted
 function ticks(lo, hi, want = 6) {
@@ -2216,9 +2319,10 @@ function forestPlot(list, title) {
 
 // ---- the verdict: worked out by the hub from the METRIC lines above it. No model is involved.
 const LEAD = { pass: "beats chance", noise: "could be chance", wrong_way: "went the other way", few_seeds: "needs more seeds", not_run: "hasn't run yet", flat: "can't be judged: the seeds changed nothing",
-  broken: "can't be judged: its numbers are too extreme", replicate: "beat chance once, and needs a second run on new seeds", run_failed: "can't be judged: a run failed", undeclared: "has no locked test" };
+  broken: "can't be judged: its numbers are too extreme", replicate: "beat chance once, and needs a second run on new seeds", run_failed: "can't be judged: a run failed", undeclared: "has no locked test",
+  one_group: "can't be judged: n = 1 recording", few_groups: "can't be judged: too few recordings" };
 const CHANCE = { pass: "beats chance", noise: "could be chance", wrong_way: "went the other way", few_seeds: "needs more seeds", not_run: "not run yet", flat: "the seeds changed nothing",
-  broken: "numbers can't be compared", replicate: "needs a second run", run_failed: "a run failed", undeclared: "no test locked" };
+  broken: "numbers can't be compared", replicate: "needs a second run", run_failed: "a run failed", undeclared: "no test locked", one_group: "n = 1 recording", few_groups: "too few recordings" };
 function statsText(x) {
   const t = x.gates.code.test, st = x.stats;
   if (!st) return "";
@@ -2242,6 +2346,8 @@ function ideaChecks(x, prefix) {              // the checks, each a mark and two
   out.push(x.test ? chk(prefix + "lock", "pass", "locked first", `Its test was locked${x.declared_at ? ` at ${hhmmss(x.declared_at)}` : ""}, before any run. Numbers recorded before that moment can't count.`)
     : chk(prefix + "lock", "n/a", "no test locked", "No test was locked, so no run can settle it: only sources can."));
   if (code.state !== "n/a") out.push(chk(prefix + "code", code.state, CHANCE[code.why] || (code.state === "pass" ? "beats chance" : "not beyond chance"), code.says));
+  const dg = g.data;
+  if (dg) out.push(chk(prefix + "data", dg.state, dg.state === "pass" ? "data checked" : dg.why === "one_recording" ? "n = 1 recording" : "data not checked", dg.says));
   out.push(chk(prefix + "ev", ev.state, ev.state === "pass" ? "evidence backs it" : ev.state === "fail" ? "cites a retracted paper" : "no backed evidence yet", ev.says));
   out.push(chk(prefix + "second", rv.state, "second opinion", rv.says));
   out.push(chk(prefix + "new", nv.state === "new" ? "pass" : nv.state === "already_shown" ? "fail" : nv.state === "close" ? "close" : "waiting",
@@ -2827,11 +2933,13 @@ const approve = (lab, id) => here(lab, press(async () => { await api("POST", `/e
 // approve this one, then let the rest go ahead on their own (what already waits and fits goes too)
 const approveAuto = (lab, id) => here(lab, press(async () => { await api("POST", `/experiments/${enc(id)}/approve`, {}); await setAutopilot(lab, true); return "Approved, autopilot on"; }));
 const autoOffer = () => isHead() && NB && !NB.lab.autopilot;
-function startHelperSheet(handle, app) {
+function startHelperSheet(handle, app, old) {
   const cmd = `python3 ~/.relay/bin/cli.py --as ${handle} helper install --app ${app === "codex" ? "codex" : "claude-code"}`;
-  return sheet({ title: `Start ${nm(handle)}`, yes: null, no: "Done", body: [
-    h("p", { text: `${nm(handle)} runs on ${(AGENTS[handle] && AGENTS[handle].listener && AGENTS[handle].listener.machine) || "its person's computer"}. Open that computer: it starts listening by itself.` }),
-    h("p", { text: "If the computer is on and it still isn't listening, run this there, in a terminal:" }), copyBlock(cmd),
+  const where = (AGENTS[handle] && AGENTS[handle].listener && AGENTS[handle].listener.machine) || "its person's computer";
+  return sheet({ title: old ? `Restart ${nm(handle)}` : `Start ${nm(handle)}`, yes: null, no: "Done", body: [
+    h("p", { text: old ? `${nm(handle)} runs on ${where}, on an older version. It updates itself when that computer is on and online.`
+      : `${nm(handle)} runs on ${where}. Open that computer: it starts listening by itself.` }),
+    h("p", { text: old ? "If it stays on the older version, run this there, in a terminal: it restarts the helper on the newest one." : "If the computer is on and it still isn't listening, run this there, in a terminal:" }), copyBlock(cmd),
     h("p", { class: "hint", text: "Or give its task to an agent that works on its own: Reply on the task and pick that agent next to to:." })] });
 }
 // a task that can't move: why, in a line, and what unsticks it, on the task's own cell. Trying again, or giving it to
@@ -2892,8 +3000,8 @@ function threadItem(c, x, can) {
   }
   const head = x.kind === "answer" ? `${nmYou(x.by)} answered` : nmYou(x.by);
   return h("li", { class: "tmsg" },
-    h("div", { class: "thead" }, h("b", { text: head }), t, x.effect ? h("span", { class: "dim", text: x.effect }) : null,
-      x.seen ? h("span", { class: "dim", text: `${nm(c.by)} read it at ${hhmm(x.seen)}` }) : ["waiting", "working"].includes(c.status) ? h("span", { class: "dim", text: `${nm(c.by)} hasn't read it yet` }) : null),
+    h("div", { class: "thead" }, h("b", { text: head }), t,
+      h("span", { class: "tmeta", text: [x.effect, x.seen ? `read ${hhmm(x.seen)}` : ["waiting", "working"].includes(c.status) ? "not read yet" : null].filter(Boolean).join(" · ") })),
     h("p", { class: "ttext" }, ...tidy(x.text)));
 }
 function openReply(c, ask, text) { ui.reply = { id: c.id, text: text || (ui.reply && ui.reply.id === c.id && ui.reply.text) || "", to: c.by, ask: ask || null }; draw(); const f = app.querySelector(`[data-k="reply-text-${CSS.escape(c.id)}"]`); if (f) f.focus(); }
@@ -3031,7 +3139,8 @@ function talkBlock(c) {
     try {
       if (LAB !== lab) throw new Error("That reply was for another notebook. Nothing was sent.");
       const x = await api("POST", `/tasks/${task}/reply`, { text: ta.value.trim(), ...(r.to && r.to !== c.by ? { to: r.to } : {}), ...(r.ask ? { ask: r.ask } : {}) });
-      ui.reply = null; await refresh(true); done(c.id, "Sent");
+      ui.reply = null; await refresh(true);
+      done(c.id, x && ["rerouted", "go", "approved"].includes(x.did) ? x.said : "Sent", x && ["rerouted", "go", "approved"].includes(x.did));
     } catch (x) { err.textContent = x.message || "That didn't work."; send.disabled = false; }
   };
   const form = h("form", { class: "treplyform", onsubmit: (e) => { e.preventDefault(); go(); },
@@ -3051,12 +3160,19 @@ const askState = { idea: null, open: false, items: [], active: 0, asNew: null };
 // box answers it by default (the words go to that task, not a new one), with a way to send a new task instead.
 function waitingOnMe() {
   if (!NB || !isPerson()) return null;
-  let best = null;
-  for (const c of NB.cells) {
+  let best = null, check = null;
+  for (const c of NB.cells) {                  // a question from the work itself first; a check's only when nothing else asks
     if (c.kind !== "task" && c.kind !== "check") continue;
-    for (const q of openAsks(c)) if (q.to === ME.handle && !q.proposal && (!best || q.at > best.at)) best = { c, q, at: q.at, key: `q${q.id}` };
+    for (const q of openAsks(c)) if (q.to === ME.handle && !q.proposal) {
+      if (c.kind === "check") { if (!check || q.at > check.at) check = { c, q, at: q.at, key: `q${q.id}` }; }
+      else if (!best || q.at > best.at) best = { c, q, at: q.at, key: `q${q.id}` };
+    }
   }
   if (best) return best;
+  for (const c of NB.cells) if (c.kind === "task" && c.closing_ask && closingAsk(c) && (!best || (c.finished || 0) > best.at))
+    best = { c, q: null, at: c.finished || 0, key: `p${c.task}`, proposes: true };      // it proposed something and waits for a yes
+  if (best) return best;
+  if (check) return check;
   for (const c of NB.cells) if ((c.kind === "task" || c.kind === "check") && c.status === "stuck" && mayReply(c) && (lab_head() || c.giver === ME.handle)
     && (!best || (c.finished || 0) > best.at)) best = { c, q: null, at: c.finished || 0, key: `s${c.task}` };
   return best;
@@ -3123,7 +3239,7 @@ function askBar() {
     ta.placeholder = w ? `Answer ${nm(w.c.by)}… (Enter sends)` : "Ask or tell an agent… (@ to choose)";
     if (w) {
       fill(toLine, h("span", { class: "askans" }, h("b", { text: `Answering ${nm(w.c.by)}: ` }),
-        h("span", { text: w.q ? `“${short(w.q.text, 90)}”` : `stuck on “${gist(w.c.what, 8)}”. It tries again with your words.` }), " ",
+        h("span", { text: w.q ? `“${short(w.q.text, 90)}”` : w.proposes ? `“${short(w.c.closing_ask.text, 90)}” A yes goes ahead.` : `stuck on “${gist(w.c.what, 8)}”. It tries again with your words.` }), " ",
         h("button", { class: "link", type: "button", "data-k": "ask-as-new", onclick: () => { askState.asNew = w.key; paint(); ta.focus(); } }, "Send as a new task instead")));
       const x = askState.idea && idea(askState.idea);
       ideaLine.hidden = !x;
@@ -3155,7 +3271,8 @@ function askBar() {
       const lab = LAB; send.disabled = true;
       try {
         const r = await api("POST", `/tasks/${w.c.task}/reply`, { text: m.what, ...(w.q ? { ask: w.q.id } : {}) });
-        if (LAB === lab) { ta.value = ""; fit(); askState.asNew = null; await refresh(true); paint(); done(w.c.id, `Sent to ${nm(w.c.by)}`); }
+        if (LAB === lab) { ta.value = ""; fit(); askState.asNew = null; await refresh(true); paint();
+          const whole = r && ["rerouted", "go", "approved"].includes(r.did); done(w.c.id, whole ? r.said : `Sent to ${nm(w.c.by)}`, whole); }
       } catch (x) { err.textContent = x.message || "That didn't work."; }
       finally { send.disabled = false; }
       return;
@@ -3256,17 +3373,28 @@ function nextSteps() {
     }
     add(`${nm(c.by)} asks you: “${short(q.text, 140)}”` + (q.blocking ? " It waits for your answer." : ""), "Answer", () => { jump(cid); const cc = NB.cells.find((k) => k.id === cid); if (cc) openReply(cc, qid); }, "question");
   }
+  // a run that measures the question with no idea: the drafted test, locked with the run in one press
+  for (const d of NB.cells) if (d.kind === "draft" && d.run && d.status === "ready" && (d.by === ME.handle || isHead())) {
+    const did = d.id, waits = d.run.status === "proposed";
+    out.push({ why: `${nm(d.by)}'s run ${d.run.title === "code run" ? "" : `“${short(d.run.title, 60)}” `}measures the question but tests no idea. ` + (waits ? "Lock the drafted test and it runs with it, so its numbers count." : "Lock the drafted test, then run it again so its numbers count."),
+      label: can ? (waits ? "Lock the idea and run" : "Lock the idea for this run") : null, k: "lock-run",
+      run: here(id, press(async () => { const x = await api("POST", `/idea-drafts/${enc(did)}/lock`, {}); return x.run_error ? `Locked. The run still waits: ${x.run_error}` : "Locked"; })),
+      alt: can ? [{ label: "See the test", k: "see", run: () => jump(did) }] : null });
+  }
   // what waits for you comes first, a limit before anything it stopped (a task stuck at the limit is the same thing)
-  const rank = { hub_address: 0, budget: 0, cloud_limit: 0, approval: 1, key: 2, asleep: 3, stuck: 4, quiet: 4, machine: 5 };
+  const rank = { hub_address: 0, budget: 0, cloud_limit: 0, approval: 1, key: 2, asleep: 3, helper_old: 3, stuck: 4, quiet: 4, machine: 5 };
   const limited = lab.problems.some((p) => p.kind === "budget" || p.kind === "cloud_limit");
   const probs = lab.problems.filter((p) => p.kind in rank && !(limited && (p.kind === "stuck") && /limit|cloud time|AI budget/i.test(p.text)))
     .sort((a, b) => rank[a.kind] - rank[b.kind]);
+  const lockable = new Set(NB.cells.filter((d) => d.kind === "draft" && d.run && d.status === "ready").map((d) => d.run.id));
   for (const p of probs) {
+    if (p.kind === "approval" && lockable.has(p.run)) continue;      // its one approval is locking its idea, above
     if (p.kind === "approval") { const run = p.run; add(p.text, p.by === ME.handle ? "Approve" : "Go to it", p.by === ME.handle ? approve(id, run) : () => jump(run), "approve");
       if (p.by === ME.handle && autoOffer() && can) out[out.length - 1].alt = [{ label: "Approve and turn on autopilot", k: "auto", run: approveAuto(id, run) }]; }
     else if (p.kind === "budget" || p.kind === "cloud_limit") { const f = limitFix(p.kind); out.push({ why: f.label ? p.text : `${p.text} ${f.text}`, label: f.label, run: f.run, k: p.kind }); }
     else if (p.kind === "stuck" || p.kind === "quiet") { const task = p.task; add(p.text, "Go to it", () => jump(`t${task}`), "stuck"); }
     else if (p.kind === "asleep") { const agent = p.who, app_ = p.app; add(p.text, "How to start it", () => startHelperSheet(agent, app_), "asleep"); }
+    else if (p.kind === "helper_old") { const agent = p.who, app_ = p.app; add(p.text, "How to restart it", () => startHelperSheet(agent, app_, true), "helper-old"); }
     else if (p.kind === "key") { const kid = AGENTS[p.who] && AGENTS[p.who].hosted && AGENTS[p.who].hosted.key; add(p.text, "Fix it in Keys", () => openKeys(kid, true), "key"); }
     else if (p.kind === "hub_address") out.push({ why: p.text, label: null, run: null, k: "hub-address" });   // fixed in the hub's settings, not here
     else if (p.kind === "machine") p.fix === "modal_key" ? add(p.text, "Add it in Keys", () => openKeys("modal", true), "machine") : add(p.text, "Connect", runtimeSheet, "machine");
@@ -3282,6 +3410,10 @@ function nextSteps() {
   const judged = (x) => NB.cells.some((c) => c.kind === "verdict" && c.idea === x.id);
   for (const x of ideas) if (!x.test && x.status === "untested" && !busy(x)) add(`“${iname(x)}” has no locked test. Say how you'll judge it before any result.`, "Lock its test", () => lockTest(x), "lock");
   for (const x of ideas) if (x.test && !judged(x) && !busy(x)) add(`“${iname(x)}” has a locked test and no runs yet.`, "Test it", () => testIdea(x), "test");
+  for (const x of ideas) { const dg = x.gates && x.gates.data;       // its runs read files nobody checked: that before anything else on it
+    if (dg && dg.state === "waiting" && dg.why !== "one_recording" && !busy(x)) {
+      const to = leadOf(), what = `Check the data for “${iname(x)}”: inspect_data on every file its runs read, and say where each came from. ${dg.says}`;
+      add(`“${iname(x)}”: ${dg.says}`, "Check the data", to ? press(async () => { await api("POST", `/labs/${enc(id)}/tasks`, { to, what, hypothesis: x.id }); return `Asked ${nm(to)}`; }) : null, "data"); } }
   for (const x of ideas) {
     const done = judged(x) && NB.cells.find((c) => c.kind === "task" && c.idea === x.id && c.status === "done" && !c.purpose && !c.checks.length);
     if (done && ags.some((a) => a.handle !== done.by)) add(`“${iname(x)}” has a verdict and no second opinion yet.`, "Get a second opinion", () => secondOpinion(done, id), "second");
@@ -3724,7 +3856,7 @@ function modelLine(c) {
   const sw = mine && open ? h("button", { class: "link", type: "button", "data-k": "switch-" + c.id, onclick: () => taskModelSheet(c) }, c.status === "working" ? "Switch model…" : "Pick model…") : null;
   if (c.model_usual) return sw ? h("div", { class: "checks" }, sw) : null;   // its usual model: said once, on the agent, not on every cell
   const words = c.model_label ? [`On ${c.model_label}`, last && last.from && hist.length > 1 ? `switched from ${last.from}` : null, how].filter(Boolean).join(" · ")
-    : c.model_mode === "auto" ? "Its model is chosen for this task" : c.model_mode === "plan" ? "On its plan's default model" : null;
+    : c.model_mode === "auto" ? "Its model is chosen for this task" : null;     // the plan's default: nothing to say
   if (!words) return null;
   return h("div", { class: "checks" }, h("span", { class: "dim", text: words }), sw);
 }
@@ -4093,11 +4225,13 @@ function runtimeMenu() {
     { label: "The plan…", off: !NB, run: stepsSheet }, "-",
     night ? { label: "Stop the night", off: !isHead(), run: stopNight(night) } : { label: "Run overnight…", off: !can || !isHead(), run: () => addDraft("night") }];
 }
+// a helper's version, as its person needs it: up to date, or an update on its way (it updates itself)
+const versionWord = (a) => { const l = a && a.listener; return !l || !l.version ? null : l.version === "current" ? "up to date" : "update waiting"; };
 function agentsMenu() {                      // each agent: its name, what kind it is, a dot when it works on its own
   const list = allAgents(), shown = list.slice(0, 8);
   return [{ label: "Agents in this notebook…", off: !NB, run: agentsSheet }, { label: "All agents…", about: "rename, remove", run: () => allAgentsSheet() },
     shown.length ? "-" : null,
-    ...shown.map((a) => ({ label: nm(a.handle), about: who(a.handle).kind, dot: worksAlone(a) ? "on" : "off", title: [who(a.handle).title, agentState(a)].join(" · "), run: () => allAgentsSheet(a.handle) })),
+    ...shown.map((a) => ({ label: nm(a.handle), about: [who(a.handle).kind, versionWord(a)].filter(Boolean).join(" · "), dot: worksAlone(a) ? "on" : "off", title: [who(a.handle).title, agentState(a)].join(" · "), run: () => allAgentsSheet(a.handle) })),
     list.length > shown.length ? { label: `${list.length - shown.length} more…`, run: () => allAgentsSheet() } : null, "-",
     { label: "Add Claude Code or Codex", about: "on this computer", off: !isPerson(), run: () => helperSheet() }, { label: "Add an agent on your keys", off: !isPerson(), run: () => hostedSheet() }];
 }
