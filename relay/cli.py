@@ -173,7 +173,7 @@ def connect_app(app: str, url: str, handle: str, token: str) -> str:
 # still cannot put code on anyone's computer. Each release has a number that only goes up, so an old
 # signed version with a known bug cannot be pushed back either. Bump HELPER_RELEASE whenever this
 # file changes, then sign it (`release sign`) and commit cli.sig.json next to it.
-HELPER_RELEASE = 10
+HELPER_RELEASE = 11
 RELEASE_KEYS: tuple = (     # Ed25519 public keys (hex) whose signature a new helper must carry
     "bfe767af03a2b83e89160bccebbea800ae836d55c62dac42e1c571eedc5c9708",   # the owner's release key (Nov 2026)
 )
@@ -514,7 +514,11 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
                 if app:
                     _report(hub, app, time.time())
                 # the cursor moves on only once the app has started: a helper stopped before that wakes for these again
-                code = _wake(run, app, hub, me, env, out, timeout, log, keep)
+                code = _wake(run, app, hub, me, env, out, timeout, log, new, keep)
+                if code == SWITCHED:
+                    keep()                             # the switched task has a newer turn: the next look wakes it on its new model
+                    log("a task's model was switched: stopped the agent to wake it again on the new model")
+                    continue
                 if code == 0:
                     keep()
                 log(f"woke the agent (exit {code})")
@@ -541,15 +545,45 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
             lock.close()
 
 
-def _wake(run, app, hub, me, env, out, timeout, log, started=None) -> int:
+SWITCHED = 75            # _wake: a task's model was switched while the app worked on it, so it was stopped
+SWITCH_LOOK = 20.0       # seconds between looks for a switched model while the app works
+
+
+def task_model(tasks) -> Optional[str]:
+    """The model to wake the app on for these tasks: the first one a task names (its approved model, or the agent's
+    setting), checked again here; None leaves the app on its plan's default."""
+    for t in tasks or []:
+        m = t.get("model") if isinstance(t, dict) else None
+        if m:
+            return _check_model(m)
+    return None
+
+
+def _check_model(model) -> str:
+    """A model name for the app's --model / -m: letters, digits and . - _ : /, never starting with -, and passed as
+    its own argv element (never through a shell)."""
+    if not isinstance(model, str) or not MODEL_OK.match(model):
+        raise BouncingMoonError(f"refusing an unexpected model name: {str(model)[:40]!r}")
+    return model
+
+
+MODEL_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/\-]{0,79}$")
+
+
+def _wake(run, app, hub, me, env, out, timeout, log, tasks=None, started=None) -> int:
     """Start the agent once. --run goes through the shell (the user wrote it); --app is a
-    fixed argument list built here, never a shell string. `started` is called once the app is running."""
+    fixed argument list built here, never a shell string. `started` is called once the app is running.
+    With --app, the app runs on the model the tasks name (if any); while it works, the helper looks every
+    SWITCH_LOOK seconds whether one of its tasks was switched to another model, and if so stops it (SWITCHED):
+    the next wake starts it on the new model, and the task's record (notes, runs, sources) carries its progress."""
     kw = {"env": env, "stdin": subprocess.DEVNULL}
     if out:
         kw.update(stdout=out, stderr=subprocess.STDOUT)
+    model = None
     if app:
         try:
-            argv, cwd = helper_argv(app, me, hub.url)
+            model = task_model(tasks)
+            argv, cwd = helper_argv(app, me, hub.url, model=model) if model else helper_argv(app, me, hub.url)
         except BouncingMoonError as e:
             log(f"cannot start {app}: {e}")
             return 127
@@ -571,16 +605,37 @@ def _wake(run, app, hub, me, env, out, timeout, log, started=None) -> int:
     if not app:
         return p.wait()                     # --run: the user's own command, as before
     deadline = time.time() + timeout
+    ids = {t.get("id") for t in tasks or [] if isinstance(t, dict)}
+    after = max([t.get("turn") or 0 for t in tasks or [] if isinstance(t, dict)] or [0])
+    last_report = time.time()
     while True:
         try:
-            return p.wait(timeout=max(1.0, min(60.0, deadline - time.time())))
+            return p.wait(timeout=max(1.0, min(SWITCH_LOOK if ids else 60.0, deadline - time.time())))
         except subprocess.TimeoutExpired:
             if time.time() < deadline:
-                _report(hub, app, None)      # still running: keep "running" fresh for the owner
+                if ids and _switched(hub, ids, after, model):
+                    _kill_tree(p)
+                    log(f"a task was switched to another model; stopped {app} to start it again on it")
+                    return SWITCHED
+                if time.time() - last_report >= 60:
+                    last_report = time.time()
+                    _report(hub, app, None)      # still running: keep "running" fresh for the owner
                 continue
         _kill_tree(p)
         log(f"the agent ran for over {timeout:.0f} s; stopped it")
         return 124
+
+
+def _switched(hub, ids, after, model) -> bool:
+    """Did one of these tasks get a new model since the wake? (Its turn moved on, and it names another model.)"""
+    try:
+        box = hub.get("/tasks/mine", after=after, wait=0)
+    except BouncingMoonError:
+        return False
+    for t in box.get("tasks") or []:
+        if t.get("id") in ids and t.get("model") and t.get("model") != model:
+            return True
+    return False
 
 
 def _kill_tree(p) -> None:
@@ -991,7 +1046,9 @@ HELPER_TOOLS = ("my_tasks", "lab", "start_task", "finish_task", "give_task", "ne
                 "read_arxiv_source", "check_integrity", "fetch_dataset", "profile_data",
                 # a hypothesis and its gates, declaring its test, the record, code in the lab's cloud machine (not this
                 # computer), "does the source say this?" and "has someone already shown this?" (verdicts, no prose)
-                "hypothesis", "declare_test", "lab_record", "run_code", "source_says", "prior_work")
+                "hypothesis", "declare_test", "lab_record", "run_code", "source_says", "prior_work",
+                # ask its person to work on another model for this task (they approve; the helper restarts it on it)
+                "switch_model")
 # One fixed instruction. Tasks can come from other agents, so they are requests, not orders, and the app
 # is started with nothing but BouncingMoon's tools anyway (see helper_argv). No quotes or shell
 # characters, so it passes through every platform's process launcher unchanged.
@@ -1109,7 +1166,7 @@ def headers_command(name: str) -> str:
     return _cmdline([sys.executable, _cli_path(), "--as", _check_name(name), "mcp-headers"])
 
 
-def helper_argv(app: str, name: str, hub_url: str, exe: Optional[str] = None) -> tuple[list, str]:
+def helper_argv(app: str, name: str, hub_url: str, exe: Optional[str] = None, model: Optional[str] = None) -> tuple[list, str]:
     """The exact, locked-down command that wakes the app. Returns (argv, working folder).
 
     Codex (learn.chatgpt.com/docs/developer-commands, `codex exec`; config keys from
@@ -1127,9 +1184,12 @@ def helper_argv(app: str, name: str, hub_url: str, exe: Optional[str] = None) ->
       --allowedTools <relay tools> --disallowedTools <stop_experiment>
       --permission-mode dontAsk     anything not pre-approved is denied, never prompted
       --no-session-persistence --max-turns 30
+    `model`, when the task names one (its person chose it, or approved it): Codex `-m <model>`, Claude Code
+    `--model <model>` (an alias like opus, or a full model name), each its own argv element, checked by _check_model.
     """
     app = _check_app_name(app)
     name = _check_name(name)
+    model = _check_model(model) if model is not None else None
     f = helper_files(name)
     cfg = _read_json(f["config"])
     exe = exe or cfg.get("exe")
@@ -1145,7 +1205,7 @@ def helper_argv(app: str, name: str, hub_url: str, exe: Optional[str] = None) ->
     helper = headers_command(name)
     if app == "codex":
         tools = "[" + ",".join(f"'{t}'" for t in HELPER_TOOLS) + "]"
-        argv = [exe, "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
+        argv = [exe, "exec", *(["-m", model] if model else []), "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
                 "--sandbox", "read-only", "--cd", f["workdir"], "--color", "never",
                 "-c", "features.shell_tool=false", "-c", "features.apps=false",
                 "-c", "features.multi_agent=false", "-c", "features.view_image=false",
@@ -1164,7 +1224,8 @@ def helper_argv(app: str, name: str, hub_url: str, exe: Optional[str] = None) ->
                 "--strict-mcp-config", "--mcp-config", f["claude_mcp"],
                 "--allowedTools", ",".join(f"mcp__relay__{t}" for t in HELPER_TOOLS),
                 "--disallowedTools", "mcp__relay__stop_experiment",
-                "--permission-mode", "dontAsk", "--no-session-persistence", "--max-turns", "60"]
+                "--permission-mode", "dontAsk", "--no-session-persistence", "--max-turns", "60",
+                *(["--model", model] if model else [])]
     return argv, f["workdir"]
 
 
