@@ -369,6 +369,15 @@ a.chk { text-decoration: none; }
 .spec .field { max-width: 260px; min-height: 30px; padding: 3px 8px; font: 13.5px var(--mono); }
 .spec .pick { width: auto; }
 .spec .pair { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* an idea in plain words: the question, then the drafted test as one sentence to approve; the fields fold under details */
+.ideaq { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
+.sentence { margin: 0; font-size: 16px; line-height: 1.5; max-width: 72ch; }
+.dsaid { margin: 4px 0 0; }
+.ddetails { margin: 12px 0 0 12px; }
+.ddetails > summary { cursor: pointer; color: var(--ink2); font-size: 13.5px; width: max-content; }
+.ddetails > summary:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.ddetails[open] > summary { margin-bottom: 8px; }
+.ddetails .row { margin-top: 8px; }
 .hint { font-size: 13.5px; color: var(--ink2); }
 .empty { padding: 9px 12px; font: 13.5px/1.55 var(--mono); color: var(--ink2); }
 

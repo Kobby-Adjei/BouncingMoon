@@ -456,6 +456,8 @@ function avatar(handle, cls = "", noColor = false) {
     h("i", { style: `--logo:url("/logos/${w.logo}.svg")` }));
   return h("span", { class: "av " + cls, style: `background:${own || w.tint}`, title: w.title, "aria-hidden": "true", text: (w.name[0] || "?").toUpperCase() });
 }
+// an agent named in running text: its own name, bold (agent names get their colour and mark in a later part)
+const agentRef = (handle) => h("b", { text: nm(handle) });
 const byline = (handle) => h("span", { class: "who", title: handle == null ? "Worked out by the hub from the record. No model is involved." : who(handle).title },
   avatar(handle, "sm"), h("span", { text: handle == null ? "Hub, no model" : nmYou(handle) }));
 
@@ -909,7 +911,7 @@ function toolbar() {
   return h("div", { class: "toolbar", role: "toolbar", "aria-label": "Add a cell" },
     add("+ Code", "code", "Code that runs on the notebook's machine"),
     add("+ Text", "text", "Your notes: plain text, with headings, lists and links"),
-    add("+ Idea", "idea", "A claim with its test, locked before any result"),
+    add("+ Idea", "idea", "What you think is true: its test is drafted for you to check and lock"),
     add("+ Paper", "paper", "Open an arXiv paper and check what it cites"),
     h("span", { class: "sep", "aria-hidden": "true" }),
     h("button", { class: "tool", type: "button", "data-k": "night", disabled: off || !isHead() || !!night, title: why || (night ? "A night is running" : isHead() ? "Agents keep testing ideas inside limits you set, and report in the morning" : `Only ${lab.head} starts a night`),
@@ -1065,7 +1067,7 @@ function findPanel() {
   const box = h("input", { class: "field", id: "find", type: "search", placeholder: "Find in this notebook", "aria-label": "Find in this notebook", value: ui.find });
   const out = h("div", { class: "toc" });
   const text = (c) => { const x = c.idea && idea(c.idea); return [c.text, c.what, c.result, c.code, c.stdout, c.log, c.title, c.arxiv, x && c.kind !== "run" ? x.text : "", ...(c.claims || []).map((k) => `${k.text} ${k.quote || ""}`), ...(c.weak || []).map((k) => k.text), ...(c.messages || []).map((k) => `${k.from}: ${k.text}`)].filter(Boolean).join("\n"); };
-  const NAME = { task: "Ask", check: "Second opinion", run: "Code", experiment: "Code", idea: "Idea", verdict: "Verdict", novelty: "Prior work", paper: "Paper", night: "Overnight", signoff: "Plan", discussion: "Discussion", note: "Text" };
+  const NAME = { task: "Ask", check: "Second opinion", run: "Code", experiment: "Code", idea: "Idea", draft: "Idea", verdict: "Verdict", novelty: "Prior work", paper: "Paper", night: "Overnight", signoff: "Plan", discussion: "Discussion", note: "Text" };
   function show() {
     const q = ui.find.trim().toLowerCase();
     if (q.length < 2) return fill(out, h("span", { class: "hint", text: "Type two letters or more." }));
@@ -1093,11 +1095,11 @@ function draw(opts) {
   const act = document.activeElement, k = act && act.dataset && act.dataset.k;
   const keepFind = act && act.id === "find" ? [act.selectionStart, act.selectionEnd] : null;
   let n = 0;
-  const look = JSON.stringify([[...ui.open], ui.said.key || null, ui.confirm, ui.editNote ? ui.editNote.id : null, ui.ver, ui.reply ? [ui.reply.id, ui.reply.ask] : null]);   // what a cell's look depends on, besides its data
+  const look = JSON.stringify([[...ui.open], ui.said.key || null, ui.confirm, ui.editNote ? ui.editNote.id : null, ui.ver, ui.reply ? [ui.reply.id, ui.reply.ask] : null, ui.change ? ui.change.id : null]);   // what a cell's look depends on, besides its data
   const cells = [], placed = new Set();
   for (const c of NB.cells) {
     const v = inView(c), x = c.idea && idea(c.idea);
-    const el = decorate(v, (RENDER[v.kind] || (() => null))(v, ["signoff", "discussion", "note"].includes(c.kind) ? null : ++n), c);
+    const el = decorate(v, (RENDER[v.kind] || (() => null))(v, ["signoff", "discussion", "note", "draft"].includes(c.kind) ? null : ++n), c);
     if (!el) continue;
     el.setAttribute("data-h", hash(JSON.stringify([c, x || null, namesIn(c, x)]) + look));
     cells.push(el);
@@ -1443,6 +1445,71 @@ function ideaCell(c, n) {
     lockLine, noTest, acts);
 }
 
+// ---- an idea whose test is being drafted: one sentence to approve, made from the fields alone (ideas.sentence on the hub)
+const gainNum = (v) => { v = Number(v); if (Number.isInteger(v) && Math.abs(v) < 1e15) return String(v); const a = Math.abs(v);
+  return a >= 1e-6 && a < 1e15 ? v.toFixed(6).replace(/0+$/, "").replace(/\.$/, "") : v.toPrecision(6); };
+const testComplete = (f) => !!(f && f.metric && f.arm && f.baseline && (f.higher === true || f.higher === false) && Number.isInteger(f.seeds) && f.arm !== f.baseline);
+function testSentence(f) {
+  if (!testComplete(f)) return null;
+  return `It counts as true if ${f.arm} gets a ${f.higher ? "higher" : "lower"} ${f.metric} than ${f.baseline}, over ${f.seeds} runs`
+    + (f.predicted != null ? `, by about ${gainNum(f.predicted)}` : "") + ".";
+}
+function draftIdeaCell(c) {
+  const f = { ...c.fields }, may = isPerson() && (c.by === ME.handle || isHead()), lab = LAB, id = c.id;
+  const drafting = c.status === "drafting";
+  const said = h("p", { class: "sentence", "data-k": "sentence-" + id, text: testSentence(f) || "Fill in the details below: the test needs a metric, the new way, the current way and which way is better." });
+  const redo = () => { said.textContent = testSentence(f) || "Fill in the details below: the test needs a metric, the new way, the current way and which way is better."; };
+  const save = (k, v) => here(lab, press(async () => { await api("PUT", `/idea-drafts/${enc(id)}`, { [k]: v }); }))();
+  const fld = (k, label, w) => { const el = input({ value: f[k] == null ? "" : String(f[k]), "aria-label": label, maxlength: "80", disabled: !may || drafting, "data-k": `df-${k}-${id}`, style: w ? `width:${w}` : null });
+    el.addEventListener("input", () => { f[k] = k === "seeds" ? (Number.isInteger(Number(el.value)) && Number(el.value) >= 3 ? Number(el.value) : null) : k === "predicted" ? (el.value.trim() && Number.isFinite(Number(el.value)) ? Math.abs(Number(el.value)) : null) : el.value.trim(); redo(); });
+    el.addEventListener("change", () => save(k, k === "seeds" ? Number(el.value) : k === "predicted" ? (el.value.trim() ? Number(el.value) : null) : el.value.trim())); return el; };
+  const dir = select([["1", "higher is better"], ["0", "lower is better"]], f.higher === false ? "0" : "1", { "aria-label": "Which way is better", disabled: !may || drafting, "data-k": "df-higher-" + id });
+  dir.addEventListener("change", () => { f.higher = dir.value === "1"; redo(); save("higher", f.higher); });
+  const key = h("input", { type: "checkbox", id: `f${++uid}`, disabled: !may });
+  key.checked = !!c.bar; key.addEventListener("change", () => save("bar", key.checked));
+  const row = (k, ...v) => [h("span", { text: k }), h("span", { class: "pair" }, ...v)];
+  const others = (NB ? NB.ideas : []).filter((x) => x.status !== "withdrawn");      // an idea that goes deeper on one of these
+  const parent = others.length && may ? select([["", "refines no idea"], ...others.map((x) => [x.id, `refines ${x.label}: ${iname(x)}`])], c.from || "", { "aria-label": "The idea this one refines", "data-k": "df-from-" + id }) : null;
+  if (parent) parent.addEventListener("change", () => save("from", parent.value || null));
+  const open = ui.open.has("details-" + id);
+  const details = h("details", { class: "ddetails", open: open || null, ontoggle: (e) => { e.currentTarget.open ? ui.open.add("details-" + id) : ui.open.delete("details-" + id); } },
+    h("summary", { "data-k": "details-" + id }, "details"),
+    h("div", { class: "spec" }, ...row("new", fld("arm", "The new way, as the code will name it")), ...row("current", fld("baseline", "The current way it should beat")),
+      ...row("metric", fld("metric", "The metric, as the code will print it"), dir), ...row("runs", fld("seeds", "Runs per arm", "5em"), h("span", { text: "each" })),
+      ...row("expect", fld("predicted", "The gain you expect (optional)", "8em"), h("span", { class: "c", text: "# the gain, optional" }))),
+    may ? h("div", { class: "row" }, h("label", { class: "check hint", for: key.id }, key, "It would change my mind"), parent ? h("div", null, parent) : null,
+      h("button", { class: "link", type: "button", "data-k": "untested-" + id, onclick: here(lab, press(async () => { await api("POST", `/idea-drafts/${enc(id)}/lock`, { untested: true }); return "Added without a test: only sources can settle it"; })) }, "Only sources can settle it: add it without a test")) : null);
+  const who_ = c.drafter ? [agentRef(c.drafter), " drafted it"] : "Drafted by the hub from your words, no model";
+  const status = drafting ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }),
+      h("span", null, agentRef(c.drafter), " is drafting its test…"), may ? h("button", { class: "link", type: "button", "data-k": "hubdraft-" + id,
+        onclick: here(lab, press(async () => { await api("POST", `/idea-drafts/${enc(id)}/hub`); return "Drafted here, from your words"; })) }, "Don't wait: draft it here") : null)
+    : h("p", { class: "hint dsaid" }, who_, c.said ? ` · ${c.said}` : "", c.notes.length ? ` · you asked: “${short(c.notes[c.notes.length - 1].text, 80)}”` : "");
+  const ch = ui.change && ui.change.id === id ? ui.change : null;
+  let changeForm = null;
+  if (ch) {
+    const ta = h("textarea", { class: "field", rows: "2", maxlength: "1000", "data-k": "change-text-" + id, "aria-label": "What to change", placeholder: c.drafter ? `Tell ${nm(c.drafter)} what to change` : "What to change, e.g. use accuracy, 10 runs" });
+    ta.value = ch.text || ""; grow(ta); ta.addEventListener("input", () => { ch.text = ta.value; });
+    const err = h("p", { class: "err", role: "alert" });
+    const send = h("button", { class: "btn small primary", type: "submit", "data-k": "change-send-" + id }, "Send");
+    const go_ = async () => {
+      if (!ta.value.trim()) { err.textContent = "Say what to change."; ta.focus(); return; }
+      send.disabled = true; err.textContent = "";
+      try { if (LAB !== lab) throw new Error("That was for another notebook. Nothing was sent.");
+        const x = await api("POST", `/idea-drafts/${enc(id)}/change`, { note: ta.value.trim() }); ui.change = null; toast(x.drafter ? `Sent to ${nm(x.drafter)}` : "Changed"); await refresh(true); }
+      catch (x) { err.textContent = x.message || "That didn't work."; send.disabled = false; }
+    };
+    changeForm = h("form", { class: "treplyform", onsubmit: (e) => { e.preventDefault(); go_(); }, onkeydown: (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); go_(); } else if (e.key === "Escape") { e.preventDefault(); ui.change = null; draw(); } } },
+      ta, h("div", { class: "row trow" }, h("span", { class: "hint thint", text: c.drafter ? `${nm(c.drafter)} revises the test with your note.` : "The hub revises the test from your note." }),
+        h("span", { class: "tbtns" }, h("button", { class: "link", type: "button", "data-k": "change-cancel-" + id, onclick: () => { ui.change = null; draw(); } }, "Cancel"), send)), err);
+  }
+  const lock = may && !drafting ? h("button", { class: "btn primary", type: "button", "data-k": "lockit-" + id, disabled: !testComplete(c.fields) || null,
+    onclick: here(lab, press(async () => { await api("POST", `/idea-drafts/${enc(id)}/lock`, {}); return "Locked. Numbers from before now can't count toward it."; })) }, "Lock it") : null;
+  const change = may && !drafting && !ch ? h("button", { class: "btn", type: "button", "data-k": "change-" + id, onclick: () => { ui.change = { id, text: "" }; draw(); const t = app.querySelector(`[data-k="change-text-${CSS.escape(id)}"]`); if (t) t.focus(); } }, "Change…") : null;
+  return cell(id, { cls: "gap", mark: drafting ? star() : null },
+    cmdBox(c.by, kw("idea"), c.bar ? " --key" : "", "\n", c.text),
+    h("div", { class: "outp" }, drafting ? null : said, status), lock || change ? h("div", { class: "acts" }, lock, change) : null, changeForm, drafting ? null : details);
+}
+
 // ---- code that ran in the notebook's machine, and exactly what it printed
 function runCell(c, n) {
   const failed = c.exit_code !== 0;
@@ -1559,6 +1626,8 @@ function cellActions(c) {
     if (may && open && x.status === "untested" && !x.tasks.length && !searched) add("edit", "Edit", ICON.pen, () => editIdea(x));
     if (may && open) add("withdraw", "Withdraw", ICON.back, press(async () => { await api("POST", `/hypotheses/${enc(x.id)}/withdraw`); return `“${iname(x)}” withdrawn. It stays in the record.`; }),
       { ask: `Withdraw “${iname(x)}”? It leaves play and stays in the record.`, yes: "Withdraw" });
+  } else if (c.kind === "draft") {
+    if (c.by === ME.handle || head) add("delete", "Delete", ICON.trash, press(async () => { await api("DELETE", `/idea-drafts/${enc(c.id)}`); return "Deleted. Nothing was locked."; }), { ask: "Delete this idea? Nothing was locked yet.", yes: "Delete" });
   } else if ((c.kind === "task" || c.kind === "check") && c.status === "waiting" && (c.giver === ME.handle || head)) {
     if (c.kind === "task" && !c.purpose && !c.started && !c.finished && !c.result) add("edit", "Edit what it asks", ICON.pen, () => editTask(c));
     add("cancel", "Cancel", ICON.back, press(async () => { await api("POST", `/tasks/${c.task}/drop`); return "Cancelled"; }), { ask: "Cancel this task? It stays in the activity.", yes: "Cancel the task" });
@@ -1567,7 +1636,7 @@ function cellActions(c) {
     add("plot", "Download the plot", ICON.save, (e) => e && e.currentTarget ? menu(e.currentTarget, [{ label: "As SVG", about: "for papers", run: () => savePlot(c, "svg") }, { label: "As PNG", run: () => savePlot(c, "png") }]) : savePlot(c, "svg"));
   }
   if (c.hidden) { if (mine || head || c.hidden.by === ME.handle) add("unhide", "Unhide", ICON.show, press(() => api("DELETE", `/labs/${enc(LAB)}/hidden/${enc(c.id)}`))); }
-  else if ((mine || head) && c.kind !== "signoff") add("hide", "Hide from the notebook", ICON.hide, press(async () => { await api("POST", `/labs/${enc(LAB)}/hidden`, { cell: c.id }); return "Hidden. Nothing in the record changed."; }));
+  else if ((mine || head) && c.kind !== "signoff" && c.kind !== "draft") add("hide", "Hide from the notebook", ICON.hide, press(async () => { await api("POST", `/labs/${enc(LAB)}/hidden`, { cell: c.id }); return "Hidden. Nothing in the record changed."; }));
   return acts;
 }
 async function copyText(text, what) {
@@ -1740,7 +1809,7 @@ function savedText() {
   const local = ui.drafts.some((d) => KEPT.has(d.kind) && d.data && (d.data.code || d.data.text || "").trim()) || !!ui.editNote;
   return `Saved ${day(NB.lab.updated)}` + (local ? " · unrun cells kept on this device" : "");
 }
-const RENDER = { task: taskCell, check: checkCell, idea: ideaCell, run: runCell, experiment: experimentCell, discussion: discussionCell, note: noteCell };
+const RENDER = { task: taskCell, check: checkCell, idea: ideaCell, draft: draftIdeaCell, run: runCell, experiment: experimentCell, discussion: discussionCell, note: noteCell };
 
 // ------------------------------------------------------------------ plots: drawn from the numbers the hub counted
 function ticks(lo, hi, want = 6) {
@@ -2276,29 +2345,15 @@ const DRAFT = {
     }, ta);
   },
   idea(d) {
-    const text = plain({ rows: "2", maxlength: "600", "aria-label": "The idea, in a sentence", placeholder: "The idea, in a sentence. e.g. Annealing ε to 0 over the last 20% of training lowers ECE under corruption" });
-    const f = (ph, label) => input({ placeholder: ph, "aria-label": label, maxlength: "80" });
-    const arm = f("smooth_anneal", "The new arm, as the code will name it"), base = f("smooth", "The current arm it should beat"), metric = f("ece", "The metric, as the code will print it");
-    const dir = select([["0", "lower is better"], ["1", "higher is better"]], "1", { "aria-label": "Which way is better" });
-    const seeds = select(["3", "5", "10", "20"].map((x) => [x, x]), "5", { "aria-label": "Seeds per arm" });
-    const expect = input({ placeholder: "-0.010", "aria-label": "The change you expect, new minus current (optional)", inputmode: "decimal", maxlength: "24" });
-    const key = h("input", { type: "checkbox", id: `f${++uid}` });
-    const row = (k, ...v) => [h("span", { text: k }), h("span", { class: "pair" }, ...v)];
-    const others = (NB ? NB.ideas : []).filter((x) => x.status !== "withdrawn");      // an idea that goes deeper on one of these
-    const parent = others.length ? select([["", "refines no idea"], ...others.map((x) => [x.id, `refines ${x.label}: ${iname(x)}`])], "", { "aria-label": "The idea this one refines" }) : null;
-    return draftCell(d, "Lock this idea and its test", async () => {
-      if (text.value.trim().length < 3) throw new Error("Say the idea in a sentence.");
-      const some = [arm, base, metric].filter((x) => x.value.trim()).length;
-      if (some && some < 3) throw new Error("A test needs all three: the new arm, the current one, and the metric. Or leave all three empty.");
-      const higher = dir.value === "1", e = expect.value.trim().replace(/^\+/, "");
-      if (e && !Number.isFinite(Number(e))) throw new Error("Expect: a number, like -0.010.");
-      const test = some ? { metric: metric.value.trim(), arm: arm.value.trim(), baseline: base.value.trim(), higher, seeds: Number(seeds.value), ...(e ? { predicted: Number(e) * (higher ? 1 : -1) } : {}) } : {};
-      await api("POST", `/labs/${enc(d.lab)}/hypotheses`, { text: text.value.trim(), bar: key.checked, ...test, ...(parent && parent.value ? { from: parent.value } : {}) });
-      return some ? "Locked. Numbers from before now can't count toward it." : "Added";
-    }, text, h("div", { class: "spec" }, ...row("new", arm), ...row("current", base), ...row("metric", metric, dir), ...row("runs", seeds, h("span", { text: "seeds each" })),
-      ...row("expect", expect, h("span", { class: "c", text: "# new minus current, optional" }))),
-      h("div", { class: "row" }, h("label", { class: "check hint", for: key.id }, key, "It would change my mind"), parent ? h("div", null, parent) : null),
-      h("p", { class: "hint", text: "The test is locked when you run this cell, before any result. Leave new, current and metric empty for an idea only sources can settle." }));
+    // one plain box: what you think is true. Its test is drafted for you (by the lead, or by the hub from your words) and
+    // shown as one sentence to approve; nothing is locked until you press Lock it on that sentence.
+    const text = plain({ rows: "2", maxlength: "600", "aria-label": "What do you think is true?", placeholder: "What do you think is true? e.g. Annealing ε to 0 over the last 20% of training lowers ECE" });
+    return draftCell(d, "Draft its test", async () => {
+      if (text.value.trim().length < 3) throw new Error("Say what you think is true, in a sentence.");
+      const x = await api("POST", `/labs/${enc(d.lab)}/idea-drafts`, { text: text.value.trim() });
+      return x.drafter ? `${nm(x.drafter)} is drafting its test` : "Its test is drafted below: check the sentence, then lock it";
+    }, h("p", { class: "ideaq", text: "What do you think is true?" }), text,
+      h("p", { class: "hint", text: "Say it in your own words. Its test is drafted for you as one sentence to check; nothing is locked until you say so." }));
   },
   paper(d) {
     const id = h("input", { class: "plain", "aria-label": "arXiv id or link", placeholder: "arXiv id or link, e.g. 2401.00001", maxlength: "80", spellcheck: "false", autocapitalize: "off" });

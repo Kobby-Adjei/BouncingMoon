@@ -153,6 +153,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                         next((w.rstrip(",") for w in (t["what"] or "").split() if w.startswith("pa_")), "")
                     asks.setdefault(ref, []).append({"task": t["id"], "owner": t["owner"], "status": t["status"], "created": t["created"]})
                 continue                                 # typed answers: they show on the idea's novelty cell, or the paper's
+            if purpose == "draft_test":
+                continue                                 # drafting an idea's test: it shows on the idea being drafted (ideas.py)
             if t["kind"] == "signoff":
                 if t["status"] in OPEN and t["step"] == lab["step"]:
                     nxt = lab["steps"][lab["step"] + 1]["name"] if lab["step"] + 1 < len(lab["steps"]) else None
@@ -243,6 +245,12 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                     cells.append({"kind": "novelty", "id": f"n_{o['id']}", "idea": o["id"], "pending": pending,
                                   "by": answers[-1]["by"] if answers else pending[-1]["owner"],
                                   "time": answers[-1]["created"] if answers else pending[-1]["created"]})
+        # ---- ideas whose test is being drafted or waits for its OK (ideas.py): never on a shared page, never evidence
+        drafts = getattr(hub, "drafts", None)
+        if drafts and not public:
+            for d in drafts.of_lab(c, r["id"]):
+                d["drafting_task"] = d.pop("task")      # its own task is not a task cell: other cells find tasks by "task"
+                cells.append({**d, "kind": "draft", "time": d["created"]})
         # ---- the lab's conversation from before the notebook: read-only, in one cell, only when there was one
         said = hub.labs.old_discussion(c, lab, viewer)
         if said:
@@ -287,7 +295,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
             "status", "started", "ends", "finished", "stop_reason", "round", "rounds", "per_round", "lease", "spent", "cloud_used",
             "gpu_used", "proposing", "tested", "counts", "hypotheses")}})
 
-    order = {"discussion": -1, "paper": 0, "task": 1, "idea": 2, "run": 3, "experiment": 3, "verdict": 4, "check": 5, "novelty": 6, "night": 7, "signoff": 8}
+    order = {"discussion": -1, "paper": 0, "task": 1, "idea": 2, "run": 3, "experiment": 3, "verdict": 4, "check": 5, "novelty": 6, "night": 7, "signoff": 8, "draft": 2}
     cells.sort(key=lambda x: (x["time"] or 0, order.get(x["kind"], 9)))
     for x in cells:
         x["mine"] = mine(x)
@@ -528,7 +536,7 @@ def parts(app):
     """What build reads, from app.state (each part is set there as the hub builds it)."""
     from types import SimpleNamespace
     s = app.state
-    return SimpleNamespace(store=s.store, labs=s.labs, tasks=s.tasks, **{k: getattr(s, k, None) for k in (
+    return SimpleNamespace(store=s.store, labs=s.labs, tasks=s.tasks, drafts=getattr(s, "ideas", None), **{k: getattr(s, k, None) for k in (
         "hypotheses", "provenance", "experiments", "nights", "papers", "cells", "talk")})
 
 

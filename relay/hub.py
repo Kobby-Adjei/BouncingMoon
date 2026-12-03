@@ -1755,7 +1755,16 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         hypotheses.on_run_end(c, x, status, said)
     experiments.hub.on_run_end = run_ended
     tasks.hub.on_turn = hosted.on_turn            # a task given to an agent BouncingMoon runs: it starts
-    tasks.hub.on_finished = hosted.wrapup         # the step's last task is over: its lead pulls the step together
+    from . import ideas as ideas_mod              # an idea in plain words: its test drafted, then approved (ideas.py)
+    ideas = ideas_mod.Ideas(SimpleNamespace(store=store, now=_now, SYSTEM=SYSTEM, labs=labs, tasks=tasks, hypotheses=hypotheses,
+                                            lab_changed=lab_changed))
+    app.state.ideas = ideas
+    ideas_mod.mount(app, SimpleNamespace(auth=auth), ideas)
+
+    def finished(c, r):                           # a task is over: a drafted test is read, then the lead may wrap the step up
+        ideas.on_finished(c, r)
+        return hosted.wrapup(c, r)
+    tasks.hub.on_finished = finished
     labs.hub.on_step = hosted.kickoff             # a new step: its lead hands out the work
     from . import sandbox as sandbox_mod
     box = cloud_box or (sandbox_mod.LocalBox if os.environ.get("RELAY_DEMO_MODELS") == "1" else None)
