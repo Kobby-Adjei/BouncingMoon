@@ -166,9 +166,6 @@ label.lab { display: block; margin: 0 0 4px; font-weight: 500; }
 .meter.full i { background: var(--red); }
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; padding: 2px 12px 4px; }
 .toolbar .sep { width: 1px; height: 18px; margin: 0 6px; background: var(--line); }
-.toolbar .where { margin-left: auto; padding: 0 6px; font-size: 13.5px; color: var(--ink2); }
-.notice { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 6px 16px; border-top: 1px solid var(--line2); font-size: 13.5px; }
-.notice b { color: var(--amber); font-weight: 600; }
 /* "needs you": the one-line ask to turn notifications on, and a cell a notification opened */
 .pushask { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 6px 16px; border-top: 1px solid var(--line2); font-size: 13.5px; background: var(--wash); }
 .pushask b { font-weight: 600; }
@@ -412,7 +409,7 @@ button.opt:hover:not(:disabled) { background: var(--hover); }
 .opt .about { display: block; font-size: 13.5px; color: var(--ink2); }
 .opt[aria-checked="true"] { background: var(--wash); }
 .cmd { margin: 0; padding: 10px 12px; border: 1px solid var(--line2); border-radius: 4px; background: var(--code); font: 13.5px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-.toast { position: fixed; z-index: 40; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom) + var(--lift, 0px)); transform: translateX(-50%); max-width: calc(100vw - 32px); padding: 9px 14px; border-radius: 4px; background: var(--btn); color: var(--on-btn); box-shadow: var(--shadow); }
+.toast { position: fixed; z-index: 40; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom) + var(--lift, var(--askh, 0px))); transform: translateX(-50%); max-width: calc(100vw - 32px); padding: 9px 14px; border-radius: 4px; background: var(--btn); color: var(--on-btn); box-shadow: var(--shadow); }
 .offnote { display: none; padding: 4px 16px; background: var(--code); border-bottom: 1px solid var(--line); font-size: 13.5px; color: var(--ink2); }
 .offnote.show { display: block; }
 
@@ -473,7 +470,6 @@ label.check { display: inline-flex; align-items: center; gap: 8px; }
 /* Now: one row per agent */
 .toolbar .nowbtn { margin-left: auto; color: var(--ink2); font-size: 13.5px; }
 .toolbar .nowbtn[aria-pressed="true"] { background: var(--wash); color: var(--blue); }
-.toolbar .nowbtn + .where { margin-left: 0; }
 .nowlist { display: grid; gap: 2px; margin-top: 8px; }
 .nowrow { display: flex; align-items: flex-start; gap: 9px; width: 100%; padding: 8px 6px; border: 0; border-bottom: 1px solid var(--line2); background: none; color: var(--ink); text-align: left; }
 .nowrow:hover { background: var(--hover); }
@@ -493,6 +489,56 @@ label.check { display: inline-flex; align-items: center; gap: 8px; }
 .nextcard .nwhy { flex: 1 1 320px; min-width: 0; }
 .nextcard .more { margin: 0; }
 .nextall { margin: 6px 0 0; padding: 0 0 0 16px; font-size: 13.5px; color: var(--ink2); }
+
+/* the brief for agents, pinned under the question: plain text, a rule on its left, its label above */
+.cell.brief { margin-top: 10px; }
+.briefbox { padding: 2px 0 2px 12px; border-left: 3px solid var(--line); }
+.bhead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; font-size: 13.5px; }
+.bbody .more { display: block; margin: 4px 0 0; padding: 0; }
+.blabel { font-size: 13.5px; font-weight: 600; color: var(--ink); }
+.bbody { margin-top: 6px; font-size: 15px; line-height: 1.6; }
+.bbody > * + * { margin-top: 6px; }
+.bbody ul, .bbody ol { margin: 0; padding-left: 20px; }
+.bfoot { margin-top: 8px; font-size: 13.5px; }
+.brief.draft .box { gap: 8px; }
+.briefta { font-size: 15px; line-height: 1.55; min-height: 132px; }
+
+/* what was said on an agent's cell: a short thread, then Reply. A question waiting for you has the amber rule. */
+.talk { margin: 10px 0 0 12px; font-size: 13.5px; }
+.thread { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.tmsg { padding: 2px 0 2px 10px; border-left: 2px solid var(--line); }
+.tmsg.ask.open { border-left-color: var(--amber); }
+.thead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.thead b { font-weight: 600; }
+.ttext { margin-top: 2px; font-size: 15px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.topts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 8px; }
+.treply { margin-top: 8px; }
+.thread + .treply { margin-top: 6px; }
+.treplyform { display: grid; gap: 8px; margin-top: 10px; max-width: 760px; }
+.treplyform textarea { min-height: 60px; font-size: 15px; }
+.trow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.trow .pick { width: auto; min-width: 160px; }
+.thint { margin: 0; flex: 1 1 220px; font-size: 13.5px; }
+.tbtns { display: inline-flex; align-items: center; gap: 14px; margin-left: auto; }
+
+/* Ask or tell: the box at the bottom, kept in view while the notebook scrolls */
+.askbar { position: sticky; bottom: 0; z-index: 3; display: flex; margin-top: 26px; padding: 10px 0 12px; background: linear-gradient(to bottom, transparent, var(--bg) 14px); }
+.askbar .gut { visibility: hidden; }
+.askbar .cbody { position: relative; }
+.askform { display: grid; gap: 4px; padding: 8px 8px 6px 12px; border: 1px solid var(--edge); border-radius: 6px; background: var(--bg); box-shadow: var(--shadow); }
+.askform:focus-within { border-color: var(--blue); }
+.askrow { display: flex; align-items: flex-end; gap: 8px; }
+.askta { flex: 1 1 auto; min-width: 0; min-height: 34px; max-height: 180px; padding: 6px 0; border: 0; outline: none; resize: none; background: transparent; font-size: 15px; line-height: 1.5; }
+.askta::placeholder { color: var(--ink2); }
+.askfoot { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; font-size: 13.5px; color: var(--ink2); }
+.askfoot b { color: var(--ink); font-weight: 600; }
+.askidea { font: 13.5px/1.4 var(--mono); }
+.asklist { position: absolute; left: 0; bottom: calc(100% - 6px); z-index: 5; min-width: 280px; max-width: 100%; margin: 0; padding: 4px 0; list-style: none;
+  border: 1px solid var(--edge); border-radius: 6px; background: var(--bg); box-shadow: var(--shadow); }
+.askopt { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 12px; cursor: pointer; font-size: 14px; }
+.askopt .dim { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
+.askopt.on, .askopt:hover { background: var(--hover); }
+.askopt.on { box-shadow: inset 2px 0 0 var(--blue); }
 .nextall li + li { margin-top: 4px; }
 
 /* a new notebook: a question box that looks like one */
@@ -537,6 +583,11 @@ label.check { display: inline-flex; align-items: center; gap: 8px; }
   .nowstrip { display: flex; gap: 14px; width: calc(100% + 16px); margin: -16px 0 12px; padding: 8px 16px; overflow-x: auto; border: 0; border-bottom: 1px solid var(--line2); background: var(--code); color: var(--ink); font-size: 13px; text-align: left; white-space: nowrap; }
   .nowstrip .ns { display: inline-flex; align-items: center; gap: 6px; }
   .nextcell .gut { display: none; }
+  .askbar .gut { display: none; }
+  .askbar { padding-left: 12px; }
+  .askkeys { display: none; }
+  .talk { margin-left: 0; }
+  .tbtns { margin-left: 0; }
   .toolbar .nowbtn { margin-left: 0; }
   /* an agent table on a phone: the name across, then its state, its role and the rest under it */
   .teamt thead { display: none; }

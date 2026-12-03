@@ -217,11 +217,13 @@ def test_one_click_buttons_act_on_the_notebook_and_target_they_were_drawn_for():
     js = open(os.path.join(WEB, "app.js")).read()
     assert "const here = (lab, fn) => (...a) => LAB === lab ? fn(...a)" in js
     assert 'api("POST", `/labs/${enc(lab)}/raise`, { limit, was: was == null ? null : was, to })' in js
-    assert 'api("POST", `/tasks/${task}/reassign`, { to })' in js and "`/labs/${enc(LAB)}/tasks`, { to: p.handle, what: c.what" not in js
+    # giving a task to another agent is a Reply with to: (talk.py): the hub moves it in one step, never a copy made here
+    assert 'api("POST", `/tasks/${task}/reply`, { text: ta.value.trim(), ...(r.to && r.to !== c.by ? { to: r.to } : {})' in js
+    assert "`/labs/${enc(LAB)}/tasks`, { to: p.handle, what: c.what" not in js and "/reassign`" not in js
     assert "const approve = (lab, id) => here(lab, press(" in js
     assert "run: run && here(id, run)" in js                                        # every Next step button
-    # the Raise, Retry, Give and Drop buttons never read LAB when pressed
-    body = js[js.index("function limitFix(kind)"):js.index("// ------------------------------------------------------------------ Now:")]
+    # the Raise, Reply and Drop buttons never read LAB when pressed
+    body = js[js.index("function limitFix(kind)"):js.index("// ------------------------------------------------------------------ Ask or tell:")]
     assert not re.search(r"enc\(LAB\)|`/labs/\$\{LAB", body)
     # names, about lines, task and problem text go in as text, never markup
     for bad in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
