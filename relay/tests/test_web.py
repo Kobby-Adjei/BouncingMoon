@@ -255,6 +255,16 @@ def test_drop_downs_and_tick_boxes_are_the_apps_own():
     assert 'matchMedia("(max-width: 600px)")' in js and ".lbpop.sheetlist {" in html and "openMenu = me;" in js
     assert 'input[type="checkbox"] { -webkit-appearance: none; appearance: none;' in html and 'input[type="checkbox"]:focus-visible' in html
     assert "::-webkit-inner-spin-button" in html and "scrollbar-width: thin" in html
+    # Tab keeps the highlighted choice; an open list follows .value set by code; a list whose button scrolls away closes
+    assert 'else if (k === "Tab") { choose(active); return close(false); }' in js and "set: (v) => { cur = opts.findIndex((o) => o.v === String(v)); paint(); mark(); } });" in js
+    assert "if (gone(r, vp)) return close(false);" in js
+    # a phone's sheet: placed on what is on screen when pinch-zoomed, the page under it still, a tap (not a swipe) closes it
+    assert "window.visualViewport" in js and 'visualViewport.addEventListener("scroll", follow)' in js
+    assert ".lbscrim {" in html and "touch-action: none" in html and "html.lbopen, html.lbopen body { overflow: hidden;" in html
+    assert "Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 10" in js
+    # high contrast keeps the highlighted row; a word at the bottom never covers an option
+    assert "@media (forced-colors: active)" in html and ".lbo.on { forced-color-adjust: none; background: Highlight;" in html
+    assert ".lbpop { position: fixed; z-index: 42;" in html and "var(--lift, 0px)" in html and ".toast { position: fixed; z-index: 40;" in html
 
 
 def test_it_works_on_a_phone_and_for_people_who_ask_for_less_motion():
