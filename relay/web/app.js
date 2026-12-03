@@ -943,7 +943,7 @@ function shell(main, viewer) {
   const side = sidebar();
   const out = h("div", { class: "frame" }, top, h("div", { class: "work" }, side, h("main", { class: "nb", id: "nb" }, main), viewer || null));
   requestAnimationFrame(() => { const t = app.querySelector("header.top"); if (t) document.documentElement.style.setProperty("--top", t.offsetHeight + "px");
-    const a = $("c-ask"); document.documentElement.style.setProperty("--askh", a && a.isConnected ? a.offsetHeight + "px" : "0px"); });     // toasts sit above the Ask box
+    measureAsk(); });     // toasts and the jump button sit above the Ask box
   return out;
 }
 function topRow() {
@@ -1305,6 +1305,7 @@ function draw(opts) {
   patch(app, next, true, []);
   for (const t of app.querySelectorAll("template")) if (t.real) t.replaceWith(t.real);     // stand-ins inside a part drawn anew
   { const v2 = $("viewer"), p2 = app.querySelector(".panel"); if (v2 && v2 !== vw) v2.scrollTop = keep.v; if (p2 && p2 !== pn) p2.scrollTop = keep.p; }
+  requestAnimationFrame(() => { countNew(); placeNow(); measureAsk(); });
   if (document.activeElement === act && act !== document.body) return;          // the focus never left: nothing to give back
   if (keepFind) { const f = $("find"); if (f) { f.focus(); f.setSelectionRange(...keepFind); } }
   else if (k) { const el = app.querySelector(`[data-k="${CSS.escape(k)}"]`); if (el && !el.disabled) el.focus({ preventScroll: true }); }
@@ -3004,7 +3005,7 @@ function threadItem(c, x, can) {
       h("span", { class: "tmeta", text: [x.effect, x.seen ? `read ${hhmm(x.seen)}` : ["waiting", "working"].includes(c.status) ? "not read yet" : null].filter(Boolean).join(" · ") })),
     h("p", { class: "ttext" }, ...tidy(x.text)));
 }
-function openReply(c, ask, text) { ui.reply = { id: c.id, text: text || (ui.reply && ui.reply.id === c.id && ui.reply.text) || "", to: c.by, ask: ask || null }; draw(); const f = app.querySelector(`[data-k="reply-text-${CSS.escape(c.id)}"]`); if (f) f.focus(); }
+function openReply(c, ask, text) { ui.reply = { id: c.id, text: text || (ui.reply && ui.reply.id === c.id && ui.reply.text) || "", to: c.by, ask: ask || null }; askState.asNew = null; draw(); const f = app.querySelector(`[data-k="reply-text-${CSS.escape(c.id)}"]`); if (f) f.focus(); }
 // ------------------------------------------------------------------ what an agent showed: a decision, a plan, a result (show.py)
 // The hub checked every block's shape; here each is drawn in the app's own style, as text (never markup). A choice's press
 // goes back to that task as the answer (/shows/{id}/choose); its action, if any, happens only then, as this person.
@@ -3155,28 +3156,44 @@ function talkBlock(c) {
 // and kind); with no @ it goes to the lead. It becomes a task for that agent, with the same route + Ask used. Shift+Enter
 // is a new line. The box is one element kept across redraws, so what is typed in it is never lost.
 let askNode = null, askLab = null;
-const askState = { idea: null, open: false, items: [], active: 0, asNew: null };
-// an agent waiting on this person: its newest open question to them, else the newest stuck task they can send back. The
-// box answers it by default (the words go to that task, not a new one), with a way to send a new task instead.
-function waitingOnMe() {
-  if (!NB || !isPerson()) return null;
-  let best = null, check = null;
-  for (const c of NB.cells) {                  // a question from the work itself first; a check's only when nothing else asks
-    if (c.kind !== "task" && c.kind !== "check") continue;
-    for (const q of openAsks(c)) if (q.to === ME.handle && !q.proposal) {
-      if (c.kind === "check") { if (!check || q.at > check.at) check = { c, q, at: q.at, key: `q${q.id}` }; }
-      else if (!best || q.at > best.at) best = { c, q, at: q.at, key: `q${q.id}` };
-    }
-  }
-  if (best) return best;
-  for (const c of NB.cells) if (c.kind === "task" && c.closing_ask && closingAsk(c) && (!best || (c.finished || 0) > best.at))
-    best = { c, q: null, at: c.finished || 0, key: `p${c.task}`, proposes: true };      // it proposed something and waits for a yes
-  if (best) return best;
-  if (check) return check;
-  for (const c of NB.cells) if ((c.kind === "task" || c.kind === "check") && c.status === "stuck" && mayReply(c) && (lab_head() || c.giver === ME.handle)
-    && (!best || (c.finished || 0) > best.at)) best = { c, q: null, at: c.finished || 0, key: `s${c.task}` };
-  return best;
+const askState = { idea: null, open: false, items: [], active: 0, asNew: null, pin: null, lock: null, touching: false };
+// Where the box sends a message (relay/talk.py status_question is the hub's half of it). It answers a task waiting on
+// the person only when they pressed Reply or Answer on it, or when its question is recent and on screen now: an old
+// question nobody remembers is never where "what's next?" lands. A question about where things stand always goes to the
+// lead as a new ask (the hub adds the Next step and what's open); anything else too, unless an @ names someone.
+const RECENT_ASK = 2 * 3600;                 // seconds: an older question is answered from its own cell
+const STATUS_Q = new RegExp("^(?:(?:so|ok|okay|and|hey|hi|right|well|alright)[,!]?\\s+)?(?:"
+  + "(?:what['\u2019]?s|what\\s+is|whats)\\s+(?:next|now|up|new|left|going\\s+on|happening|the\\s+(?:status|plan|next\\s+step|state|latest)|our\\s+status)"
+  + "|what\\s+(?:now|next)|now\\s+what|next\\s+steps?|status(?:\\s+(?:update|check|report))?|where\\s+(?:are\\s+we|do\\s+we\\s+stand|are\\s+things|is\\s+it|is\\s+this)"
+  + "|summari[sz]e|summary|recap|progress|update\\s+me|catch\\s+me\\s+up|any\\s+(?:news|updates?|progress)|how['\u2019]?s\\s+it\\s+going|how\\s+is\\s+it\\s+going"
+  + "|how\\s+are\\s+(?:we|things)\\s+doing|what\\s+(?:should|do|can|shall)\\s+(?:i|we)\\s+do(?:\\s+(?:next|now))?|what\\s+did\\s+(?:we|you|they)\\s+find)"
+  + "(?:\\b|$)", "i");
+const statusQuestion = (text) => { const w = String(text || "").split(/\s+/).filter(Boolean); return w.length > 0 && w.length <= 8 && STATUS_Q.test(w.join(" ")); };
+function routeAsk({ text, to, waiting, pinned, asNew, now, visible }) {
+  if (pinned && asNew !== pinned.key && (!to || to === pinned.c.by)) return { answer: pinned, why: "pinned" };      // Reply or Answer pressed on it
+  if (statusQuestion(text)) return { answer: null, status: true };
+  const open = (waiting || []).filter((w) => asNew !== w.key && (!to || to === w.c.by));
+  const recent = open.filter((w) => now - (w.at || 0) <= RECENT_ASK);
+  const w = recent.find((x) => visible(x));
+  return w ? { answer: w, why: "recent" } : { answer: null, skipped: recent[0] || null };
 }
+const agoText = (t) => { const s_ = Math.max(0, Date.now() / 1000 - (t || 0));
+  return s_ < 90 ? "just now" : s_ < 3600 ? `${Math.round(s_ / 60)} min ago` : s_ < 86400 ? `${Math.round(s_ / 3600)} h ago` : `${Math.round(s_ / 86400)} days ago`; };
+// what waits on this person, most pressing first: questions from the work itself (newest first), a result that proposed
+// something and waits for a yes, a check's questions, then stuck tasks they can send back. The box answers one of these
+// only as routeAsk allows (recent and on screen, or Reply pressed); else the words are a new ask.
+function waitingList() {
+  if (!NB || !isPerson()) return [];
+  const asks = [], checks = [], proposes = [], stuck = [], newest = (a, b) => b.at - a.at;
+  for (const c of NB.cells) {
+    if (c.kind !== "task" && c.kind !== "check") continue;
+    for (const q of openAsks(c)) if (q.to === ME.handle && !q.proposal) (c.kind === "check" ? checks : asks).push({ c, q, at: q.at, key: `q${q.id}` });
+    if (c.kind === "task" && c.closing_ask && closingAsk(c)) proposes.push({ c, q: null, at: c.finished || 0, key: `p${c.task}`, proposes: true });
+    if (c.status === "stuck" && mayReply(c) && (lab_head() || c.giver === ME.handle)) stuck.push({ c, q: null, at: c.finished || 0, key: `s${c.task}` });
+  }
+  return [...asks.sort(newest), ...proposes.sort(newest), ...checks.sort(newest), ...stuck.sort(newest)];
+}
+const waitingOnMe = () => waitingList()[0] || null;
 const lab_head = () => NB && NB.lab && NB.lab.head === ME.handle;
 const askable = () => NB ? Object.values(NB.people).filter((p) => p.handle !== ME.handle) : [];
 function leadOf() {
@@ -3195,10 +3212,33 @@ function mentioned(text) {                    // the first @name that is a membe
   }
   return { to: null, what: String(text).trim() };
 }
+// the task the person pressed Reply or Answer on: its reply box is open on the cell, or they chose it here
+function pinnedAsk() {
+  const want = ui.reply ? { cid: ui.reply.id, qid: ui.reply.ask } : askState.pin;
+  const c = want && NB && NB.cells.find((x) => x.id === want.cid);
+  if (!c || !c.task || !mayReply(c)) return null;
+  const q = (want.qid && (c.thread || []).find((x) => x.id === want.qid && x.kind === "ask" && x.open)) || openAsks(c).filter((x) => x.to === ME.handle).pop() || null;
+  return { c, q, at: q ? q.at : c.finished || c.touched || 0, key: q ? `q${q.id}` : `r${c.id}`, proposes: !q && !!c.closing_ask && c.status === "done" };
+}
+// on screen: some of it between the top bar and the Ask box (and the keyboard)
+function onScreen(el) {
+  if (!el || !el.isConnected) return false;
+  const r = el.getBoundingClientRect(), css = getComputedStyle(document.documentElement);
+  const top = matchMedia("(max-width: 760px)").matches ? 0 : parseFloat(css.getPropertyValue("--top")) || 0;
+  const bottom = innerHeight - (parseFloat(css.getPropertyValue("--askh")) || 0) - (parseFloat(css.getPropertyValue("--kb")) || 0);
+  return r.bottom > top + 24 && r.top < bottom - 24 && r.height > 0;
+}
+function measureAsk() {
+  const a = $("c-ask"), root = document.documentElement;
+  if (!a || !a.isConnected) { root.style.setProperty("--askh", "0px"); return; }
+  const fixed = getComputedStyle(a).position === "fixed";            // a phone: the box floats, so the notebook makes room for it
+  root.style.setProperty("--askh", (fixed || onScreenRaw(a) ? a.offsetHeight : 0) + "px");
+}
+const onScreenRaw = (el) => { const r = el.getBoundingClientRect(); return r.top < innerHeight && r.bottom > 0; };
 function askBar() {
   if (!NB || !isPerson() || !NB.me.member) return null;
   if (askNode && askLab === LAB) { askNode.paint(); return askNode; }
-  askLab = LAB; askState.idea = null; askState.open = false;
+  askLab = LAB; askState.idea = null; askState.open = false; askState.pin = null; askState.lock = null;
   const ta = h("textarea", { class: "askta", rows: "1", maxlength: "1000", id: "ask-text", "data-k": "ask-text", placeholder: "Ask or tell an agent… (@ to choose)",
     "aria-label": "Ask or tell an agent", role: "combobox", "aria-autocomplete": "list", "aria-expanded": "false", "aria-controls": "ask-list", "aria-describedby": "ask-to" });
   const list = h("ul", { class: "asklist", id: "ask-list", role: "listbox", "aria-label": "Members to ask", hidden: true });
@@ -3208,7 +3248,7 @@ function askBar() {
   const err = h("p", { class: "err", role: "alert" });
   const fit = () => { ta.style.height = "auto"; ta.style.height = Math.min(180, ta.scrollHeight + 2) + "px"; };
   const query = () => { const m = /(^|\s)@([\w.-]*)$/.exec(ta.value.slice(0, ta.selectionStart)); return m ? m[2] : null; };
-  function close() { askState.open = false; list.hidden = true; ta.setAttribute("aria-expanded", "false"); ta.removeAttribute("aria-activedescendant"); }
+  function close() { askState.open = false; list.hidden = true; ta.setAttribute("aria-expanded", "false"); ta.removeAttribute("aria-activedescendant"); placeNow(); }
   function show() {
     const q = query();
     if (q == null) return close();
@@ -3219,9 +3259,10 @@ function askBar() {
     askState.active = Math.min(askState.active, askState.items.length - 1);
     fill(list, ...askState.items.map((p, i) => { const w_ = who(p.handle);
       return h("li", { id: `ask-opt-${i}`, role: "option", class: "askopt" + (i === askState.active ? " on" : ""), "aria-selected": String(i === askState.active),
-        onpointerdown: (e) => { e.preventDefault(); pick(i); } },
+        onpointerdown: (e) => { e.preventDefault(); if (e.pointerType === "mouse") pick(i); else { askState.touching = true; setTimeout(() => { askState.touching = false; }, 1500); } },     // a touch that scrolls the list never picks
+        onclick: () => { if (askState.touching) { askState.touching = false; pick(i); } } },
         avatar(p.handle, "sm"), h("b", { text: w_.name }), h("span", { class: "dim", text: [w_.person ? "person" : w_.kind, ROLE[p.role] ? ROLE[p.role].toLowerCase() : null, p.handle !== w_.name ? "@" + p.handle : null].filter(Boolean).join(" · ") })); }));
-    askState.open = true; list.hidden = false; ta.setAttribute("aria-expanded", "true"); ta.setAttribute("aria-activedescendant", `ask-opt-${askState.active}`);
+    askState.open = true; list.hidden = false; ta.setAttribute("aria-expanded", "true"); ta.setAttribute("aria-activedescendant", `ask-opt-${askState.active}`); placeNow();
   }
   function pick(i) {
     const p = askState.items[i]; if (!p) return;
@@ -3229,39 +3270,49 @@ function askBar() {
     ta.value = before + ta.value.slice(at).replace(/^\S*\s?/, (m) => m.trim() ? m : "");
     ta.setSelectionRange(before.length, before.length); close(); paint(); fit(); ta.focus();
   }
-  function answering() {                      // the agent this box answers now, or null (a new task)
-    const w = waitingOnMe(), m = mentioned(ta.value);
-    if (!w || askState.asNew === w.key || (m.to && m.to !== w.c.by)) return null;
-    return w;
+  function route() {                          // where what is typed goes now: see routeAsk
+    const m = mentioned(ta.value), typed = !!m.what;
+    return routeAsk({ text: m.what, to: m.to, waiting: waitingList(), pinned: pinnedAsk(), asNew: askState.asNew, now: Date.now() / 1000,
+      visible: (w) => (typed && askState.lock === w.key) || onScreen($("c-" + w.c.id)) });      // what it was answering when typing began stays
   }
+  const answering = () => route().answer;
+  const xBtn = (label, run) => h("button", { class: "askx", type: "button", "data-k": "ask-as-new", "aria-label": label, title: label, onclick: run }, "×");
   function paint() {
-    const ags = agentsIn(), m = mentioned(ta.value), to = m.to || leadOf(), w = answering();
-    ta.placeholder = w ? `Answer ${nm(w.c.by)}… (Enter sends)` : "Ask or tell an agent… (@ to choose)";
+    const ags = agentsIn(), m = mentioned(ta.value), to = m.to || leadOf(), r = route(), w = r.answer;
+    askState.sig = `${w ? w.key : ""}|${r.skipped ? r.skipped.key : ""}`;
+    askState.lock = m.what && w ? (askState.lock || w.key) : null;
+    ta.placeholder = w ? `Answer ${nm(w.c.by)}…` : matchMedia("(pointer: coarse)").matches ? "Ask or tell an agent…" : "Ask or tell an agent… (@ to choose)";
     if (w) {
-      fill(toLine, h("span", { class: "askans" }, h("b", { text: `Answering ${nm(w.c.by)}: ` }),
-        h("span", { text: w.q ? `“${short(w.q.text, 90)}”` : w.proposes ? `“${short(w.c.closing_ask.text, 90)}” A yes goes ahead.` : `stuck on “${gist(w.c.what, 8)}”. It tries again with your words.` }), " ",
-        h("button", { class: "link", type: "button", "data-k": "ask-as-new", onclick: () => { askState.asNew = w.key; paint(); ta.focus(); } }, "Send as a new task instead")));
+      const what = w.q ? `asked ${agoText(w.q.at)}: “${short(w.q.text, 120)}”` : w.proposes ? `${agoText(w.at)}: “${short(w.c.closing_ask.text, 100)}” A yes goes ahead.`
+        : w.c.status === "stuck" ? `stuck ${agoText(w.at)} on “${gist(w.c.what, 8)}”: it tries again with your words` : `on “${gist(w.c.what, 8)}”`;
+      fill(toLine, h("span", { class: "asktxt askans", title: w.q ? w.q.text : null }, "answering ", h("b", { text: nm(w.c.by) }), ` · ${what}`),
+        xBtn("Send as a new ask instead", () => { askState.asNew = w.key; askState.pin = null; askState.lock = null; if (ui.reply && ui.reply.id === w.c.id) { ui.reply = null; draw(); } paint(); ta.focus(); }));
       const x = askState.idea && idea(askState.idea);
       ideaLine.hidden = !x;
+      measureAsk();
       return;
     }
-    const back = waitingOnMe();
-    if (!ags.length && !m.to) fill(toLine, "No agent in this notebook yet. ", h("button", { class: "link", type: "button", onclick: (e) => addAgentMenu(e.currentTarget) }, "Add agent"));
+    const back = r.status ? null : r.skipped;          // recent, but not on screen: a way to answer it, never the default
+    if (!ags.length && !m.to) fill(toLine, h("span", { class: "asktxt" }, "No agent in this notebook yet. ", h("button", { class: "link", type: "button", onclick: (e) => addAgentMenu(e.currentTarget) }, "Add agent")));
     else {
       // it is busy with something already: this box gives it a new task; a word about the work it's doing goes on that cell
-      const busy = NB.cells.find((c) => (c.kind === "task" || c.kind === "check") && c.by === to && c.status === "working");
-      fill(toLine, h("span", null, "to ", h("b", { text: nm(to) }), m.to ? null : h("span", { class: "dim", text: NB.people[to] && NB.people[to].role === "lead" ? ", the lead" : ", no @ given" }),
-        busy ? h("span", { class: "dim" }, `, as a new task. It's working on “${gist(busy.what, 5)}”: to tell it something about that, `,
+      const busy = !r.status && NB.cells.find((c) => (c.kind === "task" || c.kind === "check") && c.by === to && c.status === "working" && !c.quiet);
+      const role = NB.people[to] && ROLE[NB.people[to].role] ? ROLE[NB.people[to].role].toLowerCase() : null;
+      fill(toLine, h("span", { class: "asktxt" }, "to ", h("b", { text: nm(to) }), role ? ` (${role})` : m.to ? null : h("span", { class: "dim", text: " (no @ given)" }),
+        r.status ? h("span", { class: "dim", text: " · with the Next step and what's open" }) : null,
+        busy ? h("span", { class: "dim askmore" }, `, as a new task. It's working on “${gist(busy.what, 5)}”: to tell it something about that, `,
           h("button", { class: "link", type: "button", "data-k": "ask-goto-reply", onclick: () => {       // what was typed goes with it
             const what = mentioned(ta.value).what; jump(busy.id);
-            if (mayReply(busy)) { ta.value = ""; fit(); openReply(busy, null, what); } } }, "reply on its cell"), ".") : null,
-        back && askState.asNew === back.key ? h("span", { class: "dim" }, " · ", h("button", { class: "link", type: "button", "data-k": "ask-as-answer",
-          onclick: () => { askState.asNew = null; paint(); ta.focus(); } }, `Answer ${nm(back.c.by)} instead`)) : null));
+            if (mayReply(busy)) { ta.value = ""; fit(); openReply(busy, null, what); } } }, "reply on its cell"), ".") : null),
+        back ? h("button", { class: "link askor", type: "button", "data-k": "ask-as-answer", onclick: () => { askState.asNew = null; askState.pin = { cid: back.c.id, qid: back.q ? back.q.id : null }; jump(back.c.id); paint(); ta.focus({ preventScroll: true }); } },
+          `answer ${nm(back.c.by)} instead`) : null);
     }
     const x = askState.idea && idea(askState.idea);
     ideaLine.hidden = !x;
     if (x) fill(ideaLine, kw("test:"), ` ${iname(x)} `, h("button", { class: "link", type: "button", "aria-label": "Don't tie it to this idea", onclick: () => { askState.idea = null; paint(); } }, "not this idea"));
+    measureAsk();
   }
+  const sent = () => { ta.value = ""; fit(); askState.asNew = null; askState.pin = null; askState.lock = null; };
   async function go() {
     if (send.disabled) return;
     const m = mentioned(ta.value), to = m.to || leadOf(), w = answering();
@@ -3271,8 +3322,9 @@ function askBar() {
       const lab = LAB; send.disabled = true;
       try {
         const r = await api("POST", `/tasks/${w.c.task}/reply`, { text: m.what, ...(w.q ? { ask: w.q.id } : {}) });
-        if (LAB === lab) { ta.value = ""; fit(); askState.asNew = null; await refresh(true); paint();
-          const whole = r && ["rerouted", "go", "approved"].includes(r.did); done(w.c.id, whole ? r.said : `Sent to ${nm(w.c.by)}`, whole); }
+        if (LAB === lab) { sent(); if (ui.reply && ui.reply.id === w.c.id) ui.reply = null; await refresh(true); paint();
+          const whole = r && ["rerouted", "go", "approved"].includes(r.did), cid = r && r.did === "rerouted" && r.task ? `t${r.task}` : w.c.id;
+          showSent(cid); done(cid, whole ? r.said : `Sent to ${nm(w.c.by)}`, whole); }
       } catch (x) { err.textContent = x.message || "That didn't work."; }
       finally { send.disabled = false; }
       return;
@@ -3280,15 +3332,17 @@ function askBar() {
     if (!to) { err.textContent = "Add an agent first: Agents, at the top."; return; }
     const lab = LAB; send.disabled = true;
     try {
-      // a short message, or one that reads like an answer: what is open in the notebook goes with it (the hub adds it)
-      await api("POST", `/labs/${enc(lab)}/tasks`, { to, what: m.what, ...(askState.idea ? { hypothesis: askState.idea } : {}) });
-      if (LAB === lab) { ta.value = ""; askState.idea = null; fit(); paint(); await refresh(true); done(null, `Asked ${nm(to)}`); }
+      // a short message, or one that reads like an answer: what is open in the notebook goes with it (the hub adds it);
+      // a question about where things stand gets the Next step and what's open
+      const x = await api("POST", `/labs/${enc(lab)}/tasks`, { to, what: m.what, ...(askState.idea ? { hypothesis: askState.idea } : {}) });
+      if (LAB === lab) { sent(); askState.idea = null; paint(); await refresh(true);
+        const cid = x && x.task ? `t${x.task.id}` : null; showSent(cid); done(cid, `Asked ${nm(to)}`); }
     } catch (x) { err.textContent = x.message || "That didn't work."; }
     finally { send.disabled = false; }
   }
   ta.addEventListener("input", () => { askState.active = 0; fit(); show(); paint(); });
   ta.addEventListener("click", show);
-  ta.addEventListener("blur", () => setTimeout(close, 120));
+  ta.addEventListener("blur", () => setTimeout(() => { if (!askState.touching) close(); }, 250));
   ta.addEventListener("keydown", (e) => {
     if (askState.open) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); askState.active = (askState.active + (e.key === "ArrowDown" ? 1 : -1) + askState.items.length) % askState.items.length; show(); return; }
@@ -3298,13 +3352,95 @@ function askBar() {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); go(); }
     else if (e.key === "Escape") { e.preventDefault(); ta.blur(); }
   });
-  const form = h("form", { class: "askform", onsubmit: (e) => { e.preventDefault(); go(); } }, ideaLine, h("div", { class: "askrow" }, ta, send),
+  // a phone has no @ key at hand: this one puts it in and opens the list of who to ask
+  const at = h("button", { class: "askat", type: "button", "data-k": "ask-at", "aria-label": "Choose who to ask", title: "Choose who to ask",
+    onpointerdown: (e) => e.preventDefault(), onclick: () => { const i = ta.selectionStart ?? ta.value.length, pre = ta.value.slice(0, i);
+      const add = (pre && !/\s$/.test(pre) ? " " : "") + "@"; ta.value = pre + add + ta.value.slice(i); ta.focus(); ta.setSelectionRange(i + add.length, i + add.length); fit(); show(); paint(); } }, "@");
+  const form = h("form", { class: "askform", onsubmit: (e) => { e.preventDefault(); go(); } }, ideaLine, h("div", { class: "askrow" }, at, ta, send),
     h("div", { class: "askfoot" }, toLine, h("span", { class: "dim askkeys", text: "Enter sends · Shift+Enter, a new line" })), err);
   askNode = h("section", { class: "askbar", id: "c-ask", "aria-label": "Ask or tell an agent" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, list, form));
   askNode.paint = paint; askNode.ta = ta; askNode.fit = fit;
+  askNode.follow = () => { const r = route(), sig = `${r.answer ? r.answer.key : ""}|${r.skipped ? r.skipped.key : ""}`; if (sig !== askState.sig) paint(); };   // scrolled: the target may have changed
+  if (window.ResizeObserver) new ResizeObserver(() => { measureAsk(); placeNow(); }).observe(askNode);
   paint();
   return askNode;
 }
+// ------------------------------------------------------------------ jump to now, and what came in while you read above
+// A small button at the bottom right, only while the live thing is off screen: an agent working now, else what waits for
+// you, else the newest cell. G does the same in command mode. New cells while you read further up never move the page:
+// the button counts them ("1 new ↓") and takes you there when you want.
+const incoming = { lab: null, ids: new Set(), unseen: 0, first: null };
+let nowBtn = null, nowFrame = 0;
+const isPhone = () => matchMedia("(max-width: 760px)").matches;
+const smooth = () => matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+function flashEl(el) { el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 4000); }
+function nowTarget() {
+  if (!NB) return null;
+  const el = (c) => c && $("c-" + c.id);
+  const live = NB.cells.filter((c) => (c.kind === "task" || c.kind === "check") && c.status === "working" && !c.quiet
+    || c.kind === "experiment" && c.status === "running" || c.kind === "night" && c.status === "running").filter(el);
+  if (live.length) return el(live[live.length - 1]);
+  const w = waitingOnMe(); if (w && el(w.c)) return el(w.c);
+  const all = app.querySelectorAll(".nb section.cell[data-cell]");
+  return all.length ? all[all.length - 1] : null;
+}
+function jumpNow() {
+  const first = incoming.unseen && incoming.first && $("c-" + incoming.first), el = first || nowTarget();
+  if (!el) return;
+  el.scrollIntoView({ block: "start", behavior: smooth() });
+  el.setAttribute("tabindex", "-1"); el.focus({ preventScroll: true }); flashEl(el);
+  incoming.unseen = 0; incoming.first = null; placeNow();
+}
+// after a send: where its answer will come, in view and marked for a moment (the keyboard goes away on a phone, to show it)
+function showSent(cid) {
+  if (!cid) return;
+  requestAnimationFrame(() => {
+    const el = $("c-" + cid); if (!el) return;
+    if (isPhone() && document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    el.scrollIntoView({ block: "start", behavior: smooth() }); flashEl(el);
+    incoming.unseen = 0; incoming.first = null; placeNow();
+  });
+}
+// a draw brought cells in: counted when the newest is off screen (you're reading further up), never scrolled to
+function countNew() {
+  if (!NB) return;
+  const ids = NB.cells.map((c) => c.id);
+  if (incoming.lab !== LAB) { incoming.lab = LAB; incoming.ids = new Set(ids); incoming.unseen = 0; incoming.first = null; return; }
+  const fresh = ids.filter((id) => !incoming.ids.has(id));
+  fresh.forEach((id) => incoming.ids.add(id));
+  if (!fresh.length) return;
+  const last = $("c-" + fresh[fresh.length - 1]);
+  if (last && !onScreen(last)) { incoming.unseen += fresh.length; incoming.first = incoming.first || fresh[0]; }
+}
+function placeNow() {
+  if (!nowBtn) {
+    nowBtn = h("button", { class: "jumpnow", type: "button", "data-k": "jump-now", hidden: true, onclick: jumpNow });
+    document.body.append(nowBtn);
+  }
+  const nb = $("nb"), t = nb && NB ? nowTarget() : null;
+  if (incoming.unseen && incoming.first && onScreen($("c-" + incoming.first))) { incoming.unseen = 0; incoming.first = null; }
+  const show = !!nb && !askState.open && !document.querySelector("dialog[open]") && (incoming.unseen > 0 || (!!t && !onScreen(t)));
+  nowBtn.hidden = !show;
+  if (!show) return;
+  const label = incoming.unseen ? `${incoming.unseen} new ↓` : "↓ now";
+  if (nowBtn.textContent !== label) nowBtn.textContent = label;
+  nowBtn.setAttribute("aria-label", incoming.unseen ? `${incoming.unseen} new in the notebook: go to ${incoming.unseen > 1 ? "them" : "it"} (G)` : "Jump to what's happening now (G)");
+  nowBtn.title = nowBtn.getAttribute("aria-label");
+  const r = nb.getBoundingClientRect();
+  nowBtn.style.right = Math.max(12, Math.round(innerWidth - r.right + (isPhone() ? 16 : 32))) + "px";
+}
+const followScroll = () => { if (nowFrame) return; nowFrame = requestAnimationFrame(() => { nowFrame = 0; placeNow(); if (askNode && askNode.isConnected) { measureAsk(); askNode.follow(); } }); };
+addEventListener("scroll", followScroll, { passive: true });
+addEventListener("resize", followScroll);
+// the on-screen keyboard: iOS Safari draws it over the page without making the page shorter, so the Ask box is lifted by
+// what it covers (Android Chrome makes the page shorter: interactive-widget=resizes-content, and this stays 0)
+function keyboardLift() {
+  const v = window.visualViewport, root = document.documentElement;
+  const kb = v && v.scale < 1.05 ? Math.max(0, Math.round(innerHeight - v.height - v.offsetTop)) : 0, on = kb > 60;
+  root.style.setProperty("--kb", (on ? kb : 0) + "px"); root.classList.toggle("kbopen", on);
+  followScroll();
+}
+if (window.visualViewport) { visualViewport.addEventListener("resize", keyboardLift); visualViewport.addEventListener("scroll", keyboardLift); }
 // fill the box and go to it: from Test it, Change the plan, Write it up, the Insert menu and the / key
 function askAgent(preset = {}) {
   if (!NB || !isPerson() || !NB.me.member) return;
@@ -4039,6 +4175,7 @@ document.addEventListener("keydown", (e) => {
   else if ((k === "a" || k === "b") && NB.me.member && isPerson()) { e.preventDefault(); addDraft("code"); }
   else if (k === "t" && NB.me.member && isPerson()) { e.preventDefault(); addDraft("text"); }
   else if (k === "/" && NB.me.member && isPerson()) { e.preventDefault(); askAgent(); }
+  else if (k === "g" || k === "G") { e.preventDefault(); jumpNow(); }
   else if (k === "Enter" && t.matches("section.cell")) {
     e.preventDefault();
     if (t.dataset.draft) { const f = t.querySelector("textarea, input"); if (f) f.focus(); } else cellAct("edit");
@@ -4047,7 +4184,7 @@ document.addEventListener("keydown", (e) => {
 const SHORTCUTS = [["Ctrl/⌘ + Enter", "Run the cell you're writing"], ["Shift + Enter", "Run it and move to the next cell"], ["Esc", "Leave the cell (command mode)"],
   ["Tab · Shift + Tab", "Indent · unindent code"], ["J or ↓ · K or ↑", "Next · previous cell (command mode)"], ["Enter", "Edit the selected cell (command mode)"],
   ["A or B", "Add a code cell (command mode). New cells go at the end: the notebook is in the order things happened"], ["T", "Add a text cell (command mode)"],
-  ["/", "Ask or tell an agent: the box at the bottom (command mode). @ picks who"], ["Enter · Shift + Enter", "In that box: send · a new line"], ["?", "This list"]];
+  ["/", "Ask or tell an agent: the box at the bottom (command mode). @ picks who"], ["G", "Jump to now: the agent working, else what waits for you, else the newest cell (command mode)"], ["Enter · Shift + Enter", "In that box: send · a new line"], ["?", "This list"]];
 function shortcutsSheet() {
   return sheet({ title: "Keyboard shortcuts", yes: null, no: "Close", body: h("div", { class: "tablewrap" }, h("table", { class: "t" }, h("tbody", null,
     ...SHORTCUTS.map(([k, what]) => h("tr", null, h("td", { class: "id", text: k }), h("td", { text: what })))))) });

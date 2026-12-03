@@ -470,7 +470,7 @@ button.opt:hover:not(:disabled) { background: var(--hover); }
 .opt .about { display: block; font-size: 13.5px; color: var(--ink2); }
 .opt[aria-checked="true"] { background: var(--wash); }
 .cmd { margin: 0; padding: 10px 12px; border: 0; border-radius: 4px; background: var(--code); font: 13.5px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-.toast { position: fixed; z-index: 40; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom) + var(--lift, var(--askh, 0px))); transform: translateX(-50%); max-width: calc(100vw - 32px); padding: 9px 14px; border-radius: 4px; background: var(--btn); color: var(--on-btn); box-shadow: var(--shadow); }
+.toast { position: fixed; z-index: 40; left: 50%; bottom: calc(20px + var(--kb, 0px) + var(--lift, max(var(--askh, 0px), env(safe-area-inset-bottom)))); transform: translateX(-50%); max-width: calc(100vw - 32px); padding: 9px 14px; border-radius: 4px; background: var(--btn); color: var(--on-btn); box-shadow: var(--shadow); }
 .offnote { display: none; padding: 4px 16px; background: var(--code); border-bottom: 1px solid var(--line); font-size: 13.5px; color: var(--ink2); }
 .offnote.show { display: block; }
 
@@ -699,13 +699,27 @@ details.tstep > a.l1 { padding-left: 32px; }
 .askbar { position: sticky; bottom: 0; z-index: 3; display: flex; margin-top: 26px; padding: 10px 0 12px; background: linear-gradient(to bottom, transparent, var(--bg) 14px); }
 .askbar .gut { visibility: hidden; }
 .askbar .cbody { position: relative; }
-.askform { display: grid; gap: 4px; padding: 8px 8px 6px 12px; border: 1px solid var(--edge); border-radius: 6px; background: var(--bg); box-shadow: var(--shadow); }
+.askform { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 8px 8px 6px 12px; border: 1px solid var(--edge); border-radius: 6px; background: var(--bg); box-shadow: var(--shadow); }
 .askform:focus-within { border-color: var(--blue); }
 .askrow { display: flex; align-items: flex-end; gap: 8px; }
 .askta { flex: 1 1 auto; min-width: 0; min-height: 34px; max-height: 180px; padding: 6px 0; border: 0; outline: none; resize: none; background: transparent; font-size: 15px; line-height: 1.5; }
 .askta::placeholder { color: var(--ink2); }
 .askfoot { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; font-size: 13.5px; color: var(--ink2); }
 .askfoot b { color: var(--ink); font-weight: 600; }
+/* where it goes, always in sight before it is sent: "to claude-code-pc (lead)", or "answering … ×" */
+.askto { flex: 1 1 auto; display: flex; align-items: baseline; gap: 2px 8px; min-width: 0; max-width: 100%; }
+.asktxt { min-width: 0; overflow-wrap: anywhere; }
+.askx { flex: none; align-self: center; display: inline-grid; place-items: center; width: 26px; height: 26px; margin: -4px 0; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--ink2); font: 18px/1 var(--sans); cursor: pointer; }
+.askx:hover { background: var(--hover); color: var(--ink); }
+.askor { flex: none; font-size: 13.5px; }
+.askat { display: none; flex: none; align-self: flex-end; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--ink2); font: 500 19px/1 var(--mono); cursor: pointer; }
+@media (pointer: coarse) { .askat { display: inline-grid; place-items: center; } .askrow .btn { min-height: 44px; min-width: 64px; } .askopt { min-height: 44px; } }
+/* jump to now: bottom right, over the notebook, only while the live thing is off screen */
+.jumpnow { position: fixed; z-index: 7; bottom: calc(max(var(--askh, 0px), env(safe-area-inset-bottom)) + var(--kb, 0px) + 12px); right: 16px; display: inline-flex; align-items: center; min-height: 36px; padding: 0 14px;
+  border: 1px solid var(--edge); border-radius: 18px; background: var(--bg); color: var(--ink); box-shadow: var(--shadow); font: 500 13.5px/1 var(--sans); cursor: pointer; }
+.jumpnow:hover { background: var(--hover); }
+.jumpnow[hidden] { display: none; }
+@media (pointer: coarse) { .jumpnow { min-height: 44px; padding: 0 16px; border-radius: 22px; } }
 .askidea { font: 13.5px/1.4 var(--mono); }
 .asklist { position: absolute; left: 0; bottom: calc(100% - 6px); z-index: 5; min-width: 280px; max-width: 100%; margin: 0; padding: 4px 0; list-style: none;
   border: 1px solid var(--edge); border-radius: 6px; background: var(--bg); box-shadow: var(--shadow); }
@@ -757,8 +771,19 @@ details.tstep > a.l1 { padding-left: 32px; }
   .aedit { padding-left: 8px; } .arow .confirm { margin-left: 8px; }
   .newq { padding-left: 0; } .team { margin-left: 0; }
   .nextcell .gut { display: none; }
+  /* a phone: the Ask box is a bar fixed at the bottom, above the home indicator and, when it's up, the keyboard
+     (--kb, from visualViewport): always there, whatever is open or scrolled to */
   .askbar .gut { display: none; }
-  .askbar { padding-left: 12px; }
+  .askbar { position: fixed; left: 0; right: 0; bottom: var(--kb, 0px); z-index: 6; margin: 0; padding: 8px 12px max(8px, env(safe-area-inset-bottom));
+    background: var(--bg); border-top: 1px solid var(--line); }
+  html.kbopen .askbar { padding-bottom: 8px; }
+  .askbar .cbody { flex: 1 1 auto; min-width: 0; }
+  .askform { box-shadow: none; padding: 4px 6px 4px 8px; }
+  .askta { font-size: 16px; max-height: 30vh; }     /* under 16px, iOS zooms the page in when the box gets the focus */
+  .asklist { min-width: 0; width: 100%; max-height: 40vh; overflow-y: auto; }
+  .asktxt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .askmore { display: none; }
+  .nb { padding-bottom: calc(var(--askh, 120px) + 32px); }
   .askkeys { display: none; }
   .talk { margin-left: 0; }
   .tbtns { margin-left: 0; }
