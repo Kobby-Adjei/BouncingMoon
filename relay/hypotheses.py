@@ -388,6 +388,54 @@ def _p(x: float) -> str:
     return "p < 0.0001" if x < 0.0001 else f"p = {x:.2g}"
 
 
+# ---------------------------------------------------------------- the effect, said one way everywhere
+# Δ is always the new arm's mean minus the current one's (arm minus baseline), with its own sign. When lower is better
+# the sign is never flipped: the words beside it say "lower is better", so a negative Δ is then the predicted direction.
+# The verdict's sentence, the app's table, the shared page, the proof file and the overnight report all print this Δ,
+# with num() below (the app's num(), digit for digit), so two numbers side by side can't disagree.
+def num(v, digits: int = 4) -> str:
+    """A measured number at a results table's precision: the app's num() (app.js), the same digits and rounding."""
+    from decimal import ROUND_HALF_UP, Decimal
+    if v is None or not math.isfinite(v):
+        return "–"
+    v = float(v) or 0.0                              # -0.0 prints as 0, as in the app
+    a = abs(v)
+    if a < 0.001 or a >= 1e6:
+        if a == 0:
+            return "0." + "0" * digits
+        d = Decimal(v)
+        e = d.adjusted()
+        m = d.scaleb(-e).quantize(Decimal("0.01"), ROUND_HALF_UP)
+        if abs(m) >= 10:
+            e += 1
+            m = d.scaleb(-e).quantize(Decimal("0.01"), ROUND_HALF_UP)
+        return f"{m}e{'+' if e >= 0 else '-'}{abs(e)}"
+    places = 1 if a >= 100 else 2 if a >= 10 else digits
+    return str(Decimal(v).quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP))
+
+
+def signed(v, digits: int = 4) -> str:
+    """num() with a + on a positive number (the app's signed())."""
+    return "–" if v is None else ("+" if v > 0 else "") + num(v, digits)
+
+
+def delta(d: dict) -> Optional[float]:
+    """Δ: the new arm's mean minus the current one's, from directed_test's result. None before both have a number."""
+    try:
+        a, b = d["arms"][d["arm"]]["mean"], d["arms"][d["baseline"]]["mean"]
+    except (KeyError, TypeError):
+        return None
+    if a is None or b is None:
+        return None
+    x = a - b
+    return x if math.isfinite(x) else None
+
+
+def delta_words(d: dict, metric: str) -> str:
+    """Δ as the verdict's sentence says it: "Δ = -0.0032 ece (lower is better)"."""
+    return f"Δ = {signed(delta(d))} {metric} ({'higher' if d['higher'] else 'lower'} is better)"
+
+
 def replications(d: dict) -> int:
     """How many single runs, each on seeds no earlier run used, clear the declared test by themselves with its planned
     seed count. A run whose numbers repeat an earlier passing run's exactly is a replay, not a replication."""
@@ -409,7 +457,6 @@ def judge(d: dict, metric: str, bar: bool = False, planned: Optional[int] = None
     """The declared test's verdict from directed_test's result: {state, why, says}. The lab's code gate and the open
     verdict API (POST /v1/verdict) both call this, so they can't disagree."""
     arm, base = d["arm"], d["baseline"]
-    better = "higher" if d["higher"] else "lower"
     repeats = (f" {d['repeats']} value{'s were' if d['repeats'] != 1 else ' was'} reported again for a seed already counted; "
                "the first one stood.") if d["repeats"] else ""
     if d["arms"][arm]["n"] == 0 or d["arms"][base]["n"] == 0:
@@ -426,21 +473,39 @@ def judge(d: dict, metric: str, bar: bool = False, planned: Optional[int] = None
         out = {"state": "fail", "why": "flat", "says": f"The seeds changed nothing: an arm gave the same {metric} on every seed, so there's "
                                                        "no noise to judge the effect against. Check that the code uses its seed."}
     elif d["wrong_way"]:
-        out = {"state": "fail", "why": "wrong_way", "says": f"It went the other way: {base} beat {arm} by {abs(d['effect']):.3g} "
-                                                            f"({better} {metric} is better), {_p(d['p_loss'])}." + repeats}
+        out = {"state": "fail", "why": "wrong_way", "says": f"It went the other way: {base} beat {arm}, {delta_words(d, metric)}, {_p(d['p_loss'])}." + repeats}
     elif not d["beats_noise"]:
-        out = {"state": "fail", "why": "noise", "says": f"The effect ({d['effect']:+.3g} {metric}) could be chance: {_p(d['p_win'])}, "
+        out = {"state": "fail", "why": "noise", "says": f"It could be chance: {delta_words(d, metric)}, {_p(d['p_win'])}, "
                                                         f"and the bar is {ALPHA}." + repeats}
     elif bar and replications(d) < 2:
         out = {"state": "waiting", "why": "replicate", "says": f"{arm} beat {base} ({_p(d['p_win'])}). It addresses what would "
                                                               "change the lab's mind, so a second run on fresh seeds must clear the bar by itself too." + repeats}
     else:
-        out = {"state": "pass", "why": "pass", "says": f"{arm} beat {base} by {d['effect']:.3g} {metric}, {_p(d['p_win'])} "
+        out = {"state": "pass", "why": "pass", "says": f"{arm} beat {base}: {delta_words(d, metric)}, {_p(d['p_win'])} "
                                                        f"(one-sided Welch t, {d['arms'][arm]['n']} and {d['arms'][base]['n']} seeds)." + repeats}
     if d["extra"]:
         out["says"] += (f" {d['extra']} more seed value{'s' if d['extra'] != 1 else ''} came in after the planned {planned} per arm; "
                         "they don't move the verdict.")
     return out
+
+
+def current_words(r, gates: dict) -> tuple:
+    """A verdict worked out before Δ was said one way (above) keeps its numbers and its verdict; its sentence, and the
+    reason built on it, are said again the way judge() says them now. (gates, reason)."""
+    code = gates.get("code") or {}
+    d, old = code.get("test"), code.get("says")
+    reason = r["reason"]
+    if not d or not old or code.get("why") not in ("pass", "noise", "wrong_way", "replicate") or not r["metric"]:
+        return gates, reason
+    try:
+        j = judge(d, r["metric"], bool(r["bar"]), r["seeds"] if "seeds" in r.keys() and r["seeds"] else None)
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        return gates, reason
+    if j["why"] != code["why"] or j["says"] == old:
+        return gates, reason
+    if reason and reason.startswith(old):
+        reason = (j["says"] + reason[len(old):])[:600]
+    return {**gates, "code": {**code, "says": j["says"]}}, reason
 
 
 def verdict(test: dict, rows: list) -> dict:
@@ -615,9 +680,10 @@ class Hypotheses:
         tasks = [{"id": t["id"], "owner": t["owner"], "status": t["status"], "finding": t["finding"], "what": t["what"],
                   "summary": t["summary"] if "summary" in t.keys() else None}
                  for t in c.execute("SELECT * FROM lab_tasks WHERE hypothesis=? AND status!='dropped' ORDER BY id", (r["id"],))]
+        gates, reason = current_words(r, json.loads(r["gates"] or "{}"))
         return {"id": r["id"], "lab": r["lab"], "text": r["text"], "why": r["why"], "by": r["by"], "status": r["status"],
-                "status_words": STATUS_WORDS[r["status"]], "reason": r["reason"], "bar": bool(r["bar"]), "decided_by": r["decided_by"],
-                "gates": json.loads(r["gates"] or "{}"), "tasks": tasks, "created": r["created"], "updated": r["updated"],
+                "status_words": STATUS_WORDS[r["status"]], "reason": reason, "bar": bool(r["bar"]), "decided_by": r["decided_by"],
+                "gates": gates, "tasks": tasks, "created": r["created"], "updated": r["updated"],
                 "test": ({"metric": r["metric"], "arm": r["arm"], "baseline": r["baseline"], "higher": bool(r["higher"]),
                           "seeds": (r["seeds"] if "seeds" in r.keys() and r["seeds"] else SEEDS_MIN),
                           "predicted": r["predicted"] if "predicted" in r.keys() else None}

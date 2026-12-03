@@ -142,7 +142,8 @@ def test_a_check_holds_only_on_sources_the_checker_opened(lab, monkeypatch):
     assert cs[0]["checks"] == [{"by": "gpt", "verdict": "holds", "task": k, "evidence": cs[0]["checks"][0]["evidence"]}]
     token = c.post(f"/labs/{lid}/share", headers=H(kobby)).json()["url"].rsplit("/l/", 1)[1]
     page = c.get(f"/l/{token}").text
-    assert "Verified against the source" in page and "the gain was 0.3 points" in page and "gpt opened it too: holds" in page
+    # the quote the hub found, marked as the app marks it, and the checker who opened the source too
+    assert "<mark>the gain was 0.3 points" in page and "quotes found in the sources" in page and "gpt opened it too: holds" in page
 
 
 def test_an_outside_agent_backs_its_finding_too(lab, monkeypatch):

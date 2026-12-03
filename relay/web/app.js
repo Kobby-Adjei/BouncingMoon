@@ -219,7 +219,7 @@ function menu(btn, items) {
   function away(e) { if (!box.contains(e.target) && !btn.contains(e.target)) close(); }
   function close() {
     if (openMenu !== me) return;
-    openMenu = null; box.remove(); btn.setAttribute("aria-expanded", "false");
+    openMenu = null; box.remove(); btn.setAttribute("aria-expanded", "false"); retryDraw();
     document.removeEventListener("keydown", keys, true); document.removeEventListener("pointerdown", away, true);
   }
   const me = { btn, close };
@@ -349,7 +349,7 @@ const select = (options, value, props = {}) => {
     el.setAttribute("aria-expanded", "false"); el.removeAttribute("aria-activedescendant");
     document.removeEventListener("pointerdown", away, true); removeEventListener("scroll", follow, true); removeEventListener("resize", resized);
     watch.disconnect(); watch = null;
-    if (openMenu === me) openMenu = null;
+    if (openMenu === me) { openMenu = null; retryDraw(); }
     if (back && el.isConnected) el.focus({ preventScroll: true });
   }
   const me = { btn: el, close: () => close(false) };
@@ -691,7 +691,7 @@ let AGENTS = {};          // everyone on the hub, by name
 let LABS = [];            // the notebooks this person is in
 let LAB = null;           // the open notebook's id; null on a blank one
 let lastJson = "", liveTimer = null, loading = null, again = false;   // loading: the notebook a read is in flight for
-const ui = { side: matchMedia("(max-width: 760px)").matches ? null : "toc", viewer: null, drafts: [], open: new Set(), said: {}, find: "", editing: null };
+const ui = { side: matchMedia("(max-width: 760px)").matches ? null : "toc", viewer: null, drafts: [], open: new Set(), said: {}, find: "", editing: null, ver: {} };
 const idea = (id) => NB && NB.ideas.find((x) => x.id === id);
 // an idea or a task by its own words, never "H1" or "task 123": its first few words
 const gist = (text, n = 6) => { const w = String(text || "").replace(/\s+/g, " ").trim().split(" "); return w.slice(0, n).join(" ").replace(/[.,;:!?]+$/, "") + (w.length > n ? "…" : ""); };
@@ -743,7 +743,7 @@ async function route() {
 }
 async function openNotebook(id) {
   stopLive();
-  LAB = id; NB = null; lastJson = ""; again = false; ui.drafts = []; ui.said = {}; ui.editing = null; ui.find = ""; ui.data = []; ui.showHidden = false; ui.confirm = null; ui.sel = null;
+  LAB = id; NB = null; lastJson = ""; again = false; ui.drafts = []; ui.said = {}; ui.editing = null; ui.find = ""; ui.data = []; ui.showHidden = false; ui.confirm = null; ui.sel = null; ui.ver = {};
   restoreDrafts(); restoreNoteEdit();
   loadFiles(id);
   fill(app, shell(h("div", { class: "empty", role: "status", text: "Loading…" })));
@@ -762,7 +762,8 @@ async function refresh(force) {
     const got = await api("GET", `/labs/${enc(id)}/notebook` + (ui.showHidden ? "?hidden=1" : ""));
     if (id !== LAB) return;
     const json = JSON.stringify(got);
-    if (force || json !== lastJson) { NB = got; lastJson = json; store.last(id); draw(); if (force) showViewer(); }
+    if (force || json !== lastJson) { NB = got; lastJson = json; store.last(id); draw(force ? undefined : { live: true }); if (force) showViewer(); }
+    else if (pendingDraw) draw({ live: true });
   } catch (x) {
     if (id !== LAB || x.status === 401) return;
     if (!NB) {                                // it never opened: say so, and offer the others
@@ -806,7 +807,7 @@ function shell(main, viewer) {
   const top = h("header", { class: "top" }, topRow(), toolbar(), notices());
   const side = sidebar();
   const out = h("div", { class: "frame" }, top, h("div", { class: "work" }, side, h("main", { class: "nb", id: "nb" }, ui.side === "now" ? null : nowStrip(), main), viewer || null));
-  requestAnimationFrame(() => document.documentElement.style.setProperty("--top", top.offsetHeight + "px"));
+  requestAnimationFrame(() => { const t = app.querySelector("header.top"); if (t) document.documentElement.style.setProperty("--top", t.offsetHeight + "px"); });
   return out;
 }
 function topRow() {
@@ -872,7 +873,7 @@ function notices() {
     return h("span", null, h("b", { text: "! " }), p.text, " ", f ? h("button", { class: "link", type: "button", "data-k": "fix-" + p.kind, onclick: f.run }, f.label) : null);
   }));
 }
-const jump = (id) => { const el = $("c-" + id); if (el) { el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); el.setAttribute("tabindex", "-1"); el.focus({ preventScroll: true }); } };
+const jump = (id) => { const b = !$("c-" + id) && baseOf(id), el = $("c-" + id) || (b && $("c-" + inView(b).id)); if (el) { el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); el.setAttribute("tabindex", "-1"); el.focus({ preventScroll: true }); } };
 
 // ------------------------------------------------------------------ the side: contents, files, find
 function standing(x) {                        // one word for where an idea stands
@@ -987,22 +988,89 @@ function findPanel() {
 }
 
 // ------------------------------------------------------------------ drawing the notebook
-function draw() {
+// Every draw builds the page afresh, then changes only what differs from what is on screen: a cell whose data and look
+// are the same stays the very same element, so a selection, the focus, a caret, a hover, an open menu and the scroll
+// all live through it. A live update (the notebook changed on the hub) waits while it would replace what the reader is
+// selecting, typing in, or has a menu open from, and lands once that's done.
+let pendingDraw = false, retryTimer = null;
+function draw(opts) {
   if (!NB) return;
+  const live = !!(opts && opts.live);
   const act = document.activeElement, k = act && act.dataset && act.dataset.k;
   const keepFind = act && act.id === "find" ? [act.selectionStart, act.selectionEnd] : null;
   let n = 0;
-  const cells = NB.cells.map((c) => decorate(c, (RENDER[c.kind] || (() => null))(c, ["signoff", "discussion", "note"].includes(c.kind) ? null : ++n))).filter(Boolean);
-  const kids = [titleCell(), nextCard(), hiddenNote(), ...cells];
+  const look = JSON.stringify([[...ui.open], ui.said.key || null, ui.confirm, ui.editNote ? ui.editNote.id : null, ui.ver]);   // what a cell's look depends on, besides its data
+  const cells = [], placed = new Set();
+  for (const c of NB.cells) {
+    const v = inView(c), x = c.idea && idea(c.idea);
+    const el = decorate(v, (RENDER[v.kind] || (() => null))(v, ["signoff", "discussion", "note"].includes(c.kind) ? null : ++n), c);
+    if (!el) continue;
+    el.setAttribute("data-h", hash(JSON.stringify([c, x || null]) + look));
+    cells.push(el);
+    // a new version being written goes under the code it is a version of, not at the bottom
+    for (const d of ui.drafts) if (d.data && d.data.replaces && baseOf(d.data.replaces) === c) { placed.add(d); cells.push(stand(d.node)); }
+  }
+  const kids = [stand(titleCell()), nextCard(), hiddenNote(), ...cells];
   if (!NB.cells.length && !ui.drafts.length) kids.push(emptyCell());
-  kids.push(...ui.drafts.map((d) => d.node));
+  kids.push(...ui.drafts.filter((d) => !placed.has(d)).map((d) => stand(d.node)));
   const vw = $("viewer"), pn = app.querySelector(".panel");          // panes that scroll on their own keep their place across a redraw
   const keep = { v: vw && vw.dataset.key === (viewed && viewed.key) ? vw.scrollTop : 0, p: pn ? pn.scrollTop : 0 };
-  fill(app, shell(kids, viewerPane()));
-  { const v2 = $("viewer"), p2 = app.querySelector(".panel"); if (v2) v2.scrollTop = keep.v; if (p2) p2.scrollTop = keep.p; }
+  const next = [shell(kids, viewerPane())], doomed = [];
+  patch(app, next, false, doomed);
+  if (live && inUse(doomed)) { pendingDraw = true; return; }     // the reader is using what would go: later
+  pendingDraw = false;
+  patch(app, next, true, []);
+  for (const t of app.querySelectorAll("template")) if (t.real) t.replaceWith(t.real);     // stand-ins inside a part drawn anew
+  { const v2 = $("viewer"), p2 = app.querySelector(".panel"); if (v2 && v2 !== vw) v2.scrollTop = keep.v; if (p2 && p2 !== pn) p2.scrollTop = keep.p; }
+  if (document.activeElement === act && act !== document.body) return;          // the focus never left: nothing to give back
   if (keepFind) { const f = $("find"); if (f) { f.focus(); f.setSelectionRange(...keepFind); } }
   else if (k) { const el = app.querySelector(`[data-k="${CSS.escape(k)}"]`); if (el && !el.disabled) el.focus({ preventScroll: true }); }
 }
+// a node that lives across draws (a draft, the title being edited) goes in as a stand-in, so building the new page never
+// pulls it out of the old one (that would take the focus and the caret from it); patch puts the node itself in its place
+const stand = (node) => { if (!node || !node.isConnected) return node; const t = document.createElement("template"); t.real = node; if (node.id) t.id = node.id; return t; };
+// a short fingerprint of a cell's data and look (FNV-1a): two cells with the same one drew the same
+function hash(str) { let x = 0x811c9dc5; for (let i = 0; i < str.length; i++) { x ^= str.charCodeAt(i); x = Math.imul(x, 0x01000193); } return (x >>> 0).toString(36) + str.length.toString(36); }
+// Make `parent`'s children `kids`, keeping each old child that is equal to its new one (by id, else by tag, class and
+// order). The frame's containers are walked into; anything else that differs is replaced whole. With apply false nothing
+// changes: `doomed` collects what would be replaced or removed.
+const WALK = new Set(["frame", "work", "top", "side", "nb"]);
+const walkable = (el) => el.nodeType === 1 && WALK.has(el.classList[0]);
+function keyer() { const seen = {}; return (el) => { const base = el.nodeType !== 1 ? "#" + el.nodeType : el.id ? "#" + el.id : el.tagName + "." + (el.classList[0] || ""); seen[base] = (seen[base] || 0) + 1; return base + "/" + seen[base]; }; }
+function patch(parent, kids, apply, doomed) {
+  const old = [...parent.childNodes], pool = new Map(), ko = keyer(), kn = keyer();
+  for (const o of old) pool.set(ko(o), o);
+  const out = kids.map((given) => {
+    const nw = given.real || given, key = kn(nw), o = pool.get(key);
+    if (!o) return nw;
+    pool.delete(key);
+    if (o === nw || o.isEqualNode(nw)) return o;
+    if (walkable(o) && walkable(nw) && o.tagName === nw.tagName) {
+      patch(o, [...nw.childNodes], apply, doomed);
+      if (apply) { for (const a of [...o.attributes]) if (!nw.hasAttribute(a.name)) o.removeAttribute(a.name); for (const a of [...nw.attributes]) if (o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value); }
+      return o;
+    }
+    doomed.push(o);
+    return nw;
+  });
+  for (const o of pool.values()) doomed.push(o);
+  if (!apply) return;
+  const stay = new Set(out);
+  for (const o of old) if (!stay.has(o)) o.remove();        // what goes, first: then nothing that stays has to move
+  out.forEach((nd, i) => { if (parent.childNodes[i] !== nd) parent.insertBefore(nd, parent.childNodes[i] || null); });
+}
+// is the reader using something a redraw would take away: a selection in it, a field being typed in, a menu opened from it?
+function inUse(doomed) {
+  if (!doomed.length) return false;
+  const sel = getSelection(), held = sel && sel.rangeCount && !sel.isCollapsed ? [sel.anchorNode, sel.focusNode] : [];
+  const act = document.activeElement, typing = act && act !== document.body && (act.isContentEditable || /^(INPUT|TEXTAREA)$/.test(act.tagName)) ? act : null;
+  const menuFrom = openMenu && openMenu.btn;
+  return doomed.some((o) => held.some((x) => x && o.contains(x)) || (typing && o.contains(typing)) || (menuFrom && o.contains(menuFrom)));
+}
+// a live update that waited: try again once the selection is let go, the field is left or the menu closes
+function retryDraw() { if (!pendingDraw) return; clearTimeout(retryTimer); retryTimer = setTimeout(() => { if (pendingDraw && NB) draw({ live: true }); }, 250); }
+document.addEventListener("selectionchange", () => { if (pendingDraw) { const s = getSelection(); if (!s || s.isCollapsed) retryDraw(); } });
+document.addEventListener("focusout", retryDraw);
 function cell(id, { cls = "", run = null, n = null, mark = null }, ...body) {
   return h("section", { class: "cell " + cls, id: "c-" + id, tabindex: "-1", "data-cell": id },
     h("div", { class: "gut" }, run, n != null ? h("span", { text: `[${n}]` }) : null, mark),
@@ -1345,7 +1413,8 @@ function cellActions(c) {
     else if (mine || head) add("edit", c.kind === "experiment" && c.status === "proposed" ? "Edit" : "Edit as a new version", ICON.pen, async () => {
       const lab = LAB, code = await wholeCode(lab, c).catch((e) => { toast(e.message); return null; });
       if (code == null || LAB !== lab) return;
-      addDraft("code", { code, title: c.title && c.title !== "Code cell" ? c.title : "", replaces: c.ref, of: c.kind === "run" ? `code run ${c.run}` : `“${c.title}”`, idea: x && x.test ? x.id : "" });
+      const b = baseOf(c.id), tip = b && b.versions && b.versions.length ? chainOf(b)[chainOf(b).length - 1] : c;      // a new version follows the newest
+      addDraft("code", { code, title: c.title && c.title !== "Code cell" ? c.title : "", replaces: tip.ref, of: c.kind === "run" ? `code run ${c.run}` : `“${c.title}”`, idea: x && x.test ? x.id : "" });
     });
     if (c.kind === "experiment" && c.status === "proposed" && (mine || head)) add("cancel", "Cancel", ICON.back, press(() => api("POST", `/experiments/${enc(c.id)}/stop`)), { ask: "Cancel this run before it starts?", yes: "Cancel the run" });
     if (c.kind === "experiment" && !going && c.status !== "proposed" && c.status !== "declined") add("again", "Run again, exactly as it was", ICON.again, press(async () => { await api("POST", `/experiments/${enc(c.id)}/again`); return "Running it again"; }));
@@ -1393,8 +1462,9 @@ function confirmLine(c, acts) {
     h("button", { class: "btn small danger", type: "button", "data-k": "yes-" + c.id, onclick: (e) => { ui.confirm = null; a.run(e); if (c.kind === "note") return; draw(); } }, a.yes),
     h("button", { class: "btn small", type: "button", onclick: no }, "Keep it"));
 }
-// every cell gets its toolbar, an inline question when one is asked, the line that says it's hidden, and its earlier versions
-function decorate(c, el) {
+// every cell gets its toolbar, an inline question when one is asked, the line that says it's hidden, and its versions.
+// base: the cell as the notebook sends it (for code with versions, the one that ran last); c: the version in view
+function decorate(c, el, base = c) {
   if (!el) return null;
   const acts = cellActions(c), body = el.querySelector(":scope > .cbody");
   if (body) {
@@ -1406,30 +1476,43 @@ function decorate(c, el) {
       el.classList.add("hiddencell");
       body.prepend(h("p", { class: "hiddenline", text: `Hidden by ${who(c.hidden.by).you ? "you" : c.hidden.by} · ${stamp(c.hidden.at)}. Nothing in it was changed.` }));
     }
-    if (c.versions && c.versions.length) {
-      const k = "ver-" + c.id, open = ui.open.has(k);
-      body.append(h("button", { class: "link more", type: "button", "data-k": k, "aria-expanded": String(open), onclick: () => { open ? ui.open.delete(k) : ui.open.add(k); draw(); } },
-        open ? "Hide the earlier versions" : `version ${c.version} · see earlier`));
-      if (open) body.append(h("div", { class: "versions" }, ...c.versions.map((v, i) => h("div", { class: "version" + (v.hidden ? " hiddencell" : "") },
-        h("p", { class: "hint" }, `version ${v.version || i + 1} · ${stamp(v.time)} · ` + (v.hidden ? `hidden by ${who(v.hidden.by).you ? "you" : v.hidden.by} · ` : "") + "stays in the record",
-          ...versionActs(v)), RENDER[v.kind](v, null)))));
-    }
+    if (base.versions && base.versions.length) body.append(...versionLine(c, base).filter(Boolean));
   }
   return el;
 }
-// an earlier version is hidden or shown again on its own (hiding a version hides that version only)
-function versionActs(v) {
-  if (!isPerson() || !NB.me.member) return [];
-  const head = isHead();
-  const act = (k, label, run) => [" · ", h("button", { class: "link", type: "button", "data-k": `${k}-${v.id}`, onclick: press(run) }, label)];
-  if (v.hidden) return head || v.mine || v.hidden.by === ME.handle ? act("unhide", "Unhide", () => api("DELETE", `/labs/${enc(LAB)}/hidden/${enc(v.id)}`)) : [];
-  return head || v.mine ? act("hide", "Hide", async () => { await api("POST", `/labs/${enc(LAB)}/hidden`, { cell: v.id }); return "Hidden. Nothing in the record changed."; }) : [];
+// ---- the versions of a code cell: they stay where the work started, and the cell shows the newest that ran.
+// A compact switch (v1 · v2) shows any other; a version that hasn't run yet waits here, in its cell, never at the bottom.
+const chainOf = (base) => [base, ...(base.versions || [])].sort((a, b) => (a.version || 0) - (b.version || 0));
+const chainKey = (base) => chainOf(base)[0].id;
+const baseOf = (id) => NB && NB.cells.find((k) => k.id === id || (k.versions || []).some((v) => v.id === id || v.ref === id) || k.ref === id);
+function inView(base) {                       // the version of a code cell this reader is looking at
+  const want = base.versions && base.versions.length && ui.ver[chainKey(base)];
+  return want && chainOf(base).find((v) => v.id === want) || base;
+}
+const NOT_RUN = { proposed: "waiting for approval", approved: "queued", running: "running", declined: "declined", stopped: "stopped before it ran" };
+const ranOne = (v) => v.kind === "run" || (["done", "failed", "timed_out", "stopped"].includes(v.status) && v.seconds != null);
+function versionLine(c, base) {
+  const chain = chainOf(base), key = chain[0].id;
+  const pick = (v) => () => { if (v === base) delete ui.ver[key]; else ui.ver[key] = v.id; draw(); const b = app.querySelector(`[data-k="ver-${CSS.escape(key)}-${v.version}"]`); if (b) b.focus(); };
+  const label = (v) => `Version ${v.version}` + (ranOne(v) ? `, ran ${stamp(v.time)}` : `, ${NOT_RUN[v.status] || "not run"}`) + (v.hidden ? ", hidden" : "") + (v === base ? ", the newest that ran" : "");
+  const sw = h("span", { class: "vsw", role: "group", "aria-label": "Versions of this code" }, ...chain.map((v) =>
+    h("button", { class: "vbtn" + (v.hidden ? " dim" : ""), type: "button", "data-k": `ver-${key}-${v.version}`, "aria-pressed": String(v === c), title: label(v), "aria-label": label(v), onclick: pick(v) }, `v${v.version}`)));
+  const waits = chain.filter((v) => v !== c && v.version > (base.version || 0) && !ranOne(v)).map((v) => {      // (the one in view says so itself)
+    const mine = isPerson() && (isHead() || v.runner && AGENTS[v.runner] && AGENTS[v.runner].person === ME.handle);
+    const word = v.status === "proposed" ? (mine ? "waiting for your approval" : `waiting for ${v.runner && AGENTS[v.runner] ? AGENTS[v.runner].person : NB.lab.head}'s approval`) : NOT_RUN[v.status] || "not run";
+    return h("span", { class: "vwait" }, h("span", { class: v.status === "proposed" ? "warn" : "", text: `v${v.version} ${word}` }),
+      v.status === "proposed" && mine ? [" · ", h("button", { class: "link", type: "button", "data-k": `vgo-${v.id}`, onclick: press(async () => { await api("POST", `/experiments/${enc(v.id)}/approve`, {}); return "Approved: it runs next"; }) }, "Approve and run"),
+        " · ", h("button", { class: "link", type: "button", "data-k": `vno-${v.id}`, onclick: press(() => api("POST", `/experiments/${enc(v.id)}/decline`)) }, "Decline")] : null,
+      v !== c ? [" · ", h("button", { class: "link", type: "button", "data-k": `vsee-${v.id}`, onclick: pick(v) }, "See its code")] : null);
+  });
+  const note = c !== base ? h("p", { class: "hint vnote2", text: `Version ${c.version} of ${chain.length}` + (ranOne(c) ? ` · ran ${stamp(c.time)} · stays in the record` : ` · ${NOT_RUN[c.status] || "not run"}`) + (ranOne(base) ? ` · v${base.version} is the newest that ran` : "") }) : null;
+  return [h("div", { class: "checks vers" }, h("span", { class: "dim", text: "versions" }), sw, ...waits), note];
 }
 // a code cell's whole code: the notebook sends long code cut short, so ask for all of it when it was
 async function wholeCode(lab, c) {
   if (!c.code_clipped) return c.code;
   const nb = await api("GET", `/labs/${enc(lab)}/notebook?full=1&hidden=1`);
-  const x = nb.cells.flatMap((k) => [k, ...(k.versions || [])]).find((k) => k.id === c.id);
+  const x = nb.cells.flatMap((k) => [k, ...(k.versions || [])]).find((k) => k.id === c.id);   // any version
   if (!x) throw new Error("That cell isn't in the notebook any more.");
   return x.code;
 }
@@ -1527,7 +1610,7 @@ function stripPlot(x) {
     ...dots, ...means,
     extra ? s("g", { "font-size": "10.5", style: FILL_INK }, s("circle", { cx: X0 + 12, cy: Y0 + 12, r: "4", style: "fill:none;stroke:var(--mute)", "stroke-width": "1.6" }), s("text", { x: X0 + 22, y: Y0 + 16, text: "later seeds, not counted" })) : null);
 }
-// each idea's effect in the direction it predicted, with its 95% interval: which ones clear zero?
+// each idea's gain (its Δ, turned round when lower is better, so right is always the predicted direction), with its 95% interval: which clear zero?
 function forestPlot(list, title) {
   const rows = list.filter((x) => x.stats && x.stats.ci && x.test).map((x) => { const k = x.test.higher ? 1 : -1, a = x.stats.ci[0] * k, b = x.stats.ci[1] * k; return { x, v: x.stats.diff * k, lo: Math.min(a, b), hi: Math.max(a, b) }; });
   if (!rows.length) return null;
@@ -1540,7 +1623,7 @@ function forestPlot(list, title) {
     s("line", { x1: px(0).toFixed(1), x2: px(0).toFixed(1), y1: Y0, y2: Y0 + H, style: "stroke:var(--mute)", "stroke-width": "1", "stroke-dasharray": "5 4" }),
     s("g", { style: INK, "stroke-width": "0.9" }, ...ax.list.map((v) => s("line", { x1: px(v).toFixed(1), x2: px(v).toFixed(1), y1: Y0 + H, y2: Y0 + H + 4 })), ...rows.map((_, i) => s("line", { x1: X0 - 4, x2: X0, y1: y(i), y2: y(i) }))),
     s("g", { "font-size": "11", style: FILL_INK, "text-anchor": "middle" }, ...ax.list.filter((_, i) => ax.list.length < 9 || i % 2 === 0).map((v) => s("text", { x: px(v).toFixed(1), y: Y0 + H + 18, text: ax.fmt(v) })),
-      s("text", { x: X0 + W / 2, y: Y0 + H + 40, text: "effect in the predicted direction, 95% interval" }), s("text", { x: X0 + W / 2, y: 15, "font-size": "12", text: title })),
+      s("text", { x: X0 + W / 2, y: Y0 + H + 40, text: "gain: Δ, sign flipped when lower is better (95% interval)" }), s("text", { x: X0 + W / 2, y: 15, "font-size": "12", text: title })),
     s("g", { "font-size": "11", style: FILL_INK, "text-anchor": "end" }, ...rows.map((r, i) => s("text", { x: X0 - 8, y: y(i) + 4, text: r.x.label }))),
     ...rows.map((r, i) => s("g", { style: `stroke:${tone(r.x)};fill:${tone(r.x)}`, "stroke-width": "1.6" },
       s("line", { x1: px(r.lo).toFixed(1), x2: px(r.hi).toFixed(1), y1: y(i), y2: y(i) }), s("circle", { cx: px(r.v).toFixed(1), cy: y(i), r: "4.4" }))));
@@ -1558,8 +1641,9 @@ function statsText(x) {
   const row = (a, b, c, d) => a.padEnd(wide) + String(b).padStart(3) + String(c).padStart(9) + String(d).padStart(9);
   const out = [row("", "n", "mean", "sd"), ...arms.map((a) => row(a, st.arms[a].n, num(st.arms[a].mean), num(st.arms[a].sd)))];
   const p = t.wrong_way ? t.p_loss : t.p_win;
-  const expect = x.test.predicted != null ? `expected ${signed(x.test.predicted * (t.higher ? 1 : -1), 3)}` : "";
-  if (st.diff != null) out.push("", `Δ = ${signed(st.diff)}`.padEnd(18) + expect);
+  // Δ is new minus current with its own sign, as in the verdict's sentence: when lower is better the words say so, the sign stays
+  const expect = x.test.predicted != null ? `, expected ${signed(x.test.predicted * (t.higher ? 1 : -1), 3)}` : "";
+  if (st.diff != null) out.push("", `Δ = ${signed(st.diff)}`.padEnd(18) + "new − current", "".padEnd(18) + `${t.higher ? "higher" : "lower"} is better${expect}`);
   if (st.t != null) out.push(`Welch t = ${Math.abs(st.t).toFixed(2)}`.padEnd(18) + `df = ${st.df.toFixed(1)}`);
   if (p != null) out.push(`p = ${pval(p)}`.padEnd(18) + `bar ${t.alpha}`);
   if (st.ci) out.push(`95% interval of Δ: ${signed(st.ci[0])} to ${signed(st.ci[1])}`);
@@ -1584,9 +1668,12 @@ function verdictCell(c, n) {
   const x = idea(c.idea);
   if (!x) return null;
   const code = x.gates.code || {}, t = code.test, [word, tone] = standing(x);
-  const lead = x.decided_by ? `${x.decided_by === ME.handle ? "You" : x.decided_by} overruled the checks: ${word.toLowerCase()}.`
+  let lead = x.decided_by ? `${x.decided_by === ME.handle ? "You" : x.decided_by} overruled the checks: ${word.toLowerCase()}.`
     : t ? `It ${LEAD[code.why] || word.toLowerCase()}.` : `${word}.`;
-  const said = x.decided_by ? (x.reason || "") : t ? code.says : (x.reason || "");
+  let said = x.decided_by ? (x.reason || "") : t ? code.says : (x.reason || "");
+  // the hub's sentence that starts with the same words ("It went the other way: …") is the lead itself, said once
+  const own = !x.decided_by && t && said && said.startsWith(lead.replace(/\.$/, ":")) ? lead.replace(/\.$/, ":") : null;
+  if (own) { lead = own; said = said.slice(own.length).trim(); }
   const plot = t && t.rows && t.rows.length ? h("div", { class: "plotrow" }, stripPlot(x), h("div", { class: "nums" }, h("pre", { text: statsText(x) }),
     h("p", { class: "verdict" }, h("b", { text: lead + " " }), h("span", { class: "dim", text: said || "" })))) : h("div", { class: "outp" }, h("p", null, h("b", { text: lead + " " }), h("span", { class: "dim", text: said || "" })));
   const overrule = isHead() ? (x.decided_by
@@ -1663,13 +1750,13 @@ function nightCell(c, n) {
     const rows = mine.filter((y) => statuses.includes(y.status));
     if (!rows.length) return null;
     return [h("h3", { text: title }), h("div", { class: "tablewrap" }, h("table", { class: "t" },
-      h("thead", null, h("tr", null, h("th", { scope: "col" }, h("span", { class: "vh", text: "Idea" })), h("th", { scope: "col", text: "Idea" }), h("th", { scope: "col", class: "num", text: "Δ" }), h("th", { scope: "col", class: "num", text: "p" }), h("th", { scope: "col", text: last }))),
+      h("thead", null, h("tr", null, h("th", { scope: "col" }, h("span", { class: "vh", text: "Idea" })), h("th", { scope: "col", text: "Idea" }), h("th", { scope: "col", class: "num", title: "Δ = new − current, with its own sign", text: "Δ new − current" }), h("th", { scope: "col", class: "num", text: "p" }), h("th", { scope: "col", text: last }))),
       h("tbody", null, ...rows.map((y) => {
         const x = y.x, t = x && x.gates.code && x.gates.code.test, p = t ? (t.wrong_way ? t.p_loss : t.p_win) : null;
         const tail = !x ? (y.reason || "") : statuses.includes("survived") ? (x.novelty.state === "new" ? "No prior result" : x.novelty.state === "close" ? "Close work exists" : x.novelty.state === "already_shown" ? "Already shown" : "Not searched yet")
           : (x.gates.code && CHANCE[x.gates.code.why] ? CHANCE[x.gates.code.why][0].toUpperCase() + CHANCE[x.gates.code.why].slice(1) : short(y.reason || standing(x)[0], 90));
         return h("tr", null, h("td", { class: "id" }, x ? h("a", { href: "#c-" + x.id, onclick: (e) => { e.preventDefault(); jump(x.id); }, text: x.label }) : "–"),
-          h("td", { text: y.text }), h("td", { class: "num", text: x && x.stats ? signed(x.stats.diff, 3) : "–" }), h("td", { class: "num", text: pval(p) }),
+          h("td", { text: y.text }), h("td", { class: "num" }, x && x.stats ? [signed(x.stats.diff), h("span", { class: "dim", text: ` ${x.test && x.test.higher ? "higher" : "lower"} is better` })] : "–"), h("td", { class: "num", text: pval(p) }),
           h("td", { class: statuses.includes("survived") && x && x.novelty.state === "new" ? "ok" : y.status === "falsified" ? "no" : "dim", text: tail }));
       })))) ];
   };
@@ -2621,7 +2708,7 @@ function helpSheet() {
 // A cell is selected when it, or anything in it, has the focus. In command mode (a cell focused, not a field in it):
 // J/K or the arrows move, Enter edits, A/B add a code cell, T a text cell, ? lists the shortcuts.
 const selCell = () => { const el = document.activeElement && document.activeElement.closest && document.activeElement.closest("section.cell[data-cell]");
-  const id = el ? el.dataset.cell : ui.sel; return NB && id ? NB.cells.find((c) => c.id === id) : null; };
+  const id = el ? el.dataset.cell : ui.sel; return NB && id ? NB.cells.flatMap((c) => [c, ...(c.versions || [])]).find((c) => c.id === id) : null; };
 document.addEventListener("focusin", (e) => { const el = e.target.closest && e.target.closest("section.cell[data-cell]"); if (el) ui.sel = el.dataset.cell; });
 function moveSel(step) {
   const all = [...app.querySelectorAll(".nb section.cell")].filter((el) => el.offsetParent);
@@ -2691,7 +2778,7 @@ function exportCells(nb) {
     else if (c.kind === "novelty" && x) out.push({ md: `**Prior work for ${x.label}:** ${x.novelty.says || x.novelty.state}` });
     else if (c.kind === "night") out.push({ md: `**Overnight** ${stamp(c.started)}: ${c.tested} idea${c.tested === 1 ? "" : "s"} tested.` });
     else if (c.kind === "run" || c.kind === "experiment") {
-      for (const v of [...(c.versions || []), c]) out.push({ code: v.code || "", out: v.kind === "run" ? (v.stdout || "") + (v.stderr ? "\n" + v.stderr : "") : (v.log || ""), title: v.title });
+      for (const v of chainOf(c)) out.push({ code: v.code || "", out: v.kind === "run" ? (v.stdout || "") + (v.stderr ? "\n" + v.stderr : "") : (v.log || ""), title: v.title });
     }
   }
   for (const d of nb.drafts) if (d.kind === "code" && d.data && d.data.code.trim()) out.push({ code: d.data.code, out: null });

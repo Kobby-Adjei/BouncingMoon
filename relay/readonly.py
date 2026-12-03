@@ -1,0 +1,868 @@
+"""The notebook, read-only, as one page of plain HTML: what a shared link (/l/{token}) shows.
+
+It draws the same cells the app draws (web/app.js), from the same read (notebook.build), with the app's own stylesheet
+(its fonts, colour tokens, light and dark), in the app's frame: contents on the left, the cells across the rest. Nothing
+on it runs: the page is served with no script at all, so what the app does with a click is here a link, a fold
+(<details>) or a line of text. Every value that came from the record is escaped before it is placed; an agent's text is
+drawn as the app's text cells draw it (headings, lists, bold, code and links to http(s) pages, nothing else), worked out
+from the escaped text, so no markup an agent wrote can reach the page.
+
+The verdict's plot and numbers are the app's: the same strip plot, the same table, the same Δ (new minus current, its
+sign kept; "lower is better" said in words), formatted with hypotheses.num so the two pages print the same digits.
+"""
+from __future__ import annotations
+
+import html
+import math
+import pathlib
+import re
+from datetime import datetime, timezone
+from typing import Optional
+
+from .hypotheses import num, signed
+
+WEB = pathlib.Path(__file__).resolve().parent / "web"
+COMPANY = {"anthropic": "Anthropic", "openai": "OpenAI", "google": "Google", "xai": "xAI"}
+COMPANY_OF = {"claude": "anthropic", "openai": "openai", "codex": "openai", "gemini": "google", "grok": "xai"}
+TINT = {"anthropic": "#B5562B", "openai": "#0E7C66", "google": "#7B4AB8", "xai": "#4A5560", "person": "#3B5BA9", "agent": "#6B5B3E"}
+AGENT_COLORS = {"ink": "#3B3833", "blue": "#1E4F90", "green": "#1A6B4C", "oxide": "#8A3B24", "amber": "#835300", "plum": "#6B3A78",
+                "teal": "#1F6870", "slate": "#4F5966"}
+LOGO = {"claude": "claude", "claude-code": "claude", "codex": "codex", "openai": "openai", "gemini": "gemini", "grok": "grok",
+        "muse": "muse", "cursor": "cursor", "copilot": "copilot"}
+HUB = "Worked out by the hub from the record. No model is involved."
+
+
+def esc(x) -> str:
+    return html.escape(str(x if x is not None else ""), quote=True)
+
+
+_CSS = None
+
+
+def app_css() -> str:
+    """The app's own stylesheet (the <style> in web/app.html), so the shared page can't drift from the notebook's look."""
+    global _CSS
+    if _CSS is None:
+        m = re.search(r"<style>(.*?)</style>", (WEB / "app.html").read_text(), re.S)
+        _CSS = m.group(1) if m else ""
+    return _CSS
+
+
+# ---------------------------------------------------------------- small words, as the app says them
+def stamp(t) -> str:
+    return datetime.fromtimestamp(t, tz=timezone.utc).strftime("%-d %b %Y, %H:%M UTC") if t else ""
+
+
+def hhmm(t) -> str:
+    return datetime.fromtimestamp(t, tz=timezone.utc).strftime("%H:%M") if t else ""
+
+
+def dur(sec) -> str:
+    if sec is None:
+        return ""
+    return f"{round(sec)}s" if sec < 60 else f"{round(sec / 60)}m" if sec < 3600 else f"{sec / 3600:.{1 if sec < 36000 else 0}f}h"
+
+
+def money(v) -> str:
+    v = v or 0
+    return f"${v:.2f}" if v < 10 else f"${round(v)}"
+
+
+def pval(p) -> str:
+    if p is None:
+        return "–"
+    return f"{p:.1e}".replace("e-0", "e-").replace("e+0", "e+") if p < 0.0001 else f"{p:.4f}" if p < 0.01 else f"{p:.2f}"
+
+
+def gist(text, n: int = 6) -> str:
+    w = " ".join(str(text or "").split()).split(" ")
+    return re.sub(r"[.,;:!?]+$", "", " ".join(w[:n])) + ("…" if len(w) > n else "")
+
+
+def short(text, n: int = 60) -> str:
+    t = " ".join(str(text or "").split())
+    return t[:n - 1].rstrip() + "…" if len(t) > n else t
+
+
+def list_words(xs: list) -> str:
+    return "".join(xs) if len(xs) < 2 else f"{', '.join(xs[:-1])} and {xs[-1]}"
+
+
+# ---------------------------------------------------------------- an agent's text: escaped first, then a few marks
+INLINE = re.compile(r"\*\*([^*\n]+)\*\*|`([^`\n]+)`|\[([^\]\n]+)\]\((https?://[^\s)]+)\)|(https?://[^\s<>()]+[^\s<>().,;:!?'\"])")
+
+
+def inline(text: str) -> str:
+    out, last = [], 0
+    for m in INLINE.finditer(text):
+        out.append(esc(text[last:m.start()]))
+        if m.group(1):
+            out.append(f"<b>{esc(m.group(1))}</b>")
+        elif m.group(2):
+            out.append(f"<code>{esc(m.group(2))}</code>")
+        else:
+            url = m.group(4) or m.group(5)
+            out.append(f"<a href=\"{esc(url)}\" target=_blank rel=\"noopener noreferrer\">{esc(m.group(3) or m.group(5))}</a>")
+        last = m.end()
+    out.append(esc(text[last:]))
+    return "".join(out)
+
+
+def prose(text) -> str:
+    """The app's prose(): headings, lists, bold, code and links, and nothing else."""
+    out, para, lst, code = [], [], None, None
+
+    def flush():
+        nonlocal para
+        if para:
+            out.append(f"<p>{inline(' '.join(para))}</p>")
+        para = []
+
+    def close_list():
+        nonlocal lst
+        if lst:
+            out.append(f"<{lst[0]}>" + "".join(f"<li>{x}</li>" for x in lst[1]) + f"</{lst[0]}>")
+        lst = None
+
+    for raw in str(text or "").replace("\r", "").split("\n"):
+        if code is not None:
+            if re.match(r"^\s*```", raw):
+                out.append(f"<pre class=cmd>{esc(chr(10).join(code))}</pre>")
+                code = None
+            else:
+                code.append(raw)
+            continue
+        line = raw.rstrip()
+        if re.match(r"^\s*```", line):
+            flush(); close_list(); code = []
+        elif not line.strip():
+            flush(); close_list()
+        elif (m := re.match(r"^(#{1,6})\s+(.*)$", line)):
+            flush(); close_list()
+            tag = "h2" if len(m.group(1)) == 1 else "h3"
+            out.append(f"<{tag}>{inline(m.group(2))}</{tag}>")
+        elif (m := re.match(r"^\s*(?:[-*•]|(\d+)[.)])\s+(.*)$", line)):
+            flush()
+            tag = "ol" if m.group(1) else "ul"
+            if not lst or lst[0] != tag:
+                close_list()
+                lst = (tag, [])
+            lst[1].append(inline(m.group(2)))
+        else:
+            if lst and re.match(r"^\s{2,}", raw) and lst[1]:
+                lst[1][-1] += " " + inline(line.strip())
+                continue
+            close_list()
+            para.append(line.strip())
+    close_list()
+    if code is not None:
+        out.append(f"<pre class=cmd>{esc(chr(10).join(code))}</pre>")
+    flush()
+    return "".join(out)
+
+
+def prose_out(text) -> str:
+    t = str(text or "")
+    if not t.strip():
+        return ""
+    if len(t) <= 2400:
+        return f"<div class=outp>{prose(t)}</div>"
+    cut = re.sub(r"\s+\S*$", "", t[:1800]) + " …"
+    return f"<div class=outp>{prose(cut)}</div><details class=more><summary>Show all of it</summary><div class=outp>{prose(t)}</div></details>"
+
+
+PY = set("False None True and as assert async await break class continue def del elif else except finally for from global if import in is "
+         "lambda nonlocal not or pass raise return try while with yield".split())
+PYRX = re.compile(r"(#[^\n]*)|((?:[rbfRBF]{0,2})(?:\"\"\"[\s\S]*?\"\"\"|'''[\s\S]*?'''|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'))"
+                  r"|(\b\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|([A-Za-z_]\w*)")
+
+
+def python(code: str) -> str:
+    """The app's colours for code: comments, strings, numbers, keywords, names being defined."""
+    out, last, prev = [], 0, ""
+    for m in PYRX.finditer(code):
+        if m.start() > last:
+            out.append(esc(code[last:m.start()]))
+        t = m.group(0)
+        cls = "c" if m.group(1) else "s" if m.group(2) else "n" if m.group(3) else "k" if t in PY else "f" if prev in ("def", "class") else None
+        out.append(f"<span class={cls}>{esc(t)}</span>" if cls else esc(t))
+        prev = t if m.group(4) else ""
+        last = m.end()
+    out.append(esc(code[last:]))
+    return "".join(out)
+
+
+def folded(text: str, keep: int) -> tuple:
+    """Long text shows its first lines, and the rest in a fold (the app's "Show all N lines")."""
+    lines = str(text or "").rstrip("\n").split("\n")
+    if len(lines) <= keep + 4:
+        return "\n".join(lines), ""
+    return "\n".join(lines[:keep]), "\n".join(lines[keep:]), len(lines)
+
+
+# ---------------------------------------------------------------- the page's notebook
+class Page:
+    def __init__(self, nb: dict, files: Optional[list] = None):
+        self.nb, self.files = nb, files or []
+        self.ideas = {x["id"]: x for x in nb["ideas"]}
+        self.people = nb["people"]
+        self.lab = nb["lab"]
+
+    # ---- who wrote it
+    def who(self, handle) -> dict:
+        p = self.people.get(handle) or {}
+        person = bool(p.get("person"))
+        company = p.get("company") or COMPANY_OF.get(p.get("provider") or "")
+        name = p.get("name") or handle
+        kind = "" if person else (p.get("kind_label") or "")
+        return {"name": name, "person": person, "company": company, "color": AGENT_COLORS.get(p.get("color") or ""),
+                "logo": None if person else LOGO.get(p.get("provider") or ""), "tint": TINT["person" if person else company or "agent"],
+                "title": handle if person else " · ".join(x for x in [handle if name == handle else f"{name} ({handle})", kind,
+                                                                       COMPANY.get(company or "")] if x)}
+
+    def nm(self, handle) -> str:
+        return self.who(handle)["name"] if handle else "the hub"
+
+    def avatar(self, handle, cls: str = "sm") -> str:
+        if handle is None:
+            return f"<span class='av hub {cls}' title='{esc(HUB)}' aria-hidden=true>H</span>"
+        w = self.who(handle)
+        if not w["color"] and w["logo"]:
+            return (f"<span class='av logo {cls}' style='background:{w['tint']}' title='{esc(w['title'])}' aria-hidden=true>"
+                    f"<i style='--logo:url(\"/logos/{w['logo']}.svg\")'></i></span>")
+        return (f"<span class='av {cls}' style='background:{w['color'] or w['tint']}' title='{esc(w['title'])}' aria-hidden=true>"
+                f"{esc((w['name'][:1] or '?').upper())}</span>")
+
+    def byline(self, handle) -> str:
+        title = HUB if handle is None else self.who(handle)["title"]
+        return f"<span class=who title='{esc(title)}'>{self.avatar(handle)}<span>{esc('Hub, no model' if handle is None else self.nm(handle))}</span></span>"
+
+    # ---- the pieces of a cell
+    @staticmethod
+    def cell(cid, body: str, cls: str = "", n=None, mark: str = "") -> str:
+        return (f"<section class='cell {cls}' id='c-{esc(cid)}'><div class=gut>{f'<span>[{n}]</span>' if n is not None else ''}{mark}</div>"
+                f"<div class=cbody>{body}</div></section>")
+
+    @staticmethod
+    def tick(sec=None) -> str:
+        return f"<span class='mk ok'>✓{(' ' + dur(sec)) if sec is not None else ''}<span class=vh> done</span></span>"
+
+    @staticmethod
+    def cross(word) -> str:
+        return f"<span class='mk no' title='{esc(word)}'>✕<span class=vh> {esc(word)}</span></span>"
+
+    @staticmethod
+    def star(sec=None) -> str:
+        return f"<span class='mk spin' title=Running>[*]{(' ' + dur(sec)) if sec is not None else ''}</span>"
+
+    @staticmethod
+    def m(state) -> str:
+        return {"pass": "<span class='m ok'>✓</span>", "fail": "<span class='m no'>✕</span>", "close": "<span class='m warn'>~</span>",
+                "n/a": "<span class=m>–</span>"}.get(state, "<span class=m>…</span>")
+
+    def chk(self, state, label, says=None) -> str:
+        word = {"pass": "yes", "fail": "no", "waiting": "not yet", "n/a": "doesn't apply", "close": "partly"}.get(state, state)
+        return f"<span class=chk title='{esc(says or '')}'>{self.m(state)} {esc(label)}<span class=vh>: {esc(word)}</span></span>"
+
+    def code_box(self, code, by, head: str = "", hub: bool = False) -> str:
+        f = folded(code or "", 40)
+        rest = f"<details class=more><summary>Show all {f[2]} lines</summary><pre class=out>{python(f[1])}</pre></details>" if len(f) > 2 else ""
+        return f"<div class='box by'><pre>{head}{python(f[0])}</pre>{self.byline(None if hub else by)}</div>{rest}"
+
+    def cmd_box(self, by, inner: str) -> str:
+        return f"<div class='box by'><pre class=wrap>{inner}</pre>{self.byline(by)}</div>"
+
+    @staticmethod
+    def output(text, cls: str = "") -> str:
+        if not str(text or "").strip():
+            return ""
+        f = folded(text, 30)
+        rest = f"<details class=more><summary>Show all {f[2]} lines</summary><pre class='out {cls}'>{esc(f[1])}</pre></details>" if len(f) > 2 else ""
+        return f"<pre class='out {cls}'>{esc(f[0])}</pre>{rest}"
+
+    @staticmethod
+    def kw(text) -> str:
+        return f"<span class=f>{esc(text)}</span>"
+
+    def iname(self, x) -> str:
+        return gist(x["text"])
+
+    def standing(self, x) -> tuple:
+        if x["status"] == "survived":
+            nv = x["novelty"]["state"]
+            return ("New", "ok") if nv == "new" else ("Holds, shown before", "warn") if nv == "already_shown" else ("Holds", "ok")
+        if x["status"] == "falsified":
+            return ("Failed", "no")
+        if x["status"] == "inconclusive":
+            return ("Not settled", "dim")
+        if x["status"] == "withdrawn":
+            return ("Withdrawn", "dim")
+        if x["status"] == "testing":
+            return ("Being tested", "dim")
+        return ("Not tested", "dim")
+
+    # ---- the cells, as the app draws them, with nothing to press
+    def task(self, c, n) -> str:
+        x = self.ideas.get(c.get("idea") or "")
+        mark = self.tick(c["seconds"]) if c["status"] == "done" else self.cross("stuck") if c["status"] == "stuck" else self.star() if c["status"] == "working" else ""
+        what = (f"{self.kw('test:')} {esc(self.iname(x))}\n" if x else "") + esc(c["what"])
+        quotes = "".join(
+            "<blockquote>" + (f"<mark>{esc(k['quote'])}</mark>" if k["status"] in ("verified", "abstract") else f"<span>{esc(k['quote'])}</span>")
+            + f"<span class=src>{self.source(k.get('source'))}"
+            + ("" if k["status"] in ("verified", "abstract") else "<span class=no> · words not found in it</span>")
+            + "".join(f" · {esc(self.nm(q['by']))} opened it too: {esc({'holds': 'holds', 'partly': 'partly holds', 'fails': 'doesn’t hold'}.get(q['verdict'], q['verdict'] or ''))}"
+                      for q in k.get("checks") or [])
+            + "</span></blockquote>" for k in c["claims"] if k["kind"] == "source" and k.get("quote"))
+        checks = []
+        if c["status"] == "done":
+            src = [k for k in c["claims"] if k["kind"] == "source"]
+            if src:
+                bad = [k for k in src if k["status"] not in ("verified", "abstract")]
+                checks.append(self.chk("fail" if bad else "pass", f"{len(bad)} quote{'s' if len(bad) > 1 else ''} not found" if bad else "quotes found in the sources",
+                                       "The hub opened each source itself and " + ("didn't find these words there." if bad else "found these exact words.")))
+                ret = [k for k in src if k.get("source") and k["source"].get("retracted")]
+                checks.append(self.chk("fail" if ret else "pass", "cites a retracted paper" if ret else "none retracted"))
+            for k in c["checks"]:
+                st = "waiting" if k["status"] != "done" else "pass" if k["verdict"] == "holds" else "fail" if k["verdict"] == "fails" else "close"
+                word = "is checking" if k["status"] != "done" else "checked it" if k["verdict"] == "holds" else "says it fails" if k["verdict"] == "fails" else "partly agrees"
+                checks.append(f"<a class=chk href='#c-t{esc(k['task'])}'>{self.m(st)} {esc(self.nm(k['by']))} {word}</a>")
+            if not c["purpose"] and not any(k["kind"] != "inference" for k in c["claims"]):
+                checks.append(f"<span class=unver>{self.m('fail')} Unverified: no claim in it quotes a source or cites a run.</span>")
+        live = ""
+        if c["status"] == "working":
+            live = f"<div class=live role=status><span class=spin aria-hidden=true>●</span><span>{esc(c.get('doing') or 'Working…')}</span></div>"
+        elif c["status"] == "waiting":
+            live = f"<div class=live>Waiting for {esc(self.nm(c['by']))}.</div>"
+        body = (self.cmd_box(c["by"], what) + live
+                + (f"<div class=outp><p><b class=no>Stuck. </b>{esc(c.get('result') or '')}</p></div>" if c["status"] == "stuck" else prose_out(c.get("result")))
+                + (f"<div class=outp>{quotes}</div>" if quotes else "") + (f"<div class=checks>{''.join(checks)}</div>" if checks else ""))
+        return self.cell(c["id"], body, "" if x else "gap", n, mark)
+
+    def source(self, src) -> str:
+        if not src:
+            return ""
+        if re.match(r"^https?://", src.get("url") or ""):
+            return f"<a href='{esc(src['url'])}' target=_blank rel='noopener noreferrer'>{esc(src.get('title') or src['url'])}</a>"
+        return f"<span>{esc(src.get('title') or src.get('ref') or 'a source')}</span>"
+
+    def check(self, c, n) -> str:
+        x = self.ideas.get(c.get("idea") or "")
+        mark = self.tick(c["seconds"]) if c["status"] == "done" else self.cross("stuck") if c["status"] == "stuck" else self.star() if c["status"] == "working" else ""
+        of = next((k for k in self.nb["cells"] if k.get("task") == c.get("of") and k["kind"] == "task"), None)
+        mine, theirs = self.who(c["by"])["company"], c.get("of_by") and self.who(c["of_by"])["company"]
+        note = ""
+        if c.get("of_by"):
+            note = f"   # {self.nm(c['of_by'])}'s work" + ((f", checked from {COMPANY.get(mine, mine)}" if mine != theirs else ", same company") if mine and theirs else "")
+        head = f"{self.kw('check:')} {esc(self.iname(x) if x else gist(of['what'], 8) if of else 'the work')}" + (f"<span class=c>{esc(note)}</span>" if note else "")
+        v = {"holds": ("holds", "ok"), "fails": ("doesn't hold", "no"), "partly": ("partly holds", "warn")}.get(c.get("verdict") or "")
+        res = ""
+        if c["status"] in ("done", "stuck"):
+            res = ("<div class=outp><p>" + (f"<b class={v[1]}>{esc(self.nm(c['by']))}: {v[0]}. </b>" if v else "<b class=no>Stuck. </b>")
+                   + f"</p>{prose(c.get('result'))}</div>")
+        elif c["status"] == "working":
+            res = f"<div class=live role=status><span class=spin aria-hidden=true>●</span><span>{esc(c.get('doing') or 'Checking…')}</span></div>"
+        elif c["status"] == "waiting":
+            res = f"<div class=live>Waiting for {esc(self.nm(c['by']))}.</div>"
+        return self.cell(c["id"], self.cmd_box(c["by"], head) + res, "gap", n, mark)
+
+    def idea(self, c, n) -> str:
+        x = self.ideas.get(c["idea"])
+        if not x:
+            return ""
+        t = x.get("test")
+        spec = ""
+        if t:
+            pad = lambda k: k.ljust(9)
+            spec = (f"\n\n{pad('new')}{esc(t['arm'])}\n{pad('current')}{esc(t['baseline'])}\n{pad('metric')}{esc(t['metric'])}"
+                    f"<span class=c>   # {'higher' if t['higher'] else 'lower'} is better</span>\n{pad('runs')}<span class=n>{t['seeds']}</span> seeds each"
+                    + (f"\n{pad('expect')}<span class=n>{signed(t['predicted'] * (1 if t['higher'] else -1), 3)}</span>" if t.get("predicted") is not None else ""))
+        inner = (f"{self.kw('idea')}{' --key' if x['bar'] else ''}\n{esc(x['text'])}" + (f"\n<span class=c># {esc(x['why'])}</span>" if x.get("why") else "") + spec)
+        lock = (f"<div class=lock>Test locked {esc(stamp(x['declared_at']))}, before any run</div>" if x.get("declared_at") else "<div class=lock>Test locked before any run</div>") if t else ""
+        extra = ""
+        if x["status"] == "withdrawn":
+            extra = "<div class=checks><span>Withdrawn. Out of play, kept in the record.</span></div>"
+        elif not t:
+            extra = "<div class=checks><span>No test locked: only sources can settle it.</span></div>"
+        word, tone = self.standing(x)
+        return self.cell(c["id"], self.cmd_box(x["by"], inner) + lock + extra, "gap", n, f"<span class='mk {tone}'>{esc(x['label'])}</span>")
+
+    def run(self, c, n) -> str:
+        failed = c["exit_code"] != 0
+        x = self.ideas.get(c.get("idea") or "")
+        head = f"{self.kw('check:' if c.get('check') else 'test:')} {esc(self.iname(x))}\n" if x else ""
+        rr = c.get("rerun")
+        mark = self.star() if rr and rr["status"] == "running" else self.cross(f"exit code {c['exit_code']}") if failed else self.tick(c.get("seconds"))
+        body = (self.code_box(c["code"], c["by"], head) + self.output(c.get("stdout"))
+                + (self.output(c.get("stderr"), "errtext") if failed or not (c.get("stdout") or "").strip() else ""))
+        if rr and rr["status"] != "running":
+            body += (f"<div class=checks><span>{self.m('pass' if rr['same'] else 'fail')} "
+                     + ("ran again: the same output" if rr["same"] else "ran again: it failed" if rr["status"] == "failed" else "ran again: the output differs") + "</span></div>")
+        return self.cell(c["id"], body + self.versions(c), "", n, mark)
+
+    def experiment(self, c, n) -> str:
+        waiting, going = c["status"] == "proposed", c["status"] in ("approved", "running")
+        mark = (self.tick(c.get("seconds")) if c["status"] == "done" else "<span class='mk dim'>queued</span>" if c["status"] == "approved"
+                else self.star(c.get("seconds")) if going else "<span class='mk dim'>waits</span>" if waiting else self.cross(c["status"].replace("_", " ")))
+        x = self.ideas.get(c.get("idea") or "")
+        head = (f"{self.kw('test:')} {esc(self.iname(x))}\n" if x else "") + (
+            "" if c["title"] == "Code cell" and not c.get("why") else f"<span class=c># {esc(c['title'])}{(': ' + esc(short(c['why'], 200))) if c.get('why') else ''}\n</span>")
+        facts = ""
+        if waiting:
+            facts = (f"<div class=checks><span>Waits for {esc(self.lab['head'])}'s OK</span><span>up to {c['minutes']} min</span>"
+                     f"<span>{'needs the internet' if c.get('network') else 'reaches only the hub' if c.get('models') else 'no internet'}</span>"
+                     + ("<span>needs a GPU</span>" if c.get("gpu") else "") + "</div>")
+        keys = ""
+        if c.get("models"):
+            keys = (f"<div class=checks><span>{'This run calls' if waiting else 'Calls'} {esc(list_words(c['models']))}, up to "
+                    f"${float(c['model_cap'] if c.get('model_cap') is not None else 2):.2f}</span>"
+                    + (f"<span>{esc(c['model_calls']['words'])}</span>" if c.get("model_calls") else "") + "</div>")
+        live = ""
+        if going and not (c.get("log") or "").strip():
+            live = f"<div class=live role=status><span class=spin aria-hidden=true>●</span><span>{'Waiting for the machine…' if c['status'] == 'approved' else 'Running…'}</span></div>"
+        body = (self.code_box(c["code"], c["by"], head) + keys + facts + live + self.output(c.get("log"))
+                + (f"<pre class='out wrap errtext'>{esc(c['error'])}</pre>" if c.get("error") and not going else ""))
+        return self.cell(c["id"], body + self.versions(c), "", n, mark)
+
+    def versions(self, c) -> str:
+        """A code cell's versions: which one this is, what waits, and the others in a fold."""
+        others = c.get("versions") or []
+        if not others:
+            return ""
+        chain = sorted([c, *others], key=lambda v: v.get("version") or 0)
+        ran = lambda v: v["kind"] == "run" or (v.get("status") in ("done", "failed", "timed_out", "stopped") and v.get("seconds") is not None)
+        not_run = {"proposed": "waiting for approval", "approved": "queued", "running": "running", "declined": "declined", "stopped": "stopped before it ran"}
+        words = []
+        for v in chain:
+            if v is c:
+                words.append(f"<b>v{v['version']}</b>")
+            else:
+                words.append(f"v{v['version']}" + ("" if ran(v) else f" <span class={'warn' if v.get('status') == 'proposed' else 'dim'}>{not_run.get(v.get('status'), 'not run')}</span>"))
+        fold = "".join(f"<div class=version><p class=hint>version {v['version']} · {esc(stamp(v['time']))}"
+                       + (" · stays in the record" if ran(v) else f" · {not_run.get(v.get('status'), 'not run')}") + "</p>"
+                       + (self.run(v, None) if v["kind"] == "run" else self.experiment(v, None)) + "</div>" for v in chain if v is not c)
+        return (f"<div class='checks vers'><span class=dim>versions</span><span class=vsw>{' · '.join(words)}</span></div>"
+                f"<details class=more><summary>See the other version{'s' if len(others) > 1 else ''}</summary><div class=versions>{fold}</div></details>")
+
+    def stats_text(self, x) -> str:
+        t, st = x["gates"]["code"]["test"], x["stats"]
+        if not st:
+            return ""
+        arms = [t["baseline"], t["arm"]]
+        wide = max(8, *[len(a) for a in arms]) + 2
+        row = lambda a, b, c_, d: a.ljust(wide) + str(b).rjust(3) + str(c_).rjust(9) + str(d).rjust(9)
+        out = [row("", "n", "mean", "sd"), *[row(a, st["arms"][a]["n"], num(st["arms"][a]["mean"]), num(st["arms"][a]["sd"])) for a in arms]]
+        p = t.get("p_loss") if t.get("wrong_way") else t.get("p_win")
+        expect = f", expected {signed(x['test']['predicted'] * (1 if t['higher'] else -1), 3)}" if x["test"].get("predicted") is not None else ""
+        if st.get("diff") is not None:
+            out += ["", f"Δ = {signed(st['diff'])}".ljust(18) + "new − current", "".ljust(18) + f"{'higher' if t['higher'] else 'lower'} is better{expect}"]
+        if st.get("t") is not None:
+            out.append(f"Welch t = {abs(st['t']):.2f}".ljust(18) + f"df = {st['df']:.1f}")
+        if p is not None:
+            out.append(f"p = {pval(p)}".ljust(18) + f"bar {t['alpha']}")
+        if st.get("ci"):
+            out.append(f"95% interval of Δ: {signed(st['ci'][0])} to {signed(st['ci'][1])}")
+        if t.get("extra"):
+            out.append(f"{t['extra']} later value{'s' if t['extra'] > 1 else ''} not counted: the test was locked at {t['planned']} seeds an arm")
+        if t.get("repeats"):
+            out.append(f"{t['repeats']} repeat{'s' if t['repeats'] > 1 else ''} of a seed ignored: the first value stands")
+        return "\n".join(out)
+
+    LEAD = {"pass": "beats chance", "noise": "could be chance", "wrong_way": "went the other way", "few_seeds": "needs more seeds",
+            "not_run": "hasn't run yet", "flat": "can't be judged: the seeds changed nothing", "broken": "can't be judged: its numbers are too extreme",
+            "replicate": "beat chance once, and needs a second run on new seeds", "run_failed": "can't be judged: a run failed",
+            "undeclared": "has no locked test"}
+    CHANCE = {"pass": "beats chance", "noise": "could be chance", "wrong_way": "went the other way", "few_seeds": "needs more seeds",
+              "not_run": "not run yet", "flat": "the seeds changed nothing", "broken": "numbers can't be compared", "replicate": "needs a second run",
+              "run_failed": "a run failed", "undeclared": "no test locked"}
+
+    def idea_checks(self, x) -> str:
+        g = x["gates"]
+        code, ev, rv, nv = g.get("code") or {"state": "waiting"}, g.get("evidence") or {"state": "waiting"}, g.get("rival") or {"state": "waiting"}, x["novelty"]
+        out = [self.chk("pass", "locked first", "Its test was locked before any run.") if x.get("test") else self.chk("n/a", "no test locked")]
+        if code.get("state") != "n/a":
+            out.append(self.chk(code.get("state"), self.CHANCE.get(code.get("why"), "beats chance" if code.get("state") == "pass" else "not beyond chance"), code.get("says")))
+        out.append(self.chk(ev.get("state"), "evidence backs it" if ev.get("state") == "pass" else "cites a retracted paper" if ev.get("state") == "fail" else "no backed evidence yet", ev.get("says")))
+        out.append(self.chk(rv.get("state"), "second opinion", rv.get("says")))
+        s = nv["state"]
+        out.append(self.chk("pass" if s == "new" else "fail" if s == "already_shown" else "close" if s == "close" else "waiting",
+                            "not shown before" if s == "new" else "already shown" if s == "already_shown" else "close work exists" if s == "close" else "not searched yet", nv.get("says")))
+        return "".join(out)
+
+    def verdict(self, c, n) -> str:
+        x = self.ideas.get(c["idea"])
+        if not x:
+            return ""
+        code = x["gates"].get("code") or {}
+        t = code.get("test")
+        word, tone = self.standing(x)
+        lead = (f"{x['decided_by']} overruled the checks: {word.lower()}." if x.get("decided_by")
+                else f"It {self.LEAD.get(code.get('why'), word.lower())}." if t else f"{word}.")
+        said = (x.get("reason") or "") if x.get("decided_by") else code.get("says") if t else (x.get("reason") or "")
+        own = lead[:-1] + ":"
+        if not x.get("decided_by") and t and said and said.startswith(own):
+            lead, said = own, said[len(own):].strip()
+        sentence = f"<b>{esc(lead)} </b><span class=dim>{esc(said or '')}</span>"
+        if t and t.get("rows"):
+            plot = (f"<div class=plotrow>{strip_plot(x)}<div class=nums><pre>{esc(self.stats_text(x))}</pre>"
+                    f"<p class=verdict>{sentence}</p></div></div>")
+        else:
+            plot = f"<div class=outp><p>{sentence}</p></div>"
+        head = f"{self.kw('verdict:')} {esc(self.iname(x))}<span class=c>   # {esc(x['label'])}</span>"
+        return self.cell(c["id"], f"<div class='box by'><pre>{head}</pre>{self.byline(None)}</div>{plot}"
+                         f"<div class='checks ruled'>{self.idea_checks(x)}<span class='standing {tone}'>{esc(word)}</span>"
+                         f"<span class=end><span class=mono>proof/{esc(x['label'])}.json</span></span></div>", "", n, self.tick())
+
+    def novelty(self, c, n) -> str:
+        x = self.ideas.get(c["idea"])
+        if not x:
+            return ""
+        nv = x["novelty"]
+        ans = nv["answers"]
+        seen = [q for a in ans for q in a.get("seen") or []]
+        ran = sum(1 for q in seen if q.get("ran"))
+        papers = len({p.get("id") or p.get("title") for q in seen for p in q.get("papers") or []})
+        lead = ("Already shown." if nv["state"] == "already_shown" else "Close work exists, but not this result." if nv["state"] == "close"
+                else "No prior result found." if nv["state"] == "new" else "No prior result found so far." if any(a["verdict"] == "none_found" for a in ans) else "Searching…")
+        quotes = "".join(
+            f"<blockquote><mark>{esc(a.get('quote') or '')}</mark><span class=src>"
+            + (f"<a href='{esc(a['where'])}' target=_blank rel='noopener noreferrer'>{esc(a.get('title') or a.get('paper'))}</a>" if re.match(r"^https?://", a.get("where") or "") else esc(a.get("title") or a.get("paper")))
+            + f" · {'shows it' if a['verdict'] == 'shown' else 'close, not this result'} · found by {esc(self.nm(a['by']))}</span></blockquote>"
+            for a in ans if a["verdict"] != "none_found")
+        searches = ""
+        if seen:
+            paper = lambda p: f"    {p['title']}" + (f" ({p['year']})" if p.get("year") else "")
+            lines = "\n".join(f"{'✓' if q.get('ran') else '✕'} {q['query']}\n" + "\n".join(paper(p) for p in q.get("papers") or []) for q in seen)
+            searches = (f"<pre class=out>searched  {ran} of {len(seen)} searches run again by the hub   {papers} papers seen</pre>"
+                        f"<details class=more><summary>Show the {len(seen)} search{'es' if len(seen) > 1 else ''}</summary><pre class='out wrap'>{esc(lines)}</pre></details>")
+        pending = "".join(f"<div class=live role=status><span class=spin aria-hidden=true>●</span><span>{esc(self.nm(p['owner']))} is searching the literature…</span></div>"
+                          for p in c.get("pending") or [])
+        checks = []
+        if quotes:
+            checks.append(self.chk("pass", "quotes found in the papers", "The hub opened each paper itself and kept an answer only when it found these exact words there."))
+        if seen:
+            checks.append(self.chk("pass" if ran >= 2 else "fail", f"hub ran {ran} search{'' if ran == 1 else 'es'} itself", nv.get("says")))
+        if len({a["by"] for a in ans}) > 1:
+            checks.append(f"<span>{self.m('pass')} {len({a['by'] for a in ans})} agents searched separately</span>")
+        body = (self.cmd_box(c["by"], f"{self.kw('shown before?')} {esc(self.iname(x))}") + searches
+                + (f"<div class=outp><p><b>{esc(lead)}</b></p>{quotes}</div>" if ans else "") + pending
+                + (f"<div class=checks>{''.join(checks)}</div>" if checks else ""))
+        return self.cell(c["id"], body, "gap", n, self.star() if c.get("pending") else self.tick())
+
+    def paper(self, c, n) -> str:
+        sc = c["sources"]
+        todo = c["work"].get("fresh") or c["work"].get("retry")
+        facts = (f"{c['sentences']} sentences cite a source\nsources   {sc['total']} cited   {sc['clean']} clean   {sc['bad']} retracted or withdrawn   "
+                 f"{sc['waiting'] + sc['unsure']} not checked yet   {sc['cant']} can't be checked")
+        weak = "".join(
+            f"<blockquote><span>{esc(short(w['text'], 420))}</span>"
+            + "".join(f"<span class=src><b class={'no' if a['state'] == 'fails' else 'ok' if a['state'] == 'holds' else ''}>{esc(self.nm(a['by']))}: {esc(a['verdict'])}. </b>{esc(a.get('says') or '')}</span>" for a in w["says"])
+            + "".join(f"<span class=src>{esc(a['by'])}: {'agree' if a['agree'] else 'disagree'}</span>" for a in w["marks"])
+            + (f"<span class='src no'>Cites a retracted or withdrawn source: {esc(next((k.get('title') for k in w.get('cites') or [] if k.get('title')), 'see the paper'))}</span>" if w.get("flag") == "source" else "")
+            + "</blockquote>" for w in c["weak"])
+        arxiv = esc("https://arxiv.org/abs/" + str(c["arxiv"]))
+        checks = (f"<span>{self.m('fail')} {sc['bad']} retracted or withdrawn</span>" if sc["bad"] else f"<span>{self.m('pass')} none retracted so far</span>" if sc["clean"] else "")
+        body = (self.cmd_box(c["by"], f"{self.kw('paper')} arXiv:{esc(c['arxiv'])}" + (f"\n{esc(c['title'])}" if c.get("title") else ""))
+                + f"<pre class='out wrap'>{esc(facts)}</pre>" + (f"<div class=outp>{weak}</div>" if weak else "")
+                + f"<div class=checks>{checks}<a href='{arxiv}' target=_blank rel='noopener noreferrer'>arXiv</a></div>")
+        return self.cell(c["id"], body, "gap", n, self.star() if c.get("digging") else self.tick() if sc["total"] and not todo else "")
+
+    def night(self, c, n) -> str:
+        L = c["lease"]
+        cmd = self.cmd_box(c["by"], f"{self.kw('overnight')} --until {hhmm(c['ends'])} --spend ${esc(L['budget'])} --cloud {esc(L['cloud_minutes'])}m"
+                           + (f" --gpu {esc(L['gpu_minutes'])}m" if L.get("gpu_minutes") else "") + f" --ask-above {esc(L['run_minutes'])}m\n"
+                           f"<span class=c># up to {esc(c['rounds'])} rounds of {esc(c['per_round'])} ideas; runs longer than {esc(L['run_minutes'])} minutes, or needing the internet, wait for the head</span>")
+        used = f"{money(c['spent'])} of {money(L['budget'])} · {round(c['cloud_used'] or 0)} of {L['cloud_minutes']} cloud min" + (
+            f" · {c['gpu_used']} of {L['gpu_minutes']} GPU min" if L.get("gpu_minutes") else "")
+        if c["status"] == "running":
+            return self.cell(c["id"], cmd + f"<div class=live role=status><span class=spin aria-hidden=true>●</span><span>Round {c['round']} of {c['rounds']}.</span></div>"
+                             f"<pre class=out>{esc(used)}</pre>", "gap", n, self.star())
+        mine = [dict(y, x=self.ideas.get(y["id"])) for y in c["hypotheses"]]
+
+        def group(title, statuses, last):
+            rows = [y for y in mine if y["status"] in statuses]
+            if not rows:
+                return ""
+            trs = []
+            for y in rows:
+                x = y["x"]
+                t = x and (x["gates"].get("code") or {}).get("test")
+                p = (t.get("p_loss") if t.get("wrong_way") else t.get("p_win")) if t else None
+                if not x:
+                    tail = y.get("reason") or ""
+                elif "survived" in statuses:
+                    tail = {"new": "No prior result", "close": "Close work exists", "already_shown": "Already shown"}.get(x["novelty"]["state"], "Not searched yet")
+                else:
+                    why = self.CHANCE.get((x["gates"].get("code") or {}).get("why") or "")
+                    tail = why[0].upper() + why[1:] if why else short(y.get("reason") or self.standing(x)[0], 90)
+                cls = "ok" if "survived" in statuses and x and x["novelty"]["state"] == "new" else "no" if y["status"] == "falsified" else "dim"
+                d = (f"{signed(x['stats']['diff'])}<span class=dim> {'higher' if x['test'] and x['test']['higher'] else 'lower'} is better</span>"
+                     if x and x.get("stats") and x["stats"].get("diff") is not None else "–")
+                ref = f"<a href='#c-{esc(x['id'])}'>{esc(x['label'])}</a>" if x else "–"
+                trs.append(f"<tr><td class=id>{ref}</td>"
+                           f"<td>{esc(y['text'])}</td><td class=num>{d}</td><td class=num>{pval(p)}</td><td class={cls}>{esc(tail)}</td></tr>")
+            return (f"<h3>{title}</h3><div class=tablewrap><table class=t><thead><tr><th scope=col><span class=vh>Idea</span></th><th scope=col>Idea</th>"
+                    f"<th scope=col class=num title='Δ = new − current, with its own sign'>Δ new − current</th><th scope=col class=num>p</th><th scope=col>{last}</th></tr></thead>"
+                    f"<tbody>{''.join(trs)}</tbody></table></div>")
+        plot = forest_plot([y["x"] for y in mine if y["x"]], f"Overnight: {c['tested']} idea{'' if c['tested'] == 1 else 's'}", self.standing)
+        body = (f"<div class='box by'><pre class=wrap>{self.kw('overnight')} report</pre>{self.byline(None)}</div>"
+                f"<div class=outp><h2>Overnight report</h2><p class='mono dim'>{hhmm(c['started'])} to {hhmm(c.get('finished') or c['ends'])} · {c['round']} round{'' if c['round'] == 1 else 's'}"
+                f" · {c['tested']} idea{'' if c['tested'] == 1 else 's'} · {esc(used)}</p>" + (f"<p class=dim>{esc(c['stop_reason'])}</p>" if c.get("stop_reason") else "") + "</div>"
+                f"<div style='padding-left:12px'>{group('Held', ['survived'], 'Shown before?')}{group('Failed', ['falsified'], 'Why')}"
+                f"{group('Not settled', ['inconclusive'], 'Why')}{group('Still open', ['testing', 'untested'], 'Where it stands')}"
+                + ("" if mine else "<p class=dim style='margin-top:10px'>No idea was tested.</p>") + "</div>"
+                + (f"<div class=plotrow>{plot}</div>" if plot else ""))
+        return self.cell(c["id"], body, "gap report", n, self.tick())
+
+    def signoff(self, c, n) -> str:
+        what = re.sub(r"^Sign off [^.]*\.\s*", "", c["what"]) or f"{self.nm(c['by'])} finished {c['step_name']}."
+        return self.cell(c["id"], self.cmd_box(c["by"], f"{self.kw('plan')} {esc(c['step_name'])}<span class=c>   # step {c['step'] + 1} of {len(self.lab['steps'])}, waits for {esc(self.lab['head'])}'s OK</span>")
+                         + f"<div class=outp>{prose(what)}</div>", "gap", None, self.star())
+
+    def discussion(self, c, n) -> str:
+        ms = c["messages"]
+        said = "".join(f"<div class=said><p class=who-at>{esc(k['from'])} · {esc(stamp(k['time']))}</p>{prose(k['text'])}</div>" for k in ms)
+        return self.cell(c["id"], f"<details class=more><summary>Earlier discussion · {len(ms)} message{'' if len(ms) == 1 else 's'} · read-only</summary>"
+                                  f"<div class='outp talk'>{said}</div></details>", "gap")
+
+    def note(self, c, n) -> str:
+        return self.cell(c["id"], f"<div class='outp textcell'>{prose(c['text'])}</div>"
+                                  f"<p class=noteby>{esc(c['by'])} · {esc(stamp(c['updated']))}{' · edited' if c['updated'] - c['time'] > 2 else ''}</p>", "gap note")
+
+    # ---- the whole notebook
+    def cells(self) -> str:
+        out, n = [], 0
+        for c in self.nb["cells"]:
+            fn = getattr(self, c["kind"], None)
+            if not fn:
+                continue
+            k = None if c["kind"] in ("signoff", "discussion", "note") else n + 1
+            html_ = fn(c, k)
+            if html_:
+                n = k or n
+                out.append(html_)
+        return "".join(out)
+
+    def toc(self) -> str:
+        rows = [f"<a href='#c-title'><span>{esc(self.lab.get('question') or self.lab['name'])}</span></a>"]
+        a = lambda cid, cls, label, st=None: (f"<a class='{cls}' href='#c-{esc(cid)}'><span>{esc(label)}</span>"
+                                             + (f"<span class='st {st[1]}'>{esc(st[0])}</span>" if st else "") + "</a>")
+        for c in self.nb["cells"]:
+            x = self.ideas.get(c.get("idea") or "")
+            k = c["kind"]
+            if k == "paper":
+                rows.append(a(c["id"], "l1", c.get("title") or f"arXiv {c['arxiv']}"))
+            elif k == "task":
+                rows.append(a(c["id"], "l2" if x else "l1", short(c["what"], 44)))
+            elif k == "idea" and x:
+                rows.append(a(c["id"], "l1", self.iname(x), self.standing(x)))
+            elif k == "verdict":
+                rows.append(a(c["id"], "l2", f"Verdict: {self.iname(x)}" if x else "Verdict"))
+            elif k == "check":
+                of = next((t for t in self.nb["cells"] if t.get("task") == c.get("of") and t["kind"] == "task"), None)
+                rows.append(a(c["id"], "l2", f"Second opinion: {gist(of['what'], 8)}" if of else "Second opinion"))
+            elif k == "novelty":
+                rows.append(a(c["id"], "l2", f"Shown before? {self.iname(x)}" if x else "Has anyone shown this?"))
+            elif k == "night":
+                rows.append(a(c["id"], "l1", "Overnight, running" if c["status"] == "running" else "Overnight report"))
+            elif k == "note":
+                m = re.search(r"^#{1,6}\s+(.*)$", c["text"], re.M)
+                rows.append(a(c["id"], "" if m else "l1", short(m.group(1) if m else c["text"], 44)))
+        return "".join(rows)
+
+
+# ---------------------------------------------------------------- the plots, as the app draws them (web/app.js)
+def ticks(lo: float, hi: float, want: int = 6) -> dict:
+    if not hi > lo:
+        pad = abs(lo) * 0.1 or 1
+        lo, hi = lo - pad, hi + pad
+    raw = (hi - lo) / (want - 1)
+    mag = 10 ** math.floor(math.log10(raw))
+    step = next(k for k in (1, 2, 2.5, 5, 10) if k * mag >= raw) * mag
+    mn = math.floor((lo - step * 0.25) / step) * step
+    mx = math.ceil((hi + step * 0.25) / step) * step
+    dec = max(0, -math.floor(math.log10(step) + 1e-9)) + (1 if round(step / mag * 10) == 25 else 0)
+    lst, v = [], mn
+    while v <= mx + step / 2:
+        lst.append(0 if abs(v) < step / 1e6 else v)
+        v += step
+    return {"min": mn, "max": lst[-1], "list": lst, "fmt": lambda x: f"{x:.{min(dec, 8)}f}"}
+
+
+INK = "stroke:var(--ink)"
+FILL_INK = "fill:var(--ink)"
+
+
+def f1(v: float) -> str:
+    return f"{v:.1f}"
+
+
+def strip_plot(x: dict) -> str:
+    """One dot per seed, each arm in its own column: is the gap between the arms bigger than the scatter inside them?"""
+    t, st = x["gates"]["code"]["test"], x["stats"]
+    arms = [t["baseline"], t["arm"]]
+    al = [r for r in (t.get("all_rows") or t["rows"]) if r["arm"] in arms]
+    counted = {(r["arm"], str(r["seed"])) for r in t["rows"]}
+    base = st["arms"][t["baseline"]]["mean"] if st and st["arms"].get(t["baseline"]) else None
+    expect = base + x["test"]["predicted"] * (1 if t["higher"] else -1) if x["test"].get("predicted") is not None and base is not None else None
+    vals = [r["value"] for r in al] + ([expect] if expect is not None else [])
+    ax = ticks(min(vals), max(vals))
+    X0, Y0, W, H = 58, 28, 368, 222
+    y = lambda v: Y0 + H - (v - ax["min"]) / (ax["max"] - ax["min"]) * H
+    cx = [150, 334]
+    jit = [-12, 10, -4, 5, 16, -16, 0, 8, -8, 13, -14, 3]
+    dots = []
+    for a, arm in enumerate(arms):
+        i, g = 0, []
+        for r in al:
+            if r["arm"] != arm:
+                continue
+            on = (r["arm"], str(r["seed"])) in counted
+            g.append(f"<circle cx='{cx[a] + jit[i % len(jit)]}' cy='{f1(y(r['value']))}' r='{'4.6' if on else '4'}' stroke-width='{'0' if on else '1.6'}' "
+                     f"fill-opacity='{'1' if on else '0'}'><title>{esc(arm)}, seed {esc(r['seed'])}: {esc(r['value'])}{'' if on else ' (a later seed, not counted)'}</title></circle>")
+            i += 1
+        dots.append(f"<g style='fill:var(--s{a + 1});stroke:var(--s{a + 1})'>{''.join(g)}</g>")
+    means = "".join(f"<line x1='{cx[a] - 32}' x2='{cx[a] + 32}' y1='{f1(y(st['arms'][arm]['mean']))}' y2='{f1(y(st['arms'][arm]['mean']))}' style='{INK}' stroke-width='1.4'/>"
+                    for a, arm in enumerate(arms) if st and st["arms"].get(arm) and st["arms"][arm]["mean"] is not None)
+    say = ". ".join((f"{arm}: {len(v)} values between {num(min(v))} and {num(max(v))}, mean {num(st['arms'][arm]['mean'])}" if v else f"{arm}: no values yet")
+                    for arm in arms for v in [[r["value"] for r in t["rows"] if r["arm"] == arm]])
+    extra = len(al) > len(t["rows"])
+    metric = x["test"]["metric"]
+    out = [f"<svg class=plot viewBox='0 0 440 300' role=img aria-label='{esc(t['arm'])} against {esc(t['baseline'])} on {esc(metric)}, one dot per seed. {esc(say)}.'>",
+           f"<rect x='{X0}' y='{Y0}' width='{W}' height='{H}' style='fill:var(--bg);{INK}' stroke-width='0.9'/>",
+           f"<g style='{INK}' stroke-width='0.9'>" + "".join(f"<line x1='{X0 - 4}' x2='{X0}' y1='{f1(y(v))}' y2='{f1(y(v))}'/>" for v in ax["list"])
+           + "".join(f"<line x1='{c}' x2='{c}' y1='{Y0 + H}' y2='{Y0 + H + 4}'/>" for c in cx) + "</g>",
+           f"<g font-size='11' style='{FILL_INK}' text-anchor='end'>" + "".join(f"<text x='{X0 - 8}' y='{f1(y(v) + 4)}'>{ax['fmt'](v)}</text>" for v in ax["list"]) + "</g>",
+           f"<g font-size='11' style='{FILL_INK}' text-anchor='middle'>" + "".join(f"<text x='{cx[a]}' y='{Y0 + H + 18}'>{esc(short(arm, 22))}</text>" for a, arm in enumerate(arms))
+           + f"<text x='{X0 + W / 2:g}' y='18' font-size='12'>{esc(metric)}, {'higher' if t['higher'] else 'lower'} is better</text></g>",
+           f"<text x='14' y='{Y0 + H / 2:g}' font-size='11' style='{FILL_INK}' text-anchor='middle' transform='rotate(-90 14 {Y0 + H / 2:g})'>{esc(short(metric, 24))}</text>"]
+    if expect is not None:
+        out.append(f"<line x1='{X0}' x2='{X0 + W}' y1='{f1(y(expect))}' y2='{f1(y(expect))}' style='stroke:var(--mute)' stroke-width='1' stroke-dasharray='5 4'/>"
+                   f"<text x='{X0 + W - 6}' y='{f1(y(expect) - 5)}' font-size='10.5' style='fill:var(--mute)' text-anchor='end'>expected</text>")
+    out += dots + [means]
+    if extra:
+        out.append(f"<g font-size='10.5' style='{FILL_INK}'><circle cx='{X0 + 12}' cy='{Y0 + 12}' r='4' style='fill:none;stroke:var(--mute)' stroke-width='1.6'/>"
+                   f"<text x='{X0 + 22}' y='{Y0 + 16}'>later seeds, not counted</text></g>")
+    return "".join(out) + "</svg>"
+
+
+def forest_plot(ideas: list, title: str, standing) -> str:
+    """Each idea's gain (its Δ, turned round when lower is better, so right is always the predicted direction) and its 95% interval."""
+    rows = []
+    for x in ideas:
+        if not (x.get("stats") and x["stats"].get("ci") and x.get("test")):
+            continue
+        k = 1 if x["test"]["higher"] else -1
+        a, b = x["stats"]["ci"][0] * k, x["stats"]["ci"][1] * k
+        rows.append({"x": x, "v": x["stats"]["diff"] * k, "lo": min(a, b), "hi": max(a, b)})
+    if not rows:
+        return ""
+    ax = ticks(min(0, *[r["lo"] for r in rows]), max(0, *[r["hi"] for r in rows]))
+    X0, Y0, W, H = 58, 24, 368, 20 + len(rows) * 30
+    px = lambda v: X0 + (v - ax["min"]) / (ax["max"] - ax["min"]) * W
+    y = lambda i: Y0 + 20 + i * 30
+    tone = lambda x: "var(--s1)" if x["status"] == "survived" else "var(--bad)" if x["status"] == "falsified" else "var(--mute)"
+    label = ". ".join(f"{r['x']['label']}: {signed(r['v'])}, from {signed(r['lo'])} to {signed(r['hi'])}, {standing(r['x'])[0].lower()}" for r in rows)
+    lst = [v for i, v in enumerate(ax["list"]) if len(ax["list"]) < 9 or i % 2 == 0]
+    return (f"<svg class=plot viewBox='0 0 440 {H + 80}' role=img aria-label='{esc(title)}. {esc(label)}.'>"
+            f"<rect x='{X0}' y='{Y0}' width='{W}' height='{H}' style='fill:var(--bg);{INK}' stroke-width='0.9'/>"
+            f"<line x1='{f1(px(0))}' x2='{f1(px(0))}' y1='{Y0}' y2='{Y0 + H}' style='stroke:var(--mute)' stroke-width='1' stroke-dasharray='5 4'/>"
+            f"<g style='{INK}' stroke-width='0.9'>" + "".join(f"<line x1='{f1(px(v))}' x2='{f1(px(v))}' y1='{Y0 + H}' y2='{Y0 + H + 4}'/>" for v in ax["list"])
+            + "".join(f"<line x1='{X0 - 4}' x2='{X0}' y1='{y(i)}' y2='{y(i)}'/>" for i in range(len(rows))) + "</g>"
+            f"<g font-size='11' style='{FILL_INK}' text-anchor='middle'>" + "".join(f"<text x='{f1(px(v))}' y='{Y0 + H + 18}'>{ax['fmt'](v)}</text>" for v in lst)
+            + f"<text x='{X0 + W / 2:g}' y='{Y0 + H + 40}'>gain: Δ, sign flipped when lower is better (95% interval)</text>"
+              f"<text x='{X0 + W / 2:g}' y='15' font-size='12'>{esc(title)}</text></g>"
+            f"<g font-size='11' style='{FILL_INK}' text-anchor='end'>" + "".join(f"<text x='{X0 - 8}' y='{y(i) + 4}'>{esc(r['x']['label'])}</text>" for i, r in enumerate(rows)) + "</g>"
+            + "".join(f"<g style='stroke:{tone(r['x'])};fill:{tone(r['x'])}' stroke-width='1.6'><line x1='{f1(px(r['lo']))}' x2='{f1(px(r['hi']))}' y1='{y(i)}' y2='{y(i)}'/>"
+                      f"<circle cx='{f1(px(r['v']))}' cy='{y(i)}' r='4.4'/></g>" for i, r in enumerate(rows)) + "</svg>")
+
+
+# ---------------------------------------------------------------- the page
+PAGE_CSS = """
+:root { --top: 53px; }
+.top .toprow { padding: 8px 16px; min-height: 52px; }
+.top .wm { display: inline-flex; align-items: center; gap: 9px; color: var(--ink); text-decoration: none; font-weight: 600; }
+.top .wm svg { width: 26px; height: 26px; }
+.top .wm .l { opacity: .38; }
+.top .ro { margin-left: auto; font-size: 13.5px; color: var(--ink2); }
+.work > .side { order: -1; flex: 0 0 300px; }
+.work > .side .panel { padding-left: 16px; }
+.panel .s { font-size: 13.5px; color: var(--ink2); }
+.panel ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: 13.5px; }
+.panel ol { margin: 0; padding-left: 20px; display: grid; gap: 3px; font-size: 13.5px; color: var(--ink2); }
+.panel ol .cur { color: var(--ink); font-weight: 600; }
+.about { margin: 0 0 22px 64px; max-width: 1000px; font-size: 13.5px; color: var(--ink2); }
+.hiddennote { margin: 0 0 14px 64px; }
+details.more { margin: 4px 0 0 12px; font-size: 13.5px; }
+details.more > summary { cursor: pointer; color: var(--blue); width: fit-content; }
+details.more > summary:hover { color: var(--blue-ink); }
+details.more[open] > summary { margin-bottom: 4px; }
+details.more pre.out { padding-left: 0; }
+details.more .outp { padding-left: 0; }
+.versions { margin-top: 8px; padding-left: 12px; border-left: 2px solid var(--line); }
+.versions .version + .version { margin-top: 14px; }
+.versions .cell { margin-top: 2px; } .versions .gut { flex-basis: 48px; }
+.vsw { font-family: var(--mono); gap: 6px; }
+.unver { color: var(--red); }
+.activity { margin: 40px 0 0 64px; max-width: 1000px; }
+.activity summary { cursor: pointer; } .activity summary h2 { display: inline; font-size: 16px; font-weight: 600; }
+.activity summary .s { font-weight: 400; color: var(--ink2); font-size: 13.5px; }
+.activity .talk { display: grid; gap: 10px; margin-top: 10px; font-size: 13.5px; }
+.activity .when { font-family: var(--mono); font-size: 12.5px; color: var(--ink2); }
+.foot { margin: 40px 0 0 64px; font-size: 13px; color: var(--ink2); }
+@media (max-width: 760px) {
+  .work > .side { border-top: 1px solid var(--line); }
+  .work > .side .panel { max-height: none; }
+  .about, .hiddennote, .activity, .foot { margin-left: 44px; }
+}
+"""
+
+MARK = ("<svg viewBox='0 0 64 64' aria-hidden=true><path class=l d='M30 10a22 22 0 0 0 0 44z' fill=currentColor /><path d='M38 10a22 22 0 0 1 0 44z' fill=currentColor /></svg>")
+
+
+def document(title: str, main: str, side: str = "", right: str = "") -> str:
+    return ("<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+            "<meta name=robots content='noindex,nofollow'><meta name=referrer content=no-referrer><meta name=color-scheme content='light dark'>"
+            "<meta name=theme-color content='#ffffff' media='(prefers-color-scheme: light)'><meta name=theme-color content='#0f1114' media='(prefers-color-scheme: dark)'>"
+            f"<link rel=icon href='/icon.svg' type='image/svg+xml'><title>{esc(title)}</title><style>{app_css()}{PAGE_CSS}</style></head><body>"
+            f"<div class=frame><header class=top><div class=toprow><a href='/' class=wm>{MARK}BouncingMoon</a>{right}</div></header>"
+            f"<div class=work><main class=nb id=nb>{main}</main>{side}</div></div></body></html>")
+
+
+def page(nb: dict, snap: dict, about: str = "") -> str:
+    """The shared notebook: the app's cells, read-only, then the lab's activity folded away at the bottom."""
+    pg = Page(nb)
+    lab = snap["lab"]
+    title = (f"<section class='cell title' id=c-title><div class=gut></div><div class=cbody><h1>{esc(lab['question'] or lab['name'])}</h1>"
+             + (f"<p>Would change my mind: {esc(lab['would_change'])}</p>" if lab.get("would_change") else "")
+             + (f"<p class=dim>Leaning: {esc(lab['stance'])}</p>" if lab.get("stance") else "") + "</div></section>")
+    hidden = ""
+    if snap.get("hidden"):
+        k = snap["hidden"]
+        hidden = (f"<p class=hiddennote>{k} hidden cell{'s' if k != 1 else ''} · hidden from this view by the notebook's people. "
+                  "Nothing was removed: the proof files still carry everything.</p>")
+    # the log's lines quote agents' text: drawn as text with its marks (bold, code, links), a heading's #s dropped
+    line = lambda t: inline(re.sub(r"(^|\n|: )#{1,6}\s+", r"\1", str(t or "")))
+    acts = [f"<div class=said><span class=when>{esc(stamp(e['at']))}</span><div>{line(e['text'])}</div></div>" for e in snap.get("activity") or []]
+    activity = (f"<section class=activity><details><summary><h2>Activity <span class=s>· {len(acts)}</span></h2></summary>"
+                f"<div class=talk>{''.join(acts)}</div></details></section>") if acts else ""
+    main = (f"<p class=about>{about}</p>" if about else "") + title + hidden + pg.cells() + activity + \
+        "<p class=foot>Shared read-only. The notebook's head can turn this link off at any time.</p>"
+    # the side: contents, who's in it, where code runs, the plan, the files
+    mem = "".join(f"<li><span class=aname>{pg.avatar(m['handle'])}<span class=grow><b>{esc(pg.nm(m['handle']))}</b>"
+                  f"<span class=kind>{esc(m['role'].replace('-', ' ').capitalize())}{' · person' if m['person'] else ''}</span></span></span></li>" for m in snap["members"])
+    steps, at = lab["steps"], lab["step"]
+    plan = "".join(f"<li class={'cur' if i == at else ''}>{esc(x['name'])}</li>" for i, x in enumerate(steps))
+    rt = snap.get("runtime")
+    where = ""
+    if rt:
+        facts = [", ".join(rt.get("gpus") or []) or None, f"{rt['memory_gb']} GB" if rt.get("memory_gb") else None, rt.get("os")]
+        where = ("<p>The cloud <span class=s>· a fresh machine for each run, no internet</span></p>" if rt.get("cloud") else
+                 f"<p>{esc(rt['handle'])} <span class=s>· {esc(' · '.join(f for f in facts if f) or 'a machine its head controls')}</span></p>")
+    files = "".join(f"<a href='{esc(f['page'])}'>{esc(f['name'])}</a>" if f.get("page") else f"<span class=f>{esc(f['name'])}</span>" for f in snap.get("files") or [])
+    side = (f"<nav class=side aria-label='Contents'><div class=panel>"
+            f"<div><h2>Table of contents</h2><div class=toc>{pg.toc()}</div></div>"
+            f"<div><h2>Who's in it</h2><ul>{mem}</ul></div>"
+            + (f"<div><h2>Where it runs</h2>{where}</div>" if where else "")
+            + (f"<div><h2>Plan · step {at + 1} of {len(steps)}</h2><ol>{plan}</ol></div>" if steps else "")
+            + (f"<div><h2>Files</h2><div class=files>{files}</div></div>" if files else "") + "</div></nav>")
+    return document(lab["question"] or lab["name"], main, side, "<span class=ro>Read-only</span>")

@@ -176,7 +176,9 @@ def test_the_shared_page_shows_survivors_dead_ends_and_unbacked_write_ups(board)
     app.state.tasks.finish("claude", loose, "Probably helps everywhere.", [])        # prose only: nothing backs it
     token = c.post(f"/labs/{labx['id']}/share", headers=H(kobby)).json()["url"].rsplit("/l/", 1)[1]
     page = c.get(f"/l/{token}").text
-    assert "<h2>Hypotheses</h2>" in page and "Dead ends" in page and "Short-first hurts at 7B" in page
+    # the notebook's own cells and words: an idea cell, its standing, no pills and no "hypotheses"
+    assert "<span class=f>idea</span>" in page and "Short-first hurts at 7B" in page and "Failed" in page
+    assert "pill" not in page and "Hypotheses" not in page and "Dead ends" not in page
     assert "Unverified: no claim in it quotes a source or cites a run." in page
     assert c.get(f"/l/{token}.json").json()["hypotheses"][0]["status"] == "falsified"
 

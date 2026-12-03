@@ -9,11 +9,13 @@ what labs.py, tasks.py, hypotheses.py, sandbox.py, experiments.py, campaigns.py 
     GET /labs/{id}/notebook[?hidden=1][&full=1]  ->  {lab, me, people, ideas, hidden, cells}
 
 Text cells are a member's own notes (cells.py). A code cell edited after it ran is a new run that names the one it
-replaces: the newest version is the cell, and the earlier ones ride along under it in `versions`, oldest first, each with
-its `version` number (each stays in the record and still counts as it did). A cell someone hid (cells.py) is left out
-unless asked for with ?hidden=1, when it comes marked `hidden`; `hidden` at the top level lists them either way, with who
-hid each. Hiding a version of a code cell hides that version only: the newest version still in view is the cell, and a
-run that replaces a hidden one leaves the hidden one hidden. Code is cut at TEXT_MAX (`code_clipped` says so); ?full=1
+replaces. Its versions stay where the work started: the chain sits at its first version's place in time, so a verdict
+taken on the first run still has that run above it. The cell is the newest version that has run (a proposed, queued or
+running one hasn't yet), and every other version rides along in `versions`, oldest first, each with its `version`
+number (each stays in the record and still counts as it did); with none run yet, the newest is the cell. A cell someone
+hid (cells.py) is left out unless asked for with ?hidden=1, when it comes marked `hidden`; `hidden` at the top level
+lists them either way, with who hid each. Hiding a version of a code cell hides that version only: the cell is picked
+from the versions still in view, and a run that replaces a hidden one leaves the hidden one hidden. Code is cut at TEXT_MAX (`code_clipped` says so); ?full=1
 gives every cell's whole code, for editing it as a new version and for exporting.
 
 During a blind step ("Search alone") a researcher's notebook leaves out the others' tasks in it, and the code and runs
@@ -95,10 +97,12 @@ def stats(test: Optional[dict]) -> Optional[dict]:
     return out
 
 
-def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = False) -> dict:
+def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = False, public: bool = False) -> dict:
     """hub: store, labs, tasks, hypotheses, provenance, experiments, nights, papers, cells (any of the last six may be
-    missing). show_hidden: include the cells someone hid, marked. full: each code cell's whole code, uncut."""
+    missing). show_hidden: include the cells someone hid, marked. full: each code cell's whole code, uncut. public: the
+    notebook as its shared read-only link shows it (me is its head): in a blind step, nobody's work in that step yet."""
     name = me["handle"]
+    viewer = "\0" if public else name                   # who the blind step is blind for: on a shared page, everyone
     code_of = lambda code: {"code": (code or "") if full else _clip(code), "code_clipped": not full and len(code or "") > TEXT_MAX}
     hy, prov, tk = getattr(hub, "hypotheses", None), getattr(hub, "provenance", None), hub.tasks
     cells, ideas, paper_ids = [], [], []
@@ -128,7 +132,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
 
         # a blind step: the others' work in it waits until the step ends, as in the lab's briefing and its search (the head
         # sees the whole lab: they run it and aren't one of the researchers searching alone)
-        hidden = set() if lab["head"] == name else hub.labs.blind_hidden(c, lab, name)["tasks"]
+        hidden = set() if lab["head"] == viewer else hub.labs.blind_hidden(c, lab, viewer)["tasks"]
 
         # ---- tasks: what agents were asked and what they found; checks are second opinions; sign-offs wait for the head
         rows = c.execute("SELECT * FROM lab_tasks WHERE lab=? AND status!='dropped' ORDER BY id", (r["id"],)).fetchall() if has("lab_tasks") else []
@@ -237,7 +241,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                                   "by": answers[-1]["by"] if answers else pending[-1]["owner"],
                                   "time": answers[-1]["created"] if answers else pending[-1]["created"]})
         # ---- the lab's conversation from before the notebook: read-only, in one cell, only when there was one
-        said = hub.labs.old_discussion(c, lab, name)
+        said = hub.labs.old_discussion(c, lab, viewer)
         if said:
             cells.append({"kind": "discussion", "id": "discussion", "time": said[0]["time"], "by": None, "messages": said})
         if has("papers"):
@@ -245,7 +249,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         # ---- text cells: the members' own notes
         cl = getattr(hub, "cells", None)
         if cl and has("lab_notes"):
-            for x in cl.notes_of(c, lab, name):
+            for x in cl.notes_of(c, lab, viewer):
                 cells.append({"kind": "note", "id": x["id"], "time": x["created"], "by": x["by"], "text": x["text"], "updated": x["updated"]})
         hid_rows = cl.hidden_of(c, r["id"]) if cl and has("lab_hidden") else {}
         mine = lambda x: bool(x.get("by")) and (x["by"] == name or person_of(x["by"]) == name) or x.get("giver") == name
@@ -281,16 +285,16 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
     shown = []
     for x in versions(cells):
         if x["kind"] in ("run", "experiment") and x.get("versions"):
-            # hiding a version hides that version only: the newest one left in view is the cell, the rest ride under it
+            # hiding a version hides that version only: the cell is picked from the versions left in view, the rest ride with it
             chain = x.pop("versions") + [x]
             if not show_hidden:
                 chain = [v for v in chain if not v.get("hidden")]
             if not chain:
                 continue
-            x = chain[-1]
+            x = next((v for v in reversed(chain) if ran(v)), chain[-1])
             x.pop("versions", None)
             if len(chain) > 1:
-                x["versions"] = chain[:-1]
+                x["versions"] = [v for v in chain if v is not x]
         elif x.get("hidden") and not show_hidden:
             continue
         shown.append(x)
@@ -300,18 +304,24 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
             "people": people, "ideas": ideas}
 
 
+def ran(x: dict) -> bool:
+    """Has this version of a code cell run? Code an agent ran has; a run that waits for an OK, is queued or is running now
+    hasn't yet, and neither has one stopped or declined before it started."""
+    if x["kind"] == "run":
+        return True
+    return x.get("status") in ("done", "failed", "timed_out", "stopped") and x.get("seconds") is not None
+
+
 def versions(cells: list) -> list:
-    """An edited code cell is a chain of runs, each naming the one it replaces: keep the newest as the cell, with the
-    earlier ones (oldest first) under it in `versions`, and its number in the chain as `version`."""
+    """An edited code cell is a chain of runs, each naming the one it replaces. The chain goes where its first version
+    is (the work stays where it started), held by its newest version with the earlier ones (oldest first) in
+    `versions`, and each one's number in the chain as `version`. build() then picks which version is the cell."""
     code = {x["ref"]: x for x in cells if x["kind"] in ("run", "experiment")}
     later = {x["replaces"]: x["ref"] for x in code.values() if x.get("replaces") in code}
-    used, out = set(), []
+    used, at_root = set(), {}
     for x in cells:
-        if x["kind"] not in ("run", "experiment"):
-            out.append(x)
-            continue
-        if x["ref"] in later and later[x["ref"]] in code:
-            continue                                     # an earlier version: it rides under the newest
+        if x["kind"] not in ("run", "experiment") or (x["ref"] in later and later[x["ref"]] in code):
+            continue                                     # not code, or an earlier version: it rides with the newest
         chain, at = [], x.get("replaces")
         while at in code and at not in used:
             used.add(at)
@@ -322,7 +332,15 @@ def versions(cells: list) -> list:
             for i, v in enumerate(x["versions"], 1):
                 v["version"] = i
             x["version"] = len(chain) + 1
-        out.append(x)
+            at_root[id(x["versions"][0])] = x
+    out = []
+    for x in cells:
+        if x["kind"] not in ("run", "experiment"):
+            out.append(x)
+        elif id(x) in at_root:
+            out.append(at_root[id(x)])                   # the chain, where its first version is
+        elif not x.get("versions") and not (x["ref"] in later and later[x["ref"]] in code) and x["ref"] not in used:
+            out.append(x)                                # code with no other version
     return out
 
 

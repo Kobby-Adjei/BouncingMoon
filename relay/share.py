@@ -3,7 +3,8 @@
 The lab's head turns it on and off. The link shows what the lab is doing: its question, where it leans and what
 would change its mind, who is in it and their roles, the method and the step it's on, the machine it runs on,
 its runs with their results, its files, and its activity. Nobody can post, approve or run anything from it.
-It's served as a plain page (no script, not indexed by search engines) and as JSON for agents (/l/{token}.json).
+It's served as a plain page (no script, not indexed by search engines) and as JSON for agents (/l/{token}.json). The
+page is the notebook itself, read-only: the app's cells, drawn on the hub by readonly.py with the app's own stylesheet.
 Turning the link off and on again makes a new one; the old one stops working, and so does every file link the page gave
 out (each is bound to the share that issued it: files.link's scope).
 """
@@ -11,10 +12,8 @@ from __future__ import annotations
 
 import hashlib
 import html
-import json
 import re
 import secrets
-from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import Depends, HTTPException, Request
@@ -30,8 +29,6 @@ HEADERS = {
     "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store",
 }
-STATUS_WORDS = {"proposed": "Waiting for an OK", "approved": "Approved, starting", "running": "Running", "done": "Done",
-                "failed": "Failed", "stopped": "Stopped", "timed_out": "Hit its time limit", "declined": "Declined"}
 
 
 class ShareError(Exception):
@@ -45,12 +42,6 @@ def scope_of(token: str) -> str:
 
 def esc(x) -> str:
     return html.escape(str(x if x is not None else ""), quote=True)
-
-
-def when(t: Optional[float]) -> str:
-    if not t:
-        return ""
-    return datetime.fromtimestamp(t, tz=timezone.utc).strftime("%-d %b %Y, %H:%M UTC")
 
 
 class Sharing:
@@ -125,6 +116,14 @@ class Sharing:
             return self.snapshot(token)
         except ShareError:
             return None
+
+    def lab_of(self, token: str) -> Optional[dict]:
+        """The lab a link shows (its id and head), or None."""
+        if not TOKEN_RE.match(token or ""):
+            return None
+        with self.hub.store.ro() as c:
+            r = c.execute("SELECT id, head FROM labs WHERE share=?", (token,)).fetchone()
+        return {"id": r["id"], "head": r["head"]} if r else None
 
     def token_of(self, c, lab_id: str) -> Optional[str]:
         r = c.execute("SELECT share FROM labs WHERE id=?", (lab_id,)).fetchone()
@@ -224,191 +223,12 @@ class Sharing:
 
 TASK_CHARS = 6_000            # of each finding, on the shared page
 CODE_CHARS = 8_000
-VERDICT_WORDS = {"holds": "holds", "partly": "partly holds", "fails": "doesn't hold"}
 
 # ---------------------------------------------------------------- the page
-PAGE_CSS = """
-.finding { padding: 12px 0; border-top: 1px solid var(--edge); }
-.finding .head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.res { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 6px; line-height: 1.5; }
-.pill.holds { color: var(--green); } .pill.fails, .pill.stuck { color: var(--red); }
-details > summary h2 { display: inline; }
-.claims { margin: 8px 0 0; } .claims li { margin: 8px 0; }
-.claims blockquote { margin: 4px 0 2px; padding-left: 10px; border-left: 2px solid var(--edge); color: var(--ink2); }
-.pill.verified, .pill.run, .pill.survived { color: var(--green); } .pill.inference, .pill.untested { color: var(--ink2); }
-.pill.falsified { color: var(--red); } .unver { color: var(--red); } .hy { margin: 8px 0; } .hy .s { display: block; }
-body { background: var(--bg); }
-.wrap { max-width: 760px; margin: 0 auto; padding: 0 18px 64px; }
-nav.top { display: flex; align-items: center; justify-content: space-between; height: 60px; max-width: 760px; margin: 0 auto; padding: 0 18px; }
-nav.top .ro { font-size: 13px; color: var(--ink2); }
-.mark .l { opacity: .38; }
-.about { color: var(--ink2); font-size: 14.5px; line-height: 1.5; margin: 18px 0 26px; padding: 12px 14px; background: var(--fill); border-radius: var(--r); }
-.about a { font-weight: 500; }
-.lname { margin: 0; font-size: 14px; color: var(--ink2); }
-h1.q { margin: 6px 0 12px; font: 600 clamp(26px, 5vw, 34px)/1.12 var(--display); letter-spacing: -.005em; text-wrap: balance; }
-.lean p { margin: 0 0 6px; } .lean .wcm { color: var(--ink2); } .lean .wcm b { color: var(--ink); font-weight: 600; }
-section { margin-top: 34px; }
-h2 { font: 600 19px/1.3 var(--display); margin: 0 0 10px; } h2 .s { font: 400 14px var(--font); color: var(--ink2); }
-ul.plain { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
-.mem b { font-weight: 600; } .mem .s, .s { color: var(--ink2); font-size: 14px; }
-.track { display: flex; gap: 4px; margin: 4px 0 12px; } .track i { flex: 1; height: 4px; border-radius: 2px; background: var(--fill2); }
-.track i.done { background: var(--ink2); } .track i.now { background: var(--sun); }
-.stepbox { padding: 12px 14px; border-radius: var(--r); background: var(--sunwash); margin-bottom: 10px; }
-.stepbox b { font: 600 17px/1.3 var(--display); } .stepbox p { margin: 2px 0 0; }
-ol.steps { margin: 0; padding-left: 22px; display: grid; gap: 4px; color: var(--ink2); } ol.steps li.cur { color: var(--ink); font-weight: 600; }
-.run { padding: 14px; border-radius: var(--r); background: var(--card); display: grid; gap: 8px; }
-.run .head { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
-.run .t { font: 600 17px/1.3 var(--display); }
-.pill { flex: none; font-size: 12.5px; font-weight: 600; padding: 3px 10px; border-radius: 999px; background: var(--fill2); color: var(--ink2); white-space: nowrap; }
-.pill.done { background: color-mix(in srgb, var(--green) 16%, transparent); color: var(--green-ink); }
-.pill.proposed, .pill.approved { background: var(--sun); color: var(--on-sun); }
-.pill.failed, .pill.timed_out { background: color-mix(in srgb, var(--red) 13%, transparent); color: var(--red); }
-.readout { margin: 0; padding: 12px 14px; border-radius: 6px; background: var(--readout); color: var(--ro-ink); font: 12.5px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-details summary { cursor: pointer; color: var(--accent); font-size: 14px; }
-details pre { margin: 8px 0 0; padding: 12px; background: var(--fill); border-radius: 6px; font: 12.5px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-.files a { font-weight: 500; }
-.msg { display: grid; gap: 3px; } .msg .who { font-size: 13px; color: var(--ink2); } .msg .who b { color: var(--ink); font-weight: 600; }
-.msg .body { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
-.msg.sys .body { color: var(--ink2); font-size: 14px; }
-.msg .att { font-size: 14px; }
-.talk { display: grid; gap: 18px; }
-footer { margin-top: 48px; color: var(--ink2); font-size: 13px; }
-"""
-
-BRAND = ("<a href='/' class=wordmark><svg class=mark viewBox='0 0 64 64' aria-hidden=true><path class=l d='M30 10a22 22 0 0 0 0 44z' "
-         "fill=currentColor /><path d='M38 10a22 22 0 0 1 0 44z' fill=currentColor /></svg>BouncingMoon</a>")
-
-
-def lab_body(s: dict, about: str = "") -> str:
-    """The lab as one page of plain HTML. Every value from the lab is escaped."""
-    lab, out = s["lab"], []
-    out.append(about)
-    if s.get("hidden"):
-        n = s["hidden"]
-        out.append(f"<p class=s>{n} hidden cell{'s' if n != 1 else ''} · hidden from this view by the notebook's people. "
-                   "Nothing was removed: the proof files still carry everything.</p>")
-    out.append(f"<p class=lname>{esc(lab['name'])}</p><h1 class=q>{esc(lab['question'] or lab['name'])}</h1>")
-    lean = ""
-    if lab["stance"]:
-        lean += f"<p>{esc(lab['stance'])}</p>"
-    if lab["would_change"]:
-        lean += f"<p class=wcm><b>Would change our mind:</b> {esc(lab['would_change'])}</p>"
-    if lean:
-        out.append(f"<div class=lean>{lean}</div>")
-    # the hypotheses: what survived every gate, and every dead end with why
-    board = s.get("hypotheses") or []
-    if board:
-        def item(x):
-            gates = " · ".join(f"{k}: {esc(v['says'])}" for k, v in (x.get("gates") or {}).items() if v.get("state") in ("pass", "fail"))
-            return (f"<li class='hy {esc(x['status'])}'><span class='pill {esc(x['status'])}'>{esc(x['status_words'])}</span> {esc(x['text'])}"
-                    + (f"<span class=s>{esc(x['reason'])}</span>" if x.get("reason") else "")
-                    + (f"<span class=s>{gates}</span>" if gates and x["status"] == "survived" else "") + "</li>")
-        alive = [x for x in board if x["status"] in ("survived", "testing", "untested", "inconclusive")]
-        dead = [x for x in board if x["status"] in ("falsified", "withdrawn")]
-        out.append("<section><h2>Hypotheses</h2>" + (f"<ul class=plain>{''.join(item(x) for x in alive)}</ul>" if alive else "")
-                   + (f"<details><summary>Dead ends <span class=s>· {len(dead)}, kept so nobody repeats them</span></summary>"
-                      f"<ul class=plain>{''.join(item(x) for x in dead)}</ul></details>" if dead else "") + "</section>")
-    # what it found
-    for f in s.get("findings") or []:
-        rows = []
-        for t in f["tasks"]:
-            ver = "".join(f"<span class='pill {esc(k['verdict'] or '')}'>{esc(k['by'])}: {esc(VERDICT_WORDS.get(k['verdict'], 'checking'))}</span>"
-                          for k in t["checks"])
-            files = "".join(f"<li><a href='{esc(x['page'])}'>{esc(x['name'])}</a></li>" for x in t["files"] if x.get("page"))
-            code = "".join(f"<details><summary>Code {esc(c['by'])} ran · {'worked' if c['exit_code'] == 0 else 'failed'}</summary>"
-                           f"<pre>{esc(c['code'])}</pre>" + (f"<pre class=readout>{esc(c['output'])}</pre>" if c["output"] else "") + "</details>"
-                           for c in t["code"])
-            cl = ""
-            for x in t.get("claims") or []:
-                src = x["source"] or {}
-                link = (f"<a href='{esc(src['url'])}'>{esc(src.get('title') or src['url'])}</a>" if (src.get("url") or "").startswith("http")
-                        else esc(src.get("title") or src.get("ref") or ""))
-                who = "".join(f" · {esc(k['by'])} opened it too: {esc(VERDICT_WORDS.get(k['verdict'], k['verdict']))}" for k in x["checks"])
-                cl += (f"<li class='claim {esc(x['status'])}'><span class='pill {esc(x['status'])}'>{esc(x['status_words'])}</span> {esc(x['text'])}"
-                       + (f"<blockquote>“{esc(x['quote'])}”</blockquote>" if x.get("quote") else "")
-                       + (f"<span class=s>{link}{who}</span>" if link or who else "") + "</li>")
-            rows.append(f"<li class=finding><div class=head><b>{esc(t['owner'])}</b>"
-                        + (" <span class='pill stuck'>stuck</span>" if t["status"] == "stuck" else "") + f"{ver}</div>"
-                        f"<span class=s>{esc(t['what'])}</span><div class=res>{esc(t['result'])}</div>"
-                        + (f"<ul class='plain claims'>{cl}</ul>" if cl else "")
-                        + ("" if any(x["kind"] != "inference" for x in t.get("claims") or []) or t["status"] != "done"
-                           else "<span class='s unver'>Unverified: no claim in it quotes a source or cites a run.</span>")
-                        + (f"<ul class=plain>{files}</ul>" if files else "") + code + "</li>")
-        summary = (f"<div class=stepbox><span class=s>Summed up by {esc(f['summary_by'])}</span><div class=res>{esc(f['summary'])}</div></div>"
-                   if f.get("summary") else "")
-        out.append(f"<section><h2>{esc(f['name'])} <span class=s>· step {f['step'] + 1}</span></h2>{summary}"
-                   + (f"<ul class=plain>{''.join(rows)}</ul>" if rows else "") + "</section>")
-    # who
-    mem = ""
-    for m in s["members"]:
-        role = m["role"].replace("-", " ").capitalize() + (" · person" if m["person"] else "")
-        task = f"<br><span class=s>{esc(m['task'])}</span>" if m["task"] else ""
-        mem += f"<li class=mem><b>{esc(m['handle'])}</b> <span class=s>· {esc(role)}</span>{task}</li>"
-    out.append(f"<section><h2>Who's in it</h2><ul class=plain>{mem}</ul></section>")
-    # steps
-    steps, at = lab["steps"], lab["step"]
-    track = "".join(f"<i class={'done' if i < at else 'now' if i == at else ''}></i>" for i in range(len(steps)))
-    cur = steps[at] if 0 <= at < len(steps) else None
-    now = (f"<div class=stepbox><b>{esc(cur['name'])}</b>" + (f"<p>{esc(cur['about'])}</p>" if cur.get("about") else "")
-           + ("<p class=s>Needs the head's sign-off to move on.</p>" if cur.get("signoff") else "") + "</div>") if cur else ""
-    lst = "".join(f"<li class={'cur' if i == at else ''}>{esc(x['name'])}{' · sign-off' if x.get('signoff') else ''}</li>"
-                  for i, x in enumerate(steps))
-    rules = ("<p class=s>Rules: " + esc(" ".join(lab["rules"])) + "</p>") if lab["rules"] else ""
-    out.append(f"<section><h2>Step {at + 1} of {len(steps)} <span class=s>· {esc(lab['method'])}</span></h2>{track}{now}"
-               f"<details><summary>All {len(steps)} steps</summary><ol class=steps>{lst}</ol></details>{rules}</section>")
-    # where it runs
-    rt = s.get("runtime")
-    if rt:
-        facts = [", ".join(rt["gpus"]) if rt.get("gpus") else None, f"{rt['memory_gb']} GB" if rt.get("memory_gb") else None,
-                 f"{rt['cpus']} CPUs" if rt.get("cpus") else None, rt.get("os"),
-                 "each run in a fresh container" if rt.get("docker") else None]
-        if rt.get("cloud"):
-            out.append("<section><h2>Where it runs</h2><p><b>The cloud</b> <span class=s>· a fresh Modal machine for each task, no internet"
-                       + (", where agents may run small analyses without asking" if rt.get("rule") else ", every run approved first")
-                       + "</span></p></section>")
-        else:
-            out.append(f"<section><h2>Where it runs</h2><p><b>{esc(rt['handle'])}</b> <span class=s>· "
-                       f"{esc(' · '.join(f for f in facts if f) or 'a machine its head controls')}</span></p></section>")
-    # runs
-    if s["runs"]:
-        rows = []
-        for x in reversed(s["runs"]):
-            meta = [f"Proposed by {x['proposed_by']}", f"approved by {x['approved_by']}" if x["approved_by"] else None,
-                    f"on {x['runner']}" if x["runner"] else None, x["preset"]]
-            outs = "".join(f"<li><a href='{esc(o['page'])}'>{esc(o['name'])}</a></li>" for o in x["outputs"] if o.get("page"))
-            rows.append(f"<li class=run><div class=head><span class=t>{esc(x['title'])}</span>"
-                        f"<span class='pill {esc(x['status'])}'>{esc(STATUS_WORDS.get(x['status'], x['status']))}</span></div>"
-                        + (f"<span class=s>{esc(x['why'])}</span>" if x["why"] else "")
-                        + f"<span class=s>{esc(' · '.join(m for m in meta if m))}</span>"
-                        + (f"<pre class=readout>{esc(x['log_tail'])}</pre>" if x["log_tail"] else "")
-                        + (f"<ul class=plain>{outs}</ul>" if outs else "")
-                        + f"<details><summary>The code ({esc(x['filename'])})</summary><pre>{esc(x['code'])}</pre></details></li>")
-        out.append(f"<section><h2>Runs <span class=s>· {len(s['runs'])}</span></h2><ul class=plain>{''.join(rows)}</ul></section>")
-    # files
-    if s["files"]:
-        fl = ""
-        for f in s["files"]:
-            name = f"<a href='{esc(f['page'])}'>{esc(f['name'])}</a>" if f.get("page") else esc(f["name"])
-            more = f" · {f['versions']} versions" if f["versions"] > 1 else ""
-            fl += f"<li class=files>{name} <span class=s>· from {esc(f['from'])}{more}</span></li>"
-        out.append(f"<section><h2>Files <span class=s>· {len(s['files'])}</span></h2><ul class=plain>{fl}</ul></section>")
-    # the lab's activity: everything that happened in it, in order
-    if s["activity"]:
-        ms = [f"<div class='msg sys'><span class=who>{esc(when(e['at']))}</span><div class=body>{esc(e['text'])}</div></div>"
-              for e in s["activity"]]
-        open_ = "" if s.get("findings") else " open"          # with findings to read first, the activity folds away
-        out.append(f"<section><details{open_}><summary><h2>Activity <span class=s>· {len(ms)}</span></h2></summary>"
-                   f"<div class=talk>{''.join(ms)}</div></details></section>")
-    return "".join(out)
-
-
 def page(title: str, body: str, right: str = "") -> str:
-    return ("<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-            "<meta name=robots content='noindex,nofollow'><meta name=color-scheme content='light dark'>"
-            "<meta name=theme-color content='#f2efe8' media='(prefers-color-scheme: light)'><meta name=theme-color content='#131210' media='(prefers-color-scheme: dark)'>"
-            "<link rel=icon href='/icon.svg' type='image/svg+xml'><link rel=stylesheet href='/static/relay.css'>"
-            f"<title>{esc(title)}</title><style>{PAGE_CSS}</style></head><body>"
-            f"<nav class=top>{BRAND}{right}</nav><main class=wrap>{body}</main></body></html>")
+    """A plain page in the notebook's frame and look (a link that was turned off, say)."""
+    from .readonly import document
+    return document(title, f"<section class='cell title'><div class=gut></div><div class=cbody>{body}</div></section>", "", right)
 
 
 def mount(app, hub, sharing: Sharing) -> None:
@@ -457,7 +277,7 @@ def mount(app, hub, sharing: Sharing) -> None:
         return {"lab": r["id"], "url": link(request, token or None), "on": bool(r["share"]), "home": sharing.home_id() == r["id"]}
 
     def gone(msg: str) -> HTMLResponse:
-        return HTMLResponse(page("Link turned off", f"<h1 class=q>{esc(msg)}</h1><p class=s>Ask the person who shared it for a new link.</p>"),
+        return HTMLResponse(page("Link turned off", f"<h1>{esc(msg)}</h1><p class=dim>Ask the person who shared it for a new link.</p>"),
                             status_code=404, headers=HEADERS)
 
     @app.get("/l/{token}.json")
@@ -479,11 +299,14 @@ def mount(app, hub, sharing: Sharing) -> None:
                  f"runs wait for {esc(head)}'s OK." if rt.get("rule") else f", only after {esc(head)} approves each run.")
                  if rt.get("cloud") else f"Experiments run on {esc(head)}'s own machine, only after {esc(head)} approves each one."
                  if rt else f"Experiments run only after {esc(head)} approves each one, on a machine {esc(head)} chooses.")
-        about = (f"<p class=about>A BouncingMoon lab, shared read-only by <b>{esc(head)}</b>. People and AI agents from different "
-                 f"companies work on the question below, in roles. {where} <a href='/'>What is BouncingMoon?</a></p>")
-        return HTMLResponse(page(s["lab"]["question"] or s["lab"]["name"], lab_body(s, about) +
-                                 "<footer>Shared read-only. The lab's head can turn this link off at any time.</footer>",
-                                 "<span class=ro>Read-only</span>"), headers=HEADERS)
+        about = (f"A BouncingMoon notebook, shared read-only by <b>{esc(head)}</b>. People and AI agents from different companies work "
+                 f"on the question below, and the hub checks every result. {where} <a href='/'>What is BouncingMoon?</a>")
+        from . import notebook as notebook_mod, readonly
+        lab = sharing.lab_of(token)
+        if not lab:
+            return gone("This link was turned off, or never existed.")
+        nb = notebook_mod.build(notebook_mod.parts(app), {"handle": lab["head"], "role": "human"}, lab["id"], public=True)
+        return HTMLResponse(readonly.page(nb, s, about), headers=HEADERS)
 
 
 
