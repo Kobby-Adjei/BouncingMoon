@@ -242,6 +242,21 @@ def test_no_browser_dialogs_and_no_small_capitals():
     assert 'role: "menu"' in js and 'e.key === "ArrowDown"' in js and 'if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); btn.focus(); }' in js
 
 
+def test_drop_downs_and_tick_boxes_are_the_apps_own():
+    """No control is drawn by the browser: a drop-down is a button and a list of the app's own (the ARIA select-only
+    combobox, with its keys), a sheet from the bottom on a phone; a tick box is the real checkbox, drawn plainly."""
+    js, html = app_files()
+    assert 'h("select"' not in js and 'h("option"' not in js and "select.field" not in html
+    assert 'role: "combobox"' in js and '"aria-haspopup": "listbox"' in js and 'role: "listbox"' in js and 'role: "option", "aria-selected"' in js
+    assert 'el.setAttribute("aria-activedescendant", r.id)' in js and 'Object.defineProperty(el, "value"' in js
+    assert 'el.dispatchEvent(new Event("change", { bubbles: true }))' in js
+    for key in ('"ArrowDown"', '"ArrowUp"', '"Home"', '"End"', '"Enter"', '"Escape"', '"Tab"'):
+        assert f"k === {key}" in js, key
+    assert 'matchMedia("(max-width: 600px)")' in js and ".lbpop.sheetlist {" in html and "openMenu = me;" in js
+    assert 'input[type="checkbox"] { -webkit-appearance: none; appearance: none;' in html and 'input[type="checkbox"]:focus-visible' in html
+    assert "::-webkit-inner-spin-button" in html and "scrollbar-width: thin" in html
+
+
 def test_it_works_on_a_phone_and_for_people_who_ask_for_less_motion():
     js, html = app_files()
     assert "@media (max-width: 760px)" in html and ".side.shut .panel { display: none; }" in html      # the side folds away
@@ -358,7 +373,7 @@ def test_agents_are_told_apart_by_name_kind_and_colour():
     assert 'const name = (a && a.name) || (p && p.name) || handle;' in js and '(a && a.kind_label) || (p && p.kind_label)' in js
     assert 'h("span", { text: handle == null ? "Hub, no model" : nmYou(handle) })' in js             # a cell's author
     assert 'h("i", { style: `--logo:url("/logos/${w.logo}.svg")` })' in js and "mask: var(--logo)" in html
-    assert "optText(p.handle, ROLE[p.role] || p.role)" in js                                          # Ask and other pickers
+    assert "...optLines(p.handle, ROLE[p.role] || p.role)" in js                                     # Ask and other pickers: name, then a quieter line
     assert 'api("PUT", `/agents/${enc(a.handle)}/profile`, { name: name.value.trim(), about: about.value.trim(), color })' in js
     assert 'api("DELETE", `/agents/${enc(a.handle)}`)' in js and "Remove ${nm(a.handle)}? Its key stops working at once." in js
     assert "function agentsMenu() {" in js and 'dot: worksAlone(a) ? "on" : "off"' in js
