@@ -102,7 +102,9 @@ const store = {
   last(v) { try { if (v === undefined) return localStorage.getItem("relay_notebook"); if (v) localStorage.setItem("relay_notebook", v); else localStorage.removeItem("relay_notebook"); } catch {} return null; },
 };
 
-async function api(method, path, body, key = KEY) {
+// `retried`: this call already went once more after confirming it's you, or after taking another tab's new sign-in: it
+// doesn't go again (at most one retry per request), and it shows no sheet of its own
+async function api(method, path, body, key = KEY, retried = false) {
   const headers = {};
   if (key) headers.Authorization = "Bearer " + key;
   // what you last saw may be kept on this device for when there's no signal (sw.js): only when you chose to stay signed in
@@ -136,10 +138,15 @@ async function api(method, path, body, key = KEY) {
       : [502, 503, 504].includes(r.status) ? (again ? "BouncingMoon is restarting for an update. Try again in a moment." : "BouncingMoon is restarting for an update. Check whether that went through, then try again in a moment.")
       : r.status >= 500 ? "Something went wrong on BouncingMoon's side. Try again in a moment." : "That didn't work. Try again.");
     e.status = r.status; e.data = data;
-    if (r.status === 401 && key && key === KEY) signOut(key.startsWith("rly_sess_") ? "Your session ended. Sign in again." : undefined);
+    if (r.status === 401 && key && key === KEY) {
+      // another tab may have just swapped this sign-in for a new one (it confirmed it's you): take that, if it's still
+      // you, and go again once. Never clear a newer sign-in another tab saved.
+      if (!retried && await follow(key)) return api(method, path, body, KEY, true);
+      if (key === KEY) signOut(key.startsWith("rly_sess_") ? "Your session ended. Sign in again." : undefined, key);
+    }
     // what could make a sign-in last (a passkey, a new recovery code, moving it) asks you to confirm it's you, then goes again
-    if (r.status === 403 && data && data.step_up === true && key && key === KEY) {
-      if (await stepUp(data)) return api(method, path, body, KEY);      // confirming swapped the session: the new one goes
+    if (r.status === 403 && data && data.step_up === true && key && key === KEY && !retried) {
+      if (await stepUp(data)) return api(method, path, body, KEY, true);      // confirming swapped the session: the new one goes
       e.message = "Not done: confirm it's you first.";
     }
     throw e;
@@ -567,12 +574,18 @@ async function passkeySignIn() {
   return api("POST", "/auth/passkey/signin", { id: c.id, type: c.type, response: { clientDataJSON: b64u(r.clientDataJSON),
     authenticatorData: b64u(r.authenticatorData), signature: b64u(r.signature), userHandle: r.userHandle ? b64u(r.userHandle) : null } }, null);
 }
-async function passkeyAdd() {        // the session at each call: confirming it's you (step-up) may swap it in between
+async function passkeyAdd(again) {   // the session at each call: confirming it's you (step-up) may swap it in between
   const o = await api("POST", "/auth/passkey/register/options", {});
   const c = await navigator.credentials.create({ publicKey: { ...o, challenge: unb64u(o.challenge), user: { ...o.user, id: unb64u(o.user.id) },
     excludeCredentials: o.excludeCredentials.map((x) => ({ ...x, id: unb64u(x.id) })) } });
-  return api("POST", "/auth/passkey/register", { id: c.id, type: c.type, label: deviceName(),
-    response: { clientDataJSON: b64u(c.response.clientDataJSON), attestationObject: b64u(c.response.attestationObject) } });
+  try {
+    return await api("POST", "/auth/passkey/register", { id: c.id, type: c.type, label: deviceName(),
+      response: { clientDataJSON: b64u(c.response.clientDataJSON), attestationObject: b64u(c.response.attestationObject) } }, KEY, true);
+  } catch (x) {
+    // asked to confirm only now: this passkey's challenge is used up, so once confirmed it starts over with a new one
+    if (!again && x.data && x.data.step_up === true && await stepUp(x.data)) return passkeyAdd(true);
+    throw x;
+  }
 }
 function deviceName() {        // what the list calls this passkey: the kind of device it lives on
   const ua = navigator.userAgent || "";
@@ -583,11 +596,31 @@ function deviceName() {        // what the list calls this passkey: the kind of 
 // Confirming it's you: a code sent to the email on file, or a passkey. The hub then swaps the session for a new one, fresh
 // for 10 minutes (a copy of the old token stops working); this device keeps the new one where it kept the old.
 // Several refused calls at once share one sheet.
-function adopt(token) {
-  if (!token) return;
-  let local = true; try { local = localStorage.getItem("relay_key") === KEY; } catch {}
+// `from`: the sign-in that asked. A confirmation that comes back after this tab signed out (or moved to another sign-in)
+// never brings it back: its new session is ended on the hub instead.
+function adopt(token, from) {
+  if (!token) return false;
+  if (!from || KEY !== from) {
+    fetch("/auth/signout", { method: "POST", headers: { Authorization: "Bearer " + token }, cache: "no-store" }).catch(() => {});
+    return false;
+  }
+  let local = true; try { local = localStorage.getItem("relay_key") === from; } catch {}
   KEY = token; store.set(token, local);
+  if (ME) listenForChanges();          // the change listener held the old token: it starts again with this one
+  return true;
 }
+// another tab saved a new sign-in in place of `old` (it confirmed it's you): take it, if it's still the same person
+async function follow(old) {
+  const now = store.get();
+  if (!now || now === old || KEY !== old || !ME) return false;
+  try {
+    const me = await api("GET", "/agents/me", undefined, now, true);
+    if (me.handle !== ME.handle || KEY !== old) return false;
+  } catch { return false; }
+  KEY = now; listenForChanges();
+  return true;
+}
+const pushEndpoint = async () => { try { const s = await pushSub(); return s ? s.endpoint : null; } catch { return null; } };
 let stepping = null;
 function stepUp(info) {
   stepping = stepping || stepUpSheet(info || {}).finally(() => { stepping = null; });
@@ -601,13 +634,14 @@ async function stepUpSheet(info) {
   const pk = info.passkey && CAN_PASSKEY ? h("button", { class: "btn", type: "button", "data-k": "stepup-passkey", onclick: async (e) => {
     const b = e.currentTarget; b.disabled = true; said.textContent = "";
     try {
+      const from = KEY, endpoint = await pushEndpoint();
       const o = await api("POST", "/auth/step-up/passkey/options", {});
       const c = await navigator.credentials.get({ publicKey: { challenge: unb64u(o.challenge), rpId: o.rpId, userVerification: o.userVerification,
         timeout: o.timeout, allowCredentials: o.allowCredentials.map((x) => ({ ...x, id: unb64u(x.id) })) } });
       const r = c.response;
-      const confirmed = await api("POST", "/auth/step-up/passkey", { id: c.id, type: c.type, response: { clientDataJSON: b64u(r.clientDataJSON),
-        authenticatorData: b64u(r.authenticatorData), signature: b64u(r.signature), userHandle: r.userHandle ? b64u(r.userHandle) : null } });
-      adopt(confirmed.token); byPasskey = true; b.closest("dialog").close();
+      const confirmed = await api("POST", "/auth/step-up/passkey", { id: c.id, type: c.type, endpoint, response: { clientDataJSON: b64u(r.clientDataJSON),
+        authenticatorData: b64u(r.authenticatorData), signature: b64u(r.signature), userHandle: r.userHandle ? b64u(r.userHandle) : null } }, from);
+      byPasskey = adopt(confirmed.token, from); b.closest("dialog").close();
     } catch (x) { said.textContent = passkeyErr(x); b.disabled = false; }
   } }, "Use a passkey instead") : null;
   const how = info.email ? `To keep your account yours, confirm it's you. We'll email a code to ${info.email}.`
@@ -618,8 +652,8 @@ async function stepUpSheet(info) {
     run: async () => {
       if (!sent) { await api("POST", "/auth/step-up/email", {}); sent = true; codeRow.hidden = false; code.focus();
         throw Object.assign(new Error(`A code is on its way to ${info.email}. Type it here.`), { keep: true }); }
-      adopt((await api("POST", "/auth/step-up/verify", { code: code.value })).token);
-      return true;
+      const from = KEY;      // this browser's notifications move with it to the new session; a copied token's don't
+      return adopt((await api("POST", "/auth/step-up/verify", { code: code.value, endpoint: await pushEndpoint() }, from)).token, from);
     } });
   return !!ok || byPasskey;
 }
@@ -874,12 +908,15 @@ function claim(remember) {
   name.focus();
 }
 
-function signOut(message) {
+// `was`: the sign-in that ended. The saved sign-in is cleared only if it is still that one: another tab may have saved a newer one.
+function signOut(message, was = KEY) {
   if (message && LAB) {                          // the session ended under them: remember where they were reading
     const at = [...app.querySelectorAll(".nb section.cell[data-cell]")].find((el) => el.getBoundingClientRect().bottom > 80);
     try { localStorage.setItem("bm_resume", JSON.stringify({ lab: LAB, cell: at ? at.dataset.cell : null })); } catch {}
   }
-  KEY = null; ME = null; NB = null; store.clear(); forgetKept(); stopLive(); clearInterval(timer); timer = null; closeSheets();
+  KEY = null; ME = null; NB = null;
+  const saved = store.get(); if (!saved || !was || saved === was) store.clear();
+  forgetKept(); stopLive(); clearInterval(timer); timer = null; closeSheets();
   try { for (const k of Object.keys(localStorage)) if (k.startsWith("bm_ask_")) localStorage.removeItem(k); } catch {}
   signin(message);
 }
@@ -898,7 +935,10 @@ addEventListener("storage", (e) => { if (e.key === "relay_key" && !e.newValue &&
 // confirmed it's you in another tab: that tab's session was swapped for a new one; this tab takes it, if it's still you
 addEventListener("storage", async (e) => {
   if (e.key !== "relay_key" || !e.newValue || !KEY || e.oldValue !== KEY || !ME) return;
-  try { const me = await api("GET", "/agents/me", undefined, e.newValue); if (me.handle === ME.handle) KEY = e.newValue; else signOut(); } catch {}
+  const old = KEY;
+  try { const me = await api("GET", "/agents/me", undefined, e.newValue, true);
+    if (KEY !== old) return;
+    if (me.handle === ME.handle) { KEY = e.newValue; listenForChanges(); } else signOut(undefined, old); } catch {}
 });
 function userSignOut() {
   const k = KEY;

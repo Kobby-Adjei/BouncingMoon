@@ -42,12 +42,12 @@ def stale_session(c, fake, email="kobby@example.com"):
     return tok
 
 
-def step_up_by_email(c, fake, tok, email="kobby@example.com"):
+def step_up_by_email(c, fake, tok, email="kobby@example.com", endpoint=None):
     """Confirm by a code to the email on file. Returns the new session token; the old one stops working."""
     with c.app.state.store.tx() as db:
         db.execute("UPDATE email_codes SET sent=sent-61")                # (no minute to wait between two of them)
     assert c.post("/auth/step-up/email", headers=H(tok)).json()["sent"] is True
-    r = c.post("/auth/step-up/verify", headers=H(tok), json={"code": code_to(fake, email)})
+    r = c.post("/auth/step-up/verify", headers=H(tok), json={"code": code_to(fake, email), "endpoint": endpoint})
     assert r.status_code == 200 and r.json()["confirmed"] is True
     new = r.json()["token"]
     assert new.startswith("rly_sess_") and new != tok and c.get("/agents/me", headers=H(tok)).status_code == 401
@@ -388,11 +388,11 @@ def test_a_wrong_or_expired_change_code_is_a_400_not_a_401(rs):
 
 def test_the_app_confirms_and_goes_again_when_asked_to_step_up():
     js = open(os.path.join(WEB, "app.js")).read()
-    assert "data.step_up === true" in js and "if (await stepUp(data)) return api(method, path, body, KEY);" in js
+    assert "data.step_up === true" in js and "if (await stepUp(data)) return api(method, path, body, KEY, true);" in js
     for path in ("/auth/step-up/email", "/auth/step-up/verify", "/auth/step-up/passkey/options", "/auth/step-up/passkey"):
         assert f'"{path}"' in js
     # only a 401 ends the session in the app; the verify endpoints answer a wrong code with 400
-    assert 'if (r.status === 401 && key && key === KEY) signOut(' in js
+    assert 'if (key === KEY) signOut(key.startsWith("rly_sess_")' in js
 
 
 # ================================================================ Codex's third review (at 1e3be6a), each finding pinned
@@ -450,7 +450,7 @@ def test_confirming_swaps_the_session_so_a_copied_token_gets_nothing(rs):
     with c.app.state.store.tx() as db:
         db.execute("INSERT INTO push_subs(endpoint,handle,p256dh,auth,kinds,created,cred) VALUES ('https://push.example/1','kobby','k','a','[]',0,?)",
                    (hashlib.sha256(tok.encode()).hexdigest(),))
-    new = step_up_by_email(c, fake, tok)
+    new = step_up_by_email(c, fake, tok, endpoint="https://push.example/1")
     for t in (copy,):
         assert c.post("/auth/passkey/register/options", headers=H(t)).status_code == 401
         assert c.post("/agents/kobby/token", headers=H(t)).status_code == 401
@@ -460,7 +460,7 @@ def test_confirming_swaps_the_session_so_a_copied_token_gets_nothing(rs):
         assert db.execute("SELECT cred FROM push_subs").fetchone()[0] == hashlib.sha256(new.encode()).hexdigest()
     assert old_end > 0
     js = open(os.path.join(WEB, "app.js")).read()
-    assert "adopt((await api(\"POST\", \"/auth/step-up/verify\"" in js and "return api(method, path, body, KEY);" in js
+    assert 'return adopt((await api("POST", "/auth/step-up/verify"' in js and "return api(method, path, body, KEY, true);" in js
 
 
 def test_a_swapped_session_ends_when_the_old_one_would_have(rs):
@@ -612,5 +612,215 @@ def test_a_free_and_a_taken_address_get_the_same_answer_even_when_the_email_fail
     assert taken.status_code == free.status_code == 200
     assert {k: v for k, v in taken.json().items() if k != "email"} == {k: v for k, v in free.json().items() if k != "email"}
     assert order == ["kobby@example.com", "free@example.com"]          # the free address's email went after the answer
-    with c.app.state.store.ro() as db:                                 # refused: its code is gone, so asking again isn't blocked
-        assert not db.execute("SELECT 1 FROM email_codes WHERE email='free@example.com'").fetchone()
+    # refused: its unsent code stays, just like a taken address's, so confirming answers alike (400s, then 429)
+    assert tries(c, tok, "free@example.com") == [400, 400, 400, 400, 400, 429]
+
+
+# ================================================================ Codex's fourth review (at 3573cd7), each finding pinned
+import contextlib  # noqa: E402
+
+
+def first_tx_does(c, sql, args=()):
+    """The next write transaction on the hub starts with `sql` already done in it, as if another request committed it
+    just before (a sign-out, a removal, a Cancel). Undo with `del c.app.state.store.tx`."""
+    real, done = c.app.state.store.tx, {"n": 0}
+
+    @contextlib.contextmanager
+    def tx():
+        with real() as cx:
+            if not done["n"]:
+                done["n"] = 1
+                cx.execute(sql, args)
+            yield cx
+    c.app.state.store.tx = tx
+
+
+# ---------------------------------------------------------------- 1. only the confirming browser's notifications move
+def test_confirming_moves_only_this_browsers_notifications_and_cleanup_spares_a_moved_one(rs):
+    import hashlib
+    c, fake, _ = rs
+    tok = stale_session(c, fake)
+    old = hashlib.sha256(tok.encode()).hexdigest()
+    with c.app.state.store.tx() as db:            # this browser, and a device someone with a copy of the token turned on
+        for ep in ("https://push.example/mine", "https://push.example/copy"):
+            db.execute("INSERT INTO push_subs(endpoint,handle,p256dh,auth,kinds,created,cred) VALUES (?,'kobby','k','a','[]',0,?)", (ep, old))
+    new = step_up_by_email(c, fake, tok, endpoint="https://push.example/mine")
+    with c.app.state.store.ro() as db:
+        creds = dict(db.execute("SELECT endpoint, cred FROM push_subs").fetchall())
+    assert creds == {"https://push.example/mine": hashlib.sha256(new.encode()).hexdigest(), "https://push.example/copy": old}
+    # the copy's device goes when it's next looked at; this browser's stays
+    pusher = c.app.state.pusher
+    pusher.background, sent = False, []
+    pusher._send = lambda s, *a: sent.append(s["endpoint"])
+    pusher.notify("kobby", "t", "b", "/app")
+    assert sent == ["https://push.example/mine"]
+    with c.app.state.store.ro() as db:
+        assert [r[0] for r in db.execute("SELECT endpoint FROM push_subs")] == ["https://push.example/mine"]
+    # a device looked at as dead, then moved to a new sign-in before its removal, is not removed
+    real_alive = pusher.alive
+
+    def moved_meanwhile(s):
+        with c.app.state.store.tx() as db:
+            db.execute("UPDATE push_subs SET cred='moved' WHERE endpoint=?", (s["endpoint"],))
+        return False
+    pusher.alive = moved_meanwhile
+    pusher.notify("kobby", "t", "b", "/app")
+    pusher.alive = real_alive
+    with c.app.state.store.ro() as db:
+        assert db.execute("SELECT cred FROM push_subs").fetchone()[0] == "moved"
+
+
+# ---------------------------------------------------------------- 2. every credential write checks the sign-in where it writes
+def test_a_sign_out_just_before_the_write_stops_every_credential(rs):
+    c, fake, owner = rs
+    c.post("/agents", headers=H(ADMIN), json={"handle": "bot"})
+    asks = [("/people", {"handle": "zed", "email": "zed@example.com"}), ("/agents", {"handle": "evil2"}),
+            ("/agents/bot/token", None), ("/invites", {"handle": "evil3", "role": "agent"}),
+            ("/invites", {"handle": "bot", "rejoin": True}),
+            ("/helpers/invite", {"app": "codex", "name": "evil4"}), ("/machines/invite", {"name": "evil5"})]
+    with c.app.state.store.ro() as db:
+        bot_key = db.execute("SELECT token_hash FROM agents WHERE handle='bot'").fetchone()[0]
+    for path, body in asks:
+        tok = session(c, fake, "kobby@example.com")                       # fresh: passes the first check
+        first_tx_does(c, "DELETE FROM sessions")                          # ...then signed out before the write
+        try:
+            r = c.post(path, headers=H(tok), json=body)
+        finally:
+            del c.app.state.store.tx
+        assert r.status_code == 401, (path, r.status_code, r.text)
+        with c.app.state.store.tx() as db:
+            db.execute("UPDATE email_codes SET sent=sent-61")
+    with c.app.state.store.ro() as db:
+        assert not db.execute("SELECT 1 FROM agents WHERE handle IN ('zed','evil2','evil4','evil5')").fetchone()
+        assert not db.execute("SELECT 1 FROM invites").fetchone()
+        assert db.execute("SELECT token_hash FROM agents WHERE handle='bot'").fetchone()[0] == bot_key
+
+
+# ---------------------------------------------------------------- 3. a passkey removed meanwhile signs nobody in
+def test_a_passkey_removed_while_it_was_checked_signs_in_and_confirms_nothing(rs, monkeypatch):
+    c, fake, owner = rs
+    phone = Authenticator()
+    opts = c.post("/auth/passkey/register/options", headers=H(owner)).json()
+    c.post("/auth/passkey/register", headers=H(owner), json=phone.create(opts, ORIGIN))
+    from relay import webauthn as W
+    real = W.assertion
+
+    def removed_meanwhile(*a, **k):
+        n = real(*a, **k)
+        with c.app.state.store.tx() as db:
+            db.execute("DELETE FROM passkeys")
+        return n
+    tok = stale_session(c, fake)
+    def sessions():
+        with c.app.state.store.ro() as db:
+            return db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+    before = sessions()
+    monkeypatch.setattr(W, "assertion", removed_meanwhile)
+    r = c.post("/auth/passkey/signin", json=phone.get(c.post("/auth/passkey/options").json(), ORIGIN, "kobby"))
+    assert r.status_code == 401 and sessions() == before                  # no session
+    opts = c.post("/auth/passkey/register/options", headers=H(owner)).json()
+    monkeypatch.setattr(W, "assertion", real)
+    c.post("/auth/passkey/register", headers=H(owner), json=phone.create(opts, ORIGIN))
+    monkeypatch.setattr(W, "assertion", removed_meanwhile)
+    o = c.post("/auth/step-up/passkey/options", headers=H(tok)).json()
+    assert c.post("/auth/step-up/passkey", headers=H(tok), json=phone.get(o, ORIGIN, "kobby")).status_code == 400
+    assert c.get("/agents/me", headers=H(tok)).status_code == 200          # not swapped
+    assert is_step_up(c.post("/auth/handoff", headers=H(tok)))             # and not fresh
+
+
+def test_a_passkey_answer_used_twice_at_once_counts_once(rs, monkeypatch):
+    c, fake, owner = rs
+    phone = Authenticator()
+    opts = c.post("/auth/passkey/register/options", headers=H(owner)).json()
+    c.post("/auth/passkey/register", headers=H(owner), json=phone.create(opts, ORIGIN))
+    from relay import webauthn as W
+    real = W.assertion
+
+    def counted_meanwhile(*a, **k):                     # another sign-in with it landed between the check and the write
+        n = real(*a, **k)
+        with c.app.state.store.tx() as db:
+            db.execute("UPDATE passkeys SET count=count+1")
+        return n
+    monkeypatch.setattr(W, "assertion", counted_meanwhile)
+    r = c.post("/auth/passkey/signin", json=phone.get(c.post("/auth/passkey/options").json(), ORIGIN, "kobby"))
+    assert r.status_code == 401
+    with c.app.state.store.ro() as db:
+        assert db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
+
+
+# ---------------------------------------------------------------- 4. several tabs: a newer sign-in is never cleared or undone
+def test_the_app_never_clears_a_newer_sign_in_or_brings_back_an_ended_one():
+    js = open(os.path.join(WEB, "app.js")).read()
+    assert "const saved = store.get(); if (!saved || !was || saved === was) store.clear();" in js     # sign-out
+    assert "if (!from || KEY !== from) {" in js                                                         # a late confirmation
+    assert "if (!retried && await follow(key)) return api(method, path, body, KEY, true);" in js         # a 401 from a swap
+    adopt = js[js.index("function adopt(token, from)"):js.index("async function follow(old)")]
+    assert "listenForChanges()" in adopt                                                                # the listener restarts
+    follow = js[js.index("async function follow(old)"):js.index("const pushEndpoint")]
+    assert "me.handle !== ME.handle" in follow and "listenForChanges()" in follow
+
+
+# ---------------------------------------------------------------- 5. Allow and Cancel: one of them, once
+def test_a_cancel_that_lands_first_leaves_allow_nothing_and_allow_works_once(tmp_path):
+    from relay.tests.test_oauth import pkce, register, rid_of, start
+    fake = FakeResend()
+    c = TestClient(create_app(data_dir=str(tmp_path), admin_token=ADMIN, resend_key="re_test", resend_send=fake, file_threads=False))
+    owner = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
+    cid = register(c)
+    rid = rid_of(start(c, cid, pkce()[1]))
+    first_tx_does(c, "DELETE FROM oauth_requests WHERE id=?", (rid,))      # Cancel commits just before Allow writes
+    try:
+        r = c.post("/oauth/decide", headers=H(owner), json={"request": rid, "new_agent": "claude"})
+    finally:
+        del c.app.state.store.tx
+    assert r.status_code == 410
+    with c.app.state.store.ro() as db:
+        assert not db.execute("SELECT 1 FROM oauth_codes").fetchone() and not db.execute("SELECT 1 FROM agents WHERE handle='claude'").fetchone()
+    rid = rid_of(start(c, cid, pkce()[1]))
+    assert c.post("/oauth/decide", headers=H(owner), json={"request": rid, "new_agent": "claude"}).status_code == 200
+    assert c.post("/oauth/decide", headers=H(owner), json={"request": rid, "agent": "claude"}).status_code == 410
+    assert c.post("/oauth/deny", json={"request": rid}).status_code == 410
+    with c.app.state.store.ro() as db:
+        assert db.execute("SELECT COUNT(*) FROM oauth_codes").fetchone()[0] == 1
+    from relay.oauth import PAGE_JS
+    assert "if(e.status===401){cred=null;signIn(" in PAGE_JS               # a sign-in swapped in the app: sign in here
+
+
+# ---------------------------------------------------------------- 6. the sign-in page answers alike, and as fast, for anyone
+def test_asking_for_a_sign_in_code_answers_the_same_for_anyone_and_mails_after(rs, capsys):
+    c, fake, _ = rs
+    order = []
+    real = type(fake).__call__
+    fake.__class__ = type("Watching", (type(fake),), {"__call__": lambda self, *a: (order.append("sent"), real(self, *a))[1]})
+    known = c.post("/auth/email", json={"email": "kobby@example.com"})
+    order.append("answered")
+    stranger = c.post("/auth/email", json={"email": "stranger@example.com"})
+    again = c.post("/auth/email", json={"email": "kobby@example.com"})     # within the minute: nothing goes, same answer
+    assert known.json() == stranger.json() == again.json() == {"sent": True}
+    assert order == ["sent", "answered"] and len(fake.sent) == 1
+
+
+# ---------------------------------------------------------------- 7. a passkey asked to confirm late starts over
+def test_a_passkey_asked_to_confirm_after_its_challenge_was_used_starts_over(rs, monkeypatch):
+    c, fake, _ = rs
+    tok = session(c, fake, "kobby@example.com")
+    phone = Authenticator()
+    opts = c.post("/auth/passkey/register/options", headers=H(tok)).json()
+    answer = phone.create(opts, ORIGIN)
+    from relay import webauthn as W
+    real = W.registration
+
+    def aged_meanwhile(*a, **k):                 # the challenge is used up, then the sign-in goes stale before the write
+        got = real(*a, **k)
+        age(c)
+        return got
+    monkeypatch.setattr(W, "registration", aged_meanwhile)
+    assert is_step_up(c.post("/auth/passkey/register", headers=H(tok), json=answer))
+    monkeypatch.setattr(W, "registration", real)
+    tok = step_up_by_email(c, fake, tok)
+    assert c.post("/auth/passkey/register", headers=H(tok), json=answer).status_code == 400     # the same answer: used up
+    opts = c.post("/auth/passkey/register/options", headers=H(tok)).json()                      # so the app starts over
+    assert c.post("/auth/passkey/register", headers=H(tok), json=phone.create(opts, ORIGIN)).json() == {"added": True}
+    js = open(os.path.join(WEB, "app.js")).read()
+    add = js[js.index("async function passkeyAdd(again)"):js.index("function deviceName()")]
+    assert "KEY, true);" in add and "return passkeyAdd(true);" in add and "!again" in add

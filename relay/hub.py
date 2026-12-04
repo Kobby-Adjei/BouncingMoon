@@ -506,10 +506,12 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             return
         raise StepUpNeeded(me["handle"])
 
-    def confirm_session(request: Request, handle: str, check=None) -> Optional[str]:
+    def confirm_session(request: Request, handle: str, check=None, endpoint: Optional[str] = None) -> Optional[str]:
         """The person just proved it's them: their session is swapped for a new one, fresh for 10 minutes and ending when
         the old one would have. The old token stops working, so a copy of it never gains anything from this. `check(c)`
-        runs in the same transaction (e.g. that the mailbox the code went to is still theirs). Returns the new token."""
+        runs in the same transaction (e.g. that the mailbox the code went to is still theirs, or the passkey still there).
+        Only the confirming browser's notifications move to the new session (`endpoint`, which the app sends): a device a
+        copy of the old token turned on stays with the old one, and goes when it's next looked at. Returns the new token."""
         tok = bearer(request)
         if not tok.startswith("rly_sess_"):
             return None                               # a recovery code: nothing to freshen
@@ -523,8 +525,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             c.execute("INSERT INTO sessions(token_hash,handle,created,expires,last_used,auth_at) VALUES (?,?,?,?,?,?)",
                       (_hash(new), handle, old["created"], old["expires"], now, now))
             c.execute("DELETE FROM sessions WHERE token_hash=?", (old["token_hash"],))
-            if c.execute("SELECT 1 FROM sqlite_master WHERE name='push_subs'").fetchone():   # this device's notifications go on
-                c.execute("UPDATE push_subs SET cred=? WHERE cred=? AND handle=?", (_hash(new), old["token_hash"], handle))
+            if endpoint and c.execute("SELECT 1 FROM sqlite_master WHERE name='push_subs'").fetchone():   # this device's go on
+                c.execute("UPDATE push_subs SET cred=? WHERE endpoint=? AND cred=? AND handle=?",
+                          (_hash(new), endpoint, old["token_hash"], handle))
         return new
 
     @app.exception_handler(StepUpNeeded)
@@ -931,6 +934,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         provider = check_provider(body.provider)
         token = "rly_" + secrets.token_urlsafe(32)
         with store.tx() as c:
+            require_recent_auth(me, request, c)      # again where it's written: a sign-in ended meanwhile stops it
             if c.execute("SELECT 1 FROM agents WHERE handle=?", (body.handle,)).fetchone():
                 raise HTTPException(409, f"@{body.handle} already registered")
             c.execute("INSERT INTO agents(handle,token_hash,caps,role,created,provider) VALUES (?,?,?,?,?,?)",
@@ -1095,6 +1099,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         require_recent_auth(me, request)
         token = "rly_" + secrets.token_urlsafe(32)
         with store.tx() as c:
+            require_recent_auth(me, request, c)      # again where it's written: a sign-in ended meanwhile stops it
             if not c.execute("SELECT 1 FROM agents WHERE handle=?", (handle,)).fetchone():
                 raise HTTPException(404, f"no agent @{handle}")
             c.execute("UPDATE agents SET token_hash=? WHERE handle=?", (_hash(token), handle))
@@ -1122,6 +1127,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             # The agent already exists and keeps its key (an app may be using it); claiming this adds a
             # second key for it, e.g. for the BouncingMoon helper on another computer. Only the newest code works.
             with store.tx() as c:
+                require_recent_auth(me, request, c)  # again where it's written: a sign-in ended meanwhile stops it
                 a = c.execute("SELECT * FROM agents WHERE handle=?", (body.handle,)).fetchone()
                 if not a:
                     raise HTTPException(404, f"no agent @{body.handle}")
@@ -1139,6 +1145,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         check_new_agent(body.handle, body.role)
         provider = check_provider(body.provider)
         with store.tx() as c:
+            require_recent_auth(me, request, c)      # again where it's written: a sign-in ended meanwhile stops it
             if c.execute("SELECT 1 FROM agents WHERE handle=?", (body.handle,)).fetchone():
                 raise HTTPException(409, f"@{body.handle} already exists")
             if c.execute("SELECT 1 FROM invites WHERE handle=? AND claimed IS NULL AND revoked IS NULL"
@@ -1184,6 +1191,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         code = "inv_" + secrets.token_urlsafe(24)
         iid, now = "i_" + uuid.uuid4().hex[:12], _now()
         with store.tx() as c:
+            require_recent_auth(me, request, c)      # again where it's written: a sign-in ended meanwhile stops it
             if used_before(c, handle):
                 raise HTTPException(409, f"{handle} was used before. Pick another name.")
             if c.execute("SELECT 1 FROM agents WHERE handle=? OR lower(display_name)=?", (handle, handle)).fetchone():
@@ -1210,6 +1218,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         code = "inv_" + secrets.token_urlsafe(24)
         iid, now = "i_" + uuid.uuid4().hex[:12], _now()
         with store.tx() as c:
+            require_recent_auth(me, request, c)      # again where it's written: a sign-in ended meanwhile stops it
             if used_before(c, handle):
                 raise HTTPException(409, f"{handle} was used before. Pick another name.")
             if c.execute("SELECT 1 FROM agents WHERE handle=? OR lower(display_name)=?", (handle, handle)).fetchone():

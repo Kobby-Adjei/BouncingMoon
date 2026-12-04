@@ -123,11 +123,13 @@ CONFIRMED = "2026-11-18T00:00:00Z"
     ((0, b'{"error_code":"unreachable","msg":"timed out"}'), 502, "couldn't be sent"),
 ])
 def test_when_supabase_wont_send_the_hub_logs_why_and_says_so(setup, capsys, refusal, status, words):
+    """The page gets the same answer as for an address that isn't here (the email goes after the answer); why it didn't
+    go is in the hub's log, for whoever runs it."""
     c, sb, owner = setup
     c.put("/people/kobby/email", headers=H(ADMIN), json={"email": "kobby@example.com"})
     sb.refuse = refusal
     r = c.post("/auth/email", json={"email": "kobby@example.com"})
-    assert r.status_code == status and words in r.json()["detail"]
+    assert r.status_code == 200 and r.json() == {"sent": True}
     out = capsys.readouterr().out
     assert "k***@example.com" in out and f"status={refusal[0]}" in out
     assert "kobby@example.com" not in out                  # never the whole address, even when Supabase echoes it
@@ -243,8 +245,8 @@ def test_resend_emails_a_code_with_nothing_to_click_and_it_signs_in_once(rs):
 def test_resend_codes_are_rate_limited_and_die_after_five_wrong_tries(rs):
     c, fake = rs
     c.post("/auth/email", json={"email": "kobby@example.com"})
-    # one email a minute per address
-    assert c.post("/auth/email", json={"email": "kobby@example.com"}).status_code == 429
+    # one email a minute per address: the page's answer is the same (it says nothing about who is here), nothing more goes
+    assert c.post("/auth/email", json={"email": "kobby@example.com"}).json() == {"sent": True} and len(fake.sent) == 1
     good = fake.code()
     wrong = "000000" if good != "000000" else "111111"
     for _ in range(5):
@@ -259,14 +261,17 @@ def test_resend_says_nothing_about_who_is_on_the_hub(rs):
     assert c.post("/auth/verify", json={"email": "stranger@example.com", "code": "123456"}).status_code == 401
 
 
-def test_resend_refusals_say_what_to_do(rs):
+def test_resend_refusals_go_to_the_log_not_the_page(rs, capsys):
     c, fake = rs
     fake.reply = (403, b'{"name":"validation_error","message":"You can only send testing emails to your own email address"}')
     r = c.post("/auth/email", json={"email": "kobby@example.com"})
-    assert r.status_code == 503 and "set up email sending" in r.json()["detail"]
+    assert r.status_code == 200 and r.json() == {"sent": True}          # just as for an address that isn't here
+    out = capsys.readouterr().out
+    assert "k***@example.com" in out and "status=403" in out and "kobby@example.com" not in out
     # nothing went out, so there's no minute to wait before trying again
     fake.reply = (200, b'{"id":"e_2"}')
     assert c.post("/auth/email", json={"email": "kobby@example.com"}).status_code == 200
+    assert fake.sent[-1]["to"] == ["kobby@example.com"] and fake.reply == (200, b'{"id":"e_2"}')
 
 
 def test_when_resend_refuses_supabase_sends_the_code_instead(tmp_path):

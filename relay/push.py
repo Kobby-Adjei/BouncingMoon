@@ -172,8 +172,8 @@ class Pusher:
             gone = [s for s in subs if not s.get("cred") or not self.alive(s)]
             if gone:
                 with self.store.tx() as c:
-                    for s in gone:
-                        c.execute("DELETE FROM push_subs WHERE endpoint=?", (s["endpoint"],))
+                    for s in gone:                   # only as it was looked at: a device moved to a new sign-in meanwhile stays
+                        c.execute("DELETE FROM push_subs WHERE endpoint=? AND handle=? AND cred IS ?", (s["endpoint"], s["handle"], s.get("cred")))
                 subs = [s for s in subs if s not in gone]
         note = {"title": title[:120], "body": body[:240], "url": url, "tag": tag or "needs"}
         if self.badge_for:                       # the number for the app icon

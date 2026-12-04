@@ -331,6 +331,7 @@ class HandoffIn(BaseModel):
 
 class StepUpIn(BaseModel):
     code: str = Field(max_length=20)
+    endpoint: Optional[str] = Field(default=None, max_length=1000)   # this browser's notifications, which move with it
 
 def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = None) -> None:
     store, auth = hub.store, hub.auth
@@ -416,23 +417,31 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
         return out
 
     @app.post("/auth/email")
-    def auth_email(body: EmailIn, request: Request):
-        """Send a sign-in link. The answer is the same whether or not the email is on this hub,
-        so the page can't be used to find out who is."""
+    def auth_email(body: EmailIn, request: Request, background: BackgroundTasks):
+        """Send a sign-in code. The answer is the same, and comes just as fast, whether or not the email is on this hub:
+        the email goes out after the answer, so the page can't be used to find out who is. What the mail service says
+        (a refusal, a minute not yet up) goes to the hub's log, not to the page."""
         if not (resend or supabase):
             raise HTTPException(404, "email sign-in isn't set up on this hub")
         email = norm_email(body.email)
         with store.ro() as c:
             known = c.execute("SELECT 1 FROM people_emails WHERE email=?", (email,)).fetchone()
-        if known and not (resend and send_code(email, fallback=supabase is not None)):   # Supabase sends
-            origin = f"{request.url.scheme}://{request.url.netloc}"
-            status, raw = supabase.send_link(email, origin + "/app")
-            if not 200 <= status < 300:
-                code, msg = supabase_error(status, raw)
-                log(f"Supabase refused to send a sign-in email to {mask_email(email)}: "
-                    f"status={status} code={code or '-'} msg={msg[:200] or '-'}")
-                raise HTTPException(*SEND_REFUSED.get(code, SEND_FAILED))
+        if known:
+            background.add_task(send_signin, email, f"{request.url.scheme}://{request.url.netloc}")
         return {"sent": True}
+
+    def send_signin(email: str, origin: str) -> None:
+        try:
+            if resend and send_code(email, fallback=supabase is not None):
+                return
+        except HTTPException as e:                 # a refusal (already logged), or one email a minute
+            log(f"No sign-in email to {mask_email(email)}: {e.detail}")
+            return
+        status, raw = supabase.send_link(email, origin + "/app")     # Supabase sends
+        if not 200 <= status < 300:
+            code, msg = supabase_error(status, raw)
+            log(f"Supabase refused to send a sign-in email to {mask_email(email)}: "
+                f"status={status} code={code or '-'} msg={msg[:200] or '-'}")
 
     @app.post("/auth/session")
     def auth_session(body: SessionIn):
@@ -550,12 +559,11 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
         return True
 
     def deliver_later(email: str, code: str, purpose: str, handle: str, target: str) -> None:
-        """Send a code kept by send_code(deliver=False), after the answer went. Refused: the code goes (a new one may be
-        asked for at once) and the hub logs why; the person sees no code come and asks again."""
+        """Send a code kept by send_code(deliver=False), after the answer went. Refused: the hub logs why, and the code
+        stays just as an unsent one does for a taken address (the same tries, the same minute), so confirming answers
+        alike either way; the person sees no code come and asks again in a minute."""
         status, raw = resend.send_code(email, code, purpose, target)
         if not 200 <= status < 300:
-            with store.tx() as c:
-                c.execute("DELETE FROM email_codes WHERE email=? AND purpose=? AND handle=?", (email, purpose, handle))
             log(f"Resend refused to send a confirmation code to {mask_email(email)}: status={status}")
 
     def check_codes(items: list) -> None:
@@ -732,6 +740,7 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
         hub.check_new_agent(body.handle, "human")
         email = norm_email(body.email)
         with store.tx() as c:
+            hub.require_recent_auth(me, request, c)   # again where it's written: a sign-in ended meanwhile stops it
             if c.execute("SELECT 1 FROM agents WHERE handle=?", (body.handle,)).fetchone():
                 raise HTTPException(409, f"{body.handle} is already taken")
             # a person signs in by email; their key is random and never shown
@@ -903,4 +912,4 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
             r = c.execute("SELECT email FROM people_emails WHERE handle=?", (me["handle"],)).fetchone()
             if not r or r["email"] != email:
                 raise HTTPException(409, "Your email changed meanwhile. Start again.")
-        return {"confirmed": True, "token": hub.confirm_session(request, me["handle"], still_theirs)}
+        return {"confirmed": True, "token": hub.confirm_session(request, me["handle"], still_theirs, body.endpoint)}

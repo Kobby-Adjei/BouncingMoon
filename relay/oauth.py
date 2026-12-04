@@ -363,10 +363,14 @@ def mount(app, hub) -> None:
     @app.post("/oauth/decide", include_in_schema=False)
     def decide(body: DecideIn, request: Request):
         me = who(request.headers.get("authorization", ""))
-        r = pending(body.request)
-        cl = client(r["client_id"])
+        cl = client(pending(body.request)["client_id"])
         with store.tx() as c:
             hub.require_recent_auth(me, request, c)      # the app's tokens outlive this sign-in
+            # the request is read and used up here, in the transaction that makes the code: Cancel, or a second Allow, that
+            # got there first leaves nothing to decide
+            r = c.execute("SELECT * FROM oauth_requests WHERE id=? AND expires>?", (body.request, now())).fetchone()
+            if not r or not c.execute("DELETE FROM oauth_requests WHERE id=?", (r["id"],)).rowcount:
+                raise HTTPException(410, "This sign-in page has expired. Go back to the app and connect again.")
             if body.new_agent:
                 handle = body.new_agent.strip().lower()
                 hub.check_new_agent(handle, "agent")
@@ -386,15 +390,15 @@ def mount(app, hub) -> None:
                       " VALUES (?,?,?,?,?,?,?,?,?)", (_h(code), r["client_id"], r["redirect_uri"], r["challenge"],
                                                      r["scope"], handle, None if me["role"] == "admin" else me["handle"],
                                                      now(), now() + CODE_SECONDS))
-            c.execute("DELETE FROM oauth_requests WHERE id=?", (r["id"],))
         return {"redirect": with_query(r["redirect_uri"], {"code": code, "state": r["state"], "iss": issuer(request)}),
                 "agent": handle}
 
     @app.post("/oauth/deny", include_in_schema=False)
     def deny(body: DenyIn, request: Request):
-        r = pending(body.request)
-        with store.tx() as c:
-            c.execute("DELETE FROM oauth_requests WHERE id=?", (r["id"],))
+        with store.tx() as c:          # used up here: an Allow that got there first leaves nothing to cancel
+            r = c.execute("SELECT * FROM oauth_requests WHERE id=? AND expires>?", (body.request, now())).fetchone()
+            if not r or not c.execute("DELETE FROM oauth_requests WHERE id=?", (r["id"],)).rowcount:
+                raise HTTPException(410, "This sign-in page has expired. Go back to the app and connect again.")
         return {"redirect": with_query(r["redirect_uri"], {"error": "access_denied", "error_description": "You said no.",
                                                            "state": r["state"], "iss": issuer(request)})}
 
@@ -601,6 +605,15 @@ def mount(app, hub) -> None:
                    f"wasn't you, remove it in BouncingMoon under Me › Passkeys, and tell whoever runs the hub.")
         return {"added": True}
 
+    def used(c, k, count: int) -> bool:
+        """Record a passkey's use: only if it's the very passkey that was checked (not removed, not replaced, its counter
+        unchanged since). False when nothing matched: the use counts for nothing then."""
+        return c.execute("UPDATE passkeys SET count=?, last_used=? WHERE cred_id=? AND handle=? AND cose=? AND count=?",
+                         (count, now(), k["cred_id"], k["handle"], k["cose"], k["count"])).rowcount == 1
+
+    def endpoint_of(v) -> Optional[str]:
+        return v if isinstance(v, str) and 0 < len(v) <= 1000 else None
+
     @app.post("/auth/passkey/options", include_in_schema=False)
     def passkey_options(request: Request):
         iss, rp = site(request)
@@ -625,9 +638,10 @@ def mount(app, hub) -> None:
         except W.PasskeyError as e:
             hub.log.warning("passkey sign-in refused for @%s: %s", k["handle"], e)
             raise nope from None
-        with store.tx() as c:
-            c.execute("UPDATE passkeys SET count=?, last_used=? WHERE cred_id=?", (count, now(), k["cred_id"]))
-        return hub.new_session(k["handle"], fresh=True)
+        with store.tx() as c:         # the same passkey, still there and not used meanwhile, then the sign-in: one transaction
+            if not used(c, k, count):
+                raise nope
+            return hub.new_session(k["handle"], fresh=True, c=c)
 
     @app.post("/auth/session/owner", include_in_schema=False)
     def session_from_key(request: Request, me: dict = Depends(auth)):
@@ -670,9 +684,10 @@ def mount(app, hub) -> None:
         except W.PasskeyError as e:
             hub.log.warning("passkey confirmation refused for @%s: %s", handle, e)
             raise nope from None
-        with store.tx() as c:
-            c.execute("UPDATE passkeys SET count=?, last_used=? WHERE cred_id=?", (count, now(), k["cred_id"]))
-        return {"confirmed": True, "token": hub.confirm_session(request, handle)}
+        def still_there(c):           # the same passkey, still there and not used meanwhile, in the swap's own transaction
+            if not used(c, k, count):
+                raise nope
+        return {"confirmed": True, "token": hub.confirm_session(request, handle, still_there, endpoint_of(body.get("endpoint")))}
 
     @app.get("/auth/passkeys")
     def list_passkeys(me: dict = Depends(auth)):
@@ -898,6 +913,7 @@ async function allow(nn,err){const v=(document.querySelector('input[name=who]:ch
   document.getElementById('title').textContent='Connected';document.getElementById('lede').textContent='It\u2019s '+r.agent+' on BouncingMoon. In '+BOOT.app+', say \u201cCheck my BouncingMoon tasks\u201d to try it.';
   step.replaceChildren();document.getElementById('foot').textContent='Back to '+BOOT.host+'…';setTimeout(()=>{location.href=r.redirect},1700)}
  catch(e){if(e.data&&e.data.step_up===true){cred=null;signIn('To connect an app, sign in again here first. It keeps your account yours.');return}
+  if(e.status===401){cred=null;signIn('Your sign-in here ended. Sign in again to connect.');return}
   err.textContent=e.message;b.disabled=false}}
 async function deny(){try{const r=await api('POST','/oauth/deny',{request:BOOT.request});location.href=r.redirect}catch(e){show($('p',{class:'err',text:e.message}))}}
 async function offerPasskey(){if(!viaEmail||!canPasskey)return;
