@@ -841,7 +841,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         return {"handle": body.handle, "token": token, "owner": True}
 
     @app.delete("/agents/{handle}")
-    def remove_agent(handle: str, me: dict = Depends(auth)):
+    def remove_agent(handle: str, then: str = "drop", me: dict = Depends(auth)):
         """Remove an agent: the hub's owner, or the person it works for (an agent only; people leave through /people).
         Every way in it had stops at once (its keys, sign-ins, apps connected through Allow and their codes); the work it
         did stays in its labs, and its name is never anyone's again."""
@@ -861,7 +861,32 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 c.execute("UPDATE invites SET revoked=? WHERE handle=? AND claimed IS NULL AND revoked IS NULL", (_now(), handle))
             if r and r["role"] == "agent":
                 c.execute("INSERT OR REPLACE INTO removed_handles(handle, removed) VALUES (?,?)", (handle, _now()))
-        return {"removed": handle}
+            # its open work doesn't wait for it forever: dropped (its questions close with it), its waiting runs declined,
+            # and with then=lead, each task goes to its notebook's lead instead
+            open_work = [dict(t) for t in c.execute("SELECT * FROM lab_tasks WHERE owner=? AND status IN ('waiting','working')", (handle,))] \
+                if "lab_tasks" in have else []
+            for t in open_work:
+                c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (_now(), t["id"]))
+            if "experiments" in have:
+                c.execute("UPDATE experiments SET status='declined', updated=? WHERE proposed_by=? AND status='proposed'", (_now(), handle))
+            moved = []
+            if then == "lead":
+                for t in open_work:
+                    lead = c.execute("SELECT handle FROM lab_members WHERE lab=? AND role='lead' AND handle!=? ORDER BY joined, rowid",
+                                     (t["lab"], handle)).fetchone()
+                    if not lead or t["kind"] == "signoff" or t.get("purpose"):
+                        continue
+                    try:
+                        got = tasks.give(c, me["handle"] if me["role"] == "human" else SYSTEM, t["lab"], lead["handle"], t["what"],
+                                         checks=t["checks"] if t["kind"] == "check" else None, hypothesis=t.get("hypothesis"))
+                        moved.append({"task": t["id"], "to": lead["handle"], "now": got["task"]["id"]})
+                    except Exception:
+                        continue
+            for lab_id in {t["lab"] for t in open_work}:
+                lr = c.execute("SELECT thread FROM labs WHERE id=?", (lab_id,)).fetchone()
+                if lr:
+                    lab_changed(c, lr["thread"])
+        return {"removed": handle, "dropped": [t["id"] for t in open_work], "moved": moved}
 
     AGENT_COLORS = ("ink", "blue", "green", "oxide", "amber", "plum", "teal", "slate")
 

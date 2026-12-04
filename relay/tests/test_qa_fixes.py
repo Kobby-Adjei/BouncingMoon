@@ -174,3 +174,19 @@ def test_someone_not_in_a_notebook_learns_only_whose_it_is_and_can_ask_to_join(b
     c.post(f"/labs/{labx['id']}/members", headers=H(kobby), json={"handle": "zed", "role": "member"})
     assert c.get(f"/labs/{labx['id']}/door", headers=H(zed)).json() == {"member": True}
     assert not any(p["kind"] == "join" for p in c.get(f"/labs/{labx['id']}/notebook", headers=H(kobby)).json()["lab"]["problems"])
+
+
+def test_removing_an_agent_closes_or_hands_on_its_open_work(board):
+    c, app, kobby, labx = board
+    members = {m["handle"]: m["role"] for m in c.get(f"/labs/{labx['id']}", headers=H(kobby)).json()["members"]}
+    lead = next(h for h, r in members.items() if r == "lead")
+    for name in ("cx", "cy"):
+        c.post("/agents", headers=H(kobby), json={"handle": name})
+        c.post(f"/labs/{labx['id']}/members", headers=H(kobby), json={"handle": name, "role": "researcher"})
+    a, b = give(app, labx["id"], "cx", "Fetch ESC-50."), give(app, labx["id"], "cy", "Trim the clips.")
+    r = c.delete("/agents/cx", headers=H(kobby)).json()
+    assert r["dropped"] == [a] and r["moved"] == []
+    assert c.get(f"/tasks/{a}", headers=H(kobby)).json()["status"] == "dropped"           # nothing waits for it any more
+    r = c.delete("/agents/cy?then=lead", headers=H(kobby)).json()
+    assert r["dropped"] == [b] and r["moved"][0]["to"] == lead
+    assert c.get(f"/tasks/{r['moved'][0]['now']}", headers=H(kobby)).json()["what"] == "Trim the clips."

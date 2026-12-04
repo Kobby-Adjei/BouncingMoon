@@ -516,7 +516,7 @@ function who(handle) {                        // what the notebook knows about a
 const nowWord = (w) => w.alone || w.type === "person" ? null : w.type === "helper" ? "its computer is asleep" : w.type === "chat_app" ? "only when asked in its app" : null;
 // in a picker: its name, and under it, quieter, the rest
 const optLines = (handle, ...extra) => { const w = who(handle); return [w.name, [...extra, w.kind || null, nowWord(w)].filter(Boolean).join(" · ")]; };
-const nm = (handle) => who(handle).name;                     // what people call it: its name, else its handle
+const nm = (handle) => handle === "relay" && !AGENTS.relay ? "the hub" : who(handle).name;     // its name, else its handle; the hub itself is "the hub"
 const nmYou = (handle) => who(handle).you ? "You" : nm(handle);
 function avatar(handle, cls = "", noColor = false) {
   if (handle == null) return h("span", { class: "av hub " + cls, title: "Worked out by the hub from the record. No model is involved.", "aria-hidden": "true", text: "H" });
@@ -721,12 +721,10 @@ async function signedIn(r, byPasskey) {      // a hub session from /auth/session
   ME = await api("GET", "/agents/me", undefined, r.token); KEY = r.token;
   store.set(r.token, store.remember());
   if (!byPasskey && CAN_PASSKEY && ME.role === "human") {
-    let have = [];
-    try { have = await api("GET", "/auth/passkeys"); } catch {}
-    // once per device: "Use Face ID next time?", and not again after a no (Passkeys… in Me adds one later)
+    // once per device: "Use Face ID next time?" (whatever other devices have), and not again after a no (Passkeys… in Me adds one later)
     const asked = `bm_pk_offered_${ME.handle}`;
     let before = false; try { before = !!localStorage.getItem(asked); localStorage.setItem(asked, "1"); } catch {}
-    if (!have.length && !before) return offerPasskey("Use Face ID next time?", "Add a passkey on this device: Face ID, a fingerprint or its PIN, instead of an email code.", enter);
+    if (!before) return offerPasskey("Use Face ID next time?", "Add a passkey on this device: Face ID, a fingerprint or its PIN, instead of an email code.", enter);
   }
   enter();
 }
@@ -1717,13 +1715,13 @@ function editTitle() {
   const lab = NB.lab;
   const name = h("input", { class: "plain", maxlength: "80", "aria-label": "The notebook's name", value: lab.name, style: "font-family:var(--mono)" });
   const q = h("textarea", { class: "plain", rows: "2", maxlength: "600", "aria-label": "The question", placeholder: "The question" }); q.value = lab.question || "";
-  const done = () => { ui.editing = null; draw(); };
+  const close = () => { ui.editing = null; draw(); };
   const save = h("button", { class: "btn primary small", type: "submit" }, "Save");
   const form = h("form", { class: "box focus big", onsubmit: async (e) => {
     e.preventDefault(); save.disabled = true;
     try { await api("PUT", `/labs/${enc(LAB)}`, { name: name.value.trim() || lab.name, question: q.value.trim() }); ui.editing = null; await refresh(true); }
     catch (x) { toast(x.message); save.disabled = false; }
-  } }, name, q, h("div", { class: "row" }, save, h("button", { class: "btn small", type: "button", onclick: done }, "Cancel")));
+  } }, name, q, h("div", { class: "row" }, save, h("button", { class: "btn small", type: "button", onclick: close }, "Cancel")));
   ui.editing = cell("title", { cls: "draft" }, form);
   draw(); q.focus();
 }
@@ -1752,16 +1750,16 @@ function editBrief() {
   const ta = h("textarea", { class: "field briefta", rows: "6", maxlength: "4000", "data-k": "brief-text", "aria-label": "The brief for agents",
     placeholder: "Rules, what you care about, what would change your mind. For example:\n- Cite every claim with a source you opened.\n- Use CIFAR-10-C at severity 5.\nWould change my mind: a training-time fix that removes the damage." });
   ta.value = lab.brief || ""; grow(ta);
-  const done = () => { ui.editBrief = null; draw(); };
+  const closeBrief = () => { ui.editBrief = null; draw(); };
   const save = h("button", { class: "btn primary small", type: "submit", "data-k": "brief-save" }, "Save");
   const form = h("form", { class: "box focus big", onsubmit: async (e) => {
     e.preventDefault(); save.disabled = true;
     try { await api("PUT", `/labs/${enc(LAB)}`, { brief: ta.value }); ui.editBrief = null; await refresh(true); done("brief", "Saved"); }
     catch (x) { toast(x.message); save.disabled = false; }
-  }, onkeydown: (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); form.requestSubmit(); } else if (e.key === "Escape") { e.preventDefault(); done(); } } },
+  }, onkeydown: (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); form.requestSubmit(); } else if (e.key === "Escape") { e.preventDefault(); closeBrief(); } } },
     h("span", { class: "blabel", text: "Brief for agents" }), ta,
     h("p", { class: "hint", style: "margin:0", text: "Every agent reads this before each task. Each change is kept in the notebook's activity." }),
-    h("div", { class: "row" }, save, h("button", { class: "btn small", type: "button", onclick: done }, "Cancel")));
+    h("div", { class: "row" }, save, h("button", { class: "btn small", type: "button", onclick: closeBrief }, "Cancel")));
   ui.editBrief = cell("brief", { cls: "draft brief" }, form);
   draw(); ta.focus();
 }
@@ -3168,7 +3166,8 @@ function threadItem(c, x, can) {
           onclick: press(async () => { const lab = LAB; await api("POST", `/tasks/${c.task}/reply`, { text: "Approve", ask: x.id }); await setAutopilot(lab, true); return "Approved, autopilot on"; }) }, AUTO_WORDS) : null,
         x.proposal ? null : h("span", { class: "dim", text: "or answer in your own words below" })) : null);
   }
-  const head = x.kind === "answer" ? `${nmYou(x.by)} answered` : nmYou(x.by);
+  const auto = x.by === "relay" && /autopilot/i.test(`${x.effect || ""} ${x.text || ""}`);
+  const head = auto ? "Autopilot answered" : x.kind === "answer" ? `${x.by === "relay" ? "The hub" : nmYou(x.by)} answered` : x.by === "relay" ? "The hub" : nmYou(x.by);
   return h("li", { class: "tmsg" },
     h("div", { class: "thead" }, h("b", { text: head }), t,
       h("span", { class: "tmeta", text: [x.effect, x.seen ? `read ${hhmm(x.seen)}` : ["waiting", "working"].includes(c.status) ? "not read yet" : null].filter(Boolean).join(" · ") })),
@@ -3932,12 +3931,16 @@ function allAgentsSheet(focus) {
       h("div", { class: "row" }, save, h("button", { class: "btn small", type: "button", onclick: () => { open = null; paint(); } }, "Cancel"), err));
   }
   function removeLine(a) {
+    // its open work, asked about here: handed to each notebook's lead, or dropped (nothing waits for a removed agent)
+    const open_ = NB ? NB.cells.filter((c) => (c.kind === "task" || c.kind === "check") && c.by === a.handle && ["waiting", "working"].includes(c.status)).length : 0;
+    const then = select([["lead", "Give its open work to the notebook's lead"], ["drop", "Drop its open work"]], "lead", { "aria-label": "Its open work", "data-k": "agent-remove-then" });
     const go_ = h("button", { class: "btn small danger", type: "button", "data-k": "agent-remove-yes", onclick: async () => {
       go_.disabled = true;
-      try { await api("DELETE", `/agents/${enc(a.handle)}`); await after(a.handle); done(null, `${nm(a.handle)} removed`); }
+      try { const r = await api("DELETE", `/agents/${enc(a.handle)}?then=${then.value}`); await after(a.handle);
+        done(null, `${nm(a.handle)} removed` + (r.moved && r.moved.length ? `: ${r.moved.length} task${r.moved.length === 1 ? "" : "s"} to the lead` : r.dropped && r.dropped.length ? `: ${r.dropped.length} open task${r.dropped.length === 1 ? "" : "s"} dropped` : "")); }
       catch (x) { toast(x.message); go_.disabled = false; } } }, "Remove");
     return h("div", { class: "confirm", role: "alert" }, h("span", { text: `Remove ${nm(a.handle)}? Its key stops working at once. What it did stays in the notebooks, and the address ${a.handle} can't be used again.` }),
-      go_, h("button", { class: "btn small", type: "button", onclick: () => { open = null; paint(); } }, "Keep it"));
+      open_ || !NB ? then : null, go_, h("button", { class: "btn small", type: "button", onclick: () => { open = null; paint(); } }, "Keep it"));
   }
   function paint() {
     const list = allAgents();
@@ -3958,9 +3961,9 @@ function allAgentsSheet(focus) {
         h("button", { class: "btn", type: "button", onclick: () => { closeSheets(); hostedSheet(); } }, "Add an agent on your keys")) : null);
   }
   paint();
-  const done = sheet({ title: "Agents", body, yes: null, no: "Done", wide: true });
+  const shown = sheet({ title: "Agents", body, yes: null, no: "Done", wide: true });     // not "done": that's the app's confirmation
   if (focus) requestAnimationFrame(() => { const r = body.querySelector(`[data-agent="${CSS.escape(focus)}"]`); if (r) { r.scrollIntoView({ block: "nearest" }); r.focus(); } });
-  return done;
+  return shown;
 }
 function addAgentMenu(btn) {
   const others = LAB && NB ? usable().filter((a) => !NB.people[a.handle]) : [];
@@ -4562,17 +4565,17 @@ function importIpynb() {
     const src = (c) => Array.isArray(c.source) ? c.source.join("") : String(c.source || "");
     const md = nb.cells.filter((c) => c.cell_type === "markdown" && src(c).trim()).slice(0, 200), code = nb.cells.filter((c) => c.cell_type === "code" && src(c).trim()).slice(0, 100);
     if (!lab || LAB !== lab) return;
-    let done = 0;
-    try { for (const c of md) { await api("POST", `/labs/${enc(lab)}/notes`, { text: src(c).slice(0, 20000) }); done++; } }
-    catch (x) { toast(`${done} of ${md.length} text cells came in, then: ${x.message}`); }
+    let came = 0;
+    try { for (const c of md) { await api("POST", `/labs/${enc(lab)}/notes`, { text: src(c).slice(0, 20000) }); came++; } }
+    catch (x) { toast(`${came} of ${md.length} text cells came in, then: ${x.message}`); }
     if (LAB !== lab) {                              // another notebook was opened meanwhile: its code waits in the one it came for
       const kept = keptDrafts(lab).concat(code.map((c) => ({ kind: "code", code: src(c), title: "", mins: "10", idea: "", replaces: null, of: null })));
       try { localStorage.setItem(draftKey(lab), JSON.stringify(kept)); } catch {}
-      return toast(`From ${file.name}: ${done} text cell${done === 1 ? "" : "s"} and ${code.length} code cell${code.length === 1 ? "" : "s"} went to the notebook you imported into.`);
+      return toast(`From ${file.name}: ${came} text cell${came === 1 ? "" : "s"} and ${code.length} code cell${code.length === 1 ? "" : "s"} went to the notebook you imported into.`);
     }
     for (const c of code) { const d = { kind: "code", uid: ++draftUid, lab }; d.node = DRAFT.code(d, { code: src(c) }); ui.drafts.push(d); }
     keepDrafts(); await refresh(true);
-    toast(`From ${file.name}: ${done} text cell${done === 1 ? "" : "s"}, and ${code.length} code cell${code.length === 1 ? "" : "s"} to run (kept on this device until you run them).`);
+    toast(`From ${file.name}: ${came} text cell${came === 1 ? "" : "s"}, and ${code.length} code cell${code.length === 1 ? "" : "s"} to run (kept on this device until you run them).`);
   });
   document.body.append(pick); pick.click();
 }
