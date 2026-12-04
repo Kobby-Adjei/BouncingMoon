@@ -22,9 +22,10 @@ import json
 import os
 from typing import Optional
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 # one row per key, in the order Keys lists them. vault: its name in the vault; provider: hosted.PROVIDERS' id
 KEYS = [
@@ -49,8 +50,16 @@ class OkUnderIn(BaseModel):
     under: Optional[float] = None
 
 
-class DataKeyIn(BaseModel):
-    key: str = Field(min_length=8, max_length=400)
+DATA_KEY_MIN, DATA_KEY_MAX = 8, 400
+
+
+def data_key_in(body) -> str:
+    """The key from a request's body, {"key": "…"}. Checked here rather than by a model, so that a refusal never repeats
+    what was sent (FastAPI's own validation errors echo the value back)."""
+    key = body.get("key") if isinstance(body, dict) else None
+    if not isinstance(key, str) or not DATA_KEY_MIN <= len(key.strip()) <= DATA_KEY_MAX:
+        raise HTTPException(422, f"Send the key as {{\"key\": \"…\"}}, {DATA_KEY_MIN} to {DATA_KEY_MAX} characters.")
+    return key
 
 
 def check_data_key(k: dict, secret: str) -> None:
@@ -214,8 +223,13 @@ def mount(app, hub, keys: Keys) -> None:
         return guard(keys.test, person(me), kid)
 
     @app.post("/me/keys/{kid}")
-    def save(kid: str, body: DataKeyIn, me: dict = Depends(auth)):
-        return guard(keys.save, person(me), kid, body.key)
+    async def save(kid: str, request: Request, me: dict = Depends(auth)):
+        try:
+            body = await request.json()
+        except Exception:
+            body = None
+        key = data_key_in(body)
+        return await run_in_threadpool(lambda: guard(keys.save, person(me), kid, key))
 
     @app.delete("/me/keys/{kid}")
     def remove(kid: str, sure: bool = False, me: dict = Depends(auth)):

@@ -80,6 +80,20 @@ def put_path(box, rel: str, path: str) -> None:
             box.put(rel, f.read())
 
 
+def remove_path(box, rel: str) -> None:
+    """data/<rel> out of the box (a model's folder, before another commit of it goes in)."""
+    if hasattr(box, "remove_tree"):
+        box.remove_tree(rel)
+
+
+def file_sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 class KeyIn(BaseModel):
     token_id: str = Field(min_length=4, max_length=200)
     token_secret: str = Field(min_length=4, max_length=400)
@@ -118,6 +132,14 @@ class ModalBox:
     def put_file(self, rel: str, path: str) -> None:
         """A file on the hub's disk into data/<rel> (folders made as needed), streamed rather than read into memory."""
         self.sb.filesystem.copy_from_local(path, f"{DATA_DIR}/{rel}")
+
+    def remove_tree(self, rel: str) -> None:
+        """data/<rel> and everything in it, gone (nothing there is fine)."""
+        try:
+            self.sb.filesystem.remove(f"{DATA_DIR}/{rel}", recursive=True)
+        except Exception as e:
+            if "NotFound" not in type(e).__name__:
+                raise
 
     def run(self, code: str, seconds: int) -> dict:
         self.sb.filesystem.write_text(code, "/work/cell.py")
@@ -181,6 +203,10 @@ class LocalBox:
         dest = os.path.join(self.dir, "data", *rel.split("/"))
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         shutil.copyfile(path, dest)
+
+    def remove_tree(self, rel: str) -> None:
+        import shutil
+        shutil.rmtree(os.path.join(self.dir, "data", *rel.split("/")), ignore_errors=True)
 
     def run(self, code: str, seconds: int) -> dict:
         path = os.path.join(self.dir, "cell.py")
@@ -264,10 +290,10 @@ class Cloud:
                 "ready": self.has_key(lab["head"])}
 
     # ------------------------------------------------------------ the lab's files, in every run
-    def stage(self, box, lab, extra: tuple = (), code: str = "") -> list:
+    def stage(self, box, lab, extra: tuple = (), code: str = "", state: Optional[dict] = None) -> list:
         """Copy the lab's files (the latest version of each) and any run inputs into the box, under data/, and the models
-        the code names under data/models/<repo>/ (stage_models). Returns what went in: [{media, name, sha256}]. Big
-        files and anything past the caps stay out."""
+        the code names under data/models/<repo>/ (stage_models; `state` keeps what this box holds of them). Returns what
+        went in: [{media, name, sha256}]. Big files and anything past the caps stay out."""
         hub, names, total, staged = self.hub, [], 0, []
         try:
             files = hub.labs.files(lab["head"], lab["id"])["files"]
@@ -294,7 +320,9 @@ class Cloud:
                 continue
             if not path or os.path.getsize(path) > STAGE_FILE_MAX or total + os.path.getsize(path) > STAGE_MAX:
                 continue
-            safe = os.path.basename(str(name)).replace("/", "_") or mid
+            safe = os.path.basename(str(name)).replace("/", "_")
+            if not safe.strip(".") or safe == "models":     # never ".", ".." or the models' folder: those aren't a file's name
+                safe = mid
             if safe in names:
                 continue
             with open(path, "rb") as f:
@@ -303,43 +331,72 @@ class Cloud:
             total += len(data)
             names.append(safe)
             staged.append({"media": mid, "name": safe, "sha256": hashlib.sha256(data).hexdigest()})
-        return staged + self.stage_models(box, lab, code, set())
+        return staged + self.stage_models(box, lab, code, state if state is not None else {}, 0)
 
-    def stage_models(self, box, lab, code: str, have: set) -> list:
+    def stage_models(self, box, lab, code: str, state: dict, cell: int) -> list:
         """The lab's models (fetch_model) that the code names, by their folder (laion--clap-htsat-unfused) or their id
         (laion/clap-htsat-unfused), copied into data/models/<folder>/ with their own file tree, streamed from disk. Only
-        models the code names, so a run that uses none doesn't wait for gigabytes. `have`: folders already in the box."""
+        models the code names, so a run that uses none doesn't wait for gigabytes.
+
+        `state` is what this box holds (its manifest): each model's commit, bytes and whether all of it went in, and the
+        bytes of every model in it together, held to MODELS_STAGE_MAX for the box's whole life. A model the box has at an
+        older commit, or only part of, is cleared and copied in again. `cell`: how many cells the box ran before this
+        one, kept with each file and each clearing, so Run again does the same at the same point. Returns the files
+        that went in; state["short"] names the models that didn't, or not all of them."""
         from .datasources import model_folder, safe_path
         dc = getattr(self.hub, "datachecks", None)
+        state["short"] = []
         if not dc or not code or not lab:
             return []
         with self.hub.store.ro() as c:
             models = dc.models(c, lab["id"])
-        out, total = [], 0
-        for repo, parts in models.items():
+        held = state.setdefault("models", {})
+        out = []
+        for repo, mdl in models.items():
             folder = model_folder(repo)
-            if folder in have or not (folder in code or repo in code):
+            if not (folder in code or repo in code):
                 continue
-            size = sum(p[3] for p in parts)
-            if total + size > MODELS_STAGE_MAX:
+            have = held.get(folder)
+            if have and have["commit"] == mdl["commit"] and have["complete"]:
                 continue
-            for mid, path, artifact, _ in parts:
+            size = sum(p[3] for p in mdl["files"])
+            used = state.get("model_bytes", 0) - (have["bytes"] if have else 0)
+            if used + size > MODELS_STAGE_MAX:
+                state["short"].append(f"{folder} (over the {MODELS_STAGE_MAX // 2 ** 30} GB of models one machine gets)")
+                continue
+            if have:                                  # another commit, or part of it: cleared first, so nothing old is left
+                remove_path(box, f"models/{folder}")
+                state.setdefault("removed", []).append({"name": f"models/{folder}", "cell": cell})
+                state["model_bytes"] = used
+                held.pop(folder, None)
+            copied, complete = 0, True
+            for mid, path, artifact, fsize, sha in mdl["files"]:
                 blob = self.hub.files.blob(artifact)
-                if not blob or not safe_path(path):
+                if not blob or not safe_path(path) or not sha:
+                    complete = False
                     continue
                 rel = f"models/{folder}/{path}"
-                put_path(box, rel, blob)
-                out.append({"media": mid, "name": rel, "sha256": artifact, "model": True})
-            total += size
-            have.add(folder)
+                try:
+                    put_path(box, rel, blob)
+                except Exception as e:
+                    print(f"[relay] couldn't copy {rel} into a cloud machine: {type(e).__name__}", flush=True)
+                    complete = False
+                    continue
+                out.append({"media": mid, "name": rel, "sha256": sha, "model": True, "commit": mdl["commit"], "cell": cell})
+                copied += fsize
+            held[folder] = {"commit": mdl["commit"], "bytes": copied, "complete": complete}
+            state["model_bytes"] = used + copied
+            if not complete:
+                state["short"].append(f"{folder} (not all its files: the next cell that names it tries again)")
         return out
 
-    def staged_note(self, staged: list) -> str:
+    def staged_note(self, staged: list, short=()) -> str:
         names = [x["name"] if isinstance(x, dict) else x for x in staged if not (isinstance(x, dict) and x.get("model"))]
         models = sorted({x["name"].split("/")[1] for x in staged if isinstance(x, dict) and x.get("model")})
         return ((f"The lab's files are in data/: {', '.join(names[:12])}" + (f" and {len(names) - 12} more" if len(names) > 12 else "")
                  + ". Read them from there (e.g. pandas.read_csv('data/<name>')).\n") if names else "") + (
-                f"Models in data/models/: {', '.join(models)} (e.g. from_pretrained('data/models/{models[0]}')).\n" if models else "")
+                f"Models in data/models/: {', '.join(models)} (e.g. from_pretrained('data/models/{models[0]}')).\n" if models else "") + (
+                f"Not in data/models/: {'; '.join(short)}.\n" if short else "")
 
     # ------------------------------------------------------------ run_code, for agents BouncingMoon runs
     def used(self, c, task: int) -> float:
@@ -438,7 +495,8 @@ class Cloud:
                 fresh = None
                 try:
                     fresh = self.Box(token, network=False, packages=packages)
-                    staged = self.stage(fresh, lab, code=code)
+                    state: dict = {}
+                    staged = self.stage(fresh, lab, code=code, state=state)
                     frozen = fresh.run(FREEZE, 120)
                 except Exception as e:                 # the machine couldn't be built (a package that won't install, say)
                     if fresh is not None:
@@ -452,18 +510,24 @@ class Cloud:
                 box = fresh
                 with self.lock:
                     self.open[task] = box
-                    self.manifests[task] = {"box": uuid.uuid4().hex[:12], "files": staged, "asked": list(packages),   # which sandbox: Run again replays only its cells
-                                            "packages": [l for l in (frozen.get("stdout") or "").splitlines() if "==" in l][:400]}
-            else:                                    # a later cell that names a model the box doesn't have yet: it goes in now
-                m = self.manifests.get(task) or {}
-                have = {f["name"].split("/")[1] for f in m.get("files") or [] if f.get("model")}
-                more = self.stage_models(box, lab, code, have)
-                if more:
+                    self.manifests[task] = {**state, "box": uuid.uuid4().hex[:12], "files": staged, "asked": list(packages),   # which sandbox: Run again replays only its cells
+                                            "packages": [l for l in (frozen.get("stdout") or "").splitlines() if "==" in l][:400],
+                                            "cells": 0}
+            else:                                    # a later cell that names a model the box lacks (or has at another commit, or in part)
+                with self.lock:
+                    m = self.manifests.setdefault(task, {})
+                more = self.stage_models(box, lab, code, m, m.get("cells", 0))
+                if more or m.get("short"):
                     m["files"] = list(m.get("files") or []) + more
                     staged = more
+            short = list((self.manifests.get(task) or {}).get("short") or [])
             started = time.monotonic()
             r = box.run(code, secs)
             took = round(time.monotonic() - started, 1)
+            with self.lock:                          # cells this box has run: where Run again puts each model's files
+                m = self.manifests.get(task)
+                if m is not None:
+                    m["cells"] = m.get("cells", 0) + 1
         finally:
             with self.lock:
                 self.reserved[lab["id"]] = max(0, self.reserved.get(lab["id"], 0) - secs)
@@ -501,7 +565,8 @@ class Cloud:
         out = (r["stdout"] or "")[-OUTPUT_CHARS:]
         err = (r["stderr"] or "")[-4000:]
         return ((f"Packages apply to a task's first cell, when its machine is built; this one already runs without {', '.join(packages)}.\n" if late else "")
-                + (self.staged_note(staged) if staged else "") + (f"Evidence {ev} (this run's output, to cite in claims of kind run).\n" if ev else "")
+                + (self.staged_note(staged or [], short) if staged or short else "")
+                + (f"Evidence {ev} (this run's output, to cite in claims of kind run).\n" if ev else "")
                 + f"Run code_run:{cur.lastrowid} (a checker opens it by that id). Exit code {r['exit_code']} after {took} s."
                 + (f"\nOutput:\n{out}" if out.strip() else "\n(no output)")
                 + (f"\nErrors:\n{err}" if err.strip() else "")
@@ -602,18 +667,24 @@ class Cloud:
         try:
             pinned = tuple(m.get("packages") or ())        # every version it had, its dependencies included
             box = self.Box(token, network=False, packages=pinned)
-            for f in m.get("files") or []:
+            files, removed = m.get("files") or [], m.get("removed") or []
+            for f in files:                          # every file it read is checked by content before anything runs
                 path = hub.files.blob(hub.files.row(f["media"])["artifact"])
-                if f.get("model"):                     # a model's file: kept by its sha256, so its name on disk says it's the same
-                    if not path or hub.files.row(f["media"])["artifact"] != f["sha256"]:
-                        raise SandboxError(f"{f['name']} isn't the file it read any more, so it can't be run again exactly.")
-                    put_path(box, f["name"], path)
-                    continue
-                data = open(path, "rb").read() if path else b""
-                if hashlib.sha256(data).hexdigest() != f["sha256"]:
+                if not path or file_sha256(path) != f["sha256"]:
                     raise SandboxError(f"{f['name']} isn't the file it read any more (its content changed), so it can't be run again exactly.")
-                box.put(f["name"], data)
-            for code in cells:
+            for i, code in enumerate(cells):          # each file goes in where it first did: before the cell that named it
+                for x in removed:
+                    if x.get("cell", 0) == i:
+                        remove_path(box, x["name"])
+                for f in files:
+                    if f.get("cell", 0) != i:
+                        continue
+                    path = hub.files.blob(hub.files.row(f["media"])["artifact"])
+                    if f.get("model"):
+                        put_path(box, f["name"], path)
+                    else:
+                        with open(path, "rb") as fh:
+                            box.put(f["name"], fh.read())
                 result = box.run(code, CALL_SECONDS)
             same = (result["stdout"] or "").strip() == (r["stdout"] or "").strip() and result["exit_code"] == r["exit_code"]
             status = "done"

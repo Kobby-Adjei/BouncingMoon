@@ -380,18 +380,20 @@ class DataChecks:
         self.label_lab(c, lab_id)
 
     def models(self, c, lab_id: str) -> dict:
-        """The models fetch_model brought into this lab: {repo: [(file id, path in the repo, artifact, size)]}, the latest
-        commit fetched of each only (a model fetched again at a new commit replaces the older one in runs)."""
-        rows = c.execute("SELECT s.file, s.dataset, s.record, s.original, m.artifact, m.size FROM lab_files f "
+        """The models fetch_model brought into this lab: {repo: {"commit", "files": [(file id, path in the repo,
+        artifact, size, sha256)]}}, the latest commit fetched of each only (a model fetched again at a new commit
+        replaces the older one in runs)."""
+        rows = c.execute("SELECT s.file, s.dataset, s.record, s.original, s.meta, m.artifact, m.size FROM lab_files f "
                          "JOIN file_sources s ON s.file=f.file JOIN media m ON m.id=f.file "
                          "WHERE f.lab=? AND s.source='huggingface-model' AND m.revoked IS NULL ORDER BY f.id", (lab_id,)).fetchall()
         latest = {r["dataset"]: r["record"] for r in rows}
         out: dict = {}
         for r in rows:
             if r["record"] == latest[r["dataset"]] and r["artifact"]:
-                parts = out.setdefault(r["dataset"], [])
+                parts = out.setdefault(r["dataset"], {"commit": r["record"], "files": []})["files"]
                 if all(p[1] != r["original"] for p in parts):
-                    parts.append((r["file"], r["original"], r["artifact"], r["size"] or 0))
+                    sha = str((json.loads(r["meta"] or "{}") if r["meta"] else {}).get("sha256") or "")
+                    parts.append((r["file"], r["original"], r["artifact"], r["size"] or 0, sha))
         return out
 
     def model_file_ids(self, c, lab_id: str) -> set:

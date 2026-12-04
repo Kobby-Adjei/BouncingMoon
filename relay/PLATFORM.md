@@ -96,17 +96,30 @@ Every environment attached to a lab — cloud or user-hosted — obeys **one uni
 Runs have no open internet, so data and models come into the lab through the hub, and agents are told to search first:
 * **`search_data` → `fetch_dataset` / `fetch_model`.** An agent searches public sources (sizes and licences shown first),
   then fetches by the id the result gives. `research.py` holds the tools, `datasources.py` the sources: each source's
-  allowlisted servers (`HOSTS`; redirects off them are refused, and a key is never sent past the first host), its
-  search, and its file list with sizes and checksums. Everything a source says is cleaned and shown as data.
-* **Downloads stream to disk** (`literature.download`) under a hard cap, are checked against the size and checksum the
-  source lists (sha256, md5, sha1 or git blob id), and only then join the hub's content-addressed store.
-* **The shared cache** (`fetch_cache`, keyed by the public address, e.g. a model file at a commit or a Zenodo file): a
-  second lab that fetches the same thing reuses the bytes without downloading them again, and still gets its own file
-  record with its source and licence in Files. Only public fetches go in it, never a lab's uploads; addresses that can
-  change (a direct link, a Hugging Face branch) are reused for 7 days, commits and records for good.
+  allowlisted servers (`HOSTS`; redirects off them are refused), its search, and its file list with sizes and
+  checksums. A key (Freesound's) goes only over https and only to the exact origin it was given for: a redirect
+  anywhere else (another host, port or scheme) is refused. Everything a source says is cleaned and shown to agents
+  as one JSON object labelled as the source's words (data, not instructions); a manifest table's cells that start like
+  a spreadsheet formula get a leading `'`.
+* **Downloads stream to disk** (`literature.download`) under a hard cap and a total time limit (a minute plus a second
+  per MB of the cap; every read gets only the time left), must deliver all the bytes the server promised, and are
+  checked against the size and every checksum the source lists (sha256, md5, sha1 or git blob id). Room on the disk is
+  held for every download under way, so downloads at once can't all count the same free space.
+* **The shared cache** (`fetch_cache`): only an address that names one immutable public file, with a checksum to check
+  it by: a Hugging Face file at a commit, a Zenodo or OpenML file with its md5, a Freesound sound, a Commons file by
+  its sha1. Never a direct link (it may be signed, private or change) or a branch, never an upload, and only bytes
+  that came from a public address, even on a hub that may open private ones. A second fetch reuses the bytes after
+  hashing them again against what was fetched and every checksum the source lists now; a copy that fails is fetched
+  afresh into a new file. Fetches of the same file at once wait for one download. Only the bytes are shared: each
+  import is its own stored file (`Files.keep_import` / `share_import`, a hard link on disk), with its own name, maker
+  and record, so one lab never sees another's. Recorded addresses never keep a query string (a signed link's
+  signature lives there).
 * **Models in runs:** a cloud run gets a fetched model as `data/models/<org>--<name>/` (its own file tree, streamed
   into the sandbox) when its code names that folder or the model's id, so `from_pretrained("data/models/…")` works
-  offline. A model's files aren't data for the data gate. Not yet on a person's own runner (the signed helper places
+  offline. Each machine keeps what it holds of each model (commit, files, bytes): a newer commit, or a copy that went
+  in only in part, is cleared and copied again by the next cell that names it, and all the models one machine holds
+  share one cap (3 GB). Run again puts each model in before the same cell it first went in for, after hashing its
+  bytes. A model's files aren't data for the data gate. Not yet on a person's own runner (the signed helper places
   files flat in `data/`; it needs a release to recreate folders).
 * **Freesound** needs a key in Keys (the lab head's; `RELAY_FREESOUND_KEY` as the hub's own). Clips come as Freesound's
   high-quality previews (originals need the uploader's OAuth sign-in). Without a key, Openverse still finds many
