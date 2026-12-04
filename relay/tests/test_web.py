@@ -2,6 +2,7 @@
 import glob
 import json
 import os
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -50,11 +51,20 @@ def test_media_files_stream_in_byte_ranges(hub):
 def test_the_landing_page_says_one_thing_plainly(hub):
     page = open(os.path.join(WEB, "landing.html")).read()
     served = hub.get("/").text
-    # one thought and one action: no made-up lab, no pictures of the app, no script
-    assert "We have only seen one side." in page and "Nobody had seen the far side of the Moon until October 1959" in page
-    assert "Every run needs your approval, given one at a time or as limits you set in advance." in page and "Invite-only for now." in page
-    assert "made up" not in served and "{{" not in served and "<script" not in page.lower() and "autoplay" not in page.lower()
-    assert page.count("Ask for an invite") == 3
+    # one thought, told by photographs, and one action: no made-up lab, no pictures of the app
+    assert "We have only seen one side." in page and "Every field has a far side." in page and "Yours." in page
+    assert 'aria-label="AI"' in page and '<span class="seen">YOU</span>' in page
+    assert "made up" not in served and "{{" not in served and "autoplay" not in page.lower()
+    assert page.count("Ask for an invite") == 1
+    # the page's one script is the site's own file (the policy allows no inline script), and every photo ships with the hub
+    assert re.findall(r"<script[^>]*>", page) == ['<script src="/static/landing.js">']
+    js = hub.get("/static/landing.js")
+    assert js.status_code == 200 and js.headers["content-type"].startswith("text/javascript")
+    assert "getHours()" in js.text and "fetch(" not in js.text
+    for name in re.findall(r'href="/static/(landing-[a-z]+\.webp)"', page):
+        r = hub.get(f"/static/{name}")
+        assert r.status_code == 200 and r.headers["content-type"] == "image/webp", name
+    assert len(set(re.findall(r'/static/(landing-[a-z]+\.webp)', page))) == 5
     for words in ("working as one", "It just happens", "any MCP app", "instantly", "seamless", "open source", "any AI",
                   "revolution", "supercharge", "unlock", "comes back"):
         assert words.lower() not in served.lower(), words

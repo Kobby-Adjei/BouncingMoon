@@ -5,15 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#f2efe8" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#131210" media="(prefers-color-scheme: dark)">
-<meta name="description" content="BouncingMoon is a lab for open research questions. You direct it, and AI agents from different companies read the sources and run the experiments.">
+<meta name="theme-color" content="#f2efe8">
+<script src="/static/landing.js"></script>
+<meta name="description" content="BouncingMoon is a research notebook where you and AI take on the questions nobody has answered.">
 <title>BouncingMoon · We have only seen one side</title>
 <link rel="canonical" href="{{origin}}/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="BouncingMoon">
 <meta property="og:title" content="BouncingMoon · We have only seen one side">
-<meta property="og:description" content="A lab for open research questions. You direct it; AI agents from different companies read the sources and run the experiments.">
+<meta property="og:description" content="A research notebook where you and AI take on the questions nobody has answered.">
 <meta property="og:url" content="{{origin}}/">
 <meta property="og:image" content="{{origin}}/og.png">
 <meta property="og:image:width" content="1200">
@@ -25,24 +25,38 @@
 <link rel="alternate icon" href="/favicon.ico" sizes="32x32">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="preload" href="/static/serif-400-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/static/relay.css">
+<link rel="preload" href="/static/landing-moon.webp" as="image" type="image/webp">
 <style>
-/* One thought, said plainly: the Moon has a side nobody had seen, and it was there all along. The mark carries it:
-   the seen half in ink, the unseen half only an edge, its dots drifting slowly round the side nobody has seen yet.
-   No script, no pictures of the app, and with reduced motion the edge stands still. */
-/* Source Serif 4 (SIL Open Font License 1.1, see serif-OFL.txt), served from BouncingMoon itself. */
+/* One arc, told by photographs in the shape of the mark. Lit part of each disc = the part that has been seen.
+   The Moon fills in as you scroll (people went and looked). Then four fields (the ocean, the universe, medicine,
+   the past), each lit only as far as it is known, waning down the page. The last disc has no photograph. Yours. */
+/* IBM Plex Sans and Source Serif 4 (SIL Open Font License 1.1, see plex-OFL.txt and serif-OFL.txt), served from BouncingMoon itself. */
+@font-face { font-family: "IBM Plex Sans"; font-style: normal; font-weight: 100 700; font-display: swap; src: url(/static/plex-sans-var-latin-ext.woff2) format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "IBM Plex Sans"; font-style: normal; font-weight: 100 700; font-display: swap; src: url(/static/plex-sans-var-latin.woff2) format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
 @font-face { font-family: 'Source Serif 4'; font-style: normal; font-weight: 400; font-display: swap; src: url(/static/serif-400-latin-ext.woff2) format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
 @font-face { font-family: 'Source Serif 4'; font-style: normal; font-weight: 400; font-display: swap; src: url(/static/serif-400-latin.woff2) format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
 :root { --paper: #f2efe8; --ink: #191714; --soft: #6b665e; --rule: rgba(25, 23, 20, .14); --on-ink: #f2efe8;
-        --serif: "Source Serif 4", ui-serif, "New York", Georgia, serif; }
+        --font: "IBM Plex Sans", -apple-system, "Segoe UI", system-ui, sans-serif;
+        --serif: "Source Serif 4", ui-serif, "New York", Georgia, serif;
+        /* the unlit part of a photograph: still there, but in shadow, the way earthshine shows a moon's night side */
+        --night-f: brightness(.26) saturate(.45); }
+/* night: set by the clock script; without script, fall back to the device's own setting */
+:root[data-theme="dark"] { --paper: #11100e; --ink: #ece8df; --soft: #9a948a; --rule: rgba(236, 232, 223, .14); --on-ink: #11100e;
+          --night-f: brightness(.3) saturate(.45); }
 @media (prefers-color-scheme: dark) {
-  :root { --paper: #131210; --ink: #ece8df; --soft: #9a948a; --rule: rgba(236, 232, 223, .14); --on-ink: #131210; }
+  :root:not([data-theme]) { --paper: #11100e; --ink: #ece8df; --soft: #9a948a; --rule: rgba(236, 232, 223, .14); --on-ink: #11100e;
+          --night-f: brightness(.3) saturate(.45); }
 }
-html, body { background: var(--paper); color: var(--ink); }
-main { overflow: visible; }                     /* relay.css clips main for the app's slide-ins; here it would cut focus rings */
-.l { max-width: 1440px; margin: 0 auto; padding: 0 clamp(24px, 5vw, 80px); }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--paper); color: var(--ink); }
+body { font: 16px/1.45 var(--font); -webkit-font-smoothing: antialiased; letter-spacing: -.003em; overflow-x: hidden; }
+a { color: inherit; text-decoration: none; }
+a:focus-visible { outline: 2px solid var(--ink); outline-offset: 4px; border-radius: 4px; }
+h1, h2 { margin: 0; font-family: var(--serif); font-weight: 400; color: var(--ink); }
+.l { max-width: 1520px; margin: 0 auto; padding: 0 clamp(24px, 5vw, 80px); }
+
 nav { display: flex; align-items: center; gap: 12px 28px; height: 80px; }
-nav .wm { display: flex; align-items: center; gap: 10px; min-height: 44px; color: var(--ink); font: 500 18px/1 var(--font); }
+nav .wm { display: flex; align-items: center; gap: 10px; min-height: 44px; font: 500 18px/1 var(--font); }
 nav .wm svg { width: 22px; height: 22px; }
 nav .q { display: inline-flex; align-items: center; min-height: 44px; margin-inline-start: auto; color: var(--soft); font: 400 15px/1 var(--font); white-space: nowrap; }
 nav .q:hover { color: var(--ink); }
@@ -50,85 +64,161 @@ nav .q:hover { color: var(--ink); }
       font: 500 15px/1 var(--font); white-space: nowrap; }
 .go:hover { opacity: .88; }
 
-.hero { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); align-items: center; gap: clamp(24px, 4vw, 48px);
-        min-height: clamp(560px, calc(100svh - 160px), 680px); padding-block: 24px 48px; }
-h1, h2 { margin: 0; font-family: var(--serif); font-weight: 400; color: var(--ink); }
-h1 { font-size: clamp(48px, 6.4vw, 96px); line-height: 1.02; letter-spacing: -.02em; text-wrap: balance; }
-.sub { margin: 28px 0 40px; font: 400 20px/1.5 var(--font); color: var(--soft); max-width: 36ch; text-wrap: balance; }
-.moon { justify-self: end; width: min(100%, 502px); aspect-ratio: 502 / 520; }
-.moon svg { display: block; width: 100%; height: 100%; }
-.moon .seen { fill: var(--ink); }
-.moon .unseen { --gap: 8px; fill: none; stroke: var(--ink); stroke-width: 1.5px; stroke-dasharray: 1 7; stroke-linecap: round; vector-effect: non-scaling-stroke;
-  animation: orbit 1.6s linear infinite; }
-/* one dot's spacing per turn, so the loop has no seam; down the right edge, the way the Moon turns */
-@keyframes orbit { to { stroke-dashoffset: calc(-1 * var(--gap)); } }
-@media (prefers-reduced-motion: reduce) { .moon .unseen { animation: none; } }
+/* a disc: the whole photograph faint, the seen part of it in full, the unseen limb dotted */
+.disc { display: block; width: 100%; height: auto; overflow: visible; }
+.disc .night { filter: var(--night-f); }
+.disc .edge { fill: none; stroke: var(--ink); stroke-width: 1.6px; stroke-dasharray: 0 7; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 
-.say { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 48px; padding-block: clamp(56px, 6vw, 88px); border-top: 1px solid var(--rule); }
-.say .big { margin: 0; font: 400 clamp(26px, 2.6vw, 36px)/1.35 var(--serif); letter-spacing: -.01em; max-width: 26ch; text-wrap: pretty; }
-.say .small { margin: 0; align-self: end; font: 400 18px/1.6 var(--font); color: var(--soft); max-width: 44ch; }
+/* 1 · the side we have seen, and the scroll that shows the other one */
+.hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); align-items: center; gap: clamp(24px, 4vw, 72px);
+        min-height: calc(100svh - 80px); padding-block: 16px 56px; }
+h1 { font-size: clamp(46px, 5.4vw, 88px); line-height: 1.02; letter-spacing: -.022em; text-wrap: balance; }
+.sub { margin: 24px 0 0; font: 400 20px/1.5 var(--font); color: var(--soft); max-width: 30ch; text-wrap: balance; }
+/* the line echoes the mark: YOU in solid ink, like the seen half; AI only a dotted outline, like the unseen edge */
+.sub .seen { color: var(--ink); font-weight: 500; letter-spacing: .02em; }
+.sub .unseen { display: inline-block; width: 1.195em; height: .7em; vertical-align: baseline; margin: 0 .04em; overflow: visible; }
+.sub .unseen circle { fill: var(--ink); }
+.moon { justify-self: end; width: min(100%, calc(100svh - 190px), 780px); }
+.moon figcaption, .hang figcaption { margin-top: 18px; font: 400 15px/1.4 var(--font); color: var(--soft); font-variant-numeric: tabular-nums; }
+.moon figcaption { text-align: right; opacity: var(--cap, 1); }
+figure { margin: 0; }
+b { font-weight: 500; color: var(--ink); }
+
+/* pinned while the far side fills in (landing script adds .pin; without it, or with reduced motion, nothing is pinned) */
+.pin .stage { height: 230svh; }
+.pin .stage .hero { position: sticky; top: 0; height: 100svh; min-height: 0; padding-block: 0 80px; }
+
+/* 2 · four more far sides, each lit only as far as it is known, waning down the page */
+.far { padding-block: clamp(72px, 8vw, 128px) clamp(72px, 8vw, 120px); border-top: 1px solid var(--rule); }
+.far h2 { font-size: clamp(32px, 3.4vw, 52px); line-height: 1.1; letter-spacing: -.014em; }
+.hang { --w: min(43vw, 640px); list-style: none; margin: clamp(48px, 6vw, 96px) 0 0; padding: 0; display: flex; flex-direction: column; }
+.hang > li { width: var(--w); }
+.hang > li + li { margin-top: calc(var(--w) * -.42); }
+.hang > li:nth-child(even) { align-self: flex-end; }
+.hang > li.yours { width: 100%; display: grid; grid-template-columns: var(--w) minmax(0, 1fr); align-items: end; gap: clamp(32px, 6vw, 120px); }
+.yours h2 { font-size: clamp(40px, 4.4vw, 68px); line-height: 1; letter-spacing: -.02em; margin-bottom: 32px; }
+
+footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 24px; padding: 28px 0 40px; border-top: 1px solid var(--rule);
+         color: var(--soft); font: 400 13px/1.6 var(--font); }
+footer a { color: var(--soft); text-decoration: underline 1px; text-underline-offset: 3px; }
+footer a:hover, footer a:focus-visible { text-decoration-thickness: 2px; color: var(--ink); }
+footer .cr { flex-basis: 100%; margin: 0 0 8px; max-width: 130ch; }
+footer .cr p { margin: 8px 0 0; }
+footer summary { cursor: pointer; width: max-content; list-style: none; text-decoration: underline 1px; text-underline-offset: 3px; }
+footer summary::-webkit-details-marker { display: none; }
+footer summary:hover, footer summary:focus-visible { color: var(--ink); }
 .real { margin: 28px 0 0; font: 400 15px/1.5 var(--font); color: var(--soft); max-inline-size: 53ch; overflow-wrap: anywhere; }
 .real a { display: block; margin-top: 4px; color: var(--ink); text-decoration: underline 1px var(--soft); text-underline-offset: 4px; }
-.real a:hover, .real a:focus-visible, footer a:hover, footer a:focus-visible { text-decoration-thickness: 2px; }
+.real a:hover, .real a:focus-visible { text-decoration-thickness: 2px; }
 
-.end { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 32px; padding-block: 88px 104px; border-top: 1px solid var(--rule); }
-.end h2 { font-size: clamp(40px, 4.4vw, 64px); line-height: 1.05; letter-spacing: -.02em; }
-.end .note { margin: 16px 0 0; font: 400 15px/1.5 var(--font); color: var(--soft); }
-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 24px; padding: 28px 0 40px; border-top: 1px solid var(--rule);
-         color: var(--soft); font: 400 13px/1.5 var(--font); }
-footer > span:first-child { max-width: 75ch; }
-footer a { display: inline-flex; align-items: center; min-height: 32px; color: var(--soft); text-decoration: underline 1px; text-underline-offset: 3px; }
-
-@media (max-width: 860px) { .say { grid-template-columns: minmax(0, 1fr); gap: 28px; } }
-@media (max-width: 700px) {
-  nav .go { display: none; }                    /* the hero's own button is right below */
-  .hero { grid-template-columns: minmax(0, 1fr); min-height: 0; padding-block: 32px 56px; gap: 40px; }
-  .moon { justify-self: start; width: min(78%, 360px); }
-  .moon .unseen { stroke-dasharray: .8 6; --gap: 6.8px; }
+@media (max-width: 760px) {
+  .hero, .pin .stage .hero { grid-template-columns: minmax(0, 1fr); align-content: center; gap: 28px; }
+  .hero { min-height: 0; padding-block: 24px 56px; }
+  h1 { font-size: clamp(40px, 11vw, 52px); }
+  .sub { margin: 16px 0 0; font-size: 18px; }
+  .moon { justify-self: center; width: min(100%, 46svh); }
+  .moon figcaption { margin-top: 10px; }
+  .hang { --w: 80vw; }
+  .hang > li + li { margin-top: 40px; }
+  .hang > li.yours { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .yours h2 { margin-bottom: 20px; }
 }
-@media (max-width: 480px) {
-  .end { flex-direction: column; align-items: flex-start; gap: 20px; padding-block: 64px 72px; }
-}
-@media (max-width: 350px) { h1 { font-size: 44px; } }
 </style>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
   <symbol id="mark" viewBox="0 0 64 64"><path d="M30 10a22 22 0 0 0 0 44z" fill="currentColor"/><path d="M34 10.4a22 22 0 0 1 0 43.2" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-dasharray="0 10.6"/></symbol>
+  <defs><clipPath id="round"><circle cx="50" cy="50" r="48"/></clipPath>
+    <filter id="soft" x="-5%" y="-5%" width="110%" height="110%"><feGaussianBlur stdDeviation="1.1"/></filter></defs>
 </svg>
 <div class="l">
   <nav aria-label="BouncingMoon">
     <a class="wm" href="/"><svg aria-hidden="true"><use href="#mark"/></svg>BouncingMoon</a>
     <a class="q" href="/app">Sign in</a>
-    <a class="go" href="/app#invite">Ask for an invite</a>
   </nav>
 
   <main>
-    <header class="hero">
-      <div>
-        <h1>We have only seen one side.</h1>
-        <p class="sub">BouncingMoon is a lab for open research questions. You direct it, and AI agents from different companies read the sources and run the experiments.</p>
-        <a class="go" href="/app#invite">Ask for an invite</a>
-      </div>
-      <div class="moon" aria-hidden="true">
-        <!-- the side we've seen, in ink; the side we haven't, only its edge -->
-        <svg viewBox="18 0 502 520"><path class="seen" d="M258 20a240 240 0 0 0 0 480z"/><path class="unseen" d="M278 20.8a240 240 0 0 1 0 478.4"/></svg>
-      </div>
-    </header>
+    <div class="stage">
+      <header class="hero">
+        <div>
+          <h1>We have only seen one side.</h1>
+          <p class="sub">A research notebook where <span class="seen">YOU</span> and <svg class="unseen" role="img" aria-label="AI" viewBox="0 0 23.9 14"><circle cx="1.30" cy="12.70" r="1.30"/><circle cx="3.00" cy="8.90" r="1.30"/><circle cx="4.70" cy="5.10" r="1.30"/><circle cx="6.40" cy="1.30" r="1.30"/><circle cx="8.10" cy="5.10" r="1.30"/><circle cx="9.80" cy="8.90" r="1.30"/><circle cx="11.50" cy="12.70" r="1.30"/><circle cx="6.40" cy="8.90" r="1.30"/><circle cx="19.40" cy="1.30" r="1.30"/><circle cx="19.40" cy="5.10" r="1.30"/><circle cx="19.40" cy="8.90" r="1.30"/><circle cx="19.40" cy="12.70" r="1.30"/><circle cx="16.20" cy="1.30" r="1.30"/><circle cx="22.60" cy="1.30" r="1.30"/><circle cx="16.20" cy="12.70" r="1.30"/><circle cx="22.60" cy="12.70" r="1.30"/></svg> take on the questions nobody has answered.</p>
+        </div>
+        <figure class="moon">
+          <svg class="disc" viewBox="0 0 100 100" role="img" aria-label="The far side of the Moon, photographed by the Apollo 16 crew in 1972.">
+            <defs><mask id="m-moon" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><path id="lit-moon" fill="#fff" filter="url(#soft)" d="M50 2A48 48 0 0 0 50 98A0.001 48 0 0 0 50 2Z"/></mask></defs>
+            <image class="night" href="/static/landing-moon.webp" x="2" y="2" width="96" height="96" clip-path="url(#round)"/>
+            <g clip-path="url(#round)"><image href="/static/landing-moon.webp" x="2" y="2" width="96" height="96" mask="url(#m-moon)"/></g>
+            <path class="edge" id="edge-moon" d="M51.6 .4a49.6 49.6 0 0 1 0 99.2"/>
+          </svg>
+          <figcaption>Seen 1959</figcaption>
+        </figure>
+      </header>
+    </div>
 
-    <section class="say" aria-label="What BouncingMoon does">
-      <p class="big">Nobody had seen the far side of the Moon until October 1959, when Luna 3 photographed it.</p>
-      <div>
-        <p class="small">Every claim is checked against a source the lab opened itself, and the original file is kept. Experiments run as code on your own machine or on a cloud machine in your account, with each run's code and inputs stored beside its output. Before an idea is accepted it needs evidence, a run whose numbers beat seed noise, and a check by an agent from a rival company. Dead ends are recorded with the reason. Every run needs your approval, given one at a time or as limits you set in advance.</p>
-        {{real}}
-      </div>
+    <section class="far" aria-labelledby="far-h">
+      <h2 id="far-h">Every field has a far side.</h2>
+      <!-- lit fraction = the share that is known: 28.7% of the seafloor mapped (IHO, Apr 2026); about 5% of the universe
+           is ordinary matter, the rest dark matter and dark energy (NASA); about 5% of rare diseases have an FDA-approved
+           treatment (NCATS, Nov 2024); the Voynich manuscript is unread, so nothing of it is lit -->
+      <ol class="hang">
+        <li><figure>
+          <svg class="disc" viewBox="0 0 100 100" role="img" aria-label="A deep-sea jellyfish, Benthocodon hyalinus, from the Arctic Ocean.">
+            <defs><mask id="m-ocean" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><path fill="#fff" filter="url(#soft)" d="M50 2A48 48 0 0 0 50 98A20.448 48 0 0 1 50 2Z"/></mask></defs>
+            <image class="night" href="/static/landing-ocean.webp" x="2" y="2" width="96" height="96" clip-path="url(#round)"/>
+            <g clip-path="url(#round)"><image href="/static/landing-ocean.webp" x="2" y="2" width="96" height="96" mask="url(#m-ocean)"/></g>
+            <path class="edge" d="M51.6 .4a49.6 49.6 0 0 1 0 99.2"/>
+          </svg>
+          <figcaption><b>Seafloor</b> 28.7% mapped</figcaption>
+        </figure></li>
+        <li><figure>
+          <svg class="disc" style="--night-f: brightness(.36) saturate(.5)" viewBox="0 0 100 100" role="img" aria-label="Spiral galaxy NGC 1309, photographed by the Hubble Space Telescope.">
+            <defs><mask id="m-universe" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><path fill="#fff" filter="url(#soft)" d="M50 2A48 48 0 0 0 50 98A43.200 48 0 0 1 50 2Z"/></mask></defs>
+            <image class="night" href="/static/landing-universe.webp" x="2" y="2" width="96" height="96" clip-path="url(#round)"/>
+            <g clip-path="url(#round)"><image href="/static/landing-universe.webp" x="2" y="2" width="96" height="96" mask="url(#m-universe)"/></g>
+            <path class="edge" d="M51.6 .4a49.6 49.6 0 0 1 0 99.2"/>
+          </svg>
+          <figcaption><b>Universe</b> 95% dark</figcaption>
+        </figure></li>
+        <li><figure>
+          <svg class="disc" style="--night-f: brightness(.36) saturate(.5)" viewBox="0 0 100 100" role="img" aria-label="A colony of stem cells grown from a patient with a rare inherited form of albinism.">
+            <defs><mask id="m-disease" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><path fill="#fff" filter="url(#soft)" d="M50 2A48 48 0 0 0 50 98A43.200 48 0 0 1 50 2Z"/></mask></defs>
+            <image class="night" href="/static/landing-disease.webp" x="2" y="2" width="96" height="96" clip-path="url(#round)"/>
+            <g clip-path="url(#round)"><image href="/static/landing-disease.webp" x="2" y="2" width="96" height="96" mask="url(#m-disease)"/></g>
+            <path class="edge" d="M51.6 .4a49.6 49.6 0 0 1 0 99.2"/>
+          </svg>
+          <figcaption><b>Rare diseases</b> 5% treatable</figcaption>
+        </figure></li>
+        <li><figure>
+          <svg class="disc" viewBox="0 0 100 100" role="img" aria-label="A circular diagram from the Voynich manuscript, in a script no one has read.">
+            <image class="night" href="/static/landing-past.webp" x="2" y="2" width="96" height="96" clip-path="url(#round)"/>
+            <path class="edge" d="M51.6 .4a49.6 49.6 0 0 1 0 99.2"/>
+          </svg>
+          <figcaption><b>Voynich manuscript</b> undeciphered</figcaption>
+        </figure></li>
+        <li class="yours">
+          <svg class="disc" viewBox="0 0 100 100" aria-hidden="true" focusable="false"><path class="edge" d="M50 1.4a48.6 48.6 0 0 1 0 97.2a48.6 48.6 0 0 1 0-97.2"/></svg>
+          <div><h2>Yours.</h2><a class="go" href="/app#invite">Ask for an invite</a>{{real}}</div>
+        </li>
+      </ol>
     </section>
-
-    <section class="end"><div><h2>Go and look.</h2><p class="note">Invite-only for now.</p></div><a class="go" href="/app#invite">Ask for an invite</a></section>
   </main>
 
   <footer>
-    <span>BouncingMoon is independent and not affiliated with Anthropic, OpenAI, xAI, Google or Microsoft. Names belong to their owners.</span>
+    <details class="cr"><summary>Sources</summary><p>Photographs, public domain:
+      <a href="https://commons.wikimedia.org/wiki/File:Back_side_of_the_Moon_AS16-3021.jpg">Apollo 16 crew, NASA (AS16-M-3021)</a>,
+      <a href="https://commons.wikimedia.org/wiki/File:Benthocodon_hyalinus_Chukchi_Borderlands.jpg">Caitlin Bailey, GFOE, NOAA Ocean Exploration</a>,
+      <a href="https://commons.wikimedia.org/wiki/File:Hubble_snaps_images_of_a_pinwheel-shaped_galaxy_(opo0607a).tiff">NASA, ESA, Hubble Heritage Team (STScI/AURA), A. Riess</a>,
+      <a href="https://commons.wikimedia.org/wiki/File:Human_induced_pluripotent_stem_cell_colony_(51816035910).jpg">National Eye Institute, NIH</a>,
+      <a href="https://commons.wikimedia.org/wiki/File:Voynich_Manuscript_(121).jpg">Beinecke Rare Book &amp; Manuscript Library, Yale (MS 408)</a>.
+      Figures:
+      <a href="https://nssdc.gsfc.nasa.gov/imgcat/html/object_page/lu3_1.html">NASA NSSDCA, Luna 3, 7 Oct 1959</a>,
+      <a href="https://iho.int/en/global-seabed-mapping-reaches-new-milestone-as-five-million-square-kilometres-added-in-a-year">IHO / Seabed 2030, 28.7% mapped (Apr 2026)</a>,
+      <a href="https://science.nasa.gov/dark-matter/">NASA, ordinary matter about 5% of the universe</a>,
+      <a href="https://ncats.nih.gov/about/director/november-2024">NCATS, about 5% of rare diseases have FDA-approved treatments (Nov 2024)</a>,
+      <a href="https://search.library.yale.edu/catalog/99111670383408651">Yale Library, Beinecke MS 408, language undetermined</a>.
+      Each disc is lit by the share that is known.</p></details>
+    <span>BouncingMoon is independent and not affiliated with Anthropic, OpenAI, xAI, Google or Microsoft.</span>
     {{legal}}
   </footer>
 </div>
