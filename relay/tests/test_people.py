@@ -389,3 +389,20 @@ def test_download_my_data_is_everything_of_mine_and_nothing_of_anyone_elses(tmp_
     assert [x["name"] for x in labs] == ["My plan"] and labs[0]["tasks"][0]["what"] == "Read my plan"   # nothing of ama's
     assert z.read("README.txt").decode().startswith("Your data from BouncingMoon.")
     assert c.get("/me/export", headers=H(claude)).status_code == 403
+
+
+def test_a_person_adds_or_changes_their_own_email_with_a_code(rs, tmp_path):
+    c, fake = rs
+    tok = c.post("/auth/verify", json={"email": "kobby@example.com", "code": (c.post("/auth/email", json={"email": "kobby@example.com"}), fake.code())[1]}).json()["token"]
+    assert c.get("/me/email", headers=H(tok)).json() == {"email": "kobby@example.com", "can_send": True}
+    assert c.post("/me/email", headers=H(tok), json={"email": "new@Example.com"}).json() == {"sent": True, "email": "new@example.com"}
+    assert fake.sent[-1]["to"] == ["new@example.com"]
+    assert c.post("/me/email/verify", headers=H(tok), json={"email": "new@example.com", "code": "000000"}).status_code == 401
+    assert c.get("/me/email", headers=H(tok)).json()["email"] == "kobby@example.com"           # nothing changes on a wrong code
+    r = c.post("/me/email/verify", headers=H(tok), json={"email": "new@example.com", "code": fake.code()})
+    assert r.status_code == 200 and c.get("/me/email", headers=H(tok)).json()["email"] == "new@example.com"
+    # a hub that can't send email says so, instead of a code that never comes
+    bare = TestClient(create_app(data_dir=str(tmp_path / "bare"), admin_token=ADMIN))
+    own = bare.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
+    r = bare.post("/me/email", headers=H(own), json={"email": "a@example.com"})
+    assert r.status_code == 409 and "can't send email" in r.json()["detail"]

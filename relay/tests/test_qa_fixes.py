@@ -146,3 +146,13 @@ def test_an_uploaded_files_origin_fits_what_it_is(board):
     files = {f["name"]: f for f in c.get(f"/labs/{labx['id']}/files", headers=H(kobby)).json()["files"]}
     assert files["notes.txt"]["origin"] == "uploaded by kobby; where it came from isn't said"
     assert files["clip.wav"]["origin"] == "uploaded by kobby; where it was recorded isn't said"
+
+
+def test_a_refused_key_reaches_next_step(board):
+    """The lab's problems name an agent whose key the company refused (hosted was never passed to labs before)."""
+    c, app, kobby, labx = board
+    probs = lambda: c.get(f"/labs/{labx['id']}/notebook", headers=H(kobby)).json()["lab"]["problems"]
+    assert not [p for p in probs() if p["kind"] == "key"]
+    app.state.vault.mark("kobby", "ai-openai", "OpenAI said 401: Incorrect API key provided.")
+    got = [p for p in probs() if p["kind"] == "key"]
+    assert got and got[0]["who"] == "gpt" and "didn't accept" in got[0]["text"]

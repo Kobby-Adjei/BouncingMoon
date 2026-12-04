@@ -1704,6 +1704,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                                name_taken=name_taken),
                                chats=hosted_chats, start=hosted_workers)
     app.state.hosted = hosted
+    labs.hub.hosted = hosted                          # a refused or missing key is one of the lab's problems (Next step)
     hosted.hub.talk = talk                          # notes reach a running agent in its next model turn
     from . import choose as choose_mod             # which model an agent works with, per task when its agents choose
     chooser = choose_mod.Chooser(SimpleNamespace(store=store, now=_now, SYSTEM=SYSTEM, vault=vault, labs=labs, tasks=tasks,

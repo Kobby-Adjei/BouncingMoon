@@ -179,7 +179,7 @@ def test_only_what_the_hub_can_do_has_a_button():
     # a lab file's bytes go up as an artifact and into the lab (POST /labs/{id}/files): the only use of /artifacts
     gone = re.findall(r'["`]/(threads|messages|contacts|media|approvals|inbox|shortcuts|keys|search|jobs)\b', js)
     assert gone == [], gone
-    for word in ("wake", "conversation", "X-Relay-Keep", "/push/act", "/push/devices/kinds"):
+    for word in ("wake", "conversation", "/push/act", "/push/devices/kinds"):
         assert word not in js, word
     pushes = set(re.findall(r'["`](/push/[a-z/]+)', js)) | set(re.findall(r'["`](/me/(?:prefs|needs))', js))
     assert pushes == {"/push/key", "/push/devices", "/push/devices/remove", "/push/test", "/me/prefs", "/me/needs"}, pushes
@@ -552,7 +552,7 @@ def test_autopilot_is_one_switch_by_the_runtime():
     """One notebook-level switch next to the runtime, the head's; its popover says what On does and what still asks; the old
     Runtime tick box lives there now. Each approval offers a worded Approve first, and the autopilot one beside it, said plainly as a change for later runs."""
     js, html = app_files()
-    assert "autopilotButton(), runtimeButton());" in js and '`Autopilot: ${on ? "On" : "Off"}`' in js
+    assert "autopilotButton(), runtimeButton(), meButton());" in js and '`Autopilot: ${on ? "On" : "Off"}`' in js
     assert 'api("PUT", `/labs/${enc(lab)}`, { autopilot: on })' in js and "disabled: !head" in js
     assert "runs over ${LONG_RUN} minutes and anything past a cap still ask" in js and "const LONG_RUN = 30;" in js
     from relay.autopilot import LONG_MINUTES
@@ -769,3 +769,20 @@ def test_what_the_qa_pass_found_stays_fixed_in_the_app():
     assert ".dl .dt { white-space: pre-wrap; overflow-wrap: anywhere;" in html
     # the second opinion goes first to one that can really check: not a scripted demo model, not stuck on checks here
     assert "const rank = (p) => { const co = who(p.handle).company; return (selfRunning(p) ? 0 : 4) + (demo(p) || stuckOnChecks(p) ? 2 : 0)" in js
+
+
+def test_me_holds_your_account_and_the_app_works_from_what_it_last_saw():
+    """Me, behind your own picture: notifications, keys, email, passkeys, your data, leaving, signing out. Offline (or the
+    hub down), the notebook you last opened shows from the copy kept on this device, under a banner that stays in sight."""
+    js, html = app_files()
+    for item in ('"Notifications…"', '{ label: "Keys"', '"Your email…"', '"Passkeys…"', '"Download my data"', '"Delete my account…"', '{ label: "Sign out", run: userSignOut }'):
+        assert item in js[js.index("function accountMenu"):js.index("const meButton")], item
+    assert '"/me/export"' in js and '"/me/delete", { confirm: typed.value.trim() }' in js and '"/me/email/verify"' in js and "`/auth/passkeys/${enc(k.id)}`" in js
+    assert 'if (localStorage.getItem("relay_key") === key) headers["X-Relay-Keep"] = "1";' in js       # only for "keep me signed in"
+    assert '"Can\'t reach BouncingMoon. Showing what you last saw."' in js and ".offnote { display: none; position: sticky; top: 0;" in html
+    assert "const askKey = `bm_ask_${askLab}`;" in js and 'addEventListener("storage", (e) => { if (e.key === "relay_key" && !e.newValue' in js
+    sw = open(os.path.join(WEB, "sw.js")).read()
+    assert "labs\\/lab_[0-9a-f]+\\/notebook" in sw
+    assert "Fix it in Keys" in js[js.index("function taskFix"):js.index("// ------------------------------------------------------------------ talking with an agent")]
+    for page in ("privacy.html", "terms.html"):
+        assert "your own picture at the top right" in open(os.path.join(WEB, page)).read()

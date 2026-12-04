@@ -1,7 +1,7 @@
 // BouncingMoon on this device: it opens at once, and shows what you last saw when there's no signal.
 // - The app itself (one page, its script and styles) is kept here, a copy per version of the hub: the hub
 //   stamps that version below, so a new deploy brings a new copy and the old one is dropped.
-// - What the app last loaded for you (who is on the hub) is kept too, and used only when the network can't
+// - What the app last loaded for you (who is on the hub, your notebooks and each one you opened) is kept too, and used only when the network can't
 //   be reached: only when you chose to stay signed in, kept apart per person, and deleted when you sign out or
 //   the app starts with nobody signed in. Never a key, an approval or a file. Everything else goes to the hub.
 // - Notifications: only when something needs you (the hub decides, relay/needs.py). Shows what the hub sent, and a
@@ -11,7 +11,7 @@ const SHELL = "relay-shell-" + VERSION, DATA = "relay-data";
 const SHELL_FILES = ["/app", "/static/app.js", "/static/theme.js", "/icon.svg", "/icon-192.png", "/favicon.ico",
   "/static/plex-sans-var-latin.woff2", "/static/plex-mono-400-latin.woff2", "/static/plex-mono-500-latin.woff2"];
 // only these, and only GET: never a key, an approval's details, a file or anything that changes something
-const KEEP = /^\/(threads|agents|agents\/me|invite-requests|messages|me\/health|shortcuts)(\?|$)/;
+const KEEP = /^\/(threads|agents|agents\/me|invite-requests|messages|me\/health|shortcuts|labs|labs\/lab_[0-9a-f]+\/notebook)(\?|$)/;
 const OPEN = /^\/(auth\/config|providers)$/;      // the same for everyone: kept the same way, no sign-in needed
 
 self.addEventListener("install", (e) => e.waitUntil((async () => {

@@ -642,6 +642,40 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
             set_email(c, handle, email)
         return {"handle": handle, "email": email}
 
+    # ------------------------------------------------------------ your own email, added or changed from the app, by a code
+    @app.post("/me/email")
+    def my_email(body: EmailIn, me: dict = Depends(auth)):
+        """Send a code to the address a person wants to sign in with. It's theirs once they type the code back."""
+        if me["role"] != "human":
+            raise HTTPException(403, "Sign in as yourself to change your email.")
+        if not resend:
+            raise HTTPException(409, "This hub can't send email, so an address can't be confirmed here. Ask whoever runs it to set up email.")
+        email = norm_email(body.email)
+        with store.ro() as c:
+            other = c.execute("SELECT handle FROM people_emails WHERE email=?", (email,)).fetchone()
+        if other and other["handle"] != me["handle"]:
+            raise HTTPException(409, "That email already belongs to someone on this hub.")
+        send_code(email)
+        return {"sent": True, "email": email}
+
+    @app.post("/me/email/verify")
+    def my_email_verify(body: VerifyIn, me: dict = Depends(auth)):
+        if me["role"] != "human":
+            raise HTTPException(403, "Sign in as yourself to change your email.")
+        if not resend:
+            raise HTTPException(409, "This hub can't send email, so an address can't be confirmed here.")
+        email = norm_email(body.email or "")
+        check_code(email, body.code or "", HTTPException(401, "That code didn't work. Check it, or ask for a new one."))
+        with store.tx() as c:
+            set_email(c, me["handle"], email)
+        return {"email": email}
+
+    @app.get("/me/email")
+    def my_email_now(me: dict = Depends(auth)):
+        with store.ro() as c:
+            r = c.execute("SELECT email FROM people_emails WHERE handle=?", (me["handle"],)).fetchone()
+        return {"email": r["email"] if r else None, "can_send": bool(resend)}
+
     @app.delete("/people/{handle}/email")
     def delete_email(handle: str, me: dict = Depends(auth)):
         if not (me["handle"] == handle and me["role"] == "human"):

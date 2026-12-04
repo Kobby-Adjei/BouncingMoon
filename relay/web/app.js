@@ -104,6 +104,8 @@ const store = {
 async function api(method, path, body, key = KEY) {
   const headers = {};
   if (key) headers.Authorization = "Bearer " + key;
+  // what you last saw may be kept on this device for when there's no signal (sw.js): only when you chose to stay signed in
+  if (method === "GET" && key) { try { if (localStorage.getItem("relay_key") === key) headers["X-Relay-Keep"] = "1"; } catch {} }
   if (body !== undefined) headers["Content-Type"] = "application/json";
   let r;
   // While BouncingMoon restarts for an update (a few seconds), its host answers 502/503 or drops the line.
@@ -117,12 +119,15 @@ async function api(method, path, body, key = KEY) {
       await nap(pause);
     }
   } catch {
-    offline(true);
-    const e = new Error(method === "GET" ? "You're offline. BouncingMoon catches up when you're back." : "You're offline, so that wasn't sent. Try again when you're back.");
+    const down = navigator.onLine !== false;          // the device has a signal: it's BouncingMoon that can't be reached
+    offline(true, down);
+    const e = new Error(down ? (method === "GET" ? "Can't reach BouncingMoon. It catches up when it's back." : "Can't reach BouncingMoon, so that wasn't sent. Try again in a moment.")
+      : method === "GET" ? "You're offline. BouncingMoon catches up when you're back." : "You're offline, so that wasn't sent. Try again when you're back.");
     e.offline = true;
     throw e;
   }
-  offline(false);
+  if (r.headers.get("X-Relay-Offline") === "1") offline(true, navigator.onLine !== false);   // a kept copy: say so
+  else offline(false);
   let data = null;
   try { data = await r.json(); } catch {}
   if (!r.ok) {
@@ -136,10 +141,11 @@ async function api(method, path, body, key = KEY) {
   return data;
 }
 const nap = (ms) => new Promise((ok) => setTimeout(ok, ms));
-function offline(on) {
+function offline(on, down) {
   const n = $("offnote");
-  n.textContent = on ? "Offline. Showing what you last saw." : "";
+  n.textContent = !on ? "" : down ? "Can't reach BouncingMoon. Showing what you last saw." : "Offline. Showing what you last saw.";
   n.classList.toggle("show", on);
+  document.documentElement.classList.toggle("offcopy", on);
 }
 // BouncingMoon on this device: the app opens at once from a saved copy (sw.js)
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
@@ -266,7 +272,7 @@ function sheet({ title, body, yes, run, no = "Cancel", wide = false, danger = fa
       if (!go || go.disabled) return;
       go.disabled = true; err.textContent = ""; if (busy) go.textContent = busy;
       try { result = run ? ((await run()) ?? true) : true; d.close(); if (run && LAB) refresh(true); }      // what it did, in the notebook at once
-      catch (x) { err.textContent = x.message || "That didn't work."; go.disabled = false; go.textContent = yes; }
+      catch (x) { err.textContent = x.message || "That didn't work."; err.classList.toggle("ok", !!x.keep); go.disabled = false; go.textContent = x.keep ? "Confirm" : yes; }
     } },
       h("div", { class: "shead" }, h("h2", { id: "sheet-t", text: title }),
         h("button", { class: "x", type: "button", "aria-label": "Close", onclick: () => d.close() }, ICON.x())),
@@ -655,12 +661,16 @@ function keySignin(message) {
       KEY = k; ME = me; store.set(k, remember.checked); enter();
     } catch (x) { err.textContent = x.status === 401 ? "That code isn't recognised." : x.message; btn.disabled = false; }
   } }, code, h("div", null, btn), h("label", { class: "check" }, remember, "Keep me signed in"), err);
-  door("Sign in", AUTH.claimed ? "The recovery code you saved when you joined." : "The setup code is RELAY_ADMIN_TOKEN on your server. You need it once.", form,
+  // a hub nobody has made theirs yet: only its setup code opens it (there's no account for an email or a passkey yet)
+  if (!AUTH.claimed) door("Set up this BouncingMoon", "Nobody has made this hub theirs yet. Whoever runs the server set a setup code there (RELAY_ADMIN_TOKEN): type it here once, then pick your name and add a passkey.", form);
+  else door("Sign in", "The recovery code you saved when you joined.", form,
     ways(CAN_PASSKEY ? way("Use a passkey", () => signin(null, "start")) : null, AUTH.email ? way("Email me a code", () => signin(null, "email")) : null));
   code.focus();
 }
 
 function emailSignin(message, prefill) {
+  if (!AUTH.email) return door("Sign in", "Email sign-in isn't set up on this hub, so no code would come. Sign in another way.", h("p", { class: "err", role: "alert", text: message || "" }),
+    ways(CAN_PASSKEY && AUTH.claimed ? way("Use a passkey", () => signin(null, "start")) : null, way(AUTH.claimed ? "Use a recovery code" : "Use the setup code", () => signin(null, "key"))));
   const email = input({ type: "email", placeholder: "Email", autocomplete: "email", "aria-label": "Email", value: prefill || "" });
   const err = h("p", { class: "err", role: "alert", text: message || "" });
   const btn = h("button", { class: "btn primary", type: "submit" }, "Email me a code");
@@ -710,7 +720,10 @@ async function signedIn(r, byPasskey) {      // a hub session from /auth/session
   if (!byPasskey && CAN_PASSKEY && ME.role === "human") {
     let have = [];
     try { have = await api("GET", "/auth/passkeys"); } catch {}
-    if (!have.length) return offerPasskey(`Hi, ${ME.handle}`, "Skip the email next time: add a passkey.", enter);
+    // once per device: "Use Face ID next time?", and not again after a no (Passkeys… in Me adds one later)
+    const asked = `bm_pk_offered_${ME.handle}`;
+    let before = false; try { before = !!localStorage.getItem(asked); localStorage.setItem(asked, "1"); } catch {}
+    if (!have.length && !before) return offerPasskey("Use Face ID next time?", "Add a passkey on this device: Face ID, a fingerprint or its PIN, instead of an email code.", enter);
   }
   enter();
 }
@@ -797,8 +810,11 @@ function claim(remember) {
 
 function signOut(message) {
   KEY = null; ME = null; NB = null; store.clear(); forgetKept(); stopLive(); clearInterval(timer); timer = null; closeSheets();
+  try { for (const k of Object.keys(localStorage)) if (k.startsWith("bm_ask_")) localStorage.removeItem(k); } catch {}
   signin(message);
 }
+// signed out in another tab: this one stops showing the notebook at once, not on its next read
+addEventListener("storage", (e) => { if (e.key === "relay_key" && !e.newValue && KEY && e.oldValue === KEY) signOut("You signed out in another tab."); });
 function userSignOut() {
   const k = KEY;
   KEY = null;    // first, so a 401 here can't loop back into signOut
@@ -966,7 +982,7 @@ function topRow() {
   return h("div", { class: "toprow" },
     h("button", { class: "logo", type: "button", "data-k": "logo", "aria-label": "BouncingMoon, all notebooks", onclick: openSheet }, ICON.mark(30)),
     h("div", { class: "titlebox" }, h("span", { class: "fname", text: lab ? lab.name : "Untitled" }), bar),
-    needsButton(), people, share, isPerson() ? agentBtn : null, autopilotButton(), runtimeButton());
+    needsButton(), people, share, isPerson() ? agentBtn : null, autopilotButton(), runtimeButton(), meButton());
 }
 // ------------------------------------------------------------------ autopilot: the head's one switch (relay/autopilot.py)
 const LONG_RUN = 30;                          // minutes: a longer run asks, autopilot or not (autopilot.LONG_MINUTES)
@@ -3003,7 +3019,13 @@ function taskFix(c) {
   if (!isPerson() || !(isHead() || c.giver === ME.handle) || c.purpose) return null;
   const a = AGENTS[c.by], w = who(c.by), btns = [], lab = LAB, task = c.task, by = c.by;
   let why = null;
-  if (c.status === "stuck") {
+  // its key was refused, or there is none: no retry or limit will help, Keys will (it comes before anything else)
+  const keyProb = a && a.hosted && ["no_key", "key_problem"].includes(a.hosted.state) ? a.hosted : null;
+  if (keyProb && ["stuck", "waiting"].includes(c.status)) {
+    why = keyProb.state === "no_key" ? `${w.name} can't work: there's no ${keyProb.company} key in Keys.` : `${w.name} can't work: ${keyProb.company} refused the key${keyProb.problem ? ` (${short(keyProb.problem, 90)})` : ""}.`;
+    const kid = keyProb.key;
+    btns.push(h("button", { class: "btn small primary", type: "button", "data-k": "fixkey-" + c.id, onclick: () => openKeys(kid, true) }, "Fix it in Keys"));
+  } else if (c.status === "stuck") {
     const lab = NB.lab, money_ = /spending limit|AI budget/i.test(c.result || ""), cloud = /minutes of cloud time/i.test(c.result || "");
     const still = money_ ? lab.problems.some((p) => p.kind === "budget") : cloud ? lab.problems.some((p) => p.kind === "cloud_limit") : false;
     const lim = still ? limitAct(c.result || "") : null;            // raised since: the limit is fine now, so trying again is the fix
@@ -3401,7 +3423,11 @@ function askBar() {
     if (x) fill(ideaLine, kw("test:"), ` ${iname(x)} `, h("button", { class: "link", type: "button", "aria-label": "Don't tie it to this idea", onclick: () => { askState.idea = null; paint(); } }, "not this idea"));
     measureAsk();
   }
-  const sent = () => { ta.value = ""; fit(); askState.asNew = null; askState.pin = null; askState.lock = null; };
+  const sent = () => { ta.value = ""; fit(); askState.asNew = null; askState.pin = null; askState.lock = null; keepAsk(); };
+  // what's typed here is kept on this device per notebook, like a draft: a reload, a lost signal or reopening loses nothing
+  const askKey = `bm_ask_${askLab}`;
+  function keepAsk() { try { if (ta.value.trim()) localStorage.setItem(askKey, ta.value); else localStorage.removeItem(askKey); } catch {} }
+  try { const kept = localStorage.getItem(askKey); if (kept && !ta.value) ta.value = kept; } catch {}
   async function go() {
     if (send.disabled) return;
     const r0 = route(), m = mentioned(ta.value), w = r0.answer, to = m.to || r0.thread || leadOf();
@@ -3429,7 +3455,7 @@ function askBar() {
     } catch (x) { err.textContent = x.message || "That didn't work."; }
     finally { send.disabled = false; }
   }
-  ta.addEventListener("input", () => { askState.active = 0; fit(); show(); paint(); });
+  ta.addEventListener("input", () => { askState.active = 0; fit(); show(); paint(); keepAsk(); });
   ta.addEventListener("click", show);
   ta.addEventListener("blur", () => setTimeout(() => { if (!askState.touching) close(); }, 250));
   ta.addEventListener("keydown", (e) => {
@@ -4239,12 +4265,69 @@ async function invitePerson() {
 async function addPasskey() {
   try { await passkeyAdd(KEY); done(null, "Passkey added"); } catch (x) { toast(passkeyErr(x)); }
 }
+// Me: behind your own picture at the top right. Everything about you, not about a notebook: how you're told, your keys,
+// your email and passkeys, your data to take away, leaving, signing out.
 function accountMenu(btn) {
   menu(btn, [{ label: ME.handle, about: ME.owner ? "runs this hub" : "", off: true, run: () => {} }, "-",
     isPerson() ? { label: "Notifications…", run: notifySheet } : null,
-    CAN_PASSKEY && isPerson() ? { label: "Add a passkey", run: addPasskey } : null,
-    isPerson() ? { label: "Invite a person", run: invitePerson } : null,
+    isPerson() ? { label: "Keys", about: "your model keys", run: () => openKeys() } : null,
+    isPerson() ? { label: "Your email…", run: emailSheet } : null,
+    isPerson() ? { label: "Passkeys…", run: passkeysSheet } : null,
+    isPerson() ? { label: "Invite a person…", run: invitePerson } : null, "-",
+    isPerson() ? { label: "Download my data", about: "a .zip of everything", run: downloadMyData } : null,
+    isPerson() ? { label: "Delete my account…", run: deleteAccountSheet } : null,
     { label: "Sign out", run: userSignOut }]);
+}
+const meButton = () => ME ? h("button", { class: "mebtn", type: "button", "data-k": "me", "aria-haspopup": "menu", "aria-label": `You (${ME.handle}): notifications, keys, your data, sign out`,
+  title: "You", onclick: (e) => accountMenu(e.currentTarget) }, avatar(ME.handle)) : null;
+async function downloadMyData(e) {
+  try {
+    const r = await fetch("/me/export", { headers: { Authorization: "Bearer " + KEY }, cache: "no-store" });
+    if (!r.ok) { let d = null; try { d = await r.json(); } catch {} throw new Error(d && typeof d.detail === "string" ? d.detail : "Couldn't make the download."); }
+    const name = ((r.headers.get("Content-Disposition") || "").match(/filename="([^"]+)"/) || [])[1] || "bouncingmoon-data.zip";
+    const url = URL.createObjectURL(await r.blob()), a = h("a", { href: url, download: name });
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+    done(null, "Downloaded");
+  } catch (x) { sheet({ title: "Download my data", yes: null, no: "Close", body: [h("p", { class: "err", text: x.message || "Couldn't make the download." })] }); }
+}
+// leaving: said plainly, confirmed by typing your name, here in the sheet
+function deleteAccountSheet() {
+  if (ME.owner) return sheet({ title: "Delete my account", yes: null, no: "Close", body: [h("p", { text: "You run this hub, so your account stays with it. Download your data any time from this menu." })] });
+  const typed = input({ placeholder: ME.handle, autocomplete: "off", "aria-label": `Type ${ME.handle} to confirm`, "data-k": "delete-confirm" });
+  return sheet({ title: "Delete my account", yes: "Delete my account", busy: "Deleting…", danger: true,
+    body: [h("p", { text: "This removes you, your agents, your sign-ins, connected apps, saved keys and every file you added. It can't be undone. Download your data first if you want a copy." }),
+      field(`Type ${ME.handle} to confirm`, typed)],
+    run: async () => { if (typed.value.trim().toLowerCase() !== ME.handle) throw new Error(`Type ${ME.handle} to confirm.`);
+      await api("POST", "/me/delete", { confirm: typed.value.trim() }); signOut("Your account was deleted."); } });
+}
+// your email: shown, and changed by a code sent to the new address
+async function emailSheet() {
+  let now = { email: null, can_send: false }; try { now = await api("GET", "/me/email"); } catch {}
+  const box = input({ type: "email", value: now.email || "", autocomplete: "email", "aria-label": "Email", placeholder: "you@example.com" });
+  const code = input({ inputmode: "numeric", autocomplete: "one-time-code", placeholder: "123 456", "aria-label": "The code from the email", maxlength: "9" });
+  const codeRow = field("The code we sent", code); codeRow.hidden = true;
+  let sentTo = null;
+  return sheet({ title: "Your email", yes: now.can_send ? "Send a code" : null, no: now.can_send ? "Cancel" : "Close", busy: "Working…",
+    body: [h("p", { class: "hint", text: now.email ? `You sign in with ${now.email}.` : "No email yet: you sign in with a passkey or your recovery code." }),
+      now.can_send ? field(now.email ? "A new email" : "Email", box) : h("p", { class: "hint warn", text: "This hub can't send email, so an address can't be confirmed here. Whoever runs it can set up email." }), codeRow],
+    run: async () => {
+      if (!sentTo) { const v = box.value.trim(); if (!v.includes("@")) throw new Error("Type the email first.");
+        sentTo = (await api("POST", "/me/email", { email: v })).email; codeRow.hidden = false; code.focus();
+        throw Object.assign(new Error(`A code is on its way to ${sentTo}. Type it here.`), { keep: true }); }
+      await api("POST", "/me/email/verify", { email: sentTo, code: code.value }); done(null, `You sign in with ${sentTo} now`); return true;
+    } });
+}
+// passkeys: one per device; a lost phone's is removed here
+async function passkeysSheet() {
+  let list = [], failed = null; try { list = await api("GET", "/auth/passkeys"); } catch (x) { failed = x.message; }
+  const said = h("p", { class: "err", role: "alert", text: failed || "" });
+  const rows = h("ul", { class: "plist" }, ...list.map((k) => h("li", { class: "row" }, h("span", { class: "grow" }, h("b", { text: k.name || "Passkey" }),
+    h("span", { class: "dim", text: ` · added ${stamp(k.created)}${k.last_used ? `, last used ${stamp(k.last_used)}` : ""}` })),
+    h("button", { class: "link danger", type: "button", "data-k": "passkey-del-" + k.id, onclick: async (e) => { const b = e.currentTarget; b.disabled = true;
+      try { await api("DELETE", `/auth/passkeys/${enc(k.id)}`); b.closest("li").remove(); done(null, "Removed"); } catch (x) { said.textContent = x.message; b.disabled = false; } } }, "Remove"))));
+  return sheet({ title: "Passkeys", yes: null, no: "Close",
+    body: [h("p", { class: "hint", text: list.length ? "Each device you sign in with Face ID, a fingerprint or a PIN. Remove one you no longer have." : failed ? "" : "No passkey yet." }), rows, said,
+      CAN_PASSKEY ? h("div", null, h("button", { class: "btn", type: "button", "data-k": "passkey-add", onclick: () => { closeSheets(); addPasskey(); } }, "Add a passkey on this device")) : null] });
 }
 function helpSheet() {
   const row = (mark, name, says) => h("tr", null, h("td", { class: "ok", text: mark }), h("td", null, h("b", { style: "font-weight:600", text: name })), h("td", { class: "dim", text: says }));

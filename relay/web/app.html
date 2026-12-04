@@ -472,8 +472,12 @@ button.opt:hover:not(:disabled) { background: var(--hover); }
 .opt[aria-checked="true"] { background: var(--wash); }
 .cmd { margin: 0; padding: 10px 12px; border: 0; border-radius: 4px; background: var(--code); font: 13.5px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .toast { position: fixed; z-index: 40; left: 50%; bottom: calc(20px + var(--kb, 0px) + var(--lift, max(var(--askh, 0px), env(safe-area-inset-bottom)))); transform: translateX(-50%); max-width: calc(100vw - 32px); padding: 9px 14px; border-radius: 4px; background: var(--btn); color: var(--on-btn); box-shadow: var(--shadow); }
-.offnote { display: none; padding: 4px 16px; background: var(--code); border-bottom: 1px solid var(--line); font-size: 13.5px; color: var(--ink2); }
+.offnote { display: none; position: sticky; top: 0; z-index: 40; padding: 4px 16px; background: var(--code); border-bottom: 1px solid var(--line); font-size: 13.5px; color: var(--ink2); }
 .offnote.show { display: block; }
+.mebtn { display: inline-flex; align-items: center; justify-content: center; min-width: 34px; min-height: 34px; padding: 0; border: 0; border-radius: 50%; background: none; }
+.mebtn:hover { background: var(--hover); }
+.err.ok { color: var(--ink2); }
+.plist { margin: 0; padding: 0; list-style: none; } .plist li { padding: 6px 0; border-bottom: 1px solid var(--line2); }
 
 /* the door: sign in, join, make the hub yours */
 .door { display: flex; flex-wrap: wrap; min-height: 100vh; }
@@ -730,7 +734,8 @@ details.tstep > a.l1 { padding-left: 32px; }
   button.link { display: inline-flex; align-items: center; min-height: 44px; padding: 0 2px; vertical-align: middle; }
   .btn, .btn.small { min-height: 44px; }
   .ct { width: 44px; height: 44px; }
-  .menu button, .menubar button, .toolbar button, .rail button, .x { min-height: 44px; }
+  .menu button, .menubar button, .toolbar button, .rail button, .x, .mebtn { min-height: 44px; }
+  .mebtn { min-width: 44px; }
   .x, .rail button { min-width: 44px; }
   summary { min-height: 44px; display: flex; align-items: center; }
   button.chk { display: inline-flex; align-items: center; min-height: 44px; }
