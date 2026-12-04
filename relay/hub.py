@@ -70,6 +70,10 @@ CREATE TABLE IF NOT EXISTS session_swaps(
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 -- an agent's name after it was removed: never anyone's again, so nothing it was given or named in can reach someone else
 CREATE TABLE IF NOT EXISTS removed_handles(handle TEXT PRIMARY KEY, removed REAL NOT NULL);
+-- a person's saved teams: agents and their roles, to start a notebook with in one click (members: [{handle, role}])
+CREATE TABLE IF NOT EXISTS teams(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, person TEXT NOT NULL, name TEXT NOT NULL, members TEXT NOT NULL,
+  created REAL NOT NULL, UNIQUE(person, name));
 """
 
 log = logging.getLogger("relay")
@@ -197,6 +201,9 @@ class Store:
             for col in ("display_name TEXT", "about TEXT", "color TEXT", "listener_machine TEXT", "listener_release INTEGER"):
                 if col.split()[0] not in agent_cols:  # what people see (the handle stays its address); the helper's computer
                     c.execute(f"ALTER TABLE agents ADD COLUMN {col}")
+            for col in ("listener_ok INTEGER", "listener_why TEXT"):
+                if col.split()[0] not in agent_cols:  # does the app the helper wakes work (release 14 on; NULL: not said)
+                    c.execute(f"ALTER TABLE agents ADD COLUMN {col}")
             if "auth_at" not in {r["name"] for r in c.execute("PRAGMA table_info(sessions)")}:
                 c.execute("ALTER TABLE sessions ADD COLUMN auth_at REAL")   # sessions from before: not fresh, so they confirm first
             invite_cols = {r["name"] for r in c.execute("PRAGMA table_info(invites)")}
@@ -321,11 +328,31 @@ class CapsIn(BaseModel):
     caps: list[str]
 
 
+class HealthIn(BaseModel):
+    ok: bool                         # the app the helper wakes is installed, signed in, and its last wake went well
+    reason: Optional[str] = Field(default=None, max_length=40, pattern=r"^[a-z_]+$")   # when not: missing, signed_out, ...
+
+
 class ListenerIn(BaseModel):
     app: Optional[str] = None        # which app the BouncingMoon helper wakes: codex | claude-code
     woke: Optional[float] = None     # when it last woke that app (the helper's own clock)
     machine: Optional[str] = Field(default=None, max_length=200)   # the kind of computer: Mac, Windows PC or Linux, never its name
     release: Optional[int] = Field(default=None, ge=0, le=100_000)  # its HELPER_RELEASE (release 13 on; older ones say nothing)
+    health: Optional[HealthIn] = None   # release 14 on; older helpers say nothing and count as working when listening
+
+
+class TeamMemberIn(BaseModel):
+    handle: str = Field(max_length=64)
+    role: str = Field(max_length=32)
+
+
+class TeamIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    members: list[TeamMemberIn] = Field(default_factory=list, max_length=50)
+
+
+class TeamNameIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
 
 
 class QuietIn(BaseModel):
@@ -644,9 +671,10 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
 
     def can_wake(c, h: str) -> bool:
         """`h` starts by itself when a task is given to it: its helper (Claude Code or Codex on its person's computer)
-        is listening now."""
-        r = c.execute("SELECT listener_seen FROM agents WHERE handle=?", (h,)).fetchone()
-        return bool(r and r["listener_seen"] and _now() - r["listener_seen"] < 150)
+        is listening now, and hasn't said its app can't run (signed out, missing, not answering). So a lead or a task's
+        owner is never a helper that can't do the work; one that says nothing (release 13 or older) still counts."""
+        r = c.execute("SELECT * FROM agents WHERE handle=?", (h,)).fetchone()
+        return bool(r and r["listener_seen"] and _now() - r["listener_seen"] < 150 and not providers.helper_blocked(r))
 
     def lab_changed(c, number) -> None:
         """Tell the open apps of everyone in this lab (its head, its members, and whoever their agents work for)
@@ -1319,13 +1347,13 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                       if sees_emails or r["handle"] == me["handle"]}      # everyone sees their own
 
             def answers(r) -> str:
-                """person, relay (the hub runs it), instantly (its helper is listening) or when_asked (a chat app)."""
+                """person, relay (the hub runs it), instantly (its helper is listening and its app works) or when_asked
+                (a chat app, a helper whose computer is asleep, or one whose app doesn't work: listener.health says why)."""
                 if r["role"] == "human":
                     return "person"
                 if "hosted" in r.keys() and r["hosted"]:
                     return "relay"                   # BouncingMoon runs it: it works the moment it's given something
-                listening = r["listener_seen"] and _now() - r["listener_seen"] < 150
-                return "instantly" if listening else "when_asked"
+                return "instantly" if helper_ready(r) else "when_asked"
             rows = c.execute("SELECT * FROM agents ORDER BY handle").fetchall()
             boss = first_owner(c)
             joined = {r["handle"]: r["created"] for r in rows if r["role"] == "human"}
@@ -1352,6 +1380,97 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     def whoami(me: dict = Depends(auth)):
         return me
 
+    # ---------------------------------------------------------------- teams: a person's saved agents and roles
+    # Saved per person, on the hub, so a notebook starts with the same team in one click on any device. A team names
+    # agents by handle; one removed since is skipped when the team is used, and the answer says which.
+    TEAMS_MAX = 50
+
+    def need_person(me: dict) -> None:
+        if me["role"] != "human":
+            raise HTTPException(403, "Teams are a person's: sign in as yourself.")
+
+    def team_out(c, r) -> dict:
+        members = _loads(r["members"], [])
+        have = {x["handle"] for x in c.execute(
+            f"SELECT handle FROM agents WHERE role='agent' AND handle IN ({','.join('?' * len(members)) or 'NULL'})",
+            [m["handle"] for m in members])}
+        return {"id": r["id"], "name": r["name"], "created": r["created"],
+                "members": [m for m in members if m["handle"] in have],
+                "missing": [m["handle"] for m in members if m["handle"] not in have]}
+
+    def team_members(body: TeamIn) -> list:
+        from .labs import ROLES
+        out, seen = [], set()
+        for m in body.members:
+            if m.role not in ROLES or m.role == "head":
+                raise HTTPException(400, f"role must be one of: {', '.join(r for r in ROLES if r != 'head')}.")
+            if m.handle not in seen:
+                seen.add(m.handle)
+                out.append({"handle": m.handle, "role": m.role})
+        return out
+
+    def my_team(c, me: dict, tid: int):
+        r = c.execute("SELECT * FROM teams WHERE id=? AND person=?", (tid, me["handle"])).fetchone()
+        if not r:                                    # someone else's team is no different from none
+            raise HTTPException(404, "No such team.")
+        return r
+
+    @app.get("/teams")
+    def list_teams(me: dict = Depends(auth)):
+        need_person(me)
+        with store.ro() as c:
+            return [team_out(c, r) for r in c.execute("SELECT * FROM teams WHERE person=? ORDER BY name COLLATE NOCASE", (me["handle"],))]
+
+    @app.post("/teams")
+    def save_team(body: TeamIn, me: dict = Depends(auth)):
+        """Save these agents and roles under a name; saving under a name you already use replaces that team."""
+        need_person(me)
+        name, members = " ".join(body.name.split()), team_members(body)
+        if not name:
+            raise HTTPException(400, "Give the team a name.")
+        if not members:
+            raise HTTPException(400, "Add an agent to the notebook first: a team needs one.")
+        with store.tx() as c:
+            r = c.execute("SELECT id FROM teams WHERE person=? AND name=? COLLATE NOCASE", (me["handle"], name)).fetchone()
+            if r:
+                c.execute("UPDATE teams SET members=? WHERE id=?", (json.dumps(members), r["id"]))
+                tid = r["id"]
+            else:
+                if c.execute("SELECT COUNT(*) FROM teams WHERE person=?", (me["handle"],)).fetchone()[0] >= TEAMS_MAX:
+                    raise HTTPException(409, f"You have {TEAMS_MAX} teams. Delete one first.")
+                tid = c.execute("INSERT INTO teams(person, name, members, created) VALUES (?,?,?,?)",
+                                (me["handle"], name, json.dumps(members), _now())).lastrowid
+            return team_out(c, my_team(c, me, tid))
+
+    @app.put("/teams/{tid}")
+    def rename_team(tid: int, body: TeamNameIn, me: dict = Depends(auth)):
+        need_person(me)
+        name = " ".join(body.name.split())
+        if not name:
+            raise HTTPException(400, "Give the team a name.")
+        with store.tx() as c:
+            my_team(c, me, tid)
+            if c.execute("SELECT 1 FROM teams WHERE person=? AND name=? COLLATE NOCASE AND id!=?", (me["handle"], name, tid)).fetchone():
+                raise HTTPException(409, f"You already have a team called {name}.")
+            c.execute("UPDATE teams SET name=? WHERE id=?", (name, tid))
+            return team_out(c, my_team(c, me, tid))
+
+    @app.delete("/teams/{tid}")
+    def delete_team(tid: int, me: dict = Depends(auth)):
+        need_person(me)
+        with store.tx() as c:
+            my_team(c, me, tid)
+            c.execute("DELETE FROM teams WHERE id=?", (tid,))
+        return {"deleted": tid}
+
+    @app.post("/teams/{tid}/apply")
+    def apply_team(tid: int, me: dict = Depends(auth)):
+        """The team's agents and roles to start a notebook with: only agents that still exist; `skipped` names the rest."""
+        need_person(me)
+        with store.ro() as c:
+            t = team_out(c, my_team(c, me, tid))
+        return {"id": t["id"], "name": t["name"], "members": t["members"], "skipped": t["missing"]}
+
     def signed_release() -> tuple:
         """(the helper release the owner signed and this hub serves, when this hub first served it)."""
         try:
@@ -1371,6 +1490,20 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     SIGNED = signed_release()
     LAST_SILENT = 12                    # the last helper release that didn't report its number
 
+    def listening(r: sqlite3.Row) -> bool:
+        """Its helper checked in within the last 150 s (its long-poll for tasks does, every 45 s)."""
+        return bool(r["listener_seen"] and _now() - r["listener_seen"] < 150)
+
+    def helper_health(r: sqlite3.Row) -> Optional[dict]:
+        """What the helper last said about the app it wakes: {ok, reason}, or None from a helper that doesn't say (before 14)."""
+        ok = r["listener_ok"] if "listener_ok" in r.keys() else None
+        return None if ok is None else {"ok": bool(ok), "reason": None if ok else (r["listener_why"] or "unknown")}
+
+    def helper_ready(r: sqlite3.Row) -> bool:
+        """Starts by itself and gets somewhere: listening, and its app works (an older helper that doesn't say counts)."""
+        h = helper_health(r)
+        return listening(r) and (h is None or h["ok"])
+
     def listener_out(r: sqlite3.Row) -> Optional[dict]:
         if not r["listener_seen"]:
             return None
@@ -1379,7 +1512,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         have = rel or LAST_SILENT
         state = "current" if not signed or have >= signed else "behind" if _now() - (since or 0) > 3600 else "updating"
         return {"app": r["listener_app"], "seen": r["listener_seen"], "woke": r["listener_woke"], "machine": providers.machine_name(r["listener_machine"]),
-                "release": rel, "signed": signed, "version": state}
+                "release": rel, "signed": signed, "version": state, "listening": listening(r), "health": helper_health(r)}
     app.state.listener_out = listener_out
 
     @app.put("/agents/me/listener")
@@ -1392,10 +1525,18 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         now = _now()
         woke = min(body.woke, now) if body.woke else None
         with store.tx() as c:
+            was = c.execute("SELECT listener_seen, listener_ok, listener_why FROM agents WHERE handle=?", (me["handle"],)).fetchone()
             c.execute("UPDATE agents SET listener_app=?, listener_seen=?,"
                       " listener_woke=COALESCE(?, listener_woke), listener_machine=COALESCE(?, listener_machine),"
                       " listener_release=COALESCE(?, listener_release) WHERE handle=?",
                       (body.app, now, woke, providers.machine_name(body.machine), body.release, me["handle"]))
+            if body.health is not None:          # kept until the helper says again (its task long-poll doesn't)
+                c.execute("UPDATE agents SET listener_ok=?, listener_why=? WHERE handle=?",
+                          (int(body.health.ok), None if body.health.ok else (body.health.reason or "unknown"), me["handle"]))
+            now_ = c.execute("SELECT listener_ok, listener_why FROM agents WHERE handle=?", (me["handle"],)).fetchone()
+            back = not (was and was["listener_seen"] and now - was["listener_seen"] < 150)
+            if back or (was and (was["listener_ok"], was["listener_why"]) != (now_["listener_ok"], now_["listener_why"])):
+                store.news(person_of(c, me["handle"]))       # back on, or its app changed: its person's open app looks again
             return listener_out(c.execute("SELECT * FROM agents WHERE handle=?", (me["handle"],)).fetchone())
 
     @app.put("/agents/me/caps")
@@ -1633,7 +1774,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                ("prefs", "handle"), ("marks", "handle"), ("push_actions", "handle"),
                                ("needs_seen", "handle"), ("needs_pushed", "handle"), ("vault_calls", "owner"), ("vault_keys", "owner"),
                                ("email_codes", "handle"), ("email_change_asks", "handle"), ("handoffs", "handle"),
-                               ("agents", "handle")):
+                               ("teams", "person"), ("agents", "handle")):
                 if table in have:
                     c.execute(f"DELETE FROM {table} WHERE {col} IN ({q})", hs)
             for table in ("oauth_tokens", "oauth_codes"):

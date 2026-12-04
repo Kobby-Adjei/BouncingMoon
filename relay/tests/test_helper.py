@@ -273,14 +273,18 @@ class FakeHub:
 
 def test_a_failed_wake_is_retried_not_forgotten(home, fake_bin, monkeypatch):
     hub = FakeHub([{"id": 3, "turn": 5, "giver": "asker", "what": "hi"}])
+    monkeypatch.setattr(cli, "HEALTH", {})
     monkeypatch.setattr(cli, "_wake", lambda *a: 1)
     cli.listen(hub, app="codex", once=True, log=lambda m: None)
     assert not open(os.path.join(cli.relay_dir(), "codex.tasks")).read().strip() == "5"
+    said = lambda ok, why: ("/agents/me/listener", {"app": "codex", "woke": None, "machine": cli._computer(), "release": cli.HELPER_RELEASE,
+                                                    "health": {"ok": ok, "reason": why}})
+    assert hub.puts[-1] == said(False, "last_failed")                        # the failed wake shows...
     monkeypatch.setattr(cli, "_wake", lambda *a: 0)
     cli.listen(hub, app="codex", once=True, log=lambda m: None)
     assert open(os.path.join(cli.relay_dir(), "codex.tasks")).read().strip() == "5"
     assert hub.asked[-1] == ("/tasks/mine", {"after": 0, "wait": 45})        # it watches for tasks after its last wake
-    assert ("/agents/me/listener", {"app": "codex", "woke": None, "machine": cli._computer(), "release": cli.HELPER_RELEASE}) in hub.puts
+    assert hub.puts[-1] == said(True, None)                                  # ...until a wake goes well
     assert cli._read_json(cli.helper_files("codex")["state"])["last_exit"] == 0
 
 

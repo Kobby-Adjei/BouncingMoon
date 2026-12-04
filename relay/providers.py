@@ -129,6 +129,29 @@ def machine_name(v) -> Optional[str]:
     return next((m for m in MACHINE_LABELS if m.lower() == v), None)
 
 
+def helper_blocked(r) -> bool:
+    """The helper said its app can't run a task (signed out, missing, not answering). A failed last task doesn't block:
+    the helper tries again. A helper that says nothing (release 13 or older) never blocks."""
+    keys = r.keys()
+    ok = r["listener_ok"] if "listener_ok" in keys else None
+    return ok is not None and not ok and (r["listener_why"] if "listener_why" in keys else None) != "last_failed"
+
+
+def helper_trouble(r, whose: str) -> str:
+    """What's wrong with a helper's app and how to fix it, in plain words: "Codex on your Mac is signed out. Sign in,
+    then try again." `whose` is "your" or "kobby's"."""
+    app = HELPER_APPS.get(r["listener_app"] or "", "Its app")
+    where = f"{whose} {machine_name(r['listener_machine'] if 'listener_machine' in r.keys() else None) or 'computer'}"
+    why = r["listener_why"] if "listener_why" in r.keys() else None
+    if why == "signed_out":
+        return f"{app} on {where} is signed out. Sign in, then try again."
+    if why == "missing":
+        return f"{app} isn't installed on {where} any more. Install it, then try again."
+    if why == "not_answering":
+        return f"{app} on {where} isn't answering. Restart it, then try again."
+    return f"{app} on {where} isn't working. Check it, then try again."
+
+
 def twins(rows, person_of) -> set:
     """Helpers of one person on the same app and the same kind of computer: their kind lines would read the same, so
     each also says its handle."""
@@ -142,8 +165,8 @@ def twins(rows, person_of) -> set:
 
 def describe(r, listening: bool, twin: bool = False) -> dict:
     """What kind of agent a row of `agents` is, said the same way everywhere it shows, and whether it works on its own:
-    a person; one BouncingMoon runs on a model key ("Claude Opus 5.5 · runs here", works the moment it's given something);
-    Claude Code or Codex through the helper on someone's computer ("Claude Code · on kobby-mac", on its own while the
+    a person; one BouncingMoon runs on a model key ("Claude Opus 5.5 · cloud": what, then where; works the moment it's given
+    something); Claude Code or Codex through the helper on someone's computer ("Claude Code · Mac", on its own while the
     helper listens); a computer that runs experiments; else an app connected through the connector, which acts only when
     someone asks it there ("Claude · chat app")."""
     import json
@@ -153,11 +176,11 @@ def describe(r, listening: bool, twin: bool = False) -> dict:
         return {"kind": "person", "kind_label": "Person", "works_alone": False}
     cfg = json.loads(col("hosted")) if col("hosted") else None
     if cfg:
-        return {"kind": "hosted", "kind_label": f"{cfg.get('label') or label(cfg.get('provider'))} · runs here", "works_alone": True}
+        return {"kind": "hosted", "kind_label": f"{cfg.get('label') or label(cfg.get('provider'))} · cloud", "works_alone": True}
     if col("listener_app") or col("listener_seen"):
         app = HELPER_APPS.get(col("listener_app") or "", "Helper")
         where = machine_name(col("listener_machine"))
-        label_ = f"{app} · on {where}" if where else f"{app} · on a computer"
+        label_ = f"{app} · {where}" if where else f"{app} · a computer"
         if col("model"):                          # its model, when its person set one (choose.py): else its plan's default
             from .choose import AUTO, helper_label
             label_ += " · chosen per task" if col("model") == AUTO else f" · {helper_label(col('listener_app') or '', col('model'))}"
