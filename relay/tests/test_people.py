@@ -395,11 +395,15 @@ def test_a_person_adds_or_changes_their_own_email_with_a_code(rs, tmp_path):
     c, fake = rs
     tok = c.post("/auth/verify", json={"email": "kobby@example.com", "code": (c.post("/auth/email", json={"email": "kobby@example.com"}), fake.code())[1]}).json()["token"]
     assert c.get("/me/email", headers=H(tok)).json() == {"email": "kobby@example.com", "can_send": True}
-    assert c.post("/me/email", headers=H(tok), json={"email": "new@Example.com"}).json() == {"sent": True, "email": "new@example.com"}
-    assert fake.sent[-1]["to"] == ["new@example.com"]
-    assert c.post("/me/email/verify", headers=H(tok), json={"email": "new@example.com", "code": "000000"}).status_code == 401
+    assert c.post("/me/email", headers=H(tok), json={"email": "new@Example.com"}).json() == \
+        {"sent": True, "email": "new@example.com", "current": "kobby@example.com"}
+    # a code to the new address, and one to the address on file: a change takes both
+    assert [m["to"] for m in fake.sent[-2:]] == [["new@example.com"], ["kobby@example.com"]]
+    new_code, old_code = (re.search(r"code is (\d{3}) (\d{3})", m["text"]).expand(r"\1\2") for m in fake.sent[-2:])
+    assert c.post("/me/email/verify", headers=H(tok), json={"email": "new@example.com", "code": "000000" if new_code != "000000" else "111111",
+                                                              "old_code": old_code}).status_code == 401
     assert c.get("/me/email", headers=H(tok)).json()["email"] == "kobby@example.com"           # nothing changes on a wrong code
-    r = c.post("/me/email/verify", headers=H(tok), json={"email": "new@example.com", "code": fake.code()})
+    r = c.post("/me/email/verify", headers=H(tok), json={"email": "new@example.com", "code": new_code, "old_code": old_code})
     assert r.status_code == 200 and c.get("/me/email", headers=H(tok)).json()["email"] == "new@example.com"
     # a hub that can't send email says so, instead of a code that never comes
     bare = TestClient(create_app(data_dir=str(tmp_path / "bare"), admin_token=ADMIN))

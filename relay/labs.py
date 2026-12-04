@@ -23,6 +23,8 @@ from .keys import KEYS
 SCHEMA = """
 -- a signed-in person who isn't in a notebook asks its head to let them in (the head sees it in Next step)
 CREATE TABLE IF NOT EXISTS lab_join_asks(lab TEXT NOT NULL, handle TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(lab, handle));
+-- the head said no: the same person can't ask that notebook again for a day (JOIN_DECLINE_HOURS)
+CREATE TABLE IF NOT EXISTS lab_join_declines(lab TEXT NOT NULL, handle TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(lab, handle));
 CREATE TABLE IF NOT EXISTS labs(
   id TEXT PRIMARY KEY, name TEXT NOT NULL, question TEXT NOT NULL DEFAULT '', thread INTEGER NOT NULL UNIQUE,
   head TEXT NOT NULL, method_name TEXT NOT NULL, steps TEXT NOT NULL, rules TEXT NOT NULL DEFAULT '[]',
@@ -92,6 +94,7 @@ EXPERIMENT_STEPS = [
 EXPERIMENT_RULES = ["Measure early: a small pilot run beats a long search.", "Cite every claim with a source you opened or a run.",
                     "Run every setup with at least three seeds.", "Report the result even if it fails."]
 STEPS_MAX = 20
+JOIN_DECLINE_HOURS = 24      # after the head says no, the same person can't ask that notebook again for this long
 # Ready-made methods to start from; a person copies one and makes it their own. The first is a new notebook's default;
 # Standard review stays for questions only sources can settle.
 READY = [
@@ -988,6 +991,7 @@ class Labs:
             c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?) ON CONFLICT(lab,handle)"
                       " DO UPDATE SET role=excluded.role", (r["id"], body.handle, body.role, now))
             c.execute("DELETE FROM lab_join_asks WHERE lab=? AND handle=?", (r["id"], body.handle))
+            c.execute("DELETE FROM lab_join_declines WHERE lab=? AND handle=?", (r["id"], body.handle))   # the head let them in after all
             said = (f"{body.handle} is now the {body.role}." if known else
                     f"{body.handle} joined the lab as {body.role}: {ROLES[body.role]}")
             self.event(c, r, "member", said, by=me["handle"], ref=body.handle)
@@ -1017,18 +1021,25 @@ class Labs:
             if not r or not person or person["role"] != "human" or ("archived" in r.keys() and r["archived"]):
                 raise LabError(f"No lab {lab_id} that you're in.")
             head = c.execute("SELECT display_name FROM agents WHERE handle=?", (r["head"],)).fetchone()
-            asked = bool(c.execute("SELECT 1 FROM lab_join_asks WHERE lab=? AND handle=?", (r["id"], me)).fetchone())
+            # declined lately reads as still asked: they wait, as they would for an answer, and the head hears nothing new
+            asked = bool(c.execute("SELECT 1 FROM lab_join_asks WHERE lab=? AND handle=?", (r["id"], me)).fetchone()) \
+                or self.declined_lately(c, r["id"], me)
             return {"member": False, "head": r["head"], "head_name": (head["display_name"] if head and "display_name" in head.keys() else None) or r["head"],
                     "asked": asked}
+
+    def declined_lately(self, c, lab_id: str, handle: str) -> bool:
+        return bool(c.execute("SELECT 1 FROM lab_join_declines WHERE lab=? AND handle=? AND at>?",
+                              (lab_id, handle, self.hub.now() - JOIN_DECLINE_HOURS * 3600)).fetchone())
 
     def ask_to_join(self, me: str, lab_id: str) -> dict:
         d = self.door(me, lab_id)
         if d["member"]:
             return {"asked": False, "member": True}
         with self.hub.store.tx() as c:
-            c.execute("INSERT OR IGNORE INTO lab_join_asks(lab,handle,at) VALUES (?,?,?)", (lab_id, me, self.hub.now()))
-            r = self.row(c, lab_id)
-            self.hub.lab_changed(c, r["thread"])
+            # declined in the last day: the same answer as asking, and nothing reaches the head
+            if not self.declined_lately(c, lab_id, me) and c.execute(
+                    "INSERT OR IGNORE INTO lab_join_asks(lab,handle,at) VALUES (?,?,?)", (lab_id, me, self.hub.now())).rowcount:
+                self.hub.lab_changed(c, self.row(c, lab_id)["thread"])     # only a new ask tells anyone
         return {"asked": True, "head": d["head"]}
 
     def decline_join(self, me: str, lab_id: str, handle: str) -> dict:
@@ -1036,8 +1047,11 @@ class Labs:
             r = self.find(c, me, lab_id)
             if r["head"] != me:
                 raise LabError("Only the notebook's head answers people asking to join.")
-            c.execute("DELETE FROM lab_join_asks WHERE lab=? AND handle=?", (r["id"], handle))
-            self.hub.lab_changed(c, r["thread"])
+            now = self.hub.now()
+            c.execute("DELETE FROM lab_join_declines WHERE at<?", (now - JOIN_DECLINE_HOURS * 3600,))
+            if c.execute("DELETE FROM lab_join_asks WHERE lab=? AND handle=?", (r["id"], handle)).rowcount:
+                c.execute("INSERT OR REPLACE INTO lab_join_declines(lab,handle,at) VALUES (?,?,?)", (r["id"], handle, now))
+                self.hub.lab_changed(c, r["thread"])
         return {"declined": handle}
 
     def remove_member(self, me: dict, lab_id: str, handle: str) -> dict:

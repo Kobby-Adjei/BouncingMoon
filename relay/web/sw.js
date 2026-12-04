@@ -2,8 +2,10 @@
 // - The app itself (one page, its script and styles) is kept here, a copy per version of the hub: the hub
 //   stamps that version below, so a new deploy brings a new copy and the old one is dropped.
 // - What the app last loaded for you (who is on the hub, your notebooks and each one you opened) is kept too, and used only when the network can't
-//   be reached: only when you chose to stay signed in, kept apart per person, and deleted when you sign out or
-//   the app starts with nobody signed in. Never a key, an approval or a file. Everything else goes to the hub.
+//   be reached: only when you chose to stay signed in, kept apart per sign-in (and shown only to the sign-in that kept
+//   it), never older than a sign-in lasts, and deleted when you sign out or the app starts with nobody signed in. A
+//   load still on its way when you sign out is never kept. Never a key, an approval or a file. Everything else goes
+//   to the hub.
 // - Notifications: only when something needs you (the hub decides, relay/needs.py). Shows what the hub sent, and a
 //   tap opens the app at the cell it's about.
 const VERSION = "__SHELL_VERSION__";
@@ -13,6 +15,8 @@ const SHELL_FILES = ["/app", "/static/app.js", "/static/theme.js", "/icon.svg", 
 // only these, and only GET: never a key, an approval's details, a file or anything that changes something
 const KEEP = /^\/(threads|agents|agents\/me|invite-requests|messages|me\/health|shortcuts|labs|labs\/lab_[0-9a-f]+\/notebook)(\?|$)/;
 const OPEN = /^\/(auth\/config|providers)$/;      // the same for everyone: kept the same way, no sign-in needed
+const SESSION_MS = 30 * 86400 * 1000;   // a sign-in lasts 30 days on the hub (people.SESSION_DAYS): no copy outlives one
+let purges = 0;                          // counts sign-outs: a load that began before one never keeps what it brings back
 
 self.addEventListener("install", (e) => e.waitUntil((async () => {
   const c = await caches.open(SHELL);
@@ -20,7 +24,13 @@ self.addEventListener("install", (e) => e.waitUntil((async () => {
   await self.skipWaiting();
 })()));
 self.addEventListener("activate", (e) => e.waitUntil((async () => {
-  for (const k of await caches.keys()) if (k.startsWith("relay-shell-") && k !== SHELL) await caches.delete(k);
+  for (const k of await caches.keys()) {
+    if (k.startsWith("relay-shell-") && k !== SHELL) await caches.delete(k);
+    else if (k.startsWith(DATA)) {          // copies older than a sign-in lasts go
+      const c = await caches.open(k);
+      for (const q of await c.keys()) { const m = await c.match(q); if (!fresh(m)) await c.delete(q); }
+    }
+  }
   await self.clients.claim();
 })()));
 
@@ -36,14 +46,16 @@ self.addEventListener("fetch", (e) => {
   if (mine || OPEN.test(u.pathname)) {
     // what you last saw: the network first, always; the kept copy only when the network can't be reached
     e.respondWith((async () => {
-      const box = OPEN.test(u.pathname) ? DATA + "-open" : await whose(r);
+      const open = OPEN.test(u.pathname), who = open ? "open" : await signer(r), at = purges;
+      const box = DATA + "-" + (open ? "open" : who.slice(0, 16)), key = u.pathname + u.search;
       try {
         const res = await fetch(r);
-        if (res.ok) { const c = await caches.open(box); await c.put(u.pathname + u.search, res.clone()); }
+        if (res.ok && at === purges) await keep(box, key, res.clone(), who, at);
         return res;
       } catch (err) {
-        const kept = await (await caches.open(box)).match(u.pathname + u.search);
+        const c = await caches.open(box), kept = await c.match(key);
         if (!kept) throw err;
+        if (kept.headers.get("X-Relay-Who") !== who || !fresh(kept)) { await c.delete(key); throw err; }   // not this sign-in's, or too old
         const h = new Headers(kept.headers); h.set("X-Relay-Offline", "1");
         return new Response(await kept.blob(), { status: kept.status, headers: h });
       }
@@ -51,12 +63,22 @@ self.addEventListener("fetch", (e) => {
   }
 });
 
-// each person's copy is kept apart: a box named after a hash of their sign-in, so one never sees another's
-async function whose(r) {
+// each sign-in's copy is kept apart: a box named after a hash of it, and each copy stamped with the whole hash and
+// when it was kept, so one sign-in never sees another's and nothing is shown after its sign-in could have ended
+async function signer(r) {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(r.headers.get("Authorization") || ""));
-  return DATA + "-" + [...new Uint8Array(d)].slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join("");
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+const fresh = (m) => !!m && Date.now() - (Number(m.headers.get("X-Relay-Kept")) || 0) < SESSION_MS;
+async function keep(box, key, res, who, at) {
+  const h = new Headers(res.headers); h.set("X-Relay-Who", who); h.set("X-Relay-Kept", String(Date.now()));
+  const copy = new Response(await res.blob(), { status: res.status, headers: h });
+  if (at !== purges) return;                       // signed out while it was on its way
+  await (await caches.open(box)).put(key, copy);
+  if (at !== purges) await caches.delete(box);     // signed out while it was being written
 }
 async function forget() {
+  purges++;
   for (const k of await caches.keys()) if (k.startsWith(DATA)) await caches.delete(k);
 }
 self.addEventListener("message", (e) => {      // signing out: forget what was kept

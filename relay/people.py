@@ -62,6 +62,12 @@ class VerifyIn(BaseModel):
     token_hash: Optional[str] = None
 
 
+class EmailChangeIn(BaseModel):
+    email: str
+    code: str = Field(max_length=20)                         # sent to the new address
+    old_code: Optional[str] = Field(default=None, max_length=20)   # sent to the address on file now, when there is one
+
+
 class InviteAsk(BaseModel):
     name: str
     contact: str
@@ -112,6 +118,7 @@ NOT_SET_UP = (503, "This hub's email sender isn't set up for outside addresses y
                    "Ask the hub's owner to set up email sending, or sign in with a key.")
 CODE_SECONDS, RESEND_GAP = 600, 60         # a hub-made code lives 10 minutes; one email a minute per address
 CODE_TRIES, CODE_WINDOW = 5, 900          # wrong codes allowed per email per 15 minutes
+CHANGES_PER_HOUR = 5                      # a person asks to change their email this many times an hour, at most
 
 
 def supabase_error(status: int, body: bytes) -> tuple:
@@ -198,25 +205,53 @@ class Resend:
     def _http(self, method: str, url: str, headers: dict, body: Optional[bytes]):
         return http(method, url, headers, body)
 
-    def send_code(self, email: str, code: str) -> tuple:
-        """(status, body) from Resend. The email carries the code and nothing to click."""
-        spaced = f"{code[:3]} {code[3:]}"
-        text = (f"Your BouncingMoon sign-in code is {spaced}\n\nType it on the page that asked for it. It works for 10 "
-                f"minutes, once.\n\nDidn't ask for this? Ignore this email; nobody can sign in without the code.")
-        page = ("<div style=\"background:#f6f4ef;padding:40px 16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',"
-                "Helvetica,Arial,sans-serif;color:#18171d;text-align:center\">"
-                "<div style=\"font-size:15px;color:#6b6972\">Your BouncingMoon sign-in code</div>"
-                f"<div style=\"font-size:40px;font-weight:700;letter-spacing:6px;margin:14px 0 18px\">{spaced}</div>"
-                "<div style=\"font-size:14px;color:#6b6972;line-height:1.5\">Type it on the page that asked for it.<br>"
-                "It works for 10 minutes, once.</div>"
-                "<div style=\"font-size:12px;color:#9a98a0;margin-top:28px\">Didn't ask for this? Ignore it; "
-                "nobody can sign in without the code.</div></div>")
+    def send_code(self, email: str, code: str, purpose: str = "signin", target: str = "") -> tuple:
+        """(status, body) from Resend. The email carries the code and nothing to click. A sign-in code, or one that
+        confirms a change of email: sent to the new address ("change-new") and to the one on file ("change-old")."""
+        spaced, lead = f"{code[:3]} {code[3:]}", ""
+        if purpose == "change-old":
+            title = "Your BouncingMoon confirmation code"
+            lead = f"Someone signed in as you asked to change your BouncingMoon email to {target}."
+            what = f"{lead} Your confirmation code is {spaced}"
+            then = ("Type it only if you asked for this. It works for 10 minutes, once.")
+            aside = ("Didn't ask for this? Don't type it: your email stays as it is. Sign out of BouncingMoon on devices you don't "
+                     "know, and tell the hub's owner.")
+        elif purpose == "change-new":
+            title = "Your BouncingMoon confirmation code"
+            what = f"Your BouncingMoon confirmation code is {spaced}"
+            then = "Type it on the page that asked for it, and you sign in with this address from then on. It works for 10 minutes, once."
+            aside = "Didn't ask for this? Ignore this email; nothing changes without the code."
+        else:
+            title = "Your BouncingMoon sign-in code"
+            what = f"Your BouncingMoon sign-in code is {spaced}"
+            then = "Type it on the page that asked for it. It works for 10 minutes, once."
+            aside = "Didn't ask for this? Ignore this email; nobody can sign in without the code."
+        text = f"{what}\n\n{then}\n\n{aside}"
+        page = self._page(title, spaced, then, aside, lead)
         return self.send("POST", "https://api.resend.com/emails",
                          {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json",
                           "User-Agent": "relay-hub"},
                          json.dumps({"from": self.sender, "to": [email], "subject": f"{spaced} is your BouncingMoon code",
                                      "text": text, "html": page}).encode())
 
+    @staticmethod
+    def _page(title: str, big: str, then: str, aside: str, lead: str = "") -> str:
+        import html as _html
+        e = _html.escape
+        return ("<div style=\"background:#f6f4ef;padding:40px 16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',"
+                "Helvetica,Arial,sans-serif;color:#18171d;text-align:center\">"
+                + (f"<div style=\"font-size:15px;color:#18171d;line-height:1.5;margin-bottom:12px\">{e(lead)}</div>" if lead else "")
+                + f"<div style=\"font-size:15px;color:#6b6972\">{e(title)}</div>"
+                + (f"<div style=\"font-size:40px;font-weight:700;letter-spacing:6px;margin:14px 0 18px\">{e(big)}</div>" if big else "")
+                + f"<div style=\"font-size:14px;color:#6b6972;line-height:1.5\">{e(then)}</div>"
+                + f"<div style=\"font-size:12px;color:#9a98a0;margin-top:28px\">{e(aside)}</div></div>")
+
+    def send_notice(self, email: str, subject: str, text: str) -> tuple:
+        """A plain word to a person, nothing to click: e.g. that the email on their account changed."""
+        return self.send("POST", "https://api.resend.com/emails",
+                         {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json", "User-Agent": "relay-hub"},
+                         json.dumps({"from": self.sender, "to": [email], "subject": subject, "text": text,
+                                     "html": self._page(subject, "", text, "")}).encode())
 
     def send_digest(self, email: str, lines: list, home: str, stop_url: str = "") -> tuple:
         """Once a day at most, only when something waits. What needs the person's own answer comes first, each with its own
@@ -388,7 +423,7 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
         if resend and not body.token_hash:
             email = norm_email(body.email or "")
             with store.ro() as c:
-                ours = c.execute("SELECT 1 FROM email_codes WHERE email=?", (email,)).fetchone()
+                ours = c.execute("SELECT 1 FROM email_codes WHERE email=? AND purpose='signin'", (email,)).fetchone()
             if ours or supabase is None:          # a code the hub sent; otherwise Supabase sent it (the fallback)
                 return start_session(check_code(email, body.code or "", bad))
         if supabase is None:
@@ -434,56 +469,87 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
         return start_session(u)
 
     # ------------------------------------------------------------ the hub's own codes (Resend)
+    # A code is for one purpose: signing in ("signin"), or confirming a change of email, at the new address ("change-new")
+    # or at the one on file ("change-old"), for the person who asked (handle). Sign-in takes only sign-in codes; a change
+    # takes only its own two.
+    CODES = ("CREATE TABLE IF NOT EXISTS {name}(email TEXT NOT NULL, purpose TEXT NOT NULL DEFAULT 'signin',"
+             " handle TEXT NOT NULL DEFAULT '', code_hash TEXT NOT NULL, sent REAL NOT NULL, expires REAL NOT NULL,"
+             " tries INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(email, purpose, handle))")
     with store.tx() as c:
-        c.execute("CREATE TABLE IF NOT EXISTS email_codes(email TEXT PRIMARY KEY, code_hash TEXT NOT NULL,"
-                  " sent REAL NOT NULL, expires REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 0)")
+        c.execute(CODES.format(name="email_codes"))
+        if "purpose" not in {r["name"] for r in c.execute("PRAGMA table_info(email_codes)")}:
+            # A hub from before purposes: its table is keyed by the email alone, so a column added in place would let a
+            # change's code overwrite a sign-in code waiting for the same address. Rebuilt in this one transaction, the
+            # codes still waiting (10 minutes at most) kept as the sign-in codes they are.
+            c.execute("DROP TABLE IF EXISTS email_codes_v2")
+            c.execute(CODES.format(name="email_codes_v2"))
+            c.execute("INSERT INTO email_codes_v2(email,purpose,handle,code_hash,sent,expires,tries)"
+                      " SELECT email,'signin','',code_hash,sent,expires,tries FROM email_codes")
+            c.execute("DROP TABLE email_codes")
+            c.execute("ALTER TABLE email_codes_v2 RENAME TO email_codes")
+        c.execute("CREATE TABLE IF NOT EXISTS email_change_asks(handle TEXT NOT NULL, at REAL NOT NULL)")
 
-    def code_hash(email: str, code: str) -> str:
-        return hub.hash(f"email-code:{email}:{code}")
+    def code_hash(email: str, code: str, purpose: str = "signin", handle: str = "", target: str = "") -> str:
+        if purpose == "signin":
+            return hub.hash(f"email-code:{email}:{code}")
+        return hub.hash(f"email-code:{purpose}:{handle}:{email}:{target}:{code}")   # a change's code: for this person and address
 
-    def send_code(email: str, fallback: bool = False) -> bool:
+    def send_code(email: str, fallback: bool = False, purpose: str = "signin", handle: str = "", target: str = "") -> bool:
         """Email a hub-made code. False when Resend refused and Supabase should send instead."""
         now = hub.now()
+        key = (email, purpose, handle)
         with store.tx() as c:
-            r = c.execute("SELECT sent FROM email_codes WHERE email=?", (email,)).fetchone()
+            r = c.execute("SELECT sent FROM email_codes WHERE email=? AND purpose=? AND handle=?", key).fetchone()
             if r and now - r["sent"] < RESEND_GAP:
                 raise HTTPException(429, "An email is already on its way. Wait a minute before asking for another.")
             code = f"{secrets.randbelow(10 ** 6):06d}"
-            c.execute("INSERT OR REPLACE INTO email_codes(email,code_hash,sent,expires,tries) VALUES (?,?,?,?,0)",
-                      (email, code_hash(email, code), now, now + CODE_SECONDS))
-        status, raw = resend.send_code(email, code)
+            c.execute("INSERT OR REPLACE INTO email_codes(email,purpose,handle,code_hash,sent,expires,tries) VALUES (?,?,?,?,?,?,0)",
+                      (*key, code_hash(email, code, purpose, handle, target), now, now + CODE_SECONDS))
+        status, raw = resend.send_code(email, code, purpose, target)
         if not 200 <= status < 300:
             with store.tx() as c:          # nothing was sent: no code to wait for, and no minute to wait
-                c.execute("DELETE FROM email_codes WHERE email=?", (email,))
-            log(f"Resend refused to send a sign-in code to {mask_email(email)}: status={status} "
-                f"body={raw[:200].decode('utf-8', 'replace') if isinstance(raw, bytes) else str(raw)[:200]}"
+                c.execute("DELETE FROM email_codes WHERE email=? AND purpose=? AND handle=?", key)
+            log(f"Resend refused to send a {'sign-in' if purpose == 'signin' else 'confirmation'} code to {mask_email(email)}: "
+                f"status={status} body={raw[:200].decode('utf-8', 'replace') if isinstance(raw, bytes) else str(raw)[:200]}"
                 + ("; Supabase sends it instead" if fallback else ""))
             if fallback:
                 return False
             raise HTTPException(*resend_refusal(status, raw))
         return True
 
-    def check_code(email: str, typed: str, bad: HTTPException) -> dict:
-        code = re.sub(r"\s+", "", typed)
-        if not CODE_RE.match(code):
-            raise HTTPException(400, "Type the code from the email.")
+    def check_codes(items: list) -> None:
+        """Check one code or several together: each item is (email, purpose, handle, target, typed, bad). All must be
+        right; then all are used up. A wrong one counts against its own code, and none is used, so a person who mistyped
+        one of two types it again rather than starting over."""
+        typed = []
+        for email, purpose, handle, target, raw, bad in items:
+            code = re.sub(r"\s+", "", raw or "")
+            if not CODE_RE.match(code):
+                raise HTTPException(400, "Type the code from the email.")
+            typed.append((email, purpose, handle, target, code, bad))
         now, refuse = hub.now(), None
         with store.tx() as c:            # decide inside, raise after: a wrong try must be counted, not rolled back
-            r = c.execute("SELECT * FROM email_codes WHERE email=?", (email,)).fetchone()
-            if not r:
-                refuse = bad
-            elif r["expires"] <= now:
-                refuse = HTTPException(401, "That code has expired. Ask for a new email.")
-            elif r["tries"] >= CODE_TRIES:
-                refuse = HTTPException(429, "Too many wrong codes. Ask for a new email.")
-            elif not secrets.compare_digest(r["code_hash"], code_hash(email, code)):
-                c.execute("UPDATE email_codes SET tries=tries+1 WHERE email=?", (email,))
-                refuse = bad
-            else:
-                c.execute("DELETE FROM email_codes WHERE email=?", (email,))   # a code works once
+            for email, purpose, handle, target, code, bad in typed:
+                key = (email, purpose, handle)
+                r = c.execute("SELECT * FROM email_codes WHERE email=? AND purpose=? AND handle=?", key).fetchone()
+                if not r:
+                    refuse = refuse or bad
+                elif r["expires"] <= now:
+                    refuse = refuse or HTTPException(401, "That code has expired. Ask for a new email.")
+                elif r["tries"] >= CODE_TRIES:
+                    refuse = refuse or HTTPException(429, "Too many wrong codes. Ask for a new email.")
+                elif not secrets.compare_digest(r["code_hash"], code_hash(email, code, purpose, handle, target)):
+                    c.execute("UPDATE email_codes SET tries=tries+1 WHERE email=? AND purpose=? AND handle=?", key)
+                    refuse = refuse or bad
+            if not refuse:
+                for email, purpose, handle, *_ in typed:       # a code works once
+                    c.execute("DELETE FROM email_codes WHERE email=? AND purpose=? AND handle=?", (email, purpose, handle))
         if refuse:
             raise refuse
-        return {"email": email, "email_confirmed_at": now}
+
+    def check_code(email: str, typed: str, bad: HTTPException) -> dict:
+        check_codes([(email, "signin", "", "", typed, bad)])
+        return {"email": email, "email_confirmed_at": hub.now()}
 
     def start_session(u: Optional[dict]) -> dict:
         """A hub session for a confirmed Supabase user whose email is on this hub."""
@@ -632,42 +698,91 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
             set_email(c, body.handle, email)
         return {"handle": body.handle, "email": email}
 
+    def tell_old_address(old: Optional[str], new: str, handle: str) -> None:
+        """The address an account used to sign in with hears that it changed: if it wasn't them, they know at once."""
+        if not (resend and old) or old == new:
+            return
+        status, _ = resend.send_notice(
+            old, "Your BouncingMoon email changed",
+            f"The email {handle} signs in to BouncingMoon with is now {new}. This address ({old}) no longer signs in. "
+            f"If you didn't change it, tell the hub's owner right away.")
+        if not 200 <= status < 300:
+            log(f"Resend refused to tell {mask_email(old)} that its email changed: status={status}")
+
     @app.put("/people/{handle}/email")
     def put_email(handle: str, body: EmailIn, me: dict = Depends(auth)):
-        if not (me["handle"] == handle and me["role"] == "human"):
-            need_owner(me)
+        """The owner sets a person's email. A person sets only their first one here: changing one already on file takes
+        a code sent to it as well as to the new one (/me/email), so a borrowed sign-in can't turn into a lasting one."""
         email = norm_email(body.email)
+        self_ = me["handle"] == handle and me["role"] == "human"
+        if not self_:
+            need_owner(me)
         with store.tx() as c:
             person(c, handle)
+            r = c.execute("SELECT email FROM people_emails WHERE handle=?", (handle,)).fetchone()
+            old = r["email"] if r else None
+            if self_ and old and old != email:
+                raise HTTPException(409, "Change your email from Me › Your email: it takes a code sent to the address you "
+                                         "use now and one sent to the new one.")
             set_email(c, handle, email)
+        tell_old_address(old, email, handle)
         return {"handle": handle, "email": email}
 
     # ------------------------------------------------------------ your own email, added or changed from the app, by a code
+    # Adding a first email takes the code sent to it. Changing one takes that and a code sent to the address on file, and
+    # that address hears of the change after: whoever holds a sign-in for a while can't make it theirs for good.
     @app.post("/me/email")
     def my_email(body: EmailIn, me: dict = Depends(auth)):
-        """Send a code to the address a person wants to sign in with. It's theirs once they type the code back."""
+        """Send the codes. The answer is the same whether or not the address belongs to someone else on the hub (nothing
+        is sent to it then), so this can't be used to find out who is here; confirming it still refuses."""
         if me["role"] != "human":
             raise HTTPException(403, "Sign in as yourself to change your email.")
         if not resend:
             raise HTTPException(409, "This hub can't send email, so an address can't be confirmed here. Ask whoever runs it to set up email.")
-        email = norm_email(body.email)
-        with store.ro() as c:
-            other = c.execute("SELECT handle FROM people_emails WHERE email=?", (email,)).fetchone()
-        if other and other["handle"] != me["handle"]:
-            raise HTTPException(409, "That email already belongs to someone on this hub.")
-        send_code(email)
-        return {"sent": True, "email": email}
+        email, now = norm_email(body.email), hub.now()
+        with store.tx() as c:
+            r = c.execute("SELECT email FROM people_emails WHERE handle=?", (me["handle"],)).fetchone()
+            current = r["email"] if r else None
+            if current == email:
+                raise HTTPException(400, "That's already your email.")
+            c.execute("DELETE FROM email_change_asks WHERE at<?", (now - 3600,))
+            asks = [x["at"] for x in c.execute("SELECT at FROM email_change_asks WHERE handle=?", (me["handle"],))]
+            if asks and now - max(asks) < RESEND_GAP:
+                raise HTTPException(429, "An email is already on its way. Wait a minute before asking for another.")
+            if len(asks) >= CHANGES_PER_HOUR:
+                raise HTTPException(429, "You've asked for several codes already. Try again in an hour.")
+            c.execute("INSERT INTO email_change_asks(handle,at) VALUES (?,?)", (me["handle"], now))
+            taken = c.execute("SELECT 1 FROM people_emails WHERE email=? AND handle<>?", (email, me["handle"])).fetchone()
+        if not taken:
+            send_code(email, purpose="change-new", handle=me["handle"])
+        if current:
+            send_code(current, purpose="change-old", handle=me["handle"], target=email)
+        return {"sent": True, "email": email, "current": current}
 
     @app.post("/me/email/verify")
-    def my_email_verify(body: VerifyIn, me: dict = Depends(auth)):
+    def my_email_verify(body: EmailChangeIn, me: dict = Depends(auth)):
         if me["role"] != "human":
             raise HTTPException(403, "Sign in as yourself to change your email.")
         if not resend:
             raise HTTPException(409, "This hub can't send email, so an address can't be confirmed here.")
-        email = norm_email(body.email or "")
-        check_code(email, body.code or "", HTTPException(401, "That code didn't work. Check it, or ask for a new one."))
+        email = norm_email(body.email)
+        with store.ro() as c:
+            r = c.execute("SELECT email FROM people_emails WHERE handle=?", (me["handle"],)).fetchone()
+        current = r["email"] if r else None
+        items = [(email, "change-new", me["handle"], "", body.code,
+                  HTTPException(401, f"The code sent to {email} didn't work. Check it, or ask for a new one."))]
+        if current and current != email:
+            if not (body.old_code or "").strip():
+                raise HTTPException(400, f"Type the code we sent to {current} too.")
+            items.append((current, "change-old", me["handle"], email, body.old_code,
+                          HTTPException(401, f"The code sent to {current} didn't work. Check it, or ask for a new one.")))
+        check_codes(items)
         with store.tx() as c:
-            set_email(c, me["handle"], email)
+            r = c.execute("SELECT email FROM people_emails WHERE handle=?", (me["handle"],)).fetchone()
+            if (r["email"] if r else None) != current:
+                raise HTTPException(409, "Your email changed meanwhile. Start again.")
+            set_email(c, me["handle"], email)          # still refuses an address that belongs to someone else
+        tell_old_address(current, email, me["handle"])
         return {"email": email}
 
     @app.get("/me/email")

@@ -1471,7 +1471,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                ("oauth_tokens", "handle"), ("oauth_codes", "handle"), ("webauthn_challenges", "handle"),
                                ("push_subs", "handle"), ("reads", "handle"), ("seen", "handle"), ("shortcuts", "handle"),
                                ("prefs", "handle"), ("marks", "handle"), ("push_actions", "handle"),
-                               ("needs_seen", "handle"), ("needs_pushed", "handle"), ("vault_calls", "owner"), ("vault_keys", "owner"), ("agents", "handle")):
+                               ("needs_seen", "handle"), ("needs_pushed", "handle"), ("vault_calls", "owner"), ("vault_keys", "owner"),
+                               ("email_codes", "handle"), ("email_change_asks", "handle"), ("agents", "handle")):
                 if table in have:
                     c.execute(f"DELETE FROM {table} WHERE {col} IN ({q})", hs)
             for table in ("oauth_tokens", "oauth_codes"):

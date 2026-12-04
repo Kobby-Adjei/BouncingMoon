@@ -153,6 +153,7 @@ function offline(on, down) {
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
 function forgetKept() {                       // signing out: what was kept on this device goes too
   try { caches.keys().then((ks) => ks.filter((k) => k.startsWith("relay-data")).forEach((k) => caches.delete(k))); } catch {}
+  // and the worker forgets too: a load still on its way when you sign out is never kept (sw.js counts sign-outs)
   try { navigator.serviceWorker.controller && navigator.serviceWorker.controller.postMessage({ relay: "forget" }); } catch {}
 }
 
@@ -4594,21 +4595,25 @@ function deleteAccountSheet() {
     run: async () => { if (typed.value.trim().toLowerCase() !== ME.handle) throw new Error(`Type ${ME.handle} to confirm.`);
       await api("POST", "/me/delete", { confirm: typed.value.trim() }); signOut("Your account was deleted."); } });
 }
-// your email: shown, and changed by a code sent to the new address
+// your email: shown, and changed by a code sent to the new address and, when there is one, a code sent to the one you use now
 async function emailSheet() {
   let now = { email: null, can_send: false }; try { now = await api("GET", "/me/email"); } catch {}
   const box = input({ type: "email", value: now.email || "", autocomplete: "email", "aria-label": "Email", placeholder: "you@example.com" });
   const code = input({ inputmode: "numeric", autocomplete: "one-time-code", placeholder: "123 456", "aria-label": "The code from the email", maxlength: "9" });
-  const codeRow = field("The code we sent", code); codeRow.hidden = true;
-  let sentTo = null;
+  const codeRow = field(now.email ? "The code sent to the new email" : "The code we sent", code); codeRow.hidden = true;
+  const oldCode = input({ inputmode: "numeric", autocomplete: "off", placeholder: "123 456", "aria-label": "The code sent to the email you use now", maxlength: "9" });
+  const oldRow = field(`The code sent to ${now.email || "the email you use now"}`, oldCode); oldRow.hidden = true;
+  let sentTo = null, current = null;
   return sheet({ title: "Your email", yes: now.can_send ? "Send a code" : null, no: now.can_send ? "Cancel" : "Close", busy: "Working…",
     body: [h("p", { class: "hint", text: now.email ? `You sign in with ${now.email}.` : "No email yet: you sign in with a passkey or your recovery code." }),
-      now.can_send ? field(now.email ? "A new email" : "Email", box) : h("p", { class: "hint warn", text: "This hub can't send email, so an address can't be confirmed here. Whoever runs it can set up email." }), codeRow],
+      now.can_send ? field(now.email ? "A new email" : "Email", box) : h("p", { class: "hint warn", text: "This hub can't send email, so an address can't be confirmed here. Whoever runs it can set up email." }), codeRow, oldRow],
     run: async () => {
       if (!sentTo) { const v = box.value.trim(); if (!v.includes("@")) throw new Error("Type the email first.");
-        sentTo = (await api("POST", "/me/email", { email: v })).email; codeRow.hidden = false; code.focus();
-        throw Object.assign(new Error(`A code is on its way to ${sentTo}. Type it here.`), { keep: true }); }
-      await api("POST", "/me/email/verify", { email: sentTo, code: code.value }); done(null, `You sign in with ${sentTo} now`); return true;
+        const r = await api("POST", "/me/email", { email: v }); sentTo = r.email; current = r.current || null;
+        codeRow.hidden = false; oldRow.hidden = !current; code.focus();
+        throw Object.assign(new Error(current ? `Codes are on their way to ${sentTo} and ${current}. Type both here.` : `A code is on its way to ${sentTo}. Type it here.`), { keep: true }); }
+      await api("POST", "/me/email/verify", { email: sentTo, code: code.value, ...(current ? { old_code: oldCode.value } : {}) });
+      done(null, `You sign in with ${sentTo} now`); return true;
     } });
 }
 // passkeys: one per device; a lost phone's is removed here
