@@ -2083,7 +2083,7 @@ function experimentCell(c, n) {
   const lab = NB.lab, waiting = c.status === "proposed", going = c.status === "approved" || c.status === "running";
   const mine = isPerson() && (isHead() || c.runner && AGENTS[c.runner] && AGENTS[c.runner].person === ME.handle);
   const run = waiting && mine ? runBtn("Approve and run", press(() => api("POST", `/experiments/${enc(c.id)}/approve`, {})), "go", "run-" + c.id)
-    : going && isPerson() && !c.stop_requested ? runBtn("Stop it", press(() => api("POST", `/experiments/${enc(c.id)}/stop`)), "stop", "run-" + c.id) : null;
+    : going && isPerson() && !c.stop_requested ? runBtn("Stop it", press(async () => { (ui.stopping = ui.stopping || new Set()).add(c.id); draw(); await api("POST", `/experiments/${enc(c.id)}/stop`); return "Stopping"; }), "stop", "run-" + c.id) : null;
   const mark = c.status === "done" ? tick(c.seconds) : c.status === "approved" ? queued() : going ? star(c.seconds) : waiting ? h("span", { class: "mk dim", text: "waits" }) : cross(c.status.replace("_", " "));
   const head = [fromLine(c),
     c.title === "Code cell" && !c.why ? null : h("span", { class: "c", text: `# ${c.title}${c.why ? ": " + short(c.why, 200) : ""}\n` })];
@@ -2110,7 +2110,8 @@ function experimentCell(c, n) {
     first ? resultsBox(o.res, c.id) : null, keys, facts,
     ...headLine(o.head, c.id) || [],
     ...codeBox(c.code, first ? undefined : c.by, c.id, first ? null : head, first ? 6 : 40),
-    going && !c.log.trim() ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: c.status === "approved" ? "Waiting for the machine…" : "Running…" })) : null,
+    going && (c.stop_requested || ui.stopping && ui.stopping.has(c.id) || !c.log.trim()) ? h("div", { class: "live", role: "status", "data-k": "live-" + c.id }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }),
+      h("span", { text: c.stop_requested || ui.stopping && ui.stopping.has(c.id) ? "Stopping…" : c.status === "approved" ? "Waiting for the machine…" : "Running…" })) : null,
     ...(() => {                                  // its output; a failure as one error block
       if (going || c.status === "done" || waiting) return [...output(first ? o.other : o.rest, c.id), c.error && !going && !waiting ? h("pre", { class: "out wrap errtext", text: c.error }) : null];
       const e = errorBlock(first ? o.other : o.rest, c.error, c.id);
@@ -2863,6 +2864,12 @@ function codeArea(value, onChange, props) {
         ta.setRangeText(out, start, b, "select");
       }
       fit(); onChange(ta.value);
+    } else if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing) {
+      // a new line keeps the indent, and a line ending in ":" (def, for, if…) indents the next one
+      e.preventDefault();
+      const v = ta.value, a = ta.selectionStart, line = v.slice(v.lastIndexOf("\n", a - 1) + 1, a);
+      const ind = (line.match(/^[ \t]*/) || [""])[0] + (/:\s*(#.*)?$/.test(line) ? "    " : "");
+      ta.setRangeText("\n" + ind, a, ta.selectionEnd, "end"); fit(); onChange(ta.value);
     } else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); const cel = ta.closest(".cell"); ta.blur(); if (cel) cel.focus({ preventScroll: true }); }
   });
   requestAnimationFrame(fit);

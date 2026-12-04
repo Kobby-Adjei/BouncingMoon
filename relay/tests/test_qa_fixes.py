@@ -216,3 +216,15 @@ def test_openrouters_default_is_the_standard_model_never_a_variant():
     rows = [{"id": i, "price_in": 1, "price_out": 1} for i in ("anthropic/claude-sonnet-5:batch", "anthropic/claude-sonnet-5-batch",
                                                                  "anthropic/claude-sonnet-5", "anthropic/claude-sonnet-4.5", "anthropic/claude-sonnet-5-preview")]
     assert recommended(rows) == "anthropic/claude-sonnet-5"
+
+
+def test_a_cloud_run_streams_its_output_and_stops_when_asked():
+    import time as _t
+    from relay.sandbox import LocalBox
+    box, said, t0 = LocalBox("x:y"), [], _t.time()
+    code = "import time\nfor i in range(100):\n    print('line', i, flush=True)\n    time.sleep(0.1)\n"
+    r = box.run(code, 60, stop=lambda: _t.time() - t0 > 1.2, out=said.append)
+    assert r["stopped"] and r["exit_code"] == -15 and _t.time() - t0 < 5          # ended at Stop, not after 10 s
+    assert said and "line 0" in "".join(said) and r["streamed"]                    # its lines came while it ran
+    done = box.run("print('ok')", 10, stop=lambda: False, out=lambda t: None)
+    assert done["exit_code"] == 0 and done["stdout"] == "ok\n" and not done["stopped"]
