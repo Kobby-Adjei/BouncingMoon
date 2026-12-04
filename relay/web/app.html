@@ -413,6 +413,10 @@ a.chk { text-decoration: none; }
 .plan dd { margin: 0; }
 .plan > dt, .plan > dd { padding-bottom: 8px; border-bottom: 1px solid var(--line2); }
 .plan > dt:last-of-type, .plan > dd:last-of-type { border-bottom: 0; padding-bottom: 0; }
+table.opent tr.openrow { cursor: pointer; } table.opent tr.openrow:hover { background: var(--hover); }
+table.opent td, table.opent th { vertical-align: top; text-align: left; } table.opent .num { text-align: right; white-space: nowrap; }
+.hit.on { background: var(--hover); box-shadow: inset 2px 0 0 var(--blue); }
+mark.findhit { background: color-mix(in srgb, var(--blue) 22%, transparent); color: inherit; }
 .actlist { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 8px; font-size: 13.5px; }
 .actlist li { display: grid; gap: 2px; } .actlist .link.quiet { text-align: left; color: var(--ink); text-decoration: none; padding: 0; }
 .actlist .link.quiet:hover { text-decoration: underline; }
@@ -847,6 +851,7 @@ a.askans { color: var(--ink2); text-decoration: none; } a.askans:hover { color: 
   .toolbar > * { flex: none; }
   .side.shut .rail { display: none; }
   html.kbopen .top { display: none; }
+  html.celledit .askbar, html.celledit .jumpnow { display: none; }
   .askfoot { flex-wrap: nowrap; }
   .askfoot .askto { min-width: 0; overflow: hidden; }
   .jumpnow.inbar { flex: none; }
@@ -866,6 +871,12 @@ a.askans { color: var(--ink2); text-decoration: none; } a.askans:hover { color: 
   .diff { min-width: 0; }
   .dl { grid-template-columns: 2.4em 2.4em minmax(0, 1fr); }
   .dl .dt { white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 8px; }
+  /* File › Open on a phone: one notebook per block, its name, then its question, then who and when */
+  table.opent thead { display: none; }
+  table.opent tr.openrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 10px 0; border-bottom: 1px solid var(--line2); }
+  table.opent tr.openrow td { padding: 0; border: 0; }
+  table.opent tr.openrow td:nth-child(1), table.opent tr.openrow td:nth-child(2) { grid-column: 1 / -1; }
+  table.opent .num { text-align: left; }
   /* the overnight table on a phone: it scrolls sideways, and its last column (why, where it stands) keeps a readable width */
   .report .tablewrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .report table.t { min-width: 560px; }

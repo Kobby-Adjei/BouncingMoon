@@ -834,6 +834,9 @@ function signOut(message) {
   try { for (const k of Object.keys(localStorage)) if (k.startsWith("bm_ask_")) localStorage.removeItem(k); } catch {}
   signin(message);
 }
+// writing in a cell on a phone: the Ask box and the jump pill step aside, so the keyboard and the cell have the room
+document.addEventListener("focusin", (e) => { const t = e.target; document.documentElement.classList.toggle("celledit", !!(t && t.closest && t.closest(".cell.draft, .cell .box.focus, .cell .confirm, .treplyform") && !t.closest(".askbar"))); });
+document.addEventListener("focusout", () => setTimeout(() => { const t = document.activeElement; if (!t || !t.closest || !t.closest(".cell.draft, .cell .box.focus, .cell .confirm, .treplyform")) document.documentElement.classList.remove("celledit"); }, 0));
 // a code or text draft changed in another tab: this tab shows it too, unless you're typing in one here
 addEventListener("storage", (e) => {
   if (!LAB || e.key !== draftKey(LAB)) return;
@@ -889,7 +892,25 @@ async function enter() {                      // signed in: the notebook
   if (ME.role === "admin") return claim(store.remember());
   await loadAgents();
   route();
-  relinkPush(); watchNeeds();
+  relinkPush(); watchNeeds(); listenForChanges();
+}
+// What others (and other tabs) do shows within a second or two: the hub answers /changes the moment anything in your
+// notebooks changes (a long poll), and the notebook is read again then. The timed reads stay as the fallback.
+let changesLoop = 0;
+async function listenForChanges() {
+  const me = ++changesLoop, key = KEY;
+  let since = "";
+  while (me === changesLoop && KEY && KEY === key) {
+    try {
+      const r = await api("GET", `/changes?since=${encodeURIComponent(since)}&wait=25`);
+      if (me !== changesLoop || KEY !== key) return;
+      if (since && r.state !== since) { if (LAB && !document.hidden) refresh(); loadNeeds(); }
+      since = r.state || since;
+    } catch (x) {
+      if (x.status === 401) return;
+      await nap(5000);                           // the hub restarting, or no signal: the timed reads carry on meanwhile
+    }
+  }
 }
 function go(hash, replace) {
   if (replace) history.replaceState(null, "", "/app" + (hash ? "#" + hash : "")); else location.hash = hash;
@@ -1332,14 +1353,39 @@ function findPanel() {
     const hits = (NB ? NB.cells : []).map((c) => { const t = text(c).replace(/\s+/g, " "), i = t.toLowerCase().indexOf(q); if (i < 0) return null;
       let a = Math.max(0, i - 30); if (a > 0) { const sp = t.indexOf(" ", a); if (sp >= 0 && sp < i) a = sp + 1; }
       return [c, (a > 0 ? "…" : "") + t.slice(a, i), t.slice(i, i + q.length), t.slice(i + q.length, i + q.length + 50) + (i + q.length + 50 < t.length ? "…" : "")]; }).filter(Boolean);
-    fill(out, ...(hits.length ? hits.slice(0, 40).map(([c, pre, hit, post]) => h("a", { class: "hit", href: "#c-" + c.id, onclick: (e) => { e.preventDefault(); jump(c.id); } },
+    found = hits;
+    if (ui.findAt == null || ui.findAt >= hits.length) ui.findAt = -1;
+    fill(out, hits.length ? h("p", { class: "hint", "data-k": "find-count", text: ui.findAt >= 0 ? `${ui.findAt + 1} of ${hits.length}` : hits.length > 40 ? `the first 40 of ${hits.length} · Enter goes to each` : `${hits.length} found · Enter goes to each` }) : null,
+      ...(hits.length ? hits.slice(0, 40).map(([c, pre, hit, post], i) => h("a", { class: "hit" + (i === ui.findAt ? " on" : ""), href: "#c-" + c.id, onclick: (e) => { e.preventDefault(); ui.findAt = i; goHit(); } },
       h("span", { class: "dim", text: NAME[c.kind] || c.kind }), pre, h("mark", { text: hit }), post)) : [h("span", { class: "hint", text: "Nothing found." })]));
   }
-  box.addEventListener("input", () => { ui.find = box.value; show(); });
+  let found = [];
+  // to a hit, and the words themselves marked inside its cell
+  function goHit() {
+    const hit = found[ui.findAt]; if (!hit) return;
+    jump(hit[0].id); show();
+    requestAnimationFrame(() => markIn($("c-" + hit[0].id), ui.find.trim()));
+  }
+  box.addEventListener("input", () => { ui.find = box.value; ui.findAt = -1; show(); });
+  box.addEventListener("keydown", (e) => {          // Enter: the next hit; Shift+Enter: the one before
+    if (e.key !== "Enter" || !found.length) return;
+    e.preventDefault();
+    ui.findAt = ((ui.findAt ?? -1) + (e.shiftKey ? -1 : 1) + found.length) % found.length;
+    goHit(); box.focus();
+  });
   show();
   return h("div", null, h("h2", { text: "Find" }), h("div", { class: "stack tight" }, box, out));
 }
 
+// the matching words inside a cell, marked until the next draw (text nodes only: nothing else in the cell changes)
+function markIn(el, q) {
+  if (!el || q.length < 2) return;
+  el.querySelectorAll("mark.findhit").forEach((m) => m.replaceWith(document.createTextNode(m.textContent)));
+  const w = q.toLowerCase(), walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), hits = [];
+  for (let n = walk.nextNode(); n && hits.length < 50; n = walk.nextNode()) { const i = n.nodeValue.toLowerCase().indexOf(w); if (i >= 0 && !n.parentElement.closest("button, textarea, input")) hits.push([n, i]); }
+  for (const [n, i] of hits) { const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + q.length); const m = h("mark", { class: "findhit" }); r.surroundContents(m); }
+  const first = el.querySelector("mark.findhit"); if (first) first.scrollIntoView({ block: "center" });
+}
 // ------------------------------------------------------------------ drawing the notebook
 // Every draw builds the page afresh, then changes only what differs from what is on screen: a cell whose data and look
 // are the same stays the very same element, so a selection, the focus, a caret, a hover, an open menu and the scroll
@@ -4465,12 +4511,13 @@ async function openSheet() {
   const paint = () => {
     const w = q.value.trim().toLowerCase(), shown = all.filter((l) => (arch.checked || !l.archived) && (!w || `${l.name} ${l.question} ${l.head}`.toLowerCase().includes(w)));
     if (!shown.length) return fill(list, h("p", { class: "dim", text: all.length ? "No notebook matches." : "No notebooks yet. Start one with New notebook." }));
-    fill(list, h("table", { class: "t" }, h("thead", null, h("tr", null, ...["Name", "Question", "Started by", "Last change"].map((t, i) => h("th", { scope: "col", class: i === 3 ? "num" : null, text: t })))),
+    fill(list, h("table", { class: "t opent" }, h("thead", null, h("tr", null, ...["Name", "Question", "Started by", "Last change"].map((t, i) => h("th", { scope: "col", class: i === 3 ? "num" : null, text: t })))),
       h("tbody", null, ...shown.map((l) => { const open = () => { closeSheets(); go(`n/${l.id}`); };
-        return h("tr", { class: "pick" + (l.archived ? " dim" : ""), onclick: open }, h("td", null, h("button", { class: "link", type: "button", style: "text-align:left", "aria-current": l.id === LAB ? "true" : null, onclick: (e) => { e.stopPropagation(); open(); } }, l.name + (l.archived ? " (archived)" : ""))),
+        return h("tr", { class: "openrow" + (l.archived ? " dim" : ""), onclick: open }, h("td", null, h("button", { class: "link", type: "button", style: "text-align:left", "aria-current": l.id === LAB ? "true" : null, onclick: (e) => { e.stopPropagation(); open(); } }, l.name + (l.archived ? " (archived)" : ""))),
           h("td", { class: "dim", text: short(l.question, 70) }), h("td", { class: "dim", text: l.head === ME.handle ? "you" : l.head }), h("td", { class: "num dim", text: day(l.updated) })); }))));
   };
   q.addEventListener("input", paint); arch.addEventListener("change", paint); paint();
+  q.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); closeSheets(); } });     // Esc closes, as anywhere in a sheet
   return sheet({ title: "Notebooks", wide: true, yes: null, no: "Close", body: [h("div", { class: "row" }, h("div", { class: "grow" }, q),
       all.some((l) => l.archived) ? h("label", { class: "check hint", for: arch.id }, arch, "Show archived") : null), list,
     isPerson() ? h("div", null, h("button", { class: "btn primary", type: "button", onclick: () => { closeSheets(); go("new"); } }, "New notebook")) : null] });
