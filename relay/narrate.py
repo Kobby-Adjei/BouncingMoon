@@ -19,6 +19,7 @@ Every line is the record's or the agent's own words: nothing here is written by 
 """
 from __future__ import annotations
 
+import math
 import re
 from typing import Optional
 
@@ -141,7 +142,7 @@ def open_asks(x: dict) -> list:
 
 
 # ---------------------------------------------------------------- a task that stopped: what happened, what to do, one button
-LIMIT_RX = (("budget", re.compile(r"spending limit \(\$([\d.]+)\)")), ("night", re.compile(r"overnight run reached its AI budget|night's AI budget")),
+LIMIT_RX = (("budget", re.compile(r"spending limit \(\$(\d+(?:\.\d+)?)\)")), ("night", re.compile(r"overnight run reached its AI budget|night's AI budget")),
             ("cloud", re.compile(r"(\d+) minutes of cloud time|cloud time limit")), ("credit", re.compile(r"out of credit or over its limit")))
 
 
@@ -213,14 +214,14 @@ def stuck_card(x: dict, lab: Optional[dict] = None) -> Optional[dict]:
             "action": "reply", "alt": "retry"}
 
 
-def blocked(nb: dict) -> Optional[dict]:
+def blocked(nb: dict, head: bool = True) -> Optional[dict]:
     """The notebook is held at a limit (its budget or its cloud minutes): the way out, already worked out from real
     numbers, to lead with. `to` is the limit to set: what's spent so far plus what the planned work still needs (each
     waiting or running run's model cap, less what it has used; each paused task about what its agent's tasks cost),
     rounded up to whole dollars (or minutes); `headline` is the one button ("Add $5 and keep going"), `detail` the small
     line under it, from the record ("claude-researcher used $4.55 thinking, runs used $0.25"), `tasks` the paused work
-    that carries on when it's pressed."""
-    import math
+    that carries on when it's pressed. head: the reader is the notebook's head, the one who sees where the money went
+    (Narration.spend); anyone else gets the totals only."""
     lab, cells = nb["lab"], nb["cells"]
     paused = {"budget": [], "cloud_limit": []}
     for x in cells:
@@ -247,8 +248,8 @@ def blocked(nb: dict) -> Optional[dict]:
             to = float(budget)
         add = to - float(budget)
         names = [f"“{x['title']}”" for x in ahead_runs[:2]] + (["the paused task" + ("s" if len(paused["budget"]) > 1 else "")] if paused["budget"] else [])
-        who = [f"{h} used {dollars(v)} thinking" for h, v in sorted(thinking.items(), key=lambda kv: -kv[1])[:3]]
-        if runs_used >= 0.005:
+        who = [f"{h} used {dollars(v)} thinking" for h, v in sorted(thinking.items(), key=lambda kv: -kv[1])[:3]] if head else []
+        if head and runs_used >= 0.005:
             who.append(f"runs used {dollars(runs_used)}")
         detail = (f"{', '.join(names[:-1]) + ' and ' + names[-1] if len(names) > 1 else names[0]} {'needs' if len(names) == 1 and not names[0].endswith('tasks') else 'need'} "
                   f"about {dollars(need)} more. " if names else "") + (f"{', '.join(who)}." if who else f"{dollars(spent)} of {dollars(budget)} is spent.")
@@ -613,6 +614,8 @@ class Narration:
             now = r[limit]
             if (now is None) != (was is None) or (now is not None and abs(float(now) - float(was)) > 1e-9):
                 raise ValueError("The limit changed since this was shown. Nothing changed: look again.")
+            if not math.isfinite(float(to)) or float(to) <= 0 or (was is not None and not math.isfinite(float(was))):
+                raise ValueError("That isn't an amount.")
             to = round(float(to), 2) if limit == "budget" else int(to)
             if to > (10_000 if limit == "budget" else 100_000):
                 raise ValueError("That's more than a notebook can have.")
@@ -625,8 +628,15 @@ class Narration:
             paused = [t["id"] for t in c.execute("SELECT id, result FROM lab_tasks WHERE lab=? AND status='stuck' ORDER BY id", (r["id"],))
                       if limit_of(t["result"]) == kind]
             hub.lab_changed(c, r["thread"])
+        resumed = []
         for n in paused:                          # each carries on, as a reply would have made it
-            hub.talk.reply(me, n, "Keep going: " + (f"the budget is now {dollars(to)}." if limit == "budget" else f"the cloud time is now {to} minutes."))
+            try:
+                hub.talk.reply(me, n, "Keep going: " + (f"the budget is now {dollars(to)}." if limit == "budget" else f"the cloud time is now {to} minutes."))
+                resumed.append(n)
+            except Exception as e:                # one that someone else just restarted or dropped doesn't stop the rest
+                if type(e).__name__ not in ("TalkError", "TaskError", "LabError"):
+                    raise
+        paused = resumed
         return {"to": to, "resumed": paused,
                 "said": (f"Budget {dollars(to)}" if limit == "budget" else f"Cloud time {to} min") + (" · continuing" if paused else "")}
 

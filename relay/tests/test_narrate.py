@@ -1,6 +1,7 @@
 """Narration: each step of the work carries a line before it runs and a line after, the notebook shows them first, a
 failure says why in plain words and what happens next, the plan comes from the notebook's real records, and "what have
 you got so far?" reaches the lead with where things stand."""
+import json
 import re
 
 import pytest
@@ -142,6 +143,22 @@ def test_what_have_you_got_so_far_reaches_the_lead_with_where_things_stand(lab):
     assert "asks where the notebook stands" in brief                                  # the open items still go with it
 
 
+def test_the_catch_up_tells_the_lead_only_what_it_may_see_in_a_blind_step(lab):
+    """The summary goes to the agent asked, so in a blind step it leaves out what the others found, as the agent's own
+    reads of the notebook do (labs.blind_hidden), even though the head who asked sees it all."""
+    c, app, head, toks, _ = lab
+    x = c.post("/labs", headers=H(head), json={"method": "ready_standard", "name": "Blind", "question": "Q?",
+                                               "members": [{"handle": "claude-lead", "role": "lead"}, {"handle": "codex-res", "role": "researcher"}]}).json()
+    c.post(f"/labs/{x['id']}/step", headers=H(head), json={"to": 1})                  # "Search alone": a blind step
+    k = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "codex-res", "what": "Find papers."}).json()["task"]["id"]
+    call(c, toks["codex-res"], "start_task", {"task": k})
+    call(c, toks["codex-res"], "finish_task", {"task": k, "result": "Rain is louder than taps in Zarnow 2021."})
+    assert "Zarnow" in json.dumps(notebook(c, head, x))                                  # the head sees it
+    m = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "claude-lead", "what": "what have you got so far?"}).json()["task"]["id"]
+    brief = c.get(f"/tasks/{m}", headers=H(head)).json()["brief"]
+    assert "Where the notebook stands" in brief and "Zarnow" not in brief
+
+
 def test_agents_are_told_to_narrate_and_every_tool_that_starts_work_takes_a_line(lab):
     c, app, head, toks, x = lab
     from relay import connector, hosted
@@ -236,6 +253,13 @@ def test_every_stuck_reason_reads_the_same_way(result, state, what, action):
     assert narrate.state_of({"kind": "task", "status": "stuck", "result": result}) == state
 
 
+def test_a_limit_line_without_a_real_amount_is_an_ordinary_failure_not_a_crash():
+    x = {"kind": "task", "status": "stuck", "result": "Stopped: the lab reached its spending limit ($.)."}
+    assert narrate.limit_of(x["result"]) is None
+    card = narrate.stuck_card(x, {"budget": 5, "spent": 5})
+    assert card["state"] == "fail" and card["action"] == "reply"
+
+
 def test_an_ask_after_a_long_code_cell_is_what_the_plan_says_needs_you(lab):
     """However long the code before it, a question waiting on the person is a need, with its words, at the top."""
     c, app, head, toks, x = lab
@@ -272,6 +296,8 @@ def test_held_at_the_budget_the_way_out_leads_and_one_tap_adds_it_and_carries_on
     assert b["limit"] == "budget" and b["was"] == 5 and b["to"] == int(b["to"]) and b["to"] > 5      # whole dollars, above the limit
     assert b["headline"] == f"Add ${b['to'] - 5} and keep going"
     assert "codex-res used $4.55 thinking" in b["detail"] and "claude-lead used $0.45 thinking" in b["detail"] and "“Pilot”" in b["detail"]
+    other = notebook(c, res, x)["blocked"]                                               # who spent what is the head's to see
+    assert other["to"] == b["to"] and "thinking" not in (other["detail"] or "") and "$5 of $5 is spent." in other["detail"]
     r = c.post(f"/labs/{x['id']}/keep-going", headers=H(head), json={"limit": "budget", "was": b["was"], "to": b["to"]})
     assert r.status_code == 200, r.text
     assert r.json()["said"] == f"Budget ${b['to']} · continuing" and r.json()["resumed"] == [k]

@@ -3601,7 +3601,7 @@ function reliefActs(b, where) {
     const f = input({ type: "number", min: String(Math.ceil(unit ? Math.max(b.spent, b.was || 0) : (b.was || 0))), step: "1", value: String(ui.relief.value ?? b.to),
       "aria-label": unit ? "New budget, in dollars" : "New cloud time, in minutes", "data-k": `relief-amount-${where}`, style: "width:7em" });
     f.addEventListener("input", () => { ui.relief.value = f.value; });
-    tail = h("form", { class: "ramount", onsubmit: (e) => { e.preventDefault(); const v = Number(f.value); if (!(v > 0)) return toast("Type an amount."); go_(v)(e); } },
+    tail = h("form", { class: "ramount", onsubmit: (e) => { e.preventDefault(); const v = Number(f.value); if (!(v > 0)) { f.focus(); return; } go_(v)(e); } },
       h("label", { class: "rwhy", text: unit ? "New budget $" : "New cloud time, minutes" }), f,
       h("button", { class: "btn small primary", type: "submit", "data-k": `relief-set-${where}` }, "Keep going"),
       h("button", { class: "link quiet", type: "button", onclick: () => { ui.relief = null; draw(); } }, "Cancel"));

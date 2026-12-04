@@ -922,7 +922,17 @@ def mount(app, hub, tasks: Tasks) -> None:
                 return ""
             try:
                 from . import narrate, notebook
-                return narrate.catch_up(notebook.build(notebook.parts(app), me, lab_id), me["handle"], ask=False)
+                parts = notebook.parts(app)
+                nb = notebook.build(parts, me, lab_id)
+                to = body.to.strip().lstrip("@").lower()
+                if to != me["handle"]:                  # the summary goes to the agent: only what it may see itself (a blind step)
+                    theirs = notebook.build(parts, {"handle": to, "role": "agent"}, lab_id)
+                    cells = {x["id"] for x in theirs["cells"]}
+                    ideas = {x["id"] for x in theirs.get("ideas") or []}
+                    nb = {**nb, "cells": [x for x in nb["cells"] if x["id"] in cells],
+                          "ideas": [x for x in nb.get("ideas") or [] if x["id"] in ideas]}
+                    nb["plan"] = narrate.plan(nb)
+                return narrate.catch_up(nb, me["handle"], ask=False)
             except Exception as e:                      # the ask still goes; it just goes without the summary
                 if type(e).__name__ not in ("LabError",):
                     print(f"[relay] catch-up for {lab_id} failed: {e}", flush=True)

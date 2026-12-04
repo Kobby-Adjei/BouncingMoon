@@ -384,7 +384,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                   "person": me.get("role") == "human"},
            "people": people, "ideas": ideas}
     out["plan"] = narrate.plan(out)                  # the steps, with where the work stands in this one (narrate.py)
-    out["blocked"] = narrate.blocked(out)            # held at a limit: the way out, worked out from real numbers
+    out["blocked"] = narrate.blocked(out, head=lab["head"] == name and not public)  # held at a limit: the way out, worked out from real numbers
     return out
 
 
