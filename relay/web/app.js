@@ -4430,6 +4430,7 @@ function keyRow(k) {
       e.preventDefault(); err.textContent = ""; save.disabled = true; save.textContent = "Checking…";
       try {
         if (modal) { if (!tid.value.trim() || !sec.value.trim()) throw new Error("Paste both parts of the token."); await api("POST", "/cloud/key", { token_id: tid.value.trim(), token_secret: sec.value.trim() }); }
+        else if (k.save) { if (!one.value.trim()) throw new Error(`Paste your ${k.name} key.`); await api("POST", k.save, { key: one.value.trim() }); }
         else { if (!one.value.trim()) throw new Error(`Paste your ${k.name} key.`); await api("POST", "/hosted/keys", { provider: k.id, key: one.value.trim() }); }
         await reload(`Saved. ${k.name} took it.`);
       } catch (x) { err.textContent = x.message; save.disabled = false; save.textContent = "Save"; }

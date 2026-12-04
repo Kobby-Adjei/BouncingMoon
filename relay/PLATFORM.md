@@ -4,7 +4,8 @@
 
 > **Status (Dec 1 2026):** this is a design document, not a description of what runs. Built today: the gates (quote checks,
 > declared tests judged by Welch's t at p < 0.01, rival checks), the record, overnight runs, Environment 1 (code on the
-> lab's cloud machine or the user's own runner), and MCP tools that give connected agents what hosted ones have. Not built:
+> lab's cloud machine or the user's own runner), data and model search and fetching with a shared cache (section 5),
+> and MCP tools that give connected agents what hosted ones have. Not built:
 > Environments 2–5, `paper_citations`, `check_stats` and `export_lab`. Each section below says which.
 
 ---
@@ -91,6 +92,42 @@ Every environment attached to a lab — cloud or user-hosted — obeys **one uni
   * **Direct Human "Edit & Re-run":** Researchers can click any agent's code block in the UI, tweak a line/hyperparameter directly, and re-run it immediately without writing prose to an LLM.
   * **Persistent task workspace + dataset mounts:** Keep intermediate files/checkpoints warm across a task or mount persistent local/cloud dataset folders so multi-gigabyte datasets aren't re-copied over chat.
 
+### Data and models in Environment 1 (built Dec 2026)
+Runs have no open internet, so data and models come into the lab through the hub, and agents are told to search first:
+* **`search_data` → `fetch_dataset` / `fetch_model`.** An agent searches public sources (sizes and licences shown first),
+  then fetches by the id the result gives. `research.py` holds the tools, `datasources.py` the sources: each source's
+  allowlisted servers (`HOSTS`; redirects off them are refused), its search, and its file list with sizes and
+  checksums. A key (Freesound's) goes only over https and only to the exact origin it was given for: a redirect
+  anywhere else (another host, port or scheme) is refused. Everything a source says is cleaned and shown to agents
+  as one JSON object labelled as the source's words (data, not instructions); a manifest table's cells that start like
+  a spreadsheet formula get a leading `'`.
+* **Downloads stream to disk** (`literature.download`) under a hard cap and a total time limit (a minute plus a second
+  per MB of the cap; every read gets only the time left), must deliver all the bytes the server promised, and are
+  checked against the size and every checksum the source lists (sha256, md5, sha1 or git blob id). Room on the disk is
+  held for every download under way, so downloads at once can't all count the same free space.
+* **The shared cache** (`fetch_cache`): only an address that names one immutable public file, with a checksum to check
+  it by: a Hugging Face file at a commit, a Zenodo or OpenML file with its md5, a Freesound sound, a Commons file by
+  its sha1. Never a direct link (it may be signed, private or change) or a branch, never an upload, and only bytes
+  that came from a public address, even on a hub that may open private ones. A second fetch reuses the bytes after
+  hashing them again against what was fetched and every checksum the source lists now; a copy that fails is fetched
+  afresh into a new file. Fetches of the same file at once wait for one download. Only the bytes are shared: each
+  import is its own stored file (`Files.keep_import` / `share_import`, a hard link on disk), with its own name, maker
+  and record, so one lab never sees another's. Recorded addresses never keep a query string (a signed link's
+  signature lives there).
+* **Models in runs:** a cloud run gets a fetched model as `data/models/<org>--<name>/` (its own file tree, streamed
+  into the sandbox) when its code names that folder or the model's id, so `from_pretrained("data/models/…")` works
+  offline. Each machine keeps what it holds of each model (commit, files, bytes): a newer commit, or a copy that went
+  in only in part, is cleared and copied again by the next cell that names it, and all the models one machine holds
+  share one cap (3 GB). Run again puts each model in before the same cell it first went in for, after hashing its
+  bytes. A model's files aren't data for the data gate. Not yet on a person's own runner (the signed helper places
+  files flat in `data/`; it needs a release to recreate folders).
+* **Freesound** needs a key in Keys (the lab head's; `RELAY_FREESOUND_KEY` as the hub's own). Clips come as Freesound's
+  high-quality previews (originals need the uploader's OAuth sign-in). Without a key, Openverse still finds many
+  Freesound clips. Wikimedia Commons asks automated clients for a contact: set `RELAY_CONTACT_EMAIL`.
+* **Not yet for helper-launched apps:** Claude Code or Codex started by the helper (`cli.py`, `HELPER_TOOLS`) see only
+  the tools its signed release lists, so `search_data` and `fetch_model` reach them after the next signed release.
+  Connected MCP apps and hosted agents have them now.
+
 ### Environment 2: Browser Environments (`browser-clean` & `browser-linked`)
 Plain HTTP (`fetch_url`) fails on JS-rendered portals, interactive supplementary tables, and institutional journal logins. Provide two distinct browser tiers:
 * **Tier A — Clean Cloud Browser (`browser-clean`, sandboxed Playwright, zero cookies):**
@@ -126,7 +163,9 @@ Plain HTTP (`fetch_url`) fails on JS-rendered portals, interactive supplementary
 | | `read_arxiv_source` | Downloads raw `.tex` source from `arxiv.org/e-print/<id>` for lossless equations, tables, and numbers without PDF layout corruption. |
 | | `check_integrity` | Checks Crossref/OpenAlex retraction notices, errata, and whether an arXiv preprint changed conclusions in its peer-reviewed version. |
 | | `fetch_url` / `verify_quote` | Archives web/PDF snapshots (`sha256` + timestamp) and verifies normalized quote spans in code. |
-| **Data & Sanity Checks** | `fetch_dataset` | Pulls public datasets directly into `data/` from HuggingFace Datasets, Zenodo, Figshare, OpenML, FRED, or NCBI by ID/URL. |
+| **Data & Sanity Checks** | `search_data` | **Search before fetching.** Hugging Face datasets and models, Zenodo, OpenML (by name or tag: its API has no text search), Freesound (with the head's Freesound key) and Openverse (open audio and images, Wikimedia Commons' among them). Each result: source, the id `fetch_dataset`/`fetch_model` takes, title, size (when the source says), licence, tags and a short description. Every source is asked at once with its own time limit; one that fails or is slow is named and the rest still answer. |
+| | `fetch_dataset` | Pulls public data into `data/` from Hugging Face (pinned to the dataset's commit), Zenodo, OpenML or a direct link, and single clips or pictures from Freesound, Openverse or Wikimedia Commons (with their author, tags and page kept beside them, plus a table of them in the lab's files). A file over 50 MB is refused before it's fetched when the source lists its size; each file's checksum is checked against what its source lists. |
+| | `fetch_model` | Hugging Face model weights at one commit (default: what loading it needs, in one weights format), up to `RELAY_MODEL_MAX_MB` (1024 MB by default) per model, refused above it before any download. Records the repo, commit sha, licence and files. Cloud runs get it as `data/models/<org>--<name>/` when their code names it. |
 | | `profile_data` | Deterministic pre-run check on datasets: schema, missingness, duplicate rows, train/test split leakage, and target-leakage warnings. |
 | **Execution & Stats** | `run_code` / `run_experiment` | Isolated execution on Cloud or GPU runner with manifest-pinned inputs, `pip freeze` capture, and output plots. |
 | | `check_stats` | Standard multi-seed spread, bootstrap CI, and multiple-testing helpers so noise isn't reported as discovery. |

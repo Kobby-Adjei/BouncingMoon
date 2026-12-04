@@ -953,6 +953,9 @@ class Experiments:
             files = labs.files(lab["head"], lab["id"])["files"]
         except Exception:
             return []
+        dc = getattr(self.hub, "datachecks", None)
+        weights = dc.model_file_ids(c, lab["id"]) if dc else set()    # a model's files need its folder tree: cloud runs only, for now
+        files = [f for f in files if f["id"] not in weights]
         out, total = [], 0
         for f in files[:STAGE_FILES]:
             size = f.get("size") or 0

@@ -84,8 +84,8 @@ def test_europe_pmc_joins_the_paper_search():
 def test_a_public_dataset_comes_into_the_lab_and_is_checked(board, monkeypatch):
     c, app, kobby, labx = board
     train = b"id,text,label,label_copy\n1,a,1,1\n2,b,0,0\n3,c,1,1\n3,c,1,1\n"
-    def fetch(url, accept="*/*", max_bytes=0):
-        if url == "https://huggingface.co/api/datasets/acme/toy":
+    def fetch(url, accept="*/*", max_bytes=0, **kw):
+        if url == "https://huggingface.co/api/datasets/acme/toy?blobs=true":
             return url, "application/json", json.dumps({"siblings": [{"rfilename": "data/train.csv"}, {"rfilename": "README.md"}]}).encode()
         if url.endswith("/resolve/main/data/train.csv"):
             return url, "text/csv", train

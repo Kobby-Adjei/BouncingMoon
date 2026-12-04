@@ -1278,6 +1278,7 @@ class Hosted:
                 "propose_hypothesis": f"Proposing: {str(args.get('text', ''))[:60]}",
                 "read_arxiv_source": f"Reading arXiv:{args.get('arxiv_id', '')}'s LaTeX", "check_integrity": f"Checking {args.get('doi', '')} for retractions",
                 "fetch_dataset": f"Fetching {args.get('source', '')}:{args.get('id', '')}", "profile_data": f"Profiling {args.get('id', 'a file')}",
+                "search_data": f"Searching public data for “{str(args.get('query', ''))[:60]}”", "fetch_model": f"Fetching the model {str(args.get('id', ''))[:80]}",
                 "inspect_data": "Checking the data",
                 "search_papers": f"Searching papers for “{str(args.get('query', ''))[:60]}”",
                 "prior_work": f"Answering whether {args.get('hypothesis', 'it')} was already shown",
@@ -1485,8 +1486,9 @@ class Hosted:
                     else "You can't search the web in general, but you can search papers (search_papers) and open any public page, "
                          "DOI or PDF by its address (fetch_url): cite each source you opened by its address. ")
         web_line += ("Look at plots and images with view_file. For an arXiv paper, read its LaTeX (read_arxiv_source); before a paper "
-                     "backs a key claim, check_integrity on its DOI. Bring public data in with fetch_dataset, and profile_data a table "
-                     "before you trust it. ")
+                     "backs a key claim, check_integrity on its DOI. Find public data with search_data (datasets, models, sound "
+                     "clips, each with its size and licence) before you fetch any, bring data in with fetch_dataset and model "
+                     "weights with fetch_model, and profile_data a table before you trust it. ")
         from .autopilot import runs_code
         if "runtime" in lab.keys() and lab["runtime"] == "cloud" and runs_code(lab):
             web_line += ("You can run Python with run_code in your own cloud machine: test your analysis there and report numbers "

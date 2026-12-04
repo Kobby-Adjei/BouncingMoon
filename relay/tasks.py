@@ -108,7 +108,7 @@ CHORE_OK = re.compile(r"\b(?:no|none of the|not a|can't find a|couldn't find a|s
                       r"datasets?)\b[^.\n]{0,60}\b(?:won't|can't|cannot|don't|doesn't|do not|does not|isn't|aren't|lacks?|has no|have no)\b", re.I)
 REPEAT_SHARE = 0.6           # of a result's 3-word runs already in the agent's last result here: it says the same again
 CHORE_SAID = ("Before you finish: your result asks the person to collect data, upload recordings or arrange a human study. "
-              "Look for a public dataset first (search_papers, or fetch_url on dataset pages; the capability card lists good "
+              "Look for a public dataset first (search_data, search_papers, or fetch_url on dataset pages; the capability card lists good "
               "sources) and bring it in with fetch_dataset. If none will do, say what you searched and why in the result, then "
               "call finish_task again.")
 REPEAT_SAID = ("Before you finish: this result mostly repeats your last one here. Say only what changed, or act (submit the run "
