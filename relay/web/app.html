@@ -314,6 +314,7 @@ table.t.cmpt td, table.t.cmpt th { padding-top: 3px; padding-bottom: 3px; }
 .box pre, pre.out { margin: 0; overflow-x: auto; font: 13.5px/1.55 var(--mono); tab-size: 4; }
 .box pre { padding: 9px 12px; }
 .box.by pre { padding-right: 132px; }
+.box pre.one { overflow: hidden; text-overflow: ellipsis; white-space: pre; }     /* one line: cut with an ellipsis, the whole in its title */
 .box pre.wrap, pre.out.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 pre .k { color: var(--k); } pre .s { color: var(--s); } pre .n { color: var(--n); } pre .c { color: var(--c); font-style: italic; } pre .f, .mono .f { color: var(--blue); font-weight: 500; }
 .who { position: absolute; top: 7px; right: 10px; display: inline-flex; align-items: center; gap: 6px; max-width: 120px; font-size: 13.5px; color: var(--ink2); }

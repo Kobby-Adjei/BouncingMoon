@@ -676,6 +676,12 @@ class Papers:
             marks_all = [dict(k) for k in c.execute("SELECT * FROM paper_checks WHERE paper=? AND kind='mark' ORDER BY id", (pid,))]
             says_all = [dict(k) for k in c.execute("SELECT * FROM paper_checks WHERE paper=? AND kind='says' ORDER BY id", (pid,))]
             claim_rows = [dict(cl) for cl in c.execute("SELECT * FROM paper_claims WHERE paper=? ORDER BY n", (pid,))]
+            asked_by: dict = {}                          # "does the source say this?" asked of an agent, still open
+            for t in c.execute("SELECT id, owner, status, what FROM lab_tasks WHERE lab=? AND purpose='source_says' AND status IN ('waiting','working')",
+                               (p["lab"],)):
+                m = re.match(r"Does the cited source say this\? Paper (\S+), sentence (\S+?):", t["what"] or "")
+                if m and m.group(1) == pid:
+                    asked_by.setdefault(m.group(2), []).append({"to": t["owner"], "task": t["id"], "status": t["status"]})
         src = {k: self._source(r, rows.get(k, {}), now) for k, r in refs.items()}
         for k, r in refs.items():
             r["status"], r["pending"], r["unsure"] = src[k]["status"], src[k]["pending"], src[k]["unsure"]
@@ -698,6 +704,7 @@ class Papers:
                                      for m in marks_by.get(cl["id"], {}).values()],
                            "says": [{"ref": k["ref"], "by": k["by"], "verdict": SAYS_WORDS.get(k["state"], k["state"]), "state": k["state"],
                                      "says": k["says"], "created": k["created"]} for k in says_by.get(cl["id"], {}).values()],
+                           "asked": asked_by.get(cl["id"], []),
                            "state": self._claim_state([refs[k]["status"] if k in refs else "cant" for k in keys])})
             # a cited source that doesn't say the sentence (with its words checked in the source) flags it too
             if any(k["state"] == "fails" for k in says_by.get(cl["id"], {}).values()) and claims[-1]["state"] != "flagged":

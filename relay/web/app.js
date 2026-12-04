@@ -1060,11 +1060,19 @@ const jump = (id) => { const ch = NB && !$("c-" + id) && NB.cells.find((c) => c.
   const b = !$("c-" + id) && baseOf(id), el = $("c-" + id) || (b && $("c-" + inView(b).id)); if (el) { el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); el.setAttribute("tabindex", "-1"); el.focus({ preventScroll: true }); } };
 
 // ------------------------------------------------------------------ the side: contents, files, find
-function standing(x) {                        // one word for where an idea stands
+// one word for where an idea stands, agreeing with its verdict and its checks: a run that went the other way didn't hold
+// (it's Failed once another company's check confirms the loss), and while it's tested, how many of its checks passed
+function standing(x) {
+  const g = x.gates || {}, code = g.code || {};
   if (x.status === "survived") return x.novelty.state === "new" ? ["New", "ok"] : x.novelty.state === "already_shown" ? ["Holds, shown before", "warn"] : ["Holds", "ok"];
   if (x.status === "falsified") return ["Failed", "no"];
+  if (code.why === "wrong_way" && x.status !== "withdrawn") return ["Didn't hold", "no"];
   if (x.status === "inconclusive") return ["Not settled", "dim"];
-  if (x.status === "testing") return ["Testing", "dim"];
+  if (x.status === "testing") {
+    const all = Object.values(g).filter((v) => v && v.state && v.state !== "n/a");     // evidence, code, data, second opinion
+    const ok = all.filter((v) => v.state === "pass").length;
+    return [ok && all.length ? `Testing: ${ok} of ${all.length} checks` : "Testing", "dim"];
+  }
   if (x.status === "withdrawn") return ["Withdrawn", "dim"];
   return ["Not tested", "dim"];
 }
@@ -2365,9 +2373,14 @@ function ideaChecks(x, prefix) {              // the checks, each a mark and two
   const dg = g.data;
   if (dg) out.push(chk(prefix + "data", dg.state, dg.state === "pass" ? "data checked" : dg.why === "one_recording" ? "n = 1 recording" : "data not checked", dg.says));
   out.push(chk(prefix + "ev", ev.state, ev.state === "pass" ? "evidence backs it" : ev.state === "fail" ? "cites a retracted paper" : "no backed evidence yet", ev.says));
-  out.push(chk(prefix + "second", rv.state, "second opinion", rv.says));
+  // what the second opinion and the search really say, not only whether they passed
+  const rvWords = rv.state === "pass" ? "second opinion" : rv.state === "fail" ? "second opinion: doesn't hold"
+    : /same company|only partly/i.test(rv.says || "") ? "needs another company's check" : /^Nothing to check/.test(rv.says || "") ? "second opinion" : "no second opinion yet";
+  out.push(chk(prefix + "second", rv.state, rvWords, rv.says));
+  const searched = (nv.answers || []).length > 0;
   out.push(chk(prefix + "new", nv.state === "new" ? "pass" : nv.state === "already_shown" ? "fail" : nv.state === "close" ? "close" : "waiting",
-    nv.state === "new" ? "not shown before" : nv.state === "already_shown" ? "already shown" : nv.state === "close" ? "close work exists" : "not searched yet", nv.says));
+    nv.state === "new" ? "not shown before" : nv.state === "already_shown" ? "already shown" : nv.state === "close" ? "close work exists"
+      : searched ? "none found so far" : "not searched yet", nv.says));
   return out;
 }
 const proofLink = (x) => h("a", { class: "mono", href: `#n/${enc(LAB)}/proof/${enc(x.id)}`, "data-k": "proof-" + x.id, title: "Its signed proof file: anyone can check it without trusting this hub", text: `proof/${x.label}.json` });
@@ -2387,7 +2400,7 @@ function verdictCell(c, n) {
     ? h("button", { class: "btn small", type: "button", "data-k": "reopen-" + x.id, title: "Take back your call and let the checks decide", onclick: press(() => api("POST", `/hypotheses/${enc(x.id)}/decide`, { status: "reopen", reason: "" })) }, "Let the checks decide")
     : h("button", { class: "btn small", type: "button", "data-k": "doubt-" + x.id, title: "You can overrule any check. The notebook records that you did.", onclick: () => notConvinced(x) }, "Not convinced")) : null;
   return cell(c.id, { n, mark: tick() },
-    h("div", { class: "box by" }, h("pre", null, kw("verdict:"), ` ${iname(x)}`, h("span", { class: "c", text: `   # ${x.label}` })), byline(null)),
+    h("div", { class: "box by" }, h("pre", { class: "one", title: x.text }, kw("verdict:"), ` ${iname(x)}`, h("span", { class: "c", text: `   # ${x.label}` })), byline(null)),
     plot, countedLine(x),
     h("div", { class: "checks ruled" }, ...ideaChecks(x, c.id + "-"), h("span", { class: "standing " + tone, text: word }), h("span", { class: "end" }, overrule, proofLink(x))),
     saidLine(c.id + "-"));
@@ -2438,6 +2451,8 @@ function paperCell(c, n) {
     c.digging ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: "Looking its sources up for retractions and withdrawals…" })) : null,
     weak.length ? h("div", { class: "outp" }, ...weak) : null, ...pending,
     h("div", { class: "checks" }, sc.bad ? h("span", null, m("fail"), ` ${sc.bad} retracted or withdrawn`) : sc.clean ? h("span", null, m("pass"), " none retracted so far") : null,
+      isPerson() && todo && !c.digging ? h("button", { class: "btn small" + (sc.clean + sc.bad ? "" : " primary"), type: "button", "data-k": "dig-" + c.id,
+        onclick: press(async () => (await api("POST", `/papers/${enc(c.id)}/dig`)).said) }, c.work.fresh ? "Check sources" : "Check the rest again") : null,
       h("a", { href: `#n/${enc(LAB)}/paper/${enc(c.id)}`, "data-k": "open-" + c.id, text: "Read its sentences" }),
       h("a", { href: `https://arxiv.org/abs/${enc(c.arxiv).replace(/%2F/g, "/")}`, target: "_blank", rel: "noopener noreferrer", text: "arXiv" })));
 }
@@ -2646,12 +2661,16 @@ function paperBody(p) {
         k.doi ? h("a", { href: "https://doi.org/" + String(k.doi).split("/").map(enc).join("/"), target: "_blank", rel: "noopener noreferrer", text: `doi ${k.doi}` }) : k.arxiv ? h("a", { href: `https://arxiv.org/abs/${enc(k.arxiv).replace(/%2F/g, "/")}`, target: "_blank", rel: "noopener noreferrer", text: `arXiv ${k.arxiv}` }) : null); }),
       ...cl.checks.map((k) => h("p", { class: "hint" }, m(k.state === "holds" ? "pass" : k.state === "fails" ? "fail" : "waiting"), " ", k.says)),
       ...cl.says.map((a) => h("p", null, h("b", { class: a.state === "fails" ? "no" : a.state === "holds" ? "ok" : "", text: `${nm(a.by)}: ${a.verdict}. ` }), a.says || "")),
-      ...cl.marks.map((a) => h("p", { class: "hint", text: `${a.by === ME.handle ? "You" : a.by}: ${a.says}` })),
-      can ? h("div", { class: "row" },
-        ags.length ? h("button", { class: "btn small", type: "button", "data-k": "ask-" + cl.id, onclick: async () => { if (await askSource(p, cl)) { again(); refresh(true); } } }, "Does the source say this?") : null,
-        h("button", { class: "btn small", type: "button", "data-k": "agree-" + cl.id, onclick: press(async () => { await api("POST", `/papers/${enc(p.id)}/claims/${enc(cl.id)}/mark`, { agree: true, note: "" }); again(); }) }, "I agree"),
-        h("button", { class: "btn small", type: "button", "data-k": "dis-" + cl.id, onclick: press(async () => { await api("POST", `/papers/${enc(p.id)}/claims/${enc(cl.id)}/mark`, { agree: false, note: "" }); again(); }) }, "I disagree")) : null) : null;
-    kids.push(head, detail);
+      ...cl.marks.map((a) => h("p", { class: "hint", text: `${a.by === ME.handle ? "You" : a.by}: ${a.says}` }))) : null;
+    // what can be done with a sentence is in sight without opening it, and an ask shows at once who has it
+    const asked = (cl.asked || []).map((a) => h("span", { class: "hint", "data-k": "asked-" + cl.id, text: `asked ${nm(a.to)} · ${a.status === "working" ? "reading" : "waiting"}` }));
+    const mine = cl.marks.find((a) => a.by === ME.handle);
+    const acts = can ? h("div", { class: "row sacts", style: "padding-left:38px" },
+      ags.length && !asked.length ? h("button", { class: "link", type: "button", "data-k": "ask-" + cl.id, title: "Does the source say this? An agent reads each cited source.",
+        onclick: async () => { if (await askSource(p, cl)) { again(); refresh(true); } } }, "Ask") : null, ...asked,
+      h("button", { class: "link", type: "button", "data-k": "agree-" + cl.id, "aria-pressed": String(!!mine && mine.agree), onclick: press(async () => { await api("POST", `/papers/${enc(p.id)}/claims/${enc(cl.id)}/mark`, { agree: true, note: "" }); again(); }) }, "I agree"),
+      h("button", { class: "link", type: "button", "data-k": "dis-" + cl.id, "aria-pressed": String(!!mine && !mine.agree), onclick: press(async () => { await api("POST", `/papers/${enc(p.id)}/claims/${enc(cl.id)}/mark`, { agree: false, note: "" }); again(); }) }, "I disagree")) : null;
+    kids.push(head, detail, acts);
   }
   return h("div", { class: "vbody" }, ...kids);
 }
@@ -2839,7 +2858,8 @@ const DRAFT = {
     return draftCell(d, "Open this paper", async () => {
       if (!id.value.trim()) throw new Error("Give an arXiv id, like 2401.00001, or its link.");
       const p = await api("POST", `/labs/${enc(d.lab)}/papers`, { arxiv: id.value.trim() });
-      return `Opened ${short(p.title || p.arxiv, 60)}`;
+      try { await api("POST", `/papers/${enc(p.id)}/dig`); } catch {}          // its sources are checked from the start, unasked
+      return `Opened ${short(p.title || p.arxiv, 60)}: checking its sources`;
     }, h("div", { class: "mono row" }, kw("paper"), h("div", { class: "grow" }, id)),
       h("p", { class: "hint", text: "The hub reads the paper from arXiv, finds each sentence that cites another paper, and checks those sources for retractions. No model is involved." }));
   },
@@ -3041,7 +3061,16 @@ function threadItem(c, x, can) {
       h("span", { class: "tmeta", text: [x.effect, x.seen ? `read ${hhmm(x.seen)}` : ["waiting", "working"].includes(c.status) ? "not read yet" : null].filter(Boolean).join(" · ") })),
     h("p", { class: "ttext" }, ...tidy(x.text)));
 }
-function openReply(c, ask, text) { ui.reply = { id: c.id, text: text || (ui.reply && ui.reply.id === c.id && ui.reply.text) || "", to: c.by, ask: ask || null }; askState.asNew = null; draw(); const f = app.querySelector(`[data-k="reply-text-${CSS.escape(c.id)}"]`); if (f) f.focus(); }
+// a phone has one box to write in: Reply on a cell sets the Ask box at the bottom to "replying to …" (a second box in the
+// cell would sit under the keyboard and the bar, and the two would compete)
+const onePhoneBox = () => matchMedia("(max-width: 760px)").matches;
+function openReply(c, ask, text) {
+  if (onePhoneBox() && askNode && askLab === LAB) {
+    askState.asNew = null; askState.thread = null; askState.pin = { cid: c.id, qid: ask || null }; ui.reply = null;
+    if (text) { askNode.ta.value = text; askNode.fit(); }
+    askNode.paint(); askNode.ta.focus({ preventScroll: true }); return;
+  }
+  ui.reply = { id: c.id, text: text || (ui.reply && ui.reply.id === c.id && ui.reply.text) || "", to: c.by, ask: ask || null }; askState.asNew = null; draw(); const f = app.querySelector(`[data-k="reply-text-${CSS.escape(c.id)}"]`); if (f) f.focus(); }
 // ------------------------------------------------------------------ what an agent showed: a decision, a plan, a result (show.py)
 // The hub checked every block's shape; here each is drawn in the app's own style, as text (never markup). A choice's press
 // goes back to that task as the answer (/shows/{id}/choose); its action, if any, happens only then, as this person.
@@ -3321,11 +3350,11 @@ function askBar() {
     const ags = agentsIn(), m = mentioned(ta.value), r = route(), w = r.answer, to = m.to || r.thread || leadOf();
     askState.sig = `${w ? w.key : ""}|${r.skipped ? r.skipped.key : ""}`;
     askState.lock = m.what && w ? (askState.lock || w.key) : null;
-    ta.placeholder = w ? `Answer ${nm(w.c.by)}…` : matchMedia("(pointer: coarse)").matches ? "Ask or tell an agent…" : "Ask or tell an agent… (@ to choose)";
+    ta.placeholder = w ? (w.q ? `Answer ${nm(w.c.by)}…` : `Reply to ${nm(w.c.by)}…`) : matchMedia("(pointer: coarse)").matches ? "Ask or tell an agent…" : "Ask or tell an agent… (@ to choose)";
     if (w) {
       const what = w.q ? `asked ${agoText(w.q.at)}: “${short(w.q.text, 120)}”` : w.proposes ? `${agoText(w.at)}: “${short(w.c.closing_ask.text, 100)}” A yes goes ahead.`
         : w.c.status === "stuck" ? `stuck ${agoText(w.at)} on “${gist(w.c.what, 8)}”: it tries again with your words` : `on “${gist(w.c.what, 8)}”`;
-      fill(toLine, h("span", { class: "asktxt askans", title: w.q ? w.q.text : null }, "answering ", h("b", { text: nm(w.c.by) }), ` · ${what}`),
+      fill(toLine, h("span", { class: "asktxt askans", title: w.q ? w.q.text : null }, w.q || w.proposes || w.why !== "pinned" ? "answering " : "replying to ", h("b", { text: nm(w.c.by) }), ` · ${what}`),
         xBtn("Send as a new ask instead", () => { askState.asNew = w.key; askState.pin = null; askState.lock = null; if (ui.reply && ui.reply.id === w.c.id) { ui.reply = null; draw(); } paint(); ta.focus(); }));
       const x = askState.idea && idea(askState.idea);
       ideaLine.hidden = !x;

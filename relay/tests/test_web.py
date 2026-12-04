@@ -728,7 +728,8 @@ def test_chat_works_on_a_phone_and_jump_to_now():
     assert 'else if (k === "g" || k === "G") { e.preventDefault(); jumpNow(); }' in js and '["G", "Jump to now' in js
     assert "`${incoming.unseen} new ↓`" in js and '"↓ now"' in js and "function countNew()" in js
     assert "scrollIntoView" not in js[js.index("function countNew()"):js.index("function placeNow()")]       # counted, never scrolled to
-    assert '"answering ", h("b", { text: nm(w.c.by) }), ` · ${what}`' in js and '"Send as a new ask instead"' in js
+    assert '"answering " : "replying to ", h("b", { text: nm(w.c.by) }), ` · ${what}`' in js
+    assert "if (onePhoneBox() && askNode && askLab === LAB) {" in js                 # a phone: Reply sets the one box at the bottom and '"Send as a new ask instead"' in js
     assert '" · with the Next step and what\'s open"' in js and "showSent(cid)" in js
     assert 'if (e.pointerType === "mouse") pick(i); else { askState.touching = true;' in js
 
