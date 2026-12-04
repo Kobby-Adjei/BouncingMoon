@@ -265,7 +265,7 @@ function sheet({ title, body, yes, run, no = "Cancel", wide = false, danger = fa
       e.preventDefault();
       if (!go || go.disabled) return;
       go.disabled = true; err.textContent = ""; if (busy) go.textContent = busy;
-      try { result = run ? ((await run()) ?? true) : true; d.close(); }
+      try { result = run ? ((await run()) ?? true) : true; d.close(); if (run && LAB) refresh(true); }      // what it did, in the notebook at once
       catch (x) { err.textContent = x.message || "That didn't work."; go.disabled = false; go.textContent = yes; }
     } },
       h("div", { class: "shead" }, h("h2", { id: "sheet-t", text: title }),
@@ -822,7 +822,7 @@ let NB = null;            // { lab, me, people, ideas, cells } from GET /labs/{i
 let AGENTS = {};          // everyone on the hub, by name
 let LABS = [];            // the notebooks this person is in
 let LAB = null;           // the open notebook's id; null on a blank one
-let lastJson = "", liveTimer = null, loading = null, again = false;   // loading: the notebook a read is in flight for
+let lastJson = "", liveTimer = null, loading = null, again = false, lastChange = 0;   // loading: the notebook a read is in flight for
 const ui = { side: matchMedia("(max-width: 760px)").matches ? null : "toc", viewer: null, drafts: [], open: new Set(), said: {}, find: "", editing: null, ver: {} };
 const idea = (id) => NB && NB.ideas.find((x) => x.id === id);
 // an idea or a task by its own words, never "H1" or "task 123": its first few words
@@ -898,7 +898,7 @@ async function refresh(force) {
     const got = await api("GET", `/labs/${enc(id)}/notebook` + (ui.showHidden ? "?hidden=1" : ""));
     if (id !== LAB) return;
     const json = JSON.stringify(got);
-    if (force || json !== lastJson) { NB = got; lastJson = json; store.last(id); draw(force ? undefined : { live: true }); if (force) showViewer(); loadNeeds(force);
+    if (force || json !== lastJson) { if (json !== lastJson) lastChange = Date.now(); NB = got; lastJson = json; store.last(id); draw(force ? undefined : { live: true }); if (force) showViewer(); loadNeeds(force);
       if (ui.side === "files") loadFiles(id); }      // something changed: the Files list again (a file may have come in)
     else if (pendingDraw) draw({ live: true });
   } catch (x) {
@@ -915,7 +915,8 @@ async function refresh(force) {
     if (id === LAB) {
       stopLive();
       if (again) { const f = again === "force"; again = false; refresh(f); }
-      else liveTimer = setTimeout(() => refresh(), document.hidden ? 60000 : busy() ? 4000 : 20000);
+      // something running or an agent writing: every 2 s; something changed in the last minute: every 4 s; else 20 s
+      else liveTimer = setTimeout(() => refresh(), document.hidden ? 60000 : busy() ? 2000 : Date.now() - lastChange < 60000 ? 4000 : 20000);
     }
   }
 }
@@ -1078,7 +1079,7 @@ function standing(x) {
 }
 function sidebar() {
   const tab = (id, label, icon) => h("button", { type: "button", "data-k": "side-" + id, "aria-label": label, title: label, "aria-pressed": String(ui.side === id),
-    onclick: () => { ui.side = ui.side === id ? null : id; if (id === "keys") { ui.keyOpen = null; ui.keyAt = null; KEYS = null; } if (NB || [null, "keys", "toc"].includes(ui.side)) drawSide(); if (ui.side === "find") { const f = $("find"); if (f) f.focus(); } } }, icon());
+    onclick: () => { ui.side = ui.side === id ? null : id; if (id === "files" && ui.side === "files" && LAB) loadFiles(LAB); if (id === "keys") { ui.keyOpen = null; ui.keyAt = null; KEYS = null; } if (NB || [null, "keys", "toc"].includes(ui.side)) drawSide(); if (ui.side === "find") { const f = $("find"); if (f) f.focus(); } } }, icon());
   const rail = h("div", { class: "rail" }, tab("toc", "Table of contents", ICON.toc), tab("runs", "Runs: where each one came from", ICON.runs), tab("now", "Now: what each agent is doing", ICON.now), tab("files", "Files", ICON.files), tab("find", "Find", ICON.find), tab("keys", "Keys", ICON.key));
   const panel = !ui.side ? null : h("div", { class: "panel" }, ui.side === "toc" ? tocPanel() : ui.side === "runs" ? runsPanel() : ui.side === "now" ? (NB ? nowPanel() : h("p", { class: "hint", text: "Start the notebook first." })) : ui.side === "files" ? filesPanel() : ui.side === "keys" ? keysPanel() : findPanel());
   return h("nav", { class: "side" + (ui.side ? "" : " shut") + (ui.side === "runs" || ui.side === "keys" ? " wide" : ""), "aria-label": "Table of contents and files" }, rail, panel);
@@ -1205,6 +1206,10 @@ function fileItem(f) {
       audio || image ? h("button", { class: "link fplay", type: "button", "data-k": key, "aria-expanded": String(open), onclick: () => { open ? ui.open.delete(key) : ui.open.add(key); draw(); } },
         open ? "Close" : audio ? "Play" : "Preview") : null),
     h("span", { class: "fmeta", text: f.friendly && f.friendly !== f.name ? `${f.name} · ${meta}` : meta }),
+    // a fetched file: who brought it in, for which task, and from where
+    f.origin_kind === "fetched" ? h("span", { class: "fmeta", "data-k": "fetched-" + f.id }, `fetched by ${nm(f.from)}`,
+      f.task && NB && NB.cells.some((c) => c.id === `t${f.task}`) ? [" for ", h("a", { href: `#c-t${f.task}`, onclick: (e) => { e.preventDefault(); jump(`t${f.task}`); } }, `task ${f.task}`)] : f.task ? ` for task ${f.task}` : null,
+      f.origin_url && /^https?:\/\//.test(f.origin_url) ? [" · ", h("a", { href: f.origin_url, target: "_blank", rel: "noopener noreferrer", title: f.origin_url, text: short(f.origin_url.replace(/^https?:\/\//, ""), 48) })] : null) : null,
     open ? (audio ? player(f.id, `Play ${f.name}`) : spectro(f.id, f.name)) : null);
 }
 // a notebook file's bytes, with your key (the hub never puts a file in a link that works without it)
@@ -1937,7 +1942,8 @@ function datacheckCell(c, n) {
   return cell(c.id, { n, mark: bad ? cross("couldn't be read") : tick() },
     cmdBox(c.by, kw("check:"), ` ${c.friendly || c.name}`, c.friendly && c.friendly !== c.name ? h("span", { class: "c", text: `   # ${c.name}` }) : null),
     c.audio && !bad ? h("div", { class: "plotrow dcrow" }, c.image ? h("figure", { class: "dcfig" }, spectro(c.image, `Spectrogram of ${c.name}: time left to right, 0 to 8 kHz bottom to top`),
-      h("figcaption", { class: "dim", text: "0–8 kHz, bottom to top · time, left to right" })) : null, stats) : h("pre", { class: "out wrap", text: c.words || "" }),
+      h("figcaption", { class: "dim", text: "0–8 kHz, bottom to top · time, left to right" })) : null, stats)
+      : h("pre", { class: "out wrap", text: (c.words || "").split("\n").filter((l) => !warn || l !== warn).join("\n") }),      // "Watch out for" is said once, below
     warn ? h("p", { class: "says warn", text: warn }) : null,
     h("div", { class: "checks" }, c.audio && !bad ? player(c.file, `Play ${c.name}`) : null, h("span", { text: c.origin ? c.origin[0].toUpperCase() + c.origin.slice(1) : "" })));
 }
@@ -2118,9 +2124,13 @@ const copyActs = (c) => { const out = (c.kind === "run" ? c.stdout : c.log) || "
     run: (e) => out.trim() && e && e.currentTarget ? menu(e.currentTarget, [{ label: "Copy the code", run: () => copyText(c.code || "", "the code") }, { label: "Copy the output", run: () => copyText(out, "the output") }])
       : copyText(c.code || "", "the code") }]; };
 // Compare with…: the other runs, newest first, in a small menu
-const compareAct = (c) => { const others = NB.cells.flatMap((k) => k.kind === "run" || k.kind === "experiment" ? [k, ...(k.versions || [])] : []).filter((k) => k.ref !== c.ref && k.label);
-  return others.length ? [{ key: "compare", label: "Compare with…", icon: ICON.compare, run: (e) => e && e.currentTarget ? menu(e.currentTarget, others.slice(-12).reverse().map((k) =>
-    ({ label: k.label, about: `${nm(k.by)} · ${short(k.title && k.title !== "Code cell" ? k.title : (k.code || "").split("\n")[0], 36)}`, run: () => compareRuns(c.ref, k.ref) }))) : compareRuns(c.ref, others[others.length - 1].ref) }] : []; };
+// (its own family first: the run it was a variant of, its variants, and its other versions; then the rest, newest first)
+const kinOf = (c, k) => k.ref === c.from_run ? "its parent" : k.from_run === c.ref ? "a variant of it" : k.ref === c.replaces || k.replaces === c.ref
+  || (c.versions || []).some((v) => v.ref === k.ref) ? (k.replaces === c.ref ? "its next version" : "an earlier version") : null;
+const compareAct = (c) => { const all = NB.cells.flatMap((k) => k.kind === "run" || k.kind === "experiment" ? [k, ...(k.versions || [])] : []).filter((k) => k.ref !== c.ref && k.label);
+  const kin = all.filter((k) => kinOf(c, k)), others = [...kin, ...all.filter((k) => !kinOf(c, k)).slice(-12).reverse()].slice(0, 14);
+  return others.length ? [{ key: "compare", label: "Compare with…", icon: ICON.compare, run: (e) => e && e.currentTarget ? menu(e.currentTarget, others.map((k) =>
+    ({ label: k.label, about: [kinOf(c, k), nm(k.by), short(k.title && k.title !== "Code cell" ? k.title : (k.code || "").split("\n")[0], 36)].filter(Boolean).join(" · "), run: () => compareRuns(c.ref, k.ref) }))) : compareRuns(c.ref, others[0].ref) }] : []; };
 const compareRuns = (a, b) => go(`n/${enc(LAB)}/compare/${enc(a)}/${enc(b)}`);
 // the toolbar at a cell's top right, shown on hover and on focus; a delete asks here, inline, first
 function ctools(c, acts) {
@@ -2912,7 +2922,12 @@ async function secondOpinion(c, lab = LAB) {
   const mine = who(c.by).company;
   const others = agentsIn().filter((p) => p.handle !== c.by);
   const to = select(others.map((p) => { const co = who(p.handle).company; return [p.handle, ...optLines(p.handle, co && mine && co !== mine ? `another company (${COMPANY[co]})` : co ? COMPANY[co] : null)]; }), null, { "aria-label": "Who checks it" });
-  const rival = others.find((p) => { const co = who(p.handle).company; return co && mine && co !== mine && selfRunning(p); }) || others.find(selfRunning);
+  // who it goes to unless changed: one that can really do a check first (it works on its own, isn't a scripted demo model,
+  // and hasn't got stuck on a check here), from another company when there is one
+  const demo = (p) => { const a = AGENTS[p.handle]; return !!(a && a.hosted && /demo/i.test(`${a.hosted.model || ""} ${a.hosted.label || ""}`)); };
+  const stuckOnChecks = (p) => NB.cells.some((k) => k.kind === "check" && k.by === p.handle && k.status === "stuck");
+  const rank = (p) => { const co = who(p.handle).company; return (selfRunning(p) ? 0 : 4) + (demo(p) || stuckOnChecks(p) ? 2 : 0) + (co && mine && co !== mine ? 0 : 1); };
+  const rival = [...others].sort((a, b) => rank(a) - rank(b))[0];
   if (rival) to.value = rival.handle;
   const what = area({ maxlength: "1000" }); what.value = "Open the sources and the runs yourself. Does it hold?";
   const ok = await sheet({ title: "Get a second opinion", yes: "Ask", busy: "Asking…",
@@ -3498,8 +3513,24 @@ function placeNow() {
   if (nowBtn.textContent !== label) nowBtn.textContent = label;
   nowBtn.setAttribute("aria-label", incoming.unseen ? `${incoming.unseen} new in the notebook: go to ${incoming.unseen > 1 ? "them" : "it"} (G)` : "Jump to what's happening now (G)");
   nowBtn.title = nowBtn.getAttribute("aria-label");
+  // it never covers anything: in the Ask box's own bottom line when there is one, else floating, lifted clear of any button
+  const foot = askNode && askNode.isConnected && askLab === LAB && onScreenRaw(askNode) ? askNode.querySelector(".askfoot") : null;
+  if (foot) {
+    if (nowBtn.parentNode !== foot) foot.append(nowBtn);
+    nowBtn.classList.add("inbar"); nowBtn.style.right = ""; nowBtn.style.bottom = "";
+    return;
+  }
+  if (nowBtn.parentNode !== document.body) document.body.append(nowBtn);
+  nowBtn.classList.remove("inbar");
   const r = nb.getBoundingClientRect();
   nowBtn.style.right = Math.max(12, Math.round(innerWidth - r.right + (isPhone() ? 16 : 32))) + "px";
+  nowBtn.style.bottom = "";
+  for (let lift = 0; lift < 8 && coversSomething(nowBtn); lift++) nowBtn.style.bottom = `${parseFloat(getComputedStyle(nowBtn).bottom) + 40}px`;
+}
+// a button, link or field under the floating pill (its corners and middle)
+function coversSomething(el) {
+  const b = el.getBoundingClientRect(), pts = [[b.left + 2, b.top + 2], [b.right - 2, b.top + 2], [b.left + 2, b.bottom - 2], [b.right - 2, b.bottom - 2], [(b.left + b.right) / 2, (b.top + b.bottom) / 2]];
+  return pts.some(([x, y]) => document.elementsFromPoint(x, y).some((u) => u !== el && !el.contains(u) && u.closest && u.closest("button, a, input, textarea, select, summary, [role=button], [tabindex='0']")));
 }
 const followScroll = () => { if (nowFrame) return; nowFrame = requestAnimationFrame(() => { nowFrame = 0; placeNow(); if (askNode && askNode.isConnected) { measureAsk(); askNode.follow(); } }); };
 addEventListener("scroll", followScroll, { passive: true });
@@ -4018,10 +4049,13 @@ function keysPanel() {
 // Let my agents choose (each task gets a model that fits it, and you approve it), or I'll pick.
 function modelPicker({ models, model, best, other }) {
   const rows = models.map((x) => [x.id, x.label, x.sub || "", x.group || ""]);
+  // the model it has now, by its own name, even when it isn't in the list (never "Other…")
+  const mine = model && model !== "auto" && !models.some((x) => x.id === model);
+  if (mine) rows.unshift([model, model, "its model now"]);
   if (other) rows.push(["__other", "Other…", "a model name the app takes"]);
-  const known = models.some((x) => x.id === model);
-  const pick = rows.length ? select(rows, model && !known && other ? "__other" : known ? model : best || (rows[0] || [])[0], { "aria-label": "Model", filter: rows.length > 12 }) : null;
-  const typed = other ? input({ value: model && !known ? model : "", placeholder: "e.g. claude-opus-5-5", maxlength: "80", "aria-label": "Model name" }) : null;
+  const known = mine || models.some((x) => x.id === model);
+  const pick = rows.length ? select(rows, known ? model : best || (rows[0] || [])[0], { "aria-label": "Model", filter: rows.length > 12 }) : null;
+  const typed = other ? input({ value: "", placeholder: "e.g. claude-opus-5-5", maxlength: "80", "aria-label": "Model name" }) : null;
   const sync = () => { if (typed) typed.hidden = !(pick && pick.value === "__other"); };
   if (pick) pick.addEventListener("change", sync);
   sync();

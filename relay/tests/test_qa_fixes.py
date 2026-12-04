@@ -117,3 +117,32 @@ def test_a_change_the_lead_leaves_out_isnt_lost_and_the_lead_can_be_asked(board)
     assert z["fields"]["seeds"] == 8                                                            # the person's change stands
     w = c.post(f"/idea-drafts/{d['id']}/lead", headers=H(kobby)).json()
     assert w["status"] == "drafting" and w["drafter"] == "claude"
+
+
+def test_a_persons_own_run_gives_them_no_hidden_task_and_old_ones_close(board, tmp_path):
+    c, app, kobby, labx = board
+    x = {"thread": labx["thread"], "proposed_by": "kobby", "title": "Code cell", "id": "ex_mine", "task": None}
+    with app.state.store.tx() as cx:
+        app.state.tasks.run_ended(cx, x, "done", "finished in 1s")
+        assert not cx.execute("SELECT 1 FROM lab_tasks WHERE owner='kobby' AND run IS NOT NULL").fetchone()
+        app.state.tasks.run_ended(cx, {**x, "proposed_by": "claude", "id": "ex_its"}, "done", "finished in 1s")
+        assert cx.execute("SELECT 1 FROM lab_tasks WHERE owner='claude' AND run='ex_its'").fetchone()      # an agent still reads its own
+        # one an older hub gave the person: closed when the hub starts
+        cols = [r[1] for r in cx.execute("PRAGMA table_info(lab_tasks)") if r[1] != "id"]
+        pick = ", ".join("'kobby'" if k == "owner" else "'ex_old'" if k == "run" else "'waiting'" if k == "status" else k for k in cols)
+        cx.execute(f"INSERT INTO lab_tasks({', '.join(cols)}) SELECT {pick} FROM lab_tasks WHERE run='ex_its'")
+    from relay import tasks as T
+    T.Tasks(app.state.tasks.hub)
+    with app.state.store.ro() as cx:
+        assert cx.execute("SELECT status FROM lab_tasks WHERE run='ex_old'").fetchone()[0] == "dropped"
+
+
+def test_an_uploaded_files_origin_fits_what_it_is(board):
+    c, app, kobby, labx = board
+    def up(name, mime, data):
+        art = c.post("/artifacts", params={"name": name, "mime": mime}, content=data, headers=H(kobby)).json()["id"]
+        return c.post(f"/labs/{labx['id']}/files", headers=H(kobby), json={"artifact": art}).json()["id"]
+    up("notes.txt", "text/plain", b"some notes\n"); up("clip.wav", "audio/wav", b"RIFF0000WAVEfmt ")
+    files = {f["name"]: f for f in c.get(f"/labs/{labx['id']}/files", headers=H(kobby)).json()["files"]}
+    assert files["notes.txt"]["origin"] == "uploaded by kobby; where it came from isn't said"
+    assert files["clip.wav"]["origin"] == "uploaded by kobby; where it was recorded isn't said"

@@ -463,7 +463,9 @@ class DataChecks:
         who = by
         person = bool(who and c.execute("SELECT 1 FROM agents WHERE handle=? AND role='human'", (who,)).fetchone())
         if person:
-            return {"kind": "uploaded", "friendly": name, "words": f"uploaded by {who}; where it was recorded isn't said", "known": True}
+            media = os.path.splitext(name or "")[1].lower() in AUDIO_EXT + (".mp4", ".mov", ".mkv")     # a recording: where it was made matters
+            return {"kind": "uploaded", "friendly": name, "known": True,
+                    "words": f"uploaded by {who}" + ("; where it was recorded isn't said" if media else "; where it came from isn't said")}
         return {"kind": "written", "friendly": name, "words": f"added by {who}" + (" with a task" if task else "") + "; its source isn't recorded",
                 "known": False}
 

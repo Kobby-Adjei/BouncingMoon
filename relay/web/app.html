@@ -721,8 +721,20 @@ details.tstep > a.l1 { padding-left: 32px; }
 .jumpnow { position: fixed; z-index: 7; bottom: calc(max(var(--askh, 0px), env(safe-area-inset-bottom)) + var(--kb, 0px) + 12px); right: 16px; display: inline-flex; align-items: center; min-height: 36px; padding: 0 14px;
   border: 1px solid var(--edge); border-radius: 18px; background: var(--bg); color: var(--ink); box-shadow: var(--shadow); font: 500 13.5px/1 var(--sans); cursor: pointer; }
 .jumpnow:hover { background: var(--hover); }
+.jumpnow.inbar { position: static; order: 3; margin-left: auto; min-height: 28px; padding: 0 12px; box-shadow: none; }     /* in the Ask box's bottom line: over nothing */
 .jumpnow[hidden] { display: none; }
 @media (pointer: coarse) { .jumpnow { min-height: 44px; padding: 0 16px; border-radius: 22px; } }
+/* a finger needs 44px: on touch screens every button is at least that tall (and the small square tools that wide), by
+   padding only, so text links keep their look and simply get room around them */
+@media (pointer: coarse) {
+  button.link { display: inline-flex; align-items: center; min-height: 44px; padding: 0 2px; vertical-align: middle; }
+  .btn, .btn.small { min-height: 44px; }
+  .ct { width: 44px; height: 44px; }
+  .menu button, .menubar button, .toolbar button, .rail button, .x { min-height: 44px; }
+  .x, .rail button { min-width: 44px; }
+  summary { min-height: 44px; display: flex; align-items: center; }
+  .checks { row-gap: 0; }
+}
 .askidea { font: 13.5px/1.4 var(--mono); }
 .asklist { position: absolute; left: 0; bottom: calc(100% - 6px); z-index: 5; min-width: 280px; max-width: 100%; margin: 0; padding: 4px 0; list-style: none;
   border: 1px solid var(--edge); border-radius: 6px; background: var(--bg); box-shadow: var(--shadow); }
@@ -800,6 +812,10 @@ details.tstep > a.l1 { padding-left: 32px; }
   .teamt .pick { width: auto; max-width: 52vw; }
   .krow .kform, .krow .confirm { margin-left: 0; }
   .nowmodel { padding-left: 6px; }
+  /* two runs' code on a phone: long lines wrap inside the screen, the line numbers narrower */
+  .diff { min-width: 0; }
+  .dl { grid-template-columns: 2.4em 2.4em minmax(0, 1fr); }
+  .dl .dt { white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 8px; }
 }
 </style>
 </head>

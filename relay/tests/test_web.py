@@ -749,3 +749,23 @@ console.log(JSON.stringify({ words: [...GO_WORDS].sort(), yes: [...GO_YES].sort(
                                                        "why 5 seeds?", "check the data first")] == [True, True, True, False, False, True]
     assert "`Goes to ${nm(via)}: ${c.kind === \"check\" ? `${w}'s check can't run things`" in js
     assert 'ta.addEventListener("input", () => { r.text = ta.value; replan(); });' in js
+
+
+def test_what_the_qa_pass_found_stays_fixed_in_the_app():
+    """Live state is fresh, the jump pill covers nothing, a finger gets 44px, and the smaller fixes stay."""
+    js, html = app_files()
+    # fresher: every 2 s while something runs, 4 s for a minute after a change; Files reloads when opened; a sheet refreshes
+    assert "busy() ? 2000 : Date.now() - lastChange < 60000 ? 4000 : 20000" in js
+    assert 'if (id === "files" && ui.side === "files" && LAB) loadFiles(LAB);' in js and "d.close(); if (run && LAB) refresh(true);" in js
+    # the pill sits in the Ask box's bottom line, or floats lifted clear of anything it would cover
+    assert 'askNode.querySelector(".askfoot")' in js and "function coversSomething(el)" in js and ".jumpnow.inbar { position: static;" in html
+    # touch targets
+    a = html.index("@media (pointer: coarse) {\n  button.link")
+    assert "min-height: 44px" in html[a:a + 600] and ".ct { width: 44px; height: 44px; }" in html[a:a + 600]
+    # compare: the run's own family first; the model it has by its name; "Watch out for" once; a fetched file's fetcher and URL
+    assert 'k.ref === c.from_run ? "its parent" : k.from_run === c.ref ? "a variant of it"' in js
+    assert 'if (mine) rows.unshift([model, model, "its model now"]);' in js
+    assert "filter((l) => !warn || l !== warn)" in js and '`fetched by ${nm(f.from)}`' in js
+    assert ".dl .dt { white-space: pre-wrap; overflow-wrap: anywhere;" in html
+    # the second opinion goes first to one that can really check: not a scripted demo model, not stuck on checks here
+    assert "const rank = (p) => { const co = who(p.handle).company; return (selfRunning(p) ? 0 : 4) + (demo(p) || stuckOnChecks(p) ? 2 : 0)" in js
