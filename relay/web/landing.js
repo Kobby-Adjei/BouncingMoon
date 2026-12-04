@@ -6,10 +6,8 @@
   const set = () => {
     const h = new Date().getHours(), night = h < 7 || h >= 19, d = document.documentElement;
     d.dataset.theme = night ? "dark" : "light";
-    for (const [name, value] of [["color-scheme", night ? "dark" : "light"], ["theme-color", night ? "#11100e" : "#f2efe8"]]) {
-      const m = document.querySelector(`meta[name="${name}"]`);
-      if (m) m.content = value;
-    }
+    for (const [name, value] of [["color-scheme", night ? "dark" : "light"], ["theme-color", night ? "#11100e" : "#f2efe8"]])
+      for (const m of document.querySelectorAll(`meta[name="${name}"]`)) { m.content = value; m.removeAttribute("media"); }
   };
   set(); setInterval(set, 60000);
 })();
@@ -37,14 +35,18 @@ document.addEventListener("DOMContentLoaded", () => {
       set(Math.max(0, Math.min(1, -r.top / (.85 * span))));
     };
     const ask = () => { if (!queued) { queued = true; requestAnimationFrame(draw); } };
+    const hero = stage.querySelector(".hero");
     const mode = () => {
-      const pin = !still.matches && innerHeight >= 560;
+      // pinned only when the whole first screen fits; on a short phone it would push the headline off the top
+      let pin = !still.matches && innerHeight >= 560;
       root.classList.toggle("pin", pin);
-      if (pin) ask(); else set(1);
+      if (pin && hero.firstElementChild.getBoundingClientRect().top < hero.getBoundingClientRect().top - .5) { pin = false; root.classList.remove("pin"); }
+      if (pin) draw(); else set(1);
     };
     addEventListener("scroll", ask, { passive: true });
     addEventListener("resize", mode);
     still.addEventListener("change", mode);
     mode();
+    document.fonts.ready.then(mode);              // the headline's real height is known once its font is in
   })();
 });

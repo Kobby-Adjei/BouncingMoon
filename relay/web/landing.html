@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#f2efe8">
+<meta name="theme-color" content="#f2efe8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#11100e" media="(prefers-color-scheme: dark)">
 <script src="/static/landing.js"></script>
 <meta name="description" content="BouncingMoon is a research notebook where you and AI take on the questions nobody has answered.">
 <title>BouncingMoon · We have only seen one side</title>
@@ -150,10 +151,10 @@ footer summary:hover, footer summary:focus-visible { color: var(--ink); }
         </div>
         <figure class="moon">
           <svg class="disc" viewBox="0 0 100 100" role="img" aria-label="The far side of the Moon, photographed by the Apollo 16 crew in 1972.">
-            <defs><mask id="m-moon" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><path id="lit-moon" fill="#fff" filter="url(#soft)" d="M50 2A48 48 0 0 0 50 98A0.001 48 0 0 0 50 2Z"/></mask></defs>
+            <defs><mask id="m-moon" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><path id="lit-moon" fill="#fff" filter="url(#soft)" d="M50 2A48 48 0 0 0 50 98A48 48 0 0 0 50 2Z"/></mask></defs>
             <image class="night" href="/static/landing-moon.webp" x="2" y="2" width="96" height="96" clip-path="url(#round)"/>
             <g clip-path="url(#round)"><image href="/static/landing-moon.webp" x="2" y="2" width="96" height="96" mask="url(#m-moon)"/></g>
-            <path class="edge" id="edge-moon" d="M51.6 .4a49.6 49.6 0 0 1 0 99.2"/>
+            <path class="edge" id="edge-moon" style="opacity: 0" d="M51.6 .4a49.6 49.6 0 0 1 0 99.2"/>
           </svg>
           <figcaption>Seen 1959</figcaption>
         </figure>
@@ -165,7 +166,7 @@ footer summary:hover, footer summary:focus-visible { color: var(--ink); }
       <!-- lit fraction = the share that is known: 28.7% of the seafloor mapped (IHO, Apr 2026); about 5% of the universe
            is ordinary matter, the rest dark matter and dark energy (NASA); about 5% of rare diseases have an FDA-approved
            treatment (NCATS, Nov 2024); the Voynich manuscript is unread, so nothing of it is lit -->
-      <ol class="hang">
+      <ol class="hang" role="list">
         <li><figure>
           <svg class="disc" viewBox="0 0 100 100" role="img" aria-label="A deep-sea jellyfish, Benthocodon hyalinus, from the Arctic Ocean.">
             <defs><mask id="m-ocean" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><path fill="#fff" filter="url(#soft)" d="M50 2A48 48 0 0 0 50 98A20.448 48 0 0 1 50 2Z"/></mask></defs>
@@ -191,7 +192,7 @@ footer summary:hover, footer summary:focus-visible { color: var(--ink); }
             <g clip-path="url(#round)"><image href="/static/landing-disease.webp" x="2" y="2" width="96" height="96" mask="url(#m-disease)"/></g>
             <path class="edge" d="M51.6 .4a49.6 49.6 0 0 1 0 99.2"/>
           </svg>
-          <figcaption><b>Rare diseases</b> 5% treatable</figcaption>
+          <figcaption><b>Rare diseases</b> 5% with an approved treatment</figcaption>
         </figure></li>
         <li><figure>
           <svg class="disc" viewBox="0 0 100 100" role="img" aria-label="A circular diagram from the Voynich manuscript, in a script no one has read.">
