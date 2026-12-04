@@ -926,7 +926,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 # name that passes for a person or another agent could speak as them
                 taken = looks_like(c, out["display_name"], but=handle)
                 if taken:
-                    raise HTTPException(409, f"That looks like {taken}'s name. Pick another.")
+                    shown = c.execute("SELECT display_name FROM agents WHERE handle=?", (taken,)).fetchone()
+                    who_ = f"{shown['display_name']} ({taken})" if shown and shown["display_name"] and shown["display_name"] != taken else taken
+                    raise HTTPException(409, f"That looks like {who_}. Pick another name.")
             if out.get("display_name") and out["display_name"] == handle:
                 out["display_name"] = None             # its own handle: nothing to keep
             c.execute(f"UPDATE agents SET {', '.join(f'{k}=?' for k in out)} WHERE handle=?", (*out.values(), handle))

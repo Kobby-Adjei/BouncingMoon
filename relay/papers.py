@@ -96,6 +96,21 @@ def ax_base(a: Optional[str]) -> Optional[str]:
     return re.sub(r"v\d+$", "", a) if a else None
 
 
+def paper_id(text: Optional[str]) -> Optional[str]:
+    """The arXiv id in what a person pasted, or None: a bare id or arXiv:id, a link with or without https:// or www.
+    (abs, pdf, html, export.), or arXiv's own DOI (10.48550/arXiv.<id>, also as a doi.org link)."""
+    from .literature import ARXIV_ID
+    t = " ".join(str(text or "").split()).strip().strip("<>\"'")
+    t = re.sub(r"^(?:https?://)?(?:dx\.)?doi\.org/", "", t, flags=re.I)
+    t = re.sub(r"^doi:\s*", "", t, flags=re.I)
+    d = arxiv_of_doi(t)
+    if d:
+        t = d
+    t = re.sub(r"^(?:https?://)?(?:www\.|export\.)?arxiv\.org/(?:abs|pdf|html)/", "", t, flags=re.I)
+    t = re.sub(r"^arxiv:\s*", "", t, flags=re.I).split("?")[0].split("#")[0].strip("/").removesuffix(".pdf")
+    return t if ARXIV_ID.match(t) else None
+
+
 def arxiv_of_doi(doi: Optional[str]) -> Optional[str]:
     """arXiv's own DOI (10.48550/arXiv.<id>) is an arXiv id, not a publication."""
     m = re.match(r"10\.48550/arxiv\.(.+)$", (doi or "").strip(), flags=re.I)
@@ -488,9 +503,10 @@ class Papers:
             lab = self._lab(c, me, lab_ref)
             if c.execute("SELECT COUNT(*) FROM papers WHERE lab=? AND created>?", (lab["id"], self.hub.now() - 86400)).fetchone()[0] >= OPENS_PER_DAY:
                 raise PaperError(f"This lab opened {OPENS_PER_DAY} papers today. Try again tomorrow.")
-        aid = re.sub(r"^(arXiv:|arxiv:|https?://arxiv\.org/(abs|pdf|html)/)", "", arxiv.strip()).removesuffix(".pdf").strip("/")
-        if not L.ARXIV_ID.match(aid):
-            raise PaperError("Give an arXiv id, like 2401.00001 or 2401.00001v2.")
+        aid = paper_id(arxiv)
+        if not aid:
+            raise PaperError("Give an arXiv id or link, like 2401.00001, arxiv.org/abs/2401.00001 or its arXiv DOI." if not re.search(r"\b10\.\d{4,9}/", arxiv or "")
+                             else "That DOI isn't an arXiv paper: only arXiv papers open here. Give its arXiv id or link.")
         read = self._read(aid)
         title, claims, refs = read["title"], read["claims"], read["refs"]
         if not claims:

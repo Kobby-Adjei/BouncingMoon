@@ -403,9 +403,9 @@ def test_agents_are_told_apart_by_name_kind_and_colour():
 def test_a_new_notebook_asks_its_question_plainly_and_names_pick_roles():
     js, html = app_files()
     assert 'placeholder: "e.g. Can frontier models tell which of two sounds came first?"' in js and '"Start notebook"' in js
-    assert 'opt("What would change your mind", wc), opt("A paper to start from", paper)' in js and ".newq .qfield {" in html
+    assert 'opt("What would change your mind", wc), h("div", null, opt("A paper to start from", paper), paperErr)' in js and ".newq .qfield {" in html
     assert 'const ROLE_WORDS = [["lead", "lead"], ["skeptic", "skeptic"], ["checker", "fact-checker"], ["fact", "fact-checker"], ["researcher", "researcher"]];' in js
-    assert "const roles = defaultRoles(mine);" in js
+    assert "const roles = starterRoles(mine);" in js
 
 
 def test_what_holds_a_notebook_up_has_its_one_button():
@@ -523,7 +523,7 @@ def test_the_app_marks_names_the_same_way():
 def test_a_new_notebook_measures_early_and_can_be_a_reading_only_review():
     """The default method is Experiment first; Standard review stays a choice for a question only sources can settle."""
     js, _ = app_files()
-    assert 'opt("What would change your mind", wc), opt("A paper to start from", paper), opt("How the agents work", how)' in js
+    assert 'opt("What would change your mind", wc), h("div", null, opt("A paper to start from", paper), paperErr), opt("How the agents work", how)' in js
     assert '["", "Experiment first", "a short plan, a quick prior-work check, a pilot run, then the full test"]' in js
     assert '["ready_standard", "Standard review", "reading only: for a question only sources can settle"]' in js
     assert "...(how.value ? { method: how.value } : {})" in js
@@ -579,7 +579,7 @@ def test_nothing_pops_up_unasked():
     assert "const PUSH_EVERY = 7 * 86400000" in js.replace("askedKey = \"relay-push-asked\", ", "const ")
     assert "if (ui.pushAsk !== true || !NEEDS.count) return null;" in js and "needsSeen !== null && NEEDS.count > needsSeen" in js
     assert "if (document.activeElement === document.body) ta.focus();" not in js
-    assert '.toprow > .btn[data-k="share"], .toprow > .btn[data-k="agents"]:not(.call) { display: none; }' in html
+    assert '.toprow > .btn[data-k="share"], .toprow > .btn[data-k="agents"]:not(.call) { display: none; }' not in html     # a phone keeps them (the row scrolls)
 
 
 def test_rigor_shows_data_checks_files_and_a_closing_ask_as_buttons():
@@ -828,3 +828,16 @@ def test_the_ask_box_is_plain_and_says_where_it_goes_in_one_line():
     assert "flex-wrap: nowrap" in foot and "white-space: nowrap" in foot and "overflow: hidden" in foot             # one line, never more
     assert ".asktxt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }" in html
     assert 'k: "proposal"' in js and '"Enter · Shift + Enter", "In that box: send · a new line"' in js
+
+
+def test_first_time_and_setup_fixes_stay():
+    js, html = app_files()
+    assert 'if (!AUTH.claimed) door("Set up this BouncingMoon"' in js and "Email sign-in isn't set up on this hub, so no code would come." in js
+    assert "const PAPERISH" in js and '`/labs/${enc(lab.id)}/begin`' in js and 'paperErr.textContent = x.message' in js
+    assert "& ([scriptblock]::Create((irm ${ORIGIN}/install.ps1))) -Code ${code} -App ${kind}" in js and '"Mac or Linux"' in js
+    assert "runner --no-container" in js and "Start Docker Desktop, or run without containers" in js
+    assert "const closeBrief" in js and "const shown = sheet({ title: \"Agents\"" in js and "const done = " not in js.replace("const done = judged", "")
+    assert '"Give its open work to the notebook\'s lead"' in js and '"data-k": "inline-key-save"' in js
+    assert "function starterRoles(list)" in js and '"data-k": "team-cost"' in js
+    assert "Add one AI key so agents can work" in js and "touchOnly() ? null : { label: \"Keyboard shortcuts\"" in js
+    assert "Turning it on also starts the" in js and "This browser won't let BouncingMoon send notifications." in js

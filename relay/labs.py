@@ -972,6 +972,17 @@ class Labs:
             hub.lab_changed(c, r["thread"])
             return self.out(c, self.row(c, r["id"]), me["handle"])
 
+    def begin(self, me: dict, lab_id: str) -> dict:
+        """Start a notebook made with start=false (its paper was opened first): its lead begins on the step, as start=true
+        would have done."""
+        with self.hub.store.tx() as c:
+            r = self.find(c, me["handle"], lab_id)
+            if r["head"] != me["handle"]:
+                raise LabError("Only the notebook's head starts it.")
+            if r["question"]:
+                self._entered(c, r)
+            return self.out(c, self.row(c, r["id"]), me["handle"])
+
     # ------------------------------------------------------------ someone who isn't in it
     def door(self, me: str, lab_id: str) -> dict:
         """What a signed-in person who isn't in a notebook may know of it: whose it is, and whether they asked to join.
@@ -1405,6 +1416,10 @@ def mount(app, hub, labs: Labs) -> None:
     @app.post("/labs/{lab_id}/members")
     def add(lab_id: str, body: MemberIn, me: dict = Depends(auth)):
         return guard(labs.add_member, who(me), lab_id, body)
+
+    @app.post("/labs/{lab_id}/begin")
+    def begin(lab_id: str, me: dict = Depends(auth)):
+        return guard(labs.begin, who(me), lab_id)
 
     @app.get("/labs/{lab_id}/door")
     def door(lab_id: str, me: dict = Depends(auth)):

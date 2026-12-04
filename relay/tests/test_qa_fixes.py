@@ -190,3 +190,29 @@ def test_removing_an_agent_closes_or_hands_on_its_open_work(board):
     r = c.delete("/agents/cy?then=lead", headers=H(kobby)).json()
     assert r["dropped"] == [b] and r["moved"][0]["to"] == lead
     assert c.get(f"/tasks/{r['moved'][0]['now']}", headers=H(kobby)).json()["what"] == "Trim the clips."
+
+
+def test_a_paper_is_taken_in_the_forms_people_paste():
+    from relay.papers import paper_id
+    for t in ("1706.03762", "arXiv:1706.03762v7", "arxiv.org/abs/1706.03762v7", "www.arxiv.org/pdf/1706.03762v7.pdf", "https://arxiv.org/html/1706.03762v7",
+              "https://doi.org/10.48550/arXiv.1706.03762v7", "10.48550/arXiv.1706.03762v7", " <https://arxiv.org/abs/1706.03762v7?context=cs> "):
+        assert paper_id(t) in ("1706.03762", "1706.03762v7"), t
+    assert paper_id("hep-th/9901001") == "hep-th/9901001"
+    assert paper_id("doi:10.1038/nature14539") is None and paper_id("cats") is None
+
+
+def test_a_notebook_made_to_open_its_paper_first_starts_when_asked(board):
+    c, app, kobby, labx = board
+    lab = c.post("/labs", headers=H(kobby), json={"name": "Paper", "question": "What does this paper claim, and does it hold?", "start": False}).json()
+    assert c.post(f"/labs/{lab['id']}/begin", headers=H(kobby)).status_code == 200
+    from relay.tests.test_hypotheses import ADMIN
+    code = c.post("/invites", headers=H(ADMIN), json={"handle": "zed", "role": "human"}).json()["code"]
+    zed = c.post("/invites/claim", json={"code": code}).json()["token"]
+    assert c.post(f"/labs/{lab['id']}/begin", headers=H(zed)).status_code == 400
+
+
+def test_openrouters_default_is_the_standard_model_never_a_variant():
+    from relay.openrouter import recommended
+    rows = [{"id": i, "price_in": 1, "price_out": 1} for i in ("anthropic/claude-sonnet-5:batch", "anthropic/claude-sonnet-5-batch",
+                                                                 "anthropic/claude-sonnet-5", "anthropic/claude-sonnet-4.5", "anthropic/claude-sonnet-5-preview")]
+    assert recommended(rows) == "anthropic/claude-sonnet-5"

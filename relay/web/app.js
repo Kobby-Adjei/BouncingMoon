@@ -749,6 +749,21 @@ function finishLink(link) {
 // An invite link (/join#inv_…): a person joins with one press and a passkey; an agent's link shows the line to run.
 // The code is read from the #fragment, then wiped from the address bar before anything is drawn.
 const installLine = (code, kind) => `curl -fsSL ${ORIGIN}/install.sh | sh -s -- ${code} ${kind}`;
+const installLineWin = (code, kind) => `& ([scriptblock]::Create((irm ${ORIGIN}/install.ps1))) -Code ${code} -App ${kind}`;
+// the helper's one line, for the computer it goes on: Mac or Linux (a terminal), or Windows (PowerShell), picked from this
+// browser and switchable; on a phone, a word that it goes on a computer
+function installBlock(code, kind) {
+  const win0 = /windows/i.test(navigator.userAgent || "") || computerWord() === "windows";
+  const box = h("div", { class: "stack tight" });
+  const seg = (on) => { fill(box,
+      h("div", { class: "seg", role: "radiogroup", "aria-label": "The computer it goes on" },
+        ...[[false, "Mac or Linux"], [true, "Windows"]].map(([w, label]) => h("button", { type: "button", role: "radio", "aria-checked": String(w === on), "data-k": "os-" + (w ? "win" : "unix"), onclick: () => seg(w) }, label))),
+      h("p", { class: "hint", text: on ? "In PowerShell on that computer:" : "In a terminal on that computer:" }),
+      copyBlock(on ? installLineWin(code, kind) : installLine(code, kind)),
+      isPhone() ? h("p", { class: "hint", text: "This goes on the computer where the app is signed in, not on this phone." }) : null); };
+  seg(win0);
+  return box;
+}
 async function joinView(code) {
   const out = () => { history.replaceState(null, "", "/app"); signin(); };
   let inv = null;
@@ -758,7 +773,7 @@ async function joinView(code) {
   if (inv.role !== "human") {
     const kind = { claude: "claude-code", codex: "codex" }[inv.provider];
     return door(`Join as ${inv.handle}`, kind ? "Paste this into a terminal on the computer where the agent works." : "This link is for an agent. Open it where that agent runs.",
-      kind ? copyBlock(installLine(code, kind)) : null);
+      kind ? installBlock(code, kind) : null);
   }
   const err = h("p", { class: "err", role: "alert" });
   const go = h("button", { class: "btn primary", type: "button" }, "Join");
@@ -1040,6 +1055,9 @@ function autopilotPop(btn) {
     h("div", { class: "seg", role: "radiogroup", "aria-label": "Autopilot" }, seg(false, "Off"), seg(true, "On")),
     h("p", { class: on ? "" : "dim" }, h("b", { text: "On: " }), `agents run code, pick models and start their runs without asking, inside ${caps.length ? caps.join(", ") + " and " : ""}each run's model cap.`),
     h("p", { class: on ? "dim" : "" }, h("b", { text: "Off: " }), "each run and each model waits for an OK."), quick,
+    (() => { if (on || !NB) return null;           // what turning it on does to what already waits
+      const n = NB.cells.filter((c) => c.kind === "experiment" && c.status === "proposed").length + NB.cells.reduce((k, c) => k + openAsks(c).filter((q) => q.proposal).length, 0);
+      return n ? h("p", { class: "small", "data-k": "autopilot-waiting", text: `Turning it on also starts the ${n === 1 ? "one thing" : `${n} things`} waiting now (runs and model choices) that fit the caps.` }) : null; })(),
     h("p", { class: "dim small", text: `Even on autopilot, GPU runs, runs that need the internet, runs over ${LONG_RUN} minutes and anything past a cap still ask. Every step is in the activity.` }),
     head ? null : h("p", { class: "dim", text: `Only ${lab.head}, who runs this notebook, changes it.` }), err);
 }
@@ -3838,6 +3856,17 @@ function defaultRoles(list) {
   }
   return out;
 }
+// a new notebook starts small: a lead, one researcher, and another company's agent to check, when there is one; the rest
+// can be added any time (every agent working multiplies what a step spends)
+function starterRoles(list) {
+  const out = defaultRoles(list), keep = new Set();
+  const by = (role) => list.find((a) => out.get(a.handle) === role && !keep.has(a.handle));
+  for (const role of ["lead", "fact-checker", "skeptic"]) { const a = by(role); if (a && (role === "lead" || ![...keep].some((h_) => ["fact-checker", "skeptic"].includes(out.get(h_))))) keep.add(a.handle); }
+  const r = list.find((a) => out.get(a.handle) === "researcher" && !keep.has(a.handle) && worksAlone(a)) || by("researcher");
+  if (r) keep.add(r.handle);
+  for (const a of list) if (!keep.has(a.handle)) out.set(a.handle, "");
+  return out;
+}
 const roleSelect = (value, label, none) => select([...(none ? [["", none]] : []), ...ROLE_ORDER.map((r) => [r, ROLE[r]])], value, { "aria-label": label });
 function agentState(a, p) {
   if (!a) return "";
@@ -4022,7 +4051,17 @@ async function hostedSheet(provider) {
     const keyLine = p.has_key
       ? h("p", { class: bad ? "warn" : "ok", "data-k": "uses-key" }, bad ? `Your ${p.company} key didn't work: ${k.problem} ` : `Uses your ${p.company} key `, bad ? null : ICON.check(),
           bad ? h("button", { class: "link", type: "button", onclick: () => openKeys(p.id, true) }, "Replace it in Keys") : null)
-      : h("p", { "data-k": "needs-key" }, `Add ${anA(p.company)} key first: `, h("button", { class: "link", type: "button", "data-k": "to-keys", onclick: () => openKeys(p.id, true) }, "Keys"));
+      : (() => {                                     // the key goes in right here: the sheet stays, and goes on once it's saved
+        const kin = input({ type: "password", autocomplete: "new-password", placeholder: "Paste the key", "aria-label": `Your ${p.company} key`, "data-k": "inline-key" });
+        const kerr = h("p", { class: "err", role: "alert" });
+        const ksave = h("button", { class: "btn small primary", type: "button", "data-k": "inline-key-save", onclick: async () => {
+          if (!kin.value.trim()) { kerr.textContent = `Paste your ${p.company} key.`; return; }
+          ksave.disabled = true; kerr.textContent = "";
+          try { await api("POST", "/hosted/keys", { provider: p.id, key: kin.value.trim() }); p.has_key = true; await loadKeys(); await paint(); }
+          catch (x) { kerr.textContent = x.message; ksave.disabled = false; } } }, "Save the key");
+        return h("div", { "data-k": "needs-key", class: "stack tight" }, h("p", { text: `It uses your ${p.company} key, kept in Keys for you alone.` }),
+          h("div", { class: "row" }, h("div", { class: "grow" }, kin), ksave), kerr);
+      })();
     state = { p, nm: nm_, mc };
     fill(rest, keyLine, listLine, field("Its address here", nm_, "Lowercase, and it stays. Rename it any time after: Agents, All agents."),
       h("div", null, h("span", { class: "lab", text: "Model" }), mc.el));
@@ -4057,7 +4096,7 @@ async function helperSheet() {
       const label = inv.app === "codex" ? "Codex" : "Claude Code";
       const state = h("p", { class: "hint", role: "status", text: `Waiting for ${inv.name} to start listening…` });
       ask.hidden = true; go_.hidden = true;
-      fill(out, h("p", { text: `On the computer where ${label} is signed in, in a terminal:` }), copyBlock(installLine(inv.code, inv.app)),
+      fill(out, h("p", { text: `On the computer where ${label} is signed in:` }), installBlock(inv.code, inv.app),
         h("p", { class: "hint", text: `${label} answers from that computer on your own plan, with no shell and no access to your files: only BouncingMoon's tools. It pauses while the computer sleeps. The code works once, for a day.` }), state);
       poll = setInterval(async () => {
         try {
@@ -4144,8 +4183,11 @@ function keyRow(k) {
   }
   return h("li", { class: "krow" + (ui.keyAt === k.id ? " at" : ""), "data-key": k.id, tabindex: "-1" },
     h("div", { class: "kmain" }, keyMark(k),
-      h("span", { class: "grow" }, h("span", { class: "kname" }, h("b", { text: k.name }), h("span", { class: "dim", text: ` · ${k.about}` })),
-        h("span", { class: "kstate " + tone, text: state }), h("span", { class: "dim kuse", text: k.uses.words }))),
+      // a key not added and not needed is one quiet line (its name, what it's for, where it comes from); the rest say more
+      k.status === "none" && !(k.uses.agents || []).length
+        ? h("span", { class: "grow" }, h("span", { class: "kname" }, h("b", { text: k.name }), h("span", { class: "dim", text: ` · ${k.about}${k.where ? ` · from ${k.where}` : ""}` })))
+        : h("span", { class: "grow" }, h("span", { class: "kname" }, h("b", { text: k.name }), h("span", { class: "dim", text: ` · ${k.about}` })),
+          h("span", { class: "kstate " + tone, text: state }), h("span", { class: "dim kuse", text: k.uses.words }))),
     h("div", { class: "kacts" }, ...acts), form);
 }
 function focusKey(id, sel) { requestAnimationFrame(() => { const r = app.querySelector(`[data-key="${CSS.escape(id)}"]`); if (!r) return; const f = (sel && r.querySelector(sel)) || r.querySelector("form input") || r; f.focus(); }); }
@@ -4159,7 +4201,8 @@ function keysPanel() {
     try { KEYS.ok_under = (await api("PUT", "/me/keys/ok-under", { under: v })).ok_under; done(null, "Saved"); } catch (x) { toast(x.message); }
   });
   return h("div", { class: "keys" }, h("h2", { text: "Keys" }),
-    h("p", { class: "hint", text: "Your own keys, for you alone. Your agents use them through BouncingMoon and never see them." }),
+    h("p", { class: "hint", text: KEYS.keys.some((k) => k.status !== "none") ? "Your own keys, for you alone. Your agents use them through BouncingMoon and never see them."
+      : "Add one AI key so agents can work: any company below. Modal is only for running code in the cloud. Your keys are for you alone; agents never see them." }),
     KEYS.err ? h("p", { class: "err", text: KEYS.err }) : null,
     h("ul", { class: "klist" }, ...KEYS.keys.map(keyRow)),
     h("div", { class: "kok" }, h("h2", { text: "Models your agents choose" }),
@@ -4271,12 +4314,20 @@ async function runtimeSheet() {
         try {
           const inv = await api("POST", "/machines/invite", { name: name.value.trim() });
           const cmd = `curl -fsSL ${ORIGIN}/cli.py -o cli.py && python3 cli.py join ${ORIGIN} ${inv.code} && python3 cli.py --as ${inv.name} runner`;
+          const bare = `python3 cli.py --as ${inv.name} runner --no-container`;
           const state = h("p", { class: "hint", role: "status", text: `Waiting for ${inv.name} to connect…` });
-          b.closest(".stack").replaceChildren(h("p", { text: "On that computer, in a terminal:" }), copyBlock(cmd), h("p", { class: "hint", text: "It needs Python 3, and Docker if you want each run in a fresh container with no internet. The code works once, for a day." }), state);
+          // both ways, said up front: in a fresh container each run (Docker Desktop running), or straight on the computer
+          b.closest(".stack").replaceChildren(h("p", { text: "On that computer, in a terminal:" }), copyBlock(cmd),
+            h("p", { class: "hint", text: "Each run goes in a fresh container with no internet, so Docker Desktop must be running. Start Docker Desktop, or run without containers (each run in its own folder on that computer) with this instead, after the first line has joined:" }),
+            copyBlock(bare), h("p", { class: "hint", text: "It needs Python 3. The code works once, for a day." }), state);
+          const t0 = Date.now();
           const poll = setInterval(async () => {
             if (!body.isConnected) return clearInterval(poll);
-            try { const got = (await api("GET", "/runner/machines")).find((x) => x.handle === inv.name);
-              if (got && got.online) { clearInterval(poll); mine = await api("GET", "/runner/machines"); adding = null; await set({ runtime: inv.name }, `Code now runs on ${inv.name}`); } } catch {}
+            try { const all = await api("GET", "/runner/machines"), got = all.find((x) => x.handle === inv.name);
+              if (got && got.online) { clearInterval(poll); mine = all; adding = null; await set({ runtime: inv.name }, `Code now runs on ${inv.name}`); return; }
+              // a minute and nothing: say what usually stops it, instead of waiting forever
+              if (Date.now() - t0 > 60000) state.textContent = got ? `${inv.name} joined but isn't running yet. If the terminal says Docker isn't running, start Docker Desktop, or use the second line (no containers). Still watching…`
+                : `${inv.name} hasn't joined yet. Check the terminal on that computer: it says why it stopped (most often Python 3 missing, or Docker not running). Still watching…`; } catch {}
           }, 3000);
         } catch (x) { toast(x.message); b.disabled = false; } } }, "Get the command"))) : null;
     const spec = `${cloud.spec.cpus} CPUs · ${cloud.spec.memory_gb} GB · sealed: no internet · a fresh machine for each task`;
@@ -4495,7 +4546,7 @@ function howSheet() {
       step(5, "Checks", "The hub works the verdict out itself; another agent gives a second opinion; a search for prior work says whether it's been shown before."),
       step(6, "Proof", "Each idea has a signed proof file with every number counted. Anyone can check it offline without trusting this hub.")))),
     h("p", { class: "hint", text: "What isn't evidence yet can change: your text cells, code you haven't run, an idea before its test is locked, a task nobody started. Evidence never changes. Code that ran is edited as a new version, and any cell can be hidden from the view; the record and the proof files keep everything." }),
-    h("div", null, h("button", { class: "link", type: "button", onclick: () => { closeSheets(); shortcutsSheet(); } }, "Keyboard shortcuts"), " · ",
+    h("div", null, touchOnly() ? null : [h("button", { class: "link", type: "button", onclick: () => { closeSheets(); shortcutsSheet(); } }, "Keyboard shortcuts"), " · "],
       h("button", { class: "link", type: "button", onclick: () => { closeSheets(); helpSheet(); } }, "How a result is checked"))] });
 }
 
@@ -4738,7 +4789,14 @@ async function turnOnPush() {
   const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
   await navigator.serviceWorker.ready;
   const { key } = await api("GET", "/push/key", undefined, null);
-  const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u(key) });
+  let sub;
+  try { sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u(key) }); }
+  catch (x) {                                      // the browser's own words ("Registration failed - permission denied") in plain ones
+    const m = String((x && x.message) || "");
+    throw new Error(/permission|denied|not allowed/i.test(m) ? "This browser won't let BouncingMoon send notifications. Allow them in its site settings, then try again."
+      : /network|service|push service/i.test(m) ? "This browser's notification service didn't answer. Try again in a moment."
+      : "This browser can't take notifications from here. Another browser, or the app on your Home Screen, may.");
+  }
   const j = sub.toJSON();
   await api("POST", "/push/devices", { endpoint: j.endpoint, keys: j.keys, label: deviceName() });
   await api("PUT", "/me/prefs", { tz: tzMinutes() }).catch(() => {});
@@ -4868,7 +4926,8 @@ function goTarget() {
   });
 }
 
-const helpMenu = () => [{ label: "How BouncingMoon works", run: howSheet }, { label: "How a result is checked", run: helpSheet }, { label: "Keyboard shortcuts", about: "?", run: shortcutsSheet }];
+const touchOnly = () => matchMedia("(hover: none) and (pointer: coarse)").matches;      // no keyboard to speak of: no shortcuts list
+const helpMenu = () => [{ label: "How BouncingMoon works", run: howSheet }, { label: "How a result is checked", run: helpSheet }, touchOnly() ? null : { label: "Keyboard shortcuts", about: "?", run: shortcutsSheet }];
 
 // ------------------------------------------------------------------ a blank notebook: the question, and who works on it
 // No tour and no form to fill before the work: a text cell for the question, an optional paper, and Start.
@@ -4885,33 +4944,58 @@ function blank() {
   const how = select([["", "Experiment first", "a short plan, a quick prior-work check, a pilot run, then the full test"],
     ["ready_standard", "Standard review", "reading only: for a question only sources can settle"]], "", { id: `f${++uid}`, "aria-label": "How the agents work" });
   const mine = usable().sort((a, b) => worksAlone(b) - worksAlone(a) || nm(a.handle).localeCompare(nm(b.handle)));
-  const roles = defaultRoles(mine);
+  const roles = starterRoles(mine);
   const picks = mine.map((a) => [a.handle, roleSelect(roles.get(a.handle) || "", `Role for ${nm(a.handle)}`, "Not in this notebook")]);
+  // what it will cost to run, said plainly as the choice changes
+  const costLine = h("p", { class: "hint", "data-k": "team-cost" });
+  const sayCost = () => { const inn = picks.filter(([, el]) => el.value), alone = inn.filter(([hd]) => worksAlone(AGENTS[hd]));
+    costLine.textContent = !inn.length ? "No agent in it yet: add one now or after." : `${plural(inn.length, "agent")} in it` + (alone.length ? `; ${alone.length === 1 ? "one works" : `${alone.length} work`} on its own, so each step spends about ${alone.length}× what one agent would, on your keys or plans.` : ".") + " Add more any time."; };
+  picks.forEach(([, el]) => el.addEventListener("change", sayCost)); sayCost();
   const team = mine.length ? h("div", { class: "team" }, h("h2", { class: "tlabel", text: "Who works on it" }), h("div", { class: "tablewrap" }, h("table", { class: "t teamt" },
     h("thead", null, h("tr", null, ...["Agent", "Now", "Role in this notebook"].map((t) => h("th", { scope: "col", text: t })))),
-    h("tbody", null, ...picks.map(([hd, sel]) => h("tr", null, h("td", null, agentName(hd)), h("td", { class: "dim" }, nowLine(AGENTS[hd])), h("td", null, sel))))))) : null;
+    h("tbody", null, ...picks.map(([hd, sel]) => h("tr", null, h("td", null, agentName(hd)), h("td", { class: "dim" }, nowLine(AGENTS[hd])), h("td", null, sel)))))), costLine) : null;
   const err = h("p", { class: "err", role: "alert" });
   const btn = runBtn("Start the notebook", null, "go", "start");
   const mark = h("span", { text: "[ ]" });
+  // a paper pasted into the question box is a paper: it moves to its own field
+  const PAPERISH = /^(?:(?:https?:\/\/)?(?:www\.|export\.)?arxiv\.org\/(?:abs|pdf|html)\/\S+|(?:arxiv:\s*)?\d{4}\.\d{4,5}(?:v\d+)?|(?:(?:https?:\/\/)?(?:dx\.)?doi\.org\/|doi:\s*)?10\.48550\/arxiv\.\S+)$/i;
+  const paperErr = h("p", { class: "err", role: "alert", "data-k": "paper-err" });
+  const movePaper = () => { const v = q.value.trim(); if (PAPERISH.test(v) && !paper.value.trim()) { paper.value = v; q.value = ""; grow(q); paperErr.textContent = ""; } };
+  q.addEventListener("paste", () => setTimeout(movePaper, 0)); q.addEventListener("blur", movePaper);
   const submit = async () => {
     if (btn.disabled) return;
-    const question = q.value.trim();
-    if (question.length < 3) { err.textContent = "Type your question first."; q.focus(); return; }
-    btn.disabled = startBtn.disabled = true; err.textContent = ""; mark.textContent = "[*]"; mark.className = "spin";
+    movePaper();
+    const given = q.value.trim(), pap = paper.value.trim();
+    if (given.length < 3 && !pap) { err.textContent = "Type your question, or give a paper to start from."; q.focus(); return; }
+    btn.disabled = startBtn.disabled = true; err.textContent = paperErr.textContent = ""; mark.textContent = "[*]"; mark.className = "spin";
+    const undo = () => { btn.disabled = startBtn.disabled = false; mark.textContent = "[ ]"; mark.className = ""; };
+    let lab = null;
     try {
+      // from a paper alone, the question is about the paper (editable once it's open)
+      const question = given.length >= 3 ? given : "What does this paper claim, and does it hold?";
       const name = short(question.replace(/[?.!\s]+$/, ""), 72) || "Untitled";
-      const lab = await api("POST", "/labs", { name, question, members: picks.filter(([, el]) => el.value).map(([handle, el]) => ({ handle, role: el.value })), start: true,
+      lab = await api("POST", "/labs", { name, question, members: picks.filter(([, el]) => el.value).map(([handle, el]) => ({ handle, role: el.value })), start: !pap,     // with a paper: it opens first
         ...(how.value ? { method: how.value } : {}) });
+      if (pap) {
+        let p;
+        try { p = await api("POST", `/labs/${enc(lab.id)}/papers`, { arxiv: pap }); }
+        catch (x) {                             // the paper didn't open: no notebook without it; the form stays, the error under the field
+          try { await api("DELETE", `/labs/${enc(lab.id)}`); } catch {}
+          paperErr.textContent = x.message; paper.focus(); undo(); return;
+        }
+        try { await api("POST", `/papers/${enc(p.id)}/dig`); } catch {}
+        if (given.length < 3 && p.title) { try { await api("PUT", `/labs/${enc(lab.id)}`, { name: short(p.title, 72), question: `What does “${p.title}” claim, and does it hold?` }); } catch {} }
+        try { await api("POST", `/labs/${enc(lab.id)}/begin`); } catch {}
+      }
       if (wc.value.trim()) { try { await api("PUT", `/labs/${enc(lab.id)}`, { would_change: wc.value.trim().replace(/^would change my mind:\s*/i, "") }); } catch {} }
-      if (paper.value.trim()) { try { await api("POST", `/labs/${enc(lab.id)}/papers`, { arxiv: paper.value.trim() }); } catch (x) { toast(x.message); } }
       go(`n/${lab.id}`);
-    } catch (x) { err.textContent = x.message; btn.disabled = startBtn.disabled = false; mark.textContent = "[ ]"; mark.className = ""; }
+    } catch (x) { err.textContent = x.message; undo(); }
   };
   btn.addEventListener("click", submit);
   const startBtn = h("button", { class: "btn primary", type: "submit", "data-k": "start-btn" }, "Start notebook");
   const form = h("form", { class: "newq", onsubmit: (e) => { e.preventDefault(); submit(); }, onkeydown: (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey || e.shiftKey)) { e.preventDefault(); submit(); } } },
     h("label", { class: "lab qlab", for: q.id, text: "What do you want to find out?" }), q,
-    h("div", { class: "agrid" }, opt("What would change your mind", wc), opt("A paper to start from", paper), opt("How the agents work", how)),
+    h("div", { class: "agrid" }, opt("What would change your mind", wc), h("div", null, opt("A paper to start from", paper), paperErr), opt("How the agents work", how)),
     h("div", { class: "row" }, startBtn, h("span", { class: "hint", text: "or Shift+Enter" })));
   const hint = !mine.length ? "Start now and add an agent after, or add one first: Add agent, top right"
     : !mine.some(worksAlone) ? "These agents work when you open their app. An agent on your keys, or Claude Code or Codex, works on its own" : "The lead starts with a plan as soon as the notebook does";
