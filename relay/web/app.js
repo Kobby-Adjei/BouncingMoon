@@ -1005,7 +1005,7 @@ async function listenForChanges() {
     try {
       const r = await api("GET", `/changes?since=${encodeURIComponent(since)}&wait=25`);
       if (me !== changesLoop || KEY !== key) return;
-      if (since && r.state !== since) { if (LAB && !document.hidden) refresh(); loadNeeds(); }
+      if (since && r.state !== since) { if (LAB && !document.hidden) refresh(); else if (!LAB) pickerLive(); loadNeeds(); }
       since = r.state || since;
     } catch (x) {
       if (x.status === 401) return;
@@ -1018,7 +1018,7 @@ function go(hash, replace) {
   if (replace) route();
 }
 addEventListener("hashchange", () => { if (ME) route(); });
-document.addEventListener("visibilitychange", () => { if (!document.hidden && ME && LAB) refresh(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && ME && LAB) refresh(); else if (!document.hidden && ME) pickerLive(); });
 addEventListener("online", () => { if (ME && LAB) refresh(); });
 
 async function route() {
@@ -3363,7 +3363,8 @@ function taskFix(c) {
       : "It stopped before finishing. Reply to try again, or give it to another agent.";
     if (lim) btns.push(h("button", { class: "btn small primary", type: "button", "data-k": "raise-" + c.id, onclick: lim.run }, lim.label));
   } else if (c.status === "waiting" && c.reach === "asks" && a) {
-    why = (a.listener && a.listener.app ? `${w.name}'s computer isn't listening, so it can't start.` : `${w.name} works only when someone asks it in its app.`)
+    const l = a.listener;
+    why = (l && l.listening && l.health && !l.health.ok ? `${w.name} can't start: ${appProblem(l)}.` : l && l.app ? `${w.name}'s computer isn't listening, so it can't start.` : `${w.name} works only when someone asks it in its app.`)
       + " Reply to give it to an agent that works on its own.";
     if (a.listener && a.listener.app) { const app_ = a.listener.app; btns.push(h("button", { class: "btn small", type: "button", "data-k": "start-" + c.id, onclick: () => startHelperSheet(by, app_) }, "How to start it")); }
   } else if (c.status === "working" && c.quiet) why = `${w.name} has gone quiet on it. Reply to nudge it, or give it to another agent.`;
@@ -4002,6 +4003,7 @@ function nextSteps() {
       if (p.by === ME.handle && autoOffer() && can) out[out.length - 1].alt = [{ label: AUTO_WORDS, k: "auto", run: approveAuto(id, run) }]; }
     else if (p.kind === "budget" || p.kind === "cloud_limit") { const f = limitFix(p.kind); out.push({ why: f.label ? p.text : `${p.text} ${f.text}`, label: f.label, run: f.run, k: p.kind }); }
     else if (p.kind === "stuck" || p.kind === "quiet") { const task = p.task; add(p.text, "Go to it", () => jump(`t${task}`), "stuck"); }
+    else if (p.kind === "asleep" && p.fix === "sign_in") out.push({ why: p.text, label: null, run: null, k: "asleep" });     // fixed in that app
     else if (p.kind === "asleep") { const agent = p.who, app_ = p.app; add(p.text, "How to start it", () => startHelperSheet(agent, app_), "asleep"); }
     else if (p.kind === "helper_old") { const agent = p.who, app_ = p.app; add(p.text, "How to restart it", () => startHelperSheet(agent, app_, true), "helper-old"); }
     else if (p.kind === "key") { const kid = AGENTS[p.who] && AGENTS[p.who].hosted && AGENTS[p.who].hosted.key; add(p.text, "Fix it in Keys", () => openKeys(kid, true), "key"); }
@@ -5182,8 +5184,11 @@ const stateAvatar = (a) => { const [word, dot] = agentStatus(a);
 const teamAgent = (a) => { const w = who(a.handle), [word] = agentStatus(a);
   return h("span", { class: "aname" }, stateAvatar(a), h("span", { class: "grow" }, h("b", { text: w.name }),
     h("span", { class: "kind" }, w.kind || null, word !== "Ready" ? h("span", { class: "stw", text: (w.kind ? " · " : "") + word }) : null))); };
+const teamOrder = (list) => list.sort((a, b) => worksAlone(b) - worksAlone(a) || nm(a.handle).localeCompare(nm(b.handle)));
+let picker = null;           // the new notebook's team picker on screen: its agents are read again when the hub says so
 function teamPicker(mine) {
-  const roles = new Map(), here = new Set(mine.map((a) => a.handle));
+  const roles = new Map();
+  let here = new Set(mine.map((a) => a.handle));
   let teams = [], more = false;
   const inNb = () => mine.filter((a) => roles.has(a.handle));
   const tbody = h("tbody"), note = h("p", { class: "hint", role: "status", "data-k": "team-note" });
@@ -5251,12 +5256,26 @@ function teamPicker(mine) {
     onclick: (e) => menu(e.currentTarget, [...teams.map((t) => ({ label: t.name, about: plural(t.members.length, "agent") + (t.missing.length ? `, ${t.missing.length} gone` : ""), run: () => useTeam(t) })),
       "-", { label: "Rename or delete teams…", run: teamsSheet }]) }, "Use a team");
   const saveBtn = h("button", { class: "link", type: "button", "data-k": "team-save", hidden: true, onclick: saveTeam }, "Save as team");
-  draw(); loadTeams();
+  // read the agents again (a helper went to sleep, or its app signed out): what's chosen stays, focus stays where it was
+  const reload = async () => {
+    if (openMenu || document.querySelector("dialog[open]")) return;            // never under an open menu or sheet
+    await loadAgents();
+    if (openMenu || document.querySelector("dialog[open]") || !el.isConnected) return;
+    mine = teamOrder(usable()); here = new Set(mine.map((a) => a.handle));
+    for (const hd of [...roles.keys()]) if (!here.has(hd)) roles.delete(hd);
+    const k = tbody.contains(document.activeElement) && document.activeElement.dataset.k;
+    draw(); if (k) focusOn(k);
+  };
+  draw(); loadTeams(); reload();
   const el = h("div", { class: "team" }, h("div", { class: "thead" }, h("h2", { class: "tlabel", text: "Who works on it" }), h("span", { class: "tacts" }, useBtn, saveBtn)),
     h("div", { class: "tablewrap" }, h("table", { class: "t newteam" },
       h("thead", null, h("tr", null, h("th", { scope: "col", text: "Agent" }), h("th", { scope: "col", text: "Role" }))), tbody)), note, costLine);
-  return { el, members: () => inNb().map((a) => ({ handle: a.handle, role: roles.get(a.handle) })) };
+  return { el, reload, members: () => inNb().map((a) => ({ handle: a.handle, role: roles.get(a.handle) })) };
 }
+// the picker's agents stay true: read again when it opens, when the hub says something changed, when the tab comes back,
+// and every 30 s (a helper that stops checking in tells nobody)
+const pickerLive = () => { if (picker && picker.el.isConnected && !document.hidden) picker.reload(); else if (picker && !picker.el.isConnected) picker = null; };
+setInterval(pickerLive, 30000);
 
 // ------------------------------------------------------------------ a blank notebook: the question, and who works on it
 // No tour and no form to fill before the work: a text cell for the question, an optional paper, and Start.
@@ -5272,8 +5291,8 @@ function blank() {
   // how the agents work: measure early (the default), or a reading-only review for a question only sources can settle
   const how = select([["", "Experiment first", "a short plan, a quick prior-work check, a pilot run, then the full test"],
     ["ready_standard", "Standard review", "reading only: for a question only sources can settle"]], "", { id: `f${++uid}`, "aria-label": "How the agents work" });
-  const mine = usable().sort((a, b) => worksAlone(b) - worksAlone(a) || nm(a.handle).localeCompare(nm(b.handle)));
-  const team = mine.length ? teamPicker(mine) : null;
+  const mine = teamOrder(usable());
+  const team = picker = mine.length ? teamPicker(mine) : null;
   const err = h("p", { class: "err", role: "alert" });
   const btn = runBtn("Start the notebook", null, "go", "start");
   const mark = h("span", { text: "[ ]" });

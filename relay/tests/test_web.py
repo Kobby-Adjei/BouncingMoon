@@ -415,7 +415,7 @@ def test_a_new_notebook_asks_its_question_plainly_and_names_pick_roles():
     assert 'placeholder: "e.g. Can frontier models tell which of two sounds came first?"' in js and '"Start notebook"' in js
     assert 'opt("What would change your mind", wc), h("div", null, opt("A paper to start from", paper), paperErr)' in js and ".newq .qfield {" in html
     assert 'const ROLE_WORDS = [["lead", "lead"], ["skeptic", "skeptic"], ["checker", "fact-checker"], ["fact", "fact-checker"], ["researcher", "researcher"]];' in js
-    assert "function starterRoles(" not in js and "const team = mine.length ? teamPicker(mine) : null;" in js     # nobody is in until added
+    assert "function starterRoles(" not in js and "const team = picker = mine.length ? teamPicker(mine) : null;" in js     # nobody is in until added
 
 
 def test_what_holds_a_notebook_up_has_its_one_button():

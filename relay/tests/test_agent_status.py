@@ -215,3 +215,55 @@ def test_the_old_words_are_gone_and_working_doesnt_loop():
         css = f.read()
     rule = next(line for line in css.splitlines() if line.startswith(".dot.s-work"))
     assert "animation" not in rule                               # a static dot: the landing page has the one looping motion
+
+
+# ------------------------------------------------------------------ a helper whose app can't run is never handed the work
+def lab_with_helper(c, kobby, health):
+    inv = c.post("/helpers/invite", headers=H(kobby), json={"name": "cx", "app": "codex"}).json()
+    tok = c.post("/invites/claim", json={"code": inv["code"]}).json()["token"]
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "codex", "machine": "Mac", **({"health": health} if health else {})})
+    return c.post("/labs", headers=H(kobby), json={"name": "Order", "question": "Does short-first help at 1B?", "start": True,
+                                                   "members": [{"handle": "cx", "role": "lead"}]}).json()
+
+
+def test_a_signed_out_helper_doesnt_lead_or_wake_and_says_how_to_fix_it(hub):
+    app, c, kobby, _ = hub
+    lab = lab_with_helper(c, kobby, {"ok": False, "reason": "signed_out"})
+    with app.state.store.ro() as db:
+        assert not app.state.hosted.works_alone(db, "cx") and app.state.tasks.reach(db, "cx")[0] == "asks"
+    work = c.get(f"/labs/{lab['id']}/work", headers=H(kobby)).json()["tasks"]
+    assert all(t["reach"] == "asks" for t in work if t["owner"] == "cx")              # nothing given as if it would start
+    c.post(f"/labs/{lab['id']}/tasks", headers=H(kobby), json={"to": "cx", "what": "Find the two benchmarks"})
+    p = next(p for p in c.get(f"/labs/{lab['id']}", headers=H(kobby)).json()["problems"] if p["kind"] == "asleep")
+    assert p["fix"] == "sign_in" and p["text"].endswith("Codex on your Mac is signed out. Sign in, then try again.")
+    assert "isn't listening" not in p["text"]
+
+
+@pytest.mark.parametrize("health", [None, {"ok": False, "reason": "last_failed"}, {"ok": True}])
+def test_an_older_helper_a_failed_last_task_or_a_working_app_still_wakes(hub, health):
+    app, c, kobby, _ = hub
+    lab = lab_with_helper(c, kobby, health)
+    with app.state.store.ro() as db:
+        assert app.state.hosted.works_alone(db, "cx") and app.state.tasks.reach(db, "cx")[0] == "wakes"
+    kick = [t for t in c.get(f"/labs/{lab['id']}/work", headers=H(kobby)).json()["tasks"] if t["owner"] == "cx"]
+    assert kick and kick[0]["reach"] == "wakes"
+
+
+def test_a_change_in_a_helpers_app_tells_its_persons_open_app(hub):
+    app, c, kobby, tok = hub
+    told = []
+    was = app.state.store.on_news
+    app.state.store.on_news = lambda hs: (told.append(set(hs)), was(hs))
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "codex", "health": {"ok": True}})     # back on
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "codex", "health": {"ok": True}})     # nothing new
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "codex", "health": {"ok": False, "reason": "signed_out"}})
+    assert told == [{"kobby"}, {"kobby"}]
+
+
+def test_the_new_notebook_reads_its_agents_again():
+    js = app_js()
+    picker = js[js.index("function teamPicker(mine)"):js.index("// ------------------------------------------------------------------ a blank notebook")]
+    assert "draw(); loadTeams(); reload();" in picker and "await loadAgents();" in picker and "mine = teamOrder(usable())" in picker
+    assert "setInterval(pickerLive, 30000);" in js and "else if (!LAB) pickerLive();" in js
+    assert 'if (openMenu || document.querySelector("dialog[open]")) return;' in picker          # never under an open menu
+    assert 'p.kind === "asleep" && p.fix === "sign_in"' in js

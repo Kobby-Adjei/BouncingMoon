@@ -129,6 +129,29 @@ def machine_name(v) -> Optional[str]:
     return next((m for m in MACHINE_LABELS if m.lower() == v), None)
 
 
+def helper_blocked(r) -> bool:
+    """The helper said its app can't run a task (signed out, missing, not answering). A failed last task doesn't block:
+    the helper tries again. A helper that says nothing (release 13 or older) never blocks."""
+    keys = r.keys()
+    ok = r["listener_ok"] if "listener_ok" in keys else None
+    return ok is not None and not ok and (r["listener_why"] if "listener_why" in keys else None) != "last_failed"
+
+
+def helper_trouble(r, whose: str) -> str:
+    """What's wrong with a helper's app and how to fix it, in plain words: "Codex on your Mac is signed out. Sign in,
+    then try again." `whose` is "your" or "kobby's"."""
+    app = HELPER_APPS.get(r["listener_app"] or "", "Its app")
+    where = f"{whose} {machine_name(r['listener_machine'] if 'listener_machine' in r.keys() else None) or 'computer'}"
+    why = r["listener_why"] if "listener_why" in r.keys() else None
+    if why == "signed_out":
+        return f"{app} on {where} is signed out. Sign in, then try again."
+    if why == "missing":
+        return f"{app} isn't installed on {where} any more. Install it, then try again."
+    if why == "not_answering":
+        return f"{app} on {where} isn't answering. Restart it, then try again."
+    return f"{app} on {where} isn't working. Check it, then try again."
+
+
 def twins(rows, person_of) -> set:
     """Helpers of one person on the same app and the same kind of computer: their kind lines would read the same, so
     each also says its handle."""

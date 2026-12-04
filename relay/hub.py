@@ -671,9 +671,10 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
 
     def can_wake(c, h: str) -> bool:
         """`h` starts by itself when a task is given to it: its helper (Claude Code or Codex on its person's computer)
-        is listening now."""
-        r = c.execute("SELECT listener_seen FROM agents WHERE handle=?", (h,)).fetchone()
-        return bool(r and r["listener_seen"] and _now() - r["listener_seen"] < 150)
+        is listening now, and hasn't said its app can't run (signed out, missing, not answering). So a lead or a task's
+        owner is never a helper that can't do the work; one that says nothing (release 13 or older) still counts."""
+        r = c.execute("SELECT * FROM agents WHERE handle=?", (h,)).fetchone()
+        return bool(r and r["listener_seen"] and _now() - r["listener_seen"] < 150 and not providers.helper_blocked(r))
 
     def lab_changed(c, number) -> None:
         """Tell the open apps of everyone in this lab (its head, its members, and whoever their agents work for)
@@ -1524,6 +1525,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         now = _now()
         woke = min(body.woke, now) if body.woke else None
         with store.tx() as c:
+            was = c.execute("SELECT listener_seen, listener_ok, listener_why FROM agents WHERE handle=?", (me["handle"],)).fetchone()
             c.execute("UPDATE agents SET listener_app=?, listener_seen=?,"
                       " listener_woke=COALESCE(?, listener_woke), listener_machine=COALESCE(?, listener_machine),"
                       " listener_release=COALESCE(?, listener_release) WHERE handle=?",
@@ -1531,6 +1533,10 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             if body.health is not None:          # kept until the helper says again (its task long-poll doesn't)
                 c.execute("UPDATE agents SET listener_ok=?, listener_why=? WHERE handle=?",
                           (int(body.health.ok), None if body.health.ok else (body.health.reason or "unknown"), me["handle"]))
+            now_ = c.execute("SELECT listener_ok, listener_why FROM agents WHERE handle=?", (me["handle"],)).fetchone()
+            back = not (was and was["listener_seen"] and now - was["listener_seen"] < 150)
+            if back or (was and (was["listener_ok"], was["listener_why"]) != (now_["listener_ok"], now_["listener_why"])):
+                store.news(person_of(c, me["handle"]))       # back on, or its app changed: its person's open app looks again
             return listener_out(c.execute("SELECT * FROM agents WHERE handle=?", (me["handle"],)).fetchone())
 
     @app.put("/agents/me/caps")
