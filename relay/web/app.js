@@ -3083,7 +3083,9 @@ function openReply(c, ask, text) {
   if (onePhoneBox() && askNode && askLab === LAB) {
     askState.asNew = null; askState.thread = null; askState.pin = { cid: c.id, qid: ask || null }; ui.reply = null;
     if (text) { askNode.ta.value = text; askNode.fit(); }
-    askNode.paint(); askNode.ta.focus({ preventScroll: true }); return;
+    askNode.paint(); askNode.ta.focus({ preventScroll: true });
+    const el = $("c-" + c.id); if (el) requestAnimationFrame(() => el.scrollIntoView({ block: "center" }));     // what it replies to, in sight
+    return;
   }
   ui.reply = { id: c.id, text: text || (ui.reply && ui.reply.id === c.id && ui.reply.text) || "", to: c.by, ask: ask || null }; askState.asNew = null; draw(); const f = app.querySelector(`[data-k="reply-text-${CSS.escape(c.id)}"]`); if (f) f.focus(); }
 // ------------------------------------------------------------------ what an agent showed: a decision, a plan, a result (show.py)
@@ -3369,7 +3371,7 @@ function askBar() {
     if (w) {
       const what = w.q ? `asked ${agoText(w.q.at)}: “${short(w.q.text, 120)}”` : w.proposes ? `${agoText(w.at)}: “${short(w.c.closing_ask.text, 100)}” A yes goes ahead.`
         : w.c.status === "stuck" ? `stuck ${agoText(w.at)} on “${gist(w.c.what, 8)}”: it tries again with your words` : `on “${gist(w.c.what, 8)}”`;
-      fill(toLine, h("span", { class: "asktxt askans", title: w.q ? w.q.text : null }, w.q || w.proposes || w.why !== "pinned" ? "answering " : "replying to ", h("b", { text: nm(w.c.by) }), ` · ${what}`),
+      fill(toLine, h("span", { class: "asktxt askans", title: w.q ? w.q.text : null }, w.q || w.proposes || r.why !== "pinned" ? "answering " : "replying to ", h("b", { text: nm(w.c.by) }), ` · ${what}`),
         xBtn("Send as a new ask instead", () => { askState.asNew = w.key; askState.pin = null; askState.lock = null; if (ui.reply && ui.reply.id === w.c.id) { ui.reply = null; draw(); } paint(); ta.focus(); }));
       const x = askState.idea && idea(askState.idea);
       ideaLine.hidden = !x;
@@ -3506,7 +3508,8 @@ function placeNow() {
   }
   const nb = $("nb"), t = nb && NB ? nowTarget() : null;
   if (incoming.unseen && incoming.first && onScreen($("c-" + incoming.first))) { incoming.unseen = 0; incoming.first = null; }
-  const show = !!nb && !askState.open && !document.querySelector("dialog[open]") && (incoming.unseen > 0 || (!!t && !onScreen(t)));
+  const show = !!nb && !askState.open && !document.querySelector("dialog[open]") && !document.documentElement.classList.contains("kbopen")   // typing: the keyboard has the room
+    && (incoming.unseen > 0 || (!!t && !onScreen(t)));
   nowBtn.hidden = !show;
   if (!show) return;
   const label = incoming.unseen ? `${incoming.unseen} new ↓` : "↓ now";

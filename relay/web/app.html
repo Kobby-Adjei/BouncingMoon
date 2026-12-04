@@ -733,6 +733,12 @@ details.tstep > a.l1 { padding-left: 32px; }
   .menu button, .menubar button, .toolbar button, .rail button, .x { min-height: 44px; }
   .x, .rail button { min-width: 44px; }
   summary { min-height: 44px; display: flex; align-items: center; }
+  button.chk { display: inline-flex; align-items: center; min-height: 44px; }
+  .pick, .spec .pick, .spec .field, .jumpnow.inbar, .menu .seg button { min-height: 44px; }
+  /* the round run button keeps its 28px circle inside a 44px target: a clear border, the ring drawn inside it */
+  .runbtn { width: 44px; height: 44px; border: 8px solid transparent !important; background-clip: padding-box; box-shadow: inset 0 0 0 1.5px var(--ink2); }
+  .runbtn.go, .runbtn.stop { box-shadow: inset 0 0 0 1.5px var(--blue); }
+  .runbtn[data-k="edit-title"] { box-shadow: none; }
   .checks { row-gap: 0; }
 }
 .askidea { font: 13.5px/1.4 var(--mono); }
