@@ -39,13 +39,13 @@
         --font: "IBM Plex Sans", -apple-system, "Segoe UI", system-ui, sans-serif;
         --serif: "Source Serif 4", ui-serif, "New York", Georgia, serif;
         /* the unlit part of a photograph: still there, but in shadow, the way earthshine shows a moon's night side */
-        --night-f: brightness(.26) saturate(.45); }
+        --night-f: url(#night); }
 /* night: set by the clock script; without script, fall back to the device's own setting */
 :root[data-theme="dark"] { --paper: #11100e; --ink: #ece8df; --soft: #9a948a; --rule: rgba(236, 232, 223, .14); --on-ink: #11100e;
-          --night-f: brightness(.3) saturate(.45); }
+          --night-f: url(#night-dark); }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) { --paper: #11100e; --ink: #ece8df; --soft: #9a948a; --rule: rgba(236, 232, 223, .14); --on-ink: #11100e;
-          --night-f: brightness(.3) saturate(.45); }
+          --night-f: url(#night-dark); }
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--paper); color: var(--ink); }
@@ -129,7 +129,11 @@ footer summary:hover, footer summary:focus-visible { color: var(--ink); }
 <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
   <symbol id="mark" viewBox="0 0 64 64"><path d="M30 10a22 22 0 0 0 0 44z" fill="currentColor"/><path d="M34 10.4a22 22 0 0 1 0 43.2" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-dasharray="0 10.6"/></symbol>
   <defs><clipPath id="round"><circle cx="50" cy="50" r="48"/></clipPath>
-    <filter id="soft" x="-5%" y="-5%" width="110%" height="110%"><feGaussianBlur stdDeviation="1.1"/></filter></defs>
+    <filter id="soft" x="-5%" y="-5%" width="110%" height="110%"><feGaussianBlur stdDeviation="1.1"/></filter>
+    <!-- the unlit part of a photograph, as SVG filters: Safari ignores CSS filter functions on SVG elements -->
+    <filter id="night" color-interpolation-filters="sRGB"><feColorMatrix type="saturate" values="0.45"/><feComponentTransfer><feFuncR type="linear" slope="0.26"/><feFuncG type="linear" slope="0.26"/><feFuncB type="linear" slope="0.26"/></feComponentTransfer></filter>
+    <filter id="night-dark" color-interpolation-filters="sRGB"><feColorMatrix type="saturate" values="0.45"/><feComponentTransfer><feFuncR type="linear" slope="0.3"/><feFuncG type="linear" slope="0.3"/><feFuncB type="linear" slope="0.3"/></feComponentTransfer></filter>
+    <filter id="night-lift" color-interpolation-filters="sRGB"><feColorMatrix type="saturate" values="0.5"/><feComponentTransfer><feFuncR type="linear" slope="0.36"/><feFuncG type="linear" slope="0.36"/><feFuncB type="linear" slope="0.36"/></feComponentTransfer></filter></defs>
 </svg>
 <div class="l">
   <nav aria-label="BouncingMoon">
@@ -172,7 +176,7 @@ footer summary:hover, footer summary:focus-visible { color: var(--ink); }
           <figcaption><b>Seafloor</b> 28.7% mapped</figcaption>
         </figure></li>
         <li><figure>
-          <svg class="disc" style="--night-f: brightness(.36) saturate(.5)" viewBox="0 0 100 100" role="img" aria-label="Spiral galaxy NGC 1309, photographed by the Hubble Space Telescope.">
+          <svg class="disc" style="--night-f: url(#night-lift)" viewBox="0 0 100 100" role="img" aria-label="Spiral galaxy NGC 1309, photographed by the Hubble Space Telescope.">
             <defs><mask id="m-universe" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><path fill="#fff" filter="url(#soft)" d="M50 2A48 48 0 0 0 50 98A43.200 48 0 0 1 50 2Z"/></mask></defs>
             <image class="night" href="/static/landing-universe.webp" x="2" y="2" width="96" height="96" clip-path="url(#round)"/>
             <g clip-path="url(#round)"><image href="/static/landing-universe.webp" x="2" y="2" width="96" height="96" mask="url(#m-universe)"/></g>
@@ -181,7 +185,7 @@ footer summary:hover, footer summary:focus-visible { color: var(--ink); }
           <figcaption><b>Universe</b> 95% dark</figcaption>
         </figure></li>
         <li><figure>
-          <svg class="disc" style="--night-f: brightness(.36) saturate(.5)" viewBox="0 0 100 100" role="img" aria-label="A colony of stem cells grown from a patient with a rare inherited form of albinism.">
+          <svg class="disc" style="--night-f: url(#night-lift)" viewBox="0 0 100 100" role="img" aria-label="A colony of stem cells grown from a patient with a rare inherited form of albinism.">
             <defs><mask id="m-disease" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><path fill="#fff" filter="url(#soft)" d="M50 2A48 48 0 0 0 50 98A43.200 48 0 0 1 50 2Z"/></mask></defs>
             <image class="night" href="/static/landing-disease.webp" x="2" y="2" width="96" height="96" clip-path="url(#round)"/>
             <g clip-path="url(#round)"><image href="/static/landing-disease.webp" x="2" y="2" width="96" height="96" mask="url(#m-disease)"/></g>
