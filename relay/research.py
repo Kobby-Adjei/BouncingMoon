@@ -5,8 +5,16 @@ apps connected over MCP, and Claude Code or Codex helpers).
   PDF's mangled text.
 - check_integrity: retraction, correction and expression-of-concern notices for a DOI (Crossref, OpenAlex). A
   retraction marks the lab's evidence from that paper retracted, so it can no longer back a claim or a hypothesis.
-- fetch_dataset: a public dataset (HuggingFace, Zenodo, OpenML or a direct link) into the lab's files, with where it
-  came from and its hash, so every run reads it from data/.
+- search_data: public datasets, models, sound clips and pictures (Hugging Face, Zenodo, OpenML, Freesound, Openverse),
+  each with its size, licence, tags and how to fetch it, so an agent finds data instead of only using what it remembers.
+- fetch_dataset: a public dataset (HuggingFace, Zenodo, OpenML or a direct link) or media (Freesound, Openverse,
+  Wikimedia Commons) into the lab's files, with where it came from, its licence and its hash, so every run reads it
+  from data/. Media keep their author, tags and page beside them.
+- fetch_model: a Hugging Face model's files at one commit, within a size cap, so runs (which have no internet) load it
+  from data/models/<repo>/.
+- The shared cache: what one lab fetched from a public source, another fetches without downloading it again. Each
+  lab still gets its own file with its source and licence. Only public sources go in it (never a lab's own uploads),
+  keyed by the source's address and checked by content (sha256) when reused.
 - profile_data: a fixed check of a table before anyone trusts it: size, missing values, duplicate rows, ID-like and
   constant columns, rows it shares with another file (train/test leakage), and columns that give the target away.
   Its report is evidence a claim can cite as a run.
@@ -19,8 +27,11 @@ import io
 import json
 import os
 import re
+import tempfile
+import urllib.parse
 from typing import Callable, Optional
 
+from . import datasources as DS
 from . import literature as L
 
 DATASET_MAX = 50 * 2 ** 20           # bytes of one dataset file: what a run can have in data/ (sandbox STAGE_FILE_MAX)
@@ -30,6 +41,15 @@ PROFILE_ROWS = 500_000
 PROFILE_UNIQUE = 10_000              # distinct values tracked per column before it's called "many"
 PROFILE_COLUMNS = 500
 DATA_EXT = (".csv", ".tsv", ".jsonl", ".json", ".parquet", ".txt", ".arff", ".zip", ".gz")
+DATASET_SOURCES = ("huggingface", "zenodo", "openml", "url")
+MEDIA_SOURCES = ("freesound", "openverse", "wikimedia")
+URL_TTL = 7 * 86400                  # a copy of something that may change at its address (a link, a branch) is reused this long
+FREESOUND_VAULT = "data-freesound"   # the head's Freesound key, in Keys (keys.py)
+CACHE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS fetch_cache(
+  key TEXT PRIMARY KEY, sha256 TEXT NOT NULL, size INTEGER NOT NULL, mime TEXT, url TEXT, at REAL NOT NULL,
+  uses INTEGER NOT NULL DEFAULT 0);
+"""
 
 TOOLS = [
     {"name": "read_arxiv_source", "description": "Read an arXiv paper's LaTeX source (by its id, like 2401.00001): equations, tables and numbers exactly as the authors typed them. Kept as evidence you can quote in claims; prefer it to a PDF when a paper is on arXiv.",
@@ -37,10 +57,20 @@ TOOLS = [
                 "required": ["arxiv_id"], "additionalProperties": False}},
     {"name": "check_integrity", "description": "Check a paper by its DOI for retraction, correction or an expression of concern (Crossref, OpenAlex). Do it before a paper backs a key claim: a retracted paper can't back any claim, and the lab's evidence from it is marked so.",
      "schema": {"type": "object", "properties": {"doi": {"type": "string"}}, "required": ["doi"], "additionalProperties": False}},
-    {"name": "fetch_dataset", "description": "Bring a public dataset into the lab's files, so runs read it from data/<name>: source huggingface (id like stanfordnlp/imdb), zenodo (record number), openml (dataset id) or url (a direct file link). `file` picks one file when there are several.",
-     "schema": {"type": "object", "properties": {"source": {"type": "string", "enum": ["huggingface", "zenodo", "openml", "url"]},
+    {"name": "search_data", "description": "Search public data before you fetch any: Hugging Face datasets and models, Zenodo, OpenML, Freesound (when the head saved a Freesound key) and Openverse (open sound clips and pictures, Wikimedia Commons' among them). Each result says its size, licence, tags and exactly how to fetch it (fetch_dataset or fetch_model). Search here instead of relying on datasets you remember.",
+     "schema": {"type": "object", "properties": {"query": {"type": "string", "description": "What you're looking for, in a few words (e.g. water tap running sounds)"},
+                                                 "kind": {"type": "string", "enum": list(DS.KINDS), "description": "any (default: datasets, models and audio), dataset, model, audio or image"},
+                                                 "limit": {"type": "integer", "description": f"Results per source, 1 to {DS.SEARCH_MAX} (default 5)"}},
+                "required": ["query"], "additionalProperties": False}},
+    {"name": "fetch_dataset", "description": "Bring public data into the lab's files, so runs read it from data/<name> (runs have no internet). Find it first with search_data. Sources: huggingface (id like stanfordnlp/imdb), zenodo (record number), openml (dataset id), url (a direct file link), freesound (sound ids, comma-separated, up to 20; needs the head's Freesound key), openverse (ids from search_data, comma-separated) or wikimedia (Commons file names like File:Water tap.ogg, separated by |). `file` picks one file of a dataset. Each file keeps its source and licence (media: author, tags and page too); a file over 50 MB is refused.",
+     "schema": {"type": "object", "properties": {"source": {"type": "string", "enum": list(DATASET_SOURCES + MEDIA_SOURCES)},
                                                  "id": {"type": "string"}, "file": {"type": "string"}},
                 "required": ["source", "id"], "additionalProperties": False}},
+    {"name": "fetch_model", "description": f"Bring a Hugging Face model's weights into the lab (e.g. laion/clap-htsat-unfused, openai/whisper-tiny), so runs load it offline from data/models/<id with / as -->/. Records its commit, licence and files. Up to {DS.MODEL_MAX // 2 ** 20:,} MB per model; by default the files loading it needs, in one weights format. Find one with search_data kind model.",
+     "schema": {"type": "object", "properties": {"id": {"type": "string", "description": "The model's id on Hugging Face"},
+                                                 "revision": {"type": "string", "description": "A branch, tag or commit (default main)"},
+                                                 "files": {"type": "array", "items": {"type": "string"}, "description": "Only these files (names or patterns like *.json)"}},
+                "required": ["id"], "additionalProperties": False}},
     {"name": "profile_data", "description": "Check a lab file that's a table (CSV, TSV or JSON lines) before trusting it: rows, columns, missing values, duplicate rows, ID-like and constant columns. `against`: another file's id, to count shared rows (train/test leakage). `target`: the column you predict, to flag columns that give it away. The report is evidence you can cite as a run. An audio file gets inspect_data's check instead.",
      "schema": {"type": "object", "properties": {"id": {"type": "string"}, "against": {"type": "string"}, "target": {"type": "string"}},
                 "required": ["id"], "additionalProperties": False}},
@@ -58,49 +88,98 @@ class ResearchError(Exception):
 
 # ---------------------------------------------------------------- datasets
 def resolve(source: str, ident: str, file: Optional[str], fetch: Callable, meta: Optional[dict] = None) -> list:
-    """[(name, url)] of the files to fetch for a dataset. `meta` gets what the source says about it (its licence)."""
+    """The files to fetch for a dataset, each {name, url, hosts, key, size, expect, ttl}: its name in the lab, its
+    address, the servers it may come from, its shared-cache key, and the size and checksum its source lists (checked
+    once it's in). `meta` gets what the source says about the dataset (its licence)."""
     ident = ident.strip()
     meta = meta if meta is not None else {}
     if source == "url":
         if not re.match(r"^https?://", ident):
             raise ResearchError("id: a direct http(s) link to the file.")
-        return [(os.path.basename(ident.split("?")[0]) or "data", ident)]
+        return [{"name": os.path.basename(ident.split("?")[0]) or "data", "url": ident, "hosts": None,
+                 "key": f"url:{ident}", "ttl": URL_TTL}]
     if source == "huggingface":
-        if not re.match(r"^[\w.-]+(/[\w.-]+)?$", ident):
+        if not DS.REPO_RE.match(ident) or ".." in ident:
             raise ResearchError("id: a HuggingFace dataset id, like stanfordnlp/imdb.")
-        _, _, data = fetch(f"https://huggingface.co/api/datasets/{ident}", accept="application/json")
+        _, _, data = fetch(f"https://huggingface.co/api/datasets/{ident}?blobs=true", accept="application/json",
+                           hosts=DS.HOSTS["huggingface"])
         info = json.loads(data)
-        lic = (info.get("cardData") or {}).get("license")
-        meta["license"] = (", ".join(lic) if isinstance(lic, list) else str(lic))[:80] if lic else None
-        names = [s["rfilename"] for s in info.get("siblings", []) if s.get("rfilename", "").lower().endswith(DATA_EXT)]
+        meta["license"] = DS.hf_license(info)
+        if info.get("gated"):
+            raise ResearchError(f"{ident} is gated on Hugging Face (it needs a sign-in to accept its terms), so BouncingMoon "
+                                "can't fetch it. search_data finds open ones.")
+        sha = str(info.get("sha") or "")
+        rev = sha if re.fullmatch(r"[0-9a-f]{40}", sha) else "main"     # a commit: the address of these exact bytes
+        sib = [s for s in info.get("siblings", []) if isinstance(s, dict) and str(s.get("rfilename", "")).lower().endswith(DATA_EXT)]
         if file:
-            names = [n for n in names if n == file or n.endswith("/" + file)]
-        if not names:
+            sib = [s for s in sib if s["rfilename"] == file or s["rfilename"].endswith("/" + file)]
+        if not sib:
             raise ResearchError("That dataset has no data files BouncingMoon can fetch" + (f" called {file}." if file else "."))
-        return [(n.replace("/", "_"), f"https://huggingface.co/datasets/{ident}/resolve/main/{n}") for n in names[:DATASET_FILES]]
+        out = []
+        for s in sib[:DATASET_FILES]:
+            n, lfs = s["rfilename"], s.get("lfs") or {}
+            sha256, blob = str(lfs.get("sha256") or "").lower(), str(s.get("blobId") or "").lower()
+            out.append({"name": n.replace("/", "_"), "orig": n, "hosts": DS.HOSTS["huggingface"],
+                        "url": f"https://huggingface.co/datasets/{ident}/resolve/{rev}/{urllib.parse.quote(n, safe='/')}",
+                        "key": f"hf-dataset:{ident}@{rev}:{n}", "ttl": None if rev != "main" else URL_TTL,
+                        "size": s.get("size") if isinstance(s.get("size"), int) else None,
+                        "expect": {"sha256": sha256} if re.fullmatch(r"[0-9a-f]{64}", sha256) else
+                        {"git": blob} if re.fullmatch(r"[0-9a-f]{40}", blob) and not lfs else {}})
+        return out
     if source == "zenodo":
         if not ident.isdigit():
             raise ResearchError("id: a Zenodo record number.")
-        _, _, data = fetch(f"https://zenodo.org/api/records/{ident}", accept="application/json")
+        _, _, data = fetch(f"https://zenodo.org/api/records/{ident}", accept="application/json", hosts=DS.HOSTS["zenodo"])
         info = json.loads(data)
         lic = (info.get("metadata") or {}).get("license")
         meta["license"] = (lic.get("id") if isinstance(lic, dict) else str(lic))[:80] if lic else None
         meta["title"] = str((info.get("metadata") or {}).get("title") or "")[:200] or None
-        files = [(f.get("key"), (f.get("links") or {}).get("self")) for f in info.get("files", [])]
-        files = [(n, u) for n, u in files if n and u and (not file or n == file)]
-        if not files:
+        out = []
+        for f in info.get("files", []):
+            n, u = f.get("key"), (f.get("links") or {}).get("self")
+            if not n or not u or (file and n != file):
+                continue
+            md5 = str(f.get("checksum") or "")
+            out.append({"name": n, "url": u, "hosts": DS.HOSTS["zenodo"], "key": f"zenodo:{ident}:{n}",
+                        "size": f.get("size") if isinstance(f.get("size"), int) else None,
+                        "expect": {"md5": md5[4:].lower()} if re.fullmatch(r"md5:[0-9a-fA-F]{32}", md5) else {}})
+        if not out:
             raise ResearchError("That record has no files" + (f" called {file}." if file else "."))
-        return files[:DATASET_FILES]
+        return out[:DATASET_FILES]
     if source == "openml":
         if not ident.isdigit():
             raise ResearchError("id: an OpenML dataset id (a number).")
-        _, _, data = fetch(f"https://www.openml.org/api/v1/json/data/{ident}", accept="application/json")
+        _, _, data = fetch(f"https://www.openml.org/api/v1/json/data/{ident}", accept="application/json", hosts=DS.HOSTS["openml"])
         d = json.loads(data).get("data_set_description") or {}
         meta["license"] = str(d.get("licence") or "")[:80] or None
         if not d.get("url"):
             raise ResearchError("OpenML lists no file for that dataset.")
-        return [(f"{d.get('name') or 'openml-' + ident}.arff", d["url"])]
-    raise ResearchError("source: huggingface, zenodo, openml or url.")
+        md5 = str(d.get("md5_checksum") or "").lower()
+        return [{"name": f"{d.get('name') or 'openml-' + ident}.arff", "url": d["url"], "hosts": DS.HOSTS["openml"],
+                 "key": f"openml:{ident}:{d['url']}", "expect": {"md5": md5} if re.fullmatch(r"[0-9a-f]{32}", md5) else {}}]
+    raise ResearchError("source: huggingface, zenodo, openml, url, freesound, openverse or wikimedia.")
+
+
+def verify(path: str, size: int, sha256: str, item: dict) -> None:
+    """The file is what its source said it would be (its size and checksum), or it isn't kept."""
+    name = item.get("name") or "the file"
+    if isinstance(item.get("size"), int) and size != item["size"]:
+        raise ResearchError(f"{name} came in at {size:,} bytes, not the {item['size']:,} its source lists, so it wasn't kept.")
+    want = item.get("expect") or {}
+    if want.get("sha256") and want["sha256"] != sha256:
+        raise ResearchError(f"{name} isn't what its source lists (its sha256 differs), so it wasn't kept.")
+    algos = {a: want[a] for a in ("md5", "sha1") if want.get(a)}
+    if algos:
+        hs = {a: hashlib.new(a) for a in algos}
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                for h in hs.values():
+                    h.update(chunk)
+        for a, h in hs.items():
+            if h.hexdigest() != algos[a]:
+                raise ResearchError(f"{name} isn't what its source lists (its {a} differs), so it wasn't kept.")
+    if want.get("git") and DS.git_blob_sha1(path) != want["git"]:
+        raise ResearchError(f"{name} isn't what its source lists (its git id differs), so it wasn't kept.")
 
 
 # ---------------------------------------------------------------- profiling a table
@@ -229,11 +308,80 @@ def profile_text(p: dict, against_name: Optional[str] = None) -> str:
 # ---------------------------------------------------------------- the tools, for every kind of agent
 class Research:
     def __init__(self, hub):
-        """hub: store, now, labs, files, provenance, save_bytes, allow_private, files_ok."""
+        """hub: store, now, labs, files, provenance, save_bytes, allow_private, files_ok, vault."""
         self.hub = hub
+        with hub.store.tx() as c:
+            for stmt in CACHE_SCHEMA.split(";"):
+                if stmt.strip():
+                    c.execute(stmt)
 
-    def fetch(self, url: str, accept: str = "*/*", max_bytes: int = L.READ_MAX):
-        return L.get(url, allow_private=bool(getattr(self.hub, "allow_private", False)), accept=accept, max_bytes=max_bytes)
+    def fetch(self, url: str, accept: str = "*/*", max_bytes: int = L.READ_MAX, hosts=None, headers=None, timeout: float = 25):
+        """A page or an API's answer, in memory. `hosts`: the only servers it may come from, redirects included."""
+        return L.get(url, allow_private=bool(getattr(self.hub, "allow_private", False)), accept=accept, max_bytes=max_bytes,
+                     hosts=hosts, headers=headers, timeout=timeout)
+
+    def download(self, url: str, out, max_bytes: int, hosts=None, headers=None) -> tuple:
+        """A file streamed to disk: (final url, content type, bytes, sha256)."""
+        return L.download(url, out, max_bytes, allow_private=bool(getattr(self.hub, "allow_private", False)), hosts=hosts,
+                          headers=headers)
+
+    # ------------------------------------------------------------ the shared cache
+    def _bring(self, me: str, item: dict, max_bytes: int) -> dict:
+        """One file into the hub's store: from the shared cache when this public address was fetched before (and is still
+        fresh), else streamed from its source, checked against what the source lists, and remembered. Returns {aid,
+        size, url, cached (when the cached copy was fetched, or None)}. Never a lab's own upload: only what a fetch
+        brought in from a public address is in the cache, under that address."""
+        hub, key, ttl = self.hub, item.get("key"), item.get("ttl")
+        name = re.sub(r"[^\w.\-]", "_", str(item.get("name") or "data"))[:120] or "data"
+        if key:
+            with hub.store.ro() as c:
+                row = c.execute("SELECT * FROM fetch_cache WHERE key=?", (key,)).fetchone()
+            path = hub.files.blob(row["sha256"]) if row else None
+            if (row and path and (ttl is None or hub.now() - row["at"] < ttl) and row["size"] <= max_bytes
+                    and os.path.getsize(path) == row["size"] and (not isinstance(item.get("size"), int) or item["size"] == row["size"])
+                    and (item.get("expect") or {}).get("sha256", row["sha256"]) == row["sha256"]):
+                with hub.store.tx() as c:
+                    c.execute("INSERT OR IGNORE INTO artifacts(id,name,mime,size,created_by,created,parent,kind) VALUES (?,?,?,?,?,?,?,?)",
+                              (row["sha256"], name, row["mime"] or "application/octet-stream", row["size"], me, hub.now(), None, "file"))
+                    c.execute("UPDATE fetch_cache SET uses=uses+1 WHERE key=?", (key,))
+                return {"aid": row["sha256"], "size": row["size"], "url": row["url"] or item["url"], "cached": row["at"]}
+        hosts = item.get("hosts")
+        if hosts is not None and not L.host_ok(urllib.parse.urlparse(item["url"]).hostname or "", hosts):
+            raise ResearchError(f"{urllib.parse.urlparse(item['url']).hostname or 'That address'} isn't one of the addresses "
+                                "BouncingMoon fetches this source from.")
+        try:
+            hub.files.room_for(item["size"] if isinstance(item.get("size"), int) else max_bytes)   # never fill the disk the lab's records live on
+        except Exception as e:
+            raise ResearchError(str(e)) from None
+        cap = min(max_bytes, item["size"]) if isinstance(item.get("size"), int) else max_bytes
+        fd, tmp = tempfile.mkstemp(dir=hub.store.tmp, prefix="fetch-")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                final, ctype, size, sha = self.download(item["url"], f, cap, hosts=hosts, headers=item.get("headers"))
+            verify(tmp, size, sha, item)
+            mime = (ctype or "").split(";")[0].strip() or "application/octet-stream"
+            aid, _ = hub.files.keep_file(tmp, name, me, mime)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        if key and (item.get("hosts") is not None or not getattr(hub, "allow_private", False)):   # public addresses only
+            with hub.store.tx() as c:
+                c.execute("INSERT OR REPLACE INTO fetch_cache(key,sha256,size,mime,url,at,uses) VALUES (?,?,?,?,?,?,0)",
+                          (key, aid, size, mime, final, hub.now()))
+        return {"aid": aid, "size": size, "url": final, "cached": None}
+
+    def _files_ok(self, me: str, what: str = "a dataset") -> None:
+        files_ok = getattr(self.hub, "files_ok", None)
+        if files_ok:
+            with self.hub.store.ro() as c:
+                if not files_ok(c, me):
+                    raise ResearchError(f"Your person switched off files for you, so you can't bring {what} in.")
+
+    def freesound_key(self, lab: dict) -> Optional[str]:
+        """The lab head's Freesound key (Keys), else the hub's own (RELAY_FREESOUND_KEY)."""
+        vault = getattr(self.hub, "vault", None)
+        own = vault.ai_key(lab["head"], FREESOUND_VAULT) if vault and lab.get("head") else None
+        return own or (os.environ.get("RELAY_FREESOUND_KEY") or "").strip() or None
 
     def evidence(self, lab: dict, task: Optional[int], me: str, kind: str, ref: str, text: str, **kw) -> Optional[str]:
         prov = getattr(self.hub, "provenance", None)
@@ -259,8 +407,12 @@ class Research:
     def call(self, me: str, lab: dict, task: Optional[int], name: str, args: dict) -> str:
         try:
             return getattr(self, "_" + name)(me, lab, task, args)
-        except (L.FetchError, ResearchError) as e:
+        except (L.FetchError, ResearchError, DS.SourceError) as e:
             raise ResearchError(str(e)) from None
+        except (ValueError, KeyError, TypeError) as e:     # a source answered with something that isn't what it documents
+            if name not in ("search_data", "fetch_dataset", "fetch_model"):
+                raise
+            raise ResearchError(f"The source's answer couldn't be read ({type(e).__name__}). Try again, or another source.") from None
 
     def _read_arxiv_source(self, me, lab, task, args) -> str:
         title, text = L.arxiv_source(str(args["arxiv_id"]), fetch=self.fetch)
@@ -287,48 +439,219 @@ class Research:
         return head + (f" Notices: {notes}." if r["retracted"] and notes else "") + f" Checked {', '.join(r['checked']) or 'nothing'}" + (
             f"; couldn't reach {', '.join(r['failed'])}" if r["failed"] else "") + "."
 
+    @staticmethod
+    def _cached_words(b: dict) -> str:
+        import time
+        return f" (reused from the hub's cache: fetched {time.strftime('%Y-%m-%d', time.gmtime(b['cached']))})" if b.get("cached") else ""
+
     def _fetch_dataset(self, me, lab, task, args) -> str:
         hub = self.hub
-        files_ok = getattr(hub, "files_ok", None)
-        if files_ok:
-            with hub.store.ro() as c:
-                if not files_ok(c, me):
-                    raise ResearchError("Your person switched off files for you, so you can't bring a dataset in.")
+        self._files_ok(me)
+        source, ident = str(args["source"]), str(args["id"]).strip()
+        if source in MEDIA_SOURCES:
+            return self._fetch_media(me, lab, task, source, ident)
         meta: dict = {}
-        files = resolve(str(args["source"]), str(args["id"]), args.get("file"), fetch=self.fetch, meta=meta)
+        files = resolve(source, ident, args.get("file"), fetch=self.fetch, meta=meta)
+        for it in files:                              # what the source lists, refused before a byte is fetched
+            if isinstance(it.get("size"), int) and it["size"] > DATASET_MAX:
+                raise ResearchError(f"{it['name']} is {DS.size_words(it['size'])}, over the {DATASET_MAX // 2 ** 20} MB a run can have per "
+                                    "file. Pick a smaller file with `file`, or another dataset (search_data shows sizes).")
+        listed = sum(it["size"] for it in files if isinstance(it.get("size"), int))
+        if listed > DATASET_TOTAL:
+            raise ResearchError(f"Together these files are over {DATASET_TOTAL // 2 ** 20} MB, more than a run can have in data/. "
+                                "Pick one with `file`.")
         got, total = [], 0
-        for name, url in files:
-            try:
-                hub.files.room_for(DATASET_MAX)       # never fill the disk the lab's records live on
-            except Exception as e:
-                raise ResearchError(str(e)) from None
-            final, ctype, data = self.fetch(url, max_bytes=DATASET_MAX)
-            if total + len(data) > DATASET_TOTAL:
+        for it in files:
+            b = self._bring(me, it, DATASET_MAX)
+            if total + b["size"] > DATASET_TOTAL:
                 raise ResearchError(f"Together these files are over {DATASET_TOTAL // 2 ** 20} MB, more than a run can have in data/. "
                                     "Pick one with `file`.")
-            total += len(data)
-            name = re.sub(r"[^\w.\-]", "_", name)[:120] or "data"
-            sha = hashlib.sha256(data).hexdigest()
-            aid = hub.save_bytes(name, data, ctype.split(";")[0] or "application/octet-stream", me)
-            mid = hub.files.from_artifact(me, aid, check=False)["id"]
-            got.append((name, mid, sha, final, len(data)))
+            total += b["size"]
+            name = re.sub(r"[^\w.\-]", "_", it["name"])[:120] or "data"
+            mid = hub.files.from_artifact(me, b["aid"], check=False, name=name)["id"]
+            got.append((name, mid, b["aid"], b["url"], b["size"], b))
+        dc = getattr(hub, "datachecks", None)
         with hub.store.tx() as c:
-            hub.labs.attach(c, lab["id"], me, [m for _, m, _, _, _ in got], task=task)
-            dc = getattr(hub, "datachecks", None)
-            for (n, m, _, u, _), (orig, _) in zip(got, files):      # where each came from, with its dataset's label when known
+            hub.labs.attach(c, lab["id"], me, [g[1] for g in got], task=task)
+            for (n, m, _, u, _, _), it in zip(got, files):      # where each came from, with its dataset's label when known
                 if dc:
-                    dc.fetched(c, lab["id"], m, me, str(args["source"]), str(args["id"]), u, os.path.basename(orig) or n, meta.get("license"))
-            hub.labs.event(c, lab, "file", f"{me} brought in dataset {args['source']}:{args['id']}: " + "; ".join(
-                f"{n} from {u} (sha256 {s[:16]}…, {b:,} bytes)" for n, _, s, u, b in got), by=me)
+                    dc.fetched(c, lab["id"], m, me, source, ident, u, os.path.basename(it.get("orig") or it["name"]) or n,
+                               meta.get("license"))
+            hub.labs.event(c, lab, "file", f"{me} brought in dataset {source}:{ident}" + (f" (licence {meta['license']})" if meta.get("license") else "")
+                           + ": " + "; ".join(f"{n} from {u} (sha256 {s[:16]}…, {z:,} bytes)" for n, _, s, u, z, _ in got), by=me)
             hub.lab_changed(c, lab["thread"])
         labels = {}
-        dc = getattr(hub, "datachecks", None)
         if dc:
             with hub.store.ro() as c:
-                labels = {m: dc.origin(c, lab["id"], m, n, me)["words"] for n, m, _, _, _ in got}
+                labels = {m: dc.origin(c, lab["id"], m, n, me)["words"] for n, m, *_ in got}
         return ("In the lab's files now (runs read them from data/<name>, up to 200 MB of the lab's files per run):\n" + "\n".join(
-            f"- {n} ({m}), {b:,} bytes, sha256 {s[:16]}…, from {u}" + (f"; {labels[m]}" if labels.get(m) else "") for n, m, s, u, b in got)
+            f"- {n} ({m}), {z:,} bytes, sha256 {s[:16]}…, from {u}" + self._cached_words(b) + (f"; {labels[m]}" if labels.get(m) else "")
+            for n, m, s, u, z, b in got)
+            + ("" if meta.get("license") else "\nIts source states no licence: say so before the data backs a public claim.")
             + "\nCheck each file with inspect_data before a run counts on it (audio: what it holds; a table: its profile).")
+
+    def _fetch_media(self, me, lab, task, source: str, ident: str) -> str:
+        """Sound clips or pictures (Freesound, Openverse, Wikimedia Commons), each with its licence, author, tags and page
+        recorded beside it, and one table listing them all (a manifest) in the lab's files too."""
+        hub = self.hub
+        ids = DS.split_ids(ident, source)
+        key = None
+        if source == "freesound":
+            key = self.freesound_key(lab)
+            if not key:
+                raise ResearchError("Freesound needs a key: the lab's head adds one in Keys (Freesound). Meanwhile many Freesound "
+                                    "clips are on Openverse too: search_data kind audio, then fetch_dataset source openverse.")
+        items, failed = [], []
+        for i in ids:
+            try:
+                if source == "freesound":
+                    items.append(DS.freesound_item(i, self.fetch, key))
+                elif source == "openverse":
+                    items.append(DS.openverse_item(i, self.fetch))
+                else:
+                    items.append(DS.wikimedia_item(i, self.fetch))
+            except (DS.SourceError, L.FetchError, ValueError) as e:
+                from .vault import scrub
+                failed.append(f"{DS.clean(i, 60)}: {DS.clean(scrub(str(e), key), 160)}")
+        got, total = [], 0
+        for it in items:
+            if isinstance(it.get("size"), int) and it["size"] > DATASET_MAX:
+                failed.append(f"{it['name']}: {DS.size_words(it['size'])}, over the {DATASET_MAX // 2 ** 20} MB a run can have per file")
+                continue
+            if total >= DATASET_TOTAL:
+                failed.append(f"{it['name']}: the rest would be over {DATASET_TOTAL // 2 ** 20} MB together")
+                continue
+            try:
+                b = self._bring(me, it, min(DATASET_MAX, DATASET_TOTAL - total))
+            except (ResearchError, L.FetchError) as e:
+                failed.append(f"{it['name']}: {DS.clean(str(e), 160)}")
+                continue
+            total += b["size"]
+            mid = hub.files.from_artifact(me, b["aid"], check=False, name=it["name"])["id"]
+            got.append((it, mid, b))
+        if not got:
+            raise ResearchError("Nothing came in. " + "; ".join(failed)[:900])
+        rows = [["filename", "source", "id", "title", "author", "license", "page", "tags", "duration_s", "sha256"]]
+        for it, _, b in got:
+            m = it["meta"]
+            rows.append([it["name"], it["dataset"], it["record"], m.get("title") or "", m.get("author") or "", it.get("license") or "",
+                         m.get("page") or "", ", ".join(m.get("tags") or []),
+                         f"{m['duration']:.2f}" if isinstance(m.get("duration"), (int, float)) else "", b["aid"]])
+        buf = io.StringIO()
+        csv.writer(buf).writerows(rows)
+        listing = f"{source}-clips-{hashlib.sha256(','.join(r[2] for r in rows[1:]).encode()).hexdigest()[:8]}.csv"
+        man = hub.files.from_artifact(me, hub.save_bytes(listing, buf.getvalue().encode(), "text/csv", me), check=False, name=listing)["id"]
+        dc = getattr(hub, "datachecks", None)
+        with hub.store.tx() as c:
+            hub.labs.attach(c, lab["id"], me, [m for _, m, _ in got] + [man], task=task)
+            if dc:
+                for it, m, b in got:
+                    dc.fetched(c, lab["id"], m, me, source, it["record"], it["meta"].get("page") or b["url"], it["name"], it.get("license"),
+                               record=it["record"], dataset=it["dataset"], recording=it["recording"],
+                               meta={**it["meta"], "file_url": b["url"]})
+                dc.fetched(c, lab["id"], man, me, source, ident[:300], "", listing, None, record=",".join(r[2] for r in rows[1:])[:300],
+                           dataset=got[0][0]["dataset"], meta={"title": f"list of {len(got)} fetched file{'s' if len(got) != 1 else ''}",
+                                                               "listing": len(got)})
+            hub.labs.event(c, lab, "file", f"{me} brought in {len(got)} file{'s' if len(got) != 1 else ''} from {got[0][0]['dataset']}: " + "; ".join(
+                f"{it['name']} ({it.get('license') or 'licence not said'}, by {it['meta'].get('author') or 'unknown'})" for it, _, _ in got)[:1500], by=me)
+            hub.lab_changed(c, lab["thread"])
+        lines = [f"In the lab's files now (runs read them from data/<name>):"]
+        for it, m, b in got:
+            mm = it["meta"]
+            lines.append(f"- {it['name']} ({m}), {b['size']:,} bytes, licence {it.get('license') or 'not said'}, by {mm.get('author') or 'unknown'}"
+                         + (f", {mm['duration']:.1f} s" if isinstance(mm.get("duration"), (int, float)) else "")
+                         + (f", page {mm['page']}" if mm.get("page") else "") + self._cached_words(b))
+        lines.append(f"- {listing} ({man}): a table of these files with source, id, title, author, licence, page and tags.")
+        if source == "freesound":
+            lines.append("These are Freesound's high-quality previews (OGG, about 192 kbps): the original files need the uploader's sign-in.")
+        if failed:
+            lines.append("Not brought in: " + "; ".join(failed)[:900] + ".")
+        lines.append("Each clip counts as its own recording. Check each with inspect_data before a run counts on it, and keep "
+                     "the licences: a non-commercial (NC) clip can't go in a commercial product.")
+        return "\n".join(lines)
+
+    def _search_data(self, me, lab, task, args) -> str:
+        query = str(args.get("query") or "")
+        key = self.freesound_key(lab)
+        fetch = lambda url, accept="*/*", hosts=None, headers=None: self.fetch(url, accept=accept, hosts=hosts, headers=headers,
+                                                                              timeout=DS.SEARCH_SECONDS)
+        try:
+            results, notes, asked = DS.search(query, str(args.get("kind") or "any"), args.get("limit") or 5, fetch, freesound_key=key)
+        except DS.SourceError as e:
+            raise ResearchError(str(e)) from None
+        if key:
+            from .vault import scrub
+            notes = [scrub(n, key) for n in notes]
+        return DS.results_text(DS.clean(query, 200), results, notes, asked, DATASET_MAX)
+
+    def _fetch_model(self, me, lab, task, args) -> str:
+        hub = self.hub
+        self._files_ok(me, "a model")
+        try:
+            repo, rev = DS.check_repo(args.get("id"), args.get("revision"))
+        except DS.SourceError as e:
+            raise ResearchError(str(e)) from None
+        info = DS.model_info(repo, rev, self.fetch)
+        if info.get("gated"):
+            raise ResearchError(f"{repo} is gated on Hugging Face (it needs a sign-in to accept its terms), so BouncingMoon can't "
+                                "fetch it. search_data kind model finds open ones.")
+        sha, lic = info["sha"], DS.hf_license(info)
+        wanted = args.get("files")
+        if wanted is not None and not isinstance(wanted, list):
+            raise ResearchError("files: a list of file names or patterns, like [\"config.json\", \"*.safetensors\"].")
+        chosen = DS.pick_files(info.get("siblings") or [], wanted)
+        bad = [s["rfilename"] for s in chosen if not DS.safe_path(s["rfilename"])]
+        if bad:
+            raise ResearchError(f"The model has a file BouncingMoon won't recreate in a run ({DS.clean(bad[0], 80)}): leave it out with `files`.")
+        if not chosen:
+            raise ResearchError("That model has no files to fetch.")
+        if len(chosen) > DS.MODEL_FILES:
+            raise ResearchError(f"That's {len(chosen)} files, more than the {DS.MODEL_FILES} fetched at once: pick them with `files`.")
+        if any(not isinstance(s.get("size"), int) for s in chosen):
+            raise ResearchError("Hugging Face didn't list every file's size, so the size cap can't be checked first. Try again, "
+                                "or name the files with `files`.")
+        total = sum(s["size"] for s in chosen)
+        if total > DS.MODEL_MAX:
+            big = ", ".join(s["rfilename"] + " " + DS.size_words(s["size"]) for s in sorted(chosen, key=lambda s: -s["size"])[:3])
+            raise ResearchError(f"{repo} is {DS.size_words(total)} in the files it needs, over the {DS.size_words(DS.MODEL_MAX)} a model "
+                                f"may be here (biggest: {big}). Pick a smaller model (search_data kind model), or name fewer files "
+                                "with `files`.")
+        try:
+            hub.files.room_for(total)
+        except Exception as e:
+            raise ResearchError(str(e)) from None
+        got = []
+        for s in chosen:
+            path, lfs = s["rfilename"], s.get("lfs") or {}
+            sha256 = str(lfs.get("sha256") or "").lower()
+            blob = str(s.get("blobId") or "").lower()
+            expect = ({"sha256": sha256} if re.fullmatch(r"[0-9a-f]{64}", sha256) else
+                      {"git": blob} if re.fullmatch(r"[0-9a-f]{40}", blob) and s["size"] <= DATASET_MAX else {})
+            item = {"name": DS.model_file_name(repo, path), "url": f"https://huggingface.co/{repo}/resolve/{sha}/{urllib.parse.quote(path, safe='/')}",
+                    "hosts": DS.HOSTS["huggingface"], "key": f"hf-model:{repo}@{sha}:{path}", "size": s["size"], "expect": expect}
+            b = self._bring(me, item, DS.MODEL_MAX)
+            mid = hub.files.from_artifact(me, b["aid"], check=False, name=item["name"])["id"]
+            got.append((path, mid, b))
+        dc = getattr(hub, "datachecks", None)
+        with hub.store.tx() as c:
+            hub.labs.attach(c, lab["id"], me, [m for _, m, _ in got], task=task)
+            if dc:
+                for path, m, b in got:
+                    dc.fetched(c, lab["id"], m, me, "huggingface-model", repo, f"https://huggingface.co/{repo}/blob/{sha}/{path}", path, lic,
+                               record=sha, dataset=repo, meta={"revision": rev, "path": path, "sha256": b["aid"]})
+            hub.labs.event(c, lab, "file", f"{me} brought in model {repo} at commit {sha[:12]} (asked for {rev}), licence "
+                           f"{lic or 'not said'}: {len(got)} files, {DS.size_words(total)}: " + ", ".join(p for p, _, _ in got)[:1200], by=me)
+            hub.lab_changed(c, lab["thread"])
+        folder = DS.model_folder(repo)
+        reused = sum(1 for _, _, b in got if b.get("cached"))
+        return (f"Model {repo} at commit {sha} (asked for {rev}), licence {lic or 'not said'}: {len(got)} files, {DS.size_words(total)}, "
+                f"in the lab's files" + (f" ({reused} reused from the hub's cache)" if reused else "") + ":\n"
+                + "\n".join(f"- {p} ({m}), {b['size']:,} bytes, sha256 {b['aid'][:16]}…" for p, m, b in got)
+                + f"\nIn a cloud run it's the folder data/models/{folder}/ (copied in when the run's code names that folder or "
+                  f"{repo}). Runs have no internet, so load it from there, e.g. from_pretrained(\"data/models/{folder}\") "
+                  "(add transformers and torch with run_code's packages, or in run_experiment's requirements). "
+                  "A run on a person's own computer doesn't get models copied in yet."
+                + ("" if lic else "\nIts card states no licence: say so before it backs a public claim."))
 
     def _inspect_data(self, me, lab, task, args) -> str:
         dc = getattr(self.hub, "datachecks", None)

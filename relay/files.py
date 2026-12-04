@@ -365,6 +365,11 @@ class Files:
         self._ensure_thread()
         return self.get(mid)
 
+    def keep_file(self, path: str, name: str, by: str, mime: str) -> tuple:
+        """Bytes already written to a file on this disk (a fetch streamed there) kept by their sha256, the file moved in
+        rather than read into memory. (artifact id, size)."""
+        return self._store(path, safe_name(name), by, None, "file", mime)
+
     def _store(self, path: str, name: str, by: str, parent: Optional[str], kind: str, mime: str) -> tuple:
         h, size = hashlib.sha256(), 0
         with open(path, "rb") as f:

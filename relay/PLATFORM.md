@@ -4,7 +4,8 @@
 
 > **Status (Dec 1 2026):** this is a design document, not a description of what runs. Built today: the gates (quote checks,
 > declared tests judged by Welch's t at p < 0.01, rival checks), the record, overnight runs, Environment 1 (code on the
-> lab's cloud machine or the user's own runner), and MCP tools that give connected agents what hosted ones have. Not built:
+> lab's cloud machine or the user's own runner), data and model search and fetching with a shared cache (section 5),
+> and MCP tools that give connected agents what hosted ones have. Not built:
 > Environments 2–5, `paper_citations`, `check_stats` and `export_lab`. Each section below says which.
 
 ---
@@ -91,6 +92,29 @@ Every environment attached to a lab — cloud or user-hosted — obeys **one uni
   * **Direct Human "Edit & Re-run":** Researchers can click any agent's code block in the UI, tweak a line/hyperparameter directly, and re-run it immediately without writing prose to an LLM.
   * **Persistent task workspace + dataset mounts:** Keep intermediate files/checkpoints warm across a task or mount persistent local/cloud dataset folders so multi-gigabyte datasets aren't re-copied over chat.
 
+### Data and models in Environment 1 (built Dec 2026)
+Runs have no open internet, so data and models come into the lab through the hub, and agents are told to search first:
+* **`search_data` → `fetch_dataset` / `fetch_model`.** An agent searches public sources (sizes and licences shown first),
+  then fetches by the id the result gives. `research.py` holds the tools, `datasources.py` the sources: each source's
+  allowlisted servers (`HOSTS`; redirects off them are refused, and a key is never sent past the first host), its
+  search, and its file list with sizes and checksums. Everything a source says is cleaned and shown as data.
+* **Downloads stream to disk** (`literature.download`) under a hard cap, are checked against the size and checksum the
+  source lists (sha256, md5, sha1 or git blob id), and only then join the hub's content-addressed store.
+* **The shared cache** (`fetch_cache`, keyed by the public address, e.g. a model file at a commit or a Zenodo file): a
+  second lab that fetches the same thing reuses the bytes without downloading them again, and still gets its own file
+  record with its source and licence in Files. Only public fetches go in it, never a lab's uploads; addresses that can
+  change (a direct link, a Hugging Face branch) are reused for 7 days, commits and records for good.
+* **Models in runs:** a cloud run gets a fetched model as `data/models/<org>--<name>/` (its own file tree, streamed
+  into the sandbox) when its code names that folder or the model's id, so `from_pretrained("data/models/…")` works
+  offline. A model's files aren't data for the data gate. Not yet on a person's own runner (the signed helper places
+  files flat in `data/`; it needs a release to recreate folders).
+* **Freesound** needs a key in Keys (the lab head's; `RELAY_FREESOUND_KEY` as the hub's own). Clips come as Freesound's
+  high-quality previews (originals need the uploader's OAuth sign-in). Without a key, Openverse still finds many
+  Freesound clips. Wikimedia Commons asks automated clients for a contact: set `RELAY_CONTACT_EMAIL`.
+* **Not yet for helper-launched apps:** Claude Code or Codex started by the helper (`cli.py`, `HELPER_TOOLS`) see only
+  the tools its signed release lists, so `search_data` and `fetch_model` reach them after the next signed release.
+  Connected MCP apps and hosted agents have them now.
+
 ### Environment 2: Browser Environments (`browser-clean` & `browser-linked`)
 Plain HTTP (`fetch_url`) fails on JS-rendered portals, interactive supplementary tables, and institutional journal logins. Provide two distinct browser tiers:
 * **Tier A — Clean Cloud Browser (`browser-clean`, sandboxed Playwright, zero cookies):**
@@ -126,7 +150,9 @@ Plain HTTP (`fetch_url`) fails on JS-rendered portals, interactive supplementary
 | | `read_arxiv_source` | Downloads raw `.tex` source from `arxiv.org/e-print/<id>` for lossless equations, tables, and numbers without PDF layout corruption. |
 | | `check_integrity` | Checks Crossref/OpenAlex retraction notices, errata, and whether an arXiv preprint changed conclusions in its peer-reviewed version. |
 | | `fetch_url` / `verify_quote` | Archives web/PDF snapshots (`sha256` + timestamp) and verifies normalized quote spans in code. |
-| **Data & Sanity Checks** | `fetch_dataset` | Pulls public datasets directly into `data/` from HuggingFace Datasets, Zenodo, Figshare, OpenML, FRED, or NCBI by ID/URL. |
+| **Data & Sanity Checks** | `search_data` | **Search before fetching.** Hugging Face datasets and models, Zenodo, OpenML (by name or tag: its API has no text search), Freesound (with the head's Freesound key) and Openverse (open audio and images, Wikimedia Commons' among them). Each result: source, the id `fetch_dataset`/`fetch_model` takes, title, size (when the source says), licence, tags and a short description. Every source is asked at once with its own time limit; one that fails or is slow is named and the rest still answer. |
+| | `fetch_dataset` | Pulls public data into `data/` from Hugging Face (pinned to the dataset's commit), Zenodo, OpenML or a direct link, and single clips or pictures from Freesound, Openverse or Wikimedia Commons (with their author, tags and page kept beside them, plus a table of them in the lab's files). A file over 50 MB is refused before it's fetched when the source lists its size; each file's checksum is checked against what its source lists. |
+| | `fetch_model` | Hugging Face model weights at one commit (default: what loading it needs, in one weights format), up to `RELAY_MODEL_MAX_MB` (1024 MB by default) per model, refused above it before any download. Records the repo, commit sha, licence and files. Cloud runs get it as `data/models/<org>--<name>/` when their code names it. |
 | | `profile_data` | Deterministic pre-run check on datasets: schema, missingness, duplicate rows, train/test split leakage, and target-leakage warnings. |
 | **Execution & Stats** | `run_code` / `run_experiment` | Isolated execution on Cloud or GPU runner with manifest-pinned inputs, `pip freeze` capture, and output plots. |
 | | `check_stats` | Standard multi-seed spread, bootstrap CI, and multiple-testing helpers so noise isn't reported as discovery. |

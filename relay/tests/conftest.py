@@ -19,3 +19,24 @@ def quiet_background(monkeypatch):
     monkeypatch.setenv("RELAY_BACKUPS", "0")
     monkeypatch.setenv("RELAY_DIGEST", "0")
     monkeypatch.setenv("RELAY_NEEDS", "0")      # "needs you" notifications: tests read a lab with needs.flush()
+
+
+@pytest.fixture(autouse=True)
+def downloads_through_fetch(monkeypatch):
+    """A file a fetch streams to disk (research.Research.download) comes, in tests, from the same place as everything else
+    the test's research reads: its `fetch`, which each test fakes. So no test reaches the network to download a file,
+    and the size cap still holds as it would."""
+    import hashlib
+    import urllib.parse
+
+    from relay import literature, research
+
+    def download(self, url, out, max_bytes, hosts=None, headers=None):
+        if hosts is not None and not literature.host_ok(urllib.parse.urlparse(url).hostname or "", hosts):
+            raise literature.FetchError("not one of the addresses BouncingMoon fetches this source from")
+        final, ctype, data = self.fetch(url, max_bytes=max_bytes)
+        if len(data) > max_bytes:
+            raise literature.FetchError(f"It's over {max_bytes / 2 ** 20:,.0f} MB, more than BouncingMoon fetches.")
+        out.write(data)
+        return final, ctype, len(data), hashlib.sha256(data).hexdigest()
+    monkeypatch.setattr(research.Research, "download", download)

@@ -9,6 +9,7 @@ redirect is resolved and checked, so an agent can't point the hub at itself or a
 """
 from __future__ import annotations
 
+import hashlib
 import html
 import http.client
 import ipaddress
@@ -161,23 +162,30 @@ def openalex_url(url: str) -> str:
     return url + ("&" if "?" in url else "?") + urllib.parse.urlencode(extra) if extra else url
 
 
-def get(url: str, allow_private: bool = False, resolve: Callable = socket.getaddrinfo, accept: str = "*/*",
-        timeout: float = 25, max_bytes: int = READ_MAX) -> tuple:
-    """(final url, content type, bytes) of a public http(s) address, following up to HOPS redirects."""
+def host_ok(host: str, hosts) -> bool:
+    """Is `host` on the list? An entry like ".hf.co" allows any name under it; any other entry is one exact name."""
+    h = (host or "").strip("[]").lower().rstrip(".")
+    return any(h == e or (e.startswith(".") and h.endswith(e)) for e in (str(x).lower() for x in hosts))
+
+
+def _open(url: str, allow_private: bool, resolve: Callable, accept: str, timeout: float, hosts=None, headers=None):
+    """The open response of a public http(s) address, after up to HOPS redirects, each checked before it's followed.
+    With `hosts`, every hop must be on that list (a source's own servers). `headers` (a key, say) go to the first host
+    only, never to wherever it redirects."""
     opener = urllib.request.build_opener(_Hop) if allow_private else public_opener(_Hop)
+    first = (urllib.parse.urlparse(url).hostname or "").lower()
     for _ in range(HOPS + 1):
         u = urllib.parse.urlparse(url)
         if u.scheme not in ("http", "https") or not u.hostname:
             raise FetchError("Give a full http:// or https:// address.")
+        if hosts is not None and not host_ok(u.hostname, hosts):
+            raise FetchError(f"{u.hostname} isn't one of the addresses BouncingMoon fetches this source from.")
         if not allow_private and not public(u.hostname, resolve):
             raise FetchError(f"{u.hostname} isn't a public address, so BouncingMoon won't open it.")
-        req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": accept})
+        extra = dict(headers or {}) if u.hostname.lower() == first else {}
+        req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": accept, **extra})
         try:
-            with opener.open(req, timeout=timeout) as r:
-                data = r.read(max_bytes + 1)
-                if len(data) > max_bytes:
-                    raise FetchError(f"It's over {max_bytes // 2 ** 20} MB, more than BouncingMoon fetches in one go.")
-                return r.geturl(), r.headers.get("Content-Type", ""), data
+            return opener.open(req, timeout=timeout)
         except urllib.error.HTTPError as e:
             if e.code in (301, 302, 303, 307, 308) and e.headers.get("Location"):
                 url = urllib.parse.urljoin(url, e.headers["Location"])
@@ -186,6 +194,48 @@ def get(url: str, allow_private: bool = False, resolve: Callable = socket.getadd
         except (urllib.error.URLError, OSError) as e:
             raise FetchError(f"Couldn't reach {u.hostname}: {getattr(e, 'reason', e)}") from None
     raise FetchError("Too many redirects.")
+
+
+def get(url: str, allow_private: bool = False, resolve: Callable = socket.getaddrinfo, accept: str = "*/*",
+        timeout: float = 25, max_bytes: int = READ_MAX, hosts=None, headers=None) -> tuple:
+    """(final url, content type, bytes) of a public http(s) address, following up to HOPS redirects."""
+    r = _open(url, allow_private, resolve, accept, timeout, hosts, headers)
+    try:
+        with r:
+            data = r.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise FetchError(f"It's over {max_bytes // 2 ** 20} MB, more than BouncingMoon fetches in one go.")
+            return r.geturl(), r.headers.get("Content-Type", ""), data
+    except (urllib.error.URLError, OSError) as e:
+        raise FetchError(f"Couldn't read it: {getattr(e, 'reason', e)}") from None
+
+
+CHUNK = 1 << 20                  # bytes read at a time when a download streams to disk
+
+
+def download(url: str, out, max_bytes: int, allow_private: bool = False, resolve: Callable = socket.getaddrinfo,
+             timeout: float = 60, hosts=None, headers=None) -> tuple:
+    """Stream a public http(s) address into the open binary file `out` a chunk at a time (never all of it in memory),
+    stopping as soon as it passes `max_bytes`. (final url, content type, bytes written, sha256 hex)."""
+    r = _open(url, allow_private, resolve, "*/*", timeout, hosts, headers)
+    h, n = hashlib.sha256(), 0
+    try:
+        with r:
+            said = r.headers.get("Content-Length") or ""
+            if said.isdigit() and int(said) > max_bytes:
+                raise FetchError(f"It's {int(said) / 2 ** 20:,.0f} MB, over the {max_bytes / 2 ** 20:,.0f} MB BouncingMoon fetches.")
+            while True:
+                chunk = r.read(CHUNK)
+                if not chunk:
+                    break
+                n += len(chunk)
+                if n > max_bytes:
+                    raise FetchError(f"It's over {max_bytes / 2 ** 20:,.0f} MB, more than BouncingMoon fetches.")
+                h.update(chunk)
+                out.write(chunk)
+            return r.geturl(), r.headers.get("Content-Type", ""), n, h.hexdigest()
+    except (urllib.error.URLError, OSError) as e:
+        raise FetchError(f"Couldn't read it: {getattr(e, 'reason', e)}") from None
 
 
 # ---------------------------------------------------------------- a page or a PDF as text

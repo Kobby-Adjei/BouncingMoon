@@ -130,8 +130,9 @@ DECIDE_RULE = ("Decide and propose: when something is unclear, choose a sensible
 SHOW_RULE = ("Show, don't narrate: use show for decisions (choices), plans (checklist) and results (metric, table, chart), "
              "instead of long prose.")
 # what an agent can't do here, said plainly: the line agents kept getting wrong
-REACH_LINE = ("fetch_dataset brings public datasets into data/ for runs; runs have no open internet; model calls go through "
-              "bm.model.")
+REACH_LINE = ("search_data finds public datasets, models and sound clips (size and licence first); fetch_dataset brings data "
+              "into data/ and fetch_model brings model weights into data/models/ for runs; runs have no open internet; model "
+              "calls go through bm.model.")
 # How a run answers the question here (in every capability card): the hub, not the agent, decides what counts
 METHOD_RULE = ("To answer the question, propose an idea with a locked test first (propose_hypothesis with its test, or a "
                "task that tests one); runs then count through the hub's checks. A run that prints METRIC lines without an "
@@ -145,20 +146,22 @@ DATA_RULE = ("Data before numbers: check every file a run reads with inspect_dat
              "(does it hear what the label says?); then shuffle the answer options on every call, include a silence clip "
              "and an audio-removed control (the same prompt with no audio), and repeat each call (seeds).")
 CHORE_RULE = ("Never ask the person to collect data, upload recordings or arrange human ratings when a public dataset can "
-              "answer: search for one first (search_papers, fetch_url on dataset pages). Ask only after searching, and say "
-              "why the public data won't do.")
+              "answer: search for one first (search_data; search_papers or fetch_url on dataset pages). Ask only after "
+              "searching, and say why the public data won't do.")
 # good public sources by topic, with what fetch_dataset can really bring in (checked Dec 2026)
-DATASETS = ("Public data by topic (look for others with search_papers, or fetch_url on a dataset's page). Everyday sounds: "
+DATASETS = ("Public data by topic (search_data finds more, with sizes and licences). Everyday sounds: "
             "FSD50K, labels from the AudioSet ontology (e.g. Water_tap_and_faucet: 280 dev clips): fetch_dataset source "
             "huggingface, id Fhrozen/FSD50k, file labels/dev.csv (the labels), then each clip by url, e.g. "
             "https://huggingface.co/datasets/Fhrozen/FSD50k/resolve/main/clips/dev/171076.wav (its Zenodo record 4060432 "
             "holds the audio only as multi-GB zips, too big to fetch). ESC-50: 2,000 five-second clips in 50 classes, no "
             "running-tap class (nearest: pouring_water, water_drops). UrbanSound8K: city sounds, Zenodo record 1203745, one "
             "6 GB archive (too big). AudioSet: its labels include \"Water tap, faucet\", but its clips are YouTube videos the "
-            "hub can't fetch.")
+            "hub can't fetch. Single clips with their licence and author: Freesound (fetch_dataset source freesound, with the "
+            "head's Freesound key), and Openverse (source openverse; Freesound, Wikimedia Commons and Jamendo clips, no key).")
 ESC50 = "https://raw.githubusercontent.com/karolpiczak/ESC-50/master/meta/esc50.csv"
 ESC50_CLIP = "https://github.com/karolpiczak/ESC-50/raw/master/audio/1-100032-A-0.wav"
-DATASET_SOURCES = ("huggingface", "zenodo", "openml", "url")          # research.fetch_dataset's sources
+DATASET_SOURCES = ("huggingface", "zenodo", "openml", "url")          # research.fetch_dataset's sources for datasets
+MEDIA_SOURCES = ("freesound", "openverse", "wikimedia")               # and for single clips and pictures
 # vault key -> its row in Keys (keys.py): the company's name, and its name in bm.model and run_experiment's models
 KEY_PROVIDERS = {k["vault"]: k for k in KEYS if k["provider"]}
 # A plan (the summary of a step that waits for the head's OK) in four labelled parts: the app shows it as a checklist.
@@ -1165,10 +1168,13 @@ class Labs:
                      "r = bm.model(\"openrouter\", m[\"id\"], messages); print(r[\"text\"]). Each model has id, name, maker, inputs, "
                      "context, tools and prices {in, out, audio: $ per million tokens; per_request: $ per call}.")
         lines.append(f"- Data: {REACH_LINE} Sources: {', '.join(DATASET_SOURCES[:-1])} or a direct url, one file of up to 50 MB "
-                     f"per call. Audio example (ESC-50): fetch_dataset source url, id {ESC50} (the labels), then each clip you "
+                     f"per call; {', '.join(MEDIA_SOURCES)} for single clips and pictures (up to 20 per call). Audio example (ESC-50): fetch_dataset source url, id {ESC50} (the labels), then each clip you "
                      f"need by its url, e.g. {ESC50_CLIP}; the run reads data/esc50.csv and data/1-100032-A-0.wav. "
                      "A Zenodo record works the same way (source zenodo, its record number, file to pick one). "
-                     "Each file records where it came from and its dataset's label (from the dataset's own table, when the lab has it).")
+                     "Each file records where it came from, its licence and its dataset's label (from the dataset's own table, when "
+                     "the lab has it). Search before you fetch: search_data says each result's size and licence and how to fetch it. "
+                     "Models (CLAP, Whisper…): fetch_model id laion/clap-htsat-unfused, then the run loads "
+                     "from_pretrained(\"data/models/laion--clap-htsat-unfused\") with transformers in its packages.")
         lines.append("- " + DATASETS)
         left = []
         if x.get("budget") is not None:

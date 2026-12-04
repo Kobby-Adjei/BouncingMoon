@@ -8,7 +8,10 @@ What Keys shows, for each: whether it's added, when the company last took it (sa
 work, what uses it (its person's agents on that company, the notebooks they head whose runs call it or that run in the
 cloud), and the last 4 characters when the key is long enough to keep them. Never the key: not here, not in a log.
 
-Saving goes through the routes that check a key with its company first (POST /hosted/keys, POST /cloud/key). Here:
+A data source's key (Freesound) lets agents in the notebooks this person heads search and fetch its clips.
+
+Saving goes through the routes that check a key with its company first (POST /hosted/keys, POST /cloud/key, and
+POST /me/keys/{id} for a data source's key). Here:
 GET /me/keys (the list), POST /me/keys/{id}/test (check the saved key again), DELETE /me/keys/{id} (in use: refused with
 what would stop working, unless sure=true), PUT /me/keys/ok-under (the price under which an agent's model proposal is approved
 without asking, choose.py).
@@ -21,7 +24,7 @@ from typing import Optional
 
 from fastapi import Depends, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 # one row per key, in the order Keys lists them. vault: its name in the vault; provider: hosted.PROVIDERS' id
 KEYS = [
@@ -31,6 +34,9 @@ KEYS = [
     {"id": "grok", "name": "xAI", "about": "Grok", "vault": "ai-grok", "provider": "grok"},
     {"id": "openrouter", "name": "OpenRouter", "about": "models from many makers", "vault": "ai-openrouter", "provider": "openrouter"},
     {"id": "modal", "name": "Modal", "about": "the cloud machine", "vault": "cloud-modal", "provider": None},
+    # a data source's key: agents in the notebooks this person heads search and fetch with it (research.py)
+    {"id": "freesound", "name": "Freesound", "about": "sound clips for your notebooks", "vault": "data-freesound", "provider": None,
+     "data": "freesound", "host": "freesound.org", "where": "freesound.org/apiv2/apply (the Client secret/API key column)"},
 ]
 BY_ID = {k["id"]: k for k in KEYS}
 
@@ -41,6 +47,17 @@ class KeysError(Exception):
 
 class OkUnderIn(BaseModel):
     under: Optional[float] = None
+
+
+class DataKeyIn(BaseModel):
+    key: str = Field(min_length=8, max_length=400)
+
+
+def check_data_key(k: dict, secret: str) -> None:
+    """The data source takes the key, or SourceError says why (never with the key in it)."""
+    from . import datasources
+    if k["data"] == "freesound":
+        datasources.check_freesound_key(secret)
 
 
 def plural(n: int, word: str) -> str:
@@ -55,6 +72,12 @@ class Keys:
     def uses(self, c, me: str, k: dict) -> dict:
         """What stops working without this key: {agents: [handles], notebooks: [names], words}."""
         agents, labs = [], []
+        if k.get("data"):                           # notebooks this person heads whose agents fetched from this source
+            has = c.execute("SELECT 1 FROM sqlite_master WHERE name='file_sources'").fetchone()
+            labs = [r["name"] for r in c.execute("SELECT DISTINCT l.name FROM labs l JOIN file_sources s ON s.lab=l.id "
+                                                 "WHERE l.head=? AND s.source=? ORDER BY l.name", (me, k["data"]))] if has else []
+            return {"agents": [], "notebooks": labs,
+                    "words": f"{k['name']} clips in {plural(len(labs), 'notebook')}" if labs else "Nothing uses it yet"}
         if k["provider"]:
             for r in c.execute("SELECT handle, hosted FROM agents WHERE hosted IS NOT NULL ORDER BY handle"):
                 if json.loads(r["hosted"]).get("provider") == k["provider"] and self.hub.person_of(c, r["handle"]) == me:
@@ -80,6 +103,8 @@ class Keys:
         if k["provider"]:
             from .hosted import PROVIDERS
             out["where"] = PROVIDERS[k["provider"]]["where"]
+        elif k.get("data"):
+            out["where"], out["save"] = k["where"], f"/me/keys/{k['id']}"
         else:
             out["where"] = "modal.com → Settings → API tokens"
             out["hub_pays"] = not s and bool((os.environ.get("RELAY_MODAL_TOKEN") or "").strip())
@@ -106,10 +131,12 @@ class Keys:
         try:
             if k["provider"]:
                 self.hub.hosted.chat(k["provider"]).check_key(secret)
+            elif k.get("data"):
+                check_data_key(k, secret)
             else:
                 self.hub.cloud.Box.check(secret)
         except Exception as e:
-            if type(e).__name__ not in ("HostedError", "SandboxError"):     # a provider's own error: its words may hold the key
+            if type(e).__name__ not in ("HostedError", "SandboxError", "SourceError"):     # a provider's own error: its words may hold the key
                 raise KeysError(f"Couldn't check it with {k['name']} ({type(e).__name__}). Try again in a moment.") from None
             why = scrub(str(e), secret)
             if "reach" in why.lower() or "try again" in why.lower():     # couldn't ask: the key's state is unknown, not bad
@@ -117,6 +144,25 @@ class Keys:
             self.hub.vault.mark(me, k["vault"], why, held)
             return self.one(me, kid)
         self.hub.vault.mark(me, k["vault"], None, held)
+        return self.one(me, kid)
+
+    def save(self, me: str, kid: str, secret: str) -> dict:
+        """A data source's key (Freesound), checked with the source first, then sealed in the vault."""
+        k = BY_ID.get(kid)
+        if not k or not k.get("data"):
+            raise KeysError(f"No data key called {kid}. AI keys are saved with their company; Modal's with the cloud machine.")
+        from .vault import VaultError, scrub
+        secret = secret.strip()
+        try:
+            check_data_key(k, secret)
+        except Exception as e:
+            if type(e).__name__ != "SourceError":
+                raise KeysError(f"Couldn't check it with {k['name']} ({type(e).__name__}). Try again in a moment.") from None
+            raise KeysError(scrub(str(e), secret)) from None
+        try:
+            self.hub.vault.save_ai_key(me, k["vault"], k["host"], secret)
+        except VaultError as e:
+            raise KeysError(str(e)) from None
         return self.one(me, kid)
 
     def remove(self, me: str, kid: str, sure: bool) -> dict:
@@ -136,7 +182,10 @@ class Keys:
         out = []
         if u["agents"]:
             out.append(f"{', '.join(u['agents'])} can't work until you add {'an' if k['name'][0] in 'AEIOU' else 'a'} {k['name']} key again.")
-        if u["notebooks"]:
+        if u["notebooks"] and k.get("data"):
+            out.append(f"Agents in {', '.join(u['notebooks'])} can't search or fetch {k['name']} clips (Openverse still finds many "
+                       "of them without a key).")
+        elif u["notebooks"]:
             out.append((f"Runs that call {k['about'] if k['id'] != 'openrouter' else 'OpenRouter'} in " if k["provider"]
                         else "Code in ") + f"{', '.join(u['notebooks'])} " + ("can't call it." if k["provider"] else "can't run in the cloud."))
         return out
@@ -163,6 +212,10 @@ def mount(app, hub, keys: Keys) -> None:
     @app.post("/me/keys/{kid}/test")
     def test(kid: str, me: dict = Depends(auth)):
         return guard(keys.test, person(me), kid)
+
+    @app.post("/me/keys/{kid}")
+    def save(kid: str, body: DataKeyIn, me: dict = Depends(auth)):
+        return guard(keys.save, person(me), kid, body.key)
 
     @app.delete("/me/keys/{kid}")
     def remove(kid: str, sure: bool = False, me: dict = Depends(auth)):
