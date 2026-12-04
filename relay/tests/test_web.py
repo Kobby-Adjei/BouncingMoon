@@ -405,7 +405,7 @@ def test_agents_are_told_apart_by_name_kind_and_colour():
     assert "...optLines(p.handle, ROLE[p.role] || p.role)" in js                                     # Ask and other pickers: name, then a quieter line
     assert 'api("PUT", `/agents/${enc(a.handle)}/profile`, { name: name.value.trim(), about: about.value.trim(), color })' in js
     assert 'api("DELETE", `/agents/${enc(a.handle)}?then=${then.value}`)' in js and "Remove ${nm(a.handle)}? Its key stops working at once." in js
-    assert "function agentsMenu() {" in js and 'dot: worksAlone(a) ? "on" : "off"' in js
+    assert "function agentsMenu() {" in js and 'dot: agentStatus(a)' in js
     # names that say what an agent is: claude-code-mac, codex-mac, claude-runs-here
     assert 'freeName(`${kind.value === "codex" ? "codex" : "claude-code"}-${computerWord()}`)' in js and "-runs-here`" in js
 

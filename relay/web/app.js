@@ -4116,7 +4116,7 @@ function starterRoles(list) {
   return out;
 }
 const roleSelect = (value, label, none) => select([...(none ? [["", none]] : []), ...ROLE_ORDER.map((r) => [r, ROLE[r]])], value, { "aria-label": label });
-// why a listening helper's app doesn't work, in a few words (the helper checks it at start, every half hour and after each wake)
+// why a listening helper's app doesn't work, in a few words (the helper checks it when it starts, every half hour and after each task)
 const APP_NAME = { codex: "Codex", "claude-code": "Claude Code" };
 function appProblem(l) {
   const app = APP_NAME[l.app] || "Its app", r = l.health && l.health.reason;
