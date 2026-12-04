@@ -65,7 +65,7 @@ def size_text(n: int) -> str:
 def safe_name(name: str, default: str = "file") -> str:
     name = os.path.basename(str(name or "")).strip().replace("\x00", "")
     name = re.sub(r"[\r\n\t\"\\/<>:|?*]", "_", name)[:120]
-    return name or default
+    return name if name.strip(".") else default      # never "." or "..": as a file in a run, those are folders
 
 
 def _run(cmd: list, timeout: float, cwd: Optional[str] = None) -> subprocess.CompletedProcess:
@@ -364,6 +364,43 @@ class Files:
             mid = self._new(c, by, name, artifact=aid, size=size, origin_artifact=aid)
         self._ensure_thread()
         return self.get(mid)
+
+    IMPORTED = "fetched"           # the kind of a stored file one import made its own (keep_import, share_import)
+
+    def _import_row(self, aid: str, name: str, by: str, mime: str, size: int, meta: dict) -> None:
+        with self.store.tx() as c:
+            c.execute("INSERT INTO artifacts(id,name,mime,size,created_by,created,meta,parent,kind) VALUES (?,?,?,?,?,?,?,?,?)",
+                      (aid, safe_name(name), mime, size, by, self.now(), json.dumps(meta or {}), None, self.IMPORTED))
+
+    def keep_import(self, path: str, name: str, by: str, mime: str, meta: Optional[dict] = None) -> tuple:
+        """Bytes a fetch streamed to a file on this disk, moved in (never read into memory) as a stored file of this
+        import's own: its own id, name, maker and record, whatever else holds the same bytes. So a lab that imports bytes
+        someone else also has (an upload of theirs, another lab's import) never sees their name, maker or record.
+        `meta`: what to keep with it (its sha256). (artifact id, size)."""
+        aid = "imp_" + uuid.uuid4().hex
+        dest = self.store.blob_path(aid)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.move(path, dest)
+        size = os.path.getsize(dest)
+        self._import_row(aid, name, by, mime, size, meta or {})
+        return aid, size
+
+    def share_import(self, artifact: str, name: str, by: str, mime: str, meta: Optional[dict] = None) -> Optional[str]:
+        """Another import of bytes already on this disk (`artifact`'s), as a stored file of this import's own, like
+        keep_import. The bytes aren't copied: the new file is a second name for them on disk (a hard link), so each
+        import can be forgotten on its own and the bytes go only when the last does. None when they're gone."""
+        src = self.blob(artifact)
+        if not src:
+            return None
+        aid = "imp_" + uuid.uuid4().hex
+        dest = self.store.blob_path(aid)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        try:
+            os.link(src, dest)
+        except OSError:                              # a disk without hard links: a copy
+            shutil.copyfile(src, dest)
+        self._import_row(aid, name, by, mime, os.path.getsize(dest), meta or {})
+        return aid
 
     def _store(self, path: str, name: str, by: str, parent: Optional[str], kind: str, mime: str) -> tuple:
         h, size = hashlib.sha256(), 0
@@ -667,8 +704,13 @@ class Files:
         scale = f"scale='if(gt(iw,ih),min({PREVIEW_PX},iw),-2)':'if(gt(iw,ih),-2,min({PREVIEW_PX},ih))'"
         _ff(120, "-i", clean, "-frames:v", "1", "-vf", scale, "-q:v", "3", prev)
         name = (self.row(mid)["name"] or "image")
-        clean_id = self._keep(clean, os.path.splitext(name)[0] + (".png" if png else ".jpg"), by, None, "image",
-                              "image/png" if png else "image/jpeg")
+        with self.store.ro() as c:
+            orig = c.execute("SELECT kind, meta FROM artifacts WHERE id=?", (artifact,)).fetchone()
+        clean_name, clean_mime = os.path.splitext(name)[0] + (".png" if png else ".jpg"), "image/png" if png else "image/jpeg"
+        if orig and orig["kind"] == self.IMPORTED:   # an import's picture stays its own (keep_import), cleaned copy too
+            clean_id = self.keep_import(clean, clean_name, by, clean_mime, {"cleaned_from": artifact})[0]
+        else:
+            clean_id = self._keep(clean, clean_name, by, None, "image", clean_mime)
         d = {"width": w, "height": h, "stripped": True, "exact_pixels": exact is not None}
         self._set(mid, status="ready", stage=None, digest=json.dumps(d), artifact=clean_id,
                   mime="image/png" if png else "image/jpeg", size=os.path.getsize(self.store.blob_path(clean_id)),

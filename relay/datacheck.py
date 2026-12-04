@@ -338,6 +338,7 @@ KNOWN = [
     (re.compile(r"zenodo\.org/(?:api/)?records?/1203745|^zenodo:1203745$|urbansound8k", re.I), "UrbanSound8K", "CC BY-NC 3.0",
      re.compile(r"^(\d+)-\d+-\d+-\d+\.\w+$")),
 ]
+MEDIA = ("freesound", "openverse", "wikimedia")     # fetch_dataset's media sources: each file keeps its author, tags and page
 LABEL_COLS = ("category", "label", "labels", "class", "class_name", "classname", "tag")
 NAME_COLS = ("filename", "fname", "file", "file_name", "slice_file_name", "path", "audio", "clip")
 
@@ -357,22 +358,47 @@ class DataChecks:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
+            if "meta" not in {r["name"] for r in c.execute("PRAGMA table_info(file_sources)")}:
+                c.execute("ALTER TABLE file_sources ADD COLUMN meta TEXT")   # a clip's author, tags and page; a model file's path
 
     # ------------------------------------------------------------ where a file came from
     def fetched(self, c, lab_id: str, mid: str, by: str, source: str, ident: str, url: str, name: str,
-                license: Optional[str] = None) -> None:
-        """fetch_dataset brought this file in: its dataset, record, link, licence and original name."""
+                license: Optional[str] = None, record: Optional[str] = None, dataset: Optional[str] = None,
+                recording: Optional[str] = None, meta: Optional[dict] = None) -> None:
+        """fetch_dataset or fetch_model brought this file in: its dataset (or model), record, link, licence and original
+        name; for media, its author, tags and page (`meta`); for a model, its commit (`record`) and path in it."""
         k = known(url) or known(ident) or known(f"{source}:{ident}")
-        dataset = k[0] if k else (ident if source == "huggingface" else f"{source} {ident}" if source in ("zenodo", "openml") else None)
-        rec = None
-        if k and k[2]:
+        dataset = dataset or (k[0] if k else (ident if source == "huggingface" else f"{source} {ident}" if source in ("zenodo", "openml") else None))
+        rec = recording
+        if not rec and k and k[2]:
             m = k[2].match(name)
             rec = f"{k[0]}:{m.group(1)}" if m else None
-        c.execute("INSERT OR REPLACE INTO file_sources(file,lab,source,dataset,record,url,license,original,label,recording,run,made_from,by,at)"
-                  " VALUES (?,?,?,?,?,?,?,?,NULL,?,NULL,NULL,?,?)",
-                  (mid, lab_id, source, dataset, None if source == "url" else ident, url, license or (k[1] if k else None), name, rec, by,
-                   self.hub.now()))
+        c.execute("INSERT OR REPLACE INTO file_sources(file,lab,source,dataset,record,url,license,original,label,recording,run,made_from,by,at,meta)"
+                  " VALUES (?,?,?,?,?,?,?,?,NULL,?,NULL,NULL,?,?,?)",
+                  (mid, lab_id, source, dataset, record or (None if source == "url" else ident), url, license or (k[1] if k else None),
+                   name, rec, by, self.hub.now(), json.dumps(meta)[:20000] if meta else None))
         self.label_lab(c, lab_id)
+
+    def models(self, c, lab_id: str) -> dict:
+        """The models fetch_model brought into this lab: {repo: {"commit", "files": [(file id, path in the repo,
+        artifact, size, sha256)]}}, the latest commit fetched of each only (a model fetched again at a new commit
+        replaces the older one in runs)."""
+        rows = c.execute("SELECT s.file, s.dataset, s.record, s.original, s.meta, m.artifact, m.size FROM lab_files f "
+                         "JOIN file_sources s ON s.file=f.file JOIN media m ON m.id=f.file "
+                         "WHERE f.lab=? AND s.source='huggingface-model' AND m.revoked IS NULL ORDER BY f.id", (lab_id,)).fetchall()
+        latest = {r["dataset"]: r["record"] for r in rows}
+        out: dict = {}
+        for r in rows:
+            if r["record"] == latest[r["dataset"]] and r["artifact"]:
+                parts = out.setdefault(r["dataset"], {"commit": r["record"], "files": []})["files"]
+                if all(p[1] != r["original"] for p in parts):
+                    sha = str((json.loads(r["meta"] or "{}") if r["meta"] else {}).get("sha256") or "")
+                    parts.append((r["file"], r["original"], r["artifact"], r["size"] or 0, sha))
+        return out
+
+    def model_file_ids(self, c, lab_id: str) -> set:
+        return {r["file"] for r in c.execute("SELECT s.file FROM file_sources s JOIN lab_files f ON f.file=s.file AND f.lab=? "
+                                             "WHERE s.source='huggingface-model'", (lab_id,))}
 
     def made(self, c, lab_id: str, mid: str, by: str, run: Optional[str], made_from: list, what: str = "run") -> None:
         """A file a run (or a data check) wrote: which run, and the files it read. Clips cut from one recording keep it."""
@@ -440,6 +466,20 @@ class DataChecks:
         and the plain words."""
         s = self.source(c, mid)
         stem = os.path.splitext(name or "")[0]
+        if s and s["source"] == "huggingface-model":
+            words = f"model {s['dataset']} at commit {(s['record'] or '')[:12]}" + (f", licence {s['license']}" if s["license"] else ", licence not said")
+            return {"kind": "fetched", "friendly": f"{s['dataset']} · {s['original']}", "words": words, "url": s["url"], "dataset": s["dataset"],
+                    "label": None, "license": s["license"], "record": s["record"], "recording": None, "known": True, "model": True}
+        if s and s["source"] in MEDIA:
+            meta = json.loads(s["meta"] or "{}") if "meta" in s.keys() else {}
+            title = meta.get("title") or stem
+            words = (f"a table of {meta['listing']} file{'s' if meta['listing'] != 1 else ''} fetched from {s['dataset'] or s['source']}, "
+                     "with each one's licence, author and page" if meta.get("listing") else
+                     f"from {s['dataset'] or s['source']}" + (f" by {meta['author']}" if meta.get("author") else "")
+                     + (f", licence {s['license']}" if s["license"] else ", licence not said") + (f", page {s['url']}" if s["url"] else ""))
+            return {"kind": "fetched", "friendly": f"{title} · {s['dataset'] or s['source']}", "words": words, "url": s["url"],
+                    "dataset": s["dataset"], "label": None, "license": s["license"], "record": s["record"], "recording": s["recording"],
+                    "known": True, "author": meta.get("author"), "tags": meta.get("tags")}
         if s and s["source"] in ("url", "zenodo", "huggingface", "openml"):
             ds = s["dataset"] or s["source"]
             friendly = " · ".join(x for x in (s["label"], f"{ds} {stem}" if ds else stem) if x)
@@ -601,8 +641,11 @@ class DataChecks:
             if x:
                 code, inputs = x["code"], json.loads(x["inputs"] or "[]")
         files = {}
+        weights = self.model_file_ids(c, lab_id)          # a model's files (its config.json…) are a model, not data
         for r in c.execute("SELECT f.file, m.name FROM lab_files f JOIN media m ON m.id=f.file WHERE f.lab=? AND m.revoked IS NULL "
                            "ORDER BY f.id", (lab_id,)):
+            if r["file"] in weights:
+                continue
             if r["name"] and (is_audio(r["name"]) or is_table(r["name"])):
                 files.setdefault(r["name"], r["file"])
         made = {r["file"] for r in c.execute("SELECT file FROM file_sources WHERE run=?", (ref,))}

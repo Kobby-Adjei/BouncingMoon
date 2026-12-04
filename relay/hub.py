@@ -2036,7 +2036,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     from . import research as research_mod
     research = research_mod.Research(SimpleNamespace(store=store, now=_now, labs=labs, files=files, provenance=provenance,
                                                      save_bytes=save_bytes, allow_private=allow_private, files_ok=files_ok,
-                                                     lab_changed=lab_changed))
+                                                     lab_changed=lab_changed, vault=vault))
     app.state.research = research
     hosted.hub.research = research
     research.hub.datachecks = cloud.hub.datachecks = datachecks

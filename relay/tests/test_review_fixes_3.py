@@ -73,10 +73,10 @@ def test_a_dataset_fits_what_runs_can_have_and_what_the_disk_can_hold(board, mon
     c, app, kobby, labx = board
     research = app.state.research
     monkeypatch.setattr(R, "DATASET_TOTAL", 10)
-    def fetch(url, accept="*/*", max_bytes=0):
-        if "zenodo.org/api" in url:
-            return url, "application/json", json.dumps({"files": [{"key": "a.csv", "links": {"self": "https://z.org/a"}},
-                                                                  {"key": "b.csv", "links": {"self": "https://z.org/b"}}]}).encode()
+    def fetch(url, accept="*/*", max_bytes=0, **kw):
+        if "zenodo.org/api/records/123" == url.split("//", 1)[1]:
+            return url, "application/json", json.dumps({"files": [{"key": "a.csv", "links": {"self": "https://zenodo.org/a"}},
+                                                                  {"key": "b.csv", "links": {"self": "https://zenodo.org/b"}}]}).encode()
         return url, "text/csv", b"x,y\n1,2\n"
     monkeypatch.setattr(research, "fetch", fetch)
     n = give(app, labx["id"], "claude", "Get it.")
