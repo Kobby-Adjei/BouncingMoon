@@ -105,18 +105,47 @@ class ModalBox:
         self.sb.filesystem.make_directory(DATA_DIR)
         self.sb.filesystem.write_bytes(data, f"{DATA_DIR}/{name}")
 
-    def run(self, code: str, seconds: int) -> dict:
+    def run(self, code: str, seconds: int, stop=None, out=None) -> dict:
+        """With `out`, what it prints is passed on as it comes (a cell's output, live); with `stop`, a press of Stop ends
+        the process: the sandbox is terminated, and the run says it was stopped."""
         self.sb.filesystem.write_text(code, "/work/cell.py")
+        stopped = threading.Event()
+        def watch():                              # Stop: checked every 2 s while it runs
+            while not stopped.is_set():
+                if stop and stop():
+                    stopped.set()
+                    try:
+                        self.sb.terminate()
+                    except Exception:
+                        pass
+                    return
+                time.sleep(2)
         try:
-            p = self.sb.exec("timeout", str(int(seconds)), "python", "/work/cell.py", workdir="/work",
+            p = self.sb.exec("timeout", str(int(seconds)), "python", "-u", "/work/cell.py", workdir="/work",
                              **({"env": self.env} if self.env else {}))
-            out, err = p.stdout.read(), p.stderr.read()
+            w = threading.Thread(target=watch, daemon=True) if stop else None
+            if w:
+                w.start()
+            if out:
+                lines = []
+                for line in p.stdout:
+                    lines.append(line)
+                    out(line)
+                text = "".join(lines)
+            else:
+                text = p.stdout.read()
+            err = p.stderr.read()
             code_ = p.wait()
-        except Exception as e:                    # the sandbox itself ended (its own time limit)
+        except Exception as e:                    # the sandbox itself ended (its own time limit, or Stop)
+            if stopped.is_set():
+                return {"stdout": "", "stderr": "[Stopped.]", "exit_code": -15, "stopped": True, "streamed": bool(out)}
             return {"stdout": "", "stderr": f"The cloud machine stopped: {str(e)[:300]}", "exit_code": -1}
+        finally:
+            was = stopped.is_set()
+            stopped.set()
         if code_ == 124:
             err += f"\n[Stopped at the {seconds // 60}-minute limit for one run.]"
-        return {"stdout": out, "stderr": err, "exit_code": code_}
+        return {"stdout": text, "stderr": err, "exit_code": code_, "stopped": was, "streamed": bool(out)}
 
     def outputs(self) -> list:
         files = []
@@ -162,16 +191,47 @@ class LocalBox:
         with open(os.path.join(self.dir, "data", name), "wb") as f:
             f.write(data)
 
-    def run(self, code: str, seconds: int) -> dict:
+    def run(self, code: str, seconds: int, stop=None, out=None) -> dict:
         path = os.path.join(self.dir, "cell.py")
         with open(path, "w") as f:
             f.write(code)
-        try:
-            env = {**os.environ, **self.env} if self.env else None
-            p = subprocess.run([sys.executable, path], cwd=self.dir, capture_output=True, text=True, timeout=seconds, env=env)
-            return {"stdout": p.stdout, "stderr": p.stderr, "exit_code": p.returncode}
-        except subprocess.TimeoutExpired:
-            return {"stdout": "", "stderr": f"[Stopped at the {seconds}-second limit.]", "exit_code": 124}
+        env = {**os.environ, **self.env} if self.env else dict(os.environ)
+        env["PYTHONUNBUFFERED"] = "1"                 # its lines come as they're printed
+        if not stop and not out:
+            try:
+                p = subprocess.run([sys.executable, path], cwd=self.dir, capture_output=True, text=True, timeout=seconds, env=env)
+                return {"stdout": p.stdout, "stderr": p.stderr, "exit_code": p.returncode}
+            except subprocess.TimeoutExpired:
+                return {"stdout": "", "stderr": f"[Stopped at the {seconds}-second limit.]", "exit_code": 124}
+        # live: its output passed on as it comes, and Stop ends the process
+        o_path, e_path = os.path.join(self.dir, ".stdout"), os.path.join(self.dir, ".stderr")
+        with open(o_path, "wb") as fo, open(e_path, "wb") as fe:
+            p = subprocess.Popen([sys.executable, path], cwd=self.dir, stdout=fo, stderr=fe, env=env)
+            t0, sent, stopped, code_ = time.time(), 0, False, None
+            while True:
+                code_ = p.poll()
+                if out:
+                    with open(o_path, "rb") as r:
+                        r.seek(sent)
+                        new = r.read()
+                    if new:
+                        sent += len(new)
+                        out(new.decode("utf-8", "replace"))
+                if code_ is not None:
+                    break
+                if stop and stop():
+                    p.kill(); p.wait(); stopped, code_ = True, -15
+                    break
+                if time.time() - t0 > seconds:
+                    p.kill(); p.wait(); code_ = 124
+                    break
+                time.sleep(0.3)
+        text, err = open(o_path, encoding="utf-8", errors="replace").read(), open(e_path, encoding="utf-8", errors="replace").read()
+        if code_ == 124:
+            err += f"\n[Stopped at the {seconds}-second limit.]"
+        if stopped:
+            err += "\n[Stopped.]"
+        return {"stdout": text, "stderr": err, "exit_code": code_, "stopped": stopped, "streamed": bool(out)}
 
     def outputs(self) -> list:
         out = os.path.join(self.dir, "out")
@@ -627,8 +687,19 @@ class Cloud:
                                        for c in json.loads(x["code"])["cells"] if c.get("cell_type") == "code")
                 except Exception:
                     pass
+            # its output goes to the cell as it comes, whole lines only and with the run's model token taken out (a token
+            # cut across two chunks would otherwise slip past the scrub)
+            secret = calls["env"]["BM_MODEL_TOKEN"] if models else None
+            pending = [""]
+            def live(t: str) -> None:
+                pending[0] += t
+                done_, _, pending[0] = pending[0].rpartition("\n")
+                if done_:
+                    ex.cloud_log(eid, (done_.replace(secret, "[run token]") if secret else done_) + "\n")
             try:
-                r = box.run(code, x["minutes"] * 60)
+                r = box.run(code, x["minutes"] * 60, stop=lambda: ex.stop_wanted(eid), out=live)
+                if pending[0]:
+                    ex.cloud_log(eid, pending[0].replace(secret, "[run token]") if secret else pending[0])
             finally:
                 if models and mc:
                     mc.revoke(eid)                     # the process is gone: its token with it, before anything is collected
@@ -636,7 +707,7 @@ class Cloud:
             if tok:                                   # dead now; still, it isn't kept in the record or the files
                 r = {**r, "stdout": (r["stdout"] or "").replace(tok.decode(), "[run token]"),
                      "stderr": (r["stderr"] or "").replace(tok.decode(), "[run token]")}
-            ex.cloud_log(eid, (r["stdout"] or "") + (("\n" + r["stderr"]) if r["stderr"].strip() else ""))
+            ex.cloud_log(eid, ("" if r.get("streamed") else (r["stdout"] or "")) + (("\n" + r["stderr"]) if r["stderr"].strip() else ""))
             ids = []
             for name, data in box.outputs():
                 if tok and tok in data:

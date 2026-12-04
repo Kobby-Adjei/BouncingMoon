@@ -45,6 +45,14 @@ class CellError(Exception):
 
 class NoteIn(BaseModel):
     text: str = Field(min_length=1, max_length=NOTE_MAX)
+    was: Optional[str] = Field(default=None, max_length=NOTE_MAX)     # the text it was when editing began: a later change isn't overwritten
+
+
+class Conflict(Exception):
+    """Saved over a newer version: someone (or another tab) changed it since this edit began."""
+    def __init__(self, current: str):
+        super().__init__("It changed since you opened it.")
+        self.current = current
 
 
 class HideIn(BaseModel):
@@ -102,12 +110,16 @@ class Cells:
             self.hub.lab_changed(c, lab["thread"])
             return dict(self._note(c, lab, nid))
 
-    def edit_note(self, me: str, lab_ref, nid: str, text: str) -> dict:
+    def edit_note(self, me: str, lab_ref, nid: str, text: str, was: Optional[str] = None) -> dict:
+        """Only its author changes a text cell: its words stay theirs, under their name (the head can hide or delete it).
+        With `was`, a version saved since the edit began is never overwritten: the save is refused with it."""
         with self.hub.store.tx() as c:
             lab = self._member(c, me, lab_ref)
             n = self._note(c, lab, nid)
-            if me not in (n["by"], lab["head"]):
-                raise CellError(f"Only {n['by']} or the notebook's head can change this text cell.")
+            if me != n["by"]:
+                raise CellError(f"Only {n['by']} changes this text cell: it's theirs. You can hide it, or as the head delete it.")
+            if was is not None and was.replace("\r", "").strip() != (n["text"] or "").strip():
+                raise Conflict(n["text"])
             text = (text or "").replace("\r", "").strip()
             if not text:
                 raise CellError("A text cell can't be empty: delete it instead.")
@@ -185,6 +197,8 @@ def mount(app, auth, cells: Cells) -> None:
             return fn(*a)
         except CellError as e:
             raise HTTPException(400, str(e)) from None
+        except Conflict as e:
+            raise HTTPException(409, {"message": str(e), "current": e.current}) from None
         except Exception as e:
             if type(e).__name__ == "LabError":
                 raise HTTPException(400, str(e)) from None
@@ -201,7 +215,7 @@ def mount(app, auth, cells: Cells) -> None:
 
     @app.put("/labs/{lab_id}/notes/{nid}")
     def edit_note(lab_id: str, nid: str, body: NoteIn, me: dict = Depends(auth)):
-        return guard(cells.edit_note, who(me)["handle"], lab_id, nid, body.text)
+        return guard(cells.edit_note, who(me)["handle"], lab_id, nid, body.text, body.was)
 
     @app.delete("/labs/{lab_id}/notes/{nid}")
     def delete_note(lab_id: str, nid: str, me: dict = Depends(auth)):

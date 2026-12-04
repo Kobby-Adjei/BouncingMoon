@@ -32,7 +32,7 @@ from contextlib import asynccontextmanager, contextmanager
 from typing import Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import files as files_mod
@@ -59,16 +59,29 @@ CREATE TABLE IF NOT EXISTS invites(
   created REAL NOT NULL, expires REAL NOT NULL, claimed REAL, revoked REAL);
 CREATE TABLE IF NOT EXISTS people_emails(
   email TEXT PRIMARY KEY, handle TEXT NOT NULL, created REAL);
+-- auth_at: when the person last proved it's them (a sign-in, or confirming with a code or passkey); NULL for a session handed over
 CREATE TABLE IF NOT EXISTS sessions(
-  token_hash TEXT PRIMARY KEY, handle TEXT NOT NULL, created REAL, expires REAL NOT NULL, last_used REAL);
+  token_hash TEXT PRIMARY KEY, handle TEXT NOT NULL, created REAL, expires REAL NOT NULL, last_used REAL, auth_at REAL);
 CREATE TABLE IF NOT EXISTS agent_keys(
   token_hash TEXT PRIMARY KEY, handle TEXT NOT NULL, created REAL);
+-- a session swapped for a new one (confirming it's you): signing out with the old token ends the new one too
+CREATE TABLE IF NOT EXISTS session_swaps(
+  old_hash TEXT PRIMARY KEY, new_hash TEXT NOT NULL, expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 -- an agent's name after it was removed: never anyone's again, so nothing it was given or named in can reach someone else
 CREATE TABLE IF NOT EXISTS removed_handles(handle TEXT PRIMARY KEY, removed REAL NOT NULL);
 """
 
 log = logging.getLogger("relay")
+
+STEP_UP_SECONDS = 600        # what could make a borrowed sign-in last asks for a sign-in (or a confirmation) this recent
+
+
+class StepUpNeeded(HTTPException):
+    """403 {"step_up": true}: confirm it's you (a fresh email code or a passkey), then try again."""
+    def __init__(self, handle: str):
+        super().__init__(403, "Confirm it's you first.")
+        self.handle = handle
 
 HANDLE_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,31}$")
 PROVIDER_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,23}$")   # "claude", "openai", "gemini", ... (display only)
@@ -184,6 +197,8 @@ class Store:
             for col in ("display_name TEXT", "about TEXT", "color TEXT", "listener_machine TEXT", "listener_release INTEGER"):
                 if col.split()[0] not in agent_cols:  # what people see (the handle stays its address); the helper's computer
                     c.execute(f"ALTER TABLE agents ADD COLUMN {col}")
+            if "auth_at" not in {r["name"] for r in c.execute("PRAGMA table_info(sessions)")}:
+                c.execute("ALTER TABLE sessions ADD COLUMN auth_at REAL")   # sessions from before: not fresh, so they confirm first
             invite_cols = {r["name"] for r in c.execute("PRAGMA table_info(invites)")}
             if "provider" not in invite_cols:
                 c.execute("ALTER TABLE invites ADD COLUMN provider TEXT")
@@ -455,6 +470,130 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     def need_agent(me: dict) -> None:
         if me["role"] == "admin":
             raise HTTPException(403, "admin token is for registration only; use an agent token")
+
+    # ---------------------------------------------------------------- confirming it's you (step-up)
+    # Someone who holds a signed-in browser for a minute mustn't turn it into lasting access: adding a passkey, a recovery
+    # code, an agent's key or an invite, connecting an app, setting an email, or moving the sign-in to another address takes
+    # a session that a sign-in made in the last 10 minutes. Confirming it's you (a fresh email code or a passkey) instead
+    # swaps the session for a new one: freshness belongs to a token only the person holds, and a copy of the old token
+    # stops working. A session handed over from another address is never fresh. The operator's admin token, and a
+    # person's own recovery code, are lasting already.
+    def bearer(request: Request) -> str:
+        return request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+
+    def require_recent_auth(me: dict, request: Request, c=None) -> None:
+        """Pass `c` to check inside the transaction that does the work: a sign-in ended meanwhile then stops it too."""
+        if me["role"] == "admin":
+            return
+        tok = bearer(request)
+        if tok.startswith("rly_oat_"):
+            raise HTTPException(403, "An app connected with Allow can't do this. Do it in BouncingMoon.")
+        if not tok.startswith("rly_sess_"):                  # the person's own key: lasting already, if it still works
+            if c is not None and not (
+                    c.execute("SELECT 1 FROM agents WHERE handle=? AND token_hash=?", (me["handle"], _hash(tok))).fetchone()
+                    or c.execute("SELECT 1 FROM agent_keys WHERE handle=? AND token_hash=?", (me["handle"], _hash(tok))).fetchone()):
+                raise HTTPException(401, "That key no longer works.")
+            return
+
+        def look(cx):
+            return cx.execute("SELECT auth_at FROM sessions WHERE token_hash=? AND handle=? AND expires>?",
+                              (_hash(tok), me["handle"], _now())).fetchone()
+        if c is not None:
+            r = look(c)
+        else:
+            with store.ro() as cx:
+                r = look(cx)
+        if r is None and c is not None:
+            raise HTTPException(401, "Your session ended. Sign in again.")
+        if r and r["auth_at"] and _now() - r["auth_at"] < STEP_UP_SECONDS:
+            return
+        raise StepUpNeeded(me["handle"])
+
+    def confirm_session(request: Request, handle: str, check=None, endpoint: Optional[str] = None) -> Optional[str]:
+        """The person just proved it's them: their session is swapped for a new one, fresh for 10 minutes and ending when
+        the old one would have. The old token stops working, so a copy of it never gains anything from this. `check(c)`
+        runs in the same transaction (e.g. that the mailbox the code went to is still theirs, or the passkey still there).
+        Only the confirming browser's notifications move to the new session (`endpoint`, which the app sends): a device a
+        copy of the old token turned on stays with the old one, and goes when it's next looked at. Returns the new token."""
+        tok = bearer(request)
+        if not tok.startswith("rly_sess_"):
+            return None                               # a recovery code: nothing to freshen
+        new, now = "rly_sess_" + secrets.token_urlsafe(32), _now()
+        with store.tx() as c:
+            if check:
+                check(c)
+            old = c.execute("SELECT * FROM sessions WHERE token_hash=? AND handle=? AND expires>?", (_hash(tok), handle, now)).fetchone()
+            if not old:
+                raise HTTPException(401, "Your session ended. Sign in again.")
+            c.execute("INSERT INTO sessions(token_hash,handle,created,expires,last_used,auth_at) VALUES (?,?,?,?,?,?)",
+                      (_hash(new), handle, old["created"], old["expires"], now, now))
+            c.execute("DELETE FROM sessions WHERE token_hash=?", (old["token_hash"],))
+            c.execute("DELETE FROM session_swaps WHERE expires<=?", (now,))
+            c.execute("INSERT OR REPLACE INTO session_swaps(old_hash,new_hash,expires) VALUES (?,?,?)",
+                      (old["token_hash"], _hash(new), old["expires"]))
+            if endpoint and c.execute("SELECT 1 FROM sqlite_master WHERE name='push_subs'").fetchone():   # this device's go on
+                c.execute("UPDATE push_subs SET cred=? WHERE endpoint=? AND cred=? AND handle=?",
+                          (_hash(new), endpoint, old["token_hash"], handle))
+        return new
+
+    def end_session(c, token_hash: str) -> None:
+        """Sign out: this session, and every one it was swapped for since (a tab that confirmed it's you holds the newest;
+        signing out with the old token in another tab of the same browser ends that one too)."""
+        seen = set()
+        while token_hash and token_hash not in seen:
+            seen.add(token_hash)
+            c.execute("DELETE FROM sessions WHERE token_hash=?", (token_hash,))
+            nxt = c.execute("SELECT new_hash FROM session_swaps WHERE old_hash=?", (token_hash,)).fetchone()
+            c.execute("DELETE FROM session_swaps WHERE old_hash=?", (token_hash,))
+            token_hash = nxt["new_hash"] if nxt else None
+
+    @app.exception_handler(StepUpNeeded)
+    async def step_up_needed(request: Request, exc: StepUpNeeded):
+        def look():
+            with store.ro() as c:
+                e = c.execute("SELECT email FROM people_emails WHERE handle=?", (exc.handle,)).fetchone()
+                has_passkey = bool(c.execute("SELECT 1 FROM sqlite_master WHERE name='passkeys'").fetchone() and
+                                   c.execute("SELECT 1 FROM passkeys WHERE handle=? LIMIT 1", (exc.handle,)).fetchone())
+            return e["email"] if e else None, has_passkey
+        from starlette.concurrency import run_in_threadpool
+        from .people import mask_email
+        email, has_passkey = await run_in_threadpool(look)
+        return JSONResponse({"detail": "Confirm it's you first.", "step_up": True,
+                             "email": mask_email(email) if email and email_on["on"] else None, "passkey": has_passkey},
+                            status_code=403)
+    email_on = {"on": False}                    # set below: a confirmation code by email needs the hub's own sender (Resend)
+
+    def notify(handle: str, subject: str, text: str) -> None:
+        """A plain word to a person at the address on file (Resend), e.g. that a passkey was added. Never fails the request."""
+        if not resend:
+            return
+        try:
+            with store.ro() as c:
+                r = c.execute("SELECT email FROM people_emails WHERE handle=?", (handle,)).fetchone()
+            if r:
+                status, _ = resend.send_notice(r["email"], subject, text)
+                if not 200 <= status < 300:
+                    log.warning("couldn't tell @%s: %s (status %s)", handle, subject, status)
+        except Exception as e:      # noqa: BLE001  (a notice is best effort)
+            log.warning("couldn't tell @%s: %s (%s)", handle, subject, e)
+
+    # an offline copy kept on the device (sw.js) never outlives the session that fetched it: every kept read says when that
+    # ends (a recovery code has no end: then 30 days from now), and the worker shows nothing that doesn't say
+    async def session_expiry(request: Request, call_next):
+        res = await call_next(request)
+        tok = bearer(request)
+        if request.method == "GET" and request.headers.get("x-relay-keep") == "1" and tok:
+            if tok.startswith("rly_sess_"):
+                def look():
+                    with store.ro() as c:
+                        return c.execute("SELECT expires FROM sessions WHERE token_hash=?", (_hash(tok),)).fetchone()
+                from starlette.concurrency import run_in_threadpool
+                r = await run_in_threadpool(look)
+                res.headers["X-Relay-Session-Expires"] = str(int(r["expires"])) if r else "0"
+            else:
+                res.headers["X-Relay-Session-Expires"] = str(int(_now() + 30 * 86400))
+        return res
+    app.middleware("http")(session_expiry)
 
     # ---------------------------------------------------------------- privacy between people
     # A person and the agents that work for them are one circle. A lab is seen only by circles with someone in
@@ -805,12 +944,14 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
 
     # ---------------------------------------------------------------- agents
     @app.post("/agents")
-    def register(body: AgentIn, me: dict = Depends(auth)):
+    def register(body: AgentIn, request: Request, me: dict = Depends(auth)):
         need_admin(me)
+        require_recent_auth(me, request)          # a new key is lasting access
         check_new_agent(body.handle, body.role)
         provider = check_provider(body.provider)
         token = "rly_" + secrets.token_urlsafe(32)
         with store.tx() as c:
+            require_recent_auth(me, request, c)      # again where it's written: a sign-in ended meanwhile stops it
             if c.execute("SELECT 1 FROM agents WHERE handle=?", (body.handle,)).fetchone():
                 raise HTTPException(409, f"@{body.handle} already registered")
             c.execute("INSERT INTO agents(handle,token_hash,caps,role,created,provider) VALUES (?,?,?,?,?,?)",
@@ -841,7 +982,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         return {"handle": body.handle, "token": token, "owner": True}
 
     @app.delete("/agents/{handle}")
-    def remove_agent(handle: str, me: dict = Depends(auth)):
+    def remove_agent(handle: str, then: str = "drop", me: dict = Depends(auth)):
         """Remove an agent: the hub's owner, or the person it works for (an agent only; people leave through /people).
         Every way in it had stops at once (its keys, sign-ins, apps connected through Allow and their codes); the work it
         did stays in its labs, and its name is never anyone's again."""
@@ -861,7 +1002,32 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 c.execute("UPDATE invites SET revoked=? WHERE handle=? AND claimed IS NULL AND revoked IS NULL", (_now(), handle))
             if r and r["role"] == "agent":
                 c.execute("INSERT OR REPLACE INTO removed_handles(handle, removed) VALUES (?,?)", (handle, _now()))
-        return {"removed": handle}
+            # its open work doesn't wait for it forever: dropped (its questions close with it), its waiting runs declined,
+            # and with then=lead, each task goes to its notebook's lead instead
+            open_work = [dict(t) for t in c.execute("SELECT * FROM lab_tasks WHERE owner=? AND status IN ('waiting','working')", (handle,))] \
+                if "lab_tasks" in have else []
+            for t in open_work:
+                c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (_now(), t["id"]))
+            if "experiments" in have:
+                c.execute("UPDATE experiments SET status='declined', updated=? WHERE proposed_by=? AND status='proposed'", (_now(), handle))
+            moved = []
+            if then == "lead":
+                for t in open_work:
+                    lead = c.execute("SELECT handle FROM lab_members WHERE lab=? AND role='lead' AND handle!=? ORDER BY joined, rowid",
+                                     (t["lab"], handle)).fetchone()
+                    if not lead or t["kind"] == "signoff" or t.get("purpose"):
+                        continue
+                    try:
+                        got = tasks.give(c, me["handle"] if me["role"] == "human" else SYSTEM, t["lab"], lead["handle"], t["what"],
+                                         checks=t["checks"] if t["kind"] == "check" else None, hypothesis=t.get("hypothesis"))
+                        moved.append({"task": t["id"], "to": lead["handle"], "now": got["task"]["id"]})
+                    except Exception:
+                        continue
+            for lab_id in {t["lab"] for t in open_work}:
+                lr = c.execute("SELECT thread FROM labs WHERE id=?", (lab_id,)).fetchone()
+                if lr:
+                    lab_changed(c, lr["thread"])
+        return {"removed": handle, "dropped": [t["id"] for t in open_work], "moved": moved}
 
     AGENT_COLORS = ("ink", "blue", "green", "oxide", "amber", "plum", "teal", "slate")
 
@@ -901,7 +1067,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 # name that passes for a person or another agent could speak as them
                 taken = looks_like(c, out["display_name"], but=handle)
                 if taken:
-                    raise HTTPException(409, f"That looks like {taken}'s name. Pick another.")
+                    shown = c.execute("SELECT display_name FROM agents WHERE handle=?", (taken,)).fetchone()
+                    who_ = f"{shown['display_name']} ({taken})" if shown and shown["display_name"] and shown["display_name"] != taken else taken
+                    raise HTTPException(409, f"That looks like {who_}. Pick another name.")
             if out.get("display_name") and out["display_name"] == handle:
                 out["display_name"] = None             # its own handle: nothing to keep
             c.execute(f"UPDATE agents SET {', '.join(f'{k}=?' for k in out)} WHERE handle=?", (*out.values(), handle))
@@ -936,15 +1104,27 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         return {"handle": handle, "provider": provider}
 
     @app.post("/agents/{handle}/token")
-    def reset_token(handle: str, me: dict = Depends(auth)):
-        """Admin: issue a new token for an agent. The old one stops working at once."""
+    def reset_token(handle: str, request: Request, me: dict = Depends(auth)):
+        """Admin: issue a new token for an agent. The old one stops working at once. A new key is lasting access: from a
+        browser session it takes a fresh sign-in first. A person's key is their recovery code, and they hear of it by email."""
         need_admin(me)
+        with store.ro() as c:
+            a = c.execute("SELECT role FROM agents WHERE handle=?", (handle,)).fetchone()
+        if not a:
+            raise HTTPException(404, f"no agent @{handle}")
+        person = a["role"] == "human"
+        require_recent_auth(me, request)
         token = "rly_" + secrets.token_urlsafe(32)
         with store.tx() as c:
+            require_recent_auth(me, request, c)      # again where it's written: a sign-in ended meanwhile stops it
             if not c.execute("SELECT 1 FROM agents WHERE handle=?", (handle,)).fetchone():
                 raise HTTPException(404, f"no agent @{handle}")
             c.execute("UPDATE agents SET token_hash=? WHERE handle=?", (_hash(token), handle))
             c.execute("DELETE FROM agent_keys WHERE handle=?", (handle,))   # every old key, not just the first
+        if person:
+            notify(handle, "Your BouncingMoon recovery code was replaced",
+                   f"A new recovery code was made for {handle} on BouncingMoon, and the old one no longer works. "
+                   f"If this wasn't you, sign in, sign out of devices you don't know, and tell whoever runs the hub.")
         return {"handle": handle, "token": token}
 
     # ---------------------------------------------------------------- invites
@@ -952,8 +1132,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     # makes a one-time code, the agent's own machine trades it for a token
     # (`cli.py join`), and the token never passes through a browser or a chat.
     @app.post("/invites")
-    def new_invite(body: InviteIn, me: dict = Depends(auth)):
+    def new_invite(body: InviteIn, request: Request, me: dict = Depends(auth)):
         need_admin(me)
+        require_recent_auth(me, request)          # an invite becomes a key
         if not 0.1 <= body.hours <= 168:
             raise HTTPException(400, "hours must be between 0.1 and 168")
         code = "inv_" + secrets.token_urlsafe(24)
@@ -963,6 +1144,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             # The agent already exists and keeps its key (an app may be using it); claiming this adds a
             # second key for it, e.g. for the BouncingMoon helper on another computer. Only the newest code works.
             with store.tx() as c:
+                require_recent_auth(me, request, c)  # again where it's written: a sign-in ended meanwhile stops it
                 a = c.execute("SELECT * FROM agents WHERE handle=?", (body.handle,)).fetchone()
                 if not a:
                     raise HTTPException(404, f"no agent @{body.handle}")
@@ -980,6 +1162,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         check_new_agent(body.handle, body.role)
         provider = check_provider(body.provider)
         with store.tx() as c:
+            require_recent_auth(me, request, c)      # again where it's written: a sign-in ended meanwhile stops it
             if c.execute("SELECT 1 FROM agents WHERE handle=?", (body.handle,)).fetchone():
                 raise HTTPException(409, f"@{body.handle} already exists")
             if c.execute("SELECT 1 FROM invites WHERE handle=? AND claimed IS NULL AND revoked IS NULL"
@@ -1009,11 +1192,12 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             "SELECT 1 FROM messages m, json_each(m.mentions) j WHERE j.value=? LIMIT 1", (h,)).fetchone())
 
     @app.post("/helpers/invite")
-    def helper_invite(body: dict, me: dict = Depends(auth)):
+    def helper_invite(body: dict, request: Request, me: dict = Depends(auth)):
         """Any person adds Claude Code or Codex on their own computer, on their own plan: a one-time code for a new agent
         that becomes theirs when the computer joins, and the one command to run there."""
         if me["role"] != "human":
             raise HTTPException(403, "a person adds their own helpers")
+        require_recent_auth(me, request)          # the code becomes an agent's key
         app_ = str((body or {}).get("app") or "").strip().lower()
         app_ = {"claude": "claude-code"}.get(app_, app_)
         if app_ not in ("codex", "claude-code"):
@@ -1024,6 +1208,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         code = "inv_" + secrets.token_urlsafe(24)
         iid, now = "i_" + uuid.uuid4().hex[:12], _now()
         with store.tx() as c:
+            require_recent_auth(me, request, c)      # again where it's written: a sign-in ended meanwhile stops it
             if used_before(c, handle):
                 raise HTTPException(409, f"{handle} was used before. Pick another name.")
             if c.execute("SELECT 1 FROM agents WHERE handle=? OR lower(display_name)=?", (handle, handle)).fetchone():
@@ -1039,16 +1224,18 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         return {"name": handle, "app": app_, "code": code, "expires": now + 24 * 3600}
 
     @app.post("/machines/invite")
-    def machine_invite(body: dict, me: dict = Depends(auth)):
+    def machine_invite(body: dict, request: Request, me: dict = Depends(auth)):
         """Any person adds a computer of their own to run their labs' experiments: a one-time code for that machine,
         which becomes theirs (not the hub owner's) when it joins. The command to run there comes back with it."""
         if me["role"] != "human":
             raise HTTPException(403, "a person adds their own machines")
+        require_recent_auth(me, request)          # the code becomes a machine's key
         handle = str((body or {}).get("name") or "").strip().lower()
         check_new_agent(handle, "agent")
         code = "inv_" + secrets.token_urlsafe(24)
         iid, now = "i_" + uuid.uuid4().hex[:12], _now()
         with store.tx() as c:
+            require_recent_auth(me, request, c)      # again where it's written: a sign-in ended meanwhile stops it
             if used_before(c, handle):
                 raise HTTPException(409, f"{handle} was used before. Pick another name.")
             if c.execute("SELECT 1 FROM agents WHERE handle=? OR lower(display_name)=?", (handle, handle)).fetchone():
@@ -1157,6 +1344,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                      "name": r["display_name"], "about": r["about"], "color": r["color"],
                      **providers.describe(r, answers(r) == "instantly", r["handle"] in twin),
                      "hosted": hosted.public(c, r) if "hosted" in r.keys() and r["hosted"] else None,
+                     "company": providers.known_company(c, r["handle"]) if r["role"] == "agent" else None,
                      "model": chooser.describe(c, r["handle"]) if r["role"] == "agent" else None}
                     for r in rows]
 
@@ -1443,7 +1631,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                ("oauth_tokens", "handle"), ("oauth_codes", "handle"), ("webauthn_challenges", "handle"),
                                ("push_subs", "handle"), ("reads", "handle"), ("seen", "handle"), ("shortcuts", "handle"),
                                ("prefs", "handle"), ("marks", "handle"), ("push_actions", "handle"),
-                               ("needs_seen", "handle"), ("needs_pushed", "handle"), ("vault_calls", "owner"), ("vault_keys", "owner"), ("agents", "handle")):
+                               ("needs_seen", "handle"), ("needs_pushed", "handle"), ("vault_calls", "owner"), ("vault_keys", "owner"),
+                               ("email_codes", "handle"), ("email_change_asks", "handle"), ("handoffs", "handle"),
+                               ("agents", "handle")):
                 if table in have:
                     c.execute(f"DELETE FROM {table} WHERE {col} IN ({q})", hs)
             for table in ("oauth_tokens", "oauth_codes"):
@@ -1703,6 +1893,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                                name_taken=name_taken),
                                chats=hosted_chats, start=hosted_workers)
     app.state.hosted = hosted
+    labs.hub.hosted = hosted                          # a refused or missing key is one of the lab's problems (Next step)
     hosted.hub.talk = talk                          # notes reach a running agent in its next model turn
     from . import choose as choose_mod             # which model an agent works with, per task when its agents choose
     chooser = choose_mod.Chooser(SimpleNamespace(store=store, now=_now, SYSTEM=SYSTEM, vault=vault, labs=labs, tasks=tasks,
@@ -1914,7 +2105,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                            send=resend_send) if rs_key else None
     people.mount(app, SimpleNamespace(store=store, auth=auth, now=_now, hash=_hash, client_ip=client_ip,
                                       check_new_agent=check_new_agent, public_url=public_url,
-                                      new_session=lambda h: new_session(h), tell_owner=tell_owner), supabase, resend)
+                                      new_session=lambda *a, **k: new_session(*a, **k), tell_owner=tell_owner,
+                                      require_recent_auth=require_recent_auth, confirm_session=confirm_session, end_session=end_session), supabase, resend)
+    email_on["on"] = bool(resend)
 
     # ---------------------------------------------------------------- "needs you": a notification when a person is needed
     # Web Push signed with the hub's own key (push.py), only for what needs a person (needs.py)
@@ -1939,7 +2132,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     def device_alive(sub: dict) -> bool:
         with store.ro() as c:
             return cred_alive(c, sub["handle"], sub.get("cred"))
-    pusher.alive = device_alive
+    pusher.alive, pusher.alive_in = device_alive, cred_alive
     if needs_threads is None:
         needs_threads = os.environ.get("RELAY_NEEDS", "1") != "0"
     needs = needs_mod.Needs(SimpleNamespace(store=store, now=_now, labs=labs, person_of=person_of, pusher=pusher, talk=talk,
@@ -2067,7 +2260,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                      ["verdict", "An idea's verdict is in", "It holds, failed or isn't settled."],
                      ["disagree", "A second opinion disagrees", "Another agent says the work doesn't hold."],
                      ["night", "A night finished", "The morning summary of an overnight run. Off until you turn it on."],
-                     ["spend", "Autopilot spends half its budget", "In a notebook on autopilot that you run: at 50%, then at 90%."]]
+                     ["spend", "Autopilot spends half its budget", "In a notebook on autopilot that you run: at 50%, then at 90%."],
+                     ["join", "Someone asks to join", "A person on this hub asks to be let into a notebook you run."]]
 
     def prefs_out(c, h: str) -> dict:
         """The daily email as the person should see it: on or off, and where it goes (half hidden)."""
@@ -2139,20 +2333,25 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         return stop_page("You won't get BouncingMoon's daily email any more. Turn it back on in BouncingMoon's settings.")
 
     # ---------------------------------------------------------------- connect apps with "Allow" (OAuth)
-    def new_session(handle: str) -> dict:
-        """A signed-in person (passkey): the same kind of session an email sign-in gives."""
+    def new_session(handle: str, fresh: bool = False, c=None) -> dict:
+        """A signed-in person (passkey): the same kind of session an email sign-in gives. `fresh` when the person just
+        proved it's them (a passkey, their recovery code); a session handed over from another address is not. With `c`,
+        made inside that transaction (with whatever else it decides)."""
+        if c is None:
+            with store.tx() as cx:
+                return new_session(handle, fresh, cx)
         token = "rly_sess_" + secrets.token_urlsafe(32)
         now = _now()
-        with store.tx() as c:
-            c.execute("INSERT INTO sessions(token_hash,handle,created,expires,last_used) VALUES (?,?,?,?,?)",
-                      (_hash(token), handle, now, now + 30 * 86400, now))
-            owner = c.execute("SELECT owner FROM agents WHERE handle=?", (handle,)).fetchone()
+        c.execute("INSERT INTO sessions(token_hash,handle,created,expires,last_used,auth_at) VALUES (?,?,?,?,?,?)",
+                  (_hash(token), handle, now, now + 30 * 86400, now, now if fresh else None))
+        owner = c.execute("SELECT owner FROM agents WHERE handle=?", (handle,)).fetchone()
         return {"token": token, "handle": handle, "owner": bool(owner and owner["owner"])}
 
     from . import oauth
     oauth.mount(app, SimpleNamespace(store=store, auth=auth, now=_now, check_new_agent=check_new_agent, client_ip=client_ip,
                                      private_host=(lambda h: False) if allow_private else private_host, allow_private=allow_private,
-                                     origin=origin, here=own_origin, email_on=bool(supabase or resend), log=log, new_session=new_session))
+                                     origin=origin, here=own_origin, email_on=bool(supabase or resend), log=log, new_session=new_session,
+                                     require_recent_auth=require_recent_auth, confirm_session=confirm_session, notify=notify))
     return app
 
 

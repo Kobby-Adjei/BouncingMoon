@@ -150,7 +150,7 @@ def test_the_app_is_one_screen_a_notebook():
         assert add in js, add
     # asking an agent is the box at the bottom, not a toolbar button and a draft cell; the plan's step counter is gone
     assert '"+ Ask"' not in js and "ask(d, preset)" not in js and '"data-k": "steps"' not in js and "lab.steps.length}`) : null);" not in js
-    assert 'placeholder: "Ask or tell an agent… (@ to choose)"' in js and "stand(askBar())" in js and ".askbar { position: sticky; bottom: 0;" in html
+    assert 'placeholder: "Ask or tell…"' in js and "stand(askBar())" in js and ".askbar { position: sticky; bottom: 0;" in html
     assert ('tab("toc", "Table of contents", ICON.toc), tab("runs", "Runs: where each one came from", ICON.runs), tab("now", "Now: what each agent is doing", ICON.now), '
             'tab("files", "Files", ICON.files), tab("find", "Find", ICON.find)') in js
     assert 'api("GET", `/labs/${enc(id)}/notebook` + (ui.showHidden ? "?hidden=1" : ""))' in js and "function runtimeButton()" in js
@@ -189,7 +189,7 @@ def test_only_what_the_hub_can_do_has_a_button():
     # a lab file's bytes go up as an artifact and into the lab (POST /labs/{id}/files): the only use of /artifacts
     gone = re.findall(r'["`]/(threads|messages|contacts|media|approvals|inbox|shortcuts|keys|search|jobs)\b', js)
     assert gone == [], gone
-    for word in ("wake", "conversation", "X-Relay-Keep", "/push/act", "/push/devices/kinds"):
+    for word in ("wake", "conversation", "/push/act", "/push/devices/kinds"):
         assert word not in js, word
     pushes = set(re.findall(r'["`](/push/[a-z/]+)', js)) | set(re.findall(r'["`](/me/(?:prefs|needs))', js))
     assert pushes == {"/push/key", "/push/devices", "/push/devices/remove", "/push/test", "/me/prefs", "/me/needs"}, pushes
@@ -404,7 +404,7 @@ def test_agents_are_told_apart_by_name_kind_and_colour():
     assert 'h("i", { style: `--logo:url("/logos/${w.logo}.svg")` })' in js and "mask: var(--logo)" in html
     assert "...optLines(p.handle, ROLE[p.role] || p.role)" in js                                     # Ask and other pickers: name, then a quieter line
     assert 'api("PUT", `/agents/${enc(a.handle)}/profile`, { name: name.value.trim(), about: about.value.trim(), color })' in js
-    assert 'api("DELETE", `/agents/${enc(a.handle)}`)' in js and "Remove ${nm(a.handle)}? Its key stops working at once." in js
+    assert 'api("DELETE", `/agents/${enc(a.handle)}?then=${then.value}`)' in js and "Remove ${nm(a.handle)}? Its key stops working at once." in js
     assert "function agentsMenu() {" in js and 'dot: worksAlone(a) ? "on" : "off"' in js
     # names that say what an agent is: claude-code-mac, codex-mac, claude-runs-here
     assert 'freeName(`${kind.value === "codex" ? "codex" : "claude-code"}-${computerWord()}`)' in js and "-runs-here`" in js
@@ -413,9 +413,9 @@ def test_agents_are_told_apart_by_name_kind_and_colour():
 def test_a_new_notebook_asks_its_question_plainly_and_names_pick_roles():
     js, html = app_files()
     assert 'placeholder: "e.g. Can frontier models tell which of two sounds came first?"' in js and '"Start notebook"' in js
-    assert 'opt("What would change your mind", wc), opt("A paper to start from", paper)' in js and ".newq .qfield {" in html
+    assert 'opt("What would change your mind", wc), h("div", null, opt("A paper to start from", paper), paperErr)' in js and ".newq .qfield {" in html
     assert 'const ROLE_WORDS = [["lead", "lead"], ["skeptic", "skeptic"], ["checker", "fact-checker"], ["fact", "fact-checker"], ["researcher", "researcher"]];' in js
-    assert "const roles = defaultRoles(mine);" in js
+    assert "const roles = starterRoles(mine);" in js
 
 
 def test_what_holds_a_notebook_up_has_its_one_button():
@@ -439,7 +439,7 @@ def test_now_says_what_each_agent_is_doing_and_the_next_step_is_one_button():
     js, html = app_files()
     assert 'const STATE_WORDS = { work: "working", wait: "waiting for you", stuck: "stuck", idle: "idle" };' in js
     assert "function nowPanel()" in js and "function nowStrip()" not in js and ".nowstrip" not in html      # a phone's Now strip went: the count says it
-    assert "const kids = [stand(titleCell()), stand(briefCell()), nextCard(), hiddenNote(), ...cells];" in js and '"Next step"' in js
+    assert "const kids = [archived, stand(titleCell()), stand(briefCell()), nextCard(), hiddenNote(), ...cells];" in js and '"Next step"' in js
     for step in ('"Add an idea"', '"Lock its test"', '"Test it"', '"Get a second opinion"', '"Search prior work"', '"Run overnight"', '"Write it up"'):
         assert step in js, step
     # ideas and tasks by their own words: no "H1" or task numbers in headers and the contents
@@ -523,7 +523,7 @@ def test_the_app_marks_names_the_same_way():
     assert "function agentRef(handle, text, still)" in js and "function names(text, still)" in js and "function nameRx()" in js
     assert 'style: `--al:${inkFor(c, "light")};--ad:${inkFor(c, "dark")}`' in js and 'avatar(handle, "xs"), text || w.name' in js
     assert 'if (w.person) return h("b", { class: "pn"' in js
-    assert "return tidyPunct(out + text.slice(last)).split(/\\u0001(\\d+)\\u0002/).flatMap((p, i) => i % 2 ? [nodes[Number(p)]] : names(p));" in js
+    assert "return tidyPunct(dropClauses(out + text.slice(last))).split(/\\u0001(\\d+)\\u0002/).flatMap((p, i) => i % 2 ? [nodes[Number(p)]] : names(p));" in js
     assert 'h("p", { class: "nwhy" }, ...names(top.why))' in js and 'h("span", { class: "doing" }, ...names(n.doing, true))' in js   # Next step and Now
     assert ".an { color: var(--al);" in html and ':root[data-theme="dark"] .an { color: var(--ad); }' in html
     assert ':root:not([data-theme="light"]) .an { color: var(--ad); }' in html and ".av.xs {" in html
@@ -533,7 +533,7 @@ def test_the_app_marks_names_the_same_way():
 def test_a_new_notebook_measures_early_and_can_be_a_reading_only_review():
     """The default method is Experiment first; Standard review stays a choice for a question only sources can settle."""
     js, _ = app_files()
-    assert 'opt("What would change your mind", wc), opt("A paper to start from", paper), opt("How the agents work", how)' in js
+    assert 'opt("What would change your mind", wc), h("div", null, opt("A paper to start from", paper), paperErr), opt("How the agents work", how)' in js
     assert '["", "Experiment first", "a short plan, a quick prior-work check, a pilot run, then the full test"]' in js
     assert '["ready_standard", "Standard review", "reading only: for a question only sources can settle"]' in js
     assert "...(how.value ? { method: how.value } : {})" in js
@@ -560,15 +560,16 @@ def test_the_contents_and_the_notebook_show_research_not_plumbing():
 
 def test_autopilot_is_one_switch_by_the_runtime():
     """One notebook-level switch next to the runtime, the head's; its popover says what On does and what still asks; the old
-    Runtime tick box lives there now. Each approval offers "Approve and turn on autopilot" beside Approve."""
+    Runtime tick box lives there now. Each approval offers a worded Approve first, and the autopilot one beside it, said plainly as a change for later runs."""
     js, html = app_files()
-    assert "autopilotButton(), runtimeButton());" in js and '`Autopilot: ${on ? "On" : "Off"}`' in js
+    assert "autopilotButton(), runtimeButton(), meButton());" in js and '`Autopilot: ${on ? "On" : "Off"}`' in js
     assert 'api("PUT", `/labs/${enc(lab)}`, { autopilot: on })' in js and "disabled: !head" in js
     assert "runs over ${LONG_RUN} minutes and anything past a cap still ask" in js and "const LONG_RUN = 30;" in js
     from relay.autopilot import LONG_MINUTES
     assert LONG_MINUTES == 30
     assert "Agents may run code without asking" not in js and '{ cloud_rule: box.checked }' in js        # moved, not doubled
-    assert js.count('"Approve and turn on autopilot"') == 4                         # a run's cell, a model's ask, and both in Next step
+    assert js.count("AUTO_WORDS") == 5 and 'const AUTO_WORDS = "Approve, and let later runs and models start without asking"' in js
+    assert '"data-k": "approve-" + c.id' in js and '"Approve and run")' in js          # the run's own cell: a worded primary Approve
     assert "const autoOffer = () => isHead() && NB && !NB.lab.autopilot;" in js
     assert ".btn.autopilot.on .apdot" in html and ".menu.pop {" in html
 
@@ -588,7 +589,7 @@ def test_nothing_pops_up_unasked():
     assert "const PUSH_EVERY = 7 * 86400000" in js.replace("askedKey = \"relay-push-asked\", ", "const ")
     assert "if (ui.pushAsk !== true || !NEEDS.count) return null;" in js and "needsSeen !== null && NEEDS.count > needsSeen" in js
     assert "if (document.activeElement === document.body) ta.focus();" not in js
-    assert '.toprow > .btn[data-k="share"], .toprow > .btn[data-k="agents"]:not(.call) { display: none; }' in html
+    assert '.toprow > .btn[data-k="share"], .toprow > .btn[data-k="agents"]:not(.call) { display: none; }' not in html     # a phone keeps them (the row scrolls)
 
 
 def test_rigor_shows_data_checks_files_and_a_closing_ask_as_buttons():
@@ -600,7 +601,7 @@ def test_rigor_shows_data_checks_files_and_a_closing_ask_as_buttons():
     assert "datacheck: datacheckCell" in js and 'spectro(c.image, `Spectrogram of ${c.name}' in js and "player(c.file, `Play ${c.name}`)" in js
     assert 'for (const g of ["fetched", "made by runs", "uploaded"]) dir(g, data.filter((f) => group(f) === g).map(fileItem));' in js
     assert 'open ? "Close" : audio ? "Play" : "Preview"' in js and "f.friendly || f.name" in js
-    assert 'text: "pilot: doesn\'t count"' in js and "resultsBox(o.res, c.id)" in js and "headLine(o.head, c.id)" in js
+    assert 'text: "tests no idea yet · Lock one to count it"' in js and "resultsBox(o.res, c.id)" in js and "headLine(o.head, c.id)" in js
     assert '}, "Approve"),' in js and '"Not yet")' in js and "closingAsk(c)" in js
     assert '["rerouted", "go", "approved"].includes(x.did) ? x.said : "Sent"' in js
     assert '"Lock the idea and run" : "Lock the idea for this run"' in js and '"Check the data"' in js and '"How to restart it"' in js
@@ -637,7 +638,7 @@ const old = { key: "q1", c: { id: "t7", by: "claude-code-pc" }, at: now - 3 * 86
 const fresh = { key: "q2", c: { id: "t11", by: "codex-pc" }, at: now - 300 };
 const on = (ids) => (w) => ids.includes(w.c.id);
 const r = (o) => { const x = routeAsk({ text: "", to: null, waiting: [], pinned: null, asNew: null, now, visible: on([]), ...o });
-  return { answer: x.answer ? x.answer.c.id : null, status: !!x.status, why: x.why || null, skipped: x.skipped ? x.skipped.c.id : null }; };
+  return { answer: x.answer ? x.answer.c.id : null, status: !!x.status, why: x.why || null, skipped: x.skipped ? x.skipped.c.id : null, ...(x.thread ? { thread: x.thread } : {}) }; };
 console.log(JSON.stringify({
   old_on_screen: r({ text: "use sox", waiting: [old], visible: on(["t7"]) }),
   fresh_on_screen: r({ text: "rename them", waiting: [old, fresh], visible: on(["t7", "t11"]) }),
@@ -650,6 +651,10 @@ console.log(JSON.stringify({
   dismissed_fresh: r({ text: "rename them", waiting: [fresh], asNew: "q2", visible: on(["t11"]) }),
   mention_other: r({ text: "check the pilot", to: "claude-code-pc", waiting: [fresh], visible: on(["t11"]) }),
   edge: r({ text: "ok", waiting: [{ ...fresh, at: now - 2 * H - 1 }], visible: on(["t11"]) }),
+  kept: r({ text: "also list them by uploader", waiting: [fresh], visible: on(["t11"]), thread: { to: "lead-a", at: now - 60 } }),
+  kept_own_question: r({ text: "start", waiting: [{ ...fresh, c: { id: "t12", by: "lead-a" } }], visible: on(["t12"]), thread: { to: "lead-a", at: now - 60 } }),
+  kept_ended: r({ text: "rename them", waiting: [fresh], visible: on(["t11"]), thread: { to: "lead-a", at: now - 31 * 60 } }),
+  kept_status: r({ text: "what's next?", waiting: [fresh], visible: on(["t11"]), thread: { to: "codex-pc", at: now - 60 } }),
   status: ["what's next?", "Whats next", "status", "where are we?", "summarise", "so what now", "What should I do next?", "how’s it going?"].map(statusQuestion),
   not_status: ["use sox", "yes", "rerun the pilot", "what's the sample rate of clip 3 and can you convert it to wav and check it?"].map(statusQuestion),
 }));
@@ -664,6 +669,10 @@ console.log(JSON.stringify({
     assert got["pinned_dismissed"]["answer"] is None and got["dismissed_fresh"]["answer"] is None      # × makes it a new ask
     assert got["mention_other"]["answer"] is None
     assert got["edge"]["answer"] is None
+    # after asking the lead, another agent's question coming on screen doesn't take the follow-up: it's offered instead
+    assert got["kept"] == {"answer": None, "status": False, "why": None, "skipped": "t11", "thread": "lead-a"}
+    assert got["kept_own_question"]["answer"] == "t12"                                                  # the lead's own question is the thread
+    assert got["kept_ended"]["answer"] == "t11" and got["kept_status"]["status"]
     assert all(got["status"]) and not any(got["not_status"])
 
 
@@ -729,6 +738,116 @@ def test_chat_works_on_a_phone_and_jump_to_now():
     assert 'else if (k === "g" || k === "G") { e.preventDefault(); jumpNow(); }' in js and '["G", "Jump to now' in js
     assert "`${incoming.unseen} new ↓`" in js and '"↓ now"' in js and "function countNew()" in js
     assert "scrollIntoView" not in js[js.index("function countNew()"):js.index("function placeNow()")]       # counted, never scrolled to
-    assert '"answering ", h("b", { text: nm(w.c.by) }), ` · ${what}`' in js and '"Send as a new ask instead"' in js
-    assert '" · with the Next step and what\'s open"' in js and "showSent(cid)" in js
+    assert 'h("b", { text: nm(w.c.by) }), ` · ${short(String(full || "").replace(/^Needs from you:\\s*/i, ""), 40)}`' in js
+    assert "if (onePhoneBox() && askNode && askLab === LAB) {" in js and '"A new ask instead"' in js     # a phone: Reply sets the one box at the bottom
+    assert '" · with the Next step"' in js and "showSent(cid)" in js
     assert 'if (e.pointerType === "mouse") pick(i); else { askState.touching = true;' in js
+
+
+def test_the_reply_box_says_where_an_instruction_on_a_check_really_goes():
+    """A check can't run things: an instruction replied on it goes to the author of the work it checks (relay/talk.py
+    _reroute). The reply box says so while it's typed, with the hub's own words, not "Send back to" the checker."""
+    from relay import talk
+    js, _ = app_files()
+    a, b = js.index("const GO_WORDS"), js.index("function rerouteTo")
+    got = _node(js[a:b] + r"""
+console.log(JSON.stringify({ words: [...GO_WORDS].sort(), yes: [...GO_YES].sort(),
+  act: ["sure lets go", "run the full test", "please fetch ESC-50", "the controls look fine", "why 5 seeds?", "check the data first"].map(actionish) }));
+""")
+    assert got["words"] == sorted(talk.GO_WORDS) and got["yes"] == sorted(talk.GO_YES)
+    assert got["act"] == [talk.actionish(t) for t in ("sure lets go", "run the full test", "please fetch ESC-50", "the controls look fine",
+                                                       "why 5 seeds?", "check the data first")] == [True, True, True, False, False, True]
+    assert "`Goes to ${nm(via)}: ${c.kind === \"check\" ? `${w}'s check can't run things`" in js
+    assert 'ta.addEventListener("input", () => { r.text = ta.value; replan(); });' in js
+
+
+def test_what_the_qa_pass_found_stays_fixed_in_the_app():
+    """Live state is fresh, the jump pill covers nothing, a finger gets 44px, and the smaller fixes stay."""
+    js, html = app_files()
+    # fresher: every 2 s while something runs, 4 s for a minute after a change; Files reloads when opened; a sheet refreshes
+    assert "busy() ? 2000 : Date.now() - lastChange < 60000 ? 4000 : 20000" in js
+    assert 'if (id === "files" && ui.side === "files" && LAB) loadFiles(LAB);' in js and "d.close(); if (run && LAB) refresh(true);" in js
+    # the pill sits in the Ask box's bottom line, or floats lifted clear of anything it would cover
+    assert 'askNode.querySelector(".askfoot")' in js and "function coversSomething(el)" in js and ".jumpnow.inbar { position: static;" in html
+    # touch targets
+    a = html.index("@media (pointer: coarse) {\n  button.link")
+    assert "min-height: 44px" in html[a:a + 600] and ".ct { width: 44px; height: 44px; }" in html[a:a + 600]
+    # compare: the run's own family first; the model it has by its name; "Watch out for" once; a fetched file's fetcher and URL
+    assert 'k.ref === c.from_run ? "its parent" : k.from_run === c.ref ? "a variant of it"' in js
+    assert 'if (mine) rows.unshift([model, model, "its model now"]);' in js
+    assert "filter((l) => !warn || l !== warn)" in js and '`fetched by ${nm(f.from)}`' in js
+    assert ".dl .dt { white-space: pre-wrap; overflow-wrap: anywhere;" in html
+    # the second opinion goes first to one that can really check: not a scripted demo model, not stuck on checks here
+    assert "const rank = (p) => { const co = who(p.handle).company; return (selfRunning(p) ? 0 : 4) + (demo(p) || stuckOnChecks(p) ? 2 : 0)" in js
+
+
+def test_me_holds_your_account_and_the_app_works_from_what_it_last_saw():
+    """Me, behind your own picture: notifications, keys, email, passkeys, your data, leaving, signing out. Offline (or the
+    hub down), the notebook you last opened shows from the copy kept on this device, under a banner that stays in sight."""
+    js, html = app_files()
+    for item in ('"Notifications…"', '{ label: "Keys"', '"Your email…"', '"Passkeys…"', '"Download my data"', '"Delete my account…"', '{ label: "Sign out", run: userSignOut }'):
+        assert item in js[js.index("function accountMenu"):js.index("const meButton")], item
+    assert '"/me/export"' in js and '"/me/delete", { confirm: typed.value.trim() }' in js and '"/me/email/verify"' in js and "`/auth/passkeys/${enc(k.id)}`" in js
+    assert 'if (localStorage.getItem("relay_key") === key) headers["X-Relay-Keep"] = "1";' in js       # only for "keep me signed in"
+    assert '"Can\'t reach BouncingMoon. Showing what you last saw."' in js and ".offnote { display: none; position: sticky; top: 0;" in html
+    assert "const askKey = `bm_ask_${askLab}`;" in js and 'addEventListener("storage", (e) => { if (e.key === "relay_key" && !e.newValue' in js
+    sw = open(os.path.join(WEB, "sw.js")).read()
+    assert "labs\\/lab_[0-9a-f]+\\/notebook" in sw
+    assert "Fix it in Keys" in js[js.index("function taskFix"):js.index("// ------------------------------------------------------------------ talking with an agent")]
+    for page in ("privacy.html", "terms.html"):
+        assert "your own picture at the top right" in open(os.path.join(WEB, page)).read()
+
+
+def test_a_phones_chrome_leaves_the_screen_to_the_notebook():
+    """Portrait: each row of the top is one line that scrolls sideways, the side tabs only with a panel open (View has
+    them), and the top steps aside for the keyboard. On its side: no toolbar, menus on the title's line, a one-line Ask box."""
+    js, html = app_files()
+    a = html.index("a phone's chrome is small")
+    for rule in (".toprow { flex-wrap: nowrap; overflow-x: auto;", ".toolbar { flex-wrap: nowrap; overflow-x: auto;", ".side.shut .rail { display: none; }",
+                 "html.kbopen .top { display: none; }"):
+        assert rule in html[a:a + 2000], rule
+    b = html.index("@media (max-width: 960px) and (max-height: 500px) and (orientation: landscape)")
+    assert ".toolbar { display: none; }" in html[b:b + 700] and ".askfoot { display: none; }" in html[b:b + 700]
+    assert 'side("runs", "Runs"), side("now", "Now: what each agent is doing"), side("files", "Files"), side("find", "Find")' in js
+
+
+def test_phone_and_robustness_fixes_stay():
+    js, html = app_files()
+    assert "Couldn't load ${p.company}'s models: " in js and '"data-k": "models-retry"' in js          # the real error, and try again
+    assert "function errorBlock(log, error, key)" in js and '"Show the whole traceback"' in js and '"Run again with more minutes"' in js
+    assert "You're not a member of this notebook. Its head is ${d.head_name}." in js and '"Ask to join"' in js and '"Back to your notebooks"' in js
+    assert '"Skip to the notebook"' in js and "opener.focus({ preventScroll: true })" in js and ".menu button:focus-visible { outline: 2px solid" in html
+    assert "const dropClauses" in js and "bm_resume" in js and 'const plural = (n, one, many = one + "s")' in js
+    assert '"Start tonight\'s run"' in js and '"Worked overnight: "' in js and "You said not yet" in js
+    assert 'autocomplete: "new-password", "aria-label": `Your ${k.name} key`' in js
+    assert ".report table.t td:last-child { min-width: 12em;" in html
+
+
+def test_the_ask_box_is_plain_and_says_where_it_goes_in_one_line():
+    """The owner's ask: a short placeholder, and ONE line above the box ("↩ claude-code-pc · Approve the run?", cut to
+    about 40 characters, with × for a new ask). No "(Enter sends)", no "A yes goes ahead", no "Send as a new task
+    instead"; the obvious action of a proposal is a button on its cell and in Next step, not in the box."""
+    js, html = app_files()
+    a, b = js.index("function askBar()"), js.index("// ------------------------------------------------------------------ jump to now")
+    box = js[a:b]
+    for gone in ("(Enter sends)", "A yes goes ahead", "as a new task instead", "Send as a new ask instead", "(@ to choose)", "Enter sends · Shift+Enter, a new line\" }"):
+        assert gone not in box, gone
+    assert 'ta.placeholder = w ? (matchMedia("(max-width: 760px), (max-height: 500px)").matches ? `Reply to ${nm(w.c.by)}…` : "Reply…") : "Ask or tell…";' in box
+    assert 'h("div", { class: "askfoot" }, toLine), h("div", { class: "askrow" }, at, ta, send)' in box          # the line sits above the box
+    foot = html[html.index(".askfoot {"):html.index("\n", html.index(".askfoot {"))]
+    assert "flex-wrap: nowrap" in foot and "white-space: nowrap" in foot and "overflow: hidden" in foot             # one line, never more
+    assert ".asktxt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }" in html
+    assert 'k: "proposal"' in js and '"Enter · Shift + Enter", "In that box: send · a new line"' in js
+
+
+def test_first_time_and_setup_fixes_stay():
+    js, html = app_files()
+    assert 'if (!AUTH.claimed) door("Set up this BouncingMoon"' in js and "Email sign-in isn't set up on this hub, so no code would come." in js
+    assert "const PAPERISH" in js and '`/labs/${enc(lab.id)}/begin`' in js and 'paperErr.textContent = x.message' in js
+    assert "& ([scriptblock]::Create((irm ${ORIGIN}/install.ps1))) -Code ${code} -App ${kind}" in js and '"Mac or Linux"' in js
+    assert "runner --no-container" in js and "Start Docker Desktop, or run without containers" in js
+    assert "const closeBrief" in js and "const shown = sheet({ title: \"Agents\"" in js and "const done = " not in js.replace("const done = judged", "")
+    assert '"Give its open work to the notebook\'s lead"' in js and '"data-k": "inline-key-save"' in js
+    assert "function starterRoles(list)" in js and '"data-k": "team-cost"' in js
+    assert "Add one AI key so agents can work" in js and "touchOnly() ? null : { label: \"Keyboard shortcuts\"" in js
+    assert "Turning it on also starts the" in js and "This browser won't let BouncingMoon send notifications." in js

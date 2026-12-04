@@ -910,7 +910,7 @@ class Page:
                     f"<tbody>{''.join(trs)}</tbody></table></div>")
         plot = forest_plot([y["x"] for y in mine if y["x"]], f"Overnight: {c['tested']} idea{'' if c['tested'] == 1 else 's'}", self.standing)
         body = (f"<div class='box by'><pre class=wrap>{self.kw('overnight')} report</pre>{self.byline(None)}</div>"
-                f"<div class=outp><h2>Overnight report</h2><p class='mono dim'>{hhmm(c['started'])} to {hhmm(c.get('finished') or c['ends'])} · {c['round']} round{'' if c['round'] == 1 else 's'}"
+                f"<div class=outp><h2>Overnight report</h2><p class='mono dim'>{hhmm(c['started'])} to {hhmm(c.get('finished') or c['ends'])} UTC · {c['round']} round{'' if c['round'] == 1 else 's'}"
                 f" · {c['tested']} idea{'' if c['tested'] == 1 else 's'} · {esc(used)}</p>" + (f"<p class=dim>{esc(c['stop_reason'])}</p>" if c.get("stop_reason") else "") + "</div>"
                 f"<div style='padding-left:12px'>{group('Held', ['survived'], 'Shown before?')}{group('Failed', ['falsified'], 'Why')}"
                 f"{group('Not settled', ['inconclusive'], 'Why')}{group('Still open', ['testing', 'untested'], 'Where it stands')}"

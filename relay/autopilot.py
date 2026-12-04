@@ -63,7 +63,9 @@ class Autopilot:
         from .modelcalls import lab_spent
         hub = self.hub
         a = c.execute("SELECT role FROM agents WHERE handle=?", (x["proposed_by"],)).fetchone()
-        if not a or a["role"] == "human":
+        if not a:
+            return "the agent that proposed it was removed."
+        if a["role"] == "human":
             return "a person proposed it."
         t = c.execute("SELECT purpose FROM lab_tasks WHERE id=?", (x["task"],)).fetchone() if "task" in x.keys() and x["task"] else None
         if t and t["purpose"] == "night":

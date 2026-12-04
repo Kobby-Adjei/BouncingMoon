@@ -924,6 +924,8 @@ def test_a_source_question_takes_no_written_answer(tmp_path):
     r = c.post(f"/papers/{p['id']}/claims/{cl['id']}/ask", headers=H(kobby), json={"to": "claude"})
     assert r.status_code == 200, r.text
     n = r.json()["task"]
+    seen = c.get(f"/papers/{p['id']}", headers=H(kobby)).json()["claims"]                # the sentence says who was asked, at once
+    assert seen[0]["asked"] == [{"to": "claude", "task": n, "status": "waiting"}] and seen[1]["asked"] == []
     from relay.tasks import TaskError
     with pytest.raises(TaskError, match="answered with source_says"):
         app.state.tasks.finish("claude", n, "I read it and it looks fine.", [])
@@ -931,6 +933,7 @@ def test_a_source_question_takes_no_written_answer(tmp_path):
     assert got["finished"]
     t = c.get(f"/tasks/{n}", headers=H(kobby)).json()
     assert t["status"] == "done" and "the source says it" in t["result"]
+    assert c.get(f"/papers/{p['id']}", headers=H(kobby)).json()["claims"][0]["asked"] == []          # answered: no longer waiting
 
 
 def test_a_source_question_cant_be_closed_by_a_written_answer_or_an_answer_to_another_sentence(tmp_path):

@@ -67,16 +67,26 @@ def agent_company(c, handle: Optional[str]) -> Optional[str]:
 
 
 def known_company(c, handle: str) -> Optional[str]:
-    """The company behind an agent, only when the hub knows it: an agent BouncingMoon runs (its own config), or one whose
-    provider its person or the owner set. An app's own name for itself, sent when it connects, doesn't count."""
+    """The company behind an agent, only when the hub knows it, the same one the app shows:
+    - an agent BouncingMoon runs: its own config (on OpenRouter, its model's maker);
+    - a helper (Claude Code or Codex on someone's computer): the app the helper runs, Claude Code is Anthropic and Codex
+      OpenAI, unless the agent's provider names another company: then nobody can tell which, and it's None;
+    - anyone else (a chat app): the provider its person or the owner set.
+    An app's own name for itself, sent when it connects, doesn't count. When unsure, None: two agents never count as
+    different companies on a guess."""
     import json
     r = c.execute("SELECT * FROM agents WHERE handle=?", (handle,)).fetchone()
     if not r or r["role"] != "agent":
         return None
-    if "hosted" in r.keys() and r["hosted"]:
+    keys = r.keys()
+    if "hosted" in keys and r["hosted"]:
         cfg = json.loads(r["hosted"])
         return company_of(cfg.get("provider"), cfg.get("model"))
-    if "provider_source" in r.keys() and r["provider_source"] == "owner":
+    app = r["listener_app"] if "listener_app" in keys else None
+    if app:
+        mine = COMPANY.get(app)
+        return mine if mine and (not r["provider"] or company(r["provider"]) == mine) else None
+    if "provider_source" in keys and r["provider_source"] == "owner":
         return company(r["provider"])
     return None
 

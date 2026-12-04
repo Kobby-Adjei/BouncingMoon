@@ -35,13 +35,12 @@ from __future__ import annotations
 import json
 import re
 import secrets
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Callable, Optional
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,24}$")
@@ -60,6 +59,12 @@ class VerifyIn(BaseModel):
     email: Optional[str] = None
     code: Optional[str] = None
     token_hash: Optional[str] = None
+
+
+class EmailChangeIn(BaseModel):
+    email: str
+    code: str = Field(max_length=20)                         # sent to the new address
+    old_code: Optional[str] = Field(default=None, max_length=20)   # sent to the address on file now, when there is one
 
 
 class InviteAsk(BaseModel):
@@ -111,7 +116,12 @@ SEND_FAILED = (502, "The email couldn't be sent just now. Try again in a minute,
 NOT_SET_UP = (503, "This hub's email sender isn't set up for outside addresses yet. "
                    "Ask the hub's owner to set up email sending, or sign in with a key.")
 CODE_SECONDS, RESEND_GAP = 600, 60         # a hub-made code lives 10 minutes; one email a minute per address
-CODE_TRIES, CODE_WINDOW = 5, 900          # wrong codes allowed per email per 15 minutes
+CODE_TRIES, CODE_WINDOW = 5, 900          # wrong codes allowed per email per 15 minutes (a sign-in code: from one place)
+SIGNIN_TRIES_ALL = 50                     # wrong sign-in codes for one email from everywhere together, per 15 minutes
+SUPABASE_CODE = "supabase"                # a sign-in code row whose code Supabase sent: Supabase checks it
+SUPABASE_SECONDS = 3600                   # how long a code Supabase sent is asked about
+CHANGES_PER_HOUR = 5                      # a person asks to change their email this many times an hour, at most
+TO_ADDRESS_PER_HOUR = 3                   # change codes asked for one address an hour, by everyone on the hub together
 
 
 def supabase_error(status: int, body: bytes) -> tuple:
@@ -198,25 +208,59 @@ class Resend:
     def _http(self, method: str, url: str, headers: dict, body: Optional[bytes]):
         return http(method, url, headers, body)
 
-    def send_code(self, email: str, code: str) -> tuple:
-        """(status, body) from Resend. The email carries the code and nothing to click."""
-        spaced = f"{code[:3]} {code[3:]}"
-        text = (f"Your BouncingMoon sign-in code is {spaced}\n\nType it on the page that asked for it. It works for 10 "
-                f"minutes, once.\n\nDidn't ask for this? Ignore this email; nobody can sign in without the code.")
-        page = ("<div style=\"background:#f6f4ef;padding:40px 16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',"
-                "Helvetica,Arial,sans-serif;color:#18171d;text-align:center\">"
-                "<div style=\"font-size:15px;color:#6b6972\">Your BouncingMoon sign-in code</div>"
-                f"<div style=\"font-size:40px;font-weight:700;letter-spacing:6px;margin:14px 0 18px\">{spaced}</div>"
-                "<div style=\"font-size:14px;color:#6b6972;line-height:1.5\">Type it on the page that asked for it.<br>"
-                "It works for 10 minutes, once.</div>"
-                "<div style=\"font-size:12px;color:#9a98a0;margin-top:28px\">Didn't ask for this? Ignore it; "
-                "nobody can sign in without the code.</div></div>")
+    def send_code(self, email: str, code: str, purpose: str = "signin", target: str = "") -> tuple:
+        """(status, body) from Resend. The email carries the code and nothing to click. A sign-in code, or one that
+        confirms a change of email: sent to the new address ("change-new") and to the one on file ("change-old")."""
+        spaced, lead = f"{code[:3]} {code[3:]}", ""
+        if purpose == "change-old":
+            title = "Your BouncingMoon confirmation code"
+            lead = f"Someone signed in as you asked to change your BouncingMoon email to {target}."
+            what = f"{lead} Your confirmation code is {spaced}"
+            then = ("Type it only if you asked for this. It works for 10 minutes, once.")
+            aside = ("Didn't ask for this? Don't type it: your email stays as it is. Sign out of BouncingMoon on devices you don't "
+                     "know, and tell the hub's owner.")
+        elif purpose == "confirm":
+            title = "Your BouncingMoon confirmation code"
+            what = f"Your BouncingMoon confirmation code is {spaced}"
+            then = "Type it in BouncingMoon to confirm it's you. It works for 10 minutes, once."
+            aside = ("Didn't ask for this? Don't type it, and don't give it to anyone. Someone may be using your sign-in: sign out "
+                     "of BouncingMoon on devices you don't know, and tell the hub's owner.")
+        elif purpose == "change-new":
+            title = "Your BouncingMoon confirmation code"
+            what = f"Your BouncingMoon confirmation code is {spaced}"
+            then = "Type it on the page that asked for it, and you sign in with this address from then on. It works for 10 minutes, once."
+            aside = "Didn't ask for this? Ignore this email; nothing changes without the code."
+        else:
+            title = "Your BouncingMoon sign-in code"
+            what = f"Your BouncingMoon sign-in code is {spaced}"
+            then = "Type it on the page that asked for it. It works for 10 minutes, once."
+            aside = "Didn't ask for this? Ignore this email; nobody can sign in without the code."
+        text = f"{what}\n\n{then}\n\n{aside}"
+        page = self._page(title, spaced, then, aside, lead)
         return self.send("POST", "https://api.resend.com/emails",
                          {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json",
                           "User-Agent": "relay-hub"},
                          json.dumps({"from": self.sender, "to": [email], "subject": f"{spaced} is your BouncingMoon code",
                                      "text": text, "html": page}).encode())
 
+    @staticmethod
+    def _page(title: str, big: str, then: str, aside: str, lead: str = "") -> str:
+        import html as _html
+        e = _html.escape
+        return ("<div style=\"background:#f6f4ef;padding:40px 16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',"
+                "Helvetica,Arial,sans-serif;color:#18171d;text-align:center\">"
+                + (f"<div style=\"font-size:15px;color:#18171d;line-height:1.5;margin-bottom:12px\">{e(lead)}</div>" if lead else "")
+                + f"<div style=\"font-size:15px;color:#6b6972\">{e(title)}</div>"
+                + (f"<div style=\"font-size:40px;font-weight:700;letter-spacing:6px;margin:14px 0 18px\">{e(big)}</div>" if big else "")
+                + f"<div style=\"font-size:14px;color:#6b6972;line-height:1.5\">{e(then)}</div>"
+                + f"<div style=\"font-size:12px;color:#9a98a0;margin-top:28px\">{e(aside)}</div></div>")
+
+    def send_notice(self, email: str, subject: str, text: str) -> tuple:
+        """A plain word to a person, nothing to click: e.g. that the email on their account changed."""
+        return self.send("POST", "https://api.resend.com/emails",
+                         {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json", "User-Agent": "relay-hub"},
+                         json.dumps({"from": self.sender, "to": [email], "subject": subject, "text": text,
+                                     "html": self._page(subject, "", text, "")}).encode())
 
     def send_digest(self, email: str, lines: list, home: str, stop_url: str = "") -> tuple:
         """Once a day at most, only when something waits. What needs the person's own answer comes first, each with its own
@@ -286,9 +330,13 @@ def resend_refusal(status: int, body: bytes) -> tuple:
 class HandoffIn(BaseModel):
     code: str = Field(max_length=100)
 
+
+class StepUpIn(BaseModel):
+    code: str = Field(max_length=20)
+    endpoint: Optional[str] = Field(default=None, max_length=1000)   # this browser's notifications, which move with it
+
 def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = None) -> None:
     store, auth = hub.store, hub.auth
-    wrong_codes: dict = {}          # email -> times of recent wrong codes (in memory; a restart forgets)
 
     # One-time cleanup, Nov 18 2026: before sign-in links waited for a press of "Sign in", a mail
     # scanner that opened Kobby's links was handed two email sessions. Every email session made
@@ -331,46 +379,102 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
     # A passkey belongs to the address it was made on, and a browser keeps a sign-in per address. When the hub
     # moves, the app on the old address asks for a one-time code and opens the new address with it; the new
     # address trades it for a sign-in there, and offers a passkey for itself. Codes work once, for 2 minutes.
+    # A code is for the account (its name and when it was made: a new account under the same name can't use it), and
+    # each side is one transaction, so removing the email (which ends sign-ins and codes alike) never falls between.
     with store.tx() as c:
         c.execute("CREATE TABLE IF NOT EXISTS handoffs(code_hash TEXT PRIMARY KEY, handle TEXT NOT NULL, expires REAL NOT NULL)")
+        if "born" not in {r["name"] for r in c.execute("PRAGMA table_info(handoffs)")}:
+            c.execute("DELETE FROM handoffs")                       # 2 minutes at most: codes from before just go
+            c.execute("ALTER TABLE handoffs ADD COLUMN born REAL")  # when the account it's for was made
 
     @app.post("/auth/handoff")
-    def handoff(me: dict = Depends(auth)):
+    def handoff(request: Request, me: dict = Depends(auth)):
         if me["role"] != "human":
             raise HTTPException(403, "Only a person signs in on the new address this way.")
         code = "ho_" + secrets.token_urlsafe(24)
         with store.tx() as c:
+            hub.require_recent_auth(me, request, c)   # a sign-in moved elsewhere outlives the one here: only a fresh one moves
+            born = c.execute("SELECT created FROM agents WHERE handle=?", (me["handle"],)).fetchone()["created"]
             c.execute("DELETE FROM handoffs WHERE expires<?", (hub.now(),))
-            c.execute("INSERT INTO handoffs(code_hash,handle,expires) VALUES (?,?,?)", (hub.hash(code), me["handle"], hub.now() + 120))
+            c.execute("INSERT INTO handoffs(code_hash,handle,expires,born) VALUES (?,?,?,?)",
+                      (hub.hash(code), me["handle"], hub.now() + 120, born))
         return {"code": code, "home": getattr(hub, "public_url", None)}
 
     @app.post("/auth/handoff/claim")
     def handoff_claim(body: HandoffIn):
+        gone = HTTPException(400, "That link has expired. Open BouncingMoon on the old address and try again.")
         with store.tx() as c:
-            r = c.execute("SELECT handle FROM handoffs WHERE code_hash=? AND expires>?", (hub.hash(body.code), hub.now())).fetchone()
+            r = c.execute("SELECT handle, born FROM handoffs WHERE code_hash=? AND expires>?", (hub.hash(body.code), hub.now())).fetchone()
             c.execute("DELETE FROM handoffs WHERE code_hash=?", (hub.hash(body.code),))
-        if not r:
-            raise HTTPException(400, "That link has expired. Open BouncingMoon on the old address and try again.")
-        return hub.new_session(r["handle"])
+            if not r or not c.execute(       # the same account: its name, and when it was made (IS: an old one may have none)
+                    "SELECT 1 FROM agents WHERE handle=? AND role='human' AND created IS ?", (r["handle"], r["born"])).fetchone():
+                raise_after = gone
+            else:
+                raise_after = None
+                # never fresh: confirming it's you is done again on the new address
+                out = hub.new_session(r["handle"], c=c)
+        if raise_after:
+            raise raise_after
+        return out
 
     @app.post("/auth/email")
-    def auth_email(body: EmailIn, request: Request):
-        """Send a sign-in link. The answer is the same whether or not the email is on this hub,
-        so the page can't be used to find out who is."""
+    def auth_email(body: EmailIn, request: Request, background: BackgroundTasks):
+        """Send a sign-in code. The answer is the same, and comes just as fast, whether or not the email is on this hub:
+        the email goes out after the answer, so the page can't be used to find out who is. What the mail service says
+        (a refusal, a minute not yet up) goes to the hub's log, not to the page."""
         if not (resend or supabase):
             raise HTTPException(404, "email sign-in isn't set up on this hub")
         email = norm_email(body.email)
         with store.ro() as c:
-            known = c.execute("SELECT 1 FROM people_emails WHERE email=?", (email,)).fetchone()
-        if known and not (resend and send_code(email, fallback=supabase is not None)):   # Supabase sends
-            origin = f"{request.url.scheme}://{request.url.netloc}"
-            status, raw = supabase.send_link(email, origin + "/app")
-            if not 200 <= status < 300:
-                code, msg = supabase_error(status, raw)
-                log(f"Supabase refused to send a sign-in email to {mask_email(email)}: "
-                    f"status={status} code={code or '-'} msg={msg[:200] or '-'}")
-                raise HTTPException(*SEND_REFUSED.get(code, SEND_FAILED))
+            known = bool(c.execute("SELECT 1 FROM people_emails WHERE email=?", (email,)).fetchone())
+        code = keep_signin(email, known)
+        if code is None:
+            log(f"No sign-in email to {mask_email(email)}: one was asked for less than a minute ago")
+        elif known:
+            background.add_task(send_signin, email, f"{request.url.scheme}://{request.url.netloc}", code)
         return {"sent": True}
+
+    def keep_signin(email: str, known: bool) -> Optional[str]:
+        """The sign-in code row, made alike for any address (the same minute between asks, the same tries, the same end),
+        so signing in with it answers alike whether or not the address is on this hub. For an address that isn't, the row
+        holds a code nobody has and no code can match. Returns the code to send (or SUPABASE_CODE: Supabase makes and
+        sends it), or None within the minute."""
+        now = hub.now()
+        with store.tx() as c:
+            r = c.execute("SELECT sent FROM email_codes WHERE email=? AND purpose='signin' AND handle=''", (email,)).fetchone()
+            if r and now - r["sent"] < RESEND_GAP:
+                return None
+            if resend:
+                code = f"{secrets.randbelow(10 ** 6):06d}"
+                h, until = code_hash(email, code), now + CODE_SECONDS
+                if not known:
+                    h = "unsent:" + h
+            else:
+                code, h, until = SUPABASE_CODE, SUPABASE_CODE, now + SUPABASE_SECONDS
+            c.execute("INSERT OR REPLACE INTO email_codes(email,purpose,handle,code_hash,sent,expires,tries) VALUES (?,'signin','',?,?,?,0)",
+                      (email, h, now, until))
+        return code
+
+    def send_signin(email: str, origin: str, code: str) -> None:
+        """After the answer went: email the code (Resend), or have Supabase send its own. What the mail service says goes
+        to the log. A code Resend refused stays as it is (as a stranger's does) unless Supabase sends one instead."""
+        if code != SUPABASE_CODE:
+            status, raw = resend.send_code(email, code, "signin", "")
+            if 200 <= status < 300:
+                return
+            log(f"Resend refused to send a sign-in code to {mask_email(email)}: status={status} "
+                f"body={raw[:200].decode('utf-8', 'replace') if isinstance(raw, bytes) else str(raw)[:200]}"
+                + ("; Supabase sends it instead" if supabase else ""))
+            if supabase is None:
+                return
+            with store.tx() as c:
+                c.execute("UPDATE email_codes SET code_hash=?, expires=? WHERE email=? AND purpose='signin' AND handle=''",
+                          (SUPABASE_CODE, hub.now() + SUPABASE_SECONDS, email))
+        status, raw = supabase.send_link(email, origin + "/app")     # Supabase sends
+        if not 200 <= status < 300:
+            code, msg = supabase_error(status, raw)
+            log(f"Supabase refused to send a sign-in email to {mask_email(email)}: "
+                f"status={status} code={code or '-'} msg={msg[:200] or '-'}")
 
     @app.post("/auth/session")
     def auth_session(body: SessionIn):
@@ -379,46 +483,63 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
         return start_session(supabase.user(body.access_token.strip()))
 
     @app.post("/auth/verify")
-    def auth_verify(body: VerifyIn):
+    def auth_verify(body: VerifyIn, request: Request):
         """Sign in with the code from the email (with the email it went to), or with the token hash
-        from a link that points at /app (the page only sends it when the person presses Sign in)."""
+        from a link that points at /app (the page only sends it when the person presses Sign in).
+
+        A code answers alike for any address: every address asked for has a code row (one nobody has, for an address that
+        isn't on this hub), wrong tries are counted the same way for all, and the same codes go to Supabase. Wrong tries
+        are counted by address and by where they come from, and never use up the code: a stranger guessing at someone's
+        address from elsewhere stops only themselves (and, past SIGNIN_TRIES_ALL from everywhere, everyone for a while)."""
         if not (resend or supabase):
             raise HTTPException(404, "email sign-in isn't set up on this hub")
         bad = HTTPException(401, "That code didn't work. Check it, or ask for a new email.")
-        if resend and not body.token_hash:
-            email = norm_email(body.email or "")
-            with store.ro() as c:
-                ours = c.execute("SELECT 1 FROM email_codes WHERE email=?", (email,)).fetchone()
-            if ours or supabase is None:          # a code the hub sent; otherwise Supabase sent it (the fallback)
-                return start_session(check_code(email, body.code or "", bad))
-        if supabase is None:
-            raise HTTPException(400, "Type the code from the email.")
         if body.token_hash:
-            payload, email = {"token_hash": body.token_hash.strip()}, None
-            bad = HTTPException(401, "That sign-in link has expired or was already used. Ask for a new one.")
-        else:
-            email = norm_email(body.email or "")
-            code = re.sub(r"\s+", "", body.code or "")
-            if not CODE_RE.match(code):
+            if supabase is None:
                 raise HTTPException(400, "Type the code from the email.")
-            now = time.time()
-            recent = [t for t in wrong_codes.get(email, []) if now - t < CODE_WINDOW]
-            wrong_codes[email] = recent
-            if len(recent) >= CODE_TRIES:
-                raise HTTPException(429, "Too many wrong codes. Ask for a new email in a few minutes.")
-            with store.ro() as c:
-                known = c.execute("SELECT 1 FROM people_emails WHERE email=?", (email,)).fetchone()
-            if not known:                   # same answer as a wrong code; Supabase isn't asked
-                recent.append(now)
-                raise bad
-            payload = {"email": email, "token": code}
+            return start_session(supabase_user({"token_hash": body.token_hash.strip()}, None,
+                                               HTTPException(401, "That sign-in link has expired or was already used. Ask for a new one.")))
+        email = norm_email(body.email or "")
+        code = re.sub(r"\s+", "", body.code or "")
+        if not CODE_RE.match(code):
+            raise HTTPException(400, "Type the code from the email.")
+        ip, now = hub.client_ip(request) or "-", hub.now()
+        refuse, upstream = None, False
+        with store.tx() as c:            # decide inside, raise after: a wrong try must be counted, not rolled back
+            c.execute("DELETE FROM signin_tries WHERE at<?", (now - CODE_WINDOW,))
+            mine = c.execute("SELECT COUNT(*) FROM signin_tries WHERE email=? AND ip=?", (email, ip)).fetchone()[0]
+            every = c.execute("SELECT COUNT(*) FROM signin_tries WHERE email=?", (email,)).fetchone()[0]
+            r = c.execute("SELECT * FROM email_codes WHERE email=? AND purpose='signin' AND handle=''", (email,)).fetchone()
+            if mine >= CODE_TRIES or every >= SIGNIN_TRIES_ALL:
+                refuse = HTTPException(429, "Too many wrong codes. Ask for a new email in a few minutes.")
+            elif r and r["expires"] > now and r["code_hash"] == SUPABASE_CODE:
+                upstream = True                  # Supabase sent it: Supabase checks it (for any address alike)
+            elif r and r["expires"] > now and secrets.compare_digest(r["code_hash"], code_hash(email, code)):
+                c.execute("DELETE FROM email_codes WHERE email=? AND purpose='signin' AND handle=''", (email,))   # works once
+                c.execute("DELETE FROM signin_tries WHERE email=?", (email,))
+            else:
+                c.execute("INSERT INTO signin_tries(email,ip,at) VALUES (?,?,?)", (email, ip, now))
+                refuse = HTTPException(401, "That code has expired. Ask for a new email.") if r and r["expires"] <= now else bad
+        if refuse:
+            raise refuse
+        if not upstream:
+            return start_session({"email": email, "email_confirmed_at": now})
+        u = supabase_user({"email": email, "token": code}, email, bad, ip)
+        with store.tx() as c:
+            c.execute("DELETE FROM email_codes WHERE email=? AND purpose='signin' AND handle=''", (email,))
+            c.execute("DELETE FROM signin_tries WHERE email=?", (email,))
+        return start_session(u)
+
+    def supabase_user(payload: dict, email: Optional[str], bad: HTTPException, ip: str = "-") -> Optional[dict]:
+        """Supabase checks a code (or a link's token hash); its user, or the refusal. A wrong code counts as one here."""
         status, raw = supabase.verify(payload)
         if not 200 <= status < 300:
             err, msg = supabase_error(status, raw)
             log(f"Supabase didn't accept a sign-in {'code' if email else 'link'}"
                 f"{' for ' + mask_email(email) if email else ''}: status={status} code={err or '-'} msg={msg[:200] or '-'}")
             if email:
-                wrong_codes.setdefault(email, []).append(time.time())
+                with store.tx() as c:
+                    c.execute("INSERT INTO signin_tries(email,ip,at) VALUES (?,?,?)", (email, ip, hub.now()))
             if err.startswith("over_"):
                 raise HTTPException(429, "Too many tries right now. Wait a few minutes and try again.")
             raise bad
@@ -429,61 +550,100 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
         u = got.get("user") if isinstance(got, dict) else None
         if not u and isinstance(got, dict) and got.get("access_token"):
             u = supabase.user(got["access_token"])
-        if email:
-            wrong_codes.pop(email, None)
-        return start_session(u)
+        return u
 
     # ------------------------------------------------------------ the hub's own codes (Resend)
+    # A code is for one purpose: signing in ("signin"), or confirming a change of email, at the new address ("change-new")
+    # or at the one on file ("change-old"), for the person who asked (handle). Sign-in takes only sign-in codes; a change
+    # takes only its own two.
+    CODES = ("CREATE TABLE IF NOT EXISTS {name}(email TEXT NOT NULL, purpose TEXT NOT NULL DEFAULT 'signin',"
+             " handle TEXT NOT NULL DEFAULT '', code_hash TEXT NOT NULL, sent REAL NOT NULL, expires REAL NOT NULL,"
+             " tries INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(email, purpose, handle))")
     with store.tx() as c:
-        c.execute("CREATE TABLE IF NOT EXISTS email_codes(email TEXT PRIMARY KEY, code_hash TEXT NOT NULL,"
-                  " sent REAL NOT NULL, expires REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 0)")
+        c.execute(CODES.format(name="email_codes"))
+        if "purpose" not in {r["name"] for r in c.execute("PRAGMA table_info(email_codes)")}:
+            # A hub from before purposes: its table is keyed by the email alone, so a column added in place would let a
+            # change's code overwrite a sign-in code waiting for the same address. Rebuilt in this one transaction. The
+            # codes still waiting are dropped, not carried over: nothing says what each was for, so none may stand in for a
+            # sign-in code (they'd expire within 10 minutes anyway; whoever was waiting asks for another).
+            c.execute("DROP TABLE IF EXISTS email_codes_v2")
+            c.execute(CODES.format(name="email_codes_v2"))
+            c.execute("DROP TABLE email_codes")
+            c.execute("ALTER TABLE email_codes_v2 RENAME TO email_codes")
+        c.execute("CREATE TABLE IF NOT EXISTS email_change_asks(handle TEXT NOT NULL, at REAL NOT NULL)")
+        c.execute("CREATE TABLE IF NOT EXISTS email_change_targets(email TEXT NOT NULL, at REAL NOT NULL)")   # whoever asked
+        c.execute("CREATE TABLE IF NOT EXISTS signin_tries(email TEXT NOT NULL, ip TEXT NOT NULL, at REAL NOT NULL)")  # wrong codes
 
-    def code_hash(email: str, code: str) -> str:
-        return hub.hash(f"email-code:{email}:{code}")
+    def code_hash(email: str, code: str, purpose: str = "signin", handle: str = "", target: str = "") -> str:
+        if purpose == "signin":
+            return hub.hash(f"email-code:{email}:{code}")
+        return hub.hash(f"email-code:{purpose}:{handle}:{email}:{target}:{code}")   # a change's code: for this person and address
 
-    def send_code(email: str, fallback: bool = False) -> bool:
-        """Email a hub-made code. False when Resend refused and Supabase should send instead."""
+    def send_code(email: str, fallback: bool = False, purpose: str = "signin", handle: str = "", target: str = "",
+                  deliver: bool = True) -> bool:
+        """Email a hub-made code. False when Resend refused and Supabase should send instead. With deliver=False the code is
+        kept exactly as if sent (the same waits, the same tries), not sent, and returned: deliver_later sends it, or nothing
+        does (an address that isn't free, so confirming it answers just as it would for one that is)."""
         now = hub.now()
+        key = (email, purpose, handle)
         with store.tx() as c:
-            r = c.execute("SELECT sent FROM email_codes WHERE email=?", (email,)).fetchone()
+            r = c.execute("SELECT sent FROM email_codes WHERE email=? AND purpose=? AND handle=?", key).fetchone()
             if r and now - r["sent"] < RESEND_GAP:
                 raise HTTPException(429, "An email is already on its way. Wait a minute before asking for another.")
             code = f"{secrets.randbelow(10 ** 6):06d}"
-            c.execute("INSERT OR REPLACE INTO email_codes(email,code_hash,sent,expires,tries) VALUES (?,?,?,?,0)",
-                      (email, code_hash(email, code), now, now + CODE_SECONDS))
-        status, raw = resend.send_code(email, code)
+            c.execute("INSERT OR REPLACE INTO email_codes(email,purpose,handle,code_hash,sent,expires,tries) VALUES (?,?,?,?,?,?,0)",
+                      (*key, code_hash(email, code, purpose, handle, target), now, now + CODE_SECONDS))
+        if not deliver:
+            return code
+        status, raw = resend.send_code(email, code, purpose, target)
         if not 200 <= status < 300:
             with store.tx() as c:          # nothing was sent: no code to wait for, and no minute to wait
-                c.execute("DELETE FROM email_codes WHERE email=?", (email,))
-            log(f"Resend refused to send a sign-in code to {mask_email(email)}: status={status} "
-                f"body={raw[:200].decode('utf-8', 'replace') if isinstance(raw, bytes) else str(raw)[:200]}"
+                c.execute("DELETE FROM email_codes WHERE email=? AND purpose=? AND handle=?", key)
+            log(f"Resend refused to send a {'sign-in' if purpose == 'signin' else 'confirmation'} code to {mask_email(email)}: "
+                f"status={status} body={raw[:200].decode('utf-8', 'replace') if isinstance(raw, bytes) else str(raw)[:200]}"
                 + ("; Supabase sends it instead" if fallback else ""))
             if fallback:
                 return False
             raise HTTPException(*resend_refusal(status, raw))
         return True
 
-    def check_code(email: str, typed: str, bad: HTTPException) -> dict:
-        code = re.sub(r"\s+", "", typed)
-        if not CODE_RE.match(code):
-            raise HTTPException(400, "Type the code from the email.")
+    def deliver_later(email: str, code: str, purpose: str, handle: str, target: str) -> None:
+        """Send a code kept by send_code(deliver=False), after the answer went. Refused: the hub logs why, and the code
+        stays just as an unsent one does for a taken address (the same tries, the same minute), so confirming answers
+        alike either way; the person sees no code come and asks again in a minute."""
+        status, raw = resend.send_code(email, code, purpose, target)
+        if not 200 <= status < 300:
+            log(f"Resend refused to send a confirmation code to {mask_email(email)}: status={status}")
+
+    def check_codes(items: list) -> None:
+        """Check one code or several together: each item is (email, purpose, handle, target, typed, bad). All must be
+        right; then all are used up. A wrong one counts against its own code, and none is used, so a person who mistyped
+        one of two types it again rather than starting over."""
+        typed = []
+        for email, purpose, handle, target, raw, bad in items:
+            code = re.sub(r"\s+", "", raw or "")
+            if not CODE_RE.match(code):
+                raise HTTPException(400, "Type the code from the email.")
+            typed.append((email, purpose, handle, target, code, bad))
         now, refuse = hub.now(), None
         with store.tx() as c:            # decide inside, raise after: a wrong try must be counted, not rolled back
-            r = c.execute("SELECT * FROM email_codes WHERE email=?", (email,)).fetchone()
-            if not r:
-                refuse = bad
-            elif r["expires"] <= now:
-                refuse = HTTPException(401, "That code has expired. Ask for a new email.")
-            elif r["tries"] >= CODE_TRIES:
-                refuse = HTTPException(429, "Too many wrong codes. Ask for a new email.")
-            elif not secrets.compare_digest(r["code_hash"], code_hash(email, code)):
-                c.execute("UPDATE email_codes SET tries=tries+1 WHERE email=?", (email,))
-                refuse = bad
-            else:
-                c.execute("DELETE FROM email_codes WHERE email=?", (email,))   # a code works once
+            for email, purpose, handle, target, code, bad in typed:
+                key = (email, purpose, handle)
+                r = c.execute("SELECT * FROM email_codes WHERE email=? AND purpose=? AND handle=?", key).fetchone()
+                if not r:
+                    refuse = refuse or bad
+                elif r["expires"] <= now:
+                    refuse = refuse or HTTPException(bad.status_code, "That code has expired. Ask for a new email.")
+                elif r["tries"] >= CODE_TRIES:
+                    refuse = refuse or HTTPException(429, "Too many wrong codes. Ask for a new email.")
+                elif not secrets.compare_digest(r["code_hash"], code_hash(email, code, purpose, handle, target)):
+                    c.execute("UPDATE email_codes SET tries=tries+1 WHERE email=? AND purpose=? AND handle=?", key)
+                    refuse = refuse or bad
+            if not refuse:
+                for email, purpose, handle, *_ in typed:       # a code works once
+                    c.execute("DELETE FROM email_codes WHERE email=? AND purpose=? AND handle=?", (email, purpose, handle))
         if refuse:
             raise refuse
-        return {"email": email, "email_confirmed_at": now}
 
     def start_session(u: Optional[dict]) -> dict:
         """A hub session for a confirmed Supabase user whose email is on this hub."""
@@ -496,8 +656,8 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
                 raise HTTPException(403, f"{email} isn't on this hub yet. Ask the owner to add it.")
             token = "rly_sess_" + secrets.token_urlsafe(32)
             now = hub.now()
-            c.execute("INSERT INTO sessions(token_hash,handle,created,expires,last_used) VALUES (?,?,?,?,?)",
-                      (hub.hash(token), r["handle"], now, now + SESSION_DAYS * 86400, now))
+            c.execute("INSERT INTO sessions(token_hash,handle,created,expires,last_used,auth_at) VALUES (?,?,?,?,?,?)",
+                      (hub.hash(token), r["handle"], now, now + SESSION_DAYS * 86400, now, now))   # a sign-in: fresh
             c.execute("UPDATE agents SET last_seen=? WHERE handle=?", (now, r["handle"]))
             owner = bool(c.execute("SELECT owner FROM agents WHERE handle=?", (r["handle"],)).fetchone()["owner"])
         return {"token": token, "handle": r["handle"], "owner": owner}
@@ -507,7 +667,7 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
         tok = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
         if tok.startswith("rly_sess_"):
             with store.tx() as c:
-                c.execute("DELETE FROM sessions WHERE token_hash=?", (hub.hash(tok),))
+                hub.end_session(c, hub.hash(tok))
         return {"signed_out": True}
 
     # ------------------------------------------------------------ asking for an invite (strangers)
@@ -619,11 +779,13 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
 
     # ------------------------------------------------------------ people and their emails
     @app.post("/people")
-    def add_person(body: PersonIn, me: dict = Depends(auth)):
+    def add_person(body: PersonIn, request: Request, me: dict = Depends(auth)):
         need_owner(me)
+        hub.require_recent_auth(me, request)      # a new person's email is a new way in
         hub.check_new_agent(body.handle, "human")
         email = norm_email(body.email)
         with store.tx() as c:
+            hub.require_recent_auth(me, request, c)   # again where it's written: a sign-in ended meanwhile stops it
             if c.execute("SELECT 1 FROM agents WHERE handle=?", (body.handle,)).fetchone():
                 raise HTTPException(409, f"{body.handle} is already taken")
             # a person signs in by email; their key is random and never shown
@@ -632,21 +794,167 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
             set_email(c, body.handle, email)
         return {"handle": body.handle, "email": email}
 
+    def tell_old_address(old: Optional[str], new: str, handle: str) -> None:
+        """The address an account used to sign in with hears that it changed: if it wasn't them, they know at once."""
+        if not (resend and old) or old == new:
+            return
+        status, _ = resend.send_notice(
+            old, "Your BouncingMoon email changed",
+            f"The email {handle} signs in to BouncingMoon with is now {new}. This address ({old}) no longer signs in. "
+            f"If you didn't change it, tell the hub's owner right away.")
+        if not 200 <= status < 300:
+            log(f"Resend refused to tell {mask_email(old)} that its email changed: status={status}")
+
     @app.put("/people/{handle}/email")
-    def put_email(handle: str, body: EmailIn, me: dict = Depends(auth)):
-        if not (me["handle"] == handle and me["role"] == "human"):
-            need_owner(me)
+    def put_email(handle: str, body: EmailIn, request: Request, me: dict = Depends(auth)):
+        """The owner (or the operator's admin token) sets another person's email. A person never sets their own here, not
+        even their first: an address they sign in with takes a code sent to it (and, when there is one, to the address on
+        file) at /me/email, so a borrowed sign-in can't add a way in of its own. The owner's own session needs a fresh
+        sign-in for this (the address becomes a way into that person's account), and the old address hears of it."""
         email = norm_email(body.email)
+        self_ = me["handle"] == handle and me["role"] == "human"
+        if not self_:
+            need_owner(me)
         with store.tx() as c:
             person(c, handle)
+            r = c.execute("SELECT email FROM people_emails WHERE handle=?", (handle,)).fetchone()
+            old = r["email"] if r else None
+            if self_ and old != email:
+                raise HTTPException(409, "Set your email from Me › Your email: it takes a code sent to the new address"
+                                         + (" and one sent to the address you use now." if old else "."))
+            if old != email:
+                hub.require_recent_auth(me, request, c)
             set_email(c, handle, email)
+        tell_old_address(old, email, handle)
         return {"handle": handle, "email": email}
 
+    # ------------------------------------------------------------ your own email, added or changed from the app, by a code
+    # Adding a first email takes the code sent to it. Changing one takes that and a code sent to the address on file, and
+    # that address hears of the change after: whoever holds a sign-in for a while can't make it theirs for good.
+    @app.post("/me/email")
+    def my_email(body: EmailIn, request: Request, background: BackgroundTasks, me: dict = Depends(auth)):
+        """Send the codes. The answer is the same whether or not the address belongs to someone else on the hub (nothing
+        is sent to it then), so this can't be used to find out who is here; confirming it still refuses."""
+        if me["role"] != "human":
+            raise HTTPException(403, "Sign in as yourself to change your email.")
+        if not resend:
+            raise HTTPException(409, "This hub can't send email, so an address can't be confirmed here. Ask whoever runs it to set up email.")
+        email, now = norm_email(body.email), hub.now()
+        with store.tx() as c:
+            r = c.execute("SELECT email FROM people_emails WHERE handle=?", (me["handle"],)).fetchone()
+            current = r["email"] if r else None
+            if current == email:
+                raise HTTPException(400, "That's already your email.")
+            if not current:          # a first address is a new way in, and no mailbox on file vouches for it: a fresh sign-in does
+                hub.require_recent_auth(me, request)
+            c.execute("DELETE FROM email_change_asks WHERE at<?", (now - 3600,))
+            asks = [x["at"] for x in c.execute("SELECT at FROM email_change_asks WHERE handle=?", (me["handle"],))]
+            if asks and now - max(asks) < RESEND_GAP:
+                raise HTTPException(429, "An email is already on its way. Wait a minute before asking for another.")
+            if len(asks) >= CHANGES_PER_HOUR:
+                raise HTTPException(429, "You've asked for several codes already. Try again in an hour.")
+            # one address can't be sent codes over and over by many people asking for it, whether it's free or not
+            c.execute("DELETE FROM email_change_targets WHERE at<?", (now - 3600,))
+            if c.execute("SELECT COUNT(*) n FROM email_change_targets WHERE email=?", (email,)).fetchone()["n"] >= TO_ADDRESS_PER_HOUR:
+                raise HTTPException(429, "Several codes went to that address already. Try again in an hour.")
+            c.execute("INSERT INTO email_change_asks(handle,at) VALUES (?,?)", (me["handle"], now))
+            c.execute("INSERT INTO email_change_targets(email,at) VALUES (?,?)", (email, now))
+            taken = c.execute("SELECT 1 FROM people_emails WHERE email=? AND handle<>?", (email, me["handle"])).fetchone()
+        # an address that's someone else's isn't mailed, but gets a code kept all the same (one nobody has): confirming then
+        # counts tries and answers exactly as for a free address. A free one's email goes out after the answer, so the
+        # answer (and how long it takes) is the same either way: neither step tells who is on the hub
+        code = send_code(email, purpose="change-new", handle=me["handle"], deliver=False)
+        if not taken:
+            background.add_task(deliver_later, email, code, "change-new", me["handle"], "")
+        if current:
+            send_code(current, purpose="change-old", handle=me["handle"], target=email)
+        return {"sent": True, "email": email, "current": current}
+
+    @app.post("/me/email/verify")
+    def my_email_verify(body: EmailChangeIn, request: Request, me: dict = Depends(auth)):
+        if me["role"] != "human":
+            raise HTTPException(403, "Sign in as yourself to change your email.")
+        if not resend:
+            raise HTTPException(409, "This hub can't send email, so an address can't be confirmed here.")
+        email = norm_email(body.email)
+        with store.ro() as c:
+            r = c.execute("SELECT email FROM people_emails WHERE handle=?", (me["handle"],)).fetchone()
+        current = r["email"] if r else None
+        if not current:
+            hub.require_recent_auth(me, request)
+        items = [(email, "change-new", me["handle"], "", body.code,
+                  HTTPException(400, f"The code sent to {email} didn't work. Check it, or ask for a new one."))]
+        if current and current != email:
+            if not (body.old_code or "").strip():
+                raise HTTPException(400, f"Type the code we sent to {current} too.")
+            items.append((current, "change-old", me["handle"], email, body.old_code,
+                          HTTPException(400, f"The code sent to {current} didn't work. Check it, or ask for a new one.")))
+        check_codes(items)
+        with store.tx() as c:
+            r = c.execute("SELECT email FROM people_emails WHERE handle=?", (me["handle"],)).fetchone()
+            if (r["email"] if r else None) != current:
+                raise HTTPException(409, "Your email changed meanwhile. Start again.")
+            if not current:
+                hub.require_recent_auth(me, request, c)
+            set_email(c, me["handle"], email)          # still refuses an address that belongs to someone else
+        tell_old_address(current, email, me["handle"])
+        return {"email": email}
+
+    @app.get("/me/email")
+    def my_email_now(me: dict = Depends(auth)):
+        with store.ro() as c:
+            r = c.execute("SELECT email FROM people_emails WHERE handle=?", (me["handle"],)).fetchone()
+        return {"email": r["email"] if r else None, "can_send": bool(resend)}
+
     @app.delete("/people/{handle}/email")
-    def delete_email(handle: str, me: dict = Depends(auth)):
+    def delete_email(handle: str, request: Request, me: dict = Depends(auth)):
+        """Removing an email ends every sign-in it made, and every sign-in on its way to another address (a handoff), so
+        nothing made with it outlives it. From a browser session it takes a fresh sign-in first."""
         if not (me["handle"] == handle and me["role"] == "human"):
             need_owner(me)
         with store.tx() as c:
+            hub.require_recent_auth(me, request, c)
             n = c.execute("DELETE FROM people_emails WHERE handle=?", (handle,)).rowcount
             c.execute("DELETE FROM sessions WHERE handle=?", (handle,))
+            c.execute("DELETE FROM handoffs WHERE handle=?", (handle,))
         return {"removed": bool(n)}
+
+    # ------------------------------------------------------------ confirming it's you with a code by email (step-up)
+    # What could turn a borrowed sign-in into lasting access asks for a sign-in from the last 10 minutes (hub.py,
+    # require_recent_auth). Instead of signing in again, the person types a code sent to the address on file; a passkey
+    # does the same (oauth.py, /auth/step-up/passkey). Either one swaps the session for a new token (hub.confirm_session).
+    # Only the hub's own codes (Resend) confirm: a Supabase code can't say whether it was sent to sign in or to confirm,
+    # so a hub with Supabase alone confirms with a passkey, or by signing in again.
+    def on_file(handle: str) -> str:
+        with store.ro() as c:
+            r = c.execute("SELECT email FROM people_emails WHERE handle=?", (handle,)).fetchone()
+        if not r:
+            raise HTTPException(409, "There's no email on your account. Confirm with a passkey, or sign out and sign in "
+                                     "again with your recovery code.")
+        return r["email"]
+
+    @app.post("/auth/step-up/email")
+    def step_up_email(request: Request, me: dict = Depends(auth)):
+        if me["role"] != "human":
+            raise HTTPException(403, "Only a person confirms it's them.")
+        if not resend:
+            raise HTTPException(409, "This hub can't send a confirmation code. Confirm with a passkey, or sign out and sign in again.")
+        email = on_file(me["handle"])
+        send_code(email, purpose="confirm", handle=me["handle"])
+        return {"sent": True, "email": mask_email(email)}
+
+    @app.post("/auth/step-up/verify")
+    def step_up_verify(body: StepUpIn, request: Request, me: dict = Depends(auth)):
+        if me["role"] != "human":
+            raise HTTPException(403, "Only a person confirms it's them.")
+        if not resend:
+            raise HTTPException(409, "This hub can't send a confirmation code. Confirm with a passkey, or sign out and sign in again.")
+        email = on_file(me["handle"])
+        check_codes([(email, "confirm", me["handle"], "", body.code,
+                      HTTPException(400, "That code didn't work. Check it, or ask for a new one."))])
+
+        def still_theirs(c):                        # the mailbox the code went to is still the one on file, now
+            r = c.execute("SELECT email FROM people_emails WHERE handle=?", (me["handle"],)).fetchone()
+            if not r or r["email"] != email:
+                raise HTTPException(409, "Your email changed meanwhile. Start again.")
+        return {"confirmed": True, "token": hub.confirm_session(request, me["handle"], still_theirs, body.endpoint)}

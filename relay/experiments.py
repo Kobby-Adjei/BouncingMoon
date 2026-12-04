@@ -930,6 +930,12 @@ class Experiments:
                       (now, now, now, eid))
             self.hub.lab_changed(c, self.row(c, eid)["thread"])
 
+    def stop_wanted(self, eid: str) -> bool:
+        """Was Stop pressed on this run (the cloud machine checks while it runs)?"""
+        with self.hub.store.ro() as c:
+            r = c.execute("SELECT stop_requested FROM experiments WHERE id=?", (eid,)).fetchone()
+        return bool(r and r["stop_requested"])
+
     def cloud_log(self, eid: str, text: str) -> None:
         with self.hub.store.tx() as c:
             r = self.row(c, eid)
