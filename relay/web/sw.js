@@ -71,14 +71,17 @@ async function signer(r) {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(r.headers.get("Authorization") || ""));
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
-// shown no later than the session that fetched it ends, as the hub said (a recovery code has no end: then 30 days from keeping)
+// shown no later than the session that fetched it ends, as the hub said with it (for a recovery code, 30 days on). A copy
+// that doesn't say (kept before the hub said) is never shown, and goes when the worker starts
 const fresh = (m) => {
   if (!m) return false;
   const kept = Number(m.headers.get("X-Relay-Kept")) || 0, ends = m.headers.get("X-Relay-Session-Expires");
-  return Date.now() - kept < SESSION_MS && (ends === null || Date.now() < Number(ends) * 1000);
+  return Date.now() - kept < SESSION_MS && ends !== null && Date.now() < Number(ends) * 1000;
 };
 async function keep(box, key, res, who, at) {
   const h = new Headers(res.headers); h.set("X-Relay-Who", who); h.set("X-Relay-Kept", String(Date.now()));
+  // the same for everyone (no sign-in): it ends when a sign-in would
+  if (who === "open" && !h.has("X-Relay-Session-Expires")) h.set("X-Relay-Session-Expires", String(Math.floor(Date.now() / 1000) + SESSION_MS / 1000));
   const copy = new Response(await res.blob(), { status: res.status, headers: h });
   if (at !== purges) return;                       // signed out while it was on its way
   await (await caches.open(box)).put(key, copy);

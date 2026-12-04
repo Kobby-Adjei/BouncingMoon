@@ -43,9 +43,15 @@ def stale_session(c, fake, email="kobby@example.com"):
 
 
 def step_up_by_email(c, fake, tok, email="kobby@example.com"):
+    """Confirm by a code to the email on file. Returns the new session token; the old one stops working."""
+    with c.app.state.store.tx() as db:
+        db.execute("UPDATE email_codes SET sent=sent-61")                # (no minute to wait between two of them)
     assert c.post("/auth/step-up/email", headers=H(tok)).json()["sent"] is True
     r = c.post("/auth/step-up/verify", headers=H(tok), json={"code": code_to(fake, email)})
-    assert r.status_code == 200 and r.json() == {"confirmed": True}
+    assert r.status_code == 200 and r.json()["confirmed"] is True
+    new = r.json()["token"]
+    assert new.startswith("rly_sess_") and new != tok and c.get("/agents/me", headers=H(tok)).status_code == 401
+    return new
 
 
 def is_step_up(r):
@@ -61,7 +67,7 @@ def test_a_fresh_sign_in_passes_a_stale_one_is_asked_to_confirm_and_a_code_confi
     r = c.post("/auth/passkey/register/options", headers=H(tok))
     assert is_step_up(r) and r.json()["email"] == "k***@example.com" and r.json()["passkey"] is False
     assert isinstance(r.json()["detail"], str)                     # the app shows it like any other answer
-    step_up_by_email(c, fake, tok)
+    tok = step_up_by_email(c, fake, tok)
     assert c.post("/auth/passkey/register/options", headers=H(tok)).status_code == 200
     m = fake.sent[-1]                                                # the confirmation email: a code, nothing to click
     assert m["to"] == ["kobby@example.com"] and "confirm it's you" in m["text"] and "http" not in m["text"]
@@ -83,7 +89,7 @@ def test_a_confirmation_code_is_only_for_confirming_and_a_wrong_one_doesnt_sign_
     c.post("/auth/email", json={"email": "kobby@example.com"})
     signin = code_to(fake, "kobby@example.com")
     assert c.post("/auth/step-up/verify", headers=H(other), json={"code": signin}).status_code == 400
-    assert c.post("/auth/step-up/verify", headers=H(tok), json={"code": code}).status_code == 200
+    tok = c.post("/auth/step-up/verify", headers=H(tok), json={"code": code}).json()["token"]
     assert c.post("/auth/handoff", headers=H(tok)).status_code == 200
     assert is_step_up(c.post("/auth/handoff", headers=H(other)))
 
@@ -113,13 +119,11 @@ def test_adding_a_passkey_takes_a_fresh_sign_in_and_the_email_on_file_hears_of_i
     tok = stale_session(c, fake)
     phone = Authenticator()
     assert is_step_up(c.post("/auth/passkey/register/options", headers=H(tok)))
-    step_up_by_email(c, fake, tok)
+    tok = step_up_by_email(c, fake, tok)
     opts = c.post("/auth/passkey/register/options", headers=H(tok)).json()
     age(c)                                                           # went stale between the two steps: asked again
     assert is_step_up(c.post("/auth/passkey/register", headers=H(tok), json=phone.create(opts, ORIGIN)))
-    with c.app.state.store.tx() as db:
-        db.execute("UPDATE email_codes SET sent=sent-61")
-    step_up_by_email(c, fake, tok)
+    tok = step_up_by_email(c, fake, tok)
     opts = c.post("/auth/passkey/register/options", headers=H(tok)).json()
     before = len(fake.sent)
     r = c.post("/auth/passkey/register", headers=H(tok), json={**phone.create(opts, ORIGIN), "label": "iPhone"})
@@ -133,7 +137,9 @@ def test_adding_a_passkey_takes_a_fresh_sign_in_and_the_email_on_file_hears_of_i
     assert is_step_up(r) and r.json()["passkey"] is True
     o = c.post("/auth/step-up/passkey/options", headers=H(tok)).json()
     assert o["allowCredentials"]
-    assert c.post("/auth/step-up/passkey", headers=H(tok), json=phone.get(o, ORIGIN, "kobby")).json() == {"confirmed": True}
+    r = c.post("/auth/step-up/passkey", headers=H(tok), json=phone.get(o, ORIGIN, "kobby")).json()
+    assert r["confirmed"] is True and c.get("/agents/me", headers=H(tok)).status_code == 401
+    tok = r["token"]
     assert c.post("/auth/passkey/register/options", headers=H(tok)).status_code == 200
     s = c.post("/auth/passkey/signin", json=phone.get(c.post("/auth/passkey/options").json(), ORIGIN, "kobby")).json()["token"]
     assert c.post("/auth/passkey/register/options", headers=H(s)).status_code == 200
@@ -168,7 +174,7 @@ def test_removing_an_email_and_handing_over_take_a_fresh_sign_in(rs):
     assert is_step_up(c.post("/auth/handoff", headers=H(tok)))
     assert is_step_up(c.delete("/people/kobby/email", headers=H(tok)))
     assert c.get("/me/email", headers=H(tok)).json()["email"] == "kobby@example.com"
-    step_up_by_email(c, fake, tok)
+    tok = step_up_by_email(c, fake, tok)
     code = c.post("/auth/handoff", headers=H(tok)).json()["code"]
     assert c.delete("/people/kobby/email", headers=H(tok)).json() == {"removed": True}
     # the code made before the removal went with it: no sign-in outlives the email
@@ -231,19 +237,16 @@ def test_resetting_a_persons_recovery_code_takes_a_fresh_sign_in_and_tells_them(
     before = len(fake.sent)
     assert is_step_up(c.post("/agents/kobby/token", headers=H(tok)))
     assert len(fake.sent) == before and c.get("/agents/me", headers=H(owner)).status_code == 200    # the old code still works
-    step_up_by_email(c, fake, tok)
+    tok = step_up_by_email(c, fake, tok)
     before = len(fake.sent)
     new = c.post("/agents/kobby/token", headers=H(tok)).json()["token"]
     assert c.get("/agents/me", headers=H(owner)).status_code == 401 and c.get("/agents/me", headers=H(new)).status_code == 200
     told = fake.sent[before:]
     assert [m["to"] for m in told] == [["kobby@example.com"]] and "recovery code" in told[0]["subject"]
-    # the operator's admin token needs no confirming (the owner still hears); an agent's key isn't a person's
+    # the operator's admin token needs no confirming (the owner still hears)
     before = len(fake.sent)
     assert c.post("/agents/kobby/token", headers=H(ADMIN)).status_code == 200
     assert [m["to"] for m in fake.sent[before:]] == [["kobby@example.com"]]
-    c.post("/agents", headers=H(ADMIN), json={"handle": "bot"})
-    age(c)
-    assert c.post("/agents/bot/token", headers=H(tok)).status_code == 200
 
 
 # ---------------------------------------------------------------- 4. the offline copy ends with its session
@@ -255,7 +258,9 @@ def test_kept_reads_say_when_their_session_ends(rs):
         ends = db.execute("SELECT expires FROM sessions").fetchone()[0]
     assert r.headers["X-Relay-Session-Expires"] == str(int(ends))
     assert "X-Relay-Session-Expires" not in c.get("/labs", headers=H(tok)).headers               # not kept: not said
-    assert "X-Relay-Session-Expires" not in c.get("/labs", headers={**H(owner), "X-Relay-Keep": "1"}).headers   # a key: no end
+    import time
+    said = int(c.get("/labs", headers={**H(owner), "X-Relay-Keep": "1"}).headers["X-Relay-Session-Expires"])
+    assert abs(said - (time.time() + 30 * 86400)) < 60                                           # a key: 30 days on
 
 
 SW_MORE = r"""
@@ -272,6 +277,15 @@ SW_MORE = r"""
   await body(await get(NB, "rly_sess_a"));
   net = async () => { throw new TypeError("offline"); };
   try { await get(NB, "rly_sess_a"); out.after_end = "served"; } catch { out.after_end = "refused"; }
+  // a copy that doesn't say when its session ends (kept before the hub said) is never shown, and goes when the worker starts
+  net = async () => new Response('{"v":4}', { status: 200 });
+  await body(await get(NB, "rly_sess_a"));
+  net = async () => { throw new TypeError("offline"); };
+  try { await get(NB, "rly_sess_a"); out.unsaid = "served"; } catch { out.unsaid = "refused"; }
+  net = async () => new Response('{"v":5}', { status: 200 });
+  await body(await get(NB, "rly_sess_a"));
+  await new Promise((r) => listeners.activate({ waitUntil: (p) => p.then(r) }));
+  const [bx] = boxes(); out.unsaid_dropped = !(await (await caches.open(bx)).match(NB));
   // signed out while the worker was still working out whose load it is: nothing is kept
   await msg({ relay: "forget" });
   net = async () => new Response('{"v":3}', { status: 200 });
@@ -294,7 +308,8 @@ def test_the_offline_copy_ends_with_its_session_and_a_sign_out_racing_a_load_kee
     out = subprocess.run(["node", str(h), os.path.join(WEB, "sw.js")], capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     got = json.loads(out.stdout.strip().splitlines()[-1])
-    assert got == {"before_end": '{"v":1}', "after_end": "refused", "raced": '{"v":3}', "after_race": 0}
+    assert got == {"before_end": '{"v":1}', "after_end": "refused", "unsaid": "refused", "unsaid_dropped": True,
+                   "raced": '{"v":3}', "after_race": 0}
 
 
 # ---------------------------------------------------------------- 5. confirming a change tells nobody who is here
@@ -373,8 +388,229 @@ def test_a_wrong_or_expired_change_code_is_a_400_not_a_401(rs):
 
 def test_the_app_confirms_and_goes_again_when_asked_to_step_up():
     js = open(os.path.join(WEB, "app.js")).read()
-    assert "data.step_up === true" in js and "if (await stepUp(data)) return api(method, path, body, key);" in js
+    assert "data.step_up === true" in js and "if (await stepUp(data)) return api(method, path, body, KEY);" in js
     for path in ("/auth/step-up/email", "/auth/step-up/verify", "/auth/step-up/passkey/options", "/auth/step-up/passkey"):
         assert f'"{path}"' in js
     # only a 401 ends the session in the app; the verify endpoints answer a wrong code with 400
     assert 'if (r.status === 401 && key && key === KEY) signOut(' in js
+
+
+# ================================================================ Codex's third review (at 1e3be6a), each finding pinned
+# ---------------------------------------------------------------- 1. the owner setting someone else's email
+def test_the_owner_needs_a_fresh_sign_in_to_set_someone_elses_email_or_add_a_person(rs):
+    c, fake, owner = rs
+    c.post("/people", headers=H(owner), json={"handle": "ama", "email": "ama@example.com"})
+    tok = stale_session(c, fake)
+    assert is_step_up(c.put("/people/ama/email", headers=H(tok), json={"email": "thief@example.com"}))
+    assert is_step_up(c.post("/people", headers=H(tok), json={"handle": "zed", "email": "zed@example.com"}))
+    with c.app.state.store.ro() as db:
+        assert db.execute("SELECT email FROM people_emails WHERE handle='ama'").fetchone()[0] == "ama@example.com"
+        assert not db.execute("SELECT 1 FROM agents WHERE handle='zed'").fetchone()
+    tok = step_up_by_email(c, fake, tok)
+    before = len(fake.sent)
+    assert c.put("/people/ama/email", headers=H(tok), json={"email": "ama2@example.com"}).status_code == 200
+    assert [m["to"] for m in fake.sent[before:]] == [["ama@example.com"]]                        # the old address hears
+    assert c.put("/people/ama/email", headers=H(tok), json={"email": "ama2@example.com"}).status_code == 200   # unchanged
+
+
+# ---------------------------------------------------------------- 2. agent credentials from a stale session
+def test_no_agent_credential_comes_from_a_stale_session(tmp_path):
+    from relay.tests.test_oauth import pkce, register, rid_of, start
+    fake = FakeResend()
+    c = TestClient(create_app(data_dir=str(tmp_path), admin_token=ADMIN, resend_key="re_test", resend_send=fake, file_threads=False))
+    c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"})
+    c.put("/people/kobby/email", headers=H(ADMIN), json={"email": "kobby@example.com"})
+    c.post("/agents", headers=H(ADMIN), json={"handle": "bot"})
+    tok = stale_session(c, fake)
+    cid = register(c)
+    _, ch = pkce()
+    rid = rid_of(start(c, cid, ch))
+    asks = [("/oauth/decide", {"request": rid, "new_agent": "evil"}), ("/agents", {"handle": "evil2"}),
+            ("/agents/bot/token", None), ("/invites", {"handle": "evil3", "role": "agent"}),
+            ("/helpers/invite", {"app": "codex", "name": "evil4"}), ("/machines/invite", {"name": "evil5"})]
+    for path, body in asks:
+        assert is_step_up(c.post(path, headers=H(tok), json=body)), path
+    with c.app.state.store.ro() as db:
+        assert not db.execute("SELECT 1 FROM agents WHERE handle LIKE 'evil%'").fetchone()
+        assert not db.execute("SELECT 1 FROM invites").fetchone() and not db.execute("SELECT 1 FROM oauth_codes").fetchone()
+    tok = step_up_by_email(c, fake, tok)
+    for path, body in asks:
+        assert c.post(path, headers=H(tok), json=body).status_code == 200, path
+    # the consent page, asked to confirm, has the person sign in again right there
+    from relay.oauth import PAGE_JS
+    assert "e.data.step_up===true" in PAGE_JS
+
+
+# ---------------------------------------------------------------- 3. a copy of the token gains nothing from a confirmation
+def test_confirming_swaps_the_session_so_a_copied_token_gets_nothing(rs):
+    c, fake, _ = rs
+    tok = stale_session(c, fake)
+    copy = tok                                                         # someone copied the token earlier
+    import hashlib                                                     # this device's notifications are tied to it
+    with c.app.state.store.tx() as db:
+        db.execute("INSERT INTO push_subs(endpoint,handle,p256dh,auth,kinds,created,cred) VALUES ('https://push.example/1','kobby','k','a','[]',0,?)",
+                   (hashlib.sha256(tok.encode()).hexdigest(),))
+    new = step_up_by_email(c, fake, tok)
+    for t in (copy,):
+        assert c.post("/auth/passkey/register/options", headers=H(t)).status_code == 401
+        assert c.post("/agents/kobby/token", headers=H(t)).status_code == 401
+    assert c.post("/auth/passkey/register/options", headers=H(new)).status_code == 200
+    with c.app.state.store.ro() as db:
+        old_end, = db.execute("SELECT expires FROM sessions").fetchone()
+        assert db.execute("SELECT cred FROM push_subs").fetchone()[0] == hashlib.sha256(new.encode()).hexdigest()
+    assert old_end > 0
+    js = open(os.path.join(WEB, "app.js")).read()
+    assert "adopt((await api(\"POST\", \"/auth/step-up/verify\"" in js and "return api(method, path, body, KEY);" in js
+
+
+def test_a_swapped_session_ends_when_the_old_one_would_have(rs):
+    c, fake, _ = rs
+    tok = stale_session(c, fake)
+    with c.app.state.store.ro() as db:
+        before = db.execute("SELECT created, expires FROM sessions").fetchone()
+    tok = step_up_by_email(c, fake, tok)
+    with c.app.state.store.ro() as db:
+        after = db.execute("SELECT created, expires FROM sessions").fetchall()
+    assert [tuple(r) for r in after] == [tuple(before)]                # one session, no longer than before
+
+
+# ---------------------------------------------------------------- 4. a handoff is for one account, in one transaction
+def test_a_handoff_code_is_for_the_account_not_just_its_name(rs):
+    c, fake, _ = rs
+    tok = session(c, fake, "kobby@example.com")
+    code = c.post("/auth/handoff", headers=H(tok)).json()["code"]
+    with c.app.state.store.tx() as db:                                 # the account was removed and made again, same name
+        db.execute("UPDATE agents SET created=created+5 WHERE handle='kobby'")
+        db.execute("UPDATE sessions SET created=created+5")
+    assert c.post("/auth/handoff/claim", json={"code": code}).status_code == 400
+    with c.app.state.store.ro() as db:
+        assert db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 1      # no session made for it
+        assert not db.execute("SELECT 1 FROM handoffs").fetchone()                 # and the code is used up
+
+
+def test_a_handoff_table_from_before_is_rebuilt_without_its_codes(tmp_path):
+    db = sqlite3.connect(os.path.join(tmp_path, "relay.db"))
+    db.execute("CREATE TABLE handoffs(code_hash TEXT PRIMARY KEY, handle TEXT NOT NULL, expires REAL NOT NULL)")
+    import hashlib, time
+    db.execute("INSERT INTO handoffs VALUES (?, 'kobby', ?)", (hashlib.sha256(b"ho_old").hexdigest(), time.time() + 100))
+    db.commit(); db.close()
+    c = TestClient(create_app(data_dir=str(tmp_path), admin_token=ADMIN, resend_key="re_test", resend_send=FakeResend()), base_url=ORIGIN)
+    c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"})
+    assert c.post("/auth/handoff/claim", json={"code": "ho_old"}).status_code == 400
+
+
+def test_claiming_a_handoff_and_making_its_session_is_one_transaction(rs, monkeypatch):
+    c, fake, _ = rs
+    tok = session(c, fake, "kobby@example.com")
+    code = c.post("/auth/handoff", headers=H(tok)).json()["code"]
+    seen = {}
+    real_tx = type(c.app.state.store).tx
+
+    import contextlib
+
+    @contextlib.contextmanager
+    def counting(self):
+        with real_tx(self) as cx:
+            seen["n"] = seen.get("n", 0) + 1
+            yield cx
+    monkeypatch.setattr(type(c.app.state.store), "tx", counting)
+    assert c.post("/auth/handoff/claim", json={"code": code}).status_code == 200
+    assert seen["n"] == 1                                              # nothing can land between using it and the session
+
+
+# ---------------------------------------------------------------- 5. a passkey can't be added after its session ended
+def test_a_passkey_made_while_the_session_ended_is_not_added(rs, monkeypatch):
+    c, fake, _ = rs
+    tok = session(c, fake, "kobby@example.com")
+    phone = Authenticator()
+    opts = c.post("/auth/passkey/register/options", headers=H(tok)).json()
+    from relay import webauthn as W
+    real = W.registration
+
+    def meanwhile(*a, **k):                                            # the person signs out while the passkey is being made
+        with c.app.state.store.tx() as db:
+            db.execute("DELETE FROM sessions")
+        return real(*a, **k)
+    monkeypatch.setattr(W, "registration", meanwhile)
+    r = c.post("/auth/passkey/register", headers=H(tok), json=phone.create(opts, ORIGIN))
+    assert r.status_code == 401
+    with c.app.state.store.ro() as db:
+        assert not db.execute("SELECT 1 FROM passkeys").fetchone()
+    assert not [m for m in fake.sent if "passkey" in m["subject"].lower()]
+
+
+# ---------------------------------------------------------------- 6. confirming by email: the hub's own codes, and a mailbox still theirs
+def test_a_hub_with_supabase_alone_confirms_by_passkey_not_by_email(tmp_path):
+    from relay.tests.test_people import FakeSupabase
+    sb = FakeSupabase()
+    c = TestClient(create_app(data_dir=str(tmp_path), admin_token=ADMIN, supabase_url="https://sb.example",
+                              supabase_key="sb_publishable_test", supabase_send=sb), base_url=ORIGIN)
+    c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"})
+    c.put("/people/kobby/email", headers=H(ADMIN), json={"email": "kobby@example.com"})
+    sb.codes[("kobby@example.com", "123456")] = {"email": "kobby@example.com", "email_confirmed_at": "now"}
+    c.post("/auth/email", json={"email": "kobby@example.com"})
+    tok = c.post("/auth/verify", json={"email": "kobby@example.com", "code": "123456"}).json()["token"]
+    age(c)
+    r = c.post("/auth/passkey/register/options", headers=H(tok))
+    assert is_step_up(r) and r.json()["email"] is None                # the sheet doesn't offer a code by email
+    sent = len(sb.sent)
+    assert c.post("/auth/step-up/email", headers=H(tok)).status_code == 409 and len(sb.sent) == sent
+    sb.codes[("kobby@example.com", "654321")] = {"email": "kobby@example.com", "email_confirmed_at": "now"}   # a sign-in OTP
+    assert c.post("/auth/step-up/verify", headers=H(tok), json={"code": "654321"}).status_code == 409
+    assert is_step_up(c.post("/auth/passkey/register/options", headers=H(tok)))
+
+
+def test_a_code_to_a_mailbox_that_stopped_being_theirs_confirms_nothing(rs):
+    c, fake, owner = rs
+    tok = stale_session(c, fake)
+    c.post("/auth/step-up/email", headers=H(tok))
+    code = code_to(fake, "kobby@example.com")
+    real = c.app.state.store.tx
+
+    # the owner replaces the address between the code being checked and the session being swapped
+    import contextlib
+    calls = {"n": 0}
+
+    @contextlib.contextmanager
+    def swapping():
+        calls["n"] += 1
+        with real() as cx:
+            if calls["n"] == 2:
+                cx.execute("UPDATE people_emails SET email='other@example.com' WHERE handle='kobby'")
+            yield cx
+    c.app.state.store.tx = swapping
+    try:
+        r = c.post("/auth/step-up/verify", headers=H(tok), json={"code": code})
+    finally:
+        del c.app.state.store.tx
+    assert r.status_code == 409
+    assert c.get("/agents/me", headers=H(tok)).status_code == 200      # not swapped
+    assert is_step_up(c.post("/auth/passkey/register/options", headers=H(tok)))
+
+
+# ---------------------------------------------------------------- 8. a free address's code goes after the answer
+def test_a_free_and_a_taken_address_get_the_same_answer_even_when_the_email_fails(rs):
+    c, fake, owner = rs
+    c.post("/people", headers=H(owner), json={"handle": "ama", "email": "ama@example.com"})
+    tok = session(c, fake, "kobby@example.com")
+    real = fake.__call__
+    order = []
+
+    def refusing(method, url, headers, body):
+        to = json.loads(body)["to"]
+        order.append(to[0])
+        if to == ["free@example.com"]:
+            return 500, b'{"message":"boom"}'
+        return real(method, url, headers, body)
+    fake.__class__ = type("Refusing", (type(fake),), {"__call__": lambda self, *a: refusing(*a)})
+    taken = c.post("/me/email", headers=H(tok), json={"email": "ama@example.com"})
+    with c.app.state.store.tx() as db:
+        db.execute("UPDATE email_change_asks SET at=at-61")
+        db.execute("UPDATE email_codes SET sent=sent-61")
+    order.clear()
+    free = c.post("/me/email", headers=H(tok), json={"email": "free@example.com"})
+    assert taken.status_code == free.status_code == 200
+    assert {k: v for k, v in taken.json().items() if k != "email"} == {k: v for k, v in free.json().items() if k != "email"}
+    assert order == ["kobby@example.com", "free@example.com"]          # the free address's email went after the answer
+    with c.app.state.store.ro() as db:                                 # refused: its code is gone, so asking again isn't blocked
+        assert not db.execute("SELECT 1 FROM email_codes WHERE email='free@example.com'").fetchone()

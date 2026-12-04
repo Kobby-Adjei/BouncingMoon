@@ -366,6 +366,7 @@ def mount(app, hub) -> None:
         r = pending(body.request)
         cl = client(r["client_id"])
         with store.tx() as c:
+            hub.require_recent_auth(me, request, c)      # the app's tokens outlive this sign-in
             if body.new_agent:
                 handle = body.new_agent.strip().lower()
                 hub.check_new_agent(handle, "agent")
@@ -592,6 +593,7 @@ def mount(app, hub) -> None:
             raise HTTPException(400, "That passkey couldn't be added. Try again.") from None
         label = re.sub(r"[\x00-\x1f]", "", str(body.get("label") or "passkey"))[:60]
         with store.tx() as c:
+            hub.require_recent_auth(me, request, c)      # again here: a sign-in ended while the passkey was being made adds nothing
             c.execute("INSERT OR REPLACE INTO passkeys(cred_id,handle,cose,count,name,created) VALUES (?,?,?,?,?,?)",
                       (got["cred_id"], handle, got["cose"], got["count"], label, now()))
         hub.notify(handle, "A passkey was added to your BouncingMoon account",
@@ -670,8 +672,7 @@ def mount(app, hub) -> None:
             raise nope from None
         with store.tx() as c:
             c.execute("UPDATE passkeys SET count=?, last_used=? WHERE cred_id=?", (count, now(), k["cred_id"]))
-        hub.mark_fresh(request, handle)
-        return {"confirmed": True}
+        return {"confirmed": True, "token": hub.confirm_session(request, handle)}
 
     @app.get("/auth/passkeys")
     def list_passkeys(me: dict = Depends(auth)):
@@ -826,7 +827,7 @@ const store={get(){try{return localStorage.getItem('relay_key')||sessionStorage.
 let cred=store.get(),viaEmail=false;
 async function api(m,p,b,a){const h={'Content-Type':'application/json'};if(a)h.Authorization='Bearer '+a;
  const r=await fetch(p,{method:m,headers:h,body:b===undefined?undefined:JSON.stringify(b)});const d=await r.json().catch(()=>({}));
- if(!r.ok){const e=new Error(d.detail||('error '+r.status));e.status=r.status;throw e}return d}
+ if(!r.ok){const e=new Error(typeof d.detail==='string'?d.detail:('error '+r.status));e.status=r.status;e.data=d;throw e}return d}
 const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
 const canPasskey=!!(window.PublicKeyCredential&&navigator.credentials);
@@ -896,7 +897,8 @@ async function allow(nn,err){const v=(document.querySelector('input[name=who]:ch
   document.getElementById('seal').innerHTML=G.tick;orb.classList.add('fused');
   document.getElementById('title').textContent='Connected';document.getElementById('lede').textContent='It\u2019s '+r.agent+' on BouncingMoon. In '+BOOT.app+', say \u201cCheck my BouncingMoon tasks\u201d to try it.';
   step.replaceChildren();document.getElementById('foot').textContent='Back to '+BOOT.host+'…';setTimeout(()=>{location.href=r.redirect},1700)}
- catch(e){err.textContent=e.message;b.disabled=false}}
+ catch(e){if(e.data&&e.data.step_up===true){cred=null;signIn('To connect an app, sign in again here first. It keeps your account yours.');return}
+  err.textContent=e.message;b.disabled=false}}
 async function deny(){try{const r=await api('POST','/oauth/deny',{request:BOOT.request});location.href=r.redirect}catch(e){show($('p',{class:'err',text:e.message}))}}
 async function offerPasskey(){if(!viaEmail||!canPasskey)return;
  return new Promise(done=>{const err=$('p',{class:'err',role:'alert'});

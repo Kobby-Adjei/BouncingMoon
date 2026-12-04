@@ -139,7 +139,7 @@ async function api(method, path, body, key = KEY) {
     if (r.status === 401 && key && key === KEY) signOut(key.startsWith("rly_sess_") ? "Your session ended. Sign in again." : undefined);
     // what could make a sign-in last (a passkey, a new recovery code, moving it) asks you to confirm it's you, then goes again
     if (r.status === 403 && data && data.step_up === true && key && key === KEY) {
-      if (await stepUp(data)) return api(method, path, body, key);
+      if (await stepUp(data)) return api(method, path, body, KEY);      // confirming swapped the session: the new one goes
       e.message = "Not done: confirm it's you first.";
     }
     throw e;
@@ -567,12 +567,12 @@ async function passkeySignIn() {
   return api("POST", "/auth/passkey/signin", { id: c.id, type: c.type, response: { clientDataJSON: b64u(r.clientDataJSON),
     authenticatorData: b64u(r.authenticatorData), signature: b64u(r.signature), userHandle: r.userHandle ? b64u(r.userHandle) : null } }, null);
 }
-async function passkeyAdd(key) {
-  const o = await api("POST", "/auth/passkey/register/options", {}, key);
+async function passkeyAdd() {        // the session at each call: confirming it's you (step-up) may swap it in between
+  const o = await api("POST", "/auth/passkey/register/options", {});
   const c = await navigator.credentials.create({ publicKey: { ...o, challenge: unb64u(o.challenge), user: { ...o.user, id: unb64u(o.user.id) },
     excludeCredentials: o.excludeCredentials.map((x) => ({ ...x, id: unb64u(x.id) })) } });
   return api("POST", "/auth/passkey/register", { id: c.id, type: c.type, label: deviceName(),
-    response: { clientDataJSON: b64u(c.response.clientDataJSON), attestationObject: b64u(c.response.attestationObject) } }, key);
+    response: { clientDataJSON: b64u(c.response.clientDataJSON), attestationObject: b64u(c.response.attestationObject) } });
 }
 function deviceName() {        // what the list calls this passkey: the kind of device it lives on
   const ua = navigator.userAgent || "";
@@ -580,8 +580,14 @@ function deviceName() {        // what the list calls this passkey: the kind of 
     [/Macintosh|Mac OS/, "Mac"], [/Windows/, "Windows"], [/Linux/, "Linux"]]) if (rx.test(ua)) return name;
   return "Passkey";
 }
-// Confirming it's you: a code sent to the email on file, or a passkey. The session then counts as a fresh sign-in for
-// 10 minutes. Several refused calls at once share one sheet.
+// Confirming it's you: a code sent to the email on file, or a passkey. The hub then swaps the session for a new one, fresh
+// for 10 minutes (a copy of the old token stops working); this device keeps the new one where it kept the old.
+// Several refused calls at once share one sheet.
+function adopt(token) {
+  if (!token) return;
+  let local = true; try { local = localStorage.getItem("relay_key") === KEY; } catch {}
+  KEY = token; store.set(token, local);
+}
 let stepping = null;
 function stepUp(info) {
   stepping = stepping || stepUpSheet(info || {}).finally(() => { stepping = null; });
@@ -599,9 +605,9 @@ async function stepUpSheet(info) {
       const c = await navigator.credentials.get({ publicKey: { challenge: unb64u(o.challenge), rpId: o.rpId, userVerification: o.userVerification,
         timeout: o.timeout, allowCredentials: o.allowCredentials.map((x) => ({ ...x, id: unb64u(x.id) })) } });
       const r = c.response;
-      await api("POST", "/auth/step-up/passkey", { id: c.id, type: c.type, response: { clientDataJSON: b64u(r.clientDataJSON),
+      const confirmed = await api("POST", "/auth/step-up/passkey", { id: c.id, type: c.type, response: { clientDataJSON: b64u(r.clientDataJSON),
         authenticatorData: b64u(r.authenticatorData), signature: b64u(r.signature), userHandle: r.userHandle ? b64u(r.userHandle) : null } });
-      byPasskey = true; b.closest("dialog").close();
+      adopt(confirmed.token); byPasskey = true; b.closest("dialog").close();
     } catch (x) { said.textContent = passkeyErr(x); b.disabled = false; }
   } }, "Use a passkey instead") : null;
   const how = info.email ? `To keep your account yours, confirm it's you. We'll email a code to ${info.email}.`
@@ -612,7 +618,7 @@ async function stepUpSheet(info) {
     run: async () => {
       if (!sent) { await api("POST", "/auth/step-up/email", {}); sent = true; codeRow.hidden = false; code.focus();
         throw Object.assign(new Error(`A code is on its way to ${info.email}. Type it here.`), { keep: true }); }
-      await api("POST", "/auth/step-up/verify", { code: code.value });
+      adopt((await api("POST", "/auth/step-up/verify", { code: code.value })).token);
       return true;
     } });
   return !!ok || byPasskey;
@@ -644,7 +650,7 @@ function offerPasskey(title, lede, done, extra) {
   const add = h("button", { class: "btn primary", type: "button" }, "Add a passkey");
   add.addEventListener("click", async () => {
     add.disabled = true; err.textContent = "";
-    try { await passkeyAdd(KEY); done(); } catch (x) { err.textContent = passkeyErr(x); add.disabled = false; }
+    try { await passkeyAdd(); done(); } catch (x) { err.textContent = passkeyErr(x); add.disabled = false; }
   });
   door(title, lede, h("div", { class: "stack tight" }, h("div", null, add), err), ways(...(extra || []), later),
     keep ? h("p", { class: "hint", text: "Without a passkey, your recovery code is the only way back in. Copy it somewhere safe first." }) : null);
@@ -889,6 +895,11 @@ addEventListener("storage", (e) => {
 });
 // signed out in another tab: this one stops showing the notebook at once, not on its next read
 addEventListener("storage", (e) => { if (e.key === "relay_key" && !e.newValue && KEY && e.oldValue === KEY) signOut("You signed out in another tab."); });
+// confirmed it's you in another tab: that tab's session was swapped for a new one; this tab takes it, if it's still you
+addEventListener("storage", async (e) => {
+  if (e.key !== "relay_key" || !e.newValue || !KEY || e.oldValue !== KEY || !ME) return;
+  try { const me = await api("GET", "/agents/me", undefined, e.newValue); if (me.handle === ME.handle) KEY = e.newValue; else signOut(); } catch {}
+});
 function userSignOut() {
   const k = KEY;
   KEY = null;    // first, so a 401 here can't loop back into signOut
@@ -4600,7 +4611,7 @@ async function invitePerson() {
     LAB && isHead() ? h("p", { class: "hint", text: `Once they've joined, add them to this notebook from Agents.` }) : null] });
 }
 async function addPasskey() {
-  try { await passkeyAdd(KEY); done(null, "Passkey added"); } catch (x) { toast(passkeyErr(x)); }
+  try { await passkeyAdd(); done(null, "Passkey added"); } catch (x) { toast(passkeyErr(x)); }
 }
 // Me: behind your own picture at the top right. Everything about you, not about a notebook: how you're told, your keys,
 // your email and passkeys, your data to take away, leaving, signing out.

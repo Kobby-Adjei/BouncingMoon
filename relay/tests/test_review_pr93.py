@@ -231,7 +231,7 @@ const stores = new Map();
 class Cache { constructor() { this.m = new Map(); }
   async match(k) { return this.m.get(typeof k === "string" ? k : new URL(k.url).pathname) || undefined; }
   async put(k, res) { this.m.set(k, res); }
-  async delete(k) { return this.m.delete(k); }
+  async delete(k) { return this.m.delete(typeof k === "string" ? k : new URL(k.url).pathname); }
   async keys() { return [...this.m.keys()].map((k) => new Request("https://hub.example" + k)); } }
 const caches = { async open(n) { if (!stores.has(n)) stores.set(n, new Cache()); return stores.get(n); },
   async keys() { return [...stores.keys()]; }, async delete(n) { return stores.delete(n); }, async has(n) { return stores.has(n); } };
@@ -248,6 +248,8 @@ function get(path, tok) {
   listeners.fetch({ request: req, respondWith: (x) => { p = x; } });
   return p;
 }
+// the hub says with every kept read when its session ends (X-Relay-Session-Expires); a copy that doesn't say is never shown
+const ok = (b) => new Response(b, { status: 200, headers: { "X-Relay-Session-Expires": String(Math.floor(Date.now() / 1000) + 86400) } });
 const msg = (data) => { let w = null; listeners.message({ data, waitUntil: (x) => { w = x; } }); return w; };
 const body = async (r) => (await r.text());
 const boxes = () => [...stores.keys()].filter((k) => k.startsWith("relay-data"));
@@ -255,7 +257,7 @@ const boxes = () => [...stores.keys()].filter((k) => k.startsWith("relay-data"))
   const out = {};
   const NB = "/labs/lab_0123456789/notebook";
   // online: kept
-  net = async () => new Response('{"v":1}', { status: 200 });
+  net = async () => ok('{"v":1}');
   await body(await get(NB, "rly_sess_a"));
   out.kept = boxes().length;
   // offline, same sign-in: the kept copy
@@ -269,7 +271,7 @@ const boxes = () => [...stores.keys()].filter((k) => k.startsWith("relay-data"))
   await c.put(NB, new Response('{"v":"x"}', { headers: h }));
   try { await get(NB, "rly_sess_a"); out.stamped_other = "served"; } catch { out.stamped_other = "refused"; }
   // older than a session lasts: dropped, not served
-  net = async () => new Response('{"v":2}', { status: 200 });
+  net = async () => ok('{"v":2}');
   await body(await get(NB, "rly_sess_a"));
   const k2 = await c.match(NB); const h2 = new Headers(k2.headers); h2.set("X-Relay-Kept", String(Date.now() - 31 * 86400 * 1000));
   await c.put(NB, new Response('{"v":2}', { headers: h2 }));
@@ -277,7 +279,7 @@ const boxes = () => [...stores.keys()].filter((k) => k.startsWith("relay-data"))
   try { await get(NB, "rly_sess_a"); out.stale = "served"; } catch { out.stale = "refused"; }
   out.stale_gone = !(await c.match(NB));
   // a fetch in flight when the person signs out never lands in the cache
-  let release; net = () => new Promise((ok) => { release = () => ok(new Response('{"v":3}', { status: 200 })); });
+  let release; net = () => new Promise((res) => { release = () => res(ok('{"v":3}')); });
   const pending = get(NB, "rly_sess_a");
   await new Promise((r) => setTimeout(r, 5));
   await msg({ relay: "forget" });
