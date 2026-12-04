@@ -321,11 +321,13 @@ PREFERRED = ("anthropic/claude-sonnet", "openai/gpt-5", "google/gemini-3-flash",
 
 def recommended(rows: list) -> Optional[str]:
     """The default model in a listing: the first preferred family present (its newest-looking id), else the cheapest."""
+    # the standard model only: never a variant (":batch", ":free", ":thinking", ":online", "-preview", dated snapshots)
+    std = lambda i: ":" not in i and not re.search(r"(-preview|-exp|-beta|-batch|-\d{4}-?\d{2}-?\d{2}|-\d{6,8})$", i)
     for pre in PREFERRED:
-        hits = [r for r in rows if r["id"].startswith(pre)]
+        hits = [r for r in rows if r["id"].startswith(pre) and std(r["id"])]
         if hits:
             return sorted(hits, key=lambda r: r["id"], reverse=True)[0]["id"]
-    priced = [r for r in rows if r.get("price_in") is not None]
+    priced = [r for r in rows if r.get("price_in") is not None and std(r["id"])] or [r for r in rows if r.get("price_in") is not None]
     return min(priced, key=lambda r: (r["price_in"] or 0) + (r["price_out"] or 0))["id"] if priced else None
 
 

@@ -103,6 +103,12 @@ def stats(test: Optional[dict]) -> Optional[dict]:
     return out
 
 
+def held_by_autopilot(c, lab_id: str, eid: str):
+    """Why autopilot left a waiting run for the head (its latest word on it in the activity), or None."""
+    r = c.execute("SELECT text FROM lab_events WHERE lab=? AND ref=? AND text LIKE 'Autopilot left %' ORDER BY at DESC LIMIT 1", (lab_id, eid)).fetchone()
+    return r["text"].split(": ", 1)[1] if r and ": " in r["text"] else None
+
+
 def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = False, public: bool = False) -> dict:
     """hub: store, labs, tasks, hypotheses, provenance, experiments, nights, papers, cells (any of the last six may be
     missing). show_hidden: include the cells someone hid, marked. full: each code cell's whole code, uncut. public: the
@@ -248,6 +254,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                               "approved_by": e["approved_by"], "network": e["network"], "gpu": e["gpu"], "preset": e["preset_label"],
                               "filename": e["filename"], "task": e["task"], "idea": counts,
                               "stop_requested": e["stop_requested"], "replaces": e.get("replaces"), "from_run": e.get("from_run"),
+                              "held": held_by_autopilot(c, lab["id"], e["id"]) if e["status"] == "proposed" else None,
                               "check": bool(t and t["kind"] == "check"),
                               **({"models": e["model_labels"], "model_cap": e["model_cap"], "model_ids": e["model_ids"], "model_calls": calls_summary(c, e["id"])}
                                  if e.get("models") else {})})

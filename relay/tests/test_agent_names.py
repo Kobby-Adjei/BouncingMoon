@@ -149,7 +149,7 @@ def test_the_agents_person_removes_it_and_nobody_else(hub):
     helper(c, kobby, "claude-code-mac")
     assert c.delete("/agents/claude-code-mac", headers=H(ama)).status_code == 403         # kobby's
     assert c.delete("/agents/kobby", headers=H(ama)).status_code == 403                  # a person
-    assert c.delete("/agents/codex-mac", headers=H(ama)).json() == {"removed": "codex-mac"}
+    assert c.delete("/agents/codex-mac", headers=H(ama)).json() == {"removed": "codex-mac", "dropped": [], "moved": []}
     assert c.delete("/agents/claude-code-mac", headers=H(kobby)).status_code == 200      # the owner
     handles = {a["handle"] for a in c.get("/agents", headers=H(kobby)).json()}
     assert "codex-mac" not in handles and "claude-code-mac" not in handles

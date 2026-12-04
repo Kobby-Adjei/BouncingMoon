@@ -343,7 +343,7 @@ def test_helpers_say_their_release_and_one_behind_is_named(tmp_path):
     assert next(a for a in c2.get("/agents", headers=H(kobby)).json() if a["handle"] == "claude-code-pc")["listener"]["version"] == "behind"
     lab2 = c2.get(f"/labs/{lab_['id']}", headers=H(kobby)).json()
     old = next(p for p in lab2["problems"] if p["kind"] == "helper_old")
-    assert old["text"] == "claude-code-pc is on an older version: it updates itself when its computer is on." and old["fix"] == "restart_helper"
+    assert old["text"] == f"claude-code-pc is on release {signed - 1} · {signed} is out: it updates itself when its computer is on." and old["fix"] == "restart_helper"
 
 
 def test_the_helper_reports_its_release():

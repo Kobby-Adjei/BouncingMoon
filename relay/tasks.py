@@ -192,6 +192,9 @@ class Tasks:
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN note TEXT")
             if "nudged" not in cols:                                             # reminders finish_task gave once (chore, repeat)
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN nudged TEXT")
+            # a person's own run is read in its cell: the hidden "read its output" tasks older hubs gave people are closed
+            c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE run IS NOT NULL AND status IN ('waiting','working')"
+                      " AND owner IN (SELECT handle FROM agents WHERE role='human')", (hub.now(),))
 
     # ------------------------------------------------------------ reading
     def row(self, c, n: int):
@@ -676,6 +679,8 @@ class Tasks:
         lab = c.execute("SELECT * FROM labs WHERE thread=?", (x["thread"],)).fetchone()
         if not lab or not self._member(c, lab["id"], x["proposed_by"]):
             return
+        if self.reach(c, x["proposed_by"])[0] == "person":
+            return                                # a person's own run: its result is in its cell, not a task for them
         if status == "declined":
             what = (f"Your run “{x['title']}” ({x['id']}) {said}. Finish your part without it, or propose a smaller run "
                     "and say why it matters.")

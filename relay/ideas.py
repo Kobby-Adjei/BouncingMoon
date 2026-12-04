@@ -162,6 +162,16 @@ def heuristic(text: str) -> tuple:
     return f, found
 
 
+GUESSABLE = ("metric", "arm", "baseline")     # what a test is about: made up from weak signals, the person checks it before locking
+
+
+def guessed_of(r) -> list:
+    try:
+        return [k for k in json.loads(r["guessed"] or "[]") if k in GUESSABLE] if "guessed" in r.keys() else []
+    except ValueError:
+        return []
+
+
 def from_note(fields: dict, note: str) -> dict:
     """A person's change, in their own words, applied to a draft by the hub: `key: value` lines first, then only what
     the note itself says (a metric it names, a direction, a number of runs, a gain, "X vs Y")."""
@@ -304,8 +314,11 @@ class Ideas:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
-            if "run" not in {r["name"] for r in c.execute("PRAGMA table_info(idea_drafts)")}:
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(idea_drafts)")}
+            if "run" not in cols:
                 c.execute("ALTER TABLE idea_drafts ADD COLUMN run TEXT")     # drafted by the hub from a run that measures the question
+            if "guessed" not in cols:      # the fields the hub made up because nobody said them: the person checks those first
+                c.execute("ALTER TABLE idea_drafts ADD COLUMN guessed TEXT")
 
     # ------------------------------------------------------------ reading
     def row(self, c, did: str):
@@ -330,7 +343,8 @@ class Ideas:
         return {"id": r["id"], "lab": r["lab"], "by": r["by"], "text": r["text"], "bar": bool(r["bar"]), "from": r["refines"],
                 "drafter": r["drafter"], "status": r["status"], "fields": f, "sentence": sentence(f) if r["status"] != "drafting" else None,
                 "complete": complete(f), "notes": json.loads(r["notes"] or "[]"), "said": r["said"], "hypothesis": r["hypothesis"],
-                "task": r["task"], "task_status": task, "created": r["created"], "updated": r["updated"], "run": run_out}
+                "task": r["task"], "task_status": task, "created": r["created"], "updated": r["updated"], "run": run_out,
+                "guessed": guessed_of(r)}
 
     def of_lab(self, c, lab_id: str) -> list:
         """The open drafts of a lab, oldest first: each is a cell in the notebook until it is locked or dropped."""
@@ -368,10 +382,12 @@ class Ideas:
             raise DraftError("That idea is already " + ("locked." if r["status"] == "locked" else "gone."))
         return r, lab
 
-    def _by_hub(self, c, r, fields: Optional[dict] = None, said: Optional[str] = None) -> None:
-        f = fields if fields is not None else heuristic(r["text"])[0]
-        c.execute("UPDATE idea_drafts SET fields=?, status='ready', drafter=NULL, said=?, updated=? WHERE id=?",
-                  (json.dumps(clean(f)), said, self.hub.now(), r["id"]))
+    def _by_hub(self, c, r, fields: Optional[dict] = None, said: Optional[str] = None, guessed: Optional[list] = None) -> None:
+        if fields is None:
+            fields, found = heuristic(r["text"])
+            guessed = [k for k in GUESSABLE if k not in found]
+        c.execute("UPDATE idea_drafts SET fields=?, status='ready', drafter=NULL, said=?, guessed=?, updated=? WHERE id=?",
+                  (json.dumps(clean(fields)), said, json.dumps(guessed if guessed is not None else guessed_of(r)), self.hub.now(), r["id"]))
 
     def _ask(self, c, me: str, r, lab, lead: str, note: str = "") -> bool:
         """Give the lead the drafting task. False when it can't take one now (the hub drafts instead)."""
@@ -418,7 +434,8 @@ class Ideas:
         with self.hub.store.tx() as c:
             r, lab = self._mine(c, me, did)
             f = {**json.loads(r["fields"] or "{}"), **{k: v for k, v in body.items() if k in ("metric", "arm", "baseline", "higher", "seeds", "predicted")}}
-            sets, args = ["fields=?", "updated=?"], [json.dumps(clean(f)), self.hub.now()]
+            left = [k for k in guessed_of(r) if k not in body]            # what the person set is theirs, not a guess
+            sets, args = ["fields=?", "updated=?", "guessed=?"], [json.dumps(clean(f)), self.hub.now(), json.dumps(left)]
             if body.get("text") is not None:
                 t = " ".join(str(body["text"]).split())[:600]
                 if len(t) < 3:
@@ -448,10 +465,27 @@ class Ideas:
             notes = json.loads(r["notes"] or "[]") + [{"by": me, "text": note, "at": self.hub.now()}]
             c.execute("UPDATE idea_drafts SET notes=? WHERE id=?", (json.dumps(notes[-20:]), did))
             self._drop_task(c, r)
+            old = json.loads(r["fields"] or "{}") or heuristic(r["text"])[0]
+            new = from_note(old, note)
+            left = [k for k in guessed_of(r) if new.get(k) == old.get(k)]       # what the note changed is the person's now
+            c.execute("UPDATE idea_drafts SET fields=?, guessed=? WHERE id=?", (json.dumps(clean(new)), json.dumps(left), did))
             r = self.row(c, did)
             lead = r["drafter"] or None
             if not (lead and lead != me and self.hub.tasks.reach(c, lead)[0] in ("runs", "wakes") and self._ask(c, me, r, lab, lead, note)):
-                self._by_hub(c, r, from_note(json.loads(r["fields"] or "{}") or heuristic(r["text"])[0], note))
+                self._by_hub(c, r, new, guessed=left)
+            self.hub.lab_changed(c, lab["thread"])
+            return self.out(c, self.row(c, did))
+
+    def ask_lead(self, me: str, did: str) -> dict:
+        """Ask the lab's lead to draft the test (the hub's own reading of the sentence was a guess)."""
+        with self.hub.store.tx() as c:
+            r, lab = self._mine(c, me, did)
+            lead = self.lead(c, lab)
+            if not lead or lead == me:
+                raise DraftError("This notebook's lead doesn't work on its own: fix the test's details here instead.")
+            self._drop_task(c, r)
+            if not self._ask(c, me, self.row(c, did), lab, lead):
+                raise DraftError(f"{lead} can't take a task now: fix the test's details here instead.")
             self.hub.lab_changed(c, lab["thread"])
             return self.out(c, self.row(c, did))
 
@@ -528,6 +562,7 @@ class Ideas:
                   "seeds": f.get("seeds") or SEEDS, "predicted": None}
         if fields["arm"] == fields["baseline"]:
             fields["arm"] = "new"
+        guessed = [k for k in ("arm", "baseline") if not f.get(k) or fields[k] != f.get(k)]
         text = (f"{fields['arm']} gets a {'higher' if fields['higher'] else 'lower'} {fields['metric']} than {fields['baseline']}"
                 + (f" ({q[:200]})" if q else "") )[:600]
         now = self.hub.now()
@@ -535,15 +570,15 @@ class Ideas:
         for o in old:
             r = self.row(c, o["id"])
             if json.loads(r["fields"] or "{}").get("metric") == fields["metric"]:
-                c.execute("UPDATE idea_drafts SET run=?, fields=?, text=?, updated=? WHERE id=?",
-                          (run, json.dumps(clean(fields)), text, now, o["id"]))
+                c.execute("UPDATE idea_drafts SET run=?, fields=?, text=?, guessed=?, updated=? WHERE id=?",
+                          (run, json.dumps(clean(fields)), text, json.dumps(guessed), now, o["id"]))
                 return o["id"]
         if c.execute("SELECT COUNT(*) FROM idea_drafts WHERE lab=? AND status IN ('drafting','ready')", (lab["id"],)).fetchone()[0] >= OPEN_MAX:
             return None
         did = "id_" + uuid.uuid4().hex[:10]
-        c.execute("INSERT INTO idea_drafts(id,lab,by,text,bar,status,fields,said,created,updated,run) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        c.execute("INSERT INTO idea_drafts(id,lab,by,text,bar,status,fields,said,created,updated,run,guessed) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                   (did, lab["id"], by, text, 0, "ready", json.dumps(clean(fields)),
-                   f"Drafted by the hub from {by}'s run: its numbers count only toward an idea with a locked test.", now, now, run))
+                   f"Drafted by the hub from {by}'s run: its numbers count only toward an idea with a locked test.", now, now, run, json.dumps(guessed)))
         return did
 
     # ------------------------------------------------------------ the lead's answer
@@ -565,9 +600,12 @@ class Ideas:
             if f.get("arm") == f.get("baseline"):
                 f["baseline"] = base.get("baseline") if base.get("baseline") != f.get("arm") else "current"
             missing = [k for k in ("metric", "arm", "baseline", "higher") if k not in said]
-            c.execute("UPDATE idea_drafts SET fields=?, status='ready', said=?, updated=? WHERE id=?",
+            found = heuristic(r["text"])[1]
+            was = guessed_of(r) if r["guessed"] is not None else [k for k in GUESSABLE if k not in found]
+            guessed = [k for k in GUESSABLE if k in missing and k in was]
+            c.execute("UPDATE idea_drafts SET fields=?, status='ready', said=?, guessed=?, updated=? WHERE id=?",
                       (json.dumps(clean(f)), (f"{who} left out {', '.join(missing)}: the hub filled that in from your sentence." if missing else None),
-                       self.hub.now(), r["id"]))
+                       json.dumps(guessed), self.hub.now(), r["id"]))
         lab = self.hub.labs.row(c, r["lab"])
         self.hub.lab_changed(c, lab["thread"])
 
@@ -629,6 +667,10 @@ def mount(app, hub, ideas: Ideas) -> None:
     @app.post("/idea-drafts/{did}/change")
     def change(did: str, body: NoteIn, me: dict = Depends(auth)):
         return guard(ideas.change, me["handle"], did, body.note)
+
+    @app.post("/idea-drafts/{did}/lead")
+    def by_lead(did: str, me: dict = Depends(auth)):
+        return guard(ideas.ask_lead, me["handle"], did)
 
     @app.post("/idea-drafts/{did}/hub")
     def by_hub(did: str, me: dict = Depends(auth)):

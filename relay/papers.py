@@ -96,6 +96,21 @@ def ax_base(a: Optional[str]) -> Optional[str]:
     return re.sub(r"v\d+$", "", a) if a else None
 
 
+def paper_id(text: Optional[str]) -> Optional[str]:
+    """The arXiv id in what a person pasted, or None: a bare id or arXiv:id, a link with or without https:// or www.
+    (abs, pdf, html, export.), or arXiv's own DOI (10.48550/arXiv.<id>, also as a doi.org link)."""
+    from .literature import ARXIV_ID
+    t = " ".join(str(text or "").split()).strip().strip("<>\"'")
+    t = re.sub(r"^(?:https?://)?(?:dx\.)?doi\.org/", "", t, flags=re.I)
+    t = re.sub(r"^doi:\s*", "", t, flags=re.I)
+    d = arxiv_of_doi(t)
+    if d:
+        t = d
+    t = re.sub(r"^(?:https?://)?(?:www\.|export\.)?arxiv\.org/(?:abs|pdf|html)/", "", t, flags=re.I)
+    t = re.sub(r"^arxiv:\s*", "", t, flags=re.I).split("?")[0].split("#")[0].strip("/").removesuffix(".pdf")
+    return t if ARXIV_ID.match(t) else None
+
+
 def arxiv_of_doi(doi: Optional[str]) -> Optional[str]:
     """arXiv's own DOI (10.48550/arXiv.<id>) is an arXiv id, not a publication."""
     m = re.match(r"10\.48550/arxiv\.(.+)$", (doi or "").strip(), flags=re.I)
@@ -488,9 +503,10 @@ class Papers:
             lab = self._lab(c, me, lab_ref)
             if c.execute("SELECT COUNT(*) FROM papers WHERE lab=? AND created>?", (lab["id"], self.hub.now() - 86400)).fetchone()[0] >= OPENS_PER_DAY:
                 raise PaperError(f"This lab opened {OPENS_PER_DAY} papers today. Try again tomorrow.")
-        aid = re.sub(r"^(arXiv:|arxiv:|https?://arxiv\.org/(abs|pdf|html)/)", "", arxiv.strip()).removesuffix(".pdf").strip("/")
-        if not L.ARXIV_ID.match(aid):
-            raise PaperError("Give an arXiv id, like 2401.00001 or 2401.00001v2.")
+        aid = paper_id(arxiv)
+        if not aid:
+            raise PaperError("Give an arXiv id or link, like 2401.00001, arxiv.org/abs/2401.00001 or its arXiv DOI." if not re.search(r"\b10\.\d{4,9}/", arxiv or "")
+                             else "That DOI isn't an arXiv paper: only arXiv papers open here. Give its arXiv id or link.")
         read = self._read(aid)
         title, claims, refs = read["title"], read["claims"], read["refs"]
         if not claims:
@@ -676,6 +692,12 @@ class Papers:
             marks_all = [dict(k) for k in c.execute("SELECT * FROM paper_checks WHERE paper=? AND kind='mark' ORDER BY id", (pid,))]
             says_all = [dict(k) for k in c.execute("SELECT * FROM paper_checks WHERE paper=? AND kind='says' ORDER BY id", (pid,))]
             claim_rows = [dict(cl) for cl in c.execute("SELECT * FROM paper_claims WHERE paper=? ORDER BY n", (pid,))]
+            asked_by: dict = {}                          # "does the source say this?" asked of an agent, still open
+            for t in c.execute("SELECT id, owner, status, what FROM lab_tasks WHERE lab=? AND purpose='source_says' AND status IN ('waiting','working')",
+                               (p["lab"],)):
+                m = re.match(r"Does the cited source say this\? Paper (\S+), sentence (\S+?):", t["what"] or "")
+                if m and m.group(1) == pid:
+                    asked_by.setdefault(m.group(2), []).append({"to": t["owner"], "task": t["id"], "status": t["status"]})
         src = {k: self._source(r, rows.get(k, {}), now) for k, r in refs.items()}
         for k, r in refs.items():
             r["status"], r["pending"], r["unsure"] = src[k]["status"], src[k]["pending"], src[k]["unsure"]
@@ -698,6 +720,7 @@ class Papers:
                                      for m in marks_by.get(cl["id"], {}).values()],
                            "says": [{"ref": k["ref"], "by": k["by"], "verdict": SAYS_WORDS.get(k["state"], k["state"]), "state": k["state"],
                                      "says": k["says"], "created": k["created"]} for k in says_by.get(cl["id"], {}).values()],
+                           "asked": asked_by.get(cl["id"], []),
                            "state": self._claim_state([refs[k]["status"] if k in refs else "cant" for k in keys])})
             # a cited source that doesn't say the sentence (with its words checked in the source) flags it too
             if any(k["state"] == "fails" for k in says_by.get(cl["id"], {}).values()) and claims[-1]["state"] != "flagged":
