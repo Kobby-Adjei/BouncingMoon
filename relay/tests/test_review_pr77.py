@@ -41,7 +41,7 @@ def test_removing_an_agent_ends_its_app_connections_and_its_name_is_never_reused
     app, c, kobby, ama = setup(tmp_path)
     tokens, cid = connect(c, ama, new_agent="ama-claude")
     assert mcp(c, tokens["access_token"]).status_code == 200
-    assert c.delete("/agents/ama-claude", headers=H(ama)).json() == {"removed": "ama-claude"}
+    assert c.delete("/agents/ama-claude", headers=H(ama)).json() == {"removed": "ama-claude", "dropped": [], "moved": []}
     with db(app).ro() as conn:
         assert not conn.execute("SELECT 1 FROM oauth_tokens WHERE handle='ama-claude'").fetchone()
     # its name can't come back as a person, an agent, a helper or an app's new agent

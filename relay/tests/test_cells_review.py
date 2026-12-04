@@ -46,7 +46,9 @@ def test_a_copy_made_in_a_blind_step_takes_only_the_notes_its_maker_sees(board):
         refs = [e["ref"] for e in c.get(f"/labs/{lid}/events", headers=H(tok)).json()["events"]]
         assert secret["id"] in refs and gone["id"] in refs
     head_copy = c.post(f"/labs/{lid}/duplicate", headers=H(kobby), json={}).json()
-    assert "My lead: Liu 2024, table 3." in [x["text"] for x in nb(c, kobby, head_copy["id"])["cells"]]
+    shown = c.get(f"/labs/{head_copy['id']}/notebook?hidden=1", headers=H(kobby)).json()
+    assert "My lead: Liu 2024, table 3." in [x.get("text") for x in shown["cells"]]                  # copied, and still hidden there
+    assert "My lead: Liu 2024, table 3." not in [x.get("text") for x in nb(c, kobby, head_copy["id"])["cells"]]
     # once the step ends, everyone sees it again
     c.post(f"/labs/{lid}/step", headers=H(kobby), json={"to": 2})
     assert secret["id"] in [e["ref"] for e in c.get(f"/labs/{lid}/events", headers=H(ben)).json()["events"]]
