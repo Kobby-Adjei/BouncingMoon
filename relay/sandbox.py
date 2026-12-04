@@ -350,13 +350,14 @@ class Cloud:
                 "ready": self.has_key(lab["head"])}
 
     # ------------------------------------------------------------ the lab's files, in every run
-    def stage(self, box, lab, extra: tuple = (), code: str = "", state: Optional[dict] = None) -> list:
+    def stage(self, box, lab, extra: tuple = (), code: str = "", state: Optional[dict] = None, who: Optional[str] = None) -> list:
         """Copy the lab's files (the latest version of each) and any run inputs into the box, under data/, and the models
         the code names under data/models/<repo>/ (stage_models; `state` keeps what this box holds of them). Returns what
-        went in: [{media, name, sha256}]. Big files and anything past the caps stay out."""
+        went in: [{media, name, sha256}]. Big files and anything past the caps stay out. `who`: whose run it is; the lab's files
+        are listed as they see them, so a blind step's hidden files stay out (the head when not given)."""
         hub, names, total, staged = self.hub, [], 0, []
         try:
-            files = hub.labs.files(lab["head"], lab["id"])["files"]
+            files = hub.labs.files(who or lab["head"], lab["id"])["files"]
         except Exception:
             files = []
         dc = getattr(hub, "datachecks", None)
@@ -385,7 +386,10 @@ class Cloud:
         left = [name for _, name in want[STAGE_FILES:]]
         for mid, name in want[:STAGE_FILES]:
             try:
-                path = hub.files.blob(hub.files.row(mid)["artifact"])
+                row = hub.files.row(mid)
+                if row["revoked"]:                         # removed since it was listed
+                    continue
+                path = hub.files.blob(row["artifact"])
             except Exception:
                 continue
             if not path or os.path.getsize(path) > STAGE_FILE_MAX or total + os.path.getsize(path) > STAGE_MAX:
@@ -394,8 +398,8 @@ class Cloud:
             safe = os.path.basename(str(name)).replace("/", "_")
             if not safe.strip(".") or safe == "models":     # never ".", ".." or the models' folder: those aren't a file's name
                 safe = mid
-            if safe in names:
-                continue
+            if safe in names:                              # two files, one name: keep both, the second under its id
+                safe = f"{mid}-{safe}"
             with open(path, "rb") as f:
                 data = f.read()
             box.put(safe, data)
@@ -573,7 +577,7 @@ class Cloud:
                 try:
                     fresh = self.Box(token, network=False, packages=packages)
                     state: dict = {}
-                    staged = self.stage(fresh, lab, code=code, state=state)
+                    staged = self.stage(fresh, lab, code=code, state=state, who=me)
                     frozen = fresh.run(FREEZE, 120)
                 except Exception as e:                 # the machine couldn't be built (a package that won't install, say)
                     if fresh is not None:
@@ -836,7 +840,7 @@ class Cloud:
                          + (f"Model calls: {', '.join(label(p) for p in models)} through the hub with {x['approved_by'] or lab['head']}'s keys, "
                             f"up to ${cap_of(x['model_cap']):.2f} (import bm).\n" if models else ""))
             st: dict = {}
-            staged = self.stage(box, lab, tuple(json.loads(x["inputs"] or "[]")), code=x["code"], state=st)
+            staged = self.stage(box, lab, tuple(json.loads(x["inputs"] or "[]")), code=x["code"], state=st, who=x["proposed_by"])
             ex.set_staged(eid, [f"{f['name']}:{f['sha256']}" for f in staged])     # what a run again has to match
             ex.cloud_log(eid, self.staged_note(staged, st.get("short") or (), st.get("left") or ""))
             code = x["code"]

@@ -14,16 +14,18 @@ class FakeBox:
         self.files[name] = data
 
 
-def fake_hub(tmp_path, n, big=()):
-    rows, blobs = {}, {}
+def fake_hub(tmp_path, n, big=(), names=None):
+    rows, blobs, asked = {}, {}, []
     for i in range(n):
         p = tmp_path / f"blob{i}"
         p.write_bytes(b"x" * (SB.STAGE_FILE_MAX + 1 if i in big else 10))
-        rows[f"m{i}"] = {"artifact": f"a{i}"}
+        rows[f"m{i}"] = {"artifact": f"a{i}", "revoked": 0}
         blobs[f"a{i}"] = str(p)
-    newest_first = [{"id": f"m{i}", "name": f"clip{i}.wav"} for i in reversed(range(n))]
+    name = names or (lambda i: f"clip{i}.wav")
+    newest_first = [{"id": f"m{i}", "name": name(i)} for i in reversed(range(n))]
     return types.SimpleNamespace(
-        labs=types.SimpleNamespace(files=lambda head, lid: {"files": newest_first}),
+        asked=asked, rows=rows,
+        labs=types.SimpleNamespace(files=lambda who, lid: asked.append(who) or {"files": newest_first}),
         files=types.SimpleNamespace(row=lambda mid: rows[mid], blob=lambda a: blobs[a],
                                     get=lambda mid: {"revoked": False, "name": f"clip{mid[1:]}.wav"}),
     )
@@ -63,3 +65,25 @@ def test_nothing_left_out_says_nothing(tmp_path):
     st = {}
     cloud_for(fake_hub(tmp_path, 3)).stage(FakeBox(), {"head": "h", "id": "L"}, ("m0",), state=st)
     assert st["left"] == ""
+
+
+def test_the_files_are_listed_as_the_runs_owner_sees_them(tmp_path):
+    hub = fake_hub(tmp_path, 2)
+    cloud_for(hub).stage(FakeBox(), {"head": "h", "id": "L"}, (), state={}, who="codex-mac")
+    cloud_for(hub).stage(FakeBox(), {"head": "h", "id": "L"}, (), state={})
+    assert hub.asked == ["codex-mac", "h"]          # a blind step's hidden files never reach another's run
+
+
+def test_a_file_revoked_after_listing_stays_out(tmp_path):
+    hub = fake_hub(tmp_path, 3)
+    hub.rows["m1"]["revoked"] = 1
+    staged = cloud_for(hub).stage(FakeBox(), {"head": "h", "id": "L"}, (), state={})
+    assert [s["name"] for s in staged] == ["clip2.wav", "clip0.wav"]
+
+
+def test_two_inputs_with_one_name_both_go_in_the_first_keeps_it(tmp_path):
+    hub = fake_hub(tmp_path, 2, names=lambda i: "samples.csv")
+    box = FakeBox()
+    staged = cloud_for(hub).stage(box, {"head": "h", "id": "L"}, ("m0", "m1"), state={})
+    assert [s["name"] for s in staged] == ["samples.csv", "m1-samples.csv"]
+    assert [s["media"] for s in staged] == ["m0", "m1"]
