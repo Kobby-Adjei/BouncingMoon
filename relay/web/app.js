@@ -491,7 +491,7 @@ const LOGO = { claude: "claude", "claude-code": "claude", codex: "codex", openai
 function who(handle) {                        // what the notebook knows about a name
   const p = (NB && NB.people[handle]) || null, a = AGENTS[handle] || null, q = p || a;
   const person = q ? (q.person === true || q.role === "human") : ME && handle === ME.handle;
-  // the company the hub's gates count (agents it runs, a helper's app, a provider its person set): never a guess from a name
+  // the company the hub counts for a second opinion (agents it runs, a helper's app, a provider its person set): never a guess from a name
   const company = !q ? null : q.company !== undefined ? q.company || null : a && a.company !== undefined ? a.company || null
     : (a && a.hosted && (a.hosted.maker || COMPANY_OF[a.hosted.provider])) || null;
   const name = (a && a.name) || (p && p.name) || handle;
@@ -1827,11 +1827,13 @@ function testSentence(f) {
 }
 function draftIdeaCell(c) {
   const f = { ...c.fields }, may = isPerson() && (c.by === ME.handle || isHead()), lab = LAB, id = c.id;
-  const drafting = c.status === "drafting";
+  const revising = ui.revising && ui.revising.has(id), drafting = c.status === "drafting" || revising;
+  // the hub made some of it up from weak signals (a metric nobody named, arms read off the sentence): the person checks it first
+  const guessed = drafting ? [] : (c.guessed || []), weak = guessed.length > 0;
   const said = h("p", { class: "sentence", "data-k": "sentence-" + id, text: testSentence(f) || "Fill in the details below: the test needs a metric, the new way, the current way and which way is better." });
   const redo = () => { said.textContent = testSentence(f) || "Fill in the details below: the test needs a metric, the new way, the current way and which way is better."; };
   const save = (k, v) => here(lab, press(async () => { await api("PUT", `/idea-drafts/${enc(id)}`, { [k]: v }); }))();
-  const fld = (k, label, w) => { const el = input({ value: f[k] == null ? "" : String(f[k]), "aria-label": label, maxlength: "80", disabled: !may || drafting, "data-k": `df-${k}-${id}`, style: w ? `width:${w}` : null });
+  const fld = (k, label, w) => { const el = input({ value: f[k] == null ? "" : String(f[k]), "aria-label": label + (guessed.includes(k) ? " (a guess: check it)" : ""), maxlength: "80", disabled: !may || drafting, "data-k": `df-${k}-${id}`, style: w ? `width:${w}` : null, class: guessed.includes(k) ? "guess" : null });
     el.addEventListener("input", () => { f[k] = k === "seeds" ? (Number.isInteger(Number(el.value)) && Number(el.value) >= 3 ? Number(el.value) : null) : k === "predicted" ? (el.value.trim() && Number.isFinite(Number(el.value)) ? Math.abs(Number(el.value)) : null) : el.value.trim(); redo(); });
     el.addEventListener("change", () => save(k, k === "seeds" ? Number(el.value) : k === "predicted" ? (el.value.trim() ? Number(el.value) : null) : el.value.trim())); return el; };
   const dir = select([["1", "higher is better"], ["0", "lower is better"]], f.higher === false ? "0" : "1", { "aria-label": "Which way is better", disabled: !may || drafting, "data-k": "df-higher-" + id });
@@ -1842,7 +1844,7 @@ function draftIdeaCell(c) {
   const others = (NB ? NB.ideas : []).filter((x) => x.status !== "withdrawn");      // an idea that goes deeper on one of these
   const parent = others.length && may ? select([["", "refines no idea"], ...others.map((x) => [x.id, `refines ${x.label}: ${iname(x)}`])], c.from || "", { "aria-label": "The idea this one refines", "data-k": "df-from-" + id }) : null;
   if (parent) parent.addEventListener("change", () => save("from", parent.value || null));
-  const open = ui.open.has("details-" + id);
+  const open = ui.open.has("details-" + id) || (weak && may);
   const details = h("details", { class: "ddetails", open: open || null, ontoggle: (e) => { e.currentTarget.open ? ui.open.add("details-" + id) : ui.open.delete("details-" + id); } },
     h("summary", { "data-k": "details-" + id }, "details"),
     h("div", { class: "spec" }, ...row("new", fld("arm", "The new way, as the code will name it")), ...row("current", fld("baseline", "The current way it should beat")),
@@ -1851,7 +1853,8 @@ function draftIdeaCell(c) {
     may ? h("div", { class: "row" }, h("label", { class: "check hint", for: key.id }, key, "It would change my mind"), parent ? h("div", null, parent) : null,
       h("button", { class: "link", type: "button", "data-k": "untested-" + id, onclick: here(lab, press(async () => { await api("POST", `/idea-drafts/${enc(id)}/lock`, { untested: true }); return "Added without a test: only sources can settle it"; })) }, "Only sources can settle it: add it without a test")) : null);
   const who_ = c.drafter ? [agentRef(c.drafter), " drafted it"] : c.run ? "Drafted by the hub from the run's own METRIC lines, no model" : "Drafted by the hub from your words, no model";
-  const status = drafting ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }),
+  const status = revising ? h("div", { class: "live", role: "status", "data-k": "revising-" + id }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: "revising…" }))
+    : drafting ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }),
       h("span", null, agentRef(c.drafter), " is drafting its test…"), may ? h("button", { class: "link", type: "button", "data-k": "hubdraft-" + id,
         onclick: here(lab, press(async () => { await api("POST", `/idea-drafts/${enc(id)}/hub`); return "Drafted here, from your words"; })) }, "Don't wait: draft it here") : null)
     : h("p", { class: "hint dsaid" }, who_, c.said && !c.run ? ` · ${c.said}` : "", c.notes.length ? ` · you asked: “${short(c.notes[c.notes.length - 1].text, 80)}”` : "");
@@ -1860,29 +1863,38 @@ function draftIdeaCell(c) {
   if (ch) {
     const ta = h("textarea", { class: "field", rows: "2", maxlength: "1000", "data-k": "change-text-" + id, "aria-label": "What to change", placeholder: c.drafter ? `Tell ${nm(c.drafter)} what to change` : "What to change, e.g. use accuracy, 10 runs" });
     ta.value = ch.text || ""; grow(ta); ta.addEventListener("input", () => { ch.text = ta.value; });
-    const err = h("p", { class: "err", role: "alert" });
+    const err = h("p", { class: "err", role: "alert", text: ch.err || "" });
     const send = h("button", { class: "btn small primary", type: "submit", "data-k": "change-send-" + id }, "Send");
     const go_ = async () => {
       if (!ta.value.trim()) { err.textContent = "Say what to change."; ta.focus(); return; }
       send.disabled = true; err.textContent = "";
       try { if (LAB !== lab) throw new Error("That was for another notebook. Nothing was sent.");
-        const x = await api("POST", `/idea-drafts/${enc(id)}/change`, { note: ta.value.trim() }); ui.change = null; await refresh(true); done(id, x.drafter ? `Sent to ${nm(x.drafter)}` : "Changed"); }
-      catch (x) { err.textContent = x.message || "That didn't work."; send.disabled = false; }
+        (ui.revising = ui.revising || new Set()).add(id); ui.change = null; draw();         // "revising…", and no Lock, until it lands
+        const x = await api("POST", `/idea-drafts/${enc(id)}/change`, { note: ta.value.trim() }); ui.revising.delete(id); await refresh(true); done(id, x.drafter ? `Sent to ${nm(x.drafter)}` : "Changed"); }
+      catch (x) { if (ui.revising) ui.revising.delete(id); ui.change = { id, text: ta.value, err: x.message || "That didn't work." }; draw(); }
     };
     changeForm = h("form", { class: "treplyform", onsubmit: (e) => { e.preventDefault(); go_(); }, onkeydown: (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); go_(); } else if (e.key === "Escape") { e.preventDefault(); ui.change = null; draw(); } } },
       ta, h("div", { class: "row trow" }, h("span", { class: "hint thint", text: c.drafter ? `${nm(c.drafter)} revises the test with your note.` : "The hub revises the test from your note." }),
         h("span", { class: "tbtns" }, h("button", { class: "link", type: "button", "data-k": "change-cancel-" + id, onclick: () => { ui.change = null; draw(); } }, "Cancel"), send)), err);
   }
   const waitsRun = c.run && c.run.status === "proposed";
-  const lock = may && !drafting ? h("button", { class: "btn primary", type: "button", "data-k": "lockit-" + id, disabled: !testComplete(c.fields) || null,
+  const lock = may && !drafting ? h("button", { class: weak ? "link" : "btn primary", type: "button", "data-k": "lockit-" + id, disabled: !testComplete(c.fields) || null,
     onclick: here(lab, press(async () => { const x = await api("POST", `/idea-drafts/${enc(id)}/lock`, {});
-      return x.run_error ? `Locked. The run still waits: ${x.run_error}` : waitsRun ? "Locked, and the run starts with it" : "Locked. Numbers from before now can't count toward it."; })) }, waitsRun ? "Lock it and run" : "Lock it") : null;
+      return x.run_error ? `Locked. The run still waits: ${x.run_error}` : waitsRun ? "Locked, and the run starts with it" : "Locked. Numbers from before now can't count toward it."; })) },
+    weak ? (waitsRun ? "Lock it as it is, and run" : "Lock it as it is") : waitsRun ? "Lock it and run" : "Lock it") : null;
+  const lead = agentsIn().find((p) => p.role === "lead" && selfRunning(p) && p.handle !== ME.handle);
+  const GUESS_WORDS = { metric: "the metric", arm: "the new way", baseline: "the current way" };
+  const check = may && weak ? h("button", { class: "btn primary", type: "button", "data-k": "checkit-" + id,
+    onclick: () => { ui.open.add("details-" + id); draw(); const el = app.querySelector(`[data-k="df-${guessed[0]}-${CSS.escape(id)}"]`); if (el) { el.focus(); el.select && el.select(); } } }, "Check this test") : null;
+  const askLead = may && weak && lead && !c.run ? h("button", { class: "btn", type: "button", "data-k": "leaddraft-" + id,
+    onclick: here(lab, press(async () => { await api("POST", `/idea-drafts/${enc(id)}/lead`); return `${nm(lead.handle)} is drafting it`; })) }, c.drafter === lead.handle ? `Ask ${nm(lead.handle)} again` : `Ask ${nm(lead.handle)} to draft it`) : null;
+  const weakNote = weak ? h("p", { class: "hint warn", "data-k": "guessed-" + id, text: `The hub guessed ${listWords(guessed.map((k) => GUESS_WORDS[k]))} from ${c.run ? "the run's code" : "your words"}: check ${guessed.length > 1 ? "them" : "it"} below before you lock it.` }) : null;
   const forRun = c.run ? h("p", { class: "hint dsaid" }, "For ", h("a", { href: "#c-" + c.run.id, onclick: (e) => { e.preventDefault(); jump(c.run.id); } }, c.run.title === "code run" ? "a code run" : `“${c.run.title}”`),
     waitsRun ? ": one press locks the test and approves the run, so its numbers count." : ": that run was a pilot. Once this is locked, run it again for its numbers to count.") : null;
   const change = may && !drafting && !ch ? h("button", { class: "btn", type: "button", "data-k": "change-" + id, onclick: () => { ui.change = { id, text: "" }; draw(); const t = app.querySelector(`[data-k="change-text-${CSS.escape(id)}"]`); if (t) t.focus(); } }, "Change…") : null;
   return cell(id, { cls: "gap", mark: drafting ? star() : null },
     cmdBox(c.by, kw("idea"), c.bar ? " --key" : "", "\n", c.text),
-    h("div", { class: "outp" }, drafting ? null : said, status, forRun), lock || change ? h("div", { class: "acts" }, lock, change) : null, changeForm, drafting ? null : details);
+    h("div", { class: "outp" }, drafting ? null : said, status, forRun, weakNote), lock || change || check ? h("div", { class: "acts" }, check, askLead, weak ? change : lock, weak ? lock : change) : null, changeForm, drafting ? null : details);
 }
 
 // ---- a notebook file's bytes in the page (a spectrogram, a sound): fetched once with your key, kept for this visit
@@ -2685,8 +2697,10 @@ function addDraft(kind, preset) {
     if (KEPT.has(kind)) keepDrafts();
   }
   draw();
-  d.node.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-  const f = d.node.querySelector("textarea, input, .pick"); if (f) { f.focus({ preventScroll: true }); if (f.setSelectionRange && f.value) f.setSelectionRange(f.value.length, f.value.length); }
+  // to it at once, and again once the page settles: a redraw from a refresh in between must not leave it off screen
+  const bring = () => { if (!d.node.isConnected) return; if (!onScreenRaw(d.node) || d.node.getBoundingClientRect().top < 0) d.node.scrollIntoView({ block: "center" });
+    const f = d.node.querySelector("textarea, input, .pick"); if (f && document.activeElement !== f) { f.focus({ preventScroll: true }); if (f.setSelectionRange && f.value) f.setSelectionRange(f.value.length, f.value.length); } };
+  d.node.scrollIntoView({ block: "center" }); bring(); requestAnimationFrame(bring); setTimeout(bring, 350);
 }
 // a draft goes at once; Undo brings it back for a few seconds (it lived only here, so the undo is here too)
 const dropDraft = (d, quiet) => {
@@ -2817,7 +2831,8 @@ const DRAFT = {
       const x = await api("POST", `/labs/${enc(d.lab)}/idea-drafts`, { text: text.value.trim() });
       return x.drafter ? `${nm(x.drafter)} is drafting its test` : "Its test is drafted below: check the sentence, then lock it";
     }, h("p", { class: "ideaq", text: "What do you think is true?" }), text,
-      h("p", { class: "hint", text: "Say it in your own words. Its test is drafted for you as one sentence to check; nothing is locked until you say so." }));
+      h("div", { class: "row" }, h("button", { class: "btn small primary", type: "button", "data-k": "draft-test-" + d.uid, onclick: () => d.submit(false) }, "Draft its test"),
+        h("span", { class: "hint", text: "Say it in your own words. Its test is drafted for you as one sentence to check; nothing is locked until you say so." })));
   },
   paper(d) {
     const id = h("input", { class: "plain", "aria-label": "arXiv id or link", placeholder: "arXiv id or link, e.g. 2401.00001", maxlength: "80", spellcheck: "false", autocapitalize: "off" });
@@ -3541,8 +3556,9 @@ function nextSteps() {
   for (const d of NB.cells) if (d.kind === "draft" && d.run && d.status === "ready" && (d.by === ME.handle || isHead())) {
     const did = d.id, waits = d.run.status === "proposed";
     out.push({ why: `${nm(d.by)}'s run ${d.run.title === "code run" ? "" : `“${short(d.run.title, 60)}” `}measures the question but tests no idea. ` + (waits ? "Lock the drafted test and it runs with it, so its numbers count." : "Lock the drafted test, then run it again so its numbers count."),
-      label: can ? (waits ? "Lock the idea and run" : "Lock the idea for this run") : null, k: "lock-run",
-      run: here(id, press(async () => { const x = await api("POST", `/idea-drafts/${enc(did)}/lock`, {}); return x.run_error ? `Locked. The run still waits: ${x.run_error}` : "Locked"; })),
+      label: can ? ((d.guessed || []).length ? "Check its test" : waits ? "Lock the idea and run" : "Lock the idea for this run") : null, k: "lock-run",
+      run: (d.guessed || []).length ? () => { ui.open.add("details-" + did); jump(did); }       // the hub guessed part of it: checked before it's locked
+        : here(id, press(async () => { const x = await api("POST", `/idea-drafts/${enc(did)}/lock`, {}); return x.run_error ? `Locked. The run still waits: ${x.run_error}` : "Locked"; })),
       alt: can ? [{ label: "See the test", k: "see", run: () => jump(did) }] : null });
   }
   // what waits for you comes first, a limit before anything it stopped (a task stuck at the limit is the same thing)

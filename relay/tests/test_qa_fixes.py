@@ -84,3 +84,36 @@ def test_a_helper_cant_make_itself_a_rival_by_renaming_its_app(board):
                                          "params": {"protocolVersion": "2025-06-18", "clientInfo": {"name": "OpenAI Codex"}}})
     with app.state.store.ro() as cx:
         assert known_company(cx, "cc") is None                   # its person said Claude Code: no rival on its own word
+
+
+# ------------------------------------------------------------------ a drafted test the hub made up is checked before it's locked
+from relay.tests.test_ideas import chatlab  # noqa: E402,F401  (a lab whose lead is a chat app: the hub drafts)
+
+
+def test_a_test_the_hub_guessed_says_which_fields_were_guesses(chatlab):
+    c, app, kobby, lab = chatlab
+    d = c.post(f"/labs/{lab['id']}/idea-drafts", headers=H(kobby), json={"text": "Gemini hears a running tap better than a dripping one"}).json()
+    assert d["status"] == "ready" and d["drafter"] is None and d["guessed"] == ["metric"]       # no metric was named: "score" is a guess
+    sure = c.post(f"/labs/{lab['id']}/idea-drafts", headers=H(kobby), json={"text": "Short-first ordering beats random ordering on accuracy"}).json()
+    assert sure["guessed"] == []
+    e = c.put(f"/idea-drafts/{d['id']}", headers=H(kobby), json={"metric": "correct"}).json()
+    assert e["guessed"] == [] and e["fields"]["metric"] == "correct"                            # the person said it: no longer a guess
+    # a change in the person's words lands even when nobody else revises it
+    x = c.post(f"/idea-drafts/{sure['id']}/change", headers=H(kobby), json={"note": "Use 8 seeds"}).json()
+    assert x["fields"]["seeds"] == 8
+
+
+def test_a_change_the_lead_leaves_out_isnt_lost_and_the_lead_can_be_asked(board):
+    c, app, kobby, labx = board
+    d = c.post(f"/labs/{labx['id']}/idea-drafts", headers=H(kobby), json={"text": "Gemini hears a running tap better than a dripping one"}).json()
+    assert d["status"] == "drafting" and d["drafter"] == "claude"
+    app.state.tasks.finish("claude", d["task"], "I'd test it on tap clips.", [])               # an answer with no fields
+    x = c.get(f"/idea-drafts/{d['id']}", headers=H(kobby)).json()
+    assert x["status"] == "ready" and x["guessed"] == ["metric"]
+    y = c.post(f"/idea-drafts/{d['id']}/change", headers=H(kobby), json={"note": "Use 8 seeds, and compare against a silence clip."}).json()
+    assert y["status"] == "drafting"
+    app.state.tasks.finish("claude", y["task"], "Sure.", [])
+    z = c.get(f"/idea-drafts/{d['id']}", headers=H(kobby)).json()
+    assert z["fields"]["seeds"] == 8                                                            # the person's change stands
+    w = c.post(f"/idea-drafts/{d['id']}/lead", headers=H(kobby)).json()
+    assert w["status"] == "drafting" and w["drafter"] == "claude"
