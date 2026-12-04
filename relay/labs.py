@@ -635,7 +635,7 @@ class Labs:
                     what = (f"proposed by {e['by']}" if e["was"] is None else
                             f"marked {e['now']} by {e['by']}" if e["by"] else e["now"])
                     out.append({"at": e["at"], "by": e["by"], "kind": "hypothesis", "ref": e["hypothesis"], "was": e["was"], "now": e["now"],
-                                "text": f"Hypothesis {e['hypothesis']} {what}: {texts.get(e['hypothesis'], '')}".rstrip(": ")
+                                "text": f"Idea {e['hypothesis']} {what}: {texts.get(e['hypothesis'], '')}".rstrip(": ")
                                         + (f" ({e['reason']})" if e["reason"] else "")})
         out.sort(key=lambda e: e["at"])
         return {"lab": r["id"], "events": out[-limit:]}

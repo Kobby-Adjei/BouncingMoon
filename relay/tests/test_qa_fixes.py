@@ -253,3 +253,12 @@ def test_a_save_over_a_newer_version_is_refused_and_notes_are_their_authors(boar
     c.put(f"/labs/{lid}/notes/{nid}", headers=H(ama), json={"text": "My notes, v2.", "was": "My notes."})
     r = c.put(f"/labs/{lid}/notes/{nid}", headers=H(ama), json={"text": "My notes, other tab.", "was": "My notes."})
     assert r.status_code == 409 and r.json()["detail"]["current"] == "My notes, v2."
+
+
+def test_a_run_autopilot_left_says_why_on_its_cell(board):
+    c, app, kobby, labx = board
+    with app.state.store.tx() as cx:
+        app.state.labs.event(cx, labx["id"], "run", "Autopilot left “Big run” for kobby: it needs a GPU.", ref="ex_abc")
+        from relay.notebook import held_by_autopilot
+        assert held_by_autopilot(cx, labx["id"], "ex_abc") == "it needs a GPU."
+        assert held_by_autopilot(cx, labx["id"], "ex_other") is None

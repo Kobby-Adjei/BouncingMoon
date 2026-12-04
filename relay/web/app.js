@@ -47,6 +47,7 @@ const ICON = {
   play: () => pic(9, 11, s("path", { d: "M1 0.5l8 5-8 5z", fill: "currentColor" })),
   down: () => pic(9, 6, s("path", { d: "M1 1l3.5 3.5L8 1", ...line, "stroke-width": "1.4" })),
   toc: () => pic(16, 14, s("path", { d: "M1 2h14M1 7h14M1 12h9", ...line, "stroke-width": "1.6" })),
+  activity: () => pic(16, 15, s("circle", { cx: "8", cy: "7.5", r: "6.3", ...line }), s("path", { d: "M8 3.8v3.9l2.6 1.6", ...line, "stroke-width": "1.5" })),
   files: () => pic(16, 14, s("path", { d: "M1 2.5h5l1.5 2H15v8H1z", ...line })),
   find: () => pic(15, 15, s("circle", { cx: "6.3", cy: "6.3", r: "4.6", ...line }), s("path", { d: "M9.8 9.8L14 14", ...line })),
   check: () => pic(12, 12, s("path", { d: "M2 6.4l2.6 2.6L10 3.4", ...line, "stroke-width": "1.8" })),
@@ -945,7 +946,7 @@ async function refresh(force) {
     if (id !== LAB) return;
     const json = JSON.stringify(got);
     if (force || json !== lastJson) { if (json !== lastJson) lastChange = Date.now(); NB = got; lastJson = json; store.last(id); draw(force ? undefined : { live: true }); if (force) showViewer(); loadNeeds(force);
-      if (ui.side === "files") loadFiles(id); }      // something changed: the Files list again (a file may have come in)
+      if (ui.side === "files") loadFiles(id); if (ui.side === "activity" && ui.acts) { ui.acts.lab = null; } }      // something changed: Files and Activity again
     else if (pendingDraw) draw({ live: true });
   } catch (x) {
     if (id !== LAB || x.status === 401) return;
@@ -1146,8 +1147,8 @@ function standing(x) {
 function sidebar() {
   const tab = (id, label, icon) => h("button", { type: "button", "data-k": "side-" + id, "aria-label": label, title: label, "aria-pressed": String(ui.side === id),
     onclick: () => { ui.side = ui.side === id ? null : id; if (id === "files" && ui.side === "files" && LAB) loadFiles(LAB); if (id === "keys") { ui.keyOpen = null; ui.keyAt = null; KEYS = null; } if (NB || [null, "keys", "toc"].includes(ui.side)) drawSide(); if (ui.side === "find") { const f = $("find"); if (f) f.focus(); } } }, icon());
-  const rail = h("div", { class: "rail" }, tab("toc", "Table of contents", ICON.toc), tab("runs", "Runs: where each one came from", ICON.runs), tab("now", "Now: what each agent is doing", ICON.now), tab("files", "Files", ICON.files), tab("find", "Find", ICON.find), tab("keys", "Keys", ICON.key));
-  const panel = !ui.side ? null : h("div", { class: "panel" }, ui.side === "toc" ? tocPanel() : ui.side === "runs" ? runsPanel() : ui.side === "now" ? (NB ? nowPanel() : h("p", { class: "hint", text: "Start the notebook first." })) : ui.side === "files" ? filesPanel() : ui.side === "keys" ? keysPanel() : findPanel());
+  const rail = h("div", { class: "rail" }, tab("toc", "Table of contents", ICON.toc), tab("runs", "Runs: where each one came from", ICON.runs), tab("now", "Now: what each agent is doing", ICON.now), tab("files", "Files", ICON.files), tab("find", "Find", ICON.find), tab("activity", "Activity: everything that happened", ICON.activity), tab("keys", "Keys", ICON.key));
+  const panel = !ui.side ? null : h("div", { class: "panel" }, ui.side === "toc" ? tocPanel() : ui.side === "runs" ? runsPanel() : ui.side === "now" ? (NB ? nowPanel() : h("p", { class: "hint", text: "Start the notebook first." })) : ui.side === "files" ? filesPanel() : ui.side === "keys" ? keysPanel() : ui.side === "activity" ? activityPanel() : findPanel());
   return h("nav", { class: "side" + (ui.side ? "" : " shut") + (ui.side === "runs" || ui.side === "keys" ? " wide" : ""), "aria-label": "Table of contents and files" }, rail, panel);
 }
 const anchor = (id, cls, label, st, num) => h("a", { class: cls, href: "#c-" + id, onclick: (e) => { e.preventDefault(); jump(id); } },
@@ -1766,6 +1767,28 @@ function editTitle() {
   ui.editing = cell("title", { cls: "draft" }, form);
   draw(); q.focus();
 }
+// ---- Activity: every line the notebook keeps (relay/labs.py events), newest first, in plain words, with a filter
+const ACT_KINDS = [["", "Everything"], ["task", "Tasks"], ["run", "Runs"], ["idea", "Ideas"], ["member", "People and agents"], ["brief", "The brief"], ["note", "Text cells"], ["step", "Steps"], ["lab", "Settings"]];
+function activityPanel() {
+  const lab = LAB;
+  if (!ui.acts || ui.acts.lab !== lab) { ui.acts = { lab, items: null, kind: "", q: "" };
+    api("GET", `/labs/${enc(lab)}/events?limit=300`).then((r) => { if (ui.acts && ui.acts.lab === lab) { ui.acts.items = (r.events || []).slice().reverse(); if (ui.side === "activity") drawSide(); } })
+      .catch((x) => { if (ui.acts && ui.acts.lab === lab) { ui.acts.items = []; ui.acts.err = x.message; if (ui.side === "activity") drawSide(); } }); }
+  const A = ui.acts;
+  const kind = select(ACT_KINDS, A.kind, { "aria-label": "Which kind", "data-k": "act-kind" });
+  kind.addEventListener("change", () => { A.kind = kind.value; drawSide(); });
+  const q = input({ value: A.q, placeholder: "Filter: a name, a word", "aria-label": "Filter the activity", "data-k": "act-q" });
+  q.addEventListener("input", () => { A.q = q.value; const keep = q.selectionStart; drawSide(); const f = app.querySelector('[data-k="act-q"]'); if (f) { f.focus(); f.setSelectionRange(keep, keep); } });
+  const w = A.q.trim().toLowerCase();
+  const kindOf = (k) => /^hyp/.test(k || "") ? "idea" : k;        // the hub's own word for an idea's line
+  const items = (A.items || []).filter((e) => (!A.kind || kindOf(e.kind) === A.kind) && (!w || `${e.by || ""} ${e.text}`.toLowerCase().includes(w)));
+  const go = (e) => { const cid = e.kind === "task" && /^\d+$/.test(e.ref || "") ? `t${e.ref}` : e.ref; if (cid && NB && NB.cells.some((c) => c.id === cid)) jump(cid); };
+  return h("div", { class: "activity" }, h("h2", { text: "Activity" }), h("div", { class: "row" }, h("div", { class: "grow" }, q), kind),
+    A.err ? h("p", { class: "err", text: A.err }) : !A.items ? h("p", { class: "hint", text: "Loading…" }) : !items.length ? h("p", { class: "hint", text: "Nothing matches." }) : null,
+    h("ol", { class: "actlist" }, ...items.slice(0, 200).map((e) => h("li", null,
+      h("span", { class: "dim", text: `${hhmm(e.at)}${new Date(e.at * 1000).toDateString() === new Date().toDateString() ? "" : ", " + day(e.at)} · ${e.by ? nm(e.by) : "the hub"}` }),
+      e.ref ? h("button", { class: "link quiet", type: "button", onclick: () => go(e) }, ...tidy(e.text)) : h("span", null, ...tidy(e.text))))));
+}
 // ---- the brief for agents, pinned under the question: plain text every agent reads before it works (in its briefing,
 // my_tasks and start_task). Only the head writes it; each change is a line in the activity. The method's step shows
 // here, quietly, only as where the agents are.
@@ -2091,7 +2114,7 @@ function headLine(head, key) {
     onclick: () => { open ? ui.open.delete("head-" + key) : ui.open.add("head-" + key); draw(); } }, (box ? "Cloud machine · " : "") + bits.join(" · ")),
     open ? h("pre", { class: "out wrap dim", text: head.join("\n") }) : null];
 }
-const pilotMark = (c) => c.pilot ? h("span", { class: "pilot", title: "This run tests no idea with a locked test, so its numbers count toward no verdict.", text: "pilot: doesn't count" }) : null;
+const pilotMark = (c) => c.pilot ? h("span", { class: "pilot", title: "This run tests no idea with a locked test, so its numbers count toward no verdict.", text: "tests no idea yet · Lock one to count it" }) : null;
 function resultsBox(res, key) { return res.length ? h("pre", { class: "out res", "data-k": "res-" + key, text: res.join("\n") }) : null; }
 // ---- code that ran in the notebook's machine, and exactly what it printed
 function runCell(c, n) {
@@ -2117,6 +2140,7 @@ function experimentCell(c, n) {
     c.title === "Code cell" && !c.why ? null : h("span", { class: "c", text: `# ${c.title}${c.why ? ": " + short(c.why, 200) : ""}\n` })];
   const facts = waiting ? h("div", { class: "checks" },
     h("span", { text: mine ? "Waits for your OK" : `Waits for ${c.runner && AGENTS[c.runner] ? AGENTS[c.runner].person : lab.head}'s OK` }),
+    c.held ? h("span", { class: "warn", "data-k": "held-" + c.id, text: `Autopilot left this for you: ${c.held}` }) : null,
     h("span", { text: `up to ${c.minutes} min` }), h("span", { class: c.network ? "warn" : "", text: c.network ? "needs the internet" : c.models ? "reaches only the hub" : "no internet" }), c.gpu ? h("span", { text: "needs a GPU" }) : null,
     mine ? h("button", { class: "btn small primary", type: "button", "data-k": "approve-" + c.id, onclick: press(async () => { await api("POST", `/experiments/${enc(c.id)}/approve`, {}); return "Approved"; }) }, "Approve and run") : null,
     mine && autoOffer() ? h("button", { class: "link", type: "button", "data-k": "approve-auto-" + c.id, title: "Approve this run, and let agents start the runs they propose from now on, inside the caps",
@@ -4730,7 +4754,7 @@ function viewMenu() {
   const keys = NB ? NB.cells.flatMap((c) => [`code-${c.id}`, `out-${c.id}`, `res-${c.id}`, `what-${c.id}`]) : [];
   const th = theme(), pick = (v, label) => ({ label: `Theme: ${label}`, about: th === v ? "✓" : "", run: () => { theme(v); if (NB) draw(); } });
   const n = NB ? (NB.hidden || []).length : 0;
-  return [side("toc", "Table of contents"), side("runs", "Runs"), side("now", "Now: what each agent is doing"), side("files", "Files"), side("find", "Find"), "-",
+  return [side("toc", "Table of contents"), side("runs", "Runs"), side("now", "Now: what each agent is doing"), side("files", "Files"), side("find", "Find"), side("activity", "Activity"), "-",
     { label: "Show all code and output", off: !NB, run: () => { keys.forEach((k) => ui.open.add(k)); draw(); } }, { label: "Fold long code and output", off: !NB, run: () => { keys.forEach((k) => ui.open.delete(k)); draw(); } },
     { label: ui.showHidden ? "Leave hidden cells out" : "Show hidden cells", about: n ? String(n) : "", off: !n, run: () => { ui.showHidden = !ui.showHidden; refresh(true); } }, "-",
     pick("system", "System"), pick("light", "Light"), pick("dark", "Dark")];
