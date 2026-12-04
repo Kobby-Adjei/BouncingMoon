@@ -513,7 +513,7 @@ def test_the_app_marks_names_the_same_way():
     assert "function agentRef(handle, text, still)" in js and "function names(text, still)" in js and "function nameRx()" in js
     assert 'style: `--al:${inkFor(c, "light")};--ad:${inkFor(c, "dark")}`' in js and 'avatar(handle, "xs"), text || w.name' in js
     assert 'if (w.person) return h("b", { class: "pn"' in js
-    assert "return tidyPunct(out + text.slice(last)).split(/\\u0001(\\d+)\\u0002/).flatMap((p, i) => i % 2 ? [nodes[Number(p)]] : names(p));" in js
+    assert "return tidyPunct(dropClauses(out + text.slice(last))).split(/\\u0001(\\d+)\\u0002/).flatMap((p, i) => i % 2 ? [nodes[Number(p)]] : names(p));" in js
     assert 'h("p", { class: "nwhy" }, ...names(top.why))' in js and 'h("span", { class: "doing" }, ...names(n.doing, true))' in js   # Next step and Now
     assert ".an { color: var(--al);" in html and ':root[data-theme="dark"] .an { color: var(--ad); }' in html
     assert ':root:not([data-theme="light"]) .an { color: var(--ad); }' in html and ".av.xs {" in html
@@ -799,3 +799,15 @@ def test_a_phones_chrome_leaves_the_screen_to_the_notebook():
     b = html.index("@media (max-width: 960px) and (max-height: 500px) and (orientation: landscape)")
     assert ".toolbar { display: none; }" in html[b:b + 700] and ".askfoot { display: none; }" in html[b:b + 700]
     assert 'side("runs", "Runs"), side("now", "Now: what each agent is doing"), side("files", "Files"), side("find", "Find")' in js
+
+
+def test_phone_and_robustness_fixes_stay():
+    js, html = app_files()
+    assert "Couldn't load ${p.company}'s models: " in js and '"data-k": "models-retry"' in js          # the real error, and try again
+    assert "function errorBlock(log, error, key)" in js and '"Show the whole traceback"' in js and '"Run again with more minutes"' in js
+    assert "You're not a member of this notebook. Its head is ${d.head_name}." in js and '"Ask to join"' in js and '"Back to your notebooks"' in js
+    assert '"Skip to the notebook"' in js and "opener.focus({ preventScroll: true })" in js and ".menu button:focus-visible { outline: 2px solid" in html
+    assert "const dropClauses" in js and "bm_resume" in js and 'const plural = (n, one, many = one + "s")' in js
+    assert '"Start tonight\'s run"' in js and '"Worked overnight: "' in js and "You said not yet" in js
+    assert 'autocomplete: "new-password", "aria-label": `Your ${k.name} key`' in js
+    assert ".report table.t td:last-child { min-width: 12em;" in html

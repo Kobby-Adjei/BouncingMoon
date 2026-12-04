@@ -21,6 +21,8 @@ from pydantic import BaseModel, Field
 from .keys import KEYS
 
 SCHEMA = """
+-- a signed-in person who isn't in a notebook asks its head to let them in (the head sees it in Next step)
+CREATE TABLE IF NOT EXISTS lab_join_asks(lab TEXT NOT NULL, handle TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(lab, handle));
 CREATE TABLE IF NOT EXISTS labs(
   id TEXT PRIMARY KEY, name TEXT NOT NULL, question TEXT NOT NULL DEFAULT '', thread INTEGER NOT NULL UNIQUE,
   head TEXT NOT NULL, method_name TEXT NOT NULL, steps TEXT NOT NULL, rules TEXT NOT NULL DEFAULT '[]',
@@ -376,6 +378,9 @@ class Labs:
         words, never by a number: an agent by its name, a task by what it asks, a run by its title."""
         out, hub = [], self.hub
         tk, hosted = getattr(hub, "tasks", None), getattr(hub, "hosted", None)
+        if me is not None and me == r["head"]:            # people asking to join: only the head decides, so only the head sees them
+            for a in c.execute("SELECT handle FROM lab_join_asks WHERE lab=? ORDER BY at", (r["id"],)):
+                out.append({"kind": "join", "who": a["handle"], "fix": "join", "text": f"{a['handle']} asks to join this notebook."})
         # a blind step: the others' tasks in it (and the runs they asked for) stay out of sight until it ends, here as in the
         # notebook, the briefing and search; the head sees the whole lab
         if me is not None and me in (r["head"], hub.SYSTEM):
@@ -426,8 +431,10 @@ class Labs:
                 a = rows.get(m["handle"])
                 v = lo(a) if a is not None and a["listener_app"] else None
                 if v and v.get("version") == "behind":
+                    rel = f"release {v['release']} · {v['signed']} is out" if v.get("release") and v.get("signed") else "an older version"
                     out.append({"kind": "helper_old", "who": m["handle"], "fix": "restart_helper", "app": a["listener_app"],
-                                "text": f"{name(m['handle'])} is on an older version: it updates itself when its computer is on."})
+                                "release": v.get("release"), "signed": v.get("signed"),
+                                "text": f"{name(m['handle'])} is on {rel}: it updates itself when its computer is on."})
         if agents and not any(m["runs"] or m.get("listening") for m in agents):
             names = [name(m["handle"]) for m in agents]
             out.append({"kind": "nobody_runs", "who": None, "fix": "add_agent",
@@ -467,7 +474,7 @@ class Labs:
         cloud = getattr(hub, "cloud", None)
         if cloud and x.get("cloud_limit") is not None and (rt and rt.get("cloud") or x.get("cloud_seconds")) and cloud.lab_left(c, r) <= 0:
             out.append({"kind": "cloud_limit", "who": None, "fix": "cloud_limit",
-                        "text": f"The lab used its {x['cloud_limit']} minutes of cloud time. Code waits until it's raised."})
+                        "text": f"The lab used its {x['cloud_limit']} minute{'' if x['cloud_limit'] == 1 else 's'} of cloud time. Code waits until it's raised."})
         mc = getattr(hub, "modelcalls", None)            # runs call models at the hub's own address: it must resolve
         if mc and rt and rt.get("cloud") and me is not None and me in rows and "owner" in rows[me].keys() and rows[me]["owner"]:
             why = mc.address_problem()
@@ -940,7 +947,7 @@ class Labs:
                 raise LabError("Raise it above the limit it has now.")
             c.execute(f"UPDATE labs SET {body.limit}=?, updated=? WHERE id=?", (to, self.hub.now(), r["id"]))
             self.event(c, r, "settings", f"{me['handle']} raised the lab's " + (f"spending limit to ${to:.2f}." if body.limit == "budget"
-                                                                                else f"cloud time to {to} minutes."), by=me["handle"])
+                                                                                else f"cloud time to {to} minute{'' if to == 1 else 's'}."), by=me["handle"])
             self.hub.lab_changed(c, r["thread"])
             return self.out(c, self.row(c, r["id"]), me["handle"])
 
@@ -958,11 +965,47 @@ class Labs:
             now = hub.now()
             c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?) ON CONFLICT(lab,handle)"
                       " DO UPDATE SET role=excluded.role", (r["id"], body.handle, body.role, now))
+            c.execute("DELETE FROM lab_join_asks WHERE lab=? AND handle=?", (r["id"], body.handle))
             said = (f"{body.handle} is now the {body.role}." if known else
                     f"{body.handle} joined the lab as {body.role}: {ROLES[body.role]}")
             self.event(c, r, "member", said, by=me["handle"], ref=body.handle)
             hub.lab_changed(c, r["thread"])
             return self.out(c, self.row(c, r["id"]), me["handle"])
+
+    # ------------------------------------------------------------ someone who isn't in it
+    def door(self, me: str, lab_id: str) -> dict:
+        """What a signed-in person who isn't in a notebook may know of it: whose it is, and whether they asked to join.
+        Nothing else (no name, no question, no members). One that doesn't exist reads the same as one you're not in."""
+        with self.hub.store.ro() as c:
+            r = c.execute("SELECT * FROM labs WHERE id=?", (lab_id,)).fetchone() if str(lab_id).startswith("lab_") else None
+            if r and self.visible(c, me, r):
+                return {"member": True}
+            person = c.execute("SELECT role FROM agents WHERE handle=?", (me,)).fetchone()
+            if not r or not person or person["role"] != "human" or ("archived" in r.keys() and r["archived"]):
+                raise LabError(f"No lab {lab_id} that you're in.")
+            head = c.execute("SELECT display_name FROM agents WHERE handle=?", (r["head"],)).fetchone()
+            asked = bool(c.execute("SELECT 1 FROM lab_join_asks WHERE lab=? AND handle=?", (r["id"], me)).fetchone())
+            return {"member": False, "head": r["head"], "head_name": (head["display_name"] if head and "display_name" in head.keys() else None) or r["head"],
+                    "asked": asked}
+
+    def ask_to_join(self, me: str, lab_id: str) -> dict:
+        d = self.door(me, lab_id)
+        if d["member"]:
+            return {"asked": False, "member": True}
+        with self.hub.store.tx() as c:
+            c.execute("INSERT OR IGNORE INTO lab_join_asks(lab,handle,at) VALUES (?,?,?)", (lab_id, me, self.hub.now()))
+            r = self.row(c, lab_id)
+            self.hub.lab_changed(c, r["thread"])
+        return {"asked": True, "head": d["head"]}
+
+    def decline_join(self, me: str, lab_id: str, handle: str) -> dict:
+        with self.hub.store.tx() as c:
+            r = self.find(c, me, lab_id)
+            if r["head"] != me:
+                raise LabError("Only the notebook's head answers people asking to join.")
+            c.execute("DELETE FROM lab_join_asks WHERE lab=? AND handle=?", (r["id"], handle))
+            self.hub.lab_changed(c, r["thread"])
+        return {"declined": handle}
 
     def remove_member(self, me: dict, lab_id: str, handle: str) -> dict:
         hub = self.hub
@@ -1362,6 +1405,18 @@ def mount(app, hub, labs: Labs) -> None:
     @app.post("/labs/{lab_id}/members")
     def add(lab_id: str, body: MemberIn, me: dict = Depends(auth)):
         return guard(labs.add_member, who(me), lab_id, body)
+
+    @app.get("/labs/{lab_id}/door")
+    def door(lab_id: str, me: dict = Depends(auth)):
+        return guard(labs.door, who(me)["handle"], lab_id)
+
+    @app.post("/labs/{lab_id}/join-asks")
+    def ask_to_join(lab_id: str, me: dict = Depends(auth)):
+        return guard(labs.ask_to_join, who(me)["handle"], lab_id)
+
+    @app.delete("/labs/{lab_id}/join-asks/{handle}")
+    def decline_join(lab_id: str, handle: str, me: dict = Depends(auth)):
+        return guard(labs.decline_join, who(me)["handle"], lab_id, handle)
 
     @app.delete("/labs/{lab_id}/members/{handle}")
     def remove(lab_id: str, handle: str, me: dict = Depends(auth)):

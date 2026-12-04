@@ -156,3 +156,21 @@ def test_a_refused_key_reaches_next_step(board):
     app.state.vault.mark("kobby", "ai-openai", "OpenAI said 401: Incorrect API key provided.")
     got = [p for p in probs() if p["kind"] == "key"]
     assert got and got[0]["who"] == "gpt" and "didn't accept" in got[0]["text"]
+
+
+def test_someone_not_in_a_notebook_learns_only_whose_it_is_and_can_ask_to_join(board):
+    from relay.tests.test_hypotheses import ADMIN
+    c, app, kobby, labx = board
+    code = c.post("/invites", headers=H(ADMIN), json={"handle": "zed", "role": "human"}).json()["code"]
+    zed = c.post("/invites/claim", json={"code": code}).json()["token"]
+    assert c.get(f"/labs/{labx['id']}/notebook", headers=H(zed)).status_code == 400
+    d = c.get(f"/labs/{labx['id']}/door", headers=H(zed)).json()
+    assert d == {"member": False, "head": "kobby", "head_name": "kobby", "asked": False}           # whose it is, nothing else
+    assert c.get("/labs/lab_0000000000/door", headers=H(zed)).status_code == 400                    # none reads like one you're not in
+    assert c.post(f"/labs/{labx['id']}/join-asks", headers=H(zed)).json()["asked"] is True
+    probs = c.get(f"/labs/{labx['id']}/notebook", headers=H(kobby)).json()["lab"]["problems"]
+    assert any(p["kind"] == "join" and p["who"] == "zed" for p in probs)
+    assert any(n["kind"] == "join" for n in c.get("/me/needs", headers=H(kobby)).json()["items"])
+    c.post(f"/labs/{labx['id']}/members", headers=H(kobby), json={"handle": "zed", "role": "member"})
+    assert c.get(f"/labs/{labx['id']}/door", headers=H(zed)).json() == {"member": True}
+    assert not any(p["kind"] == "join" for p in c.get(f"/labs/{labx['id']}/notebook", headers=H(kobby)).json()["lab"]["problems"])

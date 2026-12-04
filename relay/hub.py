@@ -2069,7 +2069,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                      ["verdict", "An idea's verdict is in", "It holds, failed or isn't settled."],
                      ["disagree", "A second opinion disagrees", "Another agent says the work doesn't hold."],
                      ["night", "A night finished", "The morning summary of an overnight run. Off until you turn it on."],
-                     ["spend", "Autopilot spends half its budget", "In a notebook on autopilot that you run: at 50%, then at 90%."]]
+                     ["spend", "Autopilot spends half its budget", "In a notebook on autopilot that you run: at 50%, then at 90%."],
+                     ["join", "Someone asks to join", "A person on this hub asks to be let into a notebook you run."]]
 
     def prefs_out(c, h: str) -> dict:
         """The daily email as the person should see it: on or off, and where it goes (half hidden)."""

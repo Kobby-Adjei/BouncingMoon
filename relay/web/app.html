@@ -364,6 +364,10 @@ a.chk { text-decoration: none; }
 .ct { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 26px; padding: 0; border: 0; border-radius: 3px; background: transparent; color: var(--ink2); }
 .ct:hover { background: var(--hover); color: var(--ink); }
 .cell:focus { outline: none; } .cell:focus > .gut { box-shadow: inset 3px 0 0 var(--blue); }
+.cell:focus-visible > .gut { box-shadow: inset 3px 0 0 var(--blue), 0 0 0 2px var(--blue); }
+.menu button:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+.skip { position: absolute; left: 8px; top: -60px; z-index: 50; padding: 8px 12px; background: var(--bg); border: 2px solid var(--blue); border-radius: 4px; }
+.skip:focus { top: 8px; }
 .cell:focus-visible > .cbody > .box, .cell:focus-visible > .cbody > .textcell { outline: 1px solid var(--blue); outline-offset: 2px; }
 .confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 0 12px; padding: 8px 10px; border: 1px solid var(--line); border-left: 3px solid var(--red); border-radius: 4px; font-size: 13.5px; }
 .confirm span { margin-right: auto; }
@@ -858,6 +862,10 @@ details.tstep > a.l1 { padding-left: 32px; }
   .diff { min-width: 0; }
   .dl { grid-template-columns: 2.4em 2.4em minmax(0, 1fr); }
   .dl .dt { white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 8px; }
+  /* the overnight table on a phone: it scrolls sideways, and its last column (why, where it stands) keeps a readable width */
+  .report .tablewrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .report table.t { min-width: 560px; }
+  .report table.t td:last-child { min-width: 12em; white-space: normal; }
 }
 </style>
 </head>
