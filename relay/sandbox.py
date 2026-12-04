@@ -50,7 +50,7 @@ SPEC = {"cpus": 2, "memory_gb": 4, "packages": list(PACKAGES)}
 GPU = "T4"                         # an approved pytorch-gpu run in the cloud: Modal's smallest GPU
 LAB_MINUTES = 300                  # a lab's cloud time, all tasks and runs together, until its head changes it
 DATA_DIR = "/work/data"            # the lab's files, in every run: data/<name>
-STAGE_MAX, STAGE_FILE_MAX, STAGE_FILES = 200 * 2**20, 50 * 2**20, 40
+STAGE_MAX, STAGE_FILE_MAX, STAGE_FILES = 200 * 2**20, 50 * 2**20, 500      # a run's own inputs go in first
 MODELS_STAGE_MAX = 3 * 2**30       # models (fetch_model) one run gets in data/models/, all together
 
 SCHEMA = """
@@ -364,21 +364,32 @@ class Cloud:
         if dc:
             with hub.store.ro() as c:
                 weights = dc.model_file_ids(c, lab["id"])
-        want = [(f["id"], f["name"]) for f in files if f["id"] not in weights]      # a model's files go in its own folder
+        # the files a run names as its inputs come first, so the caps never squeeze out what the code asked for; then
+        # the rest of the lab's files, newest first
+        named = {f["id"]: f["name"] for f in files}
+        want, seen = [], set()
         for mid in extra:
-            if mid not in {i for i, _ in want}:
-                try:
-                    m = hub.files.get(mid)
-                except Exception:
-                    continue
-                if not m["revoked"]:                       # a file its sharer removed stays out
-                    want.append((mid, m["name"] or mid))
+            if mid in seen:
+                continue
+            seen.add(mid)
+            if mid in named:
+                want.append((mid, named[mid]))
+                continue
+            try:
+                m = hub.files.get(mid)
+            except Exception:
+                continue
+            if not m["revoked"]:                           # a file its sharer removed stays out
+                want.append((mid, m["name"] or mid))
+        want += [(f["id"], f["name"]) for f in files if f["id"] not in weights and f["id"] not in seen]  # a model's files go in its own folder
+        left = [name for _, name in want[STAGE_FILES:]]
         for mid, name in want[:STAGE_FILES]:
             try:
                 path = hub.files.blob(hub.files.row(mid)["artifact"])
             except Exception:
                 continue
             if not path or os.path.getsize(path) > STAGE_FILE_MAX or total + os.path.getsize(path) > STAGE_MAX:
+                left.append(name)
                 continue
             safe = os.path.basename(str(name)).replace("/", "_")
             if not safe.strip(".") or safe == "models":     # never ".", ".." or the models' folder: those aren't a file's name
@@ -391,7 +402,13 @@ class Cloud:
             total += len(data)
             names.append(safe)
             staged.append({"media": mid, "name": safe, "sha256": hashlib.sha256(data).hexdigest()})
-        return staged + self.stage_models(box, lab, code, state if state is not None else {}, 0)
+        state = state if state is not None else {}
+        out = staged + self.stage_models(box, lab, code, state, 0)
+        # said in the run's notes, so nobody wonders why a file is missing
+        state["left"] = (f"Left out of data/ ({len(left)} file{'s' if len(left) != 1 else ''}, over {STAGE_FILES} files, "
+                         f"{STAGE_MAX // 2**20} MB in all or {STAGE_FILE_MAX // 2**20} MB each): "
+                         + ", ".join(str(n) for n in left[:8]) + (f" and {len(left) - 8} more" if len(left) > 8 else "") + ".") if left else ""
+        return out
 
     def stage_models(self, box, lab, code: str, state: dict, cell: int) -> list:
         """The lab's models (fetch_model) that the code names, by their folder (laion--clap-htsat-unfused) or their id
@@ -450,13 +467,13 @@ class Cloud:
                 state["short"].append(f"{folder} (not all its files: the next cell that names it tries again)")
         return out
 
-    def staged_note(self, staged: list, short=()) -> str:
+    def staged_note(self, staged: list, short=(), left: str = "") -> str:
         names = [x["name"] if isinstance(x, dict) else x for x in staged if not (isinstance(x, dict) and x.get("model"))]
         models = sorted({x["name"].split("/")[1] for x in staged if isinstance(x, dict) and x.get("model")})
         return ((f"The lab's files are in data/: {', '.join(names[:12])}" + (f" and {len(names) - 12} more" if len(names) > 12 else "")
                  + ". Read them from there (e.g. pandas.read_csv('data/<name>')).\n") if names else "") + (
                 f"Models in data/models/: {', '.join(models)} (e.g. from_pretrained('data/models/{models[0]}')).\n" if models else "") + (
-                f"Not in data/models/: {'; '.join(short)}.\n" if short else "")
+                f"Not in data/models/: {'; '.join(short)}.\n" if short else "") + (left + "\n" if left else "")
 
     # ------------------------------------------------------------ run_code, for agents BouncingMoon runs
     def used(self, c, task: int) -> float:
@@ -625,7 +642,8 @@ class Cloud:
         out = (r["stdout"] or "")[-OUTPUT_CHARS:]
         err = (r["stderr"] or "")[-4000:]
         return ((f"Packages apply to a task's first cell, when its machine is built; this one already runs without {', '.join(packages)}.\n" if late else "")
-                + (self.staged_note(staged or [], short) if staged or short else "")
+                + (self.staged_note(staged or [], short, (self.manifests.get(task) or {}).get("left", "") if staged is not None else "")
+                   if staged or short else "")
                 + (f"Evidence {ev} (this run's output, to cite in claims of kind run).\n" if ev else "")
                 + f"Run code_run:{cur.lastrowid} (a checker opens it by that id). Exit code {r['exit_code']} after {took} s."
                 + (f"\nOutput:\n{out}" if out.strip() else "\n(no output)")
@@ -817,9 +835,10 @@ class Cloud:
                          + reach + (f". Installed: {', '.join(extra)}" if extra else "") + ".\n"
                          + (f"Model calls: {', '.join(label(p) for p in models)} through the hub with {x['approved_by'] or lab['head']}'s keys, "
                             f"up to ${cap_of(x['model_cap']):.2f} (import bm).\n" if models else ""))
-            staged = self.stage(box, lab, tuple(json.loads(x["inputs"] or "[]")), code=x["code"])
+            st: dict = {}
+            staged = self.stage(box, lab, tuple(json.loads(x["inputs"] or "[]")), code=x["code"], state=st)
             ex.set_staged(eid, [f"{f['name']}:{f['sha256']}" for f in staged])     # what a run again has to match
-            ex.cloud_log(eid, self.staged_note(staged))
+            ex.cloud_log(eid, self.staged_note(staged, st.get("short") or (), st.get("left") or ""))
             code = x["code"]
             if x["filename"].endswith(".ipynb"):          # a notebook: run its code cells in order
                 try:

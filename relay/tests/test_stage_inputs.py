@@ -1,0 +1,65 @@
+"""A run's own inputs always reach data/, however many files the lab has: they go in first, and anything the caps keep
+out is named in the run's notes. (Tap-water pilots lost their clips when only the lab's 40 newest files went in.)"""
+import os
+import types
+
+from relay import sandbox as SB
+
+
+class FakeBox:
+    def __init__(self):
+        self.files = {}
+
+    def put(self, name, data):
+        self.files[name] = data
+
+
+def fake_hub(tmp_path, n, big=()):
+    rows, blobs = {}, {}
+    for i in range(n):
+        p = tmp_path / f"blob{i}"
+        p.write_bytes(b"x" * (SB.STAGE_FILE_MAX + 1 if i in big else 10))
+        rows[f"m{i}"] = {"artifact": f"a{i}"}
+        blobs[f"a{i}"] = str(p)
+    newest_first = [{"id": f"m{i}", "name": f"clip{i}.wav"} for i in reversed(range(n))]
+    return types.SimpleNamespace(
+        labs=types.SimpleNamespace(files=lambda head, lid: {"files": newest_first}),
+        files=types.SimpleNamespace(row=lambda mid: rows[mid], blob=lambda a: blobs[a],
+                                    get=lambda mid: {"revoked": False, "name": f"clip{mid[1:]}.wav"}),
+    )
+
+
+def cloud_for(hub):
+    c = SB.Cloud.__new__(SB.Cloud)          # stage() needs only the hub; no store, no schema
+    c.hub = hub
+    return c
+
+
+def test_a_runs_inputs_go_in_first_even_when_the_lab_is_over_the_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr(SB, "STAGE_FILES", 5)
+    hub = fake_hub(tmp_path, 12)
+    cloud = cloud_for(hub)
+    box, st = FakeBox(), {}
+    oldest = ("m0", "m1", "m2")                                     # the inputs are the lab's oldest files
+    staged = cloud.stage(box, {"head": "h", "id": "L"}, oldest, state=st)
+    names = [s["name"] for s in staged]
+    assert names[:3] == ["clip0.wav", "clip1.wav", "clip2.wav"]
+    assert len(names) == 5 and set(box.files) == set(names)
+    assert st["left"].startswith("Left out of data/ (7 files")
+    assert "clip0.wav" not in st["left"] and "clip11.wav" not in st["left"]   # newest of the rest made it in
+    assert st["left"] in cloud.staged_note(staged, (), st["left"])
+
+
+def test_a_file_over_the_size_cap_is_named_not_silently_dropped(tmp_path):
+    hub = fake_hub(tmp_path, 3, big={1})
+    cloud = cloud_for(hub)
+    st = {}
+    staged = cloud.stage(FakeBox(), {"head": "h", "id": "L"}, (), state=st)
+    assert [s["name"] for s in staged] == ["clip2.wav", "clip0.wav"]
+    assert st["left"].startswith("Left out of data/ (1 file,") and "clip1.wav" in st["left"]
+
+
+def test_nothing_left_out_says_nothing(tmp_path):
+    st = {}
+    cloud_for(fake_hub(tmp_path, 3)).stage(FakeBox(), {"head": "h", "id": "L"}, ("m0",), state=st)
+    assert st["left"] == ""
