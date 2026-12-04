@@ -1341,6 +1341,8 @@ class Labs:
             lines.append(f"- {m['handle']} ({m['role']}{', person' if m['person'] else ''})"
                          + (f": {m['task']}" if m["task"] else "") + ("" if m["active"] else " · not active lately"))
         lines.append(WRITING)
+        from .narrate import RULE as NARRATE_RULE         # a line before and after each step, for the person watching
+        lines.append(NARRATE_RULE)
         if x["current"] and x["current"]["signoff"]:
             lines.append(PLAN_SHAPE)
         lines.append("How this lab works: work is done as tasks. Do your own tasks: start_task, then finish_task with the "

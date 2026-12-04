@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS fetch_cache(
   uses INTEGER NOT NULL DEFAULT 0, artifact TEXT);
 """
 
+from .narrate import SAY_DESCRIPTION      # the one line a person reads before the work starts (narrate.py)
 TOOLS = [
     {"name": "read_arxiv_source", "description": "Read an arXiv paper's LaTeX source (by its id, like 2401.00001): equations, tables and numbers exactly as the authors typed them. Kept as evidence you can quote in claims; prefer it to a PDF when a paper is on arXiv.",
      "schema": {"type": "object", "properties": {"arxiv_id": {"type": "string"}, "at": {"type": "integer", "description": "Character to start at"}},
@@ -83,7 +84,8 @@ TOOLS = [
                 "required": ["id"], "additionalProperties": False}},
     {"name": "inspect_data", "description": "Check lab files before a run counts on them (an idea's runs count only once every data file they read was inspected and its source is known). Audio: duration, sample rate, channels, loudness (RMS and peak dBFS), how much is silent, clipping, energy by frequency band, the spectral centroid over time, and a spectrogram image kept in the lab's files. A table (CSV, TSV, JSON): its profile. Also says where each file came from. `ids`: up to 12 files at once.",
      "schema": {"type": "object", "properties": {"id": {"type": "string", "description": "A lab file's id (m_…)"},
-                                                 "ids": {"type": "array", "items": {"type": "string"}, "description": "Several lab files' ids"}},
+                                                 "ids": {"type": "array", "items": {"type": "string"}, "description": "Several lab files' ids"},
+                                                 "say": {"type": "string", "description": SAY_DESCRIPTION}},
                 "required": [], "additionalProperties": False}},
 ]
 NAMES = {t["name"] for t in TOOLS}

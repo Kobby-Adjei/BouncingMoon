@@ -1,0 +1,298 @@
+"""Narration: each step of the work carries a line before it runs and a line after, the notebook shows them first, a
+failure says why in plain words and what happens next, the plan comes from the notebook's real records, and "what have
+you got so far?" reaches the lead with where things stand."""
+import re
+
+import pytest
+from fastapi.testclient import TestClient
+
+from relay import narrate, sandbox
+from relay.hub import create_app
+
+ADMIN = "narrate-admin-token-1234567890"
+H = lambda t: {"Authorization": f"Bearer {t}"}
+
+
+def call(c, tok, name, args):
+    r = c.post("/mcp", headers=H(tok), json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                             "params": {"name": name, "arguments": args}}).json()["result"]
+    assert not r.get("isError"), r["content"][0]["text"]
+    return r
+
+
+@pytest.fixture
+def lab(tmp_path):
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False, hosted_workers=False, cloud_box=sandbox.LocalBox)
+    c = TestClient(app)
+    head = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
+    toks = {}
+    for handle, provider in (("claude-lead", "claude"), ("codex-res", "openai")):
+        toks[handle] = c.post("/agents", headers=H(head), json={"handle": handle}).json()["token"]
+        c.put(f"/agents/{handle}/provider", headers=H(head), json={"provider": provider})
+    c.post("/cloud/key", headers=H(head), json={"token_id": "ak-1", "token_secret": "as-2"})
+    x = c.post("/labs", headers=H(head), json={"name": "Tap", "question": "Can models hear tap water?",
+                                               "members": [{"handle": "claude-lead", "role": "lead"}, {"handle": "codex-res", "role": "researcher"}]}).json()
+    c.put(f"/labs/{x['id']}", headers=H(head), json={"runtime": "cloud", "cloud_rule": True})
+    return c, app, head, toks, x
+
+
+def notebook(c, head, x):
+    return c.get(f"/labs/{x['id']}/notebook", headers=H(head)).json()
+
+
+def test_lines_are_kept_given_or_worked_out_and_a_failure_says_why_and_whats_next(lab):
+    c, app, head, toks, x = lab
+    lead, res = toks["claude-lead"], toks["codex-res"]
+    n = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "claude-lead", "what": "Get the clips ready."}).json()["task"]["id"]
+    call(c, lead, "start_task", {"task": n})
+    # the lead hands work on, saying why in one line
+    r = call(c, lead, "give_task", {"lab": x["id"], "to": "codex-res", "what": "Check every clip in data/ is usable: duration, silence.",
+                                    "say": "Asking codex to check the clips are usable"})
+    k = r["structuredContent"]["id"]
+    # a run that fails: a file it needs isn't there
+    call(c, lead, "run_code", {"task": n, "code": "# split the audio into clips\nopen('data/21070.wav','rb')",
+                               "say": "First we get the audio and split it"})
+    # the next run, and what it showed, said by the agent
+    call(c, lead, "run_code", {"task": n, "code": "print('METRIC name=n value=38 seed=1 arm=a')", "say": "Trying again with the clips included"})
+    call(c, lead, "narrate", {"task": n, "say": "38 are fine; 2 are mostly silence, swapping them"})
+    call(c, lead, "finish_task", {"task": n, "result": "The clips are ready: 38 usable.\nNext: the pilot.", "say": "The clips are ready"})
+
+    nb = notebook(c, head, x)
+    cells = {v["id"]: v for v in nb["cells"]}
+    t = cells[f"t{n}"]["narration"]
+    assert t["outcome"] == "The clips are ready" and t["outcome_given"] and t["state"] == "ok"
+    assert t["intent"] == "Get the clips ready." and not t["intent_given"]          # the person's own words, when no agent said
+    given = cells[f"t{k}"]["narration"]
+    assert given["intent"] == "Asking codex to check the clips are usable" and given["intent_given"]
+    assert given["outcome"] == "Waiting to start" and given["state"] == "plain"     # never without words
+    runs = [v for v in nb["cells"] if v["kind"] == "run"]
+    bad, good = runs
+    assert bad["narration"]["intent"] == "First we get the audio and split it" and bad["narration"]["state"] == "fail"
+    assert bad["narration"]["outcome"] == "Failed: data/21070.wav isn't on the run machine (FileNotFoundError)"
+    assert bad["narration"]["next"] == "Next: trying again with the clips included"
+    assert good["narration"]["outcome"] == "38 are fine; 2 are mostly silence, swapping them" and good["narration"]["outcome_given"]
+    # codex's task, done with no line of its own: its result's first line stands in
+    call(c, res, "start_task", {"task": k})
+    call(c, res, "finish_task", {"task": k, "result": "**2 clips are mostly silent.**\n- clip 7\n- clip 19"})
+    nb = notebook(c, head, x)
+    assert {v["id"]: v for v in nb["cells"]}[f"t{k}"]["narration"]["outcome"] == "2 clips are mostly silent."
+
+
+def test_lines_worked_out_from_the_record():
+    assert narrate.fallback({"kind": "run", "exit_code": 0, "seconds": 4.2}) == "Done in 4 s"
+    assert narrate.fallback({"kind": "experiment", "status": "done", "exit_code": 0, "seconds": 75}) == "Done in 1 min"
+    assert narrate.fallback({"kind": "experiment", "status": "timed_out", "minutes": 10}) == "Stopped at its 10-minute limit"
+    assert narrate.fallback({"kind": "experiment", "status": "proposed"}) == "Waits for an OK to run"
+    assert narrate.fallback({"kind": "task", "status": "stuck", "result": "Rate-limited twice.\nmore"}) == "Stuck: Rate-limited twice."
+    assert narrate.fallback({"kind": "task", "status": "waiting"}) == "Waiting to start"
+    tb = ("Traceback (most recent call last):\n  File \"/tmp/x/main.py\", line 3, in <module>\n"
+          "FileNotFoundError: [Errno 2] No such file or directory: '/work/data/21070.wav'\n")
+    assert narrate.cause(tb) == "data/21070.wav isn't on the run machine (FileNotFoundError)"
+    assert narrate.cause("Traceback (most recent call last):\nModuleNotFoundError: No module named 'torchaudio'") == \
+        "the package torchaudio isn't installed (ModuleNotFoundError)"
+    assert narrate.cause("Traceback (most recent call last):\nValueError: bad shape (3,) vs (4,)") == "ValueError: bad shape (3,) vs (4,)"
+    assert narrate.cause("", "Killed: out of memory") == "Killed: out of memory"
+    # while a run goes: only real numbers
+    live = {"kind": "experiment", "status": "running", "pilot": True, "seconds": 61, "minutes": 10, "models": ["gemini"], "model_cap": 2,
+            "model_calls": {"calls": 3, "cost": 0.04}}
+    assert narrate.progress(live) == "Pilot running · 1 min of 10 min · 3 model calls · $0.04 of $2.00"
+    assert narrate.line("  ## **Found** it\n now ") == "Found it now" and len(narrate.line("w " * 400)) <= narrate.SAY_MAX
+
+
+def test_the_plan_is_the_notebooks_steps_with_the_real_work_in_this_one(lab):
+    c, app, head, toks, x = lab
+    lead = toks["claude-lead"]
+    n = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "claude-lead", "what": "Run the pilot."}).json()["task"]["id"]
+    call(c, lead, "start_task", {"task": n})
+    call(c, lead, "run_code", {"task": n, "code": "raise SystemExit(open('data/missing.wav'))", "say": "Running the pilot on 6 clips"})
+    q = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "codex-res", "what": "Fetch ESC-50."}).json()["task"]["id"]
+    nb = notebook(c, head, x)
+    p = nb["plan"]
+    steps = p["steps"]
+    assert [s["state"] for s in steps][:2] == ["current", "next"] and steps[0]["name"] == nb["lab"]["steps"][0]["name"]
+    items = {i["cell"]: i for i in steps[0]["items"]}
+    assert items[f"t{n}"]["state"] == "work" and items[f"t{q}"]["state"] == "plain"
+    run = next(i for i in steps[0]["items"] if i["kind"] == "run")
+    assert run["state"] == "fail" and run["text"] == "Running the pilot on 6 clips"
+    assert run["why"] == "Failed: data/missing.wav isn't on the run machine (FileNotFoundError)"
+    assert run["next"] == "claude-lead is still on it"                                # the task's agent is still working on it
+    every = {v["id"] for v in nb["cells"]}
+    assert all(i["cell"] in every or i["kind"] == "idea" for i in steps[0]["items"])   # every step names a real record
+    # the lab moves on: the first step is done, with what was in it counted
+    c.post(f"/labs/{x['id']}/step", headers=H(head), json={"to": 1})
+    p = notebook(c, head, x)["plan"]
+    assert p["steps"][0]["state"] == "done" and p["steps"][0]["count"] >= 1 and p["steps"][1]["state"] == "current"
+
+
+def test_what_have_you_got_so_far_reaches_the_lead_with_where_things_stand(lab):
+    c, app, head, toks, x = lab
+    lead = toks["claude-lead"]
+    n = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "claude-lead", "what": "Run the pilot."}).json()["task"]["id"]
+    call(c, lead, "start_task", {"task": n})
+    call(c, lead, "run_code", {"task": n, "code": "open('data/21070.wav')", "say": "Running the pilot"})
+    call(c, lead, "ask_person", {"task": n, "question": "Use the 38 good clips?", "options": ["Yes", "No"]})
+    from relay.talk import status_question
+    for t in ("what have you got so far?", "What've you got", "what do we know so far", "Catch me up"):
+        assert status_question(t), t
+    m = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "claude-lead", "what": "what have you got so far?"}).json()["task"]["id"]
+    brief = c.get(f"/tasks/{m}", headers=H(head)).json()["brief"]
+    assert "Where the notebook stands, from its records:" in brief and "- Plan: step 1 of" in brief
+    assert "Failed:\n- Running the pilot: Failed: data/21070.wav isn't on the run machine (FileNotFoundError)" in brief
+    assert "Needs kobby:" in brief and "like a colleague catching them up" in brief
+    assert "asks where the notebook stands" in brief                                  # the open items still go with it
+
+
+def test_agents_are_told_to_narrate_and_every_tool_that_starts_work_takes_a_line(lab):
+    c, app, head, toks, x = lab
+    from relay import connector, hosted
+    from relay.research import TOOLS as R
+    mcp = {t["name"]: t for t in connector.TOOLS}
+    host = {t["name"]: t for t in hosted.TOOLS}
+    for name in narrate.SAY_TOOLS:
+        assert "say" in mcp[name]["inputSchema"]["properties"], name
+        assert "say" in (host[name]["schema"] if name in host else next(t for t in R if t["name"] == name)["schema"])["properties"], name
+    assert "say" in mcp["finish_task"]["inputSchema"]["properties"] and "say" in host["finish_task"]["schema"]["properties"]
+    assert "narrate" in mcp and "narrate" in host
+    brief = c.get(f"/labs/{x['id']}/brief", headers=H(toks["claude-lead"]))
+    text = brief.json().get("briefing", "") if brief.status_code == 200 else app.state.labs.briefing("claude-lead", x["id"])
+    assert narrate.RULE in text
+
+
+def test_an_agent_the_hub_runs_narrates_the_same_way(tmp_path):
+    """A hosted agent's say on run_code and give_task, narrate after a run, and finish_task's line: kept like an MCP agent's."""
+    from relay.tests import test_hosted as T
+    T.SCRIPT.clear(); T.SEEN.clear()
+    app = create_app(data_dir=str(tmp_path), admin_token=T.ADMIN, file_threads=False,
+                     hosted_chats={"claude": T.FakeChat}, cloud_box=sandbox.LocalBox)
+    c = TestClient(app)
+    kobby = c.post("/owner", headers=H(T.ADMIN), json={"handle": "kobby"}).json()["token"]
+    labx = T.setup(c, kobby)
+    c.post("/cloud/key", headers=H(kobby), json={"token_id": "ak-123", "token_secret": "as-456"})
+    c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"runtime": "cloud"})
+    T.SCRIPT["claude"] = [
+        {"calls": [("a", "run_code", {"code": "print(len([1,2,3]))", "say": "Counting the clips"})]},
+        {"calls": [("b", "narrate", {"say": "3 clips, all there"})]},
+        {"calls": [("f", "finish_task", {"result": "Three clips.\nNext: the pilot.", "say": "We have 3 clips"})]},
+    ]
+    n = T.give(c, kobby, labx, "Count the clips.")["task"]["id"]
+    T.until(lambda: c.get(f"/tasks/{n}", headers=H(kobby)).json()["status"] == "done")
+    assert "Narrate as you go" in T.SEEN["claude"]["system"]
+    nb = c.get(f"/labs/{labx['id']}/notebook", headers=H(kobby)).json()
+    run = next(v for v in nb["cells"] if v["kind"] == "run")
+    assert run["narration"]["intent"] == "Counting the clips" and run["narration"]["outcome"] == "3 clips, all there"
+    t = next(v for v in nb["cells"] if v["id"] == f"t{n}")
+    assert t["narration"]["outcome"] == "We have 3 clips" and t["narration"]["outcome_given"]
+
+
+def test_a_task_stopped_at_the_spending_limit_says_what_happened_what_to_do_and_has_one_button(lab):
+    """Kobby's card: "Stuck. Stopped: the lab reached its spending limit ($5.00). It stopped at the limit, which is now
+    $10. Reply to try again." Three statements and only Reply. Now: what happened, what to do, and Try again (with
+    Change budget), amber because it paused at a limit."""
+    c, app, head, toks, x = lab
+    res = toks["codex-res"]
+    k = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "codex-res", "what": "Find papers on tap water sounds."}).json()["task"]["id"]
+    call(c, res, "start_task", {"task": k})
+    call(c, res, "finish_task", {"task": k, "stuck": True, "result": "Stopped: the lab reached its spending limit ($5.00)."})
+    with app.state.store.tx() as db:                      # it spent the $5; the head has since raised the limit to $10
+        db.execute("UPDATE lab_tasks SET cost=5 WHERE id=?", (k,))
+        db.execute("UPDATE labs SET budget=10 WHERE id=?", (x["id"],))
+    cell = next(v for v in notebook(c, head, x)["cells"] if v.get("task") == k)
+    n = cell["narration"]
+    assert n["state"] == "paused"
+    assert n["outcome"] == "Paused: this notebook spent its $5 budget."
+    assert n["next"] == "The budget is now $10, so $5 is left."
+    assert n["stuck"]["action"] == "keep" and n["stuck"]["limit"] == "budget"
+    assert "Stuck" not in n["outcome"] and "Reply to try again" not in n["outcome"] + n["next"]
+    nb = notebook(c, head, x)
+    assert nb["blocked"]["headline"] == "Keep going" and nb["blocked"]["tasks"] == [cell["id"]]     # raised since: it only carries on
+    # still at the limit: the way out is worked out, and it leads
+    with app.state.store.tx() as db:
+        db.execute("UPDATE labs SET budget=5 WHERE id=?", (x["id"],))
+    n = next(v for v in notebook(c, head, x)["cells"] if v.get("task") == k)["narration"]
+    assert n["next"] == "$5 of $5 is spent: add to the budget and it carries on."
+    # the plan and the catch-up say it the same way
+    nb = notebook(c, head, x)
+    item = next(i for s in nb["plan"]["steps"] if s.get("items") for i in s["items"] if i["cell"] == cell["id"])
+    assert item["state"] == "paused" and item["why"] == "Paused: this notebook spent its $5 budget."
+    assert "Paused at a limit:" in narrate.catch_up(nb, "kobby")
+
+
+@pytest.mark.parametrize("result,state,what,action", [
+    ("Stopped: the lab reached its spending limit ($5.00).", "paused", "Paused: this notebook spent its $5 budget.", "keep"),
+    ("kobby has no OpenAI key in Keys any more, so codex-res can't run.", "fail", "Stopped: there's no OpenAI key in Keys.", "keys"),
+    ("OpenAI didn't accept kobby's key, so codex-res couldn't run. Replace it in Keys, then run this again.", "fail", "Stopped: OpenAI didn't accept the key.", "keys"),
+    ("OpenAI says the account is out of credit or over its limit. Check billing at platform.openai.com, then run this again.", "paused",
+     "Paused: the model provider's account is out of credit.", "retry"),
+    ("Stopped: tonight's overnight run reached its AI budget.", "paused", "Paused: tonight's overnight run spent its AI budget.", "retry"),
+    ("Stopped before it finished.", "fail", "Stopped before it finished.", "retry"),
+    ("Stopped after 40 steps without finishing.", "fail", "Stopped: 40 steps without finishing.", "reply"),
+    ("codex-res couldn't run: connection reset", "fail", "Failed: codex-res couldn't run: connection reset", "retry"),
+    ("The paper is behind a paywall I can't open.", "fail", "Stuck: The paper is behind a paywall I can't open.", "reply"),
+])
+def test_every_stuck_reason_reads_the_same_way(result, state, what, action):
+    card = narrate.stuck_card({"kind": "task", "status": "stuck", "result": result}, {"budget": 5, "spent": 1})
+    assert (card["state"], card["what"], card["action"]) == (state, what, action)
+    assert card["todo"] and card["todo"].endswith(".") and len(card["todo"]) < 90       # one sentence on what to do
+    assert narrate.state_of({"kind": "task", "status": "stuck", "result": result}) == state
+
+
+def test_an_ask_after_a_long_code_cell_is_what_the_plan_says_needs_you(lab):
+    """However long the code before it, a question waiting on the person is a need, with its words, at the top."""
+    c, app, head, toks, x = lab
+    lead = toks["claude-lead"]
+    n = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "claude-lead", "what": "Run the pilot."}).json()["task"]["id"]
+    call(c, lead, "start_task", {"task": n})
+    call(c, lead, "run_code", {"task": n, "code": "\n".join(f"x_{i} = {i}" for i in range(300)), "say": "Running the pilot"})
+    call(c, lead, "ask_person", {"task": n, "question": "Use the 4 good clips?", "options": ["Yes, use the 4", "Find replacements first"]})
+    nb = notebook(c, head, x)
+    cell = next(v for v in nb["cells"] if v.get("task") == n and v["kind"] == "task")
+    assert cell["narration"]["state"] == "need"
+    item = next(i for s in nb["plan"]["steps"] if s.get("items") for i in s["items"] if i["cell"] == cell["id"])
+    assert item["state"] == "need" and item["why"] == "Use the 4 good clips?" and item["waits_on"] == "kobby"
+
+
+def test_held_at_the_budget_the_way_out_leads_and_one_tap_adds_it_and_carries_on(lab):
+    """Kobby: "the ease to relief or decision should be evident and simple". Held at its $5 budget with a pilot waiting,
+    the notebook recommends a number from real spend (the agent's thinking, the runs, the pilot's cap) as one button;
+    pressing it raises the budget to that and the paused task carries on by itself, with no "try again" typed."""
+    c, app, head, toks, x = lab
+    res, lead = toks["codex-res"], toks["claude-lead"]
+    c.put(f"/labs/{x['id']}", headers=H(head), json={"budget": 5})
+    k = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "codex-res", "what": "Find papers on tap water sounds."}).json()["task"]["id"]
+    call(c, res, "start_task", {"task": k})
+    call(c, res, "finish_task", {"task": k, "stuck": True, "result": "Stopped: the lab reached its spending limit ($5.00)."})
+    n = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "claude-lead", "what": "Run the pilot."}).json()["task"]["id"]
+    call(c, lead, "start_task", {"task": n})
+    call(c, lead, "run_experiment", {"lab": x["id"], "title": "Pilot", "pilot": True, "task": n, "minutes": 5, "models": ["gemini"], "model_cap": 1,
+                                     "code": "print('METRIC name=acc value=0.7 seed=1 arm=a')"})
+    with app.state.store.tx() as db:
+        db.execute("UPDATE lab_tasks SET cost=4.55 WHERE id=?", (k,))
+        db.execute("UPDATE lab_tasks SET cost=0.45 WHERE id=?", (n,))
+    b = notebook(c, head, x)["blocked"]
+    assert b["limit"] == "budget" and b["was"] == 5 and b["to"] == int(b["to"]) and b["to"] > 5      # whole dollars, above the limit
+    assert b["headline"] == f"Add ${b['to'] - 5} and keep going"
+    assert "codex-res used $4.55 thinking" in b["detail"] and "claude-lead used $0.45 thinking" in b["detail"] and "“Pilot”" in b["detail"]
+    r = c.post(f"/labs/{x['id']}/keep-going", headers=H(head), json={"limit": "budget", "was": b["was"], "to": b["to"]})
+    assert r.status_code == 200, r.text
+    assert r.json()["said"] == f"Budget ${b['to']} · continuing" and r.json()["resumed"] == [k]
+    nb = notebook(c, head, x)
+    assert nb["lab"]["budget"] == b["to"] and nb["blocked"] is None
+    assert next(v for v in nb["cells"] if v.get("task") == k)["status"] != "stuck"              # it carries on by itself
+    # a button from before the change does nothing
+    again = c.post(f"/labs/{x['id']}/keep-going", headers=H(head), json={"limit": "budget", "was": 5, "to": 20})
+    assert again.status_code == 400 and "changed since" in again.json()["detail"]
+    assert c.post(f"/labs/{x['id']}/keep-going", headers=H(res), json={"limit": "budget", "was": b["to"], "to": 30}).status_code == 403
+
+
+def test_where_the_money_went_is_for_the_head_each_agents_thinking_and_the_runs(lab):
+    c, app, head, toks, x = lab
+    c.put(f"/labs/{x['id']}", headers=H(head), json={"budget": 10})
+    k = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "codex-res", "what": "Find papers."}).json()["task"]["id"]
+    n = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "claude-lead", "what": "Plan it."}).json()["task"]["id"]
+    with app.state.store.tx() as db:
+        db.execute("UPDATE lab_tasks SET cost=4.55 WHERE id=?", (k,))
+        db.execute("UPDATE lab_tasks SET cost=0.25 WHERE id=?", (n,))
+    got = c.get(f"/labs/{x['id']}/spend", headers=H(head)).json()
+    assert got["budget"] == 10 and abs(got["spent"] - 4.8) < 1e-9
+    assert got["agents"] == [{"handle": "codex-res", "spent": 4.55}, {"handle": "claude-lead", "spent": 0.25}] and got["runs"] == 0
+    assert c.get(f"/labs/{x['id']}/spend", headers=H(toks["codex-res"])).status_code == 403          # its head only

@@ -31,6 +31,7 @@ from .research import NAMES as RESEARCH_NAMES, TOOLS as RESEARCH_TOOLS
 
 from . import show as SHOW
 from .labs import PLAN_SHAPE, WRITING        # how agents write for the person; a plan's four parts (labs.py)
+from . import narrate as NARRATE              # each step's intent and outcome line (narrate.py)
 STUCK_WORDS = ("Stuck is for a real blocker only, and says the one action that unblocks it. When something is merely "
                "unclear, don't finish stuck with an open question: pick a sensible default and propose it with an Approve "
                "button (ask_person, or show with choices) first. ")
@@ -245,7 +246,8 @@ TOOLS = [
      "schema": {"type": "object", "properties": {"to": {"type": "string"}, "what": {"type": "string"}, "checks": {"type": "integer"},
                                                  "hypothesis": {"type": "string"},
                                                  "model": {"type": "string", "description": "The model for this task, for a member whose model is chosen per task (e.g. google/gemini-3-flash-preview for an audio test, haiku for a quick search)"},
-                                                 "model_why": {"type": "string", "description": "Why that model, in a few words (it hears audio; a light model is enough)"}},
+                                                 "model_why": {"type": "string", "description": "Why that model, in a few words (it hears audio; a light model is enough)"},
+                                                 "say": {"type": "string", "description": NARRATE.SAY_DESCRIPTION}},
                 "required": ["to", "what"], "additionalProperties": False}},
     {"name": "run_experiment", "description": "Propose code to run as an experiment on the lab's machine. A person approves it first; you'll see its results in a later task. The lab's files are in data/ (e.g. data/results.csv); save outputs to out/. Say why it matters. To call AI models from the code (Gemini, GPT, Claude, Grok, or any model on OpenRouter: e.g. play each model audio clips and score what it hears), set models (e.g. [\"gemini\", \"openai\"]) and model_cap (dollars, default 2): the lab's head approves it with their own keys, which never enter the machine. In the code: import bm; r = bm.model(\"gemini\", \"gemini-3-flash-preview\", [{\"role\": \"user\", \"content\": [\"What sounds, in order?\", bm.audio(\"data/clip.wav\")]}]); print(r[\"text\"]). Audio: gemini (wav, mp3, flac, ogg) and openai (gpt-4o-audio-preview or gpt-audio, wav or mp3); claude and grok take text. OpenRouter (\"openrouter\" in models): bm.model(\"openrouter\", \"<maker>/<model>\", messages), a model id from its live list, bm.models(\"openrouter\") (each with id, inputs, prices per million tokens); audio and images only to a model whose inputs list them, e.g. m = next(x[\"id\"] for x in bm.models(\"openrouter\") if \"audio\" in x[\"inputs\"]). Up to 16 MB per call; every call is recorded with its cost, and calls stop at the cap (bm.ModelError with status 402).",
      "schema": {"type": "object", "properties": {
@@ -262,13 +264,19 @@ TOOLS = [
          "model_cap": {"type": "number", "description": "Dollars its model calls may spend in all (at least 0.01, at most 100; left out, 2)"},
          "model_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 10, "description": "The exact models the code calls (e.g. [\"gemini-3-flash-preview\", \"google/gemini-3-flash-preview\"]), and why in `why`: the approver sees them, and the run may call only those. Name each in the code as bm.model(\"gemini\", \"gemini-3-flash-preview\", ...)."},
          "builds_on": {"type": "array", "items": {"type": "string"}, "maxItems": 5, "description": "Runs this one builds on (ex_… or code_run:N) when you didn't open them in this task: the notebook shows where it came from. A run you opened here with experiment_status is recorded by itself."},
-         "pilot": {"type": "boolean", "description": "A pilot: it checks that the code and the data work; its numbers count toward no idea. Leave out for a run that answers the question: it must test an idea with a locked test (task, or the hub drafts one for the person to lock with the run)."}},
+         "pilot": {"type": "boolean", "description": "A pilot: it checks that the code and the data work; its numbers count toward no idea. Leave out for a run that answers the question: it must test an idea with a locked test (task, or the hub drafts one for the person to lock with the run)."},
+         "say": {"type": "string", "description": NARRATE.SAY_DESCRIPTION}},
                 "required": ["title", "code"], "additionalProperties": False}},
     {"name": "run_code", "description": "Run Python in this task's own cloud machine (only when the lab runs in the cloud): no internet, 2 CPUs, numpy, pandas, scipy, matplotlib, seaborn, scikit-learn, statsmodels, and for audio, images and video ffmpeg, librosa, soundfile, pillow, opencv and imageio (extra pip packages with `packages`, on your first call). The lab's files are in data/ (read them, e.g. pandas.read_csv('data/<name>')). To report a measurement the hub can test, print lines like `METRIC name=accuracy value=41.2 seed=1 arm=short-first` (each arm needs 3+ seeds). Files you write in /work stay for this task (variables don't, so save what you need). Save results, tables and plots in /work/out: they become lab files when you finish. Each call runs up to 10 minutes; check your numbers before you report them.",
      "schema": {"type": "object", "properties": {"code": {"type": "string", "description": "A complete Python script"},
                 "packages": {"type": "array", "items": {"type": "string"}, "maxItems": 20, "description": "Extra pip packages, for your first call"},
-                "builds_on": {"type": "array", "items": {"type": "string"}, "maxItems": 5, "description": "Runs this one builds on (ex_… or code_run:N) when you didn't open them in this task: the notebook shows where it came from. A run you opened here with experiment_status is recorded by itself."}},
+                "builds_on": {"type": "array", "items": {"type": "string"}, "maxItems": 5, "description": "Runs this one builds on (ex_… or code_run:N) when you didn't open them in this task: the notebook shows where it came from. A run you opened here with experiment_status is recorded by itself."},
+                "say": {"type": "string", "description": NARRATE.SAY_DESCRIPTION}},
                 "required": ["code"], "additionalProperties": False}},
+    {"name": "narrate", "description": NARRATE.NARRATE_DESCRIPTION,
+     "schema": {"type": "object", "properties": {"say": {"type": "string", "description": NARRATE.OUTCOME_DESCRIPTION},
+                                                 "of": {"type": "string", "description": "The run it's about (code_run:N or ex_…), when it isn't your last one"}},
+                "required": ["say"], "additionalProperties": False}},
     {"name": "switch_model", "description": "Ask to work on another model for this task, with why (the task needs a model that hears audio; a lighter one is enough). Your person approves it, or it goes ahead under the price they set. Carry on meanwhile: once approved it applies from your next turn.",
      "schema": {"type": "object", "properties": {"model": {"type": "string"}, "why": {"type": "string"}},
                 "required": ["model", "why"], "additionalProperties": False}},
@@ -292,6 +300,7 @@ TOOLS = [
          "files": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "content": {"type": "string"}},
                                               "required": ["name", "content"], "additionalProperties": False}},
          "stuck": {"type": "boolean"},
+         "say": {"type": "string", "description": "One short line for the person on how this task went, like a colleague (\"Found 3 papers; none tested 1B\"). It heads your cell; `result` sits under it."},
          "finding": {"type": "string", "enum": ["supports", "refutes", "inconclusive"], "description": "For a task that tests a hypothesis: what it found"},
          "claims": {"type": "array", "description": "What backs your result: each claim with its kind (source: a quote from evidence ev_…; run: a line from a run's output; inference: your reasoning, shown as unverified). The hub checks every quote.",
                     "items": {"type": "object", "properties": {"text": {"type": "string"}, "kind": {"type": "string", "enum": ["source", "run", "inference"]},
@@ -1066,10 +1075,19 @@ class Hosted:
                     continue
                 if name == "finish_task":
                     try:
+                        line = args.pop("say", None)
                         said = self._finish(me, n, args)
+                        if line and getattr(hub, "narration", None):
+                            hub.narration.finished(me, n, line)
                         outs.append((cid, said, False))
                         finished = True
                     except Exception as e:
+                        outs.append((cid, str(e), True))
+                    continue
+                if name == "narrate":
+                    try:
+                        outs.append((cid, hub.narration.narrate(me, n, args.get("say"), args.get("of")), False))
+                    except ValueError as e:
                         outs.append((cid, str(e), True))
                     continue
                 if name == "switch_model":
@@ -1099,9 +1117,13 @@ class Hosted:
                     except TalkError as e:
                         outs.append((cid, str(e), True))
                     continue
-                self._set(n, doing=self.doing_words(name, args))
+                say = args.pop("say", None) if name in NARRATE.SAY_TOOLS else None
+                self._set(n, doing=NARRATE.line(say) or self.doing_words(name, args))
                 try:
+                    since = hub.now()
                     got = self.call(me, lab, name, args, n)
+                    if say and getattr(hub, "narration", None):
+                        hub.narration.after_tool(me, n, name, say, since)
                     if name in ("source_says", "prior_work") and isinstance(got, str) and got.endswith("Your task is finished."):
                         finished = True
                     if isinstance(got, tuple):                 # (text, pictures): view_file
@@ -1508,7 +1530,7 @@ class Hosted:
                 "How to work: do your task, using the tools you have (search what the lab already knows first, read its files when "
                 f"they matter). {web_line}Cite where every claim comes from (a lab quote, a file, a run); mark guesses "
                 "as guesses. Write your result by the writing rules in your briefing: the answer first in one plain sentence, at most 3 "
-                "short points, no IDs, end with Next: or Needs from you:. When you're done, call finish_task once with the "
+                "short points, no IDs, end with Next: or Needs from you:. " + NARRATE.RULE + " When you're done, call finish_task once with the "
                 "result; for a check, give a verdict. If you can't do it, call finish_task with stuck and say why. Hand on work only "
                 "when the step needs it.")
 

@@ -56,7 +56,9 @@ a:hover { color: var(--blue-ink); }
 .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .mono { font-family: var(--mono); font-size: 13.5px; }
 .dim { color: var(--ink2); }
-.ok { color: var(--green); } .no { color: var(--red); } .warn { color: var(--amber); }
+/* colour is a state, one meaning each, always with a word or a mark (docs/colour.md): blue needs you, amber is working now,
+   green done and held up, red failed or didn't hold, grey folded detail; a caution is ink in bold, its words carry it */
+.ok { color: var(--green); } .no { color: var(--red); } .need { color: var(--blue); } .warn { color: var(--ink); font-weight: 600; }
 h1, h2, h3, p { margin: 0; }
 [hidden] { display: none !important; }
 
@@ -169,7 +171,7 @@ a.an:hover { text-decoration: underline; text-underline-offset: 2px; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .an { color: var(--ad); } }
 :root[data-theme="dark"] .an { color: var(--ad); }
 .av.logo i { width: 62%; height: 62%; background: #FFFFFF; -webkit-mask: var(--logo) center / contain no-repeat; mask: var(--logo) center / contain no-repeat; }
-.av.busy { box-shadow: 0 0 0 2px var(--blue); animation: pulse 1.6s ease-in-out infinite; }
+.av.busy { box-shadow: 0 0 0 2px var(--amber); animation: pulse 1.6s ease-in-out infinite; }
 @keyframes pulse { 50% { box-shadow: 0 0 0 2px transparent; } }
 @media (prefers-reduced-motion: reduce) { .av.busy, .spin { animation: none !important; } }
 .runtime { gap: 10px; padding: 0 10px; }
@@ -198,7 +200,7 @@ a.an:hover { text-decoration: underline; text-underline-offset: 2px; }
 .nkinds .kname { display: block; }
 .nkinds .ksub { display: block; font-size: 13px; }
 .btn.needs { gap: 6px; }
-.btn.needs .ndot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); flex: none; }
+.btn.needs .ndot { width: 8px; height: 8px; border-radius: 50%; background: var(--blue); flex: none; }
 .nsec .row .pick { width: auto; min-width: 6.5em; }
 
 /* the body: contents and files, the cells, a file */
@@ -297,7 +299,7 @@ pre .fromln .f { color: var(--ink2); }
 table.t.cmpt td, table.t.cmpt th { padding-top: 3px; padding-bottom: 3px; }
 
 /* a cell: the run button and its count on the left, then what ran, then what came out */
-.cell { display: flex; margin-top: 14px; scroll-margin-top: calc(var(--top, 86px) + 14px); }
+.cell { display: flex; margin-top: 14px; scroll-margin-top: calc(var(--top, 86px) + var(--needh, 0px) + 14px); }
 .cell.gap { margin-top: 26px; }
 .cell:first-child { margin-top: 0; }
 .gut { flex: 0 0 64px; display: flex; flex-direction: column; align-items: center; gap: 3px; padding-top: 5px; font: 13.5px/1.3 var(--mono); color: var(--ink2); }
@@ -307,7 +309,7 @@ table.t.cmpt td, table.t.cmpt th { padding-top: 3px; padding-bottom: 3px; }
 .runbtn.go { border-color: var(--blue); background: var(--blue); color: var(--bg); }
 .runbtn.stop { border-color: var(--blue); color: var(--blue); }
 .runbtn .sq { display: block; width: 9px; height: 9px; background: currentColor; }
-.spin { color: var(--blue); animation: blink 1.2s steps(2, start) infinite; }
+.spin { color: var(--amber); animation: blink 1.2s steps(2, start) infinite; }
 @keyframes blink { 50% { opacity: .35; } }
 .cbody { flex: 1 1 auto; min-width: 0; max-width: 1000px; }
 .box { position: relative; background: var(--code); border: 1px solid transparent; border-radius: 4px; }
@@ -426,7 +428,7 @@ mark.findhit { background: color-mix(in srgb, var(--blue) 22%, transparent); col
 .plist.ticks li { position: relative; padding-left: 22px; }
 .plist.ticks li::before { content: ""; position: absolute; left: 0; top: .42em; width: 11px; height: 11px; border: 1.5px solid var(--ink2); border-radius: 2px; }
 .plist.qs li { position: relative; padding-left: 22px; }
-.plist.qs li::before { content: "?"; position: absolute; left: 2px; top: 0; color: var(--amber); font-weight: 600; }
+.plist.qs li::before { content: "?"; position: absolute; left: 2px; top: 0; color: var(--blue); font-weight: 600; }
 a.ref, .link.ref { color: inherit; text-decoration: underline; text-decoration-color: var(--edge); text-underline-offset: 2px; }
 a.ref:hover, .link.ref:hover { text-decoration-color: currentColor; }
 .fold:has(> details[open]) > .cut { display: none; }
@@ -487,6 +489,15 @@ button.opt:hover:not(:disabled) { background: var(--hover); }
 .offnote { display: none; position: sticky; top: 0; z-index: 40; padding: 4px 16px; background: var(--code); border-bottom: 1px solid var(--line); font-size: 13.5px; color: var(--ink2); }
 .offnote.show { display: block; }
 .rtnum { display: none; font-size: 13.5px; color: var(--ink2); }
+/* the notebook's money: grey; amber from 80%, "almost out"; blue when work stopped at it and waits on you */
+.btn.budget { gap: 6px; color: var(--ink2); font-variant-numeric: tabular-nums; }
+.btn.budget.near { color: var(--amber); border-color: var(--amber); }
+.btn.budget.held { color: var(--blue); border: 2px solid var(--blue); background: var(--wash); font-weight: 500; }
+.spendlist { display: grid; gap: 6px; }
+.srow { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.srow .sv { font-variant-numeric: tabular-nums; }
+.sdot { width: 8px; height: 8px; margin-left: 3px; border-radius: 50%; background: var(--ink2); }
+.spendlimit { display: flex; align-items: center; gap: 6px; }
 .mebtn { display: inline-flex; align-items: center; justify-content: center; min-width: 34px; min-height: 34px; padding: 0; border: 0; border-radius: 50%; background: none; }
 .mebtn:hover { background: var(--hover); }
 .err.ok { color: var(--ink2); }
@@ -538,12 +549,12 @@ label.check { display: inline-flex; align-items: center; gap: 8px; }
 .swatch input:focus-visible + .swdot { outline: 2px solid var(--blue); outline-offset: 3px; }
 
 /* the state of an agent's work, as a dot beside its words: working, waiting for you, stuck, idle (open) */
-.dot.s-work { border-color: var(--blue); background: var(--blue); }
-.dot.s-wait { border-color: var(--amber); background: var(--amber); }
+.dot.s-work { border-color: var(--amber); background: var(--amber); }
+.dot.s-wait { border-color: var(--blue); background: var(--blue); }
 .dot.s-stuck { border-color: var(--red); background: var(--red); }
 
 /* what unsticks a task, on its cell: why, in a line, then the buttons */
-.fixline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 10px 0 0 12px; padding: 8px 10px; border: 1px solid var(--line); border-left: 3px solid var(--amber); border-radius: 4px; font-size: 13.5px; }
+.fixline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 10px 0 0 12px; padding: 8px 10px; border: 1px solid var(--line); border-left: 3px solid var(--blue); border-radius: 4px; font-size: 13.5px; }
 .fixline .why { margin-right: auto; }
 .fixline .btn svg { margin-left: 2px; }
 
@@ -587,12 +598,30 @@ label.opt:has(input:focus-visible) { box-shadow: inset 0 0 0 2px var(--blue); }
 
 /* the next step: below the question, one action and its reason */
 .nextcell .gut { visibility: hidden; }
-.nextcard { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 6px 0 6px 12px; border-left: 3px solid var(--blue); }
-.nextcard .nlabel { font-size: 13px; font-weight: 600; color: var(--blue); }
+.nextcard { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 6px 0 6px 12px; border-left: 3px solid var(--line); }
+.nextcard .nlabel { font-size: 13px; font-weight: 600; color: var(--ink2); }
+/* what waits on you, pinned at the top as the notebook scrolls: blue, the ask in one sentence, its buttons right here */
+.needbar { position: sticky; top: var(--top, 86px); z-index: 4; margin-top: 10px; padding: 6px 0; background: var(--bg); }
+.nextcard.nbar { padding: 8px 12px; border: 2px solid var(--blue); border-radius: 6px; background: var(--wash); }
+.nextcard.nbar .nlabel { color: var(--blue); }
+.nextcard.nbar.also { margin-top: 6px; border-width: 1px 1px 1px 2px; }
+.nextcard .nopen { padding: 0; border: 0; background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.nextcard .nopen:hover { text-decoration: underline; text-underline-offset: 2px; }
+.nacts { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+/* held at a limit: the way out leads, one big button, why that number in a small line, two small choices */
+.nextcard.nbar.relief { align-items: flex-start; }
+.rbody { display: grid; justify-items: start; gap: 4px; flex: 1 1 420px; min-width: 0; }
+.btn.rbig { min-height: 38px; padding: 0 18px; font-size: 15px; }
+.rwhy { margin: 0; font-size: 13.5px; color: var(--ink2); }
+.rhead { margin: 0; font-weight: 600; }
+.ralts { display: inline-flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13.5px; }
+.ramount { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.fixline.relief { display: grid; justify-items: start; gap: 4px; }
 .nextcard .nwhy { flex: 1 1 320px; min-width: 0; }
 .nextcard .more { margin: 0; }
-.ddetails input.guess { border-color: var(--amber); border-style: dashed; }
+.ddetails input.guess { border-color: var(--blue); border-style: dashed; }
 .nextcard.also { margin-top: 6px; border-left-color: var(--line2); }
+.nextcard.nbar.also { border-color: var(--blue); }
 /* something done: a ✓ and a word beside it, fading */
 .donemark { display: inline-block; margin: 0 8px; font-size: 13px; color: var(--green); white-space: nowrap; animation: donefade 2.2s ease-in forwards; pointer-events: none; }
 .cbody > .donemark { display: block; margin: 0 0 4px 12px; }
@@ -618,7 +647,73 @@ label.opt:has(input:focus-visible) { box-shadow: inset 0 0 0 2px var(--blue); }
 .choreline { display: inline-flex; align-items: baseline; gap: 8px; padding: 2px 0 2px 12px; border: 0; background: none; color: var(--ink2); font-size: 13px; text-align: left; }
 .choreline:hover { color: var(--ink); }
 .choreline .chev { font-size: 14px; }
-.cell.inchore { margin-left: 18px; padding-left: 0; border-left: 2px solid var(--line2); }
+.cell.inchore, .cell.inwork { margin-left: 18px; padding-left: 0; border-left: 2px solid var(--line2); }
+/* narration first: each agent step in words (what it's for, how it went), what waits on you, then Show work.
+   The lead's steps are the main thread; another agent's step is a compact line with its name. */
+.cell.said { margin-top: 12px; }
+.say { display: grid; gap: 3px; padding-left: 12px; }
+.sayline { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 15px; line-height: 1.5; }
+.sayline .av { align-self: center; }
+.say.other .sayline { font-size: 13.5px; color: var(--ink2); }
+.say.other .sayby { color: var(--ink); font-weight: 600; white-space: nowrap; }
+.say.other .intent { color: var(--ink); }
+.outcome, .nextline, .answered { display: flex; align-items: baseline; gap: 6px; margin: 0; padding-left: 28px; font-size: 14px; line-height: 1.5; }
+.say.other .outcome, .say.other .nextline { font-size: 13.5px; }
+.outcome .sword { font-weight: 600; white-space: nowrap; }
+.outcome.s-need .sword { color: var(--blue); } .outcome.s-fail .sword { color: var(--red); } .outcome.s-paused .sword { color: var(--amber); }
+.smk.paused, .gut .mk.paused, .toc .paused { color: var(--amber); }
+.fixline.stuckacts { margin: 6px 0 0 40px; padding: 0; border: 0; }
+.nextline, .answered { color: var(--ink2); font-size: 13.5px; }
+.answered { padding-left: 40px; }
+.answered b { font-weight: 600; color: var(--ink); }
+.smk { flex: none; width: 14px; text-align: center; font-size: 13px; }
+.smk.need { color: var(--blue); }
+.workrow { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 2px 0 0 40px; font-size: 13.5px; }
+.link.quiet { color: var(--ink2); }
+.link.quiet:hover { color: var(--ink); }
+.cbody > .nextline { margin-left: 12px; }
+.workbody { margin-top: 6px; padding-top: 4px; border-top: 1px dashed var(--line2); }
+.cell.said > .cbody > .shows, .cell.said > .cbody > .talk, .cell.said > .cbody > .fixline, .cell.said > .cbody > .checks,
+.cell.said > .cbody > .topts, .cell.said > .cbody > .hint { margin-left: 40px; }
+/* what asks you, in the words: the blue rule, the same blue as the bar at the top */
+.cell.said > .cbody > .talk .tmsg.ask.open, .cell.said > .cbody > .topts.askclose { padding-left: 10px; border-left: 3px solid var(--blue); }
+/* the plan: the steps in a row (done, you are here, later), and the work in this step, each with how it stands */
+.plancell { margin-top: 14px; }
+.plancell .gut { visibility: hidden; }
+.planhead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding-left: 12px; }
+.plabel { font-size: 13px; font-weight: 600; color: var(--ink2); }
+.psteps { display: flex; flex-wrap: wrap; gap: 4px 16px; flex: 1 1 400px; margin: 0; padding: 0; list-style: none; font-size: 13.5px; color: var(--ink2); }
+.pstep { display: inline-flex; align-items: baseline; gap: 5px; }
+.pstep .pmk { font: 12.5px var(--mono); }
+.pstep.done .pmk { color: var(--green); }
+.pstep.current { color: var(--ink); font-weight: 600; }
+.pstep .here { font-weight: 400; color: var(--ink2); }
+.pstep .here::before { content: "· "; }
+.pitems { display: grid; margin: 6px 0 0; padding: 0 0 0 12px; list-style: none; border-top: 1px solid var(--line2); }
+.prow { display: grid; grid-template-columns: 14px auto minmax(0, 1fr) minmax(0, 1.3fr); align-items: baseline; gap: 2px 8px; width: 100%; padding: 5px 4px; border: 0; border-bottom: 1px solid var(--line2);
+  background: none; color: var(--ink); font: inherit; font-size: 13.5px; text-align: left; cursor: pointer; }
+.prow:not(:has(.av)) { grid-template-columns: 14px minmax(0, 1fr) minmax(0, 1.3fr); }
+.prow:hover { background: var(--hover); }
+.prow .ptext { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prow .pwhy { color: var(--ink2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prow.s-need .pwhy { color: var(--blue); } .prow.s-fail .pwhy { color: var(--red); } .prow.s-paused .pwhy { color: var(--amber); }
+.pmore { margin: 4px 0 0 12px; }
+@media (max-width: 760px) {
+  .needbar { top: 0; }
+  .prow, .prow:not(:has(.av)) { grid-template-columns: 14px minmax(0, 1fr); }
+  .prow .av { display: none; }
+  .prow .pwhy { grid-column: 2; white-space: normal; }
+  .outcome, .nextline { padding-left: 0; } .answered, .workrow { padding-left: 0; margin-left: 12px; }
+  .cell.said > .cbody > .shows, .cell.said > .cbody > .talk, .cell.said > .cbody > .fixline, .cell.said > .cbody > .checks,
+  .cell.said > .cbody > .topts, .cell.said > .cbody > .hint { margin-left: 12px; }
+}
+/* the colours, in Help */
+.colours { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 18px; margin: 12px 0 0; }
+.colours dt { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.colours dd { margin: 0; }
+.cdot { width: 12px; height: 12px; border-radius: 50%; flex: none; background: var(--ink); }
+.cdot.c-need { background: var(--blue); } .cdot.c-work { background: var(--amber); } .cdot.c-ok { background: var(--green); }
+.cdot.c-fail { background: var(--red); } .cdot.c-dim { background: var(--ink2); }
 /* the contents by step */
 details.tstep { margin-top: 6px; }
 details.tstep > summary { display: flex; align-items: baseline; gap: 8px; padding: 4px 6px 4px 0; border-radius: 4px; cursor: pointer; list-style: none; font-weight: 500; }
@@ -650,13 +745,13 @@ details.tstep > a.l1 { padding-left: 32px; }
 .brief.draft .box { gap: 8px; }
 .briefta { font-size: 15px; line-height: 1.55; min-height: 132px; }
 
-/* what was said on an agent's cell: a short thread, then Reply. A question waiting for you has the amber rule. */
+/* what was said on an agent's cell: a short thread, then Reply. A question waiting for you has the blue rule. */
 .talk { margin: 10px 0 0 12px; font-size: 13.5px; }
 .thread { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .tmsg { padding: 2px 0 2px 10px; border-left: 2px solid var(--line); }
 :root[data-theme="dark"] .spectro { filter: invert(1) hue-rotate(180deg); background: #FFFFFF; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .spectro { filter: invert(1) hue-rotate(180deg); } }
-.tmsg.ask.open { border-left-color: var(--amber); }
+.tmsg.ask.open { border-left-color: var(--blue); }
 .thead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
 .thead b { font-weight: 600; }
 .ttext { margin-top: 2px; font-size: 15px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -676,7 +771,7 @@ details.tstep > a.l1 { padding-left: 32px; }
 .sb { min-width: 0; }
 .sb-title { margin: 0 0 6px; font-size: 15px; font-weight: 600; color: var(--ink); line-height: 1.4; }
 .sb-choices { padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; }
-.sb-choices.open { border-color: var(--amber); }
+.sb-choices.open { border: 2px solid var(--blue); background: var(--wash); }
 .sb-opts { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; }
 .sb-opt { display: grid; gap: 3px; justify-items: start; max-width: 100%; }
 .sb-act { font-size: 12.5px; max-width: 300px; }
@@ -705,7 +800,7 @@ details.tstep > a.l1 { padding-left: 32px; }
 .sb-delta.ok { color: var(--green); } .sb-delta.no { color: var(--red); }
 .sb-chartbox .plot { max-width: 520px; width: 100%; }
 .sb-callout { padding: 8px 12px; border-left: 3px solid var(--blue); background: var(--wash); font-size: 14.5px; line-height: 1.5; overflow-wrap: anywhere; }
-.sb-callout.warning { border-left-color: var(--amber); background: var(--code); }
+.sb-callout.warning { border-left-color: var(--ink); background: var(--code); }
 .sb-callout b { font-weight: 600; margin-right: 4px; }
 .sb-link { margin: 0; font-size: 14.5px; overflow-wrap: anywhere; }
 .askans b { color: var(--ink); }
@@ -721,6 +816,13 @@ details.tstep > a.l1 { padding-left: 32px; }
 .askbar .cbody { position: relative; }
 .askform { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 8px 8px 6px 12px; border: 1px solid var(--edge); border-radius: 6px; background: var(--bg); box-shadow: var(--shadow); }
 .askform:focus-within { border-color: var(--blue); }
+/* someone waits on you: the box says who and what, in the same blue as the Needs you bar */
+.askform.waiting { border: 2px solid var(--blue); background: var(--wash); }
+.askform.waiting .askta { background: transparent; }
+.askform.waiting .askfoot, .askform.waiting .askwait { color: var(--ink); }
+.askform.waiting .askfoot b, .askwait b { color: var(--blue); }
+.askwait { display: flex; align-items: baseline; gap: 0 10px; min-width: 0; font-size: 13.5px; white-space: nowrap; }
+.askwait .asktxt { color: var(--ink); text-decoration: none; }
 .askrow { display: flex; align-items: flex-end; gap: 8px; }
 .askta { flex: 1 1 auto; min-width: 0; min-height: 34px; max-height: 180px; padding: 6px 0; border: 0; outline: none; resize: none; background: transparent; font-size: 15px; line-height: 1.5; }
 .askta::placeholder { color: var(--ink2); }

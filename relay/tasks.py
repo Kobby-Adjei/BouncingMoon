@@ -915,7 +915,21 @@ def mount(app, hub, tasks: Tasks) -> None:
 
     @app.post("/labs/{lab_id}/tasks")
     def give(lab_id: str, body: GiveIn, me: dict = Depends(auth)):
+        def standing() -> str:
+            """For "what have you got so far?": where the notebook stands, read as this person reads it (narrate.py)."""
+            from .talk import status_question
+            if me["role"] != "human" or body.checks or body.hypothesis or body.context is False or not status_question(body.what):
+                return ""
+            try:
+                from . import narrate, notebook
+                return narrate.catch_up(notebook.build(notebook.parts(app), me, lab_id), me["handle"], ask=False)
+            except Exception as e:                      # the ask still goes; it just goes without the summary
+                if type(e).__name__ not in ("LabError",):
+                    print(f"[relay] catch-up for {lab_id} failed: {e}", flush=True)
+                return ""
+
         def run():
+            state = standing()
             with hub.store.tx() as c:
                 brief = None
                 talk = getattr(tasks.hub, "talk", None)
@@ -924,7 +938,7 @@ def mount(app, hub, tasks: Tasks) -> None:
                     to = body.to.strip().lstrip("@").lower()
                     if status_question(body.what):               # "what's next?": the Next step and what's open go with it
                         lab = tasks.hub.labs.find(c, who(me)["handle"], lab_id)
-                        brief = talk.status_context(c, lab, who(me)["handle"], to, body.what) or None
+                        brief = talk.status_context(c, lab, who(me)["handle"], to, body.what, state) or None
                     elif body.context or answerish(body.what):   # "approved all": it answers something, so say what
                         lab = tasks.hub.labs.find(c, who(me)["handle"], lab_id)
                         brief = talk.context(c, lab, who(me)["handle"], to) or None
