@@ -687,8 +687,19 @@ class Cloud:
                                        for c in json.loads(x["code"])["cells"] if c.get("cell_type") == "code")
                 except Exception:
                     pass
+            # its output goes to the cell as it comes, whole lines only and with the run's model token taken out (a token
+            # cut across two chunks would otherwise slip past the scrub)
+            secret = calls["env"]["BM_MODEL_TOKEN"] if models else None
+            pending = [""]
+            def live(t: str) -> None:
+                pending[0] += t
+                done_, _, pending[0] = pending[0].rpartition("\n")
+                if done_:
+                    ex.cloud_log(eid, (done_.replace(secret, "[run token]") if secret else done_) + "\n")
             try:
-                r = box.run(code, x["minutes"] * 60, stop=lambda: ex.stop_wanted(eid), out=lambda t: ex.cloud_log(eid, t))
+                r = box.run(code, x["minutes"] * 60, stop=lambda: ex.stop_wanted(eid), out=live)
+                if pending[0]:
+                    ex.cloud_log(eid, pending[0].replace(secret, "[run token]") if secret else pending[0])
             finally:
                 if models and mc:
                     mc.revoke(eid)                     # the process is gone: its token with it, before anything is collected
