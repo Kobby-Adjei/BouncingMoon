@@ -64,6 +64,9 @@ CREATE TABLE IF NOT EXISTS sessions(
   token_hash TEXT PRIMARY KEY, handle TEXT NOT NULL, created REAL, expires REAL NOT NULL, last_used REAL, auth_at REAL);
 CREATE TABLE IF NOT EXISTS agent_keys(
   token_hash TEXT PRIMARY KEY, handle TEXT NOT NULL, created REAL);
+-- a session swapped for a new one (confirming it's you): signing out with the old token ends the new one too
+CREATE TABLE IF NOT EXISTS session_swaps(
+  old_hash TEXT PRIMARY KEY, new_hash TEXT NOT NULL, expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 -- an agent's name after it was removed: never anyone's again, so nothing it was given or named in can reach someone else
 CREATE TABLE IF NOT EXISTS removed_handles(handle TEXT PRIMARY KEY, removed REAL NOT NULL);
@@ -525,10 +528,24 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             c.execute("INSERT INTO sessions(token_hash,handle,created,expires,last_used,auth_at) VALUES (?,?,?,?,?,?)",
                       (_hash(new), handle, old["created"], old["expires"], now, now))
             c.execute("DELETE FROM sessions WHERE token_hash=?", (old["token_hash"],))
+            c.execute("DELETE FROM session_swaps WHERE expires<=?", (now,))
+            c.execute("INSERT OR REPLACE INTO session_swaps(old_hash,new_hash,expires) VALUES (?,?,?)",
+                      (old["token_hash"], _hash(new), old["expires"]))
             if endpoint and c.execute("SELECT 1 FROM sqlite_master WHERE name='push_subs'").fetchone():   # this device's go on
                 c.execute("UPDATE push_subs SET cred=? WHERE endpoint=? AND cred=? AND handle=?",
                           (_hash(new), endpoint, old["token_hash"], handle))
         return new
+
+    def end_session(c, token_hash: str) -> None:
+        """Sign out: this session, and every one it was swapped for since (a tab that confirmed it's you holds the newest;
+        signing out with the old token in another tab of the same browser ends that one too)."""
+        seen = set()
+        while token_hash and token_hash not in seen:
+            seen.add(token_hash)
+            c.execute("DELETE FROM sessions WHERE token_hash=?", (token_hash,))
+            nxt = c.execute("SELECT new_hash FROM session_swaps WHERE old_hash=?", (token_hash,)).fetchone()
+            c.execute("DELETE FROM session_swaps WHERE old_hash=?", (token_hash,))
+            token_hash = nxt["new_hash"] if nxt else None
 
     @app.exception_handler(StepUpNeeded)
     async def step_up_needed(request: Request, exc: StepUpNeeded):
@@ -2089,7 +2106,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     people.mount(app, SimpleNamespace(store=store, auth=auth, now=_now, hash=_hash, client_ip=client_ip,
                                       check_new_agent=check_new_agent, public_url=public_url,
                                       new_session=lambda *a, **k: new_session(*a, **k), tell_owner=tell_owner,
-                                      require_recent_auth=require_recent_auth, confirm_session=confirm_session), supabase, resend)
+                                      require_recent_auth=require_recent_auth, confirm_session=confirm_session, end_session=end_session), supabase, resend)
     email_on["on"] = bool(resend)
 
     # ---------------------------------------------------------------- "needs you": a notification when a person is needed
@@ -2115,7 +2132,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     def device_alive(sub: dict) -> bool:
         with store.ro() as c:
             return cred_alive(c, sub["handle"], sub.get("cred"))
-    pusher.alive = device_alive
+    pusher.alive, pusher.alive_in = device_alive, cred_alive
     if needs_threads is None:
         needs_threads = os.environ.get("RELAY_NEEDS", "1") != "0"
     needs = needs_mod.Needs(SimpleNamespace(store=store, now=_now, labs=labs, person_of=person_of, pusher=pusher, talk=talk,

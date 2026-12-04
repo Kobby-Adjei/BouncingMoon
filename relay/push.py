@@ -89,6 +89,7 @@ class Pusher:
         # Is the sign-in that turned this device on still good? A device whose sign-in ended (signed out,
         # revoked, expired) gets nothing more: it might not be in its person's hands any more.
         self.alive: Optional[Callable[[dict], bool]] = None
+        self.alive_in: Optional[Callable] = None     # (c, handle, cred) -> bool, inside a transaction: set by the hub
         self.open = opener or (lambda req: urllib.request.urlopen(req, timeout=TIMEOUT))
         path = os.path.join(data_dir, "push_key.pem")
         if os.path.exists(path):
@@ -139,6 +140,10 @@ class Pusher:
         except Exception:
             raise ValueError("This browser didn't set up notifications properly. Turn them off and on again.") from None
         with self.store.tx() as c:
+            # the sign-in it's tied to, still good here where it's written: a request that started before that sign-in was
+            # swapped or ended never puts the old one back over the device's new binding
+            if self.alive_in and not self.alive_in(c, handle, cred):
+                raise PermissionError("Your session ended. Sign in again.")
             had = c.execute("SELECT handle, label FROM push_subs WHERE endpoint=?", (endpoint,)).fetchone()
             label = (label or "")[:60] or (had["label"] if had and had["handle"] == handle else None)
             c.execute("INSERT INTO push_subs(endpoint,handle,p256dh,auth,kinds,created,label,cred) VALUES (?,?,?,?,?,?,?,?)"
@@ -214,14 +219,17 @@ class Pusher:
             status = e.code
         except Exception:
             status = None
+        # what the send found is about the device as it was sent to: one tied anew meanwhile (another sign-in, new keys) is left be
+        same = "endpoint=? AND handle=? AND cred IS ? AND p256dh=? AND auth=?"
+        key = (sub["endpoint"], sub["handle"], sub.get("cred"), sub["p256dh"], sub["auth"])
         with self.store.tx() as c:
             if status in (404, 410):             # the person turned it off on that device, or it's gone
-                c.execute("DELETE FROM push_subs WHERE endpoint=?", (sub["endpoint"],))
+                c.execute(f"DELETE FROM push_subs WHERE {same}", key)
             elif status and status < 300:
-                c.execute("UPDATE push_subs SET last_ok=?, fails=0 WHERE endpoint=?", (time.time(), sub["endpoint"]))
+                c.execute(f"UPDATE push_subs SET last_ok=?, fails=0 WHERE {same}", (time.time(), *key))
             else:
-                c.execute("UPDATE push_subs SET fails=fails+1 WHERE endpoint=?", (sub["endpoint"],))
-                c.execute("DELETE FROM push_subs WHERE endpoint=? AND fails>=?", (sub["endpoint"], FAILS_BEFORE_FORGET))
+                c.execute(f"UPDATE push_subs SET fails=fails+1 WHERE {same}", key)
+                c.execute(f"DELETE FROM push_subs WHERE {same} AND fails>=?", (*key, FAILS_BEFORE_FORGET))
         return status
 
     def _run(self) -> None:

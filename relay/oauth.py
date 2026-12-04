@@ -651,7 +651,9 @@ def mount(app, hub) -> None:
         handle = person_of(me)
         if request.headers.get("authorization", "").removeprefix("Bearer ").strip().startswith(("rly_sess_", "rly_oat_")):
             raise HTTPException(403, "Sign in with your recovery code for this.")
-        return hub.new_session(handle, fresh=True)
+        with store.tx() as c:           # the code again where the session is made: a reset that lands first wins
+            hub.require_recent_auth(me, request, c)
+            return hub.new_session(handle, fresh=True, c=c)
 
     # ------------------------------------------------------------ confirming it's you with a passkey (step-up)
     @app.post("/auth/step-up/passkey/options", include_in_schema=False)

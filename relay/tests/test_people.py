@@ -141,6 +141,7 @@ def test_when_supabase_wont_send_the_hub_logs_why_and_says_so(setup, capsys, ref
 def test_a_code_from_the_email_signs_in_and_works_once(setup):
     c, sb, owner = setup
     c.put("/people/kobby/email", headers=H(ADMIN), json={"email": "kobby@example.com"})
+    c.post("/auth/email", json={"email": "kobby@example.com"})          # Supabase sends the code
     sb.codes[("kobby@example.com", "123456")] = {"email": "kobby@example.com", "email_confirmed_at": CONFIRMED}
     assert c.post("/auth/verify", json={"email": "kobby@example.com", "code": "12"}).status_code == 400
     r = c.post("/auth/verify", json={"email": "Kobby@Example.com", "code": " 123 456 "}).json()
@@ -160,6 +161,7 @@ def test_codes_for_emails_not_on_the_hub_look_wrong_and_never_reach_supabase(set
 def test_guessing_codes_is_cut_off(setup):
     c, sb, owner = setup
     c.put("/people/kobby/email", headers=H(ADMIN), json={"email": "kobby@example.com"})
+    c.post("/auth/email", json={"email": "kobby@example.com"})
     for _ in range(5):
         assert c.post("/auth/verify", json={"email": "kobby@example.com", "code": "000000"}).status_code == 401
     sb.codes[("kobby@example.com", "123456")] = {"email": "kobby@example.com", "email_confirmed_at": CONFIRMED}

@@ -751,10 +751,10 @@ def test_a_passkey_answer_used_twice_at_once_counts_once(rs, monkeypatch):
 # ---------------------------------------------------------------- 4. several tabs: a newer sign-in is never cleared or undone
 def test_the_app_never_clears_a_newer_sign_in_or_brings_back_an_ended_one():
     js = open(os.path.join(WEB, "app.js")).read()
-    assert "const saved = store.get(); if (!saved || !was || saved === was) store.clear();" in js     # sign-out
-    assert "if (!from || KEY !== from) {" in js                                                         # a late confirmation
+    assert "const saved = store.get(); if (!saved || !was || saved === was) { store.clear(); store.markOut(); }" in js  # sign-out
+    assert "if (!from || KEY !== from || store.out() !== out) {" in js                                  # a late confirmation
     assert "if (!retried && await follow(key)) return api(method, path, body, KEY, true);" in js         # a 401 from a swap
-    adopt = js[js.index("function adopt(token, from)"):js.index("async function follow(old)")]
+    adopt = js[js.index("function adopt(token, from, out)"):js.index("async function follow(old)")]
     assert "listenForChanges()" in adopt                                                                # the listener restarts
     follow = js[js.index("async function follow(old)"):js.index("const pushEndpoint")]
     assert "me.handle !== ME.handle" in follow and "listenForChanges()" in follow
@@ -824,3 +824,137 @@ def test_a_passkey_asked_to_confirm_after_its_challenge_was_used_starts_over(rs,
     js = open(os.path.join(WEB, "app.js")).read()
     add = js[js.index("async function passkeyAdd(again)"):js.index("function deviceName()")]
     assert "KEY, true);" in add and "return passkeyAdd(true);" in add and "!again" in add
+
+
+
+# ================================================================ Codex's fifth review (at 3aaed95), each finding pinned
+# ---------------------------------------------------------------- 1. signing out in one tab ends what another tab confirmed
+def test_signing_out_with_the_old_token_ends_the_session_it_was_swapped_for(rs):
+    c, fake, _ = rs
+    old = stale_session(c, fake)
+    new = step_up_by_email(c, fake, old)                     # tab A confirmed it's you: its session was swapped
+    assert c.get("/agents/me", headers=H(new)).status_code == 200
+    c.post("/auth/signout", headers=H(old))                  # tab B, still holding the old token, signs out
+    assert c.get("/agents/me", headers=H(new)).status_code == 401
+    with c.app.state.store.ro() as db:
+        assert not db.execute("SELECT 1 FROM session_swaps").fetchone()
+    # and the other order: signed out first, the swap that lands after it fails and makes nothing
+    old = stale_session(c, fake)
+    c.post("/auth/step-up/send", headers=H(old))
+    c.post("/auth/signout", headers=H(old))
+    r = c.post("/auth/step-up/verify", headers=H(old), json={"code": code_to(fake, "kobby@example.com")})
+    assert r.status_code == 401
+    with c.app.state.store.ro() as db:
+        assert db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
+
+
+def test_the_app_lets_no_sign_out_be_undone_by_a_late_confirmation_or_a_stale_start():
+    """Source checks only (app.js isn't run here): the shared sign-out mark, and the start that never clears a newer sign-in."""
+    js = open(os.path.join(WEB, "app.js")).read()
+    adopt = js[js.index("function adopt(token, from, out)"):js.index("async function follow(old)")]
+    assert "store.out() !== out" in adopt and adopt.index("store.out() !== out") < adopt.index("store.set(")
+    sheet = js[js.index("async function stepUpSheet(info)"):]
+    assert sheet.count("out = store.out()") == 2 and "adopt(confirmed.token, from, out)" in sheet and "}, from)).token, from, out);" in sheet
+    assert 'markOut() { try { localStorage.setItem("relay_out"' in js
+    start = js[js.index("for (let tries = 0, saved = store.get(); saved && tries < 2; tries++) {"):]
+    start = start[:start.index("forgetKept();                              // nobody signed in")]
+    assert "if (now && now !== saved) { saved = now; continue; }" in start
+    assert "if (now === saved) { store.clear(); store.markOut(); }" in start and "store.clear(); forgetKept();" not in start
+
+
+# ---------------------------------------------------------------- 2. signing in with a code tells nobody who is on the hub
+def test_wrong_codes_answer_alike_for_anyone_and_a_stranger_never_uses_up_the_real_code(rs):
+    c, fake, _ = rs
+    for email in ("kobby@example.com", "stranger@example.com"):
+        assert c.post("/auth/email", json={"email": email}).json() == {"sent": True}
+    code = fake.code()
+    answers = {}
+    for email in ("kobby@example.com", "stranger@example.com"):
+        answers[email] = [c.post("/auth/verify", headers={"X-Forwarded-For": "203.0.113.9"},
+                                 json={"email": email, "code": wrong(code)}).status_code for _ in range(6)]
+    assert answers["kobby@example.com"] == answers["stranger@example.com"] == [401] * 5 + [429]
+    with c.app.state.store.ro() as db:              # both have a code waiting, alike
+        rows = {r["email"]: r for r in db.execute("SELECT * FROM email_codes WHERE purpose='signin'")}
+    assert set(rows) == {"kobby@example.com", "stranger@example.com"} and rows["stranger@example.com"]["code_hash"].startswith("unsent:")
+    # the real person, from where they are, still signs in with the code the email brought
+    r = c.post("/auth/verify", headers={"X-Forwarded-For": "198.51.100.4"}, json={"email": "kobby@example.com", "code": code})
+    assert r.status_code == 200 and r.json()["handle"] == "kobby"
+
+
+def test_wrong_codes_from_everywhere_together_stop_for_a_while_without_using_up_the_code(rs):
+    from relay import people
+    c, fake, _ = rs
+    c.post("/auth/email", json={"email": "kobby@example.com"})
+    code = fake.code()
+    for i in range(people.SIGNIN_TRIES_ALL):
+        assert c.post("/auth/verify", headers={"X-Forwarded-For": f"203.0.113.{i % 250}"},
+                      json={"email": "kobby@example.com", "code": wrong(code)}).status_code in (401, 429)
+    assert c.post("/auth/verify", headers={"X-Forwarded-For": "198.51.100.4"},
+                  json={"email": "kobby@example.com", "code": code}).status_code == 429
+    with c.app.state.store.ro() as db:
+        assert db.execute("SELECT 1 FROM email_codes WHERE email='kobby@example.com' AND purpose='signin'").fetchone()
+
+
+def test_on_a_supabase_hub_a_code_for_anyone_asked_about_goes_to_supabase_alike(tmp_path):
+    from relay.tests.test_people import FakeSupabase
+    sb = FakeSupabase()
+    c = TestClient(create_app(data_dir=str(tmp_path), admin_token=ADMIN, supabase_url="https://sb.example",
+                              supabase_key="sb_publishable_test", supabase_send=sb), base_url=ORIGIN)
+    c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"})
+    c.put("/people/kobby/email", headers=H(ADMIN), json={"email": "kobby@example.com"})
+    for email in ("kobby@example.com", "stranger@example.com"):
+        c.post("/auth/email", json={"email": email})
+        assert c.post("/auth/verify", json={"email": email, "code": "000000"}).status_code == 401
+    assert [p["email"] for p in sb.verified] == ["kobby@example.com", "stranger@example.com"]
+
+
+# ---------------------------------------------------------------- 3. a recovery code reset first makes no session after
+def test_a_recovery_code_reset_just_before_the_session_is_made_makes_none(rs):
+    c, fake, owner = rs
+    first_tx_does(c, "UPDATE agents SET token_hash='reset' WHERE handle='kobby'")    # the reset commits after the key was read
+    try:
+        r = c.post("/auth/session/owner", headers=H(owner))
+    finally:
+        del c.app.state.store.tx
+    assert r.status_code == 401
+    with c.app.state.store.ro() as db:
+        assert db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
+
+
+# ---------------------------------------------------------------- 4. a late push registration never puts an ended sign-in back
+def test_a_push_registration_from_an_ended_sign_in_changes_nothing_and_send_results_match_the_binding(rs):
+    import hashlib
+    import urllib.error
+    from relay.tests.test_push import Phone
+    c, fake, _ = rs
+    phone = Phone("https://fcm.googleapis.com/fcm/send/this-browser")
+    old = stale_session(c, fake)
+    assert c.post("/push/devices", headers=H(old), json=phone.sub()).status_code == 200
+    first_tx_does(c, "DELETE FROM sessions")          # the sign-in was swapped (or ended) after this request was let in
+    try:
+        r = c.post("/push/devices", headers=H(old), json=phone.sub())
+    finally:
+        del c.app.state.store.tx
+    assert r.status_code == 401
+    # a send's result is about the binding it was sent to: the device tied anew meanwhile is left alone
+    with c.app.state.store.ro() as db:
+        sent_as = dict(db.execute("SELECT * FROM push_subs").fetchone())
+    with c.app.state.store.tx() as db:
+        db.execute("UPDATE push_subs SET cred=?", (hashlib.sha256(b"newer").hexdigest(),))
+    pusher = c.app.state.pusher
+
+    def gone(req):
+        raise urllib.error.HTTPError(req.full_url, 410, "Gone", {}, None)
+    for status_open in (gone, lambda req: (_ for _ in ()).throw(OSError("down"))):
+        pusher.open = status_open
+        for _ in range(5):
+            pusher._send(sent_as, b"{}", None, False)
+    with c.app.state.store.ro() as db:
+        r = db.execute("SELECT cred, fails FROM push_subs").fetchone()
+    assert r["cred"] == hashlib.sha256(b"newer").hexdigest() and r["fails"] == 0
+    pusher.open = gone                                # the binding it was sent to: that one goes
+    with c.app.state.store.ro() as db:
+        now_as = dict(db.execute("SELECT * FROM push_subs").fetchone())
+    pusher._send(now_as, b"{}", None, False)
+    with c.app.state.store.ro() as db:
+        assert not db.execute("SELECT 1 FROM push_subs").fetchone()

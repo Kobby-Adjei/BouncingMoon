@@ -467,6 +467,8 @@ def mount(app, hub, needs: Needs) -> None:
             return pusher.subscribe(h, body.endpoint, body.keys.p256dh, body.keys.auth, body.label, cred=me.get("cred"))
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
+        except PermissionError as e:
+            raise HTTPException(401, str(e)) from None
 
     @app.post("/push/devices/find")
     def push_device(body: DeviceIn, me: dict = Depends(auth)):

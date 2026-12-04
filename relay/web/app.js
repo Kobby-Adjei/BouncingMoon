@@ -94,6 +94,10 @@ const store = {
           (remember ? sessionStorage : localStorage).removeItem("relay_key"); } catch {}
   },
   clear() { try { localStorage.removeItem("relay_key"); sessionStorage.removeItem("relay_key"); } catch {} },
+  // a sign-out in any tab of this browser leaves a new mark: what a tab started before it (confirming it's you) can see
+  // it ended, even before that tab hears of the sign-out
+  out() { try { return localStorage.getItem("relay_out") || ""; } catch { return ""; } },
+  markOut() { try { localStorage.setItem("relay_out", Date.now().toString(36) + Math.random().toString(36).slice(2)); } catch {} },
   // the "keep me signed in" choice must survive the trip through the email link, which may open a new tab
   remember(v) {
     try { if (v === undefined) return localStorage.getItem("relay_remember") !== "0"; localStorage.setItem("relay_remember", v ? "1" : "0"); } catch {}
@@ -596,11 +600,12 @@ function deviceName() {        // what the list calls this passkey: the kind of 
 // Confirming it's you: a code sent to the email on file, or a passkey. The hub then swaps the session for a new one, fresh
 // for 10 minutes (a copy of the old token stops working); this device keeps the new one where it kept the old.
 // Several refused calls at once share one sheet.
-// `from`: the sign-in that asked. A confirmation that comes back after this tab signed out (or moved to another sign-in)
-// never brings it back: its new session is ended on the hub instead.
-function adopt(token, from) {
+// `from`: the sign-in that asked, and `out`: the sign-out mark when it asked. A confirmation that comes back after this
+// tab, or any tab of this browser, signed out (or moved to another sign-in) never brings it back: its new session is
+// ended on the hub instead. (The hub ends it too: signing out with the old token ends the one it was swapped for.)
+function adopt(token, from, out) {
   if (!token) return false;
-  if (!from || KEY !== from) {
+  if (!from || KEY !== from || store.out() !== out) {
     fetch("/auth/signout", { method: "POST", headers: { Authorization: "Bearer " + token }, cache: "no-store" }).catch(() => {});
     return false;
   }
@@ -634,14 +639,14 @@ async function stepUpSheet(info) {
   const pk = info.passkey && CAN_PASSKEY ? h("button", { class: "btn", type: "button", "data-k": "stepup-passkey", onclick: async (e) => {
     const b = e.currentTarget; b.disabled = true; said.textContent = "";
     try {
-      const from = KEY, endpoint = await pushEndpoint();
+      const from = KEY, out = store.out(), endpoint = await pushEndpoint();
       const o = await api("POST", "/auth/step-up/passkey/options", {});
       const c = await navigator.credentials.get({ publicKey: { challenge: unb64u(o.challenge), rpId: o.rpId, userVerification: o.userVerification,
         timeout: o.timeout, allowCredentials: o.allowCredentials.map((x) => ({ ...x, id: unb64u(x.id) })) } });
       const r = c.response;
       const confirmed = await api("POST", "/auth/step-up/passkey", { id: c.id, type: c.type, endpoint, response: { clientDataJSON: b64u(r.clientDataJSON),
         authenticatorData: b64u(r.authenticatorData), signature: b64u(r.signature), userHandle: r.userHandle ? b64u(r.userHandle) : null } }, from);
-      byPasskey = adopt(confirmed.token, from); b.closest("dialog").close();
+      byPasskey = adopt(confirmed.token, from, out); b.closest("dialog").close();
     } catch (x) { said.textContent = passkeyErr(x); b.disabled = false; }
   } }, "Use a passkey instead") : null;
   const how = info.email ? `To keep your account yours, confirm it's you. We'll email a code to ${info.email}.`
@@ -652,8 +657,8 @@ async function stepUpSheet(info) {
     run: async () => {
       if (!sent) { await api("POST", "/auth/step-up/email", {}); sent = true; codeRow.hidden = false; code.focus();
         throw Object.assign(new Error(`A code is on its way to ${info.email}. Type it here.`), { keep: true }); }
-      const from = KEY;      // this browser's notifications move with it to the new session; a copied token's don't
-      return adopt((await api("POST", "/auth/step-up/verify", { code: code.value, endpoint: await pushEndpoint() }, from)).token, from);
+      const from = KEY, out = store.out();   // this browser's notifications move with it to the new session; a copied token's don't
+      return adopt((await api("POST", "/auth/step-up/verify", { code: code.value, endpoint: await pushEndpoint() }, from)).token, from, out);
     } });
   return !!ok || byPasskey;
 }
@@ -915,7 +920,7 @@ function signOut(message, was = KEY) {
     try { localStorage.setItem("bm_resume", JSON.stringify({ lab: LAB, cell: at ? at.dataset.cell : null })); } catch {}
   }
   KEY = null; ME = null; NB = null;
-  const saved = store.get(); if (!saved || !was || saved === was) store.clear();
+  const saved = store.get(); if (!saved || !was || saved === was) { store.clear(); store.markOut(); }
   forgetKept(); stopLive(); clearInterval(timer); timer = null; closeSheets();
   try { for (const k of Object.keys(localStorage)) if (k.startsWith("bm_ask_")) localStorage.removeItem(k); } catch {}
   signin(message);
@@ -5302,13 +5307,18 @@ function blank() {
   }
   if (joinCode !== null) return joinView(joinCode);
   if (link && link.error) return signin(link.error, AUTH.email ? "email" : "key");
-  const saved = store.get();
-  if (saved) {
+  // the saved sign-in; if it no longer works, another tab may have just saved a newer one in its place (it confirmed
+  // it's you): that one is tried once, and only the one that failed is ever cleared
+  for (let tries = 0, saved = store.get(); saved && tries < 2; tries++) {
     try { ME = await api("GET", "/agents/me", undefined, saved); KEY = saved; return enter(); }
     catch (x) {
       // no signal: stay signed in, say so, and try again when the signal comes back
       if (x.offline) { addEventListener("online", () => location.reload(), { once: true }); return door("You're offline", "BouncingMoon opens as soon as you're back online."); }
-      store.clear(); forgetKept();
+      ME = null;
+      const now = store.get();
+      if (now && now !== saved) { saved = now; continue; }
+      if (now === saved) { store.clear(); store.markOut(); }
+      break;
     }
   }
   forgetKept();                              // nobody signed in: nothing kept for offline stays on this device
