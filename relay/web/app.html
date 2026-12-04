@@ -715,11 +715,13 @@ details.tstep > a.l1 { padding-left: 32px; }
 .askrow { display: flex; align-items: flex-end; gap: 8px; }
 .askta { flex: 1 1 auto; min-width: 0; min-height: 34px; max-height: 180px; padding: 6px 0; border: 0; outline: none; resize: none; background: transparent; font-size: 15px; line-height: 1.5; }
 .askta::placeholder { color: var(--ink2); }
-.askfoot { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; font-size: 13.5px; color: var(--ink2); }
+/* where it goes: one line above the box, cut with an ellipsis, never more */
+.askfoot { display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: 0 12px; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 13.5px; color: var(--ink2); }
 .askfoot b { color: var(--ink); font-weight: 600; }
 /* where it goes, always in sight before it is sent: "to claude-code-pc (lead)", or "answering … ×" */
-.askto { flex: 1 1 auto; display: flex; align-items: baseline; gap: 2px 8px; min-width: 0; max-width: 100%; }
-.asktxt { min-width: 0; overflow-wrap: anywhere; }
+.askto { flex: 1 1 auto; display: flex; flex-wrap: nowrap; align-items: center; gap: 0 8px; min-width: 0; max-width: 100%; }
+.asktxt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+a.askans { color: var(--ink2); text-decoration: none; } a.askans:hover { color: var(--ink); text-decoration: underline; }
 .askx { flex: none; align-self: center; display: inline-grid; place-items: center; width: 26px; height: 26px; margin: -4px 0; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--ink2); font: 18px/1 var(--sans); cursor: pointer; }
 .askx:hover { background: var(--hover); color: var(--ink); }
 .askor { flex: none; font-size: 13.5px; }

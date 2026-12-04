@@ -140,7 +140,7 @@ def test_the_app_is_one_screen_a_notebook():
         assert add in js, add
     # asking an agent is the box at the bottom, not a toolbar button and a draft cell; the plan's step counter is gone
     assert '"+ Ask"' not in js and "ask(d, preset)" not in js and '"data-k": "steps"' not in js and "lab.steps.length}`) : null);" not in js
-    assert 'placeholder: "Ask or tell an agent… (@ to choose)"' in js and "stand(askBar())" in js and ".askbar { position: sticky; bottom: 0;" in html
+    assert 'placeholder: "Ask or tell…"' in js and "stand(askBar())" in js and ".askbar { position: sticky; bottom: 0;" in html
     assert ('tab("toc", "Table of contents", ICON.toc), tab("runs", "Runs: where each one came from", ICON.runs), tab("now", "Now: what each agent is doing", ICON.now), '
             'tab("files", "Files", ICON.files), tab("find", "Find", ICON.find)') in js
     assert 'api("GET", `/labs/${enc(id)}/notebook` + (ui.showHidden ? "?hidden=1" : ""))' in js and "function runtimeButton()" in js
@@ -728,9 +728,9 @@ def test_chat_works_on_a_phone_and_jump_to_now():
     assert 'else if (k === "g" || k === "G") { e.preventDefault(); jumpNow(); }' in js and '["G", "Jump to now' in js
     assert "`${incoming.unseen} new ↓`" in js and '"↓ now"' in js and "function countNew()" in js
     assert "scrollIntoView" not in js[js.index("function countNew()"):js.index("function placeNow()")]       # counted, never scrolled to
-    assert '"answering " : "replying to ", h("b", { text: nm(w.c.by) }), ` · ${what}`' in js and 'r.why !== "pinned"' in js
-    assert "if (onePhoneBox() && askNode && askLab === LAB) {" in js                 # a phone: Reply sets the one box at the bottom and '"Send as a new ask instead"' in js
-    assert '" · with the Next step and what\'s open"' in js and "showSent(cid)" in js
+    assert 'h("b", { text: nm(w.c.by) }), ` · ${short(String(full || "").replace(/^Needs from you:\\s*/i, ""), 40)}`' in js
+    assert "if (onePhoneBox() && askNode && askLab === LAB) {" in js and '"A new ask instead"' in js     # a phone: Reply sets the one box at the bottom
+    assert '" · with the Next step"' in js and "showSent(cid)" in js
     assert 'if (e.pointerType === "mouse") pick(i); else { askState.touching = true;' in js
 
 
@@ -811,3 +811,20 @@ def test_phone_and_robustness_fixes_stay():
     assert '"Start tonight\'s run"' in js and '"Worked overnight: "' in js and "You said not yet" in js
     assert 'autocomplete: "new-password", "aria-label": `Your ${k.name} key`' in js
     assert ".report table.t td:last-child { min-width: 12em;" in html
+
+
+def test_the_ask_box_is_plain_and_says_where_it_goes_in_one_line():
+    """The owner's ask: a short placeholder, and ONE line above the box ("↩ claude-code-pc · Approve the run?", cut to
+    about 40 characters, with × for a new ask). No "(Enter sends)", no "A yes goes ahead", no "Send as a new task
+    instead"; the obvious action of a proposal is a button on its cell and in Next step, not in the box."""
+    js, html = app_files()
+    a, b = js.index("function askBar()"), js.index("// ------------------------------------------------------------------ jump to now")
+    box = js[a:b]
+    for gone in ("(Enter sends)", "A yes goes ahead", "as a new task instead", "Send as a new ask instead", "(@ to choose)", "Enter sends · Shift+Enter, a new line\" }"):
+        assert gone not in box, gone
+    assert 'ta.placeholder = w ? (matchMedia("(max-width: 760px), (max-height: 500px)").matches ? `Reply to ${nm(w.c.by)}…` : "Reply…") : "Ask or tell…";' in box
+    assert 'h("div", { class: "askfoot" }, toLine), h("div", { class: "askrow" }, at, ta, send)' in box          # the line sits above the box
+    foot = html[html.index(".askfoot {"):html.index("\n", html.index(".askfoot {"))]
+    assert "flex-wrap: nowrap" in foot and "white-space: nowrap" in foot and "overflow: hidden" in foot             # one line, never more
+    assert ".asktxt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }" in html
+    assert 'k: "proposal"' in js and '"Enter · Shift + Enter", "In that box: send · a new line"' in js

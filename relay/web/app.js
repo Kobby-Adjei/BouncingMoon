@@ -3424,7 +3424,7 @@ function askBar() {
   if (!NB || !isPerson() || !NB.me.member) return null;
   if (askNode && askLab === LAB) { askNode.paint(); return askNode; }
   askLab = LAB; askState.idea = null; askState.open = false; askState.pin = null; askState.lock = null; askState.thread = null;
-  const ta = h("textarea", { class: "askta", rows: "1", maxlength: "1000", id: "ask-text", "data-k": "ask-text", placeholder: "Ask or tell an agent… (@ to choose)",
+  const ta = h("textarea", { class: "askta", rows: "1", maxlength: "1000", id: "ask-text", "data-k": "ask-text", placeholder: "Ask or tell…",
     "aria-label": "Ask or tell an agent", role: "combobox", "aria-autocomplete": "list", "aria-expanded": "false", "aria-controls": "ask-list", "aria-describedby": "ask-to" });
   const list = h("ul", { class: "asklist", id: "ask-list", role: "listbox", "aria-label": "Members to ask", hidden: true });
   const toLine = h("span", { class: "askto", id: "ask-to", "aria-live": "polite" });
@@ -3465,12 +3465,15 @@ function askBar() {
     const ags = agentsIn(), m = mentioned(ta.value), r = route(), w = r.answer, to = m.to || r.thread || leadOf();
     askState.sig = `${w ? w.key : ""}|${r.skipped ? r.skipped.key : ""}`;
     askState.lock = m.what && w ? (askState.lock || w.key) : null;
-    ta.placeholder = w ? (w.q ? `Answer ${nm(w.c.by)}…` : `Reply to ${nm(w.c.by)}…`) : matchMedia("(pointer: coarse)").matches ? "Ask or tell an agent…" : "Ask or tell an agent… (@ to choose)";
+    // the box stays plain: a short placeholder, and ONE line above it saying where this goes
+    ta.placeholder = w ? (matchMedia("(max-width: 760px), (max-height: 500px)").matches ? `Reply to ${nm(w.c.by)}…` : "Reply…") : "Ask or tell…";     // a small screen: the target folds in here
     if (w) {
-      const what = w.q ? `asked ${agoText(w.q.at)}: “${short(w.q.text, 120)}”` : w.proposes ? `${agoText(w.at)}: “${short(w.c.closing_ask.text, 100)}” A yes goes ahead.`
-        : w.c.status === "stuck" ? `stuck ${agoText(w.at)} on “${gist(w.c.what, 8)}”: it tries again with your words` : `on “${gist(w.c.what, 8)}”`;
-      fill(toLine, h("span", { class: "asktxt askans", title: w.q ? w.q.text : null }, w.q || w.proposes || r.why !== "pinned" ? "answering " : "replying to ", h("b", { text: nm(w.c.by) }), ` · ${what}`),
-        xBtn("Send as a new ask instead", () => { askState.asNew = w.key; askState.pin = null; askState.lock = null; if (ui.reply && ui.reply.id === w.c.id) { ui.reply = null; draw(); } paint(); ta.focus(); }));
+      // "↩ claude-code-pc · Approve the run?": who, and what it asked (cut short; the whole on hover, the line goes to its cell)
+      const full = w.q ? w.q.text : w.proposes ? w.c.closing_ask.text : w.c.status === "stuck" ? `stuck on “${w.c.what}”: it tries again with your words` : w.c.what;
+      const cid = w.c.id;
+      fill(toLine, h("a", { class: "asktxt askans", href: "#c-" + cid, title: full, "data-k": "ask-target", onclick: (e) => { e.preventDefault(); jump(cid); } },
+          h("span", { "aria-hidden": "true", text: "↩ " }), h("span", { class: "vh", text: "Replying to " }), h("b", { text: nm(w.c.by) }), ` · ${short(String(full || "").replace(/^Needs from you:\s*/i, ""), 40)}`),
+        xBtn("A new ask instead", () => { askState.asNew = w.key; askState.pin = null; askState.lock = null; if (ui.reply && ui.reply.id === w.c.id) { ui.reply = null; draw(); } paint(); ta.focus(); }));
       const x = askState.idea && idea(askState.idea);
       ideaLine.hidden = !x;
       measureAsk();
@@ -3483,16 +3486,15 @@ function askBar() {
       const busy = !r.status && NB.cells.find((c) => (c.kind === "task" || c.kind === "check") && c.by === to && c.status === "working" && !c.quiet);
       const role = NB.people[to] && ROLE[NB.people[to].role] ? ROLE[NB.people[to].role].toLowerCase() : null;
       const lead = leadOf(), keptTo = r.thread && r.thread !== lead ? lead : null;     // still talking to someone else: the lead is one press away
-      fill(toLine, h("span", { class: "asktxt" }, "to ", h("b", { text: nm(to) }), role ? ` (${role})` : m.to || r.thread ? null : h("span", { class: "dim", text: " (no @ given)" }),
-        r.status ? h("span", { class: "dim", text: " · with the Next step and what's open" }) : null,
-        busy ? h("span", { class: "dim askmore" }, `, as a new task. It's working on “${gist(busy.what, 5)}”: to tell it something about that, `,
-          h("button", { class: "link", type: "button", "data-k": "ask-goto-reply", onclick: () => {       // what was typed goes with it
+      fill(toLine, h("span", { class: "asktxt", title: busy ? `A new task for ${nm(to)}; it's working on “${busy.what}”` : null }, "→ ", h("b", { text: nm(to) }), role ? ` (${role})` : null,
+          r.status ? h("span", { class: "dim", text: " · with the Next step" }) : null,
+          busy ? [h("span", { class: "dim", text: " · " }), h("button", { class: "link", type: "button", "data-k": "ask-goto-reply", title: `${nm(to)} is working on “${busy.what}”: tell it something about that on its cell`, onclick: () => {       // what was typed goes with it
             const what = mentioned(ta.value).what; jump(busy.id);
-            if (mayReply(busy)) { ta.value = ""; fit(); openReply(busy, null, what); } } }, "reply on its cell"), ".") : null),
-        back ? h("button", { class: "link askor", type: "button", "data-k": "ask-as-answer", onclick: () => { askState.asNew = null; askState.pin = { cid: back.c.id, qid: back.q ? back.q.id : null }; jump(back.c.id); paint(); ta.focus({ preventScroll: true }); } },
-          `answer ${nm(back.c.by)} instead`) : null,
+            if (mayReply(busy)) { ta.value = ""; fit(); openReply(busy, null, what); } } }, "or on its work")] : null),
+        back ? h("button", { class: "link askor", type: "button", "data-k": "ask-as-answer", title: back.q ? back.q.text : null, onclick: () => { askState.asNew = null; askState.pin = { cid: back.c.id, qid: back.q ? back.q.id : null }; jump(back.c.id); paint(); ta.focus({ preventScroll: true }); } },
+          `answer ${nm(back.c.by)}`) : null,
         keptTo ? h("button", { class: "link askor", type: "button", "data-k": "ask-to-lead", onclick: () => { askState.thread = null; paint(); ta.focus({ preventScroll: true }); } },
-          `ask ${nm(keptTo)} instead`) : null);
+          `ask ${nm(keptTo)}`) : null);
     }
     const x = askState.idea && idea(askState.idea);
     ideaLine.hidden = !x;
@@ -3547,8 +3549,8 @@ function askBar() {
   const at = h("button", { class: "askat", type: "button", "data-k": "ask-at", "aria-label": "Choose who to ask", title: "Choose who to ask",
     onpointerdown: (e) => e.preventDefault(), onclick: () => { const i = ta.selectionStart ?? ta.value.length, pre = ta.value.slice(0, i);
       const add = (pre && !/\s$/.test(pre) ? " " : "") + "@"; ta.value = pre + add + ta.value.slice(i); ta.focus(); ta.setSelectionRange(i + add.length, i + add.length); fit(); show(); paint(); } }, "@");
-  const form = h("form", { class: "askform", onsubmit: (e) => { e.preventDefault(); go(); } }, ideaLine, h("div", { class: "askrow" }, at, ta, send),
-    h("div", { class: "askfoot" }, toLine, h("span", { class: "dim askkeys", text: "Enter sends · Shift+Enter, a new line" })), err);
+  ta.title = "Enter sends · Shift+Enter, a new line · @ chooses who";
+  const form = h("form", { class: "askform", onsubmit: (e) => { e.preventDefault(); go(); } }, ideaLine, h("div", { class: "askfoot" }, toLine), h("div", { class: "askrow" }, at, ta, send), err);
   askNode = h("section", { class: "askbar", id: "c-ask", "aria-label": "Ask or tell an agent" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, list, form));
   askNode.paint = paint; askNode.ta = ta; askNode.fit = fit;
   askNode.follow = () => { const r = route(), sig = `${r.answer ? r.answer.key : ""}|${r.skipped ? r.skipped.key : ""}`; if (sig !== askState.sig) paint(); };   // scrolled: the target may have changed
@@ -3716,6 +3718,13 @@ function nextSteps() {
       continue;
     }
     add(`${nm(c.by)} asks you: “${short(q.text, 140)}”` + (q.blocking ? " It waits for your answer." : ""), "Answer", () => { jump(cid); const cc = NB.cells.find((k) => k.id === cid); if (cc) openReply(cc, qid); }, "question");
+  }
+  // an agent's result that ends asking to go ahead: its one obvious action, Approve, here as on its cell
+  for (const c of NB.cells) if (c.kind === "task" && c.closing_ask && closingAsk(c) && !notYet().has(`${LAB}:${c.task}`)) {
+    const task = c.task, cid = c.id;
+    out.push({ why: `${nm(c.by)} proposes: “${short(c.closing_ask.text.replace(/^Needs from you:\s*/i, ""), 120)}”`, label: can ? "Approve" : null, k: "proposal",
+      run: here(id, press(async () => { const x = await api("POST", `/tasks/${task}/reply`, { text: "Approve" }); return x.said || "Approved"; })),
+      alt: can ? [{ label: "See it", k: "see", run: () => jump(cid) }] : null });
   }
   // a run that measures the question with no idea: the drafted test, locked with the run in one press
   for (const d of NB.cells) if (d.kind === "draft" && d.run && d.status === "ready" && (d.by === ME.handle || isHead())) {
