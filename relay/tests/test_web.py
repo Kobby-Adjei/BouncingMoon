@@ -550,7 +550,7 @@ def test_the_contents_and_the_notebook_show_research_not_plumbing():
 
 def test_autopilot_is_one_switch_by_the_runtime():
     """One notebook-level switch next to the runtime, the head's; its popover says what On does and what still asks; the old
-    Runtime tick box lives there now. Each approval offers "Approve and turn on autopilot" beside Approve."""
+    Runtime tick box lives there now. Each approval offers a worded Approve first, and the autopilot one beside it, said plainly as a change for later runs."""
     js, html = app_files()
     assert "autopilotButton(), runtimeButton());" in js and '`Autopilot: ${on ? "On" : "Off"}`' in js
     assert 'api("PUT", `/labs/${enc(lab)}`, { autopilot: on })' in js and "disabled: !head" in js
@@ -558,7 +558,8 @@ def test_autopilot_is_one_switch_by_the_runtime():
     from relay.autopilot import LONG_MINUTES
     assert LONG_MINUTES == 30
     assert "Agents may run code without asking" not in js and '{ cloud_rule: box.checked }' in js        # moved, not doubled
-    assert js.count('"Approve and turn on autopilot"') == 4                         # a run's cell, a model's ask, and both in Next step
+    assert js.count("AUTO_WORDS") == 5 and 'const AUTO_WORDS = "Approve, and let later runs and models start without asking"' in js
+    assert '"data-k": "approve-" + c.id' in js and '"Approve and run")' in js          # the run's own cell: a worded primary Approve
     assert "const autoOffer = () => isHead() && NB && !NB.lab.autopilot;" in js
     assert ".btn.autopilot.on .apdot" in html and ".menu.pop {" in html
 
@@ -627,7 +628,7 @@ const old = { key: "q1", c: { id: "t7", by: "claude-code-pc" }, at: now - 3 * 86
 const fresh = { key: "q2", c: { id: "t11", by: "codex-pc" }, at: now - 300 };
 const on = (ids) => (w) => ids.includes(w.c.id);
 const r = (o) => { const x = routeAsk({ text: "", to: null, waiting: [], pinned: null, asNew: null, now, visible: on([]), ...o });
-  return { answer: x.answer ? x.answer.c.id : null, status: !!x.status, why: x.why || null, skipped: x.skipped ? x.skipped.c.id : null }; };
+  return { answer: x.answer ? x.answer.c.id : null, status: !!x.status, why: x.why || null, skipped: x.skipped ? x.skipped.c.id : null, ...(x.thread ? { thread: x.thread } : {}) }; };
 console.log(JSON.stringify({
   old_on_screen: r({ text: "use sox", waiting: [old], visible: on(["t7"]) }),
   fresh_on_screen: r({ text: "rename them", waiting: [old, fresh], visible: on(["t7", "t11"]) }),
@@ -640,6 +641,10 @@ console.log(JSON.stringify({
   dismissed_fresh: r({ text: "rename them", waiting: [fresh], asNew: "q2", visible: on(["t11"]) }),
   mention_other: r({ text: "check the pilot", to: "claude-code-pc", waiting: [fresh], visible: on(["t11"]) }),
   edge: r({ text: "ok", waiting: [{ ...fresh, at: now - 2 * H - 1 }], visible: on(["t11"]) }),
+  kept: r({ text: "also list them by uploader", waiting: [fresh], visible: on(["t11"]), thread: { to: "lead-a", at: now - 60 } }),
+  kept_own_question: r({ text: "start", waiting: [{ ...fresh, c: { id: "t12", by: "lead-a" } }], visible: on(["t12"]), thread: { to: "lead-a", at: now - 60 } }),
+  kept_ended: r({ text: "rename them", waiting: [fresh], visible: on(["t11"]), thread: { to: "lead-a", at: now - 31 * 60 } }),
+  kept_status: r({ text: "what's next?", waiting: [fresh], visible: on(["t11"]), thread: { to: "codex-pc", at: now - 60 } }),
   status: ["what's next?", "Whats next", "status", "where are we?", "summarise", "so what now", "What should I do next?", "how’s it going?"].map(statusQuestion),
   not_status: ["use sox", "yes", "rerun the pilot", "what's the sample rate of clip 3 and can you convert it to wav and check it?"].map(statusQuestion),
 }));
@@ -654,6 +659,10 @@ console.log(JSON.stringify({
     assert got["pinned_dismissed"]["answer"] is None and got["dismissed_fresh"]["answer"] is None      # × makes it a new ask
     assert got["mention_other"]["answer"] is None
     assert got["edge"]["answer"] is None
+    # after asking the lead, another agent's question coming on screen doesn't take the follow-up: it's offered instead
+    assert got["kept"] == {"answer": None, "status": False, "why": None, "skipped": "t11", "thread": "lead-a"}
+    assert got["kept_own_question"]["answer"] == "t12"                                                  # the lead's own question is the thread
+    assert got["kept_ended"]["answer"] == "t11" and got["kept_status"]["status"]
     assert all(got["status"]) and not any(got["not_status"])
 
 
@@ -722,3 +731,20 @@ def test_chat_works_on_a_phone_and_jump_to_now():
     assert '"answering ", h("b", { text: nm(w.c.by) }), ` · ${what}`' in js and '"Send as a new ask instead"' in js
     assert '" · with the Next step and what\'s open"' in js and "showSent(cid)" in js
     assert 'if (e.pointerType === "mouse") pick(i); else { askState.touching = true;' in js
+
+
+def test_the_reply_box_says_where_an_instruction_on_a_check_really_goes():
+    """A check can't run things: an instruction replied on it goes to the author of the work it checks (relay/talk.py
+    _reroute). The reply box says so while it's typed, with the hub's own words, not "Send back to" the checker."""
+    from relay import talk
+    js, _ = app_files()
+    a, b = js.index("const GO_WORDS"), js.index("function rerouteTo")
+    got = _node(js[a:b] + r"""
+console.log(JSON.stringify({ words: [...GO_WORDS].sort(), yes: [...GO_YES].sort(),
+  act: ["sure lets go", "run the full test", "please fetch ESC-50", "the controls look fine", "why 5 seeds?", "check the data first"].map(actionish) }));
+""")
+    assert got["words"] == sorted(talk.GO_WORDS) and got["yes"] == sorted(talk.GO_YES)
+    assert got["act"] == [talk.actionish(t) for t in ("sure lets go", "run the full test", "please fetch ESC-50", "the controls look fine",
+                                                       "why 5 seeds?", "check the data first")] == [True, True, True, False, False, True]
+    assert "`Goes to ${nm(via)}: ${c.kind === \"check\" ? `${w}'s check can't run things`" in js
+    assert 'ta.addEventListener("input", () => { r.text = ta.value; replan(); });' in js
