@@ -163,6 +163,7 @@ def test_the_helper_reports_only_the_kind_of_computer(monkeypatch):
         def put(self, path, body):
             sent[path] = body
     monkeypatch.setattr("socket.gethostname", lambda: "Kwabenas-MacBook-Pro.local")
+    monkeypatch.setattr(cli, "HEALTH", {})                 # not checked yet: nothing said about its app
     for platform, label in (("darwin", "Mac"), ("win32", "Windows PC"), ("linux", "Linux")):
         monkeypatch.setattr(cli.sys, "platform", platform)
         cli._report(Hub(), "codex", None)

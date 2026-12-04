@@ -248,8 +248,8 @@ function menu(btn, items) {
   for (const it of items.filter(Boolean)) {
     if (it === "-") { box.append(h("hr")); continue; }
     box.append(h("button", { type: "button", role: "menuitem", disabled: !!it.off, title: it.title || null, onclick: () => { close(); it.run(); } },
-      it.dot ? h("span", { class: "ml" }, h("span", { class: "dot" + (it.dot === "on" ? " on" : ""), "aria-hidden": "true" }), h("span", { text: it.label }),
-        h("span", { class: "vh", text: it.dot === "on" ? ", works on its own" : ", waits to be asked" })) : h("span", { text: it.label }),
+      it.dot ? h("span", { class: "ml" }, h("span", { class: "dot" + (it.dot[1] ? " " + it.dot[1] : ""), "aria-hidden": "true" }), h("span", { text: it.label }),
+        h("span", { class: "vh", text: ", " + it.dot[0] })) : h("span", { text: it.label }),
       it.about ? h("span", { class: "about", text: it.about }) : null));
   }
   const host = btn.closest("dialog") || document.body;
@@ -531,7 +531,9 @@ function who(handle) {                        // what the notebook knows about a
     title: person ? (ME && handle === ME.handle ? "You" : handle) : [name === handle ? handle : `${name} (${handle})`, kind, company ? COMPANY[company] || company : null].filter(Boolean).join(" · ") };
 }
 // how an agent reads in a list or a picker: its name, then what else is asked for, then the kind, then why it isn't working now
-const nowWord = (w) => w.alone || w.type === "person" ? null : w.type === "helper" ? "its computer is asleep" : w.type === "chat_app" ? "only when asked in its app" : null;
+const nowWord = (w) => { const a = AGENTS[w.handle];
+  if (a) { const s = agentState(a); return ["", "Person", "Ready", "Working"].includes(s) ? null : /^(Codex|Claude)/.test(s) ? s : s[0].toLowerCase() + s.slice(1); }
+  return w.alone || w.type === "person" ? null : w.type === "helper" ? "asleep" : w.type === "chat_app" ? "when asked" : null; };
 // in a picker: its name, and under it, quieter, the rest
 const optLines = (handle, ...extra) => { const w = who(handle); return [w.name, [...extra, w.kind || null, nowWord(w)].filter(Boolean).join(" · ")]; };
 const nm = (handle) => handle === "relay" && !AGENTS.relay ? "the hub" : who(handle).name;     // its name, else its handle; the hub itself is "the hub"
@@ -4114,15 +4116,29 @@ function starterRoles(list) {
   return out;
 }
 const roleSelect = (value, label, none) => select([...(none ? [["", none]] : []), ...ROLE_ORDER.map((r) => [r, ROLE[r]])], value, { "aria-label": label });
-function agentState(a, p) {
-  if (!a) return "";
-  if (a.role === "human") return "Person";
-  if (a.answers === "relay") { const st = a.hosted && a.hosted.state; return st === "no_key" ? `Needs ${/^[AEIOU]/.test(a.hosted.company || "") ? "an" : "a"} ${a.hosted.company} key` : st === "key_problem" ? "Its key was refused" : p && p.working ? "Working" : "Works on its own"; }
-  if (a.answers === "instantly") return p && p.working ? "Working" : "Works on its own";
-  return a.listener && a.listener.app ? "Its computer is asleep" : "Only when asked in its app";
+// why a listening helper's app doesn't work, in a few words (the helper checks it at start, every half hour and after each wake)
+const APP_NAME = { codex: "Codex", "claude-code": "Claude Code" };
+function appProblem(l) {
+  const app = APP_NAME[l.app] || "Its app", r = l.health && l.health.reason;
+  return r === "signed_out" ? `${app} signed out` : r === "missing" ? `${app} missing` : r === "not_answering" ? `${app} not answering`
+    : r === "last_failed" ? "Last task failed" : `${app} not working`;
 }
-// works on its own: a filled dot, and the words, never the colour alone
-const nowLine = (a, p) => h("span", { class: "now" }, h("span", { class: "dot" + (worksAlone(a) ? " on" : ""), "aria-hidden": "true" }), h("span", { text: agentState(a, p) }));
+// an agent's state in one word or a few, and its dot: Ready (filled), Working (blue), something to fix (amber), Asleep or When asked (open)
+function agentStatus(a, p) {
+  if (!a) return ["", ""];
+  if (a.role === "human") return ["Person", ""];
+  const busy = p && p.working ? ["Working", "s-work"] : null;
+  if (a.answers === "relay") { const st = a.hosted && a.hosted.state;
+    return st === "no_key" ? ["Needs a key", "s-wait"] : st === "key_problem" ? ["Key refused", "s-wait"] : busy || ["Ready", "on"]; }
+  if (a.answers === "instantly") return busy || ["Ready", "on"];
+  const l = a.listener;
+  if (l && l.listening && l.health && !l.health.ok) return [appProblem(l), "s-wait"];
+  return l && l.app ? ["Asleep", ""] : ["When asked", ""];
+}
+const agentState = (a, p) => agentStatus(a, p)[0];
+// the dot and the words together, never the colour alone
+const nowLine = (a, p) => { const [word, dot] = agentStatus(a, p);
+  return h("span", { class: "now" }, h("span", { class: "dot" + (dot ? " " + dot : ""), "aria-hidden": "true" }), h("span", { text: word })); };
 // an agent's name, and under it what kind it is
 const agentName = (handle, extra) => { const w = who(handle);
   return h("span", { class: "aname" }, avatar(handle, "sm"), h("span", { class: "grow" }, h("b", { text: w.you ? `${w.name} (you)` : w.name }),
@@ -4231,7 +4247,7 @@ function allAgentsSheet(focus) {
         here ? (open.what === "edit" ? editForm(a) : removeLine(a)) : null);
     };
     fill(body, list.length ? h("ul", { class: "alist" }, ...list.map(row)) : h("p", { class: "hint", text: "No agents yet." }),
-      h("p", { class: "hint", text: "A filled dot: it works on its own, the moment it's given something. An open dot: it waits, for its app to be opened, or for its computer to be back on." }),
+      h("p", { class: "hint", text: "Ready: it starts the moment it's given something. Working: it's on a task. Asleep: its computer is off or its helper stopped. When asked: it works when someone opens its app. Anything else says what to fix." }),
       isPerson() ? h("div", { class: "row" }, h("button", { class: "btn", type: "button", onclick: () => { closeSheets(); helperSheet(); } }, "Add Claude Code or Codex"),
         h("button", { class: "btn", type: "button", onclick: () => { closeSheets(); hostedSheet(); } }, "Add an agent on your keys")) : null);
   }
@@ -4968,7 +4984,7 @@ function agentsMenu() {                      // each agent: its name, what kind 
   const list = allAgents(), shown = list.slice(0, 8);
   return [{ label: "Agents in this notebook…", off: !NB, run: agentsSheet }, { label: "All agents…", about: "rename, remove", run: () => allAgentsSheet() },
     shown.length ? "-" : null,
-    ...shown.map((a) => ({ label: nm(a.handle), about: [who(a.handle).kind, versionWord(a)].filter(Boolean).join(" · "), dot: worksAlone(a) ? "on" : "off", title: [who(a.handle).title, agentState(a)].join(" · "), run: () => allAgentsSheet(a.handle) })),
+    ...shown.map((a) => ({ label: nm(a.handle), about: [agentState(a), who(a.handle).kind, versionWord(a)].filter(Boolean).join(" · "), dot: agentStatus(a), title: [who(a.handle).title, agentState(a)].join(" · "), run: () => allAgentsSheet(a.handle) })),
     list.length > shown.length ? { label: `${list.length - shown.length} more…`, run: () => allAgentsSheet() } : null, "-",
     { label: "Add Claude Code or Codex", about: "on this computer", off: !isPerson(), run: () => helperSheet() }, { label: "Add an agent on your keys", off: !isPerson(), run: () => hostedSheet() }];
 }

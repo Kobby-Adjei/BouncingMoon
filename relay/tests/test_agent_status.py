@@ -1,0 +1,217 @@
+"""An agent's status in one plain word that is always true: Ready only when its helper is listening AND the app it wakes
+works (installed, signed in, its last task didn't fail). The helper checks its app with a cheap status command, never a
+model session, and says so with its check-ins; the hub keeps it beside listener_seen; the app says it in words."""
+import json
+import os
+import shutil
+import subprocess
+import types
+
+import pytest
+from fastapi.testclient import TestClient
+
+from relay import cli
+from relay.hub import create_app
+
+ADMIN = "status-admin"
+WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
+
+
+def H(tok):
+    return {"Authorization": f"Bearer {tok}"}
+
+
+@pytest.fixture
+def hub(tmp_path):
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False)
+    c = TestClient(app)
+    kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
+    tok = c.post("/agents", headers=H(kobby), json={"handle": "codex-mac", "provider": "codex"}).json()["token"]
+    return app, c, kobby, tok
+
+
+def seen(c, kobby, handle="codex-mac"):
+    return next(a for a in c.get("/agents", headers=H(kobby)).json() if a["handle"] == handle)
+
+
+# ------------------------------------------------------------------ the hub
+def test_a_listening_helper_whose_app_works_is_ready(hub):
+    app, c, kobby, tok = hub
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "codex", "release": 14, "health": {"ok": True}})
+    a = seen(c, kobby)
+    assert a["answers"] == "instantly" and a["works_alone"]
+    assert a["listener"]["listening"] and a["listener"]["health"] == {"ok": True, "reason": None}
+
+
+def test_a_listening_helper_whose_app_is_signed_out_is_not_ready_and_says_why(hub):
+    app, c, kobby, tok = hub
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "codex", "release": 14, "health": {"ok": False, "reason": "signed_out"}})
+    a = seen(c, kobby)
+    assert a["answers"] == "when_asked" and not a["works_alone"]
+    assert a["listener"]["listening"] and a["listener"]["health"] == {"ok": False, "reason": "signed_out"}
+    # a check-in without health (the task long-poll, or a plain report) keeps what the helper last said
+    c.get("/tasks/mine", headers=H(tok), params={"after": 0})
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "codex"})
+    assert seen(c, kobby)["listener"]["health"]["reason"] == "signed_out"
+    # fixed: the next check says so, and it is ready again
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "codex", "health": {"ok": True, "reason": None}})
+    assert seen(c, kobby)["answers"] == "instantly"
+
+
+def test_a_reason_is_a_short_code_only(hub):
+    app, c, kobby, tok = hub
+    for bad in ("Signed Out", "x" * 41, "rm -rf /"):
+        r = c.put("/agents/me/listener", headers=H(tok), json={"app": "codex", "health": {"ok": False, "reason": bad}})
+        assert r.status_code == 422
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "codex", "health": {"ok": False}})
+    assert seen(c, kobby)["listener"]["health"] == {"ok": False, "reason": "unknown"}
+
+
+def test_an_older_helper_that_says_nothing_about_its_app_is_still_ready(hub):
+    app, c, kobby, tok = hub
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "codex", "machine": "Mac", "release": 13})
+    a = seen(c, kobby)
+    assert a["answers"] == "instantly" and a["works_alone"] and a["listener"]["health"] is None
+
+
+def test_a_helper_that_stopped_listening_is_asleep_whatever_it_last_said(hub):
+    app, c, kobby, tok = hub
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "codex", "health": {"ok": True}})
+    with app.state.store.tx() as conn:
+        conn.execute("UPDATE agents SET listener_seen=listener_seen-3600 WHERE handle='codex-mac'")
+    a = seen(c, kobby)
+    assert a["answers"] == "when_asked" and not a["listener"]["listening"] and a["listener"]["app"] == "codex"
+
+
+# ------------------------------------------------------------------ the helper's check
+def ran(code, out=""):
+    calls = []
+
+    def run(argv, **kw):
+        calls.append((argv, kw))
+        return types.SimpleNamespace(returncode=code, stdout=out, stderr="")
+    return run, calls
+
+
+@pytest.fixture
+def both_installed(monkeypatch):
+    monkeypatch.setattr(cli.shutil, "which", lambda name: f"/bin/{name}")
+
+
+def test_codex_is_checked_with_login_status(both_installed):
+    run, calls = ran(0, "Logged in using ChatGPT\n")
+    assert cli.app_health("codex", run=run) == {"ok": True, "reason": None}
+    assert calls[0][0] == ["/bin/codex", "login", "status"] and calls[0][1]["timeout"] <= 30
+    run, _ = ran(1, "Not logged in\n")
+    assert cli.app_health("codex", run=run) == {"ok": False, "reason": "signed_out"}
+
+
+def test_claude_code_is_checked_with_auth_status(both_installed):
+    run, calls = ran(0, json.dumps({"loggedIn": True, "authMethod": "claude.ai"}))
+    assert cli.app_health("claude-code", run=run) == {"ok": True, "reason": None}
+    assert calls[0][0] == ["/bin/claude", "auth", "status"]
+    run, _ = ran(1, json.dumps({"loggedIn": False, "authMethod": "none"}))
+    assert cli.app_health("claude-code", run=run) == {"ok": False, "reason": "signed_out"}
+    run, _ = ran(0, json.dumps({"loggedIn": False}))                     # exit 0 but the field says no: signed out
+    assert cli.app_health("claude-code", run=run)["reason"] == "signed_out"
+    run, _ = ran(0, "not json")                                          # exit 0 is enough when there's no field
+    assert cli.app_health("claude-code", run=run)["ok"]
+
+
+def test_a_missing_or_hung_app_says_so(monkeypatch):
+    monkeypatch.setattr(cli.shutil, "which", lambda name: None)
+    assert cli.app_health("codex", run=lambda *a, **k: 1 / 0) == {"ok": False, "reason": "missing"}
+    monkeypatch.setattr(cli.shutil, "which", lambda name: f"/bin/{name}")
+
+    def hangs(argv, **kw):
+        raise subprocess.TimeoutExpired(argv, kw["timeout"])
+    assert cli.app_health("claude-code", run=hangs) == {"ok": False, "reason": "not_answering"}
+
+
+def test_a_failed_wake_shows_until_a_good_check(home_dir, monkeypatch):
+    monkeypatch.setattr(cli, "HEALTH", {})
+    monkeypatch.setattr(cli, "app_health", lambda app: {"ok": True, "reason": None})
+    assert cli._check_health("codex", "codex", lambda m: None, 1) == {"ok": False, "reason": "last_failed"}
+    assert cli._check_health("codex", "codex", lambda m: None, cli.SWITCHED)["ok"]       # a model switch isn't a failure
+    cli._check_health("codex", "codex", lambda m: None, 124)
+    assert cli.HEALTH["codex"]["reason"] == "last_failed"
+    assert cli._check_health("codex", "codex", lambda m: None)["ok"]                     # the half-hourly check clears it
+    monkeypatch.setattr(cli, "app_health", lambda app: {"ok": False, "reason": "signed_out"})
+    assert cli._check_health("codex", "codex", lambda m: None, 1)["reason"] == "signed_out"   # the app's own problem wins
+    assert cli._read_json(cli.helper_files("codex")["state"])["health"] == {"ok": False, "reason": "signed_out"}
+
+
+@pytest.fixture
+def home_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    return tmp_path
+
+
+def test_the_helper_says_its_health_with_its_check_ins_and_checks_again_on_time(home_dir, monkeypatch):
+    puts, checks = [], []
+
+    class Hub:
+        url = "https://hub.example.com"
+
+        def get(self, path, **kw):
+            if path == "/agents/me":
+                return {"handle": "codex"}
+            if len(checks) >= 2:
+                raise KeyboardInterrupt
+            return {"tasks": []}
+
+        def put(self, path, body):
+            puts.append(body)
+    monkeypatch.setattr(cli, "HEALTH", {})
+    monkeypatch.setattr(cli, "HEALTH_EVERY", 0)                  # every pass is due
+    monkeypatch.setattr(cli, "app_health", lambda app: checks.append(app) or {"ok": False, "reason": "signed_out"})
+    monkeypatch.setenv("RELAY_NO_AUTO_UPDATE", "1")
+    with pytest.raises(KeyboardInterrupt):
+        cli.listen(Hub(), app="codex", log=lambda m: None)
+    assert len(checks) >= 2                                      # at start, then again when due
+    assert puts[0]["health"] == {"ok": False, "reason": "signed_out"} and puts[0]["release"] == cli.HELPER_RELEASE == 14
+
+
+# ------------------------------------------------------------------ the app's words
+JS_CASES = [
+    ({"role": "human"}, None, ["Person", ""]),
+    ({"answers": "relay", "hosted": {"state": "ready"}}, None, ["Ready", "on"]),
+    ({"answers": "relay", "hosted": {"state": "ready"}}, {"working": True}, ["Working", "s-work"]),
+    ({"answers": "relay", "hosted": {"state": "no_key", "company": "OpenAI"}}, None, ["Needs a key", "s-wait"]),
+    ({"answers": "relay", "hosted": {"state": "key_problem"}}, None, ["Key refused", "s-wait"]),
+    ({"answers": "instantly", "listener": {"app": "codex", "listening": True}}, None, ["Ready", "on"]),
+    ({"answers": "instantly", "listener": {"app": "codex", "listening": True}}, {"working": True}, ["Working", "s-work"]),
+    ({"answers": "when_asked", "listener": {"app": "codex", "listening": True, "health": {"ok": False, "reason": "signed_out"}}}, None, ["Codex signed out", "s-wait"]),
+    ({"answers": "when_asked", "listener": {"app": "claude-code", "listening": True, "health": {"ok": False, "reason": "missing"}}}, None, ["Claude Code missing", "s-wait"]),
+    ({"answers": "when_asked", "listener": {"app": "codex", "listening": True, "health": {"ok": False, "reason": "last_failed"}}}, None, ["Last task failed", "s-wait"]),
+    ({"answers": "when_asked", "listener": {"app": "codex", "listening": True, "health": {"ok": False, "reason": "not_answering"}}}, None, ["Codex not answering", "s-wait"]),
+    ({"answers": "when_asked", "listener": {"app": "codex", "listening": False, "health": {"ok": False, "reason": "signed_out"}}}, None, ["Asleep", ""]),
+    ({"answers": "when_asked", "listener": None}, None, ["When asked", ""]),
+]
+
+
+def app_js():
+    with open(os.path.join(WEB, "app.js"), encoding="utf-8") as f:
+        return f.read()
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_the_app_says_each_state_in_words_with_its_own_dot(tmp_path):
+    js = app_js()
+    start, end = js.index("const APP_NAME = "), js.index("const nowLine = ")
+    script = tmp_path / "status.js"
+    script.write_text(js[start:end] + f"\nconsole.log(JSON.stringify({json.dumps([[a, p] for a, p, _ in JS_CASES])}.map(([a, p]) => agentStatus(a, p))));\n")
+    out = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == [want for _, _, want in JS_CASES]
+
+
+def test_the_old_words_are_gone_and_working_doesnt_loop():
+    js = app_js()
+    for old in ("Works on its own", "Its computer is asleep", "Only when asked in its app", "Its key was refused"):
+        assert old not in js
+    with open(os.path.join(WEB, "app.html"), encoding="utf-8") as f:
+        css = f.read()
+    rule = next(line for line in css.splitlines() if line.startswith(".dot.s-work"))
+    assert "animation" not in rule                               # a static dot: the landing page has the one looping motion

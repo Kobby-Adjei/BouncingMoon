@@ -197,6 +197,9 @@ class Store:
             for col in ("display_name TEXT", "about TEXT", "color TEXT", "listener_machine TEXT", "listener_release INTEGER"):
                 if col.split()[0] not in agent_cols:  # what people see (the handle stays its address); the helper's computer
                     c.execute(f"ALTER TABLE agents ADD COLUMN {col}")
+            for col in ("listener_ok INTEGER", "listener_why TEXT"):
+                if col.split()[0] not in agent_cols:  # does the app the helper wakes work (release 14 on; NULL: not said)
+                    c.execute(f"ALTER TABLE agents ADD COLUMN {col}")
             if "auth_at" not in {r["name"] for r in c.execute("PRAGMA table_info(sessions)")}:
                 c.execute("ALTER TABLE sessions ADD COLUMN auth_at REAL")   # sessions from before: not fresh, so they confirm first
             invite_cols = {r["name"] for r in c.execute("PRAGMA table_info(invites)")}
@@ -321,11 +324,17 @@ class CapsIn(BaseModel):
     caps: list[str]
 
 
+class HealthIn(BaseModel):
+    ok: bool                         # the app the helper wakes is installed, signed in, and its last wake went well
+    reason: Optional[str] = Field(default=None, max_length=40, pattern=r"^[a-z_]+$")   # when not: missing, signed_out, ...
+
+
 class ListenerIn(BaseModel):
     app: Optional[str] = None        # which app the BouncingMoon helper wakes: codex | claude-code
     woke: Optional[float] = None     # when it last woke that app (the helper's own clock)
     machine: Optional[str] = Field(default=None, max_length=200)   # the kind of computer: Mac, Windows PC or Linux, never its name
     release: Optional[int] = Field(default=None, ge=0, le=100_000)  # its HELPER_RELEASE (release 13 on; older ones say nothing)
+    health: Optional[HealthIn] = None   # release 14 on; older helpers say nothing and count as working when listening
 
 
 class QuietIn(BaseModel):
@@ -1319,13 +1328,13 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                       if sees_emails or r["handle"] == me["handle"]}      # everyone sees their own
 
             def answers(r) -> str:
-                """person, relay (the hub runs it), instantly (its helper is listening) or when_asked (a chat app)."""
+                """person, relay (the hub runs it), instantly (its helper is listening and its app works) or when_asked
+                (a chat app, a helper whose computer is asleep, or one whose app doesn't work: listener.health says why)."""
                 if r["role"] == "human":
                     return "person"
                 if "hosted" in r.keys() and r["hosted"]:
                     return "relay"                   # BouncingMoon runs it: it works the moment it's given something
-                listening = r["listener_seen"] and _now() - r["listener_seen"] < 150
-                return "instantly" if listening else "when_asked"
+                return "instantly" if helper_ready(r) else "when_asked"
             rows = c.execute("SELECT * FROM agents ORDER BY handle").fetchall()
             boss = first_owner(c)
             joined = {r["handle"]: r["created"] for r in rows if r["role"] == "human"}
@@ -1371,6 +1380,20 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     SIGNED = signed_release()
     LAST_SILENT = 12                    # the last helper release that didn't report its number
 
+    def listening(r: sqlite3.Row) -> bool:
+        """Its helper checked in within the last 150 s (its long-poll for tasks does, every 45 s)."""
+        return bool(r["listener_seen"] and _now() - r["listener_seen"] < 150)
+
+    def helper_health(r: sqlite3.Row) -> Optional[dict]:
+        """What the helper last said about the app it wakes: {ok, reason}, or None from a helper that doesn't say (before 14)."""
+        ok = r["listener_ok"] if "listener_ok" in r.keys() else None
+        return None if ok is None else {"ok": bool(ok), "reason": None if ok else (r["listener_why"] or "unknown")}
+
+    def helper_ready(r: sqlite3.Row) -> bool:
+        """Starts by itself and gets somewhere: listening, and its app works (an older helper that doesn't say counts)."""
+        h = helper_health(r)
+        return listening(r) and (h is None or h["ok"])
+
     def listener_out(r: sqlite3.Row) -> Optional[dict]:
         if not r["listener_seen"]:
             return None
@@ -1379,7 +1402,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         have = rel or LAST_SILENT
         state = "current" if not signed or have >= signed else "behind" if _now() - (since or 0) > 3600 else "updating"
         return {"app": r["listener_app"], "seen": r["listener_seen"], "woke": r["listener_woke"], "machine": providers.machine_name(r["listener_machine"]),
-                "release": rel, "signed": signed, "version": state}
+                "release": rel, "signed": signed, "version": state, "listening": listening(r), "health": helper_health(r)}
     app.state.listener_out = listener_out
 
     @app.put("/agents/me/listener")
@@ -1396,6 +1419,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                       " listener_woke=COALESCE(?, listener_woke), listener_machine=COALESCE(?, listener_machine),"
                       " listener_release=COALESCE(?, listener_release) WHERE handle=?",
                       (body.app, now, woke, providers.machine_name(body.machine), body.release, me["handle"]))
+            if body.health is not None:          # kept until the helper says again (its task long-poll doesn't)
+                c.execute("UPDATE agents SET listener_ok=?, listener_why=? WHERE handle=?",
+                          (int(body.health.ok), None if body.health.ok else (body.health.reason or "unknown"), me["handle"]))
             return listener_out(c.execute("SELECT * FROM agents WHERE handle=?", (me["handle"],)).fetchone())
 
     @app.put("/agents/me/caps")
