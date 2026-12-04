@@ -415,7 +415,7 @@ def test_a_new_notebook_asks_its_question_plainly_and_names_pick_roles():
     assert 'placeholder: "e.g. Can frontier models tell which of two sounds came first?"' in js and '"Start notebook"' in js
     assert 'opt("What would change your mind", wc), h("div", null, opt("A paper to start from", paper), paperErr)' in js and ".newq .qfield {" in html
     assert 'const ROLE_WORDS = [["lead", "lead"], ["skeptic", "skeptic"], ["checker", "fact-checker"], ["fact", "fact-checker"], ["researcher", "researcher"]];' in js
-    assert "const roles = starterRoles(mine);" in js
+    assert "function starterRoles(" not in js and "const team = mine.length ? teamPicker(mine) : null;" in js     # nobody is in until added
 
 
 def test_what_holds_a_notebook_up_has_its_one_button():
@@ -848,6 +848,6 @@ def test_first_time_and_setup_fixes_stay():
     assert "runner --no-container" in js and "Start Docker Desktop, or run without containers" in js
     assert "const closeBrief" in js and "const shown = sheet({ title: \"Agents\"" in js and "const done = " not in js.replace("const done = judged", "")
     assert '"Give its open work to the notebook\'s lead"' in js and '"data-k": "inline-key-save"' in js
-    assert "function starterRoles(list)" in js and '"data-k": "team-cost"' in js
+    assert "function teamPicker(mine)" in js and '"data-k": "team-cost"' in js
     assert "Add one AI key so agents can work" in js and "touchOnly() ? null : { label: \"Keyboard shortcuts\"" in js
     assert "Turning it on also starts the" in js and "This browser won't let BouncingMoon send notifications." in js

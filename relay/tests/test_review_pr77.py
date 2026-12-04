@@ -208,7 +208,7 @@ def test_a_release_9_helper_still_works_and_shows_on_a_computer(tmp_path):
     r = c.put("/agents/me/listener", headers=H(tok), json={"app": "codex", "woke": None})          # no machine: release 9
     assert r.status_code == 200 and r.json()["machine"] is None
     a = next(a for a in c.get("/agents", headers=H(ama)).json() if a["handle"] == "codex-mac")
-    assert a["kind_label"] == "Codex · on a computer"
+    assert a["kind_label"] == "Codex · a computer"
     assert c.get("/tasks/mine?after=0&wait=0", headers=H(tok)).status_code == 200
 
 

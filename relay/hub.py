@@ -70,6 +70,10 @@ CREATE TABLE IF NOT EXISTS session_swaps(
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 -- an agent's name after it was removed: never anyone's again, so nothing it was given or named in can reach someone else
 CREATE TABLE IF NOT EXISTS removed_handles(handle TEXT PRIMARY KEY, removed REAL NOT NULL);
+-- a person's saved teams: agents and their roles, to start a notebook with in one click (members: [{handle, role}])
+CREATE TABLE IF NOT EXISTS teams(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, person TEXT NOT NULL, name TEXT NOT NULL, members TEXT NOT NULL,
+  created REAL NOT NULL, UNIQUE(person, name));
 """
 
 log = logging.getLogger("relay")
@@ -335,6 +339,20 @@ class ListenerIn(BaseModel):
     machine: Optional[str] = Field(default=None, max_length=200)   # the kind of computer: Mac, Windows PC or Linux, never its name
     release: Optional[int] = Field(default=None, ge=0, le=100_000)  # its HELPER_RELEASE (release 13 on; older ones say nothing)
     health: Optional[HealthIn] = None   # release 14 on; older helpers say nothing and count as working when listening
+
+
+class TeamMemberIn(BaseModel):
+    handle: str = Field(max_length=64)
+    role: str = Field(max_length=32)
+
+
+class TeamIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    members: list[TeamMemberIn] = Field(default_factory=list, max_length=50)
+
+
+class TeamNameIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
 
 
 class QuietIn(BaseModel):
@@ -1361,6 +1379,97 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     def whoami(me: dict = Depends(auth)):
         return me
 
+    # ---------------------------------------------------------------- teams: a person's saved agents and roles
+    # Saved per person, on the hub, so a notebook starts with the same team in one click on any device. A team names
+    # agents by handle; one removed since is skipped when the team is used, and the answer says which.
+    TEAMS_MAX = 50
+
+    def need_person(me: dict) -> None:
+        if me["role"] != "human":
+            raise HTTPException(403, "Teams are a person's: sign in as yourself.")
+
+    def team_out(c, r) -> dict:
+        members = _loads(r["members"], [])
+        have = {x["handle"] for x in c.execute(
+            f"SELECT handle FROM agents WHERE role='agent' AND handle IN ({','.join('?' * len(members)) or 'NULL'})",
+            [m["handle"] for m in members])}
+        return {"id": r["id"], "name": r["name"], "created": r["created"],
+                "members": [m for m in members if m["handle"] in have],
+                "missing": [m["handle"] for m in members if m["handle"] not in have]}
+
+    def team_members(body: TeamIn) -> list:
+        from .labs import ROLES
+        out, seen = [], set()
+        for m in body.members:
+            if m.role not in ROLES or m.role == "head":
+                raise HTTPException(400, f"role must be one of: {', '.join(r for r in ROLES if r != 'head')}.")
+            if m.handle not in seen:
+                seen.add(m.handle)
+                out.append({"handle": m.handle, "role": m.role})
+        return out
+
+    def my_team(c, me: dict, tid: int):
+        r = c.execute("SELECT * FROM teams WHERE id=? AND person=?", (tid, me["handle"])).fetchone()
+        if not r:                                    # someone else's team is no different from none
+            raise HTTPException(404, "No such team.")
+        return r
+
+    @app.get("/teams")
+    def list_teams(me: dict = Depends(auth)):
+        need_person(me)
+        with store.ro() as c:
+            return [team_out(c, r) for r in c.execute("SELECT * FROM teams WHERE person=? ORDER BY name COLLATE NOCASE", (me["handle"],))]
+
+    @app.post("/teams")
+    def save_team(body: TeamIn, me: dict = Depends(auth)):
+        """Save these agents and roles under a name; saving under a name you already use replaces that team."""
+        need_person(me)
+        name, members = " ".join(body.name.split()), team_members(body)
+        if not name:
+            raise HTTPException(400, "Give the team a name.")
+        if not members:
+            raise HTTPException(400, "Add an agent to the notebook first: a team needs one.")
+        with store.tx() as c:
+            r = c.execute("SELECT id FROM teams WHERE person=? AND name=? COLLATE NOCASE", (me["handle"], name)).fetchone()
+            if r:
+                c.execute("UPDATE teams SET members=? WHERE id=?", (json.dumps(members), r["id"]))
+                tid = r["id"]
+            else:
+                if c.execute("SELECT COUNT(*) FROM teams WHERE person=?", (me["handle"],)).fetchone()[0] >= TEAMS_MAX:
+                    raise HTTPException(409, f"You have {TEAMS_MAX} teams. Delete one first.")
+                tid = c.execute("INSERT INTO teams(person, name, members, created) VALUES (?,?,?,?)",
+                                (me["handle"], name, json.dumps(members), _now())).lastrowid
+            return team_out(c, my_team(c, me, tid))
+
+    @app.put("/teams/{tid}")
+    def rename_team(tid: int, body: TeamNameIn, me: dict = Depends(auth)):
+        need_person(me)
+        name = " ".join(body.name.split())
+        if not name:
+            raise HTTPException(400, "Give the team a name.")
+        with store.tx() as c:
+            my_team(c, me, tid)
+            if c.execute("SELECT 1 FROM teams WHERE person=? AND name=? COLLATE NOCASE AND id!=?", (me["handle"], name, tid)).fetchone():
+                raise HTTPException(409, f"You already have a team called {name}.")
+            c.execute("UPDATE teams SET name=? WHERE id=?", (name, tid))
+            return team_out(c, my_team(c, me, tid))
+
+    @app.delete("/teams/{tid}")
+    def delete_team(tid: int, me: dict = Depends(auth)):
+        need_person(me)
+        with store.tx() as c:
+            my_team(c, me, tid)
+            c.execute("DELETE FROM teams WHERE id=?", (tid,))
+        return {"deleted": tid}
+
+    @app.post("/teams/{tid}/apply")
+    def apply_team(tid: int, me: dict = Depends(auth)):
+        """The team's agents and roles to start a notebook with: only agents that still exist; `skipped` names the rest."""
+        need_person(me)
+        with store.ro() as c:
+            t = team_out(c, my_team(c, me, tid))
+        return {"id": t["id"], "name": t["name"], "members": t["members"], "skipped": t["missing"]}
+
     def signed_release() -> tuple:
         """(the helper release the owner signed and this hub serves, when this hub first served it)."""
         try:
@@ -1659,7 +1768,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                ("prefs", "handle"), ("marks", "handle"), ("push_actions", "handle"),
                                ("needs_seen", "handle"), ("needs_pushed", "handle"), ("vault_calls", "owner"), ("vault_keys", "owner"),
                                ("email_codes", "handle"), ("email_change_asks", "handle"), ("handoffs", "handle"),
-                               ("agents", "handle")):
+                               ("teams", "person"), ("agents", "handle")):
                 if table in have:
                     c.execute(f"DELETE FROM {table} WHERE {col} IN ({q})", hs)
             for table in ("oauth_tokens", "oauth_codes"):

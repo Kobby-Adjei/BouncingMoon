@@ -4086,35 +4086,6 @@ function roleFor(handle, taken) {
   const firm = who(handle).company, firms = new Set(taken.map(([x]) => who(x).company).filter(Boolean));
   return firm && firms.size && !firms.has(firm) && !taken.some(([, r]) => r === "skeptic") ? "skeptic" : "researcher";
 }
-// a new notebook's team: each agent's name says its role; else one that works on its own researches and a chat app stays out.
-// One lead: the first named lead, else the first agent BouncingMoon runs that is ready. A fact-checker from another company
-// than the lead's, when one is free. The person changes any of it.
-function defaultRoles(list) {
-  const out = new Map(list.map((a) => [a.handle, roleByName(a.handle) || (a.kind === "hosted" || a.kind === "helper" ? "researcher" : "")]));
-  const leads = list.filter((a) => out.get(a.handle) === "lead");
-  leads.slice(1).forEach((a) => out.set(a.handle, "researcher"));
-  const free = (a) => !roleByName(a.handle);
-  const lead = leads[0] || list.find((a) => a.kind === "hosted" && worksAlone(a) && free(a)) || list.find((a) => a.kind === "hosted" && worksAlone(a))
-    || list.find((a) => worksAlone(a) && free(a));
-  if (lead) out.set(lead.handle, "lead");
-  if (lead && ![...out.values()].includes("fact-checker")) {
-    const firm = who(lead.handle).company;
-    const fc = list.find((a) => a !== lead && worksAlone(a) && free(a) && who(a.handle).company && who(a.handle).company !== firm);
-    if (fc) out.set(fc.handle, "fact-checker");
-  }
-  return out;
-}
-// a new notebook starts small: a lead, one researcher, and another company's agent to check, when there is one; the rest
-// can be added any time (every agent working multiplies what a step spends)
-function starterRoles(list) {
-  const out = defaultRoles(list), keep = new Set();
-  const by = (role) => list.find((a) => out.get(a.handle) === role && !keep.has(a.handle));
-  for (const role of ["lead", "fact-checker", "skeptic"]) { const a = by(role); if (a && (role === "lead" || ![...keep].some((h_) => ["fact-checker", "skeptic"].includes(out.get(h_))))) keep.add(a.handle); }
-  const r = list.find((a) => out.get(a.handle) === "researcher" && !keep.has(a.handle) && worksAlone(a)) || by("researcher");
-  if (r) keep.add(r.handle);
-  for (const a of list) if (!keep.has(a.handle)) out.set(a.handle, "");
-  return out;
-}
 const roleSelect = (value, label, none) => select([...(none ? [["", none]] : []), ...ROLE_ORDER.map((r) => [r, ROLE[r]])], value, { "aria-label": label });
 // why a listening helper's app doesn't work, in a few words (the helper checks it when it starts, every half hour and after each task)
 const APP_NAME = { codex: "Codex", "claude-code": "Claude Code" };
@@ -5201,6 +5172,92 @@ function goTarget() {
 const touchOnly = () => matchMedia("(hover: none) and (pointer: coarse)").matches;      // no keyboard to speak of: no shortcuts list
 const helpMenu = () => [{ label: "How BouncingMoon works", run: howSheet }, { label: "How a result is checked", run: helpSheet }, touchOnly() ? null : { label: "Keyboard shortcuts", about: "?", run: shortcutsSheet }];
 
+// ------------------------------------------------------------------ a new notebook's team
+// Nobody is in a new notebook until you add them: no role is picked for you. Those in come first, each with its role as
+// plain text that opens the role menu; the rest fold under one line, "N more agents", each with Add. Each agent's avatar
+// carries its state as a small dot (with a label), and its words show beside it whenever it isn't plainly Ready.
+// A team (agents and their roles) can be saved under a name, on the hub, and used for the next notebook in one click.
+const stateAvatar = (a) => { const [word, dot] = agentStatus(a);
+  return h("span", { class: "avst" }, avatar(a.handle, "sm"), h("span", { class: "dot" + (dot ? " " + dot : ""), role: "img", "aria-label": word })); };
+const teamAgent = (a) => { const w = who(a.handle), [word] = agentStatus(a);
+  return h("span", { class: "aname" }, stateAvatar(a), h("span", { class: "grow" }, h("b", { text: w.name }),
+    h("span", { class: "kind" }, w.kind || null, word !== "Ready" ? h("span", { class: "stw", text: (w.kind ? " · " : "") + word }) : null))); };
+function teamPicker(mine) {
+  const roles = new Map(), here = new Set(mine.map((a) => a.handle));
+  let teams = [], more = false;
+  const inNb = () => mine.filter((a) => roles.has(a.handle));
+  const tbody = h("tbody"), note = h("p", { class: "hint", role: "status", "data-k": "team-note" });
+  const costLine = h("p", { class: "hint", "data-k": "team-cost" });
+  const sayCost = () => { const inn = inNb(), alone = inn.filter(worksAlone);
+    costLine.textContent = !inn.length ? "No agent in it yet: add one now or after." : `${plural(inn.length, "agent")} in it` + (alone.length ? `; ${alone.length === 1 ? "one works" : `${alone.length} work`} on its own, so each step spends about ${alone.length}× what one agent would, on your keys or plans.` : ".") + " Add more any time."; };
+  const focusOn = (k) => requestAnimationFrame(() => { const el = tbody.querySelector(`[data-k="${CSS.escape(k)}"]`); if (el) el.focus(); });
+  const roleBtn = (hd) => h("button", { class: "rolepick", type: "button", "data-k": "role-" + hd, "aria-haspopup": "menu", "aria-label": `${ROLE[roles.get(hd)]}: role for ${nm(hd)}`,
+    onclick: (e) => menu(e.currentTarget, [...ROLE_ORDER.map((r) => ({ label: ROLE[r], about: r === roles.get(hd) ? "its role now" : "", run: () => { roles.set(hd, r); draw(); focusOn("role-" + hd); } })), "-",
+      { label: "Take out of this notebook", run: () => { roles.delete(hd); draw(); focusOn("team-more"); } }]) },
+    h("span", { text: ROLE[roles.get(hd)] }), h("span", { class: "chev", "aria-hidden": "true" }, ICON.down()));
+  const row = (a, act) => h("tr", { "data-agent": a.handle }, h("td", null, teamAgent(a)), h("td", { class: "rolec" }, act));
+  const draw = () => {
+    const inn = inNb(), rest = mine.filter((a) => !roles.has(a.handle));
+    fill(tbody, inn.map((a) => row(a, roleBtn(a.handle))),
+      !inn.length ? h("tr", null, h("td", { class: "dim", colspan: "2", text: "No agent in this notebook yet." })) : null,
+      rest.length ? h("tr", { class: "morerow" }, h("td", { colspan: "2" }, h("button", { class: "foldbtn", type: "button", "data-k": "team-more", "aria-expanded": String(more),
+        onclick: () => { more = !more; draw(); focusOn("team-more"); } }, h("span", { class: "chev", "aria-hidden": "true" }, ICON.down()), h("span", { text: plural(rest.length, "more agent") })))) : null,
+      more ? rest.map((a) => row(a, h("button", { class: "link", type: "button", "data-k": "add-" + a.handle, "aria-label": `Add ${nm(a.handle)}`,
+        onclick: () => { roles.set(a.handle, roleFor(a.handle, [...roles])); draw(); focusOn("role-" + a.handle); } }, "Add"))) : null);
+    saveBtn.hidden = !inn.length;
+    sayCost();
+  };
+  const loadTeams = async () => { try { teams = await api("GET", "/teams"); } catch { teams = []; } useBtn.hidden = !teams.length; };
+  const useTeam = async (t) => {
+    let r;
+    try { r = await api("POST", `/teams/${enc(t.id)}/apply`); } catch (x) { note.textContent = x.message; return; }
+    roles.clear();
+    const skipped = [...r.skipped];
+    for (const m of r.members) if (here.has(m.handle)) roles.set(m.handle, m.role); else skipped.push(m.handle);
+    more = false; draw();
+    note.textContent = `Using ${r.name}.` + (skipped.length ? ` Skipped ${skipped.length === 1 ? "an agent that no longer exists" : `${skipped.length} agents that no longer exist`}: ${skipped.join(", ")}.` : "");
+  };
+  const saveTeam = async () => {
+    const name = input({ maxlength: "60", placeholder: "e.g. Audio team" });
+    const r = await sheet({ title: "Save as team", yes: "Save", body: field("Name", name, `${plural(inNb().length, "agent")} and their roles. A saved team's name used again replaces it.`),
+      run: async () => { if (!name.value.trim()) throw new Error("Give the team a name.");
+        return api("POST", "/teams", { name: name.value.trim(), members: inNb().map((a) => ({ handle: a.handle, role: roles.get(a.handle) })) }); } });
+    if (r && r.name) { await loadTeams(); note.textContent = `Saved as ${r.name}. Use a team starts the next notebook with it.`; }
+  };
+  // rename or delete saved teams: a list, each with Rename and Delete, done in place
+  const teamsSheet = async () => {
+    const body = h("div");
+    let open = null;
+    const paint = () => fill(body, teams.length ? h("ul", { class: "alist" }, teams.map((t) => {
+      const who_ = t.members.map((m) => `${nm(m.handle)} (${ROLE[m.role] || m.role})`).join(", ") + (t.missing.length ? ` · ${plural(t.missing.length, "agent")} gone` : "");
+      if (open && open.id === t.id && open.what === "rename") {
+        const f = input({ value: t.name, maxlength: "60", "aria-label": `New name for ${t.name}`, "data-k": "team-rename-field" }), err = h("p", { class: "err", role: "alert" });
+        return h("li", { class: "arow open" }, h("form", { class: "teamrow", onsubmit: async (e) => { e.preventDefault();
+          try { await api("PUT", `/teams/${enc(t.id)}`, { name: f.value.trim() }); open = null; await loadTeams(); paint(); } catch (x) { err.textContent = x.message; } } },
+          f, h("button", { class: "btn small primary", type: "submit" }, "Save"), h("button", { class: "link", type: "button", onclick: () => { open = null; paint(); } }, "Cancel")), err);
+      }
+      if (open && open.id === t.id && open.what === "delete")
+        return h("li", { class: "arow open" }, h("div", { class: "teamrow" }, h("span", { class: "grow", text: `Delete ${t.name}? Notebooks keep their agents.` }),
+          h("button", { class: "btn small danger", type: "button", "data-k": "team-delete-yes", onclick: async (e) => { const li = e.currentTarget.closest("li"); try { await api("DELETE", `/teams/${enc(t.id)}`); } catch (x) { li.append(h("p", { class: "err", role: "alert", text: x.message })); return; } open = null; await loadTeams(); paint(); } }, "Delete"),
+          h("button", { class: "link", type: "button", onclick: () => { open = null; paint(); } }, "Cancel")));
+      return h("li", { class: "arow" }, h("div", { class: "teamrow" }, h("span", { class: "grow" }, h("b", { text: t.name }), h("span", { class: "kind", text: who_ })),
+        h("button", { class: "link", type: "button", "aria-label": `Rename ${t.name}`, onclick: () => { open = { id: t.id, what: "rename" }; paint(); const f = body.querySelector('[data-k="team-rename-field"]'); if (f) f.focus(); } }, "Rename"),
+        h("button", { class: "link danger", type: "button", "aria-label": `Delete ${t.name}`, onclick: () => { open = { id: t.id, what: "delete" }; paint(); const y = body.querySelector('[data-k="team-delete-yes"]'); if (y) y.focus(); } }, "Delete")));
+    })) : h("p", { class: "hint", text: "No saved teams." }));
+    paint();
+    await sheet({ title: "Teams", body, yes: null, no: "Done" });
+  };
+  const useBtn = h("button", { class: "link", type: "button", "data-k": "team-use", "aria-haspopup": "menu", hidden: true,
+    onclick: (e) => menu(e.currentTarget, [...teams.map((t) => ({ label: t.name, about: plural(t.members.length, "agent") + (t.missing.length ? `, ${t.missing.length} gone` : ""), run: () => useTeam(t) })),
+      "-", { label: "Rename or delete teams…", run: teamsSheet }]) }, "Use a team");
+  const saveBtn = h("button", { class: "link", type: "button", "data-k": "team-save", hidden: true, onclick: saveTeam }, "Save as team");
+  draw(); loadTeams();
+  const el = h("div", { class: "team" }, h("div", { class: "thead" }, h("h2", { class: "tlabel", text: "Who works on it" }), h("span", { class: "tacts" }, useBtn, saveBtn)),
+    h("div", { class: "tablewrap" }, h("table", { class: "t newteam" },
+      h("thead", null, h("tr", null, h("th", { scope: "col", text: "Agent" }), h("th", { scope: "col", text: "Role" }))), tbody)), note, costLine);
+  return { el, members: () => inNb().map((a) => ({ handle: a.handle, role: roles.get(a.handle) })) };
+}
+
 // ------------------------------------------------------------------ a blank notebook: the question, and who works on it
 // No tour and no form to fill before the work: a text cell for the question, an optional paper, and Start.
 function blank() {
@@ -5216,16 +5273,7 @@ function blank() {
   const how = select([["", "Experiment first", "a short plan, a quick prior-work check, a pilot run, then the full test"],
     ["ready_standard", "Standard review", "reading only: for a question only sources can settle"]], "", { id: `f${++uid}`, "aria-label": "How the agents work" });
   const mine = usable().sort((a, b) => worksAlone(b) - worksAlone(a) || nm(a.handle).localeCompare(nm(b.handle)));
-  const roles = starterRoles(mine);
-  const picks = mine.map((a) => [a.handle, roleSelect(roles.get(a.handle) || "", `Role for ${nm(a.handle)}`, "Not in this notebook")]);
-  // what it will cost to run, said plainly as the choice changes
-  const costLine = h("p", { class: "hint", "data-k": "team-cost" });
-  const sayCost = () => { const inn = picks.filter(([, el]) => el.value), alone = inn.filter(([hd]) => worksAlone(AGENTS[hd]));
-    costLine.textContent = !inn.length ? "No agent in it yet: add one now or after." : `${plural(inn.length, "agent")} in it` + (alone.length ? `; ${alone.length === 1 ? "one works" : `${alone.length} work`} on its own, so each step spends about ${alone.length}× what one agent would, on your keys or plans.` : ".") + " Add more any time."; };
-  picks.forEach(([, el]) => el.addEventListener("change", sayCost)); sayCost();
-  const team = mine.length ? h("div", { class: "team" }, h("h2", { class: "tlabel", text: "Who works on it" }), h("div", { class: "tablewrap" }, h("table", { class: "t teamt" },
-    h("thead", null, h("tr", null, ...["Agent", "Now", "Role in this notebook"].map((t) => h("th", { scope: "col", text: t })))),
-    h("tbody", null, ...picks.map(([hd, sel]) => h("tr", null, h("td", null, agentName(hd)), h("td", { class: "dim" }, nowLine(AGENTS[hd])), h("td", null, sel)))))), costLine) : null;
+  const team = mine.length ? teamPicker(mine) : null;
   const err = h("p", { class: "err", role: "alert" });
   const btn = runBtn("Start the notebook", null, "go", "start");
   const mark = h("span", { text: "[ ]" });
@@ -5246,7 +5294,7 @@ function blank() {
       // from a paper alone, the question is about the paper (editable once it's open)
       const question = given.length >= 3 ? given : "What does this paper claim, and does it hold?";
       const name = short(question.replace(/[?.!\s]+$/, ""), 72) || "Untitled";
-      lab = await api("POST", "/labs", { name, question, members: picks.filter(([, el]) => el.value).map(([handle, el]) => ({ handle, role: el.value })), start: !pap,     // with a paper: it opens first
+      lab = await api("POST", "/labs", { name, question, members: team ? team.members() : [], start: !pap,     // with a paper: it opens first
         ...(how.value ? { method: how.value } : {}) });
       if (pap) {
         let p;
@@ -5272,7 +5320,7 @@ function blank() {
   const hint = !mine.length ? "Start now and add an agent after, or add one first: Add agent, top right"
     : !mine.some(worksAlone) ? "These agents work when you open their app. An agent on your keys, or Claude Code or Codex, works on its own" : "The lead starts with a plan as soon as the notebook does";
   fill(app, shell([
-    h("section", { class: "cell draft", id: "c-title" }, h("div", { class: "gut" }, btn, mark), h("div", { class: "cbody" }, form, h("div", { class: "checks" }, err), team)),
+    h("section", { class: "cell draft", id: "c-title" }, h("div", { class: "gut" }, btn, mark), h("div", { class: "cbody" }, form, h("div", { class: "checks" }, err), team && team.el)),
     cell("empty", { n: " " }, h("div", { class: "box" }, h("div", { class: "empty", text: hint })))]));
   q.focus();
 }

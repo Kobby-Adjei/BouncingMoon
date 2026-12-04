@@ -142,8 +142,8 @@ def twins(rows, person_of) -> set:
 
 def describe(r, listening: bool, twin: bool = False) -> dict:
     """What kind of agent a row of `agents` is, said the same way everywhere it shows, and whether it works on its own:
-    a person; one BouncingMoon runs on a model key ("Claude Opus 5.5 · runs here", works the moment it's given something);
-    Claude Code or Codex through the helper on someone's computer ("Claude Code · on kobby-mac", on its own while the
+    a person; one BouncingMoon runs on a model key ("Claude Opus 5.5 · cloud": what, then where; works the moment it's given
+    something); Claude Code or Codex through the helper on someone's computer ("Claude Code · Mac", on its own while the
     helper listens); a computer that runs experiments; else an app connected through the connector, which acts only when
     someone asks it there ("Claude · chat app")."""
     import json
@@ -153,11 +153,11 @@ def describe(r, listening: bool, twin: bool = False) -> dict:
         return {"kind": "person", "kind_label": "Person", "works_alone": False}
     cfg = json.loads(col("hosted")) if col("hosted") else None
     if cfg:
-        return {"kind": "hosted", "kind_label": f"{cfg.get('label') or label(cfg.get('provider'))} · runs here", "works_alone": True}
+        return {"kind": "hosted", "kind_label": f"{cfg.get('label') or label(cfg.get('provider'))} · cloud", "works_alone": True}
     if col("listener_app") or col("listener_seen"):
         app = HELPER_APPS.get(col("listener_app") or "", "Helper")
         where = machine_name(col("listener_machine"))
-        label_ = f"{app} · on {where}" if where else f"{app} · on a computer"
+        label_ = f"{app} · {where}" if where else f"{app} · a computer"
         if col("model"):                          # its model, when its person set one (choose.py): else its plan's default
             from .choose import AUTO, helper_label
             label_ += " · chosen per task" if col("model") == AUTO else f" · {helper_label(col('listener_app') or '', col('model'))}"
