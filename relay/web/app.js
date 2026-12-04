@@ -491,7 +491,9 @@ const LOGO = { claude: "claude", "claude-code": "claude", codex: "codex", openai
 function who(handle) {                        // what the notebook knows about a name
   const p = (NB && NB.people[handle]) || null, a = AGENTS[handle] || null, q = p || a;
   const person = q ? (q.person === true || q.role === "human") : ME && handle === ME.handle;
-  const company = q ? (q.company || (a && a.hosted && (a.hosted.maker || COMPANY_OF[a.hosted.provider])) || COMPANY_OF[q.provider] || null) : null;
+  // the company the hub's gates count (agents it runs, a helper's app, a provider its person set): never a guess from a name
+  const company = !q ? null : q.company !== undefined ? q.company || null : a && a.company !== undefined ? a.company || null
+    : (a && a.hosted && (a.hosted.maker || COMPANY_OF[a.hosted.provider])) || null;
   const name = (a && a.name) || (p && p.name) || handle;
   const kind = person ? "" : (a && a.kind_label) || (p && p.kind_label) || "";
   const color = (a ? a.color : p && p.color) || null;
