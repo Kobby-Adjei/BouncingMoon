@@ -262,3 +262,19 @@ def test_a_run_autopilot_left_says_why_on_its_cell(board):
         from relay.notebook import held_by_autopilot
         assert held_by_autopilot(cx, labx["id"], "ex_abc") == "it needs a GPU."
         assert held_by_autopilot(cx, labx["id"], "ex_other") is None
+
+
+def test_a_copy_keeps_its_text_cells_times_and_what_was_hidden(board):
+    c, app, kobby, labx = board
+    lid = labx["id"]
+    a = c.post(f"/labs/{lid}/notes", headers=H(kobby), json={"text": "Seen."}).json()
+    b = c.post(f"/labs/{lid}/notes", headers=H(kobby), json={"text": "Hidden."}).json()
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE lab_notes SET created=created-86400, updated=updated-3600 WHERE id=?", (a["id"],))
+        cx.execute("INSERT INTO lab_hidden(lab,cell,by,at) VALUES (?,?,?,?)", (lid, b["id"], "kobby", 1.0))
+        was = cx.execute("SELECT created, updated FROM lab_notes WHERE id=?", (a["id"],)).fetchone()
+    new = c.post(f"/labs/{lid}/duplicate", headers=H(kobby), json={"name": "Copy"}).json()["id"]
+    with app.state.store.ro() as cx:
+        notes = {n["text"]: n for n in cx.execute("SELECT * FROM lab_notes WHERE lab=?", (new,))}
+        assert (notes["Seen."]["created"], notes["Seen."]["updated"]) == (was["created"], was["updated"])
+        assert cx.execute("SELECT 1 FROM lab_hidden WHERE lab=? AND cell=?", (new, notes["Hidden."]["id"])).fetchone()

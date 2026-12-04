@@ -746,9 +746,16 @@ class Labs:
             cl = getattr(self.hub, "cells", None)
             if cl and c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_notes'").fetchone():
                 # only the text cells the copier sees now: in a blind step, the others' notes from it stay where they are
+                hidden = {h_["cell"]: h_ for h_ in c.execute("SELECT * FROM lab_hidden WHERE lab=?", (r["id"],))} \
+                    if c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_hidden'").fetchone() else {}
                 for n in cl.notes_of(c, step_of(r), me["handle"]):
+                    nid = "tx_" + uuid.uuid4().hex[:10]
+                    # its own times (when it was written and changed), and hidden stays hidden
                     c.execute("INSERT INTO lab_notes(id,lab,by,text,step,created,updated) VALUES (?,?,?,?,0,?,?)",
-                              ("tx_" + uuid.uuid4().hex[:10], new, n["by"], n["text"], now, now))
+                              (nid, new, n["by"], n["text"], n["created"] if "created" in n.keys() else now, n["updated"] if "updated" in n.keys() else now))
+                    if n["id"] in hidden:
+                        hid = hidden[n["id"]]
+                        c.execute("INSERT INTO lab_hidden(lab,cell,by,at) VALUES (?,?,?,?)", (new, nid, hid["by"], hid["at"]))
             self.event(c, new, "lab", f"{me['handle']} made this notebook as a copy of {r['name']} ({r['id']}): its question, plan, "
                        "members and the text cells its maker could see. None of its evidence was copied.", by=me["handle"])
             return self.out(c, self.row(c, new), me["handle"])

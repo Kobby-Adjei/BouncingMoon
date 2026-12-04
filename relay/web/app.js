@@ -3810,7 +3810,8 @@ function nextSteps() {
   // a run that measures the question with no idea: the drafted test, locked with the run in one press
   for (const d of NB.cells) if (d.kind === "draft" && d.run && d.status === "ready" && (d.by === ME.handle || isHead())) {
     const did = d.id, waits = d.run.status === "proposed";
-    out.push({ why: `${nm(d.by)}'s run ${d.run.title === "code run" ? "" : `“${short(d.run.title, 60)}” `}measures the question but tests no idea. ` + (waits ? "Lock the drafted test and it runs with it, so its numbers count." : "Lock the drafted test, then run it again so its numbers count."),
+    const runCell = NB.cells.find((k) => k.id === d.run.id), proposer = (runCell && runCell.by) || d.by;      // who proposed the run
+    out.push({ why: `${nm(proposer)}'s run ${d.run.title === "code run" ? "" : `“${short(d.run.title, 60)}” `}measures the question but tests no idea. ` + (waits ? "Lock the drafted test and it runs with it, so its numbers count." : "Lock the drafted test, then run it again so its numbers count."),
       label: can ? ((d.guessed || []).length ? "Check its test" : waits ? "Lock the idea and run" : "Lock the idea for this run") : null, k: "lock-run",
       run: (d.guessed || []).length ? () => { ui.open.add("details-" + did); jump(did); }       // the hub guessed part of it: checked before it's locked
         : here(id, press(async () => { const x = await api("POST", `/idea-drafts/${enc(did)}/lock`, {}); return x.run_error ? `Locked. The run still waits: ${x.run_error}` : "Locked"; })),
@@ -3868,23 +3869,33 @@ function nextSteps() {
   const first = (x) => ["budget", "cloud_limit", "hub-address"].includes(x.k) ? 0 : 1;
   return out.map((x, i) => [x, i]).sort((a, b) => first(a[0]) - first(b[0]) || a[1] - b[1]).map(([x]) => x);
 }
+// what blocks on you (a run or a question waiting, a limit, a key, stuck work) comes before what would only help
+const NEEDS_YOU = new Set(["hub-address", "budget", "cloud_limit", "key", "approve", "lock-run", "model", "question", "proposal", "join", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"]);
 function nextCard() {
   if (!NB || !isPerson()) return null;
   const all = nextSteps();
   if (!all.length) return null;
-  const [top, ...more] = all, open = ui.open.has("next-all");
+  const order = ["hub-address", "budget", "cloud_limit", "key", "approve", "lock-run", "model", "question", "proposal", "join", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"];
+  const needs = all.filter((x) => NEEDS_YOU.has(x.k)).map((x, i) => [x, i]).sort((a, b) => order.indexOf(a[0].k) - order.indexOf(b[0].k) || a[1] - b[1]).map(([x]) => x);
+  const ideas = all.filter((x) => !NEEDS_YOU.has(x.k));
+  const list = needs.length ? needs : ideas, [top, ...more] = list;
   // a run waiting for your OK is one press away even when something else comes first, never only behind "See all"
   const ok = top.k !== "approve" && top.k !== "lock-run" ? more.find((x) => (x.k === "approve" || x.k === "lock-run") && x.label && x.run) : null;
-  const rest = more.filter((x) => x !== ok);
-  const act = (x, primary) => x.label && x.run ? [h("button", { class: primary ? "btn small primary" : "link", type: "button", "data-k": `next-${x.k}${primary ? "" : "-all"}`, onclick: x.run }, x.label),
-    ...[].concat(x.alt || []).filter(Boolean).map((a) => h("button", { class: "link", type: "button", "data-k": `next-${x.k}-${a.k || "alt"}${primary ? "" : "-all"}`, onclick: a.run }, a.label))] : null;
+  const act = (x, primary, where = "") => x.label && x.run ? [h("button", { class: primary ? "btn small primary" : "link", type: "button", "data-k": `next-${x.k}${where}`, onclick: x.run }, x.label),
+    ...[].concat(x.alt || []).filter(Boolean).map((a) => h("button", { class: "link", type: "button", "data-k": `next-${x.k}-${a.k || "alt"}${where}`, onclick: a.run }, a.label))] : null;
+  const label = needs.length ? `Needs you (${needs.length})` : "Suggestions";
+  // everything, in a sheet: what needs you, then what would help
+  const seeAll = () => sheet({ title: "Next steps", yes: null, no: "Close", wide: true, body: [
+    needs.length ? h("h3", { class: "tlabel", text: `Needs you (${needs.length})` }) : null,
+    needs.length ? h("ul", { class: "nextall" }, ...needs.map((x) => h("li", null, h("span", null, ...names(x.why)), " ", act(x, false, "-all")))) : null,
+    ideas.length ? h("h3", { class: "tlabel", text: "Suggestions" }) : null,
+    ideas.length ? h("ul", { class: "nextall" }, ...ideas.map((x) => h("li", null, h("span", null, ...names(x.why)), " ", act(x, false, "-all")))) : null] });
+  const others = all.length - 1 - (ok ? 1 : 0);
   return h("section", { class: "cell nextcell", id: "c-next", "aria-label": "Next step" }, h("div", { class: "gut" }),
     h("div", { class: "cbody" }, h("div", { class: "nextcard" },
-      h("span", { class: "nlabel", text: "Next step" }), h("p", { class: "nwhy" }, ...names(top.why)), act(top, true),
-      rest.length ? h("button", { class: "link more", type: "button", "data-k": "next-more", "aria-expanded": String(open), onclick: () => { open ? ui.open.delete("next-all") : ui.open.add("next-all"); draw(); } },
-        open ? "Hide the rest" : `See all ${all.length}`) : null),
-      ok ? h("div", { class: "nextcard also", "data-k": "next-also" }, h("p", { class: "nwhy" }, ...names(ok.why)), act(ok, true)) : null,
-      open && rest.length ? h("ul", { class: "nextall" }, ...rest.map((x) => h("li", null, h("span", null, ...names(x.why)), " ", act(x, false)))) : null));
+      h("span", { class: "nlabel", "data-k": "next-label", text: label }), h("p", { class: "nwhy" }, ...names(top.why)), act(top, true),
+      others > 0 ? h("button", { class: "link more", type: "button", "data-k": "next-more", "aria-haspopup": "dialog", onclick: seeAll }, `See all ${all.length}`) : null),
+      ok ? h("div", { class: "nextcard also", "data-k": "next-also" }, h("p", { class: "nwhy" }, ...names(ok.why)), act(ok, true)) : null));
 }
 
 // ------------------------------------------------------------------ agents: who is in the notebook, in what role, and adding one
