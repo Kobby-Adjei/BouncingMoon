@@ -137,6 +137,11 @@ async function api(method, path, body, key = KEY) {
       : r.status >= 500 ? "Something went wrong on BouncingMoon's side. Try again in a moment." : "That didn't work. Try again.");
     e.status = r.status; e.data = data;
     if (r.status === 401 && key && key === KEY) signOut(key.startsWith("rly_sess_") ? "Your session ended. Sign in again." : undefined);
+    // what could make a sign-in last (a passkey, a new recovery code, moving it) asks you to confirm it's you, then goes again
+    if (r.status === 403 && data && data.step_up === true && key && key === KEY) {
+      if (await stepUp(data)) return api(method, path, body, key);
+      e.message = "Not done: confirm it's you first.";
+    }
     throw e;
   }
   return data;
@@ -574,6 +579,43 @@ function deviceName() {        // what the list calls this passkey: the kind of 
   for (const [rx, name] of [[/iPhone/, "iPhone"], [/iPad/, "iPad"], [/Android/, "Android"], [/CrOS/, "Chromebook"],
     [/Macintosh|Mac OS/, "Mac"], [/Windows/, "Windows"], [/Linux/, "Linux"]]) if (rx.test(ua)) return name;
   return "Passkey";
+}
+// Confirming it's you: a code sent to the email on file, or a passkey. The session then counts as a fresh sign-in for
+// 10 minutes. Several refused calls at once share one sheet.
+let stepping = null;
+function stepUp(info) {
+  stepping = stepping || stepUpSheet(info || {}).finally(() => { stepping = null; });
+  return stepping;
+}
+async function stepUpSheet(info) {
+  let byPasskey = false, sent = false;
+  const code = input({ inputmode: "numeric", autocomplete: "one-time-code", placeholder: "123 456", "aria-label": "The code from the email", maxlength: "9", "data-k": "stepup-code" });
+  const codeRow = field("The code we sent", code); codeRow.hidden = true;
+  const said = h("p", { class: "err", role: "alert" });
+  const pk = info.passkey && CAN_PASSKEY ? h("button", { class: "btn", type: "button", "data-k": "stepup-passkey", onclick: async (e) => {
+    const b = e.currentTarget; b.disabled = true; said.textContent = "";
+    try {
+      const o = await api("POST", "/auth/step-up/passkey/options", {});
+      const c = await navigator.credentials.get({ publicKey: { challenge: unb64u(o.challenge), rpId: o.rpId, userVerification: o.userVerification,
+        timeout: o.timeout, allowCredentials: o.allowCredentials.map((x) => ({ ...x, id: unb64u(x.id) })) } });
+      const r = c.response;
+      await api("POST", "/auth/step-up/passkey", { id: c.id, type: c.type, response: { clientDataJSON: b64u(r.clientDataJSON),
+        authenticatorData: b64u(r.authenticatorData), signature: b64u(r.signature), userHandle: r.userHandle ? b64u(r.userHandle) : null } });
+      byPasskey = true; b.closest("dialog").close();
+    } catch (x) { said.textContent = passkeyErr(x); b.disabled = false; }
+  } }, "Use a passkey instead") : null;
+  const how = info.email ? `To keep your account yours, confirm it's you. We'll email a code to ${info.email}.`
+    : pk ? "To keep your account yours, confirm it's you with your passkey."
+    : "To keep your account yours, this needs a recent sign-in. Sign out, sign in again, then try once more.";
+  const ok = await sheet({ title: "Confirm it's you", yes: info.email ? "Email me a code" : null, no: "Cancel", busy: "Working…",
+    body: [h("p", { class: "hint", text: how }), codeRow, pk ? h("div", null, pk) : null, said],
+    run: async () => {
+      if (!sent) { await api("POST", "/auth/step-up/email", {}); sent = true; codeRow.hidden = false; code.focus();
+        throw Object.assign(new Error(`A code is on its way to ${info.email}. Type it here.`), { keep: true }); }
+      await api("POST", "/auth/step-up/verify", { code: code.value });
+      return true;
+    } });
+  return !!ok || byPasskey;
 }
 const passkeyErr = (x) => x && x.name === "NotAllowedError" ? "Cancelled, or no passkey for BouncingMoon on this device." : (x && x.message) || "That didn't work.";
 

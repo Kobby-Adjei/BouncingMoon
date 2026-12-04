@@ -340,7 +340,7 @@ def test_links_open_the_cell_in_the_app_and_the_daily_email_links_there_too(tmp_
     c = TestClient(app)
     kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
     claude = c.post("/agents", headers=H(kobby), json={"handle": "claude"}).json()["token"]
-    c.put("/people/kobby/email", headers=H(kobby), json={"email": "kobby@example.com"})
+    c.put("/people/kobby/email", headers=H(ADMIN), json={"email": "kobby@example.com"})
     lab = c.post("/labs", headers=H(kobby), json={"method": "ready_standard", "name": "Sound order", "question": "Q?", "members": [{"handle": "claude", "role": "lead"}]}).json()
     x = mcp(c, claude, "run_experiment", {"lab": lab["id"], "title": "Order judgement", "code": "print(1)"})
     n = c.post(f"/labs/{lab['id']}/tasks", headers=H(claude), json={"to": "kobby", "what": "Pick the clips."}).json()["task"]["id"]

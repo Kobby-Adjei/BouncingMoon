@@ -63,7 +63,7 @@ def test_config_says_whether_email_sign_in_is_on(setup, tmp_path):
 
 def test_links_go_only_to_emails_on_the_hub_and_the_answer_never_tells(setup):
     c, sb, owner = setup
-    c.put("/people/kobby/email", headers=H(owner), json={"email": "Kobby@Example.com"})
+    c.put("/people/kobby/email", headers=H(ADMIN), json={"email": "Kobby@Example.com"})
     assert c.post("/auth/email", json={"email": "stranger@example.com"}).json() == {"sent": True}
     assert sb.sent == []                                   # nothing sent to strangers...
     assert c.post("/auth/email", json={"email": "kobby@example.com"}).json() == {"sent": True}
@@ -75,7 +75,7 @@ def test_links_go_only_to_emails_on_the_hub_and_the_answer_never_tells(setup):
 
 def test_a_good_link_becomes_a_session_that_works_and_can_end(setup):
     c, sb, owner = setup
-    c.put("/people/kobby/email", headers=H(owner), json={"email": "kobby@example.com"})
+    c.put("/people/kobby/email", headers=H(ADMIN), json={"email": "kobby@example.com"})
     sb.tokens["jwt-good"] = {"email": "kobby@example.com", "email_confirmed_at": "2026-11-18T00:00:00Z"}
     sb.tokens["jwt-unconfirmed"] = {"email": "kobby@example.com"}
     sb.tokens["jwt-stranger"] = {"email": "x@example.com", "email_confirmed_at": "2026-11-18T00:00:00Z"}
@@ -124,7 +124,7 @@ CONFIRMED = "2026-11-18T00:00:00Z"
 ])
 def test_when_supabase_wont_send_the_hub_logs_why_and_says_so(setup, capsys, refusal, status, words):
     c, sb, owner = setup
-    c.put("/people/kobby/email", headers=H(owner), json={"email": "kobby@example.com"})
+    c.put("/people/kobby/email", headers=H(ADMIN), json={"email": "kobby@example.com"})
     sb.refuse = refusal
     r = c.post("/auth/email", json={"email": "kobby@example.com"})
     assert r.status_code == status and words in r.json()["detail"]
@@ -138,7 +138,7 @@ def test_when_supabase_wont_send_the_hub_logs_why_and_says_so(setup, capsys, ref
 
 def test_a_code_from_the_email_signs_in_and_works_once(setup):
     c, sb, owner = setup
-    c.put("/people/kobby/email", headers=H(owner), json={"email": "kobby@example.com"})
+    c.put("/people/kobby/email", headers=H(ADMIN), json={"email": "kobby@example.com"})
     sb.codes[("kobby@example.com", "123456")] = {"email": "kobby@example.com", "email_confirmed_at": CONFIRMED}
     assert c.post("/auth/verify", json={"email": "kobby@example.com", "code": "12"}).status_code == 400
     r = c.post("/auth/verify", json={"email": "Kobby@Example.com", "code": " 123 456 "}).json()
@@ -157,7 +157,7 @@ def test_codes_for_emails_not_on_the_hub_look_wrong_and_never_reach_supabase(set
 
 def test_guessing_codes_is_cut_off(setup):
     c, sb, owner = setup
-    c.put("/people/kobby/email", headers=H(owner), json={"email": "kobby@example.com"})
+    c.put("/people/kobby/email", headers=H(ADMIN), json={"email": "kobby@example.com"})
     for _ in range(5):
         assert c.post("/auth/verify", json={"email": "kobby@example.com", "code": "000000"}).status_code == 401
     sb.codes[("kobby@example.com", "123456")] = {"email": "kobby@example.com", "email_confirmed_at": CONFIRMED}
@@ -167,7 +167,7 @@ def test_guessing_codes_is_cut_off(setup):
 
 def test_a_token_hash_link_signs_in_only_for_people_on_the_hub(setup):
     c, sb, owner = setup
-    c.put("/people/kobby/email", headers=H(owner), json={"email": "kobby@example.com"})
+    c.put("/people/kobby/email", headers=H(ADMIN), json={"email": "kobby@example.com"})
     sb.codes["hash-good"] = {"email": "kobby@example.com", "email_confirmed_at": CONFIRMED}
     sb.codes["hash-stranger"] = {"email": "x@example.com", "email_confirmed_at": CONFIRMED}
     assert c.post("/auth/verify", json={"token_hash": "hash-good"}).json()["handle"] == "kobby"
@@ -220,7 +220,7 @@ def rs(tmp_path):
                      resend_send=fake)
     c = TestClient(app, base_url="https://hub.example")
     owner = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
-    c.put("/people/kobby/email", headers=H(owner), json={"email": "Kobby@Example.com"})
+    c.put("/people/kobby/email", headers=H(ADMIN), json={"email": "Kobby@Example.com"})
     return c, fake
 
 
@@ -278,7 +278,7 @@ def test_when_resend_refuses_supabase_sends_the_code_instead(tmp_path):
                               supabase_key="sb_publishable_test", supabase_send=sb, resend_key="re_test",
                               resend_send=rs), base_url="https://hub.example")
     owner = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
-    c.put("/people/kobby/email", headers=H(owner), json={"email": "kobby@example.com"})
+    c.put("/people/kobby/email", headers=H(ADMIN), json={"email": "kobby@example.com"})
     assert c.post("/auth/email", json={"email": "kobby@example.com"}).json() == {"sent": True}
     assert len(rs.sent) == 1 and len(sb.sent) == 1
     sb.codes[("kobby@example.com", "424242")] = {"email": "kobby@example.com", "email_confirmed_at": "now"}
@@ -299,7 +299,7 @@ def test_the_daily_email_goes_only_when_something_waits(tmp_path, monkeypatch):
     app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, resend_key="re_test", resend_send=send)
     c = TestClient(app)
     owner = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
-    c.put("/people/kobby/email", headers=H(owner), json={"email": "kobby@example.com"})
+    c.put("/people/kobby/email", headers=H(ADMIN), json={"email": "kobby@example.com"})
     assert app.state.send_digests() == 0 and sent == []                   # nothing waits: nothing sent
     c.post("/invite-requests", json={"name": "Abena", "contact": "abena@example.com"})
     assert app.state.send_digests() == 1
@@ -326,7 +326,7 @@ def test_the_daily_email_comes_in_the_morning_says_what_and_where_and_stops_in_o
     app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, resend_key="re_test", resend_send=send)
     c = TestClient(app)
     owner = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
-    c.put("/people/kobby/email", headers=H(owner), json={"email": "kobby@example.com"})
+    c.put("/people/kobby/email", headers=H(ADMIN), json={"email": "kobby@example.com"})
     c.put("/me/prefs", headers=H(owner), json={"tz": 0})
     c.post("/invite-requests", json={"name": "Abena", "contact": "abena@example.com"})
     assert app.state.send_digests() == 0                                  # 3 am where they are: not now
@@ -359,7 +359,7 @@ def test_links_in_emails_never_come_from_a_requests_host(tmp_path, monkeypatch):
                      resend_send=lambda m, u, h, b: (sent.append(_json.loads(b)), (200, b"{}"))[1])
     c = TestClient(app)
     owner = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
-    c.put("/people/kobby/email", headers=H(owner), json={"email": "kobby@example.com"})
+    c.put("/people/kobby/email", headers=H(ADMIN), json={"email": "kobby@example.com"})
     c.get("/health/live", headers={"Host": "evil.example", "X-Forwarded-Proto": "https"})     # anyone can send this
     c.post("/invite-requests", json={"name": "Abena", "contact": "abena@example.com"})
     assert app.state.send_digests() == 1
@@ -401,7 +401,7 @@ def test_a_person_adds_or_changes_their_own_email_with_a_code(rs, tmp_path):
     assert [m["to"] for m in fake.sent[-2:]] == [["new@example.com"], ["kobby@example.com"]]
     new_code, old_code = (re.search(r"code is (\d{3}) (\d{3})", m["text"]).expand(r"\1\2") for m in fake.sent[-2:])
     assert c.post("/me/email/verify", headers=H(tok), json={"email": "new@example.com", "code": "000000" if new_code != "000000" else "111111",
-                                                              "old_code": old_code}).status_code == 401
+                                                              "old_code": old_code}).status_code == 400   # not 401: a wrong code never signs you out
     assert c.get("/me/email", headers=H(tok)).json()["email"] == "kobby@example.com"           # nothing changes on a wrong code
     r = c.post("/me/email/verify", headers=H(tok), json={"email": "new@example.com", "code": new_code, "old_code": old_code})
     assert r.status_code == 200 and c.get("/me/email", headers=H(tok)).json()["email"] == "new@example.com"

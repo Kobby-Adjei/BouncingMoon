@@ -25,7 +25,7 @@ def rs(tmp_path):
                      resend_send=fake)
     c = TestClient(app, base_url="https://hub.example")
     owner = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
-    c.put("/people/kobby/email", headers=H(owner), json={"email": "kobby@example.com"})
+    c.put("/people/kobby/email", headers=H(ADMIN), json={"email": "kobby@example.com"})
     return c, fake, owner
 
 
@@ -57,7 +57,7 @@ def test_changing_an_email_takes_a_code_from_both_addresses_and_the_old_one_hear
     r = c.post("/me/email/verify", headers=H(tok), json={"email": "new@example.com", "code": new})
     assert r.status_code == 400 and "kobby@example.com" in r.json()["detail"]
     r = c.post("/me/email/verify", headers=H(tok), json={"email": "new@example.com", "code": new, "old_code": wrong(old)})
-    assert r.status_code == 401 and c.get("/me/email", headers=H(tok)).json()["email"] == "kobby@example.com"
+    assert r.status_code == 400 and c.get("/me/email", headers=H(tok)).json()["email"] == "kobby@example.com"
     # a sign-in code for the old address doesn't stand in for the change's own code
     with c.app.state.store.tx() as db:
         db.execute("UPDATE email_codes SET sent=sent-120 WHERE purpose='signin'")
@@ -65,7 +65,7 @@ def test_changing_an_email_takes_a_code_from_both_addresses_and_the_old_one_hear
     signin = code_to(fake, "kobby@example.com")
     if signin != old:
         assert c.post("/me/email/verify", headers=H(tok), json={"email": "new@example.com", "code": new,
-                                                                  "old_code": signin}).status_code == 401
+                                                                  "old_code": signin}).status_code == 400
     # both right (the new one wasn't used up by the wrong try): the change happens, and the old address is told
     before = len(fake.sent)
     r = c.post("/me/email/verify", headers=H(tok), json={"email": "new@example.com", "code": new, "old_code": old})
@@ -74,7 +74,7 @@ def test_changing_an_email_takes_a_code_from_both_addresses_and_the_old_one_hear
     assert [m["to"] for m in notice] == [["kobby@example.com"]] and "new@example.com" in notice[0]["text"]
     assert "changed" in notice[0]["subject"]
     # codes work once
-    assert c.post("/me/email/verify", headers=H(tok), json={"email": "new@example.com", "code": new, "old_code": old}).status_code == 401
+    assert c.post("/me/email/verify", headers=H(tok), json={"email": "new@example.com", "code": new, "old_code": old}).status_code == 400
 
 
 def test_the_old_addresss_code_confirms_only_the_change_it_was_sent_for(rs):
@@ -88,7 +88,7 @@ def test_the_old_addresss_code_confirms_only_the_change_it_was_sent_for(rs):
     c.post("/me/email", headers=H(tok), json={"email": "thief@example.com"})
     thief = code_to(fake, "thief@example.com")
     assert c.post("/me/email/verify", headers=H(tok), json={"email": "thief@example.com", "code": thief,
-                                                              "old_code": old}).status_code == 401
+                                                              "old_code": old}).status_code == 400
 
 
 def test_a_first_email_still_takes_one_code(tmp_path):
@@ -151,7 +151,7 @@ def test_an_address_that_is_someone_elses_gets_the_same_answer_and_no_email(rs):
     assert not [m for m in fake.sent if m["to"] == ["ama@example.com"]]         # ama isn't mailed
     old = code_to(fake, "kobby@example.com")
     r = c.post("/me/email/verify", headers=H(tok), json={"email": "ama@example.com", "code": "123456", "old_code": old})
-    assert r.status_code == 401 and c.get("/me/email", headers=H(tok)).json()["email"] == "kobby@example.com"
+    assert r.status_code == 400 and c.get("/me/email", headers=H(tok)).json()["email"] == "kobby@example.com"
 
 
 def test_confirming_still_refuses_an_address_someone_took_meanwhile(rs):
@@ -170,7 +170,7 @@ def test_a_change_code_never_signs_anyone_in(tmp_path):
     c = TestClient(create_app(data_dir=str(tmp_path), admin_token=ADMIN, resend_key="re_test", resend_send=fake),
                    base_url="https://hub.example")
     owner = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
-    c.put("/people/kobby/email", headers=H(owner), json={"email": "kobby@example.com"})
+    c.put("/people/kobby/email", headers=H(ADMIN), json={"email": "kobby@example.com"})
     tok = session(c, fake, "kobby@example.com")
     c.post("/me/email", headers=H(tok), json={"email": "new@example.com"})
     old = code_to(fake, "kobby@example.com")
@@ -190,26 +190,7 @@ def test_a_change_code_never_signs_anyone_in(tmp_path):
     assert c.post("/auth/verify", json={"email": "kobby@example.com", "code": signin}).status_code == 200
 
 
-def test_an_old_codes_table_is_migrated_with_its_waiting_codes(tmp_path):
-    os.makedirs(tmp_path, exist_ok=True)
-    db = sqlite3.connect(os.path.join(tmp_path, "relay.db"))
-    db.execute("CREATE TABLE email_codes(email TEXT PRIMARY KEY, code_hash TEXT NOT NULL,"
-               " sent REAL NOT NULL, expires REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 0)")
-    import hashlib, time
-    h = hashlib.sha256(b"email-code:kobby@example.com:424242").hexdigest()
-    db.execute("INSERT INTO email_codes VALUES ('kobby@example.com', ?, ?, ?, 0)", (h, time.time(), time.time() + 600))
-    db.commit(); db.close()
-    fake = FakeResend()
-    c = TestClient(create_app(data_dir=str(tmp_path), admin_token=ADMIN, resend_key="re_test", resend_send=fake),
-                   base_url="https://hub.example")
-    with c.app.state.store.ro() as x:
-        cols = {r["name"] for r in x.execute("PRAGMA table_info(email_codes)")}
-        row = dict(x.execute("SELECT * FROM email_codes").fetchone())
-    assert {"purpose", "handle"} <= cols and row["purpose"] == "signin" and row["handle"] == ""
-    owner = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
-    c.put("/people/kobby/email", headers=H(owner), json={"email": "kobby@example.com"})
-    assert c.post("/auth/verify", json={"email": "kobby@example.com", "code": "424242"}).status_code == 200
-    create_app(data_dir=str(tmp_path), admin_token=ADMIN, resend_key="re_test", resend_send=fake)     # a second start is a no-op
+# (an old codes table: its waiting codes are now dropped on rebuild, see test_step_up.py)
 
 
 # ---------------------------------------------------------------- 5. a declined ask stays declined for a day

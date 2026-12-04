@@ -48,7 +48,7 @@ def test_the_owner_sees_the_hubs_health_and_others_dont(hub, monkeypatch):
 
 def test_a_problem_is_in_the_owners_daily_email(hub, monkeypatch):
     c, app, sent, t = hub
-    c.put("/people/kobby/email", headers=H(t["kobby"]), json={"email": "kobby@example.com"})
+    c.put("/people/kobby/email", headers=H(ADMIN), json={"email": "kobby@example.com"})
     assert app.state.send_digests() == 0                          # all well: no email
     monkeypatch.setattr(M, "disk", lambda path: (5, 100))
     assert app.state.send_digests() == 1

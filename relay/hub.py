@@ -32,7 +32,7 @@ from contextlib import asynccontextmanager, contextmanager
 from typing import Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import files as files_mod
@@ -59,8 +59,9 @@ CREATE TABLE IF NOT EXISTS invites(
   created REAL NOT NULL, expires REAL NOT NULL, claimed REAL, revoked REAL);
 CREATE TABLE IF NOT EXISTS people_emails(
   email TEXT PRIMARY KEY, handle TEXT NOT NULL, created REAL);
+-- auth_at: when the person last proved it's them (a sign-in, or confirming with a code or passkey); NULL for a session handed over
 CREATE TABLE IF NOT EXISTS sessions(
-  token_hash TEXT PRIMARY KEY, handle TEXT NOT NULL, created REAL, expires REAL NOT NULL, last_used REAL);
+  token_hash TEXT PRIMARY KEY, handle TEXT NOT NULL, created REAL, expires REAL NOT NULL, last_used REAL, auth_at REAL);
 CREATE TABLE IF NOT EXISTS agent_keys(
   token_hash TEXT PRIMARY KEY, handle TEXT NOT NULL, created REAL);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
@@ -69,6 +70,15 @@ CREATE TABLE IF NOT EXISTS removed_handles(handle TEXT PRIMARY KEY, removed REAL
 """
 
 log = logging.getLogger("relay")
+
+STEP_UP_SECONDS = 600        # what could make a borrowed sign-in last asks for a sign-in (or a confirmation) this recent
+
+
+class StepUpNeeded(HTTPException):
+    """403 {"step_up": true}: confirm it's you (a fresh email code or a passkey), then try again."""
+    def __init__(self, handle: str):
+        super().__init__(403, "Confirm it's you first.")
+        self.handle = handle
 
 HANDLE_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,31}$")
 PROVIDER_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,23}$")   # "claude", "openai", "gemini", ... (display only)
@@ -184,6 +194,8 @@ class Store:
             for col in ("display_name TEXT", "about TEXT", "color TEXT", "listener_machine TEXT", "listener_release INTEGER"):
                 if col.split()[0] not in agent_cols:  # what people see (the handle stays its address); the helper's computer
                     c.execute(f"ALTER TABLE agents ADD COLUMN {col}")
+            if "auth_at" not in {r["name"] for r in c.execute("PRAGMA table_info(sessions)")}:
+                c.execute("ALTER TABLE sessions ADD COLUMN auth_at REAL")   # sessions from before: not fresh, so they confirm first
             invite_cols = {r["name"] for r in c.execute("PRAGMA table_info(invites)")}
             if "provider" not in invite_cols:
                 c.execute("ALTER TABLE invites ADD COLUMN provider TEXT")
@@ -455,6 +467,79 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     def need_agent(me: dict) -> None:
         if me["role"] == "admin":
             raise HTTPException(403, "admin token is for registration only; use an agent token")
+
+    # ---------------------------------------------------------------- confirming it's you (step-up)
+    # Someone who holds a signed-in browser for a minute mustn't turn it into lasting access: adding a passkey, a new
+    # recovery code, removing the email, or moving the sign-in to another address takes a session that a sign-in made (or
+    # that was confirmed with a fresh email code or passkey) in the last 10 minutes. A session handed over from another
+    # address is never fresh. The operator's admin token, and a person's own recovery code, are lasting already.
+    def bearer(request: Request) -> str:
+        return request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+
+    def require_recent_auth(me: dict, request: Request) -> None:
+        if me["role"] == "admin":
+            return
+        tok = bearer(request)
+        if tok.startswith("rly_oat_"):
+            raise HTTPException(403, "An app connected with Allow can't do this. Do it in BouncingMoon.")
+        if not tok.startswith("rly_sess_"):
+            return                                    # the person's own key
+        with store.ro() as c:
+            r = c.execute("SELECT auth_at FROM sessions WHERE token_hash=? AND handle=?", (_hash(tok), me["handle"])).fetchone()
+        if r and r["auth_at"] and _now() - r["auth_at"] < STEP_UP_SECONDS:
+            return
+        raise StepUpNeeded(me["handle"])
+
+    def mark_fresh(request: Request, handle: str) -> None:
+        """The person just proved it's them: this session counts as a fresh sign-in for the next 10 minutes."""
+        tok = bearer(request)
+        if tok.startswith("rly_sess_"):
+            with store.tx() as c:
+                c.execute("UPDATE sessions SET auth_at=? WHERE token_hash=? AND handle=?", (_now(), _hash(tok), handle))
+
+    @app.exception_handler(StepUpNeeded)
+    async def step_up_needed(request: Request, exc: StepUpNeeded):
+        def look():
+            with store.ro() as c:
+                e = c.execute("SELECT email FROM people_emails WHERE handle=?", (exc.handle,)).fetchone()
+                has_passkey = bool(c.execute("SELECT 1 FROM sqlite_master WHERE name='passkeys'").fetchone() and
+                                   c.execute("SELECT 1 FROM passkeys WHERE handle=? LIMIT 1", (exc.handle,)).fetchone())
+            return e["email"] if e else None, has_passkey
+        from starlette.concurrency import run_in_threadpool
+        from .people import mask_email
+        email, has_passkey = await run_in_threadpool(look)
+        return JSONResponse({"detail": "Confirm it's you first.", "step_up": True,
+                             "email": mask_email(email) if email and email_on["on"] else None, "passkey": has_passkey},
+                            status_code=403)
+    email_on = {"on": False}                    # set below, once the email senders are known
+
+    def notify(handle: str, subject: str, text: str) -> None:
+        """A plain word to a person at the address on file (Resend), e.g. that a passkey was added. Never fails the request."""
+        if not resend:
+            return
+        try:
+            with store.ro() as c:
+                r = c.execute("SELECT email FROM people_emails WHERE handle=?", (handle,)).fetchone()
+            if r:
+                status, _ = resend.send_notice(r["email"], subject, text)
+                if not 200 <= status < 300:
+                    log.warning("couldn't tell @%s: %s (status %s)", handle, subject, status)
+        except Exception as e:      # noqa: BLE001  (a notice is best effort)
+            log.warning("couldn't tell @%s: %s (%s)", handle, subject, e)
+
+    # an offline copy kept on the device (sw.js) never outlives the session that fetched it: say when that ends
+    async def session_expiry(request: Request, call_next):
+        res = await call_next(request)
+        tok = bearer(request)
+        if request.method == "GET" and request.headers.get("x-relay-keep") == "1" and tok.startswith("rly_sess_"):
+            def look():
+                with store.ro() as c:
+                    return c.execute("SELECT expires FROM sessions WHERE token_hash=?", (_hash(tok),)).fetchone()
+            from starlette.concurrency import run_in_threadpool
+            r = await run_in_threadpool(look)
+            res.headers["X-Relay-Session-Expires"] = str(int(r["expires"])) if r else "0"
+        return res
+    app.middleware("http")(session_expiry)
 
     # ---------------------------------------------------------------- privacy between people
     # A person and the agents that work for them are one circle. A lab is seen only by circles with someone in
@@ -963,15 +1048,27 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         return {"handle": handle, "provider": provider}
 
     @app.post("/agents/{handle}/token")
-    def reset_token(handle: str, me: dict = Depends(auth)):
-        """Admin: issue a new token for an agent. The old one stops working at once."""
+    def reset_token(handle: str, request: Request, me: dict = Depends(auth)):
+        """Admin: issue a new token for an agent. The old one stops working at once. A person's key is their recovery
+        code: from a browser session that takes a fresh sign-in first, and the person hears of it by email."""
         need_admin(me)
+        with store.ro() as c:
+            a = c.execute("SELECT role FROM agents WHERE handle=?", (handle,)).fetchone()
+        if not a:
+            raise HTTPException(404, f"no agent @{handle}")
+        person = a["role"] == "human"
+        if person:
+            require_recent_auth(me, request)
         token = "rly_" + secrets.token_urlsafe(32)
         with store.tx() as c:
             if not c.execute("SELECT 1 FROM agents WHERE handle=?", (handle,)).fetchone():
                 raise HTTPException(404, f"no agent @{handle}")
             c.execute("UPDATE agents SET token_hash=? WHERE handle=?", (_hash(token), handle))
             c.execute("DELETE FROM agent_keys WHERE handle=?", (handle,))   # every old key, not just the first
+        if person:
+            notify(handle, "Your BouncingMoon recovery code was replaced",
+                   f"A new recovery code was made for {handle} on BouncingMoon, and the old one no longer works. "
+                   f"If this wasn't you, sign in, sign out of devices you don't know, and tell whoever runs the hub.")
         return {"handle": handle, "token": token}
 
     # ---------------------------------------------------------------- invites
@@ -1944,7 +2041,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                            send=resend_send) if rs_key else None
     people.mount(app, SimpleNamespace(store=store, auth=auth, now=_now, hash=_hash, client_ip=client_ip,
                                       check_new_agent=check_new_agent, public_url=public_url,
-                                      new_session=lambda h: new_session(h), tell_owner=tell_owner), supabase, resend)
+                                      new_session=lambda h: new_session(h), tell_owner=tell_owner,
+                                      require_recent_auth=require_recent_auth, mark_fresh=mark_fresh), supabase, resend)
+    email_on["on"] = bool(supabase or resend)
 
     # ---------------------------------------------------------------- "needs you": a notification when a person is needed
     # Web Push signed with the hub's own key (push.py), only for what needs a person (needs.py)
@@ -2170,20 +2269,22 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         return stop_page("You won't get BouncingMoon's daily email any more. Turn it back on in BouncingMoon's settings.")
 
     # ---------------------------------------------------------------- connect apps with "Allow" (OAuth)
-    def new_session(handle: str) -> dict:
-        """A signed-in person (passkey): the same kind of session an email sign-in gives."""
+    def new_session(handle: str, fresh: bool = False) -> dict:
+        """A signed-in person (passkey): the same kind of session an email sign-in gives. `fresh` when the person just
+        proved it's them (a passkey, their recovery code); a session handed over from another address is not."""
         token = "rly_sess_" + secrets.token_urlsafe(32)
         now = _now()
         with store.tx() as c:
-            c.execute("INSERT INTO sessions(token_hash,handle,created,expires,last_used) VALUES (?,?,?,?,?)",
-                      (_hash(token), handle, now, now + 30 * 86400, now))
+            c.execute("INSERT INTO sessions(token_hash,handle,created,expires,last_used,auth_at) VALUES (?,?,?,?,?,?)",
+                      (_hash(token), handle, now, now + 30 * 86400, now, now if fresh else None))
             owner = c.execute("SELECT owner FROM agents WHERE handle=?", (handle,)).fetchone()
         return {"token": token, "handle": handle, "owner": bool(owner and owner["owner"])}
 
     from . import oauth
     oauth.mount(app, SimpleNamespace(store=store, auth=auth, now=_now, check_new_agent=check_new_agent, client_ip=client_ip,
                                      private_host=(lambda h: False) if allow_private else private_host, allow_private=allow_private,
-                                     origin=origin, here=own_origin, email_on=bool(supabase or resend), log=log, new_session=new_session))
+                                     origin=origin, here=own_origin, email_on=bool(supabase or resend), log=log, new_session=new_session,
+                                     require_recent_auth=require_recent_auth, mark_fresh=mark_fresh, notify=notify))
     return app
 
 

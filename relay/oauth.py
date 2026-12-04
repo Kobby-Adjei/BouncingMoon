@@ -561,9 +561,11 @@ def mount(app, hub) -> None:
             raise HTTPException(403, "Passkeys belong to people. Sign in as yourself first.")
         return me["handle"]
 
+    # A new passkey is a lasting way in: it takes a fresh sign-in (or confirming with a code), and the address on file hears of it.
     @app.post("/auth/passkey/register/options", include_in_schema=False)
     def passkey_register_options(request: Request, me: dict = Depends(auth)):
         handle = person_of(me)
+        hub.require_recent_auth(me, request)
         iss, rp = site(request)
         with store.ro() as c:
             have = [r["cred_id"] for r in c.execute("SELECT cred_id FROM passkeys WHERE handle=?", (handle,))]
@@ -577,6 +579,7 @@ def mount(app, hub) -> None:
     @app.post("/auth/passkey/register", include_in_schema=False)
     async def passkey_register(request: Request, me: dict = Depends(auth)):
         handle = person_of(me)
+        hub.require_recent_auth(me, request)
         body = await request.json()
         ch, owner = take_challenge(body, "create")
         if owner != handle:
@@ -587,10 +590,13 @@ def mount(app, hub) -> None:
         except W.PasskeyError as e:
             hub.log.warning("passkey registration refused for @%s: %s", handle, e)
             raise HTTPException(400, "That passkey couldn't be added. Try again.") from None
+        label = re.sub(r"[\x00-\x1f]", "", str(body.get("label") or "passkey"))[:60]
         with store.tx() as c:
             c.execute("INSERT OR REPLACE INTO passkeys(cred_id,handle,cose,count,name,created) VALUES (?,?,?,?,?,?)",
-                      (got["cred_id"], handle, got["cose"], got["count"],
-                       re.sub(r"[\x00-\x1f]", "", str(body.get("label") or "passkey"))[:60], now()))
+                      (got["cred_id"], handle, got["cose"], got["count"], label, now()))
+        hub.notify(handle, "A passkey was added to your BouncingMoon account",
+                   f"A passkey ({label}) was added to {handle}'s BouncingMoon account. It signs in without a code. If this "
+                   f"wasn't you, remove it in BouncingMoon under Me › Passkeys, and tell whoever runs the hub.")
         return {"added": True}
 
     @app.post("/auth/passkey/options", include_in_schema=False)
@@ -619,13 +625,53 @@ def mount(app, hub) -> None:
             raise nope from None
         with store.tx() as c:
             c.execute("UPDATE passkeys SET count=?, last_used=? WHERE cred_id=?", (count, now(), k["cred_id"]))
-        return hub.new_session(k["handle"])
+        return hub.new_session(k["handle"], fresh=True)
 
     @app.post("/auth/session/owner", include_in_schema=False)
-    def session_from_key(me: dict = Depends(auth)):
+    def session_from_key(request: Request, me: dict = Depends(auth)):
         """A person who just made the hub theirs (or used their backup key) gets a normal sign-in session,
-        so the browser keeps a session that expires, not the key itself."""
-        return hub.new_session(person_of(me))
+        so the browser keeps a session that expires, not the key itself. Only a key buys one: a session can't make
+        itself a new one (that would outlive its own end)."""
+        handle = person_of(me)
+        if request.headers.get("authorization", "").removeprefix("Bearer ").strip().startswith(("rly_sess_", "rly_oat_")):
+            raise HTTPException(403, "Sign in with your recovery code for this.")
+        return hub.new_session(handle, fresh=True)
+
+    # ------------------------------------------------------------ confirming it's you with a passkey (step-up)
+    @app.post("/auth/step-up/passkey/options", include_in_schema=False)
+    def step_up_options(request: Request, me: dict = Depends(auth)):
+        handle = person_of(me)
+        iss, rp = site(request)
+        with store.ro() as c:
+            have = [r["cred_id"] for r in c.execute("SELECT cred_id FROM passkeys WHERE handle=?", (handle,))]
+        if not have:
+            raise HTTPException(409, "You have no passkey yet. Confirm with a code by email instead.")
+        return {"challenge": new_challenge("confirm", handle), "rpId": rp, "userVerification": "required",
+                "timeout": CHALLENGE_SECONDS * 1000, "allowCredentials": [{"type": "public-key", "id": x} for x in have]}
+
+    @app.post("/auth/step-up/passkey", include_in_schema=False)
+    async def step_up_passkey(request: Request, me: dict = Depends(auth)):
+        handle = person_of(me)
+        body = await request.json()
+        ch, owner = take_challenge(body, "confirm")
+        nope = HTTPException(400, "That passkey didn't confirm it's you. Try again, or use a code by email.")
+        if owner != handle:
+            raise nope
+        with store.ro() as c:
+            k = c.execute("SELECT * FROM passkeys WHERE cred_id=? AND handle=?", (str(body.get("id", "")), handle)).fetchone()
+        uh = W.user_handle(body)
+        if not k or (uh and uh != handle):
+            raise nope
+        iss, rp = site(request)
+        try:
+            count = W.assertion(body, ch, iss, rp, k["cose"], k["count"])
+        except W.PasskeyError as e:
+            hub.log.warning("passkey confirmation refused for @%s: %s", handle, e)
+            raise nope from None
+        with store.tx() as c:
+            c.execute("UPDATE passkeys SET count=?, last_used=? WHERE cred_id=?", (count, now(), k["cred_id"]))
+        hub.mark_fresh(request, handle)
+        return {"confirmed": True}
 
     @app.get("/auth/passkeys")
     def list_passkeys(me: dict = Depends(auth)):

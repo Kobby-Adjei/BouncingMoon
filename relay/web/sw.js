@@ -3,7 +3,8 @@
 //   stamps that version below, so a new deploy brings a new copy and the old one is dropped.
 // - What the app last loaded for you (who is on the hub, your notebooks and each one you opened) is kept too, and used only when the network can't
 //   be reached: only when you chose to stay signed in, kept apart per sign-in (and shown only to the sign-in that kept
-//   it), never older than a sign-in lasts, and deleted when you sign out or the app starts with nobody signed in. A
+//   it), never shown after the session that fetched it ends (the hub says when, X-Relay-Session-Expires), never older
+//   than a sign-in lasts, and deleted when you sign out or the app starts with nobody signed in. A
 //   load still on its way when you sign out is never kept. Never a key, an approval or a file. Everything else goes
 //   to the hub.
 // - Notifications: only when something needs you (the hub decides, relay/needs.py). Shows what the hub sent, and a
@@ -45,8 +46,9 @@ self.addEventListener("fetch", (e) => {
   const mine = KEEP.test(u.pathname + u.search) && r.headers.get("Authorization") && r.headers.get("X-Relay-Keep") === "1";
   if (mine || OPEN.test(u.pathname)) {
     // what you last saw: the network first, always; the kept copy only when the network can't be reached
+    const at = purges;                     // now, before anything waits: a sign-out from here on means this load keeps nothing
     e.respondWith((async () => {
-      const open = OPEN.test(u.pathname), who = open ? "open" : await signer(r), at = purges;
+      const open = OPEN.test(u.pathname), who = open ? "open" : await signer(r);
       const box = DATA + "-" + (open ? "open" : who.slice(0, 16)), key = u.pathname + u.search;
       try {
         const res = await fetch(r);
@@ -69,7 +71,12 @@ async function signer(r) {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(r.headers.get("Authorization") || ""));
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
-const fresh = (m) => !!m && Date.now() - (Number(m.headers.get("X-Relay-Kept")) || 0) < SESSION_MS;
+// shown no later than the session that fetched it ends, as the hub said (a recovery code has no end: then 30 days from keeping)
+const fresh = (m) => {
+  if (!m) return false;
+  const kept = Number(m.headers.get("X-Relay-Kept")) || 0, ends = m.headers.get("X-Relay-Session-Expires");
+  return Date.now() - kept < SESSION_MS && (ends === null || Date.now() < Number(ends) * 1000);
+};
 async function keep(box, key, res, who, at) {
   const h = new Headers(res.headers); h.set("X-Relay-Who", who); h.set("X-Relay-Kept", String(Date.now()));
   const copy = new Response(await res.blob(), { status: res.status, headers: h });
