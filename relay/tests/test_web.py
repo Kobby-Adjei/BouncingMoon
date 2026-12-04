@@ -786,3 +786,16 @@ def test_me_holds_your_account_and_the_app_works_from_what_it_last_saw():
     assert "Fix it in Keys" in js[js.index("function taskFix"):js.index("// ------------------------------------------------------------------ talking with an agent")]
     for page in ("privacy.html", "terms.html"):
         assert "your own picture at the top right" in open(os.path.join(WEB, page)).read()
+
+
+def test_a_phones_chrome_leaves_the_screen_to_the_notebook():
+    """Portrait: each row of the top is one line that scrolls sideways, the side tabs only with a panel open (View has
+    them), and the top steps aside for the keyboard. On its side: no toolbar, menus on the title's line, a one-line Ask box."""
+    js, html = app_files()
+    a = html.index("a phone's chrome is small")
+    for rule in (".toprow { flex-wrap: nowrap; overflow-x: auto;", ".toolbar { flex-wrap: nowrap; overflow-x: auto;", ".side.shut .rail { display: none; }",
+                 "html.kbopen .top { display: none; }"):
+        assert rule in html[a:a + 2000], rule
+    b = html.index("@media (max-width: 960px) and (max-height: 500px) and (orientation: landscape)")
+    assert ".toolbar { display: none; }" in html[b:b + 700] and ".askfoot { display: none; }" in html[b:b + 700]
+    assert 'side("runs", "Runs"), side("now", "Now: what each agent is doing"), side("files", "Files"), side("find", "Find")' in js

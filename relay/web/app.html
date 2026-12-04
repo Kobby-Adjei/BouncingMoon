@@ -153,7 +153,7 @@ label.lab { display: block; margin: 0 0 4px; font-weight: 500; }
 .menubar { display: flex; flex-wrap: wrap; gap: 0 2px; margin-left: -6px; }
 .menubar button { padding: 1px 6px; border: 0; border-radius: 3px; background: none; font-size: 13.5px; color: var(--ink); }
 .menubar button:hover, .menubar button[aria-expanded="true"] { background: var(--hover); }
-.menubar .saved { padding: 1px 6px; font-size: 13.5px; color: var(--ink2); }
+.menubar .saved { padding: 1px 6px; font-size: 13.5px; color: var(--ink2); white-space: nowrap; }
 .people { display: flex; align-items: center; padding: 0; border: 0; background: none; }
 .people .av + .av { margin-left: -6px; }
 .av { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--bg);
@@ -755,6 +755,20 @@ details.tstep > a.l1 { padding-left: 32px; }
 .askopt.on { box-shadow: inset 2px 0 0 var(--blue); }
 .nextall li + li { margin-top: 4px; }
 
+/* a phone on its side: the screen is short, so the toolbar goes (Insert has it) and the Ask box is one line */
+@media (max-width: 960px) and (max-height: 500px) and (orientation: landscape) {
+  .toolbar { display: none; }
+  .askfoot { display: none; }
+  .askta { max-height: 44px; }
+  .titlebox { flex-direction: row; align-items: center; gap: 0 10px; flex: none; max-width: none; }
+  .titlebox .fname { max-width: 30vw; }
+  .menubar { flex-wrap: nowrap; }
+  .toprow { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .toprow > * { flex: none; }
+  .side.shut .rail { display: none; }
+  .nb { padding-bottom: calc(var(--askh, 60px) + 12px); }
+}
+
 /* a new notebook: a question box that looks like one */
 .newq { display: grid; gap: 14px; padding: 2px 0 0 12px; }
 .newq .qlab { font-size: 16px; font-weight: 600; margin: 0; }
@@ -811,6 +825,23 @@ details.tstep > a.l1 { padding-left: 32px; }
   .askmore { display: none; }
   .nb { padding-bottom: calc(var(--askh, 120px) + 32px); }
   .askkeys { display: none; }
+  /* a phone's chrome is small: each row of the top is one line that scrolls sideways (title, what needs you, who's
+     here, autopilot, the machine, you; then the menus; then adding cells), the side tabs show only with a panel open
+     (View has them), and the top steps aside while the keyboard is up */
+  .toprow { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; padding: 2px 12px 0; gap: 0 8px; }
+  .toprow .mebtn { order: 9; }
+  .toprow::-webkit-scrollbar, .toolbar::-webkit-scrollbar, .menubar::-webkit-scrollbar { display: none; }
+  .toprow > * { flex: none; }
+  .titlebox { flex: 1 0 62vw; max-width: 72vw; }
+  .menubar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .menubar button, .menubar .saved { flex: none; }
+  .toolbar { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; padding: 0 8px 2px; }
+  .toolbar > * { flex: none; }
+  .side.shut .rail { display: none; }
+  html.kbopen .top { display: none; }
+  .askfoot { flex-wrap: nowrap; }
+  .askfoot .askto { min-width: 0; overflow: hidden; }
+  .jumpnow.inbar { flex: none; }
   .talk { margin-left: 0; }
   .tbtns { margin-left: 0; }
   .toolbar .nowbtn { margin-left: 0; }
