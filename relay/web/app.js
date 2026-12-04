@@ -833,6 +833,13 @@ function signOut(message) {
   try { for (const k of Object.keys(localStorage)) if (k.startsWith("bm_ask_")) localStorage.removeItem(k); } catch {}
   signin(message);
 }
+// a code or text draft changed in another tab: this tab shows it too, unless you're typing in one here
+addEventListener("storage", (e) => {
+  if (!LAB || e.key !== draftKey(LAB)) return;
+  const typing = document.activeElement && document.activeElement.closest && document.activeElement.closest(".cell.draft");
+  if (typing) return;
+  ui.drafts = ui.drafts.filter((d) => !KEPT.has(d.kind)); restoreDrafts(); draw();
+});
 // signed out in another tab: this one stops showing the notebook at once, not on its next read
 addEventListener("storage", (e) => { if (e.key === "relay_key" && !e.newValue && KEY && e.oldValue === KEY) signOut("You signed out in another tab."); });
 function userSignOut() {
@@ -1722,6 +1729,15 @@ function planBlock(p, key) {
 }
 const sourceLink = (src) => !src ? null : /^https?:\/\//.test(src.url || "") ? h("a", { href: src.url, target: "_blank", rel: "noopener noreferrer", text: src.title || src.url }) : h("span", { text: src.title || src.ref || "a source" });
 
+// a save refused because it changed since the edit began (another tab or person): both versions, and the choice
+function conflictBox(theirs, useTheirs, keepMine) {
+  return h("div", { class: "confirm", role: "alert", "data-k": "conflict" },
+    h("span", null, h("b", { text: "It changed since you opened it. " }), "Now it says:"),
+    h("pre", { class: "out wrap", style: "margin:4px 0", text: theirs || "(empty)" }),
+    h("div", { class: "row" }, h("button", { class: "btn small", type: "button", "data-k": "conflict-theirs", onclick: useTheirs }, "Use that, and edit it"),
+      h("button", { class: "btn small danger", type: "button", "data-k": "conflict-mine", onclick: keepMine }, "Save mine over it")));
+}
+const conflictOf = (x) => x && x.status === 409 && x.data && x.data.detail && typeof x.data.detail === "object" ? x.data.detail.current : null;
 // ---- the title: the question
 function titleCell() {
   const lab = NB.lab;
@@ -1735,11 +1751,18 @@ function editTitle() {
   const q = h("textarea", { class: "plain", rows: "2", maxlength: "600", "aria-label": "The question", placeholder: "The question" }); q.value = lab.question || "";
   const close = () => { ui.editing = null; draw(); };
   const save = h("button", { class: "btn primary small", type: "submit" }, "Save");
-  const form = h("form", { class: "box focus big", onsubmit: async (e) => {
-    e.preventDefault(); save.disabled = true;
-    try { await api("PUT", `/labs/${enc(LAB)}`, { name: name.value.trim() || lab.name, question: q.value.trim() }); ui.editing = null; await refresh(true); }
-    catch (x) { toast(x.message); save.disabled = false; }
-  } }, name, q, h("div", { class: "row" }, save, h("button", { class: "btn small", type: "button", onclick: close }, "Cancel")));
+  const clash = h("div");
+  let was = { was_name: lab.name, was_question: lab.question || "" };
+  const put = async (guard) => {
+    save.disabled = true;
+    try { await api("PUT", `/labs/${enc(LAB)}`, { name: name.value.trim() || lab.name, question: q.value.trim(), ...(guard ? was : {}) }); ui.editing = null; await refresh(true); done("title", "Saved"); }
+    catch (x) { const now = conflictOf(x); save.disabled = false;
+      if (now) fill(clash, conflictBox([now.name, now.question].filter((v) => v != null).join("\n"),
+        () => { if (now.name != null) name.value = now.name; if (now.question != null) q.value = now.question; was = { was_name: now.name ?? was.was_name, was_question: now.question ?? was.was_question }; fill(clash); },
+        () => { fill(clash); put(false); }));
+      else toast(x.message); }
+  };
+  const form = h("form", { class: "box focus big", onsubmit: (e) => { e.preventDefault(); put(true); } }, name, q, clash, h("div", { class: "row" }, save, h("button", { class: "btn small", type: "button", onclick: close }, "Cancel")));
   ui.editing = cell("title", { cls: "draft" }, form);
   draw(); q.focus();
 }
@@ -1770,12 +1793,17 @@ function editBrief() {
   ta.value = lab.brief || ""; grow(ta);
   const closeBrief = () => { ui.editBrief = null; draw(); };
   const save = h("button", { class: "btn primary small", type: "submit", "data-k": "brief-save" }, "Save");
-  const form = h("form", { class: "box focus big", onsubmit: async (e) => {
-    e.preventDefault(); save.disabled = true;
-    try { await api("PUT", `/labs/${enc(LAB)}`, { brief: ta.value }); ui.editBrief = null; await refresh(true); done("brief", "Saved"); }
-    catch (x) { toast(x.message); save.disabled = false; }
-  }, onkeydown: (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); form.requestSubmit(); } else if (e.key === "Escape") { e.preventDefault(); closeBrief(); } } },
-    h("span", { class: "blabel", text: "Brief for agents" }), ta,
+  const clash = h("div");
+  let wasBrief = lab.brief || "";
+  const put = async (guard) => {
+    save.disabled = true;
+    try { await api("PUT", `/labs/${enc(LAB)}`, { brief: ta.value, ...(guard ? { was_brief: wasBrief } : {}) }); ui.editBrief = null; await refresh(true); done("brief", "Saved"); }
+    catch (x) { const now = conflictOf(x); save.disabled = false;
+      if (now && now.brief != null) fill(clash, conflictBox(now.brief, () => { ta.value = now.brief; wasBrief = now.brief; fill(clash); ta.focus(); }, () => { fill(clash); put(false); }));
+      else toast(x.message); }
+  };
+  const form = h("form", { class: "box focus big", onsubmit: (e) => { e.preventDefault(); put(true); }, onkeydown: (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); form.requestSubmit(); } else if (e.key === "Escape") { e.preventDefault(); closeBrief(); } } },
+    h("span", { class: "blabel", text: "Brief for agents" }), ta, clash,
     h("p", { class: "hint", style: "margin:0", text: "Every agent reads this before each task. Each change is kept in the notebook's activity." }),
     h("div", { class: "row" }, save, h("button", { class: "btn small", type: "button", onclick: closeBrief }, "Cancel")));
   ui.editBrief = cell("brief", { cls: "draft brief" }, form);
@@ -2141,22 +2169,26 @@ function noteCell(c) {
     const ta = h("textarea", { class: "plain prose", rows: "3", maxlength: "20000", "aria-label": "Text", "data-k": "note-edit-" + c.id }); ta.value = ed.text; grow(ta);
     ta.addEventListener("input", () => { ed.text = ta.value; keepNoteEdit(); });
     const err = h("p", { class: "err", role: "alert" });
-    const save = async () => {
-      try { await api("PUT", `/labs/${enc(LAB)}/notes/${enc(c.id)}`, { text: ta.value }); ui.editNote = null; keepNoteEdit(); await refresh(true); }
-      catch (x) { err.textContent = x.message; }
+    if (ed.was == null) ed.was = c.text;                 // what it said when this edit began
+    const clash = h("div");
+    const save = async (guard = true) => {
+      try { await api("PUT", `/labs/${enc(LAB)}/notes/${enc(c.id)}`, { text: ta.value, ...(guard ? { was: ed.was } : {}) }); ui.editNote = null; keepNoteEdit(); await refresh(true); }
+      catch (x) { const now = conflictOf(x);
+        if (typeof now === "string") fill(clash, conflictBox(now, () => { ta.value = ed.text = ed.was = now; keepNoteEdit(); fill(clash); ta.focus(); }, () => { fill(clash); save(false); }));
+        else err.textContent = x.message; }
     };
     const cancel = () => { ui.editNote = null; keepNoteEdit(); draw(); };
     const form = h("form", { class: "box focus", style: "padding:10px 12px;display:grid;gap:8px", onsubmit: (e) => { e.preventDefault(); save(); },
       onkeydown: (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey || e.shiftKey)) { e.preventDefault(); save(); } else if (e.key === "Escape") { e.preventDefault(); cancel(); } } },
-      ta, h("div", { class: "row" }, h("button", { class: "btn primary small", type: "submit" }, "Save"), h("button", { class: "btn small", type: "button", onclick: cancel }, "Cancel"),
+      ta, clash, h("div", { class: "row" }, h("button", { class: "btn primary small", type: "submit" }, "Save"), h("button", { class: "btn small", type: "button", onclick: cancel }, "Cancel"),
         h("span", { class: "hint", text: "Ctrl+Enter saves · Esc cancels · kept on this device until saved" })));
     return cell(c.id, { cls: "gap note draft" }, form, err);
   }
   return cell(c.id, { cls: "gap note" }, h("div", { class: "outp textcell", ondblclick: () => canEditNote(c) && editNote(c) }, ...prose(c.text)),
     h("p", { class: "noteby", text: `${who(c.by).you ? "You" : c.by} · ${stamp(c.updated)}${c.updated - c.created > 2 ? " · edited" : ""}` }));
 }
-const canEditNote = (c) => isPerson() && (c.by === ME.handle || isHead());
-function editNote(c) { ui.editNote = { id: c.id, text: c.text }; keepNoteEdit(); draw(); const t = app.querySelector(`[data-k="note-edit-${CSS.escape(c.id)}"]`); if (t) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); } }
+const canEditNote = (c) => isPerson() && c.by === ME.handle;     // its author's words: the head hides or deletes, never rewrites
+function editNote(c) { ui.editNote = { id: c.id, text: c.text, was: c.text }; keepNoteEdit(); draw(); const t = app.querySelector(`[data-k="note-edit-${CSS.escape(c.id)}"]`); if (t) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); } }
 // deleting your text cell: gone from the page at once, Undo for a few seconds, then gone from the hub
 const pendingDeletes = new Map();
 function deleteNote(c) {
@@ -2178,7 +2210,8 @@ function cellActions(c) {
   const add = (key, label, icon, run, extra) => acts.push({ key, label, icon, run, ...extra });
   const x = c.idea && idea(c.idea);
   if (c.kind === "note") {
-    if (canEditNote(c)) { add("edit", "Edit", ICON.pen, () => editNote(c)); add("delete", "Delete", ICON.trash, () => deleteNote(c), { ask: "Delete this text cell?", yes: "Delete" }); }
+    if (canEditNote(c)) add("edit", "Edit", ICON.pen, () => editNote(c));
+    if (isPerson() && (c.by === ME.handle || isHead())) add("delete", "Delete", ICON.trash, () => deleteNote(c));      // at once, with Undo: no question first
   } else if (c.kind === "run" || c.kind === "experiment") {
     const going = c.kind === "experiment" && ["approved", "running"].includes(c.status);
     if (going) add("stop", "Stop", ICON.stop, press(() => api("POST", `/experiments/${enc(c.id)}/stop`)));

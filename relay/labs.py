@@ -221,6 +221,13 @@ class MethodIn(BaseModel):
     rules: list[str] = Field(default_factory=list, max_length=20)
 
 
+class LabConflict(Exception):
+    """A save over a newer version: what each changed field is now."""
+    def __init__(self, current: dict):
+        super().__init__("It changed since you opened it.")
+        self.current = current
+
+
 class LabEdit(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=80)
     method: Optional[str] = Field(default=None, min_length=1, max_length=60)      # the name of the lab's method
@@ -229,6 +236,9 @@ class LabEdit(BaseModel):
     rules: Optional[list[str]] = Field(default=None, max_length=20)
     stance: Optional[str] = Field(default=None, max_length=300)
     would_change: Optional[str] = Field(default=None, max_length=300)
+    was_brief: Optional[str] = Field(default=None, max_length=BRIEF_MAX)   # what each was when editing began: a newer save
+    was_name: Optional[str] = Field(default=None, max_length=120)          # isn't overwritten without seeing it
+    was_question: Optional[str] = Field(default=None, max_length=600)
     brief: Optional[str] = Field(default=None, max_length=BRIEF_MAX)       # the brief for agents: plain text, the head's
     runtime: Optional[str] = Field(default=None, max_length=32)          # the head's runner it runs on; "" for none
     budget: Optional[float] = Field(default=None, ge=0, le=10_000)       # dollars the lab's BouncingMoon-run agents may spend
@@ -899,6 +909,11 @@ class Labs:
             for col in ("stance", "would_change"):
                 if getattr(body, col) is not None:
                     sets.append(f"{col}=?"); args.append(" ".join(getattr(body, col).split()))
+            norm = lambda t: "\n".join(l.rstrip() for l in (t or "").replace("\r", "").strip().split("\n"))
+            stale = [(k, cur) for k, was, cur in (("brief", body.was_brief, brief_of(r)), ("name", body.was_name, r["name"]), ("question", body.was_question, r["question"]))
+                     if was is not None and norm(was) != norm(cur)]
+            if stale:
+                raise LabConflict({k: cur for k, cur in stale})
             if body.brief is not None:
                 brief = "\n".join(l.rstrip() for l in body.brief.replace("\r", "").strip().split("\n"))
                 if brief != brief_of(r):
@@ -1371,6 +1386,8 @@ def mount(app, hub, labs: Labs) -> None:
             return fn(*a)
         except LabError as e:
             raise HTTPException(400, str(e)) from None
+        except LabConflict as e:
+            raise HTTPException(409, {"message": str(e), "current": e.current}) from None
 
     def who(me: dict) -> dict:
         if me["role"] == "admin":

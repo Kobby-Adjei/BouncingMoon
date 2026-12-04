@@ -228,3 +228,28 @@ def test_a_cloud_run_streams_its_output_and_stops_when_asked():
     assert said and "line 0" in "".join(said) and r["streamed"]                    # its lines came while it ran
     done = box.run("print('ok')", 10, stop=lambda: False, out=lambda t: None)
     assert done["exit_code"] == 0 and done["stdout"] == "ok\n" and not done["stopped"]
+
+
+def test_a_save_over_a_newer_version_is_refused_and_notes_are_their_authors(board):
+    from relay.tests.test_hypotheses import ADMIN
+    c, app, kobby, labx = board
+    lid = labx["id"]
+    assert c.put(f"/labs/{lid}", headers=H(kobby), json={"brief": "Use 5 seeds."}).status_code == 200
+    # another tab changed it meanwhile: a save that began from the old text is refused, with what it says now
+    c.put(f"/labs/{lid}", headers=H(kobby), json={"brief": "Use 8 seeds.", "was_brief": "Use 5 seeds."})
+    r = c.put(f"/labs/{lid}", headers=H(kobby), json={"brief": "Use 5 seeds, and a silence clip.", "was_brief": "Use 5 seeds."})
+    assert r.status_code == 409 and r.json()["detail"]["current"] == {"brief": "Use 8 seeds."}
+    assert c.put(f"/labs/{lid}", headers=H(kobby), json={"brief": "Both.", "was_brief": "Use 8 seeds."}).status_code == 200
+    q = c.get(f"/labs/{lid}", headers=H(kobby)).json()["question"]
+    r = c.put(f"/labs/{lid}", headers=H(kobby), json={"question": "New?", "was_question": q + " (old)"})
+    assert r.status_code == 409 and r.json()["detail"]["current"]["question"] == q
+    # a text cell: only its author edits it, and not over a newer version
+    code = c.post("/invites", headers=H(ADMIN), json={"handle": "ama", "role": "human"}).json()["code"]
+    ama = c.post("/invites/claim", json={"code": code}).json()["token"]
+    c.post(f"/labs/{lid}/members", headers=H(kobby), json={"handle": "ama", "role": "member"})
+    nid = c.post(f"/labs/{lid}/notes", headers=H(ama), json={"text": "My notes."}).json()["id"]
+    r = c.put(f"/labs/{lid}/notes/{nid}", headers=H(kobby), json={"text": "The head's words."})
+    assert r.status_code == 400 and "it's theirs" in r.json()["detail"]
+    c.put(f"/labs/{lid}/notes/{nid}", headers=H(ama), json={"text": "My notes, v2.", "was": "My notes."})
+    r = c.put(f"/labs/{lid}/notes/{nid}", headers=H(ama), json={"text": "My notes, other tab.", "was": "My notes."})
+    assert r.status_code == 409 and r.json()["detail"]["current"] == "My notes, v2."

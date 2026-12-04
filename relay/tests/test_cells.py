@@ -29,14 +29,14 @@ def test_text_cells_are_their_authors_to_change(board):
     cells = nb(c, kobby, lid)["cells"]
     assert [x["kind"] for x in cells] == ["note"] and cells[0]["text"].startswith("# Plan") and cells[0]["mine"] is False
     assert nb(c, ama, lid)["cells"][0]["mine"] is True
-    # its author and the head may change it; another member may not, and someone outside the notebook can't even see it
+    # only its author changes it (the head can hide or delete it); someone outside the notebook can't even see it
     c.post(f"/labs/{lid}/members", headers=H(kobby), json={"handle": "zed", "role": "member"})
     assert c.put(f"/labs/{lid}/notes/{n['id']}", headers=H(zed), json={"text": "mine now"}).status_code == 400
     c.delete(f"/labs/{lid}/members/zed", headers=H(kobby))
     assert c.post(f"/labs/{lid}/notes", headers=H(zed), json={"text": "let me in"}).status_code == 400
     assert c.get(f"/labs/{lid}/notebook", headers=H(zed)).status_code == 400
     assert c.put(f"/labs/{lid}/notes/{n['id']}", headers=H(ama), json={"text": "Read Liu 2024 first."}).json()["text"] == "Read Liu 2024 first."
-    assert c.put(f"/labs/{lid}/notes/{n['id']}", headers=H(kobby), json={"text": "Read Liu 2024 and Chen 2023."}).status_code == 200
+    assert c.put(f"/labs/{lid}/notes/{n['id']}", headers=H(kobby), json={"text": "Read Liu 2024 and Chen 2023."}).status_code == 400   # not under ama's name
     assert c.put(f"/labs/{lid}/notes/{n['id']}", headers=H(ama), json={"text": " "}).status_code in (400, 422)
     # deleting is a real delete; the activity keeps a line that a text cell went, not what it said
     assert c.delete(f"/labs/{lid}/notes/{n['id']}", headers=H(zed)).status_code == 400
