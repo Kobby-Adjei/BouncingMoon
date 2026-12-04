@@ -429,7 +429,7 @@ def test_now_says_what_each_agent_is_doing_and_the_next_step_is_one_button():
     js, html = app_files()
     assert 'const STATE_WORDS = { work: "working", wait: "waiting for you", stuck: "stuck", idle: "idle" };' in js
     assert "function nowPanel()" in js and "function nowStrip()" not in js and ".nowstrip" not in html      # a phone's Now strip went: the count says it
-    assert "const kids = [stand(titleCell()), stand(briefCell()), nextCard(), hiddenNote(), ...cells];" in js and '"Next step"' in js
+    assert "const kids = [archived, stand(titleCell()), stand(briefCell()), nextCard(), hiddenNote(), ...cells];" in js and '"Next step"' in js
     for step in ('"Add an idea"', '"Lock its test"', '"Test it"', '"Get a second opinion"', '"Search prior work"', '"Run overnight"', '"Write it up"'):
         assert step in js, step
     # ideas and tasks by their own words: no "H1" or task numbers in headers and the contents

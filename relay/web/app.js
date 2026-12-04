@@ -1125,6 +1125,8 @@ function runtimeButton() {
     up ? h("span", { class: "ok" }, ICON.check()) : h("span", { class: "warn", text: "!" }),
     h("span", { text: m.cloud ? "Cloud" : m.handle }),
     h("span", { class: "bars" }, m.cloud ? meter("min", mins, lab.cloud_limit) : null, meter("$", lab.spent || 0, lab.budget)),
+    // a phone has no room for bars: the numbers themselves
+    h("span", { class: "rtnum", text: [m.cloud && lab.cloud_limit ? `${mins}/${lab.cloud_limit} min` : null, lab.budget ? `${money(lab.spent || 0)}/${money(lab.budget)}` : null].filter(Boolean).join(" · ") }),
     ICON.down());
 }
 function toolbar() {
@@ -1146,7 +1148,8 @@ function toolbar() {
 }
 const jump = (id) => { const ch = NB && !$("c-" + id) && NB.cells.find((c) => c.id === id && c.chore);
   if (ch) { ui.open.add("chores-" + (ch.step || 0)); draw(); }
-  const b = !$("c-" + id) && baseOf(id), el = $("c-" + id) || (b && $("c-" + inView(b).id)); if (el) { el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); el.setAttribute("tabindex", "-1"); el.focus({ preventScroll: true }); } };
+  const b = !$("c-" + id) && baseOf(id), el = $("c-" + id) || (b && $("c-" + inView(b).id)); if (el) { el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); el.setAttribute("tabindex", "-1"); el.focus({ preventScroll: true });
+    setTimeout(() => { const e2 = $(el.id); if (e2) { const t = e2.getBoundingClientRect().top, want = parseFloat(getComputedStyle(e2).scrollMarginTop) || 0; if (Math.abs(t - want) > 24) e2.scrollIntoView({ block: "start" }); } }, 700); } };
 
 // ------------------------------------------------------------------ the side: contents, files, find
 // one word for where an idea stands, agreeing with its verdict and its checks: a run that went the other way didn't hold
@@ -1421,7 +1424,11 @@ function draw(opts) {
     // a new version being written goes under the code it is a version of, not at the bottom
     for (const d of ui.drafts) if (d.data && d.data.replaces && baseOf(d.data.replaces) === c) { placed.add(d); cells.push(stand(d.node)); }
   }
-  const kids = [stand(titleCell()), stand(briefCell()), nextCard(), hiddenNote(), ...cells];
+  // an archived notebook says so before anything else, with the way back
+  const archived = NB.lab.archived ? h("section", { class: "cell nextcell", "data-k": "archived" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, h("div", { class: "nextcard" },
+    h("span", { class: "nlabel", text: "Archived" }), h("p", { class: "nwhy", text: "This notebook is archived: everything in it is kept as it was, and nothing new starts." }),
+    isHead() ? h("button", { class: "btn small", type: "button", "data-k": "unarchive", onclick: () => archiveNotebook(false) }, "Take it out of the archive") : null))) : null;
+  const kids = [archived, stand(titleCell()), stand(briefCell()), nextCard(), hiddenNote(), ...cells];
   if (!NB.cells.length && !ui.drafts.length) kids.push(emptyCell());
   kids.push(...ui.drafts.filter((d) => !placed.has(d)).map((d) => stand(d.node)), stand(askBar()));
   const vw = $("viewer"), pn = app.querySelector(".panel");          // panes that scroll on their own keep their place across a redraw
@@ -1848,6 +1855,10 @@ function briefCell() {
       h("div", { class: "bhead" }, h("span", { class: "blabel", text: "Brief for agents" }),
         h("span", { class: "dim", text: head ? "Every agent reads this before it works." : `Every agent reads this before it works. ${nm(lab.head)} writes it.` }),
         head && text ? h("button", { class: "link", type: "button", "data-k": "edit-brief", onclick: editBrief }, "Edit") : null),
+      // just saved: the lines that changed, marked (said once, until the next edit or reload)
+      ui.briefWas != null && text ? (() => { const was = new Set(String(ui.briefWas).split("\n").map((l) => l.trim())), changed = lines.filter((l) => l.trim() && !was.has(l.trim()));
+        return changed.length ? h("div", { class: "bchanged", "data-k": "brief-changed" }, h("span", { class: "dim", text: `Changed just now (${plural(changed.length, "line")}):` }),
+          h("ul", null, ...changed.slice(0, 8).map((l) => h("li", null, h("mark", { class: "findhit", text: l.replace(/^[-*]\s*/, "") }))))) : null; })() : null,
       text ? h("div", { class: "bbody" }, ...prose(long ? lines.slice(0, 3).join("\n") + " …" : text),
         lines.length > 4 ? moreBtn("brief", long ? `Show all of it (${lines.length} lines)` : "Show less") : null)
         : h("p", { class: "bbody dim" }, "Tell every agent how to work here: your rules, what you care about, what would change your mind. ",
@@ -1866,7 +1877,8 @@ function editBrief() {
   let wasBrief = lab.brief || "";
   const put = async (guard) => {
     save.disabled = true;
-    try { await api("PUT", `/labs/${enc(LAB)}`, { brief: ta.value, ...(guard ? { was_brief: wasBrief } : {}) }); ui.editBrief = null; await refresh(true); done("brief", "Saved"); }
+    try { await api("PUT", `/labs/${enc(LAB)}`, { brief: ta.value, ...(guard ? { was_brief: wasBrief } : {}) }); ui.editBrief = null; ui.open.add("brief");
+      ui.briefWas = wasBrief; await refresh(true); done("brief", "Saved"); }
     catch (x) { const now = conflictOf(x); save.disabled = false;
       if (now && now.brief != null) fill(clash, conflictBox(now.brief, () => { ta.value = now.brief; wasBrief = now.brief; fill(clash); ta.focus(); }, () => { fill(clash); put(false); }));
       else toast(x.message); }
@@ -2467,11 +2479,15 @@ async function editTask(c) {
 function savePlot(c, kind) {
   const svg = app.querySelector(`#c-${CSS.escape(c.id)} svg.plot`);
   if (!svg) return toast("This cell has no plot yet.");
+  // a plot for a paper or a slide: in the light palette, whatever the screen shows now
+  const root = document.documentElement, was = root.getAttribute("data-theme");
+  root.setAttribute("data-theme", "light");
   const clone = svg.cloneNode(true), from = [svg, ...svg.querySelectorAll("*")], to = [clone, ...clone.querySelectorAll("*")];
   from.forEach((el, i) => { const cs = getComputedStyle(el); for (const p of ["fill", "stroke", "stroke-width", "stroke-dasharray", "opacity", "font-size", "font-family", "font-weight", "text-anchor", "dominant-baseline"]) { const v = cs.getPropertyValue(p); if (v) to[i].style.setProperty(p, v); } });
   const box = svg.viewBox.baseVal, w = box && box.width || svg.clientWidth, hh = box && box.height || svg.clientHeight;
   clone.setAttribute("xmlns", SVGNS); clone.setAttribute("width", w); clone.setAttribute("height", hh);
   clone.insertBefore(s("rect", { x: box ? box.x : 0, y: box ? box.y : 0, width: w, height: hh, fill: getComputedStyle(document.body).backgroundColor }), clone.firstChild);
+  if (was == null) root.removeAttribute("data-theme"); else root.setAttribute("data-theme", was);
   const text = new XMLSerializer().serializeToString(clone), name = `${(idea(c.idea) || {}).label || c.id}-plot`;
   if (kind === "svg") return saveFile(text, `${name}.svg`, "image/svg+xml");
   const img = new Image();
@@ -2794,15 +2810,25 @@ function jsonView(text) {                     // JSON as an editor shows it: lin
   return out;
 }
 function proofBody(d, name) {
-  let pretty = d.text;
-  try { pretty = JSON.stringify(JSON.parse(d.text), null, 2); } catch {}
+  let pretty = d.text, j = null;
+  try { j = JSON.parse(d.text); pretty = JSON.stringify(j, null, 2); } catch {}
   const lines = pretty.split("\n"), cut = ui.open.has("proof-all") ? lines.length : Math.min(lines.length, 400);
   const cmd = `python -m relay.receipt verify ${name} --key ${d.key ? d.key.key : "<this hub's key>"}`;
-  return h("div", null,
-    h("div", { class: "vbody" }, h("div", { class: "lines" },
-      h("pre", { class: "nums", "aria-hidden": "true", text: lines.slice(0, cut).map((_, i) => i + 1).join("\n") }), h("pre", null, ...jsonView(lines.slice(0, cut).join("\n"))))),
-    cut < lines.length ? moreBtn("proof-all", `Show all ${lines.length} lines`) : null,
-    h("div", { class: "vnote" }, h("p", { class: "hint", text: "Signed by this hub. Anyone can check it offline, without trusting the hub: the verdict is worked out again from the numbers in the file." }), copyBlock(cmd)));
+  // first what it says, in words: the verdict, each check, the counted runs, who signed it and when (your local time)
+  const STATUS = { survived: "Holds", falsified: "Failed", inconclusive: "Not settled", testing: "Still being tested", untested: "Not tested", withdrawn: "Withdrawn" };
+  const GATE = { evidence: "evidence", code: "the numbers", data: "the data", ["ri" + "val"]: "second opinion" };     // the file's own keys
+  const sig = j && j.signature || {}, idea_ = j && (j["hy" + "pothesis"] || null);     // the file's own key for the idea
+  const summary = j ? h("div", { class: "vnote proofsum", style: "border-top:0", "data-k": "proof-summary" },
+    h("p", null, h("b", { text: `${STATUS[j.status] || j.status}` }), idea_ ? ` · ${idea_.text}` : ""),
+    j.reason ? h("p", { class: "hint", text: j.reason }) : null,
+    j.gates ? h("ul", { class: "plist" }, ...Object.entries(j.gates).map(([k, g]) => h("li", null, m(g.state === "pass" ? "pass" : g.state === "fail" ? "fail" : "waiting"), ` ${GATE[k] || k}: `, h("span", { class: "dim", text: g.says || g.state || "" })))) : null,
+    h("p", { class: "hint", text: [(j.runs || []).length ? `${plural(j.runs.length, "counted run")}: ${(j.runs || []).map((r) => r.id).slice(0, 6).join(", ")}${j.runs.length > 6 ? "…" : ""}` : "No counted runs",
+      (j.checks || []).length ? plural(j.checks.length, "second opinion") : null,
+      `signed by ${j.hub || "this hub"}${sig.key_id ? ` (key ${sig.key_id})` : ""}`, j.issued ? `on ${stamp(j.issued)}` : null].filter(Boolean).join(" · ") })) : null;
+  return h("div", null, summary,
+    h("div", { class: "vnote" }, h("p", { class: "hint", text: "Signed by this hub. Anyone can check it offline, without trusting the hub: the verdict is worked out again from the numbers in the file." }), copyBlock(cmd)),
+    h("div", { class: "vbody" }, h("div", { class: "lines" }, h("pre", { class: "wrap" }, ...jsonView(lines.slice(0, cut).join("\n"))))),     // wrapped: no sideways scroll
+    cut < lines.length ? moreBtn("proof-all", `Show all ${lines.length} lines`) : null);
 }
 // ---- two runs side by side: their code as one line diff, their METRIC values per arm and seed, and one plot of both
 function compareBody(d, v) {
@@ -4747,7 +4773,11 @@ function importIpynb() {
       return toast(`From ${file.name}: ${came} text cell${came === 1 ? "" : "s"} and ${code.length} code cell${code.length === 1 ? "" : "s"} went to the notebook you imported into.`);
     }
     for (const c of code) { const d = { kind: "code", uid: ++draftUid, lab }; d.node = DRAFT.code(d, { code: src(c) }); ui.drafts.push(d); }
+    const before = new Set((NB ? NB.cells : []).map((c) => c.id));
+    incoming.lab = null;                            // your own import isn't "new": it's counted as seen, and you're taken to it
     keepDrafts(); await refresh(true);
+    const firstNew = NB && NB.cells.find((c) => !before.has(c.id));
+    if (firstNew) jump(firstNew.id); else if (ui.drafts.length) { const d = ui.drafts[ui.drafts.length - code.length]; if (d && d.node) d.node.scrollIntoView({ block: "start" }); }
     toast(`From ${file.name}: ${came} text cell${came === 1 ? "" : "s"}, and ${code.length} code cell${code.length === 1 ? "" : "s"} to run (kept on this device until you run them).`);
   });
   document.body.append(pick); pick.click();
@@ -4814,7 +4844,7 @@ function viewMenu() {
   const n = NB ? (NB.hidden || []).length : 0;
   return [side("toc", "Table of contents"), side("runs", "Runs"), side("now", "Now: what each agent is doing"), side("files", "Files"), side("find", "Find"), side("activity", "Activity"), "-",
     { label: "Show all code and output", off: !NB, run: () => { keys.forEach((k) => ui.open.add(k)); draw(); } }, { label: "Fold long code and output", off: !NB, run: () => { keys.forEach((k) => ui.open.delete(k)); draw(); } },
-    { label: ui.showHidden ? "Leave hidden cells out" : "Show hidden cells", about: n ? String(n) : "", off: !n, run: () => { ui.showHidden = !ui.showHidden; refresh(true); } }, "-",
+    { label: ui.showHidden ? "Leave hidden cells out" : "Show hidden cells", about: n ? String(n) : "", off: !n, run: () => { ui.showHidden = !ui.showHidden; incoming.lab = null; refresh(true); } }, "-",
     pick("system", "System"), pick("light", "Light"), pick("dark", "Dark")];
 }
 const insertMenu = () => [insert("Code cell", "code", "A or B"), insert("Text cell", "text", "T"),

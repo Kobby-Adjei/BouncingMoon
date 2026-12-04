@@ -259,6 +259,7 @@ pre.out.res { white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px 12px
 .viewer .vbody { overflow-x: auto; }
 .lines { display: flex; }
 .lines pre { margin: 0; padding: 10px 14px; font: 13.5px/1.55 var(--mono); }
+.lines pre.wrap { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .lines pre.nums { padding: 10px 0 10px 10px; text-align: right; user-select: none; color: var(--ink2); }
 .vnote { padding: 10px 14px; border-top: 1px solid var(--line2); display: grid; gap: 8px; }
 /* lineage: a run's from line, the Runs tree, a verdict's counted runs, two runs compared */
@@ -485,6 +486,7 @@ button.opt:hover:not(:disabled) { background: var(--hover); }
 .toast { position: fixed; z-index: 40; left: 50%; bottom: calc(20px + var(--kb, 0px) + var(--lift, max(var(--askh, 0px), env(safe-area-inset-bottom)))); transform: translateX(-50%); max-width: calc(100vw - 32px); padding: 9px 14px; border-radius: 4px; background: var(--btn); color: var(--on-btn); box-shadow: var(--shadow); }
 .offnote { display: none; position: sticky; top: 0; z-index: 40; padding: 4px 16px; background: var(--code); border-bottom: 1px solid var(--line); font-size: 13.5px; color: var(--ink2); }
 .offnote.show { display: block; }
+.rtnum { display: none; font-size: 13.5px; color: var(--ink2); }
 .mebtn { display: inline-flex; align-items: center; justify-content: center; min-width: 34px; min-height: 34px; padding: 0; border: 0; border-radius: 50%; background: none; }
 .mebtn:hover { background: var(--hover); }
 .err.ok { color: var(--ink2); }
@@ -852,6 +854,7 @@ a.askans { color: var(--ink2); text-decoration: none; } a.askans:hover { color: 
   .side.shut .rail { display: none; }
   html.kbopen .top { display: none; }
   html.celledit .askbar, html.celledit .jumpnow { display: none; }
+  .btn.runtime .bars { display: none; } .btn.runtime .rtnum { display: inline; }
   .askfoot { flex-wrap: nowrap; }
   .askfoot .askto { min-width: 0; overflow: hidden; }
   .jumpnow.inbar { flex: none; }
