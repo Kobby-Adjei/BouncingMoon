@@ -4621,14 +4621,34 @@ async function joinNotebook(handle, role) {
 }
 function agentsSheet() {
   const body = h("div", { class: "stack" });
+  let outFor = null;                          // the member whose Take out is open, asking who takes over its job
   async function paint() {
     const head = isHead(), lab = NB.lab;
     const row = (p) => {
       const a = AGENTS[p.handle];
       const role = p.role === "head" ? h("span", { text: "Head" }) : head ? roleSelect(p.role, `Role for ${nm(p.handle)}`) : h("span", { text: ROLE[p.role] || p.role });
       if (role.classList.contains("pick")) role.addEventListener("change", async () => { role.disabled = true; try { await api("POST", `/labs/${enc(LAB)}/members`, { handle: p.handle, role: role.value }); await refresh(true); done(role, "Saved"); } catch (x) { toast(x.message); } role.disabled = false; });
-      const out = p.role !== "head" && (head || p.handle === ME.handle) ? h("button", { class: "link", type: "button", "aria-label": `Take ${nm(p.handle)} out of this notebook`, onclick: async (e) => { e.currentTarget.disabled = true; try { await api("DELETE", `/labs/${enc(LAB)}/members/${enc(p.handle)}`); await refresh(true); paint(); } catch (x) { toast(x.message); } } }, "Take out") : null;
-      return h("tr", null, h("td", null, agentName(p.handle)), h("td", { class: "dim" }, p.person ? null : nowLine(a, p)), h("td", null, role), h("td", null, out));
+      // the head taking an agent out picks who takes over its job (its open tasks and its role), or no one
+      const heirs = head ? Object.values(NB.people).filter((q) => q.handle !== p.handle && q.role !== "head" && !q.person) : [];
+      const takeOut = async (e, to) => { e.currentTarget.disabled = true;
+        try { const r = await api("DELETE", `/labs/${enc(LAB)}/members/${enc(p.handle)}` + (to ? `?to=${enc(to)}` : ""));
+          outFor = null; await refresh(true); paint();
+          const hd = r && r.handed; done(null, hd ? `${nm(hd.to)} took over ${nm(p.handle)}'s job` + (hd.moved.length ? `: ${hd.moved.length} open task${hd.moved.length === 1 ? "" : "s"}` : "") : `${nm(p.handle)} taken out`);
+        } catch (x) { toast(x.message); e.currentTarget.disabled = false; } };
+      const out = p.role !== "head" && (head || p.handle === ME.handle) ? h("button", { class: "link", type: "button", "data-k": "member-out-" + p.handle, "aria-label": `Take ${nm(p.handle)} out of this notebook`, "aria-expanded": heirs.length ? String(outFor === p.handle) : null,
+        onclick: (e) => { if (heirs.length) { outFor = outFor === p.handle ? null : p.handle; paint(); } else takeOut(e, null); } }, "Take out") : null;
+      const main = h("tr", null, h("td", null, agentName(p.handle)), h("td", { class: "dim" }, p.person ? null : nowLine(a, p)), h("td", null, role), h("td", null, out));
+      if (outFor !== p.handle || !heirs.length) return main;
+      const heir = select([...heirs.map((q) => [q.handle, `${nm(q.handle)} takes over its job`, q.role !== "member" ? `now the ${ROLE[q.role] || q.role}` : ""]), ["", "No one: drop its open work"]],
+        heirs[0].handle, { "aria-label": `Who takes over ${nm(p.handle)}'s job`, "data-k": "member-heir-" + p.handle, style: "width:auto;min-width:260px" });
+      const words = h("p", { class: "hint" });
+      const say = () => { const q = NB.people[heir.value], keeps = p.role === "member" || (q && q.role === "lead" && p.role !== "lead");     // as the hub decides it
+        words.textContent = heir.value ? `${nm(heir.value)} gets ${nm(p.handle)}'s open tasks, with where it got to${keeps ? "" : `, and its role (${ROLE[p.role] || p.role})`}. ${nm(p.handle)} gets no more work here. To switch back, add ${nm(p.handle)} again and hand the job back the same way.`
+        : `${nm(p.handle)}'s open tasks here are dropped.`; };
+      heir.addEventListener("change", say); say();
+      return [main, h("tr", { class: "outrow" }, h("td", { colspan: "4" }, h("div", { class: "row", style: "align-items:center;gap:10px;flex-wrap:wrap" }, heir,
+        h("button", { class: "btn small danger", type: "button", "data-k": "member-out-yes-" + p.handle, onclick: (e) => takeOut(e, heir.value || null) }, `Take ${nm(p.handle)} out`),
+        h("button", { class: "btn small", type: "button", onclick: () => { outFor = null; paint(); } }, "Cancel")), words))];
     };
     const others = usable().filter((a) => !NB.people[a.handle]);
     const pick = others.length ? select(others.map((a) => [a.handle, ...optLines(a.handle)]), null, { "aria-label": "An agent on this hub" }) : null;

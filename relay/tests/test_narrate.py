@@ -346,3 +346,35 @@ def test_every_charge_is_a_line_and_cloud_time_is_an_estimate_at_list_price(lab)
     assert rows[("run", "own")]["cost"] == 0 and not rows[("run", "own")]["est"]           # a computer of the head's costs nothing here
     assert got["cloud"]["seconds"] == 60 and got["gpu"]["seconds"] == 120 and got["own"]["seconds"] == 120
     assert [w["time"] for w in got["rows"]] == sorted((w["time"] for w in got["rows"]), reverse=True)   # newest first
+
+
+def test_taking_an_agent_out_hands_its_open_tasks_and_role_to_the_one_the_head_picks(lab):
+    c, app, head, toks, x = lab
+    c.post("/agents", headers=H(head), json={"handle": "gemini-sk"})
+    c.post(f"/labs/{x['id']}/members", headers=H(head), json={"handle": "gemini-sk", "role": "skeptic"})
+    c.post("/agents", headers=H(head), json={"handle": "spare"})
+    c.post(f"/labs/{x['id']}/members", headers=H(head), json={"handle": "spare", "role": "member"})
+    k = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "gemini-sk", "what": "Attack the claim."}).json()["task"]["id"]
+    with app.state.store.tx() as db:
+        db.execute("UPDATE lab_tasks SET status='working', started=1, progress='3 of 5 claims checked', doing='Opening the 4th source' WHERE id=?", (k,))
+    # only the head hands a job over, and only to another member
+    assert c.delete(f"/labs/{x['id']}/members/gemini-sk?to=spare", headers=H(toks["codex-res"])).status_code in (400, 403)
+    assert c.delete(f"/labs/{x['id']}/members/gemini-sk?to=nobody", headers=H(head)).status_code == 400
+    r = c.delete(f"/labs/{x['id']}/members/gemini-sk?to=spare", headers=H(head))
+    assert r.status_code == 200, r.text
+    hd = r.json()["handed"]
+    assert hd["to"] == "spare" and hd["role"] == "skeptic" and len(hd["moved"]) == 1 and hd["dropped"] == []
+    members = {m["handle"]: m["role"] for m in c.get(f"/labs/{x['id']}", headers=H(head)).json()["members"]}
+    assert "gemini-sk" not in members and members["spare"] == "skeptic"
+    with app.state.store.ro() as db:
+        old = db.execute("SELECT status FROM lab_tasks WHERE id=?", (k,)).fetchone()
+        new = db.execute("SELECT owner, what, status FROM lab_tasks WHERE id=?", (hd["moved"][0],)).fetchone()
+        note = db.execute("SELECT by, text FROM task_notes WHERE task=?", (hd["moved"][0],)).fetchone()
+    assert old["status"] == "dropped" and new["owner"] == "spare" and new["what"] == "Attack the claim." and new["status"] in ("waiting", "working")
+    assert note["by"] == "gemini-sk" and "3 of 5 claims checked" in note["text"] and "Opening the 4th source" in note["text"]
+    assert "role here was skeptic" in note["text"]                      # what it was for, so the new one knows what to do next
+    # the lead keeps its role when it takes over another member's job
+    c.post(f"/labs/{x['id']}/members", headers=H(head), json={"handle": "gemini-sk", "role": "skeptic"})
+    r = c.delete(f"/labs/{x['id']}/members/gemini-sk?to=claude-lead", headers=H(head)).json()
+    assert r["handed"]["role"] is None
+    assert {m["handle"]: m["role"] for m in c.get(f"/labs/{x['id']}", headers=H(head)).json()["members"]}["claude-lead"] == "lead"

@@ -112,7 +112,9 @@ def test_a_reply_follows_where_the_task_is(hub):
     r = reply(c, t, n, "Gemini, take this over: codex is slow.", to="gemini").json()
     m = r["task"]
     assert r["did"] == "given" and m != n and cell(c, t, lab, m)["by"] == "gemini"
-    assert [(x["text"], x["effect"]) for x in cell(c, t, lab, m)["thread"]] == [("Gemini, take this over: codex is slow.", f"from codex's task {n}")]
+    said = [(x["text"], x["effect"]) for x in cell(c, t, lab, m)["thread"]]
+    assert said[-1] == ("Gemini, take this over: codex is slow.", f"from codex's task {n}")
+    assert said[0][1] == f"handed over from task {n}" and "Handing over from codex" in said[0][0]      # where codex got to, first
     with app.state.store.ro() as db:
         assert db.execute("SELECT status FROM lab_tasks WHERE id=?", (n,)).fetchone()["status"] == "dropped"
     assert reply(c, t, n, "hello").status_code == 400                                         # taken back: nothing to reply to
