@@ -764,12 +764,21 @@ def send(files: Files, r, inline: bool = False) -> FileResponse:
     if not path:
         raise HTTPException(404, "not found")
     with files.store.ro() as c:
-        a = c.execute("SELECT mime FROM artifacts WHERE id=?", (r["artifact"],)).fetchone()
+        a = c.execute("SELECT mime, meta FROM artifacts WHERE id=?", (r["artifact"],)).fetchone()
     mime = (a and a["mime"]) or r["mime"] or ""
     shown = inline and mime in EXACT_TYPES
     return FileResponse(path, media_type=mime if mime in EXACT_TYPES else "application/octet-stream",
                         filename=r["name"] or "file", content_disposition_type="inline" if shown else "attachment",
-                        headers={**HEADERS, "Digest": "sha-256=" + base64.b64encode(bytes.fromhex(r["artifact"])).decode()})
+                        headers={**HEADERS, **digest_header(r["artifact"], a["meta"] if a else None)})
+
+
+def digest_header(aid: str, meta=None) -> dict:
+    """The bytes' sha-256: a stored file's id is it; an imported file (imp_...) keeps it in its record. None known: none."""
+    try:
+        sha = aid if len(aid or "") == 64 else str((json.loads(meta or "{}") or {}).get("sha256") or "")
+        return {"Digest": "sha-256=" + base64.b64encode(bytes.fromhex(sha)).decode()} if len(sha) == 64 else {}
+    except (ValueError, TypeError, AttributeError):
+        return {}
 
 
 def mount(app, hub, files: Files) -> None:

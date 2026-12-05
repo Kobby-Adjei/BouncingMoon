@@ -87,3 +87,15 @@ def test_two_inputs_with_one_name_both_go_in_the_first_keeps_it(tmp_path):
     staged = cloud_for(hub).stage(box, {"head": "h", "id": "L"}, ("m0", "m1"), state={})
     assert [s["name"] for s in staged] == ["samples.csv", "m1-samples.csv"]
     assert [s["media"] for s in staged] == ["m0", "m1"]
+
+
+def test_an_imported_file_downloads_with_its_own_digest():
+    """Imported files (fetch_dataset, Freesound) have imp_ ids, not hashes: opening one crashed the download with a 500."""
+    import base64, hashlib, json
+    from relay.files import digest_header
+    sha = hashlib.sha256(b"clip").hexdigest()
+    assert digest_header(sha) == {"Digest": "sha-256=" + base64.b64encode(bytes.fromhex(sha)).decode()}
+    assert digest_header("imp_" + "a" * 32, json.dumps({"sha256": sha})) == digest_header(sha)
+    assert digest_header("imp_" + "a" * 32, "{}") == {}
+    assert digest_header("imp_" + "a" * 32, None) == {}
+    assert digest_header("imp_" + "a" * 32, json.dumps({"sha256": "zz"})) == {}
