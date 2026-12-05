@@ -4333,6 +4333,15 @@ function nextSteps() {
         await api("POST", `/tasks/${task}/reply`, { text: o.label, ask: qid }); return `Answered: ${o.label}`; })) })) : null;
     out.push({ why: `${nm(c.by)} asks you: “${short(q.text, 140)}”` + (q.blocking ? " It waits for your answer." : ""), label: can ? (opts ? "Answer in words" : "Answer") : null, run: here(id, words), k: "question", at: cid, opts });
   }
+  // your agent, working as Full Claude Code, waits for your OK to open a web page (relay/fetchok.py): Not now after 10 minutes
+  for (const f of NB.fetch_asks || []) {
+    const say = (answer, done) => here(id, press(async () => { await api("POST", `/fetch-asks/${f.id}`, { answer }); return done; }));
+    const page = short(f.url.replace(/^https?:\/\//i, ""), 70);
+    out.push({ why: `${nm(f.agent)} wants to open ${page}`, k: "fetch", label: null,
+      opts: [{ label: "Allow", primary: true, k: "allow", run: say("once", `Allowed ${f.host}`) },
+             { label: "Allow this site for this notebook", k: "site", run: say("site", `${f.host} allowed in this notebook`) }],
+      alt: [{ label: "Not now", k: "no", run: say("no", "Not now") }] });
+  }
   // autopilot off: a step's first task, and a task one agent hands another, wait for your OK (relay/loop.py)
   // stopped everything: nothing to Go yet, the header's Resume comes first (each task then waits here for its Go)
   if (!NB.lab.paused) for (const c of NB.cells.filter(holds)) out.push(holdItem(c, id, can));
@@ -4407,13 +4416,13 @@ function nextSteps() {
   return out.map((x, i) => [x, i]).sort((a, b) => first(a[0]) - first(b[0]) || a[1] - b[1]).map(([x]) => x);
 }
 // what blocks on you (a run or a question waiting, a limit, a key, stuck work) comes before what would only help
-const NEEDS_YOU = new Set(["stopped", "hub-address", "budget", "cloud_limit", "key", "held", "approve", "lock-run", "model", "question", "proposal", "join", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"]);
+const NEEDS_YOU = new Set(["stopped", "hub-address", "budget", "cloud_limit", "key", "fetch", "held", "approve", "lock-run", "model", "question", "proposal", "join", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"]);
 // what the top of the notebook shows: what needs you first (or, with nothing, what would help), and a run waiting for an OK
 function barPick() {
   if (!NB || !isPerson()) return null;
   const all = nextSteps();
   if (!all.length) return null;
-  const order = ["stopped", "hub-address", "budget", "cloud_limit", "key", "question", "held", "model", "proposal", "approve", "lock-run", "join", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"];
+  const order = ["stopped", "hub-address", "budget", "cloud_limit", "fetch", "key", "question", "held", "model", "proposal", "approve", "lock-run", "join", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"];
   const needs = all.filter((x) => NEEDS_YOU.has(x.k)).map((x, i) => [x, i]).sort((a, b) => order.indexOf(a[0].k) - order.indexOf(b[0].k) || a[1] - b[1]).map(([x]) => x);
   const ideas = all.filter((x) => !NEEDS_YOU.has(x.k));
   const list = needs.length ? needs : ideas, [top, ...more] = list;
@@ -4589,6 +4598,29 @@ function allAgentsSheet(focus) {
         fill(mbox, h("span", { class: "lab", text: "Model" }), mc.el, h("p", { class: "hint", text: `From its next task.${o.kind === "helper" ? " It runs on your Claude Code or Codex plan." : ""}` }));
       }).catch((x) => fill(mbox, h("span", { class: "lab", text: "Model" }), h("p", { class: "hint", text: x.message })));
     }
+    // Full Claude Code: its own person's switch, saved the moment it flips (turning it on asks them to confirm it's them).
+    // It also takes `helper full on` on that computer, so whoever runs the hub can never hand itself a shell there.
+    const fullBox = h("div", { class: "stack tight", "data-k": "agent-full" });
+    if (a.person === ME.handle && ((a.listener && a.listener.app === "claude-code") || a.full)) {
+      const box = h("input", { type: "checkbox", id: `f${++uid}`, "data-k": "agent-full-on", checked: !!a.full });
+      const paintFull = () => {
+        const here = a.listener && a.listener.full === true;
+        fill(fullBox, h("span", { class: "lab", text: "Full Claude Code" }),
+          h("label", { class: "check", for: box.id }, box, "Work like Claude Code in your editor"),
+          h("p", { class: "hint", text: box.checked
+            ? "On for tasks you or your own agents give it: subagents, file tools and a sandboxed shell in one folder per notebook, web search, web pages you allow one by one, your own skills, up to an hour a task. Tasks from anyone else still get BouncingMoon's tools only."
+            : "Off: it uses BouncingMoon's tools only, with nothing on your computer in reach. Turn it on to let it work like Claude Code in your editor, in your own notebooks." }),
+          box.checked && !here ? h("p", { class: "hint", text: `Run this once on its computer${a.listener && a.listener.machine ? ` (${a.listener.machine})` : ""} too. Until then it works with BouncingMoon's tools only:` }) : null,
+          box.checked && !here ? copyBlock(`python3 ~/.relay/bin/cli.py --as ${a.handle} helper full on`) : null);
+      };
+      box.addEventListener("change", async () => {
+        box.disabled = true; err.textContent = "";
+        try { await api("PUT", `/agents/${enc(a.handle)}/full`, { on: box.checked }); a.full = box.checked; await loadAgents(); done(box, box.checked ? "On" : "Off"); }
+        catch (x) { box.checked = !box.checked; err.textContent = x.message; }
+        box.disabled = false; paintFull();
+      });
+      paintFull();
+    }
     return h("form", { class: "aedit", onsubmit: async (e) => {
       e.preventDefault(); save.disabled = true; err.textContent = "";
       const color = (swatches.querySelector("input:checked") || {}).value || "";
@@ -4606,6 +4638,7 @@ function allAgentsSheet(focus) {
       h("div", { class: "agrid" }, field("Name", name, `At most 40 characters. Its address stays ${a.handle}.`), field("What it's for", about)),
       h("div", null, h("span", { class: "lab", text: "Colour" }), swatches),
       a.model && a.person === ME.handle ? mbox : null,
+      fullBox.childNodes.length ? fullBox : null,
       h("div", { class: "row" }, save, h("button", { class: "btn small", type: "button", onclick: () => { open = null; paint(); } }, "Cancel"), err));
   }
   function removeLine(a) {

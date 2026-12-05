@@ -204,6 +204,10 @@ class Store:
             for col in ("listener_ok INTEGER", "listener_why TEXT"):
                 if col.split()[0] not in agent_cols:  # does the app the helper wakes work (release 14 on; NULL: not said)
                     c.execute(f"ALTER TABLE agents ADD COLUMN {col}")
+            if "full_cc" not in agent_cols:          # Full Claude Code: its person turned it on (off unless they did)
+                c.execute("ALTER TABLE agents ADD COLUMN full_cc INTEGER NOT NULL DEFAULT 0")
+            if "listener_full" not in agent_cols:    # ...and its helper's computer allows it (release 15 on; NULL: not said)
+                c.execute("ALTER TABLE agents ADD COLUMN listener_full INTEGER")
             if "auth_at" not in {r["name"] for r in c.execute("PRAGMA table_info(sessions)")}:
                 c.execute("ALTER TABLE sessions ADD COLUMN auth_at REAL")   # sessions from before: not fresh, so they confirm first
             invite_cols = {r["name"] for r in c.execute("PRAGMA table_info(invites)")}
@@ -339,6 +343,7 @@ class ListenerIn(BaseModel):
     machine: Optional[str] = Field(default=None, max_length=200)   # the kind of computer: Mac, Windows PC or Linux, never its name
     release: Optional[int] = Field(default=None, ge=0, le=100_000)  # its HELPER_RELEASE (release 13 on; older ones say nothing)
     health: Optional[HealthIn] = None   # release 14 on; older helpers say nothing and count as working when listening
+    full: Optional[bool] = None         # release 15 on, Claude Code: its owner allowed Full Claude Code on that computer
 
 
 class TeamMemberIn(BaseModel):
@@ -1119,6 +1124,42 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             c.execute("UPDATE agents SET files_ok=? WHERE handle=?", (int(on), handle))
         return {"handle": handle, "files": on}
 
+    @app.put("/agents/{handle}/full")
+    def set_full(handle: str, body: dict, request: Request, me: dict = Depends(auth)):
+        """Full Claude Code for this agent: its helper may then run Claude Code the way it runs in its person's IDE
+        (subagents, files, a sandboxed shell, the web, their skills) in one folder per notebook, for tasks that person
+        gives it or one of their own agents gives it (tasks.full_ok); every other task stays locked down. It takes the
+        person's own computer too (`helper full on`). Only the agent's own person turns it on, after a fresh sign-in:
+        not the hub's owner, not the admin token, not an app connected with Allow, not an agent. Turning it off is
+        always allowed to them, and to the hub's owner."""
+        on = body.get("on") if isinstance(body, dict) else None
+        if not isinstance(on, bool):
+            raise HTTPException(400, "send {\"on\": true} or {\"on\": false}")
+        with store.ro() as c:
+            r = c.execute("SELECT role FROM agents WHERE handle=?", (handle,)).fetchone()
+            if not r or r["role"] != "agent":
+                raise HTTPException(404, f"no agent @{handle}")
+            mine = me["role"] == "human" and person_of(c, handle) == me["handle"]
+        if on:
+            if not mine:
+                raise HTTPException(403, "only the agent's own person can turn on Full Claude Code")
+            require_recent_auth(me, request)        # a shell on their computer: a borrowed browser can't turn it on
+        elif not (mine or me["role"] == "admin" or me.get("owner")):
+            raise HTTPException(403, "only the agent's person or the hub's owner can change this")
+        with store.tx() as c:
+            if on:
+                require_recent_auth(me, request, c)
+            was = c.execute("SELECT full_cc FROM agents WHERE handle=?", (handle,)).fetchone()["full_cc"]
+            c.execute("UPDATE agents SET full_cc=? WHERE handle=?", (int(on), handle))
+            person = person_of(c, handle)
+            store.news(person)
+        if on and not was and person:              # whoever runs the hub could flip this too: the person hears of it
+            notify(person, f"Full Claude Code was turned on for {handle}",
+                   f"{handle}'s helper may now run Claude Code with files, a sandboxed shell and the web, in notebooks you "
+                   "head, on a computer where you also ran `helper full on`. If this wasn't you, turn it off in "
+                   "BouncingMoon (Agents, Edit) and run `helper full off` on that computer.")
+        return {"handle": handle, "full": on}
+
     @app.put("/agents/{handle}/provider")
     def set_provider(handle: str, body: dict, me: dict = Depends(auth)):
         """Admin: say which provider an agent runs on (display only)."""
@@ -1368,6 +1409,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                      "owner": bool(r["owner"]), "listener": listener_out(r),
                      "email": emails.get(r["handle"]), "answers": answers(r), "person": works_for(r),
                      "files": r["role"] == "human" or bool(r["files_ok"]),
+                     # Full Claude Code: told only to the agent's person (and the hub's admin)
+                     "full": bool(r["full_cc"]) if r["role"] == "agent" and (sees_emails or works_for(r) == me["handle"]) else None,
                      "joined": joined.get(r["handle"]),
                      "name": r["display_name"], "about": r["about"], "color": r["color"],
                      **providers.describe(r, answers(r) == "instantly", r["handle"] in twin),
@@ -1512,7 +1555,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         have = rel or LAST_SILENT
         state = "current" if not signed or have >= signed else "behind" if _now() - (since or 0) > 3600 else "updating"
         return {"app": r["listener_app"], "seen": r["listener_seen"], "woke": r["listener_woke"], "machine": providers.machine_name(r["listener_machine"]),
-                "release": rel, "signed": signed, "version": state, "listening": listening(r), "health": helper_health(r)}
+                "release": rel, "signed": signed, "version": state, "listening": listening(r), "health": helper_health(r),
+                "full": None if "listener_full" not in r.keys() or r["listener_full"] is None else bool(r["listener_full"])}
     app.state.listener_out = listener_out
 
     @app.put("/agents/me/listener")
@@ -1530,6 +1574,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                       " listener_woke=COALESCE(?, listener_woke), listener_machine=COALESCE(?, listener_machine),"
                       " listener_release=COALESCE(?, listener_release) WHERE handle=?",
                       (body.app, now, woke, providers.machine_name(body.machine), body.release, me["handle"]))
+            if body.full is not None:
+                c.execute("UPDATE agents SET listener_full=? WHERE handle=?", (int(body.full), me["handle"]))
             if body.health is not None:          # kept until the helper says again (its task long-poll doesn't)
                 c.execute("UPDATE agents SET listener_ok=?, listener_why=? WHERE handle=?",
                           (int(body.health.ok), None if body.health.ok else (body.health.reason or "unknown"), me["handle"]))
@@ -2016,6 +2062,10 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     app.state.talk = talk
     tasks.hub.talk = labs.hub.talk = talk
     talk_mod.mount(app, SimpleNamespace(auth=auth), talk)
+    from . import fetchok as fetchok_mod              # a Full Claude Code wake asks its person before it opens a page
+    fetchok = fetchok_mod.FetchAsks(SimpleNamespace(store=store, now=_now, person_of=person_of, lab_changed=lab_changed, tasks=tasks))
+    app.state.fetchok = fetchok
+    fetchok_mod.mount(app, auth, fetchok)
     from . import share as share_mod
     sharing = share_mod.Sharing(SimpleNamespace(store=store, now=_now, labs=labs, experiments=experiments, files=files,
                                                 SYSTEM=SYSTEM))
@@ -2245,7 +2295,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         store=store, auth=auth, files_ok=files_ok, FILES_OFF=FILES_OFF, files=files, origin=origin, here=own_origin,
         now=_now, experiments=experiments, labs=labs, memory=memory, tasks=tasks, provenance=provenance,
         hypotheses=hypotheses, hosted=hosted, research=research, cloud=cloud, signer=signer, papers=papers, talk=talk,
-        chooser=chooser, show=show, narration=narration))
+        chooser=chooser, show=show, narration=narration, fetchok=fetchok))
     hosted.hub.papers = papers                     # hosted agents answer "does the source say this?" with source_says too
     hypotheses.hub.papers = papers                 # a prior-work answer quotes a paper: the hub opens it the same way
     from . import people

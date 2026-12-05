@@ -1309,8 +1309,9 @@ class Labs:
         lines.append(WORK_RULE)
         return "\n".join(lines)
 
-    def briefing(self, me: str, ref) -> str:
-        """The lab as one agent should see it: the question, its own role, the step, the rules, who's doing what."""
+    def briefing(self, me: str, ref, mode: Optional[str] = None, mode_lab: Optional[str] = None) -> str:
+        """The lab as one agent should see it: the question, its own role, the step, the rules, who's doing what.
+        A helper's wake in a mode (X-Relay-Mode, tasks.in_mode) is told only the tasks that are its to do."""
         x = self.get(me, ref)
         mine = next((m for m in x["members"] if m["handle"] == me), None)
         steps = x["steps"]
@@ -1327,7 +1328,7 @@ class Labs:
         shown: list = []                           # the notes from people it now reads: delivered (talk.py)
         if tk:                                     # what's yours, and who the lab is waiting on: before anything else
             with self.hub.store.ro() as c:
-                yours = tk.for_agent(c, me, x["id"], brief=False, shown=shown)
+                yours = tk.for_agent(c, me, x["id"], brief=False, shown=shown, mode=mode, mode_lab=mode_lab)
                 waiting = [t for t in tk.waiting_on(c, x["id"]) if t["owner"] != me]
                 how = {t["owner"]: tk.reach_words(c, t["owner"]) for t in waiting}
             lines.append(yours or "You have no tasks in this lab now.")

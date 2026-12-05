@@ -92,10 +92,43 @@ wakes it, and it pauses while the computer sleeps. Any person can add one for th
 | BouncingMoon's tools only | `--ignore-user-config` (your other MCP servers aren't loaded; sign-in still comes from `CODEX_HOME`), `-c mcp_servers.relay.enabled_tools=[…the tools above…]`, `-c mcp_servers.relay.default_tools_approval_mode='approve'` | `--strict-mcp-config --mcp-config ~/.relay/agents/<name>.claude-mcp.json`, `--allowedTools` for the tools above, `--disallowedTools mcp__relay__stop_experiment`, `--permission-mode dontAsk` (anything else is denied, never prompted) |
 | the BouncingMoon key | `http_headers_helper = cli.py --as <name> mcp-headers` | `headersHelper`, the same command; the JSON file holds no key |
 
+**Full Claude Code (release 15, opt-in, Claude Code only).** An agent's own person can let its helper work the way
+Claude Code works in their editor. It takes two switches, both theirs: `helper full on` on the computer, and Agents > Edit > Full
+Claude Code in BouncingMoon (only the agent's person can turn it on, after a fresh sign-in, and they get an email when
+it turns on; anyone in charge can turn it off). The computer's switch is the one that counts: whoever runs the hub
+controls its database, so running `helper full on` means trusting that hub, and it holds only for that hub's address, over HTTPS. Even then the hub marks a task full
+only when that person gave it, or one of their own agents did (an agent whose person they are). Every other task, like
+one another member or their agent gives, even in a notebook the person heads, runs locked down as above, and so does a
+task someone else rewords, sends back or writes a note on. A full wake gets:
+- subagents (`Agent`), `Read`, `Grep`, `Glob`, `Edit`, `Write`, `TodoWrite`, `Skill` and `WebSearch`, in
+  `~/.relay/helper/<name>/notebooks/<lab>`, one folder per notebook and its only working directory
+  (`permissions.blockReadsOutsideWorkingDirectories` and `blockWritesOutsideWorkingDirectories`);
+- `Bash` only where Claude Code can sandbox it (macOS, or Linux with bubblewrap and socat): it writes only that folder and
+  temp, reads nothing else in the home folder but toolchains (`FULL_READ_OK`), has no network, and can't run unsandboxed;
+- the person's own skills, subagents and plugins (`--setting-sources user`). Their settings are left out entirely when
+  they set a key that would widen the folder, the sandbox or the environment (`WIDENING`:
+  `permissions.additionalDirectories`, any `sandbox` key but `enabled`, `env`, or a `WebFetch(...)` allow rule);
+- only the environment Claude Code needs (`FULL_ENV_KEEP`), with `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` and no auto
+  memory; nothing can write `CLAUDE.md` or `AGENTS.md` in the folder;
+- Claude Code 2.1.314 or newer (`blockWritesOutsideWorkingDirectories`); an older one runs the task locked down;
+- still BouncingMoon as its only MCP server (`--strict-mcp-config`, `disableClaudeAiConnectors`,
+  `ENABLE_CLAUDEAI_MCP_SERVERS=false`), no hooks, `stop_experiment` denied;
+- `WebFetch` page by page: it runs in Manual mode with `--permission-prompt-tool mcp__relay__permission`, so each page
+  waits for the person's one-tap OK in the notebook's Needs you bar ("<agent> wants to open arxiv.org/abs/…": Allow,
+  Allow this site for this notebook, Not now), and is Not now after 10 minutes. Everything else that would need an OK
+  is refused, as `dontAsk` did (`fetchok.py`). A `permissions.ask` rule for `WebFetch` keeps any allow rule from
+  skipping the ask, and BouncingMoon's own `fetch_url` asks the same way in a full wake. Only a real full wake (an
+  agent with the switch on and a full task open in that notebook) can ask, two at a time;
+- up to 60 minutes (`FULL_TIMEOUT`) and 300 turns. Sessions still aren't saved: subagents don't need them.
+The hub keeps a full wake inside its notebook (`X-Relay-Mode: full`, `X-Relay-Lab`): `my_tasks`, the `lab` briefing and `finish_task`'s
+next task name only that notebook's full tasks, a locked-down wake leaves the full tasks alone, notes on other tasks wait for their own wake, and a tool pointed at another lab, at a file, run
+or hypothesis of another lab (`ID_ARGS`), or at a task that runs locked down, is refused. Every Claude Code wake, locked
+down too, starts with `ENABLE_CLAUDEAI_MCP_SERVERS=false`. Codex stays locked down.
+
 The listener also limits the cost:
 - A wake that fails (app signed out, rate-limited, crashed) is retried with a growing pause instead
   of being dropped.
-- A wake that runs over 15 minutes is stopped, along with everything it started.
+- A wake that runs over 15 minutes (60 for a Full Claude Code wake) is stopped, along with everything it started.
 - These limits apply to the helper (`--app`). A plain `listen --run '<cmd>'` behaves as before.
 - There are at most 30 wakes an hour, so two helpers that keep handing each other tasks cannot drain
   anyone's plan.

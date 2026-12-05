@@ -192,11 +192,19 @@ class Talk:
                                            (n,))]
 
     # ------------------------------------------------------------ delivering to the agent
-    def pending(self, c, me: str, task: Optional[int] = None) -> list:
-        """Notes and answers for `me`'s open tasks that it hasn't had yet, oldest first."""
+    def pending(self, c, me: str, task: Optional[int] = None, mode: Optional[str] = None, lab: Optional[str] = None) -> list:
+        """Notes and answers for `me`'s open tasks that it hasn't had yet, oldest first. A helper's wake in a mode
+        (X-Relay-Mode, tasks.in_mode) hears only about the tasks that are its to do; the rest wait for their own wake."""
         q = ("SELECT n.*, t.what FROM task_notes n JOIN lab_tasks t ON t.id=n.task WHERE t.owner=? AND t.status IN ('waiting','working')"
              " AND n.kind IN ('note','answer') AND n.delivered IS NULL AND n.by!=?" + (" AND n.task=?" if task is not None else "") + " ORDER BY n.id")
-        return c.execute(q, (me, me, task) if task is not None else (me, me)).fetchall()
+        rows = c.execute(q, (me, me, task) if task is not None else (me, me)).fetchall()
+        if mode in ("full", "locked"):
+            ok: dict = {}
+            for n in {r["task"] for r in rows}:
+                t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
+                ok[n] = bool(t) and not self.hub.tasks.in_mode(c, t, mode, lab)
+            rows = [r for r in rows if ok[r["task"]]]
+        return rows
 
     def deliver(self, ids) -> None:
         ids = [int(i) for i in ids or []]
@@ -225,10 +233,10 @@ class Talk:
                 out.append(f"Note from {r['by']} on task {r['task']}: {r['text']}" + (f" ({SUBMIT})" if r["effect"] == GO_EFFECT else ""))
         return "\n".join(out)
 
-    def take(self, me: str, task: Optional[int] = None) -> str:
+    def take(self, me: str, task: Optional[int] = None, mode: Optional[str] = None, lab: Optional[str] = None) -> str:
         """What `me` hasn't heard yet, as one short block for the end of a tool result; marked delivered."""
         with self.hub.store.ro() as c:
-            rows = self.pending(c, me, task)
+            rows = self.pending(c, me, task, mode, lab)
         if not rows:
             return ""
         self.deliver([r["id"] for r in rows])
@@ -243,6 +251,9 @@ class Talk:
 
     def _note(self, c, n: int, lab_id: str, me: str, text: str, kind: str = "note", effect: Optional[str] = None,
               answers: Optional[int] = None) -> int:
+        tk = getattr(self.hub, "tasks", None)
+        if tk and hasattr(tk, "taint"):
+            tk.taint(c, n, me)                     # words from someone else: the task runs locked down from now on
         return c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect,answers) VALUES (?,?,?,?,?,?,?,?)",
                          (n, lab_id, me, kind, text, self.hub.now(), effect, answers)).lastrowid
 
