@@ -1053,3 +1053,10 @@ def test_autopilot_off_nothing_moves_without_you_and_stop_everything_sits_in_the
     assert '"key", "question", "held", "model",' in js and 'x.k === "held" ? (x.step ? "Go above" : "OK above")' in js
     assert "taskFix(c), holds(c) ? holdActs(c) : null," in js and "It still waits for your Go." in js
     assert 'c.status === "waiting" && hosted && !holds(c) && !NB.lab.paused ? runBtn("Run it now"' in js     # no way round it
+
+
+def test_the_now_panel_never_counts_waiting_time_as_working():
+    """A task given ten hours ago and not started showed "working 10h": only a started task carries a time."""
+    js = open(os.path.join(WEB, "app.js")).read()
+    line = [x for x in js.split("\n") if x.strip().startswith("if (waiting) return {")][0]
+    assert "since" not in line and "Next: ${tname(waiting)}" in line

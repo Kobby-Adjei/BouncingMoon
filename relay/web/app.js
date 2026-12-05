@@ -4235,7 +4235,8 @@ function nowOf(p) {
   if (working) return { state: working.quiet ? "stuck" : "work", doing: working.doing ? `${tname(working)}: ${short(working.doing, 60)}` : tname(working), since: t - (working.started || working.time), at: working.id };
   if (stuck) return { state: "stuck", doing: tname(stuck), at: stuck.id };
   if (ask) return { state: "wait", doing: `“${gist(ask.title)}” waits for an OK to run`, at: ask.id };
-  if (waiting) return { state: selfRunning(p) ? "work" : "wait", doing: `Next: ${tname(waiting)}`, since: t - waiting.time, at: waiting.id };
+  // not started yet: the time since it was given isn't time spent working on it, so none is shown
+  if (waiting) return { state: selfRunning(p) ? "work" : "wait", doing: `Next: ${tname(waiting)}`, at: waiting.id };
   return { state: "idle", doing: "Nothing to do now", at: null };
 }
 function nowPanel() {
