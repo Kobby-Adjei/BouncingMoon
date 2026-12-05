@@ -2274,6 +2274,8 @@ function taskCell(c, n) {
 const NOTYET = "relay-notyet";
 const notYet = () => { try { return new Set(JSON.parse(localStorage.getItem(NOTYET) || "[]")); } catch { return new Set(); } };
 const notYetAt = () => { try { return JSON.parse(localStorage.getItem(NOTYET + "-at") || "{}"); } catch { return {}; } };
+// Approve under a finished task: the hand-offs it stands for, by id, so it OKs exactly those (talk.py)
+const approveBody = (a) => (a && a.handoffs && a.handoffs.length ? { text: "Approve", ok: a.handoffs } : { text: "Approve" });
 function closingAsk(c) {
   const a = c.closing_ask;
   if (!a || !mayReply(c) || !(isHead() || c.giver === ME.handle)) return null;
@@ -2286,7 +2288,7 @@ function closingAsk(c) {
   return h("div", { class: "topts askclose", "aria-label": short(a.text, 160), "data-lift": "" },
     h("span", { class: "tbtns" },
       h("button", { class: "btn small primary", type: "button", "data-k": "close-yes-" + c.id, onclick: here(lab, async (e) => { const b = e.currentTarget; b.disabled = true;
-        try { const x = await api("POST", `/tasks/${task}/reply`, { text: "Approve" }); await refresh(true); done(c.id, x.said || "Approved", true); }
+        try { const x = await api("POST", `/tasks/${task}/reply`, approveBody(a)); await refresh(true); done(c.id, x.said || "Approved", true); }
         catch (x) { done(c.id, x.message || "That didn't work.", true); b.disabled = false; } }) }, "Approve"),
       h("button", { class: "btn small", type: "button", "data-k": "close-no-" + c.id, onclick: () => { const s_ = notYet(), at = notYetAt(); s_.add(`${lab}:${task}`); at[`${lab}:${task}`] = Date.now() / 1000;
         try { localStorage.setItem(NOTYET, JSON.stringify([...s_].slice(-200))); localStorage.setItem(NOTYET + "-at", JSON.stringify(Object.fromEntries(Object.entries(at).slice(-200)))); } catch {} draw(); } }, "Not yet")));
@@ -4338,7 +4340,7 @@ function nextSteps() {
   for (const c of NB.cells) if (c.kind === "task" && c.closing_ask && closingAsk(c) && !notYet().has(`${LAB}:${c.task}`)) {
     const task = c.task, cid = c.id;
     out.push({ why: `${nm(c.by)} proposes: “${short(c.closing_ask.text.replace(/^Needs from you:\s*/i, ""), 120)}”`, label: can ? "Approve" : null, k: "proposal", at: cid,
-      run: here(id, press(async () => { const x = await api("POST", `/tasks/${task}/reply`, { text: "Approve" }); return x.said || "Approved"; })),
+      run: here(id, press(async () => { const x = await api("POST", `/tasks/${task}/reply`, approveBody(c.closing_ask)); return x.said || "Approved"; })),
       alt: can ? [{ label: "See it", k: "see", run: () => jump(cid) }] : null });
   }
   // a run that measures the question with no idea: the drafted test, locked with the run in one press

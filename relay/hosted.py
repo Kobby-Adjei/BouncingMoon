@@ -1447,7 +1447,8 @@ class Hosted:
         if name == "give_task":
             with hub.store.tx() as c:
                 return hub.tasks.give(c, me, lab["id"], str(args["to"]), str(args["what"]), args.get("checks"),
-                                      hypothesis=args.get("hypothesis"), model=args.get("model"), model_why=args.get("model_why"))["said"]
+                                      hypothesis=args.get("hypothesis"), model=args.get("model"), model_why=args.get("model_why"),
+                                      from_task=task)["said"]
         if name == "propose_hypothesis":
             with hub.store.tx() as c:
                 x = hub.hypotheses.propose(c, me, lab["id"], str(args["text"]), args.get("why"), bool(args.get("bar")),
