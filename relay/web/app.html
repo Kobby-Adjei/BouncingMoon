@@ -147,10 +147,10 @@ label.lab { display: block; margin: 0 0 4px; font-weight: 500; }
 
 /* the top: file name and menus, who is here, the machine */
 .top { position: sticky; top: 0; z-index: 4; background: var(--bg); border-bottom: 1px solid var(--line); }
-.toprow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 8px 16px 2px; }
+.toprow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 8px 16px 2px; }
 .logo { display: inline-flex; padding: 0; border: 0; background: none; color: var(--ink); }
 .logo svg { width: 30px; height: 30px; }
-.titlebox { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; }
+.titlebox { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; }
 .fname { font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menubar { display: flex; flex-wrap: wrap; gap: 0 2px; margin-left: -6px; }
 .menubar button { padding: 1px 6px; border: 0; border-radius: 3px; background: none; font-size: 13.5px; color: var(--ink); }
@@ -632,6 +632,14 @@ label.opt:has(input:focus-visible) { box-shadow: inset 0 0 0 2px var(--blue); }
 .btn.autopilot .apdot { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--ink2); flex: none; }
 .btn.autopilot.on { color: var(--ink); }
 .btn.autopilot.on .apdot { border-color: var(--blue); background: var(--blue); }
+.btn.stopbtn { gap: 6px; padding: 0 10px; }
+.btn.stopbtn .smark, .stoptag .smark { font-size: 10px; }
+.btn.stopbtn.on, .btn.stoptag { border-color: var(--amber); }
+.btn.stopbtn.on .smark, .btn.stoptag .smark, .btn.stopbtn.on .stopword { color: var(--amber); font-weight: 600; }
+.btn.stoptag { gap: 6px; padding: 0 10px; cursor: default; }
+.stoppair { position: relative; display: inline-flex; }
+.stoppair > [data-k="stop-said"] { position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; white-space: nowrap; margin: 0; padding: 4px 8px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); }
+.fixline.holdacts { border-left: 3px solid var(--blue); }
 .menu.pop { width: min(340px, calc(100vw - 16px)); padding: 12px 14px; gap: 10px; font-size: 13.5px; }
 .menu.pop h3 { font-size: 14px; font-weight: 600; }
 .menu.pop .small { font-size: 12.5px; }

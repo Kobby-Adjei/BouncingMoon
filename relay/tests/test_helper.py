@@ -406,6 +406,7 @@ def test_one_line_install_then_a_task_gets_done(tmp_path):
                                                                          {"handle": "codex", "role": "skeptic"}]})
         t0 = time.time()
         n = api(asker_tok, "POST", f"/labs/{lab['id']}/tasks", {"to": "codex", "what": "hi codex"})["task"]["id"]
+        assert api(owner, "POST", f"/tasks/{n}/ok", {"rest": False})["ok"] == [n]      # agent to agent: the head's OK first (loop.py)
         done = {}
         while time.time() - t0 < 15 and done.get("status") != "done":
             time.sleep(0.3)

@@ -197,6 +197,7 @@ def test_the_leads_proposal_is_used_and_an_invalid_one_falls_back_to_the_hubs_pi
         good = app.state.hosted.hub.tasks.give(db, "lead", x["id"], "claude", "Summarize the two papers.",
                                                model="claude-haiku-5-5", model_why="a light model is enough")
         bad = app.state.hosted.hub.tasks.give(db, "lead", x["id"], "claude", "Compare them.", model="claude-nope-9")
+    app.state.loop.ok("kobby", good["task"]["id"], rest=True)       # agent to agent: kobby's OK first (loop.py)
     for n, model, words in ((good["task"]["id"], "claude-haiku-5-5", "a light model is enough"),
                             (bad["task"]["id"], "claude-opus-5-5", "can't be used")):
         q = until(lambda: next((q for q in thread(c, kobby, x["id"], n) if q.get("proposal")), None))

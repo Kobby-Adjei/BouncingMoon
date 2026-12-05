@@ -176,6 +176,12 @@ class Needs:
                     out.append(it("stuck", f"stuck:{t['id']}", cell=f"t{t['id']}", at=t["touched"] or now, actor=t["owner"],
                                   who=name(t["owner"]), what=t["what"]))
 
+        if head:                                    # autopilot off: a step's first task, or a hand-off, waits for their OK (loop.py)
+            for t in tasks.values():
+                if col(t, "held") and t["status"] in ("waiting", "working"):
+                    out.append(it("approval", f"held:{t['id']}", cell=f"t{t['id']}", at=t["created"], actor=t["giver"] if t["giver"] in agents else None,
+                                  held=t["held"], who=name(t["giver"]) if t["giver"] in agents else None, to=name(t["owner"]), what=t["what"]))
+
         for t in tasks.values():                    # given to them, and waiting for them
             if t["owner"] != p or t["status"] != "waiting" or col(t, "run") or col(t, "purpose") in ("prior_work", "source_says"):
                 continue
@@ -234,6 +240,10 @@ class Needs:
     def line(self, x: dict, labels: dict) -> str:
         """One plain line, after the notebook's name."""
         k = x["kind"]
+        if k == "approval" and x.get("held"):
+            if x["held"] != "handoff" or not x.get("who"):
+                return f"Next: {gist(x['what'])} waits for your Go" if x["held"] != "handoff" else f"{x['to']} waits for your OK to: “{gist(x['what'])}”"
+            return f"{x['who']} wants {x['to']} to: “{gist(x['what'])}”"
         if k == "approval":
             label = labels.get(x["cell"])
             what = label[:1].upper() + label[1:] if label else f"“{gist(x['title'])}”"

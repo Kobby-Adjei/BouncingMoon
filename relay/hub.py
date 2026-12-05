@@ -2217,6 +2217,11 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     hosted.hub.narration = narration
     narration.hub.labs, narration.hub.talk = labs, talk
     narrate_mod.mount(app, auth, narration)
+    from . import loop as loop_mod                    # autopilot off: nothing moves without the person (loop.py)
+    loop = loop_mod.InTheLoop(SimpleNamespace(store=store, now=_now, SYSTEM=SYSTEM, labs=labs, tasks=tasks, experiments=experiments,
+                                              nights=nights, cloud=cloud, lab_changed=lab_changed))
+    app.state.loop = autopilot.hub.loop = loop
+    loop_mod.mount(app, auth, loop)
     from . import notebook as notebook_mod; notebook_mod.mount(app, auth)    # a lab as cells in order, one read (notebook.py)
     from . import cells as cells_mod                  # text cells, and hiding a cell without touching the record (cells.py)
     cells = cells_mod.Cells(SimpleNamespace(store=store, now=_now, labs=labs, person_of=person_of, lab_changed=lab_changed,

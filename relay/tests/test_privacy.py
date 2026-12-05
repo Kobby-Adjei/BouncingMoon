@@ -88,6 +88,7 @@ def test_a_person_can_delete_their_account_and_everything_of_theirs_goes(hub, tm
     c, t = hub
     # ama's agent finishes a task in a lab with kobby's claude and adds a file; ama saves a key
     shared = lab(c, t["kobby"], "claude", "ama-bot")
+    c.put(f"/labs/{shared['id']}", headers=H(t["kobby"]), json={"autopilot": True})   # claude's hand-off goes by itself (off: test_loop.py)
     n = c.post(f"/labs/{shared['id']}/tasks", headers=H(t["claude"]), json={"to": "ama-bot", "what": "Your notes"}).json()["task"]["id"]
     up = c.post("/artifacts", headers=H(t["ama-bot"]), params={"name": "her.pdf"}, content=b"%PDF hers").json()
     res = c.post("/mcp", headers=H(t["ama-bot"]), json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {

@@ -219,6 +219,8 @@ class Campaigns:
             lab = hub.labs.find(c, me["handle"], lab_ref)
             if lab["head"] != me["handle"]:
                 raise CampaignError(f"Only the lab's head ({lab['head']}) starts an overnight run: it spends their money.")
+            if "paused" in lab.keys() and lab["paused"]:
+                raise CampaignError("Everything is stopped in this notebook: nothing new starts. Resume it first.")
             if self.running(c, lab["id"]):
                 raise CampaignError("An overnight run is already going in this lab.")
             if not self.workers(c, lab["id"]):
@@ -514,8 +516,8 @@ class Campaigns:
             x = c.execute("SELECT * FROM experiments WHERE id=?", (eid,)).fetchone()
             lab = c.execute("SELECT * FROM labs WHERE thread=?", (x["thread"],)).fetchone() if x else None
             k = self.running(c, lab["id"]) if lab else None
-            if not k or x["status"] != "proposed" or hub.now() >= k["ends"]:
-                return
+            if not k or x["status"] != "proposed" or hub.now() >= k["ends"] or ("paused" in lab.keys() and lab["paused"]):
+                return                                # (paused: it waits for the head, as any run does)
             t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (x["task"],)).fetchone() if "task" in x.keys() and x["task"] else None
             if not t or t["purpose"] != "night" or t["status"] not in ("waiting", "working") or t["owner"] != x["proposed_by"]:
                 return                              # not tonight's work: it waits for the head as always

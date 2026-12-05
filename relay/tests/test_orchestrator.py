@@ -85,9 +85,11 @@ def test_a_lead_moves_the_lab_and_stops_for_the_heads_sign_off(hub):
     steps = [{"name": "Search", "about": "Find the best sources."}, {"name": "Answer", "about": "A short answer.", "signoff": True},
              {"name": "Publish", "about": "Share it."}]
     m = c.post("/methods", headers=H(kobby), json={"name": "Quick", "steps": steps}).json()
-    lab = c.post("/labs", headers=H(kobby), json={"name": "Order", "question": "Does short-first help at 1B?", "method": m["id"], "start": True,
+    lab = c.post("/labs", headers=H(kobby), json={"name": "Order", "question": "Does short-first help at 1B?", "method": m["id"],
                                                   "members": [{"handle": "claude", "role": "lead"}, {"handle": "gpt", "role": "researcher"}]}).json()
     lid = lab["id"]
+    c.put(f"/labs/{lid}", headers=H(kobby), json={"autopilot": True})          # the lead runs the steps by itself (off: each waits, test_loop.py)
+    c.post(f"/labs/{lid}/begin", headers=H(kobby))
     work = lambda: c.get(f"/labs/{lid}/work", headers=H(kobby)).json()
     # the lead started on step 1 by itself, handed the search to the researcher, then moved the lab on to the sign-off step
     w = until(lambda: (lambda w: w if any(t["kind"] == "signoff" and t["status"] == "waiting" for t in w["tasks"]) else None)(work()))

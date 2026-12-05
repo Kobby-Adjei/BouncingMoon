@@ -21,6 +21,7 @@ def nb(tmp_path):
     tok = {h: c.post("/agents", headers=H(kobby), json={"handle": h}).json()["token"] for h in ("lead", "codex")}
     lab = c.post("/labs", headers=H(kobby), json={"name": "Order", "question": "Which sound came first?",
                                                  "members": [{"handle": "lead", "role": "lead"}, {"handle": "codex", "role": "researcher"}]}).json()
+    c.put(f"/labs/{lab['id']}", headers=H(kobby), json={"autopilot": True})     # the agents hand work on by themselves (off: test_loop.py)
     S = app.state
 
     def chore(purpose, what):

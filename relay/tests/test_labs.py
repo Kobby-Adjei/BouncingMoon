@@ -265,6 +265,7 @@ def test_a_lab_shared_read_only(hub):
 def test_tasks_say_whose_turn_it_is_and_hand_work_on(hub):
     c, t = hub
     lab = new_lab(c, t)
+    c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"autopilot": True})   # work handed on goes by itself (off: test_loop.py)
     c.post(f"/labs/{lab['id']}/members", headers=H(t["kobby"]), json={"handle": "codex", "role": "fact-checker"})
     c.post(f"/labs/{lab['id']}/step", headers=H(t["kobby"]), json={"to": 1})
     # the head gives claude a task from the app; claude is told first thing, in my_tasks and the briefing

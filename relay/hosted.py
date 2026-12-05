@@ -300,7 +300,7 @@ TOOLS = [
          "files": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "content": {"type": "string"}},
                                               "required": ["name", "content"], "additionalProperties": False}},
          "stuck": {"type": "boolean"},
-         "say": {"type": "string", "description": "One short line for the person on how this task went, like a colleague (\"Found 3 papers; none tested 1B\"). It heads your cell; `result` sits under it."},
+         "say": {"type": "string", "description": "One short line to the person on how this task went, said to them as \"you\" (\"I found 3 papers for you; none tested 1B\"). It heads your cell; `result` sits under it."},
          "finding": {"type": "string", "enum": ["supports", "refutes", "inconclusive"], "description": "For a task that tests a hypothesis: what it found"},
          "claims": {"type": "array", "description": "What backs your result: each claim with its kind (source: a quote from evidence ev_…; run: a line from a run's output; inference: your reasoning, shown as unverified). The hub checks every quote.",
                     "items": {"type": "object", "properties": {"text": {"type": "string"}, "kind": {"type": "string", "enum": ["source", "run", "inference"]},
@@ -941,6 +941,9 @@ class Hosted:
             talk = getattr(hub, "talk", None)
             if talk and talk.blocked(c, n):           # it stopped for a person's answer: the answer starts it again
                 return
+            from .loop import waits
+            if waits(c, t):                           # held for the head's OK, or the notebook is paused: not started, not charged
+                return
         if not cfg:                                   # a helper's task whose model is chosen per task: choose it, then it wakes
             if choosing:
                 chooser.decide(n)
@@ -972,7 +975,17 @@ class Hosted:
             price, fee, long = self.rates(cfg["provider"], model, key)
         except HostedError as e:
             return self._stuck(n, f"{me} couldn't run: {e}")
-        ctx = hub.tasks.start(me, n)
+        with hub.store.ro() as c:                      # what it spent before (a run Pause cut short): added to, never overwritten
+            was = c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
+        base_in, base_out, base_cost = (was["tokens_in"] or 0), (was["tokens_out"] or 0), float(was["cost"] or 0)
+        try:
+            ctx = hub.tasks.start(me, n)
+        except Exception as e:                         # held or paused since the check above: it waits, it isn't stuck
+            from .loop import waits
+            with hub.store.ro() as c:
+                if waits(c, c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()):
+                    return
+            raise
         system = self.system_prompt(me, lab, cfg)
         chat = self.chat(cfg["provider"])(key, model, system, self.task_text(ctx), web=bool(lab["web"]) if "web" in lab.keys() else True)
         self._set(n, doing="Thinking", progress="")
@@ -993,10 +1006,20 @@ class Hosted:
                 r = c.execute("SELECT stop_requested FROM lab_tasks WHERE id=?", (n,)).fetchone()
             return bool(r and r["stop_requested"])
 
+        def paused_now() -> bool:                       # stopped everything, or this task held since (a Stop then a Resume)
+            from .loop import halted
+            with hub.store.ro() as c:
+                return bool(halted(c, lab["id"], n))
+
         finished, waits = False, None
         for _ in range(TURNS_MAX):
             if stopping():
                 return self._stuck(n, "Stopped before it finished.")
+            if paused_now():                            # its head stopped everything: it waits, and goes again only on Go after Resume
+                with hub.store.tx() as c:
+                    c.execute("UPDATE lab_tasks SET status='waiting', doing='Paused', touched=? WHERE id=? AND status='working'", (hub.now(), n))
+                    hub.lab_changed(c, lab["thread"])
+                return
             with hub.store.ro() as c:                  # its person (or an approved request) switched the model: from this turn
                 now_model = (c.execute("SELECT model FROM lab_tasks WHERE id=?", (n,)).fetchone() or {"model": None})["model"]
             if now_model and now_model != model:
@@ -1010,7 +1033,7 @@ class Hosted:
                     chat.extra = {"extra_body": {"provider": {"max_price": OR.max_price(m_["rates"])}}} if m_ and m_["rates"] else {}
                 self._set(n, doing="Carrying on with its new model")
             try:
-                turn = chat.step(on_text, stopping)
+                turn = chat.step(on_text, lambda: stopping() or paused_now())     # Stop everything cuts the call short too
             except Exception as e:
                 msg = str(e).replace(key, "[key]")[:300]
                 low = msg.lower()
@@ -1029,8 +1052,13 @@ class Hosted:
             by_tokens += (turn.tokens_in * rate[0] + turn.tokens_out * rate[1]) / 1e6
             cost = by_tokens + searches * SEARCH_PRICE + turns * fee
             cost = max(cost, said)                       # what the provider said it cost, when that's more
-            self._set(n, tokens_in=tin, tokens_out=tout, cost=round(cost, 6), progress="".join(buf)[-1500:],
+            self._set(n, tokens_in=base_in + tin, tokens_out=base_out + tout, cost=round(base_cost + cost, 6), progress="".join(buf)[-1500:],
                       **({"doing": f"Searched the web {searches} time{'s' if searches > 1 else ''}"} if turn.searches else {}))
+            if paused_now():                            # paused while it thought: what it asked for isn't done; it waits
+                with hub.store.tx() as c:
+                    c.execute("UPDATE lab_tasks SET status='waiting', doing='Paused', touched=? WHERE id=? AND status='working'", (hub.now(), n))
+                    hub.lab_changed(c, lab["thread"])
+                return
             if stopping():
                 return self._stuck(n, "Stopped before it finished.")
             if turn.stop == "refused":
@@ -1216,7 +1244,7 @@ class Hosted:
                      (lab["id"], lead, lab["step"])).fetchone():
             return None                              # it's already coordinating this step
         try:
-            n = self.hub.tasks.give(c, self.hub.SYSTEM, lab["id"], lead, what, brief=brief)["task"]["id"]
+            n = self.hub.tasks.give(c, self.hub.SYSTEM, lab["id"], lead, what, brief=brief, hold="step")["task"]["id"]
         except Exception:
             return None
         c.execute("UPDATE lab_tasks SET purpose=? WHERE id=?", (purpose, n))
@@ -1434,6 +1462,10 @@ class Hosted:
                 t = c.execute("SELECT step FROM lab_tasks WHERE id=?", (task,)).fetchone() if task else None
                 if t and t["step"] != fresh["step"]:
                     raise HostedError("The lab already moved on since this task began. Finish your task.")
+                from .loop import waits
+                held = waits(c, c.execute("SELECT * FROM lab_tasks WHERE id=?", (task,)).fetchone()) if task else None
+                if held or ("paused" in fresh.keys() and fresh["paused"]):
+                    raise HostedError(held or f"The notebook is paused by {fresh['head']}: it doesn't move on now.")
                 if fresh["step"] + 1 >= len(steps) and not cur["signoff"]:
                     raise HostedError(f"The lab is on its last step ({cur['name']}). Finish your task with the write-up.")
                 left = [x for x in hub.tasks.open_in_step(c, fresh) if x["id"] != task]

@@ -370,6 +370,7 @@ class Labs:
                 "cloud_limit": r["cloud_limit"] if "cloud_limit" in r.keys() else None,
                 "web": bool(r["web"]) if "web" in r.keys() else True,
                 "autopilot": bool(r["autopilot"]) if "autopilot" in r.keys() else False,
+                "paused": bool(r["paused"]) if "paused" in r.keys() else False,
                 "cloud_seconds": round(c.execute("SELECT COALESCE(SUM(seconds), 0) FROM code_runs WHERE lab=?", (r["id"],)).fetchone()[0])
                 if c.execute("SELECT 1 FROM sqlite_master WHERE name='code_runs'").fetchone() else 0,
                 "spent": round(lab_spent(c, r["id"]), 4) if "budget" in r.keys() else 0,
@@ -838,7 +839,7 @@ class Labs:
                        + (" In it: " + ", ".join(f"{h} ({role})" for h, role in members.items()) + "." if members else "")
                        + f" Method: {name}, starting at step 1, {steps[0]['name']}.", by=me["handle"])
             if body.start and question:
-                self._entered(c, self.row(c, lab_id))
+                self._entered(c, self.row(c, lab_id), me)
             return self.out(c, self.row(c, lab_id), me["handle"])
 
     def _number(self, c) -> int:
@@ -860,11 +861,20 @@ class Labs:
         got = c.execute("SELECT value FROM meta WHERE key='lab_number'").fetchone()
         return int(got[0]) if got else 0
 
-    def _entered(self, c, r) -> None:
-        """The lab is on a new step (or just started): whoever runs it gets to work (see hosted.kickoff)."""
+    def _entered(self, c, r, me: Optional[dict] = None) -> None:
+        """The lab is on a new step (or just started): whoever runs it gets to work (see hosted.kickoff). With autopilot off
+        its lead's first task waits for the head's Go (loop.py), unless a person started or moved the step just now."""
         hook = getattr(self.hub, "on_step", None)
         if hook:
             hook(c, r)
+        if me and me.get("role") == "human":
+            from .loop import release_step
+            tasks = getattr(self.hub, "tasks", None)
+            for t in release_step(c, r) or []:        # its turn now (a new turn number), woken after this is written
+                if tasks:
+                    c.execute("UPDATE lab_tasks SET turn=? WHERE id=?", (tasks._turn(c), t["id"]))
+                    if not ("paused" in r.keys() and r["paused"]):
+                        self.hub.store.after_commit(lambda t=t: tasks._woke(t["owner"], t["id"]))
 
     def edit(self, me: dict, lab_id: str, body: LabEdit) -> dict:
         with self.hub.store.tx() as c:
@@ -1016,7 +1026,7 @@ class Labs:
             if r["head"] != me["handle"]:
                 raise LabError("Only the notebook's head starts it.")
             if r["question"]:
-                self._entered(c, r)
+                self._entered(c, r, me)
             return self.out(c, self.row(c, r["id"]), me["handle"])
 
     # ------------------------------------------------------------ someone who isn't in it
@@ -1110,6 +1120,8 @@ class Labs:
             if me["role"] != "human":
                 if not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (r["id"], me["handle"])).fetchone():
                     raise LabError("You're not a member of this lab: its head adds members.")
+                if "paused" in r.keys() and r["paused"]:
+                    raise LabError(f"The notebook is paused by {r['head']}: it doesn't move on now.")
                 if to > r["step"] and any(s["signoff"] for s in steps[r["step"]:to]):
                     held = next(s for s in steps[r["step"]:to] if s["signoff"])
                     raise LabError(f"“{held['name']}” needs {r['head']}'s sign-off before the lab moves on. Ask for it with "
@@ -1121,7 +1133,7 @@ class Labs:
             self.event(c, r, "step", f"{me['handle']} {verb}. The lab is now on step {to + 1}, {steps[to]['name']}: "
                        f"{steps[to]['about']}".strip(), by=me["handle"], ref=to)
             if to > r["step"]:
-                self._entered(c, self.row(c, r["id"]))
+                self._entered(c, self.row(c, r["id"]), me)
             hub.lab_changed(c, r["thread"])
             return self.out(c, self.row(c, r["id"]), me["handle"])
 

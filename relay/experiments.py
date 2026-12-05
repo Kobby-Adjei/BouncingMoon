@@ -736,6 +736,9 @@ class Experiments:
                 raise ExperimentError(f"No experiment {eid}.")
             if r["status"] != "proposed":
                 raise ExperimentError(f"This experiment is {r['status']}, not waiting for approval.")
+            lab_ = c.execute("SELECT * FROM labs WHERE thread=?", (r["thread"],)).fetchone()
+            if lab_ is not None and "paused" in lab_.keys() and lab_["paused"]:
+                raise ExperimentError("Everything is stopped in this notebook: nothing new starts. Resume it first.")
             runner = runner or r["runner"]
             if not runner and self.lab_runtime(c, r["thread"]) == CLOUD_RUNNER:
                 head = c.execute("SELECT * FROM labs WHERE thread=?", (r["thread"],)).fetchone()
@@ -831,8 +834,10 @@ class Experiments:
             if not self.is_runner(c, me["handle"]):
                 raise ExperimentError("Only a BouncingMoon runner claims experiments (cli.py runner).")
             self.sweep(c)
+            paused = " AND thread NOT IN (SELECT thread FROM labs WHERE paused=1)" if "paused" in {
+                x["name"] for x in c.execute("PRAGMA table_info(labs)")} else ""        # stopped everything: none of its runs starts (loop.py)
             r = c.execute("SELECT * FROM experiments WHERE runner=? AND status='approved'" + ("" if sealed else " AND sealed_only=0")
-                          + " ORDER BY decided LIMIT 1", (me["handle"],)).fetchone()
+                          + paused + " ORDER BY decided LIMIT 1", (me["handle"],)).fetchone()
             if not r:
                 return None
             now = hub.now()
@@ -923,12 +928,14 @@ class Experiments:
         with self.hub.store.tx() as c:
             c.execute("UPDATE experiments SET staged=? WHERE id=?", (json.dumps(sorted(files)), eid))
 
-    def cloud_start(self, eid: str) -> None:
+    def cloud_start(self, eid: str) -> bool:
+        """Approved -> running, atomically: False when it was stopped (or started) first, and then it doesn't run."""
         with self.hub.store.tx() as c:
             now = self.hub.now()
-            c.execute("UPDATE experiments SET status='running', started=?, last_beat=?, updated=? WHERE id=? AND status='approved'",
-                      (now, now, now, eid))
+            moved = c.execute("UPDATE experiments SET status='running', started=?, last_beat=?, updated=? WHERE id=? AND status='approved'"
+                              " AND stop_requested=0", (now, now, now, eid)).rowcount
             self.hub.lab_changed(c, self.row(c, eid)["thread"])
+        return bool(moved)
 
     def stop_wanted(self, eid: str) -> bool:
         """Was Stop pressed on this run (the cloud machine checks while it runs)?"""

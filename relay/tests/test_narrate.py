@@ -65,14 +65,15 @@ def test_lines_are_kept_given_or_worked_out_and_a_failure_says_why_and_whats_nex
     assert t["intent"] == "Get the clips ready." and not t["intent_given"]          # the person's own words, when no agent said
     given = cells[f"t{k}"]["narration"]
     assert given["intent"] == "Asking codex to check the clips are usable" and given["intent_given"]
-    assert given["outcome"] == "Waiting to start" and given["state"] == "plain"     # never without words
+    assert given["outcome"] == "Waits for your OK to start" and given["state"] == "need"     # agent to agent: it waits for kobby (loop.py)
     runs = [v for v in nb["cells"] if v["kind"] == "run"]
     bad, good = runs
     assert bad["narration"]["intent"] == "First we get the audio and split it" and bad["narration"]["state"] == "fail"
     assert bad["narration"]["outcome"] == "Failed: data/21070.wav isn't on the run machine (FileNotFoundError)"
     assert bad["narration"]["next"] == "Next: trying again with the clips included"
     assert good["narration"]["outcome"] == "38 are fine; 2 are mostly silence, swapping them" and good["narration"]["outcome_given"]
-    # codex's task, done with no line of its own: its result's first line stands in
+    # codex's task, OK'd by kobby, done with no line of its own: its result's first line stands in
+    assert c.post(f"/tasks/{k}/ok", headers=H(head), json={}).status_code == 200
     call(c, res, "start_task", {"task": k})
     call(c, res, "finish_task", {"task": k, "result": "**2 clips are mostly silent.**\n- clip 7\n- clip 19"})
     nb = notebook(c, head, x)

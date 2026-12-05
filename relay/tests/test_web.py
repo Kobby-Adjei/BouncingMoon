@@ -564,7 +564,7 @@ def test_autopilot_is_one_switch_by_the_runtime():
     """One notebook-level switch next to the runtime, the head's; its popover says what On does and what still asks; the old
     Runtime tick box lives there now. Each approval offers a worded Approve first, and the autopilot one beside it, said plainly as a change for later runs."""
     js, html = app_files()
-    assert "autopilotButton(), runtimeButton(), budgetChip(), meButton());" in js and '`Autopilot: ${on ? "On" : "Off"}`' in js
+    assert "autopilotButton(), pauseButton(), runtimeButton(), budgetChip(), meButton());" in js and 'on ? "Autopilot on" : "Autopilot off: nothing moves without you"' in js
     assert 'api("PUT", `/labs/${enc(lab)}`, { autopilot: on })' in js and "disabled: !head" in js
     assert "runs over ${LONG_RUN} minutes and anything past a cap still ask" in js and "const LONG_RUN = 30;" in js
     from relay.autopilot import LONG_MINUTES
@@ -931,16 +931,19 @@ def test_what_the_bar_holds_is_one_line_in_the_notebook_pointing_up():
     js, html = app_files()
     a = js.index("function barHolds(pick)")
     b = js.index("\n}\n", a) + 3
-    got = _node(js[a:b] + r"""
+    got = _node("const ui = {};\n" + js[a:b] + r"""
 const relief = { relief: { tasks: ["t8", "t9"] }, k: "budget", at: "t8" };
 const ask = { k: "question", at: "t2", opts: [{ label: "Yes" }], label: "Answer in words", run: () => 0 };
 const ok = { k: "approve", at: "e:3", label: "Approve · up to $1.00", run: () => 0 };
 const link = { k: "stuck", at: "t5", label: "Go to it", run: () => 0 };
 const show = (m) => [...m.entries()];
 console.log(JSON.stringify([show(barHolds({ needs: [relief, ok], top: relief, ok })), show(barHolds({ needs: [ask], top: ask, ok: null })),
-  show(barHolds({ needs: [link], top: link, ok: null })), show(barHolds({ needs: [], top: { k: "idea", at: "x", label: "Do", run: () => 0 }, ok: null })), show(barHolds(null))]));
+  show(barHolds({ needs: [link], top: link, ok: null })), show(barHolds({ needs: [], top: { k: "idea", at: "x", label: "Do", run: () => 0 }, ok: null })), show(barHolds(null)),
+  show(barHolds({ needs: [1], top: { k: "held", step: true, at: "t4", opts: [{ label: "Go" }] }, ok: null })),
+  show(barHolds({ needs: [1], top: { k: "held", step: false, at: "t5", opts: [{ label: "OK" }] }, ok: null }))]));
 """)
-    assert got == [[["t8", "Way out above"], ["t9", "Way out above"], ["e:3", "Approve above"]], [["t2", "Answer above"]], [], [], []]
+    assert got == [[["t8", "Way out above"], ["t9", "Way out above"], ["e:3", "Approve above"]], [["t2", "Answer above"]], [], [], [],
+                   [["t4", "Go above"]], [["t5", "OK above"]]]
     assert "ui.held = barHolds(pick);" in js and "const look = JSON.stringify([[...ui.held], " in js and "nextCard(pick)" in js
     assert "const held = ui.held && ui.held.get(c.id);" in js and "body.append(sayBlock(c, side, held), ...answeredLines(c)," in js
     assert 'h("button", { class: "link", type: "button", "data-k": "held-" + c.id, onclick: toBar }, held + " ↑")' in js
@@ -975,7 +978,7 @@ def test_the_budget_has_its_own_chip_and_approve_says_what_a_run_may_spend():
     at it; it opens where the money went (/labs/{id}/spend) and the limit, editable in place. Held at the limit, the way
     out leads in the Needs you bar: one button with the worked-out amount, Choose amount… inline, Stop here."""
     js, html = app_files()
-    assert "autopilotButton(), runtimeButton(), budgetChip(), meButton());" in js and 'meter("$"' not in js
+    assert "autopilotButton(), pauseButton(), runtimeButton(), budgetChip(), meButton());" in js and 'meter("$"' not in js
     assert '`${money(spent)} of ${cash(lab.budget)}${held ? ", stopped" : near ? ", almost out" : ""}`' in js and "spent >= 0.8 * lab.budget" in js
     assert ".btn.budget.near { color: var(--amber);" in html and ".btn.budget.held { color: var(--blue); border: 2px solid var(--blue); background: var(--wash);" in html
     assert 'api("GET", `/labs/${enc(id)}/spend`)' in js and '`${nm(a.handle)}, thinking`' in js and '"Runs\' model calls"' in js
@@ -987,3 +990,29 @@ def test_the_budget_has_its_own_chip_and_approve_says_what_a_run_may_spend():
     assert 'api("POST", `/labs/${enc(lab)}/keep-going`, { limit: b.limit, was: b.was, to })' in js
     assert "if (NB.blocked) out.push({ why: NB.blocked.headline, k: NB.blocked.limit, relief: NB.blocked" in js
     assert 'input({ type: "number"' in js and ".btn.rbig {" in html
+
+
+def test_autopilot_off_nothing_moves_without_you_and_stop_everything_sits_in_the_header():
+    """Kobby: agents handed work to each other and spent $4.55 of $5 without asking him; it "feels non-inclusive". With
+    autopilot off the header says so, a step's first task and each hand-off wait in the Needs you bar with one tap, and
+    Stop everything (Resume in the same spot) is the notebook's main switch: one tap, no confirm, and Resume restarts
+    nothing by itself."""
+    js, html = app_files()
+    assert 'on ? "Autopilot on" : "Autopilot off: nothing moves without you"' in js
+    assert "nothing moves without you. Each step, each task one agent hands another, each run and each model waits for your OK. A task you give goes straight away." in js
+    assert "function pauseButton()" in js and 'api("PUT", `/labs/${enc(id)}/paused`, { paused: to })' in js
+    assert '"data-k": "stop-all"' in js and '"Stop everything")' in js and '"data-k": "resume"' in js and '"Stopped · " }), "Resume")' in js
+    stop = js.split("function pauseButton()")[1].split("\n}\n")[0]
+    assert "ui.stopNote = { lab: id, at: Date.now(), text: x.said }" in stop and '"✓ " + note.text' in stop and "confirm(" not in stop   # said in full, no dialog
+    assert ".btn.stopbtn.on, .btn.stoptag { border-color: var(--amber); }" in html                    # stopped: amber, with its word
+    # what waits for an OK: in the bar, one line and one tap; on its cell, the same buttons
+    assert "const holds = (c) => (c.kind === \"task\" || c.kind === \"check\") && !!c.hold" in js
+    assert "if (c.hold !== \"handoff\") return `Next: ${lower1(what)}`;" in js
+    assert "`${nm(c.giver)} wants ${nm(c.by)} to ${lower1(what)}`" in js
+    assert 'opts: head && !NB.lab.paused ? [{ label: step ? "Go" : "OK", primary: true, k: step ? "go" : "ok", run: ok(false) }]' in js
+    assert '(fix ? "Change it" : step ? "Stop" : "Not now")' in js and '[{ label: "Stop", k: "stop", run: no }]' in js and '"OK the rest of this step"' in js
+    assert "`/tasks/${task}/ok`, { rest: !!rest }" in js and "`/tasks/${task}/not-now`" in js
+    assert "if (!NB.lab.paused) for (const c of NB.cells.filter(holds)) out.push(holdItem(c, id, can));" in js   # stopped: Resume first
+    assert '"key", "question", "held", "model",' in js and 'x.k === "held" ? (x.step ? "Go above" : "OK above")' in js
+    assert "taskFix(c), holds(c) ? holdActs(c) : null," in js and "It still waits for your Go." in js
+    assert 'c.status === "waiting" && hosted && !holds(c) && !NB.lab.paused ? runBtn("Run it now"' in js     # no way round it
