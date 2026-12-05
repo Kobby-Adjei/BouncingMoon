@@ -70,7 +70,8 @@ STATUS = re.compile(
     r"(?:what(?:'|\u2019)?s|what\s+is|whats)\s+(?:next|now|up|new|left|going\s+on|happening|the\s+(?:status|plan|next\s+step|state|latest)|our\s+status)"
     r"|what\s+(?:now|next)|now\s+what|next\s+steps?|status(?:\s+(?:update|check|report))?|where\s+(?:are\s+we|do\s+we\s+stand|are\s+things|is\s+it|is\s+this)"
     r"|summari[sz]e|summary|recap|progress|update\s+me|catch\s+me\s+up|any\s+(?:news|updates?|progress)|how(?:'|\u2019)?s\s+it\s+going|how\s+is\s+it\s+going"
-    r"|how\s+are\s+(?:we|things)\s+doing|what\s+(?:should|do|can|shall)\s+(?:i|we)\s+do(?:\s+(?:next|now))?|what\s+did\s+(?:we|you|they)\s+find)"
+    r"|how\s+are\s+(?:we|things)\s+doing|what\s+(?:should|do|can|shall)\s+(?:i|we)\s+do(?:\s+(?:next|now))?|what\s+did\s+(?:we|you|they)\s+find"
+    r"|what(?:\s+have|(?:'|\u2019)ve)\s+(?:you|we)\s+(?:got|found|learned)|what\s+do\s+(?:we|you)\s+(?:have|know))"
     r"(?:\b|$)", re.I)
 STATUS_WORDS = 8           # longer than this, it is a task of its own, whatever its first words
 
@@ -499,7 +500,7 @@ class Talk:
         return ("The person's message is short: it most likely answers or follows on from what is open in the lab. "
                 "Read it in that light, and act on it (don't ask what it refers to when this says):\n" + "\n".join(out))
 
-    def status_context(self, c, lab, viewer: str, to: Optional[str] = None, text: str = "") -> str:
+    def status_context(self, c, lab, viewer: str, to: Optional[str] = None, text: str = "", state: str = "") -> str:
         """For "what's next?" sent to the lead: where the notebook stands, so its answer is useful and not a question back.
         The step it's on, the Next step (what holds the lab up, the questions waiting for a person), what is being worked
         on, what's stuck and the latest results: only what both the person who asked and the agent that reads it may
@@ -547,8 +548,11 @@ class Talk:
             for t in done:
                 out.append(f"- Task {t['id']} by {t['owner']}" + (f" ({t['verdict']})" if t["verdict"] else "")
                            + f" (“{gist(t['what'], 10)}”): {gist(t['summary'] or t['result'] or '', 30)}")
-        out.append(f"Answer {viewer} in a few lines, from this and the lab, without asking what they mean: what was found, what is "
-                   "happening now, and the one next step. Call show on this task with a checklist of where things stand (done, "
+        if state:                                     # the notebook's own records, said plainly (narrate.catch_up)
+            out.append(state)
+        out.append(f"Answer {viewer} in a few lines, from this and the lab, without asking what they mean, like a colleague catching "
+                   "them up in plain first-person-plural words: what we know, what failed and what we're doing about it, what is "
+                   "happening now, what needs them, and the one next step. Call show on this task with a checklist of where things stand (done, "
                    "in progress, waiting), and when the next step is a decision that is theirs, choices with 2 to 4 options: "
                    "the one they press comes back to you as the answer. Then finish the task.")
         return "\n".join(out)

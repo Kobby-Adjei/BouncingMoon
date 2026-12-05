@@ -58,6 +58,7 @@ INSTRUCTIONS = (
 )
 
 from . import show as SHOW
+from . import narrate as NARRATE              # each step's intent and outcome line (narrate.py)
 from .research import NAMES as RESEARCH_NAMES   # read_arxiv_source … search_data, fetch_model: one handler for all of them
 from .hosted import RESULT_WORDS, STUCK_WORDS   # how a result is written for the person (labs.WRITING, in short); when stuck
 
@@ -134,8 +135,19 @@ TOOLS = [
             "model": {"type": "string", "description": "Optional, for a member whose model is chosen per task (the lab's briefing "
                                                        "lists them): the model that fits this work, e.g. google/gemini-3-flash-preview "
                                                        "for an audio test, haiku for a quick search. Its person approves it."},
-            "model_why": {"type": "string", "description": "Optional: why that model, in a few words"}},
+            "model_why": {"type": "string", "description": "Optional: why that model, in a few words"},
+            "say": {"type": "string", "description": NARRATE.SAY_DESCRIPTION}},
             "required": ["lab", "to", "what"], "additionalProperties": False},
+    },
+    {
+        "name": "narrate",
+        "title": "Tell the person how a step went",
+        "description": NARRATE.NARRATE_DESCRIPTION,
+        "inputSchema": {"type": "object", "properties": {
+            "task": {"type": "integer", "description": "Your open task"},
+            "say": {"type": "string", "description": NARRATE.OUTCOME_DESCRIPTION},
+            "of": {"type": "string", "description": "The run it's about (code_run:N or ex_…), when it isn't your last one"}},
+            "required": ["task", "say"], "additionalProperties": False},
     },
     {
         "name": "switch_model",
@@ -190,6 +202,7 @@ TOOLS = [
             "result": {"type": "string", "description": "What you found, short, with sources; or why you're stuck"},
             "verdict": {"type": "string", "enum": ["holds", "partly", "fails"], "description": "For a check only"},
             "stuck": {"type": "boolean", "description": "True if you can't do it"},
+            "say": {"type": "string", "description": "One short line for the person on how this task went, like a colleague (\"Found 3 papers; none tested 1B\"). It heads your cell; `result` sits under it."},
             "files": {"type": "array", "description": "Documents you wrote: each {name, content}. Each becomes a file in the lab", "items": {"type": "object"}},
             "attach": {"type": "array", "description": "Files to add with it: ids of files in a lab of yours (m_…), or of bytes you uploaded to the hub", "items": {"type": "string"}},
             "then": {"type": "array", "description": "Up to 3 next tasks: {to, what, checks}", "items": {"type": "object"}},
@@ -331,7 +344,8 @@ TOOLS = [
                          "description": "Extra pip packages (e.g. [\"transformers\", \"torchaudio==2.5.1\"]), for the task's first cell"},
             "builds_on": {"type": "array", "items": {"type": "string"}, "maxItems": 5,
                           "description": "Runs this one builds on (ex_… or code_run:N), when you didn't open them in this task: the notebook "
-                                         "shows where each run came from. A run you opened in this task with experiment_status is recorded by itself."}},
+                                         "shows where each run came from. A run you opened in this task with experiment_status is recorded by itself."},
+            "say": {"type": "string", "description": NARRATE.SAY_DESCRIPTION}},
             "required": ["task", "code"], "additionalProperties": False},
     },
     {
@@ -420,7 +434,8 @@ TOOLS = [
             "builds_on": {"type": "array", "items": {"type": "string"}, "maxItems": 5,
                           "description": "Runs this one builds on (ex_… or code_run:N), when you didn't open them in this task: the notebook "
                                          "shows where each run came from. A run you opened in this task with experiment_status is recorded by itself."},
-            "pilot": {"type": "boolean", "description": "A pilot: it checks that the code and the data work; its numbers count toward no idea. Leave out for a run that answers the question: it must test an idea with a locked test (task, or the hub drafts one for the person to lock with the run)."}},
+            "pilot": {"type": "boolean", "description": "A pilot: it checks that the code and the data work; its numbers count toward no idea. Leave out for a run that answers the question: it must test an idea with a locked test (task, or the hub drafts one for the person to lock with the run)."},
+            "say": {"type": "string", "description": NARRATE.SAY_DESCRIPTION}},
             "required": ["lab", "title", "code"], "additionalProperties": False},
     },
     {
@@ -458,6 +473,7 @@ HINTS = {
     "give_task":      dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
     "ask_person":     dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
     "show":           dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
+    "narrate":        dict(readOnlyHint=False, destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "switch_model":   dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
     "start_task":     dict(readOnlyHint=False, destructiveHint=False, idempotentHint=True,  openWorldHint=False),
     "finish_task":    dict(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
@@ -698,6 +714,12 @@ def mount(app, hub) -> None:
         except (TaskError, LabError, ValueError) as e:
             raise ToolError(str(e))
         return x["said"], x["task"]
+
+    def tool_narrate(me, args):
+        try:
+            return hub.narration.narrate(me, int(args.get("task")), args.get("say"), args.get("of")), {"task": int(args.get("task"))}
+        except (TypeError, ValueError) as e:
+            raise ToolError(str(e) if str(e) else "task: your open task.")
 
     def tool_switch_model(me, args):
         from .choose import ChooseError
@@ -1117,7 +1139,7 @@ def mount(app, hub) -> None:
     handlers = {"my_tasks": tool_my_tasks, "read_file": tool_read_file, "run_experiment": tool_run_experiment,
               "experiment_status": tool_experiment_status, "stop_experiment": tool_stop_experiment,
               "lab": tool_lab, "set_task": tool_set_task, "next_step": tool_next_step, "search_lab": tool_search_lab, "lab_files": tool_lab_files,
-              "give_task": tool_give_task, "ask_person": tool_ask_person, "show": tool_show, "switch_model": tool_switch_model, "start_task": tool_start_task, "finish_task": tool_finish_task,
+              "give_task": tool_give_task, "ask_person": tool_ask_person, "show": tool_show, "switch_model": tool_switch_model, "narrate": tool_narrate, "start_task": tool_start_task, "finish_task": tool_finish_task,
               "search_papers": tool_search_papers, "fetch_url": tool_fetch_url, "propose_hypothesis": tool_propose_hypothesis,
               "hypothesis": tool_hypothesis, "declare_test": tool_declare_test, "source_says": tool_source_says, "prior_work": tool_prior_work, "lab_record": tool_lab_record, "run_code": tool_run_code,
               "verdict": tool_verdict, "receipt": tool_receipt,
@@ -1169,9 +1191,21 @@ def mount(app, hub) -> None:
                 return rpc_error(mid, -32602, f"unknown tool {name}")
             if not isinstance(args, dict):
                 return rpc_error(mid, -32602, "arguments must be an object")
+            say = args.pop("say", None) if name in NARRATE.SAY_TOOLS or name == "finish_task" else None
             try:
+                since = hub.now()
                 out = fn(me, args)
                 text, data, pics = (out + ([],))[:3]
+                if say and getattr(hub, "narration", None):      # the line the person reads, kept with what the tool made
+                    try:
+                        task_n = int(args["task"]) if args.get("task") not in (None, "") else None
+                    except (TypeError, ValueError):
+                        task_n = None
+                    if name == "finish_task":
+                        hub.narration.finished(me, task_n, say)
+                    else:
+                        hub.narration.after_tool(me, task_n, name, say, since,
+                                                 made={"task": data} if name == "give_task" else data)
                 heard = talk.take(me)                  # what a person told it since its last call: with this result
                 if heard:
                     text = f"{text}\n\n{heard}"

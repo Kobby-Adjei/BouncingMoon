@@ -316,6 +316,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         moves = [(e["at"], int(e["ref"])) for e in c.execute("SELECT at, ref FROM lab_events WHERE lab=? AND kind='step' ORDER BY id",
                                                              (r["id"],)) if str(e["ref"] or "").isdigit()] if has("lab_events") else []
         task_step = {t["id"]: t["step"] for t in rows}
+        nr = getattr(hub, "narration", None)
+        said_lines = nr.of_lab(c, r["id"]) if nr else {}     # each step's intent and outcome lines (narrate.py)
 
     # ---- papers someone opened: the sentences worth a look (a source retracted, a source that doesn't say it, a mark)
     papers = getattr(hub, "papers", None)
@@ -374,11 +376,16 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
             continue
         shown.append(x)
     tree = lineage_view(shown, ideas, labels, task_rows, seeds, measured)
-    return {"lab": lab, "hidden": [{"cell": k, "kind": seen[k], **v} for k, v in hid_rows.items() if k in seen], "cells": shown,
-            "labels": labels, "runs": tree,
-            "me": {"handle": name, "head": lab["head"] == name, "member": any(m["handle"] == name for m in lab["members"]),
-                   "person": me.get("role") == "human"},
-            "people": people, "ideas": ideas}
+    from . import narrate
+    narrate.attach(shown, said_lines, lab)
+    out = {"lab": lab, "hidden": [{"cell": k, "kind": seen[k], **v} for k, v in hid_rows.items() if k in seen], "cells": shown,
+           "labels": labels, "runs": tree,
+           "me": {"handle": name, "head": lab["head"] == name, "member": any(m["handle"] == name for m in lab["members"]),
+                  "person": me.get("role") == "human"},
+           "people": people, "ideas": ideas}
+    out["plan"] = narrate.plan(out)                  # the steps, with where the work stands in this one (narrate.py)
+    out["blocked"] = narrate.blocked(out, head=lab["head"] == name and not public)  # held at a limit: the way out, worked out from real numbers
+    return out
 
 
 def step_of(x: dict, task_step: dict, moves: list) -> int:
@@ -597,7 +604,7 @@ def parts(app):
     from types import SimpleNamespace
     s = app.state
     return SimpleNamespace(store=s.store, labs=s.labs, tasks=s.tasks, drafts=getattr(s, "ideas", None), **{k: getattr(s, k, None) for k in (
-        "hypotheses", "provenance", "experiments", "nights", "papers", "cells", "talk", "show", "datachecks")})
+        "hypotheses", "provenance", "experiments", "nights", "papers", "cells", "talk", "show", "datachecks", "narration")})
 
 
 def mount(app, auth) -> None:

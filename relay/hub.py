@@ -2211,6 +2211,12 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     modelcalls_mod.mount(app, modelcalls)
     sandbox_mod.mount(app, SimpleNamespace(auth=auth, tasks=tasks), cloud)
     hosted_mod.mount(app, SimpleNamespace(auth=auth), hosted)
+    from . import narrate as narrate_mod              # each step's intent and outcome, in one plain line (narrate.py)
+    narration = narrate_mod.Narration(SimpleNamespace(store=store, now=_now, lab_changed=lab_changed))
+    app.state.narration = narration
+    hosted.hub.narration = narration
+    narration.hub.labs, narration.hub.talk = labs, talk
+    narrate_mod.mount(app, auth, narration)
     from . import notebook as notebook_mod; notebook_mod.mount(app, auth)    # a lab as cells in order, one read (notebook.py)
     from . import cells as cells_mod                  # text cells, and hiding a cell without touching the record (cells.py)
     cells = cells_mod.Cells(SimpleNamespace(store=store, now=_now, labs=labs, person_of=person_of, lab_changed=lab_changed,
@@ -2234,7 +2240,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         store=store, auth=auth, files_ok=files_ok, FILES_OFF=FILES_OFF, files=files, origin=origin, here=own_origin,
         now=_now, experiments=experiments, labs=labs, memory=memory, tasks=tasks, provenance=provenance,
         hypotheses=hypotheses, hosted=hosted, research=research, cloud=cloud, signer=signer, papers=papers, talk=talk,
-        chooser=chooser, show=show))
+        chooser=chooser, show=show, narration=narration))
     hosted.hub.papers = papers                     # hosted agents answer "does the source say this?" with source_says too
     hypotheses.hub.papers = papers                 # a prior-work answer quotes a paper: the hub opens it the same way
     from . import people

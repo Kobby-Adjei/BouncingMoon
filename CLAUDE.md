@@ -79,8 +79,8 @@ Code: `relay/` (FastAPI and SQLite hub, vanilla JS app in `relay/web/`). Product
 - **Progressive disclosure:** each screen does one job, and the rest lives in menus, sheets and dropdowns. Settings
   stay visible and obvious.
 - **Type scale:** 32/24/18 serif, 16/15/13.5 sans. Nothing readable below 13.5px.
-- **Palette:** ink on paper. Amber means only "the head must act". States differ by lightness and glyph, not colour
-  alone.
+- **Palette:** ink on paper, colour for state only (relay/docs/colour.md): blue needs you, amber is working now, green
+  done and held up, red failed or didn't hold, grey folded detail. A word or mark always goes with the colour.
 - **Copy avoids AI phrasing:** parallel triplets, "not X but Y", rhetorical questions, colon or dash reveals, slogans.
 
 ## Testing notes

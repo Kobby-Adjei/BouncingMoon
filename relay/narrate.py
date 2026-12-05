@@ -1,0 +1,750 @@
+"""Narration: what each step of the work is for, and what came of it, in one plain line each.
+
+A person watching agents work wants a colleague's running commentary ("first we get the audio and split it", "38 are
+fine, 2 are mostly silence, swapping them"), with the code and its output underneath for when they want to look. This
+module keeps those lines, and works out the rest from the record:
+
+- an intent: the `say` an agent gives when it starts a piece of work (run_code, run_experiment, give_task,
+  inspect_data), kept with the record it made;
+- an outcome: the `say` on finish_task (the task's line), or narrate's line on the run it last made;
+- when an agent gave none, a line worked out from the record itself ("Done in 1 min", "Failed: data/21070.wav isn't on
+  the run machine (FileNotFoundError)"), so no step is ever left without words;
+- the plan: the notebook's steps with the work in the current one (done, working, failed with why, waiting), taken
+  from the records the notebook already holds, never a made-up checklist;
+- the catch-up: where things stand, in a few lines, for the lead to answer "what have you got so far?" from.
+
+Every line is the record's or the agent's own words: nothing here is written by a model.
+
+    narration(lab, ref, by, say, outcome, said_at, outcome_at)    ref: task:N, code_run:N, ex_…, d<N> (a data check)
+"""
+from __future__ import annotations
+
+import math
+import re
+from typing import Optional
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS narration(
+  lab TEXT NOT NULL, ref TEXT NOT NULL, by TEXT NOT NULL, say TEXT, outcome TEXT, said_at REAL, outcome_at REAL,
+  PRIMARY KEY(lab, ref));
+"""
+SAY_MAX = 200                 # characters in one line
+SAY_TOOLS = ("run_code", "run_experiment", "give_task", "inspect_data")      # tools that start work: they take `say`
+PLAN_ITEMS = 8                # items listed under the current step
+SAY_DESCRIPTION = ("One short line for the person, before this runs: what you're doing and why, in plain first-person-plural "
+                   "words, like a colleague (\"Checking the 40 clips are usable\"). No IDs, no jargon.")
+OUTCOME_DESCRIPTION = ("One short line for the person on how it went, like a colleague would say it (\"38 are fine; 2 are mostly "
+                       "silence, swapping them\"). No IDs.")
+NARRATE_DESCRIPTION = ("Tell the person in one short line what the run or check you just did showed, like a colleague would "
+                       "(\"38 are fine; 2 are mostly silence, swapping them\"). It's written under that step in the notebook. "
+                       "Use it after a run whose result matters; `of` names the run (code_run:N or ex_…) when it isn't your last one.")
+RULE = ("Narrate as you go, for the person watching: give `say` (one short line, first-person plural, plain words: \"Checking "
+        "the 40 clips are usable\") when you run code, propose a run, inspect data or hand on a task; after a run that "
+        "matters, say what it showed with narrate (\"38 are fine; 2 are mostly silence, swapping them\"); and give finish_task "
+        "a `say` line too. No IDs, no jargon, no rhetorical questions.")
+
+
+def line(text) -> Optional[str]:
+    """One plain line: whitespace folded, markdown marks gone, cut at SAY_MAX."""
+    t = " ".join(str(text or "").split()).replace("**", "").replace("`", "").strip()
+    t = re.sub(r"^#{1,6}\s+", "", t)
+    if not t:
+        return None
+    return t if len(t) <= SAY_MAX else t[:SAY_MAX - 1].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+
+
+def first_line(text) -> Optional[str]:
+    for ln in str(text or "").splitlines():
+        if ln.strip() and not ln.strip().startswith(("```", "---")):
+            return line(ln)
+    return None
+
+
+def duration(sec) -> str:
+    if sec is None:
+        return ""
+    sec = max(0.0, float(sec))
+    if sec < 60:
+        return f"{max(1, round(sec))} s"
+    if sec < 3600:
+        return f"{round(sec / 60)} min"
+    return f"{sec / 3600:.1f} h"
+
+
+TMP_PATH = re.compile(r"(?:/private)?/(?:tmp|var/folders/[^\s\"']+?/T|sandbox|workspace|work|root/run|home/[^\s/\"']+/run)/(?:[^\s\"':]*?/)?(?=(?:data|out)/)")
+QUOTED = re.compile(r"['\"]([^'\"]{1,160})['\"]")
+PLAIN = {                     # an exception, said plainly: {thing} is what it named
+    "FileNotFoundError": "{thing} isn't on the run machine",
+    "ModuleNotFoundError": "the package {thing} isn't installed",
+    "ImportError": "a package didn't load",
+    "MemoryError": "it ran out of memory",
+    "KeyError": "{thing} wasn't in the data",
+    "ZeroDivisionError": "it divided by zero",
+    "PermissionError": "it wasn't allowed to open {thing}",
+    "TimeoutError": "something it waited on timed out",
+}
+
+
+def cause(text: str, error: Optional[str] = None) -> Optional[str]:
+    """Why a run failed, in one line: the last line of its traceback (or its error), said plainly when it's a common one,
+    with the exception's name after it."""
+    text = str(text or "")
+    at = text.rfind("Traceback (most recent call last):")
+    lines = [ln.strip() for ln in (text[at:] if at >= 0 else "").splitlines() if ln.strip()]
+    last = lines[-1] if len(lines) > 1 else (str(error or "").strip().splitlines() or [""])[-1].strip()
+    if not last:
+        tail = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        last = tail[-1] if tail else ""
+    last = TMP_PATH.sub("", last)
+    if not last:
+        return None
+    m = re.match(r"^([A-Za-z_][\w.]*(?:Error|Exception|Exit|Interrupt|Warning))\s*:?\s*(.*)$", last)
+    if not m:
+        return line(last)
+    kind, msg = m.group(1).split(".")[-1], m.group(2).strip()
+    q = QUOTED.findall(msg)
+    thing = q[-1] if q else None
+    if kind in PLAIN and ("{thing}" not in PLAIN[kind] or thing):
+        return line(PLAIN[kind].format(thing=thing) + f" ({kind})")
+    if thing and kind in ("OSError", "IsADirectoryError", "NotADirectoryError"):
+        return line(f"{kind} {thing}")
+    return line(f"{kind}: {msg}" if msg else kind)
+
+
+# ---------------------------------------------------------------- the line each cell gets
+def intent_of(x: dict) -> Optional[str]:
+    """What the step was for, from the record, when the agent didn't say."""
+    k = x["kind"]
+    if k in ("task", "check"):
+        if x.get("chore"):
+            from .tasks import CHORES
+            return line(f"Coordinating this step: {CHORES.get(x.get('purpose'), 'the work')}".rstrip(".") + ".")
+        if k == "check":
+            return line(f"Checking {x.get('of_by') or 'the'}'s work".replace("the's", "the") + (f": {first_line(x.get('what'))}" if x.get("what") else ""))
+        return first_line(x.get("what"))
+    if k == "run":
+        top = next((ln.strip().lstrip("#").strip() for ln in str(x.get("code") or "").splitlines()
+                    if ln.strip().startswith("#") and len(ln.strip()) > 3 and not ln.strip().startswith("#!")), None)
+        return line(top) if top else "Ran code"
+    if k == "experiment":
+        title = x.get("title") if x.get("title") and x.get("title") != "Code cell" else None
+        return line(("Pilot: " if x.get("pilot") else "") + (title or "Running code"))
+    if k == "datacheck":
+        return line(f"Checking {x.get('friendly') or x.get('name') or 'a file'}")
+    return None
+
+
+def open_asks(x: dict) -> list:
+    """The questions a task has open for a person (ask_person, and show's choices), while it's still open."""
+    if x.get("status") not in ("waiting", "working"):
+        return []
+    return [t for t in x.get("thread") or [] if t.get("kind") == "ask" and t.get("open")]
+
+
+# ---------------------------------------------------------------- a task that stopped: what happened, what to do, one button
+LIMIT_RX = (("budget", re.compile(r"spending limit \(\$(\d+(?:\.\d+)?)\)")), ("night", re.compile(r"overnight run reached its AI budget|night's AI budget")),
+            ("cloud", re.compile(r"(\d+) minutes of cloud time|cloud time limit")), ("credit", re.compile(r"out of credit or over its limit")))
+
+
+def limit_of(result) -> Optional[str]:
+    """Which limit a stuck task stopped at (the notebook's budget, tonight's, its cloud time, the provider's credit), if any."""
+    for kind, rx in LIMIT_RX:
+        if rx.search(str(result or "")):
+            return kind
+    return None
+
+
+def dollars(v) -> str:
+    v = float(v or 0)
+    return f"${v:.0f}" if abs(v - round(v)) < 0.005 else f"${v:.2f}"
+
+
+def stuck_card(x: dict, lab: Optional[dict] = None) -> Optional[dict]:
+    """A stuck task in the same three parts every time: one sentence on what happened, one on what to do, and the
+    action for the one primary button (and a second where it applies). State paused (amber) when it stopped at a limit,
+    else fail (red). Actions, drawn by the app: retry (Try again), raise (raise the budget, then try again), budget
+    (Change budget), keys (Fix it in Keys), reply (Reply), cloud (raise the cloud time, then try again)."""
+    if x.get("kind") not in ("task", "check") or x.get("status") != "stuck":
+        return None
+    lab, res = lab or {}, str(x.get("result") or "")
+    kind = limit_of(res)
+    if kind == "budget":
+        was = float(LIMIT_RX[0][1].search(res).group(1))
+        budget, spent = lab.get("budget"), float(lab.get("spent") or 0)
+        what = f"Paused: this notebook spent its {dollars(was)} budget."
+        if budget is not None and float(budget) > spent + 0.005:
+            return {"state": "paused", "what": what, "todo": f"The budget is now {dollars(budget)}, so {dollars(float(budget) - spent)} is left.",
+                    "action": "keep", "alt": None, "limit": "budget"}
+        return {"state": "paused", "what": what, "todo": f"{dollars(spent)} of {dollars(budget or was)} is spent: add to the budget and it carries on.",
+                "action": "keep", "alt": None, "limit": "budget"}
+    if kind == "night":
+        return {"state": "paused", "what": "Paused: tonight's overnight run spent its AI budget.",
+                "todo": "Try again now, on the notebook's own budget, or leave it for the morning.", "action": "retry", "alt": None}
+    if kind == "cloud":
+        limit, used = lab.get("cloud_limit"), round(float(lab.get("cloud_seconds") or 0) / 60)
+        what = "Paused: this notebook used its cloud time" + (f" ({limit} minutes)." if limit else ".")
+        if limit and limit > used:
+            return {"state": "paused", "what": what, "todo": f"The limit is now {limit} minutes, so {limit - used} are left.", "action": "keep", "alt": None, "limit": "cloud_limit"}
+        return {"state": "paused", "what": what, "todo": "Add cloud minutes and it carries on.", "action": "keep", "alt": None, "limit": "cloud_limit"}
+    if kind == "credit":
+        m = re.search(r"Check billing at (\S+?)[,.]?(?:\s|$)", res)
+        return {"state": "paused", "what": "Paused: the model provider's account is out of credit.",
+                "todo": f"Add credit{' at ' + m.group(1) if m else ''}, then try again.", "action": "retry", "alt": None}
+    m = re.search(r"has no (.+?) key in Keys", res)
+    if m:
+        return {"state": "fail", "what": f"Stopped: there's no {m.group(1)} key in Keys.", "todo": "Add one in Keys, then try again.", "action": "keys", "alt": "retry"}
+    m = re.search(r"^(.+?) didn't accept .+?'s key", res)
+    if m:
+        return {"state": "fail", "what": f"Stopped: {m.group(1)} didn't accept the key.", "todo": "Replace it in Keys, then try again.", "action": "keys", "alt": "retry"}
+    if res.startswith("Stopped before it finished"):
+        return {"state": "fail", "what": "Stopped before it finished.", "todo": "Try again, or give it to another agent.", "action": "retry", "alt": "reply"}
+    m = re.search(r"made the same call (\d+) times", res)
+    if m:
+        return {"state": "fail", "what": f"Stopped: it made the same call {m.group(1)} times in a row.", "todo": "Try again with a hint, or give it to another agent.",
+                "action": "reply", "alt": "retry"}
+    m = re.search(r"Stopped after (\d+) steps", res)
+    if m:
+        return {"state": "fail", "what": f"Stopped: {m.group(1)} steps without finishing.", "todo": "Try again with a hint, or split the task.", "action": "reply", "alt": "retry"}
+    if re.search(r"declined this task", res):
+        return {"state": "fail", "what": line(first_line(res)), "todo": "Reword it, or give it to another agent.", "action": "reply", "alt": None}
+    if re.search(r"couldn't run|couldn't switch models|API said", res):
+        return {"state": "fail", "what": line("Failed: " + (first_line(res) or "it couldn't run")), "todo": "Try again; if it keeps happening, tell the notebook's head.",
+                "action": "retry", "alt": None}
+    return {"state": "fail", "what": line("Stuck: " + (first_line(res) or "it says why below")), "todo": "Reply with what it needs, or try again.",
+            "action": "reply", "alt": "retry"}
+
+
+def blocked(nb: dict, head: bool = True) -> Optional[dict]:
+    """The notebook is held at a limit (its budget or its cloud minutes): the way out, already worked out from real
+    numbers, to lead with. `to` is the limit to set: what's spent so far plus what the planned work still needs (each
+    waiting or running run's model cap, less what it has used; each paused task about what its agent's tasks cost),
+    rounded up to whole dollars (or minutes); `headline` is the one button ("Add $5 and keep going"), `detail` the small
+    line under it, from the record ("claude-researcher used $4.55 thinking, runs used $0.25"), `tasks` the paused work
+    that carries on when it's pressed. head: the reader is the notebook's head, the one who sees where the money went
+    (Narration.spend); anyone else gets the totals only."""
+    lab, cells = nb["lab"], nb["cells"]
+    paused = {"budget": [], "cloud_limit": []}
+    for x in cells:
+        card = (x.get("narration") or {}).get("stuck") or {}
+        if card.get("action") == "keep":
+            paused[card["limit"]].append(x)
+    budget, spent = lab.get("budget"), float(lab.get("spent") or 0)
+    at_budget = budget is not None and spent >= float(budget) - 0.005
+    if budget is not None and (paused["budget"] or at_budget):
+        tasks = [x for x in cells if x["kind"] in ("task", "check")]
+        thinking = {}
+        for x in tasks:
+            if x.get("cost"):
+                thinking[x["by"]] = thinking.get(x["by"], 0) + float(x["cost"])
+        runs_used = max(0.0, spent - sum(thinking.values()))
+        ahead_runs = [x for x in cells if x["kind"] == "experiment" and x.get("status") in ("proposed", "approved", "running") and x.get("models")]
+        run_need = sum(max(0.0, float(x["model_cap"] if x.get("model_cap") is not None else 2) - float((x.get("model_calls") or {}).get("cost") or 0)) for x in ahead_runs)
+        done_cost = sorted(float(x["cost"]) for x in tasks if x.get("status") == "done" and x.get("cost"))
+        per_task = done_cost[len(done_cost) // 2] if done_cost else max([float(x.get("cost") or 0) for x in paused["budget"]] + [0.5])
+        task_need = per_task * len(paused["budget"])
+        need = run_need + task_need
+        to = max(math.ceil(spent + need + 0.01), math.floor(float(budget)) + 1)
+        if float(budget) >= spent + need - 0.005:      # raised since: enough is left, it only has to carry on
+            to = float(budget)
+        add = to - float(budget)
+        names = [f"“{x['title']}”" for x in ahead_runs[:2]] + (["the paused task" + ("s" if len(paused["budget"]) > 1 else "")] if paused["budget"] else [])
+        who = [f"{h} used {dollars(v)} thinking" for h, v in sorted(thinking.items(), key=lambda kv: -kv[1])[:3]] if head else []
+        if head and runs_used >= 0.005:
+            who.append(f"runs used {dollars(runs_used)}")
+        detail = (f"{', '.join(names[:-1]) + ' and ' + names[-1] if len(names) > 1 else names[0]} {'needs' if len(names) == 1 and not names[0].endswith('tasks') else 'need'} "
+                  f"about {dollars(need)} more. " if names else "") + (f"{', '.join(who)}." if who else f"{dollars(spent)} of {dollars(budget)} is spent.")
+        return {"limit": "budget", "was": budget, "to": to, "add": add, "headline": f"Add {dollars(add)} and keep going" if add > 0 else "Keep going",
+                "detail": line(detail[0].upper() + detail[1:]) if detail else None, "done": f"Budget {dollars(to)} · continuing",
+                "tasks": [x["id"] for x in paused["budget"]], "spent": spent}
+    limit = lab.get("cloud_limit")
+    if limit is not None and paused["cloud_limit"]:
+        used = math.ceil(float(lab.get("cloud_seconds") or 0) / 60)
+        ahead = [x for x in cells if x["kind"] == "experiment" and x.get("status") in ("proposed", "approved", "running")]
+        need = sum(int(x.get("minutes") or 10) for x in ahead) or 10 * len(paused["cloud_limit"])
+        to = max(used + need, int(limit) + 1) if used >= int(limit) else int(limit)
+        add = to - int(limit)
+        return {"limit": "cloud_limit", "was": limit, "to": to, "add": add, "headline": f"Add {add} minutes and keep going" if add > 0 else "Keep going",
+                "detail": f"The planned runs need about {need} minutes. {used} of {limit} are used.", "done": f"Cloud time {to} min · continuing",
+                "tasks": [x["id"] for x in paused["cloud_limit"]], "spent": used}
+    return None
+
+
+def state_of(x: dict) -> str:
+    """The colour meaning of a step (docs/colour.md): need (waits on a person), work (running now), paused (stopped at a
+    limit), ok (done and held up), fail (failed, or didn't hold), plain (anything else)."""
+    k, st = x["kind"], x.get("status")
+    if k in ("task", "check"):
+        if x.get("asking") or x.get("closing_ask") or open_asks(x):
+            return "need"
+        if st == "working":
+            return "work"
+        if st == "stuck":
+            return "paused" if limit_of(x.get("result")) else "fail"
+        if st == "done":
+            return "fail" if k == "check" and x.get("verdict") == "fails" else "ok"
+        return "plain"
+    if k == "run":
+        if x.get("rerun") and x["rerun"].get("status") == "running":
+            return "work"
+        return "ok" if x.get("exit_code") == 0 else "fail"
+    if k == "experiment":
+        return {"proposed": "need", "approved": "work", "running": "work", "done": "ok" if x.get("exit_code") in (0, None) else "fail",
+                "failed": "fail", "timed_out": "fail"}.get(st, "plain")
+    if k == "datacheck":
+        return "fail" if x.get("check") == "error" else "ok"
+    return "plain"
+
+
+def progress(x: dict) -> Optional[str]:
+    """A run going now, in real numbers only: "Pilot running · 1 min · 3 model calls · $0.04 of $2.00"."""
+    if x["kind"] != "experiment" or x.get("status") not in ("approved", "running"):
+        return None
+    if x["status"] == "approved":
+        return "Queued for the machine"
+    bits = [("Pilot running" if x.get("pilot") else "Running")]
+    if x.get("seconds") is not None:
+        bits.append(duration(x["seconds"]) + (f" of {x['minutes']} min" if x.get("minutes") else ""))
+    mc = x.get("model_calls")
+    if mc:
+        bits.append(f"{mc['calls']} model call{'s' if mc['calls'] != 1 else ''}" + (f" · ${mc['cost']:.2f} of ${float(x['model_cap'] if x.get('model_cap') is not None else 2):.2f}" if x.get("models") else ""))
+    return " · ".join(bits)
+
+
+def fallback(x: dict) -> Optional[str]:
+    """How a step went, from its record, when the agent didn't say. Never empty for a step that has run or is running."""
+    k, st = x["kind"], x.get("status")
+    if k in ("task", "check"):
+        if st == "done":
+            summary = first_line(x.get("result"))
+            if k == "check":
+                from .tasks import VERDICT_WORDS
+                v = VERDICT_WORDS.get(x.get("verdict") or "")
+                return line(f"It {v}" + (f": {summary}" if summary else ".")) if v else summary or "Checked."
+            return summary or (f"Done in {duration(x['seconds'])}" if x.get("seconds") is not None else "Done")
+        if st == "stuck":
+            return line("Stuck: " + (first_line(x.get("result")) or "it says why below"))
+        if st == "working":
+            if x.get("asking"):
+                return line(f"Waiting for {x['asking'].get('to')}'s answer")
+            return line(x.get("doing") or "Working")
+        return "Waiting to start"
+    if k == "run":
+        if x.get("exit_code") == 0:
+            return f"Done in {duration(x.get('seconds'))}" if x.get("seconds") is not None else "Done"
+        return line("Failed: " + (cause(x.get("stderr") or "", None) or cause(x.get("stdout") or "") or f"exit code {x.get('exit_code')}"))
+    if k == "experiment":
+        if st == "proposed":
+            return "Waits for an OK to run"
+        if st in ("approved", "running"):
+            return progress(x)
+        if st == "done":
+            if x.get("exit_code") not in (0, None):
+                return line("Failed: " + (cause(x.get("log") or "", x.get("error")) or f"exit code {x.get('exit_code')}"))
+            return f"Done in {duration(x.get('seconds'))}" if x.get("seconds") is not None else "Done"
+        if st == "timed_out":
+            return line(f"Stopped at its {x.get('minutes')}-minute limit" if x.get("minutes") else "Stopped at its time limit")
+        if st == "failed":
+            return line("Failed: " + (cause(x.get("log") or "", x.get("error")) or "it says why below"))
+        if st == "stopped":
+            return "Stopped" + (f" after {duration(x['seconds'])}" if x.get("seconds") else " before it ran")
+        if st == "declined":
+            return "Declined: it didn't run"
+        return None
+    if k == "datacheck":
+        if x.get("check") == "error":
+            return "Couldn't be read"
+        warn = next((ln for ln in str(x.get("words") or "").splitlines() if ln.startswith("Watch out")), None)
+        return line(warn) if warn else "Looks fine"
+    return None
+
+
+def attach(cells: list, said: dict, lab: Optional[dict] = None) -> None:
+    """Give every step-like cell (and each earlier version of a code cell) its `narration`: intent, outcome, whether
+    the agent gave each, its state, progress while it runs, and what happens next when it failed."""
+    def ref_of(x):
+        return {"task": lambda: f"task:{x['task']}", "check": lambda: f"task:{x['task']}", "run": lambda: x["ref"],
+                "experiment": lambda: x["ref"], "datacheck": lambda: x["id"]}.get(x["kind"], lambda: None)()
+    code = []
+    for x in cells:
+        for v in [x, *(x.get("versions") or [])]:
+            if v["kind"] in ("run", "experiment"):
+                code.append(v)
+    code.sort(key=lambda v: v.get("time") or 0)
+    tasks = {x["task"]: x for x in cells if x["kind"] in ("task", "check")}
+    for x in cells:
+        for v in [x, *(x.get("versions") or [])]:
+            ref = ref_of(v)
+            if not ref:
+                continue
+            s = said.get(ref) or {}
+            given_i, given_o = line(s.get("say")), line(s.get("outcome"))
+            st = state_of(v)
+            out = given_o
+            if v["kind"] == "experiment" and v.get("status") in ("approved", "running", "proposed"):
+                out = None                        # an outcome line is for a step that ended: while it runs, its progress
+            if v["kind"] in ("task", "check") and v.get("status") not in ("done", "stuck"):
+                out = given_o if v.get("status") == "working" and given_o and not v.get("asking") else None
+            elif v["kind"] in ("task", "check") and given_o and (s.get("outcome_at") or 0) < (v.get("finished") or 0) - 1:
+                out = None                        # a line from while it worked: its finish says how it ended
+            n = {"intent": given_i or intent_of(v), "intent_given": bool(given_i), "outcome": out or fallback(v),
+                 "outcome_given": bool(out), "state": st, "progress": progress(v), "next": None}
+            if st == "fail" and v["kind"] in ("run", "experiment"):
+                n["next"] = next_after(v, code, said, tasks)
+            card = stuck_card(v, lab)
+            if card:                              # stopped: what happened, what to do (its own words stay under Show work)
+                n.update(state=card["state"], outcome=card["what"], outcome_given=False, next=card["todo"], stuck=card)
+            v["narration"] = n
+
+
+def next_after(v: dict, code: list, said: dict, tasks: dict) -> Optional[str]:
+    """What happens after a failed run, when something is queued: a newer version or a later run of the same task (its
+    own words when it gave them), or the task's agent still on it."""
+    later = [w for w in code if w is not v and (w.get("time") or 0) >= (v.get("time") or 0)
+             and (w.get("replaces") == v["ref"] or w.get("from_run") == v["ref"] or (v.get("task") is not None and w.get("task") == v.get("task")))]
+    if later:
+        w = later[0]
+        s = line((said.get(w["ref"]) or {}).get("say")) or intent_of(w)
+        going = w["kind"] == "run" or w.get("status") in ("proposed", "approved", "running", "done")
+        if going:
+            again = w.get("replaces") == v["ref"]
+            return line(("Trying again: " if again else "Next: ") + (s[0].lower() + s[1:] if s and s[:2] != s[:2].upper() else s or "another run"))
+    t = tasks.get(v.get("task"))
+    if t and t.get("status") == "working":
+        return line(f"{t['by']} is still on it" + (f": {t['doing'][0].lower() + t['doing'][1:]}" if t.get("doing") else ""))
+    return None
+
+
+# ---------------------------------------------------------------- the plan: the notebook's steps, with the work in this one
+def _item(x: dict, label: dict) -> dict:
+    n = x.get("narration") or {}
+    words = n.get("intent") or x.get("title") or x.get("what") or ""
+    why = None
+    if n.get("state") in ("fail", "paused"):
+        why = n.get("outcome")
+    elif n.get("state") == "work":
+        why = n.get("progress") or (n.get("outcome") if x["kind"] in ("task", "check") else None)
+    waits = None
+    if n.get("state") == "need" and x["kind"] in ("task", "check"):
+        q = (open_asks(x) or [None])[-1]
+        waits = (x.get("asking") or {}).get("to") or (q or {}).get("to")
+        if q:
+            why = line(q.get("text"))
+    return {"cell": x["id"], "kind": x["kind"], "by": x.get("by"), "text": line(words) or "", "state": n.get("state") or "plain",
+            "why": why, "next": n.get("next"), "waits_on": waits, "time": x.get("time") or 0}
+
+
+def plan(nb: dict) -> dict:
+    """The notebook's steps, each done, current or next, and under the current one the real work in it: each task, run,
+    data check (grouped per task) and idea, with its state and, for a failure, why and what's next."""
+    lab, cells = nb["lab"], nb["cells"]
+    steps, at = lab.get("steps") or [], lab.get("step") or 0
+    labels = nb.get("labels") or {}
+    items, checks = [], {}
+    for x in cells:
+        if x.get("step") != at or x.get("chore") or x["kind"] not in ("task", "check", "run", "experiment", "datacheck"):
+            continue
+        if x["kind"] == "datacheck":              # forty clips checked in one go are one step of the work
+            key = (x.get("task"), x.get("by"))
+            g = checks.get(key)
+            if not g:
+                g = checks[key] = _item(x, labels)
+                g.update(n=0, bad=0)
+                items.append(g)
+            g["n"] += 1
+            g["bad"] += (x.get("narration") or {}).get("state") == "fail" or "Watch out" in str(x.get("words") or "")
+            continue
+        items.append(_item(x, labels))
+    for g in checks.values():
+        g["text"] = line((g["text"] if g["n"] == 1 else f"Checked {g['n']} files")) or ""
+        if g["n"] > 1:
+            g["why"] = f"{g['bad']} to look at" if g["bad"] else "all look fine"
+        g.pop("n"), g.pop("bad")
+    for x in nb.get("ideas") or []:
+        if x.get("status") == "withdrawn":
+            continue
+        st = {"survived": "ok", "falsified": "fail", "testing": "work", "inconclusive": "plain"}.get(x.get("status"), "plain")
+        code = (x.get("gates") or {}).get("code") or {}
+        if code.get("why") == "wrong_way" and st != "fail":
+            st = "fail"
+        why = {"survived": "held up", "falsified": "didn't hold", "inconclusive": "not settled", "testing": "being tested",
+               "untested": "no test run yet" if x.get("test") else "no locked test yet"}.get(x.get("status"))
+        items.append({"cell": x["id"], "kind": "idea", "by": x.get("by"), "text": line(f"{x.get('label')}: {x.get('text')}") or "",
+                      "state": st, "why": "didn't hold" if code.get("why") == "wrong_way" else why, "next": None, "waits_on": None,
+                      "time": x.get("created") or 0})
+    rank = {"need": 0, "work": 1, "paused": 2, "fail": 2, "plain": 3, "ok": 4}
+    shown = sorted(items, key=lambda i: (rank.get(i["state"], 5), -i["time"]))[:PLAN_ITEMS]
+    shown.sort(key=lambda i: i["time"])
+    out = []
+    for i, s in enumerate(steps):
+        here = i == at
+        row = {"n": i + 1, "name": s.get("name"), "state": "done" if i < at else "current" if here else "next"}
+        if i < at:
+            done = [x for x in cells if x.get("step") == i and x["kind"] in ("task", "experiment", "run") and not x.get("chore")]
+            row["count"] = len(done)
+        if here:
+            row["items"] = shown
+            row["more"] = max(0, len(items) - len(shown))
+        out.append(row)
+    return {"steps": out, "at": at, "counts": {k: sum(1 for i in items if i["state"] == k) for k in rank}}
+
+
+# ---------------------------------------------------------------- the catch-up: where things stand, for the lead
+def catch_up(nb: dict, viewer: str, ask: bool = True) -> str:
+    """What the notebook knows, what failed, what's moving and what needs the person, in short lines from its records:
+    the lead answers "what have you got so far?" from this, and the notebook's own state can't drift from it."""
+    p = nb.get("plan") or plan(nb)
+    lab = nb["lab"]
+    out = ["Where the notebook stands, from its records:"]
+    steps = p["steps"]
+    if steps:
+        cur = next((s for s in steps if s["state"] == "current"), None)
+        done = [s["name"] for s in steps if s["state"] == "done"]
+        out.append(f"- Plan: step {p['at'] + 1} of {len(steps)}" + (f", {cur['name']}" if cur else "") + "."
+                   + (f" Done: {', '.join(done)}." if done else "")
+                   + (f" Then: {', '.join(s['name'] for s in steps if s['state'] == 'next')}." if any(s["state"] == "next" for s in steps) else ""))
+    ideas = [x for x in nb.get("ideas") or [] if x.get("status") != "withdrawn"]
+    known = [f"{x['label']} ({x['text'][:80]}): " + {"survived": "held up", "falsified": "didn't hold", "inconclusive": "not settled",
+             "testing": "being tested", "untested": "not tested yet"}.get(x["status"], x["status"]) for x in ideas]
+    found = [x for x in nb["cells"] if x["kind"] in ("task", "check") and x.get("status") == "done" and not x.get("chore")]
+    found.sort(key=lambda x: x.get("finished") or 0)
+    for x in found[-3:]:
+        known.append(f"{x['by']}: {(x.get('narration') or {}).get('outcome') or first_line(x.get('result')) or 'done'}")
+    if known:
+        out.append("Known so far:")
+        out += [f"- {k}" for k in known]
+    cur_items = next((s.get("items") or [] for s in steps if s["state"] == "current"), [])
+    failed = [i for i in cur_items if i["state"] == "fail" and i["kind"] != "idea"]
+    if failed:
+        out.append("Failed:")
+        out += [f"- {i['text']}: {i['why'] or 'failed'}" + (f" Next: {i['next']}" if i.get("next") else " Nothing is queued to fix it yet.") for i in failed]
+    paused = [i for i in cur_items if i["state"] == "paused"]
+    if paused:
+        out.append("Paused at a limit:")
+        out += [f"- {i['text']}: {i['why'] or 'paused'}" + (f" {i['next']}" if i.get("next") else "") for i in paused]
+    work = [i for i in cur_items if i["state"] == "work" and i["kind"] != "idea"]
+    if work:
+        out.append("Working now:")
+        out += [f"- {i['by']}: {i['text']}" + (f" ({i['why']})" if i.get("why") else "") for i in work]
+    need = [i for i in cur_items if i["state"] == "need"]
+    probs = [q["text"] for q in lab.get("problems") or [] if q.get("kind") in ("approval", "budget", "cloud_limit", "key", "machine", "signoff")]
+    if need or probs:
+        out.append(f"Needs {viewer}:")
+        out += [f"- {i['by']} asks: {i['why'] or i['text']}" for i in need] + [f"- {t}" for t in probs if t not in {i['text'] for i in need}]
+    if ask:
+        out.append(f"Answer {viewer} like a colleague catching them up, in a few short first-person-plural lines from this: what we know, "
+                   "what failed and what we're doing about it, what's running, and what needs them. Plain words, no IDs.")
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------- keeping the lines
+class Narration:
+    def __init__(self, hub):
+        """hub: store, now, lab_changed."""
+        self.hub = hub
+        with hub.store.tx() as c:
+            for stmt in SCHEMA.split(";"):
+                if stmt.strip():
+                    c.execute(stmt)
+
+    def of_lab(self, c, lab_id: str) -> dict:
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='narration'").fetchone():
+            return {}
+        return {r["ref"]: dict(r) for r in c.execute("SELECT * FROM narration WHERE lab=?", (lab_id,))}
+
+    def put(self, c, lab_id: str, ref: str, by: str, say=None, outcome=None) -> None:
+        say, outcome, now = line(say), line(outcome), self.hub.now()
+        if not say and not outcome:
+            return
+        c.execute("INSERT INTO narration(lab,ref,by,say,outcome,said_at,outcome_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(lab,ref) DO UPDATE SET "
+                  "say=COALESCE(excluded.say, narration.say), said_at=COALESCE(excluded.said_at, narration.said_at), "
+                  "outcome=COALESCE(excluded.outcome, narration.outcome), outcome_at=COALESCE(excluded.outcome_at, narration.outcome_at)",
+                  (lab_id, ref, by, say, outcome, now if say else None, now if outcome else None))
+
+    def _lab_of_task(self, c, task) -> Optional[str]:
+        r = c.execute("SELECT lab FROM lab_tasks WHERE id=?", (task,)).fetchone() if task is not None else None
+        return r["lab"] if r else None
+
+    def after_tool(self, me: str, task: Optional[int], tool: str, say, since: float, made=None) -> Optional[str]:
+        """Keep `say` with what the tool just made (made: what the tool returned, when it names the record). Returns the ref."""
+        say = line(say)
+        if not say or tool not in SAY_TOOLS:
+            return None
+        has = lambda c, t: bool(c.execute("SELECT 1 FROM sqlite_master WHERE name=?", (t,)).fetchone())
+        with self.hub.store.tx() as c:
+            refs, lab = [], None
+            if tool == "run_code" and has(c, "code_runs"):
+                r = c.execute("SELECT id, lab FROM code_runs WHERE by=? AND (task=? OR ? IS NULL) AND created>=? ORDER BY id DESC LIMIT 1",
+                              (me, task, task, since - 1)).fetchone()
+                if r:
+                    refs, lab = [f"code_run:{r['id']}"], r["lab"]
+            elif tool == "run_experiment" and has(c, "experiments"):
+                eid = made.get("id") if isinstance(made, dict) else None
+                r = c.execute("SELECT e.id, l.id AS lab FROM experiments e JOIN labs l ON l.thread=e.thread WHERE "
+                              + ("e.id=?" if eid else "e.proposed_by=? AND e.created>=? ORDER BY e.created DESC, e.rowid DESC LIMIT 1"),
+                              (eid,) if eid else (me, since - 1)).fetchone()
+                if r:
+                    refs, lab = [r["id"]], r["lab"]
+            elif tool == "give_task":
+                n = (made.get("task") or {}).get("id") if isinstance(made, dict) and isinstance(made.get("task"), dict) else None
+                r = c.execute("SELECT id, lab FROM lab_tasks WHERE " + ("id=?" if n else "giver=? AND created>=? ORDER BY id DESC LIMIT 1"),
+                              (n,) if n else (me, since - 1)).fetchone()
+                if r:
+                    refs, lab = [f"task:{r['id']}"], r["lab"]
+            elif tool == "inspect_data" and has(c, "data_checks"):
+                rows = c.execute("SELECT id, lab FROM data_checks WHERE by=? AND (task=? OR ? IS NULL) AND at>=? ORDER BY id",
+                                 (me, task, task, since - 1)).fetchall()
+                refs, lab = [f"d{r['id']}" for r in rows], rows[0]["lab"] if rows else None
+            for ref in refs:
+                self.put(c, lab, ref, me, say=say)
+            if refs:
+                self._changed(c, lab)
+            return refs[0] if refs else None
+
+    def keep_going(self, me: str, lab_id: str, limit: str, was, to) -> dict:
+        """The head's one tap on a notebook held at a limit: the limit becomes `to` (only if it is still `was`, the number
+        the button showed) and every task paused at it carries on by itself; nobody has to reply "try again"."""
+        hub = self.hub
+        if limit not in ("budget", "cloud_limit"):
+            raise ValueError("limit: budget or cloud_limit.")
+        kind = "budget" if limit == "budget" else "cloud"
+        with hub.store.tx() as c:
+            r = hub.labs.find(c, me, lab_id)
+            if r["head"] != me:
+                raise ValueError(f"Only the notebook's head ({r['head']}) can add to its limits.")
+            now = r[limit]
+            if (now is None) != (was is None) or (now is not None and abs(float(now) - float(was)) > 1e-9):
+                raise ValueError("The limit changed since this was shown. Nothing changed: look again.")
+            if not math.isfinite(float(to)) or float(to) <= 0 or (was is not None and not math.isfinite(float(was))):
+                raise ValueError("That isn't an amount.")
+            to = round(float(to), 2) if limit == "budget" else int(to)
+            if to > (10_000 if limit == "budget" else 100_000):
+                raise ValueError("That's more than a notebook can have.")
+            if now is not None and to < float(now):
+                raise ValueError("That's less than the limit it has now.")
+            if now is None or to > float(now):
+                c.execute(f"UPDATE labs SET {limit}=?, updated=? WHERE id=?", (to, hub.now(), r["id"]))
+                hub.labs.event(c, r, "settings", f"{me} raised the lab's " + (f"spending limit to ${to:.2f} and kept going." if limit == "budget"
+                               else f"cloud time to {to} minutes and kept going."), by=me)
+            paused = [t["id"] for t in c.execute("SELECT id, result FROM lab_tasks WHERE lab=? AND status='stuck' ORDER BY id", (r["id"],))
+                      if limit_of(t["result"]) == kind]
+            hub.lab_changed(c, r["thread"])
+        resumed = []
+        for n in paused:                          # each carries on, as a reply would have made it
+            try:
+                hub.talk.reply(me, n, "Keep going: " + (f"the budget is now {dollars(to)}." if limit == "budget" else f"the cloud time is now {to} minutes."))
+                resumed.append(n)
+            except Exception as e:                # one that someone else just restarted or dropped doesn't stop the rest
+                if type(e).__name__ not in ("TalkError", "TaskError", "LabError"):
+                    raise
+        paused = resumed
+        return {"to": to, "resumed": paused,
+                "said": (f"Budget {dollars(to)}" if limit == "budget" else f"Cloud time {to} min") + (" · continuing" if paused else "")}
+
+    def spend(self, me: str, lab_id: str) -> dict:
+        """Where a notebook's money went, for its head: each agent's own thinking (its tasks' cost) and the runs' model
+        calls, with the limit. The same sums the limit is checked against (modelcalls.lab_spent)."""
+        from .modelcalls import has_table
+        hub = self.hub
+        with hub.store.ro() as c:
+            r = hub.labs.find(c, me, lab_id)
+            if r["head"] != me:
+                raise PermissionError(f"Only the notebook's head ({r['head']}) sees where its money went.")
+            x = hub.labs.out(c, r, me)
+            agents = [{"handle": a, "spent": round(v, 4)} for a, v in c.execute(
+                "SELECT owner, COALESCE(SUM(cost), 0) FROM lab_tasks WHERE lab=? GROUP BY owner HAVING SUM(cost) > 0 ORDER BY 2 DESC, owner", (r["id"],))]
+            runs = c.execute("SELECT COALESCE(SUM(cost), 0) FROM model_calls WHERE lab=?", (r["id"],)).fetchone()[0] if has_table(c) else 0
+        return {"budget": x.get("budget"), "spent": x.get("spent") or 0, "agents": agents, "runs": round(runs or 0, 4)}
+
+    def _changed(self, c, lab_id: str) -> None:
+        r = c.execute("SELECT thread FROM labs WHERE id=?", (lab_id,)).fetchone()
+        if r:
+            self.hub.lab_changed(c, r["thread"])
+
+    def finished(self, me: str, task, say) -> None:
+        """finish_task's `say`: the task's own outcome line."""
+        if not line(say):
+            return
+        with self.hub.store.tx() as c:
+            lab = self._lab_of_task(c, task)
+            if lab:
+                self.put(c, lab, f"task:{int(task)}", me, outcome=say)
+                self._changed(c, lab)
+
+    def narrate(self, me: str, task, say, of: Optional[str] = None) -> str:
+        """narrate: the outcome line of the run or check the agent just did (or the one `of` names) in this task; with
+        none, the task's own line for now."""
+        say = line(say)
+        if not say:
+            raise ValueError("say: one short line on what it showed.")
+        with self.hub.store.tx() as c:
+            lab = self._lab_of_task(c, task)
+            t = c.execute("SELECT owner FROM lab_tasks WHERE id=?", (task,)).fetchone() if task is not None else None
+            if not lab or not t or t["owner"] != me:
+                raise ValueError("task: your own open task.")
+            ref = None
+            if of:
+                of = str(of).strip()
+                ok = (of.startswith("code_run:") and of[9:].isdigit() and c.execute("SELECT 1 FROM code_runs WHERE id=? AND lab=?", (int(of[9:]), lab)).fetchone()) \
+                    or (of.startswith("ex_") and c.execute("SELECT 1 FROM experiments e JOIN labs l ON l.thread=e.thread WHERE e.id=? AND l.id=?", (of, lab)).fetchone())
+                if not ok:
+                    raise ValueError(f"{of} isn't one of this lab's runs.")
+                ref = of
+            else:
+                last = []
+                if c.execute("SELECT 1 FROM sqlite_master WHERE name='code_runs'").fetchone():
+                    r = c.execute("SELECT id, created FROM code_runs WHERE task=? AND by=? ORDER BY id DESC LIMIT 1", (task, me)).fetchone()
+                    if r:
+                        last.append((r["created"], f"code_run:{r['id']}"))
+                if c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+                    r = c.execute("SELECT id, created FROM experiments WHERE task=? ORDER BY created DESC, rowid DESC LIMIT 1", (task,)).fetchone()
+                    if r:
+                        last.append((r["created"], r["id"]))
+                if c.execute("SELECT 1 FROM sqlite_master WHERE name='data_checks'").fetchone():
+                    rows = c.execute("SELECT id, at FROM data_checks WHERE task=? AND by=? ORDER BY id DESC", (task, me)).fetchall()
+                    if rows:                          # one inspect_data call checked these together: the line goes on each
+                        newest = rows[0]["at"]
+                        last.append((newest, [f"d{r['id']}" for r in rows if r["at"] >= newest - 2]))
+                ref = max(last, key=lambda x: x[0])[1] if last else f"task:{int(task)}"
+            for r_ in (ref if isinstance(ref, list) else [ref]):
+                self.put(c, lab, r_, me, outcome=say)
+            self._changed(c, lab)
+        return "Noted under that step in the notebook."
+
+
+from pydantic import BaseModel  # noqa: E402
+
+
+class KeepIn(BaseModel):
+    limit: str
+    was: Optional[float] = None
+    to: float
+
+
+def mount(app, auth, narration: Narration) -> None:
+    from fastapi import Depends, HTTPException
+
+    @app.get("/labs/{lab_id}/spend")
+    def spend(lab_id: str, me: dict = Depends(auth)):
+        """Where the notebook's money went: each agent's thinking and the runs' model calls. Its head only."""
+        try:
+            return narration.spend(me["handle"], lab_id)
+        except PermissionError as e:
+            raise HTTPException(403, str(e)) from None
+        except Exception as e:
+            if type(e).__name__ == "LabError":
+                raise HTTPException(404, str(e)) from None
+            raise
+
+    @app.post("/labs/{lab_id}/keep-going")
+    def keep_going(lab_id: str, body: KeepIn, me: dict = Depends(auth)):
+        """A notebook held at its budget or cloud minutes: set the limit and let the paused work carry on, in one tap."""
+        if me["role"] != "human":
+            raise HTTPException(403, "Only a person adds to a notebook's limits.")
+        try:
+            return narration.keep_going(me["handle"], lab_id, body.limit, body.was, body.to)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        except Exception as e:
+            if type(e).__name__ in ("LabError", "TalkError", "TaskError"):
+                raise HTTPException(400, str(e)) from None
+            raise
