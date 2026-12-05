@@ -525,7 +525,9 @@ def stands(nb: dict, so_far: Optional[dict] = None) -> dict:
         passed = [k for k in counted if g[k]["state"] == "pass"]
         sure.append({"idea": x["id"], "label": x.get("label") or "", "passed": len(passed), "of": len(counted),
                      "missing": [GATE_WORDS[k] for k in counted if k not in passed],
-                     "word": DECIDED_WORDS.get(x.get("status")) or (None if counted else "no checks yet"),
+                     "word": (f"{DECIDED_WORDS[x['status']]}, {x['decided_by']}'s call over the checks ({len(passed)} of {len(counted)} passed)"
+                              if x.get("decided_by") and x.get("status") in DECIDED_WORDS else
+                              DECIDED_WORDS.get(x.get("status")) or (None if counted else "no checks yet")),
                      "time": x.get("updated") or x.get("created") or 0, "decided": x.get("status") in DECIDED_WORDS})
     sure.sort(key=lambda i: (i["decided"], -i["time"]))               # those still open first, newest first
     sure = [{k: v for k, v in i.items() if k not in ("time", "decided")} for i in sure[:STANDS_MAX]]

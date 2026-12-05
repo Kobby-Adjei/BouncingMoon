@@ -109,3 +109,14 @@ def test_how_sure_is_the_checks_each_idea_passed():
                          {"idea": "hy_2", "label": "H2", "passed": 0, "of": 1, "missing": ["sources"], "word": "didn't hold"}]
     assert s["caveats"] == ["Fetch the set: the link is dead", "Checked 40 files: 3 to look at", "H1: Two clips are silent."]
     assert s["open"] == ["Pilot: Running · 2 min"]
+
+
+def test_in_a_blind_step_the_sentence_waits_in_activity_too(w):
+    c, t, lab = w.c, w.t, w.lab["id"]
+    assert c.post(f"/labs/{lab}/step", headers=H(t["kobby"]), json={"to": 1}).status_code == 200     # Search alone
+    n = w.give("kobby", "claude", "Search on your own")
+    mcp(c, t["claude"], "finish_task", {"task": n, "result": "Found it.", "so_far": "Onset decides order."})
+    seen = lambda who: str(c.get(f"/labs/{lab}/events", headers=H(t[who])).json())
+    assert "Onset decides order." not in seen("ama") and "The lead updated the finding so far." in seen("ama")
+    assert c.get(f"/labs/{lab}/notebook", headers=H(t["ama"])).json()["stands"]["so_far"] is None
+    assert c.get(f"/labs/{lab}/notebook", headers=H(t["kobby"])).json()["stands"]["so_far"]["text"] == "Onset decides order."

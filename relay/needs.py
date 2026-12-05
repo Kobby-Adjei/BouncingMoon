@@ -345,7 +345,7 @@ class Needs:
         step = r["step"] or 0
 
         def old(x):
-            if x["kind"] in NEVER_OLD:
+            if x["kind"] in NEVER_OLD or x.get("signoff"):        # a current step's sign-off holds the notebook up
                 return False
             return (isinstance(x.get("step"), int) and x["step"] < step) or (now - (x["at"] or now) > OLD_AFTER)
         return [x for x in out if not old(x)], [x for x in out if old(x)]

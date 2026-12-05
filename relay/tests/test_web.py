@@ -1068,6 +1068,7 @@ def test_autopilot_off_nothing_moves_without_you_and_stop_everything_sits_in_the
     assert "`/tasks/${task}/ok`, { rest: !!rest }" in js and "`/tasks/${task}/not-now`" in js
     assert "if (!NB.lab.paused) { const handed = new Map();" in js and "for (const c of NB.cells.filter(holds)) {" in js   # stopped: Resume first
     assert 'x.why += ` (and ${plural(x.n - 1, "more hand-off")})`;' in js and "label: `OK all ${x.n}`" in js     # one step's hand-offs: one decision
+    assert "for (const t of ids) await api(\"POST\", `/tasks/${t}/ok`, { rest: false });" in js    # OK all: exactly those, never the step's other held work
     assert '"key", "question", "held", "model",' in js and 'x.k === "held" ? (x.step ? "Go above" : "OK above")' in js
     assert "taskFix(c), holds(c) ? holdActs(c) : null," in js and "It still waits for your Go." in js
     assert 'c.status === "waiting" && hosted && !holds(c) && !NB.lab.paused ? runBtn("Run it now"' in js     # no way round it

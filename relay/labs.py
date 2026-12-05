@@ -640,7 +640,8 @@ class Labs:
                 return "so_far not kept: only the lab's lead writes what it has found so far."
             r = self.row(c, t["lab"])
             c.execute("UPDATE labs SET so_far=?, so_far_by=?, so_far_at=? WHERE id=?", (text, me, self.hub.now(), r["id"]))
-            self.event(c, r, "so_far", text, me, task)
+            cur = step_of(r)["current"]          # in a blind step the sentence waits, like the notebook's own copy (notebook.build)
+            self.event(c, r, "so_far", "The lead updated the finding so far." if cur and is_blind(cur) else text, me, task)
             self.hub.lab_changed(c, r["thread"])
         return None
 

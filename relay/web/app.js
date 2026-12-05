@@ -2052,7 +2052,7 @@ function briefCell() {
         text ? (open ? h("span", { class: "dim", text: head ? " · Every agent reads this before it works." : ` · Every agent reads this before it works. ${nm(lab.head)} writes it.` })
           : h("span", { class: "bfirst" }, " · ", ...tidy(first)))
           : h("span", { class: "dim", text: " · Tell every agent how to work here: your rules, what you care about, what would change your mind." }),
-        text && lines.length > 1 ? moreBtn("brief", open ? "Show less" : `All ${lines.length} lines`) : null,
+        text && (lines.length > 1 || first.length > 90) ? moreBtn("brief", open ? "Show less" : lines.length > 1 ? `All ${lines.length} lines` : "All of it") : null,
         head ? h("button", { class: "link", type: "button", "data-k": text ? "edit-brief" : "write-brief", onclick: editBrief }, text ? "Edit" : "Write the brief") : null),
       // just saved: the lines that changed, marked (said once, until the next edit or reload)
       ui.briefWas != null && text ? (() => { const was = new Set(String(ui.briefWas).split("\n").map((l) => l.trim())), changed = text.split("\n").filter((l) => l.trim() && !was.has(l.trim()));
@@ -4315,12 +4315,14 @@ function nextSteps() {
     for (const c of NB.cells.filter(holds)) {
       if (c.hold !== "handoff") { out.push(holdItem(c, id, can)); continue; }
       const key = c.step || 0;
-      if (handed.has(key)) { handed.get(key).n += 1; continue; }
-      const x = { ...holdItem(c, id, can), n: 1 }; handed.set(key, x); out.push(x);
+      if (handed.has(key)) { const g = handed.get(key); g.n += 1; g.tasks.push(c.task); continue; }
+      const x = { ...holdItem(c, id, can), n: 1, tasks: [c.task] }; handed.set(key, x); out.push(x);
     }
     for (const x of handed.values()) if (x.n > 1) {
       x.why += ` (and ${plural(x.n - 1, "more hand-off")})`;
-      if (x.opts) x.alt = [{ label: `OK all ${x.n}`, k: "rest", run: here(id, press(async () => { const r = await api("POST", `/tasks/${x.task}/ok`, { rest: true }); return r.said; })) }, { label: "Review", k: "see", run: () => jump(x.at) }];
+      // OK exactly the hand-offs counted here, each on its own: never a task that waits for its own Go
+      const ids = x.tasks.slice();
+      if (x.opts) x.alt = [{ label: `OK all ${x.n}`, k: "rest", run: here(id, press(async () => { for (const t of ids) await api("POST", `/tasks/${t}/ok`, { rest: false }); return `OK'd ${plural(ids.length, "hand-off")}`; })) }, { label: "Review", k: "see", run: () => jump(x.at) }];
     } }
   // a task given to you, waiting for you (the hub counts it too: relay/needs.py)
   for (const c of NB.cells) if ((c.kind === "task" || c.kind === "check") && c.by === ME.handle && c.status === "waiting" && !c.run && !["prior_work", "source_says"].includes(c.purpose)) {
@@ -4465,8 +4467,9 @@ function needRow(x, i) {
 function needsColumn(pick) {
   if (!pick) return null;
   const { all, needs, older, ideas } = pick;
-  const act = (x, where) => x.label && x.run ? [h("button", { class: "link", type: "button", "data-k": `next-${x.k}${where}`, onclick: x.run }, x.label),
-    ...[].concat(x.alt || []).filter(Boolean).map((a) => h("button", { class: "link", type: "button", "data-k": `next-${x.k}-${a.k || "alt"}${where}`, onclick: a.run }, a.label))] : [];
+  const act = (x, where) => [...(x.opts || []).map((o) => h("button", { class: "link", type: "button", "data-k": `next-${x.k}-${o.k}${where}`, onclick: o.run }, o.label)),
+    ...(x.label && x.run ? [h("button", { class: "link", type: "button", "data-k": `next-${x.k}${where}`, onclick: x.run }, x.label)] : []),
+    ...[].concat(x.alt || []).filter(Boolean).map((a) => h("button", { class: "link", type: "button", "data-k": `next-${x.k}-${a.k || "alt"}${where}`, onclick: a.run }, a.label))];
   const seeAll = () => sheet({ title: "Next steps", yes: null, no: "Close", wide: true, body: [
     needs.length ? h("h3", { class: "tlabel", text: `Needs you (${needs.length})` }) : null,
     needs.length ? h("ul", { class: "nextall" }, ...needs.map((x) => h("li", null, h("span", null, ...names(x.why)), " ", ...act(x, "-all")))) : null,
@@ -5059,7 +5062,9 @@ async function openSheet() {
     if (!shown.length) return fill(list, h("p", { class: "dim", text: all.length ? "No notebook matches." : "No notebooks yet. Start one with New notebook." }));
     fill(list, h("table", { class: "t opent" }, h("thead", null, h("tr", null, ...["Name", "Question", "Started by", "Last change"].map((t, i) => h("th", { scope: "col", class: i === 3 ? "num" : null, text: t })))),
       h("tbody", null, ...shown.map((l) => { const open = () => { closeSheets(); go(`n/${l.id}`); };
-        return h("tr", { class: "openrow" + (l.archived ? " dim" : ""), onclick: open }, h("td", null, h("button", { class: "link", type: "button", style: "text-align:left", "aria-current": l.id === LAB ? "true" : null, onclick: (e) => { e.stopPropagation(); open(); } }, l.name + (l.archived ? " (archived)" : ""))),
+        const waits = (NEEDS.labs || {})[l.id] || 0;
+        return h("tr", { class: "openrow" + (l.archived ? " dim" : ""), onclick: open }, h("td", null, h("button", { class: "link", type: "button", style: "text-align:left", "aria-current": l.id === LAB ? "true" : null, onclick: (e) => { e.stopPropagation(); open(); } }, l.name + (l.archived ? " (archived)" : "")),
+          waits ? h("span", { class: "lneeds", "data-k": "lab-needs", text: ` · ${waits} need${waits === 1 ? "s" : ""} you` }) : null),
           h("td", { class: "dim", text: short(l.question, 70) }), h("td", { class: "dim", text: l.head === ME.handle ? "you" : l.head }), h("td", { class: "num dim", text: day(l.updated) })); }))));
   };
   q.addEventListener("input", paint); arch.addEventListener("change", paint); paint();

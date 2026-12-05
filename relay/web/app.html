@@ -654,6 +654,9 @@ label.opt:has(input:focus-visible) { box-shadow: inset 0 0 0 2px var(--blue); }
 .outcome.held, .outcome.held .sword { color: var(--ink2); }
 .stopask { position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; display: grid; gap: 8px; width: max-content; max-width: min(360px, calc(100vw - 24px)); padding: 10px 12px; border: 1px solid var(--edge); border-radius: 6px; background: var(--bg); box-shadow: var(--shadow); font-size: 13.5px; }
 .stopask b { font-weight: 600; }
+.lneeds { color: var(--blue); font-weight: 600; font-size: 13px; }
+/* a phone's header row scrolls sideways and clips what hangs under it: there the question sits under the header, full width */
+@media (max-width: 760px), (max-height: 500px) { .stopask { position: fixed; top: calc(var(--top, 56px) + 6px); left: 12px; right: 12px; width: auto; max-width: none; } }
 .stopacts { display: inline-flex; align-items: center; gap: 12px; }
 .stoppair > [data-k="stop-said"] { position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; white-space: nowrap; margin: 0; padding: 4px 8px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); }
 .fixline.holdacts { border-left: 3px solid var(--blue); }
