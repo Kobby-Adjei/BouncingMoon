@@ -1,6 +1,6 @@
 """Autopilot off: nothing moves without the person (relay/loop.py). A task one agent hands another waits for the head's OK
-and costs nothing until then; a step's first task waits for Go; a task the person gives goes at once; Pause stops all of
-it and Resume lets it carry on; autopilot on, everything goes as before."""
+and costs nothing until then; a step's first task waits for Go; a task the person gives goes at once; Stop everything stops
+runs and the night and holds every agent, and Resume restarts nothing; autopilot on, everything goes as before."""
 import time
 
 import pytest
@@ -68,6 +68,10 @@ def test_a_hand_off_waits_for_the_persons_ok_and_costs_nothing_until_then(hub):
         assert app.state.loop.hub.tasks.runs_on(db, db.execute("SELECT * FROM lab_tasks WHERE id=?", (m,)).fetchone(), None).startswith(f"Task {m} waits for kobby's OK")
     with pytest.raises(Exception, match="waits for kobby's OK"):
         app.state.loop.hub.tasks.start("muse", m)
+    # nor finished, nor the notebook moved on from it
+    from relay.tasks import TaskError
+    with pytest.raises(TaskError, match="waits for kobby's OK"):
+        app.state.loop.hub.tasks.finish("muse", m, "All fine.", [])
     # an agent can't OK it; the head can
     assert c.post(f"/tasks/{m}/ok", headers=H(kobby), json={}).json()["ok"] == [m]
     done = until(lambda: (lambda x: x if x["status"] == "done" else None)(task(c, kobby, m)))
@@ -119,35 +123,83 @@ def test_each_step_starts_with_the_person(hub):
     assert two[0]["held"] is None
 
 
-def test_pause_stops_everything_and_resume_carries_on(hub):
+def test_stop_everything_stops_runs_and_the_night_and_nothing_is_woken_or_charged(hub):
     c, app, kobby = hub
     lab = lab_of(c, kobby, start=False)
-    assert c.put(f"/labs/{lab['id']}/paused", headers=H(kobby), json={"paused": True}).json()["paused"] is True
+    with app.state.store.tx() as db:                    # a run going, one approved and not started, and tonight's overnight run
+        for x, st in (("ex_00000000r1", "running"), ("ex_00000000a1", "approved"), ("ex_00000000p1", "proposed")):
+            db.execute("INSERT INTO experiments(id,thread,proposed_by,title,why,filename,code,preset,requirements,inputs,minutes,runner,status,"
+                       "created,updated,approved_by,log) VALUES (?,?,'claude','t','','main.py','print(1)','data','[]','[]',5,'cloud',?,0,0,'kobby',?)",
+                       (x, lab["thread"], st, "step 1 of 3\n" if st == "running" else ""))
+        db.execute("INSERT INTO campaigns(id,lab,head,status,started,ends,budget,cloud_min,gpu_min,run_min,rounds,per_round,round)"
+                   " VALUES ('ni_loop',?,'kobby','running',?,?,4,60,0,10,2,2,1)", (lab["id"], time.time(), time.time() + 3600))
+    SCRIPT["muse"] = [{"text": "Checking.", "wait": True}]
+    n0 = c.post(f"/labs/{lab['id']}/tasks", headers=H(kobby), json={"to": "muse", "what": "Check the clips."}).json()["task"]["id"]
+    until(lambda: task(c, kobby, n0)["status"] == "working")              # an agent at work when the Stop comes
+
+    stop = c.put(f"/labs/{lab['id']}/paused", headers=H(kobby), json={"paused": True}).json()
+    assert stop == {"paused": True, "said": "Stopped. Nothing is running or spending."}
     assert c.get(f"/labs/{lab['id']}", headers=H(kobby)).json()["paused"] is True
-    SCRIPT["claude"] = [{"calls": [("a", "finish_task", {"result": "Done after the pause."})]}]
+    with app.state.store.ro() as db:
+        run = db.execute("SELECT * FROM experiments WHERE id='ex_00000000r1'").fetchone()
+        assert run["stop_requested"] == 2 and run["log"] == "step 1 of 3\n"                 # its machine ends it; what it printed stays
+        assert db.execute("SELECT status FROM experiments WHERE id='ex_00000000a1'").fetchone()["status"] == "stopped"
+        assert db.execute("SELECT status FROM campaigns WHERE id='ni_loop'").fetchone()["status"] == "done"
+        assert db.execute("SELECT held FROM lab_tasks WHERE id=?", (n0,)).fetchone()["held"] == "stopped"
+    until(lambda: task(c, kobby, n0)["status"] == "waiting", seconds=30)  # it stops at the end of its turn, its result unwritten
+    SEEN.clear()
+    muse_spent = task(c, kobby, n0)["cost"]
+    # nothing new starts: a task the person gives now waits too, and "Run it now" doesn't get round it
+    SCRIPT["claude"] = [{"calls": [("a", "finish_task", {"result": "Two papers found."})]}]
     given = c.post(f"/labs/{lab['id']}/tasks", headers=H(kobby), json={"to": "claude", "what": "Find two papers."}).json()
-    assert "paused" in given["said"]
+    assert "Everything is stopped" in given["said"]
     n = given["task"]["id"]
+    assert task(c, kobby, n)["held"] == "stopped"
+    c.post(f"/tasks/{n}/run", headers=H(kobby))
+    assert c.post(f"/tasks/{n}/ok", headers=H(kobby), json={}).status_code == 400            # Go waits for Resume
+    with pytest.raises(Exception, match="Everything is stopped"):              # nor does a run waiting for approval
+        app.state.experiments.approve({"handle": "kobby", "role": "human"}, "ex_00000000p1", None)
+    assert app.state.experiments.cloud_start("ex_00000000a1") is False                      # a start already under way doesn't run it
+    night = c.post(f"/labs/{lab['id']}/nights", headers=H(kobby), json={"budget": 1})                # nor a new overnight run
+    assert night.status_code == 400 and "Everything is stopped" in night.text
     time.sleep(0.6)
-    assert task(c, kobby, n)["status"] == "waiting" and task(c, kobby, n)["cost"] == 0 and "claude" not in SEEN
-    assert c.post(f"/tasks/{n}/run", headers=H(kobby)).status_code in (200, 400)    # "Run it now" doesn't get round it
-    time.sleep(0.3)
-    assert "claude" not in SEEN
-    assert c.put(f"/labs/{lab['id']}/paused", headers=H(kobby), json={"paused": False}).json()["said"] == "Resumed"
+    assert not SEEN and task(c, kobby, n)["cost"] == 0 and task(c, kobby, n0)["cost"] == muse_spent   # nothing woken, nothing charged
+    with app.state.store.tx() as db:                    # a task reopened while stopped (sent back, say): it waits for Go too after Resume
+        db.execute("UPDATE lab_tasks SET held=NULL WHERE id=?", (n0,))
+    # Resume restarts nothing by itself: each task waits for its Go, and the stopped runs stay stopped
+    res = c.put(f"/labs/{lab['id']}/paused", headers=H(kobby), json={"paused": False}).json()
+    assert res == {"paused": False, "said": "Resumed. Each task waits for your Go."}
+    time.sleep(0.6)
+    assert not SEEN and task(c, kobby, n)["status"] == "waiting" and task(c, kobby, n)["held"] == "stopped" and task(c, kobby, n0)["held"] == "stopped"
+    with app.state.store.ro() as db:
+        assert db.execute("SELECT status FROM experiments WHERE id='ex_00000000a1'").fetchone()["status"] == "stopped"
+    nb = c.get(f"/labs/{lab['id']}/notebook", headers=H(kobby)).json()
+    assert next(x for x in nb["cells"] if x.get("task") == n)["hold"] == "stopped"
+    assert c.post(f"/tasks/{n}/ok", headers=H(kobby), json={}).json()["ok"] == [n]
     until(lambda: task(c, kobby, n)["status"] == "done")
 
 
-def test_a_working_agent_stops_at_its_next_turn_when_paused(hub):
+def test_stop_everything_holds_a_working_agent_and_keeps_what_it_spent(hub):
     c, app, kobby = hub
     lab = lab_of(c, kobby, start=False)
     SCRIPT["claude"] = [{"text": "Reading.", "wait": True, "calls": [("a", "search_lab", {"query": "taps"})]},
                         {"calls": [("b", "finish_task", {"result": "Finished."})]}]
     n = c.post(f"/labs/{lab['id']}/tasks", headers=H(kobby), json={"to": "claude", "what": "Read up."}).json()["task"]["id"]
-    until(lambda: task(c, kobby, n)["status"] == "working")
+    until(lambda: "claude" in SEEN)                     # its model call under way (the fake waits in it)
+    time.sleep(0.3)
     c.put(f"/labs/{lab['id']}/paused", headers=H(kobby), json={"paused": True})
-    c.post(f"/tasks/{n}/stop", headers=H(kobby))                                  # (ends the fake's long turn sooner)
-    t = until(lambda: (lambda x: x if x["status"] in ("waiting", "stuck") else None)(task(c, kobby, n)))
-    assert t["status"] in ("waiting", "stuck")
+    t = until(lambda: (lambda x: x if x["status"] == "waiting" else None)(task(c, kobby, n)), seconds=30)
+    assert t["held"] == "stopped" and t["result"] is None and t["tokens_in"] > 0             # its turn so far is counted, nothing more
+    spent = t["tokens_in"]
+    time.sleep(0.6)
+    assert task(c, kobby, n)["status"] == "waiting" and task(c, kobby, n)["tokens_in"] == spent
+    c.put(f"/labs/{lab['id']}/paused", headers=H(kobby), json={"paused": False})
+    time.sleep(0.6)
+    assert task(c, kobby, n)["status"] == "waiting" and task(c, kobby, n)["tokens_in"] == spent  # Resume: nothing restarts
+    SCRIPT["claude"] = [{"calls": [("b", "finish_task", {"result": "Finished."})]}]          # (a fresh run of the fake, after Go)
+    c.post(f"/tasks/{n}/ok", headers=H(kobby), json={})
+    done = until(lambda: (lambda x: x if x["status"] == "done" else None)(task(c, kobby, n)))
+    assert done["tokens_in"] > spent                                                             # what it used before the Stop is kept
 
 
 def test_only_the_head_says_what_goes_ahead(hub):

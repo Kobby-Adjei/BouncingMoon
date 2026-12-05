@@ -992,24 +992,27 @@ def test_the_budget_has_its_own_chip_and_approve_says_what_a_run_may_spend():
     assert 'input({ type: "number"' in js and ".btn.rbig {" in html
 
 
-def test_autopilot_off_nothing_moves_without_you_and_pause_sits_in_the_header():
+def test_autopilot_off_nothing_moves_without_you_and_stop_everything_sits_in_the_header():
     """Kobby: agents handed work to each other and spent $4.55 of $5 without asking him; it "feels non-inclusive". With
     autopilot off the header says so, a step's first task and each hand-off wait in the Needs you bar with one tap, and
-    Pause (with Resume beside it) stops every agent in the notebook."""
+    Stop everything (Resume in the same spot) is the notebook's main switch: one tap, no confirm, and Resume restarts
+    nothing by itself."""
     js, html = app_files()
     assert 'on ? "Autopilot on" : "Autopilot off: nothing moves without you"' in js
     assert "nothing moves without you. Each step, each task one agent hands another, each run and each model waits for your OK. A task you give goes straight away." in js
     assert "function pauseButton()" in js and 'api("PUT", `/labs/${enc(id)}/paused`, { paused: to })' in js
-    assert '"data-k": "resume"' in js and '"Resume")' in js and '"Pause")' in js and 'return h("span", { class: "pausepair" }, tag,' in js
-    assert ".btn.pausedtag { gap: 6px; padding: 0 10px; cursor: default; border-color: var(--amber);" in html      # paused: amber, with its word
+    assert '"data-k": "stop-all"' in js and '"Stop everything")' in js and '"data-k": "resume"' in js and '"Stopped · " }), "Resume")' in js
+    stop = js.split("function pauseButton()")[1].split("\n}\n")[0]
+    assert "ui.stopNote = { lab: id, at: Date.now(), text: x.said }" in stop and '"✓ " + note.text' in stop and "confirm(" not in stop   # said in full, no dialog
+    assert ".btn.stopbtn.on, .btn.stoptag { border-color: var(--amber); }" in html                    # stopped: amber, with its word
     # what waits for an OK: in the bar, one line and one tap; on its cell, the same buttons
     assert "const holds = (c) => (c.kind === \"task\" || c.kind === \"check\") && !!c.hold" in js
-    assert "if (c.hold === \"step\") return `Next: ${lower1(what)}`;" in js
+    assert "if (c.hold !== \"handoff\") return `Next: ${lower1(what)}`;" in js
     assert "`${nm(c.giver)} wants ${nm(c.by)} to ${lower1(what)}`" in js
-    assert '[{ label: step ? "Go" : "OK", primary: true, k: step ? "go" : "ok", run: ok(false) }]' in js
-    assert '(step ? "Change it" : "Not now")' in js and '[{ label: "Stop", k: "stop", run: no }]' in js and '"OK the rest of this step"' in js
+    assert 'opts: head && !NB.lab.paused ? [{ label: step ? "Go" : "OK", primary: true, k: step ? "go" : "ok", run: ok(false) }]' in js
+    assert '(fix ? "Change it" : step ? "Stop" : "Not now")' in js and '[{ label: "Stop", k: "stop", run: no }]' in js and '"OK the rest of this step"' in js
     assert "`/tasks/${task}/ok`, { rest: !!rest }" in js and "`/tasks/${task}/not-now`" in js
-    assert "for (const c of NB.cells.filter(holds)) out.push(holdItem(c, id, can));" in js
+    assert "if (!NB.lab.paused) for (const c of NB.cells.filter(holds)) out.push(holdItem(c, id, can));" in js   # stopped: Resume first
     assert '"key", "question", "held", "model",' in js and 'x.k === "held" ? (x.step ? "Go above" : "OK above")' in js
     assert "taskFix(c), holds(c) ? holdActs(c) : null," in js and "It still waits for your Go." in js
     assert 'c.status === "waiting" && hosted && !holds(c) && !NB.lab.paused ? runBtn("Run it now"' in js     # no way round it

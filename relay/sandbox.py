@@ -538,7 +538,7 @@ class Cloud:
             raise SandboxError("This lab's machine isn't the cloud, so code can't run here. Propose it with run_experiment instead: "
                                "a person approves it and it runs on the lab's machine.")
         if "paused" in lab.keys() and lab["paused"]:
-            raise SandboxError(f"The notebook is paused by {lab['head']}: nothing new runs. Stop here; you're woken when it resumes.")
+            raise SandboxError(f"{lab['head']} stopped everything in this notebook: nothing new runs. Stop here; you're woken when they say Go.")
         if not runs_code(lab):
             raise SandboxError(f"{lab['head']} asks to approve each run in this lab. Propose it with run_experiment instead.")
         token = self.token(lab["head"])
@@ -547,6 +547,10 @@ class Cloud:
         with hub.store.ro() as c:
             if not self.task_open(c, me, task, lab["id"]):
                 raise SandboxError(f"Task {task} isn't an open task of yours in this lab.")
+            from .loop import halted
+            why = halted(c, lab["id"], task)          # read now: Stop everything may have come since the lab was read
+            if why:
+                raise SandboxError(why)
             left = TASK_SECONDS - self.used(c, task)
             lab_left = self.lab_left(c, lab)
             nights = getattr(hub, "nights", None)
@@ -604,6 +608,12 @@ class Cloud:
                     m["files"] = list(m.get("files") or []) + more
                     staged = more
             short = list((self.manifests.get(task) or {}).get("short") or [])
+            from .loop import halted
+            with hub.store.ro() as c:                # Stop everything while the machine was built: it closes, nothing runs
+                why = halted(c, lab["id"], task)
+            if why:
+                self.close(task)
+                raise SandboxError(why)
             started = time.monotonic()
             r = box.run(code, secs)
             took = round(time.monotonic() - started, 1)
@@ -732,6 +742,8 @@ class Cloud:
                 raise SandboxError("This run was recorded before BouncingMoon kept what each run used, so it can't be run again exactly.")
             if c.execute("SELECT 1 FROM code_reruns WHERE run=? AND status='running'", (run_id,)).fetchone():
                 raise SandboxError("It's already running again.")
+            if "paused" in lab.keys() and lab["paused"]:
+                raise SandboxError("Everything is stopped in this notebook: nothing new runs. Resume it first.")
             if self.lab_left(c, lab) < 5:
                 raise SandboxError(f"The lab used its {lab['cloud_limit']} minutes of cloud time. Its head can raise the limit.")
             cells = [x["code"] for x in c.execute("SELECT code, manifest FROM code_runs WHERE task=? AND id<=? ORDER BY id", (r["task"], run_id))
@@ -757,6 +769,10 @@ class Cloud:
                 if not path or file_sha256(path) != f["sha256"]:
                     raise SandboxError(f"{f['name']} isn't the file it read any more (its content changed), so it can't be run again exactly.")
             for i, code in enumerate(cells):          # each file goes in where it first did: before the cell that named it
+                with hub.store.ro() as c:            # Stop everything: no further cell
+                    lab_now = c.execute("SELECT * FROM labs WHERE id=?", (r["lab"],)).fetchone()
+                if lab_now is not None and "paused" in lab_now.keys() and lab_now["paused"]:
+                    raise SandboxError("Stopped with everything else in the notebook.")
                 for x in removed:
                     if x.get("cell", 0) == i:
                         remove_path(box, x["name"])
@@ -809,6 +825,8 @@ class Cloud:
             lab = c.execute("SELECT * FROM labs WHERE thread=?", (x["thread"],)).fetchone() if x else None
         if not x or not lab:
             return
+        if "paused" in lab.keys() and lab["paused"]:  # stopped everything: it never starts (loop.py stops what was approved)
+            return
         token = self.token(lab["head"])
         if not token:
             return ex.cloud_finish(eid, None, f"{lab['head']} has no Modal key in Keys, so the cloud couldn't run it.", [])
@@ -817,7 +835,8 @@ class Cloud:
         if lab_left < x["minutes"] * 60:
             return ex.cloud_finish(eid, None, f"It could run past the lab's cloud time ({lab['cloud_limit']} min, "
                                                f"{max(0, int(lab_left // 60))} left). The head can raise the limit, then run it again.", [])
-        ex.cloud_start(eid)
+        if not ex.cloud_start(eid):                  # stopped (Stop everything, or its own Stop) before it began: it never runs
+            return
         box = None
         models = json.loads(x["models"] or "[]") if "models" in x.keys() else []
         mc = getattr(hub, "modelcalls", None)

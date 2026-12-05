@@ -355,8 +355,9 @@ class Tasks:
         if not held and not paused(lab):
             self._woke(owner, n)
         self.hub.lab_changed(c, lab["thread"])
-        reach = (f"It waits for {lab['head']}'s OK before {owner} starts: with autopilot off, the person says what goes ahead."
-                 if held else f"The notebook is paused: {owner} starts when {lab['head']} resumes it." if paused(lab) else self.reach_words(c, owner))
+        reach = (f"Everything is stopped: {owner} starts once {lab['head']} resumes and says Go." if held == "stopped" or paused(lab)
+                 else f"It waits for {lab['head']}'s OK before {owner} starts: with autopilot off, the person says what goes ahead."
+                 if held else self.reach_words(c, owner))
         return {"task": self.out(c, self.row(c, n)), "said": f"Task {n} given to {owner}. " + reach + (f" {unused}" if unused else "")}
 
     def _turn(self, c) -> int:
@@ -505,6 +506,9 @@ class Tasks:
     def _finish(self, me, n, result, media, verdict, stuck, then, claims, finding, typed=False) -> dict:
         with self.hub.store.tx() as c:
             r = self._mine(c, me, n)
+            if "held" in r.keys() and r["held"] and not (r["held"] == "stopped" and r["started"]):
+                from .loop import waits                     # never started: it waits for the head's OK (loop.py); work
+                raise TaskError(waits(c, r))                # already done when everything was stopped can still be handed in
             if not stuck and not typed and "purpose" in r.keys() and r["purpose"] in TYPED:
                 raise TaskError(f"This task is answered with {r['purpose']}: {TYPED[r['purpose']]}. It takes no written answer "
                                 "(or finish it stuck, saying why).")
@@ -707,7 +711,8 @@ class Tasks:
                                "ORDER BY r.created LIMIT 1", (x["id"],)).fetchone()     # locked with its idea: reading it tests that idea
             hid = linked["id"] if linked else None
         try:
-            self.give(c, self.hub.SYSTEM, lab["id"], x["proposed_by"], what, run=x["id"], hypothesis=hid)
+            stopped_all = "stop_requested" in x.keys() and x["stop_requested"] == 2     # ended by Stop everything (loop.py)
+            self.give(c, self.hub.SYSTEM, lab["id"], x["proposed_by"], what, run=x["id"], hypothesis=hid, hold="stopped" if stopped_all else None)
         except TaskError:
             pass
 

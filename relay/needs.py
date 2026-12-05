@@ -241,8 +241,8 @@ class Needs:
         """One plain line, after the notebook's name."""
         k = x["kind"]
         if k == "approval" and x.get("held"):
-            if x["held"] == "step" or not x.get("who"):
-                return f"Next: {gist(x['what'])} waits for your Go" if x["held"] == "step" else f"{x['to']} waits for your OK to: “{gist(x['what'])}”"
+            if x["held"] != "handoff" or not x.get("who"):
+                return f"Next: {gist(x['what'])} waits for your Go" if x["held"] != "handoff" else f"{x['to']} waits for your OK to: “{gist(x['what'])}”"
             return f"{x['who']} wants {x['to']} to: “{gist(x['what'])}”"
         if k == "approval":
             label = labels.get(x["cell"])

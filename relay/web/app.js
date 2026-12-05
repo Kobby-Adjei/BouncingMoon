@@ -1165,18 +1165,29 @@ function autopilotButton() {
     title: on ? "Agents go ahead without asking, inside the caps" : "Every step, hand-off, run and model waits for your OK", onclick: (e) => autopilotPop(e.currentTarget) },
     h("span", { class: "apdot", "aria-hidden": "true" }), on ? "Autopilot on" : "Autopilot off: nothing moves without you");
 }
-// Pause: every agent's work in the notebook waits, and nothing new starts; Resume, beside it, lets it carry on (relay/loop.py)
+// Stop everything: the notebook's main switch (relay/loop.py). One tap stops the running runs, holds every agent task and
+// ends tonight's run; Resume, in the same spot, restarts nothing: each task waits for its Go
 function pauseButton() {
   const lab = NB && NB.lab;
   if (!lab || !isPerson()) return null;
-  const paused = !!lab.paused, id = LAB;
-  const tag = h("span", { class: "btn pausedtag", role: "status", "data-k": "paused" }, h("span", { class: "pmark", "aria-hidden": "true", text: "‖" }), "Paused");
-  if (!isHead()) return paused ? tag : null;
-  const set = (to) => here(id, press(async () => { const x = await api("PUT", `/labs/${enc(id)}/paused`, { paused: to }); return x.said; }));
-  if (paused) return h("span", { class: "pausepair" }, tag,
-    h("button", { class: "btn primary small", type: "button", "data-k": "resume", title: "What was waiting carries on", onclick: set(false) }, "Resume"));
-  return h("button", { class: "btn pausebtn", type: "button", "data-k": "pause", title: "Stop all agent work here: tasks wait and nothing new starts", onclick: set(true) },
-    h("span", { class: "pmark", "aria-hidden": "true", text: "‖" }), "Pause");
+  const stopped = !!lab.paused, id = LAB;
+  if (!isHead()) return stopped ? h("span", { class: "btn stoptag", role: "status", "data-k": "stopped" }, h("span", { class: "smark", "aria-hidden": "true", text: "■" }), "Stopped") : null;
+  // what the tap did, said in full beside it for a few seconds: kept in ui, so a redraw from the hub's news doesn't wipe it
+  const note = ui.stopNote && ui.stopNote.lab === id && Date.now() - ui.stopNote.at < 6000 ? ui.stopNote : null;
+  const set = (to) => here(id, async (e) => { const b = e.currentTarget; if (b.disabled) return; b.disabled = true;
+    try { const x = await api("PUT", `/labs/${enc(id)}/paused`, { paused: to }); ui.stopNote = { lab: id, at: Date.now(), text: x.said }; await refresh(true); }
+    catch (x) { ui.stopNote = { lab: id, at: Date.now(), text: x.message || "That didn't work.", err: true }; b.disabled = false; draw(); }
+    setTimeout(() => { if (ui.stopNote && Date.now() - ui.stopNote.at >= 6000) { ui.stopNote = null; draw(); } }, 6100); });
+  const btn = stopped
+    ? h("button", { class: "btn stopbtn on", type: "button", "data-k": "resume", "aria-pressed": "true",
+        title: "Everything is stopped. Resume restarts nothing by itself: each task waits for your Go.", onclick: set(false) },
+        h("span", { class: "smark", "aria-hidden": "true", text: "■" }), h("span", { class: "stopword", text: "Stopped · " }), "Resume")
+    : h("button", { class: "btn stopbtn", type: "button", "data-k": "stop-all", "aria-pressed": "false",
+        title: "Stop the running runs, hold every agent's task, end tonight's run: nothing runs or spends until you resume", onclick: set(true) },
+        h("span", { class: "smark", "aria-hidden": "true", text: "■" }), "Stop everything");
+  if (!note) return btn;
+  return h("span", { class: "stoppair" }, btn, note.err ? h("span", { class: "err small", role: "alert", "data-k": "stop-said", text: note.text })
+    : h("span", { class: "donemark", role: "status", "data-k": "stop-said", text: "✓ " + note.text.replace(/[.!]$/, "") }));
 }
 // what the switch does, in three lines, and the switch itself (only the head changes it)
 function autopilotPop(btn) {
@@ -1200,7 +1211,7 @@ function autopilotPop(btn) {
     h("p", { class: on ? "dim" : "" }, h("b", { text: "Off: " }), "nothing moves without you. Each step, each task one agent hands another, each run and each model waits for your OK. A task you give goes straight away."), quick,
     (() => { if (on || !NB) return null;           // what turning it on does to what already waits
       const n = NB.cells.filter((c) => c.kind === "experiment" && c.status === "proposed").length + NB.cells.reduce((k, c) => k + openAsks(c).filter((q) => q.proposal).length, 0)
-        + NB.cells.filter(holds).length;
+        + NB.cells.filter((c) => holds(c) && c.hold !== "stopped").length;
       return n ? h("p", { class: "small", "data-k": "autopilot-waiting", text: `Turning it on also starts the ${n === 1 ? "one thing" : `${n} things`} waiting now (steps, hand-offs, runs and model choices) that fit the caps.` }) : null; })(),
     h("p", { class: "dim small", text: `Even on autopilot, GPU runs, runs that need the internet, runs over ${LONG_RUN} minutes and anything past a cap still ask. Every step is in the activity.` }),
     head ? null : h("p", { class: "dim", text: `Only ${lab.head}, who runs this notebook, changes it.` }), err);
@@ -4252,24 +4263,26 @@ const holds = (c) => (c.kind === "task" || c.kind === "check") && !!c.hold && ["
 const lower1 = (t) => t ? t[0].toLowerCase() + t.slice(1) : "";
 function holdWords(c) {
   const what = short(String(c.what || "").replace(/\.$/, ""), 120);
-  if (c.hold === "step") return `Next: ${lower1(what)}`;
+  if (c.hold !== "handoff") return `Next: ${lower1(what)}`;        // a step's first task, or one Stop everything held
   return c.giver && c.giver !== "relay" && who(c.giver).name ? `${nm(c.giver)} wants ${nm(c.by)} to ${lower1(what)}` : `The step asks ${nm(c.by)} to ${lower1(what)}`;
 }
 function holdItem(c, id, can) {
-  const task = c.task, step = c.hold === "step";
+  const task = c.task, step = c.hold !== "handoff";
+  const fix = step && c.hold === "step" && !c.started;     // Change it: only words nobody has worked on; else the second word is Stop
   const ok = (rest) => here(id, press(async () => { const x = await api("POST", `/tasks/${task}/ok`, { rest: !!rest }); return x.said; }));
   const no = here(id, press(async () => { const x = await api("POST", `/tasks/${task}/not-now`, {}); return x.said; }));
   const more = NB.cells.filter((k) => holds(k) && k.step === c.step && k.id !== c.id).length;
   const change = () => { ui.change = { id: c.id, text: c.what }; jump(c.id); draw(); };
+  const head = can && isHead();
   return { why: holdWords(c), k: "held", at: c.chore ? null : c.id, step, task,      // a lead's coordinating task is folded: the bar is its place
-    opts: can && isHead() ? [{ label: step ? "Go" : "OK", primary: true, k: step ? "go" : "ok", run: ok(false) }] : null,
-    label: can && isHead() ? (step ? "Change it" : "Not now") : null, run: can && isHead() ? (step ? change : no) : null,
-    alt: can && isHead() ? (step ? [{ label: "Stop", k: "stop", run: no }] : more ? [{ label: "OK the rest of this step", k: "rest", run: ok(true) }] : null) : null };
+    opts: head && !NB.lab.paused ? [{ label: step ? "Go" : "OK", primary: true, k: step ? "go" : "ok", run: ok(false) }] : null,
+    label: head ? (fix ? "Change it" : step ? "Stop" : "Not now") : null, run: head ? (fix ? change : no) : null,
+    alt: head ? (fix ? [{ label: "Stop", k: "stop", run: no }] : !step && more ? [{ label: "OK the rest of this step", k: "rest", run: ok(true) }] : null) : null };
 }
 // on the task's own cell, when the bar is showing something else: the same buttons
 function holdActs(c) {
   const x = holdItem(c, LAB, member());
-  if (!x.opts) return h("p", { class: "hint", "data-lift": "", text: `Waits for ${nm(NB.lab.head)}'s OK.` });
+  if (!x.opts) return h("p", { class: "hint", "data-lift": "", text: NB.lab.paused ? "Everything is stopped: Resume, then Go." : `Waits for ${nm(NB.lab.head)}'s OK.` });
   if (ui.change && ui.change.id === c.id) {        // Change it: the words, in place; Save keeps it waiting for Go
     const lab = LAB, task = c.task, err = h("p", { class: "err", role: "alert", text: ui.change.err || "" });
     const ta = h("textarea", { class: "treply", rows: "3", "data-k": "hold-text-" + c.id, "aria-label": "What it does" });
@@ -4307,7 +4320,8 @@ function nextSteps() {
     out.push({ why: `${nm(c.by)} asks you: “${short(q.text, 140)}”` + (q.blocking ? " It waits for your answer." : ""), label: can ? (opts ? "Answer in words" : "Answer") : null, run: here(id, words), k: "question", at: cid, opts });
   }
   // autopilot off: a step's first task, and a task one agent hands another, wait for your OK (relay/loop.py)
-  for (const c of NB.cells.filter(holds)) out.push(holdItem(c, id, can));
+  // stopped everything: nothing to Go yet, the header's Resume comes first (each task then waits here for its Go)
+  if (!NB.lab.paused) for (const c of NB.cells.filter(holds)) out.push(holdItem(c, id, can));
   // an agent's result that ends asking to go ahead: its one obvious action, Approve, here as on its cell
   for (const c of NB.cells) if (c.kind === "task" && c.closing_ask && closingAsk(c) && !notYet().has(`${LAB}:${c.task}`)) {
     const task = c.task, cid = c.id;

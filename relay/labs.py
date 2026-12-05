@@ -869,9 +869,12 @@ class Labs:
             hook(c, r)
         if me and me.get("role") == "human":
             from .loop import release_step
-            for t in release_step(c, r) or []:        # its turn now: woken as a task the person gave would be
-                if getattr(self.hub, "tasks", None) and not ("paused" in r.keys() and r["paused"]):
-                    self.hub.tasks._woke(t["owner"], t["id"])
+            tasks = getattr(self.hub, "tasks", None)
+            for t in release_step(c, r) or []:        # its turn now (a new turn number), woken after this is written
+                if tasks:
+                    c.execute("UPDATE lab_tasks SET turn=? WHERE id=?", (tasks._turn(c), t["id"]))
+                    if not ("paused" in r.keys() and r["paused"]):
+                        self.hub.store.after_commit(lambda t=t: tasks._woke(t["owner"], t["id"]))
 
     def edit(self, me: dict, lab_id: str, body: LabEdit) -> dict:
         with self.hub.store.tx() as c:
@@ -1117,6 +1120,8 @@ class Labs:
             if me["role"] != "human":
                 if not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (r["id"], me["handle"])).fetchone():
                     raise LabError("You're not a member of this lab: its head adds members.")
+                if "paused" in r.keys() and r["paused"]:
+                    raise LabError(f"The notebook is paused by {r['head']}: it doesn't move on now.")
                 if to > r["step"] and any(s["signoff"] for s in steps[r["step"]:to]):
                     held = next(s for s in steps[r["step"]:to] if s["signoff"])
                     raise LabError(f"“{held['name']}” needs {r['head']}'s sign-off before the lab moves on. Ask for it with "

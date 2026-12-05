@@ -80,6 +80,7 @@ def test_a_removed_file_stays_removed(still):
 def test_a_lead_wraps_up_even_when_its_team_finished_first(still):
     c, app, kobby, labx = still
     hosted, tasks, lid = app.state.hosted, app.state.tasks, labx["id"]
+    c.put(f"/labs/{lid}", headers=H(kobby), json={"autopilot": True})     # the team works by itself (off, each waits: test_loop.py)
     with app.state.store.tx() as cx:
         k = hosted.kickoff(cx, app.state.labs.row(cx, lid))
         d = tasks.give(cx, "claude", lid, "researcher", "Search.")["task"]["id"]
