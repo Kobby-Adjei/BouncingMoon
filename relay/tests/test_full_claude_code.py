@@ -48,9 +48,13 @@ def test_full_mode_argv(home, fake_bin, monkeypatch):
     assert opt(argv, "--disallowedTools") == "mcp__relay__stop_experiment"
     allowed = opt(argv, "--allowedTools").split(",")
     assert "mcp__relay__stop_experiment" not in allowed and not [a for a in allowed if a.startswith("mcp__") and not a.startswith("mcp__relay__")]
-    assert {"Agent", "Bash", "WebFetch", "WebSearch", "TodoWrite", "Skill", "Edit(*)", "Write(*)"} <= set(allowed)
+    assert {"Agent", "Bash", "WebSearch", "TodoWrite", "Skill", "Edit(*)", "Write(*)"} <= set(allowed)
+    assert "WebFetch" not in allowed and "WebFetch" in FULL_SET                # each page waits for its person's OK
+    assert opt(argv, "--permission-prompt-tool") == "mcp__relay__permission" and opt(argv, "--permission-mode") == "default"
+    with open(opt(argv, "--mcp-config")) as f:
+        assert json.load(f)["mcpServers"]["relay"]["timeout"] == cli.PERMISSION_WAIT * 1000 > 600_000
     assert "Edit" not in allowed and "Write" not in allowed                  # only inside the working folder
-    assert opt(argv, "--permission-mode") == "dontAsk" and "--no-session-persistence" in argv
+    assert "--no-session-persistence" in argv
     assert opt(argv, "--max-turns") == str(cli.FULL_MAX_TURNS) and int(opt(argv, "--max-turns")) > 60
     assert opt(argv, "--model") == "opus" and opt(argv, "--setting-sources") == "user"
     # its own folder for that notebook, under the helper's workdir
@@ -338,7 +342,8 @@ def test_only_tasks_in_the_owners_notebooks_or_from_the_owner_run_full(labs):
     (c, kobby, ama, zed, cc), mine, shared, t = labs
     assert set(flags(c, cc).values()) == {False}                              # nothing runs full until she turns it on
     c.put("/agents/ama-cc/full", headers=H(ama), json={"on": True})
-    assert flags(c, cc) == {t["mine_by_ama"]: True, t["mine_by_zed"]: True,  # her notebook: hers to say
+    assert flags(c, cc) == {t["mine_by_ama"]: True,                           # she gave it
+                            t["mine_by_zed"]: False,                          # another member gave it, even in her notebook
                             t["shared_by_zed"]: False,                        # someone else's notebook and task: locked down
                             t["shared_by_ama"]: True}                         # she gave it herself
     c.put("/agents/ama-cc/full", headers=H(ama), json={"on": False})
@@ -368,7 +373,7 @@ def test_a_full_wake_sees_and_starts_only_its_notebooks_full_tasks(labs):
     assert not mcp(c, cc, "start_task", {"task": t["shared_by_ama"]}, **full_in)["isError"]
     # the locked-down wake leaves the full ones to their own wakes; no header (an older helper): everything, as before
     locked = mcp(c, cc, "my_tasks", **{"X-Relay-Mode": "locked"})
-    assert [x["id"] for x in locked["structuredContent"]["tasks"]] == [t["shared_by_zed"]]
+    assert [x["id"] for x in locked["structuredContent"]["tasks"]] == [t["mine_by_zed"], t["shared_by_zed"]]
     assert len(mcp(c, cc, "my_tasks")["structuredContent"]["tasks"]) == 4
     # a full wake that doesn't name its notebook gets nothing
     assert mcp(c, cc, "my_tasks", **{"X-Relay-Mode": "full"})["structuredContent"]["tasks"] == []
@@ -405,3 +410,61 @@ def test_each_wake_leaves_the_other_modes_tasks_alone(labs):
     assert not r["isError"], r
     text = r["content"][0]["text"]
     assert "zed's task in zed's notebook" not in text and "ama's own task in zed's notebook" not in text
+
+
+def test_tasks_her_own_agents_give_run_full_and_other_peoples_agents_dont(hub):
+    c, kobby, ama, zed, cc = hub
+    c.put("/agents/ama-cc/full", headers=H(ama), json={"on": True})
+    agent_of = lambda who, name: c.post("/invites/claim", json={"code": c.post("/helpers/invite", headers=H(who), json={
+        "name": name, "app": "claude-code"}).json()["code"]}).json()["token"]
+    hers, his = agent_of(ama, "ama-two"), agent_of(zed, "zed-cc")
+    lab = notebook(c, ama, "Hers", ["ama-cc", "ama-two", "zed", "zed-cc"])
+    by_hers, by_his = give(c, hers, lab, "from her other agent"), give(c, his, lab, "from zed's agent")
+    for n in (by_hers, by_his):                                               # one agent's task for another waits for her Go
+        assert c.post(f"/tasks/{n}/ok", headers=H(ama), json={}).status_code == 200
+    f = flags(c, cc)
+    assert f[by_hers] is True and f[by_his] is False
+
+
+def test_each_web_page_waits_for_her_ok_in_the_needs_you_bar(labs, monkeypatch):
+    import threading
+    from relay import fetchok
+    (c, kobby, ama, zed, cc), mine, shared, t = labs
+    c.put("/agents/ama-cc/full", headers=H(ama), json={"on": True})
+    monkeypatch.setattr(fetchok, "LOOK_EVERY", 0.02)
+    full_in = {"X-Relay-Mode": "full", "X-Relay-Lab": mine}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    names = lambda **hd: [x["name"] for x in c.post("/mcp", headers={**H(cc), "Accept": "application/json, text/event-stream", **hd},
+                                                     json=body).json()["result"]["tools"]]
+    assert "permission" in names(**full_in) and "permission" not in names(**{"X-Relay-Mode": "locked"}) and "permission" not in names()
+    ask = lambda tool, inp, **hd: mcp(c, cc, "permission", {"tool_name": tool, "input": inp, "tool_use_id": "toolu_1"}, **hd)
+    r = ask("Bash", {"command": "curl evil.example"}, **full_in)                # anything but a page: refused, never asked
+    assert list(r) == ["content"] and json.loads(r["content"][0]["text"])["behavior"] == "deny"
+    assert json.loads(ask("WebFetch", {"url": "https://arxiv.org/abs/1"}, **{"X-Relay-Mode": "locked"})["content"][0]["text"])["behavior"] == "deny"
+    page = {"url": "https://arxiv.org/abs/2401.00001", "prompt": "the abstract"}
+    got = {}
+    th = threading.Thread(target=lambda: got.update(r=ask("WebFetch", page, **full_in)))
+    th.start()
+    for _ in range(200):                                                      # it shows in her Needs you bar, naming the site
+        nb = c.get(f"/labs/{mine}/notebook", headers=H(ama)).json()
+        if nb.get("fetch_asks"):
+            break
+        threading.Event().wait(0.02)
+    [a] = nb["fetch_asks"]
+    assert a["agent"] == "ama-cc" and a["host"] == "arxiv.org" and a["url"] == page["url"]
+    assert not c.get(f"/labs/{mine}/notebook", headers=H(zed)).json().get("fetch_asks")    # hers to answer, nobody else's
+    assert c.post(f"/fetch-asks/{a['id']}", headers=H(zed), json={"answer": "once"}).status_code == 404
+    assert c.post(f"/fetch-asks/{a['id']}", headers=H(cc), json={"answer": "once"}).status_code == 403
+    assert c.post(f"/fetch-asks/{a['id']}", headers=H(ama), json={"answer": "site"}).status_code == 200
+    th.join(10)
+    out = json.loads(got["r"]["content"][0]["text"])
+    assert out == {"behavior": "allow", "updatedInput": page} and "structuredContent" not in got["r"]
+    # allowed for this notebook: not asked again there; asked again in another notebook
+    assert json.loads(ask("WebFetch", {"url": "https://arxiv.org/abs/2"}, **full_in)["content"][0]["text"])["behavior"] == "allow"
+    c.app.state.fetchok.limit = 0.1                                           # no answer: Not now
+    r = ask("WebFetch", {"url": "https://arxiv.org/abs/3"}, **{"X-Relay-Mode": "full", "X-Relay-Lab": shared})
+    out = json.loads(r["content"][0]["text"])
+    assert out["behavior"] == "deny" and "no answer in 10 minutes" in out["message"]
+    r = ask("WebFetch", {"url": "file:///etc/passwd"}, **full_in)
+    assert json.loads(r["content"][0]["text"])["behavior"] == "deny"
+    assert not c.get(f"/labs/{mine}/notebook", headers=H(ama)).json().get("fetch_asks")

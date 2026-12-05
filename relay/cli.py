@@ -1224,8 +1224,8 @@ HELPER_PROMPT = ("You have new BouncingMoon lab tasks. Use only the relay tools:
 # ---- Full Claude Code: the owner's opt-in to let Claude Code work on a task the way it does in their IDE (subagents,
 # files, a sandboxed shell, the web, their own skills), inside one folder per notebook. It takes two keys, both the
 # owner's: `helper full on` on this computer (so whoever runs the hub can never give itself a shell here), and the
-# switch in the agent's settings in BouncingMoon (owner only). Even then the hub marks a task full only when it is in
-# a notebook the owner heads or the owner gave it; every other task runs locked down as above. See helper_argv.
+# switch in the agent's settings in BouncingMoon (owner only). Even then the hub marks a task full only when the owner
+# gave it, or one of the owner's own agents did; every other task runs locked down as above. See helper_argv.
 FULL_TIMEOUT = 3600          # seconds a full-mode wake may run (a locked-down wake: listen's `timeout`, 900)
 FULL_MAX_TURNS = 300         # agentic turns in full mode (locked down: LOCKED_MAX_TURNS)
 LOCKED_MAX_TURNS = 60
@@ -1237,6 +1237,7 @@ FULL_TOOLS = ("Agent", "Read", "Grep", "Glob", "Edit", "Write", "Bash", "WebSear
 # permissions.blockWritesOutsideWorkingDirectories, which keeps the file tools in the folder, needs v2.1.314
 # (code.claude.com/docs/en/settings#exceptions-to-managed-settings-precedence); an older Claude Code runs locked down.
 FULL_MIN_VERSION = (2, 1, 314)
+PERMISSION_WAIT = 660        # seconds Claude Code waits on one permission prompt (the hub answers Not now at 600)
 # Bash reads nothing in the home folder but the notebook's folder and these, where people's own Python, R, Node and
 # Julia live (pyenv, conda, pip --user, nvm, rustup, ...), so its runs can start; each only if it exists. No dot-folder
 # with keys or sign-ins (~/.ssh, ~/.aws, ~/.relay, ~/.config, ~/.claude itself) is in it.
@@ -1263,7 +1264,8 @@ FULL_ENV_PREFIX = ("LC_", "XDG_", "ANTHROPIC_")
 LAB_OK = re.compile(r"^lab_[a-z0-9]{4,40}$")
 HELPER_PROMPT_FULL = (
     "You have new BouncingMoon lab tasks, all from one notebook, and you run as full Claude Code: subagents, files, a "
-    "sandboxed shell, web search and fetch, and your owner skills. Your working folder is this notebook workspace: keep "
+    "sandboxed shell, web search, and your owner skills. Opening a web page with WebFetch waits for your owner to allow "
+    "it, so search first and open only the pages you need. Your working folder is this notebook workspace: keep "
     "every file you make in it, and do not try to reach outside it. Call my_tasks first. Do each task it lists: call "
     "start_task, do the work (split big jobs across subagents, read run outputs with the file tools, write scripts and "
     "notes into the folder), then call finish_task with your result and claims that quote the evidence you opened; put "
@@ -1295,6 +1297,7 @@ def helper_files(name: str) -> dict:
             "lock": os.path.join(d, f"{name}.helper.lock"),
             "claude_mcp": os.path.join(d, f"{name}.claude-mcp.json"),
             "claude_full": os.path.join(d, f"{name}.claude-full.json"),   # full mode's settings (one wake at a time)
+            "claude_full_mcp": os.path.join(d, f"{name}.claude-full-mcp.json"),   # and its MCP file (a longer timeout)
             "workdir": os.path.join(os.path.dirname(d), "helper", name)}   # an empty folder to run in
 
 
@@ -1420,19 +1423,26 @@ def helper_argv(app: str, name: str, hub_url: str, exe: Optional[str] = None, mo
                                              sandbox.filesystem.denyWrite: no instructions left for the next wake
         sandbox.enabled, failIfUnavailable, allowUnsandboxedCommands false, autoAllowBashIfSandboxed
                                              Bash runs in the OS sandbox or not at all (/sandboxing): it writes only
-                                             the folder and temp, has no network (allowedDomains empty, refused in
-                                             dontAsk), and never .claude settings, skills, hooks or .mcp.json
+                                             the folder and temp, has no network (allowedDomains empty; a request
+                                             for more goes to the prompt tool, which refuses it), and never .claude
+                                             settings, skills, hooks or .mcp.json
         sandbox.filesystem.denyRead ~/, allowRead <the folder> + FULL_READ_OK   no keys or sign-ins in reach
         disableAllHooks true                 no hook runs outside the sandbox on what a task makes it do
       --setting-sources user        the owner's own skills, subagents, plugins and settings (/cli-reference
                                     --setting-sources); never the folder's project or local settings. Left empty
                                     when their settings would widen the folder or sandbox (WIDENING)
-      --allowedTools <relay tools>,Agent,Read,Grep,Glob,TodoWrite,WebSearch,WebFetch,Skill,Bash,Edit(*),Write(*)
+      --allowedTools <relay tools>,Agent,Read,Grep,Glob,TodoWrite,WebSearch,Skill,Bash,Edit(*),Write(*)  (not WebFetch)
                                     Edit(*)/Write(*) pre-approve only inside the working directories
                                     (/permissions#allow-a-file-tool-outside-the-working-directories)
       --disallowedTools mcp__relay__stop_experiment
-      --permission-mode dontAsk     (/permission-modes#allow-only-pre-approved-tools-with-dontask-mode) the rest is
-                                    denied, including writes to protected paths (.claude, .git, .mcp.json)
+      --permission-mode default --permission-prompt-tool mcp__relay__permission
+                                    (/cli-reference --permission-prompt-tool; /headless#auto-approve-tools: in Manual
+                                    mode a call that needs approval goes to that tool; dontAsk would never ask it).
+                                    The hub's tool (fetchok.py) puts only WebFetch to the person, in the Needs you bar,
+                                    Not now after 10 minutes, and refuses everything else as dontAsk did. Its input
+                                    {tool_name, input, tool_use_id}, subagents' calls included, checked live with
+                                    2.1.329; --mcp-config is claude_full_mcp, whose `timeout` (PERMISSION_WAIT) lets
+                                    one ask wait that long (/mcp)
       --no-session-persistence --max-turns FULL_MAX_TURNS   subagents run without saved sessions (checked with
                                     2.1.329); the wake may run FULL_TIMEOUT seconds
       Claude Code older than FULL_MIN_VERSION: FullUnsupported (the wake runs locked down). The environment is
@@ -1489,15 +1499,20 @@ def helper_argv(app: str, name: str, hub_url: str, exe: Optional[str] = None, mo
     if claude_version(exe) < FULL_MIN_VERSION:
         raise FullUnsupported("Full Claude Code needs Claude Code " + ".".join(map(str, FULL_MIN_VERSION)) +
                               " or newer (run `claude update`)")
-    allow = relay + [t for t in ("Agent", "Read", "Grep", "Glob", "TodoWrite", "WebSearch", "WebFetch", "Skill", "Bash")
-                     if t in tools]
+    # WebFetch isn't pre-approved: each page waits for its person's OK through the permission prompt tool, which can
+    # hold up to PERMISSION_WAIT (the hub says Not now after 10 minutes); the per-server `timeout` lets the call wait
+    # that long (code.claude.com/docs/en/mcp: "a hard wall-clock limit per tool call")
+    _write_json(f["claude_full_mcp"], {"mcpServers": {"relay": {
+        "type": "http", "url": mcp_url, "headersHelper": helper, "timeout": PERMISSION_WAIT * 1000}}})
+    allow = relay + [t for t in ("Agent", "Read", "Grep", "Glob", "TodoWrite", "WebSearch", "Skill", "Bash") if t in tools]
     allow += ["Edit(*)", "Write(*)"]
     argv = [exe, "-p", HELPER_PROMPT_FULL, "--tools", ",".join(tools),
-            "--strict-mcp-config", "--mcp-config", f["claude_mcp"],
+            "--strict-mcp-config", "--mcp-config", f["claude_full_mcp"],
             "--settings", f["claude_full"], "--setting-sources", "user" if user_settings_safe() else "",
             "--allowedTools", ",".join(allow),
             "--disallowedTools", "mcp__relay__stop_experiment",
-            "--permission-mode", "dontAsk", "--no-session-persistence", "--max-turns", str(FULL_MAX_TURNS),
+            "--permission-mode", "default", "--permission-prompt-tool", "mcp__relay__permission",
+            "--no-session-persistence", "--max-turns", str(FULL_MAX_TURNS),
             *(["--model", model] if model else [])]
     return argv, ws
 
@@ -2047,8 +2062,8 @@ def helper_full(name: str, on: bool, hub_url: Optional[str] = None) -> list[str]
     shell = ("a shell that runs in Claude Code's sandbox (no network, no home folder)" if sandbox_ready() else
              "no shell (Claude Code can't sandbox one on this computer" + (": install bubblewrap and socat)" if sys.platform.startswith("linux") else ")"))
     return [f"@{name}: Full Claude Code is allowed on this computer.",
-            f"  For tasks in notebooks you head, or that you give it yourself, Claude Code gets subagents, file tools, {shell},",
-            "  web search and fetch, and your own skills, inside one folder per notebook:",
+            f"  For tasks you give it, or your own agents give it, Claude Code gets subagents, file tools, {shell},",
+            "  web search, web pages you allow one by one in BouncingMoon, and your own skills, inside one folder per notebook:",
             f"    {os.path.join(f['workdir'], 'notebooks')}",
             f"  for up to {FULL_TIMEOUT // 60} minutes a task. Your other MCP servers and connectors stay out of reach, and every",
             "  other task still runs locked down.",
@@ -2063,7 +2078,7 @@ def helper_uninstall(name: str) -> list[str]:
     f = helper_files(name)
     cfg = _read_json(f["config"])
     done = uninstall_service(name, cfg) if cfg else []
-    for p in (f["config"], f["claude_mcp"], f["claude_full"]):
+    for p in (f["config"], f["claude_mcp"], f["claude_full"], f["claude_full_mcp"]):
         if os.path.exists(p):
             os.remove(p)
     return done or [f"no BouncingMoon helper was installed for @{name}"]

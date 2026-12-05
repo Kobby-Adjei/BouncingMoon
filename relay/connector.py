@@ -64,6 +64,14 @@ from . import narrate as NARRATE              # each step's intent and outcome l
 from .research import NAMES as RESEARCH_NAMES   # read_arxiv_source … search_data, fetch_model: one handler for all of them
 from .hosted import RESULT_WORDS, STUCK_WORDS   # how a result is written for the person (labs.WRITING, in short); when stuck
 
+# Claude Code's permission prompt tool for a Full Claude Code wake (--permission-prompt-tool mcp__relay__permission,
+# code.claude.com/docs/en/cli-reference): listed only to such a wake, and answered by fetchok.py, never by the model.
+PERMISSION_TOOL = {
+    "name": "permission", "title": "Permission prompt",
+    "description": "Used by Claude Code itself to ask your person before a web page is opened. Don't call it.",
+    "inputSchema": {"type": "object", "properties": {"tool_name": {"type": "string"}, "input": {"type": "object"},
+                                                     "tool_use_id": {"type": "string"}}, "required": ["tool_name", "input"]}}
+
 TOOLS = [
     {
         "name": "my_tasks",
@@ -1267,9 +1275,14 @@ def mount(app, hub) -> None:
         if method == "ping":
             return {"jsonrpc": "2.0", "id": mid, "result": {}}
         if method == "tools/list":
-            return {"jsonrpc": "2.0", "id": mid, "result": {"tools": tool_list}}
+            return {"jsonrpc": "2.0", "id": mid, "result": {"tools": tool_list + ([PERMISSION_TOOL] if CTX.mode == "full" else [])}}
         if method == "tools/call":
             name, args = params.get("name"), params.get("arguments") or {}
+            if name == "permission":                 # one text block, no structuredContent: what Claude Code reads
+                fo = getattr(hub, "fetchok", None)
+                text = (fo.decide(me, CTX.lab, args if isinstance(args, dict) else {}) if fo and CTX.mode == "full"
+                        and isinstance(args, dict) else json.dumps({"behavior": "deny", "message": "Not allowed here."}))
+                return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": text}]}}
             fn = handlers.get(name)
             if not fn:
                 return rpc_error(mid, -32602, f"unknown tool {name}")

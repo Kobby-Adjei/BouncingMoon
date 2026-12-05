@@ -405,16 +405,21 @@ class Tasks:
 
     def full_ok(self, c, r) -> bool:
         """May this task run as Full Claude Code on its agent's computer? Only when the agent's person turned it on for
-        that agent (PUT /agents/{h}/full), and the task is in a notebook that person heads or that person gave it.
-        Anything else (another person's notebook, a task from someone else's agent) runs locked down."""
+        that agent (PUT /agents/{h}/full), and that person gave the task, or one of their own agents did. Anything else
+        (a task from another member or their agent, even in a notebook the person heads) runs locked down."""
         a = c.execute("SELECT * FROM agents WHERE handle=?", (r["owner"],)).fetchone()
         if not a or a["role"] != "agent" or "full_cc" not in a.keys() or not a["full_cc"]:
             return False
         person = self.hub.person_of(c, r["owner"])
         if not person:
             return False
-        lab = c.execute("SELECT head FROM labs WHERE id=?", (r["lab"],)).fetchone()
-        return bool(lab and lab["head"] == person) or r["giver"] == person
+        giver = r["giver"]
+        if not giver:
+            return False
+        if giver == person:
+            return True
+        g = c.execute("SELECT role, person FROM agents WHERE handle=?", (giver,)).fetchone()   # an agent they connected,
+        return bool(g and g["role"] == "agent" and g["person"] == person)                       # never one only the hub runs
 
     def in_mode(self, c, r, mode: Optional[str], lab: Optional[str]) -> Optional[str]:
         """Why a helper's wake in `mode` (X-Relay-Mode) leaves this task alone, else None. full: only full tasks of its

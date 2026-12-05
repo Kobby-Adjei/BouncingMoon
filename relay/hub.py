@@ -1127,8 +1127,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     @app.put("/agents/{handle}/full")
     def set_full(handle: str, body: dict, request: Request, me: dict = Depends(auth)):
         """Full Claude Code for this agent: its helper may then run Claude Code the way it runs in its person's IDE
-        (subagents, files, a sandboxed shell, the web, their skills) in one folder per notebook, for tasks in notebooks
-        that person heads or that they give it (tasks.full_ok); every other task stays locked down. It takes the
+        (subagents, files, a sandboxed shell, the web, their skills) in one folder per notebook, for tasks that person
+        gives it or one of their own agents gives it (tasks.full_ok); every other task stays locked down. It takes the
         person's own computer too (`helper full on`). Only the agent's own person turns it on, after a fresh sign-in:
         not the hub's owner, not the admin token, not an app connected with Allow, not an agent. Turning it off is
         always allowed to them, and to the hub's owner."""
@@ -2062,6 +2062,10 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     app.state.talk = talk
     tasks.hub.talk = labs.hub.talk = talk
     talk_mod.mount(app, SimpleNamespace(auth=auth), talk)
+    from . import fetchok as fetchok_mod              # a Full Claude Code wake asks its person before it opens a page
+    fetchok = fetchok_mod.FetchAsks(SimpleNamespace(store=store, now=_now, person_of=person_of, lab_changed=lab_changed))
+    app.state.fetchok = fetchok
+    fetchok_mod.mount(app, auth, fetchok)
     from . import share as share_mod
     sharing = share_mod.Sharing(SimpleNamespace(store=store, now=_now, labs=labs, experiments=experiments, files=files,
                                                 SYSTEM=SYSTEM))
@@ -2291,7 +2295,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         store=store, auth=auth, files_ok=files_ok, FILES_OFF=FILES_OFF, files=files, origin=origin, here=own_origin,
         now=_now, experiments=experiments, labs=labs, memory=memory, tasks=tasks, provenance=provenance,
         hypotheses=hypotheses, hosted=hosted, research=research, cloud=cloud, signer=signer, papers=papers, talk=talk,
-        chooser=chooser, show=show, narration=narration))
+        chooser=chooser, show=show, narration=narration, fetchok=fetchok))
     hosted.hub.papers = papers                     # hosted agents answer "does the source say this?" with source_says too
     hypotheses.hub.papers = papers                 # a prior-work answer quotes a paper: the hub opens it the same way
     from . import people

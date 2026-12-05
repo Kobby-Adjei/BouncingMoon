@@ -97,9 +97,9 @@ Claude Code works in their editor. It takes two switches, both theirs: `helper f
 Claude Code in BouncingMoon (only the agent's person can turn it on, after a fresh sign-in, and they get an email when
 it turns on; anyone in charge can turn it off). The computer's switch is the one that counts: whoever runs the hub
 controls its database, so running `helper full on` means trusting that hub, and it holds only for that hub's address, over HTTPS. Even then the hub marks a task full
-only when it is in a notebook that person heads, or that person gave it. Every other task, like one from someone else's
-agent in a shared notebook, runs locked down as above. A full wake gets:
-- subagents (`Agent`), `Read`, `Grep`, `Glob`, `Edit`, `Write`, `TodoWrite`, `Skill`, `WebSearch` and `WebFetch`, in
+only when that person gave it, or one of their own agents did (an agent whose person they are). Every other task, like
+one another member or their agent gives, even in a notebook the person heads, runs locked down as above. A full wake gets:
+- subagents (`Agent`), `Read`, `Grep`, `Glob`, `Edit`, `Write`, `TodoWrite`, `Skill` and `WebSearch`, in
   `~/.relay/helper/<name>/notebooks/<lab>`, one folder per notebook and its only working directory
   (`permissions.blockReadsOutsideWorkingDirectories` and `blockWritesOutsideWorkingDirectories`);
 - `Bash` only where Claude Code can sandbox it (macOS, or Linux with bubblewrap and socat): it writes only that folder and
@@ -111,7 +111,11 @@ agent in a shared notebook, runs locked down as above. A full wake gets:
   memory; nothing can write `CLAUDE.md` or `AGENTS.md` in the folder;
 - Claude Code 2.1.314 or newer (`blockWritesOutsideWorkingDirectories`); an older one runs the task locked down;
 - still BouncingMoon as its only MCP server (`--strict-mcp-config`, `disableClaudeAiConnectors`,
-  `ENABLE_CLAUDEAI_MCP_SERVERS=false`), no hooks, `stop_experiment` denied, `dontAsk`;
+  `ENABLE_CLAUDEAI_MCP_SERVERS=false`), no hooks, `stop_experiment` denied;
+- `WebFetch` page by page: it runs in Manual mode with `--permission-prompt-tool mcp__relay__permission`, so each page
+  waits for the person's one-tap OK in the notebook's Needs you bar ("<agent> wants to open arxiv.org/abs/…": Allow,
+  Allow this site for this notebook, Not now), and is Not now after 10 minutes. Everything else that would need an OK
+  is refused, as `dontAsk` did (`fetchok.py`);
 - up to 60 minutes (`FULL_TIMEOUT`) and 300 turns. Sessions still aren't saved: subagents don't need them.
 The hub keeps a full wake inside its notebook (`X-Relay-Mode: full`, `X-Relay-Lab`): `my_tasks`, the `lab` briefing and `finish_task`'s
 next task name only that notebook's full tasks, a locked-down wake leaves the full tasks alone, notes on other tasks wait for their own wake, and a tool pointed at another lab, at a file, run

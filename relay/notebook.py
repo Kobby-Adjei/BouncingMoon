@@ -384,6 +384,10 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
            "me": {"handle": name, "head": lab["head"] == name, "member": any(m["handle"] == name for m in lab["members"]),
                   "person": me.get("role") == "human"},
            "people": people, "ideas": ideas}
+    fo = getattr(hub, "fetchok", None)
+    if fo and not public:                            # an agent of yours asks to open a web page (fetchok.py): yours to answer
+        with hub.store.ro() as c:
+            out["fetch_asks"] = fo.open_for(c, name, lab["id"])
     out["plan"] = narrate.plan(out)                  # the steps, with where the work stands in this one (narrate.py)
     out["blocked"] = narrate.blocked(out, head=lab["head"] == name and not public)  # held at a limit: the way out, worked out from real numbers
     return out
@@ -605,7 +609,7 @@ def parts(app):
     from types import SimpleNamespace
     s = app.state
     return SimpleNamespace(store=s.store, labs=s.labs, tasks=s.tasks, drafts=getattr(s, "ideas", None), **{k: getattr(s, k, None) for k in (
-        "hypotheses", "provenance", "experiments", "nights", "papers", "cells", "talk", "show", "datachecks", "narration")})
+        "hypotheses", "provenance", "experiments", "nights", "papers", "cells", "talk", "show", "datachecks", "narration", "fetchok")})
 
 
 def mount(app, auth) -> None:
