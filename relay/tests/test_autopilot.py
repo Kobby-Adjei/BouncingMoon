@@ -199,3 +199,6 @@ def test_let_it_download_lets_one_run_of_that_task_use_the_internet(lab):
         assert db.execute("SELECT net_ok FROM lab_tasks WHERE id=?", (n,)).fetchone()["net_ok"] == 0
     assert any(e.startswith("Started “Download the archives” with internet") for e in events(app, x["id"]))
     assert run(n, "And again")["status"] == "proposed"                                 # once
+    with app.state.store.tx() as db:                                                   # the head's own computer runs the notebook now
+        db.execute("UPDATE labs SET runtime='kobby-laptop' WHERE id=?", (x["id"],))
+    assert c.post(f"/tasks/{n}/internet", headers=H(kobby)).status_code == 400           # online only in a fresh cloud machine

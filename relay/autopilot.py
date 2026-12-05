@@ -139,7 +139,7 @@ class Autopilot:
             lab = c.execute("SELECT * FROM labs WHERE thread=?", (x["thread"],)).fetchone() if x else None
             if not lab or x["status"] != "proposed":
                 return False
-            net = self.net_grant(c, x)
+            net = self.net_grant(c, x) and lab["runtime"] == "cloud" and x["runner"] in (None, "", "cloud")   # online only in a fresh cloud machine
             if not on(lab) and not net:
                 return False
             why = self.blocks(c, lab, x, net)

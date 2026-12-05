@@ -749,6 +749,8 @@ class Tasks:
                 raise TaskError("Only the lab's head lets a run use the internet.")
             if r["status"] not in ("waiting", "working", "stuck"):
                 raise TaskError(f"Task {n} is {r['status']}: there's nothing to download for.")
+            if lab["runtime"] != "cloud":
+                raise TaskError("Only a cloud run goes online in one tap: approve the run when it asks, on the machine you pick.")
             c.execute("UPDATE lab_tasks SET net_ok=1 WHERE id=?", (n,))
             waiting = c.execute("SELECT id FROM experiments WHERE task=? AND status='proposed' AND network=1 AND proposed_by=? ORDER BY created",
                                 (n, r["owner"])).fetchall()
