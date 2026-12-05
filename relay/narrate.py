@@ -524,14 +524,16 @@ def stands(nb: dict, so_far: Optional[dict] = None) -> dict:
         counted = [k for k in GATE_WORDS if (g.get(k) or {}).get("state") not in (None, "n/a")]
         passed = [k for k in counted if g[k]["state"] == "pass"]
         sure.append({"idea": x["id"], "label": x.get("label") or "", "passed": len(passed), "of": len(counted),
-                     "missing": [GATE_WORDS[k] for k in counted if k not in passed], "word": DECIDED_WORDS.get(x.get("status")),
-                     "time": x.get("updated") or x.get("created") or 0})
-    sure.sort(key=lambda i: (i["word"] is not None, -i["time"]))     # those still under test first, newest first
-    sure = [{k: v for k, v in i.items() if k != "time"} for i in sure[:STANDS_MAX]]
+                     "missing": [GATE_WORDS[k] for k in counted if k not in passed],
+                     "word": DECIDED_WORDS.get(x.get("status")) or (None if counted else "no checks yet"),
+                     "time": x.get("updated") or x.get("created") or 0, "decided": x.get("status") in DECIDED_WORDS})
+    sure.sort(key=lambda i: (i["decided"], -i["time"]))               # those still open first, newest first
+    sure = [{k: v for k, v in i.items() if k not in ("time", "decided")} for i in sure[:STANDS_MAX]]
     here = next((s for s in p.get("steps") or [] if s.get("state") == "current"), {}) or {}
     items = here.get("items") or []
-    caveats = [f"{i['text']}: {i['why']}" if i.get("why") else i["text"] for i in items
-               if i["state"] == "fail" or (i["kind"] == "datacheck" and "to look at" in str(i.get("why") or ""))]
+    stuck = {x["id"] for x in nb.get("cells") or [] if x.get("status") == "stuck"}    # a stuck task waits on someone: Needs you has it
+    caveats = [f"{i['text']}: {i['why']}" if i.get("why") else i["text"] for i in items if i.get("cell") not in stuck and
+               (i["state"] == "fail" or (i["kind"] == "datacheck" and "to look at" in str(i.get("why") or "")))]
     for x in nb.get("ideas") or []:
         d = (x.get("gates") or {}).get("data") or {}
         if x.get("status") not in ("withdrawn",) and d.get("state") == "waiting" and d.get("says"):

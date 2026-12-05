@@ -93,15 +93,19 @@ def test_how_sure_is_the_checks_each_idea_passed():
               {"kind": "task", "text": "Fetch the set", "state": "fail", "why": "the link is dead"},
               {"kind": "datacheck", "text": "Checked 40 files", "state": "ok", "why": "3 to look at"},
               {"kind": "experiment", "text": "Pilot", "state": "work", "why": "Running · 2 min"},
-              {"kind": "task", "text": "Read", "state": "ok", "why": None}]}]},
+              {"kind": "task", "text": "Read", "state": "ok", "why": None},
+              {"kind": "task", "cell": "t9", "text": "Check the counts", "state": "fail", "why": "Stuck: a scanned PDF"}]}]},
           "ideas": [{"id": "hy_1", "label": "H1", "status": "testing", "created": 2, "gates": {
               "evidence": {"state": "pass"}, "code": {"state": "waiting"}, "data": {"state": "waiting", "says": "Two clips are silent."},
               "rival": {"state": "n/a"}}},
               {"id": "hy_2", "label": "H2", "status": "falsified", "created": 1, "gates": {"evidence": {"state": "fail"}}},
-              {"id": "hy_3", "label": "H3", "status": "withdrawn", "created": 3, "gates": {}}]}
+              {"id": "hy_3", "label": "H3", "status": "withdrawn", "created": 3, "gates": {}},
+              {"id": "hy_4", "label": "H4", "status": "untested", "created": 0, "gates": {}}],
+          "cells": [{"id": "t9", "status": "stuck"}]}
     s = narrate.stands(nb, None)
     assert s["step"] == {"n": 1, "of": 2, "name": "Search", "next": "Test"}
     assert s["sure"] == [{"idea": "hy_1", "label": "H1", "passed": 1, "of": 3, "missing": ["the test", "the data"], "word": None},
+                         {"idea": "hy_4", "label": "H4", "passed": 0, "of": 0, "missing": [], "word": "no checks yet"},
                          {"idea": "hy_2", "label": "H2", "passed": 0, "of": 1, "missing": ["sources"], "word": "didn't hold"}]
     assert s["caveats"] == ["Fetch the set: the link is dead", "Checked 40 files: 3 to look at", "H1: Two clips are silent."]
     assert s["open"] == ["Pilot: Running · 2 min"]

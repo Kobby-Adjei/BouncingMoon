@@ -4322,6 +4322,11 @@ function nextSteps() {
       x.why += ` (and ${plural(x.n - 1, "more hand-off")})`;
       if (x.opts) x.alt = [{ label: `OK all ${x.n}`, k: "rest", run: here(id, press(async () => { const r = await api("POST", `/tasks/${x.task}/ok`, { rest: true }); return r.said; })) }, { label: "Review", k: "see", run: () => jump(x.at) }];
     } }
+  // a task given to you, waiting for you (the hub counts it too: relay/needs.py)
+  for (const c of NB.cells) if ((c.kind === "task" || c.kind === "check") && c.by === ME.handle && c.status === "waiting" && !c.run && !["prior_work", "source_says"].includes(c.purpose)) {
+    const cid = c.id;
+    out.push({ why: `${c.giver && c.giver !== ME.handle ? nm(c.giver) : "BouncingMoon"} asks you to ${c.kind === "check" ? "check" : "do"}: “${short(c.what || "", 120)}”`, label: "Go to it", k: "task", at: cid, run: () => jump(cid) });
+  }
   // an agent's result that ends asking to go ahead: its one obvious action, Approve, here as on its cell
   for (const c of NB.cells) if (c.kind === "task" && c.closing_ask && closingAsk(c) && !notYet().has(`${LAB}:${c.task}`)) {
     const task = c.task, cid = c.id;
@@ -4399,7 +4404,7 @@ function nextSteps() {
   return out.map((x, i) => [x, i]).sort((a, b) => first(a[0]) - first(b[0]) || a[1] - b[1]).map(([x]) => x);
 }
 // what blocks on you (a run or a question waiting, a limit, a key, stuck work) comes before what would only help
-const NEEDS_YOU = new Set(["stopped", "hub-address", "budget", "cloud_limit", "key", "held", "approve", "lock-run", "model", "question", "proposal", "join", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"]);
+const NEEDS_YOU = new Set(["stopped", "hub-address", "budget", "cloud_limit", "key", "held", "approve", "lock-run", "model", "question", "proposal", "join", "signoff", "task", "stuck", "quiet", "asleep", "helper-old", "machine"]);
 // what the top of the notebook shows: what needs you first (or, with nothing, what would help). What has waited more than
 // three days, or belongs to a step the notebook has left, folds under Older and isn't counted (relay/needs.py OLD_AFTER)
 const OLD_AFTER = 3 * 86400, SHOWN = 4;
@@ -4416,7 +4421,7 @@ function barPick() {
   if (!NB || !isPerson()) return null;
   const all = nextSteps();
   if (!all.length) return null;
-  const order = ["stopped", "hub-address", "budget", "cloud_limit", "key", "question", "held", "model", "proposal", "approve", "lock-run", "join", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"];
+  const order = ["stopped", "hub-address", "budget", "cloud_limit", "key", "question", "held", "model", "proposal", "approve", "lock-run", "join", "signoff", "task", "stuck", "quiet", "asleep", "helper-old", "machine"];
   const sorted = all.filter((x) => NEEDS_YOU.has(x.k)).map((x, i) => [x, i]).sort((a, b) => order.indexOf(a[0].k) - order.indexOf(b[0].k) || a[1] - b[1]).map(([x]) => x);
   const needs = sorted.filter((x) => !oldItem(x)), older = sorted.filter(oldItem);
   const ideas = all.filter((x) => !NEEDS_YOU.has(x.k));
