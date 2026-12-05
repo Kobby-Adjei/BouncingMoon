@@ -323,3 +323,26 @@ def test_where_the_money_went_is_for_the_head_each_agents_thinking_and_the_runs(
     assert got["budget"] == 10 and abs(got["spent"] - 4.8) < 1e-9
     assert got["agents"] == [{"handle": "codex-res", "spent": 4.55}, {"handle": "claude-lead", "spent": 0.25}] and got["runs"] == 0
     assert c.get(f"/labs/{x['id']}/spend", headers=H(toks["codex-res"])).status_code == 403          # its head only
+
+
+def test_every_charge_is_a_line_and_cloud_time_is_an_estimate_at_list_price(lab):
+    from relay.sandbox import per_second
+    c, app, head, toks, x = lab
+    k = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "codex-res", "what": "Find papers."}).json()["task"]["id"]
+    with app.state.store.tx() as db:
+        db.execute("UPDATE lab_tasks SET cost=0.5, tokens_in=1200, tokens_out=80 WHERE id=?", (k,))
+        thread = db.execute("SELECT thread FROM labs WHERE id=?", (x["id"],)).fetchone()["thread"]
+        db.execute("INSERT INTO code_runs(task, lab, by, code, seconds, created) VALUES (?,?,?,?,?,?)", (k, x["id"], "codex-res", "print(1)", 60.0, 100.0))
+        for eid, preset, runner in (("ex_gpu", "pytorch-gpu", "cloud"), ("ex_own", "python", "lab-4090")):
+            db.execute("INSERT INTO experiments(id, thread, proposed_by, title, filename, code, preset, minutes, runner, status, started, finished,"
+                       " created, updated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (eid, thread, "codex-res", f"Run {eid}", "a.py", "", preset, 10, runner,
+                                                                                  "done", 200.0, 320.0, 150.0, 320.0))
+    got = c.get(f"/labs/{x['id']}/spend", headers=H(head)).json()
+    rows = {(w["kind"], w.get("where")): w for w in got["rows"]}
+    assert rows[("model", None)]["cost"] == 0.5 and not rows[("model", None)]["est"] and rows[("model", None)]["tokens_in"] == 1200
+    cell = rows[("cell", None)]
+    assert cell["est"] and cell["run"].startswith("code_run:") and abs(cell["cost"] - round(60 * per_second(), 4)) < 1e-9
+    assert rows[("run", "gpu")]["seconds"] == 120 and abs(rows[("run", "gpu")]["cost"] - round(120 * per_second(True), 4)) < 1e-9
+    assert rows[("run", "own")]["cost"] == 0 and not rows[("run", "own")]["est"]           # a computer of the head's costs nothing here
+    assert got["cloud"]["seconds"] == 60 and got["gpu"]["seconds"] == 120 and got["own"]["seconds"] == 120
+    assert [w["time"] for w in got["rows"]] == sorted((w["time"] for w in got["rows"]), reverse=True)   # newest first

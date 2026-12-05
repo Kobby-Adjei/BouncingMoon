@@ -48,6 +48,14 @@ SYSTEM_PACKAGES = ("ffmpeg", "libsndfile1")
 EXTRA_MAX = 20                     # extra pip packages a task's cloud machine may ask for
 SPEC = {"cpus": 2, "memory_gb": 4, "packages": list(PACKAGES)}
 GPU = "T4"                         # an approved pytorch-gpu run in the cloud: Modal's smallest GPU
+# Modal's list prices, per second, for the costs page's estimate (narrate.spend): a sandbox's CPU and memory are
+# billed at 3x a Function's, and a T4 on top (modal.com/pricing, Dec 2026). The exact figure is the head's Modal bill.
+PRICE = {"core": 0.00003942, "gib": 0.00000667, "T4": 0.000164}
+
+
+def per_second(gpu: bool = False) -> float:
+    """Dollars a second of the cloud machine costs at list price, with the GPU when the run had one."""
+    return SPEC["cpus"] * PRICE["core"] + SPEC["memory_gb"] * PRICE["gib"] + (PRICE[GPU] if gpu else 0.0)
 LAB_MINUTES = 300                  # a lab's cloud time, all tasks and runs together, until its head changes it
 DATA_DIR = "/work/data"            # the lab's files, in every run: data/<name>
 STAGE_MAX, STAGE_FILE_MAX, STAGE_FILES = 200 * 2**20, 50 * 2**20, 500      # a run's own inputs go in first
