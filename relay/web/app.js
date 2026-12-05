@@ -1316,9 +1316,9 @@ function costsSheet() {
     const total = x.spent + x.cloud.cost + x.gpu.cost, limitMin = x.cloud_limit, usedMin = Math.round((x.cloud.seconds + x.gpu.seconds) / 60);
     const split = h("table", { class: "csplit" }, h("tbody", null,
       h("tr", null, h("td", { text: "AI models" }), h("td", { class: "how", text: "Agents' tasks and model calls from runs, at each provider's price" }), h("td", { class: "n", text: cents(x.spent) })),
-      h("tr", null, h("td", { text: "Cloud machine" }), h("td", { class: "how", text: `${dur(x.cloud.seconds) || "0s"} of code cells and runs · ${x.cloud.cpus} CPUs, ${x.cloud.memory_gb} GB` }), h("td", { class: "n", text: `≈ ${cents(x.cloud.cost)}` })),
-      h("tr", null, h("td", { text: "Cloud GPU" }), h("td", { class: "how", text: `${dur(x.gpu.seconds) || "0s"} on a ${x.gpu.name}` }), h("td", { class: "n", text: `≈ ${cents(x.gpu.cost)}` })),
-      h("tr", null, h("td", { text: "Your computers" }), h("td", { class: "how", text: `${dur(x.own.seconds) || "0s"} · no charge from BouncingMoon` }), h("td", { class: "n", text: "$0.00" })),
+      h("tr", null, h("td", { text: "Cloud machine" }), h("td", { class: "how", text: `${x.cloud.seconds ? dur(x.cloud.seconds) : "None yet"} of code cells and runs · ${x.cloud.cpus} CPUs, ${x.cloud.memory_gb} GB` }), h("td", { class: "n", text: `≈ ${cents(x.cloud.cost)}` })),
+      h("tr", null, h("td", { text: "Cloud GPU" }), h("td", { class: "how", text: `${x.gpu.seconds ? dur(x.gpu.seconds) : "None yet"} on a ${x.gpu.name}` }), h("td", { class: "n", text: `≈ ${cents(x.gpu.cost)}` })),
+      h("tr", null, h("td", { text: "Your computers" }), h("td", { class: "how", text: `${x.own.seconds ? dur(x.own.seconds) : "None yet"} · no charge from BouncingMoon` }), h("td", { class: "n", text: "$0.00" })),
       h("tr", { class: "total" }, h("td", { text: "Total" }), h("td", { class: "how" }), h("td", { class: "n", text: cents(total) }))));
     const meter = (label, used, of, words) => h("div", { class: "climit" }, h("div", { class: "row" }, h("span", { text: label }), h("span", { class: "dim", text: words })),
       h("div", { class: "cmeter", role: "meter", "aria-label": label, "aria-valuemin": "0", "aria-valuemax": String(of), "aria-valuenow": String(Math.min(used, of)) },
@@ -1340,7 +1340,7 @@ function costsSheet() {
       h("td", null, w.by ? h("span", { class: "cwho" }, avatar(w.by, "xs"), h("span", { text: nm(w.by) })) : null), h("td", { text: costKind(w) }),
       h("td", { class: "d", text: costDetail(w) }), h("td", { class: "n", text: (w.est ? "≈ " : "") + cents(w.cost) }));
     const tbody = h("tbody", null, days.map((g) => {
-      const small = g.rows.filter((w) => w.cost < 0.005), big = open.has(g.d) || small.length < 3 ? g.rows : g.rows.filter((w) => w.cost >= 0.005);
+      const small = g.rows.filter((w) => w.cost < 0.01), big = open.has(g.d) || small.length < 3 ? g.rows : g.rows.filter((w) => w.cost >= 0.01);
       const sum = g.rows.reduce((a, w) => a + w.cost, 0);
       return [h("tr", { class: "day" }, h("td", { colspan: "5", text: g.d }), h("td", { class: "n", text: cents(sum) })), big.map(line),
         big.length < g.rows.length ? h("tr", null, h("td"), h("td", { colspan: "4" }, h("button", { class: "link", type: "button", onclick: () => { open.add(g.d); paint(); } },
@@ -1352,7 +1352,7 @@ function costsSheet() {
         h("button", { class: "btn", type: "button", "data-k": "costs-csv", disabled: !x.rows.length, onclick: () => costsCsv(rows) }, "Download CSV")),
       h("div", { class: "csum" }, split, side),
       h("h3", { text: "Every charge" }),
-      h("div", { class: "cfilters" }, kindSel, whoSel, h("span", { class: "grow" }), h("span", { class: "hint", text: "Newest first · open a line to see its task or run" })),
+      h("div", { class: "cfilters" }, kindSel, whoSel, h("span", { class: "grow" }), h("span", { class: "hint", text: "Newest first · a name opens its task or run" })),
       rows.length ? h("div", { class: "cscroll" }, h("table", { class: "t cledger" },
         h("thead", null, h("tr", null, ["When", "What", "Who", "Kind", "Detail"].map((t) => h("th", { text: t })), h("th", { class: "n", text: "Cost" }))), tbody))
         : h("p", { class: "dim", text: x.rows.length ? "Nothing of that kind." : "Nothing spent yet." }));
