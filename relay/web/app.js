@@ -5089,7 +5089,7 @@ async function runtimeSheet() {
                 : `${inv.name} hasn't joined yet. Check the terminal on that computer: it says why it stopped (most often Python 3 missing, or Docker not running). Still watching…`; } catch {}
           }, 3000);
         } catch (x) { toast(x.message); b.disabled = false; } } }, "Get the command"))) : null;
-    const spec = `${cloud.spec.cpus} CPUs · ${cloud.spec.memory_gb} GB · sealed: no internet · a fresh machine for each task`;
+    const spec = `${cloud.spec.cpus} CPUs · ${cloud.spec.memory_gb} GB · sealed: no internet · a fresh machine for each task` + (cloud.gpu ? ` · a ${cloud.gpu} GPU for runs you approve` : "");
     const limit = (label, value, key, hint) => { const el = input({ value: String(value), inputmode: "decimal", style: "width:8em", disabled: !head });
       el.addEventListener("change", () => { const v = Number(String(el.value).replace(/[$,\s]/g, "")); if (!(v >= 0)) return toast("Type a number."); set({ [key]: key === "cloud_limit" ? Math.round(v) : v }, "Limit saved").catch((x) => toast(x.message)); });
       return field(label, el, hint); };
@@ -5102,7 +5102,7 @@ async function runtimeSheet() {
         opt("cloud", "Cloud", cloud.has_key || cur === "cloud" ? spec : "No computer needed. It uses your Modal key, from Keys.", async () => { if (cloud.has_key || (now.runtime && now.runtime.cloud && now.runtime.ready)) { if (cur !== "cloud") await set({ runtime: "cloud" }, "Code in this notebook now runs in the cloud"); } else { adding = adding === "cloud" ? null : "cloud"; paint(); } }),
         tokenForm,
         ...mine.map((mm) => opt(mm.handle, mm.handle, [mm.busy ? `Running “${mm.busy.title}”` : mm.online ? "Connected" : "Not connected", facts(mm)].filter(Boolean).join(" · "), () => set({ runtime: mm.handle }, `Code now runs on ${mm.handle}`))),
-        head ? h("button", { class: "opt", type: "button", "aria-expanded": String(adding === "own"), onclick: () => { adding = adding === "own" ? null : "own"; paint(); } }, h("span", { class: "grow" }, h("span", { text: "A computer of your own" }), h("span", { class: "about", text: "Good for GPUs and long jobs. One command there, and it shows up here." }))) : null,
+        head ? h("button", { class: "opt", type: "button", "aria-expanded": String(adding === "own"), onclick: () => { adding = adding === "own" ? null : "own"; paint(); } }, h("span", { class: "grow" }, h("span", { text: "A computer of your own" }), h("span", { class: "about", text: "Good for bigger GPUs and long jobs. One command there, and it shows up here." }))) : null,
         own,
         cur ? opt("", "No machine", "Code waits until you pick one", () => set({ runtime: "" }, "No machine chosen")) : null),
       h("div", { class: "row", style: "align-items:flex-start;gap:16px" },

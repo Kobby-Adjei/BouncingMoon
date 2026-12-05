@@ -951,7 +951,7 @@ def mount(app, hub, cloud: Cloud) -> None:
 
     @app.get("/cloud")
     def state(me: dict = Depends(auth)):
-        return {"has_key": cloud.has_key(me["handle"]), "spec": SPEC, "call_minutes": CALL_SECONDS // 60,
+        return {"has_key": cloud.has_key(me["handle"]), "spec": SPEC, "gpu": GPU, "call_minutes": CALL_SECONDS // 60,
                 "task_minutes": TASK_SECONDS // 60}
 
     @app.post("/code-runs/{run_id}/rerun")
