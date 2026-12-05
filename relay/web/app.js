@@ -4422,7 +4422,7 @@ function barPick() {
   if (!NB || !isPerson()) return null;
   const all = nextSteps();
   if (!all.length) return null;
-  const order = ["stopped", "hub-address", "budget", "cloud_limit", "key", "fetch", "question", "held", "model", "proposal", "approve", "lock-run", "join", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"];
+  const order = ["stopped", "hub-address", "budget", "cloud_limit", "fetch", "key", "question", "held", "model", "proposal", "approve", "lock-run", "join", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"];
   const needs = all.filter((x) => NEEDS_YOU.has(x.k)).map((x, i) => [x, i]).sort((a, b) => order.indexOf(a[0].k) - order.indexOf(b[0].k) || a[1] - b[1]).map(([x]) => x);
   const ideas = all.filter((x) => !NEEDS_YOU.has(x.k));
   const list = needs.length ? needs : ideas, [top, ...more] = list;
