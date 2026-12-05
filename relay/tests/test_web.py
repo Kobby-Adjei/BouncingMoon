@@ -433,7 +433,7 @@ def test_what_holds_a_notebook_up_has_its_one_button():
     # the notice bar is gone: every kind of problem the hub names has its place in Next step
     assert "function notices()" not in js and 'class: "notice"' not in js and ".notice {" not in html
     for kind in ("budget", "cloud_limit", "approval", "key", "asleep", "stuck", "quiet", "machine"):
-        assert f"{kind}:" in js[js.index("function nextSteps()"):js.index("function nextCard()")] or f'"{kind}"' in js, kind
+        assert f"{kind}:" in js[js.index("function nextSteps()"):js.index("function barPick()")] or f'"{kind}"' in js, kind
     assert 'if (p.kind === "idle") add(p.text' in js and 'if (!ags.some(selfRunning)) add(' in js          # idle; nobody works alone
 
 
@@ -441,7 +441,7 @@ def test_now_says_what_each_agent_is_doing_and_the_next_step_is_one_button():
     js, html = app_files()
     assert 'const STATE_WORDS = { work: "working", wait: "waiting for you", stuck: "stuck", idle: "idle" };' in js
     assert "function nowPanel()" in js and "function nowStrip()" not in js and ".nowstrip" not in html      # a phone's Now strip went: the count says it
-    assert "const kids = [archived, stand(titleCell()), stand(briefCell()), nextCard(), planCard(), hiddenNote(), ...cells];" in js and '"Next step"' in js
+    assert "const kids = [archived, stand(titleCell()), stand(briefCell()), nextCard(pick), planCard(), hiddenNote(), ...cells];" in js and '"Next step"' in js
     for step in ('"Add an idea"', '"Lock its test"', '"Test it"', '"Get a second opinion"', '"Search prior work"', '"Run overnight"', '"Write it up"'):
         assert step in js, step
     # ideas and tasks by their own words: no "H1" or task numbers in headers and the contents
@@ -912,14 +912,41 @@ console.log(JSON.stringify(asksFor(cells, "kobby")));
     assert ".tmsg.ask.open { border-left-color: var(--blue); }" in html and "border-left: 3px solid var(--blue); }" in html
 
 
-def test_the_ask_box_turns_blue_and_says_who_is_waiting_on_you():
-    """Kobby liked the box showing who needs attention, but it was faint: now a solid blue border, the blue wash, and one
-    line in the box ("Claude is waiting on you: approve the plan"), the same blue as the Needs you bar."""
+def test_the_ask_box_turns_blue_and_says_whom_it_answers_not_the_question_again():
+    """Kobby liked the box showing who needs attention, but it was faint: now a solid blue border and the blue wash. The
+    question itself is said once, on its cell: the box only says "Answering claude-lead" and has the field."""
     js, html = app_files()
     assert '.askform.waiting { border: 2px solid var(--blue); background: var(--wash); }' in html
     assert 'form.classList.toggle("waiting", waits(w) || !!other);' in js
-    assert '[h("b", { text: nm(w.c.by) }), ` is waiting on you: ${gist(w)}`]' in js and '` is waiting on you: ${gist(other)}`' in js
-    assert '`approve “${short(x.c.closing_ask.text.replace(/^Needs from you:\\s*/i, ""), 70)}”`' in js
+    assert '...(waits(w) ? ["Answering ", h("b", { text: nm(w.c.by) })]' in js
+    assert 'h("b", { text: nm(other.c.by) }), " is waiting on you"),' in js
+    assert "is waiting on you: ${" not in js                                  # never the question a second time
+
+
+def test_what_the_bar_holds_is_one_line_in_the_notebook_pointing_up():
+    """Kobby: the budget card showed twice, in the bar and in the notebook. What the Needs you bar holds (the way out
+    at a limit, a question, an approval) keeps its controls there only: its cell says it in one line, "‖ Paused: this
+    notebook spent its $5 budget. · Way out above ↑", and that goes to the bar. A bar line that only links keeps the
+    cell's own buttons."""
+    js, html = app_files()
+    a = js.index("function barHolds(pick)")
+    b = js.index("\n}\n", a) + 3
+    got = _node(js[a:b] + r"""
+const relief = { relief: { tasks: ["t8", "t9"] }, k: "budget", at: "t8" };
+const ask = { k: "question", at: "t2", opts: [{ label: "Yes" }], label: "Answer in words", run: () => 0 };
+const ok = { k: "approve", at: "e:3", label: "Approve · up to $1.00", run: () => 0 };
+const link = { k: "stuck", at: "t5", label: "Go to it", run: () => 0 };
+const show = (m) => [...m.entries()];
+console.log(JSON.stringify([show(barHolds({ needs: [relief, ok], top: relief, ok })), show(barHolds({ needs: [ask], top: ask, ok: null })),
+  show(barHolds({ needs: [link], top: link, ok: null })), show(barHolds({ needs: [], top: { k: "idea", at: "x", label: "Do", run: () => 0 }, ok: null })), show(barHolds(null))]));
+""")
+    assert got == [[["t8", "Way out above"], ["t9", "Way out above"], ["e:3", "Approve above"]], [["t2", "Answer above"]], [], [], []]
+    assert "ui.held = barHolds(pick);" in js and "const look = JSON.stringify([[...ui.held], " in js and "nextCard(pick)" in js
+    assert "const held = ui.held && ui.held.get(c.id);" in js and "body.append(sayBlock(c, side, held), ...answeredLines(c)," in js
+    assert 'h("button", { class: "link", type: "button", "data-k": "held-" + c.id, onclick: toBar }, held + " ↑")' in js
+    assert "n.next && !held ?" in js                                         # the "what to do" line is the bar's
+    assert 'if (q && held && q.to === ME.handle) return ["Needs you", `${nm(c.by)} asks you: “${q.text}”`];' in js   # the question stays inline
+    assert "function toBar()" in js and 'bar.querySelector(".btn.primary, .btn, button")' in js
 
 
 def test_a_stopped_task_says_what_happened_what_to_do_and_has_one_button():

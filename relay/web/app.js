@@ -1531,7 +1531,9 @@ function draw(opts) {
   const act = document.activeElement, k = act && act.dataset && act.dataset.k;
   const keepFind = act && act.id === "find" ? [act.selectionStart, act.selectionEnd] : null;
   let n = 0;
-  const look = JSON.stringify([[...ui.open], ui.said.key || null, ui.confirm, ui.editNote ? ui.editNote.id : null, ui.ver, ui.reply ? [ui.reply.id, ui.reply.ask] : null, ui.change ? ui.change.id : null, ui.relief ? ui.relief.where : null]);   // what a cell's look depends on, besides its data
+  const pick = barPick();
+  ui.held = barHolds(pick);                     // what the Needs you bar holds: its cells say so in one line, without the controls
+  const look = JSON.stringify([[...ui.held], [...ui.open], ui.said.key || null, ui.confirm, ui.editNote ? ui.editNote.id : null, ui.ver, ui.reply ? [ui.reply.id, ui.reply.ask] : null, ui.change ? ui.change.id : null, ui.relief ? ui.relief.where : null]);   // what a cell's look depends on, besides its data
   const cells = [], placed = new Set(), chores = choresBy(), lined = new Set(), lead = leadOf();
   const groups = new Map();
   for (const g of dcGroups()) for (const k of g) groups.set(k.id, g);
@@ -1568,7 +1570,7 @@ function draw(opts) {
   const archived = NB.lab.archived ? h("section", { class: "cell nextcell", "data-k": "archived" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, h("div", { class: "nextcard" },
     h("span", { class: "nlabel", text: "Archived" }), h("p", { class: "nwhy", text: "This notebook is archived: everything in it is kept as it was, and nothing new starts." }),
     isHead() ? h("button", { class: "btn small", type: "button", "data-k": "unarchive", onclick: () => archiveNotebook(false) }, "Take it out of the archive") : null))) : null;
-  const kids = [archived, stand(titleCell()), stand(briefCell()), nextCard(), planCard(), hiddenNote(), ...cells];
+  const kids = [archived, stand(titleCell()), stand(briefCell()), nextCard(pick), planCard(), hiddenNote(), ...cells];
   if (!NB.cells.length && !ui.drafts.length) kids.push(emptyCell());
   kids.push(...ui.drafts.filter((d) => !placed.has(d)).map((d) => stand(d.node)), stand(askBar()));
   const vw = $("viewer"), pn = app.querySelector(".panel");          // panes that scroll on their own keep their place across a redraw
@@ -2055,16 +2057,17 @@ function sayMark(st) {
   return h("span", { class: "smk " + k[0], "aria-hidden": "true", text: k[1] });
 }
 // what a step waits for, in words: the question it asked (and whom), the run it proposed
-function needWords(c) {
+function needWords(c, held) {
   const q = openAsks(c).slice(-1)[0];
   if (c.closing_ask && !q) return ["Needs you", `${nm(c.by)} proposes: ${c.closing_ask.text.replace(/^Needs from you:\s*/i, "")}`];
+  if (q && held && q.to === ME.handle) return ["Needs you", `${nm(c.by)} asks you: “${q.text}”`];    // the question stays here; its buttons are above
   if (q) return q.to === ME.handle ? ["Needs you", q.blocking ? "your answer, below. It waits for it." : "your answer, below. It carries on meanwhile."] : ["Waiting", `on ${nm(q.to)}'s answer.`];
   return ["Needs you", c.narration.outcome || ""];
 }
-function sayBlock(c, side) {
+function sayBlock(c, side, held) {
   const n = c.narration, st = n.state;
   let [word, out] = [STATE_SAY[st], n.outcome || ""];
-  if (st === "need") [word, out] = needWords(c);
+  if (st === "need") [word, out] = needWords(c, held);
   else if (st === "work") out = n.progress || out;
   const shown = (st === "fail" || st === "paused") && FAIL_WORD.test(out) || st === "ok" || st === "work" || st === "plain" ? null : word;   // a word the line doesn't already say
   return h("div", { class: `say ${side ? "other" : "lead"}` },
@@ -2073,8 +2076,9 @@ function sayBlock(c, side) {
     out || shown ? h("p", { class: "outcome s-" + st }, sayMark(st), h("span", { class: "vh", text: !shown && word ? word + ": " : "" }),
       shown ? h("b", { class: "sword", text: word + (out ? (st === "need" && word === "Waiting" ? " " : ": ") : "") }) : null,
       ...(() => { const m = /^(Failed|Paused|Stopped|Stuck):\s*/.exec(out);           // its own first word, in the state's colour
-        return m ? [h("b", { class: "sword", text: m[0] }), h("span", null, ...tidy(out.slice(m[0].length)))] : [h("span", null, ...tidy(out))]; })()) : null,
-    n.next ? h("p", { class: "nextline" }, h("span", { "aria-hidden": "true", text: "→ " }), n.next) : null,
+        return m ? [h("b", { class: "sword", text: m[0] }), h("span", null, ...tidy(out.slice(m[0].length)))] : [h("span", null, ...tidy(out))]; })(),
+      held ? h("span", { class: "heldup" }, " · ", h("button", { class: "link", type: "button", "data-k": "held-" + c.id, onclick: toBar }, held + " ↑")) : null) : null,
+    n.next && !held ? h("p", { class: "nextline" }, h("span", { "aria-hidden": "true", text: "→ " }), n.next) : null,
     c.kind === "experiment" && c.approved_by && c.status !== "proposed" ? h("p", { class: "answered" }, h("span", { class: "smk ok", "aria-hidden": "true", text: "✓" }),
       h("span", { text: `${who(c.approved_by).you ? "You" : nm(c.approved_by)} approved it` })) : null);
 }
@@ -2100,6 +2104,13 @@ function narrated(c, el, side) {
   for (const k of rest) k.remove();
   const tools = body.querySelector(":scope > .ctools"); if (tools) tools.classList.remove("byside");
   el.classList.add("said", side ? "by-other" : "by-lead", "s-" + c.narration.state);
+  const held = ui.held && ui.held.get(c.id);
+  if (held) {                                   // its controls are in the Needs you bar: here, one line that points up to them
+    body.append(sayBlock(c, side, held), ...answeredLines(c), rest.length ? h("div", { class: "workrow" }, workToggle(key, open, "w-" + c.id)) : null);
+    if (open && rest.length) body.append(h("div", { class: "workbody", id: "w-" + c.id }, ...rest));
+    for (const k of keep) if (k.matches(".confirm")) body.append(k);
+    return el;
+  }
   const talking = lift.some((k) => k.classList.contains("talk"));
   const reply = !talking && mayReply(c) && !c.narration.stuck ? h("button", { class: "link quiet", type: "button", "data-k": "reply-" + c.id, onclick: () => openReply(c, null) }, "Reply") : null;
   body.append(sayBlock(c, side), ...(talking ? [] : answeredLines(c)), ...lift,
@@ -3970,23 +3981,22 @@ function askBar() {
     const ags = agentsIn(), m = mentioned(ta.value), r = route(), w = r.answer, to = m.to || r.thread || leadOf();
     askState.sig = `${w ? w.key : ""}|${r.skipped ? r.skipped.key : ""}`;
     askState.lock = m.what && w ? (askState.lock || w.key) : null;
-    // someone waiting on you turns the box blue, the same blue as the Needs you bar, with one line saying who and what
+    // someone waiting on you turns the box blue, the same blue as the Needs you bar, with one line saying who
     const waits = (x) => !!(x && (x.q || x.proposes)), other = !waits(w) && waitingList().find(waits);
-    const gist = (x) => x.q ? short(x.q.text, 90) : `approve “${short(x.c.closing_ask.text.replace(/^Needs from you:\s*/i, ""), 70)}”`;
     form.classList.toggle("waiting", waits(w) || !!other);
     waitLine.hidden = !other;
     if (other) { const cid = other.c.id;
       fill(waitLine, h("a", { class: "asktxt", href: "#c-" + cid, title: other.q ? other.q.text : other.c.closing_ask.text, "data-k": "ask-waiting", onclick: (e) => { e.preventDefault(); jump(cid); } },
-        h("b", { text: nm(other.c.by) }), ` is waiting on you: ${gist(other)}`),
+        h("b", { text: nm(other.c.by) }), " is waiting on you"),
         h("button", { class: "link askor", type: "button", "data-k": "ask-answer-it", onclick: () => { askState.asNew = null; askState.pin = { cid, qid: other.q ? other.q.id : null }; jump(cid); paint(); ta.focus({ preventScroll: true }); } }, "Answer")); }
     // the box stays plain: a short placeholder, and ONE line above it saying where this goes
     ta.placeholder = w ? (matchMedia("(max-width: 760px), (max-height: 500px)").matches ? `Reply to ${nm(w.c.by)}…` : waits(w) ? "Your answer…" : "Reply…") : "Ask or tell…";     // a small screen: the target folds in here
     if (w) {
-      // "Claude is waiting on you: Approve the run?": who, and what it asked (cut short; the whole on hover, the line goes to its cell)
+      // "Answering claude-lead": who this answers (the question itself stays on its cell; the whole on hover, the line goes there)
       const full = w.q ? w.q.text : w.proposes ? w.c.closing_ask.text : w.c.status === "stuck" ? `stuck on “${w.c.what}”: it tries again with your words` : w.c.what;
       const cid = w.c.id;
       fill(toLine, h("a", { class: "asktxt askans", href: "#c-" + cid, title: full, "data-k": "ask-target", onclick: (e) => { e.preventDefault(); jump(cid); } },
-          ...(waits(w) ? [h("b", { text: nm(w.c.by) }), ` is waiting on you: ${gist(w)}`]
+          ...(waits(w) ? ["Answering ", h("b", { text: nm(w.c.by) })]           // the question is on its cell, not said twice
             : [h("span", { "aria-hidden": "true", text: "↩ " }), h("span", { class: "vh", text: "Replying to " }), h("b", { text: nm(w.c.by) }), ` · ${short(String(full || "").replace(/^Needs from you:\s*/i, ""), 40)}`])),
         xBtn("A new ask instead", () => { askState.asNew = w.key; askState.pin = null; askState.lock = null; if (ui.reply && ui.reply.id === w.c.id) { ui.reply = null; draw(); } paint(); ta.focus(); }));
       const x = askState.idea && idea(askState.idea);
@@ -4311,7 +4321,8 @@ function nextSteps() {
 }
 // what blocks on you (a run or a question waiting, a limit, a key, stuck work) comes before what would only help
 const NEEDS_YOU = new Set(["hub-address", "budget", "cloud_limit", "key", "approve", "lock-run", "model", "question", "proposal", "join", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"]);
-function nextCard() {
+// what the top of the notebook shows: what needs you first (or, with nothing, what would help), and a run waiting for an OK
+function barPick() {
   if (!NB || !isPerson()) return null;
   const all = nextSteps();
   if (!all.length) return null;
@@ -4321,6 +4332,33 @@ function nextCard() {
   const list = needs.length ? needs : ideas, [top, ...more] = list;
   // a run waiting for your OK is one press away even when something else comes first, never only behind "See all"
   const ok = top.k !== "approve" && top.k !== "lock-run" ? more.find((x) => (x.k === "approve" || x.k === "lock-run") && x.label && x.run) : null;
+  return { all, needs, ideas, top, ok };
+}
+// the cells whose controls the Needs you bar holds, each with the words its own one line points up with: the full
+// controls live in one place only, and the cell says where ("Way out above ↑")
+function barHolds(pick) {
+  const out = new Map();
+  if (!pick || !pick.needs.length) return out;
+  const hold = (x) => {
+    if (!x) return;
+    if (x.relief) { for (const t of x.relief.tasks || []) out.set(t, "Way out above"); return; }
+    if (!x.at || !(x.opts || (x.label && x.run && x.label !== "Go to it"))) return;      // only a link up there: the cell keeps its buttons
+    out.set(x.at, x.k === "question" ? "Answer above" : "Approve above");
+  };
+  hold(pick.top), hold(pick.ok);
+  return out;
+}
+// "Way out above ↑": to the bar, its first button in focus
+function toBar() {
+  const bar = document.getElementById("c-next");
+  if (!bar) return;
+  bar.scrollIntoView({ block: "nearest" });
+  const b = bar.querySelector(".btn.primary, .btn, button");
+  if (b) b.focus();
+}
+function nextCard(pick) {
+  if (!pick) return null;
+  const { all, needs, ideas, top, ok } = pick;
   const act = (x, primary, where = "") => x.label && x.run ? [h("button", { class: primary ? "btn small primary" : "link", type: "button", "data-k": `next-${x.k}${where}`, onclick: x.run }, x.label),
     ...[].concat(x.alt || []).filter(Boolean).map((a) => h("button", { class: "link", type: "button", "data-k": `next-${x.k}-${a.k || "alt"}${where}`, onclick: a.run }, a.label))] : null;
   const label = needs.length ? `Needs you (${needs.length})` : "Suggestions";
