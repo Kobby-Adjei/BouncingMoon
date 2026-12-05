@@ -250,6 +250,9 @@ class Talk:
 
     def _note(self, c, n: int, lab_id: str, me: str, text: str, kind: str = "note", effect: Optional[str] = None,
               answers: Optional[int] = None) -> int:
+        tk = getattr(self.hub, "tasks", None)
+        if tk and hasattr(tk, "taint"):
+            tk.taint(c, n, me)                     # words from someone else: the task runs locked down from now on
         return c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect,answers) VALUES (?,?,?,?,?,?,?,?)",
                          (n, lab_id, me, kind, text, self.hub.now(), effect, answers)).lastrowid
 

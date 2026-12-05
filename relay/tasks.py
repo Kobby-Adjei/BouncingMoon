@@ -175,6 +175,8 @@ class Tasks:
             cols = {r["name"] for r in c.execute("PRAGMA table_info(lab_tasks)")}
             if "run" not in cols:
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN run TEXT")          # a follow-up: the run whose result it reads
+            if "full_off" not in cols:                   # someone else changed what it asks: never Full Claude Code again
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN full_off INTEGER NOT NULL DEFAULT 0")
             if "brief" not in cols:                                              # instructions for the agent only, not its title
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN brief TEXT")
             if "summary" not in cols:                                            # the result's first line, for lists
@@ -413,13 +415,28 @@ class Tasks:
         person = self.hub.person_of(c, r["owner"])
         if not person:
             return False
-        giver = r["giver"]
-        if not giver:
+        if "full_off" in r.keys() and r["full_off"]:
             return False
-        if giver == person:
+        return self.owners_side(c, r["giver"], person)
+
+    def owners_side(self, c, who: Optional[str], person: str) -> bool:
+        """Is `who` the person, or an agent they connected (never one only the hub runs, or anyone else's)?"""
+        if not who:
+            return False
+        if who == person:
             return True
-        g = c.execute("SELECT role, person FROM agents WHERE handle=?", (giver,)).fetchone()   # an agent they connected,
-        return bool(g and g["role"] == "agent" and g["person"] == person)                       # never one only the hub runs
+        g = c.execute("SELECT role, person FROM agents WHERE handle=?", (who,)).fetchone()
+        return bool(g and g["role"] == "agent" and g["person"] == person)
+
+    def taint(self, c, n: int, by: str) -> None:
+        """`by` changed what task `n` asks (its words, a send-back, a note): unless that is its agent's person or one of
+        their own agents, the task runs locked down from now on, like one anyone else gave."""
+        r = c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
+        if not r or by == r["owner"] or ("full_off" in r.keys() and r["full_off"]):
+            return
+        person = self.hub.person_of(c, r["owner"])
+        if not person or not self.owners_side(c, by, person):
+            c.execute("UPDATE lab_tasks SET full_off=1 WHERE id=?", (n,))
 
     def in_mode(self, c, r, mode: Optional[str], lab: Optional[str]) -> Optional[str]:
         """Why a helper's wake in `mode` (X-Relay-Mode) leaves this task alone, else None. full: only full tasks of its
@@ -640,6 +657,7 @@ class Tasks:
         if gone:
             raise TaskError(f"Task {n} works on {gone}, which was withdrawn: it takes no new work. Propose the idea again to work on it.")
         note = " ".join(note.split())
+        self.taint(c, n, me)
         said = (f"{me} asked it to try again" if retry else f"{me} sent it back")
         c.execute("UPDATE lab_tasks SET status='waiting', verdict=NULL, touched=?, turn=?, seen=NULL, note=? WHERE id=?",
                   (self.hub.now(), self._turn(c), said + ("." if retry else f": {note}" if note else "."), n))
@@ -675,6 +693,7 @@ class Tasks:
             if what == r["what"]:
                 return self.out(c, r)
             c.execute("UPDATE lab_tasks SET what=?, touched=?, turn=?, seen=NULL WHERE id=?", (what, self.hub.now(), self._turn(c), n))
+            self.taint(c, n, me)
             self.hub.labs.event(c, lab, "task", f"Task {n} for {r['owner']} changed before it started. It asked: {r['what']} Now: {what}", by=me, ref=n)
             self.hub.lab_changed(c, lab["thread"])
             return self.out(c, self.row(c, n))

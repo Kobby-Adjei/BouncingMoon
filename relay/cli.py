@@ -1589,7 +1589,8 @@ def widening(s: dict) -> list:
             out += [f"{top}.{k}" for k in v if not (top == "sandbox" and k == "enabled")]
         elif key.startswith("allow:"):
             tool = key.split(":", 1)[1]
-            out += [f"{top}.allow {r}" for r in (v.get("allow") or []) if isinstance(r, str) and r.startswith(tool + "(")]
+            out += [f"{top}.allow {r}" for r in (v.get("allow") or []) if isinstance(r, str)
+                    and (r.strip() == tool or r.startswith(tool + "("))]
         elif v.get(key):
             out.append(f"{top}.{key}")
     return out
@@ -1636,6 +1637,7 @@ def full_settings(ws: str, shell: bool = True) -> dict:
             "blockReadsOutsideWorkingDirectories": True,
             "blockWritesOutsideWorkingDirectories": True,
             "deny": ["Edit(**/CLAUDE.md)", "Edit(**/CLAUDE.local.md)", "Edit(**/AGENTS.md)"],
+            "ask": ["WebFetch"],           # ask beats allow (/permissions): every page goes to the prompt tool
             "disableBypassPermissionsMode": "disable",
         },
         "sandbox": {

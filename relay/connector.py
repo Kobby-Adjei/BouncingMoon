@@ -1171,6 +1171,11 @@ def mount(app, hub) -> None:
         if CTX.mode != "full":
             return
         here = CTX.lab
+        if name == "fetch_url":                       # the hub's own fetch: the same one-tap OK as WebFetch
+            fo = getattr(hub, "fetchok", None)
+            got = json.loads(fo.decide(me, here, {"tool_name": "WebFetch", "input": {"url": args.get("url")}})) if fo else {}
+            if got.get("behavior") != "allow":
+                raise ToolError(got.get("message") or "Opening pages isn't allowed here.")
         from .tasks import TaskError
         with store.ro() as c:
             ref = args.get("lab") if args.get("lab") not in (None, "") else args.get("thread")

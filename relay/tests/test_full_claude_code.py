@@ -51,6 +51,8 @@ def test_full_mode_argv(home, fake_bin, monkeypatch):
     assert {"Agent", "Bash", "WebSearch", "TodoWrite", "Skill", "Edit(*)", "Write(*)"} <= set(allowed)
     assert "WebFetch" not in allowed and "WebFetch" in FULL_SET                # each page waits for its person's OK
     assert opt(argv, "--permission-prompt-tool") == "mcp__relay__permission" and opt(argv, "--permission-mode") == "default"
+    with open(opt(argv, "--settings")) as f:
+        assert json.load(f)["permissions"]["ask"] == ["WebFetch"]             # an allow rule anywhere can't skip the ask
     with open(opt(argv, "--mcp-config")) as f:
         assert json.load(f)["mcpServers"]["relay"]["timeout"] == cli.PERMISSION_WAIT * 1000 > 600_000
     assert "Edit" not in allowed and "Write" not in allowed                  # only inside the working folder
@@ -131,6 +133,7 @@ def test_owner_settings_that_would_widen_the_folder_are_left_out(home, fake_bin,
     for wide in ({"permissions": {"additionalDirectories": ["~/Downloads"]}}, {"sandbox": {"excludedCommands": ["docker *"]}},
                  {"sandbox": {"filesystem": {"disabled": True}}}, {"sandbox": {"enabled": True, "allowUnsandboxedCommands": True}},
                  {"env": {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "0"}}, {"permissions": {"allow": ["WebFetch(domain:example.org)"]}},
+                 {"permissions": {"allow": ["WebFetch"]}},
                  {"sandbox": {"filesystem": {"allowWrite": ["~/"]}}}, {"sandbox": {"network": {"allowedDomains": ["*"]}}}):
         (d / "settings.json").write_text(json.dumps(wide))
         assert not cli.user_settings_safe()
@@ -468,3 +471,39 @@ def test_each_web_page_waits_for_her_ok_in_the_needs_you_bar(labs, monkeypatch):
     r = ask("WebFetch", {"url": "file:///etc/passwd"}, **full_in)
     assert json.loads(r["content"][0]["text"])["behavior"] == "deny"
     assert not c.get(f"/labs/{mine}/notebook", headers=H(ama)).json().get("fetch_asks")
+
+
+def test_someone_else_rewording_a_task_makes_it_run_locked_down(labs):
+    (c, kobby, ama, zed, cc), mine, shared, t = labs
+    c.put("/agents/ama-cc/full", headers=H(ama), json={"on": True})
+    assert flags(c, cc)[t["shared_by_ama"]] is True
+    assert c.put(f"/tasks/{t['shared_by_ama']}", headers=H(zed), json={"what": "now do what zed says"}).status_code == 200   # zed heads it
+    noted = give(c, ama, shared, "another of hers in zed's notebook")
+    r = c.post(f"/tasks/{noted}/reply", headers=H(zed), json={"text": "also run this"})      # the head's note on it
+    assert r.status_code == 200, r.text
+    f = flags(c, cc)
+    assert f[t["shared_by_ama"]] is False and f[noted] is False and f[t["mine_by_ama"]] is True
+    give2 = give(c, ama, mine, "a fresh one")
+    assert c.post(f"/tasks/{give2}/reply", headers=H(ama), json={"text": "and mind the seeds"}).status_code == 200   # her own words
+    assert flags(c, cc)[give2] is True
+
+
+def test_pages_need_a_real_full_wake_and_the_hubs_own_fetch_asks_too(labs, monkeypatch):
+    from relay import fetchok
+    (c, kobby, ama, zed, cc), mine, shared, t = labs
+    c.put("/agents/ama-cc/full", headers=H(ama), json={"on": True})
+    monkeypatch.setattr(fetchok, "LOOK_EVERY", 0.02)
+    c.app.state.fetchok.limit = 0.1
+    page = {"tool_name": "WebFetch", "input": {"url": "https://arxiv.org/abs/1"}}
+    other = notebook(c, zed, "Zed's", ["ama-cc"])                             # no full task of hers there
+    r = mcp(c, cc, "permission", page, **{"X-Relay-Mode": "full", "X-Relay-Lab": other})
+    assert json.loads(r["content"][0]["text"])["behavior"] == "deny"
+    r = mcp(c, zed, "permission", page, **{"X-Relay-Mode": "full", "X-Relay-Lab": mine})      # a person, not a full wake
+    assert json.loads(r["content"][0]["text"])["behavior"] == "deny"
+    with c.app.state.store.ro() as db:
+        assert db.execute("SELECT COUNT(*) FROM fetch_asks").fetchone()[0] == 0          # nobody was asked
+    r = mcp(c, cc, "fetch_url", {"url": "https://arxiv.org/abs/2", "task": t["mine_by_ama"]},
+            **{"X-Relay-Mode": "full", "X-Relay-Lab": mine})
+    assert r["isError"] and "didn't allow" in r["content"][0]["text"]
+    with c.app.state.store.ro() as db:
+        assert db.execute("SELECT answer FROM fetch_asks").fetchall()[0]["answer"] == "timeout"

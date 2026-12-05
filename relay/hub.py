@@ -2063,7 +2063,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     tasks.hub.talk = labs.hub.talk = talk
     talk_mod.mount(app, SimpleNamespace(auth=auth), talk)
     from . import fetchok as fetchok_mod              # a Full Claude Code wake asks its person before it opens a page
-    fetchok = fetchok_mod.FetchAsks(SimpleNamespace(store=store, now=_now, person_of=person_of, lab_changed=lab_changed))
+    fetchok = fetchok_mod.FetchAsks(SimpleNamespace(store=store, now=_now, person_of=person_of, lab_changed=lab_changed, tasks=tasks))
     app.state.fetchok = fetchok
     fetchok_mod.mount(app, auth, fetchok)
     from . import share as share_mod

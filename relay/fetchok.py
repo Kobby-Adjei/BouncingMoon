@@ -19,6 +19,8 @@ from pydantic import BaseModel
 ASK_SECONDS = 600            # no answer in 10 minutes: Not now
 LOOK_EVERY = 1.0             # how often a held ask looks for its answer
 ANSWERS = ("once", "site", "no")
+OPEN_PER_AGENT = 2           # asks one agent may have waiting at once; more are Not now at once (a worker each)
+OPEN_ALL = 8                 # and across the hub
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS fetch_asks(
@@ -53,7 +55,7 @@ def said(behavior: str, message: str = "", updated: Optional[dict] = None) -> st
 
 class FetchAsks:
     def __init__(self, hub, sleep=time.sleep):
-        """hub: store, now, person_of, lab_changed."""
+        """hub: store, now, person_of, lab_changed, tasks."""
         self.hub, self.sleep, self.limit = hub, sleep, ASK_SECONDS
         with hub.store.tx() as c:
             for stmt in SCHEMA.split(";"):
@@ -74,8 +76,13 @@ class FetchAsks:
             r = c.execute("SELECT thread FROM labs WHERE id=?", (lab,)).fetchone()
             if not person or not r:
                 return said("deny", "Nobody can approve opening that page.")
+            if not self.eligible(c, me, lab):
+                return said("deny", "Only a Full Claude Code wake on one of its notebook's tasks can open pages.")
             if c.execute("SELECT 1 FROM fetch_sites WHERE lab=? AND agent=? AND host=?", (lab, me, host)).fetchone():
                 return said("allow", updated=given)
+            if (c.execute("SELECT COUNT(*) FROM fetch_asks WHERE agent=? AND answer IS NULL", (me,)).fetchone()[0] >= OPEN_PER_AGENT
+                    or c.execute("SELECT COUNT(*) FROM fetch_asks WHERE answer IS NULL").fetchone()[0] >= OPEN_ALL):
+                return said("deny", f"{person} has other pages to answer first. Carry on without this one for now.")
             n = c.execute("INSERT INTO fetch_asks(lab,agent,person,host,url,at) VALUES (?,?,?,?,?,?)",
                           (lab, me, person, host, url, self.hub.now())).lastrowid
             self.hub.lab_changed(c, r["thread"])
@@ -85,6 +92,15 @@ class FetchAsks:
         why = "no answer in 10 minutes" if answer is None else "they said Not now"
         return said("deny", f"{person} didn't allow opening {host} ({why}). Carry on without it, or say in your result "
                             "what you needed from it.")
+
+    def eligible(self, c, me: str, lab: str) -> bool:
+        """A real full wake: an agent with Full Claude Code on, with a task in this notebook that runs full right now."""
+        tk = getattr(self.hub, "tasks", None)
+        a = c.execute("SELECT * FROM agents WHERE handle=?", (me,)).fetchone()
+        if not tk or not a or a["role"] != "agent" or "full_cc" not in a.keys() or not a["full_cc"]:
+            return False
+        return any(tk.full_ok(c, r) for r in c.execute(
+            "SELECT * FROM lab_tasks WHERE owner=? AND lab=? AND status IN ('waiting','working')", (me, lab)))
 
     def wait(self, n: int) -> Optional[str]:
         """Hold until the person answers ask `n`, up to self.limit seconds; then it is Not now (answer None)."""

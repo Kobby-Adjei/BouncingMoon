@@ -98,7 +98,8 @@ Claude Code in BouncingMoon (only the agent's person can turn it on, after a fre
 it turns on; anyone in charge can turn it off). The computer's switch is the one that counts: whoever runs the hub
 controls its database, so running `helper full on` means trusting that hub, and it holds only for that hub's address, over HTTPS. Even then the hub marks a task full
 only when that person gave it, or one of their own agents did (an agent whose person they are). Every other task, like
-one another member or their agent gives, even in a notebook the person heads, runs locked down as above. A full wake gets:
+one another member or their agent gives, even in a notebook the person heads, runs locked down as above, and so does a
+task someone else rewords, sends back or writes a note on. A full wake gets:
 - subagents (`Agent`), `Read`, `Grep`, `Glob`, `Edit`, `Write`, `TodoWrite`, `Skill` and `WebSearch`, in
   `~/.relay/helper/<name>/notebooks/<lab>`, one folder per notebook and its only working directory
   (`permissions.blockReadsOutsideWorkingDirectories` and `blockWritesOutsideWorkingDirectories`);
@@ -115,7 +116,9 @@ one another member or their agent gives, even in a notebook the person heads, ru
 - `WebFetch` page by page: it runs in Manual mode with `--permission-prompt-tool mcp__relay__permission`, so each page
   waits for the person's one-tap OK in the notebook's Needs you bar ("<agent> wants to open arxiv.org/abs/…": Allow,
   Allow this site for this notebook, Not now), and is Not now after 10 minutes. Everything else that would need an OK
-  is refused, as `dontAsk` did (`fetchok.py`);
+  is refused, as `dontAsk` did (`fetchok.py`). A `permissions.ask` rule for `WebFetch` keeps any allow rule from
+  skipping the ask, and BouncingMoon's own `fetch_url` asks the same way in a full wake. Only a real full wake (an
+  agent with the switch on and a full task open in that notebook) can ask, two at a time;
 - up to 60 minutes (`FULL_TIMEOUT`) and 300 turns. Sessions still aren't saved: subagents don't need them.
 The hub keeps a full wake inside its notebook (`X-Relay-Mode: full`, `X-Relay-Lab`): `my_tasks`, the `lab` briefing and `finish_task`'s
 next task name only that notebook's full tasks, a locked-down wake leaves the full tasks alone, notes on other tasks wait for their own wake, and a tool pointed at another lab, at a file, run
