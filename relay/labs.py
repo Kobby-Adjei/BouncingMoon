@@ -430,7 +430,10 @@ class Labs:
                     continue
                 if t["status"] == "stuck":
                     why = " ".join((t["result"] or "").split())
-                    out.append({"kind": "stuck", "who": t["owner"], "task": t["id"], "fix": "open_task",
+                    from .narrate import stuck_card                 # what unsticks it: tasks stuck for one reason are one thing to do
+                    card = stuck_card({"kind": "task", "status": "stuck", "result": t["result"]}) or {}
+                    cause = f"keep:{card.get('limit')}" if card.get("action") == "keep" else card.get("action")
+                    out.append({"kind": "stuck", "who": t["owner"], "task": t["id"], "fix": "open_task", "cause": cause,
                                 "text": f"{name(t['owner'])} is stuck on “{gist(t['what'])}”" + (f": {why[:160]}" if why else ".")})
                 elif hub.now() - (t["touched"] or 0) > QUIET_AFTER and not (getattr(hub, "talk", None) and hub.talk.blocked(c, t["id"])):
                     out.append({"kind": "quiet", "who": t["owner"], "task": t["id"], "fix": "open_task",

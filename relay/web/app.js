@@ -3702,7 +3702,7 @@ function stuckActs(c, card, keyProb) {
     budget: () => ({ label: card.action === "cloud" ? "Change limits" : "Change budget", run: () => runtimeSheet() }),
     keys: () => ({ label: "Fix it in Keys", run: () => openKeys(keyProb ? keyProb.key : null, true) }),
     reply: () => ({ label: "Reply", run: () => openReply(c, null) }),
-    net: () => isHead() ? { label: "Let it download", run: here(lab, press(async () => (await api("POST", `/tasks/${task}/internet`)).said)) }
+    net: () => !(L.runtime && L.runtime.cloud) ? { label: null, note: "Approve its run when it asks, on the machine you pick." } : isHead() ? { label: "Let it download", run: here(lab, press(async () => (await api("POST", `/tasks/${task}/internet`)).said)) }
       : { label: null, note: `Only ${L.head} can let a run use the internet.` },
   };
   if (card.action === "keep" && NB.blocked && NB.blocked.limit === card.limit)
@@ -4459,12 +4459,22 @@ function nextSteps() {
   const probs = lab.problems.filter((p) => p.kind in rank && !(limited && (p.kind === "stuck") && /limit|cloud time|AI budget/i.test(p.text)))
     .sort((a, b) => rank[a.kind] - rank[b.kind]);
   const lockable = new Set(NB.cells.filter((d) => d.kind === "draft" && d.run && d.status === "ready").map((d) => d.run.id));
+  // tasks stuck for one reason are one thing to do: one line, and one button for all of them (relay/needs.py cause)
+  const causeOf = (p) => p.cause === "net" ? "net" : `${p.who}:${p.cause}`, stuckBy = new Map(), stuckSaid = new Set();
+  for (const p of probs) if (p.kind === "stuck") stuckBy.set(causeOf(p), [...(stuckBy.get(causeOf(p)) || []), p]);
   for (const p of probs) {
     if (p.kind === "approval" && lockable.has(p.run)) continue;      // its one approval is locking its idea, above
     if (p.kind === "approval") { const run = p.run; add(p.text, p.by === ME.handle ? approveWords(NB.cells.find((k) => k.id === run)) : "Go to it", p.by === ME.handle ? approve(id, run) : () => jump(run), "approve"); out[out.length - 1].at = run;
       if (p.by === ME.handle && autoOffer() && can) out[out.length - 1].alt = [{ label: AUTO_WORDS, k: "auto", run: approveAuto(id, run) }]; }
     else if (p.kind === "budget" || p.kind === "cloud_limit") { if (NB.blocked && NB.blocked.limit === p.kind) continue; const f = limitFix(p.kind); out.push({ why: f.label ? p.text : `${p.text} ${f.text}`, label: f.label, run: f.run, k: p.kind }); }
-    else if (p.kind === "stuck" || p.kind === "quiet") { const task = p.task; add(p.text, "Go to it", () => jump(`t${task}`), "stuck"); out[out.length - 1].at = `t${task}`; }
+    else if (p.kind === "stuck") { const key = causeOf(p); if (stuckSaid.has(key)) continue; stuckSaid.add(key);
+      const g = stuckBy.get(key), task = p.task, n = g.length, who_ = p.who;
+      const why = n === 1 ? p.text : p.cause === "net" ? `${n} tasks need files from the internet, and runs have none.` : `${nm(who_)} is stuck on ${n} tasks.`;
+      if (p.cause === "net" && isHead() && lab.runtime && lab.runtime.cloud)       // the hub reads which tasks at the tap, never a list held here
+        add(why, n > 1 ? "Let them download" : "Let it download", here(id, press(async () => (await api("POST", `/labs/${enc(id)}/internet`)).said)), "stuck");
+      else add(why, "Go to it", () => jump(`t${task}`), "stuck");
+      out[out.length - 1].at = `t${task}`; }
+    else if (p.kind === "quiet") { const task = p.task; add(p.text, "Go to it", () => jump(`t${task}`), "stuck"); out[out.length - 1].at = `t${task}`; }
     else if (p.kind === "asleep" && p.fix === "sign_in") out.push({ why: p.text, label: null, run: null, k: "asleep" });     // fixed in that app
     else if (p.kind === "asleep") { const agent = p.who, app_ = p.app; add(p.text, "How to start it", () => startHelperSheet(agent, app_), "asleep"); }
     else if (p.kind === "helper_old") { const agent = p.who, app_ = p.app; add(p.text, "How to restart it", () => startHelperSheet(agent, app_, true), "helper-old"); }
@@ -4531,7 +4541,7 @@ function barHolds(pick) {
     if (x.relief) { for (const t of x.relief.tasks || []) out.set(t, "Way out above"); return; }
     if (!x.at || !(x.opts || (x.label && x.run && x.label !== "Go to it"))) return;      // only a link up there: the cell keeps its buttons
     if (ui.change && ui.change.id === x.at) return;    // being changed in place: its form is on the cell
-    out.set(x.at, x.k === "question" ? "Answer above" : x.k === "held" ? (x.step ? "Go above" : "OK above") : "Approve above");
+    out.set(x.at, x.k === "question" ? "Answer above" : x.k === "held" ? (x.step ? "Go above" : "OK above") : x.k === "stuck" ? "Way out above" : "Approve above");
   };
   hold(pick.top), hold(pick.ok);
   return out;
