@@ -659,7 +659,8 @@ def mount(app, hub) -> None:
     def tool_lab(me, args):
         try:
             if args.get("lab") not in (None, ""):
-                return hub.labs.briefing(me, str(args["lab"])), hub.labs.get(me, str(args["lab"]))
+                return (hub.labs.briefing(me, str(args["lab"]), mode=CTX.mode, mode_lab=CTX.lab),
+                        hub.labs.get(me, str(args["lab"])))
             mine = hub.labs.mine(me)
         except LabError as e:
             raise ToolError(str(e))
@@ -1169,6 +1170,39 @@ def mount(app, hub) -> None:
                 if r and (r["lab"] != here or (r["owner"] == me and not hub.tasks.full_ok(c, r))):
                     raise ToolError(f"Task {r['id']} isn't one of this notebook's Full Claude Code tasks. Leave it: "
                                     "BouncingMoon wakes you for it in its own mode.")
+            for key, kind in ID_ARGS.get(name, ()):            # things named by id: a file, a run, a hypothesis
+                v = args.get(key)
+                for x in (v if isinstance(v, list) else [v]):
+                    if isinstance(x, str) and x.strip() and not in_here(c, kind, x.strip(), here):
+                        raise ToolError(f"{x.strip()} isn't in notebook {here}. As Full Claude Code you work in this "
+                                        "notebook only.")
+
+    # Tool arguments that name a thing by id, and what kind of thing: full_scope keeps each inside the wake's notebook.
+    ID_ARGS = {"read_file": (("id", "file"),), "profile_data": (("id", "file"), ("against", "file")),
+               "inspect_data": (("id", "file"), ("ids", "file")),
+               "experiment_status": (("id", "run"),), "run_code": (("builds_on", "run"),),
+               "run_experiment": (("builds_on", "run"),), "narrate": (("of", "run"),),
+               "hypothesis": (("id", "hypothesis"),), "declare_test": (("id", "hypothesis"),), "receipt": (("id", "hypothesis"),),
+               "prior_work": (("hypothesis", "hypothesis"),), "give_task": (("hypothesis", "hypothesis"),)}
+
+    def in_here(c, kind: str, x: str, here: str) -> bool:
+        """Is this file, run or hypothesis in notebook `here`? One that doesn't exist passes: the tool says so."""
+        if kind == "file":
+            if not c.execute("SELECT 1 FROM media WHERE id=?", (x,)).fetchone():
+                return True
+            return bool(c.execute("SELECT 1 FROM lab_files WHERE lab=? AND file=?", (here, x)).fetchone())
+        if kind == "run":
+            if x.startswith("code_run:"):
+                n = x.split(":", 1)[1]
+                if not n.isdigit() or not c.execute("SELECT 1 FROM sqlite_master WHERE name='code_runs'").fetchone():
+                    return True
+                r = c.execute("SELECT lab FROM code_runs WHERE id=?", (int(n),)).fetchone()
+                return not r or r["lab"] == here
+            r = c.execute("SELECT l.id FROM experiments e LEFT JOIN labs l ON l.thread=e.thread WHERE e.id=?", (x,)).fetchone()
+            return not r or r["id"] == here
+        r = c.execute("SELECT lab FROM hypotheses WHERE id=?", (x,)).fetchone() if c.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='hypotheses'").fetchone() else None
+        return not r or r["lab"] == here
 
     handlers = {"my_tasks": tool_my_tasks, "read_file": tool_read_file, "run_experiment": tool_run_experiment,
               "experiment_status": tool_experiment_status, "stop_experiment": tool_stop_experiment,
@@ -1241,7 +1275,7 @@ def mount(app, hub) -> None:
                     else:
                         hub.narration.after_tool(me, task_n, name, say, since,
                                                  made={"task": data} if name == "give_task" else data)
-                heard = talk.take(me)                  # what a person told it since its last call: with this result
+                heard = talk.take(me, mode=CTX.mode, lab=CTX.lab)   # what a person told it since its last call: with this result
                 if heard:
                     text = f"{text}\n\n{heard}"
                 content = [{"type": "text", "text": text}]
@@ -1252,7 +1286,7 @@ def mount(app, hub) -> None:
                     data["text"] = text                # an app that shows an agent only the structured part still reads the words
                 result = {"content": content, "structuredContent": data, "isError": False}
             except ToolError as e:
-                heard = talk.take(me)
+                heard = talk.take(me, mode=CTX.mode, lab=CTX.lab)
                 result = {"content": [{"type": "text", "text": str(e) + (f"\n\n{heard}" if heard else "")}], "isError": True}
             except HTTPException as e:
                 result = {"content": [{"type": "text", "text": str(e.detail)}], "isError": True}

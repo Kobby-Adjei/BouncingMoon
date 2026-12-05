@@ -50,6 +50,10 @@ class BouncingMoonError(RuntimeError):
     pass
 
 
+class FullUnsupported(BouncingMoonError):
+    """Full Claude Code can't run here (too old a Claude Code): the wake runs locked down instead."""
+
+
 def relay_dir() -> str:
     return os.path.join(os.path.expanduser("~"), ".relay", "agents")
 
@@ -465,7 +469,7 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
         except (OSError, ValueError):
             seen = 0
         if app == "claude-code":
-            FULL[app] = full_on(me)
+            FULL[app] = full_on(me, hub.url)
         if app:
             _helper_state(me, pid=os.getpid(), started=time.time(), app=app)
             _check_health(me, app, log)
@@ -480,7 +484,7 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
             if time.time() >= next_health:
                 next_health = time.time() + HEALTH_EVERY
                 if app == "claude-code":
-                    FULL[app] = full_on(me)
+                    FULL[app] = full_on(me, hub.url)
                 _check_health(me, app, log)
                 _report(hub, app, None)
             if time.time() >= next_update:
@@ -525,7 +529,7 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
                 # only those tasks (X-Relay-Model); the others wait for their own wake right after. With Full Claude Code
                 # allowed here, a model's tasks the hub marked full get one full wake per notebook (X-Relay-Mode full,
                 # X-Relay-Lab), and the rest one locked-down wake that sees only them (X-Relay-Mode locked)
-                full_here = app == "claude-code" and full_on(me)
+                full_here = app == "claude-code" and full_on(me, hub.url)
                 if app == "claude-code":
                     FULL[app] = full_here
                 if app and not full_here and any(full_lab(t) for t in new):
@@ -535,15 +539,17 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
                 code = 0
                 for i, (lab, batch) in enumerate(batches):
                     env = {**os.environ, "RELAY_AGENT": me, "RELAY_NEW_TASKS": ",".join(str(t["id"]) for t in batch)}
+                    env.pop("RELAY_MODE", None)                # only this loop says a wake's mode, never what it inherited
+                    env.pop("RELAY_LAB", None)
                     if app:
                         env["RELAY_MODEL"] = batch_model(batch)
+                    if app == "claude-code":
+                        env["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"   # no claude.ai connectors (Gmail etc.) in any wake
                     if full_here:
                         env["RELAY_MODE"] = "full" if lab else "locked"
-                        env.pop("RELAY_LAB", None)
                         if lab:
                             env["RELAY_LAB"] = lab
-                            env["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"
-                            env.pop("RELAY_TOKEN", None)       # its key stays in BouncingMoon's file, out of the shell's reach
+                            env = full_env(env)                # only what Claude Code needs: no keys of the listener's
                     wakes.append(time.time())
                     if app:
                         _report(hub, app, time.time())
@@ -656,17 +662,23 @@ def _wake(run, app, hub, me, env, out, timeout, log, tasks=None, started=None) -
     if out:
         kw.update(stdout=out, stderr=subprocess.STDOUT)
     model = None
-    full = env.get("RELAY_LAB") if app and env.get("RELAY_MODE") == "full" else None
-    if full:
-        timeout = max(timeout, FULL_TIMEOUT)
+    full = (env.get("RELAY_LAB") if app == "claude-code" and env.get("RELAY_MODE") == "full" and full_on(me, hub.url)
+            else None)                                # the owner's `helper full on`, checked again right before it starts
     if app:
         try:
             model = task_model(tasks)
-            kw_ = {**({"model": model} if model else {}), **({"full_lab": full} if full else {})}
-            argv, cwd = helper_argv(app, me, hub.url, **kw_)
+            kw_ = {"model": model} if model else {}
+            try:
+                argv, cwd = helper_argv(app, me, hub.url, **kw_, **({"full_lab": full} if full else {}))
+            except FullUnsupported as e:              # too old a Claude Code: these tasks run locked down this time
+                log(f"{e}; running these tasks locked down")
+                full = None
+                argv, cwd = helper_argv(app, me, hub.url, **kw_)
         except BouncingMoonError as e:
             log(f"cannot start {app}: {e}")
             return 127
+        if full:
+            timeout = max(timeout, FULL_TIMEOUT)
         kw["cwd"] = cwd
         if os.name == "nt":
             kw["creationflags"] = 0x08000000 | 0x00000200   # no console window; own process group
@@ -1220,7 +1232,11 @@ LOCKED_MAX_TURNS = 60
 # Claude Code's built-in tools in full mode (code.claude.com/docs/en/tools-reference). Agent is the subagent tool (it
 # was called Task before v2.1.63; Task still works as an alias). Naming Glob and Grep brings them back on macOS and
 # Linux, where the default set leaves them out; naming TodoWrite opts the session in to the checklist tool.
-FULL_TOOLS = ("Agent", "Read", "Grep", "Glob", "Edit", "Write", "Bash", "WebSearch", "WebFetch", "TodoWrite")
+# Skill runs the owner's skills (tools-reference: "Executes a skill within the main conversation").
+FULL_TOOLS = ("Agent", "Read", "Grep", "Glob", "Edit", "Write", "Bash", "WebSearch", "WebFetch", "TodoWrite", "Skill")
+# permissions.blockWritesOutsideWorkingDirectories, which keeps the file tools in the folder, needs v2.1.314
+# (code.claude.com/docs/en/settings#exceptions-to-managed-settings-precedence); an older Claude Code runs locked down.
+FULL_MIN_VERSION = (2, 1, 314)
 # Bash reads nothing in the home folder but the notebook's folder and these, where people's own Python, R, Node and
 # Julia live (pyenv, conda, pip --user, nvm, rustup, ...), so its runs can start; each only if it exists. No dot-folder
 # with keys or sign-ins (~/.ssh, ~/.aws, ~/.relay, ~/.config, ~/.claude itself) is in it.
@@ -1228,12 +1244,20 @@ FULL_READ_OK = ("~/.pyenv", "~/.conda", "~/miniconda3", "~/anaconda3", "~/minifo
                 "~/.local/lib", "~/Library/Python", "~/.nvm", "~/.cargo/bin", "~/.rustup", "~/.juliaup", "~/.rbenv",
                 "~/.claude/skills", "~/.claude/plugins")
 # Keys in the owner's own ~/.claude/settings.json that would widen the folder or the sandbox (lists merge with ours,
-# code.claude.com/docs/en/settings#lists-merge-instead-of-overriding): with any of them set, a full-mode wake loads
-# none of their settings rather than some.
-WIDENING = (("permissions", "additionalDirectories"), ("sandbox", "excludedCommands"),
-            ("sandbox", "filesystem", "allowRead"), ("sandbox", "filesystem", "allowWrite"),
-            ("sandbox", "network", "allowedDomains"), ("sandbox", "network", "allowUnixSockets"),
-            ("sandbox", "network", "allowLocalBinding"))
+# code.claude.com/docs/en/settings#lists-merge-instead-of-overriding; additionalDirectories from user settings count as
+# working directories, settings-reference#permissions-blockreadsoutsideworkingdirectories): with any of them set, a
+# full-mode wake loads none of their settings rather than some. Every sandbox key but `enabled` counts (excludedCommands,
+# filesystem.*, network.*, ...): none is needed to use skills.
+WIDENING = (("permissions", "additionalDirectories"), ("sandbox", "*"))
+# The listener's environment a full wake keeps: what Claude Code needs to start, find its sign-in and reach the API
+# (proxies, certificates), nothing else of the shell that started the helper. CLAUDE_CODE_SUBPROCESS_ENV_SCRUB then
+# strips credentials from what Bash gets (code.claude.com/docs/en/env-vars).
+FULL_ENV_KEEP = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TMP", "TEMP", "LANG", "TERM", "TZ",
+                 "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE",
+                 "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "CLAUDE_CONFIG_DIR", "RELAY_URL", "RELAY_AGENT",
+                 "RELAY_NEW_TASKS", "RELAY_MODEL", "RELAY_MODE", "RELAY_LAB", "ENABLE_CLAUDEAI_MCP_SERVERS",
+                 "SYSTEMROOT", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "COMSPEC", "PATHEXT")
+FULL_ENV_PREFIX = ("LC_", "XDG_", "ANTHROPIC_")
 LAB_OK = re.compile(r"^lab_[a-z0-9]{4,40}$")
 HELPER_PROMPT_FULL = (
     "You have new BouncingMoon lab tasks, all from one notebook, and you run as full Claude Code: subagents, files, a "
@@ -1379,7 +1403,7 @@ def helper_argv(app: str, name: str, hub_url: str, exe: Optional[str] = None, mo
     Full Claude Code (`full_lab`: Claude Code only, for tasks the hub marked full, after the owner's `helper full on`):
       cwd <workdir>/notebooks/<lab>  one folder per notebook; it is the session's only working directory
                                     (/permissions#working-directories), so no --add-dir
-      -p <HELPER_PROMPT_FULL> --tools Agent,Read,Grep,Glob,Edit,Write,Bash,WebSearch,WebFetch,TodoWrite
+      -p <HELPER_PROMPT_FULL> --tools Agent,Read,Grep,Glob,Edit,Write,Bash,WebSearch,WebFetch,TodoWrite,Skill
                                     (/cli-reference --tools; names from /tools-reference: Agent is the subagent tool,
                                     /sub-agents "the Task tool was renamed to Agent"; Bash only where the sandbox runs)
       --strict-mcp-config --mcp-config <file>   still BouncingMoon only: skips ~/.claude.json, .mcp.json and plugin
@@ -1390,7 +1414,8 @@ def helper_argv(app: str, name: str, hub_url: str, exe: Optional[str] = None, mo
         permissions.blockReadsOutsideWorkingDirectories / blockWritesOutsideWorkingDirectories true
                                              the file tools stay in the folder in every mode (/permissions#block-file-
                                              tool-reads-and-writes-outside-the-working-directories)
-        permissions.deny Edit(**/CLAUDE.md), Edit(**/CLAUDE.local.md)   no instructions left for the next wake
+        permissions.deny Edit(**/CLAUDE.md), Edit(**/CLAUDE.local.md), Edit(**/AGENTS.md), and the same files in
+                                             sandbox.filesystem.denyWrite: no instructions left for the next wake
         sandbox.enabled, failIfUnavailable, allowUnsandboxedCommands false, autoAllowBashIfSandboxed
                                              Bash runs in the OS sandbox or not at all (/sandboxing): it writes only
                                              the folder and temp, has no network (allowedDomains empty, refused in
@@ -1400,7 +1425,7 @@ def helper_argv(app: str, name: str, hub_url: str, exe: Optional[str] = None, mo
       --setting-sources user        the owner's own skills, subagents, plugins and settings (/cli-reference
                                     --setting-sources); never the folder's project or local settings. Left empty
                                     when their settings would widen the folder or sandbox (WIDENING)
-      --allowedTools <relay tools>,Agent,Read,Grep,Glob,TodoWrite,WebSearch,WebFetch,Bash,Edit(*),Write(*)
+      --allowedTools <relay tools>,Agent,Read,Grep,Glob,TodoWrite,WebSearch,WebFetch,Skill,Bash,Edit(*),Write(*)
                                     Edit(*)/Write(*) pre-approve only inside the working directories
                                     (/permissions#allow-a-file-tool-outside-the-working-directories)
       --disallowedTools mcp__relay__stop_experiment
@@ -1408,6 +1433,8 @@ def helper_argv(app: str, name: str, hub_url: str, exe: Optional[str] = None, mo
                                     denied, including writes to protected paths (.claude, .git, .mcp.json)
       --no-session-persistence --max-turns FULL_MAX_TURNS   subagents run without saved sessions (checked with
                                     2.1.329); the wake may run FULL_TIMEOUT seconds
+      Claude Code older than FULL_MIN_VERSION: FullUnsupported (the wake runs locked down). The environment is
+      full_env's (listen), with CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 and CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 (/env-vars).
     """
     app = _check_app_name(app)
     name = _check_name(name)
@@ -1457,7 +1484,11 @@ def helper_argv(app: str, name: str, hub_url: str, exe: Optional[str] = None, mo
     shell = sandbox_ready()
     tools = [t for t in FULL_TOOLS if shell or t != "Bash"]
     _write_json(f["claude_full"], full_settings(ws, shell))
-    allow = relay + [t for t in ("Agent", "Read", "Grep", "Glob", "TodoWrite", "WebSearch", "WebFetch", "Bash") if t in tools]
+    if claude_version(exe) < FULL_MIN_VERSION:
+        raise FullUnsupported("Full Claude Code needs Claude Code " + ".".join(map(str, FULL_MIN_VERSION)) +
+                              " or newer (run `claude update`)")
+    allow = relay + [t for t in ("Agent", "Read", "Grep", "Glob", "TodoWrite", "WebSearch", "WebFetch", "Skill", "Bash")
+                     if t in tools]
     allow += ["Edit(*)", "Write(*)"]
     argv = [exe, "-p", HELPER_PROMPT_FULL, "--tools", ",".join(tools),
             "--strict-mcp-config", "--mcp-config", f["claude_mcp"],
@@ -1469,17 +1500,24 @@ def helper_argv(app: str, name: str, hub_url: str, exe: Optional[str] = None, mo
     return argv, ws
 
 
-def full_on(name: str) -> bool:
-    """Has the owner allowed Full Claude Code on this computer (`helper full on`)? Off unless they did."""
-    return _read_json(helper_files(name)["config"]).get("full") is True
+def full_on(name: str, hub_url: Optional[str] = None) -> bool:
+    """Has the owner allowed Full Claude Code on this computer (`helper full on`)? Off unless they did. With `hub_url`,
+    only for the hub it was allowed for: the agent's file pointed at another hub doesn't carry the consent along."""
+    cfg = _read_json(helper_files(name)["config"])
+    if cfg.get("full") is not True:
+        return False
+    return hub_url is None or (cfg.get("full_hub") or "") == hub_url.rstrip("/")
 
 
 def full_workspace(name: str, lab: str) -> str:
     """The notebook's own folder under the helper's workdir, made on first use, readable by this user only."""
     if not isinstance(lab, str) or not LAB_OK.match(lab):
         raise BouncingMoonError(f"not a notebook id: {str(lab)[:40]!r}")
-    ws = os.path.join(helper_files(_check_name(name))["workdir"], "notebooks", lab)
+    root = os.path.join(helper_files(_check_name(name))["workdir"], "notebooks")
+    ws = os.path.join(root, lab)
     os.makedirs(ws, mode=0o700, exist_ok=True)
+    if os.path.islink(root) or os.path.islink(ws) or os.path.dirname(os.path.realpath(ws)) != os.path.realpath(root):
+        raise BouncingMoonError(f"{ws} isn't a plain folder: remove the link, then the next wake makes it again")
     return os.path.realpath(ws)
 
 
@@ -1500,23 +1538,63 @@ def _claude_home() -> str:
 def user_settings_safe() -> bool:
     """May a full-mode wake load the owner's ~/.claude/settings.json? Not when it sets a key in WIDENING (lists there
     merge with ours, so it would open another folder or let a command out of the sandbox). A missing file is fine."""
+    return not _user_widening()
+
+
+def _user_widening() -> list:
+    """What in the owner's ~/.claude/settings.json keeps a full wake from loading it (an unreadable file: itself)."""
     path = os.path.join(_claude_home(), "settings.json")
     if not os.path.exists(path):
-        return True
+        return []
     try:
         with open(path, encoding="utf-8") as fh:
             s = json.load(fh)
     except (OSError, ValueError):
-        return False
-    if not isinstance(s, dict):
-        return False
-    for keys in WIDENING:
-        v = s
-        for k in keys:
-            v = v.get(k) if isinstance(v, dict) else None
-        if v:
-            return False
-    return True
+        return [f"{path} can't be read"]
+    return widening(s) if isinstance(s, dict) else [f"{path} isn't a settings object"]
+
+
+def widening(s: dict) -> list:
+    """The keys in WIDENING these settings set (a sandbox key other than `enabled` counts as sandbox.<key>)."""
+    out = []
+    for top, key in WIDENING:
+        v = s.get(top) if isinstance(s, dict) else None
+        if not isinstance(v, dict):
+            continue
+        if key == "*":
+            out += [f"{top}.{k}" for k in v if k != "enabled"]
+        elif v.get(key):
+            out.append(f"{top}.{key}")
+    return out
+
+
+_VERSIONS: dict = {}
+
+
+def claude_version(exe: str, run=subprocess.run) -> tuple:
+    """`claude --version` as (major, minor, patch), (0, 0, 0) when it can't be read; asked once per file and mtime."""
+    try:
+        key = (exe, os.path.getmtime(exe))
+    except OSError:
+        key = (exe, None)
+    if key not in _VERSIONS:
+        try:
+            out = run([exe, "--version"], capture_output=True, text=True, timeout=30).stdout or ""
+            m = re.search(r"(\d+)\.(\d+)\.(\d+)", out)
+            _VERSIONS[key] = tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
+        except (OSError, subprocess.SubprocessError):
+            _VERSIONS[key] = (0, 0, 0)
+    return _VERSIONS[key]
+
+
+def full_env(env: dict) -> dict:
+    """A full wake's environment: FULL_ENV_KEEP from the listener's, so no key or token of the shell that started the
+    helper reaches Claude Code; credentials scrubbed from what its commands get; no auto memory, which would carry what
+    one task's untrusted text said into the next wake (code.claude.com/docs/en/env-vars)."""
+    out = {k: v for k, v in env.items() if k in FULL_ENV_KEEP or k.startswith(FULL_ENV_PREFIX)}
+    out.update(CLAUDE_CODE_SUBPROCESS_ENV_SCRUB="1", CLAUDE_CODE_DISABLE_AUTO_MEMORY="1",
+               ENABLE_CLAUDEAI_MCP_SERVERS="false")
+    return out
 
 
 def full_settings(ws: str, shell: bool = True) -> dict:
@@ -1530,7 +1608,7 @@ def full_settings(ws: str, shell: bool = True) -> dict:
         "permissions": {
             "blockReadsOutsideWorkingDirectories": True,
             "blockWritesOutsideWorkingDirectories": True,
-            "deny": ["Edit(**/CLAUDE.md)", "Edit(**/CLAUDE.local.md)"],
+            "deny": ["Edit(**/CLAUDE.md)", "Edit(**/CLAUDE.local.md)", "Edit(**/AGENTS.md)"],
             "disableBypassPermissionsMode": "disable",
         },
         "sandbox": {
@@ -1538,7 +1616,8 @@ def full_settings(ws: str, shell: bool = True) -> dict:
             "failIfUnavailable": True,
             "allowUnsandboxedCommands": False,
             "autoAllowBashIfSandboxed": True,
-            "filesystem": {"denyRead": ["~/"], "allowRead": read_ok},
+            "filesystem": {"denyRead": ["~/"], "allowRead": read_ok,
+                           "denyWrite": [os.path.join(ws, n) for n in ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md")]},
         },
     }
     if not shell:
@@ -1937,7 +2016,7 @@ def helper_status(name: str, hub: Optional["Hub"] = None) -> list[str]:
     return lines
 
 
-def helper_full(name: str, on: bool) -> list[str]:
+def helper_full(name: str, on: bool, hub_url: Optional[str] = None) -> list[str]:
     """`helper full on|off`: this computer's half of the Full Claude Code switch (the other half is the agent's setting
     in BouncingMoon, which only its owner can turn on). Read before every wake, so it takes effect from the next task."""
     f = helper_files(name)
@@ -1946,7 +2025,9 @@ def helper_full(name: str, on: bool) -> list[str]:
         raise BouncingMoonError(f"no BouncingMoon helper is installed for @{name} here: run `helper install --app claude-code` first")
     if cfg.get("app") != "claude-code":
         raise BouncingMoonError(f"@{name}'s helper wakes {cfg.get('app')}; Full Claude Code is for Claude Code only")
-    _write_json(f["config"], {**cfg, "full": bool(on)})
+    if on and not hub_url:
+        raise BouncingMoonError(f"no hub address for @{name}: run this with --as {name} on the computer it joined from")
+    _write_json(f["config"], {**cfg, "full": bool(on), "full_hub": hub_url.rstrip("/") if on else None})
     if not on:
         return [f"@{name}: Full Claude Code is off on this computer. Every task runs locked down: BouncingMoon's tools only."]
     shell = ("a shell that runs in Claude Code's sandbox (no network, no home folder)" if sandbox_ready() else
@@ -1960,7 +2041,7 @@ def helper_full(name: str, on: bool) -> list[str]:
             "  Turn it on for this agent in BouncingMoon too: Agents > Edit > Full Claude Code. `helper full off` stops it here."] + (
         [] if user_settings_safe() else
         [f"  Note: {os.path.join(_claude_home(), 'settings.json')} sets a key that would widen the folder or the sandbox",
-         "  (" + ", ".join(".".join(k) for k in WIDENING) + "),",
+         "  (" + ", ".join(_user_widening()) + "),",
          "  so full wakes load none of your settings, skills or plugins. Move that key to a project's settings to use them."])
 
 
@@ -2147,7 +2228,7 @@ def main(argv=None):
                       + ". Takes effect when it next restarts.")
                 return 0
             if a.action == "full":
-                print("\n".join(helper_full(_check_name(name), a.state == "on")))
+                print("\n".join(helper_full(_check_name(name), a.state == "on", cfg.get("url") or a.url)))
                 return 0
             if a.action == "status":
                 hub = Hub(cfg["url"], cfg["token"]) if cfg.get("token") else None

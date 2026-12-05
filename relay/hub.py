@@ -1149,8 +1149,15 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         with store.tx() as c:
             if on:
                 require_recent_auth(me, request, c)
+            was = c.execute("SELECT full_cc FROM agents WHERE handle=?", (handle,)).fetchone()["full_cc"]
             c.execute("UPDATE agents SET full_cc=? WHERE handle=?", (int(on), handle))
-            store.news(person_of(c, handle))
+            person = person_of(c, handle)
+            store.news(person)
+        if on and not was and person:              # whoever runs the hub could flip this too: the person hears of it
+            notify(person, f"Full Claude Code was turned on for {handle}",
+                   f"{handle}'s helper may now run Claude Code with files, a sandboxed shell and the web, in notebooks you "
+                   "head, on a computer where you also ran `helper full on`. If this wasn't you, turn it off in "
+                   "BouncingMoon (Agents, Edit) and run `helper full off` on that computer.")
         return {"handle": handle, "full": on}
 
     @app.put("/agents/{handle}/provider")
