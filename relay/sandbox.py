@@ -211,6 +211,8 @@ class ModalBox:
 
 class LocalBox:
     """For tests and screen tours only (RELAY_DEMO_MODELS=1): runs the code here, in a temporary folder."""
+    _frozen: Optional[dict] = None                # this interpreter's `pip freeze`: it never installs, so one look is enough
+    _freezing = threading.Lock()
     def __init__(self, token: str, network: bool = False, seconds: int = TASK_SECONDS, packages: tuple = (), gpu: Optional[str] = None,
                  env: Optional[dict] = None, hosts: Optional[list] = None):
         self.dir = tempfile.mkdtemp(prefix="relay-box-")
@@ -238,6 +240,17 @@ class LocalBox:
         shutil.rmtree(os.path.join(self.dir, "data", *rel.split("/")), ignore_errors=True)
 
     def run(self, code: str, seconds: int, stop=None, out=None) -> dict:
+        if code == FREEZE and not stop and not out:   # every new machine records its packages: here it is this interpreter,
+            with LocalBox._freezing:                  # which never installs any, and a real `pip freeze` takes seconds
+                if LocalBox._frozen is None:
+                    from importlib import metadata
+                    names = sorted({f"{d.metadata['Name']}=={d.version}" for d in metadata.distributions() if d.metadata["Name"]},
+                                   key=str.lower)
+                    LocalBox._frozen = {"stdout": "\n".join(names) + "\n", "stderr": "", "exit_code": 0}
+                return dict(LocalBox._frozen)
+        return self._run(code, seconds, stop, out)
+
+    def _run(self, code: str, seconds: int, stop=None, out=None) -> dict:
         path = os.path.join(self.dir, "cell.py")
         with open(path, "w") as f:
             f.write(code)
