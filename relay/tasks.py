@@ -762,6 +762,30 @@ class Tasks:
             return {**out, "said": "Downloading now"}
         return {**out, "said": f"{r['owner']} can download now"}
 
+    def allow_internet_all(self, me: str, lab_id: str) -> dict:
+        """Let them download: every task in the lab stuck now because what it needs is online, as the hub reads it at
+        the tap (never a list the page held), each let once. One that can't be let says why; the rest still go."""
+        from .narrate import stuck_card
+        with self.hub.store.ro() as c:
+            lab = self.hub.labs.find(c, me, lab_id)
+            if me != lab["head"]:
+                raise TaskError("Only the lab's head lets a run use the internet.")
+            ns = [t["id"] for t in c.execute("SELECT id, kind, result FROM lab_tasks WHERE lab=? AND status='stuck' ORDER BY id", (lab["id"],))
+                  if (stuck_card({"kind": "task", "status": "stuck", "result": t["result"]}) or {}).get("action") == "net"]
+        if not ns:
+            raise TaskError("No task here is stuck on the internet now.")
+        done, why = [], []
+        for n in ns:
+            try:
+                self.allow_internet(me, n)
+                done.append(n)
+            except Exception as e:                   # (talk's errors too) one task's refusal doesn't stop the rest
+                why.append(f"task {n}: {e}")
+        if not done:
+            raise TaskError("Nothing changed: " + "; ".join(why))
+        return {"tasks": done, "said": (f"{len(done)} tasks can download now" if len(done) > 1 else "It can download now")
+                + (f". Not {'; '.join(why)}" if why else "")}
+
     def reassign(self, me: str, n: int, to: str) -> dict:
         """Give to another agent: the same task, word for word (the idea it tests, the work it checks), to `to`, and the
         old one taken back, in one go. Either both happen or neither does: no task is lost and none is left twice."""
@@ -1181,6 +1205,10 @@ def mount(app, hub, tasks: Tasks) -> None:
     @app.post("/tasks/{n}/internet")
     def allow_internet(n: int, me: dict = Depends(auth)):
         return guard(tasks.allow_internet, who(me)["handle"], n)
+
+    @app.post("/labs/{lab_id}/internet")
+    def allow_internet_all(lab_id: str, me: dict = Depends(auth)):
+        return guard(tasks.allow_internet_all, who(me)["handle"], lab_id)
 
     @app.post("/tasks/{n}/reassign")
     def reassign(n: int, body: ReassignIn, me: dict = Depends(auth)):

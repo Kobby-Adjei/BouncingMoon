@@ -199,6 +199,14 @@ def test_let_it_download_lets_one_run_of_that_task_use_the_internet(lab):
         assert db.execute("SELECT net_ok FROM lab_tasks WHERE id=?", (n,)).fetchone()["net_ok"] == 0
     assert any(e.startswith("Started “Download the archives” with internet") for e in events(app, x["id"]))
     assert run(n, "And again")["status"] == "proposed"                                 # once
+    # Let them download: the hub picks every task stuck on the internet at the tap, never a list the page held
+    m = c.post(f"/labs/{x['id']}/tasks", headers=H(kobby), json={"to": "cc", "what": "Fetch the other archive"}).json()["task"]["id"]
+    with app.state.store.tx() as db:
+        db.execute("UPDATE lab_tasks SET status='stuck', result=? WHERE id IN (?, ?)", (why, m, other))
+    assert c.post(f"/labs/{x['id']}/internet", headers=H(ama)).status_code == 400
+    got = c.post(f"/labs/{x['id']}/internet", headers=H(kobby)).json()
+    assert sorted(got["tasks"]) == sorted([m, other]) and got["said"] == "2 tasks can download now"
+    assert c.post(f"/labs/{x['id']}/internet", headers=H(kobby)).status_code == 400       # none stuck now: a second tap changes nothing
     with app.state.store.tx() as db:                                                   # the head's own computer runs the notebook now
         db.execute("UPDATE labs SET runtime='kobby-laptop' WHERE id=?", (x["id"],))
     assert c.post(f"/tasks/{n}/internet", headers=H(kobby)).status_code == 400           # online only in a fresh cloud machine

@@ -3702,7 +3702,7 @@ function stuckActs(c, card, keyProb) {
     budget: () => ({ label: card.action === "cloud" ? "Change limits" : "Change budget", run: () => runtimeSheet() }),
     keys: () => ({ label: "Fix it in Keys", run: () => openKeys(keyProb ? keyProb.key : null, true) }),
     reply: () => ({ label: "Reply", run: () => openReply(c, null) }),
-    net: () => isHead() ? { label: "Let it download", run: here(lab, press(async () => (await api("POST", `/tasks/${task}/internet`)).said)) }
+    net: () => !(L.runtime && L.runtime.cloud) ? { label: null, note: "Approve its run when it asks, on the machine you pick." } : isHead() ? { label: "Let it download", run: here(lab, press(async () => (await api("POST", `/tasks/${task}/internet`)).said)) }
       : { label: null, note: `Only ${L.head} can let a run use the internet.` },
   };
   if (card.action === "keep" && NB.blocked && NB.blocked.limit === card.limit)
@@ -4460,7 +4460,7 @@ function nextSteps() {
     .sort((a, b) => rank[a.kind] - rank[b.kind]);
   const lockable = new Set(NB.cells.filter((d) => d.kind === "draft" && d.run && d.status === "ready").map((d) => d.run.id));
   // tasks stuck for one reason are one thing to do: one line, and one button for all of them (relay/needs.py cause)
-  const causeOf = (p) => ["net", "keys", "keep"].includes(p.cause) ? p.cause : "who:" + p.who, stuckBy = new Map(), stuckSaid = new Set();
+  const causeOf = (p) => p.cause === "net" ? "net" : `${p.who}:${p.cause}`, stuckBy = new Map(), stuckSaid = new Set();
   for (const p of probs) if (p.kind === "stuck") stuckBy.set(causeOf(p), [...(stuckBy.get(causeOf(p)) || []), p]);
   for (const p of probs) {
     if (p.kind === "approval" && lockable.has(p.run)) continue;      // its one approval is locking its idea, above
@@ -4468,10 +4468,10 @@ function nextSteps() {
       if (p.by === ME.handle && autoOffer() && can) out[out.length - 1].alt = [{ label: AUTO_WORDS, k: "auto", run: approveAuto(id, run) }]; }
     else if (p.kind === "budget" || p.kind === "cloud_limit") { if (NB.blocked && NB.blocked.limit === p.kind) continue; const f = limitFix(p.kind); out.push({ why: f.label ? p.text : `${p.text} ${f.text}`, label: f.label, run: f.run, k: p.kind }); }
     else if (p.kind === "stuck") { const key = causeOf(p); if (stuckSaid.has(key)) continue; stuckSaid.add(key);
-      const g = stuckBy.get(key), task = p.task, tasks = g.map((q) => q.task), n = g.length, who_ = p.who;
-      const why = n === 1 ? p.text : p.cause === "net" ? `${n} tasks need files from the internet, and runs have none.` : p.cause === "keys" ? `${n} tasks wait for a key.` : `${nm(who_)} is stuck on ${n} tasks.`;
-      if (p.cause === "net" && isHead()) add(why, n > 1 ? "Let them download" : "Let it download",
-        here(id, press(async () => { for (const t of tasks) await api("POST", `/tasks/${t}/internet`); return n > 1 ? `${n} tasks can download now` : `${nm(who_)} can download now`; })), "stuck");
+      const g = stuckBy.get(key), task = p.task, n = g.length, who_ = p.who;
+      const why = n === 1 ? p.text : p.cause === "net" ? `${n} tasks need files from the internet, and runs have none.` : `${nm(who_)} is stuck on ${n} tasks.`;
+      if (p.cause === "net" && isHead() && lab.runtime && lab.runtime.cloud)       // the hub reads which tasks at the tap, never a list held here
+        add(why, n > 1 ? "Let them download" : "Let it download", here(id, press(async () => (await api("POST", `/labs/${enc(id)}/internet`)).said)), "stuck");
       else add(why, "Go to it", () => jump(`t${task}`), "stuck");
       out[out.length - 1].at = `t${task}`; }
     else if (p.kind === "quiet") { const task = p.task; add(p.text, "Go to it", () => jump(`t${task}`), "stuck"); out[out.length - 1].at = `t${task}`; }
