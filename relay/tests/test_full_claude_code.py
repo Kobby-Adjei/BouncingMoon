@@ -126,6 +126,7 @@ def test_owner_settings_that_would_widen_the_folder_are_left_out(home, fake_bin,
         assert cli.user_settings_safe()
     for wide in ({"permissions": {"additionalDirectories": ["~/Downloads"]}}, {"sandbox": {"excludedCommands": ["docker *"]}},
                  {"sandbox": {"filesystem": {"disabled": True}}}, {"sandbox": {"enabled": True, "allowUnsandboxedCommands": True}},
+                 {"env": {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "0"}}, {"permissions": {"allow": ["WebFetch(domain:example.org)"]}},
                  {"sandbox": {"filesystem": {"allowWrite": ["~/"]}}}, {"sandbox": {"network": {"allowedDomains": ["*"]}}}):
         (d / "settings.json").write_text(json.dumps(wide))
         assert not cli.user_settings_safe()
@@ -176,6 +177,9 @@ def test_full_wakes_need_this_computer_to_allow_it(installed, monkeypatch):
 
     with pytest.raises(cli.BouncingMoonError):
         cli.helper_full("cc", True)                                           # it says for which hub
+    with pytest.raises(cli.BouncingMoonError):
+        cli.helper_full("cc", True, "http://hub.example.com")                 # and only one reached over HTTPS
+    assert cli.full_hub_ok("http://localhost:8000") and not cli.full_hub_ok("http://10.0.0.2")
     assert "Full Claude Code is allowed" in cli.helper_full("cc", True, URL + "/")[0]
     assert cli.full_on("cc", URL) and not cli.full_on("cc", "https://other-hub.example.com")
     os.remove(os.path.join(cli.relay_dir(), "cc.tasks"))
@@ -386,3 +390,18 @@ def test_a_full_wake_cannot_reach_another_notebook_by_id_or_hear_its_notes(labs)
     out = mcp(c, cc, "lab", {"lab": shared}, **full_in)
     assert "PSST" not in json.dumps(out) and "zed's task in zed's notebook" not in out["content"][0]["text"]
     assert "PSST" in json.dumps(mcp(c, cc, "my_tasks", **{"X-Relay-Mode": "locked"}))
+
+
+def test_each_wake_leaves_the_other_modes_tasks_alone(labs):
+    (c, kobby, ama, zed, cc), mine, shared, t = labs
+    c.put("/agents/ama-cc/full", headers=H(ama), json={"on": True})
+    locked = {"X-Relay-Mode": "locked"}
+    r = mcp(c, cc, "finish_task", {"task": t["mine_by_ama"], "result": "done"}, **locked)
+    assert r["isError"] and "Full Claude Code" in r["content"][0]["text"]
+    # a full wake that finishes its task is told only of its own next one, never a locked-down task's words
+    full_in = {"X-Relay-Mode": "full", "X-Relay-Lab": mine}
+    assert not mcp(c, cc, "start_task", {"task": t["mine_by_ama"]}, **full_in)["isError"]
+    r = mcp(c, cc, "finish_task", {"task": t["mine_by_ama"], "result": "Read it.", "stuck": True}, **full_in)
+    assert not r["isError"], r
+    text = r["content"][0]["text"]
+    assert "zed's task in zed's notebook" not in text and "ama's own task in zed's notebook" not in text

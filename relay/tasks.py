@@ -484,7 +484,8 @@ class Tasks:
         return ctx
 
     def finish(self, me: str, n: int, result: str, media: list, verdict: Optional[str] = None, stuck: bool = False,
-               then: Optional[list] = None, claims: Optional[list] = None, finding: Optional[str] = None, typed: bool = False) -> dict:
+               then: Optional[list] = None, claims: Optional[list] = None, finding: Optional[str] = None, typed: bool = False,
+               mode: Optional[str] = None, mode_lab: Optional[str] = None) -> dict:
         then = then or []
         if len(then) > THEN_MAX:
             raise TaskError(f"Hand on at most {THEN_MAX} tasks at once.")
@@ -501,7 +502,7 @@ class Tasks:
         nudge = self.nudge(me, n, result, typed)
         if nudge:
             raise TaskError(nudge)
-        out = self._finish(me, n, result, media, verdict, stuck, then, claims, finding, typed)
+        out = self._finish(me, n, result, media, verdict, stuck, then, claims, finding, typed, mode, mode_lab)
         if isinstance(out, _Refused):                 # nothing of the finish was written; the refusal was, in the same transaction
             raise TaskError(out.problems)
         return out
@@ -532,7 +533,7 @@ class Tasks:
                 c.execute("UPDATE lab_tasks SET nudged=? WHERE id=?", (json.dumps(sorted(done)), n))
             return said
 
-    def _finish(self, me, n, result, media, verdict, stuck, then, claims, finding, typed=False) -> dict:
+    def _finish(self, me, n, result, media, verdict, stuck, then, claims, finding, typed=False, mode=None, mode_lab=None) -> dict:
         with self.hub.store.tx() as c:
             r = self._mine(c, me, n)
             if "held" in r.keys() and r["held"] and not (r["held"] == "stopped" and r["started"]):
@@ -601,7 +602,7 @@ class Tasks:
                 hy.on_finished(c, self.row(c, n))           # the hypothesis it tested (or checked) is worked out again
             self._finished(c, self.row(c, n))
             self.hub.lab_changed(c, lab["thread"])
-            nxt = self.open_of(c, me)
+            nxt = [x for x in self.open_of(c, me) if not self.in_mode(c, x, mode, mode_lab)]   # a helper's wake: its own
             waiting = [x for x in self.waiting_on(c, lab["id"]) if x["owner"] != me]
         said = [f"Task {n} {'is marked stuck' if stuck else 'done'}."] + handed
         if nxt:

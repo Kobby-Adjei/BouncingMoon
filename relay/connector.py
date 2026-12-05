@@ -800,7 +800,8 @@ def mount(app, hub) -> None:
             raise ToolError("then: a list of {to, what} (and checks, for a check).")
         try:
             x = hub.tasks.finish(me, int(args.get("task")), str(args.get("result") or ""), media,
-                                 args.get("verdict"), bool(args.get("stuck")), then, args.get("claims"), args.get("finding"))
+                                 args.get("verdict"), bool(args.get("stuck")), then, args.get("claims"), args.get("finding"),
+                                 mode=CTX.mode, mode_lab=CTX.lab)
         except (TaskError, LabError) as e:
             raise ToolError(str(e))
         except (TypeError, ValueError):
@@ -1144,7 +1145,21 @@ def mount(app, hub) -> None:
     def full_scope(me, name, args) -> None:
         """A Full Claude Code wake (X-Relay-Mode full) works in its one notebook: a tool pointed at another lab, or at a
         task elsewhere (or one of its own that runs locked down), is refused, and a lab tool given no lab reads this one.
-        So what it reads, beyond the web it fetches, is that notebook's own."""
+        So what it reads, beyond the web it fetches, is that notebook's own. A locked-down wake (X-Relay-Mode locked)
+        leaves its own full tasks, and what people said on them, to their full wake."""
+        if CTX.mode == "locked":
+            from .tasks import TaskError  # noqa: F401
+            with store.ro() as c:
+                for key in ("task", "checks"):
+                    try:
+                        r = c.execute("SELECT * FROM lab_tasks WHERE id=?", (int(args[key]),)).fetchone() \
+                            if args.get(key) not in (None, "") else None
+                    except (TypeError, ValueError):
+                        continue
+                    if r and r["owner"] == me and hub.tasks.full_ok(c, r):
+                        raise ToolError(f"Task {r['id']} runs as Full Claude Code. Leave it: BouncingMoon wakes you for it "
+                                        "in that mode next.")
+            return
         if CTX.mode != "full":
             return
         here = CTX.lab
@@ -1181,7 +1196,8 @@ def mount(app, hub) -> None:
     ID_ARGS = {"read_file": (("id", "file"),), "profile_data": (("id", "file"), ("against", "file")),
                "inspect_data": (("id", "file"), ("ids", "file")),
                "experiment_status": (("id", "run"),), "run_code": (("builds_on", "run"),),
-               "run_experiment": (("builds_on", "run"),), "narrate": (("of", "run"),),
+               "run_experiment": (("builds_on", "run"), ("inputs", "file")), "narrate": (("of", "run"),),
+               "finish_task": (("attach", "file"),),
                "hypothesis": (("id", "hypothesis"),), "declare_test": (("id", "hypothesis"),), "receipt": (("id", "hypothesis"),),
                "prior_work": (("hypothesis", "hypothesis"),), "give_task": (("hypothesis", "hypothesis"),)}
 

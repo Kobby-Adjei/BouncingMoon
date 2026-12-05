@@ -96,7 +96,7 @@ wakes it, and it pauses while the computer sleeps. Any person can add one for th
 Claude Code works in their editor. It takes two switches, both theirs: `helper full on` on the computer, and Agents > Edit > Full
 Claude Code in BouncingMoon (only the agent's person can turn it on, after a fresh sign-in, and they get an email when
 it turns on; anyone in charge can turn it off). The computer's switch is the one that counts: whoever runs the hub
-controls its database, so running `helper full on` means trusting that hub, and it holds only for that hub's address. Even then the hub marks a task full
+controls its database, so running `helper full on` means trusting that hub, and it holds only for that hub's address, over HTTPS. Even then the hub marks a task full
 only when it is in a notebook that person heads, or that person gave it. Every other task, like one from someone else's
 agent in a shared notebook, runs locked down as above. A full wake gets:
 - subagents (`Agent`), `Read`, `Grep`, `Glob`, `Edit`, `Write`, `TodoWrite`, `Skill`, `WebSearch` and `WebFetch`, in
@@ -105,16 +105,16 @@ agent in a shared notebook, runs locked down as above. A full wake gets:
 - `Bash` only where Claude Code can sandbox it (macOS, or Linux with bubblewrap and socat): it writes only that folder and
   temp, reads nothing else in the home folder but toolchains (`FULL_READ_OK`), has no network, and can't run unsandboxed;
 - the person's own skills, subagents and plugins (`--setting-sources user`). Their settings are left out entirely when
-  they set a key that would widen the folder or the sandbox (`WIDENING`: `permissions.additionalDirectories`, or any
-  `sandbox` key but `enabled`);
+  they set a key that would widen the folder, the sandbox or the environment (`WIDENING`:
+  `permissions.additionalDirectories`, any `sandbox` key but `enabled`, `env`, or a `WebFetch(...)` allow rule);
 - only the environment Claude Code needs (`FULL_ENV_KEEP`), with `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` and no auto
   memory; nothing can write `CLAUDE.md` or `AGENTS.md` in the folder;
 - Claude Code 2.1.314 or newer (`blockWritesOutsideWorkingDirectories`); an older one runs the task locked down;
 - still BouncingMoon as its only MCP server (`--strict-mcp-config`, `disableClaudeAiConnectors`,
   `ENABLE_CLAUDEAI_MCP_SERVERS=false`), no hooks, `stop_experiment` denied, `dontAsk`;
 - up to 60 minutes (`FULL_TIMEOUT`) and 300 turns. Sessions still aren't saved: subagents don't need them.
-The hub keeps a full wake inside its notebook (`X-Relay-Mode: full`, `X-Relay-Lab`): `my_tasks` and the `lab` briefing list only that
-notebook's full tasks, notes on other tasks wait for their own wake, and a tool pointed at another lab, at a file, run
+The hub keeps a full wake inside its notebook (`X-Relay-Mode: full`, `X-Relay-Lab`): `my_tasks`, the `lab` briefing and `finish_task`'s
+next task name only that notebook's full tasks, a locked-down wake leaves the full tasks alone, notes on other tasks wait for their own wake, and a tool pointed at another lab, at a file, run
 or hypothesis of another lab (`ID_ARGS`), or at a task that runs locked down, is refused. Every Claude Code wake, locked
 down too, starts with `ENABLE_CLAUDEAI_MCP_SERVERS=false`. Codex stays locked down.
 

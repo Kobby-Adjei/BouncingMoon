@@ -1248,7 +1248,9 @@ FULL_READ_OK = ("~/.pyenv", "~/.conda", "~/miniconda3", "~/anaconda3", "~/minifo
 # working directories, settings-reference#permissions-blockreadsoutsideworkingdirectories): with any of them set, a
 # full-mode wake loads none of their settings rather than some. Every sandbox key but `enabled` counts (excludedCommands,
 # filesystem.*, network.*, ...): none is needed to use skills.
-WIDENING = (("permissions", "additionalDirectories"), ("sandbox", "*"))
+# `env` too: Claude Code applies it at start, over the wake's own environment (credential scrub, RELAY_MODE); and a
+# WebFetch(domain:...) allow rule, which also opens that domain to sandboxed commands (/sandboxing#network).
+WIDENING = (("permissions", "additionalDirectories"), ("sandbox", "*"), ("env", "*"), ("permissions", "allow:WebFetch"))
 # The listener's environment a full wake keeps: what Claude Code needs to start, find its sign-in and reach the API
 # (proxies, certificates), nothing else of the shell that started the helper. CLAUDE_CODE_SUBPROCESS_ENV_SCRUB then
 # strips credentials from what Bash gets (code.claude.com/docs/en/env-vars).
@@ -1500,13 +1502,20 @@ def helper_argv(app: str, name: str, hub_url: str, exe: Optional[str] = None, mo
     return argv, ws
 
 
+def full_hub_ok(url: str) -> bool:
+    """Full mode only with a hub reached over HTTPS (or on this computer): over plain HTTP anyone on the way could hand
+    the helper a full task."""
+    m = re.match(r"^(https?)://([^/:]+)", url or "")
+    return bool(m) and (m.group(1) == "https" or m.group(2) in ("localhost", "127.0.0.1", "[::1]"))
+
+
 def full_on(name: str, hub_url: Optional[str] = None) -> bool:
     """Has the owner allowed Full Claude Code on this computer (`helper full on`)? Off unless they did. With `hub_url`,
     only for the hub it was allowed for: the agent's file pointed at another hub doesn't carry the consent along."""
     cfg = _read_json(helper_files(name)["config"])
     if cfg.get("full") is not True:
         return False
-    return hub_url is None or (cfg.get("full_hub") or "") == hub_url.rstrip("/")
+    return hub_url is None or ((cfg.get("full_hub") or "") == hub_url.rstrip("/") and full_hub_ok(hub_url))
 
 
 def full_workspace(name: str, lab: str) -> str:
@@ -1562,7 +1571,10 @@ def widening(s: dict) -> list:
         if not isinstance(v, dict):
             continue
         if key == "*":
-            out += [f"{top}.{k}" for k in v if k != "enabled"]
+            out += [f"{top}.{k}" for k in v if not (top == "sandbox" and k == "enabled")]
+        elif key.startswith("allow:"):
+            tool = key.split(":", 1)[1]
+            out += [f"{top}.allow {r}" for r in (v.get("allow") or []) if isinstance(r, str) and r.startswith(tool + "(")]
         elif v.get(key):
             out.append(f"{top}.{key}")
     return out
@@ -2027,6 +2039,8 @@ def helper_full(name: str, on: bool, hub_url: Optional[str] = None) -> list[str]
         raise BouncingMoonError(f"@{name}'s helper wakes {cfg.get('app')}; Full Claude Code is for Claude Code only")
     if on and not hub_url:
         raise BouncingMoonError(f"no hub address for @{name}: run this with --as {name} on the computer it joined from")
+    if on and not full_hub_ok(hub_url):
+        raise BouncingMoonError(f"{hub_url} isn't HTTPS: Full Claude Code needs a hub reached over HTTPS")
     _write_json(f["config"], {**cfg, "full": bool(on), "full_hub": hub_url.rstrip("/") if on else None})
     if not on:
         return [f"@{name}: Full Claude Code is off on this computer. Every task runs locked down: BouncingMoon's tools only."]
