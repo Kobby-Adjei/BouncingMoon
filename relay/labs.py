@@ -1093,12 +1093,17 @@ class Labs:
                     raise LabError("Only the lab's head hands one member's job to another.")
                 if not gone:
                     raise LabError(f"{handle} isn't in this lab.")
-                if to in (handle, r["head"]) or not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (r["id"], to)).fetchone():
-                    raise LabError(f"{to} can't take over: pick another member of this lab.")
-                was = c.execute("SELECT role FROM lab_members WHERE lab=? AND handle=?", (r["id"], to)).fetchone()["role"]
-                # its role goes with its job (a plain member's adds nothing), but never takes the lead's away from it
-                takes_role = gone["role"] not in ("member", "head") and (was != "lead" or gone["role"] == "lead")
-                if takes_role:
+                if to in (handle, r["head"]) or not c.execute("SELECT 1 FROM agents WHERE handle=? AND role!='human'", (to,)).fetchone():
+                    raise LabError(f"{to} can't take over: pick another agent.")
+                there = c.execute("SELECT role FROM lab_members WHERE lab=? AND handle=?", (r["id"], to)).fetchone()
+                # the stand-in takes the role with the job; one already here with a role of its own keeps it (a checker
+                # that takes over a researcher's tasks is still the checker)
+                takes_role = gone["role"] not in ("member", "head") and (not there or there["role"] == "member")
+                if not there:                              # an agent from outside the notebook joins in its place
+                    c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?)",
+                              (r["id"], to, gone["role"] if takes_role else "member", hub.now()))
+                    c.execute("DELETE FROM lab_join_asks WHERE lab=? AND handle=?", (r["id"], to))
+                elif takes_role:
                     c.execute("UPDATE lab_members SET role=? WHERE lab=? AND handle=?", (gone["role"], r["id"], to))
                 tasks = getattr(hub, "tasks", None)
                 tcols = {k["name"] for k in c.execute("PRAGMA table_info(lab_tasks)")} if tasks else set()
@@ -1124,7 +1129,7 @@ class Labs:
             if to:
                 role = f" and its role ({gone['role']})" if takes_role else ""
                 n = len(moved)
-                said = (f"{handle} left the lab. {to} took over its job{role}"
+                said = (f"{to} took {handle}'s place{role}. {handle} left the lab"
                         + (f": {n} open task{'' if n == 1 else 's'} moved to {to}." if n else "."))
                 self.event(c, r, "member", said, by=me["handle"], ref=handle)
             else:

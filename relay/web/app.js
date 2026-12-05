@@ -248,6 +248,7 @@ function menu(btn, items) {
   for (const it of items.filter(Boolean)) {
     if (it === "-") { box.append(h("hr")); continue; }
     box.append(h("button", { type: "button", role: "menuitem", disabled: !!it.off, title: it.title || null, onclick: () => { close(); it.run(); } },
+      it.face ? h("span", { class: "ml" }, avatar(it.face, "sm"), h("span", { text: it.label })) :
       it.dot ? h("span", { class: "ml" }, h("span", { class: "dot" + (it.dot[1] ? " " + it.dot[1] : ""), "aria-hidden": "true" }), h("span", { text: it.label }),
         h("span", { class: "vh", text: ", " + it.dot[0] })) : h("span", { text: it.label }),
       it.about ? h("span", { class: "about", text: it.about }) : null));
@@ -256,7 +257,7 @@ function menu(btn, items) {
   host.append(box);
   const r = btn.getBoundingClientRect(), hr = host === document.body ? { left: -scrollX, top: -scrollY } : host.getBoundingClientRect();
   box.style.top = `${r.bottom - hr.top + 4}px`;
-  box.style.left = `${Math.max(8, Math.min(r.left - hr.left, document.documentElement.clientWidth - box.offsetWidth - 8 - (host === document.body ? -scrollX : hr.left)))}px`;
+  box.style.left = `${Math.max(8, Math.min(r.left - hr.left, host === document.body ? document.documentElement.clientWidth - box.offsetWidth - 8 + scrollX : host.clientWidth - box.offsetWidth - 8))}px`;
   btn.setAttribute("aria-expanded", "true");
   const kids = () => [...box.querySelectorAll("button:not(:disabled)")];
   function keys(e) {
@@ -4622,40 +4623,33 @@ async function joinNotebook(handle, role) {
 }
 function agentsSheet() {
   const body = h("div", { class: "stack" });
-  let outFor = null;                          // the member whose Take out is open, asking who takes over its job
   async function paint() {
     const head = isHead(), lab = NB.lab;
     const row = (p) => {
       const a = AGENTS[p.handle];
       const role = p.role === "head" ? h("span", { text: "Head" }) : head ? roleSelect(p.role, `Role for ${nm(p.handle)}`) : h("span", { text: ROLE[p.role] || p.role });
       if (role.classList.contains("pick")) role.addEventListener("change", async () => { role.disabled = true; try { await api("POST", `/labs/${enc(LAB)}/members`, { handle: p.handle, role: role.value }); await refresh(true); done(role, "Saved"); } catch (x) { toast(x.message); } role.disabled = false; });
-      // the head taking an agent out picks who takes over its job (its open tasks and its role), or no one
-      const heirs = head ? Object.values(NB.people).filter((q) => q.handle !== p.handle && q.role !== "head" && !q.person) : [];
-      const takeOut = async (e, to) => { e.currentTarget.disabled = true;
+      // Swap: the head picks who takes this agent's place (its open tasks, and its role unless the new one has its own), or no one
+      const takeOut = async (btn, to) => { btn.disabled = true;
         try { const r = await api("DELETE", `/labs/${enc(LAB)}/members/${enc(p.handle)}` + (to ? `?to=${enc(to)}` : ""));
-          outFor = null; await refresh(true); paint();
-          const hd = r && r.handed; done(null, hd ? `${nm(hd.to)} took over ${nm(p.handle)}'s job` + (hd.moved.length ? `: ${hd.moved.length} open task${hd.moved.length === 1 ? "" : "s"}` : "") : `${nm(p.handle)} taken out`);
-        } catch (x) { toast(x.message); e.currentTarget.disabled = false; } };
-      const out = p.role !== "head" && (head || p.handle === ME.handle) ? h("button", { class: "link", type: "button", "data-k": "member-out-" + p.handle, "aria-label": `Take ${nm(p.handle)} out of this notebook`, "aria-expanded": heirs.length ? String(outFor === p.handle) : null,
-        onclick: (e) => { if (heirs.length) { outFor = outFor === p.handle ? null : p.handle; paint(); } else takeOut(e, null); } }, "Take out") : null;
-      const main = h("tr", null, h("td", null, agentName(p.handle)), h("td", { class: "dim" }, p.person ? null : nowLine(a, p)), h("td", null, role), h("td", null, out));
-      if (outFor !== p.handle || !heirs.length) return main;
-      const heir = select([...heirs.map((q) => [q.handle, `${nm(q.handle)} takes over its job`, q.role !== "member" ? `now the ${ROLE[q.role] || q.role}` : ""]), ["", "No one: drop its open work"]],
-        heirs[0].handle, { "aria-label": `Who takes over ${nm(p.handle)}'s job`, "data-k": "member-heir-" + p.handle, style: "width:auto;min-width:260px" });
-      const words = h("p", { class: "hint" });
-      const say = () => { const q = NB.people[heir.value], keeps = p.role === "member" || (q && q.role === "lead" && p.role !== "lead");     // as the hub decides it
-        words.textContent = heir.value ? `${nm(heir.value)} gets ${nm(p.handle)}'s open tasks, with where it got to${keeps ? "" : `, and its role (${ROLE[p.role] || p.role})`}. ${nm(p.handle)} gets no more work here. To switch back, add ${nm(p.handle)} again and hand the job back the same way.`
-        : `${nm(p.handle)}'s open tasks here are dropped.`; };
-      heir.addEventListener("change", say); say();
-      return [main, h("tr", { class: "outrow" }, h("td", { colspan: "4" }, h("div", { class: "row", style: "align-items:center;gap:10px;flex-wrap:wrap" }, heir,
-        h("button", { class: "btn small danger", type: "button", "data-k": "member-out-yes-" + p.handle, onclick: (e) => takeOut(e, heir.value || null) }, `Take ${nm(p.handle)} out`),
-        h("button", { class: "btn small", type: "button", onclick: () => { outFor = null; paint(); } }, "Cancel")), words))];
+          await refresh(true); paint();
+          const hd = r && r.handed; done(null, hd ? `${nm(hd.to)} in, ${nm(p.handle)} out` : `${nm(p.handle)} out`);
+        } catch (x) { toast(x.message); btn.disabled = false; } };
+      const takes = (q) => p.role !== "member" && (!q || q.role === "member");      // as the hub decides it
+      const inNb = p.person ? [] : Object.values(NB.people).filter((q) => q.handle !== p.handle && q.role !== "head" && !q.person);
+      const outside = p.person ? [] : usable().filter((a) => a.role !== "human" && !NB.people[a.handle]);
+      const swapItem = (handle, q) => ({ face: handle, label: nm(handle), about: ROLE[takes(q) ? p.role : q.role] || (q ? q.role : ""), run: () => takeOut(btn, handle) });
+      const btn = p.role === "head" ? null : head ? h("button", { class: "link", type: "button", "data-k": "member-swap-" + p.handle, "aria-haspopup": "menu", "aria-expanded": "false", "aria-label": `Swap ${nm(p.handle)} for another agent`,
+          onclick: (e) => menu(e.currentTarget, [...inNb.map((q) => swapItem(q.handle, q)), inNb.length && outside.length ? "-" : null, ...outside.map((a) => swapItem(a.handle, null)), inNb.length || outside.length ? "-" : null,
+            { label: "Remove", run: () => takeOut(btn, null) }]) }, "Swap")
+        : p.handle === ME.handle ? h("button", { class: "link", type: "button", "data-k": "member-out-" + p.handle, onclick: (e) => takeOut(e.currentTarget, null) }, "Leave") : null;
+      return h("tr", null, h("td", null, agentName(p.handle)), h("td", { class: "dim" }, p.person ? null : nowLine(a, p)), h("td", null, role), h("td", null, btn));
     };
     const others = usable().filter((a) => !NB.people[a.handle]);
     const pick = others.length ? select(others.map((a) => [a.handle, ...optLines(a.handle)]), null, { "aria-label": "An agent on this hub" }) : null;
     const add = pick && head ? h("div", { class: "row" }, h("div", { class: "grow" }, pick), h("button", { class: "btn", type: "button", onclick: async (e) => { e.currentTarget.disabled = true; try { await joinNotebook(pick.value); await refresh(true); paint(); } catch (x) { toast(x.message); e.currentTarget.disabled = false; } } }, "Add to this notebook")) : null;
     fill(body,
-      h("div", { class: "tablewrap" }, h("table", { class: "t teamt" }, h("thead", null, h("tr", null, ...["Name", "Now", "Role", ""].map((t) => h("th", { scope: "col" }, t || h("span", { class: "vh", text: "Take out" }))))),
+      h("div", { class: "tablewrap" }, h("table", { class: "t teamt" }, h("thead", null, h("tr", null, ...["Name", "Now", "Role", ""].map((t) => h("th", { scope: "col" }, t || h("span", { class: "vh", text: "Swap" }))))),
         h("tbody", null, ...Object.values(NB.people).map(row)))),
       head ? null : h("p", { class: "hint", text: `Only ${lab.head}, who started this notebook, changes roles.` }),
       add,
