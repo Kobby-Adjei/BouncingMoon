@@ -580,7 +580,7 @@ def mount(app, hub) -> None:
         tasks = [t for t in x["tasks"] if not lab or t["lab"] == lab]
         shown: list = []
         with store.ro() as c:
-            text = hub.tasks.for_agent(c, me, lab, shown=shown)
+            text = hub.tasks.for_agent(c, me, lab, shown=shown, model=CTX.model)   # the same tasks, by the same rule
         talk.deliver(shown)                        # what people said on them: it has it now
         return (text or ("Nothing in this lab is yours now." if lab else "Nothing is yours now.")
                 + ("" if text else " Tell your user that in one line, then stop.")), {"tasks": tasks}

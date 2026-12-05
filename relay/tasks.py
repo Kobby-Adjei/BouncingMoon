@@ -422,15 +422,24 @@ class Tasks:
                         "BouncingMoon wakes you on its model next.")
         return None
 
+    def not_now(self, c, r, model: Optional[str] = None) -> Optional[str]:
+        """Why its agent can't start this open task now, in words for the agent, or None. The one rule for every view:
+        a helper is only woken for a task (/tasks/mine) its agent can start (start_task), and my_tasks lists the rest
+        as "not yet" with this reason, so the two never disagree."""
+        why = self.runs_on(c, r, model)
+        if why:
+            return why
+        gone = self.withdrawn_idea(c, r)
+        if gone:
+            return f"Task {r['id']} works on {gone}, which was withdrawn: it takes no new work. Its giver or the head can take the task back."
+        return None
+
     def start(self, me: str, n: int, model: Optional[str] = None) -> dict:
         with self.hub.store.tx() as c:
             r = self._mine(c, me, n)
-            why = self.runs_on(c, r, model)
+            why = self.not_now(c, r, model)
             if why:
                 raise TaskError(why)
-            gone = self.withdrawn_idea(c, r)
-            if gone:
-                raise TaskError(f"Task {n} works on {gone}, which was withdrawn: it takes no new work. Its giver or the head can take the task back.")
             now = self.hub.now()
             c.execute("UPDATE lab_tasks SET status='working', started=COALESCE(started, ?), seen=COALESCE(seen, ?), touched=? WHERE id=?",
                       (now, now, now, n))
@@ -781,9 +790,11 @@ class Tasks:
         return out
 
     # ------------------------------------------------------------ what each side sees
-    def for_agent(self, c, me: str, lab_id: Optional[str] = None, brief: bool = True, shown: Optional[list] = None) -> str:
+    def for_agent(self, c, me: str, lab_id: Optional[str] = None, brief: bool = True, shown: Optional[list] = None,
+                  model: Optional[str] = None) -> str:
         """The caller's open tasks, as an agent reads them from my_tasks or in the lab briefing: each with what people
-        said on it (talk.py), and, from my_tasks, the head's brief for each lab. `shown` collects the notes it now has."""
+        said on it (talk.py), and, from my_tasks, the head's brief for each lab. `shown` collects the notes it now has.
+        A task it can't start now (not_now, on the model its app was woken on) is listed as "not yet", with why."""
         rows = self.open_of(c, me, lab_id)
         if not rows:
             return ""
@@ -806,9 +817,8 @@ class Tasks:
                     t = self.row(c, r["checks"])
                     what += f" (a check of task {t['id']} by {t['owner']}: {t['summary'] or first_line(t['result'] or '') or 'no result yet'})"
                 extra = r["brief"] if "brief" in r.keys() and r["brief"] else ""
-                from .loop import waits as held_why
-                held = held_why(c, r)
-                if held:                           # with autopilot off it waits for the head's OK (loop.py): not to start yet
+                held = self.not_now(c, r, model)
+                if held:                           # held for the head's OK (loop.py), its model, a withdrawn idea: not to start yet
                     out.append(f"- Task {r['id']} from {r['giver']}, not yet: {held}")
                     continue
                 out.append(f"- Task {r['id']} from {r['giver']}{' (working)' if r['status'] == 'working' else ''}: {what}" + (f" {extra}" if extra else "")
@@ -838,7 +848,7 @@ class Tasks:
             with store.ro() as c:
                 # a task whose model waits for its person's OK isn't anyone's to do yet; an app woken on one model sees
                 # only the tasks that run on it (the others get their own wake)
-                rows = [r for r in self.open_of(c, me) if (after is None or r["turn"] > after) and not self.runs_on(c, r, model)]
+                rows = [r for r in self.open_of(c, me) if (after is None or r["turn"] > after) and not self.not_now(c, r, model)]
                 out = [self.out(c, r) for r in sorted(rows, key=lambda r: (r["turn"], r["id"]))]
                 turns = {r["id"]: r["turn"] for r in rows}
             if out or time.monotonic() >= deadline:

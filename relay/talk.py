@@ -345,14 +345,25 @@ class Talk:
                                 f"{owner} tries again with your note." if retry else f"Sent back to {owner} with your note."}
             raise TalkError(f"Task {n} was taken back: there's nothing to reply to.")
 
+    @staticmethod
+    def handed_waiting(c, r) -> list:
+        """What a finished task handed on that still waits for the head's OK (loop.py): the hand-offs its agent gave
+        while it worked on it, or with its finish (`then`). Its result's "Needs from you: OK …" is about these."""
+        if r["status"] not in ("done", "stuck"):
+            return []
+        since, until = r["started"] or r["created"], (r["finished"] or r["touched"]) + 1
+        return c.execute("SELECT * FROM lab_tasks WHERE lab=? AND giver=? AND held='handoff' AND status IN ('waiting','working')"
+                         " AND created>=? AND created<=? ORDER BY id", (r["lab"], r["owner"], since, until)).fetchall()
+
     def _approve_waiting(self, me: str, n: int, text: str, to, ask) -> Optional[dict]:
-        """"Go ahead" on a task whose run already waits for this person's OK: that is the OK."""
+        """"Go ahead" on a task whose run already waits for this person's OK: that is the OK. On a finished task whose
+        agent handed work on that waits for the head's OK, it is the OK for that work: the finished task stays finished
+        (sent back, its agent would be woken for work it already did, and the work waiting for the OK still wouldn't go)."""
         if to or ask is not None or not go_ahead(text):
             return None
         hub = self.hub
         ex = getattr(hub, "experiments", None) or getattr(hub.labs.hub, "experiments", None)
-        if not ex:
-            return None
+        loop = getattr(hub, "loop", None)
         with hub.store.ro() as c:
             r = c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
             if not r or self.asks_open(c, n):
@@ -360,7 +371,23 @@ class Talk:
             lab = hub.labs.find(c, me, r["lab"])
             self._seen_by(c, me, r, lab)
             x = c.execute("SELECT id, title FROM experiments WHERE task=? AND status='proposed' ORDER BY created DESC LIMIT 1", (n,)).fetchone() \
-                if c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone() else None
+                if ex and c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone() else None
+            handed = self.handed_waiting(c, r) if not x and loop and me == lab["head"] else []
+        if handed:
+            from .loop import LoopError
+            oked = []
+            for t in handed:
+                try:
+                    oked += loop.ok(me, t["id"])["ok"]
+                except LoopError:                     # stopped everything, or taken back meanwhile: what's left says so itself
+                    pass
+            if not oked:
+                return None
+            names = sorted({t["owner"] for t in handed if t["id"] in oked})
+            with hub.store.tx() as c:
+                self._note(c, n, lab["id"], me, text, effect=f"OK'd what it handed on: {', '.join(f'task {k}' for k in oked)}")
+                hub.lab_changed(c, lab["thread"])
+            return {"task": n, "did": "approved", "ok": oked, "said": f"OK'd: {' and '.join(names)} can start now."}
         if not x:
             return None
         try:
