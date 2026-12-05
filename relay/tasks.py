@@ -192,6 +192,8 @@ class Tasks:
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN note TEXT")
             if "nudged" not in cols:                                             # reminders finish_task gave once (chore, repeat)
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN nudged TEXT")
+            if "from_task" not in cols:                                          # the task its giver was doing when it handed this on
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN from_task INTEGER")
             from .loop import ensure as loop_ensure                              # held for the head's OK; a paused notebook (loop.py)
             loop_ensure(c)
             # a person's own run is read in its cell: the hidden "read its output" tasks older hubs gave people are closed
@@ -303,9 +305,12 @@ class Tasks:
 
     def give(self, c, me: str, lab_ref, to: str, what: str, checks: Optional[int] = None, kind: str = "work",
              run: Optional[str] = None, hypothesis: Optional[str] = None, brief: Optional[str] = None,
-             model: Optional[str] = None, model_why: Optional[str] = None, hold: Optional[str] = None) -> dict:
+             model: Optional[str] = None, model_why: Optional[str] = None, hold: Optional[str] = None,
+             from_task: Optional[int] = None) -> dict:
         """hold: the hub's own coordinating ("step") or checking ("handoff") task, which waits for the head's OK with autopilot
-        off, as a task one agent gives another does (loop.py)."""
+        off, as a task one agent gives another does (loop.py). from_task: the giver's own task this hands on from (its
+        `then`, or give_task while doing it); without one, an agent's only working task in the lab. The head's Approve
+        under that task's result OKs exactly these (talk.py)."""
         labs = self.hub.labs
         lab = labs.find(c, me, lab_ref)
         if me != self.hub.SYSTEM and me != lab["head"] and not self._member(c, lab["id"], me):
@@ -335,6 +340,11 @@ class Tasks:
         cur = c.execute("INSERT INTO lab_tasks(lab,step,kind,owner,giver,what,checks,status,created,touched,turn,held) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                         (lab["id"], lab["step"], kind, owner, me, what, target["id"] if target else None, "waiting", now, now, self._turn(c), held))
         n = cur.lastrowid
+        if from_task is None and me != self.hub.SYSTEM and c.execute("SELECT 1 FROM agents WHERE handle=? AND role='agent'", (me,)).fetchone():
+            doing = c.execute("SELECT id FROM lab_tasks WHERE lab=? AND owner=? AND status='working' AND id!=?", (lab["id"], me, n)).fetchall()
+            from_task = doing[0]["id"] if len(doing) == 1 else None
+        if from_task is not None:
+            c.execute("UPDATE lab_tasks SET from_task=? WHERE id=?", (int(from_task), n))
         if run:
             c.execute("UPDATE lab_tasks SET run=? WHERE id=?", (run, n))
         hy = getattr(self.hub, "hypotheses", None)
@@ -571,7 +581,7 @@ class Tasks:
                 if not isinstance(t, dict) or not t.get("to") or not t.get("what"):
                     raise TaskError("then: a list of {to, what} (and checks, for a check).")
                 handed.append(self.give(c, me, lab["id"], str(t["to"]), str(t["what"]),
-                                        int(t["checks"]) if t.get("checks") not in (None, "") else None)["said"])
+                                        int(t["checks"]) if t.get("checks") not in (None, "") else None, from_task=n)["said"])
             if status == "done":
                 auto = self.auto_check(c, self.row(c, n))
                 if auto:

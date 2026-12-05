@@ -72,35 +72,73 @@ def test_a_run_result_task_and_a_task_whose_model_waits_agree_in_every_view(hub)
     assert m in not_yet and m not in listed
 
 
-def test_approve_on_a_finished_task_oks_what_it_handed_on_and_wakes_nobody_for_it(hub):
+def read_task(app, lab, cc_run):
+    with app.state.store.tx() as db:                                  # the hub gives the run's result to read, as "relay"
+        app.state.tasks.run_ended(db, {"thread": lab["thread"], "proposed_by": "cc", "title": "Run", "id": cc_run, "task": None},
+                                  "done", "finished in 12m 59s in the cloud")
+        return db.execute("SELECT id FROM lab_tasks WHERE run=?", (cc_run,)).fetchone()["id"]
+
+
+def cell_of(c, kobby, lab, n):
+    return next(k for k in c.get(f"/labs/{lab['id']}/notebook", headers=H(kobby)).json()["cells"] if k.get("task") == n)
+
+
+def test_approve_oks_exactly_what_that_task_handed_on_and_never_reopens_it(hub):
     c, app, kobby = hub
     cc, cx = helper(c, kobby, "cc", "claude-code"), helper(c, kobby, "cx", "codex")
     lab = lab_of(c, kobby, [{"handle": "cc", "role": "lead"}, {"handle": "cx", "role": "researcher"}])
-    x = {"thread": lab["thread"], "proposed_by": "cc", "title": "Full test", "id": "ex_full", "task": None}
-    with app.state.store.tx() as db:
-        app.state.tasks.run_ended(db, x, "done", "finished in 12m 59s in the cloud")
-        n = db.execute("SELECT id FROM lab_tasks WHERE run='ex_full'").fetchone()["id"]
-    assert not mcp(c, cc, "start_task", {"task": n})[2]
-    _, given, _ = mcp(c, cc, "give_task", {"lab": lab["id"], "to": "cx", "what": "Rerun Gemini only, with the groups named."})
-    assert given["held"] == "handoff"
-    _, _, err = mcp(c, cc, "finish_task", {"task": n, "result": "Gemini hears taps: 0.73 with audio, 0.41 without.\n\n"
-                                                                  "Needs from you: OK the researcher's Gemini rerun."})
-    assert not err
-    cell = next(k for k in c.get(f"/labs/{lab['id']}/notebook", headers=H(kobby)).json()["cells"] if k.get("task") == n)
-    assert cell["closing_ask"]["options"] == ["Approve", "Not yet"]   # the app draws Approve under the finished task
+    n1, n2 = read_task(app, lab, "ex_full"), read_task(app, lab, "ex_voxtral")
+    assert not mcp(c, cc, "start_task", {"task": n1})[2] and not mcp(c, cc, "start_task", {"task": n2})[2]   # two at once
+    _, h1, _ = mcp(c, cc, "give_task", {"lab": lab["id"], "to": "cx", "what": "Rerun Gemini only.", "task": n1})
+    _, h2, _ = mcp(c, cc, "give_task", {"lab": lab["id"], "to": "cx", "what": "Retry Voxtral with fewer calls.", "task": n2})
+    assert h1["held"] == h2["held"] == "handoff"
+    mcp(c, cc, "finish_task", {"task": n1, "result": "Gemini hears taps: 0.73 with audio, 0.41 without.\n\n"
+                                                     "Needs from you: OK the researcher's Gemini rerun."})
+    ask = cell_of(c, kobby, lab, n1)["closing_ask"]
+    assert ask["options"] == ["Approve", "Not yet"] and ask["handoffs"] == [h1["id"]]     # the hub names what Approve OKs
     cursor = c.get("/tasks/mine", params={"after": 0, "wait": 0}, headers=H(cc)).json()["cursor"]
-    r = c.post(f"/tasks/{n}/reply", headers=H(kobby), json={"text": "Approve"}).json()   # what that Approve sends
-    assert r["did"] == "approved" and r["ok"] == [given["id"]]
-    t = c.get(f"/tasks/{n}", headers=H(kobby)).json()
-    assert t["status"] == "done"                                      # the finished task stays finished
+    bad = c.post(f"/tasks/{n1}/reply", headers=H(kobby), json={"text": "Approve", "ok": [h2["id"]]})
+    assert bad.status_code == 400 and "wasn't handed on from" in bad.text                 # another task's hand-off: refused
+    r = c.post(f"/tasks/{n1}/reply", headers=H(kobby), json={"text": "Approve", "ok": ask["handoffs"]}).json()
+    assert r["did"] == "approved" and r["ok"] == [h1["id"]]
+    assert c.get(f"/tasks/{h2['id']}", headers=H(kobby)).json()["held"] == "handoff"     # the concurrent task's hand-off waits
+    assert c.get(f"/tasks/{n1}", headers=H(kobby)).json()["status"] == "done"              # the finished task stays finished
     assert c.get("/tasks/mine", params={"after": cursor, "wait": 0}, headers=H(cc)).json()["tasks"] == []   # cc isn't woken
-    assert woken(c, cx) == [given["id"]]                              # the researcher's rerun goes
-    cell = next(k for k in c.get(f"/labs/{lab['id']}/notebook", headers=H(kobby)).json()["cells"] if k.get("task") == n)
-    assert not cell.get("closing_ask")                                # answered: no second Approve
-    # nothing handed on waits: a plain Approve still goes back to the agent, as before
-    with app.state.store.tx() as db:
-        app.state.tasks.run_ended(db, {**x, "id": "ex_two"}, "done", "finished in 1s")
-        m = db.execute("SELECT id FROM lab_tasks WHERE run='ex_two'").fetchone()["id"]
+    assert woken(c, cx) == [h1["id"]]                                                   # the rerun goes
+    assert not cell_of(c, kobby, lab, n1).get("closing_ask")                            # answered: no second Approve
+    # a double click (or a retry): said, never sent back
+    for body in ({"text": "Approve", "ok": ask["handoffs"]}, {"text": "Approve"}):
+        again = c.post(f"/tasks/{n1}/reply", headers=H(kobby), json=body).json()
+        assert again["did"] == "approved" and again["ok"] == [] and again["said"] == "Already approved."
+    assert c.get(f"/tasks/{n1}", headers=H(kobby)).json()["status"] == "done"
+    assert c.get("/tasks/mine", params={"after": cursor, "wait": 0}, headers=H(cc)).json()["tasks"] == []
+
+
+def test_approve_while_everything_is_stopped_says_resume_first_and_reopens_nothing(hub):
+    c, app, kobby = hub
+    cc, cx = helper(c, kobby, "cc", "claude-code"), helper(c, kobby, "cx", "codex")
+    lab = lab_of(c, kobby, [{"handle": "cc", "role": "lead"}, {"handle": "cx", "role": "researcher"}])
+    n = read_task(app, lab, "ex_full")
+    mcp(c, cc, "start_task", {"task": n})
+    mcp(c, cc, "finish_task", {"task": n, "result": "Gemini hears taps.\n\nNeeds from you: OK the researcher's rerun.",
+                               "then": [{"to": "cx", "what": "Rerun Gemini only."}]})        # handed on with its finish
+    h = cell_of(c, kobby, lab, n)["closing_ask"]["handoffs"]
+    assert len(h) == 1
+    c.put(f"/labs/{lab['id']}/paused", headers=H(kobby), json={"paused": True})
+    r = c.post(f"/tasks/{n}/reply", headers=H(kobby), json={"text": "Approve", "ok": h})
+    assert r.status_code == 400 and "Everything is stopped: Resume first" in r.text
+    assert c.get(f"/tasks/{n}", headers=H(kobby)).json()["status"] == "done" and woken(c, cc) == [] and woken(c, cx) == []
+    c.put(f"/labs/{lab['id']}/paused", headers=H(kobby), json={"paused": False})
+    assert c.post(f"/tasks/{n}/reply", headers=H(kobby), json={"text": "Approve", "ok": h}).json()["ok"] == h
+    assert woken(c, cx) == h and woken(c, cc) == []
+
+
+def test_approve_with_nothing_handed_on_still_goes_back_to_the_agent(hub):
+    c, app, kobby = hub
+    cc = helper(c, kobby, "cc", "claude-code")
+    lab = lab_of(c, kobby, [{"handle": "cc", "role": "lead"}])
+    m = read_task(app, lab, "ex_two")
     mcp(c, cc, "start_task", {"task": m})
     mcp(c, cc, "finish_task", {"task": m, "result": "Voxtral failed most calls.\n\nNeeds from you: approve retrying Voxtral with fewer calls."})
+    assert cell_of(c, kobby, lab, m)["closing_ask"]["handoffs"] == []
     assert c.post(f"/tasks/{m}/reply", headers=H(kobby), json={"text": "Approve"}).json()["did"] == "sent_back"
