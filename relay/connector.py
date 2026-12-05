@@ -141,6 +141,7 @@ TOOLS = [
             "to": {"type": "string", "description": "A member's name, or a role"},
             "what": {"type": "string", "description": "The ask, in one or two sentences"},
             "checks": {"type": "integer", "description": "Optional: the task this one checks"},
+            "task": {"type": "integer", "description": "Optional: your own task this hands on from (the one you're doing)"},
             "hypothesis": {"type": "string", "description": "Optional: the hypothesis (hy_…) this task tests"},
             "model": {"type": "string", "description": "Optional, for a member whose model is chosen per task (the lab's briefing "
                                                        "lists them): the model that fits this work, e.g. google/gemini-3-flash-preview "
@@ -590,7 +591,7 @@ def mount(app, hub) -> None:
         tasks = [t for t in x["tasks"] if not lab or t["lab"] == lab]
         shown: list = []
         with store.ro() as c:
-            text = hub.tasks.for_agent(c, me, lab, shown=shown, mode=CTX.mode, mode_lab=CTX.lab)
+            text = hub.tasks.for_agent(c, me, lab, shown=shown, model=CTX.model, mode=CTX.mode, mode_lab=CTX.lab)   # the same tasks, by the same rule
         talk.deliver(shown)                        # what people said on them: it has it now
         return (text or ("Nothing in this lab is yours now." if lab else "Nothing is yours now.")
                 + ("" if text else " Tell your user that in one line, then stop.")), {"tasks": tasks}
@@ -714,6 +715,18 @@ def mount(app, hub) -> None:
                      "Give ids to run_experiment as inputs to use them in a run.")
         return "\n".join(lines), x
 
+    def mine_from(me, n):
+        """give_task's `task`: one of the caller's own tasks, or None (the hub then links its only working one)."""
+        try:
+            n = int(n) if n not in (None, "") else None
+        except (TypeError, ValueError):
+            raise ToolError("task: the number of your own task this hands on from.")
+        if n is not None:
+            with store.ro() as c:
+                if not c.execute("SELECT 1 FROM lab_tasks WHERE id=? AND owner=?", (n, me)).fetchone():
+                    raise ToolError(f"task: {n} isn't one of your tasks.")
+        return n
+
     def tool_give_task(me, args):
         from .tasks import TaskError
         try:
@@ -721,7 +734,7 @@ def mount(app, hub) -> None:
                 x = hub.tasks.give(c, me, str(args.get("lab", "")), str(args.get("to") or ""), str(args.get("what") or ""),
                                    int(args["checks"]) if args.get("checks") not in (None, "") else None,
                                    hypothesis=args.get("hypothesis") or None, model=args.get("model") or None,
-                                   model_why=args.get("model_why") or None)
+                                   model_why=args.get("model_why") or None, from_task=mine_from(me, args.get("task")))
         except (TaskError, LabError, ValueError) as e:
             raise ToolError(str(e))
         return x["said"], x["task"]

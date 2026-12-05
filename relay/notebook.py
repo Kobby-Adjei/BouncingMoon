@@ -212,7 +212,10 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                 answered = any(x["at"] >= after for x in said_on.get(t["id"], []))
                 ran_since = has("experiments") and c.execute("SELECT 1 FROM experiments WHERE task=? AND created>=?", (t["id"], after)).fetchone()
                 if ask and not base["shows"] and not answered and not ran_since:
-                    base["closing_ask"] = {"text": ask, "run": proposes_run(t["result"] or ""), "options": ["Approve", "Not yet"]}
+                    from .talk import Talk                 # what its Approve OKs: the hand-offs it gave that wait for the head
+                    handoffs = [h["id"] for h in Talk.handed_on(c, t["id"])]
+                    base["closing_ask"] = {"text": ask, "run": proposes_run(t["result"] or ""), "options": ["Approve", "Not yet"],
+                                           "handoffs": handoffs}
             cells.append({**base, "kind": "task", "finding": col(t, "finding"), "claims": claims,
                           "checks": [{"task": k["id"], "by": k["owner"], "status": k["status"], "verdict": k["verdict"]} for k in o["checked_by"]]})
 

@@ -106,3 +106,16 @@ def test_a_computer_of_your_own_gets_the_labs_files_in_data_too(lab):
     job = c.post("/runner/claim", headers=H(token), json={}).json()["experiment"]
     files = {f["name"]: f for f in job["input_files"]}
     assert files["scores.csv"]["dir"] == "data" and "/original" in files["scores.csv"]["url"]   # cli.py saves it as data/scores.csv
+
+
+def test_a_local_machine_lists_its_packages_without_running_pip_each_time():
+    """Every new machine records its packages (pip freeze). The local stand-in for tests runs on this interpreter, which
+    never installs anything, so it reads them once, in-process: a real `pip freeze` took about 6 s on a full one, the
+    whole time a test gives a task it hands a hosted agent, so that task looked as if it never ran."""
+    import time
+    SB.LocalBox._frozen = None
+    first = SB.LocalBox("t").run(SB.FREEZE, 120)
+    assert first["exit_code"] == 0 and "fastapi==" in first["stdout"].lower()
+    t0 = time.monotonic()
+    again = SB.LocalBox("t").run(SB.FREEZE, 120)
+    assert again == first and time.monotonic() - t0 < 0.1

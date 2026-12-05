@@ -48,6 +48,7 @@ class TalkError(Exception):
 
 class ReplyIn(BaseModel):
     text: str = Field(min_length=1, max_length=NOTE_MAX)
+    ok: Optional[list[int]] = Field(default=None, max_length=20)    # Approve under a finished task: the hand-offs it stands for
     to: Optional[str] = Field(default=None, max_length=40)        # another member: the task goes to them
     ask: Optional[int] = None                                       # the question this answers (else the newest open one)
 
@@ -256,7 +257,8 @@ class Talk:
         return c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect,answers) VALUES (?,?,?,?,?,?,?,?)",
                          (n, lab_id, me, kind, text, self.hub.now(), effect, answers)).lastrowid
 
-    def reply(self, me: str, n: int, text: str, to: Optional[str] = None, ask: Optional[int] = None) -> dict:
+    def reply(self, me: str, n: int, text: str, to: Optional[str] = None, ask: Optional[int] = None,
+              ok: Optional[list] = None) -> dict:
         hub, tasks = self.hub, self.hub.tasks
         text = "\n".join(l.rstrip() for l in (text or "").replace("\r", "").strip().split("\n"))[:NOTE_MAX]
         if not text:
@@ -268,7 +270,7 @@ class Talk:
                 pre = chooser.prepare(me, n, text, ask)
             except ChooseError as e:
                 raise TalkError(str(e)) from None
-        approved = self._approve_waiting(me, n, text, to, ask)
+        approved = self._approve_waiting(me, n, text, to, ask, ok)
         if approved:
             return approved
         with hub.store.tx() as c:
@@ -356,14 +358,24 @@ class Talk:
                                 f"{owner} tries again with your note." if retry else f"Sent back to {owner} with your note."}
             raise TalkError(f"Task {n} was taken back: there's nothing to reply to.")
 
-    def _approve_waiting(self, me: str, n: int, text: str, to, ask) -> Optional[dict]:
-        """"Go ahead" on a task whose run already waits for this person's OK: that is the OK."""
-        if to or ask is not None or not go_ahead(text):
+    @staticmethod
+    def handed_on(c, n: int, held_only: bool = True) -> list:
+        """The hand-offs task n's agent gave from it (its `then`, or give_task while doing it: tasks.from_task); with
+        held_only, those still waiting for the head's OK (loop.py). Its result's "Needs from you: OK …" is about these."""
+        q = ("SELECT h.* FROM lab_tasks h JOIN lab_tasks t ON t.id=h.from_task WHERE h.from_task=? AND h.giver=t.owner"
+             + (" AND h.held='handoff' AND h.status IN ('waiting','working')" if held_only else "") + " ORDER BY h.id")
+        return c.execute(q, (n,)).fetchall() if "from_task" in {x["name"] for x in c.execute("PRAGMA table_info(lab_tasks)")} else []
+
+    def _approve_waiting(self, me: str, n: int, text: str, to, ask, ok: Optional[list] = None) -> Optional[dict]:
+        """"Go ahead" on a task whose run already waits for this person's OK: that is the OK. On a finished task that
+        handed work on, it is the OK for exactly that work (`ok`: the ids the app's Approve stands for, else every hand-off
+        from this task still waiting), and the finished task is never sent back: a hand-off already OK'd says so, and with
+        everything stopped it says to Resume first."""
+        if to or ask is not None or not (go_ahead(text) or ok):
             return None
         hub = self.hub
         ex = getattr(hub, "experiments", None) or getattr(hub.labs.hub, "experiments", None)
-        if not ex:
-            return None
+        loop = getattr(hub, "loop", None)
         with hub.store.ro() as c:
             r = c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
             if not r or self.asks_open(c, n):
@@ -371,7 +383,40 @@ class Talk:
             lab = hub.labs.find(c, me, r["lab"])
             self._seen_by(c, me, r, lab)
             x = c.execute("SELECT id, title FROM experiments WHERE task=? AND status='proposed' ORDER BY created DESC LIMIT 1", (n,)).fetchone() \
-                if c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone() else None
+                if ex and c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone() else None
+            linked = {t["id"]: t for t in self.handed_on(c, n, held_only=False)} if loop and r["status"] in ("done", "stuck") else {}
+        if ok:
+            bad = [k for k in ok if k not in linked]
+            if bad:
+                raise TalkError(f"Task {bad[0]} wasn't handed on from task {n}: approve it on its own cell.")
+        if linked and not x:
+            want = [linked[k] for k in (ok or list(linked))]
+            waiting = [t for t in want if t["held"] == "handoff" and t["status"] in ("waiting", "working")]
+            if not waiting:
+                gone = all(t["status"] == "dropped" for t in want)
+                return {"task": n, "did": "approved", "ok": [], "said": "Nothing it handed on waits for your OK any more." if gone
+                        else "Already approved."}
+            if lab["paused"] if "paused" in lab.keys() else False:
+                raise TalkError("Everything is stopped: Resume first, then Approve.")
+            from .loop import LoopError
+            oked = []
+            for t in waiting:
+                try:
+                    oked += loop.ok(me, t["id"])["ok"]
+                except LoopError as e:
+                    if "stopped" in str(e):
+                        raise TalkError("Everything is stopped: Resume first, then Approve.") from None
+                    if "head" in str(e):
+                        raise TalkError(str(e)) from None
+            if not oked:                              # OK'd by another press meanwhile
+                return {"task": n, "did": "approved", "ok": [], "said": "Already approved."}
+            names = sorted({t["owner"] for t in waiting if t["id"] in oked})
+            with hub.store.tx() as c:
+                self._note(c, n, lab["id"], me, text, effect=f"OK'd what it handed on: {', '.join(f'task {k}' for k in oked)}")
+                hub.lab_changed(c, lab["thread"])
+            return {"task": n, "did": "approved", "ok": oked, "said": f"OK'd: {' and '.join(names)} can start now."}
+        if ok:
+            return {"task": n, "did": "approved", "ok": [], "said": "Already approved."}
         if not x:
             return None
         try:
@@ -590,7 +635,7 @@ def mount(app, hub, talk: Talk) -> None:
         if me["role"] != "human":                       # an agent hands on work with give_task; a note is a person's word
             raise HTTPException(403, "A reply on a cell is a person's. Agents hand on work with give_task.")
         try:
-            return talk.reply(me["handle"], n, body.text, body.to, body.ask)
+            return talk.reply(me["handle"], n, body.text, body.to, body.ask, body.ok)
         except TalkError as e:
             raise HTTPException(400, str(e)) from None
         except Exception as e:
