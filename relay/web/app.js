@@ -1300,7 +1300,8 @@ const kilo = (n) => !n ? "0" : n < 1000 ? String(n) : n < 1e6 ? `${(n / 1000).to
 const dayOf = (t) => { const d = new Date(t * 1000), now = new Date(); return d.toDateString() === now.toDateString() ? `Today, ${d.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`
   : d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" }); };
 function costsCsv(rows) {
-  const q = (v) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+  const q = (v) => { let t = v == null ? "" : String(v); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;      // never a formula in a spreadsheet
+    return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
   const lines = [["when", "kind", "what", "who", "detail", "cost_usd", "estimate", "ref"].join(",")].concat(rows.map((w) =>
     [new Date(w.time * 1000).toISOString(), costKind(w), w.what, w.by, costDetail(w), w.cost.toFixed(4), w.est ? "yes" : "no", w.run || (w.task ? `task ${w.task}` : "")].map(q).join(",")));
   const a = h("a", { href: URL.createObjectURL(new Blob([lines.join("\n") + "\n"], { type: "text/csv" })), download: `costs-${(NB.lab.name || "notebook").replace(/[^\w-]+/g, "-")}.csv` });

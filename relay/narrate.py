@@ -694,7 +694,8 @@ class Narration:
                 rows.append({"time": k["created"], "kind": "cell", "what": titles.get(k["task"]) or f"Task {k['task']}", "run": f"code_run:{k['id']}",
                              "task": k["task"], "by": k["by"], "seconds": round(k["seconds"] or 0, 1),
                              "cost": round((k["seconds"] or 0) * per_second(), 4), "est": True})
-            for k in c.execute("SELECT x.id, x.run, x.by, x.created, COALESCE(x.seconds, ? - x.created) AS s, r.task FROM code_reruns x"
+            for k in c.execute("SELECT x.id, x.run, x.by, x.created, COALESCE(x.seconds, CASE WHEN x.status='running' THEN ? - x.created ELSE 0 END)"
+                               " AS s, r.task FROM code_reruns x"
                                " JOIN code_runs r ON r.id=x.run WHERE r.lab=?", (now, r["id"])):
                 secs["cloud"] += k["s"] or 0
                 rows.append({"time": k["created"], "kind": "cell", "again": True, "what": titles.get(k["task"]) or f"Task {k['task']}",

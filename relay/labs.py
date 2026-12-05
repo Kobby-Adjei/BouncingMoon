@@ -1101,14 +1101,19 @@ class Labs:
                 if takes_role:
                     c.execute("UPDATE lab_members SET role=? WHERE lab=? AND handle=?", (gone["role"], r["id"], to))
                 tasks = getattr(hub, "tasks", None)
-                for t in c.execute("SELECT id FROM lab_tasks WHERE lab=? AND owner=? AND status IN ('waiting','working','stuck') ORDER BY id",
-                                   (r["id"], handle)).fetchall() if tasks else []:
+                tcols = {k["name"] for k in c.execute("PRAGMA table_info(lab_tasks)")} if tasks else set()
+                own = lambda k: k if k in tcols else "NULL"
+                for t in c.execute(f"SELECT id, kind, {own('purpose')} AS purpose, {own('run')} AS run FROM lab_tasks WHERE lab=? AND owner=?"
+                                   " AND status IN ('waiting','working','stuck') ORDER BY id", (r["id"], handle)).fetchall() if tasks else []:
+                    if t["kind"] == "signoff" or t["purpose"] or t["run"]:
+                        dropped.append(t["id"])            # made by BouncingMoon for one exact answer: taken back, as before
+                        continue
                     try:
                         moved.append(tasks.reassign_in(c, me["handle"], t["id"], to)["task"]["id"])
-                    except Exception as e:                 # one BouncingMoon made for one exact answer: taken back, as before
+                    except Exception as e:                 # anything else stops the whole Take out: nothing is half-done
                         if type(e).__name__ != "TaskError":
                             raise
-                        dropped.append(t["id"])
+                        raise LabError(f"Task {t['id']} can't go to {to} ({e}) so nothing changed. Drop that task, then try again.") from None
             c.execute("DELETE FROM lab_members WHERE lab=? AND handle=?", (r["id"], handle))
             if c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone():   # its open work here is taken back
                 c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE lab=? AND owner=? AND status IN ('waiting','working')",

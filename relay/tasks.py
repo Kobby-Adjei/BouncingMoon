@@ -760,6 +760,9 @@ class Tasks:
         got = self.give(c, me, lab["id"], to, r["what"], checks=r["checks"] if r["kind"] == "check" else None,
                         hypothesis=idea, brief=None if idea else col("brief"))
         m = got["task"]["id"]
+        if col("full_off"):                         # locked down stays locked down, whoever it goes to
+            c.execute("UPDATE lab_tasks SET full_off=1 WHERE id=?", (m,))
+        self.taint(c, m, r["giver"])                # its words are still the first giver's, not the one handing it on
         self.handover(c, r, m, lab)
         self.hub.labs.event(c, lab, "task", f"Task {n} taken back from {r['owner']}: given to {got['task']['owner']} as task {m}.",
                             by=me, ref=n)
@@ -799,8 +802,11 @@ class Tasks:
                          (r["id"],)).fetchall()
         if said:
             lines.append("Said on the task: " + " | ".join(f"{x['by']}: {clip(x['text'], 200)}" for x in reversed(said)))
-        done = c.execute("SELECT id, what FROM lab_tasks WHERE lab=? AND owner=? AND status='done' ORDER BY id DESC LIMIT 5",
-                         (lab["id"], old)).fetchall()
+        from .labs import is_blind
+        steps = json.loads(lab["steps"]) if lab["steps"] else []
+        blind = 0 <= lab["step"] < len(steps) and is_blind(steps[lab["step"]])       # the others' work stays out of sight
+        done = [] if blind else c.execute("SELECT id, what FROM lab_tasks WHERE lab=? AND owner=? AND status='done' ORDER BY id DESC LIMIT 5",
+                                          (lab["id"], old)).fetchall()
         if done:
             lines.append("Its finished work here (search_lab finds it): " + "; ".join(f"task {x['id']} “{clip(x['what'], 80)}”" for x in done))
         if not lines:
@@ -808,7 +814,8 @@ class Tasks:
         text = f"Handing over from {old}, who had task {r['id']}. Pick up from here, and check anything you rely on.\n" + "\n".join("- " + l for l in lines)
         c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect) VALUES (?,?,?,?,?,?,?)",
                   (m, lab["id"], old, "note", text[:4000], self.hub.now(), f"handed over from task {r['id']}"))
-        self.taint(c, m, old)
+        for by in {old, *(x["by"] for x in said)}:  # every author whose words it now carries
+            self.taint(c, m, by)
 
     def run_ended(self, c, x, status: str, said: str) -> None:
         """A run is over: whoever proposed it from a lab gets a task to read the result and say what it shows."""

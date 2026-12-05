@@ -378,3 +378,15 @@ def test_taking_an_agent_out_hands_its_open_tasks_and_role_to_the_one_the_head_p
     r = c.delete(f"/labs/{x['id']}/members/gemini-sk?to=claude-lead", headers=H(head)).json()
     assert r["handed"]["role"] is None
     assert {m["handle"]: m["role"] for m in c.get(f"/labs/{x['id']}", headers=H(head)).json()["members"]}["claude-lead"] == "lead"
+
+
+def test_a_locked_down_task_stays_locked_down_when_its_job_is_handed_on(lab):
+    c, app, head, toks, x = lab
+    c.post("/agents", headers=H(head), json={"handle": "spare"})
+    c.post(f"/labs/{x['id']}/members", headers=H(head), json={"handle": "spare", "role": "member"})
+    k = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "codex-res", "what": "Read the sources."}).json()["task"]["id"]
+    with app.state.store.tx() as db:
+        db.execute("UPDATE lab_tasks SET full_off=1 WHERE id=?", (k,))          # someone else's words made it run locked down
+    m = c.delete(f"/labs/{x['id']}/members/codex-res?to=spare", headers=H(head)).json()["handed"]["moved"][0]
+    with app.state.store.ro() as db:
+        assert db.execute("SELECT full_off FROM lab_tasks WHERE id=?", (m,)).fetchone()["full_off"] == 1
