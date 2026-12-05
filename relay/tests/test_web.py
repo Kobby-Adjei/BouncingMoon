@@ -422,12 +422,14 @@ def test_a_new_notebook_asks_its_question_plainly_and_names_pick_roles():
 
 def test_what_holds_a_notebook_up_has_its_one_button():
     """A limit reached is raised in one click by the head; a run waiting for an OK is approved where it's said; a stuck
-    task says to Reply (to try again, or to another agent) or is dropped on its own cell; a helper whose computer isn't
+    task is tried again, given to another agent (a tap on its face) or dropped on its own cell; a helper whose computer isn't
     listening says how to start it. A refusal for a limit, wherever it shows, carries the same Raise button. What holds the
     notebook up shows on its cell and in Next step, never in a bar across the top."""
     js, html = app_files()
     assert 'raiseLab(id, "budget", was, v)' in js and 'raiseLab(id, "cloud_limit", was, v)' in js and "if (!act) act = limitAct(text);" in js
-    assert "Reply to try again, or give it to another agent." in js and 'api("POST", `/tasks/${task}/drop`)' in js
+    assert 'api("POST", `/tasks/${task}/drop`)' in js
+    # giving it to another agent is one tap on that agent's face, beside Try again and Drop it, wherever a task is held up
+    assert "function giveFaces(c)" in js and 'api("POST", `/tasks/${task}/reassign`, { to: p.handle })' in js and js.count("giveFaces(c)") >= 3
     assert '"Retry"' not in js and '"Give to another agent"' not in js and "/back`" not in js           # one Reply replaced them
     assert "function startHelperSheet(handle, app, old)" in js and "helper install --app" in js
     # the notice bar is gone: every kind of problem the hub names has its place in Next step

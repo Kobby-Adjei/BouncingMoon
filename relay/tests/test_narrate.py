@@ -361,6 +361,7 @@ def test_taking_an_agent_out_hands_its_open_tasks_and_role_to_the_one_the_head_p
     assert c.delete(f"/labs/{x['id']}/members/gemini-sk?to=spare", headers=H(toks["codex-res"])).status_code in (400, 403)
     assert c.delete(f"/labs/{x['id']}/members/gemini-sk?to=nobody", headers=H(head)).status_code == 400
     assert c.delete(f"/labs/{x['id']}/members/gemini-sk?to=kobby", headers=H(head)).status_code == 400
+    assert c.delete(f"/labs/{x['id']}/members/gemini-sk?to=", headers=H(head)).status_code == 400     # an empty heir is not "no one"
     r = c.delete(f"/labs/{x['id']}/members/gemini-sk?to=spare", headers=H(head))
     assert r.status_code == 200, r.text
     hd = r.json()["handed"]

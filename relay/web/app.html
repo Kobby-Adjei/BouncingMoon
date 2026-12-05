@@ -579,6 +579,10 @@ label.check { display: inline-flex; align-items: center; gap: 8px; }
 .dot.s-stuck { border-color: var(--red); background: var(--red); }
 
 /* what unsticks a task, on its cell: why, in a line, then the buttons */
+.givefaces { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.givefaces .face { display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 1px solid transparent; border-radius: 50%; background: transparent; cursor: pointer; }
+.givefaces .face:hover, .givefaces .face:focus-visible { border-color: var(--ink2); outline: none; }
+.givefaces .face:disabled { opacity: .5; cursor: default; }
 .fixline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 10px 0 0 12px; padding: 8px 10px; border: 1px solid var(--line); border-left: 3px solid var(--blue); border-radius: 4px; font-size: 13.5px; }
 .fixline .why { margin-right: auto; }
 .fixline .btn svg { margin-left: 2px; }

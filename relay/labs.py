@@ -1087,8 +1087,10 @@ class Labs:
                 raise LabError("The head can't leave their own lab.")
             gone = c.execute("SELECT role FROM lab_members WHERE lab=? AND handle=?", (r["id"], handle)).fetchone()
             moved, dropped = [], []
-            if to:
+            if to is not None:
                 to = to.strip().lstrip("@").lower()
+                if not to:
+                    raise LabError("Say who takes over, or remove it without anyone.")
                 if r["head"] != me["handle"]:
                     raise LabError("Only the lab's head hands one member's job to another.")
                 if not gone:

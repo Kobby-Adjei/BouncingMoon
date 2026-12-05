@@ -256,7 +256,7 @@ function menu(btn, items) {
   const host = btn.closest("dialog") || document.body;
   host.append(box);
   const r = btn.getBoundingClientRect(), hr = host === document.body ? { left: -scrollX, top: -scrollY } : host.getBoundingClientRect();
-  box.style.top = `${r.bottom - hr.top + 4}px`;
+  box.style.top = `${r.bottom - hr.top + 4 + (host === document.body ? 0 : host.scrollTop - host.clientTop)}px`;
   box.style.left = `${Math.max(8, Math.min(r.left - hr.left, host === document.body ? document.documentElement.clientWidth - box.offsetWidth - 8 + scrollX : host.clientWidth - box.offsetWidth - 8))}px`;
   btn.setAttribute("aria-expanded", "true");
   const kids = () => [...box.querySelectorAll("button:not(:disabled)")];
@@ -3643,7 +3643,7 @@ function startHelperSheet(handle, app, old) {
     h("p", { text: old ? `${nm(handle)} runs on ${where}, on ${(() => { const l = AGENTS[handle] && AGENTS[handle].listener; return l && l.release && l.signed ? `release ${l.release} (${l.signed} is out)` : "an older version"; })()}. It updates itself when that computer is on and online.`
       : `${nm(handle)} runs on ${where}. Open that computer: it starts listening by itself.` }),
     h("p", { text: old ? "If it stays on the older version, run this there, in a terminal: it restarts the helper on the newest one." : "If the computer is on and it still isn't listening, run this there, in a terminal:" }), copyBlock(cmd),
-    h("p", { class: "hint", text: "Or give its task to an agent that works on its own: Reply on the task and pick that agent next to to:." })] });
+    h("p", { class: "hint", text: "Or tap another agent’s face on the task to give it to them." })] });
 }
 // a task that can't move: why, in a line, and what unsticks it, on the task's own cell. Trying again, or giving it to
 // another agent, is a Reply on the cell (talkBlock): the line says so.
@@ -3665,19 +3665,28 @@ function taskFix(c) {
     const lim = still ? limitAct(c.result || "") : null;            // raised since: the limit is fine now, so trying again is the fix
     why = money_ ? (still ? `It stopped at the limit: ${money(lab.spent || 0)} of ${money(lab.budget)} spent.` : `It stopped at the limit, which is now ${lab.budget ? money(lab.budget) : "off"}. Reply to try again.`)
       : cloud ? (still ? `It stopped at the notebook's ${plural(lab.cloud_limit, "minute")} of cloud time.` : `It stopped at the cloud time limit, which is now ${plural(lab.cloud_limit, "minute")}. Reply to try again.`)
-      : "It stopped before finishing. Reply to try again, or give it to another agent.";
+      : "It stopped before finishing.";
     if (lim) btns.push(h("button", { class: "btn small primary", type: "button", "data-k": "raise-" + c.id, onclick: lim.run }, lim.label));
   } else if (c.status === "waiting" && c.reach === "asks" && a && !holds(c)) {        // held for an OK: that comes first
     const l = a.listener;
     why = (l && l.listening && l.health && !l.health.ok ? `${w.name} can't start: ${appProblem(l)}.` : l && l.app ? `${w.name}'s computer isn't listening, so it can't start.` : `${w.name} works only when someone asks it in its app.`)
-      + " Reply to give it to an agent that works on its own.";
+      ;
     if (a.listener && a.listener.app) { const app_ = a.listener.app; btns.push(h("button", { class: "btn small", type: "button", "data-k": "start-" + c.id, onclick: () => startHelperSheet(by, app_) }, "How to start it")); }
-  } else if (c.status === "working" && c.quiet) why = `${w.name} has gone quiet on it. Reply to nudge it, or give it to another agent.`;
+  } else if (c.status === "working" && c.quiet) why = `${w.name} has gone quiet on it.`;
   if (!why) return null;
-  btns.push(h("button", { class: "link", type: "button", "data-k": "drop-" + c.id, onclick: here(lab, press(async () => { await api("POST", `/tasks/${task}/drop`); return "Dropped. It stays in the record."; })) }, "Drop it"));
+  btns.push(h("button", { class: "link", type: "button", "data-k": "drop-" + c.id, onclick: here(lab, press(async () => { await api("POST", `/tasks/${task}/drop`); return "Dropped. It stays in the record."; })) }, "Drop it"), giveFaces(c));
   return h("div", { class: "fixline", role: "status", "data-lift": "" }, h("span", { class: "why", text: why }), ...btns);
 }
 
+// the other agents in this notebook as faces: one tap gives them this task, with where it got to (POST /tasks/{n}/reassign)
+function giveFaces(c) {
+  const lab = LAB, task = c.task, from = c.by;
+  const them = agentsIn().filter((p) => p.handle !== from && !p.person && p.role !== "head");
+  if (!them.length || !["waiting", "working", "stuck"].includes(c.status) || c.kind === "signoff") return null;
+  return h("span", { class: "givefaces", role: "group", "aria-label": "Give it to" }, h("span", { class: "dim", text: "Give to" }),
+    ...them.map((p) => h("button", { class: "face", type: "button", "data-k": `give-${p.handle}-${c.id}`, title: nm(p.handle), "aria-label": `Give it to ${nm(p.handle)}`,
+      onclick: here(lab, press(async () => { await api("POST", `/tasks/${task}/reassign`, { to: p.handle }); return `${nm(p.handle)} has it`; })) }, avatar(p.handle))));
+}
 // a stopped task, the same way every time: what happened and what to do are its two lines (relay/narrate.py stuck_card);
 // here, one primary button with the action in its label, a second where it applies, and Drop it
 function stuckActs(c, card, keyProb) {
@@ -3700,7 +3709,8 @@ function stuckActs(c, card, keyProb) {
     one && one.label ? h("button", { class: "btn small primary", type: "button", "data-k": `fix-${card.action}-${c.id}`, onclick: one.run }, one.label) : null,
     one && one.note ? h("span", { class: "dim", text: one.note }) : null,
     two && two.label ? h("button", { class: "btn small", type: "button", "data-k": `fix-${card.alt}-${c.id}`, onclick: two.run }, two.label) : null,
-    h("button", { class: "link quiet", type: "button", "data-k": "drop-" + c.id, onclick: here(lab, press(async () => { await api("POST", `/tasks/${task}/drop`); return "Dropped. It stays in the record."; })) }, "Drop it"));
+    h("button", { class: "link quiet", type: "button", "data-k": "drop-" + c.id, onclick: here(lab, press(async () => { await api("POST", `/tasks/${task}/drop`); return "Dropped. It stays in the record."; })) }, "Drop it"),
+    giveFaces(c));
 }
 
 // held at a limit: the way out leads (relay/narrate.py blocked), worked out from real numbers. One big button that does it
@@ -4635,13 +4645,14 @@ function agentsSheet() {
           await refresh(true); paint();
           const hd = r && r.handed; done(null, hd ? `${nm(hd.to)} in, ${nm(p.handle)} out` : `${nm(p.handle)} out`);
         } catch (x) { toast(x.message); btn.disabled = false; } };
-      const takes = (q) => p.role !== "member" && (!q || q.role === "member");      // as the hub decides it
-      const inNb = p.person ? [] : Object.values(NB.people).filter((q) => q.handle !== p.handle && q.role !== "head" && !q.person);
-      const outside = p.person ? [] : usable().filter((a) => a.role !== "human" && !NB.people[a.handle]);
-      const swapItem = (handle, q) => ({ face: handle, label: nm(handle), about: ROLE[takes(q) ? p.role : q.role] || (q ? q.role : ""), run: () => takeOut(btn, handle) });
+      const swapMenu = () => { const now = NB.people[p.handle] || p, takes = (q) => now.role !== "member" && (!q || q.role === "member");      // as the hub decides it
+        const item = (handle, q) => ({ face: handle, label: nm(handle), about: ROLE[takes(q) ? now.role : (q ? q.role : "member")] || "", run: () => takeOut(btn, handle) });
+        const inNb = now.person ? [] : Object.values(NB.people).filter((q) => q.handle !== p.handle && q.role !== "head" && !q.person);
+        const outside = now.person ? [] : usable().filter((a) => a.role !== "human" && !NB.people[a.handle]);
+        return [...inNb.map((q) => item(q.handle, q)), inNb.length && outside.length ? "-" : null, ...outside.map((a) => item(a.handle, null)), inNb.length || outside.length ? "-" : null,
+          { label: "Remove", run: () => takeOut(btn, null) }]; };
       const btn = p.role === "head" ? null : head ? h("button", { class: "link", type: "button", "data-k": "member-swap-" + p.handle, "aria-haspopup": "menu", "aria-expanded": "false", "aria-label": `Swap ${nm(p.handle)} for another agent`,
-          onclick: (e) => menu(e.currentTarget, [...inNb.map((q) => swapItem(q.handle, q)), inNb.length && outside.length ? "-" : null, ...outside.map((a) => swapItem(a.handle, null)), inNb.length || outside.length ? "-" : null,
-            { label: "Remove", run: () => takeOut(btn, null) }]) }, "Swap")
+          onclick: (e) => menu(e.currentTarget, swapMenu()) }, "Swap")
         : p.handle === ME.handle ? h("button", { class: "link", type: "button", "data-k": "member-out-" + p.handle, onclick: (e) => takeOut(e.currentTarget, null) }, "Leave") : null;
       return h("tr", null, h("td", null, agentName(p.handle)), h("td", { class: "dim" }, p.person ? null : nowLine(a, p)), h("td", null, role), h("td", null, btn));
     };
