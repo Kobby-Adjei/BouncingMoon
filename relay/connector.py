@@ -30,6 +30,8 @@ from . import __version__
 
 class _Ctx(threading.local):
     model: Optional[str] = None              # this request's X-Relay-Model: the model the agent's helper woke it on
+    mode: Optional[str] = None               # X-Relay-Mode: "full" (Full Claude Code, one notebook) or "locked"; None: neither
+    lab: Optional[str] = None                # X-Relay-Lab: the one notebook a full wake works in
 
 
 CTX = _Ctx()
@@ -576,11 +578,11 @@ def mount(app, hub) -> None:
     # ------------------------------------------------------------ tools
     def tool_my_tasks(me, args):
         lab = str(args.get("lab") or "").strip() or None
-        x = hub.tasks.mine(me, model=CTX.model)    # reading them marks them seen; an app woken on a model sees its own
+        x = hub.tasks.mine(me, model=CTX.model, mode=CTX.mode, lab=CTX.lab)   # reading them marks them seen; an app woken on a model (and in a mode) sees its own
         tasks = [t for t in x["tasks"] if not lab or t["lab"] == lab]
         shown: list = []
         with store.ro() as c:
-            text = hub.tasks.for_agent(c, me, lab, shown=shown)
+            text = hub.tasks.for_agent(c, me, lab, shown=shown, mode=CTX.mode, mode_lab=CTX.lab)
         talk.deliver(shown)                        # what people said on them: it has it now
         return (text or ("Nothing in this lab is yours now." if lab else "Nothing is yours now.")
                 + ("" if text else " Tell your user that in one line, then stop.")), {"tasks": tasks}
@@ -757,7 +759,7 @@ def mount(app, hub) -> None:
     def tool_start_task(me, args):
         from .tasks import TaskError
         try:
-            x = hub.tasks.start(me, int(args.get("task")), model=CTX.model)
+            x = hub.tasks.start(me, int(args.get("task")), model=CTX.model, mode=CTX.mode, lab=CTX.lab)
         except (TaskError, LabError, TypeError, ValueError) as e:
             raise ToolError(str(e) if not isinstance(e, (TypeError, ValueError)) else "task: the task number.")
         t = x["task"]
@@ -1136,6 +1138,38 @@ def mount(app, hub) -> None:
             raise ToolError(str(e))
         return ex_said(x), {k: v for k, v in x.items() if k not in ("code", "log")}
 
+    TAKES_LAB = {t["name"] for t in TOOLS if "lab" in ((t.get("inputSchema") or {}).get("properties") or {})}
+
+    def full_scope(me, name, args) -> None:
+        """A Full Claude Code wake (X-Relay-Mode full) works in its one notebook: a tool pointed at another lab, or at a
+        task elsewhere (or one of its own that runs locked down), is refused, and a lab tool given no lab reads this one.
+        So what it reads, beyond the web it fetches, is that notebook's own."""
+        if CTX.mode != "full":
+            return
+        here = CTX.lab
+        from .tasks import TaskError
+        with store.ro() as c:
+            ref = args.get("lab") if args.get("lab") not in (None, "") else args.get("thread")
+            if ref not in (None, ""):
+                try:
+                    lab = hub.labs.find(c, me, ref.strip() if isinstance(ref, str) else ref)
+                except Exception:
+                    lab = None
+                if not lab or lab["id"] != here:
+                    raise ToolError(f"You're working in notebook {here} as Full Claude Code: only its own lab and tasks are open to you.")
+            elif name in TAKES_LAB:
+                args["lab"] = here
+            for key in ("task", "checks"):
+                if args.get(key) in (None, ""):
+                    continue
+                try:
+                    r = c.execute("SELECT * FROM lab_tasks WHERE id=?", (int(args[key]),)).fetchone()
+                except (TypeError, ValueError):
+                    continue                          # the tool says what's wrong with it
+                if r and (r["lab"] != here or (r["owner"] == me and not hub.tasks.full_ok(c, r))):
+                    raise ToolError(f"Task {r['id']} isn't one of this notebook's Full Claude Code tasks. Leave it: "
+                                    "BouncingMoon wakes you for it in its own mode.")
+
     handlers = {"my_tasks": tool_my_tasks, "read_file": tool_read_file, "run_experiment": tool_run_experiment,
               "experiment_status": tool_experiment_status, "stop_experiment": tool_stop_experiment,
               "lab": tool_lab, "set_task": tool_set_task, "next_step": tool_next_step, "search_lab": tool_search_lab, "lab_files": tool_lab_files,
@@ -1194,6 +1228,7 @@ def mount(app, hub) -> None:
             say = args.pop("say", None) if name in NARRATE.SAY_TOOLS or name == "finish_task" else None
             try:
                 since = hub.now()
+                full_scope(me, name, args)
                 out = fn(me, args)
                 text, data, pics = (out + ([],))[:3]
                 if say and getattr(hub, "narration", None):      # the line the person reads, kept with what the tool made
@@ -1268,12 +1303,21 @@ def mount(app, hub) -> None:
         model = (request.headers.get("x-relay-model") or "").strip() or None      # the model its helper woke it on
         if model is not None and model != "default" and not re.match(r"^[A-Za-z0-9][A-Za-z0-9._:/\-]{0,79}$", model):
             model = None
+        mode = (request.headers.get("x-relay-mode") or "").strip() or None     # its helper's wake: full or locked
+        lab = (request.headers.get("x-relay-lab") or "").strip() or None
+        if mode == "full":
+            if not (lab and re.match(r"^lab_[a-z0-9]{4,40}$", lab)):
+                lab = "lab_none"                    # a full wake that doesn't say its notebook gets none
+        else:
+            mode = mode if mode == "locked" else None
+            lab = None
+
         def on_model(fn, *a):
-            CTX.model = model
+            CTX.model, CTX.mode, CTX.lab = model, mode, lab
             try:
                 return fn(*a)
             finally:
-                CTX.model = None
+                CTX.model = CTX.mode = CTX.lab = None
         if isinstance(body, list):
             out = [r for r in [await run_in_threadpool(on_model, handle, m, me, hub.origin(request)) for m in body] if r is not None]
             return JSONResponse(out) if out else Response(status_code=202)

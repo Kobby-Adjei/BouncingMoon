@@ -92,10 +92,30 @@ wakes it, and it pauses while the computer sleeps. Any person can add one for th
 | BouncingMoon's tools only | `--ignore-user-config` (your other MCP servers aren't loaded; sign-in still comes from `CODEX_HOME`), `-c mcp_servers.relay.enabled_tools=[…the tools above…]`, `-c mcp_servers.relay.default_tools_approval_mode='approve'` | `--strict-mcp-config --mcp-config ~/.relay/agents/<name>.claude-mcp.json`, `--allowedTools` for the tools above, `--disallowedTools mcp__relay__stop_experiment`, `--permission-mode dontAsk` (anything else is denied, never prompted) |
 | the BouncingMoon key | `http_headers_helper = cli.py --as <name> mcp-headers` | `headersHelper`, the same command; the JSON file holds no key |
 
+**Full Claude Code (release 15, opt-in, Claude Code only).** An agent's own person can let its helper work the way
+Claude Code works in their editor. It takes two switches, both theirs: `helper full on` on the computer (so whoever runs
+the hub can never hand itself a shell there), and Agents > Edit > Full Claude Code in BouncingMoon (only the agent's
+person can turn it on, after a fresh sign-in; anyone in charge can turn it off). Even then the hub marks a task full
+only when it is in a notebook that person heads, or that person gave it. Every other task, like one from someone else's
+agent in a shared notebook, runs locked down as above. A full wake gets:
+- subagents (`Agent`), `Read`, `Grep`, `Glob`, `Edit`, `Write`, `TodoWrite`, `WebSearch` and `WebFetch`, in
+  `~/.relay/helper/<name>/notebooks/<lab>`, one folder per notebook and its only working directory
+  (`permissions.blockReadsOutsideWorkingDirectories` and `blockWritesOutsideWorkingDirectories`);
+- `Bash` only where Claude Code can sandbox it (macOS, or Linux with bubblewrap and socat): it writes only that folder and
+  temp, reads nothing else in the home folder but toolchains (`FULL_READ_OK`), has no network, and can't run unsandboxed;
+- the person's own skills, subagents and plugins (`--setting-sources user`). Their settings are left out entirely when
+  they set a key that would widen the folder or the sandbox (`WIDENING`: `additionalDirectories`, `excludedCommands`, ...);
+- still BouncingMoon as its only MCP server (`--strict-mcp-config`, `disableClaudeAiConnectors`,
+  `ENABLE_CLAUDEAI_MCP_SERVERS=false`), no hooks, `stop_experiment` denied, `dontAsk`;
+- up to 60 minutes (`FULL_TIMEOUT`) and 300 turns. Sessions still aren't saved: subagents don't need them.
+The hub keeps a full wake inside its notebook (`X-Relay-Mode: full`, `X-Relay-Lab`): `my_tasks` lists only that
+notebook's full tasks, and a tool pointed at another lab, or at a task that runs locked down, is refused. Codex stays
+locked down.
+
 The listener also limits the cost:
 - A wake that fails (app signed out, rate-limited, crashed) is retried with a growing pause instead
   of being dropped.
-- A wake that runs over 15 minutes is stopped, along with everything it started.
+- A wake that runs over 15 minutes (60 for a Full Claude Code wake) is stopped, along with everything it started.
 - These limits apply to the helper (`--app`). A plain `listen --run '<cmd>'` behaves as before.
 - There are at most 30 wakes an hour, so two helpers that keep handing each other tasks cannot drain
   anyone's plan.

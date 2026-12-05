@@ -4586,6 +4586,29 @@ function allAgentsSheet(focus) {
         fill(mbox, h("span", { class: "lab", text: "Model" }), mc.el, h("p", { class: "hint", text: `From its next task.${o.kind === "helper" ? " It runs on your Claude Code or Codex plan." : ""}` }));
       }).catch((x) => fill(mbox, h("span", { class: "lab", text: "Model" }), h("p", { class: "hint", text: x.message })));
     }
+    // Full Claude Code: its own person's switch, saved the moment it flips (turning it on asks them to confirm it's them).
+    // It also takes `helper full on` on that computer, so whoever runs the hub can never hand itself a shell there.
+    const fullBox = h("div", { class: "stack tight", "data-k": "agent-full" });
+    if (a.person === ME.handle && ((a.listener && a.listener.app === "claude-code") || a.full)) {
+      const box = h("input", { type: "checkbox", id: `f${++uid}`, "data-k": "agent-full-on", checked: !!a.full });
+      const paintFull = () => {
+        const here = a.listener && a.listener.full === true;
+        fill(fullBox, h("span", { class: "lab", text: "Full Claude Code" }),
+          h("label", { class: "check", for: box.id }, box, "Work like Claude Code in your editor"),
+          h("p", { class: "hint", text: box.checked
+            ? "On for notebooks you head and tasks you give it: subagents, file tools and a sandboxed shell in one folder per notebook, web search, your own skills, up to an hour a task. Tasks from other people's notebooks still get BouncingMoon's tools only."
+            : "Off: it uses BouncingMoon's tools only, with nothing on your computer in reach. Turn it on to let it work like Claude Code in your editor, in your own notebooks." }),
+          box.checked && !here ? h("p", { class: "hint", text: `Run this once on its computer${a.listener && a.listener.machine ? ` (${a.listener.machine})` : ""} too. Until then it works with BouncingMoon's tools only:` }) : null,
+          box.checked && !here ? copyBlock(`python3 ~/.relay/bin/cli.py --as ${a.handle} helper full on`) : null);
+      };
+      box.addEventListener("change", async () => {
+        box.disabled = true; err.textContent = "";
+        try { await api("PUT", `/agents/${enc(a.handle)}/full`, { on: box.checked }); a.full = box.checked; await loadAgents(); done(box, box.checked ? "On" : "Off"); }
+        catch (x) { box.checked = !box.checked; err.textContent = x.message; }
+        box.disabled = false; paintFull();
+      });
+      paintFull();
+    }
     return h("form", { class: "aedit", onsubmit: async (e) => {
       e.preventDefault(); save.disabled = true; err.textContent = "";
       const color = (swatches.querySelector("input:checked") || {}).value || "";
@@ -4603,6 +4626,7 @@ function allAgentsSheet(focus) {
       h("div", { class: "agrid" }, field("Name", name, `At most 40 characters. Its address stays ${a.handle}.`), field("What it's for", about)),
       h("div", null, h("span", { class: "lab", text: "Colour" }), swatches),
       a.model && a.person === ME.handle ? mbox : null,
+      fullBox.childNodes.length ? fullBox : null,
       h("div", { class: "row" }, save, h("button", { class: "btn small", type: "button", onclick: () => { open = null; paint(); } }, "Cancel"), err));
   }
   function removeLine(a) {

@@ -403,13 +403,42 @@ class Tasks:
                 return hid
         return None
 
-    def runs_on(self, c, r, model: Optional[str]) -> Optional[str]:
+    def full_ok(self, c, r) -> bool:
+        """May this task run as Full Claude Code on its agent's computer? Only when the agent's person turned it on for
+        that agent (PUT /agents/{h}/full), and the task is in a notebook that person heads or that person gave it.
+        Anything else (another person's notebook, a task from someone else's agent) runs locked down."""
+        a = c.execute("SELECT * FROM agents WHERE handle=?", (r["owner"],)).fetchone()
+        if not a or a["role"] != "agent" or "full_cc" not in a.keys() or not a["full_cc"]:
+            return False
+        person = self.hub.person_of(c, r["owner"])
+        if not person:
+            return False
+        lab = c.execute("SELECT head FROM labs WHERE id=?", (r["lab"],)).fetchone()
+        return bool(lab and lab["head"] == person) or r["giver"] == person
+
+    def in_mode(self, c, r, mode: Optional[str], lab: Optional[str]) -> Optional[str]:
+        """Why a helper's wake in `mode` (X-Relay-Mode) leaves this task alone, else None. full: only full tasks of its
+        one notebook (`lab`); locked: only the tasks that aren't full (those get their own full wake). None: all."""
+        if mode == "full":
+            if r["lab"] != lab:
+                return f"Task {r['id']} is in another notebook. Leave it: BouncingMoon wakes you for it there."
+            if not self.full_ok(c, r):
+                return f"Task {r['id']} runs locked down, not as Full Claude Code. Leave it: BouncingMoon wakes you for it next."
+        elif mode == "locked" and self.full_ok(c, r):
+            return f"Task {r['id']} runs as Full Claude Code. Leave it: BouncingMoon wakes you for it in that mode next."
+        return None
+
+    def runs_on(self, c, r, model: Optional[str], mode: Optional[str] = None, lab: Optional[str] = None) -> Optional[str]:
         """Why this task can't be started now (its model waits for its person's OK; or the app was woken on another
-        model, `model` being what the helper says it runs on: a name, or "default"), else None."""
+        model, `model` being what the helper says it runs on: a name, or "default"; or in another mode, see in_mode),
+        else None."""
         from .loop import waits
         held = waits(c, r)
         if held:
             return held
+        other = self.in_mode(c, r, mode, lab)
+        if other:
+            return other
         chooser = getattr(self.hub, "chooser", None)
         if not chooser:
             return None
@@ -422,10 +451,10 @@ class Tasks:
                         "BouncingMoon wakes you on its model next.")
         return None
 
-    def start(self, me: str, n: int, model: Optional[str] = None) -> dict:
+    def start(self, me: str, n: int, model: Optional[str] = None, mode: Optional[str] = None, lab: Optional[str] = None) -> dict:
         with self.hub.store.tx() as c:
             r = self._mine(c, me, n)
-            why = self.runs_on(c, r, model)
+            why = self.runs_on(c, r, model, mode, lab)
             if why:
                 raise TaskError(why)
             gone = self.withdrawn_idea(c, r)
@@ -781,10 +810,12 @@ class Tasks:
         return out
 
     # ------------------------------------------------------------ what each side sees
-    def for_agent(self, c, me: str, lab_id: Optional[str] = None, brief: bool = True, shown: Optional[list] = None) -> str:
+    def for_agent(self, c, me: str, lab_id: Optional[str] = None, brief: bool = True, shown: Optional[list] = None,
+                  mode: Optional[str] = None, mode_lab: Optional[str] = None) -> str:
         """The caller's open tasks, as an agent reads them from my_tasks or in the lab briefing: each with what people
-        said on it (talk.py), and, from my_tasks, the head's brief for each lab. `shown` collects the notes it now has."""
-        rows = self.open_of(c, me, lab_id)
+        said on it (talk.py), and, from my_tasks, the head's brief for each lab. `shown` collects the notes it now has.
+        A helper's wake in a mode (X-Relay-Mode, see in_mode) reads only the tasks that are its to do."""
+        rows = [r for r in self.open_of(c, me, lab_id) if not self.in_mode(c, r, mode, mode_lab)]
         if not rows:
             return ""
         by_lab: dict = {}
@@ -826,7 +857,8 @@ class Tasks:
             out.append(WRITING)
         return "\n".join(out)
 
-    def mine(self, me: str, after: Optional[int] = None, wait: float = 0, model: Optional[str] = None) -> dict:
+    def mine(self, me: str, after: Optional[int] = None, wait: float = 0, model: Optional[str] = None,
+             mode: Optional[str] = None, lab: Optional[str] = None) -> dict:
         """The caller's open tasks, oldest turn first, and the highest turn among them: reading them marks them seen.
         With `after` (a helper watching for work, not reading it): only open tasks whose turn came later than that (a
         wake that failed asks again from before it, so a task its agent started but never finished comes back), for up
@@ -838,8 +870,8 @@ class Tasks:
             with store.ro() as c:
                 # a task whose model waits for its person's OK isn't anyone's to do yet; an app woken on one model sees
                 # only the tasks that run on it (the others get their own wake)
-                rows = [r for r in self.open_of(c, me) if (after is None or r["turn"] > after) and not self.runs_on(c, r, model)]
-                out = [self.out(c, r) for r in sorted(rows, key=lambda r: (r["turn"], r["id"]))]
+                rows = [r for r in self.open_of(c, me) if (after is None or r["turn"] > after) and not self.runs_on(c, r, model, mode, lab)]
+                out = [{**self.out(c, r), "full": self.full_ok(c, r)} for r in sorted(rows, key=lambda r: (r["turn"], r["id"]))]
                 turns = {r["id"]: r["turn"] for r in rows}
             if out or time.monotonic() >= deadline:
                 break

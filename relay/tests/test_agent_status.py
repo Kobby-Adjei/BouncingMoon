@@ -170,7 +170,7 @@ def test_the_helper_says_its_health_with_its_check_ins_and_checks_again_on_time(
     with pytest.raises(KeyboardInterrupt):
         cli.listen(Hub(), app="codex", log=lambda m: None)
     assert len(checks) >= 2                                      # at start, then again when due
-    assert puts[0]["health"] == {"ok": False, "reason": "signed_out"} and puts[0]["release"] == cli.HELPER_RELEASE == 14
+    assert puts[0]["health"] == {"ok": False, "reason": "signed_out"} and puts[0]["release"] == cli.HELPER_RELEASE == 15
 
 
 # ------------------------------------------------------------------ the app's words
