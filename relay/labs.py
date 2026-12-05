@@ -1074,7 +1074,10 @@ class Labs:
                 self.hub.lab_changed(c, r["thread"])
         return {"declined": handle}
 
-    def remove_member(self, me: dict, lab_id: str, handle: str) -> dict:
+    def remove_member(self, me: dict, lab_id: str, handle: str, to: Optional[str] = None) -> dict:
+        """Take someone out of the lab. With `to` (the head's choice), that member takes over its job in the same step:
+        its open tasks, word for word (tasks.reassign_in, as "Give to" does), and its role, so work given to that role
+        goes to `to` from now on. Without `to`, its open work here is dropped, as before. Either all of it happens or none."""
         hub = self.hub
         with hub.store.tx() as c:
             r = self.find(c, me["handle"], lab_id)
@@ -1082,6 +1085,35 @@ class Labs:
                 raise LabError("Only the lab's head can remove someone else.")
             if handle == r["head"]:
                 raise LabError("The head can't leave their own lab.")
+            gone = c.execute("SELECT role FROM lab_members WHERE lab=? AND handle=?", (r["id"], handle)).fetchone()
+            moved, dropped = [], []
+            if to:
+                to = to.strip().lstrip("@").lower()
+                if r["head"] != me["handle"]:
+                    raise LabError("Only the lab's head hands one member's job to another.")
+                if not gone:
+                    raise LabError(f"{handle} isn't in this lab.")
+                if to in (handle, r["head"]) or not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (r["id"], to)).fetchone():
+                    raise LabError(f"{to} can't take over: pick another member of this lab.")
+                was = c.execute("SELECT role FROM lab_members WHERE lab=? AND handle=?", (r["id"], to)).fetchone()["role"]
+                # its role goes with its job (a plain member's adds nothing), but never takes the lead's away from it
+                takes_role = gone["role"] not in ("member", "head") and (was != "lead" or gone["role"] == "lead")
+                if takes_role:
+                    c.execute("UPDATE lab_members SET role=? WHERE lab=? AND handle=?", (gone["role"], r["id"], to))
+                tasks = getattr(hub, "tasks", None)
+                tcols = {k["name"] for k in c.execute("PRAGMA table_info(lab_tasks)")} if tasks else set()
+                own = lambda k: k if k in tcols else "NULL"
+                for t in c.execute(f"SELECT id, kind, {own('purpose')} AS purpose, {own('run')} AS run FROM lab_tasks WHERE lab=? AND owner=?"
+                                   " AND status IN ('waiting','working','stuck') ORDER BY id", (r["id"], handle)).fetchall() if tasks else []:
+                    if t["kind"] == "signoff" or t["purpose"] or t["run"]:
+                        dropped.append(t["id"])            # made by BouncingMoon for one exact answer: taken back, as before
+                        continue
+                    try:
+                        moved.append(tasks.reassign_in(c, me["handle"], t["id"], to)["task"]["id"])
+                    except Exception as e:                 # anything else stops the whole Take out: nothing is half-done
+                        if type(e).__name__ != "TaskError":
+                            raise
+                        raise LabError(f"Task {t['id']} can't go to {to} ({e}) so nothing changed. Drop that task, then try again.") from None
             c.execute("DELETE FROM lab_members WHERE lab=? AND handle=?", (r["id"], handle))
             if c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone():   # its open work here is taken back
                 c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE lab=? AND owner=? AND status IN ('waiting','working')",
@@ -1089,9 +1121,19 @@ class Labs:
                 hy = getattr(hub, "hypotheses", None)
                 if hy:
                     hy.refresh_lab(c, r["id"])
-            self.event(c, r, "member", f"{handle} left the lab.", by=me["handle"], ref=handle)
+            if to:
+                role = f" and its role ({gone['role']})" if takes_role else ""
+                n = len(moved)
+                said = (f"{handle} left the lab. {to} took over its job{role}"
+                        + (f": {n} open task{'' if n == 1 else 's'} moved to {to}." if n else "."))
+                self.event(c, r, "member", said, by=me["handle"], ref=handle)
+            else:
+                self.event(c, r, "member", f"{handle} left the lab.", by=me["handle"], ref=handle)
             hub.lab_changed(c, r["thread"])
-            return self.out(c, self.row(c, r["id"]), me["handle"])
+            out = self.out(c, self.row(c, r["id"]), me["handle"])
+            if to:
+                out = {**out, "handed": {"to": to, "moved": moved, "dropped": dropped, "role": gone["role"] if takes_role else None}}
+            return out
 
     def set_task(self, me: str, ref, task: str) -> dict:
         task = " ".join(task.split())[:200] or None
@@ -1500,8 +1542,9 @@ def mount(app, hub, labs: Labs) -> None:
         return guard(labs.decline_join, who(me)["handle"], lab_id, handle)
 
     @app.delete("/labs/{lab_id}/members/{handle}")
-    def remove(lab_id: str, handle: str, me: dict = Depends(auth)):
-        return guard(labs.remove_member, who(me), lab_id, handle)
+    def remove(lab_id: str, handle: str, to: Optional[str] = None, me: dict = Depends(auth)):
+        """Take a member out; with ?to=<member>, that member takes over its open tasks and its role."""
+        return guard(labs.remove_member, who(me), lab_id, handle, to)
 
     @app.put("/labs/{lab_id}/task")
     def task(lab_id: str, body: TaskIn, me: dict = Depends(auth)):

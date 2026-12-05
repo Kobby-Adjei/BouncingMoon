@@ -654,9 +654,13 @@ class Narration:
 
     def spend(self, me: str, lab_id: str) -> dict:
         """Where a notebook's money went, for its head: each agent's own thinking (its tasks' cost) and the runs' model
-        calls, with the limit. The same sums the limit is checked against (modelcalls.lab_spent)."""
+        calls, with the limit (the same sums the limit is checked against: modelcalls.lab_spent), and every charge on
+        its own line: each task's thinking, each run's model calls, each cloud cell and run, each run on a computer of
+        the head's. Cloud time is priced at Modal's list price, so it's an estimate (est: true); the rest is exact."""
         from .modelcalls import has_table
+        from .sandbox import GPU, SPEC, per_second
         hub = self.hub
+        now = hub.now()
         with hub.store.ro() as c:
             r = hub.labs.find(c, me, lab_id)
             if r["head"] != me:
@@ -664,8 +668,55 @@ class Narration:
             x = hub.labs.out(c, r, me)
             agents = [{"handle": a, "spent": round(v, 4)} for a, v in c.execute(
                 "SELECT owner, COALESCE(SUM(cost), 0) FROM lab_tasks WHERE lab=? GROUP BY owner HAVING SUM(cost) > 0 ORDER BY 2 DESC, owner", (r["id"],))]
-            runs = c.execute("SELECT COALESCE(SUM(cost), 0) FROM model_calls WHERE lab=?", (r["id"],)).fetchone()[0] if has_table(c) else 0
-        return {"budget": x.get("budget"), "spent": x.get("spent") or 0, "agents": agents, "runs": round(runs or 0, 4)}
+            calls = has_table(c)
+            runs = c.execute("SELECT COALESCE(SUM(cost), 0) FROM model_calls WHERE lab=?", (r["id"],)).fetchone()[0] if calls else 0
+            tcols = {k["name"] for k in c.execute("PRAGMA table_info(lab_tasks)")}
+            col = lambda k, d="NULL": k if k in tcols else d
+            rows, titles = [], {}
+            for t in c.execute(f"SELECT id, owner, what, COALESCE(started, created) AS t, {col('model')} AS model, {col('tokens_in', '0')} AS i,"
+                               f" {col('tokens_out', '0')} AS o, {col('cost', '0')} AS cost FROM lab_tasks WHERE lab=?", (r["id"],)):
+                titles[t["id"]] = t["what"]
+                if t["cost"]:
+                    rows.append({"time": t["t"], "kind": "model", "what": t["what"], "task": t["id"], "by": t["owner"],
+                                 "model": t["model"], "tokens_in": t["i"], "tokens_out": t["o"], "cost": round(t["cost"], 4), "est": False})
+            exps = {e["id"]: e for e in c.execute("SELECT id, title, proposed_by, preset, runner, started, finished FROM experiments WHERE thread=?", (r["thread"],))}
+            if calls:
+                for m in c.execute("SELECT experiment, COUNT(*) AS n, COALESCE(SUM(cost), 0) AS cost, MIN(created) AS t,"
+                                   " GROUP_CONCAT(DISTINCT model) AS models, SUM(audio_tokens > 0) AS audio FROM model_calls WHERE lab=?"
+                                   " GROUP BY experiment HAVING SUM(cost) > 0", (r["id"],)):
+                    e = exps.get(m["experiment"])
+                    rows.append({"time": m["t"], "kind": "calls", "what": e["title"] if e else m["experiment"], "run": m["experiment"],
+                                 "by": e["proposed_by"] if e else None, "calls": m["n"], "models": [k for k in (m["models"] or "").split(",") if k],
+                                 "audio": bool(m["audio"]), "cost": round(m["cost"], 4), "est": False})
+            secs = {"cloud": 0.0, "gpu": 0.0, "own": 0.0}
+            for k in c.execute("SELECT id, task, by, seconds, created FROM code_runs WHERE lab=?", (r["id"],)):
+                secs["cloud"] += k["seconds"] or 0
+                rows.append({"time": k["created"], "kind": "cell", "what": titles.get(k["task"]) or f"Task {k['task']}", "run": f"code_run:{k['id']}",
+                             "task": k["task"], "by": k["by"], "seconds": round(k["seconds"] or 0, 1),
+                             "cost": round((k["seconds"] or 0) * per_second(), 4), "est": True})
+            for k in c.execute("SELECT x.id, x.run, x.by, x.created, COALESCE(x.seconds, CASE WHEN x.status='running' THEN ? - x.created ELSE 0 END)"
+                               " AS s, r.task FROM code_reruns x"
+                               " JOIN code_runs r ON r.id=x.run WHERE r.lab=?", (now, r["id"])):
+                secs["cloud"] += k["s"] or 0
+                rows.append({"time": k["created"], "kind": "cell", "again": True, "what": titles.get(k["task"]) or f"Task {k['task']}",
+                             "run": f"code_run:{k['run']}", "task": k["task"], "by": k["by"], "seconds": round(k["s"] or 0, 1),
+                             "cost": round((k["s"] or 0) * per_second(), 4), "est": True})
+            for e in exps.values():
+                if not e["started"]:
+                    continue
+                s = max(0.0, (e["finished"] or now) - e["started"])
+                cloud, gpu = e["runner"] == "cloud", e["preset"] == "pytorch-gpu"
+                where = "gpu" if cloud and gpu else "cloud" if cloud else "own"
+                secs[where] += s
+                rows.append({"time": e["started"], "kind": "run", "where": where, "what": e["title"], "run": e["id"], "by": e["proposed_by"],
+                             "machine": e["runner"], "seconds": round(s, 1), "running": not e["finished"],
+                             "cost": round(s * per_second(gpu) if cloud else 0.0, 4), "est": cloud})
+        rows.sort(key=lambda w: w["time"] or 0, reverse=True)
+        cost = lambda where: round(secs[where] * per_second(where == "gpu"), 4) if where != "own" else 0.0
+        return {"budget": x.get("budget"), "spent": x.get("spent") or 0, "agents": agents, "runs": round(runs or 0, 4),
+                "cloud": {"seconds": round(secs["cloud"]), "cost": cost("cloud"), "cpus": SPEC["cpus"], "memory_gb": SPEC["memory_gb"]},
+                "gpu": {"seconds": round(secs["gpu"]), "cost": cost("gpu"), "name": GPU}, "own": {"seconds": round(secs["own"])},
+                "cloud_limit": x.get("cloud_limit"), "rows": rows}
 
     def _changed(self, c, lab_id: str) -> None:
         r = c.execute("SELECT thread FROM labs WHERE id=?", (lab_id,)).fetchone()

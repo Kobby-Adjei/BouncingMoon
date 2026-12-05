@@ -760,9 +760,62 @@ class Tasks:
         got = self.give(c, me, lab["id"], to, r["what"], checks=r["checks"] if r["kind"] == "check" else None,
                         hypothesis=idea, brief=None if idea else col("brief"))
         m = got["task"]["id"]
+        if col("full_off"):                         # locked down stays locked down, whoever it goes to
+            c.execute("UPDATE lab_tasks SET full_off=1 WHERE id=?", (m,))
+        self.taint(c, m, r["giver"])                # its words are still the first giver's, not the one handing it on
+        self.handover(c, r, m, lab)
         self.hub.labs.event(c, lab, "task", f"Task {n} taken back from {r['owner']}: given to {got['task']['owner']} as task {m}.",
                             by=me, ref=n)
         return {"task": got["task"], "dropped": n, "said": got["said"]}
+
+    def handover(self, c, r, m: int, lab) -> None:
+        """The new owner starts where the old one stopped: a note on task `m` with what task r's owner had done (what it
+        was doing, its progress, what it wrote so far, its runs and cells, what was said on the task), its role, and its
+        finished work in this lab. The words are the old owner's, so the note is theirs, and it locks the task down unless
+        that owner is on the new one's person's side (taint), like any other agent's words."""
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='task_notes'").fetchone():
+            return
+        clip = lambda t, k=600: (t or "").strip().replace("\r", "")[:k] + ("…" if len((t or "").strip()) > k else "")
+        col = lambda k: r[k] if k in r.keys() else None
+        old, lines = r["owner"], []
+        role = c.execute("SELECT role FROM lab_members WHERE lab=? AND handle=?", (lab["id"], old)).fetchone()
+        from .labs import ROLES
+        if role and role["role"] not in ("member", "head"):
+            lines.append(f"Its role here was {role['role']}: {ROLES.get(role['role'], '')}")
+        for k, label in (("doing", "Doing"), ("progress", "Progress")):
+            if col(k):
+                lines.append(f"{label}: {clip(col(k), 300)}")
+        if (r["result"] or "").strip():
+            lines.append(("Why it stopped: " if r["status"] == "stuck" else "Written so far: ") + clip(r["result"], 1200))
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone() and \
+                "task" in {k["name"] for k in c.execute("PRAGMA table_info(experiments)")}:
+            runs = [f"{x['id']} “{x['title']}” ({x['status']})" for x in
+                    c.execute("SELECT id, title, status FROM experiments WHERE task=? ORDER BY created", (r["id"],))]
+            if runs:
+                lines.append("Its runs: " + "; ".join(runs[-6:]))
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='code_runs'").fetchone():
+            cells = [f"code_run:{x['id']} (exit {x['exit_code']})" for x in
+                     c.execute("SELECT id, exit_code FROM code_runs WHERE task=? ORDER BY id", (r["id"],))]
+            if cells:
+                lines.append(f"Its code cells: {len(cells)}, the last: " + ", ".join(cells[-4:]))
+        said = c.execute("SELECT by, text FROM task_notes WHERE task=? AND kind IN ('note','ask','answer') ORDER BY id DESC LIMIT 4",
+                         (r["id"],)).fetchall()
+        if said:
+            lines.append("Said on the task: " + " | ".join(f"{x['by']}: {clip(x['text'], 200)}" for x in reversed(said)))
+        from .labs import is_blind
+        steps = json.loads(lab["steps"]) if lab["steps"] else []
+        blind = 0 <= lab["step"] < len(steps) and is_blind(steps[lab["step"]])       # the others' work stays out of sight
+        done = [] if blind else c.execute("SELECT id, what FROM lab_tasks WHERE lab=? AND owner=? AND status='done' ORDER BY id DESC LIMIT 5",
+                                          (lab["id"], old)).fetchall()
+        if done:
+            lines.append("Its finished work here (search_lab finds it): " + "; ".join(f"task {x['id']} “{clip(x['what'], 80)}”" for x in done))
+        if not lines:
+            return
+        text = f"Handing over from {old}, who had task {r['id']}. Pick up from here, and check anything you rely on.\n" + "\n".join("- " + l for l in lines)
+        c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect) VALUES (?,?,?,?,?,?,?)",
+                  (m, lab["id"], old, "note", text[:4000], self.hub.now(), f"handed over from task {r['id']}"))
+        for by in {old, *(x["by"] for x in said)}:  # every author whose words it now carries
+            self.taint(c, m, by)
 
     def run_ended(self, c, x, status: str, said: str) -> None:
         """A run is over: whoever proposed it from a lab gets a task to read the result and say what it shows."""

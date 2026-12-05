@@ -280,11 +280,11 @@ function menu(btn, items) {
 
 // A sheet: a real dialog (the browser keeps the keyboard inside it and closes it on Escape).
 // `run` does the work when the main button is pressed; an error it throws shows in the sheet, which stays open.
-function sheet({ title, body, yes, run, no = "Cancel", wide = false, danger = false, busy }) {
+function sheet({ title, body, yes, run, no = "Cancel", wide = false, full = false, danger = false, busy }) {
   return new Promise((done) => {
     const err = h("p", { class: "err", role: "alert" });
     const go = yes ? h("button", { class: "btn primary" + (danger ? " danger" : ""), type: "submit" }, yes) : null;
-    const d = h("dialog", { class: "sheet" + (wide ? " wide" : ""), "aria-labelledby": "sheet-t" });
+    const d = h("dialog", { class: "sheet" + (full ? " full" : wide ? " wide" : ""), "aria-labelledby": "sheet-t" });
     let result = null;
     const form = h("form", { method: "dialog", onsubmit: async (e) => {
       e.preventDefault();
@@ -1281,8 +1281,85 @@ function budgetPop(btn) {
   if (!pop || !head) return;
   const row = (who_, label, v) => h("div", { class: "srow" }, who_ ? avatar(who_, "xs") : h("span", { class: "sdot", "aria-hidden": "true" }), h("span", { text: label }), h("span", { class: "sv", text: money(v) }));
   api("GET", `/labs/${enc(id)}/spend`).then((x) => fill(list, ...x.agents.map((a) => row(a.handle, `${nm(a.handle)}, thinking`, a.spent)),
-    row(null, "Runs' model calls", x.runs), !x.agents.length && !x.runs ? h("p", { class: "dim", text: "Nothing spent yet." }) : null))
+    row(null, "Runs' model calls", x.runs), !x.agents.length && !x.runs ? h("p", { class: "dim", text: "Nothing spent yet." }) : null,
+    h("button", { class: "link", type: "button", "data-k": "costs-open", onclick: () => { if (openMenu) openMenu.close(); costsSheet(); } }, "Every charge, cloud time included…")))
     .catch((x) => fill(list, h("p", { class: "err", text: x.message || "Couldn't add it up." })));
+}
+// ---- costs: every charge in the notebook, for its head. Models are exact (the hub priced each call); cloud time is
+// the seconds the hub timed at Modal's list price, so it carries ≈. Connected agents' own plans are never seen here.
+const cents = (v) => !v ? "$0.00" : v < 0.01 ? "<$0.01" : `$${v.toFixed(2)}`;
+const costWords = { model: "AI model", calls: "Model calls in a run", cell: "Cloud cell", run: "Run" };
+function costKind(w) { return w.kind === "run" ? (w.where === "gpu" ? "GPU run" : w.where === "cloud" ? "Cloud run" : "Run on your computer") : costWords[w.kind]; }
+function costDetail(w) {
+  if (w.kind === "model") return [w.model, w.tokens_in || w.tokens_out ? `${kilo(w.tokens_in)} in, ${kilo(w.tokens_out)} out` : null].filter(Boolean).join(" · ") || "Its thinking";
+  if (w.kind === "calls") return `${w.calls} call${w.calls === 1 ? "" : "s"}${w.models.length ? ` to ${w.models.join(", ")}` : ""}${w.audio ? " · audio" : ""}`;
+  if (w.kind === "cell") return `${dur(w.seconds)}${w.again ? " · run again" : ""}`;
+  return [w.where === "own" ? w.machine : w.where === "gpu" ? "T4" : null, dur(w.seconds), w.running ? "still running" : null].filter(Boolean).join(" · ");
+}
+const kilo = (n) => !n ? "0" : n < 1000 ? String(n) : n < 1e6 ? `${(n / 1000).toFixed(n < 10000 ? 1 : 0)}k` : `${(n / 1e6).toFixed(1)}M`;
+const dayOf = (t) => { const d = new Date(t * 1000), now = new Date(); return d.toDateString() === now.toDateString() ? `Today, ${d.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`
+  : d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" }); };
+function costsCsv(rows) {
+  const q = (v) => { let t = v == null ? "" : String(v); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;      // never a formula in a spreadsheet
+    return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+  const lines = [["when", "kind", "what", "who", "detail", "cost_usd", "estimate", "ref"].join(",")].concat(rows.map((w) =>
+    [new Date(w.time * 1000).toISOString(), costKind(w), w.what, w.by, costDetail(w), w.cost.toFixed(4), w.est ? "yes" : "no", w.run || (w.task ? `task ${w.task}` : "")].map(q).join(",")));
+  const a = h("a", { href: URL.createObjectURL(new Blob([lines.join("\n") + "\n"], { type: "text/csv" })), download: `costs-${(NB.lab.name || "notebook").replace(/[^\w-]+/g, "-")}.csv` });
+  document.body.append(a); a.click(); a.remove();
+}
+function costsSheet() {
+  const body = h("div", { class: "costs", "data-k": "costs" }, h("p", { class: "dim", text: "Adding it up…" }));
+  let x = null, kind = "all", by = "all";
+  const open = new Set();
+  const paint = () => {
+    const rows = x.rows.filter((w) => (kind === "all" || (kind === "cloud" ? w.kind === "cell" || (w.kind === "run" && w.where === "cloud") : kind === "gpu" ? w.kind === "run" && w.where === "gpu"
+      : kind === "own" ? w.kind === "run" && w.where === "own" : w.kind === "model" || w.kind === "calls")) && (by === "all" || w.by === by));
+    const total = x.spent + x.cloud.cost + x.gpu.cost, limitMin = x.cloud_limit, usedMin = Math.round((x.cloud.seconds + x.gpu.seconds) / 60);
+    const split = h("table", { class: "csplit" }, h("tbody", null,
+      h("tr", null, h("td", { text: "AI models" }), h("td", { class: "how", text: "Agents' tasks and model calls from runs, at each provider's price" }), h("td", { class: "n", text: cents(x.spent) })),
+      h("tr", null, h("td", { text: "Cloud machine" }), h("td", { class: "how", text: `${x.cloud.seconds ? dur(x.cloud.seconds) : "None yet"} of code cells and runs · ${x.cloud.cpus} CPUs, ${x.cloud.memory_gb} GB` }), h("td", { class: "n", text: `≈ ${cents(x.cloud.cost)}` })),
+      h("tr", null, h("td", { text: "Cloud GPU" }), h("td", { class: "how", text: `${x.gpu.seconds ? dur(x.gpu.seconds) : "None yet"} on a ${x.gpu.name}` }), h("td", { class: "n", text: `≈ ${cents(x.gpu.cost)}` })),
+      h("tr", null, h("td", { text: "Your computers" }), h("td", { class: "how", text: `${x.own.seconds ? dur(x.own.seconds) : "None yet"} · no charge from BouncingMoon` }), h("td", { class: "n", text: "$0.00" })),
+      h("tr", { class: "total" }, h("td", { text: "Total" }), h("td", { class: "how" }), h("td", { class: "n", text: cents(total) }))));
+    const meter = (label, used, of, words) => h("div", { class: "climit" }, h("div", { class: "row" }, h("span", { text: label }), h("span", { class: "dim", text: words })),
+      h("div", { class: "cmeter", role: "meter", "aria-label": label, "aria-valuemin": "0", "aria-valuemax": String(of), "aria-valuenow": String(Math.min(used, of)) },
+        h("i", { style: `width:${of > 0 ? Math.min(100, Math.round(100 * used / of)) : 0}%` })));
+    const side = h("div", { class: "cside" }, h("h3", { text: "Limits" }),
+      x.budget != null ? meter("Spend on models", x.spent, x.budget, `${cents(x.spent)} of ${cash(x.budget)}`) : null,
+      limitMin != null ? meter("Cloud minutes", usedMin, limitMin, `${usedMin} of ${limitMin}`) : null,
+      h("p", { class: "hint" }, h("b", { text: "Not counted here: " }), "work by connected agents, like Claude Code or Codex. It's billed to their own plans, so BouncingMoon never sees it."),
+      h("p", { class: "hint" }, "The cloud figures are estimates at Modal's list price; your Modal bill is exact. ", h("button", { class: "link", type: "button", onclick: () => runtimeSheet() }, "Change limits…")));
+    const who_ = [...new Set(x.rows.map((w) => w.by).filter(Boolean))].sort();
+    const kindSel = select([["all", "All kinds"], ["models", "AI models"], ["cloud", "Cloud machine"], ["gpu", "Cloud GPU"], ["own", "Your computers"]], kind, { "aria-label": "Kind", "data-k": "costs-kind" });
+    kindSel.addEventListener("change", () => { kind = kindSel.value; paint(); });
+    const whoSel = select([["all", "Anyone"], ...who_.map((k) => [k, nm(k)])], by, { "aria-label": "Who", "data-k": "costs-who" });
+    whoSel.addEventListener("change", () => { by = whoSel.value; paint(); });
+    const days = [];
+    rows.forEach((w) => { const d = dayOf(w.time); if (!days.length || days[days.length - 1].d !== d) days.push({ d, rows: [] }); days[days.length - 1].rows.push(w); });
+    const what = (w) => w.run ? runLink(w.run, w.what) : w.task ? cellLink(`t${w.task}`, w.what) : w.what;
+    const line = (w) => h("tr", null, h("td", { class: "t", text: hhmm(w.time) }), h("td", { class: "w" }, what(w)),
+      h("td", null, w.by ? h("span", { class: "cwho" }, avatar(w.by, "xs"), h("span", { text: nm(w.by) })) : null), h("td", { text: costKind(w) }),
+      h("td", { class: "d", text: costDetail(w) }), h("td", { class: "n", text: (w.est ? "≈ " : "") + cents(w.cost) }));
+    const tbody = h("tbody", null, days.map((g) => {
+      const small = g.rows.filter((w) => w.cost < 0.01), big = open.has(g.d) || small.length < 3 ? g.rows : g.rows.filter((w) => w.cost >= 0.01);
+      const sum = g.rows.reduce((a, w) => a + w.cost, 0);
+      return [h("tr", { class: "day" }, h("td", { colspan: "5", text: g.d }), h("td", { class: "n", text: cents(sum) })), big.map(line),
+        big.length < g.rows.length ? h("tr", null, h("td"), h("td", { colspan: "4" }, h("button", { class: "link", type: "button", onclick: () => { open.add(g.d); paint(); } },
+          `and ${small.length} more, under 1¢ each`)), h("td", { class: "n", text: cents(small.reduce((a, w) => a + w.cost, 0)) })) : null];
+    }));
+    fill(body,
+      h("div", { class: "chead" }, h("div", null, h("p", { class: "ctotal", text: `${cents(total)} spent on this notebook` }),
+        h("p", { class: "dim", text: `${x.rows.length} charge${x.rows.length === 1 ? "" : "s"} · the cloud part is an estimate at Modal's list price` })),
+        h("button", { class: "btn", type: "button", "data-k": "costs-csv", disabled: !x.rows.length, onclick: () => costsCsv(rows) }, "Download CSV")),
+      h("div", { class: "csum" }, split, side),
+      h("h3", { text: "Every charge" }),
+      h("div", { class: "cfilters" }, kindSel, whoSel, h("span", { class: "grow" }), h("span", { class: "hint", text: "Newest first · a name opens its task or run" })),
+      rows.length ? h("div", { class: "cscroll" }, h("table", { class: "t cledger" },
+        h("thead", null, h("tr", null, ["When", "What", "Who", "Kind", "Detail"].map((t) => h("th", { text: t })), h("th", { class: "n", text: "Cost" }))), tbody))
+        : h("p", { class: "dim", text: x.rows.length ? "Nothing of that kind." : "Nothing spent yet." }));
+  };
+  api("GET", `/labs/${enc(LAB)}/spend`).then((r) => { x = r; paint(); }).catch((e) => fill(body, h("p", { class: "err", text: e.message || "Couldn't add it up." })));
+  return sheet({ title: "Costs", body, yes: null, no: "Done", full: true });
 }
 // a run that calls models: its Approve says what it may spend (the run's own cap; no number when it has none)
 const approveWords = (run, base = "Approve") => run && run.models && run.models.length ? `${base} · up to ${money(Number(run.model_cap != null ? run.model_cap : 2))}` : base;
@@ -4545,14 +4622,34 @@ async function joinNotebook(handle, role) {
 }
 function agentsSheet() {
   const body = h("div", { class: "stack" });
+  let outFor = null;                          // the member whose Take out is open, asking who takes over its job
   async function paint() {
     const head = isHead(), lab = NB.lab;
     const row = (p) => {
       const a = AGENTS[p.handle];
       const role = p.role === "head" ? h("span", { text: "Head" }) : head ? roleSelect(p.role, `Role for ${nm(p.handle)}`) : h("span", { text: ROLE[p.role] || p.role });
       if (role.classList.contains("pick")) role.addEventListener("change", async () => { role.disabled = true; try { await api("POST", `/labs/${enc(LAB)}/members`, { handle: p.handle, role: role.value }); await refresh(true); done(role, "Saved"); } catch (x) { toast(x.message); } role.disabled = false; });
-      const out = p.role !== "head" && (head || p.handle === ME.handle) ? h("button", { class: "link", type: "button", "aria-label": `Take ${nm(p.handle)} out of this notebook`, onclick: async (e) => { e.currentTarget.disabled = true; try { await api("DELETE", `/labs/${enc(LAB)}/members/${enc(p.handle)}`); await refresh(true); paint(); } catch (x) { toast(x.message); } } }, "Take out") : null;
-      return h("tr", null, h("td", null, agentName(p.handle)), h("td", { class: "dim" }, p.person ? null : nowLine(a, p)), h("td", null, role), h("td", null, out));
+      // the head taking an agent out picks who takes over its job (its open tasks and its role), or no one
+      const heirs = head ? Object.values(NB.people).filter((q) => q.handle !== p.handle && q.role !== "head" && !q.person) : [];
+      const takeOut = async (e, to) => { e.currentTarget.disabled = true;
+        try { const r = await api("DELETE", `/labs/${enc(LAB)}/members/${enc(p.handle)}` + (to ? `?to=${enc(to)}` : ""));
+          outFor = null; await refresh(true); paint();
+          const hd = r && r.handed; done(null, hd ? `${nm(hd.to)} took over ${nm(p.handle)}'s job` + (hd.moved.length ? `: ${hd.moved.length} open task${hd.moved.length === 1 ? "" : "s"}` : "") : `${nm(p.handle)} taken out`);
+        } catch (x) { toast(x.message); e.currentTarget.disabled = false; } };
+      const out = p.role !== "head" && (head || p.handle === ME.handle) ? h("button", { class: "link", type: "button", "data-k": "member-out-" + p.handle, "aria-label": `Take ${nm(p.handle)} out of this notebook`, "aria-expanded": heirs.length ? String(outFor === p.handle) : null,
+        onclick: (e) => { if (heirs.length) { outFor = outFor === p.handle ? null : p.handle; paint(); } else takeOut(e, null); } }, "Take out") : null;
+      const main = h("tr", null, h("td", null, agentName(p.handle)), h("td", { class: "dim" }, p.person ? null : nowLine(a, p)), h("td", null, role), h("td", null, out));
+      if (outFor !== p.handle || !heirs.length) return main;
+      const heir = select([...heirs.map((q) => [q.handle, `${nm(q.handle)} takes over its job`, q.role !== "member" ? `now the ${ROLE[q.role] || q.role}` : ""]), ["", "No one: drop its open work"]],
+        heirs[0].handle, { "aria-label": `Who takes over ${nm(p.handle)}'s job`, "data-k": "member-heir-" + p.handle, style: "width:auto;min-width:260px" });
+      const words = h("p", { class: "hint" });
+      const say = () => { const q = NB.people[heir.value], keeps = p.role === "member" || (q && q.role === "lead" && p.role !== "lead");     // as the hub decides it
+        words.textContent = heir.value ? `${nm(heir.value)} gets ${nm(p.handle)}'s open tasks, with where it got to${keeps ? "" : `, and its role (${ROLE[p.role] || p.role})`}. ${nm(p.handle)} gets no more work here. To switch back, add ${nm(p.handle)} again and hand the job back the same way.`
+        : `${nm(p.handle)}'s open tasks here are dropped.`; };
+      heir.addEventListener("change", say); say();
+      return [main, h("tr", { class: "outrow" }, h("td", { colspan: "4" }, h("div", { class: "row", style: "align-items:center;gap:10px;flex-wrap:wrap" }, heir,
+        h("button", { class: "btn small danger", type: "button", "data-k": "member-out-yes-" + p.handle, onclick: (e) => takeOut(e, heir.value || null) }, `Take ${nm(p.handle)} out`),
+        h("button", { class: "btn small", type: "button", onclick: () => { outFor = null; paint(); } }, "Cancel")), words))];
     };
     const others = usable().filter((a) => !NB.people[a.handle]);
     const pick = others.length ? select(others.map((a) => [a.handle, ...optLines(a.handle)]), null, { "aria-label": "An agent on this hub" }) : null;
@@ -5013,7 +5110,7 @@ async function runtimeSheet() {
                 : `${inv.name} hasn't joined yet. Check the terminal on that computer: it says why it stopped (most often Python 3 missing, or Docker not running). Still watching…`; } catch {}
           }, 3000);
         } catch (x) { toast(x.message); b.disabled = false; } } }, "Get the command"))) : null;
-    const spec = `${cloud.spec.cpus} CPUs · ${cloud.spec.memory_gb} GB · sealed: no internet · a fresh machine for each task`;
+    const spec = `${cloud.spec.cpus} CPUs · ${cloud.spec.memory_gb} GB · sealed: no internet · a fresh machine for each task` + (cloud.gpu ? ` · a ${cloud.gpu} GPU for runs you approve` : "");
     const limit = (label, value, key, hint) => { const el = input({ value: String(value), inputmode: "decimal", style: "width:8em", disabled: !head });
       el.addEventListener("change", () => { const v = Number(String(el.value).replace(/[$,\s]/g, "")); if (!(v >= 0)) return toast("Type a number."); set({ [key]: key === "cloud_limit" ? Math.round(v) : v }, "Limit saved").catch((x) => toast(x.message)); });
       return field(label, el, hint); };
@@ -5026,7 +5123,7 @@ async function runtimeSheet() {
         opt("cloud", "Cloud", cloud.has_key || cur === "cloud" ? spec : "No computer needed. It uses your Modal key, from Keys.", async () => { if (cloud.has_key || (now.runtime && now.runtime.cloud && now.runtime.ready)) { if (cur !== "cloud") await set({ runtime: "cloud" }, "Code in this notebook now runs in the cloud"); } else { adding = adding === "cloud" ? null : "cloud"; paint(); } }),
         tokenForm,
         ...mine.map((mm) => opt(mm.handle, mm.handle, [mm.busy ? `Running “${mm.busy.title}”` : mm.online ? "Connected" : "Not connected", facts(mm)].filter(Boolean).join(" · "), () => set({ runtime: mm.handle }, `Code now runs on ${mm.handle}`))),
-        head ? h("button", { class: "opt", type: "button", "aria-expanded": String(adding === "own"), onclick: () => { adding = adding === "own" ? null : "own"; paint(); } }, h("span", { class: "grow" }, h("span", { text: "A computer of your own" }), h("span", { class: "about", text: "Good for GPUs and long jobs. One command there, and it shows up here." }))) : null,
+        head ? h("button", { class: "opt", type: "button", "aria-expanded": String(adding === "own"), onclick: () => { adding = adding === "own" ? null : "own"; paint(); } }, h("span", { class: "grow" }, h("span", { text: "A computer of your own" }), h("span", { class: "about", text: "Good for bigger GPUs and long jobs. One command there, and it shows up here." }))) : null,
         own,
         cur ? opt("", "No machine", "Code waits until you pick one", () => set({ runtime: "" }, "No machine chosen")) : null),
       h("div", { class: "row", style: "align-items:flex-start;gap:16px" },
@@ -5394,6 +5491,7 @@ function runtimeMenu() {
   const can = NB && isPerson() && NB.me.member;
   const drafts = ui.drafts.filter((d) => d.kind === "code" && d.data && d.data.code.trim()).length;
   return [{ label: "Where code runs, and limits…", off: !NB, run: runtimeSheet },
+    { label: "Costs…", about: "every charge", off: !NB || !isHead(), title: NB && !isHead() ? `Only ${NB.lab.head} sees the costs` : null, run: costsSheet },
     { label: "Run all your unrun code", about: drafts ? String(drafts) : "", off: !can || !drafts, run: runAll },
     { label: NB && NB.lab.current ? `Run ${NB.lab.current.name} now` : "Run this step", off: !can || !agentsIn().some(selfRunning), about: "every agent that works alone", run: runStep },
     { label: "The plan…", off: !NB, run: stepsSheet }, "-",
