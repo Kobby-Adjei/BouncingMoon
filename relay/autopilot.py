@@ -60,8 +60,17 @@ class Autopilot:
             ensure(c)
 
     # ------------------------------------------------------------ runs an agent proposes
-    def blocks(self, c, lab, x) -> Optional[str]:
-        """Why a proposed run still waits for the head on autopilot, or None when autopilot may start it."""
+    def net_grant(self, c, x) -> bool:
+        """The head let this run's task download once (Let it download, on the stuck task): a run its owner proposed for
+        it that asks for the internet goes without asking again, autopilot or not."""
+        if not ("network" in x.keys() and x["network"] and "task" in x.keys() and x["task"]):
+            return False
+        t = c.execute("SELECT owner, status, net_ok FROM lab_tasks WHERE id=?", (x["task"],)).fetchone()
+        return bool(t and t["net_ok"] and t["owner"] == x["proposed_by"] and t["status"] in ("waiting", "working"))
+
+    def blocks(self, c, lab, x, net: bool = False) -> Optional[str]:
+        """Why a proposed run still waits for the head on autopilot, or None when autopilot may start it. `net`: the head
+        already let it use the internet."""
         from .modelcalls import lab_spent
         hub = self.hub
         a = c.execute("SELECT role FROM agents WHERE handle=?", (x["proposed_by"],)).fetchone()
@@ -79,7 +88,7 @@ class Autopilot:
             return "its idea's test isn't locked yet: lock it and the run starts with it, so its numbers count."
         if x["preset"] == GPU_PRESET:
             return "it runs on a GPU."
-        if "network" in x.keys() and x["network"]:
+        if "network" in x.keys() and x["network"] and not net:
             return "it needs the internet."
         if x["minutes"] > LONG_MINUTES:
             return f"it asks for {x['minutes']} minutes, over {LONG_MINUTES}."
@@ -92,7 +101,7 @@ class Autopilot:
         if runtime != "cloud":
             if hub.person_of(c, runtime) != lab["head"]:
                 return f"{runtime} isn't {lab['head']}'s machine."
-            if not ex.sealed(c, x):
+            if not net and not ex.sealed(c, x):
                 return f"{runtime} runs code without a container, so it couldn't be kept off the internet."
         else:
             cloud = getattr(hub, "cloud", None)
@@ -128,19 +137,24 @@ class Autopilot:
         def go(c):
             x = c.execute("SELECT * FROM experiments WHERE id=?", (eid,)).fetchone()
             lab = c.execute("SELECT * FROM labs WHERE thread=?", (x["thread"],)).fetchone() if x else None
-            if not lab or not on(lab) or x["status"] != "proposed":
+            if not lab or x["status"] != "proposed":
                 return False
-            why = self.blocks(c, lab, x)
+            net = self.net_grant(c, x)
+            if not on(lab) and not net:
+                return False
+            why = self.blocks(c, lab, x, net)
             if why:
                 if c.execute("SELECT 1 FROM agents WHERE handle=? AND role!='human'", (x["proposed_by"],)).fetchone():
                     hub.labs.event(c, lab, "run", f"Autopilot left “{x['title']}” for {lab['head']}: {why}", ref=eid)
                 return False
             runner = "cloud" if lab["runtime"] == "cloud" else lab["runtime"]
             now = hub.now()
-            c.execute("UPDATE experiments SET status='approved', runner=?, approved_by=?, decided=?, updated=?, sealed_only=1"
-                      " WHERE id=? AND status='proposed'", (runner, lab["head"], now, now, eid))
-            hub.labs.event(c, lab, "run", f"Ran on autopilot: “{x['title']}”, up to {x['minutes']} min, no internet, on {runner}.",
-                           ref=eid)
+            c.execute("UPDATE experiments SET status='approved', runner=?, approved_by=?, decided=?, updated=?, sealed_only=?"
+                      " WHERE id=? AND status='proposed'", (runner, lab["head"], now, now, 0 if net else 1, eid))
+            if net:                                   # once: the next run that wants the internet asks again
+                c.execute("UPDATE lab_tasks SET net_ok=0 WHERE id=?", (x["task"],))
+            hub.labs.event(c, lab, "run", f"Started “{x['title']}” with internet, up to {x['minutes']} min, on {runner}: {lab['head']} let task {x['task']} download."
+                           if net else f"Ran on autopilot: “{x['title']}”, up to {x['minutes']} min, no internet, on {runner}.", ref=eid)
             hub.lab_changed(c, lab["thread"])
             return runner == "cloud"
         if c is not None:

@@ -185,6 +185,8 @@ class Tasks:
             if "turn" not in cols:                                               # counts up each time a task becomes its owner's turn
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN turn INTEGER NOT NULL DEFAULT 0")
                 c.execute("UPDATE lab_tasks SET turn=id WHERE status IN ('waiting','working')")   # what was open stays in its order
+            if "net_ok" not in cols:                                             # its head let one run of it use the internet
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN net_ok INTEGER NOT NULL DEFAULT 0")
             if "seen" not in cols:                                               # when its owner first had it in front of it
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN seen REAL")
                 if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reads'").fetchone():   # from before: the task's message, read
@@ -732,6 +734,32 @@ class Tasks:
             self.hub.lab_changed(c, lab["thread"])
             return self.out(c, self.row(c, n))
 
+    NET_NOTE = ("You may use the internet for one run. Propose it with run_experiment and network set to true: it downloads what "
+                "you need (say what in `why`) and saves it in out/, so it comes back as lab files. It starts without asking again. "
+                "Then carry on from those files.")
+
+    def allow_internet(self, me: str, n: int) -> dict:
+        """Let it download: the head lets one run of this task use the internet. A run of it already waiting for that
+        starts now; else the task goes on (a stuck one opens again) with a note saying how, and its next such run starts
+        without asking."""
+        with self.hub.store.tx() as c:
+            r = self.row(c, n)
+            lab = self.hub.labs.find(c, me, r["lab"])
+            if me != lab["head"]:
+                raise TaskError("Only the lab's head lets a run use the internet.")
+            if r["status"] not in ("waiting", "working", "stuck"):
+                raise TaskError(f"Task {n} is {r['status']}: there's nothing to download for.")
+            c.execute("UPDATE lab_tasks SET net_ok=1 WHERE id=?", (n,))
+            waiting = c.execute("SELECT id FROM experiments WHERE task=? AND status='proposed' AND network=1 AND proposed_by=? ORDER BY created",
+                                (n, r["owner"])).fetchall()
+            stuck = r["status"] == "stuck"
+        ap = getattr(self.hub, "autopilot", None)
+        out = self.hub.talk.reply(me, n, self.NET_NOTE) if stuck or not waiting else {}
+        if waiting and ap:
+            ap.on_proposed(waiting[0]["id"])
+            return {**out, "said": "Downloading now"}
+        return {**out, "said": f"{r['owner']} can download now"}
+
     def reassign(self, me: str, n: int, to: str) -> dict:
         """Give to another agent: the same task, word for word (the idea it tests, the work it checks), to `to`, and the
         old one taken back, in one go. Either both happen or neither does: no task is lost and none is left twice."""
@@ -1147,6 +1175,10 @@ def mount(app, hub, tasks: Tasks) -> None:
     @app.post("/tasks/{n}/drop")
     def drop(n: int, me: dict = Depends(auth)):
         return guard(tasks.drop, who(me)["handle"], n)
+
+    @app.post("/tasks/{n}/internet")
+    def allow_internet(n: int, me: dict = Depends(auth)):
+        return guard(tasks.allow_internet, who(me)["handle"], n)
 
     @app.post("/tasks/{n}/reassign")
     def reassign(n: int, body: ReassignIn, me: dict = Depends(auth)):

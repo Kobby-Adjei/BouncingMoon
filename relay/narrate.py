@@ -166,7 +166,8 @@ def stuck_card(x: dict, lab: Optional[dict] = None) -> Optional[dict]:
     """A stuck task in the same three parts every time: one sentence on what happened, one on what to do, and the
     action for the one primary button (and a second where it applies). State paused (amber) when it stopped at a limit,
     else fail (red). Actions, drawn by the app: retry (Try again), raise (raise the budget, then try again), budget
-    (Change budget), keys (Fix it in Keys), reply (Reply), cloud (raise the cloud time, then try again)."""
+    (Change budget), keys (Fix it in Keys), reply (Reply), cloud (raise the cloud time, then try again), net (Let it download:
+    one run of the task may use the internet)."""
     if x.get("kind") not in ("task", "check") or x.get("status") != "stuck":
         return None
     lab, res = lab or {}, str(x.get("result") or "")
@@ -213,8 +214,15 @@ def stuck_card(x: dict, lab: Optional[dict] = None) -> Optional[dict]:
     if re.search(r"couldn't run|couldn't switch models|API said", res):
         return {"state": "fail", "what": line("Failed: " + (first_line(res) or "it couldn't run")), "todo": "Try again; if it keeps happening, tell the notebook's head.",
                 "action": "retry", "alt": None}
+    if NET_RX.search(res):                    # what it needs is online and runs can't reach it: trying again changes nothing
+        return {"state": "fail", "what": line("Stuck: " + (first_line(res) or "what it needs is online")), "todo": "Runs have no internet. Let one run download it.",
+                "action": "net", "alt": "reply"}
     return {"state": "fail", "what": line("Stuck: " + (first_line(res) or "it says why below")), "todo": "Reply with what it needs, or try again.",
             "action": "reply", "alt": "retry"}
+
+
+NET_RX = re.compile(r"no internet|without internet|internet[- ]enabled|need(?:s)? the internet|can't reach the lab|over the 50 ?MB|"
+                    r"50 ?MB (?:fetch |file )?limit|name resolution|URLError|urlopen error|network is unreachable|too (?:big|large) to fetch", re.I)
 
 
 def blocked(nb: dict, head: bool = True) -> Optional[dict]:

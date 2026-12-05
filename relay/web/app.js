@@ -3701,6 +3701,8 @@ function stuckActs(c, card, keyProb) {
     budget: () => ({ label: card.action === "cloud" ? "Change limits" : "Change budget", run: () => runtimeSheet() }),
     keys: () => ({ label: "Fix it in Keys", run: () => openKeys(keyProb ? keyProb.key : null, true) }),
     reply: () => ({ label: "Reply", run: () => openReply(c, null) }),
+    net: () => isHead() ? { label: "Let it download", run: here(lab, press(async () => (await api("POST", `/tasks/${task}/internet`)).said)) }
+      : { label: null, note: `Only ${L.head} can let a run use the internet.` },
   };
   if (card.action === "keep" && NB.blocked && NB.blocked.limit === card.limit)
     return h("div", { class: "fixline stuckacts relief s-" + card.state, role: "group", "aria-label": NB.blocked.headline, "data-lift": "" }, ...reliefActs(NB.blocked, c.id));
@@ -3775,7 +3777,7 @@ function replyPlan(c, to, text) {
   if (q.length) return ["Answer", `${w} asked: it gets your answer ${q[q.length - 1].blocking ? "and carries on" : "with its next step"}.`];
   if (c.status === "waiting") return ["Add to the task", `${w} reads it with the task when it starts.`];
   if (c.status === "working") return ["Send", who(c.by).person ? `${w} sees it on the task.` : c.reach === "asks" ? `${w} reads it the next time it checks BouncingMoon.` : `${w} reads it on its next step, while it works.`];
-  if (c.status === "stuck") return ["Try again", `${w} tries again, with your note.`];
+  if (c.status === "stuck") return /\?\s*$/.test(text || "") ? ["Ask", `It goes back to ${w} with your question.`] : ["Try again", `${w} tries again, with your note.`];
   return ["Send back", `It goes back to ${w} with your note, and its result opens again.`];
 }
 function threadItem(c, x, can) {
@@ -4336,9 +4338,9 @@ function nowPanel() {
     const mine = isPerson() && a && a.model && a.person === ME.handle;
     // its kind already says its model setting; here, the model of the task it's on, and the one way to change either
     const task = on && on.model_mode;
-    const mline = (task && on.model_label) || mine ? h("div", { class: "nowmodel" }, task && on.model_label ? h("span", { class: "dim", text: `On ${on.model_label}` }) : null,
-      mine ? h("button", { class: "link", type: "button", "data-k": "now-model-" + p.handle, onclick: () => task ? taskModelSheet(on) : modelSheet(p.handle) },
-        task ? (on.status === "working" ? "Switch model…" : "Pick model…") : "Change model…") : null) : null;
+    // only while it's on a task: the model it's on, and (pointed at) the way to switch it. An idle agent's model is in its menu.
+    const mline = task && on.model_label ? h("div", { class: "nowmodel" }, h("span", { class: "dim", text: `On ${on.model_label}` }),
+      mine ? h("button", { class: "link quiet", type: "button", "data-k": "now-model-" + p.handle, onclick: () => taskModelSheet(on) }, "Switch") : null) : null;
     return h("div", { class: "nowitem" }, nowBtn(p, n, w), mline); };
   const nowBtn = (p, n, w) => {
     return h("button", { class: "nowrow", type: "button", "data-k": "now-" + p.handle, title: n.at ? "Go to it" : w.title,

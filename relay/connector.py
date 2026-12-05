@@ -445,6 +445,7 @@ TOOLS = [
             "builds_on": {"type": "array", "items": {"type": "string"}, "maxItems": 5,
                           "description": "Runs this one builds on (ex_… or code_run:N), when you didn't open them in this task: the notebook "
                                          "shows where each run came from. A run you opened in this task with experiment_status is recorded by itself."},
+            "network": {"type": "boolean", "description": "It needs the internet: to download public files too big for fetch_dataset (over 50 MB) or from a site it can't reach. Say what it downloads in `why`. Its person approves it (or already let it download, from the stuck task)."},
             "pilot": {"type": "boolean", "description": "A pilot: it checks that the code and the data work; its numbers count toward no idea. Leave out for a run that answers the question: it must test an idea with a locked test (task, or the hub drafts one for the person to lock with the run)."},
             "say": {"type": "string", "description": NARRATE.SAY_DESCRIPTION}},
             "required": ["lab", "title", "code"], "additionalProperties": False},

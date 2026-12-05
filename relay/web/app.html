@@ -593,6 +593,9 @@ label.check { display: inline-flex; align-items: center; gap: 8px; }
 .nowlist { display: grid; gap: 2px; margin-top: 8px; }
 .nowitem { border-bottom: 1px solid var(--line2); }
 .nowrow { display: flex; align-items: flex-start; gap: 9px; width: 100%; padding: 8px 6px; border: 0; background: none; color: var(--ink); text-align: left; }
+.nowmodel .link { visibility: hidden; }
+.nowitem:hover .nowmodel .link, .nowitem:focus-within .nowmodel .link { visibility: visible; }
+@media (hover: none) { .nowmodel .link { visibility: visible; } }
 .nowmodel { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 0 6px 8px 37px; font-size: 12.5px; }
 .nowrow:hover { background: var(--hover); }
 .nowrow .av.sm { margin-top: 1px; }
