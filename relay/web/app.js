@@ -1116,6 +1116,7 @@ function busy() {
 // press a button that changes something: one press at a time, the error next to the work, then the notebook again
 const press = (fn) => async (e) => {
   const b = e && e.currentTarget;
+  ui.ownAt = Date.now();                       // (the notifications prompt doesn't follow your own taps)
   if (b && b.disabled) return;
   if (b) b.disabled = true;
   try { const said = await fn(); await refresh(true); done(b, typeof said === "string" ? said : "Done"); }
@@ -1140,7 +1141,7 @@ function topRow() {
   const menus = [["File", fileMenu], ["Edit", editMenu], ["View", viewMenu], ["Insert", insertMenu], ["Runtime", runtimeMenu], ["Agents", agentsMenu], ["Help", helpMenu]];
   const bar = h("nav", { class: "menubar", "aria-label": "Menus" }, ...menus.map(([label, items]) =>
     h("button", { type: "button", "data-k": "m-" + label, "aria-haspopup": "menu", "aria-expanded": "false", onclick: (e) => menu(e.currentTarget, items()) }, label)),
-    lab ? h("span", { class: "saved", role: "status", text: savedText() }) : null);
+    lab ? h("span", { class: "saved", role: "status", title: savedText(), text: savedText() }) : null);   // (narrow: it gives way, whole on hover)
   const names = lab ? [ME.handle, ...Object.keys(NB.people).filter((x) => x !== ME.handle)] : [ME.handle];
   const people = h("button", { class: "people", type: "button", "data-k": "people", "aria-label": `In this notebook: ${names.map((x) => who(x).you ? "you" : nm(x)).join(", ")}`,
     onclick: (e) => lab ? agentsSheet() : accountMenu(e.currentTarget) },
@@ -1161,9 +1162,10 @@ function autopilotButton() {
   const lab = NB && NB.lab;
   if (!lab) return null;
   const on = !!lab.autopilot;
+  const says = on ? "Autopilot on: agents go ahead without asking, inside the caps" : "Autopilot off: nothing moves without you";   // in full, for the tooltip and a screen reader
   return h("button", { class: "btn autopilot" + (on ? " on" : ""), type: "button", "data-k": "autopilot", "aria-haspopup": "dialog", "aria-expanded": "false",
-    title: on ? "Agents go ahead without asking, inside the caps" : "Every step, hand-off, run and model waits for your OK", onclick: (e) => autopilotPop(e.currentTarget) },
-    h("span", { class: "apdot", "aria-hidden": "true" }), on ? "Autopilot on" : "Autopilot off: nothing moves without you");
+    title: says, "aria-label": says, onclick: (e) => autopilotPop(e.currentTarget) },
+    h("span", { class: "apdot", "aria-hidden": "true" }), on ? "Autopilot on" : "Autopilot off");
 }
 // Stop everything: the notebook's main switch (relay/loop.py). One tap stops the running runs, holds every agent task and
 // ends tonight's run; Resume, in the same spot, restarts nothing: each task waits for its Go
@@ -1174,7 +1176,7 @@ function pauseButton() {
   if (!isHead()) return stopped ? h("span", { class: "btn stoptag", role: "status", "data-k": "stopped" }, h("span", { class: "smark", "aria-hidden": "true", text: "■" }), "Stopped") : null;
   // what the tap did, said in full beside it for a few seconds: kept in ui, so a redraw from the hub's news doesn't wipe it
   const note = ui.stopNote && ui.stopNote.lab === id && Date.now() - ui.stopNote.at < 6000 ? ui.stopNote : null;
-  const set = (to) => here(id, async (e) => { const b = e.currentTarget; if (b.disabled) return; b.disabled = true;
+  const set = (to) => here(id, async (e) => { const b = e.currentTarget; if (b.disabled) return; b.disabled = true; ui.ownAt = Date.now();
     try { const x = await api("PUT", `/labs/${enc(id)}/paused`, { paused: to }); ui.stopNote = { lab: id, at: Date.now(), text: x.said }; await refresh(true); }
     catch (x) { ui.stopNote = { lab: id, at: Date.now(), text: x.message || "That didn't work.", err: true }; b.disabled = false; draw(); }
     setTimeout(() => { if (ui.stopNote && Date.now() - ui.stopNote.at >= 6000) { ui.stopNote = null; draw(); } }, 6100); });
@@ -2100,9 +2102,9 @@ function sayBlock(c, side, held) {
   return h("div", { class: `say ${side ? "other" : "lead"}` },
     h("p", { class: "sayline" }, avatar(c.by, "sm"), side ? h("b", { class: "sayby", text: nm(c.by) }) : h("span", { class: "vh", text: nm(c.by) + ": " }),
       h("span", { class: "intent" }, ...tidy(n.intent || ""))),
-    out || shown ? h("p", { class: "outcome s-" + st }, sayMark(st), h("span", { class: "vh", text: !shown && word ? word + ": " : "" }),
+    out || shown ? h("p", { class: "outcome s-" + st + (/^Held:/.test(out) ? " held" : "") },     // held while stopped: grey sayMark(st), h("span", { class: "vh", text: !shown && word ? word + ": " : "" }),
       shown ? h("b", { class: "sword", text: word + (out ? (st === "need" && word === "Waiting" ? " " : ": ") : "") }) : null,
-      ...(() => { const m = /^(Failed|Paused|Stopped|Stuck):\s*/.exec(out);           // its own first word, in the state's colour
+      ...(() => { const m = /^(Failed|Paused|Stopped|Stuck|Held):\s*/.exec(out);           // its own first word, in the state's colour
         return m ? [h("b", { class: "sword", text: m[0] }), h("span", null, ...tidy(out.slice(m[0].length)))] : [h("span", null, ...tidy(out))]; })(),
       held ? h("span", { class: "heldup" }, " · ", h("button", { class: "link", type: "button", "data-k": "held-" + c.id, onclick: toBar }, held + " ↑")) : null) : null,
     n.next && !held ? h("p", { class: "nextline" }, h("span", { "aria-hidden": "true", text: "→ " }), n.next) : null,
@@ -2824,7 +2826,7 @@ const saveFile = (text, name, type) => saveBlob(new Blob([text], { type }), name
 // ---- "Saved": what reached the hub, and what is kept on this device until it does
 function savedWord() {
   const el = app.querySelector(".menubar .saved");
-  if (el) el.textContent = savedText();
+  if (el) el.textContent = el.title = savedText();
 }
 function savedText() {
   if (!NB) return "";
@@ -4279,10 +4281,18 @@ function holdItem(c, id, can) {
     label: head ? (fix ? "Change it" : step ? "Stop" : "Not now") : null, run: head ? (fix ? change : no) : null,
     alt: head ? (fix ? [{ label: "Stop", k: "stop", run: no }] : !step && more ? [{ label: "OK the rest of this step", k: "rest", run: ok(true) }] : null) : null };
 }
+// stopped everything (relay/loop.py): the bar's only line, with Resume for the head; held work waits, grey, in its cells
+function stoppedItem(id) {
+  const resume = here(id, press(async () => { const x = await api("PUT", `/labs/${enc(id)}/paused`, { paused: false });
+    ui.stopNote = { lab: id, at: Date.now(), text: x.said }; return x.said; }));
+  return { why: isHead() ? "Everything is stopped. Nothing is running or spending." : `${nm(NB.lab.head)} stopped everything in this notebook.`, k: "stopped", at: null,
+    opts: isHead() ? [{ label: "Resume", primary: true, k: "resume", run: resume }] : null };
+}
 // on the task's own cell, when the bar is showing something else: the same buttons
 function holdActs(c) {
   const x = holdItem(c, LAB, member());
-  if (!x.opts) return h("p", { class: "hint", "data-lift": "", text: NB.lab.paused ? "Everything is stopped: Resume, then Go." : `Waits for ${nm(NB.lab.head)}'s OK.` });
+  if (NB.lab.paused) return null;                  // its line says "Held: everything is stopped"; Resume is in the bar
+  if (!x.opts) return h("p", { class: "hint", "data-lift": "", text: `Waits for ${nm(NB.lab.head)}'s OK.` });
   if (ui.change && ui.change.id === c.id) {        // Change it: the words, in place; Save keeps it waiting for Go
     const lab = LAB, task = c.task, err = h("p", { class: "err", role: "alert", text: ui.change.err || "" });
     const ta = h("textarea", { class: "treply", rows: "3", "data-k": "hold-text-" + c.id, "aria-label": "What it does" });
@@ -4301,6 +4311,7 @@ function holdActs(c) {
 }
 function nextSteps() {
   const out = [], lab = NB.lab, can = member(), id = LAB;       // id: the notebook these buttons were drawn for
+  if (lab.paused) return [stoppedItem(id)];                     // stopped everything: nothing else to do until Resume
   const add = (why, label, run, k) => out.push({ why, label: can || !run ? label : null, run: run && here(id, run), k });
   // held at a limit: the way out, already worked out, before anything else
   if (NB.blocked) out.push({ why: NB.blocked.headline, k: NB.blocked.limit, relief: NB.blocked, at: NB.blocked.tasks[0] || null });
@@ -4393,13 +4404,13 @@ function nextSteps() {
   return out.map((x, i) => [x, i]).sort((a, b) => first(a[0]) - first(b[0]) || a[1] - b[1]).map(([x]) => x);
 }
 // what blocks on you (a run or a question waiting, a limit, a key, stuck work) comes before what would only help
-const NEEDS_YOU = new Set(["hub-address", "budget", "cloud_limit", "key", "held", "approve", "lock-run", "model", "question", "proposal", "join", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"]);
+const NEEDS_YOU = new Set(["stopped", "hub-address", "budget", "cloud_limit", "key", "held", "approve", "lock-run", "model", "question", "proposal", "join", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"]);
 // what the top of the notebook shows: what needs you first (or, with nothing, what would help), and a run waiting for an OK
 function barPick() {
   if (!NB || !isPerson()) return null;
   const all = nextSteps();
   if (!all.length) return null;
-  const order = ["hub-address", "budget", "cloud_limit", "key", "question", "held", "model", "proposal", "approve", "lock-run", "join", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"];
+  const order = ["stopped", "hub-address", "budget", "cloud_limit", "key", "question", "held", "model", "proposal", "approve", "lock-run", "join", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"];
   const needs = all.filter((x) => NEEDS_YOU.has(x.k)).map((x, i) => [x, i]).sort((a, b) => order.indexOf(a[0].k) - order.indexOf(b[0].k) || a[1] - b[1]).map(([x]) => x);
   const ideas = all.filter((x) => !NEEDS_YOU.has(x.k));
   const list = needs.length ? needs : ideas, [top, ...more] = list;
@@ -5372,6 +5383,7 @@ const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.p
 const homeScreen = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 const askedKey = "relay-push-asked", PUSH_EVERY = 7 * 86400000;
 let needsSeen = null;              // the "need you" count when this page first read it: the prompt waits for something new
+const OWN_QUIET = 60000;           // after you press something (Stop, Resume, Go), what changes is yours, not news: no prompt
 function titled(t) { baseTitle = t; document.title = (NEEDS.count ? `(${NEEDS.count}) ` : "") + t; }
 function watchNeeds() {
   clearInterval(needsTimer);
@@ -5385,11 +5397,13 @@ async function loadNeeds(force) {
     const got = await api("GET", "/me/needs");
     const was = NEEDS.count;
     NEEDS = got || { count: 0, items: [] };
-    const fresh = needsSeen !== null && NEEDS.count > needsSeen && ui.pushAsk === undefined && pushDue();
+    const mine = Date.now() - (ui.ownAt || 0) < OWN_QUIET;      // a count that went up after your own tap: not news
+    const fresh = needsSeen !== null && NEEDS.count > needsSeen && !mine && ui.pushAsk === undefined && pushDue();
     needsSeen = NEEDS.count;
     if (fresh) { ui.pushAsk = true; if (NB) draw({ live: true }); }
     paintNeeds();
-    if (!!was !== !!NEEDS.count && NB) draw({ live: true });      // the prompt to turn notifications on may show now
+    if (!NEEDS.count && ui.pushAsk === true) ui.pushAsk = false;   // nothing needs you now: an offered prompt is done, not saved for later
+    if (was !== NEEDS.count && NB) draw({ live: true });          // the chip's count (and the prompt, which may show now)
   } catch {}
 }
 let iconPlain = null;

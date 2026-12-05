@@ -150,12 +150,14 @@ label.lab { display: block; margin: 0 0 4px; font-weight: 500; }
 .toprow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 8px 16px 2px; }
 .logo { display: inline-flex; padding: 0; border: 0; background: none; color: var(--ink); }
 .logo svg { width: 30px; height: 30px; }
-.titlebox { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; }
+.titlebox { flex: 1 1 330px; min-width: 330px; display: flex; flex-direction: column; }   /* the menus on one line; Saved gives way first */
 .fname { font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.menubar { display: flex; flex-wrap: wrap; gap: 0 2px; margin-left: -6px; }
+.menubar { display: flex; flex-wrap: nowrap; gap: 0 2px; margin-left: -6px; min-width: 0; }
+.menubar button { flex: none; }
 .menubar button { padding: 1px 6px; border: 0; border-radius: 3px; background: none; font-size: 13.5px; color: var(--ink); }
 .menubar button:hover, .menubar button[aria-expanded="true"] { background: var(--hover); }
-.menubar .saved { padding: 1px 6px; font-size: 13.5px; color: var(--ink2); white-space: nowrap; }
+.menubar .saved { padding: 1px 6px; font-size: 13.5px; color: var(--ink2); white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@media (min-width: 761px) and (max-width: 1360px) { .toprow > [data-k="share"] { display: none; } }   /* narrower: Share is in File */
 .people { display: flex; align-items: center; padding: 0; border: 0; background: none; }
 .people .av + .av { margin-left: -6px; }
 .av { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--bg);
@@ -638,6 +640,7 @@ label.opt:has(input:focus-visible) { box-shadow: inset 0 0 0 2px var(--blue); }
 .btn.stopbtn.on .smark, .btn.stoptag .smark, .btn.stopbtn.on .stopword { color: var(--amber); font-weight: 600; }
 .btn.stoptag { gap: 6px; padding: 0 10px; cursor: default; }
 .stoppair { position: relative; display: inline-flex; }
+.outcome.held, .outcome.held .sword { color: var(--ink2); }
 .stoppair > [data-k="stop-said"] { position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; white-space: nowrap; margin: 0; padding: 4px 8px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); }
 .fixline.holdacts { border-left: 3px solid var(--blue); }
 .menu.pop { width: min(340px, calc(100vw - 16px)); padding: 12px 14px; gap: 10px; font-size: 13.5px; }
@@ -885,7 +888,7 @@ a.askans { color: var(--ink2); text-decoration: none; } a.askans:hover { color: 
   .toolbar { display: none; }
   .askfoot { display: none; }
   .askta { max-height: 44px; }
-  .titlebox { flex-direction: row; align-items: center; gap: 0 10px; flex: none; max-width: none; }
+  .titlebox { flex-direction: row; align-items: center; gap: 0 10px; flex: none; max-width: none; min-width: 0; }
   .titlebox .fname { max-width: 30vw; }
   .menubar { flex-wrap: nowrap; }
   .toprow { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
@@ -932,7 +935,7 @@ table.t.newteam td { vertical-align: middle; }
   :root { --top: 0px !important; }
   .top { position: static; }
   .toprow { padding: 8px 12px 2px; gap: 6px 10px; }
-  .titlebox { flex-basis: 180px; order: 1; }
+  .titlebox { flex-basis: 180px; order: 1; min-width: 0; }
   .logo { order: 0; } .people { order: 2; } .toprow > .btn { order: 3; }
   /* a phone's top keeps Add agent and Share: the row scrolls sideways (they're in File and Agents too) */
   .toolbar { padding: 2px 8px 4px; }
@@ -981,7 +984,7 @@ table.t.newteam td { vertical-align: middle; }
   .toprow .mebtn { order: 9; }
   .toprow::-webkit-scrollbar, .toolbar::-webkit-scrollbar, .menubar::-webkit-scrollbar { display: none; }
   .toprow > * { flex: none; }
-  .titlebox { flex: 1 0 62vw; max-width: 72vw; }
+  .titlebox { flex: 1 0 62vw; max-width: 72vw; min-width: 0; }
   .menubar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .menubar button, .menubar .saved { flex: none; }
   .toolbar { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; padding: 0 8px 2px; }
