@@ -248,6 +248,7 @@ function menu(btn, items) {
   for (const it of items.filter(Boolean)) {
     if (it === "-") { box.append(h("hr")); continue; }
     box.append(h("button", { type: "button", role: "menuitem", disabled: !!it.off, title: it.title || null, onclick: () => { close(); it.run(); } },
+      it.face ? h("span", { class: "ml" }, avatar(it.face, "sm"), h("span", { text: it.label })) :
       it.dot ? h("span", { class: "ml" }, h("span", { class: "dot" + (it.dot[1] ? " " + it.dot[1] : ""), "aria-hidden": "true" }), h("span", { text: it.label }),
         h("span", { class: "vh", text: ", " + it.dot[0] })) : h("span", { text: it.label }),
       it.about ? h("span", { class: "about", text: it.about }) : null));
@@ -255,8 +256,8 @@ function menu(btn, items) {
   const host = btn.closest("dialog") || document.body;
   host.append(box);
   const r = btn.getBoundingClientRect(), hr = host === document.body ? { left: -scrollX, top: -scrollY } : host.getBoundingClientRect();
-  box.style.top = `${r.bottom - hr.top + 4}px`;
-  box.style.left = `${Math.max(8, Math.min(r.left - hr.left, document.documentElement.clientWidth - box.offsetWidth - 8 - (host === document.body ? -scrollX : hr.left)))}px`;
+  box.style.top = `${r.bottom - hr.top + 4 + (host === document.body ? 0 : host.scrollTop - host.clientTop)}px`;
+  box.style.left = `${Math.max(8, Math.min(r.left - hr.left, host === document.body ? document.documentElement.clientWidth - box.offsetWidth - 8 + scrollX : host.clientWidth - box.offsetWidth - 8))}px`;
   btn.setAttribute("aria-expanded", "true");
   const kids = () => [...box.querySelectorAll("button:not(:disabled)")];
   function keys(e) {
@@ -1140,20 +1141,20 @@ function topRow() {
   const lab = NB && NB.lab;
   const menus = [["File", fileMenu], ["Edit", editMenu], ["View", viewMenu], ["Insert", insertMenu], ["Runtime", runtimeMenu], ["Agents", agentsMenu], ["Help", helpMenu]];
   const bar = h("nav", { class: "menubar", "aria-label": "Menus" }, ...menus.map(([label, items]) =>
-    h("button", { type: "button", "data-k": "m-" + label, "aria-haspopup": "menu", "aria-expanded": "false", onclick: (e) => menu(e.currentTarget, items()) }, label)),
-    lab ? h("span", { class: "saved", role: "status", title: savedText(), text: savedText() }) : null);   // (narrow: it gives way, whole on hover)
+    h("button", { type: "button", "data-k": "m-" + label, "aria-haspopup": "menu", "aria-expanded": "false", onclick: (e) => menu(e.currentTarget, items()) }, label)));
   const names = lab ? [ME.handle, ...Object.keys(NB.people).filter((x) => x !== ME.handle)] : [ME.handle];
   const people = h("button", { class: "people", type: "button", "data-k": "people", "aria-label": `In this notebook: ${names.map((x) => who(x).you ? "you" : nm(x)).join(", ")}`,
     onclick: (e) => lab ? agentsSheet() : accountMenu(e.currentTarget) },
     ...names.slice(0, 7).map((x) => avatar(x, lab && NB.people[x] && NB.people[x].working ? "busy" : "")));
   const ags = agentsIn(), firms = new Set(ags.map((p) => who(p.handle).company).filter(Boolean));
   const agentBtn = h("button", { class: "btn" + (ags.length ? "" : " call"), type: "button", "data-k": "agents", "aria-haspopup": "menu", onclick: (e) => !lab && !isPerson() ? null : ags.length > 1 && firms.size > 1 ? agentsSheet() : addAgentMenu(e.currentTarget) },
-    !ags.length ? "Add agent" : firms.size > 1 ? "Agents" : "Add second opinion", ICON.down());
+    "Add agent", ICON.down());
   const share = lab && (isHead() || lab.shared) ? h("button", { class: "btn", type: "button", "data-k": "share", onclick: shareSheet }, lab.shared ? "Shared" : "Share") : null;
   return h("div", { class: "toprow" },
     h("button", { class: "logo", type: "button", "data-k": "logo", "aria-label": "BouncingMoon, all notebooks", onclick: openSheet }, ICON.mark(30)),
-    h("div", { class: "titlebox" }, h("span", { class: "fname", text: lab ? lab.name : "Untitled" }), bar),
-    needsButton(), people, share, isPerson() ? agentBtn : null, autopilotButton(), pauseButton(), runtimeButton(), budgetChip(), meButton());
+    h("div", { class: "titlebox" }, h("span", { class: "fname", text: lab ? lab.name : "Untitled", title: lab ? savedText() : null }), bar),
+    // each earns its place: who's in it (it opens Agents), Share, where it runs, money only when it's running out, what needs you
+    people, isPerson() && lab && !ags.length ? agentBtn : null, share, runtimeButton(), budgetChip(), needsButton(), meButton());
 }
 // ------------------------------------------------------------------ autopilot: the head's one switch (relay/autopilot.py)
 const LONG_RUN = 30;                          // minutes: a longer run asks, autopilot or not (autopilot.LONG_MINUTES)
@@ -1264,6 +1265,7 @@ function budgetChip() {
   const lab = NB && NB.lab;
   if (!lab || lab.budget == null || !isPerson() || !NB.me.member) return null;
   const spent = lab.spent || 0, held = !!(NB.blocked && NB.blocked.limit === "budget"), near = !held && lab.budget > 0 && spent >= 0.8 * lab.budget;
+  if (!held && !near) return null;                           // plenty left: it's in Runtime › Budget…
   const words = `${money(spent)} of ${cash(lab.budget)}${held ? ", stopped" : near ? ", almost out" : ""}`;
   return h("button", { class: "btn budget" + (held ? " held" : near ? " near" : ""), type: "button", "data-k": "budget", "aria-haspopup": "dialog", "aria-expanded": "false",
     title: held ? "Work stopped at the budget and waits for you" : "Where the money went, and the limit", onclick: (e) => budgetPop(e.currentTarget) }, words, ICON.down());
@@ -1367,19 +1369,19 @@ function toolbar() {
   const lab = NB && NB.lab, off = !lab || !isPerson() || !NB.me.member;
   const why = !lab ? "Start the notebook first" : null;
   const add = (label, kind, title) => h("button", { class: "tool", type: "button", "data-k": "add-" + kind, disabled: off, title: why || title, onclick: () => addDraft(kind) }, label);
-  const night = lab && NB.cells.find((c) => c.kind === "night" && c.status === "running");
   return h("div", { class: "toolbar", role: "toolbar", "aria-label": "Add a cell" },
     add("+ Code", "code", "Code that runs on the notebook's machine"),
     add("+ Text", "text", "Your notes: plain text, with headings, lists and links"),
     add("+ Idea", "idea", "What you think is true: its test is drafted for you to check and lock"),
-    add("+ Paper", "paper", "Open an arXiv paper and check what it cites"),
-    h("span", { class: "sep", "aria-hidden": "true" }),
-    h("button", { class: "tool", type: "button", "data-k": "night", disabled: off || !isHead() || !!night, title: why || (night ? "A night is running" : isHead() ? "Agents keep testing ideas inside limits you set, and report in the morning" : `Only ${lab.head} starts a night`),
-      onclick: () => addDraft("night") }, ICON.night(), "Run overnight"),
+    h("span", { class: "grow" }), autopilotButton(),
     lab && agentsIn().length ? (() => { const n = agentsIn().filter((p) => nowOf(p).state === "work").length, bad = agentsIn().filter((p) => nowOf(p).state === "stuck").length;
       return h("button", { class: "tool nowbtn", type: "button", "data-k": "now", "aria-pressed": String(ui.side === "now"), title: "Now: what each agent is doing", onclick: () => { ui.side = ui.side === "now" ? null : "now"; draw(); } },
-        ICON.now(), [n ? `${n} working` : "Now", bad ? `${bad} stuck` : null].filter(Boolean).join(" · ")); })() : null);
+        ICON.now(), [n ? `${n} working` : "Now", bad ? `${bad} stuck` : null].filter(Boolean).join(" · ")); })() : null,
+    busyNow() ? pauseButton() : null);
 }
+// Stop everything shows while there's something to stop (an agent working, a run going, a night) or to resume
+const busyNow = () => !!(NB && NB.lab && (NB.lab.paused || agentsIn().some((p) => nowOf(p).state === "work")
+  || NB.cells.some((c) => (c.kind === "experiment" && ["approved", "running"].includes(c.status)) || (c.kind === "night" && c.status === "running"))));
 const jump = (id) => { const ch = NB && !$("c-" + id) && NB.cells.find((c) => c.id === id && c.chore);
   if (ch) { ui.open.add("chores-" + (ch.step || 0)); draw(); }
   const dg = NB && !$("c-" + id) && dcGroups().find((g) => g.some((k) => k.id === id));      // a check folded in its batch
@@ -3642,7 +3644,7 @@ function startHelperSheet(handle, app, old) {
     h("p", { text: old ? `${nm(handle)} runs on ${where}, on ${(() => { const l = AGENTS[handle] && AGENTS[handle].listener; return l && l.release && l.signed ? `release ${l.release} (${l.signed} is out)` : "an older version"; })()}. It updates itself when that computer is on and online.`
       : `${nm(handle)} runs on ${where}. Open that computer: it starts listening by itself.` }),
     h("p", { text: old ? "If it stays on the older version, run this there, in a terminal: it restarts the helper on the newest one." : "If the computer is on and it still isn't listening, run this there, in a terminal:" }), copyBlock(cmd),
-    h("p", { class: "hint", text: "Or give its task to an agent that works on its own: Reply on the task and pick that agent next to to:." })] });
+    h("p", { class: "hint", text: "Or tap another agent’s face on the task to give it to them." })] });
 }
 // a task that can't move: why, in a line, and what unsticks it, on the task's own cell. Trying again, or giving it to
 // another agent, is a Reply on the cell (talkBlock): the line says so.
@@ -3664,19 +3666,28 @@ function taskFix(c) {
     const lim = still ? limitAct(c.result || "") : null;            // raised since: the limit is fine now, so trying again is the fix
     why = money_ ? (still ? `It stopped at the limit: ${money(lab.spent || 0)} of ${money(lab.budget)} spent.` : `It stopped at the limit, which is now ${lab.budget ? money(lab.budget) : "off"}. Reply to try again.`)
       : cloud ? (still ? `It stopped at the notebook's ${plural(lab.cloud_limit, "minute")} of cloud time.` : `It stopped at the cloud time limit, which is now ${plural(lab.cloud_limit, "minute")}. Reply to try again.`)
-      : "It stopped before finishing. Reply to try again, or give it to another agent.";
+      : "It stopped before finishing.";
     if (lim) btns.push(h("button", { class: "btn small primary", type: "button", "data-k": "raise-" + c.id, onclick: lim.run }, lim.label));
   } else if (c.status === "waiting" && c.reach === "asks" && a && !holds(c)) {        // held for an OK: that comes first
     const l = a.listener;
     why = (l && l.listening && l.health && !l.health.ok ? `${w.name} can't start: ${appProblem(l)}.` : l && l.app ? `${w.name}'s computer isn't listening, so it can't start.` : `${w.name} works only when someone asks it in its app.`)
-      + " Reply to give it to an agent that works on its own.";
+      ;
     if (a.listener && a.listener.app) { const app_ = a.listener.app; btns.push(h("button", { class: "btn small", type: "button", "data-k": "start-" + c.id, onclick: () => startHelperSheet(by, app_) }, "How to start it")); }
-  } else if (c.status === "working" && c.quiet) why = `${w.name} has gone quiet on it. Reply to nudge it, or give it to another agent.`;
+  } else if (c.status === "working" && c.quiet) why = `${w.name} has gone quiet on it.`;
   if (!why) return null;
-  btns.push(h("button", { class: "link", type: "button", "data-k": "drop-" + c.id, onclick: here(lab, press(async () => { await api("POST", `/tasks/${task}/drop`); return "Dropped. It stays in the record."; })) }, "Drop it"));
+  btns.push(h("button", { class: "link", type: "button", "data-k": "drop-" + c.id, onclick: here(lab, press(async () => { await api("POST", `/tasks/${task}/drop`); return "Dropped. It stays in the record."; })) }, "Drop it"), giveFaces(c));
   return h("div", { class: "fixline", role: "status", "data-lift": "" }, h("span", { class: "why", text: why }), ...btns);
 }
 
+// the other agents in this notebook as faces: one tap gives them this task, with where it got to (POST /tasks/{n}/reassign)
+function giveFaces(c) {
+  const lab = LAB, task = c.task, from = c.by;
+  const them = agentsIn().filter((p) => p.handle !== from && !p.person && p.role !== "head");
+  if (!them.length || !["waiting", "working", "stuck"].includes(c.status) || c.kind === "signoff") return null;
+  return h("span", { class: "givefaces", role: "group", "aria-label": "Give it to" }, h("span", { class: "dim", text: "Give to" }),
+    ...them.map((p) => h("button", { class: "face", type: "button", "data-k": `give-${p.handle}-${c.id}`, title: nm(p.handle), "aria-label": `Give it to ${nm(p.handle)}`,
+      onclick: here(lab, press(async () => { await api("POST", `/tasks/${task}/reassign`, { to: p.handle }); return `${nm(p.handle)} has it`; })) }, avatar(p.handle))));
+}
 // a stopped task, the same way every time: what happened and what to do are its two lines (relay/narrate.py stuck_card);
 // here, one primary button with the action in its label, a second where it applies, and Drop it
 function stuckActs(c, card, keyProb) {
@@ -3691,6 +3702,8 @@ function stuckActs(c, card, keyProb) {
     budget: () => ({ label: card.action === "cloud" ? "Change limits" : "Change budget", run: () => runtimeSheet() }),
     keys: () => ({ label: "Fix it in Keys", run: () => openKeys(keyProb ? keyProb.key : null, true) }),
     reply: () => ({ label: "Reply", run: () => openReply(c, null) }),
+    net: () => isHead() ? { label: "Let it download", run: here(lab, press(async () => (await api("POST", `/tasks/${task}/internet`)).said)) }
+      : { label: null, note: `Only ${L.head} can let a run use the internet.` },
   };
   if (card.action === "keep" && NB.blocked && NB.blocked.limit === card.limit)
     return h("div", { class: "fixline stuckacts relief s-" + card.state, role: "group", "aria-label": NB.blocked.headline, "data-lift": "" }, ...reliefActs(NB.blocked, c.id));
@@ -3699,7 +3712,8 @@ function stuckActs(c, card, keyProb) {
     one && one.label ? h("button", { class: "btn small primary", type: "button", "data-k": `fix-${card.action}-${c.id}`, onclick: one.run }, one.label) : null,
     one && one.note ? h("span", { class: "dim", text: one.note }) : null,
     two && two.label ? h("button", { class: "btn small", type: "button", "data-k": `fix-${card.alt}-${c.id}`, onclick: two.run }, two.label) : null,
-    h("button", { class: "link quiet", type: "button", "data-k": "drop-" + c.id, onclick: here(lab, press(async () => { await api("POST", `/tasks/${task}/drop`); return "Dropped. It stays in the record."; })) }, "Drop it"));
+    h("button", { class: "link quiet", type: "button", "data-k": "drop-" + c.id, onclick: here(lab, press(async () => { await api("POST", `/tasks/${task}/drop`); return "Dropped. It stays in the record."; })) }, "Drop it"),
+    giveFaces(c));
 }
 
 // held at a limit: the way out leads (relay/narrate.py blocked), worked out from real numbers. One big button that does it
@@ -3764,7 +3778,7 @@ function replyPlan(c, to, text) {
   if (q.length) return ["Answer", `${w} asked: it gets your answer ${q[q.length - 1].blocking ? "and carries on" : "with its next step"}.`];
   if (c.status === "waiting") return ["Add to the task", `${w} reads it with the task when it starts.`];
   if (c.status === "working") return ["Send", who(c.by).person ? `${w} sees it on the task.` : c.reach === "asks" ? `${w} reads it the next time it checks BouncingMoon.` : `${w} reads it on its next step, while it works.`];
-  if (c.status === "stuck") return ["Try again", `${w} tries again, with your note.`];
+  if (c.status === "stuck") return /\?\s*$/.test(text || "") ? ["Ask", `It goes back to ${w} with your question.`] : ["Try again", `${w} tries again, with your note.`];
   return ["Send back", `It goes back to ${w} with your note, and its result opens again.`];
 }
 function threadItem(c, x, can) {
@@ -4325,9 +4339,9 @@ function nowPanel() {
     const mine = isPerson() && a && a.model && a.person === ME.handle;
     // its kind already says its model setting; here, the model of the task it's on, and the one way to change either
     const task = on && on.model_mode;
-    const mline = (task && on.model_label) || mine ? h("div", { class: "nowmodel" }, task && on.model_label ? h("span", { class: "dim", text: `On ${on.model_label}` }) : null,
-      mine ? h("button", { class: "link", type: "button", "data-k": "now-model-" + p.handle, onclick: () => task ? taskModelSheet(on) : modelSheet(p.handle) },
-        task ? (on.status === "working" ? "Switch model…" : "Pick model…") : "Change model…") : null) : null;
+    // only while it's on a task: the model it's on, and (pointed at) the way to switch it. An idle agent's model is in its menu.
+    const mline = task && on.model_label ? h("div", { class: "nowmodel" }, h("span", { class: "dim", text: `On ${on.model_label}` }),
+      mine ? h("button", { class: "link quiet", type: "button", "data-k": "now-model-" + p.handle, onclick: () => taskModelSheet(on) }, "Switch") : null) : null;
     return h("div", { class: "nowitem" }, nowBtn(p, n, w), mline); };
   const nowBtn = (p, n, w) => {
     return h("button", { class: "nowrow", type: "button", "data-k": "now-" + p.handle, title: n.at ? "Go to it" : w.title,
@@ -4622,40 +4636,34 @@ async function joinNotebook(handle, role) {
 }
 function agentsSheet() {
   const body = h("div", { class: "stack" });
-  let outFor = null;                          // the member whose Take out is open, asking who takes over its job
   async function paint() {
     const head = isHead(), lab = NB.lab;
     const row = (p) => {
       const a = AGENTS[p.handle];
       const role = p.role === "head" ? h("span", { text: "Head" }) : head ? roleSelect(p.role, `Role for ${nm(p.handle)}`) : h("span", { text: ROLE[p.role] || p.role });
       if (role.classList.contains("pick")) role.addEventListener("change", async () => { role.disabled = true; try { await api("POST", `/labs/${enc(LAB)}/members`, { handle: p.handle, role: role.value }); await refresh(true); done(role, "Saved"); } catch (x) { toast(x.message); } role.disabled = false; });
-      // the head taking an agent out picks who takes over its job (its open tasks and its role), or no one
-      const heirs = head ? Object.values(NB.people).filter((q) => q.handle !== p.handle && q.role !== "head" && !q.person) : [];
-      const takeOut = async (e, to) => { e.currentTarget.disabled = true;
+      // Swap: the head picks who takes this agent's place (its open tasks, and its role unless the new one has its own), or no one
+      const takeOut = async (btn, to) => { btn.disabled = true;
         try { const r = await api("DELETE", `/labs/${enc(LAB)}/members/${enc(p.handle)}` + (to ? `?to=${enc(to)}` : ""));
-          outFor = null; await refresh(true); paint();
-          const hd = r && r.handed; done(null, hd ? `${nm(hd.to)} took over ${nm(p.handle)}'s job` + (hd.moved.length ? `: ${hd.moved.length} open task${hd.moved.length === 1 ? "" : "s"}` : "") : `${nm(p.handle)} taken out`);
-        } catch (x) { toast(x.message); e.currentTarget.disabled = false; } };
-      const out = p.role !== "head" && (head || p.handle === ME.handle) ? h("button", { class: "link", type: "button", "data-k": "member-out-" + p.handle, "aria-label": `Take ${nm(p.handle)} out of this notebook`, "aria-expanded": heirs.length ? String(outFor === p.handle) : null,
-        onclick: (e) => { if (heirs.length) { outFor = outFor === p.handle ? null : p.handle; paint(); } else takeOut(e, null); } }, "Take out") : null;
-      const main = h("tr", null, h("td", null, agentName(p.handle)), h("td", { class: "dim" }, p.person ? null : nowLine(a, p)), h("td", null, role), h("td", null, out));
-      if (outFor !== p.handle || !heirs.length) return main;
-      const heir = select([...heirs.map((q) => [q.handle, `${nm(q.handle)} takes over its job`, q.role !== "member" ? `now the ${ROLE[q.role] || q.role}` : ""]), ["", "No one: drop its open work"]],
-        heirs[0].handle, { "aria-label": `Who takes over ${nm(p.handle)}'s job`, "data-k": "member-heir-" + p.handle, style: "width:auto;min-width:260px" });
-      const words = h("p", { class: "hint" });
-      const say = () => { const q = NB.people[heir.value], keeps = p.role === "member" || (q && q.role === "lead" && p.role !== "lead");     // as the hub decides it
-        words.textContent = heir.value ? `${nm(heir.value)} gets ${nm(p.handle)}'s open tasks, with where it got to${keeps ? "" : `, and its role (${ROLE[p.role] || p.role})`}. ${nm(p.handle)} gets no more work here. To switch back, add ${nm(p.handle)} again and hand the job back the same way.`
-        : `${nm(p.handle)}'s open tasks here are dropped.`; };
-      heir.addEventListener("change", say); say();
-      return [main, h("tr", { class: "outrow" }, h("td", { colspan: "4" }, h("div", { class: "row", style: "align-items:center;gap:10px;flex-wrap:wrap" }, heir,
-        h("button", { class: "btn small danger", type: "button", "data-k": "member-out-yes-" + p.handle, onclick: (e) => takeOut(e, heir.value || null) }, `Take ${nm(p.handle)} out`),
-        h("button", { class: "btn small", type: "button", onclick: () => { outFor = null; paint(); } }, "Cancel")), words))];
+          await refresh(true); paint();
+          const hd = r && r.handed; done(null, hd ? `${nm(hd.to)} in, ${nm(p.handle)} out` : `${nm(p.handle)} out`);
+        } catch (x) { toast(x.message); btn.disabled = false; } };
+      const swapMenu = () => { const now = NB.people[p.handle] || p, takes = (q) => now.role !== "member" && (!q || q.role === "member");      // as the hub decides it
+        const item = (handle, q) => ({ face: handle, label: nm(handle), about: ROLE[takes(q) ? now.role : (q ? q.role : "member")] || "", run: () => takeOut(btn, handle) });
+        const inNb = now.person ? [] : Object.values(NB.people).filter((q) => q.handle !== p.handle && q.role !== "head" && !q.person);
+        const outside = now.person ? [] : usable().filter((a) => a.role !== "human" && !NB.people[a.handle]);
+        return [...inNb.map((q) => item(q.handle, q)), inNb.length && outside.length ? "-" : null, ...outside.map((a) => item(a.handle, null)), inNb.length || outside.length ? "-" : null,
+          { label: "Remove", run: () => takeOut(btn, null) }]; };
+      const btn = p.role === "head" ? null : head ? h("button", { class: "link", type: "button", "data-k": "member-swap-" + p.handle, "aria-haspopup": "menu", "aria-expanded": "false", "aria-label": `Swap ${nm(p.handle)} for another agent`,
+          onclick: (e) => menu(e.currentTarget, swapMenu()) }, "Swap")
+        : p.handle === ME.handle ? h("button", { class: "link", type: "button", "data-k": "member-out-" + p.handle, onclick: (e) => takeOut(e.currentTarget, null) }, "Leave") : null;
+      return h("tr", null, h("td", null, agentName(p.handle)), h("td", { class: "dim" }, p.person ? null : nowLine(a, p)), h("td", null, role), h("td", null, btn));
     };
     const others = usable().filter((a) => !NB.people[a.handle]);
     const pick = others.length ? select(others.map((a) => [a.handle, ...optLines(a.handle)]), null, { "aria-label": "An agent on this hub" }) : null;
     const add = pick && head ? h("div", { class: "row" }, h("div", { class: "grow" }, pick), h("button", { class: "btn", type: "button", onclick: async (e) => { e.currentTarget.disabled = true; try { await joinNotebook(pick.value); await refresh(true); paint(); } catch (x) { toast(x.message); e.currentTarget.disabled = false; } } }, "Add to this notebook")) : null;
     fill(body,
-      h("div", { class: "tablewrap" }, h("table", { class: "t teamt" }, h("thead", null, h("tr", null, ...["Name", "Now", "Role", ""].map((t) => h("th", { scope: "col" }, t || h("span", { class: "vh", text: "Take out" }))))),
+      h("div", { class: "tablewrap" }, h("table", { class: "t teamt" }, h("thead", null, h("tr", null, ...["Name", "Now", "Role", ""].map((t) => h("th", { scope: "col" }, t || h("span", { class: "vh", text: "Swap" }))))),
         h("tbody", null, ...Object.values(NB.people).map(row)))),
       head ? null : h("p", { class: "hint", text: `Only ${lab.head}, who started this notebook, changes roles.` }),
       add,
@@ -5491,6 +5499,8 @@ function runtimeMenu() {
   const can = NB && isPerson() && NB.me.member;
   const drafts = ui.drafts.filter((d) => d.kind === "code" && d.data && d.data.code.trim()).length;
   return [{ label: "Where code runs, and limits…", off: !NB, run: runtimeSheet },
+    { label: "Budget…", about: NB && NB.lab.budget != null ? `${money(NB.lab.spent || 0)} of ${cash(NB.lab.budget)}` : "", off: !NB || !isPerson() || !NB.me.member || NB.lab.budget == null,
+      run: () => budgetPop(app.querySelector('[data-k="m-Runtime"]')) },
     { label: "Costs…", about: "every charge", off: !NB || !isHead(), title: NB && !isHead() ? `Only ${NB.lab.head} sees the costs` : null, run: costsSheet },
     { label: "Run all your unrun code", about: drafts ? String(drafts) : "", off: !can || !drafts, run: runAll },
     { label: NB && NB.lab.current ? `Run ${NB.lab.current.name} now` : "Run this step", off: !can || !agentsIn().some(selfRunning), about: "every agent that works alone", run: runStep },

@@ -579,16 +579,24 @@ label.check { display: inline-flex; align-items: center; gap: 8px; }
 .dot.s-stuck { border-color: var(--red); background: var(--red); }
 
 /* what unsticks a task, on its cell: why, in a line, then the buttons */
+.givefaces { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.givefaces .face { display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 1px solid transparent; border-radius: 50%; background: transparent; cursor: pointer; }
+.givefaces .face:hover, .givefaces .face:focus-visible { border-color: var(--ink2); outline: none; }
+.givefaces .face:disabled { opacity: .5; cursor: default; }
 .fixline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 10px 0 0 12px; padding: 8px 10px; border: 1px solid var(--line); border-left: 3px solid var(--blue); border-radius: 4px; font-size: 13.5px; }
 .fixline .why { margin-right: auto; }
 .fixline .btn svg { margin-left: 2px; }
 
 /* Now: one row per agent */
-.toolbar .nowbtn { margin-left: auto; color: var(--ink2); font-size: 13.5px; }
+.toolbar .btn { min-height: 30px; }
+.toolbar .nowbtn { color: var(--ink2); font-size: 13.5px; }
 .toolbar .nowbtn[aria-pressed="true"] { background: var(--wash); color: var(--blue); }
 .nowlist { display: grid; gap: 2px; margin-top: 8px; }
 .nowitem { border-bottom: 1px solid var(--line2); }
 .nowrow { display: flex; align-items: flex-start; gap: 9px; width: 100%; padding: 8px 6px; border: 0; background: none; color: var(--ink); text-align: left; }
+.nowmodel .link { visibility: hidden; }
+.nowitem:hover .nowmodel .link, .nowitem:focus-within .nowmodel .link { visibility: visible; }
+@media (hover: none) { .nowmodel .link { visibility: visible; } }
 .nowmodel { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 0 6px 8px 37px; font-size: 12.5px; }
 .nowrow:hover { background: var(--hover); }
 .nowrow .av.sm { margin-top: 1px; }
@@ -906,9 +914,9 @@ a.askans { color: var(--ink2); text-decoration: none; } a.askans:hover { color: 
 .askopt.on { box-shadow: inset 2px 0 0 var(--blue); }
 .nextall li + li { margin-top: 4px; }
 
-/* a phone on its side: the screen is short, so the toolbar goes (Insert has it) and the Ask box is one line */
+/* a phone on its side: the screen is short, so the add buttons go (Insert has them) and the Ask box is one line */
 @media (max-width: 960px) and (max-height: 500px) and (orientation: landscape) {
-  .toolbar { display: none; }
+  .toolbar [data-k^="add-"] { display: none; }
   .askfoot { display: none; }
   .askta { max-height: 44px; }
   .titlebox { flex-direction: row; align-items: center; gap: 0 10px; flex: none; max-width: none; min-width: 0; }

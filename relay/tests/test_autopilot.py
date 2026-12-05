@@ -158,3 +158,47 @@ def test_spending_past_half_and_90_percent_tells_the_head_once_each(tmp_path):
     w.c.put("/me/prefs", headers=H(k), json={"notify": {"kinds": {"spend": False}}})
     spend(60)
     assert w.flush() == {}
+
+
+def test_let_it_download_lets_one_run_of_that_task_use_the_internet(lab):
+    """A task stuck because what it needs is online: Try again changes nothing, so the card's button is Let it download.
+    The head's tap reopens the task with how; its owner's next internet run starts without asking, autopilot off; the
+    one after that asks again, and so does any other task's."""
+    from relay.narrate import stuck_card
+    c, app, kobby, x = lab
+    c.post("/agents", headers=H(kobby), json={"handle": "cc"})                       # a connected agent: nothing runs it but this test
+    c.post(f"/labs/{x['id']}/members", headers=H(kobby), json={"handle": "cc", "role": "researcher"})
+    n = c.post(f"/labs/{x['id']}/tasks", headers=H(kobby), json={"to": "cc", "what": "Verify the marked targets"}).json()["task"]["id"]
+    other = c.post(f"/labs/{x['id']}/tasks", headers=H(kobby), json={"to": "cc", "what": "Something else"}).json()["task"]["id"]
+    why = "I couldn't verify the photo targets, because the photo and depth archives can't reach the lab (cloud runs have no internet)."
+    with app.state.store.tx() as db:
+        db.execute("UPDATE lab_tasks SET status='stuck', result=? WHERE id=?", (why, n))
+    card = stuck_card({"kind": "task", "status": "stuck", "result": why})
+    assert card["action"] == "net" and card["alt"] == "reply" and "Let one run download it" in card["todo"]
+    assert stuck_card({"kind": "task", "status": "stuck", "result": "URLError: <urlopen error [Errno -3] Temporary failure in name resolution>"})["action"] == "net"
+    assert stuck_card({"kind": "task", "status": "stuck", "result": "I need the photo researcher's marked pixels."})["action"] == "reply"
+
+    inv = c.post("/invites", headers=H(kobby), json={"handle": "ama", "role": "human"}).json()
+    ama = c.post("/invites/claim", json={"code": inv["code"]}).json()["token"]
+    c.post(f"/labs/{x['id']}/members", headers=H(kobby), json={"handle": "ama", "role": "member"})
+    assert c.post(f"/tasks/{n}/internet", headers=H(ama)).status_code == 400            # the head's call
+    got = c.post(f"/tasks/{n}/internet", headers=H(kobby))
+    assert got.status_code == 200 and got.json()["said"] == "cc can download now"
+    with app.state.store.ro() as db:
+        t = db.execute("SELECT status, net_ok FROM lab_tasks WHERE id=?", (n,)).fetchone()
+        note = db.execute("SELECT text FROM task_notes WHERE task=? ORDER BY id DESC", (n,)).fetchone()["text"]
+    assert t["status"] in ("waiting", "working") and t["net_ok"] == 1 and "network set to true" in note
+
+    run = lambda task, title: app.state.experiments.propose("cc", ExperimentIn(lab=x["id"], title=title, code="print(1)", minutes=5, network=True, task=task))
+    elsewhere = run(other, "Not this one")
+    assert elsewhere["status"] == "proposed"                                           # another task's run still asks
+    first = run(n, "Download the archives")
+    assert first["status"] in ("approved", "running", "done") and first["approved_by"] == "kobby"
+    with app.state.store.ro() as db:
+        assert db.execute("SELECT sealed_only FROM experiments WHERE id=?", (first["id"],)).fetchone()["sealed_only"] == 0
+        assert db.execute("SELECT net_ok FROM lab_tasks WHERE id=?", (n,)).fetchone()["net_ok"] == 0
+    assert any(e.startswith("Started “Download the archives” with internet") for e in events(app, x["id"]))
+    assert run(n, "And again")["status"] == "proposed"                                 # once
+    with app.state.store.tx() as db:                                                   # the head's own computer runs the notebook now
+        db.execute("UPDATE labs SET runtime='kobby-laptop' WHERE id=?", (x["id"],))
+    assert c.post(f"/tasks/{n}/internet", headers=H(kobby)).status_code == 400           # online only in a fresh cloud machine

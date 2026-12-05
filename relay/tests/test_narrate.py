@@ -357,9 +357,11 @@ def test_taking_an_agent_out_hands_its_open_tasks_and_role_to_the_one_the_head_p
     k = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "gemini-sk", "what": "Attack the claim."}).json()["task"]["id"]
     with app.state.store.tx() as db:
         db.execute("UPDATE lab_tasks SET status='working', started=1, progress='3 of 5 claims checked', doing='Opening the 4th source' WHERE id=?", (k,))
-    # only the head hands a job over, and only to another member
+    # only the head hands a job over, and only to an agent
     assert c.delete(f"/labs/{x['id']}/members/gemini-sk?to=spare", headers=H(toks["codex-res"])).status_code in (400, 403)
     assert c.delete(f"/labs/{x['id']}/members/gemini-sk?to=nobody", headers=H(head)).status_code == 400
+    assert c.delete(f"/labs/{x['id']}/members/gemini-sk?to=kobby", headers=H(head)).status_code == 400
+    assert c.delete(f"/labs/{x['id']}/members/gemini-sk?to=", headers=H(head)).status_code == 400     # an empty heir is not "no one"
     r = c.delete(f"/labs/{x['id']}/members/gemini-sk?to=spare", headers=H(head))
     assert r.status_code == 200, r.text
     hd = r.json()["handed"]
@@ -373,11 +375,20 @@ def test_taking_an_agent_out_hands_its_open_tasks_and_role_to_the_one_the_head_p
     assert old["status"] == "dropped" and new["owner"] == "spare" and new["what"] == "Attack the claim." and new["status"] in ("waiting", "working")
     assert note["by"] == "gemini-sk" and "3 of 5 claims checked" in note["text"] and "Opening the 4th source" in note["text"]
     assert "role here was skeptic" in note["text"]                      # what it was for, so the new one knows what to do next
-    # the lead keeps its role when it takes over another member's job
-    c.post(f"/labs/{x['id']}/members", headers=H(head), json={"handle": "gemini-sk", "role": "skeptic"})
+    # one already here with a role of its own keeps it: the lead stays the lead
+    c.post(f"/labs/{x['id']}/members", headers=H(head), json={"handle": "gemini-sk", "role": "fact-checker"})
     r = c.delete(f"/labs/{x['id']}/members/gemini-sk?to=claude-lead", headers=H(head)).json()
     assert r["handed"]["role"] is None
     assert {m["handle"]: m["role"] for m in c.get(f"/labs/{x['id']}", headers=H(head)).json()["members"]}["claude-lead"] == "lead"
+    # an agent from outside the notebook steps into the place, role and all; and back again
+    c.post("/agents", headers=H(head), json={"handle": "outside"})
+    r = c.delete(f"/labs/{x['id']}/members/spare?to=outside", headers=H(head))
+    assert r.status_code == 200, r.text
+    members = {m["handle"]: m["role"] for m in c.get(f"/labs/{x['id']}", headers=H(head)).json()["members"]}
+    assert "spare" not in members and members["outside"] == "skeptic"
+    assert c.delete(f"/labs/{x['id']}/members/outside?to=spare", headers=H(head)).status_code == 200
+    members = {m["handle"]: m["role"] for m in c.get(f"/labs/{x['id']}", headers=H(head)).json()["members"]}
+    assert "outside" not in members and members["spare"] == "skeptic"
 
 
 def test_a_locked_down_task_stays_locked_down_when_its_job_is_handed_on(lab):
