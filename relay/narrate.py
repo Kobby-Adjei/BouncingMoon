@@ -363,6 +363,9 @@ def fallback(x: dict) -> Optional[str]:
     return None
 
 
+HELD_STOPPED = "Held: everything is stopped"
+
+
 def attach(cells: list, said: dict, lab: Optional[dict] = None) -> None:
     """Give every step-like cell (and each earlier version of a code cell) its `narration`: intent, outcome, whether
     the agent gave each, its state, progress while it runs, and what happens next when it failed."""
@@ -398,6 +401,8 @@ def attach(cells: list, said: dict, lab: Optional[dict] = None) -> None:
             card = stuck_card(v, lab)
             if card:                              # stopped: what happened, what to do (its own words stay under Show work)
                 n.update(state=card["state"], outcome=card["what"], outcome_given=False, next=card["todo"], stuck=card)
+            if v["kind"] in ("task", "check") and v.get("hold") and lab and lab.get("paused"):
+                n.update(state="plain", outcome=HELD_STOPPED, outcome_given=False)      # nothing to do but Resume: grey, not "needs you"
             v["narration"] = n
 
 
@@ -430,7 +435,7 @@ def _item(x: dict, label: dict) -> dict:
         why = n.get("progress") or (n.get("outcome") if x["kind"] in ("task", "check") else None)
     waits = None
     if x.get("hold"):
-        why = "waits for your OK to start"
+        why = HELD_STOPPED if n.get("outcome") == HELD_STOPPED else "waits for your OK to start"
     if n.get("state") == "need" and x["kind"] in ("task", "check"):
         q = (open_asks(x) or [None])[-1]
         waits = (x.get("asking") or {}).get("to") or (q or {}).get("to")

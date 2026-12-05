@@ -564,7 +564,7 @@ def test_autopilot_is_one_switch_by_the_runtime():
     """One notebook-level switch next to the runtime, the head's; its popover says what On does and what still asks; the old
     Runtime tick box lives there now. Each approval offers a worded Approve first, and the autopilot one beside it, said plainly as a change for later runs."""
     js, html = app_files()
-    assert "autopilotButton(), pauseButton(), runtimeButton(), budgetChip(), meButton());" in js and 'on ? "Autopilot on" : "Autopilot off: nothing moves without you"' in js
+    assert "autopilotButton(), pauseButton(), runtimeButton(), budgetChip(), meButton());" in js and 'on ? "Autopilot on" : "Autopilot off");' in js
     assert 'api("PUT", `/labs/${enc(lab)}`, { autopilot: on })' in js and "disabled: !head" in js
     assert "runs over ${LONG_RUN} minutes and anything past a cap still ask" in js and "const LONG_RUN = 30;" in js
     from relay.autopilot import LONG_MINUTES
@@ -592,6 +592,34 @@ def test_nothing_pops_up_unasked():
     assert "if (ui.pushAsk !== true || !NEEDS.count) return null;" in js and "needsSeen !== null && NEEDS.count > needsSeen" in js
     assert "if (document.activeElement === document.body) ta.focus();" not in js
     assert '.toprow > .btn[data-k="share"], .toprow > .btn[data-k="agents"]:not(.call) { display: none; }' not in html     # a phone keeps them (the row scrolls)
+
+
+def test_the_notifications_prompt_never_follows_your_own_tap():
+    """Kobby pressed Stop everything and "Get notified when your agents need you" appeared. The prompt waits for
+    something new that needs you; a count that went up within a minute of your own tap (Stop, Resume, Go) is yours."""
+    js, html = app_files()
+    a = js.index("async function loadNeeds(force)")
+    b = js.index("\n}\n", a) + 3
+    assert "ui.ownAt = Date.now();" in js.split("const press = (fn) =>")[1].split("};")[0]                # every press
+    stop = js.split("function pauseButton()")[1].split("\n}\n")[0]
+    assert "ui.ownAt = Date.now();" in stop                                                                  # Stop and Resume
+    got = _node(r"""
+let ME = { handle: "kobby" }, NB = null, NEEDS = { count: 0, items: [] }, needsSeen = null, needsAt = 0, counts = [0, 1, 1, 2, 0];
+const OWN_QUIET = 60000, ui = {}, isPerson = () => true, pushDue = () => true, paintNeeds = () => {}, draw = () => {};
+const api = async () => { const n = counts.shift(); return { count: n, items: [] }; };
+""" + js[a:b] + r"""
+(async () => {
+  const seen = [];
+  await loadNeeds(true); seen.push(ui.pushAsk);                       // the first load: never
+  ui.ownAt = Date.now(); await loadNeeds(true); seen.push(ui.pushAsk);  // Stop pressed just now: the count went up, but it's yours
+  await loadNeeds(true); seen.push(ui.pushAsk);                       // nothing new
+  ui.ownAt = Date.now() - 120000; await loadNeeds(true); seen.push(ui.pushAsk);   // later, something new needs you: once
+  await loadNeeds(true); seen.push(ui.pushAsk);                       // (Stop) nothing needs you: the offer is over, not saved for Resume
+  console.log(JSON.stringify(seen.map((x) => x === undefined ? null : x)));
+})();
+""")
+    assert got == [None, None, None, True, False]
+    assert "if (was !== NEEDS.count && NB) draw({ live: true });" in js                                    # the chip's count stays true
 
 
 def test_rigor_shows_data_checks_files_and_a_closing_ask_as_buttons():
@@ -998,7 +1026,16 @@ def test_autopilot_off_nothing_moves_without_you_and_stop_everything_sits_in_the
     Stop everything (Resume in the same spot) is the notebook's main switch: one tap, no confirm, and Resume restarts
     nothing by itself."""
     js, html = app_files()
-    assert 'on ? "Autopilot on" : "Autopilot off: nothing moves without you"' in js
+    assert 'on ? "Autopilot on" : "Autopilot off");' in js and 'title: says, "aria-label": says,' in js        # short; in full on hover and to a screen reader
+    assert '"Autopilot off: nothing moves without you"' in js
+    # the header on one line at 1280 and up: the menus never wrap (Saved gives way), and Share folds into File when narrow
+    assert ".titlebox { flex: 1 1 330px; min-width: 330px;" in html and ".menubar { display: flex; flex-wrap: nowrap;" in html
+    assert '@media (min-width: 761px) and (max-width: 1360px) { .toprow > [data-k="share"] { display: none; } }' in html
+    assert '{ label: "Share…", run: shareSheet }' in js
+    # stopped: the bar holds only Resume, and held work is grey, not "needs you"
+    assert "if (lab.paused) return [stoppedItem(id)];" in js and '"Everything is stopped. Nothing is running or spending."' in js
+    assert 'opts: isHead() ? [{ label: "Resume", primary: true, k: "resume", run: resume }] : null' in js
+    assert '/^(Failed|Paused|Stopped|Stuck|Held):\\s*/' in js and "if (NB.lab.paused) return null;" in js
     assert "nothing moves without you. Each step, each task one agent hands another, each run and each model waits for your OK. A task you give goes straight away." in js
     assert "function pauseButton()" in js and 'api("PUT", `/labs/${enc(id)}/paused`, { paused: to })' in js
     assert '"data-k": "stop-all"' in js and '"Stop everything")' in js and '"data-k": "resume"' in js and '"Stopped · " }), "Resume")' in js

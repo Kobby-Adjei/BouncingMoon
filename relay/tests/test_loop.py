@@ -162,6 +162,11 @@ def test_stop_everything_stops_runs_and_the_night_and_nothing_is_woken_or_charge
     assert app.state.experiments.cloud_start("ex_00000000a1") is False                      # a start already under way doesn't run it
     night = c.post(f"/labs/{lab['id']}/nights", headers=H(kobby), json={"budget": 1})                # nor a new overnight run
     assert night.status_code == 400 and "Everything is stopped" in night.text
+    # held while stopped: grey in the notebook and its plan, and not counted as needing kobby (only Resume does)
+    nb = c.get(f"/labs/{lab['id']}/notebook", headers=H(kobby)).json()
+    cell = next(x for x in nb["cells"] if x.get("task") == n)
+    assert cell["hold"] == "stopped" and cell["narration"]["state"] == "plain" and cell["narration"]["outcome"] == "Held: everything is stopped"
+    assert not [x for x in c.get("/me/needs", headers=H(kobby)).json()["items"] if x.get("key", "").startswith("held:") or "Go" in x.get("text", "")]
     time.sleep(0.6)
     assert not SEEN and task(c, kobby, n)["cost"] == 0 and task(c, kobby, n0)["cost"] == muse_spent   # nothing woken, nothing charged
     with app.state.store.tx() as db:                    # a task reopened while stopped (sent back, say): it waits for Go too after Resume
@@ -174,7 +179,9 @@ def test_stop_everything_stops_runs_and_the_night_and_nothing_is_woken_or_charge
     with app.state.store.ro() as db:
         assert db.execute("SELECT status FROM experiments WHERE id='ex_00000000a1'").fetchone()["status"] == "stopped"
     nb = c.get(f"/labs/{lab['id']}/notebook", headers=H(kobby)).json()
-    assert next(x for x in nb["cells"] if x.get("task") == n)["hold"] == "stopped"
+    back = next(x for x in nb["cells"] if x.get("task") == n)
+    assert back["hold"] == "stopped" and back["narration"]["state"] == "need"                    # resumed: each waits for Go again
+    assert any("Go" in x.get("text", "") or "OK" in x.get("text", "") for x in c.get("/me/needs", headers=H(kobby)).json()["items"])
     assert c.post(f"/tasks/{n}/ok", headers=H(kobby), json={}).json()["ok"] == [n]
     until(lambda: task(c, kobby, n)["status"] == "done")
 

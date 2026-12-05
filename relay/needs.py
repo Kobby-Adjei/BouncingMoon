@@ -176,7 +176,8 @@ class Needs:
                     out.append(it("stuck", f"stuck:{t['id']}", cell=f"t{t['id']}", at=t["touched"] or now, actor=t["owner"],
                                   who=name(t["owner"]), what=t["what"]))
 
-        if head:                                    # autopilot off: a step's first task, or a hand-off, waits for their OK (loop.py)
+        if head and not col(r, "paused"):           # autopilot off: a step's first task, or a hand-off, waits for their OK (loop.py);
+                                                    # stopped everything: nothing to OK until Resume, so none of it needs them
             for t in tasks.values():
                 if col(t, "held") and t["status"] in ("waiting", "working"):
                     out.append(it("approval", f"held:{t['id']}", cell=f"t{t['id']}", at=t["created"], actor=t["giver"] if t["giver"] in agents else None,
@@ -200,6 +201,8 @@ class Needs:
             for q in talk.open_for(c, r["id"]):
                 if q["ask_for"] != p or q["task"] in hidden:
                     continue
+                if col(r, "paused") and col(tasks.get(q["task"]), "held"):
+                    continue                         # stopped: its question waits with it, and comes back on Resume
                 out.append(it("question", f"question:{q['id']}", cell=f"t{q['task']}", at=q["at"], actor=q["by"],
                               who=name(q["by"]), what=q["text"], blocking=bool(q["blocking"])))
 
