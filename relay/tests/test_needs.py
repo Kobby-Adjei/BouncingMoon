@@ -424,3 +424,22 @@ def test_devices_from_before_needs_you_are_cleared_once(tmp_path):
     app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False)    # once only: a device since is kept
     with app.state.store.ro() as cx:
         assert [r[0] for r in cx.execute("SELECT endpoint FROM push_subs")] == [EP + "-new"]
+
+
+def test_tasks_stuck_for_one_reason_are_one_thing_to_do(w):
+    """Five stuck tasks, two causes: three need files from the internet, two are one agent's other trouble. The count is
+    the decisions (2), not the cells (5), and a fourth task stuck for a known reason doesn't ping again."""
+    w.phone("kobby")
+    net = "The depth archive (610 MB) is over the 50 MB limit and cloud runs have no internet."
+    for what in ("Verify the targets.", "Coordinate the reference list.", "Check the scan."):
+        w.finish("claude", w.give("kobby", "claude", what), stuck=True, result=net)
+    for what in ("Draft the summary.", "Plot the arms."):
+        w.finish("codex", w.give("kobby", "codex", what), stuck=True, result="I need the marked pixels first.")
+    w.flush()
+    got = w.c.get("/me/needs", headers=H(w.t["kobby"])).json()
+    stuck = sorted((x["n"], x["text"]) for x in got["items"] if x["kind"] == "stuck")
+    assert stuck == [(2, "codex is stuck on 2 tasks"), (3, "3 tasks need files from the internet")]
+    assert got["count"] == len(got["items"]) and got["count"] - sum(1 for x in got["items"] if x["kind"] != "stuck") == 2   # 5 cells, 2 decisions
+    w.finish("claude", w.give("kobby", "claude", "One more scan."), stuck=True, result=net)
+    assert w.flush() == {}                                                               # the same reason: no new ping
+    assert [x["n"] for x in w.c.get("/me/needs", headers=H(w.t["kobby"])).json()["items"] if x["kind"] == "stuck"].count(4) == 1

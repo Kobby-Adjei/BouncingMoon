@@ -174,7 +174,7 @@ class Needs:
                 t = tasks.get(q["task"])
                 if t is not None and (whose(t["giver"]) or r["head"]) == p:
                     out.append(it("stuck", f"stuck:{t['id']}", cell=f"t{t['id']}", at=t["touched"] or now, actor=t["owner"],
-                                  who=name(t["owner"]), what=t["what"]))
+                                  who=name(t["owner"]), what=t["what"], cause=q.get("cause"), owner=t["owner"]))
 
         if head and not col(r, "paused"):           # autopilot off: a step's first task, or a hand-off, waits for their OK (loop.py);
                                                     # stopped everything: nothing to OK until Resume, so none of it needs them
@@ -310,17 +310,49 @@ class Needs:
     def labs_of(self, c, p: str) -> list:
         return [r for r in c.execute("SELECT * FROM labs WHERE archived IS NULL ORDER BY updated DESC").fetchall() if p in self.people_of(c, r)]
 
+    @staticmethod
+    def cause(x: dict) -> str:
+        """One decision, however many cells it shows on: tasks stuck for the same reason (what they need is online, a
+        key, a limit), or one agent stuck on several; questions on one task; tasks waiting for the same Go."""
+        k = x["kind"]
+        if k == "stuck":
+            return f"stuck:{x['lab']}:" + (x["cause"] if x.get("cause") in ("net", "keys", "keep") else "who:" + str(x.get("owner")))
+        if k == "question":
+            return f"question:{x['lab']}:{x['cell']}"
+        if k == "approval" and x.get("held"):
+            return f"held:{x['lab']}:{x['held']}"
+        return x["key"]
+
+    def group_line(self, x: dict, n: int) -> str:
+        """The line for a decision several cells share."""
+        k = x["kind"]
+        if k == "stuck":
+            return {"net": f"{n} tasks need files from the internet", "keys": f"{n} tasks wait for a key",
+                    "keep": f"{n} tasks stopped at a limit"}.get(x.get("cause"), f"{x['who']} is stuck on {n} tasks")
+        if k == "question":
+            return f"{x['who']} asks you {n} things on one task"
+        if k == "approval" and x.get("held"):
+            return f"{n} tasks wait for your Go" if x["held"] != "handoff" else f"{n} hand-offs wait for your OK"
+        return self.line(x, {})
+
     def open_for(self, p: str) -> list:
-        """What waits for this person to act, in every notebook of theirs (the app's count)."""
-        out = []
+        """What waits for this person to act, in every notebook of theirs (the app's count): one line per decision, so
+        three tasks stuck for one reason count once."""
+        groups = {}
         with self.hub.store.ro() as c:
             if not self.is_person(c, p):
                 return []
             for r in self.labs_of(c, p):
-                for x in self.collect(c, r, p):
-                    if x["kind"] in OPEN:
-                        out.append({"kind": x["kind"], "lab": r["id"], "name": r["name"], "cell": x["cell"], "fix": x["fix"],
-                                    "text": self.line(x, {}), "url": self.url(x)})
+                items = [x for x in self.collect(c, r, p) if x["kind"] in OPEN]
+                if any(x["kind"] == "limit" for x in items):          # stopped at the limit: the limit is the one thing
+                    items = [x for x in items if not (x["kind"] == "stuck" and x.get("cause") == "keep")]
+                for x in items:
+                    groups.setdefault(self.cause(x), []).append((r, x))
+        out = []
+        for key, xs in groups.items():
+            r, x = xs[0]
+            out.append({"kind": x["kind"], "lab": r["id"], "name": r["name"], "cell": x["cell"], "fix": x["fix"], "n": len(xs),
+                        "text": self.group_line(x, len(xs)) if len(xs) > 1 else self.line(x, {}), "url": self.url(x)})
         return out
 
     # ------------------------------------------------------------ telling people
@@ -381,6 +413,7 @@ class Needs:
                              for p in people}
             new, back, keep, send = [], [], set(), {}
             for p, items in found.items():
+                told = {self.cause(x) for x in items if (s := seen.get((p, x["key"]))) and s["gone"] is None}   # what they already know of
                 for x in items:
                     key = (p, x["key"])
                     if key in keep:
@@ -394,7 +427,7 @@ class Needs:
                         continue
                     new.append((p, x["key"]))
                     if (x["at"] or now) < self.since or x["actor"] == p or not want[p]["kinds"].get(x["kind"]) \
-                            or quiet[p] or not device[p]:
+                            or quiet[p] or not device[p] or self.cause(x) in told:     # another task stuck for a reason they know: no new ping
                         continue                         # known now, but not a notification
                     send.setdefault(p, []).append(x)
             gone = [k for k, s in seen.items() if k not in keep and s["gone"] is None]
