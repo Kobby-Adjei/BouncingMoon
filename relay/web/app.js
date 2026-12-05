@@ -248,8 +248,8 @@ function menu(btn, items) {
   for (const it of items.filter(Boolean)) {
     if (it === "-") { box.append(h("hr")); continue; }
     box.append(h("button", { type: "button", role: "menuitem", disabled: !!it.off, title: it.title || null, onclick: () => { close(); it.run(); } },
-      it.dot ? h("span", { class: "ml" }, h("span", { class: "dot" + (it.dot === "on" ? " on" : ""), "aria-hidden": "true" }), h("span", { text: it.label }),
-        h("span", { class: "vh", text: it.dot === "on" ? ", works on its own" : ", waits to be asked" })) : h("span", { text: it.label }),
+      it.dot ? h("span", { class: "ml" }, h("span", { class: "dot" + (it.dot[1] ? " " + it.dot[1] : ""), "aria-hidden": "true" }), h("span", { text: it.label }),
+        h("span", { class: "vh", text: ", " + it.dot[0] })) : h("span", { text: it.label }),
       it.about ? h("span", { class: "about", text: it.about }) : null));
   }
   const host = btn.closest("dialog") || document.body;
@@ -531,7 +531,9 @@ function who(handle) {                        // what the notebook knows about a
     title: person ? (ME && handle === ME.handle ? "You" : handle) : [name === handle ? handle : `${name} (${handle})`, kind, company ? COMPANY[company] || company : null].filter(Boolean).join(" · ") };
 }
 // how an agent reads in a list or a picker: its name, then what else is asked for, then the kind, then why it isn't working now
-const nowWord = (w) => w.alone || w.type === "person" ? null : w.type === "helper" ? "its computer is asleep" : w.type === "chat_app" ? "only when asked in its app" : null;
+const nowWord = (w) => { const a = AGENTS[w.handle];
+  if (a) { const s = agentState(a); return ["", "Person", "Ready", "Working"].includes(s) ? null : /^(Codex|Claude)/.test(s) ? s : s[0].toLowerCase() + s.slice(1); }
+  return w.alone || w.type === "person" ? null : w.type === "helper" ? "asleep" : w.type === "chat_app" ? "when asked" : null; };
 // in a picker: its name, and under it, quieter, the rest
 const optLines = (handle, ...extra) => { const w = who(handle); return [w.name, [...extra, w.kind || null, nowWord(w)].filter(Boolean).join(" · ")]; };
 const nm = (handle) => handle === "relay" && !AGENTS.relay ? "the hub" : who(handle).name;     // its name, else its handle; the hub itself is "the hub"
@@ -1003,7 +1005,7 @@ async function listenForChanges() {
     try {
       const r = await api("GET", `/changes?since=${encodeURIComponent(since)}&wait=25`);
       if (me !== changesLoop || KEY !== key) return;
-      if (since && r.state !== since) { if (LAB && !document.hidden) refresh(); loadNeeds(); }
+      if (since && r.state !== since) { if (LAB && !document.hidden) refresh(); else if (!LAB) pickerLive(); loadNeeds(); }
       since = r.state || since;
     } catch (x) {
       if (x.status === 401) return;
@@ -1016,7 +1018,7 @@ function go(hash, replace) {
   if (replace) route();
 }
 addEventListener("hashchange", () => { if (ME) route(); });
-document.addEventListener("visibilitychange", () => { if (!document.hidden && ME && LAB) refresh(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && ME && LAB) refresh(); else if (!document.hidden && ME) pickerLive(); });
 addEventListener("online", () => { if (ME && LAB) refresh(); });
 
 async function route() {
@@ -3559,7 +3561,8 @@ function taskFix(c) {
       : "It stopped before finishing. Reply to try again, or give it to another agent.";
     if (lim) btns.push(h("button", { class: "btn small primary", type: "button", "data-k": "raise-" + c.id, onclick: lim.run }, lim.label));
   } else if (c.status === "waiting" && c.reach === "asks" && a) {
-    why = (a.listener && a.listener.app ? `${w.name}'s computer isn't listening, so it can't start.` : `${w.name} works only when someone asks it in its app.`)
+    const l = a.listener;
+    why = (l && l.listening && l.health && !l.health.ok ? `${w.name} can't start: ${appProblem(l)}.` : l && l.app ? `${w.name}'s computer isn't listening, so it can't start.` : `${w.name} works only when someone asks it in its app.`)
       + " Reply to give it to an agent that works on its own.";
     if (a.listener && a.listener.app) { const app_ = a.listener.app; btns.push(h("button", { class: "btn small", type: "button", "data-k": "start-" + c.id, onclick: () => startHelperSheet(by, app_) }, "How to start it")); }
   } else if (c.status === "working" && c.quiet) why = `${w.name} has gone quiet on it. Reply to nudge it, or give it to another agent.`;
@@ -4279,6 +4282,7 @@ function nextSteps() {
       if (p.by === ME.handle && autoOffer() && can) out[out.length - 1].alt = [{ label: AUTO_WORDS, k: "auto", run: approveAuto(id, run) }]; }
     else if (p.kind === "budget" || p.kind === "cloud_limit") { if (NB.blocked && NB.blocked.limit === p.kind) continue; const f = limitFix(p.kind); out.push({ why: f.label ? p.text : `${p.text} ${f.text}`, label: f.label, run: f.run, k: p.kind }); }
     else if (p.kind === "stuck" || p.kind === "quiet") { const task = p.task; add(p.text, "Go to it", () => jump(`t${task}`), "stuck"); out[out.length - 1].at = `t${task}`; }
+    else if (p.kind === "asleep" && p.fix === "sign_in") out.push({ why: p.text, label: null, run: null, k: "asleep" });     // fixed in that app
     else if (p.kind === "asleep") { const agent = p.who, app_ = p.app; add(p.text, "How to start it", () => startHelperSheet(agent, app_), "asleep"); }
     else if (p.kind === "helper_old") { const agent = p.who, app_ = p.app; add(p.text, "How to restart it", () => startHelperSheet(agent, app_, true), "helper-old"); }
     else if (p.kind === "key") { const kid = AGENTS[p.who] && AGENTS[p.who].hosted && AGENTS[p.who].hosted.key; add(p.text, "Fix it in Keys", () => openKeys(kid, true), "key"); }
@@ -4413,45 +4417,30 @@ function roleFor(handle, taken) {
   const firm = who(handle).company, firms = new Set(taken.map(([x]) => who(x).company).filter(Boolean));
   return firm && firms.size && !firms.has(firm) && !taken.some(([, r]) => r === "skeptic") ? "skeptic" : "researcher";
 }
-// a new notebook's team: each agent's name says its role; else one that works on its own researches and a chat app stays out.
-// One lead: the first named lead, else the first agent BouncingMoon runs that is ready. A fact-checker from another company
-// than the lead's, when one is free. The person changes any of it.
-function defaultRoles(list) {
-  const out = new Map(list.map((a) => [a.handle, roleByName(a.handle) || (a.kind === "hosted" || a.kind === "helper" ? "researcher" : "")]));
-  const leads = list.filter((a) => out.get(a.handle) === "lead");
-  leads.slice(1).forEach((a) => out.set(a.handle, "researcher"));
-  const free = (a) => !roleByName(a.handle);
-  const lead = leads[0] || list.find((a) => a.kind === "hosted" && worksAlone(a) && free(a)) || list.find((a) => a.kind === "hosted" && worksAlone(a))
-    || list.find((a) => worksAlone(a) && free(a));
-  if (lead) out.set(lead.handle, "lead");
-  if (lead && ![...out.values()].includes("fact-checker")) {
-    const firm = who(lead.handle).company;
-    const fc = list.find((a) => a !== lead && worksAlone(a) && free(a) && who(a.handle).company && who(a.handle).company !== firm);
-    if (fc) out.set(fc.handle, "fact-checker");
-  }
-  return out;
-}
-// a new notebook starts small: a lead, one researcher, and another company's agent to check, when there is one; the rest
-// can be added any time (every agent working multiplies what a step spends)
-function starterRoles(list) {
-  const out = defaultRoles(list), keep = new Set();
-  const by = (role) => list.find((a) => out.get(a.handle) === role && !keep.has(a.handle));
-  for (const role of ["lead", "fact-checker", "skeptic"]) { const a = by(role); if (a && (role === "lead" || ![...keep].some((h_) => ["fact-checker", "skeptic"].includes(out.get(h_))))) keep.add(a.handle); }
-  const r = list.find((a) => out.get(a.handle) === "researcher" && !keep.has(a.handle) && worksAlone(a)) || by("researcher");
-  if (r) keep.add(r.handle);
-  for (const a of list) if (!keep.has(a.handle)) out.set(a.handle, "");
-  return out;
-}
 const roleSelect = (value, label, none) => select([...(none ? [["", none]] : []), ...ROLE_ORDER.map((r) => [r, ROLE[r]])], value, { "aria-label": label });
-function agentState(a, p) {
-  if (!a) return "";
-  if (a.role === "human") return "Person";
-  if (a.answers === "relay") { const st = a.hosted && a.hosted.state; return st === "no_key" ? `Needs ${/^[AEIOU]/.test(a.hosted.company || "") ? "an" : "a"} ${a.hosted.company} key` : st === "key_problem" ? "Its key was refused" : p && p.working ? "Working" : "Works on its own"; }
-  if (a.answers === "instantly") return p && p.working ? "Working" : "Works on its own";
-  return a.listener && a.listener.app ? "Its computer is asleep" : "Only when asked in its app";
+// why a listening helper's app doesn't work, in a few words (the helper checks it when it starts, every half hour and after each task)
+const APP_NAME = { codex: "Codex", "claude-code": "Claude Code" };
+function appProblem(l) {
+  const app = APP_NAME[l.app] || "Its app", r = l.health && l.health.reason;
+  return r === "signed_out" ? `${app} signed out` : r === "missing" ? `${app} missing` : r === "not_answering" ? `${app} not answering`
+    : r === "last_failed" ? "Last task failed" : `${app} not working`;
 }
-// works on its own: a filled dot, and the words, never the colour alone
-const nowLine = (a, p) => h("span", { class: "now" }, h("span", { class: "dot" + (worksAlone(a) ? " on" : ""), "aria-hidden": "true" }), h("span", { text: agentState(a, p) }));
+// an agent's state in one word or a few, and its dot: Ready (filled), Working (blue), something to fix (amber), Asleep or When asked (open)
+function agentStatus(a, p) {
+  if (!a) return ["", ""];
+  if (a.role === "human") return ["Person", ""];
+  const busy = p && p.working ? ["Working", "s-work"] : null;
+  if (a.answers === "relay") { const st = a.hosted && a.hosted.state;
+    return st === "no_key" ? ["Needs a key", "s-wait"] : st === "key_problem" ? ["Key refused", "s-wait"] : busy || ["Ready", "on"]; }
+  if (a.answers === "instantly") return busy || ["Ready", "on"];
+  const l = a.listener;
+  if (l && l.listening && l.health && !l.health.ok) return [appProblem(l), "s-wait"];
+  return l && l.app ? ["Asleep", ""] : ["When asked", ""];
+}
+const agentState = (a, p) => agentStatus(a, p)[0];
+// the dot and the words together, never the colour alone
+const nowLine = (a, p) => { const [word, dot] = agentStatus(a, p);
+  return h("span", { class: "now" }, h("span", { class: "dot" + (dot ? " " + dot : ""), "aria-hidden": "true" }), h("span", { text: word })); };
 // an agent's name, and under it what kind it is
 const agentName = (handle, extra) => { const w = who(handle);
   return h("span", { class: "aname" }, avatar(handle, "sm"), h("span", { class: "grow" }, h("b", { text: w.you ? `${w.name} (you)` : w.name }),
@@ -4560,7 +4549,7 @@ function allAgentsSheet(focus) {
         here ? (open.what === "edit" ? editForm(a) : removeLine(a)) : null);
     };
     fill(body, list.length ? h("ul", { class: "alist" }, ...list.map(row)) : h("p", { class: "hint", text: "No agents yet." }),
-      h("p", { class: "hint", text: "A filled dot: it works on its own, the moment it's given something. An open dot: it waits, for its app to be opened, or for its computer to be back on." }),
+      h("p", { class: "hint", text: "Ready: it starts the moment it's given something. Working: it's on a task. Asleep: its computer is off or its helper stopped. When asked: it works when someone opens its app. Anything else says what to fix." }),
       isPerson() ? h("div", { class: "row" }, h("button", { class: "btn", type: "button", onclick: () => { closeSheets(); helperSheet(); } }, "Add Claude Code or Codex"),
         h("button", { class: "btn", type: "button", onclick: () => { closeSheets(); hostedSheet(); } }, "Add an agent on your keys")) : null);
   }
@@ -5298,7 +5287,7 @@ function agentsMenu() {                      // each agent: its name, what kind 
   const list = allAgents(), shown = list.slice(0, 8);
   return [{ label: "Agents in this notebook…", off: !NB, run: agentsSheet }, { label: "All agents…", about: "rename, remove", run: () => allAgentsSheet() },
     shown.length ? "-" : null,
-    ...shown.map((a) => ({ label: nm(a.handle), about: [who(a.handle).kind, versionWord(a)].filter(Boolean).join(" · "), dot: worksAlone(a) ? "on" : "off", title: [who(a.handle).title, agentState(a)].join(" · "), run: () => allAgentsSheet(a.handle) })),
+    ...shown.map((a) => ({ label: nm(a.handle), about: [agentState(a), who(a.handle).kind, versionWord(a)].filter(Boolean).join(" · "), dot: agentStatus(a), title: [who(a.handle).title, agentState(a)].join(" · "), run: () => allAgentsSheet(a.handle) })),
     list.length > shown.length ? { label: `${list.length - shown.length} more…`, run: () => allAgentsSheet() } : null, "-",
     { label: "Add Claude Code or Codex", about: "on this computer", off: !isPerson(), run: () => helperSheet() }, { label: "Add an agent on your keys", off: !isPerson(), run: () => hostedSheet() }];
 }
@@ -5514,6 +5503,109 @@ function goTarget() {
 const touchOnly = () => matchMedia("(hover: none) and (pointer: coarse)").matches;      // no keyboard to speak of: no shortcuts list
 const helpMenu = () => [{ label: "How BouncingMoon works", run: howSheet }, { label: "How a result is checked", run: helpSheet }, { label: "What the colours mean", run: coloursSheet }, touchOnly() ? null : { label: "Keyboard shortcuts", about: "?", run: shortcutsSheet }];
 
+// ------------------------------------------------------------------ a new notebook's team
+// Nobody is in a new notebook until you add them: no role is picked for you. Those in come first, each with its role as
+// plain text that opens the role menu; the rest fold under one line, "N more agents", each with Add. Each agent's avatar
+// carries its state as a small dot (with a label), and its words show beside it whenever it isn't plainly Ready.
+// A team (agents and their roles) can be saved under a name, on the hub, and used for the next notebook in one click.
+const stateAvatar = (a) => { const [word, dot] = agentStatus(a);
+  return h("span", { class: "avst" }, avatar(a.handle, "sm"), h("span", { class: "dot" + (dot ? " " + dot : ""), role: "img", "aria-label": word })); };
+const teamAgent = (a) => { const w = who(a.handle), [word] = agentStatus(a);
+  return h("span", { class: "aname" }, stateAvatar(a), h("span", { class: "grow" }, h("b", { text: w.name }),
+    h("span", { class: "kind" }, w.kind || null, word !== "Ready" ? h("span", { class: "stw", text: (w.kind ? " · " : "") + word }) : null))); };
+const teamOrder = (list) => list.sort((a, b) => worksAlone(b) - worksAlone(a) || nm(a.handle).localeCompare(nm(b.handle)));
+let picker = null;           // the new notebook's team picker on screen: its agents are read again when the hub says so
+function teamPicker(mine) {
+  const roles = new Map();
+  let here = new Set(mine.map((a) => a.handle));
+  let teams = [], more = false;
+  const inNb = () => mine.filter((a) => roles.has(a.handle));
+  const tbody = h("tbody"), note = h("p", { class: "hint", role: "status", "data-k": "team-note" });
+  const costLine = h("p", { class: "hint", "data-k": "team-cost" });
+  const sayCost = () => { const inn = inNb(), alone = inn.filter(worksAlone);
+    costLine.textContent = !inn.length ? "No agent in it yet: add one now or after." : `${plural(inn.length, "agent")} in it` + (alone.length ? `; ${alone.length === 1 ? "one works" : `${alone.length} work`} on its own, so each step spends about ${alone.length}× what one agent would, on your keys or plans.` : ".") + " Add more any time."; };
+  const focusOn = (k) => requestAnimationFrame(() => { const el = tbody.querySelector(`[data-k="${CSS.escape(k)}"]`); if (el) el.focus(); });
+  const roleBtn = (hd) => h("button", { class: "rolepick", type: "button", "data-k": "role-" + hd, "aria-haspopup": "menu", "aria-label": `${ROLE[roles.get(hd)]}: role for ${nm(hd)}`,
+    onclick: (e) => menu(e.currentTarget, [...ROLE_ORDER.map((r) => ({ label: ROLE[r], about: r === roles.get(hd) ? "its role now" : "", run: () => { roles.set(hd, r); draw(); focusOn("role-" + hd); } })), "-",
+      { label: "Take out of this notebook", run: () => { roles.delete(hd); draw(); focusOn("team-more"); } }]) },
+    h("span", { text: ROLE[roles.get(hd)] }), h("span", { class: "chev", "aria-hidden": "true" }, ICON.down()));
+  const row = (a, act) => h("tr", { "data-agent": a.handle }, h("td", null, teamAgent(a)), h("td", { class: "rolec" }, act));
+  const draw = () => {
+    const inn = inNb(), rest = mine.filter((a) => !roles.has(a.handle));
+    fill(tbody, inn.map((a) => row(a, roleBtn(a.handle))),
+      !inn.length ? h("tr", null, h("td", { class: "dim", colspan: "2", text: "No agent in this notebook yet." })) : null,
+      rest.length ? h("tr", { class: "morerow" }, h("td", { colspan: "2" }, h("button", { class: "foldbtn", type: "button", "data-k": "team-more", "aria-expanded": String(more),
+        onclick: () => { more = !more; draw(); focusOn("team-more"); } }, h("span", { class: "chev", "aria-hidden": "true" }, ICON.down()), h("span", { text: plural(rest.length, "more agent") })))) : null,
+      more ? rest.map((a) => row(a, h("button", { class: "link", type: "button", "data-k": "add-" + a.handle, "aria-label": `Add ${nm(a.handle)}`,
+        onclick: () => { roles.set(a.handle, roleFor(a.handle, [...roles])); draw(); focusOn("role-" + a.handle); } }, "Add"))) : null);
+    saveBtn.hidden = !inn.length;
+    sayCost();
+  };
+  const loadTeams = async () => { try { teams = await api("GET", "/teams"); } catch { teams = []; } useBtn.hidden = !teams.length; };
+  const useTeam = async (t) => {
+    let r;
+    try { r = await api("POST", `/teams/${enc(t.id)}/apply`); } catch (x) { note.textContent = x.message; return; }
+    roles.clear();
+    const skipped = [...r.skipped];
+    for (const m of r.members) if (here.has(m.handle)) roles.set(m.handle, m.role); else skipped.push(m.handle);
+    more = false; draw();
+    note.textContent = `Using ${r.name}.` + (skipped.length ? ` Skipped ${skipped.length === 1 ? "an agent that no longer exists" : `${skipped.length} agents that no longer exist`}: ${skipped.join(", ")}.` : "");
+  };
+  const saveTeam = async () => {
+    const name = input({ maxlength: "60", placeholder: "e.g. Audio team" });
+    const r = await sheet({ title: "Save as team", yes: "Save", body: field("Name", name, `${plural(inNb().length, "agent")} and their roles. A saved team's name used again replaces it.`),
+      run: async () => { if (!name.value.trim()) throw new Error("Give the team a name.");
+        return api("POST", "/teams", { name: name.value.trim(), members: inNb().map((a) => ({ handle: a.handle, role: roles.get(a.handle) })) }); } });
+    if (r && r.name) { await loadTeams(); note.textContent = `Saved as ${r.name}. Use a team starts the next notebook with it.`; }
+  };
+  // rename or delete saved teams: a list, each with Rename and Delete, done in place
+  const teamsSheet = async () => {
+    const body = h("div");
+    let open = null;
+    const paint = () => fill(body, teams.length ? h("ul", { class: "alist" }, teams.map((t) => {
+      const who_ = t.members.map((m) => `${nm(m.handle)} (${ROLE[m.role] || m.role})`).join(", ") + (t.missing.length ? ` · ${plural(t.missing.length, "agent")} gone` : "");
+      if (open && open.id === t.id && open.what === "rename") {
+        const f = input({ value: t.name, maxlength: "60", "aria-label": `New name for ${t.name}`, "data-k": "team-rename-field" }), err = h("p", { class: "err", role: "alert" });
+        return h("li", { class: "arow open" }, h("form", { class: "teamrow", onsubmit: async (e) => { e.preventDefault();
+          try { await api("PUT", `/teams/${enc(t.id)}`, { name: f.value.trim() }); open = null; await loadTeams(); paint(); } catch (x) { err.textContent = x.message; } } },
+          f, h("button", { class: "btn small primary", type: "submit" }, "Save"), h("button", { class: "link", type: "button", onclick: () => { open = null; paint(); } }, "Cancel")), err);
+      }
+      if (open && open.id === t.id && open.what === "delete")
+        return h("li", { class: "arow open" }, h("div", { class: "teamrow" }, h("span", { class: "grow", text: `Delete ${t.name}? Notebooks keep their agents.` }),
+          h("button", { class: "btn small danger", type: "button", "data-k": "team-delete-yes", onclick: async (e) => { const li = e.currentTarget.closest("li"); try { await api("DELETE", `/teams/${enc(t.id)}`); } catch (x) { li.append(h("p", { class: "err", role: "alert", text: x.message })); return; } open = null; await loadTeams(); paint(); } }, "Delete"),
+          h("button", { class: "link", type: "button", onclick: () => { open = null; paint(); } }, "Cancel")));
+      return h("li", { class: "arow" }, h("div", { class: "teamrow" }, h("span", { class: "grow" }, h("b", { text: t.name }), h("span", { class: "kind", text: who_ })),
+        h("button", { class: "link", type: "button", "aria-label": `Rename ${t.name}`, onclick: () => { open = { id: t.id, what: "rename" }; paint(); const f = body.querySelector('[data-k="team-rename-field"]'); if (f) f.focus(); } }, "Rename"),
+        h("button", { class: "link danger", type: "button", "aria-label": `Delete ${t.name}`, onclick: () => { open = { id: t.id, what: "delete" }; paint(); const y = body.querySelector('[data-k="team-delete-yes"]'); if (y) y.focus(); } }, "Delete")));
+    })) : h("p", { class: "hint", text: "No saved teams." }));
+    paint();
+    await sheet({ title: "Teams", body, yes: null, no: "Done" });
+  };
+  const useBtn = h("button", { class: "link", type: "button", "data-k": "team-use", "aria-haspopup": "menu", hidden: true,
+    onclick: (e) => menu(e.currentTarget, [...teams.map((t) => ({ label: t.name, about: plural(t.members.length, "agent") + (t.missing.length ? `, ${t.missing.length} gone` : ""), run: () => useTeam(t) })),
+      "-", { label: "Rename or delete teams…", run: teamsSheet }]) }, "Use a team");
+  const saveBtn = h("button", { class: "link", type: "button", "data-k": "team-save", hidden: true, onclick: saveTeam }, "Save as team");
+  // read the agents again (a helper went to sleep, or its app signed out): what's chosen stays, focus stays where it was
+  const reload = async () => {
+    if (openMenu || document.querySelector("dialog[open]")) return;            // never under an open menu or sheet
+    await loadAgents();
+    if (openMenu || document.querySelector("dialog[open]") || !el.isConnected) return;
+    mine = teamOrder(usable()); here = new Set(mine.map((a) => a.handle));
+    for (const hd of [...roles.keys()]) if (!here.has(hd)) roles.delete(hd);
+    const k = tbody.contains(document.activeElement) && document.activeElement.dataset.k;
+    draw(); if (k) focusOn(k);
+  };
+  draw(); loadTeams(); reload();
+  const el = h("div", { class: "team" }, h("div", { class: "thead" }, h("h2", { class: "tlabel", text: "Who works on it" }), h("span", { class: "tacts" }, useBtn, saveBtn)),
+    h("div", { class: "tablewrap" }, h("table", { class: "t newteam" },
+      h("thead", null, h("tr", null, h("th", { scope: "col", text: "Agent" }), h("th", { scope: "col", text: "Role" }))), tbody)), note, costLine);
+  return { el, reload, members: () => inNb().map((a) => ({ handle: a.handle, role: roles.get(a.handle) })) };
+}
+// the picker's agents stay true: read again when it opens, when the hub says something changed, when the tab comes back,
+// and every 30 s (a helper that stops checking in tells nobody)
+const pickerLive = () => { if (picker && picker.el.isConnected && !document.hidden) picker.reload(); else if (picker && !picker.el.isConnected) picker = null; };
+setInterval(pickerLive, 30000);
+
 // ------------------------------------------------------------------ a blank notebook: the question, and who works on it
 // No tour and no form to fill before the work: a text cell for the question, an optional paper, and Start.
 function blank() {
@@ -5528,17 +5620,8 @@ function blank() {
   // how the agents work: measure early (the default), or a reading-only review for a question only sources can settle
   const how = select([["", "Experiment first", "a short plan, a quick prior-work check, a pilot run, then the full test"],
     ["ready_standard", "Standard review", "reading only: for a question only sources can settle"]], "", { id: `f${++uid}`, "aria-label": "How the agents work" });
-  const mine = usable().sort((a, b) => worksAlone(b) - worksAlone(a) || nm(a.handle).localeCompare(nm(b.handle)));
-  const roles = starterRoles(mine);
-  const picks = mine.map((a) => [a.handle, roleSelect(roles.get(a.handle) || "", `Role for ${nm(a.handle)}`, "Not in this notebook")]);
-  // what it will cost to run, said plainly as the choice changes
-  const costLine = h("p", { class: "hint", "data-k": "team-cost" });
-  const sayCost = () => { const inn = picks.filter(([, el]) => el.value), alone = inn.filter(([hd]) => worksAlone(AGENTS[hd]));
-    costLine.textContent = !inn.length ? "No agent in it yet: add one now or after." : `${plural(inn.length, "agent")} in it` + (alone.length ? `; ${alone.length === 1 ? "one works" : `${alone.length} work`} on its own, so each step spends about ${alone.length}× what one agent would, on your keys or plans.` : ".") + " Add more any time."; };
-  picks.forEach(([, el]) => el.addEventListener("change", sayCost)); sayCost();
-  const team = mine.length ? h("div", { class: "team" }, h("h2", { class: "tlabel", text: "Who works on it" }), h("div", { class: "tablewrap" }, h("table", { class: "t teamt" },
-    h("thead", null, h("tr", null, ...["Agent", "Now", "Role in this notebook"].map((t) => h("th", { scope: "col", text: t })))),
-    h("tbody", null, ...picks.map(([hd, sel]) => h("tr", null, h("td", null, agentName(hd)), h("td", { class: "dim" }, nowLine(AGENTS[hd])), h("td", null, sel)))))), costLine) : null;
+  const mine = teamOrder(usable());
+  const team = picker = mine.length ? teamPicker(mine) : null;
   const err = h("p", { class: "err", role: "alert" });
   const btn = runBtn("Start the notebook", null, "go", "start");
   const mark = h("span", { text: "[ ]" });
@@ -5559,7 +5642,7 @@ function blank() {
       // from a paper alone, the question is about the paper (editable once it's open)
       const question = given.length >= 3 ? given : "What does this paper claim, and does it hold?";
       const name = short(question.replace(/[?.!\s]+$/, ""), 72) || "Untitled";
-      lab = await api("POST", "/labs", { name, question, members: picks.filter(([, el]) => el.value).map(([handle, el]) => ({ handle, role: el.value })), start: !pap,     // with a paper: it opens first
+      lab = await api("POST", "/labs", { name, question, members: team ? team.members() : [], start: !pap,     // with a paper: it opens first
         ...(how.value ? { method: how.value } : {}) });
       if (pap) {
         let p;
@@ -5585,7 +5668,7 @@ function blank() {
   const hint = !mine.length ? "Start now and add an agent after, or add one first: Add agent, top right"
     : !mine.some(worksAlone) ? "These agents work when you open their app. An agent on your keys, or Claude Code or Codex, works on its own" : "The lead starts with a plan as soon as the notebook does";
   fill(app, shell([
-    h("section", { class: "cell draft", id: "c-title" }, h("div", { class: "gut" }, btn, mark), h("div", { class: "cbody" }, form, h("div", { class: "checks" }, err), team)),
+    h("section", { class: "cell draft", id: "c-title" }, h("div", { class: "gut" }, btn, mark), h("div", { class: "cbody" }, form, h("div", { class: "checks" }, err), team && team.el)),
     cell("empty", { n: " " }, h("div", { class: "box" }, h("div", { class: "empty", text: hint })))]));
   q.focus();
 }

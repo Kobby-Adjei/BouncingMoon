@@ -173,7 +173,7 @@ def connect_app(app: str, url: str, handle: str, token: str) -> str:
 # still cannot put code on anyone's computer. Each release has a number that only goes up, so an old
 # signed version with a known bug cannot be pushed back either. Bump HELPER_RELEASE whenever this
 # file changes, then sign it (`release sign`) and commit cli.sig.json next to it.
-HELPER_RELEASE = 13
+HELPER_RELEASE = 14
 RELEASE_KEYS: tuple = (     # Ed25519 public keys (hex) whose signature a new helper must carry
     "bfe767af03a2b83e89160bccebbea800ae836d55c62dac42e1c571eedc5c9708",   # the owner's release key (Nov 2026)
 )
@@ -464,13 +464,19 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
             seen = 0
         if app:
             _helper_state(me, pid=os.getpid(), started=time.time(), app=app)
+            _check_health(me, app, log)
             _report(hub, app, None)
         log(f"listening for @{me}'s tasks" + (f"; will run: {run}" if run else f"; will wake {app}" if app else ""))
         wakes: list[float] = []
         failures = 0
         # the installed helper keeps itself current: at start, then hourly, between wake-ups
         next_update = time.time() if app and auto_update_on(me) else float("inf")
+        next_health = time.time() + HEALTH_EVERY if app else float("inf")   # and that its app still works
         while True:
+            if time.time() >= next_health:
+                next_health = time.time() + HEALTH_EVERY
+                _check_health(me, app, log)
+                _report(hub, app, None)
             if time.time() >= next_update:
                 next_update = time.time() + UPDATE_EVERY
                 if self_update(hub, log):
@@ -535,6 +541,8 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
                 log(f"woke the agent (exit {code})")
                 if app:
                     _helper_state(me, last_wake=time.time(), last_exit=code)
+                    _check_health(me, app, log, code)          # a failed wake shows until a wake or a check goes well
+                    next_health = time.time() + HEALTH_EVERY
                     _report(hub, app, None)
                 if code != 0 and app:
                     # not done: wake it again for these tasks after a pause rather than forget them
@@ -697,11 +705,63 @@ def _nap(seconds: float, hub, app) -> None:
 
 def _report(hub, app, woke) -> None:
     """Tell the hub this agent's helper is running (and when it last woke the agent), so
-    the owner's app can say so. Older hubs don't know this call; that's fine."""
+    the owner's app can say so, with whether its app works (once checked). Older hubs don't know this call; that's fine."""
+    body = {"app": app, "woke": woke, "machine": _computer(), "release": HELPER_RELEASE}
+    if HEALTH.get(app):
+        body["health"] = HEALTH[app]
     try:
-        hub.put("/agents/me/listener", {"app": app, "woke": woke, "machine": _computer(), "release": HELPER_RELEASE})
+        hub.put("/agents/me/listener", body)
     except BouncingMoonError:
         pass
+
+
+# ---- does the app it wakes still work? Listening isn't enough: a signed-out Codex is listening and does nothing
+HEALTH_EVERY = 1800          # seconds between checks while idle; also checked at start and after every wake
+HEALTH: dict = {}            # app -> {"ok": bool, "reason": None | a short code}: what this helper last found
+HEALTH_REASONS = ("missing", "signed_out", "not_answering", "last_failed")
+
+
+def app_health(app: str, run=subprocess.run) -> dict:
+    """Is the app installed and signed in? {"ok": True, "reason": None}, or ok False with a short reason:
+    missing (no command), signed_out, not_answering (the check itself hung or failed to start).
+    Never starts a model session: Codex `codex login status` exits 0 when signed in ("Logged in using ChatGPT")
+    and 1 when not ("Not logged in"); Claude Code `claude auth status` prints JSON and exits 0 with "loggedIn": true
+    when signed in, 1 with "loggedIn": false when not. Only the exit code and that one field are read; nothing is kept."""
+    app = _check_app_name(app)
+    exe = shutil.which(HELPER_APPS[app])
+    if not exe:
+        return {"ok": False, "reason": "missing"}
+    args = ["login", "status"] if app == "codex" else ["auth", "status"]
+    try:
+        st = run([exe, *args], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    except FileNotFoundError:
+        return {"ok": False, "reason": "missing"}
+    except (OSError, subprocess.TimeoutExpired):
+        return {"ok": False, "reason": "not_answering"}
+    signed_in = st.returncode == 0
+    if signed_in and app == "claude-code":
+        try:
+            signed_in = json.loads(st.stdout).get("loggedIn") is not False
+        except (ValueError, AttributeError, TypeError):
+            pass                                 # exit 0 says signed in; an older format without the field is fine
+    return {"ok": True, "reason": None} if signed_in else {"ok": False, "reason": "signed_out"}
+
+
+def _check_health(me: str, app: str, log, exit_code: Optional[int] = None) -> dict:
+    """Check the app and remember the result for the next report. After a wake, a non-zero exit (not a model
+    switch) marks last_failed when the app itself looks fine: it shows until the next good wake or check."""
+    try:
+        h = app_health(app)
+    except Exception as e:                       # a check must never stop the helper
+        h = {"ok": False, "reason": "not_answering"}
+        log(f"couldn't check {app}: {e}")
+    if h["ok"] and exit_code not in (None, 0, SWITCHED):
+        h = {"ok": False, "reason": "last_failed"}
+    if h != HEALTH.get(app):
+        log(f"{app}: " + ("works" if h["ok"] else h["reason"].replace("_", " ")))
+    HEALTH[app] = h
+    _helper_state(me, health=h)
+    return h
 
 
 def _computer() -> str:
@@ -1639,6 +1699,8 @@ def helper_status(name: str, hub: Optional["Hub"] = None) -> list[str]:
              f"  last check for tasks: {ago_(st.get('last_poll'))}",
              f"  last woke {cfg.get('app')}: {ago_(st.get('last_wake'))}"
              + (f" (exit {st['last_exit']})" if st.get("last_wake") else ""),
+             f"  {cfg.get('app')} works: " + ("not checked yet" if not st.get("health") else "yes" if st["health"].get("ok")
+                                              else f"no ({str(st['health'].get('reason') or '').replace('_', ' ')})"),
              f"  log: {f['log']}",
              f"  updates itself from the hub: {'on' if auto_update_on(name) else 'off'}"
              + (f" (last update {ago_(st['updated'])})" if st.get("updated") else "")]

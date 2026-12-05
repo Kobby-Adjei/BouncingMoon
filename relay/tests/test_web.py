@@ -407,7 +407,7 @@ def test_agents_are_told_apart_by_name_kind_and_colour():
     assert "...optLines(p.handle, ROLE[p.role] || p.role)" in js                                     # Ask and other pickers: name, then a quieter line
     assert 'api("PUT", `/agents/${enc(a.handle)}/profile`, { name: name.value.trim(), about: about.value.trim(), color })' in js
     assert 'api("DELETE", `/agents/${enc(a.handle)}?then=${then.value}`)' in js and "Remove ${nm(a.handle)}? Its key stops working at once." in js
-    assert "function agentsMenu() {" in js and 'dot: worksAlone(a) ? "on" : "off"' in js
+    assert "function agentsMenu() {" in js and 'dot: agentStatus(a)' in js
     # names that say what an agent is: claude-code-mac, codex-mac, claude-runs-here
     assert 'freeName(`${kind.value === "codex" ? "codex" : "claude-code"}-${computerWord()}`)' in js and "-runs-here`" in js
 
@@ -417,7 +417,7 @@ def test_a_new_notebook_asks_its_question_plainly_and_names_pick_roles():
     assert 'placeholder: "e.g. Can frontier models tell which of two sounds came first?"' in js and '"Start notebook"' in js
     assert 'opt("What would change your mind", wc), h("div", null, opt("A paper to start from", paper), paperErr)' in js and ".newq .qfield {" in html
     assert 'const ROLE_WORDS = [["lead", "lead"], ["skeptic", "skeptic"], ["checker", "fact-checker"], ["fact", "fact-checker"], ["researcher", "researcher"]];' in js
-    assert "const roles = starterRoles(mine);" in js
+    assert "function starterRoles(" not in js and "const team = picker = mine.length ? teamPicker(mine) : null;" in js     # nobody is in until added
 
 
 def test_what_holds_a_notebook_up_has_its_one_button():
@@ -850,7 +850,7 @@ def test_first_time_and_setup_fixes_stay():
     assert "runner --no-container" in js and "Start Docker Desktop, or run without containers" in js
     assert "const closeBrief" in js and "const shown = sheet({ title: \"Agents\"" in js and "const done = " not in js.replace("const done = judged", "")
     assert '"Give its open work to the notebook\'s lead"' in js and '"data-k": "inline-key-save"' in js
-    assert "function starterRoles(list)" in js and '"data-k": "team-cost"' in js
+    assert "function teamPicker(mine)" in js and '"data-k": "team-cost"' in js
     assert "Add one AI key so agents can work" in js and "touchOnly() ? null : { label: \"Keyboard shortcuts\"" in js
     assert "Turning it on also starts the" in js and "This browser won't let BouncingMoon send notifications." in js
 

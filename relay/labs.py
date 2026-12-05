@@ -18,6 +18,7 @@ from typing import Optional
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from . import providers
 from .keys import KEYS
 
 SCHEMA = """
@@ -439,6 +440,12 @@ class Labs:
                 a = rows.get(t["owner"])                              # a helper with work, on a computer that isn't listening
                 if a and a["role"] == "agent" and not (a["hosted"] if "hosted" in a.keys() else None) and a["listener_app"] \
                         and tk.reach(c, t["owner"])[0] == "asks":
+                    listening = a["listener_seen"] and hub.now() - a["listener_seen"] < 150
+                    if listening and providers.helper_blocked(a):          # it's on, but its app can't work: say what to fix
+                        whose = "your" if me is not None and me == a["person"] else f"{a['person']}'s" if a["person"] else "its"
+                        out.append({"kind": "asleep", "who": t["owner"], "task": t["id"], "fix": "sign_in", "app": a["listener_app"],
+                                    "text": f"{name(t['owner'])} has “{gist(t['what'])}” waiting. " + providers.helper_trouble(a, whose)})
+                        continue
                     out.append({"kind": "asleep", "who": t["owner"], "task": t["id"], "fix": "start_helper", "app": a["listener_app"],
                                 "text": f"{name(t['owner'])} has “{gist(t['what'])}” waiting, but its computer isn't listening."})
         lo = getattr(hub, "listener_out", None)

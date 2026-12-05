@@ -894,6 +894,31 @@ a.askans { color: var(--ink2); text-decoration: none; } a.askans:hover { color: 
 .newq .optl { font-weight: 400; color: var(--ink2); }
 .team { margin: 22px 0 0 12px; }
 .team .tlabel { margin: 0 0 6px; font-size: 14px; font-weight: 600; }
+/* its table: those in first, the role as plain text that opens the role menu; the rest folded under "N more agents" */
+.team .thead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin: 0 0 6px; }
+.team .thead .tlabel { margin: 0; }
+.team .tacts { display: flex; gap: 16px; margin-left: auto; font-size: 13.5px; }
+.team .tacts [hidden] { display: none; }
+table.t.newteam td { vertical-align: middle; }
+.newteam .rolec { width: 1%; white-space: nowrap; }
+.newteam .stw { color: var(--ink); }
+.newteam .morerow td { padding: 4px 0; }
+.rolepick { display: inline-flex; align-items: center; gap: 6px; margin: -3px -6px; padding: 3px 6px; border: 0; border-radius: 4px;
+  background: none; color: var(--ink); font: inherit; cursor: pointer; }
+.rolepick:hover, .rolepick[aria-expanded="true"] { background: var(--hover); }
+.rolepick .chev, .foldbtn .chev { display: inline-flex; color: var(--ink2); }
+.foldbtn { display: inline-flex; align-items: center; gap: 8px; margin-left: -4px; padding: 3px 4px; border: 0; border-radius: 4px;
+  background: none; color: var(--ink2); font: inherit; cursor: pointer; }
+.foldbtn:hover { color: var(--ink); background: var(--hover); }
+.foldbtn[aria-expanded="false"] .chev { transform: rotate(-90deg); }
+/* an agent's state as a small dot on its avatar: filled Ready, blue Working, amber something to fix, open asleep or when asked */
+.avst { position: relative; display: inline-flex; flex: none; margin-top: 1px; }
+.avst .dot { position: absolute; right: -3px; bottom: -3px; width: 9px; height: 9px; box-shadow: 0 0 0 2px var(--bg); }
+.avst .dot:not(.on):not(.s-work):not(.s-wait) { background: var(--bg); }
+.teamrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 0; }
+.teamrow .grow { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.teamrow .kind { font-size: 13px; color: var(--ink2); overflow-wrap: anywhere; }
+.teamrow .field { flex: 1; min-width: 160px; }
 
 @media (max-width: 760px) {
   :root { --top: 0px !important; }
