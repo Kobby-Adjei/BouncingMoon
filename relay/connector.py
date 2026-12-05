@@ -202,7 +202,7 @@ TOOLS = [
             "result": {"type": "string", "description": "What you found, short, with sources; or why you're stuck"},
             "verdict": {"type": "string", "enum": ["holds", "partly", "fails"], "description": "For a check only"},
             "stuck": {"type": "boolean", "description": "True if you can't do it"},
-            "say": {"type": "string", "description": "One short line for the person on how this task went, like a colleague (\"Found 3 papers; none tested 1B\"). It heads your cell; `result` sits under it."},
+            "say": {"type": "string", "description": "One short line to the person on how this task went, said to them as \"you\" (\"I found 3 papers for you; none tested 1B\"). It heads your cell; `result` sits under it."},
             "files": {"type": "array", "description": "Documents you wrote: each {name, content}. Each becomes a file in the lab", "items": {"type": "object"}},
             "attach": {"type": "array", "description": "Files to add with it: ids of files in a lab of yours (m_…), or of bytes you uploaded to the hub", "items": {"type": "string"}},
             "then": {"type": "array", "description": "Up to 3 next tasks: {to, what, checks}", "items": {"type": "object"}},

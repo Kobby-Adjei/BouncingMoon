@@ -225,6 +225,7 @@ def test_four_companies_run_a_step_together_and_check_each_other(lab):
     SCRIPT["claude"] = [{"calls": [("a", "finish_task", {"result": "Claude: three papers, all 7B+."})]}]
     SCRIPT["grok"] = [{"calls": [("b", "finish_task", {"result": "Grok: one preprint at 1B, no gain."})]}]
     SCRIPT["gemini"] = [{"calls": [("c", "finish_task", {"result": "Sources say what was claimed.", "verdict": "holds"})]}] * 4
+    c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"autopilot": True})       # the checks go by themselves (off, each waits: test_loop.py)
     out = c.post(f"/labs/{labx['id']}/run-step", headers=H(kobby), json={}).json()
     assert len(out["given"]) == 2 and "2 agents started on Search alone" in out["said"]       # the researchers: searching is theirs
     def settled():

@@ -537,6 +537,8 @@ class Cloud:
         if lab["runtime"] != CLOUD:
             raise SandboxError("This lab's machine isn't the cloud, so code can't run here. Propose it with run_experiment instead: "
                                "a person approves it and it runs on the lab's machine.")
+        if "paused" in lab.keys() and lab["paused"]:
+            raise SandboxError(f"The notebook is paused by {lab['head']}: nothing new runs. Stop here; you're woken when it resumes.")
         if not runs_code(lab):
             raise SandboxError(f"{lab['head']} asks to approve each run in this lab. Propose it with run_experiment instead.")
         token = self.token(lab["head"])

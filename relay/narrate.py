@@ -31,17 +31,20 @@ CREATE TABLE IF NOT EXISTS narration(
 SAY_MAX = 200                 # characters in one line
 SAY_TOOLS = ("run_code", "run_experiment", "give_task", "inspect_data")      # tools that start work: they take `say`
 PLAN_ITEMS = 8                # items listed under the current step
-SAY_DESCRIPTION = ("One short line for the person, before this runs: what you're doing and why, in plain first-person-plural "
-                   "words, like a colleague (\"Checking the 40 clips are usable\"). No IDs, no jargon.")
-OUTCOME_DESCRIPTION = ("One short line for the person on how it went, like a colleague would say it (\"38 are fine; 2 are mostly "
+SAY_DESCRIPTION = ("One short line to the person, before this runs: what you're doing for them and why, said to them as "
+                   "\"you\", like a colleague at their desk (\"Checking your 40 clips are usable\"). No IDs, no jargon.")
+OUTCOME_DESCRIPTION = ("One short line to the person on how it went, said to them as \"you\" (\"38 of your clips are fine; 2 are mostly "
                        "silence, swapping them\"). No IDs.")
-NARRATE_DESCRIPTION = ("Tell the person in one short line what the run or check you just did showed, like a colleague would "
-                       "(\"38 are fine; 2 are mostly silence, swapping them\"). It's written under that step in the notebook. "
+NARRATE_DESCRIPTION = ("Tell the person in one short line what the run or check you just did showed, said to them as \"you\" "
+                       "(\"38 of your clips are fine; 2 are mostly silence, so I'm swapping them\"). It's written under that step in the notebook. "
                        "Use it after a run whose result matters; `of` names the run (code_run:N or ex_…) when it isn't your last one.")
-RULE = ("Narrate as you go, for the person watching: give `say` (one short line, first-person plural, plain words: \"Checking "
-        "the 40 clips are usable\") when you run code, propose a run, inspect data or hand on a task; after a run that "
-        "matters, say what it showed with narrate (\"38 are fine; 2 are mostly silence, swapping them\"); and give finish_task "
-        "a `say` line too. No IDs, no jargon, no rhetorical questions.")
+RULE = ("Talk to the person, not about them: everything you write for them (say, narrate, your notes, questions and results) "
+        "is addressed to them as \"you\", plainly, like a colleague at their desk. Never write about them in the third person, "
+        "and never talk to other agents over their head. Narrate as you go: give `say` (one short line: \"Checking your 40 "
+        "clips are usable\") when you run code, propose a run, inspect data or hand on a task; after a run that matters, tell "
+        "them what it showed with narrate (\"38 of your clips are fine; 2 are mostly silence, so I'm swapping them\"); and give "
+        "finish_task a `say` line too. No IDs, no jargon, no rhetorical questions. With autopilot off, a task you hand to "
+        "another agent waits for the person's OK: say in its `say` why it's worth their OK.")
 
 
 def line(text) -> Optional[str]:
@@ -274,7 +277,7 @@ def state_of(x: dict) -> str:
     limit), ok (done and held up), fail (failed, or didn't hold), plain (anything else)."""
     k, st = x["kind"], x.get("status")
     if k in ("task", "check"):
-        if x.get("asking") or x.get("closing_ask") or open_asks(x):
+        if x.get("asking") or x.get("closing_ask") or open_asks(x) or x.get("hold"):
             return "need"
         if st == "working":
             return "work"
@@ -327,7 +330,9 @@ def fallback(x: dict) -> Optional[str]:
             if x.get("asking"):
                 return line(f"Waiting for {x['asking'].get('to')}'s answer")
             return line(x.get("doing") or "Working")
-        return "Waiting to start"
+        if x.get("hold"):
+            return "Waits for your OK to start"
+        return line(x.get("doing")) if x.get("doing") == "Paused" else "Waiting to start"
     if k == "run":
         if x.get("exit_code") == 0:
             return f"Done in {duration(x.get('seconds'))}" if x.get("seconds") is not None else "Done"
@@ -424,6 +429,8 @@ def _item(x: dict, label: dict) -> dict:
     elif n.get("state") == "work":
         why = n.get("progress") or (n.get("outcome") if x["kind"] in ("task", "check") else None)
     waits = None
+    if x.get("hold"):
+        why = "waits for your OK to start"
     if n.get("state") == "need" and x["kind"] in ("task", "check"):
         q = (open_asks(x) or [None])[-1]
         waits = (x.get("asking") or {}).get("to") or (q or {}).get("to")
@@ -531,7 +538,7 @@ def catch_up(nb: dict, viewer: str, ask: bool = True) -> str:
         out.append(f"Needs {viewer}:")
         out += [f"- {i['by']} asks: {i['why'] or i['text']}" for i in need] + [f"- {t}" for t in probs if t not in {i['text'] for i in need}]
     if ask:
-        out.append(f"Answer {viewer} like a colleague catching them up, in a few short first-person-plural lines from this: what we know, "
+        out.append(f"Answer {viewer} like a colleague catching them up, in a few short lines said to them as \"you\", from this: what we know, "
                    "what failed and what we're doing about it, what's running, and what needs them. Plain words, no IDs.")
     return "\n".join(out)
 

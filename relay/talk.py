@@ -551,7 +551,7 @@ class Talk:
         if state:                                     # the notebook's own records, said plainly (narrate.catch_up)
             out.append(state)
         out.append(f"Answer {viewer} in a few lines, from this and the lab, without asking what they mean, like a colleague catching "
-                   "them up in plain first-person-plural words: what we know, what failed and what we're doing about it, what is "
+                   "them up in plain words said to them as \"you\": what we know, what failed and what we're doing about it, what is "
                    "happening now, what needs them, and the one next step. Call show on this task with a checklist of where things stand (done, "
                    "in progress, waiting), and when the next step is a decision that is theirs, choices with 2 to 4 options: "
                    "the one they press comes back to you as the answer. Then finish the task.")

@@ -108,6 +108,10 @@ def test_my_tasks_lists_what_is_mine_and_a_task_goes_round(hub):
     assert not res["isError"] and res["structuredContent"]["tasks"] == [] and "Nothing is yours" in res["content"][0]["text"]
     given = call(hub, t["claude"], "give_task", {"lab": lab["id"], "to": "codex", "what": "Find the 2023 paper on order effects"})
     n = given["structuredContent"]["id"]
+    held = call(hub, t["codex"], "my_tasks")                  # one agent to another: it waits for kobby's OK first (loop.py)
+    assert held["structuredContent"]["tasks"] == [] and f"Task {n} from claude, not yet: Task {n} waits for kobby's OK" in held["content"][0]["text"]
+    assert call(hub, t["codex"], "start_task", {"task": n})["isError"]
+    assert hub.post(f"/tasks/{n}/ok", headers=H(kobby), json={}).json()["ok"] == [n]
     mine = call(hub, t["codex"], "my_tasks")
     assert [x["id"] for x in mine["structuredContent"]["tasks"]] == [n]
     assert f"Task {n} from claude" in mine["content"][0]["text"] and "start_task" in mine["content"][0]["text"]
@@ -122,6 +126,7 @@ def test_my_tasks_lists_what_is_mine_and_a_task_goes_round(hub):
     assert "notes.md" in files["content"][0]["text"] and "read_file" in files["content"][0]["text"]
     acts = hub.get(f"/labs/{lab['id']}/events", headers=H(kobby)).json()["events"]
     assert [e["text"] for e in acts if e["kind"] == "task"] == [f"Task {n} for codex: Find the 2023 paper on order effects",
+                                                                 f"kobby OK'd task {n} for codex: Find the 2023 paper on order effects",
                                                                  f"Task {n} done: Smith 2023 found a 4 point gain. (1 file)"]
 
 

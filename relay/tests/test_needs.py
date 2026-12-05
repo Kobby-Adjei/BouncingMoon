@@ -156,7 +156,9 @@ def test_a_second_opinion_that_disagrees_tells_the_head_and_the_works_author(w):
     w.finish("codex", k, verdict="fails", result="The numbers don't match the log.")
     got = w.flush()
     want = "Sound order · A second opinion disagrees on “Measure accuracy on the 40 ms set”"
-    assert lines(got, "kobby") == [want] and lines(got, "ama") == [want]
+    assert lines(got, "ama") == [want] and want in lines(got, "kobby")
+    # the failed check hands the work back to its author: agent to agent, so it waits for the head's OK (loop.py)
+    assert [x for x in lines(got, "kobby") if x != want] == [f"Sound order · codex wants amabot to: “codex's check of task {n} didn't hold…”"]
     assert got["ama"][0]["url"].endswith(f"/c/t{k}")
     k2 = w.give("kobby", "codex", "Check it again.", checks=n)
     w.finish("codex", k2, verdict="holds")
@@ -224,7 +226,8 @@ def test_a_blind_step_keeps_the_others_work_out_of_a_notification_until_it_ends(
     k = w.give("kobby", "codex", "Check the zebrafish search.", checks=n)
     w.finish("codex", k, verdict="fails", result="Zebrafish secret finding is wrong.")
     got = w.flush()
-    assert lines(got, "kobby") == ["Sound order · A second opinion disagrees on “Search zebrafish timing papers”"]
+    assert "Sound order · A second opinion disagrees on “Search zebrafish timing papers”" in lines(got, "kobby")
+    assert all("disagrees" in x or "wants amabot to" in x for x in lines(got, "kobby"))   # and the hand-back, waiting for kobby's OK
     assert "ama" not in got                                     # the check is codex's work in a blind step: not hers to see yet
     assert "zebrafish" not in json.dumps(w.c.get("/me/needs", headers=H(w.t["ama"])).json()).lower()
     w.c.post(f"/labs/{lid}/step", headers=H(w.t["kobby"]), json={"to": 2})          # the step ends: now she sees it

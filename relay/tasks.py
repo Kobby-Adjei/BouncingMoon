@@ -192,6 +192,8 @@ class Tasks:
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN note TEXT")
             if "nudged" not in cols:                                             # reminders finish_task gave once (chore, repeat)
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN nudged TEXT")
+            from .loop import ensure as loop_ensure                              # held for the head's OK; a paused notebook (loop.py)
+            loop_ensure(c)
             # a person's own run is read in its cell: the hidden "read its output" tasks older hubs gave people are closed
             c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE run IS NOT NULL AND status IN ('waiting','working')"
                       " AND owner IN (SELECT handle FROM agents WHERE role='human')", (hub.now(),))
@@ -248,7 +250,7 @@ class Tasks:
                 "brief": r["brief"] if "brief" in r.keys() else None, "hypothesis": r["hypothesis"] if "hypothesis" in r.keys() else None,
                 "files": files, "note": r["note"], "created": r["created"], "started": r["started"],
                 "finished": r["finished"], "touched": r["touched"], "reach": how, "reach_person": person, "seen": seen,
-                "checked_by": checked, **{k: r[k] for k in ("progress", "doing", "tokens_in", "tokens_out", "cost") if k in r.keys()},
+                "checked_by": checked, **{k: r[k] for k in ("progress", "doing", "tokens_in", "tokens_out", "cost", "held") if k in r.keys()},
                 **self.model_out(c, r)}
 
     def model_out(self, c, r) -> dict:
@@ -301,7 +303,9 @@ class Tasks:
 
     def give(self, c, me: str, lab_ref, to: str, what: str, checks: Optional[int] = None, kind: str = "work",
              run: Optional[str] = None, hypothesis: Optional[str] = None, brief: Optional[str] = None,
-             model: Optional[str] = None, model_why: Optional[str] = None) -> dict:
+             model: Optional[str] = None, model_why: Optional[str] = None, hold: Optional[str] = None) -> dict:
+        """hold: the hub's own coordinating ("step") or checking ("handoff") task, which waits for the head's OK with autopilot
+        off, as a task one agent gives another does (loop.py)."""
         labs = self.hub.labs
         lab = labs.find(c, me, lab_ref)
         if me != self.hub.SYSTEM and me != lab["head"] and not self._member(c, lab["id"], me):
@@ -326,8 +330,10 @@ class Tasks:
         if owner == me and kind != "signoff" and me != lab["head"]:
             raise TaskError("Give tasks to others. For your own work, just do it.")
         now = self.hub.now()
-        cur = c.execute("INSERT INTO lab_tasks(lab,step,kind,owner,giver,what,checks,status,created,touched,turn) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                        (lab["id"], lab["step"], kind, owner, me, what, target["id"] if target else None, "waiting", now, now, self._turn(c)))
+        from .loop import hold_for, paused
+        held = hold_for(c, lab, me, owner, self.hub.SYSTEM, hold)
+        cur = c.execute("INSERT INTO lab_tasks(lab,step,kind,owner,giver,what,checks,status,created,touched,turn,held) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (lab["id"], lab["step"], kind, owner, me, what, target["id"] if target else None, "waiting", now, now, self._turn(c), held))
         n = cur.lastrowid
         if run:
             c.execute("UPDATE lab_tasks SET run=? WHERE id=?", (run, n))
@@ -346,10 +352,12 @@ class Tasks:
         about = f" It checks task {target['id']} by {target['owner']}." if target else ""
         self.hub.labs.event(c, lab, "task", f"Sign-off for {owner}: {what}" if kind == "signoff" else f"Task {n} for {owner}: {what}{about}",
                             by=None if me == self.hub.SYSTEM else me, ref=n)
-        self._woke(owner, n)
+        if not held and not paused(lab):
+            self._woke(owner, n)
         self.hub.lab_changed(c, lab["thread"])
-        return {"task": self.out(c, self.row(c, n)), "said": f"Task {n} given to {owner}. " + self.reach_words(c, owner)
-                + (f" {unused}" if unused else "")}
+        reach = (f"It waits for {lab['head']}'s OK before {owner} starts: with autopilot off, the person says what goes ahead."
+                 if held else f"The notebook is paused: {owner} starts when {lab['head']} resumes it." if paused(lab) else self.reach_words(c, owner))
+        return {"task": self.out(c, self.row(c, n)), "said": f"Task {n} given to {owner}. " + reach + (f" {unused}" if unused else "")}
 
     def _turn(self, c) -> int:
         """The next turn number: one counter for the hub, so a helper waiting for work only ever looks for a higher one."""
@@ -397,6 +405,10 @@ class Tasks:
     def runs_on(self, c, r, model: Optional[str]) -> Optional[str]:
         """Why this task can't be started now (its model waits for its person's OK; or the app was woken on another
         model, `model` being what the helper says it runs on: a name, or "default"), else None."""
+        from .loop import waits
+        held = waits(c, r)
+        if held:
+            return held
         chooser = getattr(self.hub, "chooser", None)
         if not chooser:
             return None
@@ -615,7 +627,8 @@ class Tasks:
             if r["started"] is not None or r["finished"] is not None or (r["result"] or "").strip() or r["note"]:
                 raise TaskError(f"Task {n} was worked on before (it was sent back), so what it asked goes with the answers it already "
                                 "got. Send it back with a note, or give a new task instead.")
-            if r["kind"] == "signoff" or ("purpose" in r.keys() and r["purpose"]) or ("run" in r.keys() and r["run"]):
+            step_held = "held" in r.keys() and r["held"] == "step"      # a step's first task, still waiting for Go: the head words it
+            if r["kind"] == "signoff" or ("purpose" in r.keys() and r["purpose"] and not step_held) or ("run" in r.keys() and r["run"]):
                 raise TaskError("This task was made by BouncingMoon for one exact answer, so its words can't be changed. Take it back instead.")
             what = " ".join((what or "").split())
             if not what:
@@ -709,7 +722,8 @@ class Tasks:
             return None
         try:
             return self.give(c, self.hub.SYSTEM, lab["id"], role,
-                             f"Check task {r['id']} by {r['owner']}: open its sources and say whether the result holds.", r["id"])["said"]
+                             f"Check task {r['id']} by {r['owner']}: open its sources and say whether the result holds.", r["id"],
+                             hold="handoff")["said"]
         except TaskError:
             return None                           # nobody in that role (other than the author): the step goes unchecked
 
@@ -787,6 +801,11 @@ class Tasks:
                     t = self.row(c, r["checks"])
                     what += f" (a check of task {t['id']} by {t['owner']}: {t['summary'] or first_line(t['result'] or '') or 'no result yet'})"
                 extra = r["brief"] if "brief" in r.keys() and r["brief"] else ""
+                from .loop import waits as held_why
+                held = held_why(c, r)
+                if held:                           # with autopilot off it waits for the head's OK (loop.py): not to start yet
+                    out.append(f"- Task {r['id']} from {r['giver']}, not yet: {held}")
+                    continue
                 out.append(f"- Task {r['id']} from {r['giver']}{' (working)' if r['status'] == 'working' else ''}: {what}" + (f" {extra}" if extra else "")
                            + (f" ({r['note']})" if r["note"] and r["status"] == "waiting" else ""))
                 if talk:

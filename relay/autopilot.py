@@ -39,7 +39,9 @@ def on(lab) -> bool:
 
 def runs_code(lab) -> bool:
     """May agents run code in the lab's cloud machine (run_code) without asking: on autopilot, or while the head leaves
-    quick sealed cells on."""
+    quick sealed cells on; never while the notebook is paused."""
+    if lab is not None and "paused" in lab.keys() and lab["paused"]:
+        return False
     return on(lab) or bool(lab["cloud_rule"] if "cloud_rule" in lab.keys() else True)
 
 
@@ -67,6 +69,8 @@ class Autopilot:
             return "the agent that proposed it was removed."
         if a["role"] == "human":
             return "a person proposed it."
+        if "paused" in lab.keys() and lab["paused"]:
+            return "the notebook is paused."
         t = c.execute("SELECT purpose FROM lab_tasks WHERE id=?", (x["task"],)).fetchone() if "task" in x.keys() and x["task"] else None
         if t and t["purpose"] == "night":
             return "it's tonight's work, and tonight's limits decide it."
@@ -159,3 +163,6 @@ class Autopilot:
         chooser = getattr(hub, "chooser", None)
         if chooser:
             chooser.settle_autopilot(lab_id)
+        loop = getattr(hub, "loop", None)
+        if loop:                                      # what was held for an OK goes now (loop.py)
+            loop.release_all(lab_id)
