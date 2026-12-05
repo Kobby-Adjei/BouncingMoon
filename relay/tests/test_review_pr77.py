@@ -219,7 +219,8 @@ def test_one_click_buttons_act_on_the_notebook_and_target_they_were_drawn_for():
     assert 'api("POST", `/labs/${enc(lab)}/raise`, { limit, was: was == null ? null : was, to })' in js
     # giving a task to another agent is a Reply with to: (talk.py): the hub moves it in one step, never a copy made here
     assert 'api("POST", `/tasks/${task}/reply`, { text: ta.value.trim(), ...(r.to && r.to !== c.by ? { to: r.to } : {})' in js
-    assert "`/labs/${enc(LAB)}/tasks`, { to: p.handle, what: c.what" not in js and "/reassign`" not in js
+    # or a tap on another agent's face, which asks the hub to move it (POST /tasks/{n}/reassign), never a copy made here
+    assert "`/labs/${enc(LAB)}/tasks`, { to: p.handle, what: c.what" not in js and 'api("POST", `/tasks/${task}/reassign`, { to: p.handle })' in js
     assert "const approve = (lab, id) => here(lab, press(" in js
     assert "run: run && here(id, run)" in js                                        # every Next step button
     # the Raise, Reply and Drop buttons never read LAB when pressed

@@ -1141,20 +1141,20 @@ function topRow() {
   const lab = NB && NB.lab;
   const menus = [["File", fileMenu], ["Edit", editMenu], ["View", viewMenu], ["Insert", insertMenu], ["Runtime", runtimeMenu], ["Agents", agentsMenu], ["Help", helpMenu]];
   const bar = h("nav", { class: "menubar", "aria-label": "Menus" }, ...menus.map(([label, items]) =>
-    h("button", { type: "button", "data-k": "m-" + label, "aria-haspopup": "menu", "aria-expanded": "false", onclick: (e) => menu(e.currentTarget, items()) }, label)),
-    lab ? h("span", { class: "saved", role: "status", title: savedText(), text: savedText() }) : null);   // (narrow: it gives way, whole on hover)
+    h("button", { type: "button", "data-k": "m-" + label, "aria-haspopup": "menu", "aria-expanded": "false", onclick: (e) => menu(e.currentTarget, items()) }, label)));
   const names = lab ? [ME.handle, ...Object.keys(NB.people).filter((x) => x !== ME.handle)] : [ME.handle];
   const people = h("button", { class: "people", type: "button", "data-k": "people", "aria-label": `In this notebook: ${names.map((x) => who(x).you ? "you" : nm(x)).join(", ")}`,
     onclick: (e) => lab ? agentsSheet() : accountMenu(e.currentTarget) },
     ...names.slice(0, 7).map((x) => avatar(x, lab && NB.people[x] && NB.people[x].working ? "busy" : "")));
   const ags = agentsIn(), firms = new Set(ags.map((p) => who(p.handle).company).filter(Boolean));
   const agentBtn = h("button", { class: "btn" + (ags.length ? "" : " call"), type: "button", "data-k": "agents", "aria-haspopup": "menu", onclick: (e) => !lab && !isPerson() ? null : ags.length > 1 && firms.size > 1 ? agentsSheet() : addAgentMenu(e.currentTarget) },
-    !ags.length ? "Add agent" : firms.size > 1 ? "Agents" : "Add second opinion", ICON.down());
+    "Add agent", ICON.down());
   const share = lab && (isHead() || lab.shared) ? h("button", { class: "btn", type: "button", "data-k": "share", onclick: shareSheet }, lab.shared ? "Shared" : "Share") : null;
   return h("div", { class: "toprow" },
     h("button", { class: "logo", type: "button", "data-k": "logo", "aria-label": "BouncingMoon, all notebooks", onclick: openSheet }, ICON.mark(30)),
-    h("div", { class: "titlebox" }, h("span", { class: "fname", text: lab ? lab.name : "Untitled" }), bar),
-    needsButton(), people, share, isPerson() ? agentBtn : null, autopilotButton(), pauseButton(), runtimeButton(), budgetChip(), meButton());
+    h("div", { class: "titlebox" }, h("span", { class: "fname", text: lab ? lab.name : "Untitled", title: lab ? savedText() : null }), bar),
+    // each earns its place: who's in it (it opens Agents), Share, where it runs, money only when it's running out, what needs you
+    people, isPerson() && lab && !ags.length ? agentBtn : null, share, runtimeButton(), budgetChip(), needsButton(), meButton());
 }
 // ------------------------------------------------------------------ autopilot: the head's one switch (relay/autopilot.py)
 const LONG_RUN = 30;                          // minutes: a longer run asks, autopilot or not (autopilot.LONG_MINUTES)
@@ -1265,6 +1265,7 @@ function budgetChip() {
   const lab = NB && NB.lab;
   if (!lab || lab.budget == null || !isPerson() || !NB.me.member) return null;
   const spent = lab.spent || 0, held = !!(NB.blocked && NB.blocked.limit === "budget"), near = !held && lab.budget > 0 && spent >= 0.8 * lab.budget;
+  if (!held && !near) return null;                           // plenty left: it's in Runtime › Budget…
   const words = `${money(spent)} of ${cash(lab.budget)}${held ? ", stopped" : near ? ", almost out" : ""}`;
   return h("button", { class: "btn budget" + (held ? " held" : near ? " near" : ""), type: "button", "data-k": "budget", "aria-haspopup": "dialog", "aria-expanded": "false",
     title: held ? "Work stopped at the budget and waits for you" : "Where the money went, and the limit", onclick: (e) => budgetPop(e.currentTarget) }, words, ICON.down());
@@ -1368,19 +1369,19 @@ function toolbar() {
   const lab = NB && NB.lab, off = !lab || !isPerson() || !NB.me.member;
   const why = !lab ? "Start the notebook first" : null;
   const add = (label, kind, title) => h("button", { class: "tool", type: "button", "data-k": "add-" + kind, disabled: off, title: why || title, onclick: () => addDraft(kind) }, label);
-  const night = lab && NB.cells.find((c) => c.kind === "night" && c.status === "running");
   return h("div", { class: "toolbar", role: "toolbar", "aria-label": "Add a cell" },
     add("+ Code", "code", "Code that runs on the notebook's machine"),
     add("+ Text", "text", "Your notes: plain text, with headings, lists and links"),
     add("+ Idea", "idea", "What you think is true: its test is drafted for you to check and lock"),
-    add("+ Paper", "paper", "Open an arXiv paper and check what it cites"),
-    h("span", { class: "sep", "aria-hidden": "true" }),
-    h("button", { class: "tool", type: "button", "data-k": "night", disabled: off || !isHead() || !!night, title: why || (night ? "A night is running" : isHead() ? "Agents keep testing ideas inside limits you set, and report in the morning" : `Only ${lab.head} starts a night`),
-      onclick: () => addDraft("night") }, ICON.night(), "Run overnight"),
+    h("span", { class: "grow" }), autopilotButton(),
     lab && agentsIn().length ? (() => { const n = agentsIn().filter((p) => nowOf(p).state === "work").length, bad = agentsIn().filter((p) => nowOf(p).state === "stuck").length;
       return h("button", { class: "tool nowbtn", type: "button", "data-k": "now", "aria-pressed": String(ui.side === "now"), title: "Now: what each agent is doing", onclick: () => { ui.side = ui.side === "now" ? null : "now"; draw(); } },
-        ICON.now(), [n ? `${n} working` : "Now", bad ? `${bad} stuck` : null].filter(Boolean).join(" · ")); })() : null);
+        ICON.now(), [n ? `${n} working` : "Now", bad ? `${bad} stuck` : null].filter(Boolean).join(" · ")); })() : null,
+    busyNow() ? pauseButton() : null);
 }
+// Stop everything shows while there's something to stop (an agent working, a run going, a night) or to resume
+const busyNow = () => !!(NB && NB.lab && (NB.lab.paused || agentsIn().some((p) => nowOf(p).state === "work")
+  || NB.cells.some((c) => (c.kind === "experiment" && ["approved", "running"].includes(c.status)) || (c.kind === "night" && c.status === "running"))));
 const jump = (id) => { const ch = NB && !$("c-" + id) && NB.cells.find((c) => c.id === id && c.chore);
   if (ch) { ui.open.add("chores-" + (ch.step || 0)); draw(); }
   const dg = NB && !$("c-" + id) && dcGroups().find((g) => g.some((k) => k.id === id));      // a check folded in its batch
@@ -5498,6 +5499,8 @@ function runtimeMenu() {
   const can = NB && isPerson() && NB.me.member;
   const drafts = ui.drafts.filter((d) => d.kind === "code" && d.data && d.data.code.trim()).length;
   return [{ label: "Where code runs, and limits…", off: !NB, run: runtimeSheet },
+    { label: "Budget…", about: NB && NB.lab.budget != null ? `${money(NB.lab.spent || 0)} of ${cash(NB.lab.budget)}` : "", off: !NB || !isPerson() || !NB.me.member || NB.lab.budget == null,
+      run: () => budgetPop(app.querySelector('[data-k="m-Runtime"]')) },
     { label: "Costs…", about: "every charge", off: !NB || !isHead(), title: NB && !isHead() ? `Only ${NB.lab.head} sees the costs` : null, run: costsSheet },
     { label: "Run all your unrun code", about: drafts ? String(drafts) : "", off: !can || !drafts, run: runAll },
     { label: NB && NB.lab.current ? `Run ${NB.lab.current.name} now` : "Run this step", off: !can || !agentsIn().some(selfRunning), about: "every agent that works alone", run: runStep },

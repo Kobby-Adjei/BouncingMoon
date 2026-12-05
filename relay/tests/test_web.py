@@ -146,7 +146,7 @@ def test_the_app_is_one_screen_a_notebook():
     machine at the top right. A lab is a notebook, read in one call."""
     js, html = app_files()
     assert 'const menus = [["File", fileMenu], ["Edit", editMenu], ["View", viewMenu], ["Insert", insertMenu], ["Runtime", runtimeMenu], ["Agents", agentsMenu], ["Help", helpMenu]];' in js
-    for add in ('add("+ Code", "code"', 'add("+ Idea", "idea"', 'add("+ Paper", "paper"', '"Run overnight")'):
+    for add in ('add("+ Code", "code"', 'add("+ Text", "text"', 'add("+ Idea", "idea"', 'insert("Paper", "paper"', '"Run overnight…"'):
         assert add in js, add
     # asking an agent is the box at the bottom, not a toolbar button and a draft cell; the plan's step counter is gone
     assert '"+ Ask"' not in js and "ask(d, preset)" not in js and '"data-k": "steps"' not in js and "lab.steps.length}`) : null);" not in js
@@ -566,7 +566,10 @@ def test_autopilot_is_one_switch_by_the_runtime():
     """One notebook-level switch next to the runtime, the head's; its popover says what On does and what still asks; the old
     Runtime tick box lives there now. Each approval offers a worded Approve first, and the autopilot one beside it, said plainly as a change for later runs."""
     js, html = app_files()
-    assert "autopilotButton(), pauseButton(), runtimeButton(), budgetChip(), meButton());" in js and 'on ? "Autopilot on" : "Autopilot off");' in js
+    # row one is the document, who's in it, Share, where it runs, money only when it runs low, what needs you; row two
+    # makes cells on the left and, on the right, how agents run, what they're doing, and Stop while there's something to stop
+    assert "people, isPerson() && lab && !ags.length ? agentBtn : null, share, runtimeButton(), budgetChip(), needsButton(), meButton());" in js
+    assert 'h("span", { class: "grow" }), autopilotButton(),' in js and "busyNow() ? pauseButton() : null);" in js and 'on ? "Autopilot on" : "Autopilot off");' in js
     assert 'api("PUT", `/labs/${enc(lab)}`, { autopilot: on })' in js and "disabled: !head" in js
     assert "runs over ${LONG_RUN} minutes and anything past a cap still ask" in js and "const LONG_RUN = 30;" in js
     from relay.autopilot import LONG_MINUTES
@@ -839,7 +842,7 @@ def test_a_phones_chrome_leaves_the_screen_to_the_notebook():
                  "html.kbopen .top { display: none; }"):
         assert rule in html[a:a + 2000], rule
     b = html.index("@media (max-width: 960px) and (max-height: 500px) and (orientation: landscape)")
-    assert ".toolbar { display: none; }" in html[b:b + 700] and ".askfoot { display: none; }" in html[b:b + 700]
+    assert '.toolbar [data-k^="add-"] { display: none; }' in html[b:b + 700] and ".askfoot { display: none; }" in html[b:b + 700]
     assert 'side("runs", "Runs"), side("now", "Now: what each agent is doing"), side("files", "Files"), side("find", "Find")' in js
 
 
@@ -1008,7 +1011,8 @@ def test_the_budget_has_its_own_chip_and_approve_says_what_a_run_may_spend():
     at it; it opens where the money went (/labs/{id}/spend) and the limit, editable in place. Held at the limit, the way
     out leads in the Needs you bar: one button with the worked-out amount, Choose amount… inline, Stop here."""
     js, html = app_files()
-    assert "autopilotButton(), pauseButton(), runtimeButton(), budgetChip(), meButton());" in js and 'meter("$"' not in js
+    assert "runtimeButton(), budgetChip(), needsButton(), meButton());" in js and 'meter("$"' not in js
+    assert "if (!held && !near) return null;" in js and '{ label: "Budget…"' in js           # plenty left: it waits in Runtime
     assert '`${money(spent)} of ${cash(lab.budget)}${held ? ", stopped" : near ? ", almost out" : ""}`' in js and "spent >= 0.8 * lab.budget" in js
     assert ".btn.budget.near { color: var(--amber);" in html and ".btn.budget.held { color: var(--blue); border: 2px solid var(--blue); background: var(--wash);" in html
     assert 'api("GET", `/labs/${enc(id)}/spend`)' in js and '`${nm(a.handle)}, thinking`' in js and '"Runs\' model calls"' in js
