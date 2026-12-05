@@ -22,6 +22,7 @@ sent still counts in the app (the tab's title, the icon's dot): the app is where
 import json
 import logging
 import threading
+import re
 import time
 from typing import Optional
 
@@ -34,6 +35,9 @@ KINDS = ("approval", "limit", "question", "task", "stuck", "verdict", "disagree"
 SPEND_AT = (50, 90)       # percent of a notebook's AI budget: on autopilot, its head is told as spending passes each
 OFF_UNLESS_ASKED = ("night",)
 OPEN = ("approval", "limit", "question", "task", "stuck", "join")      # what waits for the person to act: the count the app shows
+OLD_AFTER = 3 * 86400     # seconds: what has waited longer (or belongs to a step the notebook left) folds under Older, uncounted
+NEVER_OLD = ("limit", "join", "stuck")                                  # these hold the notebook up however long they wait
+LIMIT_WORDS = re.compile(r"limit|budget|cloud time|cloud minutes", re.I)   # a task stuck because the notebook hit a limit
 COLLAPSE = 600            # seconds: the same thing back within this is the same notification
 PER_HOUR = 6              # notifications a person gets in an hour, at most
 DEBOUNCE = 2.0            # a burst of changes in a lab is read once, after it settles
@@ -163,8 +167,9 @@ class Needs:
                     models = json.loads(e["models"] or "[]") if "models" in e.keys() else []
                     cap = e["model_cap"] if models and "model_cap" in e.keys() else None
                     ids = json.loads(e["model_ids"]) if "model_ids" in e.keys() and e["model_ids"] else None
+                    task = e["task"] if "task" in e.keys() else None
                     out.append(it("approval", f"approval:{e['id']}", cell=e["id"], at=e["created"], actor=e["proposed_by"],
-                                  title=e["title"], cap=cap, ids=ids))
+                                  title=e["title"], cap=cap, ids=ids, task=task, step=col(tasks.get(task), "step")))
             elif q["kind"] == "join" and head:
                 out.append(it("join", f"join:{r['id']}:{q['who']}", fix="join", who=name(q["who"])))
             elif q["kind"] in ("budget", "cloud_limit") and head:
@@ -174,14 +179,15 @@ class Needs:
                 t = tasks.get(q["task"])
                 if t is not None and (whose(t["giver"]) or r["head"]) == p:
                     out.append(it("stuck", f"stuck:{t['id']}", cell=f"t{t['id']}", at=t["touched"] or now, actor=t["owner"],
-                                  who=name(t["owner"]), what=t["what"]))
+                                  who=name(t["owner"]), what=t["what"], why=t["result"] or "", task=t["id"], step=t["step"]))
 
         if head and not col(r, "paused"):           # autopilot off: a step's first task, or a hand-off, waits for their OK (loop.py);
                                                     # stopped everything: nothing to OK until Resume, so none of it needs them
             for t in tasks.values():
                 if col(t, "held") and t["status"] in ("waiting", "working"):
                     out.append(it("approval", f"held:{t['id']}", cell=f"t{t['id']}", at=t["created"], actor=t["giver"] if t["giver"] in agents else None,
-                                  held=t["held"], who=name(t["giver"]) if t["giver"] in agents else None, to=name(t["owner"]), what=t["what"]))
+                                  held=t["held"], who=name(t["giver"]) if t["giver"] in agents else None, to=name(t["owner"]), what=t["what"],
+                                  task=t["id"], step=t["step"]))
 
         for t in tasks.values():                    # given to them, and waiting for them
             if t["owner"] != p or t["status"] != "waiting" or col(t, "run") or col(t, "purpose") in ("prior_work", "source_says"):
@@ -190,10 +196,10 @@ class Needs:
                 if t["step"] != r["step"]:
                     continue
                 out.append(it("task", f"task:{t['id']}", cell=f"s{t['id']}", at=t["created"], actor=t["giver"],
-                              signoff=(x["current"] or {}).get("name") or "This step"))
+                              signoff=(x["current"] or {}).get("name") or "This step", task=t["id"], step=t["step"]))
             else:
                 out.append(it("task", f"task:{t['id']}", cell=f"t{t['id']}", at=t["created"], actor=t["giver"],
-                              who=name(t["giver"]) if t["giver"] in agents else "BouncingMoon", what=t["what"], check=t["kind"] == "check"))
+                              who=name(t["giver"]) if t["giver"] in agents else "BouncingMoon", what=t["what"], check=t["kind"] == "check", task=t["id"], step=t["step"]))
 
         hidden = set() if head else labs.blind_hidden(c, x, p)["tasks"]
         talk = getattr(hub, "talk", None)
@@ -204,7 +210,7 @@ class Needs:
                 if col(r, "paused") and col(tasks.get(q["task"]), "held"):
                     continue                         # stopped: its question waits with it, and comes back on Resume
                 out.append(it("question", f"question:{q['id']}", cell=f"t{q['task']}", at=q["at"], actor=q["by"],
-                              who=name(q["by"]), what=q["text"], blocking=bool(q["blocking"])))
+                              who=name(q["by"]), what=q["text"], blocking=bool(q["blocking"]), task=q["task"], step=col(tasks.get(q["task"]), "step")))
 
         for k in tasks.values():                    # a second opinion that doesn't agree
             if k["kind"] != "check" or k["status"] != "done" or k["verdict"] not in ("fails", "partly") or k["id"] in hidden:
@@ -243,6 +249,9 @@ class Needs:
     def line(self, x: dict, labels: dict) -> str:
         """One plain line, after the notebook's name."""
         k = x["kind"]
+        if k == "approval" and x.get("held") == "handoff" and x.get("n", 1) > 1:
+            first = f"{x['who']} wants {x['to']} to: “{gist(x['what'])}”" if x.get("who") else f"{x['to']} waits for your OK to: “{gist(x['what'])}”"
+            return f"{first}, and {x['n'] - 1} more hand-off{'' if x['n'] == 2 else 's'}"
         if k == "approval" and x.get("held"):
             if x["held"] != "handoff" or not x.get("who"):
                 return f"Next: {gist(x['what'])} waits for your Go" if x["held"] != "handoff" else f"{x['to']} waits for your OK to: “{gist(x['what'])}”"
@@ -310,18 +319,55 @@ class Needs:
     def labs_of(self, c, p: str) -> list:
         return [r for r in c.execute("SELECT * FROM labs WHERE archived IS NULL ORDER BY updated DESC").fetchall() if p in self.people_of(c, r)]
 
-    def open_for(self, p: str) -> list:
-        """What waits for this person to act, in every notebook of theirs (the app's count)."""
-        out = []
+    def fold(self, items: list, r, now: float) -> tuple:
+        """What waits for the person in one notebook, as decisions: (now, older). A task stuck because the notebook hit a
+        limit is that limit; a run waiting for an OK goes with the question its own task asks about it (one yes); one
+        step's hand-offs are one OK; and what has waited past OLD_AFTER, or belongs to a step the notebook left, is older
+        (listed, not counted). The notebook's own Needs you column folds them the same way (web/app.js nextSteps)."""
+        items = [x for x in items if x["kind"] in OPEN]
+        if any(x["kind"] == "limit" for x in items):
+            items = [x for x in items if not (x["kind"] == "stuck" and LIMIT_WORDS.search(x.get("why") or ""))]
+        asked = {x["task"]: x for x in items if x["kind"] == "question" and x.get("task") is not None}
+        out, handed = [], {}
+        for x in items:
+            if x["kind"] == "approval" and not x.get("held") and x.get("task") in asked:
+                q = asked[x["task"]]
+                q["also"] = q.get("also", 0) + 1
+                continue
+            if x["kind"] == "approval" and x.get("held") == "handoff":
+                g = handed.get(x.get("step"))
+                if g:
+                    g["n"] += 1
+                    g["at"] = max(g["at"] or 0, x["at"] or 0)       # the group is as old as its newest hand-off
+                    continue
+                x = handed[x.get("step")] = {**x, "n": 1}
+            out.append(x)
+        step = r["step"] or 0
+
+        def old(x):
+            if x["kind"] in NEVER_OLD:
+                return False
+            return (isinstance(x.get("step"), int) and x["step"] < step) or (now - (x["at"] or now) > OLD_AFTER)
+        return [x for x in out if not old(x)], [x for x in out if old(x)]
+
+    def open_for(self, p: str) -> dict:
+        """What waits for this person to act, in every notebook of theirs, folded into decisions per notebook (fold):
+        {count, items, labs: {lab: count}, older}. The count in the app's tab is all notebooks; a notebook's own page
+        shows its own count in its Needs you column, and the others' as a badge on the way to them."""
+        items, older, by = [], [], {}
+        row = lambda x, r: {"kind": x["kind"], "lab": r["id"], "name": r["name"], "cell": x["cell"], "fix": x["fix"],
+                            "text": self.line(x, {}), "url": self.url(x)}
         with self.hub.store.ro() as c:
             if not self.is_person(c, p):
-                return []
+                return {"count": 0, "items": [], "labs": {}, "older": []}
+            now = self.hub.now()
             for r in self.labs_of(c, p):
-                for x in self.collect(c, r, p):
-                    if x["kind"] in OPEN:
-                        out.append({"kind": x["kind"], "lab": r["id"], "name": r["name"], "cell": x["cell"], "fix": x["fix"],
-                                    "text": self.line(x, {}), "url": self.url(x)})
-        return out
+                fresh, old = self.fold(self.collect(c, r, p), r, now)
+                if fresh:
+                    by[r["id"]] = len(fresh)
+                items += [row(x, r) for x in fresh]
+                older += [row(x, r) for x in old]
+        return {"count": len(items), "items": items, "labs": by, "older": older}
 
     # ------------------------------------------------------------ telling people
     def dirty(self, lab_id: str) -> None:
@@ -461,8 +507,8 @@ def mount(app, hub, needs: Needs) -> None:
         """What waits for you to act, in every notebook of yours: the count in the app's tab."""
         if me["role"] != "human":
             return {"count": 0, "items": []}
-        items = needs.open_for(me["handle"])
-        return {"count": len(items), "items": items[:50]}
+        x = needs.open_for(me["handle"])
+        return {"count": x["count"], "items": x["items"][:50], "labs": x["labs"], "older": x["older"][:50]}
 
     @app.get("/push/key")
     def push_key():

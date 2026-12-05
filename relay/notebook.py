@@ -122,6 +122,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         c.execute("BEGIN")                               # one snapshot: tasks, runs and verdicts agree with each other
         r = hub.labs.find(c, name, lab_id)
         lab = hub.labs.out(c, r, name)
+        so_far = ({"text": r["so_far"], "by": r["so_far_by"], "at": r["so_far_at"]}
+                  if "so_far" in r.keys() and r["so_far"] else None)    # the lead's one sentence (labs.so_far)
         has = lambda t: bool(c.execute("SELECT 1 FROM sqlite_master WHERE name=?", (t,)).fetchone())
         from .providers import describe, known_company
         agents = {a["handle"]: a for a in c.execute("SELECT * FROM agents")}
@@ -389,6 +391,9 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
            "people": people, "ideas": ideas}
     out["plan"] = narrate.plan(out)                  # the steps, with where the work stands in this one (narrate.py)
     out["blocked"] = narrate.blocked(out, head=lab["head"] == name and not public)  # held at a limit: the way out, worked out from real numbers
+    from .labs import is_blind
+    said = so_far if not (lab.get("current") and is_blind(lab["current"]) and (public or lab["head"] != name)) else None
+    out["stands"] = narrate.stands(out, said)        # Where it stands: the lead's sentence, the rest from the record (narrate.py)
     return out
 
 

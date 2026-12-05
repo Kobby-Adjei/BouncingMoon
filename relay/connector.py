@@ -209,6 +209,8 @@ TOOLS = [
             "then": {"type": "array", "description": "Up to 3 next tasks: {to, what, checks}", "items": {"type": "object"}},
             "finding": {"type": "string", "enum": ["supports", "refutes", "inconclusive"],
                         "description": "For a task that tests a hypothesis (hy_…): what it found"},
+            "so_far": {"type": "string", "description": "The lab's lead only: one sentence, under 280 characters, on what the "
+                       "notebook has found so far. It heads the notebook's Where it stands; write it when that changes."},
             "claims": {"type": "array", "description": "What backs your result. Each {text, kind, evidence, quote}: kind source "
                        "quotes evidence ev_… you opened with fetch_url or search_papers; kind run quotes a run's output; kind "
                        "inference is your own reasoning, shown as unverified. The hub checks every quote.", "items": {"type": "object"}}},
@@ -817,6 +819,9 @@ def mount(app, hub) -> None:
             raise ToolError("task: the task number.")
         if cloud and n_ is not None:
             cloud.close(n_)                         # the finish stood: its sandbox stops
+        note = hub.labs.so_far(me, int(args["task"]), args.get("so_far")) if args.get("so_far") and x["status"] == "done" else None
+        if note:
+            x["said"] = f"{x['said']} ({note})"
         hosted = getattr(hub, "hosted", None)
         moved = hosted.advance(me, int(args["task"])) if hosted and x["status"] == "done" else None   # it called next_step on it
         return (x["said"] + (f" {moved}" if moved else "")), x

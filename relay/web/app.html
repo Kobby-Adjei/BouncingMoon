@@ -147,19 +147,21 @@ label.lab { display: block; margin: 0 0 4px; font-weight: 500; }
 
 /* the top: file name and menus, who is here, the machine */
 .top { position: sticky; top: 0; z-index: 4; background: var(--bg); border-bottom: 1px solid var(--line); }
-.toprow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 8px 16px 2px; }
-.logo { display: inline-flex; padding: 0; border: 0; background: none; color: var(--ink); }
+.toprow { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px 12px; padding: 8px 16px 2px; }   /* one row: the name gives way, never the controls */
+.logo { position: relative; flex: none; display: inline-flex; padding: 0; border: 0; background: none; color: var(--ink); }
+/* what needs you in your other notebooks: a count on the way to them */
+.lbadge { position: absolute; top: -5px; right: -10px; min-width: 18px; height: 18px; padding: 0 5px; border: 2px solid var(--bg); border-radius: 9px; background: var(--blue); color: var(--bg); font: 600 11px/14px var(--sans); text-align: center; }
 .logo svg { width: 30px; height: 30px; }
-.titlebox { flex: 1 1 330px; min-width: 330px; display: flex; flex-direction: column; }   /* the menus on one line; Saved gives way first */
+.titlebox { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; }
+.topacts { flex: none; display: flex; align-items: center; gap: 8px; }
 .fname { font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menubar { display: flex; flex-wrap: nowrap; gap: 0 2px; margin-left: -6px; min-width: 0; }
 .menubar button { flex: none; }
 .menubar button { padding: 1px 6px; border: 0; border-radius: 3px; background: none; font-size: 13.5px; color: var(--ink); }
 .menubar button:hover, .menubar button[aria-expanded="true"] { background: var(--hover); }
-.menubar .saved { padding: 1px 6px; font-size: 13.5px; color: var(--ink2); white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-@media (min-width: 761px) and (max-width: 1360px) { .toprow > [data-k="share"] { display: none; } }   /* narrower: Share is in File */
-.people { display: flex; align-items: center; padding: 0; border: 0; background: none; }
-.people .av + .av { margin-left: -6px; }
+.btn.people { gap: 6px; padding: 0 8px 0 6px; }
+.avstack { display: inline-flex; align-items: center; }
+.avstack .av + .av { margin-left: -6px; }
 .av { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--bg);
   background: #59636E; color: #FFFFFF; font-size: 13px; font-weight: 600; line-height: 1; }
 .av.sm { width: 20px; height: 20px; border: 0; font-size: 12px; }
@@ -176,16 +178,29 @@ a.an:hover { text-decoration: underline; text-underline-offset: 2px; }
 .av.busy { box-shadow: 0 0 0 2px var(--amber); animation: pulse 1.6s ease-in-out infinite; }
 @keyframes pulse { 50% { box-shadow: 0 0 0 2px transparent; } }
 @media (prefers-reduced-motion: reduce) { .av.busy, .spin { animation: none !important; } }
-.runtime { gap: 10px; padding: 0 10px; }
-.runtime .bars { display: inline-flex; flex-direction: column; gap: 3px; font-size: 12.5px; line-height: 1; color: var(--ink); }
-.runtime .bars span { display: inline-flex; align-items: center; justify-content: space-between; gap: 6px; }
-.meter { display: block; width: 44px; height: 4px; background: var(--line2); }
-.meter i { display: block; height: 4px; background: var(--green); }
-.meter.full i { background: var(--red); }
+/* autopilot, the machine and the money: one button, three readings (the popover changes them) */
+.btn.status { gap: 0; padding: 0 8px 0 0; font-variant-numeric: tabular-nums; }
+.btn.status .sseg { display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; white-space: nowrap; }
+.btn.status .sseg + .sseg { border-left: 1px solid var(--line); }
+.btn.status .autopilot { color: var(--ink2); }
+.btn.status .apdot { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--ink2); flex: none; }
+.btn.status .autopilot.on { color: var(--ink); }
+.btn.status .autopilot.on .apdot { border-color: var(--blue); background: var(--blue); }
+.btn.status .ok { color: var(--green); display: inline-flex; }
+.btn.status .no { color: var(--red); font-weight: 700; }
+.btn.status .budget { color: var(--ink2); }
+.btn.status .budget.near { color: var(--amber); }
+.btn.status .budget.held { color: var(--blue); font-weight: 600; }
+.btn.status.near { border-color: var(--amber); }
+.btn.status.held { border: 2px solid var(--blue); background: var(--wash); }
+.popsec { display: grid; gap: 6px; }
+.popsec + .popsec { padding-top: 10px; border-top: 1px solid var(--line2); }
+.popsec h4 { margin: 0; font-size: 13px; font-weight: 600; color: var(--ink2); }
+.popsec p { margin: 0; }
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; padding: 2px 12px 4px; }
 .toolbar .sep { width: 1px; height: 18px; margin: 0 6px; background: var(--line); }
-/* "needs you": the one-line ask to turn notifications on, and a cell a notification opened */
-.pushask { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 6px 16px; border-top: 1px solid var(--line2); font-size: 13.5px; background: var(--wash); }
+/* "needs you": the one-line ask to turn notifications on (under what needs you), and a cell a notification opened */
+.pushask { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line2); font-size: 13px; }
 .pushask b { font-weight: 600; }
 .pushask .grow { flex: 1 1 24em; min-width: 0; }
 .pushask .btn.small { align-self: center; }
@@ -201,8 +216,6 @@ a.an:hover { text-decoration: underline; text-underline-offset: 2px; }
 .nkinds label.check input { margin-top: 3px; }
 .nkinds .kname { display: block; }
 .nkinds .ksub { display: block; font-size: 13px; }
-.btn.needs { gap: 6px; }
-.btn.needs .ndot { width: 8px; height: 8px; border-radius: 50%; background: var(--blue); flex: none; }
 .nsec .row .pick { width: auto; min-width: 6.5em; }
 
 /* the body: contents and files, the cells, a file */
@@ -490,11 +503,6 @@ button.opt:hover:not(:disabled) { background: var(--hover); }
 .toast { position: fixed; z-index: 40; left: 50%; bottom: calc(20px + var(--kb, 0px) + var(--lift, max(var(--askh, 0px), env(safe-area-inset-bottom)))); transform: translateX(-50%); max-width: calc(100vw - 32px); padding: 9px 14px; border-radius: 4px; background: var(--btn); color: var(--on-btn); box-shadow: var(--shadow); }
 .offnote { display: none; position: sticky; top: 0; z-index: 40; padding: 4px 16px; background: var(--code); border-bottom: 1px solid var(--line); font-size: 13.5px; color: var(--ink2); }
 .offnote.show { display: block; }
-.rtnum { display: none; font-size: 13.5px; color: var(--ink2); }
-/* the notebook's money: grey; amber from 80%, "almost out"; blue when work stopped at it and waits on you */
-.btn.budget { gap: 6px; color: var(--ink2); font-variant-numeric: tabular-nums; }
-.btn.budget.near { color: var(--amber); border-color: var(--amber); }
-.btn.budget.held { color: var(--blue); border: 2px solid var(--blue); background: var(--wash); font-weight: 500; }
 .spendlist { display: grid; gap: 6px; }
 .srow { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 8px; }
 .srow .sv { font-variant-numeric: tabular-nums; }
@@ -561,20 +569,6 @@ label.check { display: inline-flex; align-items: center; gap: 8px; }
 .fixline .btn svg { margin-left: 2px; }
 
 /* Now: one row per agent */
-.toolbar .nowbtn { margin-left: auto; color: var(--ink2); font-size: 13.5px; }
-.toolbar .nowbtn[aria-pressed="true"] { background: var(--wash); color: var(--blue); }
-.nowlist { display: grid; gap: 2px; margin-top: 8px; }
-.nowitem { border-bottom: 1px solid var(--line2); }
-.nowrow { display: flex; align-items: flex-start; gap: 9px; width: 100%; padding: 8px 6px; border: 0; background: none; color: var(--ink); text-align: left; }
-.nowmodel { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 0 6px 8px 37px; font-size: 12.5px; }
-.nowrow:hover { background: var(--hover); }
-.nowrow .av.sm { margin-top: 1px; }
-.nowrow .grow { display: flex; flex-direction: column; min-width: 0; flex: 1; }
-.nowrow b { font-weight: 500; }
-.nowrow .kind { font-size: 12.5px; color: var(--ink2); }
-.nowrow .doing { margin-top: 3px; font-size: 13.5px; line-height: 1.4; overflow-wrap: anywhere; }
-.nstate { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: 12.5px; color: var(--ink2); white-space: nowrap; }
-.nstate .dot { margin-bottom: 2px; }
 /* Keys: one row per company, its state and what uses it, the actions on the right; a form or a warning opens under it */
 .klist { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line2); }
 .krow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; padding: 10px 2px; border-bottom: 1px solid var(--line2); }
@@ -598,42 +592,59 @@ label.opt input { flex: none; margin: 0; }
 label.opt:has(input:focus-visible) { box-shadow: inset 0 0 0 2px var(--blue); }
 .mpick { display: grid; gap: 8px; }
 
-/* the next step: below the question, one action and its reason */
+/* an archived notebook's card */
 .nextcell .gut { visibility: hidden; }
 .nextcard { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 6px 0 6px 12px; border-left: 3px solid var(--line); }
 .nextcard .nlabel { font-size: 13px; font-weight: 600; color: var(--ink2); }
-/* what waits on you, pinned at the top as the notebook scrolls: blue, the ask in one sentence, its buttons right here */
-.needbar { position: sticky; top: var(--top, 86px); z-index: 4; margin-top: 10px; padding: 6px 0; background: var(--bg); }
-.nextcard.nbar { padding: 8px 12px; border: 2px solid var(--blue); border-radius: 6px; background: var(--wash); }
-.nextcard.nbar .nlabel { color: var(--blue); }
-.nextcard.nbar.also { margin-top: 6px; border-width: 1px 1px 1px 2px; }
-.nextcard .nopen { padding: 0; border: 0; background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
-.nextcard .nopen:hover { text-decoration: underline; text-underline-offset: 2px; }
+/* where it stands: the research on the left, what needs you on the right, one bordered panel */
+.standcell .gut { visibility: hidden; }
+.stands { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); border: 1px solid var(--line); border-radius: 6px; }
+.stands.solo { grid-template-columns: minmax(0, 1fr); }
+.stands > * { min-width: 0; padding: 10px 14px 12px; }
+.ws + .nyou { border-left: 1px solid var(--line); }
+.wshead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; margin: 0 0 6px; font-size: 13px; }
+.plabel { font-size: 13px; font-weight: 600; color: var(--ink2); }
+.wstep b { font-weight: 600; }
+.wsdl { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 14px; }
+.wsdl dt { color: var(--ink2); }
+.wsdl dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.wsprov { margin: 8px 0 0; font-size: 12.5px; }
+/* what needs you: blue, each with its buttons right here; the sentence goes to its cell */
+.nyou { background: var(--wash); border-radius: 0 6px 6px 0; }
+.stands.solo .nyou, .stands > .nyou:first-child { border-radius: 6px; }
+.nyou.quiet { background: none; }
+.nhead { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 0 0 6px; }
+.nlabel { font-size: 13px; font-weight: 600; color: var(--blue); }
+.nyou.quiet .nlabel { color: var(--ink2); }
+.nlist { display: grid; margin: 0; padding: 0; list-style: none; }
+.nrow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 6px 0; font-size: 13.5px; }
+.nrow + .nrow, .relief + .nlist .nrow:first-child { border-top: 1px solid color-mix(in srgb, var(--blue) 22%, transparent); }
+.nrow .nwhy { flex: 1 1 220px; min-width: 0; margin: 0; }
+.nopen { padding: 0; border: 0; background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.nopen:hover { text-decoration: underline; text-underline-offset: 2px; }
 .nacts { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.nyou .relief { display: grid; justify-items: start; gap: 4px; padding-bottom: 6px; }
+.nolder { margin-top: 6px; font-size: 13px; }
+.nolder summary { cursor: pointer; color: var(--ink2); }
+/* scrolled past it: what needs you, one pinned line under the header (it takes no room until it shows) */
+.needpin { position: sticky; top: var(--top, 86px); z-index: 4; height: 0; margin: 0; }
+.needpin .pinrow { display: none; align-items: center; gap: 8px 14px; padding: 6px 12px; border: 2px solid var(--blue); border-radius: 6px; background: var(--wash); font-size: 13.5px; }
+.needpin.on .pinrow { display: flex; }
+.needpin .nwhy { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* held at a limit: the way out leads, one big button, why that number in a small line, two small choices */
-.nextcard.nbar.relief { align-items: flex-start; }
-.rbody { display: grid; justify-items: start; gap: 4px; flex: 1 1 420px; min-width: 0; }
 .btn.rbig { min-height: 38px; padding: 0 18px; font-size: 15px; }
 .rwhy { margin: 0; font-size: 13.5px; color: var(--ink2); }
 .rhead { margin: 0; font-weight: 600; }
 .ralts { display: inline-flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13.5px; }
 .ramount { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .fixline.relief { display: grid; justify-items: start; gap: 4px; }
-.nextcard .nwhy { flex: 1 1 320px; min-width: 0; }
-.nextcard .more { margin: 0; }
 .ddetails input.guess { border-color: var(--blue); border-style: dashed; }
-.nextcard.also { margin-top: 6px; border-left-color: var(--line2); }
-.nextcard.nbar.also { border-color: var(--blue); }
 /* something done: a ✓ and a word beside it, fading */
 .donemark { display: inline-block; margin: 0 8px; font-size: 13px; color: var(--green); white-space: nowrap; animation: donefade 2.2s ease-in forwards; pointer-events: none; }
 .cbody > .donemark { display: block; margin: 0 0 4px 12px; }
 @keyframes donefade { 0%, 55% { opacity: 1; } 100% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .donemark { animation: none; } }
-/* autopilot: the switch by the runtime, and its few lines */
-.btn.autopilot { gap: 7px; padding: 0 10px; color: var(--ink2); }
-.btn.autopilot .apdot { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--ink2); flex: none; }
-.btn.autopilot.on { color: var(--ink); }
-.btn.autopilot.on .apdot { border-color: var(--blue); background: var(--blue); }
+/* Stop: one tap asks, right at the button, what stops; Resume asks nothing */
 .btn.stopbtn { gap: 6px; padding: 0 10px; }
 .btn.stopbtn .smark, .stoptag .smark { font-size: 10px; }
 .btn.stopbtn.on, .btn.stoptag { border-color: var(--amber); }
@@ -641,6 +652,9 @@ label.opt:has(input:focus-visible) { box-shadow: inset 0 0 0 2px var(--blue); }
 .btn.stoptag { gap: 6px; padding: 0 10px; cursor: default; }
 .stoppair { position: relative; display: inline-flex; }
 .outcome.held, .outcome.held .sword { color: var(--ink2); }
+.stopask { position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; display: grid; gap: 8px; width: max-content; max-width: min(360px, calc(100vw - 24px)); padding: 10px 12px; border: 1px solid var(--edge); border-radius: 6px; background: var(--bg); box-shadow: var(--shadow); font-size: 13.5px; }
+.stopask b { font-weight: 600; }
+.stopacts { display: inline-flex; align-items: center; gap: 12px; }
 .stoppair > [data-k="stop-said"] { position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; white-space: nowrap; margin: 0; padding: 4px 8px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); }
 .fixline.holdacts { border-left: 3px solid var(--blue); }
 .menu.pop { width: min(340px, calc(100vw - 16px)); padding: 12px 14px; gap: 10px; font-size: 13.5px; }
@@ -688,32 +702,10 @@ label.opt:has(input:focus-visible) { box-shadow: inset 0 0 0 2px var(--blue); }
 .cell.said > .cbody > .topts, .cell.said > .cbody > .hint { margin-left: 40px; }
 /* what asks you, in the words: the blue rule, the same blue as the bar at the top */
 .cell.said > .cbody > .talk .tmsg.ask.open, .cell.said > .cbody > .topts.askclose { padding-left: 10px; border-left: 3px solid var(--blue); }
-/* the plan: the steps in a row (done, you are here, later), and the work in this step, each with how it stands */
-.plancell { margin-top: 14px; }
-.plancell .gut { visibility: hidden; }
-.planhead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding-left: 12px; }
-.plabel { font-size: 13px; font-weight: 600; color: var(--ink2); }
-.psteps { display: flex; flex-wrap: wrap; gap: 4px 16px; flex: 1 1 400px; margin: 0; padding: 0; list-style: none; font-size: 13.5px; color: var(--ink2); }
-.pstep { display: inline-flex; align-items: baseline; gap: 5px; }
-.pstep .pmk { font: 12.5px var(--mono); }
-.pstep.done .pmk { color: var(--green); }
-.pstep.current { color: var(--ink); font-weight: 600; }
-.pstep .here { font-weight: 400; color: var(--ink2); }
-.pstep .here::before { content: "· "; }
-.pitems { display: grid; margin: 6px 0 0; padding: 0 0 0 12px; list-style: none; border-top: 1px solid var(--line2); }
-.prow { display: grid; grid-template-columns: 14px auto minmax(0, 1fr) minmax(0, 1.3fr); align-items: baseline; gap: 2px 8px; width: 100%; padding: 5px 4px; border: 0; border-bottom: 1px solid var(--line2);
-  background: none; color: var(--ink); font: inherit; font-size: 13.5px; text-align: left; cursor: pointer; }
-.prow:not(:has(.av)) { grid-template-columns: 14px minmax(0, 1fr) minmax(0, 1.3fr); }
-.prow:hover { background: var(--hover); }
-.prow .ptext { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.prow .pwhy { color: var(--ink2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.prow.s-need .pwhy { color: var(--blue); } .prow.s-fail .pwhy { color: var(--red); } .prow.s-paused .pwhy { color: var(--amber); }
-.pmore { margin: 4px 0 0 12px; }
 @media (max-width: 760px) {
-  .needbar { top: 0; }
-  .prow, .prow:not(:has(.av)) { grid-template-columns: 14px minmax(0, 1fr); }
-  .prow .av { display: none; }
-  .prow .pwhy { grid-column: 2; white-space: normal; }
+  .stands { grid-template-columns: minmax(0, 1fr); }
+  .ws + .nyou { border-left: 0; border-top: 1px solid var(--line); border-radius: 0 0 6px 6px; }
+  .wsdl { grid-template-columns: minmax(0, 1fr); gap: 0; } .wsdl dd { margin-bottom: 6px; }
   .outcome, .nextline { padding-left: 0; } .answered, .workrow { padding-left: 0; margin-left: 12px; }
   .cell.said > .cbody > .shows, .cell.said > .cbody > .talk, .cell.said > .cbody > .fixline, .cell.said > .cbody > .checks,
   .cell.said > .cbody > .topts, .cell.said > .cbody > .hint { margin-left: 12px; }
@@ -745,14 +737,14 @@ details.tstep > a.l1 { padding-left: 32px; }
 
 /* the brief for agents, pinned under the question: plain text, a rule on its left, its label above */
 .cell.brief { margin-top: 10px; }
-.briefbox { padding: 2px 0 2px 12px; border-left: 3px solid var(--line); }
-.bhead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; font-size: 13.5px; }
-.bbody .more { display: block; margin: 4px 0 0; padding: 0; }
+.briefbox { padding: 0 0 0 12px; }
+.bline { display: flex; align-items: baseline; gap: 0 12px; margin: 0; font-size: 13.5px; min-width: 0; }
+.bline .bfirst, .bline > .dim { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink2); }
+.bline .link { flex: none; }
 .blabel { font-size: 13.5px; font-weight: 600; color: var(--ink); }
 .bbody { margin-top: 6px; font-size: 15px; line-height: 1.6; }
 .bbody > * + * { margin-top: 6px; }
 .bbody ul, .bbody ol { margin: 0; padding-left: 20px; }
-.bfoot { margin-top: 8px; font-size: 13.5px; }
 .brief.draft .box { gap: 8px; }
 .briefta { font-size: 15px; line-height: 1.55; min-height: 132px; }
 
@@ -830,16 +822,14 @@ details.tstep > a.l1 { padding-left: 32px; }
 /* someone waits on you: the box says who and what, in the same blue as the Needs you bar */
 .askform.waiting { border: 2px solid var(--blue); background: var(--wash); }
 .askform.waiting .askta { background: transparent; }
-.askform.waiting .askfoot, .askform.waiting .askwait { color: var(--ink); }
-.askform.waiting .askfoot b, .askwait b { color: var(--blue); }
-.askwait { display: flex; align-items: baseline; gap: 0 10px; min-width: 0; font-size: 13.5px; white-space: nowrap; }
-.askwait .asktxt { color: var(--ink); text-decoration: none; }
 .askrow { display: flex; align-items: flex-end; gap: 8px; }
 .askta { flex: 1 1 auto; min-width: 0; min-height: 34px; max-height: 180px; padding: 6px 0; border: 0; outline: none; resize: none; background: transparent; font-size: 15px; line-height: 1.5; }
 .askta::placeholder { color: var(--ink2); }
 /* where it goes: one line above the box, cut with an ellipsis, never more */
 .askfoot { display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: 0 12px; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 13.5px; color: var(--ink2); }
 .askfoot b { color: var(--ink); font-weight: 600; }
+.askform.waiting .askfoot { color: var(--ink); }
+.askform.waiting .askfoot b { color: var(--blue); }
 /* where it goes, always in sight before it is sent: "to claude-code-pc (lead)", or "answering … ×" */
 .askto { flex: 1 1 auto; display: flex; flex-wrap: nowrap; align-items: center; gap: 0 8px; min-width: 0; max-width: 100%; }
 .asktxt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -936,7 +926,6 @@ table.t.newteam td { vertical-align: middle; }
   .top { position: static; }
   .toprow { padding: 8px 12px 2px; gap: 6px 10px; }
   .titlebox { flex-basis: 180px; order: 1; min-width: 0; }
-  .logo { order: 0; } .people { order: 2; } .toprow > .btn { order: 3; }
   /* a phone's top keeps Add agent and Share: the row scrolls sideways (they're in File and Agents too) */
   .toolbar { padding: 2px 8px 4px; }
   .work { display: block; }
@@ -981,24 +970,21 @@ table.t.newteam td { vertical-align: middle; }
      here, autopilot, the machine, you; then the menus; then adding cells), the side tabs show only with a panel open
      (View has them), and the top steps aside while the keyboard is up */
   .toprow { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; padding: 2px 12px 0; gap: 0 8px; }
-  .toprow .mebtn { order: 9; }
   .toprow::-webkit-scrollbar, .toolbar::-webkit-scrollbar, .menubar::-webkit-scrollbar { display: none; }
   .toprow > * { flex: none; }
   .titlebox { flex: 1 0 62vw; max-width: 72vw; min-width: 0; }
   .menubar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-  .menubar button, .menubar .saved { flex: none; }
+  .menubar button { flex: none; }
   .toolbar { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; padding: 0 8px 2px; }
   .toolbar > * { flex: none; }
   .side.shut .rail { display: none; }
   html.kbopen .top { display: none; }
   html.celledit .askbar, html.celledit .jumpnow { display: none; }
-  .btn.runtime .bars { display: none; } .btn.runtime .rtnum { display: inline; }
   .askfoot { flex-wrap: nowrap; }
   .askfoot .askto { min-width: 0; overflow: hidden; }
   .jumpnow.inbar { flex: none; }
   .talk { margin-left: 0; }
   .tbtns { margin-left: 0; }
-  .toolbar .nowbtn { margin-left: 0; }
   /* an agent table on a phone: the name across, then its state, its role and the rest under it */
   .teamt thead { display: none; }
   .teamt tr { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 6px 12px; padding: 10px 0; border-bottom: 1px solid var(--line2); }
@@ -1007,7 +993,6 @@ table.t.newteam td { vertical-align: middle; }
   .teamt td:empty { display: none; }
   .teamt .pick { width: auto; max-width: 52vw; }
   .krow .kform, .krow .confirm { margin-left: 0; }
-  .nowmodel { padding-left: 6px; }
   /* two runs' code on a phone: long lines wrap inside the screen, the line numbers narrower */
   .diff { min-width: 0; }
   .dl { grid-template-columns: 2.4em 2.4em minmax(0, 1fr); }

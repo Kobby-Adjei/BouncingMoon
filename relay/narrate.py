@@ -500,6 +500,47 @@ def plan(nb: dict) -> dict:
     return {"steps": out, "at": at, "counts": {k: sum(1 for i in items if i["state"] == k) for k in rank}}
 
 
+GATE_WORDS = {"evidence": "sources", "code": "the test", "data": "the data", "rival": "a second opinion"}
+DECIDED_WORDS = {"survived": "held up", "falsified": "didn't hold", "inconclusive": "not settled"}
+STANDS_MAX = 3                # caveats, open work and ideas shown in Where it stands
+
+
+def stands(nb: dict, so_far: Optional[dict] = None) -> dict:
+    """Where the notebook stands, for its top: the step it is on, the lead's one sentence on what it has found so far
+    (so_far: {text, by, at}, written with finish_task; the only words in it an agent wrote), and from the record alone:
+    how sure, as the checks each idea has passed; the caveats (what failed in this step, data to look at, data checks
+    still waiting); and what is still open (running or paused). Needs no model call: it is current whenever the notebook is."""
+    lab, p = nb["lab"], nb.get("plan") or {}
+    steps, at = lab.get("steps") or [], lab.get("step") or 0
+    step = None
+    if steps:
+        nxt = steps[at + 1].get("name") if at + 1 < len(steps) else None
+        step = {"n": at + 1, "of": len(steps), "name": steps[min(at, len(steps) - 1)].get("name"), "next": nxt}
+    sure = []
+    for x in nb.get("ideas") or []:
+        if x.get("status") == "withdrawn":
+            continue
+        g = x.get("gates") or {}
+        counted = [k for k in GATE_WORDS if (g.get(k) or {}).get("state") not in (None, "n/a")]
+        passed = [k for k in counted if g[k]["state"] == "pass"]
+        sure.append({"idea": x["id"], "label": x.get("label") or "", "passed": len(passed), "of": len(counted),
+                     "missing": [GATE_WORDS[k] for k in counted if k not in passed], "word": DECIDED_WORDS.get(x.get("status")),
+                     "time": x.get("updated") or x.get("created") or 0})
+    sure.sort(key=lambda i: (i["word"] is not None, -i["time"]))     # those still under test first, newest first
+    sure = [{k: v for k, v in i.items() if k != "time"} for i in sure[:STANDS_MAX]]
+    here = next((s for s in p.get("steps") or [] if s.get("state") == "current"), {}) or {}
+    items = here.get("items") or []
+    caveats = [f"{i['text']}: {i['why']}" if i.get("why") else i["text"] for i in items
+               if i["state"] == "fail" or (i["kind"] == "datacheck" and "to look at" in str(i.get("why") or ""))]
+    for x in nb.get("ideas") or []:
+        d = (x.get("gates") or {}).get("data") or {}
+        if x.get("status") not in ("withdrawn",) and d.get("state") == "waiting" and d.get("says"):
+            caveats.append(f"{x.get('label')}: {d['says']}")
+    open_ = [f"{i['text']}: {i['why']}" if i.get("why") else i["text"] for i in items if i["state"] in ("work", "paused")]
+    return {"step": step, "so_far": so_far, "sure": sure, "caveats": [line(c) for c in caveats[:STANDS_MAX]],
+            "open": [line(o) for o in open_[:STANDS_MAX]]}
+
+
 # ---------------------------------------------------------------- the catch-up: where things stand, for the lead
 def catch_up(nb: dict, viewer: str, ask: bool = True) -> str:
     """What the notebook knows, what failed, what's moving and what needs the person, in short lines from its records:

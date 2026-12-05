@@ -285,6 +285,9 @@ class CopyIn(BaseModel):
     name: Optional[str] = Field(default=None, max_length=80)
 
 
+SO_FAR_MAX = 280             # the lead's one sentence on what the notebook has found so far
+
+
 class Labs:
     def __init__(self, hub):
         """hub: store, now, SYSTEM, can_see, person_of, lab_changed, experiments, files, files_ok."""
@@ -301,6 +304,10 @@ class Labs:
                 c.execute("ALTER TABLE labs ADD COLUMN archived REAL")
             if "brief" not in cols:                   # the head's brief for agents; NULL: made from the rules, stance and bar
                 c.execute("ALTER TABLE labs ADD COLUMN brief TEXT")
+            if "so_far" not in cols:                  # the lead's one sentence on what the notebook has found so far (finish_task)
+                c.execute("ALTER TABLE labs ADD COLUMN so_far TEXT")
+                c.execute("ALTER TABLE labs ADD COLUMN so_far_by TEXT")
+                c.execute("ALTER TABLE labs ADD COLUMN so_far_at REAL")
             self._from_before(c)
 
     def _from_before(self, c) -> None:
@@ -616,6 +623,26 @@ class Labs:
             self.event(c, r, "file", f"{me['handle']} added {m['name'] or 'a file'}.", by=me["handle"], ref=m["id"])
             hub.lab_changed(c, r["thread"])
         return self.files(me["handle"], r["id"], {m["id"]})["files"][0]
+
+    def so_far(self, me: str, task: int, text) -> Optional[str]:
+        """The lab's lead, finishing a task, says in one sentence what the notebook has found so far: it heads Where it
+        stands. Anyone else's is not kept (the rest of that panel is the hub's own record). Returns a note for the agent
+        when it isn't kept, else None."""
+        text = " ".join(str(text or "").split())
+        if not text:
+            return None
+        if len(text) > SO_FAR_MAX:
+            return f"so_far not kept: one sentence, under {SO_FAR_MAX} characters."
+        with self.hub.store.tx() as c:
+            t = c.execute("SELECT lab FROM lab_tasks WHERE id=? AND owner=? AND status='done'", (task, me)).fetchone()
+            role = t and c.execute("SELECT role FROM lab_members WHERE lab=? AND handle=?", (t["lab"], me)).fetchone()
+            if not role or role["role"] != "lead":
+                return "so_far not kept: only the lab's lead writes what it has found so far."
+            r = self.row(c, t["lab"])
+            c.execute("UPDATE labs SET so_far=?, so_far_by=?, so_far_at=? WHERE id=?", (text, me, self.hub.now(), r["id"]))
+            self.event(c, r, "so_far", text, me, task)
+            self.hub.lab_changed(c, r["thread"])
+        return None
 
     # ------------------------------------------------------------ the lab's activity
     def event(self, c, lab, kind: str, text: str, by: Optional[str] = None, ref=None) -> None:

@@ -302,6 +302,7 @@ TOOLS = [
          "stuck": {"type": "boolean"},
          "say": {"type": "string", "description": "One short line to the person on how this task went, said to them as \"you\" (\"I found 3 papers for you; none tested 1B\"). It heads your cell; `result` sits under it."},
          "finding": {"type": "string", "enum": ["supports", "refutes", "inconclusive"], "description": "For a task that tests a hypothesis: what it found"},
+         "so_far": {"type": "string", "description": "The lab's lead only: one sentence, under 280 characters, on what the notebook has found so far. It heads the notebook's Where it stands; write it when that changes."},
          "claims": {"type": "array", "description": "What backs your result: each claim with its kind (source: a quote from evidence ev_…; run: a line from a run's output; inference: your reasoning, shown as unverified). The hub checks every quote.",
                     "items": {"type": "object", "properties": {"text": {"type": "string"}, "kind": {"type": "string", "enum": ["source", "run", "inference"]},
                                                                "evidence": {"type": "string"}, "quote": {"type": "string"}},
@@ -1195,6 +1196,10 @@ class Hosted:
         if cloud:
             cloud.close(n)                                # the finish stood: its sandbox stops
         said = x["said"]
+        if args.get("so_far") and x["status"] == "done":
+            note = self.hub.labs.so_far(me, n, args["so_far"])
+            if note:
+                said = f"{said} ({note})"
         if x["status"] == "done":
             moved = self.advance(me, n)
             if moved:
