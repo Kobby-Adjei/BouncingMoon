@@ -1,5 +1,5 @@
-"""Agents BouncingMoon runs itself: Claude, GPT, Gemini, Grok, and any model on OpenRouter that can call tools, with the
-person's own AI keys.
+"""Agents BouncingMoon runs itself: Claude, GPT, Gemini, Grok, any model on OpenRouter that can call tools, and any model
+on a person's own OpenAI-compatible server (ownmodel.py), with the person's own AI keys.
 
 This is what makes a lab work like a notebook on a runtime. A task given to a BouncingMoon-run agent starts at once:
 BouncingMoon calls the model's API with the agent's role and the lab's briefing, gives it the lab's tools (search what
@@ -54,6 +54,12 @@ PROVIDERS = {
     # one key for models from many makers; the maker of the model an agent runs is its company (providers.company_of)
     "openrouter": {"label": "OpenRouter", "company": "OpenRouter", "host": OR.HOST, "key": "ai-openrouter", "default": None,
                    "models": [], "base_url": OR.BASE, "pattern": None, "where": "openrouter.ai/settings/keys"},
+    # a person's own OpenAI-compatible server (ownmodel.py): its address and key are one secret; its host is the person's;
+    # its models have no known price (tokens counted, cost 0 unless it says) and no known maker (company None)
+    "own": {"label": "Own server", "company": "Your model server", "host": None, "key": "ai-own", "default": None,
+            "models": [], "base_url": None, "pattern": None, "fix": "your server", "account": "Your server",
+            "missing": "Add your own model server in Keys first",
+            "where": "any OpenAI-compatible https address"},
 }
 PROVIDER_IDS = ", ".join(list(PROVIDERS)[:-1]) + " or " + list(PROVIDERS)[-1]
 PROVIDERS["claude"]["where"] = "console.anthropic.com → API keys"
@@ -430,13 +436,16 @@ class OpenAIChat:
     provider = "openai"
 
     def __init__(self, key: str, model: str, system: str, user: str, web: bool = True):
-        import openai
-        self.client = openai.OpenAI(api_key=key, max_retries=2, timeout=600, base_url=PROVIDERS[self.provider]["base_url"],
-                                    **self.client_extra())
+        self.client = self.make_client(key)
         self.model = model
         self.messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         self.tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["schema"]}} for t in TOOLS]
         self.extra: dict = {}
+
+    def make_client(self, key: str):
+        import openai
+        return openai.OpenAI(api_key=key, max_retries=2, timeout=600, base_url=PROVIDERS[self.provider]["base_url"],
+                             **self.client_extra())
 
     def client_extra(self) -> dict:
         return {}
@@ -537,7 +546,27 @@ class OpenRouterChat(OpenAIChat):
             raise HostedError(str(e).replace(key, "[key]")) from None
 
 
-CHATS = {"claude": ClaudeChat, "openai": OpenAIChat, "gemini": GeminiChat, "grok": GrokChat, "openrouter": OpenRouterChat}
+class OwnChat(OpenAIChat):
+    """A person's own OpenAI-compatible server (ownmodel.py). `key` is the vault's secret for it: its address and key.
+    Every request goes through ownmodel's public-only transport."""
+    provider = "own"
+
+    def make_client(self, key: str):
+        from . import ownmodel
+        return ownmodel.client(key, ownmodel.STEP_TIMEOUT, 1)
+
+    @classmethod
+    def models(cls, key: str) -> list:
+        from . import ownmodel
+        return ownmodel.list_models(key)
+
+    @classmethod
+    def check_key(cls, key: str) -> None:
+        cls.models(key)
+
+
+CHATS = {"claude": ClaudeChat, "openai": OpenAIChat, "gemini": GeminiChat, "grok": GrokChat, "openrouter": OpenRouterChat,
+         "own": OwnChat}
 
 
 class DemoChat:
@@ -579,7 +608,7 @@ class DemoChat:
         return ["gpt-demo"]
 
 
-DEMO_CHATS = {"claude": DemoChat, "openai": DemoChat, "gemini": DemoChat, "grok": DemoChat, "openrouter": DemoChat}
+DEMO_CHATS = {"claude": DemoChat, "openai": DemoChat, "gemini": DemoChat, "grok": DemoChat, "openrouter": DemoChat, "own": DemoChat}
 
 
 # ---------------------------------------------------------------- running agents
@@ -665,7 +694,10 @@ class Hosted:
         return f"{PROVIDERS[provider]['label']} · chosen per task"
 
     def label_of(self, me: str, provider: str, model: str, m: Optional[dict] = None) -> str:
-        """How a model reads on its agent: OpenRouter's name for it and the word OpenRouter (Claude Sonnet 4.5 · OpenRouter)."""
+        """How a model reads on its agent: OpenRouter's name for it and the word OpenRouter (Claude Sonnet 4.5 · OpenRouter);
+        a model on a person's own server, its id and where it runs (qwen3-32b · own server)."""
+        if provider == "own":
+            return f"{model} · own server"
         if provider != "openrouter":
             return (m or {}).get("label") or model
         m = m or next((x for x in self.models(me, provider) if x["id"] == model), None)
@@ -693,6 +725,8 @@ class Hosted:
         p = PROVIDERS.get(body.provider)
         if not p:
             raise HostedError(f"provider: {PROVIDER_IDS}.")
+        if body.provider == "own":                # an address and a key together: POST /hosted/own (ownmodel.py)
+            raise HostedError("Add your own model server with its address: Keys, Your own model server.")
         key = body.key.strip()
         from .vault import scrub
         try:
@@ -717,7 +751,7 @@ class Hosted:
             except OR.OpenRouterError as e:
                 raise HostedError(f"Couldn't get OpenRouter's model list ({e}). Try again in a moment.") from None
         if not key:
-            raise HostedError(f"Add your {p['company']} key in Keys first.")
+            raise HostedError(f"{p.get('missing') or ('Add your ' + p['company'] + ' key in Keys first')}.")
         return [{"id": m, "label": m} for m in self.chat(provider).models(key)]
 
     def create(self, me: dict, body: HostedIn) -> dict:
@@ -730,7 +764,8 @@ class Hosted:
         if not re.match(r"^[a-z0-9][a-z0-9_.-]{0,31}$", handle) or handle in ("admin", "relay", "me"):
             raise HostedError("Name it with lowercase letters, digits, . _ or -, like claude or gpt-lead.")
         if not self.hub.vault.ai_key(me["handle"], p["key"]):
-            raise HostedError(f"Add your {p['company']} key in Keys first: BouncingMoon calls {p['label']} with it.")
+            raise HostedError(f"{p['missing']}: BouncingMoon calls it there." if p.get("missing") else
+                              f"Add your {p['company']} key in Keys first: BouncingMoon calls {p['label']} with it.")
         model = (body.model or p["default"] or "").strip()
         if model == "auto":                                 # "Let my agents choose": each task's model is proposed and approved
             return self._insert(me, handle, body.provider, "auto", self.auto_label(body.provider))
@@ -746,14 +781,14 @@ class Hosted:
         if not model:
             ms = self.models(me["handle"], body.provider)
             if not ms:
-                raise HostedError(f"Your {p['company']} account lists no chat models BouncingMoon can use.")
+                raise HostedError(f"{p.get('account') or 'Your ' + p['company'] + ' account'} lists no chat models BouncingMoon can use.")
             model = ms[0]["id"]
         if not p["models"] and body.model and model not in [m["id"] for m in self.models(me["handle"], body.provider)]:
-            raise HostedError(f"Your {p['company']} account doesn't list {model}.")
+            raise HostedError(f"{p.get('account') or 'Your ' + p['company'] + ' account'} doesn't list {model}.")
         if p["models"] and model not in [m["id"] for m in p["models"]]:
             raise HostedError(f"model: one of {', '.join(m['id'] for m in p['models'])}.")
         label = next((m["label"] for m in p["models"] if m["id"] == model), model)
-        if body.provider == "openrouter":
+        if body.provider in ("openrouter", "own"):
             label = self.label_of(me["handle"], body.provider, model)
         return self._insert(me, handle, body.provider, model, label)
 
@@ -907,6 +942,8 @@ class Hosted:
         if provider == "openrouter":
             r_ = openrouter_rates(model, key, tools=True)
             return r_["in_out"], r_["request"], r_["long"]
+        if provider == "own":                         # a person's own server: no known price; a cost it reports still counts
+            return (0.0, 0.0), 0.0, None
         return rates_of(model)["in_out"], 0.0, None
 
     def spent(self, c, lab_id: str) -> float:
@@ -958,7 +995,8 @@ class Hosted:
             return self._stuck(n, f"The lab reached its spending limit (${budget:.2f}). Its head can raise it, then run this again.")
         key, kid = hub.vault.held(person, p["key"])
         if not key:
-            return self._stuck(n, f"{person} has no {p['company']} key in Keys any more, so {me} can't run.")
+            return self._stuck(n, f"{person} has no {'own model server' if cfg['provider'] == 'own' else p['company'] + ' key'} "
+                                  f"in Keys any more, so {me} can't run.")
         model = t["model"] if "model" in t.keys() and t["model"] else cfg["model"]
         if model == "auto":                            # its model is chosen for this task: proposed, then approved
             model = chooser.decide(n) if chooser else None
@@ -1035,13 +1073,15 @@ class Hosted:
             try:
                 turn = chat.step(on_text, lambda: stopping() or paused_now())     # Stop everything cuts the call short too
             except Exception as e:
-                msg = str(e).replace(key, "[key]")[:300]
+                from .vault import scrub                 # the whole secret, and the key inside an own server's
+                msg = scrub(str(e), key)[:300]
                 low = msg.lower()
+                src = p.get("fix") or p["where"].split(" ")[0]
                 if type(e).__name__ in ("AuthenticationError", "PermissionDeniedError") or "401" in low or "api key" in low or "api_key" in low:
-                    self._problem(person, cfg["provider"], f"{p['company']} didn't accept it. Paste a new one from {p['where'].split(' ')[0]}.", kid)
+                    self._problem(person, cfg["provider"], f"{p['company']} didn't accept it. Paste a new one from {src}.", kid)
                     return self._stuck(n, f"{p['company']} didn't accept {person}'s key, so {me} couldn't run. Replace it in Keys, then run this again.")
                 if type(e).__name__ == "RateLimitError" or "429" in low or "credit" in low or "billing" in low or "quota" in low:
-                    return self._stuck(n, f"{p['company']} says the account is out of credit or over its limit. Check billing at {p['where'].split(' ')[0]}, then run this again.")
+                    return self._stuck(n, f"{p['company']} says the account is out of credit or over its limit. Check billing at {src}, then run this again.")
                 return self._stuck(n, f"{p['company']}'s API said: {msg}")
             tin += turn.tokens_in
             tout += turn.tokens_out

@@ -2261,6 +2261,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     modelcalls_mod.mount(app, modelcalls)
     sandbox_mod.mount(app, SimpleNamespace(auth=auth, tasks=tasks), cloud)
     hosted_mod.mount(app, SimpleNamespace(auth=auth), hosted)
+    from . import ownmodel as ownmodel_mod            # a person's own OpenAI-compatible model server, public addresses only
+    ownmodel_mod.mount(app, SimpleNamespace(auth=auth), hosted)
     from . import narrate as narrate_mod              # each step's intent and outcome, in one plain line (narrate.py)
     narration = narrate_mod.Narration(SimpleNamespace(store=store, now=_now, lab_changed=lab_changed))
     app.state.narration = narration

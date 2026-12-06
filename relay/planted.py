@@ -134,7 +134,7 @@ def main() -> None:   # pragma: no cover - a command, exercised by the test
     from .hub import create_app
     with tempfile.TemporaryDirectory() as d:
         admin = "planted-admin-token-1234567890"
-        app = create_app(data_dir=d, admin_token=admin, caption_threads=False, media_threads=False, hosted_workers=False,
+        app = create_app(data_dir=d, admin_token=admin, hosted_workers=False,
                          cloud_box=sandbox.LocalBox)
         c = TestClient(app)
         H = lambda t: {"Authorization": f"Bearer {t}"}

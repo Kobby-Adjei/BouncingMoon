@@ -32,7 +32,7 @@ PROVIDERS = (
 # also runs models from many makers, but an agent BouncingMoon runs on it has one model, whose maker is its company
 # (company_of with the model: anthropic/claude-… is Anthropic).
 COMPANY = {"claude": "anthropic", "claude-code": "anthropic", "codex": "openai", "openai": "openai", "gemini": "google",
-           "grok": "xai", "muse": "meta"}
+           "grok": "xai", "muse": "meta"}      # never "own" (a person's own model server): its maker is unknown
 # how a company reads on screen (a maker not here shows by its OpenRouter prefix)
 COMPANY_NAMES = {"anthropic": "Anthropic", "openai": "OpenAI", "google": "Google", "xai": "xAI", "meta": "Meta",
                  "mistral": "Mistral AI", "alibaba": "Alibaba (Qwen)", "deepseek": "DeepSeek", "cohere": "Cohere",
@@ -45,7 +45,11 @@ def company(provider: Optional[str]) -> Optional[str]:
 
 
 def company_of(provider: Optional[str], model: Optional[str] = None) -> Optional[str]:
-    """The company behind an agent on this provider running this model: for OpenRouter, the model's maker."""
+    """The company behind an agent on this provider running this model: for OpenRouter, the model's maker. A person's own
+    model server (ownmodel.py) says nothing the hub can confirm: whatever its model's id says, the server could run
+    anything, so its company is unknown (None) and its check never counts as another company's for the rival gate."""
+    if provider == "own":
+        return None
     if provider == "openrouter":
         from .openrouter import maker_company
         return maker_company(model)

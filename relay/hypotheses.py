@@ -1022,7 +1022,8 @@ class Hypotheses:
                         best = ("fail", f"{k['owner']}'s check didn't hold.")
                         break
                     if k["verdict"] == "holds" and (rival or len(companies) < 2):
-                        best = best or ("pass", f"{k['owner']} ({'another company' if rival else 'the same company, or one the hub cannot confirm: the lab has no other'}) "
+                        # a rival's held check passes even after a same-company (or partly) check said "waiting"
+                        best = (best if best and best[0] == "pass" else None) or ("pass", f"{k['owner']} ({'another company' if rival else 'the same company, or one the hub cannot confirm: the lab has no other'}) "
                                                 "checked it, opening the sources itself.")
                     elif k["verdict"] in ("holds", "partly") and not best:
                         best = ("waiting", "Checked only by the same company, or only partly. A check by another company's agent is needed.")

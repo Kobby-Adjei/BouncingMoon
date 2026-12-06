@@ -71,7 +71,7 @@ def thread(c, tok, lab_id, n):
 def test_keys_list_their_state_and_use_and_never_the_key(lab):
     c, app, kobby = lab
     rows = {k["id"]: k for k in c.get("/me/keys", headers=H(kobby)).json()["keys"]}
-    assert list(rows) == ["claude", "openai", "gemini", "grok", "openrouter", "modal", "freesound"]
+    assert list(rows) == ["claude", "openai", "gemini", "grok", "openrouter", "own", "modal", "freesound"]
     assert all(k["status"] == "none" and k["uses"]["words"] == "Nothing uses it yet" for k in rows.values())
     assert c.post("/hosted/keys", headers=H(kobby), json={"provider": "claude", "key": "sk-bad-key-000"}).status_code == 400
     assert c.post("/hosted/keys", headers=H(kobby), json={"provider": "claude", "key": SECRET}).json()["saved"]
