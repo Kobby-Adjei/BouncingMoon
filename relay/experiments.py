@@ -267,6 +267,7 @@ class Experiments:
             cols = {r["name"] for r in c.execute("PRAGMA table_info(experiments)")}
             if "task" not in cols:
                 c.execute("ALTER TABLE experiments ADD COLUMN task INTEGER")
+            c.execute("CREATE INDEX IF NOT EXISTS experiments_by_task ON experiments(task, created)")
             if "network" not in cols:
                 c.execute("ALTER TABLE experiments ADD COLUMN network INTEGER NOT NULL DEFAULT 0")
             if "again_of" not in cols:                # a run of the same code and inputs, to see the result hold

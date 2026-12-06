@@ -2401,7 +2401,7 @@ async function submitResult(c, x) {
 const VERDICT = { holds: ["holds", "ok"], fails: ["doesn't hold", "no"], partly: ["partly holds", "warn"] };
 function checkCell(c, n) {
   const x = c.idea && idea(c.idea);
-  const mark = c.status === "done" ? tick(c.seconds) : c.status === "stuck" ? cross("stuck") : c.status === "working" ? star() : null;
+  const mark = c.status === "done" ? tick(c.seconds) : c.status === "stuck" && c.on_run ? h("span", { class: "mk dim", text: "waits" }) : c.status === "stuck" ? cross("stuck") : c.status === "working" ? star() : null;
   const v = VERDICT[c.verdict];
   const mine = who(c.by).company, theirs = c.of_by && who(c.of_by).company;
   return cell(c.id, { cls: "gap", n, mark },
@@ -3705,7 +3705,7 @@ function stuckActs(c, card, keyProb) {
     keys: () => ({ label: "Fix it in Keys", run: () => openKeys(keyProb ? keyProb.key : null, true) }),
     reply: () => ({ label: "Reply", run: () => openReply(c, null) }),
     // stuck only on its own run (relay/narrate.py run_card): the run, or the task its result went to, one tap away
-    run: () => ({ label: card.state === "need" ? "Go to the run" : "See the run", run: () => jump(card.run) }),
+    run: () => ({ label: card.state === "need" ? "Go to the run" : "See the run", run: () => jumpRun(card.run) }),
     next: () => ({ label: `See task ${card.next}`, run: () => jump("t" + card.next) }),
     net: () => !(L.runtime && L.runtime.cloud) ? { label: null, note: "Approve its run when it asks, on the machine you pick." } : isHead() ? { label: "Let it download", run: here(lab, press(async () => (await api("POST", `/tasks/${task}/internet`)).said)) }
       : { label: null, note: `Only ${L.head} can let a run use the internet.` },
@@ -3757,6 +3757,7 @@ function reliefActs(b, where) {
 // what it asks for while it waits, an answer when it asked something, a send-back once it's done, a retry when it's
 // stuck, and with "to:" another agent, the task goes to them. What was said shows as a short thread: who, when, what.
 const mayReply = (c) => isPerson() && NB.me.member && c.by !== ME.handle && !["prior_work", "source_says"].includes(c.purpose)
+  && !(c.status === "stuck" && c.on_run && !c.on_run.next)           // it waits on its own run: a reply would start it again
   && (isHead() || c.giver === ME.handle || (AGENTS[c.by] && AGENTS[c.by].person === ME.handle));
 const openAsks = (c) => (c.thread || []).filter((x) => x.kind === "ask" && x.open && ["waiting", "working"].includes(c.status));
 // relay/talk.py's actionish: a reply that asks for something to be done. On a task that can't act (a check, a drafted

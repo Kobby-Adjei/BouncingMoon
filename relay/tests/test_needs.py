@@ -473,6 +473,10 @@ def test_a_task_stuck_only_on_its_own_run_waits_for_it_and_asks_nothing(w):
     k = card()
     assert (k["action"], k["state"]) == ("run", "work") and k["todo"] == "claude reads the result when it ends."
     assert w.c.post(f"/labs/{w.lab['id']}/internet", headers=H(w.t["kobby"])).status_code == 400    # nothing to let download
+    r = w.c.post(f"/tasks/{n}/reply", headers=H(w.t["kobby"]), json={"text": "Try again."})
+    assert r.status_code == 400 and "waits for its run" in r.text                # no second copy of the same work
+    r = w.c.post(f"/tasks/{n}/reassign", headers=H(w.t["kobby"]), json={"to": "codex"})
+    assert r.status_code == 400 and "waits for its run" in r.text
 
     with w.app.state.store.tx() as db:                                       # it ends: its result goes to claude as a new task
         db.execute("UPDATE experiments SET status='done', exit_code=0, finished=? WHERE id=?", (time.time() + 1, eid))
@@ -482,6 +486,16 @@ def test_a_task_stuck_only_on_its_own_run_waits_for_it_and_asks_nothing(w):
     assert (k["action"], k["state"], k["next"]) == ("next", "plain", m)
     w.flush()
     assert "stuck" not in needs()
+
+    # a run proposed after a task stopped doesn't hide why it stopped
+    q = w.give("kobby", "claude", "Label the photos.")
+    w.finish("claude", q, stuck=True, result="I need the marked pixels first.")
+    w.flush()
+    assert w.c.post("/experiments", headers=H(w.t["claude"]), json={"thread": w.lab["thread"], "title": "Later", "code": "print(2)", "minutes": 2, "task": q}).status_code == 200
+    w.flush()
+    assert "stuck" in needs()
+    assert w.c.post(f"/tasks/{q}/drop", headers=H(w.t["kobby"])).status_code == 200
+    w.flush()
 
     # an ordinary stuck task (no run of its own) still asks for a reply
     p = w.give("kobby", "claude", "Plot the arms.")
