@@ -332,6 +332,7 @@ class Campaigns:
             return self.finish(c, k, "It used the night's cloud minutes.")
         self._rivals(c, k)
         self._unstick(c, k)
+        k = self.row(c, k["id"])                    # _unstick may have given the proposal to someone else
         if k["round"] == 0:
             return self._next_round(c, k)
         if k["proposing"]:
@@ -373,13 +374,18 @@ class Campaigns:
     def _regive(self, c, k, t, proposing: bool) -> bool:
         """Night task t to another member who works on their own now. False when there's nobody, or it can't be given."""
         from .tasks import TaskError
+        from .labs import is_blind
+        lab = self.hub.labs.row(c, k["lab"])
+        steps = json.loads(lab["steps"] or "[]")
+        if 0 <= lab["step"] < len(steps) and is_blind(steps[lab["step"]]):
+            return False                            # a blind step: the handover would show one agent's work to another
         if t["kind"] == "check":
             work = c.execute("SELECT * FROM lab_tasks WHERE id=?", (t["checks"],)).fetchone()
             if not work:
                 return False
-            more = c.execute("SELECT 1 FROM lab_tasks WHERE checks=? AND kind='check' AND id!=? AND status IN ('waiting','working','done')",
-                             (work["id"], t["id"])).fetchone()
-            who = self._checker(c, k, self._makers(c, work)[0], same_ok=not more, avoid={t["owner"]})
+            more = {x["owner"] for x in c.execute("SELECT owner FROM lab_tasks WHERE checks=? AND kind='check' AND id!=? AND status IN "
+                                                    "('waiting','working','done')", (work["id"], t["id"]))}
+            who = self._checker(c, k, self._makers(c, work)[0], same_ok=not more, avoid={t["owner"]} | more)   # never a 2nd copy
         else:
             others = [w for w in self.workers(c, k["lab"]) if w[0] != t["owner"]]
             pool = ([w for w in others if w[1] == "lead"] if proposing else [w for w in others if w[1] in TESTER_ROLES]) or others
@@ -388,7 +394,6 @@ class Campaigns:
             return False
         c.execute("SAVEPOINT regive")
         try:
-            lab = self.hub.labs.row(c, k["lab"])
             m = self.hub.tasks.move(c, self.hub.SYSTEM, t, who, lab)["task"]["id"]
         except TaskError:
             c.execute("ROLLBACK TO regive")
