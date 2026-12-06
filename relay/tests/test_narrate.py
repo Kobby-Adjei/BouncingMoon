@@ -401,3 +401,28 @@ def test_a_locked_down_task_stays_locked_down_when_its_job_is_handed_on(lab):
     m = c.delete(f"/labs/{x['id']}/members/codex-res?to=spare", headers=H(head)).json()["handed"]["moved"][0]
     with app.state.store.ro() as db:
         assert db.execute("SELECT full_off FROM lab_tasks WHERE id=?", (m,)).fetchone()["full_off"] == 1
+
+
+def test_a_task_that_stops_after_its_plan_was_approved_leads_with_go_ahead(lab):
+    """codex-pc asked to switch scans, the head approved, and it stopped anyway: "Reply with what it needs" doesn't fit,
+    it has what it needs. The card leads with Go ahead (its approval quoted in the reply); Reply stays second."""
+    c, app, head, toks, x = lab
+    lead = toks["claude-lead"]
+    n = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "claude-lead", "what": "Verify one furniture target."}).json()["task"]["id"]
+    call(c, lead, "start_task", {"task": n})
+    call(c, lead, "ask_person", {"task": n, "question": "Approve switching to another ARKitScenes scan with wide photos?", "options": ["Approve", "Not now"]})
+    assert c.post(f"/tasks/{n}/reply", headers=H(head), json={"text": "Approve"}).status_code == 200
+    call(c, lead, "finish_task", {"task": n, "stuck": True, "result": "The pilot still needs one verified furniture target from the approved alternate scan."})
+    card = next(v for v in notebook(c, head, x)["cells"] if v.get("task") == n)["narration"]["stuck"]
+    assert (card["action"], card["alt"]) == ("ahead", "reply") and "another ARKitScenes scan" in card["approved"]
+    r = c.post(f"/tasks/{n}/reply", headers=H(head), json={"text": f"Go ahead with what I approved: {card['approved']}"})
+    assert r.status_code == 200 and c.get(f"/tasks/{n}", headers=H(head)).json()["status"] == "waiting"
+    # said something since the approval: the ordinary card, Reply first
+    m = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "claude-lead", "what": "Check the depth."}).json()["task"]["id"]
+    call(c, lead, "start_task", {"task": m})
+    call(c, lead, "ask_person", {"task": m, "question": "Use the high-resolution depth?", "options": ["Approve", "Not now"]})
+    c.post(f"/tasks/{m}/reply", headers=H(head), json={"text": "Approve"})
+    c.post(f"/tasks/{m}/reply", headers=H(head), json={"text": "Actually use the low-res depth for the pilot."})
+    call(c, lead, "finish_task", {"task": m, "stuck": True, "result": "I need the depth file first."})
+    card = next(v for v in notebook(c, head, x)["cells"] if v.get("task") == m)["narration"]["stuck"]
+    assert card["action"] == "reply"

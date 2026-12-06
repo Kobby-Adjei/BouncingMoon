@@ -221,6 +221,26 @@ def stuck_card(x: dict, lab: Optional[dict] = None) -> Optional[dict]:
             "action": "reply", "alt": "retry"}
 
 
+def approved_card(x: dict, card: Optional[dict]) -> Optional[dict]:
+    """A task that stopped after the person approved what it asked to do (a plan, a switch, a next step), with nothing
+    said since: the card's own "Reply with what it needs" doesn't fit, it has what it needs. Go ahead sends it back
+    with the approval quoted (the app's reply); Reply stays the second choice."""
+    if not card or card.get("action") != "reply" or x.get("kind") not in ("task", "check"):
+        return card
+    from .talk import go_ahead
+    th, done = x.get("thread") or [], x.get("finished") or 0
+    pair = None
+    for q in th:
+        if q.get("kind") == "ask" and q.get("answer"):
+            a = next((y for y in th if y.get("id") == q["answer"]), None)
+            if a and (go_ahead(a.get("text") or "") or re.match(r"\s*approve", a.get("text") or "", re.I)) and (a.get("at") or 0) <= done:
+                pair = (q, a)
+    if not pair or any(y.get("kind") == "note" and (y.get("at") or 0) > pair[1]["at"] for y in th):
+        return card
+    return {**card, "todo": "You approved its plan. It hasn't done it yet.", "action": "ahead", "alt": "reply",
+            "approved": line(pair[0].get("text") or "")}
+
+
 def run_card(x: dict) -> Optional[dict]:
     """A task "stuck" only on its own run (tasks.on_run): no Try again, which would start the same work twice. While
     the run goes, amber, and the run is one tap away; once it ended, grey: the result went on as a new task."""
@@ -423,7 +443,7 @@ def attach(cells: list, said: dict, lab: Optional[dict] = None) -> None:
                  "outcome_given": bool(out), "state": st, "progress": progress(v), "next": None}
             if st == "fail" and v["kind"] in ("run", "experiment"):
                 n["next"] = next_after(v, code, said, tasks)
-            card = run_card(v) or stuck_card(v, lab)
+            card = run_card(v) or approved_card(v, stuck_card(v, lab))
             if card:                              # stopped: what happened, what to do (its own words stay under Show work)
                 n.update(state=card["state"], outcome=card["what"], outcome_given=False, next=card["todo"], stuck=card)
             if v["kind"] in ("task", "check") and v.get("hold") and lab and lab.get("paused"):

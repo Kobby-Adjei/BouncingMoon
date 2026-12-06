@@ -3704,6 +3704,10 @@ function stuckActs(c, card, keyProb) {
     budget: () => ({ label: card.action === "cloud" ? "Change limits" : "Change budget", run: () => runtimeSheet() }),
     keys: () => ({ label: "Fix it in Keys", run: () => openKeys(keyProb ? keyProb.key : null, true) }),
     reply: () => ({ label: "Reply", run: () => openReply(c, null) }),
+    // it stopped after you approved its plan (relay/narrate.py approved_card): send it back to do it, the approval quoted
+    ahead: () => ({ label: "Go ahead", run: here(lab, press(async () => { const x = await api("POST", `/tasks/${task}/reply`,
+      { text: `Go ahead with what I approved: ${short(card.approved || "your plan", 300)} If what you need is online, ask for one run with the internet.` });
+      return x && x.said ? x.said : `${nm(c.by)} is going ahead`; })) }),
     // stuck only on its own run (relay/narrate.py run_card): the run, or the task its result went to, one tap away
     run: () => ({ label: card.state === "need" ? "Go to the run" : "See the run", run: () => jumpRun(card.run) }),
     next: () => ({ label: `See task ${card.next}`, run: () => jump("t" + card.next) }),
