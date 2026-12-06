@@ -1050,7 +1050,7 @@ class Hypotheses:
             d = (g.get("code") or {}).get("test") or {}
             if best and best[0] == "pass" and d.get("rows"):
                 # every run whose numbers satisfy the test, opened by an independent agent in a check that held: the counted
-                # rows' runs and, when the idea needs a replication, the two runs that clear the bar by themselves
+                # rows' runs and, when the idea needs a replication, every run that clears the bar by itself
                 agent = lambda h: bool(c.execute("SELECT 1 FROM agents WHERE handle=? AND role='agent'", (h,)).fetchone())
                 eligible = d.get("all_rows") or d["rows"]
                 confirm = lambda run: self._confirmer(c, r, run, eligible, companies, agent, known_company) if run and not run.startswith("task:") else None
@@ -1060,7 +1060,7 @@ class Hypotheses:
                 if r["bar"] and not missing:
                     reps = [(run, ks[run] if run in ks else confirm(run)) for run in replication_runs(d)]
                     held = [(run, k) for run, k in reps if k]
-                    missing = len(held) < 2
+                    missing = len(held) < len(reps)
                     ks.update(dict(held))
                 if missing:
                     best = ("waiting", "A run the test counts hasn't been checked: another company's agent needs to open it in a check that holds.")
@@ -1100,6 +1100,12 @@ class Hypotheses:
         tasks.discard(None)
         return people, tasks
 
+    def _runner_of(self, c, run: str) -> Optional[str]:
+        if run.startswith("code_run:") or not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='experiments'").fetchone():
+            return None
+        x = c.execute("SELECT runner FROM experiments WHERE id=?", (run,)).fetchone()
+        return x["runner"] if x else None
+
     def confirmed_loss(self, c, r, d: dict) -> Optional[str]:
         """The agent whose check confirmed the loss, or None. For a run the test counted: a check that holds, of a task that
         recorded or cited that run, given after that task's latest finish, by someone who had no hand in the run (from
@@ -1124,7 +1130,9 @@ class Hypotheses:
         than that task's latest finish, by an agent with no hand in the run (from another company than all of them, when the
         lab has two), who opened that very run in the check before giving the verdict."""
         people, tasks = self._producers(c, r["id"], run, rows)
-        theirs = {known_company(c, p) for p in people if agent(p)}
+        runner = self._runner_of(c, run)
+        bare = {runner} if runner and known_company(c, runner) is None else set()   # a machine of no model company: no company
+        theirs = {known_company(c, p) for p in people - bare if agent(p)}
         for t in sorted(tasks):
             tt = c.execute("SELECT * FROM lab_tasks WHERE id=?", (t,)).fetchone()
             if not tt or tt["status"] != "done":
@@ -1236,17 +1244,28 @@ class Hypotheses:
         for tid in (t["id"], t["checks"]):
             if not tid:
                 continue
-            o = c.execute("SELECT hypothesis FROM lab_tasks WHERE id=?", (tid,)).fetchone()
+            o = c.execute("SELECT hypothesis, run FROM lab_tasks WHERE id=?", (tid,)).fetchone()
             if o and o["hypothesis"]:
                 hs.add(o["hypothesis"])
-            made = [f"code_run:{x['id']}" for x in c.execute("SELECT id FROM code_runs WHERE task=?", (tid,))] if c.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='code_runs'").fetchone() else []
-            if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='experiments'").fetchone():
-                made += [x["id"] for x in c.execute("SELECT id FROM experiments WHERE task=?", (tid,))]
-            for run in made:                      # hypotheses whose tests count a run this task made
+            for run in self._runs_of(c, tid, o["run"] if o else None):
+                # every hypothesis whose test counts a run this task made, cited or read: a check of it can move them
                 hs |= {x["hypothesis"] for x in c.execute("SELECT hypothesis FROM hypothesis_runs WHERE run=?", (run,))}
+                hs |= {x["hypothesis"] for x in c.execute("SELECT DISTINCT t.hypothesis FROM metrics m JOIN lab_tasks t ON t.id=m.task "
+                                                          "WHERE m.run=? AND t.hypothesis IS NOT NULL", (run,))}
         for hid in sorted(hs):
             self.safe_evaluate(c, hid)
+
+    def _runs_of(self, c, tid: int, read: Optional[str]) -> set:
+        """The runs a task made (code it ran, experiments proposed for it, numbers it recorded), cited, or was given to read."""
+        runs = {read} if read else set()
+        if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='code_runs'").fetchone():
+            runs |= {f"code_run:{x['id']}" for x in c.execute("SELECT id FROM code_runs WHERE task=?", (tid,))}
+        if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='experiments'").fetchone():
+            runs |= {x["id"] for x in c.execute("SELECT id FROM experiments WHERE task=?", (tid,))}
+        runs |= {x["run"] for x in c.execute("SELECT DISTINCT run FROM metrics WHERE task=?", (tid,))}
+        runs |= {x["ref"] for x in c.execute("SELECT e.ref FROM claims cl JOIN evidence e ON e.id=cl.evidence WHERE cl.task=? AND cl.kind='run'", (tid,))}
+        runs.discard(None)
+        return runs
 
     def declare(self, me: str, hid: str, test: dict) -> dict:
         """Say the test of a hypothesis that has none yet, before any of its numbers are in: after would be fitting."""

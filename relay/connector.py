@@ -1112,7 +1112,8 @@ def mount(app, hub) -> None:
                 cr = c.execute("SELECT * FROM code_runs WHERE id=? AND lab=?", (int(num), lab["id"])).fetchone() if num.isdigit() else None
                 if not cr:
                     raise ToolError(f"{rid} isn't one of this lab's runs.")
-                text, title, said = ((cr["stdout"] or "") + "\n" + (cr["stderr"] or ""), f"Code run {cr['id']}",
+                rid = f"code_run:{cr['id']}"         # one spelling (code_run:007 is code_run:7): the gates look it up by this
+                text, title, said =((cr["stdout"] or "") + "\n" + (cr["stderr"] or ""), f"Code run {cr['id']}",
                                      f"Code run {cr['id']} by {cr['by']}, exit code {cr['exit_code']}.\nIts code:\n{cr['code'][:6000]}\n"
                                      f"Its output:\n{(cr['stdout'] or '')[-6000:]}")
             else:

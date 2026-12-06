@@ -670,3 +670,97 @@ def test_a_head_decided_idea_gets_its_gates_worked_out_again(board):
     HY.Hypotheses(app.state.hypotheses.hub)
     x = _hyp(c, kobby, h)
     assert x["status"] == "survived" and x["gates"]["rival"]["state"] != "pass"   # the head's call stands; the snapshot is new
+
+
+def _fresh(app, h):
+    """The verdict a fresh evaluation gives, without storing it."""
+    with app.state.store.tx() as cx:
+        cx.execute("SAVEPOINT fresh")
+        status = app.state.hypotheses.evaluate(cx, h["id"], quiet=True)
+        cx.execute("ROLLBACK TO fresh")
+        cx.execute("RELEASE fresh")
+    return status
+
+
+def test_a_check_of_a_reading_task_moves_every_idea_that_counts_its_run(board):
+    """The reading task belongs to no idea; another idea counts its run. Finishing the check moves that idea to
+    survived, and dropping the check moves it back: the stored verdict never disagrees with a fresh one."""
+    from relay.tests.test_hypotheses import give, opened
+    c, app, kobby, labx = board
+    h = _declared(c, kobby, labx, "Packing helps at 2B").json()
+    a = give(app, labx["id"], "claude", "Find it.", hypothesis=h["id"])
+    ev = opened(app, labx, "claude", a)
+    app.state.tasks.finish("claude", a, "Yes.", [], finding="supports",
+                           claims=[{"text": "helps", "evidence": ev, "quote": "improved long-document accuracy by 2.1 points"}])
+    k = give(app, labx["id"], "gpt", "Check.", checks=a)
+    opened(app, labx, "gpt", k)
+    app.state.tasks.finish("gpt", k, "Holds.", [], "holds")
+    xid, log = _runner_run(app, labx, None, "claude")                            # a run of no task and no idea
+    with app.state.store.tx() as cx:
+        app.state.tasks.run_ended(cx, cx.execute("SELECT * FROM experiments WHERE id=?", (xid,)).fetchone(), "done", "finished")
+        rt = cx.execute("SELECT id, hypothesis FROM lab_tasks WHERE run=?", (xid,)).fetchone()
+    assert rt["hypothesis"] is None
+    app.state.tasks.finish("claude", rt["id"], "It helped.", [], finding="inconclusive")
+    s = give(app, labx["id"], "claude", "Use that run.", hypothesis=h["id"])
+    with app.state.store.tx() as cx:
+        e = app.state.provenance.record(cx, labx["id"], s, "claude", "run", xid, log)
+    app.state.tasks.finish("claude", s, "It helps.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": e, "quote": "done"}])
+    assert _hyp(c, kobby, h)["status"] != "survived" and _fresh(app, h) == _hyp(c, kobby, h)["status"]
+    kr = _open_and_hold(app, labx, rt["id"], xid, "gpt")
+    assert _hyp(c, kobby, h)["status"] == "survived" == _fresh(app, h)
+    app.state.tasks.drop("kobby", kr)
+    assert _hyp(c, kobby, h)["status"] != "survived" and _fresh(app, h) == _hyp(c, kobby, h)["status"]
+
+
+def test_a_runner_of_no_model_company_doesnt_block_a_rival(board):
+    """An Anthropic agent's run on a local machine added as Other: an OpenAI agent's check of it counts."""
+    from relay.tests.test_hypotheses import give
+    c, app, kobby, labx = board
+    c.post("/agents", headers=H(kobby), json={"handle": "box"})
+    h = _declared(c, kobby, labx, "Packing helps at 5B").json()
+    n = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    xid, log = _runner_run(app, labx, n, "box")
+    with app.state.store.tx() as cx:
+        ev = app.state.provenance.record(cx, labx["id"], n, "claude", "run", xid, log)
+    app.state.tasks.finish("claude", n, "It helps.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
+    _open_and_hold(app, labx, n, xid, "gpt")
+    x = _hyp(c, kobby, h)
+    assert x["gates"]["rival"]["state"] == "pass" and x["status"] == "survived", x["gates"]
+
+
+def test_every_replication_that_counts_is_checked(board):
+    from relay.tests.test_hypotheses import give
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    h = _declared(c, kobby, labx, "Short-first helps at 2B", bar=True).json()
+    n = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    ev, _ = _run_as(app, labx, "claude", n, _seeds(*WIN))
+    app.state.tasks.finish("claude", n, "It helps.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
+    _check(app, labx, n)
+    more = []
+    for start, base, new in ((10, [40.1, 40.5, 40.7], [42.1, 42.2, 42.6]), (20, [40.2, 40.3, 40.9], [42.2, 42.4, 42.7])):
+        m = give(app, labx["id"], "claude", "Again, fresh seeds.", hypothesis=h["id"])
+        e, _ = _run_as(app, labx, "claude", m, _seeds(base, new, start=start))
+        app.state.tasks.finish("claude", m, "Again.", [], finding="inconclusive")
+        more.append((m, _ref(app, e)))
+    _open_and_hold(app, labx, *more[0])                                          # two of three replications checked
+    assert _hyp(c, kobby, h)["status"] != "survived"
+    _open_and_hold(app, labx, *more[1])
+    assert _hyp(c, kobby, h)["status"] == "survived"
+
+
+def test_a_code_run_is_kept_under_one_spelling(board):
+    from relay.tests.test_hypotheses import give
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    n = give(app, labx["id"], "claude", "Run it.")
+    _, num = _run_as(app, labx, "claude", n, _seeds(*WIN))
+    app.state.tasks.finish("claude", n, "Ran it.", [])
+    tok = c.post("/agents", headers=H(kobby), json={"handle": "cc"}).json()["token"]      # a connected agent, over MCP
+    c.post(f"/labs/{labx['id']}/members", headers=H(kobby), json={"handle": "cc", "role": "fact-checker"})
+    k = give(app, labx["id"], "cc", "Open the run.", checks=n)
+    r = c.post("/mcp", headers=H(tok), json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                             "params": {"name": "experiment_status", "arguments": {"id": f"code_run:00{num}", "task": k}}})
+    assert r.status_code == 200 and "error" not in r.json(), r.text
+    with app.state.store.ro() as cx:
+        assert [e["ref"] for e in cx.execute("SELECT ref FROM evidence WHERE task=?", (k,))] == [f"code_run:{num}"]
