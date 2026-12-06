@@ -163,7 +163,9 @@ def build(c, hid: str, origin: str = "") -> dict:
              "seeds": r["seeds"] if "seeds" in r.keys() and r["seeds"] else None} if r["metric"] else None)
     tasks = c.execute("SELECT * FROM lab_tasks WHERE hypothesis=? ORDER BY id", (hid,)).fetchall()
     ids = [t["id"] for t in tasks]
-    runs = sorted(set(d.get("runs") or []) | {x["run"] for x in c.execute("SELECT run FROM hypothesis_runs WHERE hypothesis=?", (hid,))})
+    eligible = d.get("all_rows") or d.get("rows") or []
+    runs = sorted(set(d.get("runs") or []) | {u["run"] for u in eligible if u.get("run")}     # every run its numbers came from
+                  | {x["run"] for x in c.execute("SELECT run FROM hypothesis_runs WHERE hypothesis=?", (hid,))})
     evidence = []
     for t in tasks:
         for cl in c.execute("SELECT * FROM claims WHERE task=? ORDER BY rowid", (t["id"],)):
@@ -173,15 +175,19 @@ def build(c, hid: str, origin: str = "") -> dict:
                              "evidence": ({"id": ev["id"], "kind": ev["kind"], "ref": ev["ref"], "url": ev["url"], "title": ev["title"],
                                            "sha256": sha(ev["text"] or ""), "retracted": bool(ev["retracted"]),
                                            "abstract_only": bool(ev["abstract_only"])} if ev else None)})
-    checks = []
-    for t in ids:
-        for k in c.execute("SELECT * FROM lab_tasks WHERE checks=? AND kind='check' ORDER BY id", (t,)):
-            checks.append({"task": k["id"], "checks": t, "by": k["owner"], "company": known_company(c, k["owner"]),
-                           "of": known_company(c, next(x["owner"] for x in tasks if x["id"] == t)), "verdict": k["verdict"],
-                           "status": k["status"], "finished": k["finished"],
-                           "opened": sorted({e["ref"] for e in c.execute("SELECT ref FROM evidence WHERE task=?", (k["id"],))})})
+    def check_of(k):
+        of = c.execute("SELECT owner FROM lab_tasks WHERE id=?", (k["checks"],)).fetchone()
+        return {"task": k["id"], "checks": k["checks"], "by": k["owner"], "company": known_company(c, k["owner"]),
+                "of": known_company(c, of["owner"]) if of else None, "verdict": k["verdict"],
+                "status": k["status"], "finished": k["finished"],
+                "opened": sorted({e["ref"] for e in c.execute("SELECT ref FROM evidence WHERE task=?", (k["id"],))})}
+    checks = [check_of(k) for t in ids for k in c.execute("SELECT * FROM lab_tasks WHERE checks=? AND kind='check' ORDER BY id", (t,))]
+    listed = {x["task"] for x in checks}
+    for kid in (g.get("rival") or {}).get("checks") or []:     # every check the rival gate stood on, wherever its task was
+        k = c.execute("SELECT * FROM lab_tasks WHERE id=? AND kind='check'", (kid,)).fetchone()
+        if k and k["id"] not in listed:
+            checks.append(check_of(k)); listed.add(k["id"])
     keep = ("arm", "seed", "value", "run") + (("group",) if d.get("grouped") else ())   # group: clips of one recording count once
-    eligible = d.get("all_rows") or d.get("rows") or []
     from .hypotheses import novelty
     nov = novelty(c, r) if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prior_work'").fetchone() else None
     hidden = _hidden(c, r, ids, checks, runs)

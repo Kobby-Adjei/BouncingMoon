@@ -848,13 +848,13 @@ def test_a_phones_chrome_leaves_the_screen_to_the_notebook():
 
 def test_phone_and_robustness_fixes_stay():
     js, html = app_files()
-    assert "Couldn't load ${p.company}'s models: " in js and '"data-k": "models-retry"' in js          # the real error, and try again
+    assert "Couldn't load ${whose}'s models: " in js and 'whose = own ? "your server" : p.company' in js and '"data-k": "models-retry"' in js          # the real error, and try again
     assert "function errorBlock(log, error, key)" in js and '"Show the whole traceback"' in js and '"Run again with more minutes"' in js
     assert "You're not a member of this notebook. Its head is ${d.head_name}." in js and '"Ask to join"' in js and '"Back to your notebooks"' in js
     assert '"Skip to the notebook"' in js and "opener.focus({ preventScroll: true })" in js and ".menu button:focus-visible { outline: 2px solid" in html
     assert "const dropClauses" in js and "bm_resume" in js and 'const plural = (n, one, many = one + "s")' in js
     assert '"Start tonight\'s run"' in js and '"Worked overnight: "' in js and "You said not yet" in js
-    assert 'autocomplete: "new-password", "aria-label": `Your ${k.name} key`' in js
+    assert 'autocomplete: "new-password", "aria-label": own ? "Your server\'s key" : `Your ${k.name} key`' in js
     assert ".report table.t td:last-child { min-width: 12em;" in html
 
 

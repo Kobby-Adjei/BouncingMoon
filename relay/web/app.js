@@ -4838,12 +4838,14 @@ async function hostedSheet(provider) {
   try { [provs] = await Promise.all([api("GET", "/hosted/providers"), loadKeys()]); } catch (x) { return toast(x.message); }
   const firms = new Set(agentsIn().map((p) => who(p.handle).company));
   const first = provider || (provs.find((p) => p.has_key && !firms.has(COMPANY_OF[p.id])) || provs.find((p) => p.has_key) || provs.find((p) => !firms.has(COMPANY_OF[p.id])) || provs[0]).id;
-  const pick = select(provs.map((p) => [p.id, p.company, `${p.id === "openrouter" ? "models from many makers" : p.label} · ${p.has_key ? "your key is in Keys" : "needs your key"}`]), first);
+  const pick = select(provs.map((p) => [p.id, p.company, p.id === "own" ? `open models you host · ${p.has_key ? "added in Keys" : "add it in Keys"}`
+    : `${p.id === "openrouter" ? "models from many makers" : p.label} · ${p.has_key ? "your key is in Keys" : "needs your key"}`]), first);
   const rest = h("div", { class: "stack" });
   let state = null;
   async function paint() {
     const p = provs.find((x) => x.id === pick.value), k = keyOf(p.id);
-    const name = freeName(`${{ openai: "gpt", claude: "claude", gemini: "gemini", grok: "grok", openrouter: "or" }[p.id] || p.id}-runs-here`);
+    const name = freeName(`${{ openai: "gpt", claude: "claude", gemini: "gemini", grok: "grok", openrouter: "or", own: "open" }[p.id] || p.id}-runs-here`);
+    const own = p.id === "own", whose = own ? "your server" : p.company;
     const nm_ = input({ value: name, maxlength: "32" }); slug(nm_);
     let models = p.models, listErr = null;
     if (!models.length && (p.has_key || p.lists_models)) { try { models = await api("GET", `/hosted/models?provider=${enc(p.id)}`); } catch (x) { models = []; listErr = x.message || "It didn't answer."; } }
@@ -4852,12 +4854,15 @@ async function hostedSheet(provider) {
     const many = p.id === "openrouter";
     const mc = modelChoice({ plan: false, models: models.map((x) => many ? x : { id: x.id, label: x.label }), mode: "auto", best, listErr });
     // the list didn't come: say what went wrong, with a retry (never "add the key" when the key is there)
-    const listLine = listErr ? h("p", { class: "no", "data-k": "models-failed" }, `Couldn't load ${p.company}'s models: ${short(listErr, 160)} `,
+    const listLine = listErr ? h("p", { class: "no", "data-k": "models-failed" }, `Couldn't load ${whose}'s models: ${short(listErr, 160)} `,
       h("button", { class: "link", type: "button", "data-k": "models-retry", onclick: () => paint() }, "Try again")) : null;
     const bad = k && k.status === "bad";
     const keyLine = p.has_key
-      ? h("p", { class: bad ? "no" : "ok", "data-k": "uses-key" }, bad ? `Your ${p.company} key didn't work: ${k.problem} ` : `Uses your ${p.company} key `, bad ? null : ICON.check(),
+      ? h("p", { class: bad ? "no" : "ok", "data-k": "uses-key" }, bad ? (own ? `Your server didn't work: ${k.problem} ` : `Your ${p.company} key didn't work: ${k.problem} `)
+          : own ? `Runs on your server${k && k.host ? ` at ${k.host}` : ""} ` : `Uses your ${p.company} key `, bad ? null : ICON.check(),
           bad ? h("button", { class: "link", type: "button", onclick: () => openKeys(p.id, true) }, "Replace it in Keys") : null)
+      : own ? h("p", { "data-k": "needs-key" }, "Add your server's address in Keys first. ",      // an address and a key: they go in Keys
+          h("button", { class: "link", type: "button", "data-k": "own-to-keys", onclick: () => openKeys("own", true) }, "Add it in Keys"))
       : (() => {                                     // the key goes in right here: the sheet stays, and goes on once it's saved
         const kin = input({ type: "password", autocomplete: "new-password", placeholder: "Paste the key", "aria-label": `Your ${p.company} key`, "data-k": "inline-key" });
         const kerr = h("p", { class: "err", role: "alert" });
@@ -4878,7 +4883,7 @@ async function hostedSheet(provider) {
   const made = await sheet({ title: "Add an agent on your keys", yes: "Add it", busy: "Adding…", body: [field("Company", pick), rest],
     run: async () => {
       const { p, nm: nm_, mc } = state, v = mc.value();
-      if (!p.has_key) throw new Error(`Add your ${p.company} key in Keys first.`);
+      if (!p.has_key) throw new Error(p.id === "own" ? "Add your own model server in Keys first." : `Add your ${p.company} key in Keys first.`);
       if (!nm_.value.trim()) throw new Error("Give it a name.");
       if (v.mode === "pick" && !v.model) throw new Error("Pick a model.");
       return (await api("POST", "/hosted/agents", { provider: p.id, name: nm_.value.trim(), model: v.model })).handle;
@@ -4949,8 +4954,8 @@ function keyMark(k) {
 }
 function keyState(k) {
   if (k.status === "none") return [k.hub_pays ? "Not added · this hub's own Modal account is used meanwhile" : "Not added", "dim"];
-  if (k.status === "bad") return [`Didn't work: ${k.problem}`, "no"];
-  return [`Saved${k.last4 ? ` · ends ${k.last4}` : ""}${k.checked ? ` · checked ${day(k.checked)}` : ""}`, "ok"];
+  if (k.status === "bad") return [`Didn't work${k.host ? ` · ${k.host}` : ""}: ${k.problem}`, "no"];
+  return [`Saved${k.host ? ` · ${k.host}` : k.last4 ? ` · ends ${k.last4}` : ""}${k.checked ? ` · checked ${day(k.checked)}` : ""}`, "ok"];
 }
 function keyRow(k) {
   const open = ui.keyOpen && ui.keyOpen.id === k.id ? ui.keyOpen.what : null;
@@ -4966,8 +4971,10 @@ function keyRow(k) {
   let form = null;
   if (open === "add") {
     const err = h("p", { class: "err", role: "alert" });
-    const modal = k.id === "modal";
-    const one = modal ? null : input({ type: "password", autocomplete: "new-password", "aria-label": `Your ${k.name} key`, placeholder: "Paste the key", "data-k": "key-input" });     // never filled from saved passwords
+    const modal = k.id === "modal", own = k.id === "own";     // own: a server's address, and its key when it needs one
+    const url = own ? input({ type: "url", inputmode: "url", placeholder: "https://my-box.example.com/v1", "aria-label": "Your server's address", "data-k": "key-input" }) : null;
+    const one = modal ? null : input({ type: "password", autocomplete: "new-password", "aria-label": own ? "Your server's key" : `Your ${k.name} key`,
+      placeholder: own ? "Only if it asks for one" : "Paste the key", ...(own ? {} : { "data-k": "key-input" }) });     // never filled from saved passwords
     const tid = modal ? input({ placeholder: "ak-…", "aria-label": "Modal token ID", "data-k": "key-input" }) : null;
     const sec = modal ? input({ type: "password", autocomplete: "new-password", placeholder: "as-…", "aria-label": "Modal token secret" }) : null;
     const save = h("button", { class: "btn primary small", type: "submit", "data-k": "key-save" }, "Save");
@@ -4975,13 +4982,20 @@ function keyRow(k) {
       e.preventDefault(); err.textContent = ""; save.disabled = true; save.textContent = "Checking…";
       try {
         if (modal) { if (!tid.value.trim() || !sec.value.trim()) throw new Error("Paste both parts of the token."); await api("POST", "/cloud/key", { token_id: tid.value.trim(), token_secret: sec.value.trim() }); }
+        else if (own) {
+          if (!url.value.trim()) throw new Error("Paste your server's address.");
+          const r = await api("POST", k.save, { url: url.value.trim(), key: one.value.trim() });
+          ui.ownModels = r.models;
+          return await reload(`Saved. ${r.host} lists ${r.models.length} model${r.models.length === 1 ? "" : "s"}.`);
+        }
         else if (k.save) { if (!one.value.trim()) throw new Error(`Paste your ${k.name} key.`); await api("POST", k.save, { key: one.value.trim() }); }
         else { if (!one.value.trim()) throw new Error(`Paste your ${k.name} key.`); await api("POST", "/hosted/keys", { provider: k.id, key: one.value.trim() }); }
         await reload(`Saved. ${k.name} took it.`);
       } catch (x) { err.textContent = x.message; save.disabled = false; save.textContent = "Save"; }
     }, onkeydown: (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); ui.keyOpen = null; drawSide(); focusKey(k.id); } } },
-      modal ? [field("Token ID", tid), field("Token secret", sec)] : one,
-      h("p", { class: "hint", text: `From ${k.where}. Checked with ${k.name} now, then kept sealed: never shown again, never in a log.` }),
+      modal ? [field("Token ID", tid), field("Token secret", sec)] : own ? [field("Address", url), field("Key", one)] : one,
+      h("p", { class: "hint", text: own ? "A public https address: vLLM, Ollama or LM Studio behind a tunnel, llama.cpp, Groq, Together, Fireworks. Checked now by listing its models, then kept sealed."
+        : `From ${k.where}. Checked with ${k.name} now, then kept sealed: never shown again, never in a log.` }),
       h("div", { class: "row" }, save, h("button", { class: "btn small", type: "button", onclick: () => { ui.keyOpen = null; drawSide(); focusKey(k.id); } }, "Cancel")), err);
   } else if (open === "remove") {
     const yes = h("button", { class: "btn small danger", type: "button", "data-k": "key-remove-yes", onclick: press(async () => {
@@ -4995,7 +5009,10 @@ function keyRow(k) {
       k.status === "none" && !(k.uses.agents || []).length
         ? h("span", { class: "grow" }, h("span", { class: "kname" }, h("b", { text: k.name }), h("span", { class: "dim", text: ` · ${k.about}${k.where ? ` · from ${k.where}` : ""}` })))
         : h("span", { class: "grow" }, h("span", { class: "kname" }, h("b", { text: k.name }), h("span", { class: "dim", text: ` · ${k.about}` })),
-          h("span", { class: "kstate " + tone, text: state }), h("span", { class: "dim kuse", text: k.uses.words }))),
+          h("span", { class: "kstate " + tone, text: state }), h("span", { class: "dim kuse", text: k.uses.words }),
+          // just saved: what the server lists, so the person sees it answered
+          k.id === "own" && k.status === "ok" && ui.ownModels && ui.ownModels.length
+            ? h("span", { class: "kmodels", "data-k": "own-models", text: `Lists ${ui.ownModels.slice(0, 6).join(", ")}${ui.ownModels.length > 6 ? ` and ${ui.ownModels.length - 6} more` : ""}` }) : null)),
     h("div", { class: "kacts" }, ...acts), form);
 }
 function focusKey(id, sel) { requestAnimationFrame(() => { const r = app.querySelector(`[data-key="${CSS.escape(id)}"]`); if (!r) return; const f = (sel && r.querySelector(sel)) || r.querySelector("form input") || r; f.focus(); }); }
