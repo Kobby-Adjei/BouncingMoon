@@ -1271,13 +1271,15 @@ class Labs:
 
     def run_hidden(self, c, thread: int, run_task, me: str, task: Optional[int] = None) -> bool:
         """A blind step: is a run of this lab (by the task that asked for it) the others' work, which `me` doesn't see until
-        the step ends? The head sees every run, and a check opens the run of the work it checks (`task`: the check)."""
+        the step ends? The head sees every run, and a check opens the run of the work it checks (`task`: the check, once
+        it has started)."""
         if run_task is None or not c.execute("SELECT 1 FROM sqlite_master WHERE name='labs'").fetchone():
             return False
         r = self.of_thread(c, thread)
         if not r or me == r["head"]:
             return False
-        if task is not None and c.execute("SELECT 1 FROM lab_tasks WHERE id=? AND owner=? AND checks=?", (task, me, run_task)).fetchone():
+        if task is not None and c.execute("SELECT 1 FROM lab_tasks WHERE id=? AND owner=? AND checks=? AND status='working'",
+                                          (task, me, run_task)).fetchone():     # started: a check still held for the head's OK waits
             return False
         return run_task in self.blind_hidden(c, step_of(r), me)["tasks"]
 
