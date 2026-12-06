@@ -78,3 +78,25 @@ def test_send_backs_are_never_lost_with_slow_work_in_the_transaction(lab, monkey
             with app.state.store.tx() as cx:          # put it back so the next round can go
                 cx.execute("UPDATE lab_tasks SET status='done' WHERE id=?", (n,))
     assert lost == 0, f"{lost} of 8 send-backs never ran"
+
+
+def test_a_failed_wake_keeps_the_saved_task_and_wakes_the_rest(lab):
+    """After the commit, a wake that raises must not turn the saved change into an error or skip the next wake."""
+    c, app, kobby = lab
+    n = _done_task(c, kobby)
+    seen, hub = [], app.state.tasks.hub
+    orig = hub.on_turn
+
+    def flaky(owner, task_id):
+        seen.append(task_id)
+        if len(seen) == 1:
+            raise RuntimeError("can't start a thread")
+    hub.on_turn = flaky
+    try:
+        with app.state.store.tx() as cx:
+            app.state.tasks.back_in(cx, "kobby", n, "Please redo.")
+            app.state.tasks._woke("kobby", n)
+    finally:
+        hub.on_turn = orig
+    assert seen == [n, n]
+    assert c.get(f"/tasks/{n}", headers=H(kobby)).json()["status"] == "waiting"

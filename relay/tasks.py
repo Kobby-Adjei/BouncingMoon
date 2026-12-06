@@ -19,6 +19,7 @@ See docs/lab.md.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from typing import Optional
@@ -389,8 +390,15 @@ class Tasks:
         wake waits for the commit: the worker is another thread, and it must read the task as committed, or it sees the
         old status, does nothing, and the wake is lost."""
         hook = getattr(self.hub, "on_turn", None)
-        if hook:
-            self.hub.store.after_commit(lambda: hook(owner, n))
+        if not hook:
+            return
+
+        def wake():
+            try:                                       # the task is already saved: a failed wake must not turn the
+                hook(owner, n)                         # request into an error, or skip the other tasks' wakes
+            except Exception:
+                logging.getLogger("relay.tasks").exception("waking task %s for %s failed", n, owner)
+        self.hub.store.after_commit(wake)
 
     # ------------------------------------------------------------ doing
     def _mine(self, c, me: str, n: int):
