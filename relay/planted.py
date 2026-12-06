@@ -10,6 +10,8 @@ and the outcome is scored against the truth:
                  company's agent opens the run and its check holds, it is falsified.
 - noise:         the arms differ by no more than chance. The code gate must not pass, and it is never falsified.
 - fake quote:    the supporting claim quotes words that aren't in the source. The hub must refuse it.
+- unchecked run: (with a checker) a checked source backs it, but the winning numbers come from a run nobody else opened.
+                 It must not survive.
 
 The false-pass count is the number that matters: how often a gate let through something we know is false. The planted
 cases are far from the bar on purpose; `sweep` measures the bar itself: how often pure noise passes (or is called a loss)
@@ -103,6 +105,27 @@ def run(app, client, token: str, lab: dict, H, declare: bool = True, checker: st
             out["fake_quote"].append("refused")
     false_pass = out["wrong_way"].count("pass") + out["noise"].count("pass") + out["fake_quote"].count("accepted")
     planted_false = len(WRONG_WAY) + len(NOISE) + len(FAKE_QUOTES)
+    if checker and declare:
+        # unchecked run: a source backs the idea and the rival checked that source, but the numbers that pass the test come
+        # from a run nobody else opened (its task called itself inconclusive). We wrote those numbers: it must not survive.
+        h = hypothesis("Packing documents helps at 350M")
+        a = give("Find it.", h["id"])
+        with st.store.tx() as c:
+            ev = st.provenance.record(c, lab["id"], a, "claude", "page", "https://example.org/planted", PAGE)
+        st.tasks.finish("claude", a, "Found it.", [], finding="supports",
+                        claims=[{"text": "gain", "evidence": ev, "quote": "improved long-document accuracy by 2.1 points"}])
+        with st.store.tx() as c:
+            k = st.tasks.give(c, row["head"], lab["id"], checker, "Open the source and check it.", checks=a)["task"]["id"]
+            st.provenance.record(c, lab["id"], k, checker, "page", "https://example.org/planted", PAGE)
+        st.tasks.finish(checker, k, "Opened it: those are its words.", [], "holds")
+        m = give("Run it.", h["id"])
+        st.cloud.run_code("claude", row, m, _code(*TRUE_CASES[0][1:]))
+        st.cloud.close(m)
+        st.tasks.finish("claude", m, "Ran it.", [], finding="inconclusive")
+        statuses["unchecked_run"] = [client.get(f"/hypotheses/{h['id']}", headers=H(token)).json()["status"]]
+        out["unchecked_run"] = statuses["unchecked_run"]
+        false_pass += statuses["unchecked_run"].count("survived")
+        planted_false += 1
     missed_true = sum(1 for s in out["true"] if s != "pass")
     out["score"] = {"false_pass": false_pass, "planted_false": planted_false, "missed_true": missed_true, "planted_true": len(TRUE_CASES)}
     return out
@@ -134,7 +157,7 @@ def main() -> None:   # pragma: no cover - a command, exercised by the test
     from .hub import create_app
     with tempfile.TemporaryDirectory() as d:
         admin = "planted-admin-token-1234567890"
-        app = create_app(data_dir=d, admin_token=admin, caption_threads=False, media_threads=False, hosted_workers=False,
+        app = create_app(data_dir=d, admin_token=admin, hosted_workers=False,
                          cloud_box=sandbox.LocalBox)
         c = TestClient(app)
         H = lambda t: {"Authorization": f"Bearer {t}"}
@@ -148,8 +171,8 @@ def main() -> None:   # pragma: no cover - a command, exercised by the test
         r = run(app, c, head, lab, H, checker="gpt")
         s = r["score"]
         print(f"False passes: {s['false_pass']} of {s['planted_false']} planted false. Missed: {s['missed_true']} of {s['planted_true']} planted true.")
-        for k in ("true", "wrong_way", "noise", "fake_quote"):
-            print(f"  {k}: {', '.join(r[k])}" + (f"  → {', '.join(r['status'][k])}" if k in r["status"] else ""))
+        for k in ("true", "wrong_way", "noise", "fake_quote", "unchecked_run"):
+            print(f"  {k}: {', '.join(r[k])}" + (f"  → {', '.join(r['status'][k])}" if k in r["status"] and k != "unchecked_run" else ""))
     print("The bar, by simulation (pass = the declared arm passed; effect in seed standard deviations):")
     for x in sweep():
         print(f"  {x['seeds']:>2} seeds, effect {x['effect_sd']:.0f} SD: pass {x['pass']:.1%}, called a loss {x['wrong_way']:.1%}")

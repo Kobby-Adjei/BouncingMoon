@@ -437,3 +437,54 @@ def test_a_verdict_that_cant_be_worked_out_never_undoes_the_run():
     d = directed_test([{"arm": "a", "seed": i, "value": v} for i, v in enumerate([-1e308, 0.0, 1e308])]
                       + [{"arm": "b", "seed": i, "value": v} for i, v in enumerate([1.0, 2.0, 3.0])], "a", "b", True)
     assert d["arms"]["a"]["spread"] is None                                               # an infinite spread isn't reported as a number
+
+
+def test_numbers_from_a_run_nobody_else_opened_cant_carry_an_idea(board):
+    """Codex's case: a source backs the idea and the rival checked that source, while the winning METRIC numbers come from
+    another task, called inconclusive, that nobody checked. Then a supporting run checked by a rival who opened nothing."""
+    from relay.tests.test_hypotheses import give, opened
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    h = _declared(c, kobby, labx, "Short-first ordering helps at 1B").json()
+    a = give(app, labx["id"], "claude", "Find it.", hypothesis=h["id"])
+    ev = opened(app, labx, "claude", a)
+    app.state.tasks.finish("claude", a, "Yes.", [], finding="supports",
+                           claims=[{"text": "helps", "evidence": ev, "quote": "improved long-document accuracy by 2.1 points"}])
+    k = give(app, labx["id"], "gpt", "Check.", checks=a)
+    opened(app, labx, "gpt", k)
+    app.state.tasks.finish("gpt", k, "Holds.", [], "holds")
+    m = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    run_ev, _ = _run_as(app, labx, "claude", m, _seeds([40.0, 40.4, 40.8], [42.0, 42.3, 42.5]))
+    app.state.tasks.finish("claude", m, "Ran it.", [], finding="inconclusive")
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["gates"]["code"]["state"] == "pass" and x["gates"]["rival"]["state"] == "waiting" and x["status"] != "survived", x["gates"]
+    import json
+    from relay import hypotheses as HY
+    with app.state.store.tx() as cx:                    # a verdict stored under the older rule is worked out again, once, on start
+        cx.execute("UPDATE hypotheses SET status='survived', gates=? WHERE id=?", (json.dumps({"rival": {"state": "pass", "says": "old"}}), h["id"]))
+        cx.execute("DELETE FROM meta WHERE key='rival_rule'")
+    HY.Hypotheses(app.state.hypotheses.hub)
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] != "survived"
+    with app.state.store.ro() as cx:
+        assert cx.execute("SELECT value FROM meta WHERE key='rival_rule'").fetchone()["value"] == HY.RIVAL_RULE
+    m2 = give(app, labx["id"], "claude", "Run it again.", hypothesis=h["id"])
+    _run_as(app, labx, "claude", m2, _seeds([40.0, 40.4, 40.8], [42.0, 42.3, 42.5], start=3))
+    app.state.tasks.finish("claude", m2, "Ran it.", [], finding="supports")
+    k2 = give(app, labx["id"], "gpt", "Check.", checks=m2)
+    app.state.tasks.finish("gpt", k2, "Holds.", [], "holds")                       # opened nothing
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] != "survived"
+    k3 = give(app, labx["id"], "gpt", "Open the run and check it.", checks=m)        # the rival opens the run that carries it
+    with app.state.store.tx() as cx:
+        e = cx.execute("SELECT ref, text FROM evidence WHERE id=?", (run_ev,)).fetchone()
+        app.state.provenance.record(cx, labx["id"], k3, "gpt", "run", e["ref"], e["text"])
+    app.state.tasks.finish("gpt", k3, "Opened the run: those are its numbers.", [], "holds")
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["gates"]["rival"]["state"] == "pass" and x["status"] == "survived", x["gates"]
+
+
+def test_with_a_rival_checker_nothing_planted_false_gets_through(board):
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    r = P.run(app, c, kobby, labx, H, checker="gpt")
+    assert r["score"] == {"false_pass": 0, "planted_false": 8, "missed_true": 0, "planted_true": 3}, r
+    assert r["unchecked_run"] == ["testing"]

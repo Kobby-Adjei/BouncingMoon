@@ -67,6 +67,7 @@ FINDINGS = ("supports", "refutes", "inconclusive")
 SEEDS_MIN = 3
 ALPHA = 0.01                 # one-sided, each way: a win or a loss must be this unlikely by chance alone
 GATES_VERSION = 3            # bump when the rules change: stored verdicts are worked out again on start
+RIVAL_RULE = "2"             # the rival gate's rule alone: 2 = every run whose numbers the test counts needs a rival who opened it
 ROWS_MAX = 4000              # measurements one open verdict call takes
 METRIC_LINE = re.compile(r"^\s*METRIC\s+(.+)$", re.M)
 PAIR = re.compile(r"(\w+)=(\"[^\"]*\"|\S+)")
@@ -719,9 +720,18 @@ class Hypotheses:
             c.execute("CREATE TABLE IF NOT EXISTS hypothesis_runs(hypothesis TEXT NOT NULL, run TEXT NOT NULL, task INTEGER, "
                       "created REAL NOT NULL, PRIMARY KEY(hypothesis, run, task))")
             # verdicts worked out under older rules are worked out again, once, under these (quietly: no new posts)
+            # A change to the rival rule alone (which work needs a rival's check) re-evaluates open verdicts once, without a
+            # new GATES_VERSION: a signed receipt carries only the code gate, and a new version would make every receipt
+            # already issued fail to verify.
+            meta = c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone()
+            seen = c.execute("SELECT value FROM meta WHERE key='rival_rule'").fetchone() if meta else None
+            stale, ok = not meta or (seen["value"] if seen else None) != RIVAL_RULE, True
             for r in c.execute("SELECT id FROM hypotheses WHERE decided_by IS NULL AND status!='untested' "
-                               "AND COALESCE(gates_version, 0) < ?", (GATES_VERSION,)).fetchall():
-                self.safe_evaluate(c, r["id"], quiet=True)     # one bad row mustn't stop the hub from starting
+                               "AND (COALESCE(gates_version, 0) < ? OR ?)", (GATES_VERSION, int(stale))).fetchall():
+                ok = self.safe_evaluate(c, r["id"], quiet=True) and ok     # one bad row mustn't stop the hub from starting
+            if meta and ok:                           # only once every one was worked out: a failed one is tried next start
+                c.execute("INSERT INTO meta(key, value) VALUES ('rival_rule', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                          (RIVAL_RULE,))
 
     # ------------------------------------------------------------ reading
     def row(self, c, hid: str):
@@ -1028,7 +1038,14 @@ class Hypotheses:
                         best = ("waiting", "Checked only by the same company, or only partly. A check by another company's agent is needed.")
                 if best and best[0] == "fail":
                     break
-            g["rival"] = {"state": best[0], "says": best[1]} if best else {"state": "waiting", "says": "Waiting for someone else to check it."}
+            used = ((g.get("code") or {}).get("test") or {}).get("rows") or []
+            if best and best[0] == "pass" and used:   # every run whose numbers the test counts, opened by a rival in a check that held
+                agent = lambda h: bool(c.execute("SELECT 1 FROM agents WHERE handle=? AND role='agent'", (h,)).fetchone())
+                runs = sorted({u["run"] for u in used if u.get("run")})
+                if any(not u.get("run") for u in used) or any(
+                        not self._confirmer(c, r, run, used, companies, agent, known_company) for run in runs):
+                    best = ("waiting", "A run the test counts hasn't been checked: another company's agent needs to open it in a check that holds.")
+            g["rival"] ={"state": best[0], "says": best[1]} if best else {"state": "waiting", "says": "Waiting for someone else to check it."}
         return g
 
     def _producers(self, c, hid: str, run: str, rows: list) -> tuple:
@@ -1106,16 +1123,19 @@ class Hypotheses:
                 return True
         return False
 
-    def safe_evaluate(self, c, hid: str, quiet: bool = False) -> None:
-        """Work a verdict out without risking the write it rides on: if it fails, its own changes are undone and the rest stands."""
+    def safe_evaluate(self, c, hid: str, quiet: bool = False) -> bool:
+        """Work a verdict out without risking the write it rides on: if it fails, its own changes are undone and the rest
+        stands. Whether it was worked out."""
         c.execute("SAVEPOINT verdict")
         try:
             self.evaluate(c, hid, quiet=quiet)
             c.execute("RELEASE verdict")
+            return True
         except Exception as e:
             c.execute("ROLLBACK TO verdict")
             c.execute("RELEASE verdict")
             print(f"[relay] couldn't work out {hid}: {e}", flush=True)
+            return False
 
     def evaluate(self, c, hid: str, quiet: bool = False) -> Optional[str]:
         """Recompute the gates and the status they lead to (a head's decision stands until reopened)."""
