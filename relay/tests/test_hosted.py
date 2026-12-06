@@ -551,3 +551,30 @@ def test_a_runs_claude_and_openrouter_calls_price_their_cached_tokens():
     got = MC.cost_of("anthropic/claude-x", *MC.usage_of("openrouter", reply), rates=r, cached=MC.cached_of("openrouter", reply))
     assert got == pytest.approx((1_000 * 3 + 8_000 * 0.3 + 1_000 * 3.75 + 100 * 15) / 1e6)
     assert MC.cached_of("gemini", {"usage": {}}) == (0, 0, 0) and MC.cached_of("openai", None) == (0, 0, 0)
+
+
+def test_a_runs_reservation_covers_a_prompt_written_to_the_cache():
+    from relay import modelcalls as MC
+    from relay import openrouter as OR
+    info = dict(out=100, chars=0, images=0, seconds=0)
+    size = 200_000                                      # about 100K prompt tokens, every one of them maybe a cache write
+    r = OR.rates({"pricing": {"prompt": "0.000005", "completion": "0.00003", "input_cache_write": "0.00000625"}})
+    worst, tin, _, _ = MC.worst_case("openai/gpt-x", size, info, r)
+    assert worst >= MC.cost_of("openai/gpt-x", tin, 100, rates=r, cached=(0, tin, 0)) - 1e-12
+    worst, tin, _, _ = MC.worst_case("claude-opus-5-5", size, info)           # Claude: an hour's write is 2x input
+    assert worst >= MC.cost_of("claude-opus-5-5", tin, 100, cached=(0, tin, tin)) - 1e-12
+    cheap = OR.rates({"pricing": {"prompt": "0.000005", "completion": "0.00003", "input_cache_write": "0.000001"}})
+    assert MC.worst_case("openai/gpt-x", size, info, cheap)[0] == pytest.approx(MC.cost_of("openai/gpt-x", tin, 100, rates=cheap))
+
+
+def test_openrouters_long_prompt_cache_prices_hold_past_the_threshold():
+    from relay import modelcalls as MC
+    from relay import openrouter as OR
+    over = {"min_prompt_tokens": 100_000, "prompt": "0.0000005", "completion": "0.0000025"}
+    base = {"prompt": "0.0000001", "completion": "0.0000005", "input_cache_read": "0.00000001", "input_cache_write": "0.000000125"}
+    listed = OR.rates({"pricing": {**base, "overrides": [{**over, "input_cache_read": "0.00000005", "input_cache_write": "0.000000625"}]}})
+    right = (10_000 * .50 + 110_000 * .05 + 1_000 * 2.50) / 1e6
+    assert MC.cost_of("anthropic/claude-haiku-x", 120_000, 1_000, rates=listed, cached=(110_000, 0, 0)) == pytest.approx(right)
+    scaled = OR.rates({"pricing": {**base, "overrides": [over]}})              # the override lists no cache price: scaled up
+    assert MC.cost_of("anthropic/claude-haiku-x", 120_000, 1_000, rates=scaled, cached=(110_000, 0, 0)) == pytest.approx(right)
+    assert MC.cost_of("anthropic/claude-haiku-x", 50_000, 0, rates=listed, cached=(50_000, 0, 0)) == pytest.approx(50_000 * .01 / 1e6)

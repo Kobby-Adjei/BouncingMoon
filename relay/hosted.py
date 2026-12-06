@@ -946,7 +946,7 @@ class Hosted:
         OpenRouter's own list for its models (none listed, it doesn't run), the hub's table for the others."""
         if provider == "openrouter":
             r_ = openrouter_rates(model, key, tools=True)
-            return r_["in_out"], r_["request"], r_["long"], {k: r_.get(k) for k in ("cache_read", "cache_write")}
+            return r_["in_out"], r_["request"], r_["long"], {k: r_.get(k) for k in ("cache_read", "cache_write", "long_cache")}
         r_ = rates_of(model)
         return r_["in_out"], 0.0, r_["long"], None
 
@@ -1089,9 +1089,11 @@ class Hosted:
             searches += turn.searches
             turns += 1
             said += turn.cost or 0.0
-            rate = long[1] if long and turn.tokens_in > long[0] else price      # a turn's long prompt: its higher rate
+            past = bool(long and turn.tokens_in > long[0])
+            rate = long[1] if past else price                                    # a turn's long prompt: its higher rate
+            cache_rates = ((listed or {}).get("long_cache") or {}) if past else listed
             by_tokens += prompt_cost(model, rate[0], turn.tokens_in, getattr(turn, "cache_read", 0), getattr(turn, "cache_write", 0),
-                                     getattr(turn, "cache_write_1h", 0), listed) \
+                                     getattr(turn, "cache_write_1h", 0), cache_rates) \
                 + turn.tokens_out * rate[1] / 1e6                # cache reads and writes at their own prices
             cost = by_tokens + searches * SEARCH_PRICE + turns * fee
             cost = max(cost, said)                       # what the provider said it cost, when that's more

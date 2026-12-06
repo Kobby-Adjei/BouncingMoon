@@ -200,15 +200,17 @@ def cost_of(model: str, tokens_in: int, tokens_out: int, audio_in: int = 0, rate
     written for an hour) of the prompt's tokens, at prompt caching's own prices (hosted.prompt_cost)."""
     r = rates or rates_of(model)
     pin, pout = r["in_out"]
+    listed = r
     if r["long"] and tokens_in > r["long"][0]:
         pin, pout = r["long"][1]
+        listed = r.get("long_cache") or {}           # cache prices past the threshold; none listed: the long rate's share
     if r["audio"] is not None:
         audio_rate = r["audio"]
     else:
         audio_rate = pin if rates else next((x for p, x in AUDIO_FALLBACK if re.match(p, model or "")), pin)
     pa = max(pin, audio_rate)
     audio_in = max(0, min(audio_in, tokens_in))
-    text = prompt_cost(model, pin, tokens_in - audio_in, *cached, listed=r) if any(cached) else (tokens_in - audio_in) * pin / 1e6
+    text = prompt_cost(model, pin, tokens_in - audio_in, *cached, listed=listed) if any(cached) else (tokens_in - audio_in) * pin / 1e6
     return text + (audio_in * pa + tokens_out * pout) / 1e6 + max(0, images) * r.get("image", 0.0) + r.get("request", 0.0)
 
 
@@ -583,7 +585,10 @@ def worst_case(model: str, size: int, info: dict, rates: Optional[dict] = None) 
     audio = math.ceil(info["seconds"] * AUDIO_TOKENS_PER_SECOND)
     tin = min(CONTEXT_MAX, max(0, size - info["chars"]) // 2 + 1 + info["images"] * IMAGE_TOKENS + audio)
     audio = min(audio, tin)
-    return cost_of(model, tin, info["out"], audio, rates, info["images"]), tin, audio, info["out"]
+    plain = cost_of(model, tin, info["out"], audio, rates, info["images"])
+    text = tin - audio               # the call may write its whole prompt to the cache, for an hour, at the higher price
+    written = cost_of(model, tin, info["out"], audio, rates, info["images"], cached=(0, text, text)) if text else plain
+    return max(plain, written), tin, audio, info["out"]
 
 
 def route(provider: str, path: str, body) -> str:

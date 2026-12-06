@@ -175,7 +175,7 @@ def rates(raw: dict) -> Optional[dict]:
         if not isinstance(o, dict):
             return None
         vals = {}
-        for k in ("prompt", "completion", "audio"):
+        for k in ("prompt", "completion", "audio", "input_cache_read", "input_cache_write"):
             if o.get(k) not in (None, ""):
                 v = _usd(o.get(k))
                 if v is None:
@@ -199,11 +199,23 @@ def rates(raw: dict) -> Optional[dict]:
         long_rate = (long_at, (_per_million(lin), _per_million(lout)))
     else:
         long_rate = None
-    # prompt caching's own prices, when listed; one it lists but can't be read counts at the full input rate
-    cache = {k: _usd(p.get(f"input_{k}")) for k in ("cache_read", "cache_write")}
+    # prompt caching's own prices, when listed; one it lists but can't be read counts at the full input rate. Past the
+    # long-prompt threshold: the override's cache price, or the base one scaled as the input rate is
+    cache = {}
+    for k in ("cache_read", "cache_write"):
+        listed, said = p.get(f"input_{k}"), got.get(f"input_{k}")         # said: a by-the-clock or unconditional override
+        v = _usd(listed)
+        cache[k] = None if v is None and listed not in (None, "") else \
+            (max(v or 0.0, said or 0.0) if v is not None or said is not None else None)
+    long_cache = None
+    if long_at is not None:
+        lin = max(pin, long.get("prompt", pin))
+        long_cache = {k: max(v, long.get(f"input_{k}", 0.0)) if f"input_{k}" in long or not pin else v * lin / pin
+                      for k, v in cache.items() if v is not None}
+        long_cache = {k: _per_million(long_cache[k]) if k in long_cache else None for k in cache}
     return {"in_out": (_per_million(pin), _per_million(pout)), "audio": None if audio is None else _per_million(audio),
             "long": long_rate, "image": got.get("image", 0.0), "request": got.get("request", 0.0), "verified": True,
-            **{k: None if v is None else _per_million(v) for k, v in cache.items()}}
+            **{k: None if v is None else _per_million(v) for k, v in cache.items()}, "long_cache": long_cache}
 
 
 def max_price(r: dict) -> dict:
