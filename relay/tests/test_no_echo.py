@@ -227,6 +227,17 @@ def test_run_again_is_not_the_same_when_an_earlier_cell_failed_or_changed(lab):
     cloud.Box = plain
     x = again()
     assert x["status"] == "done" and x["same"] == 1, x                      # a faithful replay still counts
+    from relay import record as RD
+    with app.state.store.ro() as cx:
+        assert RD._reproduced(cx, f"code_run:{last['id']}")
+    first = c.get(f"/tasks/{n}/code", headers=H(kobby)).json()[0]["id"]
+    with app.state.store.tx() as cx:                                          # its first run's machine failed under cell 1 too
+        cx.execute("UPDATE code_runs SET exit_code=-1 WHERE id=?", (first,))
+    cloud.Box = Flaky
+    x = again()
+    assert x["status"] == "failed" and x["same"] != 1, x                    # two failures are not a reproduction
+    with app.state.store.ro() as cx:                                          # the latest replay decides the record
+        assert not RD._reproduced(cx, f"code_run:{last['id']}")
 
 
 def test_the_mcp_receipt_names_the_configured_hub(board, monkeypatch):
@@ -240,3 +251,20 @@ def test_the_mcp_receipt_names_the_configured_hub(board, monkeypatch):
     r = res.get("structuredContent") or json.loads(res["content"][-1]["text"])
     assert r["hub"] == "https://hub.example.org" and "evil" not in str(r), r["hub"]
     assert r["hub"] == c.get(f"/hypotheses/{won['id']}/receipt", headers=H(kobby)).json()["hub"]
+
+
+def test_any_modal_error_in_a_cell_loses_the_key(lab, monkeypatch):
+    c, app, kobby = lab
+    labx = setup(c, kobby)
+    assert c.post("/cloud/key", headers=H(kobby), json={"token_id": TID, "token_secret": SECRET}).status_code == 200
+    c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"runtime": "cloud"})
+    with app.state.store.ro() as cx:
+        lab_row = cx.execute("SELECT * FROM labs WHERE id=?", (labx["id"],)).fetchone()
+    cloud = app.state.cloud
+
+    def clearing_a_model_fails(*a, **kw):                                     # remove_path under stage_models, say
+        raise RuntimeError(f"remove failed for {TID}:{SECRET}")
+    monkeypatch.setattr(cloud, "_run_code", clearing_a_model_fails)
+    with pytest.raises(RuntimeError) as e:
+        cloud.run_code("kobby", lab_row, 1, "print(1)")
+    assert "remove failed" in str(e.value) and SECRET not in str(e.value) and TID not in str(e.value), str(e.value)

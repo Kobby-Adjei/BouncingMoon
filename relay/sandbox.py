@@ -550,6 +550,15 @@ class Cloud:
             self.running.add(task)
         try:
             return self._run_code(me, lab, task, code, packages, named)
+        except SandboxError:
+            raise
+        except Exception as e:                         # Modal's own words (a file it couldn't copy or clear, say) lose the key
+            from .vault import scrub
+            try:
+                token = self.token(lab["head"])
+            except Exception:
+                token = None
+            raise RuntimeError(scrub(str(e), token)[:500]) from None
         finally:
             with self.lock:
                 self.running.discard(task)
@@ -813,9 +822,10 @@ class Cloud:
                         with open(path, "rb") as fh:
                             box.put(f["name"], fh.read())
                 result = box.run(code, CALL_SECONDS)
+                if result["exit_code"] == -1:         # the machine failed under a cell (even if it did the first time too):
+                    raise SandboxError(f"Cell {i + 1} of {len(cells)} didn't finish: "      # the replay didn't happen
+                                       f"{result['stderr'] or 'the cloud machine stopped'}")
                 if i < len(cells) - 1 and result["exit_code"] != first_exit:
-                    if result["exit_code"] == -1:     # the machine failed under an earlier cell: the replay didn't happen
-                        raise SandboxError(f"Cell {i + 1} of {len(cells)} didn't finish: {result['stderr'] or 'the cloud machine stopped'}")
                     diverged = True                   # a different path to the same last cell is not the same run
             same = (not diverged and (result["stdout"] or "").strip() == (r["stdout"] or "").strip()
                     and result["exit_code"] == r["exit_code"])
