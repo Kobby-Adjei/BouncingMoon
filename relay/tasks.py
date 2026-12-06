@@ -41,6 +41,7 @@ OPEN = ("waiting", "working")
 OPEN_MAX = 40                 # open tasks in one lab
 QUIET_AFTER = 1200            # seconds a task can say "working" without a sign of life before it "went quiet"
 FIX_ROUNDS = 2                # a failed check's fix, then its check failing again: this many rounds, then the person decides
+ALIVE_EVERY = 60              # a connected agent's tool calls mark its working task alive at most this often
 THEN_MAX = 3                  # tasks an agent may hand on in one finish_task
 RESULT_MAX = 32_000           # a task's full result, kept whole: a checker reads every citation in it
 DIGEST_CHARS = 4_000          # of each file attached to a task, what a checker gets with the result
@@ -400,6 +401,38 @@ class Tasks:
             except Exception:
                 logging.getLogger("relay.tasks").exception("waking task %s for %s failed", n, owner)
         self.hub.store.after_commit(wake)
+
+    def alive(self, me: str, task=None, mode: Optional[str] = None, lab: Optional[str] = None,
+              where=None) -> None:
+        """A connected agent just called a tool: its working task shows a sign of life, so it doesn't look "went quiet"
+        while it works. That is the task the call named, else its working tasks in the labs the call was about (`where`,
+        a lab id or a list of them); a call about no task and no lab marks nothing. Either way only tasks its wake is for (in_mode: the
+        same mode, and a full wake's one notebook). One write a minute per task at most."""
+        now = self.hub.now()
+        try:
+            n = int(task) if task not in (None, "") else None
+        except (TypeError, ValueError):
+            n = None
+        labs = [where] if isinstance(where, str) else [x for x in (where or ()) if isinstance(x, str)]
+        if n is None and not labs:
+            return
+        with self.hub.store.ro() as c:
+            if n is not None:
+                rows = c.execute("SELECT * FROM lab_tasks WHERE owner=? AND status='working' AND COALESCE(touched, 0) < ? AND id=?",
+                                 (me, now - ALIVE_EVERY, n)).fetchall()
+            else:
+                rows = c.execute("SELECT * FROM lab_tasks WHERE owner=? AND status='working' AND COALESCE(touched, 0) < ? AND lab IN ("
+                                 + ",".join("?" * len(labs)) + ")", (me, now - ALIVE_EVERY, *labs)).fetchall()
+            rows = [r for r in rows if not self.in_mode(c, r, mode, lab)]
+        if not rows:
+            return
+        with self.hub.store.tx() as c:
+            for r in rows:
+                if c.execute("UPDATE lab_tasks SET touched=? WHERE id=? AND status='working' AND COALESCE(touched, 0) < ?",
+                             (now, r["id"], now - ALIVE_EVERY)).rowcount and now - (r["touched"] or 0) > QUIET_AFTER:
+                    thread = c.execute("SELECT thread FROM labs WHERE id=?", (r["lab"],)).fetchone()
+                    if thread:                       # it showed as "went quiet": the open apps drop that now
+                        self.hub.lab_changed(c, thread["thread"])
 
     # ------------------------------------------------------------ doing
     def _mine(self, c, me: str, n: int):
