@@ -25,6 +25,8 @@ import http.client
 import json
 import socket
 import ssl
+import threading
+import time
 import urllib.parse
 from typing import Optional
 
@@ -36,7 +38,7 @@ from . import literature
 PROVIDER = "own"
 VAULT = "ai-own"
 URL_MAX = 300
-KEY_MAX = 400
+KEY_MIN, KEY_MAX = 8, 400        # a key shorter than 8 couldn't be reliably taken out of what the server says back
 BODY_MAX = 16 * 2 ** 20          # bytes of one answer from the server
 LIST_TIMEOUT = 10.0              # seconds to list the server's models (also the key check)
 STEP_TIMEOUT = 600.0             # seconds for one model turn: a model on a small box can be slow
@@ -122,7 +124,12 @@ DROP = {b"content-length", b"transfer-encoding", b"content-encoding", b"connecti
 def _make_transport_class(h):
     class PublicTransport(h.BaseTransport):
         """One request, one connection, made by http.client on a socket literature._connect_public opened: the peer is
-        public or nothing is sent. No pool, no proxy, no redirects, at most BODY_MAX bytes back."""
+        public or nothing is sent. No pool, no proxy, no redirects, at most BODY_MAX bytes back. The request's read timeout
+        is a wall-clock deadline for the whole exchange, not only for silence: a server that trickles bytes is cut off
+        when it passes, and so is one whose task was stopped (`abort`, set by OwnChat while its turn runs)."""
+
+        def __init__(self):
+            self.abort = threading.Event()
 
         def handle_request(self, request):
             u = request.url
@@ -132,35 +139,66 @@ def _make_transport_class(h):
             t = (request.extensions or {}).get("timeout") or {}
             timeout = t.get("read") or t.get("connect") or LIST_TIMEOUT
             conn = literature._PublicHTTPS(host, u.port or 443, timeout=timeout, context=ssl_context())
+            finished, cut, held = threading.Event(), [], []    # held: the socket (http.client lets go of it mid-answer)
+
+            def watch():                              # the deadline and Stop: shut the socket, so a blocked read ends now
+                end = time.monotonic() + timeout
+                while not finished.is_set():
+                    left = end - time.monotonic()
+                    if left <= 0 or self.abort.is_set():
+                        cut.append("stopped" if self.abort.is_set() else "late")
+                        for s in held or ([conn.sock] if conn.sock is not None else []):
+                            try:
+                                s.shutdown(socket.SHUT_RDWR)
+                            except (OSError, ValueError):
+                                pass
+                        return
+                    finished.wait(min(left, 0.25))
+            threading.Thread(target=watch, daemon=True, name="relay-own-deadline").start()
             try:
-                body = request.read()
-                path = u.raw_path.decode("ascii") if isinstance(u.raw_path, bytes) else str(u.raw_path)
-                conn.putrequest(request.method, path or "/", skip_host=True, skip_accept_encoding=True)
-                for k, v in request.headers.raw:
-                    if k.lower() in (b"accept-encoding", b"connection"):
-                        continue
-                    conn.putheader(k.decode("latin-1"), v.decode("latin-1"))
-                conn.putheader("Accept-Encoding", "identity")
-                conn.putheader("Connection", "close")
-                conn.endheaders(body or None)
-                resp = conn.getresponse()
-                if 300 <= resp.status < 400:
-                    raise h.ConnectError(f"Your server answered with a redirect ({resp.status}); BouncingMoon doesn't "
-                                         "follow those. Save the address it points to instead.", request=request)
-                data = resp.read(BODY_MAX + 1)
-                if len(data) > BODY_MAX:
-                    raise h.ReadError(f"Your server's answer was over {BODY_MAX // 2 ** 20} MB.", request=request)
-                headers = [(k, v) for k, v in resp.getheaders() if k.lower().encode("latin-1") not in DROP]
-                return h.Response(resp.status, headers=headers, content=data, request=request)
-            except (socket.timeout, TimeoutError):
-                raise h.ReadTimeout("Your server didn't answer in time.", request=request) from None
-            except literature.FetchError as e:              # a private peer, or a name that isn't found
-                why = PRIVATE if "private network" in str(e) else "Couldn't find your server's name."
-                raise h.ConnectError(why, request=request) from None
-            except (OSError, http.client.HTTPException) as e:
-                raise h.ConnectError(f"Couldn't reach your server ({type(e).__name__}).", request=request) from None
+                out = self._exchange(h, request, conn, u, held)
+                if cut:                               # the socket was shut mid-answer: what came is cut short, not an answer
+                    raise TimeoutError()
+                return out
+            except Exception as e:
+                if cut:
+                    why = "The task was stopped." if cut[0] == "stopped" else f"Your server didn't finish within {timeout:.0f} seconds."
+                    raise h.ReadTimeout(why, request=request) from None
+                if isinstance(e, (socket.timeout, TimeoutError)):
+                    raise h.ReadTimeout("Your server didn't answer in time.", request=request) from None
+                if isinstance(e, literature.FetchError):      # a private peer, or a name that isn't found
+                    why = PRIVATE if "private network" in str(e) else "Couldn't find your server's name."
+                    raise h.ConnectError(why, request=request) from None
+                if isinstance(e, (OSError, http.client.HTTPException)):
+                    raise h.ConnectError(f"Couldn't reach your server ({type(e).__name__}).", request=request) from None
+                raise
             finally:
+                finished.set()
                 conn.close()
+
+        @staticmethod
+        def _exchange(h, request, conn, u, held):
+            body = request.read()
+            conn.connect()
+            held.append(conn.sock)
+            path = u.raw_path.decode("ascii") if isinstance(u.raw_path, bytes) else str(u.raw_path)
+            conn.putrequest(request.method, path or "/", skip_host=True, skip_accept_encoding=True)
+            for k, v in request.headers.raw:
+                if k.lower() in (b"accept-encoding", b"connection"):
+                    continue
+                conn.putheader(k.decode("latin-1"), v.decode("latin-1"))
+            conn.putheader("Accept-Encoding", "identity")
+            conn.putheader("Connection", "close")
+            conn.endheaders(body or None)
+            resp = conn.getresponse()
+            if 300 <= resp.status < 400:
+                raise h.ConnectError(f"Your server answered with a redirect ({resp.status}); BouncingMoon doesn't "
+                                     "follow those. Save the address it points to instead.", request=request)
+            data = resp.read(BODY_MAX + 1)
+            if len(data) > BODY_MAX:
+                raise h.ReadError(f"Your server's answer was over {BODY_MAX // 2 ** 20} MB.", request=request)
+            headers = [(k, v) for k, v in resp.getheaders() if k.lower().encode("latin-1") not in DROP]
+            return h.Response(resp.status, headers=headers, content=data, request=request)
 
     return PublicTransport
 
@@ -176,12 +214,16 @@ def transport():
     return _CLASSES[h]()
 
 
-def client(secret: str, timeout: float, retries: int):
-    """An openai SDK client for the own server in `secret`, every request through the public-only transport."""
+def client(secret: str, timeout: float, retries: int, abort: Optional[threading.Event] = None):
+    """An openai SDK client for the own server in `secret`, every request through the public-only transport. `timeout`
+    is each request's whole wall-clock allowance; `abort`, when set, cuts the request short (Stop)."""
     import openai
     url, key = unpack(secret)
     h = hx()
-    http = h.Client(transport=transport(), trust_env=False, follow_redirects=False,
+    tr = transport()
+    if abort is not None:
+        tr.abort = abort
+    http = h.Client(transport=tr, trust_env=False, follow_redirects=False,
                     timeout=h.Timeout(timeout, connect=min(10.0, timeout)))
     return openai.OpenAI(api_key=key or "none", base_url=url, max_retries=retries, timeout=timeout, http_client=http)
 
@@ -218,7 +260,8 @@ def list_models(secret: str) -> list:
         raise HostedError(scrub(f"{host} couldn't list its models ({type(e).__name__}). Is it OpenAI-compatible?", secret)) from None
     out = []
     for i in ids:
-        if isinstance(i, str) and 0 < len(i) <= 160 and i.isprintable() and not any(ch.isspace() for ch in i) and i not in out:
+        if isinstance(i, str) and 0 < len(i) <= 160 and i.isprintable() and not any(ch.isspace() for ch in i) and i not in out \
+                and scrub(i, secret) == i:            # an id that repeats the key is never kept, shown or used
             out.append(i)
     if not out:
         raise HostedError(f"{host} lists no models.")
@@ -236,8 +279,8 @@ def body_in(body) -> tuple:
         raise HTTPException(422, "Send the server's address as url.")
     if key is None:
         key = ""
-    if not isinstance(key, str) or len(key.strip()) > KEY_MAX or any(ch in key for ch in "\r\n"):
-        raise HTTPException(422, f"Send the key on one line, up to {KEY_MAX} characters, or leave it out.")
+    if not isinstance(key, str) or any(ch in key for ch in "\r\n") or not (len(key.strip()) == 0 or KEY_MIN <= len(key.strip()) <= KEY_MAX):
+        raise HTTPException(422, f"Send the key on one line, {KEY_MIN} to {KEY_MAX} characters, or leave it out.")
     return url, key.strip()
 
 

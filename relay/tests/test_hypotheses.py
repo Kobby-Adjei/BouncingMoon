@@ -103,6 +103,42 @@ def test_a_same_company_check_counts_only_when_the_lab_has_no_other(board):
     assert x["status"] == "survived" and "the same company, or one the hub cannot confirm: the lab has no other" in x["gates"]["rival"]["says"]
 
 
+def test_the_rival_must_check_the_work_that_backs_it(board):
+    """The evidence sits on task A; a same-company check of A leaves the gate waiting. A second supporting task B makes no
+    claim, and another company's agent holds B without opening anything: that proves nothing about A, so it doesn't pass.
+    Once the rival checks A itself, it passes, even though the same-company check of A came first."""
+    c, app, kobby, labx = board
+    c.post("/hosted/agents", headers=H(kobby), json={"provider": "claude", "name": "claude-2"})
+    c.post(f"/labs/{labx['id']}/members", headers=H(kobby), json={"handle": "claude-2", "role": "skeptic"})
+    h = hyp(c, kobby, labx, "Short-first helps at 1B")
+    a = give(app, labx["id"], "claude", "Find it.", hypothesis=h["id"])
+    ev = opened(app, labx, "claude", a)
+    app.state.tasks.finish("claude", a, "Yes.", [], finding="supports", claims=[{"text": "helps", "evidence": ev, "quote": "improved long-document accuracy by 2.1 points"}])
+    k = give(app, labx["id"], "claude-2", "Check.", checks=a)
+    opened(app, labx, "claude-2", k)
+    app.state.tasks.finish("claude-2", k, "Holds.", [], "holds")
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["gates"]["rival"]["state"] == "waiting"
+    b = give(app, labx["id"], "claude", "Say whether you agree.", hypothesis=h["id"])
+    app.state.tasks.finish("claude", b, "Agreed.", [], finding="supports")
+    kb = give(app, labx["id"], "gpt", "Check.", checks=b)
+    app.state.tasks.finish("gpt", kb, "Nothing to open.", [], "holds")
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["gates"]["evidence"]["state"] == "pass" and x["gates"]["rival"]["state"] == "waiting" and x["status"] == "testing", x["gates"]
+    ka = give(app, labx["id"], "gpt", "Check the source.", checks=a)     # the rival checks the work that backs it
+    opened(app, labx, "gpt", ka)
+    app.state.tasks.finish("gpt", ka, "Opened it: 2.1 at 1B.", [], "holds")
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["gates"]["rival"]["state"] == "pass" and "another company" in x["gates"]["rival"]["says"] and x["status"] == "survived"
+    # a verdict stored under the older rival rule is worked out again once, on start (no new gates version: receipts hold)
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE hypotheses SET status='testing', gates=? WHERE id=?", (json.dumps({"rival": {"state": "waiting", "says": "old"}}), h["id"]))
+        cx.execute("UPDATE meta SET value='1' WHERE key='rival_rule'")
+    HY.Hypotheses(app.state.hypotheses.hub)
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] == "survived"
+    with app.state.store.ro() as cx:
+        assert cx.execute("SELECT value FROM meta WHERE key='rival_rule'").fetchone()["value"] == HY.RIVAL_RULE
+
+
 def test_the_code_gate_reads_the_runs_own_numbers(board):
     c, app, kobby, labx = board
     c.post("/cloud/key", headers=H(kobby), json={"token_id": "ak-1", "token_secret": "as-2"})

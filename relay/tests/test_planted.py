@@ -19,6 +19,15 @@ def test_with_declared_tests_nothing_planted_false_gets_through(board):
     assert r["status"]["wrong_way"] == ["inconclusive"] * 3                           # nobody else has opened those runs yet
 
 
+def test_with_a_rival_checker_nothing_planted_false_gets_through(board):
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    r = P.run(app, c, kobby, labx, H, checker="gpt")
+    assert r["score"] == {"false_pass": 0, "planted_false": 8, "missed_true": 0, "planted_true": 3}, r
+    assert r["status"]["true"] == ["survived"] * 3 and r["status"]["wrong_way"] == ["falsified"] * 3
+    assert r["rival_elsewhere"] == ["waiting"] and r["status"]["rival_elsewhere"] == ["testing"]   # the wrong task was checked
+
+
 def test_without_a_declared_test_nothing_passes_the_code_gate(board):
     c, app, kobby, labx = board
     _cloud(c, app, kobby, labx)

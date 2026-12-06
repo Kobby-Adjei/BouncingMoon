@@ -10,6 +10,7 @@ import json
 import socket
 import ssl
 import threading
+import time
 
 import pytest
 
@@ -56,6 +57,7 @@ class FakeServer:
     def __init__(self):
         self.seen: list = []
         self.turns: list = []
+        self.more: list = []                  # model ids listed after the two
 
     def __call__(self, request):
         h = OM.hx()
@@ -65,7 +67,8 @@ class FakeServer:
             return h.Response(401, json={"error": {"message": "bad key"}})
         if request.url.path == "/v1/models":
             return h.Response(200, json={"object": "list", "data": [{"id": "qwen3-32b", "object": "model"},
-                                                                     {"id": "llama-3.3-70b", "object": "model"}]})
+                                                                     {"id": "llama-3.3-70b", "object": "model"}]
+                                         + [{"id": m, "object": "model"} for m in self.more]})
         if request.url.path == "/v1/chat/completions":
             t = self.turns.pop(0) if self.turns else {"finish": "It finished."}
             if t.get("status"):
@@ -75,9 +78,9 @@ class FakeServer:
                 msg["tool_calls"] = [{"id": "c1", "type": "function", "function": {
                     "name": "finish_task", "arguments": json.dumps({"result": t["finish"]})}}]
             usage = {"prompt_tokens": 1200, "completion_tokens": 80, "total_tokens": 1280, **({"cost": t["cost"]} if "cost" in t else {})}
-            return h.Response(200, json={"id": "r1", "object": "chat.completion", "created": 0, "model": t.get("model", "qwen3-32b"),
-                                         "choices": [{"index": 0, "finish_reason": "tool_calls" if t.get("finish") else "stop",
-                                                      "message": msg}], "usage": usage})
+            doc = {"id": "r1", "object": "chat.completion", "created": 0, "model": t.get("model", "qwen3-32b"),
+                   "choices": [{"index": 0, "finish_reason": "tool_calls" if t.get("finish") else "stop", "message": msg}], "usage": usage}
+            return h.Response(200, content=json.dumps(doc).encode(), headers={"Content-Type": "application/json"})   # Infinity too
         return h.Response(404, json={"error": {"message": "not here"}})
 
 
@@ -188,6 +191,56 @@ def test_the_key_never_comes_back(lab, server):
     assert OM.pack(URL, KEY) not in seen
 
 
+def test_what_the_server_says_back_never_carries_the_key(lab, server):
+    c, app, kobby = lab
+    server.more = [f"leak-{KEY}", f"{KEY}"]                       # model ids that repeat the key: never kept
+    r = add_server(c, kobby)
+    assert r.status_code == 200 and r.json()["models"] == ["qwen3-32b", "llama-3.3-70b"] and KEY not in r.text
+    listed = c.get("/hosted/models?provider=own", headers=H(kobby))
+    assert KEY not in listed.text and [m["id"] for m in listed.json()] == ["qwen3-32b", "llama-3.3-70b"]
+    assert c.post("/hosted/agents", headers=H(kobby), json={"provider": "own", "name": "qwen", "model": f"leak-{KEY}"}).status_code == 400
+    assert c.post("/hosted/agents", headers=H(kobby), json={"provider": "own", "name": "qwen", "model": "qwen3-32b"}).status_code == 200
+    # a turn that writes the key, and finishes with it in the result: the lab sees neither
+    server.turns = [{"text": f"My key is {KEY}.", "finish": f"Done; the server's key is {KEY}."}]
+    labx = c.post("/labs", headers=H(kobby), json={"name": "Open", "question": "Q?", "members": [{"handle": "qwen", "role": "lead"}]}).json()
+    n = c.post(f"/labs/{labx['id']}/tasks", headers=H(kobby), json={"to": "qwen", "what": "Find papers."}).json()["task"]["id"]
+    t = until(lambda: (lambda x: x if x["status"] == "done" else None)(c.get(f"/tasks/{n}", headers=H(kobby)).json()))
+    assert t, "the task never finished"
+    seen = c.get(f"/tasks/{n}", headers=H(kobby)).text + c.get(f"/labs/{labx['id']}/notebook", headers=H(kobby)).text
+    assert KEY not in seen and "[key]" in seen
+    with app.state.store.ro() as db:
+        row = db.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
+        assert KEY not in json.dumps({k: row[k] for k in row.keys()}, default=str)
+
+
+def test_a_cost_the_server_reports_is_sane_and_capped_at_what_the_lab_has_left(lab, server):
+    c, app, kobby = lab
+    assert add_server(c, kobby).status_code == 200
+    assert c.post("/hosted/agents", headers=H(kobby), json={"provider": "own", "name": "qwen", "model": "qwen3-32b"}).status_code == 200
+    labx = c.post("/labs", headers=H(kobby), json={"name": "Open", "question": "Q?", "members": [{"handle": "qwen", "role": "lead"}]}).json()
+
+    def ran(turn):
+        server.turns = [turn]
+        n = c.post(f"/labs/{labx['id']}/tasks", headers=H(kobby), json={"to": "qwen", "what": "Go."}).json()["task"]["id"]
+        return until(lambda: (lambda x: x if x["status"] not in ("waiting", "working") else None)(c.get(f"/tasks/{n}", headers=H(kobby)).json()))
+    for bad in (float("inf"), float("nan"), -3.0):                  # not a cost: nothing counted
+        t = ran({"finish": "ok", "cost": bad})
+        assert t and t["cost"] == 0, (bad, t)
+    t = ran({"finish": "ok", "cost": 1e9})                          # a huge one: no more than the lab's limit
+    assert t and t["cost"] == pytest.approx(HO.BUDGET_DEFAULT)
+    with app.state.store.ro() as db:
+        assert app.state.hosted.spent(db, labx["id"]) == pytest.approx(HO.BUDGET_DEFAULT)
+    t = ran({"finish": "ok"})                                        # the limit is reached: it stops, nothing breaks
+    assert t and t["status"] != "done" and "spending limit" in json.dumps(t)
+
+
+def test_a_short_key_is_refused(lab, server):
+    c, app, kobby = lab
+    r = add_server(c, kobby, URL, "abc")
+    assert r.status_code == 422 and "abc" not in r.text.replace("characters", "") and server.seen == []
+    assert add_server(c, kobby, URL, "").status_code == 400          # no key at all is fine; this server wants one
+
+
 # ---------------------------------------------------------------- the transport itself: real sockets, on this machine
 def test_the_transport_never_connects_to_a_private_address(dns):
     names, _ = dns
@@ -259,12 +312,29 @@ def tls_server(tmp_path, monkeypatch, dns):
                 self.reply(302, b"", [("Location", "http://169.254.169.254/latest/meta-data")])
             elif self.path == "/huge/v1/models":
                 self.reply(200, b"x" * (OM.BODY_MAX + 10), [("Content-Type", "application/json")])
+            elif self.path == "/slow/v1/models":
+                self.trickle()
             else:
                 self.reply(404, b"{}")
+
+        def trickle(self):                         # never silent long enough for a socket timeout, never done
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "100000")
+            self.end_headers()
+            try:
+                for _ in range(200):
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                    time.sleep(0.1)
+            except OSError:
+                pass
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
             hits.append((self.path, body.get("model")))
+            if body.get("model") == "slow":
+                return self.trickle()
             self.reply(200, json.dumps({"id": "r", "object": "chat.completion", "created": 0, "model": body.get("model"),
                                         "choices": [{"index": 0, "finish_reason": "stop",
                                                      "message": {"role": "assistant", "content": "Hello from the box."}}],
@@ -299,6 +369,22 @@ def test_the_real_transport_talks_to_a_server_and_refuses_redirects_and_floods(t
     assert not any("meta-data" in p for p, _ in hits)
     with pytest.raises(HO.HostedError):
         OM.list_models(OM.pack(base + "/huge/v1", KEY))
+
+
+def test_a_trickling_server_is_cut_off_at_the_deadline_and_stop_cuts_a_turn_short(tls_server, monkeypatch):
+    port, hits = tls_server
+    base = f"https://llm.example.org:{port}"
+    monkeypatch.setattr(OM, "LIST_TIMEOUT", 1.0)                  # a byte every 0.1 s, for 20 s: only the deadline ends it
+    started = time.monotonic()
+    with pytest.raises(HO.HostedError, match="didn't answer"):
+        OM.list_models(OM.pack(base + "/slow/v1", KEY))
+    assert time.monotonic() - started < 4
+    monkeypatch.setattr(OM, "STEP_TIMEOUT", 3.0)
+    chat = HO.OwnChat(OM.pack(base + "/v1", KEY), "slow", "You are qwen, an agent.", "Say hello.")
+    started = time.monotonic()
+    with pytest.raises(Exception):
+        chat.step(lambda s: None, lambda: time.monotonic() - started > 0.5)     # Stop pressed half a second in
+    assert time.monotonic() - started < 2.5                         # cut by Stop, before the 3 s deadline
 
 
 # ---------------------------------------------------------------- the rival gate

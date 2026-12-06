@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import queue
 import re
 import threading
@@ -469,7 +470,8 @@ class OpenAIChat:
         stop = "tools" if calls else {"length": "long", "content_filter": "refused"}.get(reason, "end")
         u = r.usage
         said = getattr(u, "cost", None)
-        cost = float(said) if isinstance(said, (int, float)) and not isinstance(said, bool) and said >= 0 else None
+        cost = (float(said) if isinstance(said, (int, float)) and not isinstance(said, bool) and math.isfinite(said) and said >= 0
+                else None)                                # nan, infinity or a negative isn't a cost
         return Turn(m.content or "", calls, stop, getattr(u, "prompt_tokens", 0) or 0, getattr(u, "completion_tokens", 0) or 0,
                     cost=cost)
 
@@ -553,7 +555,35 @@ class OwnChat(OpenAIChat):
 
     def make_client(self, key: str):
         from . import ownmodel
-        return ownmodel.client(key, ownmodel.STEP_TIMEOUT, 1)
+        self.secret, self.abort = key, threading.Event()
+        # no retries: one turn is one request, held to STEP_TIMEOUT of wall-clock time, cut short by Stop
+        return ownmodel.client(key, ownmodel.STEP_TIMEOUT, 0, abort=self.abort)
+
+    def step(self, on_text, stopping) -> Turn:
+        """A turn, with the key taken out of everything the server says back (it could echo it): what it writes, and
+        the tool calls it makes. Stop cuts the request short."""
+        from .vault import scrub
+        clean = lambda v: (scrub(v, self.secret) if isinstance(v, str) else [clean(x) for x in v] if isinstance(v, list)
+                           else {clean(k): clean(x) for k, x in v.items()} if isinstance(v, dict) else v)
+        self.abort.clear()
+        done = threading.Event()
+
+        def watch():
+            while not done.wait(0.5):
+                try:
+                    if stopping():
+                        self.abort.set()
+                        return
+                except Exception:
+                    return
+        threading.Thread(target=watch, daemon=True, name="relay-own-stop").start()
+        try:
+            turn = super().step(lambda s: on_text(clean(s)), stopping)
+        finally:
+            done.set()
+        turn.text = clean(turn.text)
+        turn.calls = [(i, clean(name), clean(args)) for i, name, args in turn.calls]
+        return turn
 
     @classmethod
     def models(cls, key: str) -> list:
@@ -1087,6 +1117,10 @@ class Hosted:
             tout += turn.tokens_out
             searches += turn.searches
             turns += 1
+            if cfg["provider"] == "own" and turn.cost:     # a person's own server says its own cost: never past what the lab has left
+                with hub.store.ro() as c:
+                    room = hub.labs.row(c, lab["id"])["budget"] - self.spent(c, lab["id"])
+                turn.cost = min(turn.cost, max(0.0, room))
             said += turn.cost or 0.0
             rate = long[1] if long and turn.tokens_in > long[0] else price      # a turn's long prompt: its higher rate
             by_tokens += (turn.tokens_in * rate[0] + turn.tokens_out * rate[1]) / 1e6

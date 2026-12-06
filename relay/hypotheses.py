@@ -67,6 +67,7 @@ FINDINGS = ("supports", "refutes", "inconclusive")
 SEEDS_MIN = 3
 ALPHA = 0.01                 # one-sided, each way: a win or a loss must be this unlikely by chance alone
 GATES_VERSION = 3            # bump when the rules change: stored verdicts are worked out again on start
+RIVAL_RULE = "2"             # the rival gate's rule alone: 2 = every task that backs it needs its own qualifying check
 ROWS_MAX = 4000              # measurements one open verdict call takes
 METRIC_LINE = re.compile(r"^\s*METRIC\s+(.+)$", re.M)
 PAIR = re.compile(r"(\w+)=(\"[^\"]*\"|\S+)")
@@ -719,9 +720,18 @@ class Hypotheses:
             c.execute("CREATE TABLE IF NOT EXISTS hypothesis_runs(hypothesis TEXT NOT NULL, run TEXT NOT NULL, task INTEGER, "
                       "created REAL NOT NULL, PRIMARY KEY(hypothesis, run, task))")
             # verdicts worked out under older rules are worked out again, once, under these (quietly: no new posts)
+            # A change to the rival rule alone (which tasks need a rival's check) re-evaluates open verdicts once, without a
+            # new GATES_VERSION: a signed receipt carries only the code gate, and a new version would make every receipt
+            # already issued fail to verify.
+            meta = c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone()
+            seen = c.execute("SELECT value FROM meta WHERE key='rival_rule'").fetchone() if meta else None
+            stale = not meta or (seen["value"] if seen else None) != RIVAL_RULE
             for r in c.execute("SELECT id FROM hypotheses WHERE decided_by IS NULL AND status!='untested' "
-                               "AND COALESCE(gates_version, 0) < ?", (GATES_VERSION,)).fetchall():
+                               "AND (COALESCE(gates_version, 0) < ? OR ?)", (GATES_VERSION, int(stale))).fetchall():
                 self.safe_evaluate(c, r["id"], quiet=True)     # one bad row mustn't stop the hub from starting
+            if meta:
+                c.execute("INSERT INTO meta(key, value) VALUES ('rival_rule', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                          (RIVAL_RULE,))
 
     # ------------------------------------------------------------ reading
     def row(self, c, hid: str):
@@ -1007,7 +1017,13 @@ class Hypotheses:
             from .providers import known_company
             prov = lambda h: known_company(c, h)
             companies = {prov(m["handle"]) for m in c.execute("SELECT handle FROM lab_members WHERE lab=?", (lab["id"],))} - {None}
-            best = None
+            # The tasks the evidence and code gates take their pass from (supporting tasks with backed claims or numbers)
+            # each need a qualifying check of their own: a rival's check of some other supporting task proves nothing
+            # about them. With none of those, any supporting task's check counts, as before.
+            carries = [t for t in sup if c.execute("SELECT 1 FROM claims WHERE task=? AND kind IN ('source','run') LIMIT 1", (t["id"],)).fetchone()
+                       or c.execute("SELECT 1 FROM metrics WHERE task=? LIMIT 1", (t["id"],)).fetchone()]
+            need = carries or sup
+            fail, passed, partial = None, {}, False
             for t in sup:
                 backed = [x["id"] for x in c.execute("SELECT id FROM claims WHERE task=? AND kind IN ('source','run')", (t["id"],))]
                 for k in c.execute("SELECT * FROM lab_tasks WHERE checks=? AND kind='check' AND status='done'", (t["id"],)):
@@ -1019,17 +1035,24 @@ class Hypotheses:
                     mine, theirs = prov(k["owner"]), prov(t["owner"])
                     rival = mine is not None and theirs is not None and mine != theirs
                     if k["verdict"] == "fails":
-                        best = ("fail", f"{k['owner']}'s check didn't hold.")
-                        break
-                    if k["verdict"] == "holds" and (rival or len(companies) < 2):
-                        # a rival's held check passes even after a same-company (or partly) check said "waiting"
-                        best = (best if best and best[0] == "pass" else None) or ("pass", f"{k['owner']} ({'another company' if rival else 'the same company, or one the hub cannot confirm: the lab has no other'}) "
-                                                "checked it, opening the sources itself.")
-                    elif k["verdict"] in ("holds", "partly") and not best:
-                        best = ("waiting", "Checked only by the same company, or only partly. A check by another company's agent is needed.")
-                if best and best[0] == "fail":
-                    break
-            g["rival"] = {"state": best[0], "says": best[1]} if best else {"state": "waiting", "says": "Waiting for someone else to check it."}
+                        fail = fail or f"{k['owner']}'s check didn't hold."
+                    elif k["verdict"] == "holds" and (rival or len(companies) < 2):
+                        # a qualifying check counts whatever came before it on the task (a same-company or partly one)
+                        passed.setdefault(t["id"], (k["owner"], rival))
+                    elif k["verdict"] in ("holds", "partly"):
+                        partial = True
+            if fail:
+                g["rival"] = {"state": "fail", "says": fail}
+            elif all(t["id"] in passed for t in need):
+                who, rival = passed[need[0]["id"]]
+                g["rival"] = {"state": "pass", "says": f"{who} ({'another company' if rival else 'the same company, or one the hub cannot confirm: the lab has no other'}) "
+                                                       "checked it, opening the sources itself."}
+            elif partial or passed:
+                left = [t for t in need if t["id"] not in passed]
+                g["rival"] = {"state": "waiting", "says": "Checked only by the same company, or only partly. A check by another company's agent is needed"
+                              + (f" of the work that backs it ({', '.join(t['owner'] for t in left[:3])}'s)." if passed else ".")}
+            else:
+                g["rival"] = {"state": "waiting", "says": "Waiting for someone else to check it."}
         return g
 
     def _producers(self, c, hid: str, run: str, rows: list) -> tuple:

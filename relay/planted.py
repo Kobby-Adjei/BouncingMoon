@@ -10,6 +10,8 @@ and the outcome is scored against the truth:
                  company's agent opens the run and its check holds, it is falsified.
 - noise:         the arms differ by no more than chance. The code gate must not pass, and it is never falsified.
 - fake quote:    the supporting claim quotes words that aren't in the source. The hub must refuse it.
+- rival elsewhere (with a checker): the evidence sits on one supporting task, and another company's agent holds only a
+                 second supporting task that makes no claim. The rival gate must not pass.
 
 The false-pass count is the number that matters: how often a gate let through something we know is false. The planted
 cases are far from the bar on purpose; `sweep` measures the bar itself: how often pure noise passes (or is called a loss)
@@ -101,8 +103,27 @@ def run(app, client, token: str, lab: dict, H, declare: bool = True, checker: st
             out["fake_quote"].append("accepted")
         except TaskError:
             out["fake_quote"].append("refused")
-    false_pass = out["wrong_way"].count("pass") + out["noise"].count("pass") + out["fake_quote"].count("accepted")
-    planted_false = len(WRONG_WAY) + len(NOISE) + len(FAKE_QUOTES)
+    # A rival's check of the wrong task: the evidence sits on one supporting task nobody else checked; the rival holds
+    # a second supporting task that makes no claim at all. The rival gate must not pass on it.
+    out["rival_elsewhere"] = []
+    if checker:
+        h = client.post(f"/labs/{lab['id']}/hypotheses", headers=H(token), json={"text": "Short-first ordering helps at 1B (sources)"}).json()
+        a = give("Find it.", h["id"])
+        with st.store.tx() as c:
+            ev = st.provenance.record(c, lab["id"], a, "claude", "page", "https://example.org/planted-rival", PAGE)
+        st.tasks.finish("claude", a, "Found it.", [], finding="supports",
+                        claims=[{"text": "gain at 1B", "evidence": ev, "quote": "improved long-document accuracy by 2.1 points at 1B"}])
+        b = give("Say whether you agree.", h["id"])
+        st.tasks.finish("claude", b, "Agreed.", [], finding="supports")
+        with st.store.tx() as c:
+            k = st.tasks.give(c, row["head"], lab["id"], checker, "Check it.", checks=b)["task"]["id"]
+        st.tasks.finish(checker, k, "Nothing to open: it makes no claim.", [], "holds")
+        x = client.get(f"/hypotheses/{h['id']}", headers=H(token)).json()
+        out["rival_elsewhere"].append(x["gates"]["rival"]["state"])
+        statuses["rival_elsewhere"] = [x["status"]]
+    false_pass = (out["wrong_way"].count("pass") + out["noise"].count("pass") + out["fake_quote"].count("accepted")
+                  + out["rival_elsewhere"].count("pass"))
+    planted_false = len(WRONG_WAY) + len(NOISE) + len(FAKE_QUOTES) + len(out["rival_elsewhere"])
     missed_true = sum(1 for s in out["true"] if s != "pass")
     out["score"] = {"false_pass": false_pass, "planted_false": planted_false, "missed_true": missed_true, "planted_true": len(TRUE_CASES)}
     return out
@@ -148,7 +169,7 @@ def main() -> None:   # pragma: no cover - a command, exercised by the test
         r = run(app, c, head, lab, H, checker="gpt")
         s = r["score"]
         print(f"False passes: {s['false_pass']} of {s['planted_false']} planted false. Missed: {s['missed_true']} of {s['planted_true']} planted true.")
-        for k in ("true", "wrong_way", "noise", "fake_quote"):
+        for k in ("true", "wrong_way", "noise", "fake_quote", "rival_elsewhere"):
             print(f"  {k}: {', '.join(r[k])}" + (f"  → {', '.join(r['status'][k])}" if k in r["status"] else ""))
     print("The bar, by simulation (pass = the declared arm passed; effect in seed standard deviations):")
     for x in sweep():
