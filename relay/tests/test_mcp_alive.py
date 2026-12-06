@@ -1,5 +1,7 @@
 """A connected agent working through MCP shows a sign of life with each tool call, so its task doesn't look "went quiet"
 while it works. At most one write a minute per task; other agents' tasks, and tasks that aren't working, stay as they are."""
+import json
+
 from relay.tests.test_experiments import H, lab, tool  # noqa: F401
 
 
@@ -56,3 +58,51 @@ def test_only_the_callers_working_task_named(lab):
     assert _touched(app, other) == 1.0                          # waiting, not working: left alone
     tool(c, t["gpu"], "my_tasks", {})                           # another agent's call never touches claude's tasks
     assert _touched(app, b) == 1.0
+
+
+# ---------------------------------------------------------------- only the task the call is about
+from relay.tests.test_full_claude_code import hub, labs, mcp  # noqa: E402,F401  (hub and labs are fixtures)
+
+
+def test_a_call_about_another_lab_or_no_lab_leaves_a_task_alone(lab):
+    c, app, t, thread = lab
+    other = c.post("/labs", headers=H(t["kobby"]), json={"method": "ready_standard", "name": "Other", "question": "Q?",
+                                                          "members": [{"handle": "claude", "role": "lead"}]}).json()["id"]
+    b = _working(c, app, t, other, "Elsewhere.")
+    _set(app, b, 1.0)
+    tool(c, t["claude"], "search_lab", {"lab": thread, "query": "anything"})    # about the first lab
+    tool(c, t["claude"], "my_tasks", {})                                        # about no lab and no task
+    assert _touched(app, b) == 1.0
+    tool(c, t["claude"], "lab", {"lab": other})                                 # about its own lab: alive
+    assert _touched(app, b) > 1
+
+
+def _full_task(labs):
+    (c, kobby, ama, zed, cc), mine, shared, t = labs
+    c.put("/agents/ama-cc/full", headers=H(ama), json={"on": True})
+    full_in = {"X-Relay-Mode": "full", "X-Relay-Lab": mine}
+    n = t["mine_by_ama"]
+    assert not mcp(c, cc, "start_task", {"task": n}, **full_in)["isError"]
+    _set(c.app, n, 1.0)
+    return c, cc, n, mine, shared, full_in
+
+
+def test_a_call_the_wakes_scope_refuses_is_no_sign_of_life(labs):
+    c, cc, n, mine, shared, full_in = _full_task(labs)
+    r = mcp(c, cc, "lab", {"lab": shared, "task": n}, **full_in)               # its own task named, another notebook asked for
+    assert r["isError"] and _touched(c.app, n) == 1.0
+    r = mcp(c, cc, "lab", {"lab": mine, "task": n}, **{"X-Relay-Mode": "locked"})   # a locked wake naming the full task
+    assert r["isError"] and _touched(c.app, n) == 1.0
+    assert not mcp(c, cc, "lab", {"lab": mine}, **{"X-Relay-Mode": "locked"})["isError"]   # its lab, the other mode's task
+    assert _touched(c.app, n) == 1.0
+    assert not mcp(c, cc, "lab", {"lab": mine}, **full_in)["isError"]          # its own wake, its own notebook: alive
+    assert _touched(c.app, n) > 1
+
+
+def test_asking_to_open_a_page_is_a_sign_of_life(labs):
+    c, cc, n, mine, shared, full_in = _full_task(labs)
+    page = {"tool_name": "Bash", "input": {"command": "ls"}, "tool_use_id": "toolu_1"}
+    r = mcp(c, cc, "permission", page, **{"X-Relay-Mode": "locked"})           # not a full wake: nothing
+    assert json.loads(r["content"][0]["text"])["behavior"] == "deny" and _touched(c.app, n) == 1.0
+    r = mcp(c, cc, "permission", page, **full_in)                               # refused, but it's working on its task
+    assert json.loads(r["content"][0]["text"])["behavior"] == "deny" and _touched(c.app, n) > 1

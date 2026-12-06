@@ -1164,6 +1164,21 @@ def mount(app, hub) -> None:
 
     TAKES_LAB = {t["name"] for t in TOOLS if "lab" in ((t.get("inputSchema") or {}).get("properties") or {})}
 
+    def beat(me, task, ref) -> None:
+        """A sign of life from a tool call: the task it named, else the caller's working tasks in the lab it was
+        about (`ref`, a lab id or thread), in this wake's mode. Never fails the call."""
+        try:
+            where = None
+            if task in (None, "") and ref not in (None, "") and not isinstance(ref, (dict, list, bool)):
+                with store.ro() as c:
+                    try:
+                        where = hub.labs.find(c, me, ref.strip() if isinstance(ref, str) else ref)["id"]
+                    except Exception:
+                        where = None
+            hub.tasks.alive(me, task, mode=CTX.mode, lab=CTX.lab, where=where)
+        except Exception:
+            pass
+
     def full_scope(me, name, args) -> None:
         """A Full Claude Code wake (X-Relay-Mode full) works in its one notebook: a tool pointed at another lab, or at a
         task elsewhere (or one of its own that runs locked down), is refused, and a lab tool given no lab reads this one.
@@ -1299,8 +1314,13 @@ def mount(app, hub) -> None:
             name, args = params.get("name"), params.get("arguments") or {}
             if name == "permission":                 # one text block, no structuredContent: what Claude Code reads
                 fo = getattr(hub, "fetchok", None)
-                text = (fo.decide(me, CTX.lab, args if isinstance(args, dict) else {}) if fo and CTX.mode == "full"
-                        and isinstance(args, dict) else json.dumps({"behavior": "deny", "message": "Not allowed here."}))
+                full = CTX.mode == "full" and isinstance(args, dict)
+                if full:                               # asking to open a page is work on its notebook's task
+                    beat(me, None, CTX.lab)
+                text = (fo.decide(me, CTX.lab, args if isinstance(args, dict) else {}) if fo and full
+                        else json.dumps({"behavior": "deny", "message": "Not allowed here."}))
+                if full:                               # and so is waiting for her answer
+                    beat(me, None, CTX.lab)
                 return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": text}]}}
             fn = handlers.get(name)
             if not fn:
@@ -1308,10 +1328,11 @@ def mount(app, hub) -> None:
             if not isinstance(args, dict):
                 return rpc_error(mid, -32602, "arguments must be an object")
             say = args.pop("say", None) if name in NARRATE.SAY_TOOLS or name == "finish_task" else None
-            named = args.get("task")
+            named, scoped = args.get("task"), False
             try:
                 since = hub.now()
                 full_scope(me, name, args)
+                scoped = True                          # refused by the wake's scope: no sign of life for any task
                 out = fn(me, args)
                 text, data, pics = (out + ([],))[:3]
                 if say and getattr(hub, "narration", None):      # the line the person reads, kept with what the tool made
@@ -1339,10 +1360,8 @@ def mount(app, hub) -> None:
                 result = {"content": [{"type": "text", "text": str(e) + (f"\n\n{heard}" if heard else "")}], "isError": True}
             except HTTPException as e:
                 result = {"content": [{"type": "text", "text": str(e.detail)}], "isError": True}
-            try:
-                hub.tasks.alive(me, named, mode=CTX.mode, lab=CTX.lab)   # it's working: its task didn't go quiet
-            except Exception:
-                pass
+            if scoped:                                 # it's working: its task didn't go quiet
+                beat(me, named, CTX.lab if CTX.mode == "full" else args.get("lab") or args.get("thread"))
             return {"jsonrpc": "2.0", "id": mid, "result": result}
         if method in ("resources/list", "prompts/list"):
             key = method.split("/")[0]
