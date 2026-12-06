@@ -528,7 +528,7 @@ def checks(x, only):
 
     @on("V7 V8 Show all code and output; fold it again")
     def _():
-        x.fresh(pg); pg.locator("#c-r1 button", has_text="Show work").click()
+        x.fresh(pg); pg.locator("#c-r1").hover(); pg.click('[data-k="work-r1"]')
         more = pg.locator("#c-r1 button", has_text=re.compile(r"Show all \d+ lines")); more.first.wait_for()
         x.menu(pg, "View", "Show all code and output"); x.until(pg, "![...document.querySelectorAll('#c-r1 button')].some((b) => /Show all \\d+ lines/.test(b.textContent))")
         x.menu(pg, "View", "Fold long code and output"); more.first.wait_for()
@@ -830,7 +830,7 @@ def checks(x, only):
 
     @on("R5 Run overnight…; Stop the night while one runs")
     def _():
-        x.fresh(pg); x.menu(pg, "Runtime", "Run overnight…"); pg.wait_for_selector('[data-k^="night-start-"]')
+        x.fresh(pg); x.menu(pg, "Runtime", "Run overnight…"); pg.wait_for_selector('[data-k^="draft-run-night-"]')
         pg.evaluate("(l) => localStorage.removeItem('bm_drafts_' + l)", L); now = time.time(); db = x.hub.db()
         db.execute("INSERT INTO campaigns(id,lab,head,status,started,ends,budget,cloud_min,gpu_min,run_min,rounds,per_round,round) VALUES ('ni_parity',?,'kobby','running',?,?,4,60,0,10,3,2,1)", (L, now, now + 3600)); db.commit(); db.close()
         x.fresh(pg); x.menu(pg, "Runtime", "Stop the night"); assert x.title(pg) == "Stop the night?"
