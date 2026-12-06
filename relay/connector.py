@@ -551,7 +551,7 @@ def mount(app, hub) -> None:
 
     # ------------------------------------------------------------ files an agent adds with a task
     def attachments(me, args) -> list:
-        """attach: ids of files in a lab the caller can see (m_…), or of bytes it uploaded (a sha256); files: documents
+        """attach: ids of files in a lab the caller can see (m_…), or of bytes it uploaded (the id POST /artifacts gave); files: documents
         it wrote, each a name and its text. Each becomes a file; finish_task makes them the lab's."""
         items = args.get("attach") or []
         files = args.get("files") or []
@@ -572,7 +572,7 @@ def mount(app, hub) -> None:
         for it in items:
             it = str(it).strip()
             try:
-                if len(it) == 64 and all(ch in "0123456789abcdef" for ch in it):
+                if (len(it) == 64 and all(ch in "0123456789abcdef" for ch in it)) or it.startswith("imp_"):
                     out.append(hub.files.from_artifact(me, it)["id"])
                 else:
                     out.append(hub.files.check_access(me, it)["id"])
