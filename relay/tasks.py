@@ -1121,7 +1121,10 @@ class Tasks:
     def get(self, me: dict, n: int) -> dict:
         with self.hub.store.ro() as c:
             r = self.row(c, n)
-            self.hub.labs.find(c, me["handle"], r["lab"])          # may this person see the lab?
+            lab = self.hub.labs.find(c, me["handle"], r["lab"])    # may this person see the lab?
+            chk = c.execute("SELECT id FROM lab_tasks WHERE owner=? AND checks=? AND status='working'", (me["handle"], n)).fetchone()
+            if self.hub.labs.run_hidden(c, lab["thread"], n, me["handle"], chk["id"] if chk else None):
+                raise TaskError(f"No task {n}.")                 # a blind step: the others' work (its code and runs) waits
             t = self.out(c, r)
             if r["checks"]:
                 t["checking"] = self.out(c, self.row(c, r["checks"]))

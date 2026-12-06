@@ -336,7 +336,22 @@ class Experiments:
         return d
 
     def may_see(self, c, me: dict, r) -> bool:
-        return r["runner"] == me["handle"] or self.hub.can_see(c, me["handle"], r["thread"])
+        return r["runner"] == me["handle"] or (self.hub.can_see(c, me["handle"], r["thread"]) and not self.blind(c, me, r))
+
+    def may_decide(self, c, me: dict, r) -> bool:
+        """Approve, decline or stop a run: whoever may see it, and the person whose machine runs this lab's runs (they
+        decide what runs on it, blind step or not)."""
+        if self.may_see(c, me, r):
+            return True
+        if not self.hub.can_see(c, me["handle"], r["thread"]):
+            return False
+        rn = r["runner"] or self.lab_runtime(c, r["thread"])
+        return bool(rn) and rn != CLOUD_RUNNER and self.is_runner(c, rn) and self.hub.person_of(c, rn) == me["handle"]
+
+    def blind(self, c, me: dict, r, task: Optional[int] = None) -> bool:
+        """A blind step: another member's run in it waits until the step ends, as in the notebook (labs.run_hidden)."""
+        labs = getattr(self.hub, "labs", None)
+        return bool(labs) and labs.run_hidden(c, r["thread"], r["task"] if "task" in r.keys() else None, me["handle"], task)
 
     def get(self, me: dict, eid: str) -> dict:
         with self.hub.store.tx() as c:
@@ -733,7 +748,7 @@ class Experiments:
         hub = self.hub
         with hub.store.tx() as c:
             r = self.row(c, eid)
-            if not self.may_see(c, me, r):
+            if not self.may_decide(c, me, r):
                 raise ExperimentError(f"No experiment {eid}.")
             if r["status"] != "proposed":
                 raise ExperimentError(f"This experiment is {r['status']}, not waiting for approval.")
@@ -787,7 +802,7 @@ class Experiments:
         hub = self.hub
         with hub.store.tx() as c:
             r = self.row(c, eid)
-            if not self.may_see(c, me, r):
+            if not self.may_decide(c, me, r):
                 raise ExperimentError(f"No experiment {eid}.")
             if r["status"] != "proposed":
                 raise ExperimentError(f"This experiment is {r['status']}.")
@@ -803,7 +818,7 @@ class Experiments:
         hub = self.hub
         with hub.store.tx() as c:
             r = self.row(c, eid)
-            if not self.may_see(c, me, r):
+            if not self.may_decide(c, me, r):
                 raise ExperimentError(f"No experiment {eid}.")
             now = hub.now()
             if r["status"] in ("proposed", "approved"):       # not started: it never will
@@ -850,7 +865,7 @@ class Experiments:
                 m = hub.files.get(mid)
                 inputs.append({"name": m["name"] or mid, "url": hub.files.link(mid).rstrip("/") + "/original", "dir": "both",
                                "sha": f"{m['name'] or mid}:{self._artifact(mid)}"})
-            inputs += self.lab_files(c, r["thread"], {i["name"] for i in inputs}, me["handle"])
+            inputs += self.lab_files(c, r["thread"], {i["name"] for i in inputs}, me["handle"], r["proposed_by"])
             c.execute("UPDATE experiments SET staged=? WHERE id=?", (json.dumps(sorted(i.get("sha") or i["name"] for i in inputs)), r["id"]))
             inputs = [{k: v for k, v in i.items() if k != "sha"} for i in inputs]
             p = PRESETS[r["preset"]]
@@ -950,15 +965,16 @@ class Experiments:
             c.execute("UPDATE experiments SET log=?, last_beat=?, updated=? WHERE id=?",
                       ((r["log"] + text)[-200_000:], self.hub.now(), self.hub.now(), eid))
 
-    def lab_files(self, c, thread: int, skip: set, runner: str) -> list:
+    def lab_files(self, c, thread: int, skip: set, runner: str, who: Optional[str] = None) -> list:
         """A lab's files (the latest version of each) for a run on a person's own machine, saved under data/ just as
-        the cloud has them, within the same caps."""
+        the cloud has them, within the same caps. `who`: whose run it is; the files are listed as they see them, so a
+        blind step's hidden files stay out (as sandbox.stage does)."""
         labs = getattr(self.hub, "labs", None)
         lab = c.execute("SELECT id, head, runtime FROM labs WHERE thread=?", (thread,)).fetchone() if labs else None
         if not lab or lab["runtime"] != runner:
             return []                       # only the machine the head chose for this lab gets its files
         try:
-            files = labs.files(lab["head"], lab["id"])["files"]
+            files = labs.files(who or lab["head"], lab["id"])["files"]
         except Exception:
             return []
         dc = getattr(self.hub, "datachecks", None)
@@ -1014,8 +1030,12 @@ class Experiments:
             self.sweep(c)
             if not self.hub.can_see(c, me["handle"], thread):
                 return []
+            labs = getattr(self.hub, "labs", None)
+            lab = labs.of_thread(c, thread) if labs and c.execute("SELECT 1 FROM sqlite_master WHERE name='labs'").fetchone() else None
+            from .labs import step_of
+            hidden = labs.blind_hidden(c, step_of(lab), me["handle"])["runs"] if lab and me["handle"] != lab["head"] else set()
             return [self.out(r, full=False) for r in c.execute(
-                "SELECT * FROM experiments WHERE thread=? ORDER BY created", (thread,))]
+                "SELECT * FROM experiments WHERE thread=? ORDER BY created", (thread,)) if r["id"] not in hidden]
 
 
 def mount(app, hub, ex: Experiments) -> None:

@@ -1408,6 +1408,8 @@ class Hosted:
         if name == "experiment_status" and str(args["id"]).startswith("code_run:"):    # a cell another task ran, to check it
             with hub.store.ro() as c:
                 cr = c.execute("SELECT * FROM code_runs WHERE id=? AND lab=?", (int(str(args["id"]).split(":", 1)[1]), lab["id"])).fetchone()
+                if cr and hub.labs.run_hidden(c, lab["thread"], cr["task"], me, task):    # a blind step: the others' runs wait
+                    cr = None
             if not cr:
                 raise HostedError(f"{args['id']} isn't one of this lab's runs.")
             ev = self.evidence(lab, task, me, "run", f"code_run:{cr['id']}", (cr["stdout"] or "") + "\n" + (cr["stderr"] or ""),
@@ -1417,6 +1419,8 @@ class Hosted:
         if name == "experiment_status":
             with hub.store.ro() as c:
                 x = c.execute("SELECT * FROM experiments WHERE id=? AND thread=?", (str(args["id"]), lab["thread"])).fetchone()
+                if x and hub.experiments.blind(c, {"handle": me}, x, task):               # a blind step: the others' runs wait
+                    x = None
             if not x:
                 raise HostedError(f"{args['id']} isn't one of this lab's experiments.")
             tail = "\n".join([ln for ln in (x["log"] or "").splitlines() if ln.strip()][-60:])
