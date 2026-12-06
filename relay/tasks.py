@@ -39,6 +39,7 @@ CREATE INDEX IF NOT EXISTS lab_tasks_by_msg ON lab_tasks(msg);
 OPEN = ("waiting", "working")
 OPEN_MAX = 40                 # open tasks in one lab
 QUIET_AFTER = 1200            # seconds a task can say "working" without a sign of life before it "went quiet"
+FIX_ROUNDS = 2                # a failed check's fix, then its check failing again: this many rounds, then the person decides
 THEN_MAX = 3                  # tasks an agent may hand on in one finish_task
 RESULT_MAX = 32_000           # a task's full result, kept whole: a checker reads every citation in it
 DIGEST_CHARS = 4_000          # of each file attached to a task, what a checker gets with the result
@@ -630,8 +631,15 @@ class Tasks:
             handed = []
             if r["kind"] == "check" and verdict == "fails":      # the author gets the fix, from the checker
                 orig = self.row(c, r["checks"])
-                handed.append(self.give(c, me, lab["id"], orig["owner"],
-                                        f"{me}'s check of task {orig['id']} didn't hold: {first_line(result, 400)} Fix it or drop the claim.")["said"])
+                if self.fix_rounds(c, orig) >= FIX_ROUNDS:      # fixed and failed again, round after round: the person decides
+                    handed.append(self.give(c, self.hub.SYSTEM, lab["id"], lab["head"],
+                                            f"{me}'s check of task {orig['id']} by {orig['owner']} didn't hold, after {FIX_ROUNDS} rounds of "
+                                            f"fixes: {first_line(result, 400)} Decide: drop the claim, or send task {orig['id']} back "
+                                            "for one more round.")["said"])
+                else:
+                    handed.append(self.give(c, me, lab["id"], orig["owner"],
+                                            f"{me}'s check of task {orig['id']} didn't hold: {first_line(result, 400)} Fix it or drop the claim.",
+                                            from_task=n)["said"])
             for t in then:
                 if not isinstance(t, dict) or not t.get("to") or not t.get("what"):
                     raise TaskError("then: a list of {to, what} (and checks, for a check).")
@@ -657,6 +665,18 @@ class Tasks:
                 " The lab is waiting on: " + ", ".join(f"{x['owner']} (task {x['id']})" for x in waiting) + "." if waiting else "")
                 + " Tell your user that in one line, then stop: my_tasks shows when something is yours.")
         return {"task": n, "status": status, "next": nxt[0]["id"] if nxt else None, "said": " ".join(said)}
+
+    def fix_rounds(self, c, t) -> int:
+        """How many fixes of failed checks led to task t: each a task its failing check's agent handed on (from_task)."""
+        rounds, seen = 0, set()
+        while t is not None and t["id"] not in seen and ("from_task" in t.keys() and t["from_task"]):
+            seen.add(t["id"])
+            chk = c.execute("SELECT * FROM lab_tasks WHERE id=?", (t["from_task"],)).fetchone()
+            if not chk or chk["kind"] != "check" or chk["verdict"] != "fails" or chk["owner"] != t["giver"] or not chk["checks"]:
+                break
+            rounds += 1
+            t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (chk["checks"],)).fetchone()
+        return rounds
 
     def back(self, me: str, n: int, note: str) -> dict:
         """The head or the giver sends a finished task back with a note: it's the owner's again."""
@@ -815,6 +835,12 @@ class Tasks:
         to = to.strip().lstrip("@").lower()
         if to == r["owner"]:
             raise TaskError(f"Task {n} is already {to}'s. Send it back to retry it.")
+        return self.move(c, me, r, to, lab)
+
+    def move(self, c, me: str, r, to: str, lab) -> dict:
+        """Task r taken back and given to `to`, word for word, with a handover note (reassign_in, and an overnight run's
+        task whose agent stopped working, campaigns._unstick). Inside the caller's transaction: both or neither."""
+        n, col = r["id"], (lambda k: r[k] if k in r.keys() else None)
         c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (self.hub.now(), n))
         self._ended(c, n)
         hy = getattr(self.hub, "hypotheses", None)
@@ -829,7 +855,7 @@ class Tasks:
         self.taint(c, m, r["giver"])                # its words are still the first giver's, not the one handing it on
         self.handover(c, r, m, lab)
         self.hub.labs.event(c, lab, "task", f"Task {n} taken back from {r['owner']}: given to {got['task']['owner']} as task {m}.",
-                            by=me, ref=n)
+                            by=None if me == self.hub.SYSTEM else me, ref=n)
         return {"task": got["task"], "dropped": n, "said": got["said"]}
 
     def handover(self, c, r, m: int, lab) -> None:

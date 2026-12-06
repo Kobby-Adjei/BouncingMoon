@@ -355,15 +355,50 @@ class Campaigns:
 
     def _unstick(self, c, k) -> None:
         """Night work held by an agent that stopped working on its own (a helper whose computer slept) and that went
-        quiet is taken back, so the round can settle instead of waiting until morning."""
+        quiet goes to another member who works on their own now, with a handover note (tasks.move): a test to a tester,
+        a proposal to the lead first, a check by _rivals' rule (another company's agent than whoever made the work).
+        With nobody to take it, it is taken back, so the round can settle instead of waiting until morning."""
         from .tasks import QUIET_AFTER
         now = self.hub.now()
         for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND purpose='night' AND status IN ('waiting','working')", (k["lab"],)).fetchall():
             if now - (t["touched"] or t["created"]) > QUIET_AFTER and not self.hub.hosted.works_alone(c, t["owner"]):
+                proposing = bool(c.execute("SELECT 1 FROM campaigns WHERE id=? AND proposing=?", (k["id"], t["id"])).fetchone())
+                if t["kind"] in ("work", "check") and self._regive(c, k, t, proposing):
+                    continue
                 c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (now, t["id"]))
-                if c.execute("SELECT 1 FROM campaigns WHERE id=? AND proposing=?", (k["id"], t["id"])).fetchone():
+                if proposing:
                     c.execute("UPDATE campaigns SET proposing=NULL WHERE id=?", (k["id"],))
                 self.hub.hypotheses.on_finished(c, c.execute("SELECT * FROM lab_tasks WHERE id=?", (t["id"],)).fetchone())
+
+    def _regive(self, c, k, t, proposing: bool) -> bool:
+        """Night task t to another member who works on their own now. False when there's nobody, or it can't be given."""
+        from .tasks import TaskError
+        if t["kind"] == "check":
+            work = c.execute("SELECT * FROM lab_tasks WHERE id=?", (t["checks"],)).fetchone()
+            if not work:
+                return False
+            more = c.execute("SELECT 1 FROM lab_tasks WHERE checks=? AND kind='check' AND id!=? AND status IN ('waiting','working','done')",
+                             (work["id"], t["id"])).fetchone()
+            who = self._checker(c, k, self._makers(c, work)[0], same_ok=not more, avoid={t["owner"]})
+        else:
+            others = [w for w in self.workers(c, k["lab"]) if w[0] != t["owner"]]
+            pool = ([w for w in others if w[1] == "lead"] if proposing else [w for w in others if w[1] in TESTER_ROLES]) or others
+            who = min(pool, key=lambda w: self.load(c, w[0]))[0] if pool else None
+        if not who:
+            return False
+        c.execute("SAVEPOINT regive")
+        try:
+            lab = self.hub.labs.row(c, k["lab"])
+            m = self.hub.tasks.move(c, self.hub.SYSTEM, t, who, lab)["task"]["id"]
+        except TaskError:
+            c.execute("ROLLBACK TO regive")
+            c.execute("RELEASE regive")
+            return False
+        c.execute("RELEASE regive")
+        c.execute("UPDATE lab_tasks SET purpose='night', brief=? WHERE id=?", (t["brief"], m))   # the night's own brief, word for word
+        if proposing:
+            c.execute("UPDATE campaigns SET proposing=? WHERE id=?", (m, k["id"]))
+        return True
 
     def _settled(self, c, hid: str) -> bool:
         """Every test of it is over, every check of those tests, and every run they started: what the gates say now is
@@ -450,20 +485,9 @@ class Campaigns:
         supported its hypothesis needs it to survive; a declared test that went the other way needs it to be called
         falsified (Hypotheses.confirmed_loss), whatever the work said it found."""
         from .providers import known_company
-        def losing(hid):
-            g = c.execute("SELECT gates, status FROM hypotheses WHERE id=?", (hid,)).fetchone()
-            return bool(g) and g["status"] != "falsified" and ((json.loads(g["gates"] or "{}").get("code") or {}).get("why")) == "wrong_way"
-        hy = self.hub.hypotheses
         for t in c.execute("SELECT t.* FROM lab_tasks t JOIN campaign_hyps ch ON ch.hypothesis=t.hypothesis WHERE ch.campaign=?"
                            " AND t.kind IN ('work','check') AND t.status='done'", (k["id"],)).fetchall():
-            lost_runs, makers = [], {t["owner"]}
-            if losing(t["hypothesis"]):              # a loss: check the task that made or cited a counted run, claims or not
-                h = c.execute("SELECT * FROM hypotheses WHERE id=?", (t["hypothesis"],)).fetchone()
-                d = ((json.loads(h["gates"] or "{}").get("code") or {}).get("test")) or {}
-                for run in sorted({u["run"] for u in d.get("rows") or [] if u.get("run")}):
-                    people, tasks = hy._producers(c, h["id"], run, d.get("rows") or [])
-                    if t["id"] in tasks:
-                        lost_runs.append(run); makers |= people
+            makers, lost_runs = self._makers(c, t)
             if not lost_runs:
                 if t["kind"] != "work" or t["finding"] != "supports":
                     continue
@@ -489,13 +513,9 @@ class Campaigns:
             checks = [x for x in every if stands(x)]
             if any(rival(x["owner"]) for x in checks):
                 continue                            # a rival has it (or had it): the lab's own checkers don't stand in
-            others = [(h_, role) for h_, role in self.workers(c, k["lab"]) if h_ not in makers]
-            rivals = [w for w in others if rival(w[0])]
-            companies = {known_company(c, m["handle"]) for m in c.execute("SELECT handle FROM lab_members WHERE lab=?", (k["lab"],))} - {None}
-            pool = rivals or (others if len(companies) < 2 and not checks else [])   # same company only when the lab has no other
-            if not pool:
+            who = self._checker(c, k, makers, same_ok=not checks)
+            if not who:
                 continue
-            who = sorted(pool, key=lambda w: (w[1] not in RIVAL_ROLES, self.load(c, w[0])))[0][0]
             if lost_runs:
                 n = self.hub.tasks.give(c, self.hub.SYSTEM, k["lab"], who, f"Check the run behind task {t['id']}: it went against its hypothesis", t["id"],
                                         brief="Overnight run. The declared test went the other way. Before that counts as falsified, open "
@@ -506,6 +526,32 @@ class Campaigns:
                                         brief="Overnight run. Open every source and run it cites yourself, look for what would make it wrong "
                                               "(leakage, a weak baseline, a misread table, noise), and give a verdict: holds, partly or fails.")["task"]["id"]
             c.execute("UPDATE lab_tasks SET purpose='night' WHERE id=?", (n,))
+
+    def _makers(self, c, t) -> tuple:
+        """Who made finished task t's work, for its check: its owner, and, when the declared test went the other way,
+        whoever made or cited a counted run it rests on (those runs are returned too, to be opened by the check)."""
+        g = c.execute("SELECT * FROM hypotheses WHERE id=?", (t["hypothesis"],)).fetchone() if t["hypothesis"] else None
+        lost_runs, makers = [], {t["owner"]}
+        code = (json.loads(g["gates"] or "{}").get("code") or {}) if g else {}
+        if g and g["status"] != "falsified" and code.get("why") == "wrong_way":   # a loss: the task that made or cited a counted run
+            d = code.get("test") or {}
+            for run in sorted({u["run"] for u in d.get("rows") or [] if u.get("run")}):
+                people, tasks = self.hub.hypotheses._producers(c, g["id"], run, d.get("rows") or [])
+                if t["id"] in tasks:
+                    lost_runs.append(run); makers |= people
+        return makers, lost_runs
+
+    def _checker(self, c, k, makers: set, same_ok: bool, avoid=()) -> Optional[str]:
+        """Who checks work made by `makers` tonight: a member who works on their own now, from another company than
+        every maker; from the same company only when the lab has no other company and `same_ok`. None: nobody."""
+        from .providers import known_company
+        theirs = {known_company(c, p) for p in makers}
+        rival = lambda h_: known_company(c, h_) is not None and None not in theirs and known_company(c, h_) not in theirs
+        others = [(h_, role) for h_, role in self.workers(c, k["lab"]) if h_ not in makers and h_ not in avoid]
+        rivals = [w for w in others if rival(w[0])]
+        companies = {known_company(c, m["handle"]) for m in c.execute("SELECT handle FROM lab_members WHERE lab=?", (k["lab"],))} - {None}
+        pool = rivals or (others if len(companies) < 2 and same_ok else [])   # same company only when the lab has no other
+        return sorted(pool, key=lambda w: (w[1] not in RIVAL_ROLES, self.load(c, w[0])))[0][0] if pool else None
 
     # ------------------------------------------------------------ the lease: runs approved without waking the head
     def on_proposed(self, eid: str) -> None:
