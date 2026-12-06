@@ -39,6 +39,7 @@ CLOUD = "cloud"                    # a lab's runtime when it runs in the cloud
 KEY_NAME, KEY_HOST = "cloud-modal", "api.modal.com"
 CALL_SECONDS = 600                 # one run_code call
 TASK_SECONDS = 1200                # cloud time for one task
+RERUN_SECONDS = TASK_SECONDS + 120  # the most a Run again's machine lives (Box: its seconds + 120)
 OUT_MAX, FILES_MAX = 20 * 2**20, 12
 OUTPUT_CHARS = 12_000              # what an agent reads back from one call
 PACKAGES = ("numpy", "pandas", "scipy", "matplotlib", "seaborn", "scikit-learn", "statsmodels",
@@ -827,25 +828,33 @@ class Cloud:
     def restarted(self) -> None:
         """At startup nothing runs in the cloud for this process yet: what the old process left running is ended
         (runs and Run again alike), so Stop isn't stuck and the lab's cloud time stops counting, and every run token
-        still live is revoked."""
+        still live is revoked. A cloud run approved but not yet started is started now: its thread died before it
+        could."""
         hub = self.hub
         with hub.store.tx() as c:
             hub.experiments.cloud_restarted(c)
             now = hub.now()
             for x in c.execute("SELECT x.id, x.created, r.lab FROM code_reruns x JOIN code_runs r ON r.id=x.run"
                                " WHERE x.status='running'").fetchall():
+                ran = min(max(0.0, now - x["created"]), RERUN_SECONDS)       # its machine stops at its own limit
                 c.execute("UPDATE code_reruns SET status='failed', stderr=?, seconds=?, finished=? WHERE id=? AND status='running'",
                           ("The hub restarted while it ran again, so its result was lost. Run it again.",
-                           round(max(0.0, now - x["created"]), 1), now, x["id"]))
+                           round(ran, 1), now, x["id"]))
                 lab = c.execute("SELECT thread FROM labs WHERE id=?", (x["lab"],)).fetchone()
                 if lab:
                     hub.lab_changed(c, lab["thread"])
+            # ended without a time (Run again with no Modal key, before it was recorded as 0): it never ran
+            c.execute("UPDATE code_reruns SET seconds=0, finished=COALESCE(finished, created) WHERE status!='running' AND seconds IS NULL")
+            waiting = [r[0] for r in c.execute("SELECT id FROM experiments WHERE status='approved' AND runner=? AND stop_requested=0",
+                                               (CLOUD,))]
             live = [r[0] for r in c.execute("SELECT DISTINCT t.experiment FROM model_tokens t JOIN experiments e ON e.id=t.experiment"
                                             " WHERE t.revoked IS NULL AND e.status!='running'")] if c.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='model_tokens'").fetchone() else []
         mc = getattr(hub, "modelcalls", None)
         for eid in live if mc else ():
             mc.revoke(eid)
+        for eid in waiting:
+            self.run_experiment(eid)
 
     def lab_left(self, c, lab) -> float:
         """Seconds of cloud time the lab has left: its limit minus every task's calls and every cloud run so far."""

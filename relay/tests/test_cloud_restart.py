@@ -89,3 +89,43 @@ def test_run_again_without_a_modal_key_takes_no_cloud_time(lab):
     before = left(app, labx["id"])
     app.state.cloud.hub.now = lambda: __import__("time").time() + 36000
     assert left(app, labx["id"]) == before
+
+
+def test_a_long_outage_charges_a_run_again_only_up_to_its_machines_limit(lab, tmp_path):
+    c, app, kobby = lab
+    labx = setup(c, kobby)
+    rid = _run(app, labx)
+    with app.state.store.tx() as db:                               # the hub was down a day after it started
+        db.execute("INSERT INTO code_reruns(run, by, status, created) VALUES (?, 'kobby', 'running', ?)", (rid, app.state.cloud.hub.now() - 86400))
+    app2, _ = restart(tmp_path)
+    with app2.state.store.ro() as db:
+        x = db.execute("SELECT * FROM code_reruns WHERE run=?", (rid,)).fetchone()
+    assert x["status"] == "failed" and x["seconds"] == SB.RERUN_SECONDS
+
+
+def test_an_old_run_again_failed_without_a_time_stops_counting_after_restart(lab, tmp_path):
+    c, app, kobby = lab
+    labx = setup(c, kobby)
+    rid = _run(app, labx)
+    with app.state.store.tx() as db:                               # written before seconds=0 was recorded for it
+        db.execute("INSERT INTO code_reruns(run, by, status, stderr, created) VALUES (?, 'kobby', 'failed', 'No Modal key in Keys.', ?)",
+                   (rid, app.state.cloud.hub.now() - 600))
+    app2, _ = restart(tmp_path)
+    with app2.state.store.ro() as db:
+        x = db.execute("SELECT * FROM code_reruns WHERE run=?", (rid,)).fetchone()
+    assert x["seconds"] == 0 and x["finished"]
+    before = left(app2, labx["id"])
+    app2.state.cloud.hub.now = lambda: __import__("time").time() + 36000
+    assert left(app2, labx["id"]) == before
+
+
+def test_a_cloud_run_approved_but_not_started_at_restart_is_started(hub, tmp_path, monkeypatch):
+    t = hub
+    from relay.tests.test_modelcalls import propose
+    t.app.state.experiments.hub.on_cloud_run = lambda eid: None   # the old process dies between approval and start
+    x = propose(t, ("gemini",), None, "print(1)", None)
+    assert t.c.post(f"/experiments/{x['id']}/approve", headers=H(t.kobby), json={}).status_code == 200
+    began = []
+    monkeypatch.setattr(SB.Cloud, "run_experiment", lambda self, eid: began.append(eid))
+    restart(tmp_path)
+    assert began == [x["id"]]
