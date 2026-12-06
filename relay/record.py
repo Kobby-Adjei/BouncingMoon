@@ -183,7 +183,9 @@ def _reproduced(c, ref: str) -> bool:
     """A cited run, run again with the same result: a code run with a matching rerun, or an experiment whose run again
     printed the same numbers."""
     if ref.startswith("code_run:") and _has(c, "code_reruns"):
-        return bool(c.execute("SELECT 1 FROM code_reruns WHERE run=? AND same=1", (int(ref.split(":", 1)[1]),)).fetchone())
+        last = c.execute("SELECT same FROM code_reruns WHERE run=? AND status!='running' ORDER BY id DESC LIMIT 1",
+                         (int(ref.split(":", 1)[1]),)).fetchone()   # the latest replay decides: a later failed one undoes an earlier match
+        return bool(last and last["same"] == 1)
     if ref.startswith("ex_") and _has(c, "experiments"):
         from .experiments import compare
         for again in c.execute("SELECT * FROM experiments WHERE again_of=?", (ref,)).fetchall():
