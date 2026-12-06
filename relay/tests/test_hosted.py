@@ -182,7 +182,8 @@ def test_the_claude_and_gpt_adapters_send_what_their_apis_expect():
     got = []
     turn = chat.step(got.append, lambda: False)
     assert "".join(got) == "Hello" and turn.calls == [("tu1", "search_lab", {"query": "x"})] and turn.stop == "tools"
-    assert turn.tokens_in == 100 and turn.tokens_out == 5
+    assert turn.tokens_in == 100 and turn.tokens_out == 5                       # the whole prompt, cache reads included
+    assert (turn.cache_read, turn.cache_write, turn.cache_write_1h) == (90, 0, 0)  # priced at their own rate
     assert sent["model"] == "claude-opus-5-5" and sent["fallbacks"] == "default" and "server-side-fallback-2026-07-01" in sent["betas"]
     assert sent["output_config"] == {"effort": "high"} and sent["cache_control"] == {"type": "ephemeral"} and "thinking" not in sent
     mine = [t for t in sent["tools"] if "type" not in t]                      # BouncingMoon's own tools stream their input; web tools don't
@@ -421,3 +422,132 @@ def test_switch_the_model_and_a_rejected_key_says_what_to_do(lab):
     assert row["status"] == "bad" and "console.anthropic.com" in row["problem"]
     c.post("/hosted/keys", headers=H(kobby), json={"provider": "claude", "key": "sk-ant-new-key-999"})
     assert {a["handle"]: a for a in c.get("/agents", headers=H(kobby)).json()}["claude"]["hosted"]["state"] == "ready"
+
+
+# ---------------------------------------------------------------- prompt caching at its own prices
+# One Claude Opus 5.5 call: 2K uncached input, 50K cache reads, 3K 5-minute cache writes, 1.5K output. Anthropic bills
+# input $4/M, cache reads $0.20/M (0.05x), 5-minute writes $5/M (1.25x), output $20/M: $0.063, where pricing the whole
+# 55K prompt at the input rate said $0.25.
+CACHED = dict(input_tokens=2_000, cache_read_input_tokens=50_000, cache_creation_input_tokens=3_000, output_tokens=1_500)
+CACHED_REAL = (2_000 * 4 + 50_000 * 0.20 + 3_000 * 5.0 + 1_500 * 20) / 1e6
+
+
+class _Stream:
+    text_stream = iter(["done"])
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+    def get_final_message(self):
+        from types import SimpleNamespace as NS
+        return NS(content=[NS(type="text", text="done"), NS(type="tool_use", id="f1", name="finish_task", input={"result": "Finished."})],
+                  stop_reason="tool_use", usage=NS(server_tool_use=None, cache_creation=NS(ephemeral_1h_input_tokens=0), **CACHED))
+
+
+class CachedClaude(HO.ClaudeChat):
+    """The real Claude adapter; only the Anthropic SDK's stream is replaced."""
+    def __init__(self, *a, **kw):
+        from types import SimpleNamespace as NS
+        super().__init__(*a, **kw)
+        self.client = NS(beta=NS(messages=NS(stream=lambda **kw: _Stream())))
+
+    @staticmethod
+    def check_key(key):
+        return None
+
+
+class SaysWhatItCost:
+    """A provider that reports what the call cost (OpenRouter's usage.cost) and which prompt tokens were cached."""
+    said = 0.07
+    def __init__(self, key, model, system, user, web=True):
+        pass
+    def step(self, on_text, stopping):
+        return HO.Turn("ok", [("f1", "finish_task", {"result": "Finished."})], "tools", 55_000, 1_500, cost=self.said,
+                       cache_read=50_000, cache_write=3_000)
+    def results(self, outs, pics=None):
+        pass
+    @staticmethod
+    def check_key(key):
+        return None
+
+
+def _one_task(tmp_path, chat):
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False, hosted_chats={"claude": chat},
+                     cloud_box=__import__("relay.sandbox", fromlist=["LocalBox"]).LocalBox)
+    c = TestClient(app)
+    kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
+    assert c.post("/hosted/keys", headers=H(kobby), json={"provider": "claude", "key": "sk-ant-fake-123456"}).json()["saved"]
+    c.post("/hosted/agents", headers=H(kobby), json={"provider": "claude", "name": "claude"})
+    labx = c.post("/labs", headers=H(kobby), json={"name": "Cost", "question": "Is the cost right?", "method": "ready_standard",
+                                                   "members": [{"handle": "claude", "role": "lead"}]}).json()
+    n = give(c, kobby, labx, "Say done.")["task"]["id"]
+    t = until(lambda: (lambda x: x if x["status"] in ("done", "stuck") else None)(c.get(f"/tasks/{n}", headers=H(kobby)).json()), 8)
+    assert t["status"] == "done", t
+    return t, c.get(f"/labs/{labx['id']}", headers=H(kobby)).json()
+
+
+def test_claude_cache_reads_and_writes_are_priced_at_their_own_rates(tmp_path):
+    t, labx = _one_task(tmp_path, CachedClaude)
+    assert t["tokens_in"] == 55_000 and t["tokens_out"] == 1_500        # tokens in: still the whole prompt
+    assert t["cost"] == pytest.approx(CACHED_REAL)                      # $0.063, not $0.25
+    assert labx["spent"] == pytest.approx(CACHED_REAL, abs=1e-4)         # and that is what the lab's limit counts
+
+
+def test_a_cost_the_provider_reports_still_counts_when_it_is_more(tmp_path):
+    t, _ = _one_task(tmp_path, SaysWhatItCost)
+    assert t["cost"] == pytest.approx(0.07)                             # by tokens $0.063; it said $0.07: the higher holds
+    SaysWhatItCost.said = 0.01
+    try:
+        t, _ = _one_task(tmp_path / "less", SaysWhatItCost)
+    finally:
+        SaysWhatItCost.said = 0.07
+    assert t["cost"] == pytest.approx(CACHED_REAL)                      # it said less: the cached prices hold
+
+
+def test_prompt_cost_prices_each_part_of_a_prompt():
+    pc = HO.prompt_cost
+    assert pc("claude-opus-5-5", 4.0, 55_000, 50_000, 3_000) == pytest.approx((2_000 * 4 + 50_000 * 0.2 + 3_000 * 5) / 1e6)
+    assert pc("claude-sonnet-5-5", 2.0, 1_000_000, 1_000_000) == pytest.approx(0.10)       # reads 0.05x on Sonnet 5.5
+    assert pc("claude-fable-5-2", 8.0, 1_000_000, 1_000_000) == pytest.approx(0.20)        # 0.025x on Fable 5.2
+    assert pc("claude-haiku-4-5", 1.0, 1_000_000, 1_000_000) == pytest.approx(0.10)        # 0.1x elsewhere
+    # a first turn writes the cache: 1.25x for 5 minutes, 2x for an hour (Anthropic's usage counts the hour's in both)
+    assert pc("claude-opus-5-5", 4.0, 10_000, 0, 10_000) == pytest.approx(10_000 * 5.0 / 1e6)
+    assert pc("claude-opus-5-5", 4.0, 10_000, 0, 10_000, 4_000) == pytest.approx((6_000 * 5.0 + 4_000 * 8.0) / 1e6)
+    # OpenRouter's listed cache prices; a model nobody lists cache prices for counts them at the full input rate
+    assert pc("anthropic/claude-x", 3.0, 1_000_000, 500_000, 0, 0, {"cache_read": 0.3, "cache_write": 3.75}) == pytest.approx(1.5 + 0.15)
+    assert pc("gpt-test", 2.0, 1_000_000, 900_000, 0) == pytest.approx(2.0)
+    assert pc("claude-opus-5-5", 4.0, 100, 500, 500) == pytest.approx(100 * 0.2 / 1e6)     # never more cached than the prompt
+
+
+def test_a_long_haiku_prompt_counts_its_cached_tokens_and_takes_the_long_rate(tmp_path):
+    class LongHaiku(SaysWhatItCost):
+        def step(self, on_text, stopping):           # 120K prompt, 110K of it cached: past Haiku 5.5's 100K threshold
+            return HO.Turn("ok", [("f1", "finish_task", {"result": "Finished."})], "tools", 120_000, 1_000, cache_read=110_000)
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False, hosted_chats={"claude": LongHaiku},
+                     cloud_box=__import__("relay.sandbox", fromlist=["LocalBox"]).LocalBox)
+    c = TestClient(app)
+    kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
+    c.post("/hosted/keys", headers=H(kobby), json={"provider": "claude", "key": "sk-ant-fake-123456"})
+    assert c.post("/hosted/agents", headers=H(kobby), json={"provider": "claude", "name": "claude", "model": "claude-haiku-5-5"}).json()["model"] == "claude-haiku-5-5"
+    labx = c.post("/labs", headers=H(kobby), json={"name": "Long", "question": "Long?", "method": "ready_standard",
+                                                   "members": [{"handle": "claude", "role": "lead"}]}).json()
+    n = give(c, kobby, labx, "Say done.")["task"]["id"]
+    t = until(lambda: (lambda x: x if x["status"] == "done" else None)(c.get(f"/tasks/{n}", headers=H(kobby)).json()), 8)
+    assert t["cost"] == pytest.approx((10_000 * 0.50 + 110_000 * 0.05 + 1_000 * 2.50) / 1e6)   # long rate, reads 0.1x of it
+
+
+def test_a_runs_claude_and_openrouter_calls_price_their_cached_tokens():
+    from relay import modelcalls as MC
+    from relay import openrouter as OR
+    claude = {"usage": {"input_tokens": 2_000, "cache_read_input_tokens": 50_000, "cache_creation_input_tokens": 3_000,
+                        "output_tokens": 1_500, "cache_creation": {"ephemeral_1h_input_tokens": 0}}}
+    assert MC.cached_of("claude", claude) == (50_000, 3_000, 0)
+    assert MC.cost_of("claude-opus-5-5", *MC.usage_of("claude", claude), cached=MC.cached_of("claude", claude)) == pytest.approx(CACHED_REAL)
+    r = OR.rates({"pricing": {"prompt": "0.000003", "completion": "0.000015", "input_cache_read": "0.0000003",
+                              "input_cache_write": "0.00000375"}})
+    assert (r["cache_read"], r["cache_write"]) == (0.3, 3.75)
+    assert OR.rates({"pricing": {"prompt": "0.000003", "completion": "0.000015"}})["cache_read"] is None
+    reply = {"usage": {"prompt_tokens": 10_000, "completion_tokens": 100, "cost": 0.001,
+                       "prompt_tokens_details": {"cached_tokens": 8_000, "cache_write_tokens": 1_000}}}
+    assert MC.cached_of("openrouter", reply) == (8_000, 1_000, 0)
+    got = MC.cost_of("anthropic/claude-x", *MC.usage_of("openrouter", reply), rates=r, cached=MC.cached_of("openrouter", reply))
+    assert got == pytest.approx((1_000 * 3 + 8_000 * 0.3 + 1_000 * 3.75 + 100 * 15) / 1e6)
+    assert MC.cached_of("gemini", {"usage": {}}) == (0, 0, 0) and MC.cached_of("openai", None) == (0, 0, 0)

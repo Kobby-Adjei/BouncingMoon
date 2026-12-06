@@ -154,6 +154,38 @@ def rates_of(model: str) -> dict:
     return {"in_out": PRICE_UNKNOWN, "audio": None, "long": None, "verified": False}
 
 
+# Prompt caching, as a share of the input rate (platform.claude.com/docs/en/about-claude/pricing, 2026-12-05): cache
+# reads by model, the first pattern that matches; cache writes 1.25x for 5 minutes, 2x for 1 hour, on every Claude model.
+CACHE_READ = [(r"^claude-(fable|mythos)-5-[12]", 0.025), (r"^claude-(opus|sonnet)-5-5", 0.05), (r"^claude-", 0.10)]
+CACHE_WRITE, CACHE_WRITE_1H = 1.25, 2.0
+
+
+def prompt_cost(model: str, rate_in: float, tokens_in: int, cache_read: int = 0, cache_write: int = 0,
+                cache_write_1h: int = 0, listed: Optional[dict] = None) -> float:
+    """Dollars for a prompt of `tokens_in` tokens in all, the cached ones included, at `rate_in` dollars per million.
+    Of those, `cache_read` were read from the cache and `cache_write` written to it (`cache_write_1h` of them for an
+    hour). Cached tokens are counted at their own price: `listed` ({cache_read, cache_write} in dollars per million,
+    OpenRouter's list) when it lists one, Anthropic's share of the input rate for a Claude model, and otherwise the
+    full input rate, so a price nobody lists is counted high rather than low."""
+    tokens_in = max(0, int(tokens_in or 0))
+    read = min(max(0, int(cache_read or 0)), tokens_in)
+    write = min(max(0, int(cache_write or 0)), tokens_in - read)
+    write_1h = min(max(0, int(cache_write_1h or 0)), write)
+    listed = listed or {}
+    claude = (model or "").startswith("claude-")
+    if listed.get("cache_read") is not None:
+        r_read = listed["cache_read"]
+    else:
+        r_read = rate_in * next((x for pat, x in CACHE_READ if re.match(pat, model or "")), 1.0)
+    if listed.get("cache_write") is not None:
+        r_write = r_write_1h = listed["cache_write"]
+    elif claude:
+        r_write, r_write_1h = rate_in * CACHE_WRITE, rate_in * CACHE_WRITE_1H
+    else:
+        r_write = r_write_1h = rate_in
+    return ((tokens_in - read - write) * rate_in + read * r_read + (write - write_1h) * r_write + write_1h * r_write_1h) / 1e6
+
+
 def price_of(model: str) -> tuple:
     """Dollars per million tokens (input, output) for a model, and whether that's its listed price or an estimate."""
     r = rates_of(model)
@@ -198,9 +230,12 @@ class Turn:
     """One model turn, the same shape whatever the company: what it wrote, the tools it called, why it stopped,
     how many web searches it ran (Claude searches on Anthropic's side), and what the provider said it cost when it
     says (OpenRouter does)."""
-    def __init__(self, text="", calls=None, stop="end", tokens_in=0, tokens_out=0, searches=0, cost=None):
+    def __init__(self, text="", calls=None, stop="end", tokens_in=0, tokens_out=0, searches=0, cost=None,
+                 cache_read=0, cache_write=0, cache_write_1h=0):
         self.text, self.calls, self.stop, self.tokens_in, self.tokens_out = text, calls or [], stop, tokens_in, tokens_out
         self.searches, self.cost = searches, cost
+        # of tokens_in (the whole prompt): read from the cache, written to it, and of those written, kept for an hour
+        self.cache_read, self.cache_write, self.cache_write_1h = cache_read, cache_write, cache_write_1h
 
 
 # ---------------------------------------------------------------- the tools a BouncingMoon-run agent gets
@@ -397,10 +432,12 @@ class ClaudeChat:
                 calls.append((b.id, b.name, b.input))
         stop = {"tool_use": "tools", "end_turn": "end", "max_tokens": "long", "refusal": "refused", "pause_turn": "paused"}.get(final.stop_reason, "end")
         u = final.usage
-        tin = (u.input_tokens or 0) + (getattr(u, "cache_read_input_tokens", 0) or 0) + (getattr(u, "cache_creation_input_tokens", 0) or 0)
+        read, write = (getattr(u, "cache_read_input_tokens", 0) or 0), (getattr(u, "cache_creation_input_tokens", 0) or 0)
+        tin = (u.input_tokens or 0) + read + write          # the whole prompt: the long-prompt rate counts all of it
+        write_1h = getattr(getattr(u, "cache_creation", None), "ephemeral_1h_input_tokens", 0) or 0
         stu = getattr(u, "server_tool_use", None)
         searches = (getattr(stu, "web_search_requests", 0) or 0) if stu else 0
-        return Turn(text, calls, stop, tin, u.output_tokens or 0, searches)
+        return Turn(text, calls, stop, tin, u.output_tokens or 0, searches, cache_read=read, cache_write=write, cache_write_1h=write_1h)
 
     def results(self, outs: list, pics: Optional[dict] = None) -> None:
         pics = pics or {}
@@ -461,8 +498,11 @@ class OpenAIChat:
         u = r.usage
         said = getattr(u, "cost", None)
         cost = float(said) if isinstance(said, (int, float)) and not isinstance(said, bool) and said >= 0 else None
+        d = getattr(u, "prompt_tokens_details", None)     # prompt_tokens includes these (OpenAI's and OpenRouter's usage)
+        read = getattr(d, "cached_tokens", 0) or 0 if d is not None else 0
+        write = getattr(d, "cache_write_tokens", 0) or 0 if d is not None else 0
         return Turn(m.content or "", calls, stop, getattr(u, "prompt_tokens", 0) or 0, getattr(u, "completion_tokens", 0) or 0,
-                    cost=cost)
+                    cost=cost, cache_read=read if isinstance(read, int) else 0, cache_write=write if isinstance(write, int) else 0)
 
     def results(self, outs: list, pics: Optional[dict] = None) -> None:
         for i, text, err in outs:
@@ -902,12 +942,13 @@ class Hosted:
         self._set(n, doing=None)
 
     def rates(self, provider: str, model: str, key: str) -> tuple:
-        """(price per million in and out, price per request, long-prompt rate) for a model: OpenRouter's own list for
-        its models (none listed, it doesn't run), the hub's table for the others."""
+        """(price per million in and out, price per request, long-prompt rate, listed cache prices) for a model:
+        OpenRouter's own list for its models (none listed, it doesn't run), the hub's table for the others."""
         if provider == "openrouter":
             r_ = openrouter_rates(model, key, tools=True)
-            return r_["in_out"], r_["request"], r_["long"]
-        return rates_of(model)["in_out"], 0.0, None
+            return r_["in_out"], r_["request"], r_["long"], {k: r_.get(k) for k in ("cache_read", "cache_write")}
+        r_ = rates_of(model)
+        return r_["in_out"], 0.0, r_["long"], None
 
     def spent(self, c, lab_id: str) -> float:
         """The lab's AI spend: its agents' tasks and its runs' model calls (modelcalls.py), against one limit."""
@@ -972,7 +1013,7 @@ class Hosted:
             label = (chooser.pick_of(c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()) or {}).get("label") if chooser else None
         cfg = {**cfg, "model": model, "label": label or (cfg["label"] if model == cfg["model"] else model)}
         try:
-            price, fee, long = self.rates(cfg["provider"], model, key)
+            price, fee, long, listed = self.rates(cfg["provider"], model, key)
         except HostedError as e:
             return self._stuck(n, f"{me} couldn't run: {e}")
         with hub.store.ro() as c:                      # what it spent before (a run Pause cut short): added to, never overwritten
@@ -1024,7 +1065,7 @@ class Hosted:
                 now_model = (c.execute("SELECT model FROM lab_tasks WHERE id=?", (n,)).fetchone() or {"model": None})["model"]
             if now_model and now_model != model:
                 try:
-                    price, fee, long = self.rates(cfg["provider"], now_model, key)
+                    price, fee, long, listed = self.rates(cfg["provider"], now_model, key)
                 except HostedError as e:
                     return self._stuck(n, f"{me} couldn't switch models: {e}")
                 model = chat.model = now_model
@@ -1049,7 +1090,9 @@ class Hosted:
             turns += 1
             said += turn.cost or 0.0
             rate = long[1] if long and turn.tokens_in > long[0] else price      # a turn's long prompt: its higher rate
-            by_tokens += (turn.tokens_in * rate[0] + turn.tokens_out * rate[1]) / 1e6
+            by_tokens += prompt_cost(model, rate[0], turn.tokens_in, getattr(turn, "cache_read", 0), getattr(turn, "cache_write", 0),
+                                     getattr(turn, "cache_write_1h", 0), listed) \
+                + turn.tokens_out * rate[1] / 1e6                # cache reads and writes at their own prices
             cost = by_tokens + searches * SEARCH_PRICE + turns * fee
             cost = max(cost, said)                       # what the provider said it cost, when that's more
             self._set(n, tokens_in=base_in + tin, tokens_out=base_out + tout, cost=round(base_cost + cost, 6), progress="".join(buf)[-1500:],

@@ -154,7 +154,7 @@ def _per_million(x: float) -> float:
 def rates(raw: dict) -> Optional[dict]:
     """A listed model's prices, in the shape the hub's cost code reads: {in_out: ($/M in, $/M out), audio: $/M audio in
     or None, long: (prompt tokens above which, ($/M in, $/M out)) or None, image: $ per image, request: $ per request,
-    verified: True}. None when any price it lists can't be read."""
+    cache_read and cache_write: $/M or None when not listed, verified: True}. None when any price it lists can't be read."""
     p = raw.get("pricing") if isinstance(raw, dict) else None
     if not isinstance(p, dict):
         return None
@@ -199,8 +199,11 @@ def rates(raw: dict) -> Optional[dict]:
         long_rate = (long_at, (_per_million(lin), _per_million(lout)))
     else:
         long_rate = None
+    # prompt caching's own prices, when listed; one it lists but can't be read counts at the full input rate
+    cache = {k: _usd(p.get(f"input_{k}")) for k in ("cache_read", "cache_write")}
     return {"in_out": (_per_million(pin), _per_million(pout)), "audio": None if audio is None else _per_million(audio),
-            "long": long_rate, "image": got.get("image", 0.0), "request": got.get("request", 0.0), "verified": True}
+            "long": long_rate, "image": got.get("image", 0.0), "request": got.get("request", 0.0), "verified": True,
+            **{k: None if v is None else _per_million(v) for k, v in cache.items()}}
 
 
 def max_price(r: dict) -> dict:

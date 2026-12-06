@@ -66,7 +66,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from . import openrouter as OR
-from .hosted import PROVIDERS, rates_of
+from .hosted import PROVIDERS, prompt_cost, rates_of
 
 PROXY = "/v1/model-proxy"           # + /{experiment}/{provider}/{path}
 REQUEST_MAX = 16 * 2**20            # bytes of one request body: about 12 MB of audio, base64'd
@@ -192,10 +192,12 @@ def pretty(model: str) -> str:
     return re.sub(r"^GPT (\d)", r"GPT-\1", out)
 
 
-def cost_of(model: str, tokens_in: int, tokens_out: int, audio_in: int = 0, rates: Optional[dict] = None, images: int = 0) -> float:
+def cost_of(model: str, tokens_in: int, tokens_out: int, audio_in: int = 0, rates: Optional[dict] = None, images: int = 0,
+            cached: tuple = (0, 0, 0)) -> float:
     """Dollars for a call: its text and image input, its audio input at the model's audio rate, and its output; the
     whole call at the long-prompt rate when its prompt is past the model's threshold. `rates`: the model's prices when
-    they come from elsewhere (OpenRouter's list), with its price per image and per request."""
+    they come from elsewhere (OpenRouter's list), with its price per image and per request. `cached`: (read, written,
+    written for an hour) of the prompt's tokens, at prompt caching's own prices (hosted.prompt_cost)."""
     r = rates or rates_of(model)
     pin, pout = r["in_out"]
     if r["long"] and tokens_in > r["long"][0]:
@@ -206,8 +208,8 @@ def cost_of(model: str, tokens_in: int, tokens_out: int, audio_in: int = 0, rate
         audio_rate = pin if rates else next((x for p, x in AUDIO_FALLBACK if re.match(p, model or "")), pin)
     pa = max(pin, audio_rate)
     audio_in = max(0, min(audio_in, tokens_in))
-    return ((tokens_in - audio_in) * pin + audio_in * pa + tokens_out * pout) / 1e6 \
-        + max(0, images) * r.get("image", 0.0) + r.get("request", 0.0)
+    text = prompt_cost(model, pin, tokens_in - audio_in, *cached, listed=r) if any(cached) else (tokens_in - audio_in) * pin / 1e6
+    return text + (audio_in * pa + tokens_out * pout) / 1e6 + max(0, images) * r.get("image", 0.0) + r.get("request", 0.0)
 
 
 def reported_cost(reply) -> Optional[float]:
@@ -215,6 +217,21 @@ def reported_cost(reply) -> Optional[float]:
     u = reply.get("usage") if isinstance(reply, dict) else None
     v = u.get("cost") if isinstance(u, dict) else None
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0 else None
+
+
+def cached_of(provider: str, reply) -> tuple:
+    """(prompt tokens read from the cache, written to it, written to it for an hour) from a provider's reply: Claude's
+    usage, and the chat completions usage OpenAI and OpenRouter send. (0, 0, 0) when it doesn't say."""
+    u = reply.get("usage") if isinstance(reply, dict) else None
+    if not isinstance(u, dict) or provider == "gemini":
+        return (0, 0, 0)
+    n = lambda v: v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
+    if provider == "claude":
+        made = u.get("cache_creation")
+        return (n(u.get("cache_read_input_tokens")), n(u.get("cache_creation_input_tokens")),
+                n(made.get("ephemeral_1h_input_tokens")) if isinstance(made, dict) else 0)
+    d = u.get("prompt_tokens_details")
+    return (n(d.get("cached_tokens")), n(d.get("cache_write_tokens")), 0) if isinstance(d, dict) else (0, 0, 0)
 
 
 def usage_of(provider: str, reply) -> Optional[tuple]:
@@ -996,7 +1013,7 @@ class ModelCalls:
                 self._settle(ctx, row, "uncertain", status, worst, response=out, started=started,
                              error="The reply didn't say what it used, so it counts at its most.")
             else:
-                cost = cost_of(model, *u, rates=rates, images=info["images"])
+                cost = cost_of(model, *u, rates=rates, images=info["images"], cached=cached_of(provider, reply))
                 said = reported_cost(reply) if provider == "openrouter" else None
                 self._settle(ctx, row, "done", status, max(cost, said or 0.0), tokens=u, response=out, started=started)
             return status, out
