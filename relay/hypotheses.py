@@ -1234,6 +1234,16 @@ class Hypotheses:
         for hid in sorted(hs):
             self.safe_evaluate(c, hid)
 
+    @staticmethod
+    def _ran(c, hid: str) -> bool:
+        """Anything run, or opened, by a task linked to it, even one still waiting (run_code works on a waiting task): its
+        output may already have been seen, so a test declared now could be fitted to it."""
+        has = lambda name: c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+        linked = "(SELECT id FROM lab_tasks WHERE hypothesis=?)"
+        return bool((has("code_runs") and c.execute(f"SELECT 1 FROM code_runs WHERE task IN {linked} LIMIT 1", (hid,)).fetchone())
+                    or (has("experiments") and c.execute(f"SELECT 1 FROM experiments WHERE task IN {linked} LIMIT 1", (hid,)).fetchone())
+                    or (has("evidence") and c.execute(f"SELECT 1 FROM evidence WHERE task IN {linked} LIMIT 1", (hid,)).fetchone()))
+
     def declare(self, me: str, hid: str, test: dict) -> dict:
         """Say the test of a hypothesis that has none yet, before any of its numbers are in: after would be fitting."""
         with self.hub.store.tx() as c:
@@ -1247,7 +1257,7 @@ class Hypotheses:
             if r["status"] == "withdrawn":
                 raise HypothesisError("It was withdrawn: propose it again to test it.")
             if c.execute("SELECT 1 FROM lab_tasks WHERE hypothesis=? AND status!='waiting'", (hid,)).fetchone() or c.execute(
-                    "SELECT 1 FROM metrics m JOIN lab_tasks t ON t.id=m.task WHERE t.hypothesis=?", (hid,)).fetchone():
+                    "SELECT 1 FROM metrics m JOIN lab_tasks t ON t.id=m.task WHERE t.hypothesis=?", (hid,)).fetchone() or self._ran(c, hid):
                 raise HypothesisError("Work on it has started, so its results may already be visible: a test declared now could be "
                                       "fitted to them. Propose it again with its test.")
             t = clean_test(test)
