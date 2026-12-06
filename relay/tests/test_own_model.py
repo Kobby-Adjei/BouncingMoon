@@ -58,6 +58,7 @@ class FakeServer:
         self.seen: list = []
         self.turns: list = []
         self.more: list = []                  # model ids listed after the two
+        self.go = threading.Event()           # a "block" turn waits for this
 
     def __call__(self, request):
         h = OM.hx()
@@ -71,11 +72,13 @@ class FakeServer:
                                          + [{"id": m, "object": "model"} for m in self.more]})
         if request.url.path == "/v1/chat/completions":
             t = self.turns.pop(0) if self.turns else {"finish": "It finished."}
+            if t.get("block"):
+                self.go.wait(5)
             if t.get("status"):
                 return h.Response(t["status"], json={"error": {"message": t["error"]}})
             msg = {"role": "assistant", "content": t.get("text", "")}
             if t.get("finish"):
-                msg["tool_calls"] = [{"id": "c1", "type": "function", "function": {
+                msg["tool_calls"] = [{"id": t.get("call_id", "c1"), "type": "function", "function": {
                     "name": "finish_task", "arguments": json.dumps({"result": t["finish"]})}}]
             usage = {"prompt_tokens": 1200, "completion_tokens": 80, "total_tokens": 1280, **({"cost": t["cost"]} if "cost" in t else {})}
             doc = {"id": "r1", "object": "chat.completion", "created": 0, "model": t.get("model", "qwen3-32b"),
@@ -201,7 +204,7 @@ def test_what_the_server_says_back_never_carries_the_key(lab, server):
     assert c.post("/hosted/agents", headers=H(kobby), json={"provider": "own", "name": "qwen", "model": f"leak-{KEY}"}).status_code == 400
     assert c.post("/hosted/agents", headers=H(kobby), json={"provider": "own", "name": "qwen", "model": "qwen3-32b"}).status_code == 200
     # a turn that writes the key, and finishes with it in the result: the lab sees neither
-    server.turns = [{"text": f"My key is {KEY}.", "finish": f"Done; the server's key is {KEY}."}]
+    server.turns = [{"text": f"My key is {KEY}.", "finish": f"Done; the server's key is {KEY}.", "call_id": f"call-{KEY}"}]
     labx = c.post("/labs", headers=H(kobby), json={"name": "Open", "question": "Q?", "members": [{"handle": "qwen", "role": "lead"}]}).json()
     n = c.post(f"/labs/{labx['id']}/tasks", headers=H(kobby), json={"to": "qwen", "what": "Find papers."}).json()["task"]["id"]
     t = until(lambda: (lambda x: x if x["status"] == "done" else None)(c.get(f"/tasks/{n}", headers=H(kobby)).json()))
@@ -223,7 +226,7 @@ def test_a_cost_the_server_reports_is_sane_and_capped_at_what_the_lab_has_left(l
         server.turns = [turn]
         n = c.post(f"/labs/{labx['id']}/tasks", headers=H(kobby), json={"to": "qwen", "what": "Go."}).json()["task"]["id"]
         return until(lambda: (lambda x: x if x["status"] not in ("waiting", "working") else None)(c.get(f"/tasks/{n}", headers=H(kobby)).json()))
-    for bad in (float("inf"), float("nan"), -3.0):                  # not a cost: nothing counted
+    for bad in (float("inf"), float("nan"), -3.0, 10 ** 400):       # not a cost: nothing counted
         t = ran({"finish": "ok", "cost": bad})
         assert t and t["cost"] == 0, (bad, t)
     t = ran({"finish": "ok", "cost": 1e9})                          # a huge one: no more than the lab's limit
@@ -234,11 +237,43 @@ def test_a_cost_the_server_reports_is_sane_and_capped_at_what_the_lab_has_left(l
     assert t and t["status"] != "done" and "spending limit" in json.dumps(t)
 
 
-def test_a_short_key_is_refused(lab, server):
+def test_a_short_or_letterless_key_is_refused(lab, server):
     c, app, kobby = lab
-    r = add_server(c, kobby, URL, "abc")
-    assert r.status_code == 422 and "abc" not in r.text.replace("characters", "") and server.seen == []
+    for bad in ("abc", "1234567890123"):                            # too short to scrub; digits could come back as a number
+        r = add_server(c, kobby, URL, bad)
+        assert r.status_code == 422 and bad not in r.text and server.seen == []
     assert add_server(c, kobby, URL, "").status_code == 400          # no key at all is fine; this server wants one
+
+
+def test_two_turns_at_once_never_spend_past_the_limit(lab, server):
+    c, app, kobby = lab
+    assert add_server(c, kobby).status_code == 200
+    for name in ("qwen", "llama"):
+        assert c.post("/hosted/agents", headers=H(kobby), json={"provider": "own", "name": name, "model": "qwen3-32b"}).status_code == 200
+    labx = c.post("/labs", headers=H(kobby), json={"name": "Open", "question": "Q?", "members": [
+        {"handle": "qwen", "role": "lead"}, {"handle": "llama", "role": "researcher"}]}).json()
+    server.turns = [{"finish": "ok", "cost": 4.0, "block": True}, {"finish": "ok", "cost": 4.0, "block": True}]
+    ns = [c.post(f"/labs/{labx['id']}/tasks", headers=H(kobby), json={"to": who, "what": "Go."}).json()["task"]["id"] for who in ("qwen", "llama")]
+    assert until(lambda: len([s for s in server.seen if s["path"] == "/v1/chat/completions"]) == 2)
+    server.go.set()                                                 # both answer at once, each saying $4 of a $5 limit
+    assert until(lambda: all(c.get(f"/tasks/{n}", headers=H(kobby)).json()["status"] not in ("waiting", "working") for n in ns))
+    with app.state.store.ro() as db:
+        assert app.state.hosted.spent(db, labx["id"]) <= HO.BUDGET_DEFAULT + 1e-9
+
+
+def test_stop_everything_leaves_a_turn_paused_not_stuck(lab, server):
+    c, app, kobby = lab
+    assert add_server(c, kobby).status_code == 200
+    assert c.post("/hosted/agents", headers=H(kobby), json={"provider": "own", "name": "qwen", "model": "qwen3-32b"}).status_code == 200
+    labx = c.post("/labs", headers=H(kobby), json={"name": "Open", "question": "Q?", "members": [{"handle": "qwen", "role": "lead"}]}).json()
+    server.turns = [{"block": True, "status": 500, "error": "cut short"}]
+    n = c.post(f"/labs/{labx['id']}/tasks", headers=H(kobby), json={"to": "qwen", "what": "Go."}).json()["task"]["id"]
+    assert until(lambda: any(s["path"] == "/v1/chat/completions" for s in server.seen))
+    with app.state.store.tx() as db:                                # the head stops everything while the turn runs
+        db.execute("UPDATE labs SET paused=1 WHERE id=?", (labx["id"],))
+    server.go.set()                                                 # the call comes back cut short
+    t = until(lambda: (lambda x: x if x["status"] != "working" else None)(c.get(f"/tasks/{n}", headers=H(kobby)).json()))
+    assert t and t["status"] == "waiting", t
 
 
 # ---------------------------------------------------------------- the transport itself: real sockets, on this machine

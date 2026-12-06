@@ -133,6 +133,16 @@ def test_the_rival_must_check_the_work_that_backs_it(board):
     with app.state.store.tx() as cx:
         cx.execute("UPDATE hypotheses SET status='testing', gates=? WHERE id=?", (json.dumps({"rival": {"state": "waiting", "says": "old"}}), h["id"]))
         cx.execute("UPDATE meta SET value='1' WHERE key='rival_rule'")
+    real = HY.Hypotheses.evaluate
+    def broken(*a, **k):
+        raise RuntimeError("bad row")
+    HY.Hypotheses.evaluate = broken                                     # one re-evaluation fails: the marker stays old, to try again
+    try:
+        HY.Hypotheses(app.state.hypotheses.hub)
+    finally:
+        HY.Hypotheses.evaluate = real
+    with app.state.store.ro() as cx:
+        assert cx.execute("SELECT value FROM meta WHERE key='rival_rule'").fetchone()["value"] == "1"
     HY.Hypotheses(app.state.hypotheses.hub)
     assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] == "survived"
     with app.state.store.ro() as cx:

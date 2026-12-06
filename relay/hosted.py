@@ -470,8 +470,11 @@ class OpenAIChat:
         stop = "tools" if calls else {"length": "long", "content_filter": "refused"}.get(reason, "end")
         u = r.usage
         said = getattr(u, "cost", None)
-        cost = (float(said) if isinstance(said, (int, float)) and not isinstance(said, bool) and math.isfinite(said) and said >= 0
-                else None)                                # nan, infinity or a negative isn't a cost
+        try:                                              # nan, infinity, a negative or a number too big for a float isn't a cost
+            cost = float(said) if isinstance(said, (int, float)) and not isinstance(said, bool) else None
+        except OverflowError:
+            cost = None
+        cost = cost if cost is not None and math.isfinite(cost) and cost >= 0 else None
         return Turn(m.content or "", calls, stop, getattr(u, "prompt_tokens", 0) or 0, getattr(u, "completion_tokens", 0) or 0,
                     cost=cost)
 
@@ -582,7 +585,7 @@ class OwnChat(OpenAIChat):
         finally:
             done.set()
         turn.text = clean(turn.text)
-        turn.calls = [(i, clean(name), clean(args)) for i, name, args in turn.calls]
+        turn.calls = [(clean(i), clean(name), clean(args)) for i, name, args in turn.calls]
         return turn
 
     @classmethod
@@ -1103,6 +1106,13 @@ class Hosted:
             try:
                 turn = chat.step(on_text, lambda: stopping() or paused_now())     # Stop everything cuts the call short too
             except Exception as e:
+                if paused_now():                          # Stop everything cut the call short: it waits, it isn't stuck
+                    with hub.store.tx() as c:
+                        c.execute("UPDATE lab_tasks SET status='waiting', doing='Paused', touched=? WHERE id=? AND status='working'", (hub.now(), n))
+                        hub.lab_changed(c, lab["thread"])
+                    return
+                if stopping():
+                    return self._stuck(n, "Stopped before it finished.")
                 from .vault import scrub                 # the whole secret, and the key inside an own server's
                 msg = scrub(str(e), key)[:300]
                 low = msg.lower()
@@ -1118,10 +1128,13 @@ class Hosted:
             searches += turn.searches
             turns += 1
             if cfg["provider"] == "own" and turn.cost:     # a person's own server says its own cost: never past what the lab has left
-                with hub.store.ro() as c:
-                    room = hub.labs.row(c, lab["id"])["budget"] - self.spent(c, lab["id"])
-                turn.cost = min(turn.cost, max(0.0, room))
-            said += turn.cost or 0.0
+                with hub.store.tx() as c:                  # what's left and the cost it leaves, in one write: two turns at once
+                    room = hub.labs.row(c, lab["id"])["budget"] - self.spent(c, lab["id"])     # can't both spend it
+                    turn.cost = min(turn.cost, max(0.0, room))
+                    said += turn.cost                      # an own server has no price: its cost is what it says
+                    c.execute("UPDATE lab_tasks SET cost=? WHERE id=?", (round(base_cost + max(by_tokens, said), 6), n))
+            else:
+                said += turn.cost or 0.0
             rate = long[1] if long and turn.tokens_in > long[0] else price      # a turn's long prompt: its higher rate
             by_tokens += (turn.tokens_in * rate[0] + turn.tokens_out * rate[1]) / 1e6
             cost = by_tokens + searches * SEARCH_PRICE + turns * fee

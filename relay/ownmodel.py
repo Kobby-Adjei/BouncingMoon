@@ -40,7 +40,8 @@ VAULT = "ai-own"
 URL_MAX = 300
 KEY_MIN, KEY_MAX = 8, 400        # a key shorter than 8 couldn't be reliably taken out of what the server says back
 BODY_MAX = 16 * 2 ** 20          # bytes of one answer from the server
-LIST_TIMEOUT = 10.0              # seconds to list the server's models (also the key check)
+CONNECT_TIMEOUT = 5.0            # seconds to connect and finish the TLS handshake (Stop can't cut these short)
+LIST_TIMEOUT = 10.0             # seconds to list the server's models (also the key check)
 STEP_TIMEOUT = 600.0             # seconds for one model turn: a model on a small box can be slow
 MODELS_MAX = 300                 # model ids kept from one listing
 PRIVATE = "That address leads to a private network, so BouncingMoon won't call it."
@@ -138,7 +139,8 @@ def _make_transport_class(h):
             host = u.host
             t = (request.extensions or {}).get("timeout") or {}
             timeout = t.get("read") or t.get("connect") or LIST_TIMEOUT
-            conn = literature._PublicHTTPS(host, u.port or 443, timeout=timeout, context=ssl_context())
+            # connecting and the TLS handshake get their own short allowance: the watchdog has no socket to shut until then
+            conn = literature._PublicHTTPS(host, u.port or 443, timeout=min(CONNECT_TIMEOUT, timeout), context=ssl_context())
             finished, cut, held = threading.Event(), [], []    # held: the socket (http.client lets go of it mid-answer)
 
             def watch():                              # the deadline and Stop: shut the socket, so a blocked read ends now
@@ -179,8 +181,10 @@ def _make_transport_class(h):
         @staticmethod
         def _exchange(h, request, conn, u, held):
             body = request.read()
-            conn.connect()
+            conn.connect()                            # name, TCP and TLS, within CONNECT_TIMEOUT
             held.append(conn.sock)
+            remaining = (request.extensions or {}).get("timeout", {}).get("read") or LIST_TIMEOUT
+            conn.sock.settimeout(remaining)           # then the request's own allowance (the watchdog holds the total)
             path = u.raw_path.decode("ascii") if isinstance(u.raw_path, bytes) else str(u.raw_path)
             conn.putrequest(request.method, path or "/", skip_host=True, skip_accept_encoding=True)
             for k, v in request.headers.raw:
@@ -281,6 +285,9 @@ def body_in(body) -> tuple:
         key = ""
     if not isinstance(key, str) or any(ch in key for ch in "\r\n") or not (len(key.strip()) == 0 or KEY_MIN <= len(key.strip()) <= KEY_MAX):
         raise HTTPException(422, f"Send the key on one line, {KEY_MIN} to {KEY_MAX} characters, or leave it out.")
+    if key.strip() and not any(ch.isalpha() for ch in key):
+        # a key of digits alone could come back as a number, which no text scrub catches
+        raise HTTPException(422, "A key needs at least one letter. Make a new one on your server, or leave it out.")
     return url, key.strip()
 
 

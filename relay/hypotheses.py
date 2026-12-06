@@ -725,11 +725,11 @@ class Hypotheses:
             # already issued fail to verify.
             meta = c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone()
             seen = c.execute("SELECT value FROM meta WHERE key='rival_rule'").fetchone() if meta else None
-            stale = not meta or (seen["value"] if seen else None) != RIVAL_RULE
+            stale, ok = not meta or (seen["value"] if seen else None) != RIVAL_RULE, True
             for r in c.execute("SELECT id FROM hypotheses WHERE decided_by IS NULL AND status!='untested' "
                                "AND (COALESCE(gates_version, 0) < ? OR ?)", (GATES_VERSION, int(stale))).fetchall():
-                self.safe_evaluate(c, r["id"], quiet=True)     # one bad row mustn't stop the hub from starting
-            if meta:
+                ok = self.safe_evaluate(c, r["id"], quiet=True) and ok     # one bad row mustn't stop the hub from starting
+            if meta and ok:                           # only once every one was worked out: a failed one is tried next start
                 c.execute("INSERT INTO meta(key, value) VALUES ('rival_rule', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                           (RIVAL_RULE,))
 
@@ -1130,16 +1130,19 @@ class Hypotheses:
                 return True
         return False
 
-    def safe_evaluate(self, c, hid: str, quiet: bool = False) -> None:
-        """Work a verdict out without risking the write it rides on: if it fails, its own changes are undone and the rest stands."""
+    def safe_evaluate(self, c, hid: str, quiet: bool = False) -> bool:
+        """Work a verdict out without risking the write it rides on: if it fails, its own changes are undone and the rest
+        stands. Whether it was worked out."""
         c.execute("SAVEPOINT verdict")
         try:
             self.evaluate(c, hid, quiet=quiet)
             c.execute("RELEASE verdict")
+            return True
         except Exception as e:
             c.execute("ROLLBACK TO verdict")
             c.execute("RELEASE verdict")
             print(f"[relay] couldn't work out {hid}: {e}", flush=True)
+            return False
 
     def evaluate(self, c, hid: str, quiet: bool = False) -> Optional[str]:
         """Recompute the gates and the status they lead to (a head's decision stands until reopened)."""
