@@ -357,7 +357,7 @@ class Labs:
             tk = getattr(self.hub, "tasks", None)
             listening = bool(a) and not runs and a["role"] == "agent" and bool(tk) and tk.reach(c, m["handle"])[0] == "wakes"
             members.append({"handle": m["handle"], "role": m["role"], "task": m["task"], "task_time": m["task_time"],
-                            "person": bool(a) and a["role"] == "human", "last_seen": a["last_seen"] if a else None, "runs": runs,
+                            "person": bool(a) and a["role"] == "human", "runs": runs,
                             "listening": listening,                 # a Claude Code or Codex helper, on its person's computer now
                             "active": runs or listening or bool(a and a["last_seen"] and self.hub.now() - a["last_seen"] < 900)})
         x = {"id": r["id"], "name": r["name"], "question": r["question"], "thread": r["thread"], "head": r["head"],
