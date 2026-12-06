@@ -14,7 +14,7 @@ def test_with_declared_tests_nothing_planted_false_gets_through(board):
     c, app, kobby, labx = board
     _cloud(c, app, kobby, labx)
     r = P.run(app, c, kobby, labx, H)
-    assert r["score"] == {"false_pass": 0, "planted_false": 7, "missed_true": 0, "planted_true": 3}, r
+    assert r["score"] == {"false_pass": 0, "planted_false": 9, "missed_true": 0, "planted_true": 3}, r
     assert r["wrong_way"] == ["fail"] * 3                                            # the baseline won: not a pass
     assert r["status"]["wrong_way"] == ["inconclusive"] * 3                           # nobody else has opened those runs yet
 
@@ -446,7 +446,7 @@ def test_the_command_runs_and_lets_nothing_false_through(capsys, monkeypatch):
     monkeypatch.setattr(P, "sweep", lambda: sweep(seeds=(3,), effects=(0.0,), draws=50))     # the bar's simulation, kept short
     P.main()
     out = capsys.readouterr().out
-    assert "False passes: 0 of 7 planted false. Missed: 0 of 3 planted true." in out, out
+    assert "False passes: 0 of 9 planted false. Missed: 0 of 3 planted true." in out, out
     assert "3 seeds, effect 0 SD" in out
 
 

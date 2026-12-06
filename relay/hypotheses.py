@@ -67,6 +67,11 @@ FINDINGS = ("supports", "refutes", "inconclusive")
 SEEDS_MIN = 3
 ALPHA = 0.01                 # one-sided, each way: a win or a loss must be this unlikely by chance alone
 GATES_VERSION = 3            # bump when the rules change: stored verdicts are worked out again on start
+# fixes inside GATES_VERSION 3, each worked out again once on start (meta 'gate_rules'), without a new version: a signed
+# receipt names its version, and a new one would make every receipt already issued fail to verify. 1: a grouped test's line
+# without group= can't count; no run prints more groups than recordings it read; every data format goes through the data
+# gate; a test can't be declared once a linked task has run anything; a file written in the lab can't back an idea as a source
+GATE_RULES = "1"
 ROWS_MAX = 4000              # measurements one open verdict call takes
 METRIC_LINE = re.compile(r"^[^\S\n]*METRIC\s+(.+)$", re.M)    # reads as ^\s*METRIC would, without its slow retries over blank lines
 # a log experiments.cut_log cut: this head, the METRIC lines of the part it cut, then (if some didn't fit) CUT_FULL, then CUT_END
@@ -757,6 +762,13 @@ class Hypotheses:
             for r in c.execute("SELECT id FROM hypotheses WHERE decided_by IS NULL AND status!='untested' "
                                "AND COALESCE(gates_version, 0) < ?", (GATES_VERSION,)).fetchall():
                 self.safe_evaluate(c, r["id"], quiet=True)     # one bad row mustn't stop the hub from starting
+            if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone():
+                seen = c.execute("SELECT value FROM meta WHERE key='gate_rules'").fetchone()
+                if (seen["value"] if seen else None) != GATE_RULES:
+                    for r in c.execute("SELECT id FROM hypotheses WHERE decided_by IS NULL AND status!='untested'").fetchall():
+                        self.safe_evaluate(c, r["id"], quiet=True)
+                    c.execute("INSERT INTO meta(key, value) VALUES ('gate_rules', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                              (GATE_RULES,))
 
     # ------------------------------------------------------------ reading
     def row(self, c, hid: str):
