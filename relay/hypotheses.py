@@ -981,11 +981,14 @@ class Hypotheses:
         sup = [t for t in tasks if t["finding"] == "supports"]
         g = {}
         # evidence
-        backed, retracted = [], []
+        backed, retracted, own = [], [], []
         for t in sup:
             for cl in c.execute("SELECT * FROM claims WHERE task=? AND kind IN ('source','run')", (t["id"],)):
+                ev = c.execute("SELECT title, retracted, kind, ref FROM evidence WHERE id=?", (cl["evidence"],)).fetchone()
+                if cl["kind"] == "source" and ev and ev["kind"] == "file" and not self.outside_file(c, r["lab"], ev["ref"]):
+                    own.append(ev["title"] or ev["ref"])  # the lab's own words or a run's output: not a source from outside
+                    continue
                 backed.append(cl)
-                ev = c.execute("SELECT title, retracted FROM evidence WHERE id=?", (cl["evidence"],)).fetchone()
                 if ev and ev["retracted"]:
                     retracted.append(ev["title"])
         if retracted:
@@ -994,6 +997,10 @@ class Hypotheses:
             abstract = sum(1 for b in backed if b["status"] == "abstract")
             g["evidence"] = {"state": "pass", "says": f"{len(backed)} backed claim{'s' if len(backed) != 1 else ''}"
                              + (f" ({abstract} from abstracts only)" if abstract else "") + "."}
+        elif own:
+            g["evidence"] = {"state": "waiting", "why": "own_file",
+                             "says": f"Its sources are files written in the lab ({own[0]}), which can't back it: numbers an agent or a "
+                                     "run wrote count only through a declared test. Cite a page, a paper or a fetched file."}
         else:
             g["evidence"] = {"state": "waiting", "says": "No task has supported it with backed claims yet."}
         # code: a declared test, judged on every number recorded for it after it was declared, from any linked task or the
@@ -1069,6 +1076,19 @@ class Hypotheses:
                     break
             g["rival"] = {"state": best[0], "says": best[1]} if best else {"state": "waiting", "says": "Waiting for someone else to check it."}
         return g
+
+    def outside_file(self, c, lab_id: str, ref: str) -> bool:
+        """A lab file that came from outside the lab: fetched from its source (fetch_dataset) or uploaded by a person. A
+        file an agent wrote, or a run made, is the lab's own work: it can't be quoted as a source that supports an idea."""
+        mid = ref[5:] if str(ref or "").startswith("file:") else str(ref or "")
+        m = c.execute("SELECT name, created_by FROM media WHERE id=?", (mid,)).fetchone()
+        if not m:
+            return False
+        dc = getattr(self.hub, "datachecks", None)
+        if dc:
+            run, task = dc._lab_row(c, lab_id, mid)
+            return dc.origin(c, lab_id, mid, m["name"], m["created_by"], run, task)["kind"] in ("fetched", "uploaded")
+        return bool(c.execute("SELECT 1 FROM agents WHERE handle=? AND role='human'", (m["created_by"],)).fetchone())
 
     def _producers(self, c, hid: str, run: str, rows: list) -> tuple:
         """Who made a counted run (its runner, whoever proposed it, every task that recorded or cited its numbers), and the
