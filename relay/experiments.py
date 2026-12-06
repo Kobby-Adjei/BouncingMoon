@@ -843,6 +843,24 @@ class Experiments:
             ended(self.hub, c, self.row(c, r["id"]), "failed", f"stopped because {r['runner']} stopped answering")
             self.hub.lab_changed(c, r["thread"])
 
+    def cloud_restarted(self, c) -> list:
+        """At startup: a cloud run still marked running lost its thread with the old process, so nothing would ever
+        end it, Stop couldn't, and its minutes would count on the lab's cloud time forever. End each one, once, and
+        count its time only up to now (never past its own limit: the machine stops there). Returns their ids."""
+        now, gone = self.hub.now(), []
+        for r in c.execute("SELECT * FROM experiments WHERE status='running' AND runner=?", (CLOUD_RUNNER,)).fetchall():
+            start = r["started"] or now
+            finished = max(start, min(now, start + (r["minutes"] or 0) * 60))
+            status = "stopped" if r["stop_requested"] else "failed"
+            said = "was cut off when the hub restarted"
+            c.execute("UPDATE experiments SET status=?, error=?, finished=?, updated=? WHERE id=? AND status='running'",
+                      (status, "The hub restarted while it ran, so its result was lost. Run it again.", finished, now, r["id"]))
+            self.hub.labs.event_in(c, r["thread"], "run", f"“{r['title']}” {said}, so its result was lost. Run it again.", ref=r["id"])
+            ended(self.hub, c, self.row(c, r["id"]), status, said)
+            self.hub.lab_changed(c, r["thread"])
+            gone.append(r["id"])
+        return gone
+
     def claim(self, me: dict, can: Optional[ClaimIn] = None) -> Optional[dict]:
         hub = self.hub
         sealed = bool(can and can.docker and (can.release or 0) >= SEALED_RELEASE)
