@@ -773,7 +773,8 @@ class Cloud:
         token = self.token(lab["head"])
         if not token:
             with hub.store.tx() as c:
-                c.execute("UPDATE code_reruns SET status='failed', stderr=? WHERE id=?", ("No Modal key in Keys.", rid))
+                c.execute("UPDATE code_reruns SET status='failed', stderr=?, seconds=0, finished=? WHERE id=?",
+                          ("No Modal key in Keys.", hub.now(), rid))     # it never ran: no cloud time
             raise SandboxError(f"{lab['head']} has no Modal key in Keys, so the cloud can't run it again.")
         threading.Thread(target=self._rerun, args=(rid, r, cells, m, token), daemon=True, name="relay-rerun").start()
         return {"rerun": rid, "status": "running"}
@@ -822,6 +823,29 @@ class Cloud:
             lab = c.execute("SELECT thread FROM labs WHERE id=?", (r["lab"],)).fetchone()
             if lab:
                 hub.lab_changed(c, lab["thread"])
+
+    def restarted(self) -> None:
+        """At startup nothing runs in the cloud for this process yet: what the old process left running is ended
+        (runs and Run again alike), so Stop isn't stuck and the lab's cloud time stops counting, and every run token
+        still live is revoked."""
+        hub = self.hub
+        with hub.store.tx() as c:
+            hub.experiments.cloud_restarted(c)
+            now = hub.now()
+            for x in c.execute("SELECT x.id, x.created, r.lab FROM code_reruns x JOIN code_runs r ON r.id=x.run"
+                               " WHERE x.status='running'").fetchall():
+                c.execute("UPDATE code_reruns SET status='failed', stderr=?, seconds=?, finished=? WHERE id=? AND status='running'",
+                          ("The hub restarted while it ran again, so its result was lost. Run it again.",
+                           round(max(0.0, now - x["created"]), 1), now, x["id"]))
+                lab = c.execute("SELECT thread FROM labs WHERE id=?", (x["lab"],)).fetchone()
+                if lab:
+                    hub.lab_changed(c, lab["thread"])
+            live = [r[0] for r in c.execute("SELECT DISTINCT t.experiment FROM model_tokens t JOIN experiments e ON e.id=t.experiment"
+                                            " WHERE t.revoked IS NULL AND e.status!='running'")] if c.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='model_tokens'").fetchone() else []
+        mc = getattr(hub, "modelcalls", None)
+        for eid in live if mc else ():
+            mc.revoke(eid)
 
     def lab_left(self, c, lab) -> float:
         """Seconds of cloud time the lab has left: its limit minus every task's calls and every cloud run so far."""

@@ -2258,6 +2258,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     modelcalls = modelcalls_mod.ModelCalls(SimpleNamespace(store=store, now=_now, vault=vault, lab_changed=lab_changed, nights=nights))
     app.state.modelcalls = modelcalls
     experiments.hub.modelcalls = cloud.hub.modelcalls = labs.hub.modelcalls = modelcalls
+    cloud.restarted()                             # cloud runs the last process left running end now, their tokens with them
     modelcalls_mod.mount(app, modelcalls)
     sandbox_mod.mount(app, SimpleNamespace(auth=auth, tasks=tasks), cloud)
     hosted_mod.mount(app, SimpleNamespace(auth=auth), hosted)
