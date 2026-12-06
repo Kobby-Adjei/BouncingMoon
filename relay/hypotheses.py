@@ -369,12 +369,15 @@ def directed_test(rows: list, arm: str, baseline: str, higher: bool, seeds: Opti
     # rows with a group (METRIC … group=<source recording>): clips of one recording aren't independent, so each group
     # is one unit, its values averaged, and n is the number of groups. A value counts once per (arm, seed, group).
     grouped = any(group_key(r.get("group")) for r in rows if " ".join(str(r.get("arm") or "").split()) in (arm, baseline))
-    by, reported, seen = {}, {}, []
+    by, reported, seen, ungrouped = {}, {}, [], 0
     for r in rows:
         a_ = " ".join(str(r.get("arm") or "").split())
         sk = seed_key(r.get("seed"))
         if a_ in (arm, baseline) and sk is not None:
-            g = (group_key(r.get("group")) or f"seed {sk}") if grouped else None
+            g = group_key(r.get("group")) if grouped else None
+            if grouped and not g:                 # a line that doesn't say its recording, in a test whose lines do: it can't be
+                ungrouped += 1                    # a unit of its own (clips of one recording would pass as many), and the
+                continue                          # test can't pass with it in (judge: ungrouped)
             k = (a_, sk, g) if grouped else (a_, sk)
             if k not in by:
                 by[k] = r["value"]
@@ -448,7 +451,7 @@ def directed_test(rows: list, arm: str, baseline: str, higher: bool, seeds: Opti
             "runs": sorted({u["run"] for u in used if u["run"]}),
             "beats_noise": bool(p_win is not None and p_win < ALPHA),
             "wrong_way": bool(p_loss is not None and p_loss < ALPHA),
-            **({"grouped": True, "groups": {a: len(groups[a]) for a in (arm, baseline)},
+            **({"grouped": True, "groups": {a: len(groups[a]) for a in (arm, baseline)}, "ungrouped": ungrouped,
                 "seeds_in": seeds_in, "one_group": len(set(groups[arm]) | set(groups[baseline])) == 1} if grouped else {})}
 
 
@@ -528,7 +531,13 @@ def judge(d: dict, metric: str, bar: bool = False, planned: Optional[int] = None
     repeats = (f" {d['repeats']} value{'s were' if d['repeats'] != 1 else ' was'} reported again for a seed already counted; "
                "the first one stood.") if d["repeats"] else ""
     unit = "recordings" if d.get("grouped") else "seeds"
-    if d["arms"][arm]["n"] == 0 or d["arms"][base]["n"] == 0:
+    if d.get("grouped") and d.get("ungrouped"):
+        n = d["ungrouped"]
+        out = {"state": "fail", "why": "ungrouped", "says": f"{n} METRIC line{'s' if n != 1 else ''} for {arm} or {base} "
+                                                            f"{'say' if n != 1 else 'says'} no group= while others do. Every line of a grouped "
+                                                            "test names its source recording, and a line without one can't count as a "
+                                                            "recording of its own, so the test can't pass."}
+    elif d["arms"][arm]["n"] == 0 or d["arms"][base]["n"] == 0:
         out = {"state": "waiting", "why": "not_run", "says": f"Its declared test hasn't run yet: no METRIC {metric} lines for both "
                                                              f"{arm} and {base} since it was declared."}
     elif d.get("one_group"):
@@ -612,7 +621,7 @@ def verdict(test: dict, rows: list) -> dict:
     d = directed_test(clean, t["arm"], t["baseline"], t["higher"], t["seeds"])
     j = judge(d, t["metric"], False, t["seeds"])
     keep = ("arms", "effect", "spread", "seeds_ok", "flat", "broken", "p_win", "p_loss", "alpha", "planned", "extra", "repeats", "rows", "runs",
-            "grouped", "groups", "one_group")
+            "grouped", "groups", "one_group", "ungrouped")
     return {"gates_version": GATES_VERSION, "test": t, "verdict": j["why"], "state": j["state"], "says": j["says"],
             "counted": {k: d[k] for k in keep if k in d}}
 
