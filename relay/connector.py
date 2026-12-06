@@ -962,7 +962,7 @@ def mount(app, hub) -> None:
             lab = c.execute("SELECT head FROM labs WHERE id=?", (h["lab"],)).fetchone() if h else None
             if not lab or (lab["head"] != me and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (h["lab"], me)).fetchone()):
                 raise ToolError("No such hypothesis in a lab you're in.")
-            body = receipt_mod.build(c, hid)          # the signature, not the address, says which hub issued it
+            body = receipt_mod.build(c, hid, hub.home())   # the configured address, as GET /hypotheses/{id}/receipt has it
         r = hub.signer.sign(body)
         return (f"Signed receipt for {hid} [{r['status']}], key {r['signature']['key_id']}. Check it offline with "
                 "python -m relay.receipt verify receipt.json."), r
