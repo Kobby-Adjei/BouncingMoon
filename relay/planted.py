@@ -128,14 +128,14 @@ def sweep(seeds=(3, 5, 10), effects=(0.0, 2.0), draws: int = 2000, rng_seed: int
     return out
 
 
-def main() -> None:   # pragma: no cover - a command, exercised by the test
+def main() -> None:
     from fastapi.testclient import TestClient
     from . import sandbox
     from .hub import create_app
     with tempfile.TemporaryDirectory() as d:
         admin = "planted-admin-token-1234567890"
-        app = create_app(data_dir=d, admin_token=admin, caption_threads=False, media_threads=False, hosted_workers=False,
-                         cloud_box=sandbox.LocalBox)
+        app = create_app(data_dir=d, admin_token=admin, file_threads=False, hosted_workers=False,
+                         needs_threads=False, cloud_box=sandbox.LocalBox)
         c = TestClient(app)
         H = lambda t: {"Authorization": f"Bearer {t}"}
         head = c.post("/owner", headers=H(admin), json={"handle": "head"}).json()["token"]

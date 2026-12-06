@@ -437,3 +437,14 @@ def test_a_verdict_that_cant_be_worked_out_never_undoes_the_run():
     d = directed_test([{"arm": "a", "seed": i, "value": v} for i, v in enumerate([-1e308, 0.0, 1e308])]
                       + [{"arm": "b", "seed": i, "value": v} for i, v in enumerate([1.0, 2.0, 3.0])], "a", "b", True)
     assert d["arms"]["a"]["spread"] is None                                               # an infinite spread isn't reported as a number
+
+
+def test_the_command_runs_and_lets_nothing_false_through(capsys, monkeypatch):
+    """`python -m relay.planted` is how the gates are measured (CLAUDE.md). It builds its own hub, so it must keep up with
+    create_app's arguments; it once called it with ones that no longer existed and crashed before measuring anything."""
+    sweep = P.sweep
+    monkeypatch.setattr(P, "sweep", lambda: sweep(seeds=(3,), effects=(0.0,), draws=50))     # the bar's simulation, kept short
+    P.main()
+    out = capsys.readouterr().out
+    assert "False passes: 0 of 7 planted false. Missed: 0 of 3 planted true." in out, out
+    assert "3 seeds, effect 0 SD" in out
