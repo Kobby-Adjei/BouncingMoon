@@ -52,6 +52,55 @@ def ended(hub, c, row, status: str, said: str) -> None:
             hub.labs.event_in(c, row["thread"], "run", f"Run again of “{row['title']}”: {verdict['words']}", ref=row["id"])
 
 
+CUT_HEAD = "[earlier lines cut; their METRIC lines are kept here, as printed]\n"
+CUT_FULL = "[more METRIC lines were cut than fit here]\n"
+CUT_END = "[the end of the log]\n"
+CUT_METRICS = 2000            # METRIC lines kept from the cut part: as many as parse_metrics reads
+
+
+def cut_log(log: str, cap: int) -> str:
+    """A log past `cap` characters keeps its end, where errors are, and every METRIC line of the part cut, in the order
+    printed, in a block at its head. The stored log is what the code gate counts and a receipt pins (verify rebuilds the
+    numbers from it), so a number printed early isn't lost to the cut, and the first value per (arm, seed) is still the
+    first one the run printed. A log within `cap` is left exactly as it is."""
+    if len(log) <= cap:
+        return log
+    from .hypotheses import METRIC_LINE, parse_metrics
+    kept, body, full, i = [], log, False, 0
+    if log.startswith(CUT_HEAD):                  # cut before: its block, then the rest of the log
+        i = len(CUT_HEAD)
+        while log.startswith("METRIC ", i) and log.find("\n", i) > 0:
+            j = log.find("\n", i) + 1
+            kept.append(log[i:j])
+            i = j
+        full = log.startswith(CUT_FULL, i)
+        i += len(CUT_FULL) if full else 0
+        if log.startswith(CUT_END, i) and len(kept) <= CUT_METRICS and sum(map(len, kept)) <= cap // 2:
+            body = log[i + len(CUT_END):]
+        else:                                     # not a block this function wrote: read it all as log
+            kept, body, full = [], log, False
+    size, start = sum(map(len, kept)), 0
+    room = cap - len(CUT_HEAD) - len(CUT_FULL) - len(CUT_END)
+    while size + len(body) - start > room:
+        over = size + len(body) - start - room
+        p = body.find("\n", start + over - 1) + 1          # cut at a line's end
+        if p:
+            cut, start = body[start:p], p
+        else:                                     # one line longer than the room: cut inside it, and a part line isn't read
+            nxt = start + over
+            cut, start = body[start:body.rfind("\n", start, nxt) + 1], nxt
+        for m in METRIC_LINE.finditer(cut):
+            line = "METRIC " + m.group(1) + "\n"          # one line, and it reads back as the same numbers
+            if not parse_metrics(line):
+                continue
+            if len(kept) < CUT_METRICS and size + len(line) <= cap // 2:
+                kept.append(line)
+                size += len(line)
+            else:
+                full = True
+    return CUT_HEAD + "".join(kept) + (CUT_FULL if full else "") + CUT_END + body[start:]
+
+
 def compare(c, r) -> Optional[dict]:
     """Did running the same code on the same inputs again give the same numbers? Read from both runs' METRIC lines,
     never from what anyone says about them."""
@@ -105,7 +154,8 @@ PRESETS = {
 }
 CAPABILITY = "experiment"
 CODE_MAX = 200_000            # characters of code or notebook JSON
-LOG_MAX = 300_000             # characters of log kept (the end of it)
+LOG_MAX = 300_000             # characters of log kept (the end of it, and its METRIC lines: cut_log)
+CLOUD_LOG_MAX = 200_000       # the same, for a run in the cloud
 MINUTES_MAX = 360
 OUTPUTS_MAX = 20
 ONLINE_FOR = 60               # seconds: a runner asks for work every few seconds, so a minute of quiet means it's off
@@ -867,9 +917,7 @@ class Experiments:
         hub = self.hub
         with hub.store.tx() as c:
             r = self.held(c, me, eid)
-            log = r["log"] + text
-            if len(log) > LOG_MAX:                           # keep the end: that's where errors are
-                log = "[earlier lines cut]\n" + log[-(LOG_MAX - 40):]
+            log = cut_log(r["log"] + text, LOG_MAX)          # keep the end (that's where errors are) and every METRIC line
             c.execute("UPDATE experiments SET log=?, last_beat=?, updated=? WHERE id=?", (log, hub.now(), hub.now(), eid))
             if text and time.monotonic() - self._last_news.get(eid, 0) > 1.5:      # live, without a wake per line
                 self._last_news[eid] = time.monotonic()
@@ -948,7 +996,7 @@ class Experiments:
         with self.hub.store.tx() as c:
             r = self.row(c, eid)
             c.execute("UPDATE experiments SET log=?, last_beat=?, updated=? WHERE id=?",
-                      ((r["log"] + text)[-200_000:], self.hub.now(), self.hub.now(), eid))
+                      (cut_log(r["log"] + text, CLOUD_LOG_MAX), self.hub.now(), self.hub.now(), eid))
 
     def lab_files(self, c, thread: int, skip: set, runner: str) -> list:
         """A lab's files (the latest version of each) for a run on a person's own machine, saved under data/ just as
