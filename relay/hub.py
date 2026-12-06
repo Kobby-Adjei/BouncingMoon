@@ -1676,6 +1676,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         raw = f"{boot}|{live_version.get(me['handle'], 0)}|{live_version['*']}"
         return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
+    app.state.live_state = live_state            # the notebook read says which state it saw (X-Relay-State)
+
     @app.get("/changes")
     async def changes(since: str = Query("", max_length=32), wait: float = Query(25, ge=0, le=30), me: dict = Depends(auth)):
         """Answers as soon as something you'd see has changed since `since` (or after `wait` seconds) with

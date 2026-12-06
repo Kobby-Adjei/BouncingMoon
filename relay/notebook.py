@@ -36,7 +36,7 @@ import math
 import statistics
 from typing import Optional
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Response
 
 from .tasks import CHORES
 
@@ -643,9 +643,14 @@ def mount(app, auth) -> None:
         return {"a": side(x), "b": side(y), "test": test, **d}
 
     @app.get("/labs/{lab_id}/notebook")
-    def notebook(lab_id: str, hidden: int = 0, full: int = 0, me: dict = Depends(auth)):
+    def notebook(lab_id: str, response: Response, hidden: int = 0, full: int = 0, me: dict = Depends(auth)):
         if me["role"] == "admin":
             raise HTTPException(403, "use your own key")
+        # the state this read is at least as new as, taken before reading: the app skips the read a /changes wake would
+        # otherwise cause when the wake is for a state it has already seen (its own tap's)
+        state = getattr(app.state, "live_state", None)
+        if state:
+            response.headers["X-Relay-State"] = state(me)
         try:
             return build(parts(app), me, lab_id, show_hidden=bool(hidden), full=bool(full))
         except Exception as e:

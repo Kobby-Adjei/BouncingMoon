@@ -21,6 +21,22 @@ from .seed import Hub, seed
 RESULTS = []
 
 
+class _Sent:
+    def __init__(self, waiting):
+        self._waiting = waiting
+
+    def __enter__(self):
+        self._info = self._waiting.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self._waiting.__exit__(*exc)
+
+    @property
+    def value(self):                             # the request that was sent
+        return self._info.value.request
+
+
 class Shell:
     def __init__(self, hub, s, browser):
         self.hub, self.s, self.b, self.U = hub, s, browser, hub.url
@@ -74,13 +90,18 @@ class Shell:
         pg.keyboard.press("Escape")
 
     def req(self, pg, method, pattern):
-        return pg.expect_request(lambda r: r.method == method and re.search(pattern, r.url) is not None)
+        """Wait for a call the app sends, until it has been answered (by the hub, or by a stub here): a check never ends,
+        and never takes its stubs away, while its call is still on its way to the real hub."""
+        return _Sent(pg.expect_response(lambda r: r.request.method == method and re.search(pattern, r.url) is not None))
 
     def stub(self, pg, method, pattern, body=None, status=200):
         def answer(route):
             if route.request.method != method:
                 return route.fallback()
-            route.fulfill(status=status, content_type="application/json", body=json.dumps({} if body is None else body))
+            try:
+                route.fulfill(status=status, content_type="application/json", body=json.dumps({} if body is None else body))
+            except Exception:                    # the page moved on while this was in flight: nothing to answer
+                pass
         pg.route(re.compile(pattern), answer)
 
     def until(self, pg, js, timeout=8.0):
@@ -105,7 +126,8 @@ def check(row, fn):
         fn()
         RESULTS.append((row, True, ""))
     except Exception as e:                       # a failed check says why, and the rest still run
-        RESULTS.append((row, False, (str(e).strip().split("\n")[0] or traceback.format_exc().strip().split("\n")[-1])[:220]))
+        where = traceback.extract_tb(e.__traceback__)[-1]
+        RESULTS.append((row, False, (str(e).strip().split("\n")[0] or f"line {where.lineno}: {where.line}")[:260]))
 
 
 def run(only=None):
@@ -205,7 +227,7 @@ def checks(x, only):
         assert r.value.post_data_json == {"autopilot": True}
         # the sheet is drawn again from what the hub says (here: still off)
         x.until(pg, "document.querySelector('[data-k=\"autopilot-off\"]').checked && !document.querySelector('[data-k=\"autopilot-on\"]').disabled")
-        pg.unroute_all()
+        pg.unroute_all(behavior="wait")
         x.fresh(am); x.menu(am, "Runtime", "Autopilot…")
         assert am.locator('[data-k="autopilot-on"]').is_disabled() and am.locator('[data-k="autopilot-off"]').is_disabled()
 
@@ -344,7 +366,7 @@ def checks(x, only):
 
     @on("F3 E4 N2 Rename is in File (the head's); the title has no pen")
     def _():
-        x.fresh(pg); assert count(pg, '[data-k="edit-title"]') == 0 and count(pg, "#c-title button") == 0
+        x.fresh(pg); assert count(pg, '[data-k="edit-title"]') == 0 and "Edit" not in " ".join(b.get_attribute("aria-label") or "" for b in pg.locator("#c-title button").all())
         x.menu(pg, "File", "Rename"); f = pg.get_by_label("The notebook's name"); f.fill("multimodal models 2")
         with x.req(pg, "PUT", f"/labs/{L}$") as r: pg.locator("#c-title button", has_text="Save").click()
         assert r.value.post_data_json["name"] == "multimodal models 2" and "question" in r.value.post_data_json
@@ -410,7 +432,7 @@ def checks(x, only):
         x.fresh(pg); x.stub(pg, "POST", f"/hypotheses/{s['loose']}/withdraw", {"id": s["loose"], "status": "withdrawn"})
         x.focus_cell(pg, s["loose"]); x.cmdk(pg, "Withdraw the selected idea")
         with x.req(pg, "POST", f"/hypotheses/{s['loose']}/withdraw"): pg.click(f'[data-k="yes-{s["loose"]}"]')
-        pg.unroute_all()
+        pg.unroute_all(behavior="wait")
 
     @on("E3 V9 hide the selected cell; Edit shows hidden cells, with how many")
     def _():
@@ -475,7 +497,7 @@ def checks(x, only):
         try:
             x.fresh(pg); pg.click(".faces"); assert text(pg, '.mrow[data-agent="claude-code-pc"] .amodel') == "Claude Opus"
         finally:
-            pg.unroute_all()
+            pg.unroute_all(behavior="wait")
 
     @on("V4 S12 S13 S14 OS11 Files: the folders, upload, a file opens")
     def _():
@@ -538,7 +560,7 @@ def checks(x, only):
         with x.req(pg, "POST", f"/labs/{L}/papers") as a, x.req(pg, "POST", "/papers/pa_stub/dig") as d:
             pg.click('[data-k^="draft-run-paper-"]')
         assert a.value.post_data_json == {"arxiv": "2401.00001"} and d.value
-        pg.unroute_all()
+        pg.unroute_all(behavior="wait")
 
     @on("R1 OS6 OS7 Change machine, from Runtime and ⌘K")
     def _():
@@ -554,7 +576,7 @@ def checks(x, only):
             pg.click('[data-k="add-code"]'); pg.keyboard.type(code)
         x.open_menu(pg, "Runtime"); assert x.item(pg, "Run all your unrun code").locator(".about").inner_text() == "2"
         x.item(pg, "Run all your unrun code").click(); x.until(pg, "document.querySelectorAll('section.cell.draft').length === 0")
-        assert len(sent) == 2; pg.unroute_all(); pg.evaluate("(l) => localStorage.removeItem('bm_drafts_' + l)", L)
+        assert len(sent) == 2; pg.unroute_all(behavior="wait"); pg.evaluate("(l) => localStorage.removeItem('bm_drafts_' + l)", L)
 
     @on("R3 Run the step now")
     def _():
@@ -565,7 +587,7 @@ def checks(x, only):
             assert x.title(pg) == "Run Plan now?"
             with x.req(pg, "POST", f"/labs/{L}/run-step"): pg.locator("dialog[open] button", has_text="Run it").click()
         finally:
-            pg.unroute_all(); db = x.hub.db(); db.execute("UPDATE agents SET listener_seen=NULL, listener_app=NULL WHERE handle='my-codex'"); db.commit(); db.close()
+            pg.unroute_all(behavior="wait"); db = x.hub.db(); db.execute("UPDATE agents SET listener_seen=NULL, listener_app=NULL WHERE handle='my-codex'"); db.commit(); db.close()
 
     @on("R4 The plan…, with the step it's on")
     def _():
@@ -574,7 +596,7 @@ def checks(x, only):
 
     @on("R7 OS9 Costs, the head's")
     def _():
-        x.fresh(pg); x.menu(pg, "Runtime", "Costs…"); pg.wait_for_selector('[data-k="costs"]'); assert "spent on this notebook" in text(pg, '[data-k="costs"]')
+        x.fresh(pg); x.menu(pg, "Runtime", "Costs…"); pg.wait_for_selector('[data-k="costs"] .ctotal'); assert "spent on this notebook" in text(pg, '[data-k="costs"]')
         x.fresh(am); x.open_menu(am, "Runtime"); c = x.item(am, "Costs…"); assert c.is_disabled() and c.get_attribute("title") == "Only kobby sees the costs"
 
     @on("Runtime › Run the waiting cell approves the run that waits for you")
@@ -582,7 +604,7 @@ def checks(x, only):
         x.fresh(pg); x.stub(pg, "POST", "/experiments/ex_wait1/approve", {"id": "ex_wait1", "status": "proposed"}); x.open_menu(pg, "Runtime")
         assert x.item(pg, "Run the waiting cell").locator(".about").inner_text() == "run 3"
         with x.req(pg, "POST", "/experiments/ex_wait1/approve"): x.item(pg, "Run the waiting cell").click()
-        pg.unroute_all()
+        pg.unroute_all(behavior="wait")
 
     @on("A1 AM4 Agents in this notebook…, with how many")
     def _():
@@ -618,7 +640,7 @@ def checks(x, only):
     def _():
         x.fresh(pg); x.stub(pg, "POST", f"/labs/{L}/tasks", {"task": {"id": 1}}); x.open_menu(pg, "Agents")
         with x.req(pg, "POST", f"/labs/{L}/tasks") as r: x.item(pg, "Catch me up").click()
-        assert r.value.post_data_json == {"to": "claude-code-pc", "what": "Catch me up"}; pg.unroute_all()
+        assert r.value.post_data_json == {"to": "claude-code-pc", "what": "Catch me up"}; pg.unroute_all(behavior="wait")
         assert count(pg, "#c-plan") == 0 and count(pg, '[data-k="catch-up"]') == 0
 
     @on("HP1 How BouncingMoon works")
@@ -662,7 +684,7 @@ def checks(x, only):
             assert r.value.post_data_json == {"provider": "openai", "key": "sk-parity"}
             x.fresh(pg); x.cmdk(pg, "Keys"); pg.wait_for_selector(".klist")
         finally:
-            pg.unroute_all()
+            pg.unroute_all(behavior="wait")
 
     @on("S19 the model price you approve under is with Autopilot's rules")
     def _():
@@ -760,14 +782,14 @@ def checks(x, only):
         assert x.item(pg, "Swap").count() == 1; x.item(pg, "Swap").click()
         assert text(pg, ".menu .mhead") == "Swap my-codex for" and x.item(pg, "Remove").count() == 1 and x.item(pg, "muse").count() == 1
         with x.req(pg, "DELETE", f"/labs/{L}/members/my-codex\\?to=deep-reader"): x.item(pg, "deep-reader").click()
-        pg.unroute_all()
+        pg.unroute_all(behavior="wait")
 
     @on("SH3 Leave is in your own row's menu")
     def _():
         x.fresh(am); x.stub(am, "DELETE", f"/labs/{L}/members/ama", {}); am.click(".faces"); x.title(am)
         assert count(am, '[data-k="member-my-codex"]') == 0; am.click('[data-k="member-ama"]')
         with x.req(am, "DELETE", f"/labs/{L}/members/ama$"): x.item(am, "Leave this notebook").click()
-        am.unroute_all()
+        am.unroute_all(behavior="wait")
 
     # ------------------------------------------------------------------ the founder's rules for the top
     @on("RULES the top says an agent's state by its ring only; no arrow or swap glyphs; icons carry their word")
