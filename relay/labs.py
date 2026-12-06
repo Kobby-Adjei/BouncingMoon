@@ -1277,7 +1277,7 @@ class Labs:
         r = self.of_thread(c, thread)
         if not r or me == r["head"]:
             return False
-        if task is not None and c.execute("SELECT 1 FROM lab_tasks WHERE id=? AND checks=?", (task, run_task)).fetchone():
+        if task is not None and c.execute("SELECT 1 FROM lab_tasks WHERE id=? AND owner=? AND checks=?", (task, me, run_task)).fetchone():
             return False
         return run_task in self.blind_hidden(c, step_of(r), me)["tasks"]
 
