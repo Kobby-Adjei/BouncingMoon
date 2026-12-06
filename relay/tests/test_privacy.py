@@ -103,6 +103,22 @@ def test_two_people_uploading_the_same_bytes_each_get_their_own(hub):
     assert c.get(f"/artifacts/{mine['id']}", headers=H(t["claude"])).content == data
 
 
+def test_a_shared_upload_keeps_its_text_and_its_hash_when_the_first_uploader_goes(hub):
+    c, t = hub
+    files, data = c.app.state.files, b"# Notes\n\nThe same words, uploaded twice by two people.\n"
+    hers = c.post("/artifacts", headers=H(t["ama-bot"]), params={"name": "a.md"}, content=data).json()["id"]
+    mine = c.post("/artifacts", headers=H(t["claude"]), params={"name": "k.md"}, content=data).json()["id"]
+    assert mine != hers and files.sha(mine) == hers == files.sha(hers)
+    a, k = files.from_artifact("ama-bot", hers)["id"], files.from_artifact("claude", mine)["id"]
+    while files.run_once():
+        pass
+    assert "same words" in files.doc_text(k) and files.doc_text(k) == files.doc_text(a)
+    # a run staged with his file names its bytes by their hash, the same as anyone's copy
+    assert c.app.state.experiments._artifact(k) == c.app.state.experiments._artifact(a) == hers
+    files.erase(["ama-bot"])
+    assert "same words" in files.doc_text(k)
+
+
 def test_an_upload_cannot_hang_off_a_file_its_maker_cannot_see(hub):
     c, t = hub
     hers = c.post("/artifacts", headers=H(t["ama-bot"]), params={"name": "ama.csv"}, content=b"a,b\n1,2\n").json()["id"]

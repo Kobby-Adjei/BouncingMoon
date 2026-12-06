@@ -538,7 +538,23 @@ class Files:
     def _in_use(self, c, aid: str) -> bool:
         if c.execute("SELECT 1 FROM artifacts WHERE id=?", (aid,)).fetchone():
             return True
-        return any(c.execute(f"SELECT 1 FROM media WHERE {col}=? LIMIT 1", (aid,)).fetchone() for col in self.BLOBS)
+        if any(c.execute(f"SELECT 1 FROM media WHERE {col}=? LIMIT 1", (aid,)).fetchone() for col in self.BLOBS):
+            return True
+        # a document's text is kept once for the same text, and another file's digest may still name it
+        return bool(c.execute("SELECT 1 FROM media WHERE CASE WHEN json_valid(digest) THEN json_extract(digest, '$.text')"
+                              " END = ? LIMIT 1", (aid,)).fetchone())
+
+    def sha(self, artifact: Optional[str]) -> Optional[str]:
+        """The sha256 of a stored file's bytes: its id, or for an import (imp_...) the one kept in its record."""
+        if not artifact or len(artifact) == 64:
+            return artifact
+        with self.store.ro() as c:
+            a = c.execute("SELECT meta FROM artifacts WHERE id=?", (artifact,)).fetchone()
+        try:
+            sha = str((json.loads(a["meta"] or "{}") or {}).get("sha256") or "") if a else ""
+        except (ValueError, TypeError, AttributeError):
+            sha = ""
+        return sha if len(sha) == 64 else artifact
 
     def drop_blobs(self, aids) -> int:
         """Delete stored bytes nothing refers to any more (the same bytes may be shared: they're stored once)."""

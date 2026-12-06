@@ -976,7 +976,8 @@ class Experiments:
 
     def _artifact(self, mid: str) -> str:
         try:
-            return self.hub.files.row(mid)["artifact"] or mid      # the bytes it holds, by hash
+            files = self.hub.files
+            return files.sha(files.row(mid)["artifact"]) or mid   # the bytes it holds, by hash (an import's too)
         except Exception:
             return mid
 
