@@ -47,7 +47,10 @@ CREATE INDEX IF NOT EXISTS data_checks_by_lab ON data_checks(lab, file);
 """
 AUDIO_EXT = (".wav", ".wave", ".flac", ".mp3", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".aif", ".aiff", ".webm")
 TABLE_EXT = (".csv", ".tsv", ".jsonl", ".json")
-DATA_EXT = AUDIO_EXT + TABLE_EXT + (".parquet", ".arff", ".npy", ".npz")
+# every kind of file the hub treats as data: a run that reads one is held to the data gate. Besides audio and tables, the
+# formats fetch_dataset brings in (research.DATA_EXT) and the common array and container files a run could load
+OTHER_EXT = (".parquet", ".arff", ".npy", ".npz", ".txt", ".zip", ".gz", ".pkl", ".pickle", ".h5", ".hdf5", ".feather", ".mat")
+DATA_EXT = AUDIO_EXT + TABLE_EXT + OTHER_EXT
 SIZE_MAX = 50 * 2 ** 20            # bytes of one file inspect_data opens (a dataset file's cap)
 SECONDS_MAX = 60                   # of audio analysed (the whole file's length is still said)
 RATE = 16_000                      # the analysis rate: bands up to 8 kHz
@@ -330,6 +333,109 @@ def audio_words(name: str, r: dict) -> str:
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------- other data files: what format, how big, what shape
+MAGIC = {".parquet": (b"PAR1", "Parquet"), ".h5": (b"\x89HDF\r\n\x1a\n", "HDF5"), ".hdf5": (b"\x89HDF\r\n\x1a\n", "HDF5"),
+         ".feather": (b"ARROW1", "Feather (Arrow)"), ".gz": (b"\x1f\x8b", "gzip")}
+
+
+def _npy_header(head: bytes) -> dict:
+    """A .npy file's own header (dtype, shape, order), read without loading the array or running anything in it."""
+    import ast
+    if head[:6] != b"\x93NUMPY" or len(head) < 10:
+        raise ValueError("it isn't a NumPy .npy file")
+    major = head[6]
+    n, at = (int.from_bytes(head[8:10], "little"), 10) if major == 1 else (int.from_bytes(head[8:12], "little"), 12)
+    text = head[at:at + n]
+    if len(text) < n or n > 65536:
+        raise ValueError("its .npy header is cut short")
+    h = ast.literal_eval(text.decode("latin-1"))
+    if not isinstance(h, dict) or "descr" not in h or not isinstance(h.get("shape"), tuple):
+        raise ValueError("its .npy header isn't one NumPy wrote")
+    return {"dtype": str(h["descr"]), "shape": [int(x) for x in h["shape"]], "fortran_order": bool(h.get("fortran_order"))}
+
+
+def inspect_other(path: str, name: str) -> dict:
+    """A data file that isn't audio or a table, opened only as far as its own header says what it holds: its format,
+    size and sha256, and for arrays their dtype and shape, for archives their members. Nothing in it is run or unpickled."""
+    import hashlib
+    import zipfile
+    ext = os.path.splitext(name or "")[1].lower()
+    size = os.path.getsize(path)
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        head = f.read(70000)
+        h.update(head)
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    out = {"format": ext.strip("."), "size": size, "sha256": h.hexdigest()}
+    try:
+        if ext == ".npy":
+            out.update(_npy_header(head))
+        elif ext in (".npz", ".zip"):
+            with zipfile.ZipFile(path) as z:
+                infos = z.infolist()
+                out["members"] = len(infos)
+                out["unpacked"] = sum(i.file_size for i in infos)
+                arrays = []
+                for i in infos[:20]:
+                    item = {"name": i.filename[:120], "size": i.file_size}
+                    if i.filename.endswith(".npy"):
+                        with z.open(i) as m:
+                            item.update(_npy_header(m.read(4096)))
+                    arrays.append(item)
+                out["items"] = arrays
+        elif ext in MAGIC:
+            magic, fmt = MAGIC[ext]
+            if not head.startswith(magic):
+                raise ValueError(f"it doesn't start the way a {fmt} file does")
+            if ext == ".parquet":
+                with open(path, "rb") as f:
+                    f.seek(max(0, size - 4))
+                    if f.read(4) != b"PAR1":
+                        raise ValueError("it doesn't end the way a Parquet file does")
+        elif ext in (".pkl", ".pickle"):
+            if not head[:1] == b"\x80":
+                raise ValueError("it isn't a pickle")
+            out["protocol"] = head[1] if len(head) > 1 else None
+        elif ext == ".mat":
+            out["header"] = head[:116].decode("latin-1", "replace").strip("\x00 ")[:116] if head[:6] == b"MATLAB" else None
+        elif ext in (".txt", ".arff"):
+            with open(path, "rb") as f:
+                data = f.read(SIZE_MAX)
+            text = data.decode("utf-8", "replace")
+            out["lines"] = text.count("\n") + (1 if text and not text.endswith("\n") else 0)
+            if ext == ".arff":
+                low = [x.strip().lower() for x in text.splitlines()]
+                out["attributes"] = sum(1 for x in low if x.startswith("@attribute"))
+                at = next((i for i, x in enumerate(low) if x.startswith("@data")), None)
+                out["rows"] = sum(1 for x in low[at + 1:] if x and not x.startswith("%")) if at is not None else 0
+    except (ValueError, SyntaxError, zipfile.BadZipFile, OSError, EOFError, RuntimeError, NotImplementedError) as e:
+        return {**out, "error": str(e) or "it couldn't be read"}
+    return out
+
+
+def other_words(name: str, r: dict) -> str:
+    size = r.get("size") or 0
+    head = f"{name}: {r.get('format') or 'data'} file, {size:,} bytes, sha256 {str(r.get('sha256') or '')[:12]}"
+    if r.get("error"):
+        return f"{head}. {r['error'][:1].upper() + r['error'][1:]}."
+    more = []
+    if r.get("shape") is not None:
+        more.append(f"an array of {r['dtype']}, shape ({', '.join(str(x) for x in r['shape'])}{',' if len(r['shape']) == 1 else ''})")
+    if r.get("members") is not None:
+        more.append(f"{r['members']} member{'s' if r['members'] != 1 else ''}, {r['unpacked']:,} bytes unpacked")
+        arrays = [f"{i['name']} {i['dtype']} ({', '.join(str(x) for x in i['shape'])})" for i in r.get("items") or [] if "shape" in i]
+        if arrays:
+            more.append("arrays " + "; ".join(arrays[:6]))
+    if r.get("lines") is not None:
+        more.append(f"{r['lines']:,} line{'s' if r['lines'] != 1 else ''}")
+    if r.get("attributes") is not None:
+        more.append(f"{r['attributes']} attributes, {r['rows']:,} data rows")
+    if r.get("protocol") is not None:
+        more.append(f"pickle protocol {r['protocol']} (never unpickled here)")
+    return head + (": " + "; ".join(more) if more else "") + "."
+
+
 # ---------------------------------------------------------------- known datasets: their name, record, licence, recordings
 KNOWN = [
     # (pattern on the source link or id, dataset, licence, how a clip's name gives its source recording)
@@ -559,9 +665,14 @@ class DataChecks:
                 except Exception:
                     words = f"{name}: it couldn't be read as a table."
                     self._record(me, lab, task, mid, "error", {"error": "unreadable"}, None, words)
+            elif is_data(name):
+                r = inspect_other(path, name)
+                words = other_words(name, r)
+                self._record(me, lab, task, mid, "error" if r.get("error") else "file", r, None, words)
             else:
-                words = (f"{name}: inspect_data reads audio ({', '.join(e.strip('.') for e in AUDIO_EXT[:6])}…) and tables "
-                         "(csv, tsv, jsonl, json). Look at other files with run_code.")
+                words = (f"{name}: inspect_data reads audio ({', '.join(e.strip('.') for e in AUDIO_EXT[:6])}…), tables "
+                         "(csv, tsv, jsonl, json) and data files (" + ", ".join(e.strip(".") for e in OTHER_EXT) + "). "
+                         "Look at other files with run_code.")
             with hub.store.ro() as c:
                 o = self.origin(c, lab["id"], mid, name, f["created_by"], *self._lab_row(c, lab["id"], mid))
             out.append(words + f"\nSource: {o['words']}.")
@@ -646,7 +757,7 @@ class DataChecks:
                            "ORDER BY f.id", (lab_id,)):
             if r["file"] in weights:
                 continue
-            if r["name"] and (is_audio(r["name"]) or is_table(r["name"])):
+            if r["name"] and is_data(r["name"]):
                 files.setdefault(r["name"], r["file"])
         made = {r["file"] for r in c.execute("SELECT file FROM file_sources WHERE run=?", (ref,))}
         lists = bool(LISTS_DIR.search(code or "")) and "data" in (code or "")

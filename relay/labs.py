@@ -145,7 +145,7 @@ METHOD_RULE = ("To answer the question, propose an idea with a locked test first
                "idea is a pilot: it counts toward nothing, and the hub drafts an idea from it for the person to lock with the "
                "run as one approval. Say pilot: true for a run that only checks the code and data work.")
 DATA_RULE = ("Data before numbers: check every file a run reads with inspect_data (audio: what it holds, with a spectrogram; "
-             "a table: its profile) and bring data in with fetch_dataset so its source is recorded. An idea's verdict can't "
+             "a table: its profile; another data file: its format, size and shape) and bring data in with fetch_dataset so its source is recorded. An idea's verdict can't "
              "hold until its runs' data was checked. Clips cut from one recording count as one: print group=<source "
              "recording> on each METRIC line (METRIC name=correct value=1 seed=1 arm=gemini group=rec42) and use clips from "
              "many recordings. For a test of what a model hears: first ask it to describe a few clips in its own words "
