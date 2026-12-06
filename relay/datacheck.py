@@ -64,13 +64,16 @@ LISTS_DIR = re.compile(r"\b(?:listdir|scandir|iterdir|glob|walk)\s*\(")
 
 # ================================================================ the separate process: decode and measure audio
 LOCAL_ONLY = ("-protocol_whitelist", "file,pipe")   # an untrusted file (a playlist, say) never makes ffmpeg reach out
+# Only real audio containers are opened. A concat or HLS playlist (even one named .wav) would otherwise make ffmpeg
+# read other files beside it on disk, such as another lab's recording, through the allowed file protocol.
+AUDIO_DEMUXERS = ("-format_whitelist", "wav,flac,mp3,ogg,mov,aac,aiff,matroska")
 
 
 def _probe(path: str) -> dict:
     """The file's own sample rate, channels and length, from ffprobe (or the WAV header)."""
     if shutil.which("ffprobe"):
         try:
-            r = subprocess.run(["ffprobe", "-v", "error", *LOCAL_ONLY, "-show_entries",
+            r = subprocess.run(["ffprobe", "-v", "error", *LOCAL_ONLY, *AUDIO_DEMUXERS, "-show_entries",
                                 "stream=codec_type,codec_name,sample_rate,channels:format=duration,format_name",
                                 "-of", "json", path], capture_output=True, timeout=15)
             d = json.loads(r.stdout or b"{}")
@@ -95,7 +98,7 @@ def _probe(path: str) -> dict:
 def _decode(path: str, rate: Optional[int], channels: Optional[int]) -> tuple:
     """(original-rate interleaved s16 samples, 16 kHz mono s16 samples), the first SECONDS_MAX seconds."""
     if shutil.which("ffmpeg"):
-        base = ["ffmpeg", "-nostdin", "-v", "error", *LOCAL_ONLY, "-t", str(SECONDS_MAX), "-i", path, "-map", "0:a:0", "-f", "s16le",
+        base = ["ffmpeg", "-nostdin", "-v", "error", *LOCAL_ONLY, *AUDIO_DEMUXERS, "-t", str(SECONDS_MAX), "-i", path, "-map", "0:a:0", "-f", "s16le",
                 "-acodec", "pcm_s16le"]
         raw = subprocess.run(base + ["-"], capture_output=True, timeout=25)
         mono = subprocess.run(base + ["-ac", "1", "-ar", str(RATE), "-"], capture_output=True, timeout=25)

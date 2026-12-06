@@ -153,7 +153,6 @@ class ModalBox:
     def run(self, code: str, seconds: int, stop=None, out=None) -> dict:
         """With `out`, what it prints is passed on as it comes (a cell's output, live); with `stop`, a press of Stop ends
         the process: the sandbox is terminated, and the run says it was stopped."""
-        self.sb.filesystem.write_text(code, "/work/cell.py")
         stopped = threading.Event()
         def watch():                              # Stop: checked every 2 s while it runs
             while not stopped.is_set():
@@ -166,6 +165,7 @@ class ModalBox:
                     return
                 time.sleep(2)
         try:
+            self.sb.filesystem.write_text(code, "/work/cell.py")    # inside: its error words are scrubbed too
             p = self.sb.exec("timeout", str(int(seconds)), "python", "-u", "/work/cell.py", workdir="/work",
                              **({"env": self.env} if self.env else {}))
             w = threading.Thread(target=watch, daemon=True) if stop else None
@@ -771,7 +771,8 @@ class Cloud:
                 raise SandboxError("Everything is stopped in this notebook: nothing new runs. Resume it first.")
             if self.lab_left(c, lab) < 5:
                 raise SandboxError(f"The lab used its {lab['cloud_limit']} minutes of cloud time. Its head can raise the limit.")
-            cells = [x["code"] for x in c.execute("SELECT code, manifest FROM code_runs WHERE task=? AND id<=? ORDER BY id", (r["task"], run_id))
+            cells = [(x["code"], x["exit_code"]) for x in c.execute("SELECT code, exit_code, manifest FROM code_runs WHERE task=? AND id<=?"
+                                                                    " ORDER BY id", (r["task"], run_id))
                      if json.loads(x["manifest"] or "{}").get("box") == m["box"]]          # only what ran in the same sandbox
             rid = c.execute("INSERT INTO code_reruns(run,by,status,created) VALUES (?,?,?,?)", (run_id, me["handle"], "running", hub.now())).lastrowid
         token = self.token(lab["head"])
@@ -793,7 +794,8 @@ class Cloud:
                 path = hub.files.blob(hub.files.row(f["media"])["artifact"])
                 if not path or file_sha256(path) != f["sha256"]:
                     raise SandboxError(f"{f['name']} isn't the file it read any more (its content changed), so it can't be run again exactly.")
-            for i, code in enumerate(cells):          # each file goes in where it first did: before the cell that named it
+            diverged = False                         # an earlier cell that ended differently from its first run
+            for i, (code, first_exit) in enumerate(cells):   # each file goes in where it first did: before the cell that named it
                 with hub.store.ro() as c:            # Stop everything: no further cell
                     lab_now = c.execute("SELECT * FROM labs WHERE id=?", (r["lab"],)).fetchone()
                 if lab_now is not None and "paused" in lab_now.keys() and lab_now["paused"]:
@@ -811,7 +813,12 @@ class Cloud:
                         with open(path, "rb") as fh:
                             box.put(f["name"], fh.read())
                 result = box.run(code, CALL_SECONDS)
-            same = (result["stdout"] or "").strip() == (r["stdout"] or "").strip() and result["exit_code"] == r["exit_code"]
+                if i < len(cells) - 1 and result["exit_code"] != first_exit:
+                    if result["exit_code"] == -1:     # the machine failed under an earlier cell: the replay didn't happen
+                        raise SandboxError(f"Cell {i + 1} of {len(cells)} didn't finish: {result['stderr'] or 'the cloud machine stopped'}")
+                    diverged = True                   # a different path to the same last cell is not the same run
+            same = (not diverged and (result["stdout"] or "").strip() == (r["stdout"] or "").strip()
+                    and result["exit_code"] == r["exit_code"])
             status = "done"
         except Exception as e:
             from .vault import scrub

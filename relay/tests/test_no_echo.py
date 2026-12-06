@@ -1,6 +1,7 @@
 """What was sent never comes back where it shouldn't: a refused key isn't repeated in the 422, Modal's error words lose
 the Modal key before they're kept, ffmpeg reads uploads as files only, and a receipt names the hub's configured
 address rather than whatever Host a request says."""
+import json
 import types
 
 import pytest
@@ -116,3 +117,126 @@ def test_a_receipt_names_the_configured_hub_never_the_requests_host(board, monke
     assert r["hub"] == "" and "evil" not in str(r)                               # unknown: no address rather than a made-up one
     from relay import receipt as RC
     assert RC.verify(r, c.get("/v1/receipt-key").json()["key"]) == []            # still checks offline
+
+
+# ---------------------------------------------------------------- review fixes: what the first pass missed
+def _tone(path, n=16000):
+    import struct
+    import wave
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
+        w.writeframes(b"".join(struct.pack("<h", (i % 50) * 100) for i in range(n)))
+
+
+def test_ffmpeg_and_ffprobe_open_only_real_audio_containers(monkeypatch, tmp_path):
+    seen = []
+
+    def fake_run(cmd, *a, **kw):
+        seen.append(list(cmd))
+        return types.SimpleNamespace(returncode=0, stdout=b"{}", stderr=b"")
+    monkeypatch.setattr(DC.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(DC.subprocess, "run", fake_run)
+    path = str(tmp_path / "clip.wav")
+    DC._probe(path)
+    DC._decode(path, 16000, 1)
+    assert len(seen) == 3
+    for cmd in seen:
+        i = cmd.index("-format_whitelist")
+        allowed = cmd[i + 1].split(",")
+        assert "wav" in allowed and "concat" not in allowed and "hls" not in allowed and i < cmd.index(path)
+
+
+@pytest.mark.skipif(not DC.shutil.which("ffmpeg"), reason="no ffmpeg here")
+def test_a_concat_playlist_named_wav_never_reads_the_recording_beside_it(tmp_path):
+    _tone(str(tmp_path / "private.wav"))                       # another lab's blob, in the same storage folder
+    play = tmp_path / "upload.wav"
+    play.write_text("ffconcat version 1.0\nfile 'private.wav'\n")
+    r = DC.measure(str(play))
+    assert r.get("error") and "png" not in r and "rate" not in r, r
+    play.write_text("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nprivate.wav\n#EXT-X-ENDLIST\n")
+    r = DC.measure(str(play))
+    assert r.get("error") and "png" not in r, r
+    ok = DC.measure(str(tmp_path / "private.wav"))               # a real clip is still measured
+    assert not ok.get("error"), ok
+
+
+def test_a_modal_error_while_writing_the_cell_loses_the_key():
+    def leak(*a):
+        raise RuntimeError(f"write failed (token {TID}:{SECRET})")
+    box = object.__new__(SB.ModalBox)
+    box.token, box.env = f"{TID}:{SECRET}", {}
+    box.sb = types.SimpleNamespace(filesystem=types.SimpleNamespace(write_text=leak),
+                                   exec=lambda *a, **kw: None, terminate=lambda: None)
+    r = box.run("print(1)", 60)
+    assert r["exit_code"] == -1 and "write failed" in r["stderr"]
+    assert SECRET not in r["stderr"] and TID not in r["stderr"], r["stderr"]
+
+
+def test_a_422_never_repeats_a_submitted_dict_key(lab):
+    c, app, kobby = lab
+    key = "sk-ant-api03-pasted-into-the-wrong-box"
+    r = c.put("/me/prefs", headers=H(kobby), json={"notify": {"kinds": {key: "maybe"}}})
+    assert r.status_code == 422 and key not in r.text, r.text
+    d = r.json()["detail"]
+    assert d[0]["loc"] == ["body", "notify", "kinds", "(key)"] and d[0]["msg"]
+    r = c.put("/me/prefs", headers=H(kobby), json={"tz": "east"})           # declared names still come back
+    assert r.status_code == 422 and r.json()["detail"][0]["loc"] == ["body", "tz"]
+
+
+def test_run_again_is_not_the_same_when_an_earlier_cell_failed_or_changed(lab):
+    from relay.tests.test_hosted import setup as _setup
+    c, app, kobby = lab
+    labx = _setup(c, kobby)
+    c.post("/cloud/key", headers=H(kobby), json={"token_id": "ak-1", "token_secret": "as-2"})
+    c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"runtime": "cloud"})
+    c.post("/agents", headers=H(kobby), json={"handle": "cc"})
+    c.post(f"/labs/{labx['id']}/members", headers=H(kobby), json={"handle": "cc", "role": "member"})
+    n = c.post(f"/labs/{labx['id']}/tasks", headers=H(kobby), json={"to": "cc", "what": "Count."}).json()["task"]["id"]
+    with app.state.store.ro() as cx:
+        lab_row = cx.execute("SELECT * FROM labs WHERE id=?", (labx["id"],)).fetchone()
+    cloud = app.state.cloud
+    cloud.run_code("cc", lab_row, n, "open('step.txt','w').write('1')")
+    cloud.run_code("cc", lab_row, n, "print('total', 3)")
+    cloud.close(n)
+    last = c.get(f"/tasks/{n}/code", headers=H(kobby)).json()[1]
+    assert last["stdout"].strip() == "total 3"
+    plain = cloud.Box
+
+    def again():
+        assert c.post(f"/code-runs/{last['id']}/rerun", headers=H(kobby)).json()["status"] == "running"
+        return until(lambda: (lambda x: x if x and x["status"] != "running" else None)(
+            c.get(f"/tasks/{n}/code", headers=H(kobby)).json()[1]["rerun"]), 30)
+
+    class Flaky(plain):                        # the machine drops under the first cell; the last still prints the same
+        def run(self, code, *a, **kw):
+            if "step.txt" in code:
+                return {"stdout": "", "stderr": "The cloud machine stopped: rpc reset", "exit_code": -1}
+            return super().run(code, *a, **kw)
+    cloud.Box = Flaky
+    x = again()
+    assert x["same"] != 1 and x["status"] == "failed" and "rpc reset" in x["stderr"], x
+
+    class Raises(plain):                       # the first cell errors this time (exit 1), the last still prints the same
+        def run(self, code, *a, **kw):
+            if "step.txt" in code:
+                code = "raise SystemExit(1)"
+            return super().run(code, *a, **kw)
+    cloud.Box = Raises
+    x = again()
+    assert x["status"] == "done" and x["same"] == 0 and x["stdout"].strip() == "total 3", x
+    cloud.Box = plain
+    x = again()
+    assert x["status"] == "done" and x["same"] == 1, x                      # a faithful replay still counts
+
+
+def test_the_mcp_receipt_names_the_configured_hub(board, monkeypatch):
+    c, app, kobby, labx = board
+    won, _ = _survivor(c, app, kobby, labx)
+    monkeypatch.delenv("RELAY_PUBLIC_URL", raising=False)
+    monkeypatch.setenv("RAILWAY_PUBLIC_DOMAIN", "hub.example.org")
+    res = c.post("/mcp", headers={**H(kobby), "Host": "evil.example"}, json={
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "receipt", "arguments": {"id": won["id"]}}}).json()["result"]
+    assert not res.get("isError"), res
+    r = res.get("structuredContent") or json.loads(res["content"][-1]["text"])
+    assert r["hub"] == "https://hub.example.org" and "evil" not in str(r), r["hub"]
+    assert r["hub"] == c.get(f"/hypotheses/{won['id']}/receipt", headers=H(kobby)).json()["hub"]

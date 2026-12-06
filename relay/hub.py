@@ -378,6 +378,44 @@ class PrefsIn(BaseModel):
     notify: Optional[NotifyIn] = None                            # which "needs you" notifications, and quiet hours
 
 
+def _declared_names(route) -> frozenset:
+    """Every parameter and model field name a route declares (aliases too), nested models included: the only words
+    of a 422's loc that can't have come from the caller (a dict's keys do)."""
+    import typing
+    out, seen = set(), set()
+
+    def walk(tp):
+        if isinstance(tp, type) and issubclass(tp, BaseModel):
+            if tp in seen:
+                return
+            seen.add(tp)
+            for n, f in tp.model_fields.items():
+                out.update(x for x in (n, f.alias, f.validation_alias) if isinstance(x, str))
+                walk(f.annotation)
+        else:
+            for a in typing.get_args(tp):
+                walk(a)
+
+    def dep(d):
+        for p in (*d.path_params, *d.query_params, *d.header_params, *d.cookie_params, *d.body_params):
+            out.update(x for x in (p.name, getattr(p, "alias", None)) if isinstance(x, str))
+            walk(getattr(getattr(p, "field_info", None), "annotation", None))
+        for sub in d.dependencies:
+            dep(sub)
+
+    if getattr(route, "dependant", None) is not None:
+        dep(route.dependant)
+    return frozenset(out)
+
+
+LOC_WHERE = ("body", "query", "path", "header", "cookie")
+
+
+def safe_loc(loc, names: frozenset) -> list:
+    """A 422's loc with every word the route doesn't declare (a submitted dict's key) replaced by "(key)"."""
+    return [x if isinstance(x, int) or (i == 0 and x in LOC_WHERE) or x in names else "(key)" for i, x in enumerate(loc)]
+
+
 class DeleteIn(BaseModel):
     confirm: str = Field(max_length=64)          # the person's own name, typed: no accidents
 
@@ -580,12 +618,18 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             c.execute("DELETE FROM session_swaps WHERE old_hash=?", (token_hash,))
             token_hash = nxt["new_hash"] if nxt else None
 
+    loc_names: dict = {}                          # id(route) -> the names its 422s may repeat
+
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, exc: RequestValidationError):
         """FastAPI's 422, minus what was sent: its own body repeats each bad value (a pasted key one character too long
         comes straight back). Which field and what's wrong with it stay."""
-        return JSONResponse({"detail": [{k: e[k] for k in ("type", "loc", "msg") if k in e} for e in exc.errors()]},
-                            status_code=422)
+        route = request.scope.get("route")
+        names = loc_names.get(id(route)) if route is not None else frozenset()
+        if names is None:                         # routes live as long as the app: their id is a stable key
+            names = loc_names[id(route)] = _declared_names(route)
+        return JSONResponse({"detail": [{"type": e.get("type"), "loc": safe_loc(e.get("loc") or (), names), "msg": e.get("msg")}
+                                        for e in exc.errors()]}, status_code=422)
 
     @app.exception_handler(StepUpNeeded)
     async def step_up_needed(request: Request, exc: StepUpNeeded):
@@ -2303,7 +2347,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         store=store, auth=auth, files_ok=files_ok, FILES_OFF=FILES_OFF, files=files, origin=origin, here=own_origin,
         now=_now, experiments=experiments, labs=labs, memory=memory, tasks=tasks, provenance=provenance,
         hypotheses=hypotheses, hosted=hosted, research=research, cloud=cloud, signer=signer, papers=papers, talk=talk,
-        chooser=chooser, show=show, narration=narration, fetchok=fetchok))
+        chooser=chooser, show=show, narration=narration, fetchok=fetchok, home=lambda: mail_home()))
     hosted.hub.papers = papers                     # hosted agents answer "does the source say this?" with source_says too
     hypotheses.hub.papers = papers                 # a prior-work answer quotes a paper: the hub opens it the same way
     from . import people
