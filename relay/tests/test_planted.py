@@ -486,5 +486,187 @@ def test_with_a_rival_checker_nothing_planted_false_gets_through(board):
     c, app, kobby, labx = board
     _cloud(c, app, kobby, labx)
     r = P.run(app, c, kobby, labx, H, checker="gpt")
-    assert r["score"] == {"false_pass": 0, "planted_false": 8, "missed_true": 0, "planted_true": 3}, r
-    assert r["unchecked_run"] == ["testing"]
+    assert r["score"] == {"false_pass": 0, "planted_false": 10, "missed_true": 0, "planted_true": 3}, r
+    assert r["unchecked_run"] == r["unchecked_replication"] == r["runner_checks_itself"] == ["testing"]
+
+
+# ---------------------------------------------------------------- the rival gate opens every run that carries the idea
+def _open_and_hold(app, labx, n, ref, who="gpt"):
+    from relay.tests.test_hypotheses import give
+    k = give(app, labx["id"], who, "Open the run and check it.", checks=n)
+    with app.state.store.tx() as cx:
+        app.state.provenance.record(cx, labx["id"], k, who, "run", ref, "opened")
+    app.state.tasks.finish(who, k, "Opened the run.", [], "holds")
+    return k
+
+
+def _hyp(c, kobby, h):
+    return c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+
+
+WIN = ([40.0, 40.4, 40.8], [42.0, 42.3, 42.5])
+
+
+def test_the_replication_an_idea_needs_is_opened_by_a_rival_too(board):
+    from relay.tests.test_hypotheses import give
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    h = _declared(c, kobby, labx, "Short-first helps at 1B", bar=True).json()
+    n = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    ev, _ = _run_as(app, labx, "claude", n, _seeds(*WIN))
+    app.state.tasks.finish("claude", n, "It helps.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
+    _check(app, labx, n)
+    m = give(app, labx["id"], "claude", "Run it on fresh seeds.", hypothesis=h["id"])
+    ev2, _ = _run_as(app, labx, "claude", m, _seeds([40.1, 40.5, 40.7], [42.1, 42.2, 42.6], start=10))
+    app.state.tasks.finish("claude", m, "Again.", [], finding="inconclusive")
+    x = _hyp(c, kobby, h)
+    assert x["gates"]["code"]["state"] == "pass" and x["gates"]["rival"]["state"] == "waiting" and x["status"] != "survived", x["gates"]
+    r = c.get(f"/hypotheses/{h['id']}/receipt", headers=H(kobby)).json()
+    assert _ref(app, ev2) in [y["id"] for y in r["runs"]]                       # every eligible run is in the receipt
+    _open_and_hold(app, labx, m, _ref(app, ev2))
+    x = _hyp(c, kobby, h)
+    assert x["status"] == "survived", x["gates"]
+    r = c.get(f"/hypotheses/{h['id']}/receipt", headers=H(kobby)).json()
+    assert set(x["gates"]["rival"]["checks"]) <= {k["task"] for k in r["checks"]} and len(x["gates"]["rival"]["checks"]) >= 2
+
+
+def _runner_run(app, labx, n, who_ran, h=None, values=WIN):
+    """An experiment Claude proposed, run on `who_ran`'s machine, its METRIC lines recorded for task n (or for none)."""
+    from relay import experiments as EX
+    x = app.state.experiments.propose("claude", EX.ExperimentIn(thread=labx["thread"], title="Packing", code="print('done')", minutes=5,
+                                                                 task=n, hypothesis=h))
+    log = _seeds(*values).replace("print('", "").replace("')", "")
+    with app.state.store.tx() as cx:
+        now = app.state.hypotheses.hub.now()
+        cx.execute("UPDATE experiments SET runner=?, status='done', exit_code=0, log=?, started=?, finished=? WHERE id=?",
+                   (who_ran, log, now, now, x["id"]))
+        app.state.hypotheses.record_metrics(cx, labx["id"], n, x["id"], log)
+    return x["id"], log
+
+
+def test_the_machine_that_ran_a_run_cant_be_its_rival_check(board):
+    from relay.tests.test_hypotheses import give
+    c, app, kobby, labx = board
+    h = _declared(c, kobby, labx, "Packing helps at 3B").json()
+    n = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    xid, log = _runner_run(app, labx, n, "gpt")
+    with app.state.store.tx() as cx:
+        ev = app.state.provenance.record(cx, labx["id"], n, "claude", "run", xid, log)
+    app.state.tasks.finish("claude", n, "It helps.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
+    _open_and_hold(app, labx, n, xid, "gpt")                                     # gpt's own machine printed those numbers
+    x = _hyp(c, kobby, h)
+    assert x["gates"]["code"]["state"] == "pass" and x["gates"]["rival"]["state"] == "waiting" and x["status"] != "survived", x["gates"]
+
+
+def test_a_check_of_the_hubs_reading_task_covers_its_run(board):
+    """A run locked with its idea has no task of its own; the hub gives its proposer a task to read it. A rival who checks
+    that task and opens the run covers it, with no citation needed."""
+    from relay.tests.test_hypotheses import give, opened
+    c, app, kobby, labx = board
+    h = _declared(c, kobby, labx, "Packing helps at 7B").json()
+    a = give(app, labx["id"], "claude", "Find it.", hypothesis=h["id"])
+    ev = opened(app, labx, "claude", a)
+    app.state.tasks.finish("claude", a, "Yes.", [], finding="supports",
+                           claims=[{"text": "helps", "evidence": ev, "quote": "improved long-document accuracy by 2.1 points"}])
+    k = give(app, labx["id"], "gpt", "Check.", checks=a)
+    opened(app, labx, "gpt", k)
+    app.state.tasks.finish("gpt", k, "Holds.", [], "holds")
+    xid, _ = _runner_run(app, labx, None, "claude", h=h["id"])
+    with app.state.store.tx() as cx:
+        x = cx.execute("SELECT * FROM experiments WHERE id=?", (xid,)).fetchone()
+        app.state.tasks.run_ended(cx, x, "done", "finished")
+        rt = cx.execute("SELECT id FROM lab_tasks WHERE run=?", (xid,)).fetchone()["id"]
+    app.state.tasks.finish("claude", rt, "It helped.", [], finding="inconclusive")
+    assert _hyp(c, kobby, h)["status"] != "survived"
+    _open_and_hold(app, labx, rt, xid, "gpt")
+    x = _hyp(c, kobby, h)
+    assert x["status"] == "survived", x["gates"]
+
+
+def test_citing_a_run_later_doesnt_make_its_checker_a_producer(board):
+    from relay.tests.test_hypotheses import give
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    h = _declared(c, kobby, labx, "Packing helps at 13B").json()
+    n = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    ev, _ = _run_as(app, labx, "claude", n, _seeds(*WIN))
+    app.state.tasks.finish("claude", n, "It helps.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
+    _check(app, labx, n)
+    assert _hyp(c, kobby, h)["status"] == "survived"
+    g = give(app, labx["id"], "gpt", "Build on it.", hypothesis=h["id"])
+    with app.state.store.tx() as cx:
+        ev2 = app.state.provenance.record(cx, labx["id"], g, "gpt", "run", _ref(app, ev), "opened")
+    app.state.tasks.finish("gpt", g, "It holds up.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev2, "quote": "opened"}])
+    assert _hyp(c, kobby, h)["status"] == "survived"
+
+
+def test_a_run_opened_after_the_verdict_doesnt_count(board):
+    from relay.tests.test_hypotheses import give, opened
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    h = _declared(c, kobby, labx, "Packing helps at 30B").json()
+    a = give(app, labx["id"], "claude", "Find it.", hypothesis=h["id"])
+    ev = opened(app, labx, "claude", a)
+    app.state.tasks.finish("claude", a, "Yes.", [], finding="supports",
+                           claims=[{"text": "helps", "evidence": ev, "quote": "improved long-document accuracy by 2.1 points"}])
+    k = give(app, labx["id"], "gpt", "Check.", checks=a)
+    opened(app, labx, "gpt", k)
+    app.state.tasks.finish("gpt", k, "Holds.", [], "holds")
+    m = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    run_ev, _ = _run_as(app, labx, "claude", m, _seeds(*WIN))
+    app.state.tasks.finish("claude", m, "Ran it.", [], finding="inconclusive")
+    k2 = give(app, labx["id"], "gpt", "Check.", checks=m)
+    app.state.tasks.finish("gpt", k2, "Holds.", [], "holds")                     # a claimless task: nothing had to be opened
+    with app.state.store.tx() as cx:                                             # the run lands in the check after its verdict
+        e = app.state.provenance.record(cx, labx["id"], k2, "gpt", "run", _ref(app, run_ev), "opened")
+        cx.execute("UPDATE evidence SET created=created+1 WHERE id=?", (e,))
+        app.state.hypotheses.safe_evaluate(cx, h["id"])
+    assert _hyp(c, kobby, h)["status"] != "survived"
+
+
+def test_a_later_check_that_holds_beats_an_earlier_partial_one(board):
+    from relay.tests.test_hypotheses import give, hyp, opened
+    c, app, kobby, labx = board
+    h = hyp(c, kobby, labx, "Short-first ordering helps a 1B model on long documents")
+    a = give(app, labx["id"], "claude", "Find it.", hypothesis=h["id"])
+    ev = opened(app, labx, "claude", a)
+    app.state.tasks.finish("claude", a, "Yes.", [], finding="supports",
+                           claims=[{"text": "helps", "evidence": ev, "quote": "improved long-document accuracy by 2.1 points"}])
+    for verdict in ("partly", "holds"):
+        k = give(app, labx["id"], "gpt", "Check.", checks=a)
+        opened(app, labx, "gpt", k)
+        app.state.tasks.finish("gpt", k, "Looked.", [], verdict)
+    x = _hyp(c, kobby, h)
+    assert x["gates"]["rival"]["state"] == "pass" and x["status"] == "survived", x["gates"]
+
+
+def test_a_person_cant_be_the_run_check_in_a_one_company_lab(board):
+    from relay.tests.test_hypotheses import give
+    c, app, kobby, _ = board
+    solo = c.post("/labs", headers=H(kobby), json={"name": "Solo", "question": "Q?", "members": [{"handle": "claude", "role": "lead"}]}).json()
+    _cloud(c, app, kobby, solo)
+    h = _declared(c, kobby, solo, "Packing helps at 1B").json()
+    n = give(app, solo["id"], "claude", "Run it.", hypothesis=h["id"])
+    ev, _ = _run_as(app, solo, "claude", n, _seeds(*WIN))
+    app.state.tasks.finish("claude", n, "It helps.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
+    _check(app, solo, n, who="kobby")                                            # the head, a person, opens it and says it holds
+    assert _hyp(c, kobby, h)["gates"]["rival"]["state"] != "pass"
+
+
+def test_a_head_decided_idea_gets_its_gates_worked_out_again(board):
+    import json
+    from relay import hypotheses as HY
+    from relay.tests.test_hypotheses import give
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    h = _declared(c, kobby, labx, "Packing helps at 70B").json()
+    n = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    _run_as(app, labx, "claude", n, _seeds(*WIN))
+    app.state.tasks.finish("claude", n, "It helps.", [], finding="inconclusive")
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE hypotheses SET decided_by='kobby', status='survived', gates=? WHERE id=?",
+                   (json.dumps({"rival": {"state": "pass", "says": "old"}}), h["id"]))
+        cx.execute("UPDATE meta SET value='2' WHERE key='rival_rule'")           # a hub that already ran the last rule
+    HY.Hypotheses(app.state.hypotheses.hub)
+    x = _hyp(c, kobby, h)
+    assert x["status"] == "survived" and x["gates"]["rival"]["state"] != "pass"   # the head's call stands; the snapshot is new
