@@ -106,3 +106,18 @@ def test_asking_to_open_a_page_is_a_sign_of_life(labs):
     assert json.loads(r["content"][0]["text"])["behavior"] == "deny" and _touched(c.app, n) == 1.0
     r = mcp(c, cc, "permission", page, **full_in)                               # refused, but it's working on its task
     assert json.loads(r["content"][0]["text"])["behavior"] == "deny" and _touched(c.app, n) > 1
+
+
+def test_polling_a_run_by_its_id_keeps_its_labs_task_alive(lab):
+    from relay.tests.test_experiments import propose
+    c, app, t, thread = lab
+    n = _working(c, app, t, thread)
+    x = propose(c, t, thread)                                                   # a run in this lab
+    other = c.post("/labs", headers=H(t["kobby"]), json={"method": "ready_standard", "name": "Other", "question": "Q?",
+                                                          "members": [{"handle": "claude", "role": "lead"}]}).json()["id"]
+    b = _working(c, app, t, other, "Elsewhere.")
+    _set(app, n, 1.0)
+    _set(app, b, 1.0)
+    r = tool(c, t["claude"], "experiment_status", {"id": x["id"]})            # the documented poll: id only
+    assert not r["isError"], r
+    assert _touched(app, n) > 1 and _touched(app, b) == 1.0                    # its run's lab only

@@ -392,22 +392,26 @@ class Tasks:
             hook(owner, n)
 
     def alive(self, me: str, task=None, mode: Optional[str] = None, lab: Optional[str] = None,
-              where: Optional[str] = None) -> None:
+              where=None) -> None:
         """A connected agent just called a tool: its working task shows a sign of life, so it doesn't look "went quiet"
-        while it works. That is the task the call named, else its working tasks in the lab the call was about (`where`,
-        a lab id); a call about no task and no lab marks nothing. Either way only tasks its wake is for (in_mode: the
+        while it works. That is the task the call named, else its working tasks in the labs the call was about (`where`,
+        a lab id or a list of them); a call about no task and no lab marks nothing. Either way only tasks its wake is for (in_mode: the
         same mode, and a full wake's one notebook). One write a minute per task at most."""
         now = self.hub.now()
         try:
             n = int(task) if task not in (None, "") else None
         except (TypeError, ValueError):
             n = None
-        if n is None and not where:
+        labs = [where] if isinstance(where, str) else [x for x in (where or ()) if isinstance(x, str)]
+        if n is None and not labs:
             return
         with self.hub.store.ro() as c:
-            rows = c.execute("SELECT * FROM lab_tasks WHERE owner=? AND status='working' AND COALESCE(touched, 0) < ?"
-                             + (" AND id=?" if n is not None else " AND lab=?"),
-                             (me, now - ALIVE_EVERY, n if n is not None else where)).fetchall()
+            if n is not None:
+                rows = c.execute("SELECT * FROM lab_tasks WHERE owner=? AND status='working' AND COALESCE(touched, 0) < ? AND id=?",
+                                 (me, now - ALIVE_EVERY, n)).fetchall()
+            else:
+                rows = c.execute("SELECT * FROM lab_tasks WHERE owner=? AND status='working' AND COALESCE(touched, 0) < ? AND lab IN ("
+                                 + ",".join("?" * len(labs)) + ")", (me, now - ALIVE_EVERY, *labs)).fetchall()
             rows = [r for r in rows if not self.in_mode(c, r, mode, lab)]
         if not rows:
             return

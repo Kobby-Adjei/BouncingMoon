@@ -1164,20 +1164,49 @@ def mount(app, hub) -> None:
 
     TAKES_LAB = {t["name"] for t in TOOLS if "lab" in ((t.get("inputSchema") or {}).get("properties") or {})}
 
-    def beat(me, task, ref) -> None:
+    def beat(me, task, ref, name=None, args=None) -> None:
         """A sign of life from a tool call: the task it named, else the caller's working tasks in the lab it was
-        about (`ref`, a lab id or thread), in this wake's mode. Never fails the call."""
+        about (`ref`, a lab id or thread; or the lab of the run, file or hypothesis it named by id, as
+        experiment_status(id) polls), in this wake's mode. Never fails the call."""
         try:
-            where = None
-            if task in (None, "") and ref not in (None, "") and not isinstance(ref, (dict, list, bool)):
+            where = set()
+            if task in (None, ""):
                 with store.ro() as c:
-                    try:
-                        where = hub.labs.find(c, me, ref.strip() if isinstance(ref, str) else ref)["id"]
-                    except Exception:
-                        where = None
-            hub.tasks.alive(me, task, mode=CTX.mode, lab=CTX.lab, where=where)
+                    if ref not in (None, "") and not isinstance(ref, (dict, list, bool)):
+                        try:
+                            where.add(hub.labs.find(c, me, ref.strip() if isinstance(ref, str) else ref)["id"])
+                        except Exception:
+                            pass
+                    elif args:
+                        where |= labs_named(c, name, args)
+            hub.tasks.alive(me, task, mode=CTX.mode, lab=CTX.lab, where=sorted(where))
         except Exception:
             pass
+
+    def labs_named(c, name, args) -> set:
+        """The labs of the runs, files and hypotheses a call names by id (ID_ARGS)."""
+        out = set()
+        for key, kind in ID_ARGS.get(name, ()):
+            v = args.get(key)
+            for x in (v if isinstance(v, list) else [v])[:20]:
+                if not isinstance(x, str) or not x.strip():
+                    continue
+                x = x.strip()
+                try:
+                    if kind == "file":
+                        rows = c.execute("SELECT lab FROM lab_files WHERE file=?", (x,)).fetchall()
+                    elif kind == "run" and x.startswith("code_run:"):
+                        n = x.split(":", 1)[1]
+                        rows = c.execute("SELECT lab FROM code_runs WHERE id=?", (int(n),)).fetchall() if n.isdigit() else []
+                    elif kind == "run":
+                        rows = c.execute("SELECT l.id AS lab FROM experiments e JOIN labs l ON l.thread=e.thread WHERE e.id=?",
+                                         (x,)).fetchall()
+                    else:
+                        rows = c.execute("SELECT lab FROM hypotheses WHERE id=?", (x,)).fetchall()
+                except Exception:                  # a table this hub doesn't have yet
+                    rows = []
+                out.update(r["lab"] for r in rows if r["lab"])
+        return out
 
     def full_scope(me, name, args) -> None:
         """A Full Claude Code wake (X-Relay-Mode full) works in its one notebook: a tool pointed at another lab, or at a
@@ -1361,7 +1390,7 @@ def mount(app, hub) -> None:
             except HTTPException as e:
                 result = {"content": [{"type": "text", "text": str(e.detail)}], "isError": True}
             if scoped:                                 # it's working: its task didn't go quiet
-                beat(me, named, CTX.lab if CTX.mode == "full" else args.get("lab") or args.get("thread"))
+                beat(me, named, CTX.lab if CTX.mode == "full" else args.get("lab") or args.get("thread"), name, args)
             return {"jsonrpc": "2.0", "id": mid, "result": result}
         if method in ("resources/list", "prompts/list"):
             key = method.split("/")[0]
