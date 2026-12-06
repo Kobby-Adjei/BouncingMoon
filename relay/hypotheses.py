@@ -70,7 +70,11 @@ GATES_VERSION = 3            # bump when the rules change: stored verdicts are w
 RIVAL_RULE = "3"             # the rival gate's rule alone: 2 = every counted run needs a rival who opened it; 3 = and each
                              # replication the test needs, a runner is a producer, a citation isn't, checks are listed
 ROWS_MAX = 4000              # measurements one open verdict call takes
-METRIC_LINE = re.compile(r"^\s*METRIC\s+(.+)$", re.M)
+METRIC_LINE = re.compile(r"^[^\S\n]*METRIC\s+(.+)$", re.M)    # reads as ^\s*METRIC would, without its slow retries over blank lines
+# a log experiments.cut_log cut: this head, the METRIC lines of the part it cut, then (if some didn't fit) CUT_FULL, then CUT_END
+CUT_HEAD = "[earlier lines cut; their METRIC lines are kept here, as printed]\n"
+CUT_FULL = "[more METRIC lines were cut than fit here, so only the ones above count]\n"
+CUT_END = "[the end of the log]\n"
 PAIR = re.compile(r"(\w+)=(\"[^\"]*\"|\S+)")
 OPEN_MAX = 60
 STATUS_WORDS = {"untested": "Untested", "testing": "Testing", "survived": "Survived", "falsified": "Falsified",
@@ -164,9 +168,31 @@ def similar(a: str, b: str) -> bool:
     return overlap >= 0.75 and ordered >= 0.75 or ordered >= 0.9
 
 
+def cut_block(log: str):
+    """The block at the head of a cut log: (its METRIC lines, whether some didn't fit, where it ends, where the rest of
+    the log starts), or None when the log wasn't cut."""
+    if not (log or "").startswith(CUT_HEAD):
+        return None
+    i, kept = len(CUT_HEAD), []
+    while log.startswith("METRIC ", i):
+        j = log.find("\n", i) + 1
+        if not j:
+            break
+        kept.append(log[i:j])
+        i = j
+    full = log.startswith(CUT_FULL, i)
+    e = i + (len(CUT_FULL) if full else 0)
+    if not log.startswith(CUT_END, e):
+        return None
+    return kept, full, i, e + len(CUT_END)
+
+
 def parse_metrics(text: str) -> list:
-    """`METRIC name=accuracy value=41.2 seed=1 arm=short-first` lines from a run's output, as data."""
-    out = []
+    """`METRIC name=accuracy value=41.2 seed=1 arm=short-first` lines from a run's output, as data. A cut log whose block
+    ran out of room counts its block only: a line after it could repeat an (arm, seed) whose first value was dropped."""
+    out, b = [], cut_block(text)
+    if b and b[1]:
+        text = text[:b[2]]
     for m in METRIC_LINE.finditer(text or ""):
         kv = {k.lower(): v.strip('"') for k, v in PAIR.findall(m.group(1))}
         try:

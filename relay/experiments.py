@@ -27,6 +27,8 @@ from typing import Optional
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from .hypotheses import CUT_END, CUT_FULL, CUT_HEAD  # noqa: F401  (a cut log's markers; cut_log writes them)
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS experiments(
   id TEXT PRIMARY KEY, thread INTEGER NOT NULL, msg INTEGER, proposed_by TEXT NOT NULL, title TEXT NOT NULL,
@@ -50,6 +52,48 @@ def ended(hub, c, row, status: str, said: str) -> None:
         verdict = compare(c, c.execute("SELECT * FROM experiments WHERE id=?", (row["id"],)).fetchone())
         if verdict and verdict["verdict"] != "waiting":
             hub.labs.event_in(c, row["thread"], "run", f"Run again of “{row['title']}”: {verdict['words']}", ref=row["id"])
+
+
+CUT_METRICS = 2000            # METRIC lines kept from the cut part: as many as parse_metrics reads
+CUT_MID = "…"                 # starts a log's end that begins inside a line: never read as a METRIC line
+
+
+def cut_log(log: str, cap: int) -> str:
+    """A log past `cap` characters keeps its end, where errors are, and every METRIC line of the part cut, in the order
+    printed, in a block at its head. The stored log is what the code gate counts and a receipt pins (verify rebuilds the
+    numbers from it), so a number printed early isn't lost to the cut, and the first value per (arm, seed) is still the
+    first one the run printed (when the block is full, only it counts: hypotheses.parse_metrics). A log within `cap` is
+    left exactly as it is."""
+    if len(log) <= cap:
+        return log
+    from .hypotheses import METRIC_LINE, cut_block, parse_metrics
+    kept, body, full = [], log, False
+    b = cut_block(log)                            # cut before: its block, then the rest of the log
+    if b and len(b[0]) <= CUT_METRICS and sum(map(len, b[0])) <= cap // 2:
+        kept, full, body = list(b[0]), b[1], log[b[3]:]
+    size, start = sum(map(len, kept)), 0
+    room = cap - len(CUT_HEAD) - len(CUT_FULL) - len(CUT_END) - len(CUT_MID)
+    while size + len(body) - start > room:
+        over = size + len(body) - start - room
+        q = body.find("\n", start + over - 1)
+        if q >= 0 and q + 1 - (start + over) <= room // 2:     # cut at a line's end
+            cut, start = body[start:q + 1], q + 1
+        else:                                     # a line too long to drop whole: cut inside it, and a part line isn't read
+            nxt = start + over
+            cut, start = body[start:body.rfind("\n", start, nxt) + 1], nxt
+        for m in METRIC_LINE.finditer(cut):
+            line = "METRIC " + m.group(1) + "\n"          # one line, and it reads back as the same numbers
+            if not parse_metrics(line):
+                continue
+            if not full and len(kept) < CUT_METRICS and size + len(line) <= cap // 2:
+                kept.append(line)
+                size += len(line)
+            else:
+                full = True
+    rest = body[start:]
+    if start and body[start - 1] != "\n":       # it begins inside a line
+        rest = CUT_MID + rest
+    return CUT_HEAD + "".join(kept) + (CUT_FULL if full else "") + CUT_END + rest
 
 
 def compare(c, r) -> Optional[dict]:
@@ -105,7 +149,8 @@ PRESETS = {
 }
 CAPABILITY = "experiment"
 CODE_MAX = 200_000            # characters of code or notebook JSON
-LOG_MAX = 300_000             # characters of log kept (the end of it)
+LOG_MAX = 300_000             # characters of log kept (the end of it, and its METRIC lines: cut_log)
+CLOUD_LOG_MAX = 200_000       # the same, for a run in the cloud
 MINUTES_MAX = 360
 OUTPUTS_MAX = 20
 ONLINE_FOR = 60               # seconds: a runner asks for work every few seconds, so a minute of quiet means it's off
@@ -336,7 +381,22 @@ class Experiments:
         return d
 
     def may_see(self, c, me: dict, r) -> bool:
-        return r["runner"] == me["handle"] or self.hub.can_see(c, me["handle"], r["thread"])
+        return r["runner"] == me["handle"] or (self.hub.can_see(c, me["handle"], r["thread"]) and not self.blind(c, me, r))
+
+    def may_decide(self, c, me: dict, r) -> bool:
+        """Approve, decline or stop a run: whoever may see it, and the person whose machine runs this lab's runs (they
+        decide what runs on it, blind step or not)."""
+        if self.may_see(c, me, r):
+            return True
+        if not self.hub.can_see(c, me["handle"], r["thread"]):
+            return False
+        rn = r["runner"] or self.lab_runtime(c, r["thread"])
+        return bool(rn) and rn != CLOUD_RUNNER and self.is_runner(c, rn) and self.hub.person_of(c, rn) == me["handle"]
+
+    def blind(self, c, me: dict, r, task: Optional[int] = None) -> bool:
+        """A blind step: another member's run in it waits until the step ends, as in the notebook (labs.run_hidden)."""
+        labs = getattr(self.hub, "labs", None)
+        return bool(labs) and labs.run_hidden(c, r["thread"], r["task"] if "task" in r.keys() else None, me["handle"], task)
 
     def get(self, me: dict, eid: str) -> dict:
         with self.hub.store.tx() as c:
@@ -733,7 +793,7 @@ class Experiments:
         hub = self.hub
         with hub.store.tx() as c:
             r = self.row(c, eid)
-            if not self.may_see(c, me, r):
+            if not self.may_decide(c, me, r):
                 raise ExperimentError(f"No experiment {eid}.")
             if r["status"] != "proposed":
                 raise ExperimentError(f"This experiment is {r['status']}, not waiting for approval.")
@@ -787,7 +847,7 @@ class Experiments:
         hub = self.hub
         with hub.store.tx() as c:
             r = self.row(c, eid)
-            if not self.may_see(c, me, r):
+            if not self.may_decide(c, me, r):
                 raise ExperimentError(f"No experiment {eid}.")
             if r["status"] != "proposed":
                 raise ExperimentError(f"This experiment is {r['status']}.")
@@ -803,7 +863,7 @@ class Experiments:
         hub = self.hub
         with hub.store.tx() as c:
             r = self.row(c, eid)
-            if not self.may_see(c, me, r):
+            if not self.may_decide(c, me, r):
                 raise ExperimentError(f"No experiment {eid}.")
             now = hub.now()
             if r["status"] in ("proposed", "approved"):       # not started: it never will
@@ -828,6 +888,24 @@ class Experiments:
             ended(self.hub, c, self.row(c, r["id"]), "failed", f"stopped because {r['runner']} stopped answering")
             self.hub.lab_changed(c, r["thread"])
 
+    def cloud_restarted(self, c) -> list:
+        """At startup: a cloud run still marked running lost its thread with the old process, so nothing would ever
+        end it, Stop couldn't, and its minutes would count on the lab's cloud time forever. End each one, once, and
+        count its time only up to now (never past its own limit: the machine stops there). Returns their ids."""
+        now, gone = self.hub.now(), []
+        for r in c.execute("SELECT * FROM experiments WHERE status='running' AND runner=?", (CLOUD_RUNNER,)).fetchall():
+            start = r["started"] or now
+            finished = max(start, min(now, start + (r["minutes"] or 0) * 60))
+            status = "stopped" if r["stop_requested"] else "failed"
+            said = "was cut off when the hub restarted"
+            c.execute("UPDATE experiments SET status=?, error=?, finished=?, updated=? WHERE id=? AND status='running'",
+                      (status, "The hub restarted while it ran, so its result was lost. Run it again.", finished, now, r["id"]))
+            self.hub.labs.event_in(c, r["thread"], "run", f"“{r['title']}” {said}, so its result was lost. Run it again.", ref=r["id"])
+            ended(self.hub, c, self.row(c, r["id"]), status, said)
+            self.hub.lab_changed(c, r["thread"])
+            gone.append(r["id"])
+        return gone
+
     def claim(self, me: dict, can: Optional[ClaimIn] = None) -> Optional[dict]:
         hub = self.hub
         sealed = bool(can and can.docker and (can.release or 0) >= SEALED_RELEASE)
@@ -850,7 +928,7 @@ class Experiments:
                 m = hub.files.get(mid)
                 inputs.append({"name": m["name"] or mid, "url": hub.files.link(mid).rstrip("/") + "/original", "dir": "both",
                                "sha": f"{m['name'] or mid}:{self._artifact(mid)}"})
-            inputs += self.lab_files(c, r["thread"], {i["name"] for i in inputs}, me["handle"])
+            inputs += self.lab_files(c, r["thread"], {i["name"] for i in inputs}, me["handle"], r["proposed_by"])
             c.execute("UPDATE experiments SET staged=? WHERE id=?", (json.dumps(sorted(i.get("sha") or i["name"] for i in inputs)), r["id"]))
             inputs = [{k: v for k, v in i.items() if k != "sha"} for i in inputs]
             p = PRESETS[r["preset"]]
@@ -867,9 +945,7 @@ class Experiments:
         hub = self.hub
         with hub.store.tx() as c:
             r = self.held(c, me, eid)
-            log = r["log"] + text
-            if len(log) > LOG_MAX:                           # keep the end: that's where errors are
-                log = "[earlier lines cut]\n" + log[-(LOG_MAX - 40):]
+            log = cut_log(r["log"] + text, LOG_MAX)          # keep the end (that's where errors are) and every METRIC line
             c.execute("UPDATE experiments SET log=?, last_beat=?, updated=? WHERE id=?", (log, hub.now(), hub.now(), eid))
             if text and time.monotonic() - self._last_news.get(eid, 0) > 1.5:      # live, without a wake per line
                 self._last_news[eid] = time.monotonic()
@@ -948,17 +1024,18 @@ class Experiments:
         with self.hub.store.tx() as c:
             r = self.row(c, eid)
             c.execute("UPDATE experiments SET log=?, last_beat=?, updated=? WHERE id=?",
-                      ((r["log"] + text)[-200_000:], self.hub.now(), self.hub.now(), eid))
+                      (cut_log(r["log"] + text, CLOUD_LOG_MAX), self.hub.now(), self.hub.now(), eid))
 
-    def lab_files(self, c, thread: int, skip: set, runner: str) -> list:
+    def lab_files(self, c, thread: int, skip: set, runner: str, who: Optional[str] = None) -> list:
         """A lab's files (the latest version of each) for a run on a person's own machine, saved under data/ just as
-        the cloud has them, within the same caps."""
+        the cloud has them, within the same caps. `who`: whose run it is; the files are listed as they see them, so a
+        blind step's hidden files stay out (as sandbox.stage does)."""
         labs = getattr(self.hub, "labs", None)
         lab = c.execute("SELECT id, head, runtime FROM labs WHERE thread=?", (thread,)).fetchone() if labs else None
         if not lab or lab["runtime"] != runner:
             return []                       # only the machine the head chose for this lab gets its files
         try:
-            files = labs.files(lab["head"], lab["id"])["files"]
+            files = labs.files(who or lab["head"], lab["id"])["files"]
         except Exception:
             return []
         dc = getattr(self.hub, "datachecks", None)
@@ -976,7 +1053,8 @@ class Experiments:
 
     def _artifact(self, mid: str) -> str:
         try:
-            return self.hub.files.row(mid)["artifact"] or mid      # the bytes it holds, by hash
+            files = self.hub.files
+            return files.sha(files.row(mid)["artifact"]) or mid   # the bytes it holds, by hash (an import's too)
         except Exception:
             return mid
 
@@ -1014,8 +1092,12 @@ class Experiments:
             self.sweep(c)
             if not self.hub.can_see(c, me["handle"], thread):
                 return []
+            labs = getattr(self.hub, "labs", None)
+            lab = labs.of_thread(c, thread) if labs and c.execute("SELECT 1 FROM sqlite_master WHERE name='labs'").fetchone() else None
+            from .labs import step_of
+            hidden = labs.blind_hidden(c, step_of(lab), me["handle"])["runs"] if lab and me["handle"] != lab["head"] else set()
             return [self.out(r, full=False) for r in c.execute(
-                "SELECT * FROM experiments WHERE thread=? ORDER BY created", (thread,))]
+                "SELECT * FROM experiments WHERE thread=? ORDER BY created", (thread,)) if r["id"] not in hidden]
 
 
 def mount(app, hub, ex: Experiments) -> None:

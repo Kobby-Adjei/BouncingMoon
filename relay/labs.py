@@ -1249,8 +1249,9 @@ class Labs:
 
     def blind_hidden(self, c, labd: dict, me: str) -> dict:
         """A blind step: what the others did in it, which `me` doesn't see until the step ends: their tasks (by number),
-        the messages those tasks came with, and the files they made. Empty sets outside a blind step."""
-        hide = {"tasks": set(), "msgs": set(), "files": set()}
+        the messages those tasks came with, the runs they asked for (ex_…, as the notebook hides them) and the files
+        they and those runs made. Empty sets outside a blind step."""
+        hide = {"tasks": set(), "msgs": set(), "files": set(), "runs": set()}
         if not (labd.get("current") and is_blind(labd["current"])):
             return hide
         if not c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone():
@@ -1259,13 +1260,34 @@ class Labs:
             hide["tasks"].add(t["id"])
             hide["msgs"] |= {m for m in (t["msg"], t["result_msg"]) if m}          # (a task from before: its messages)
             hide["files"] |= {r["file"] for r in c.execute("SELECT file FROM lab_files WHERE lab=? AND task=?", (labd["id"], t["id"]))}
+        if hide["tasks"] and c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            marks = ",".join("?" * len(hide["tasks"]))
+            hide["runs"] = {x["id"] for x in c.execute(f"SELECT id FROM experiments WHERE task IN ({marks})", tuple(hide["tasks"]))}
+            if hide["runs"]:                               # a run's files are filed by the run, not the task (experiments._filed)
+                marks = ",".join("?" * len(hide["runs"]))
+                hide["files"] |= {r["file"] for r in c.execute(f"SELECT file FROM lab_files WHERE lab=? AND run IN ({marks})",
+                                                               (labd["id"], *hide["runs"]))}
         return hide
 
+    def run_hidden(self, c, thread: int, run_task, me: str, task: Optional[int] = None) -> bool:
+        """A blind step: is a run of this lab (by the task that asked for it) the others' work, which `me` doesn't see until
+        the step ends? The head sees every run, and a check opens the run of the work it checks (`task`: the check, once
+        it has started)."""
+        if run_task is None or not c.execute("SELECT 1 FROM sqlite_master WHERE name='labs'").fetchone():
+            return False
+        r = self.of_thread(c, thread)
+        if not r or me == r["head"]:
+            return False
+        if task is not None and c.execute("SELECT 1 FROM lab_tasks WHERE id=? AND owner=? AND checks=? AND status='working'",
+                                          (task, me, run_task)).fetchone():     # started: a check still held for the head's OK waits
+            return False
+        return run_task in self.blind_hidden(c, step_of(r), me)["tasks"]
+
     def hide_blind(self, found: dict, labd: dict, me: str) -> dict:
-        """A blind step: search results never show what the others found in it (their tasks, results and files)."""
+        """A blind step: search results never show what the others found in it (their tasks, results, runs and files)."""
         with self.hub.store.ro() as c:
             h = self.blind_hidden(c, labd, me)
-        hide = {str(x) for x in h["tasks"] | h["msgs"]} | h["files"]
+        hide = {str(x) for x in h["tasks"] | h["msgs"]} | h["files"] | h["runs"]
         if not hide:
             return found
         return {**found, "results": [r for r in found["results"] if r["ref"] not in hide]}

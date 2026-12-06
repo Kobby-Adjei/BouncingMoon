@@ -764,3 +764,31 @@ def test_a_code_run_is_kept_under_one_spelling(board):
     assert r.status_code == 200 and "error" not in r.json(), r.text
     with app.state.store.ro() as cx:
         assert [e["ref"] for e in cx.execute("SELECT ref FROM evidence WHERE task=?", (k,))] == [f"code_run:{num}"]
+
+
+def test_the_command_runs_and_lets_nothing_false_through(capsys, monkeypatch):
+    """`python -m relay.planted` is how the gates are measured (CLAUDE.md). It builds its own hub, so it must keep up with
+    create_app's arguments; it once called it with ones that no longer existed and crashed before measuring anything."""
+    sweep = P.sweep
+    monkeypatch.setattr(P, "sweep", lambda: sweep(seeds=(3,), effects=(0.0,), draws=50))     # the bar's simulation, kept short
+    P.main()
+    out = capsys.readouterr().out
+    assert "False passes: 0 of 10 planted false. Missed: 0 of 3 planted true." in out, out
+    assert "3 seeds, effect 0 SD" in out
+
+
+def test_the_commands_throwaway_hub_never_backs_up_or_emails(capsys, monkeypatch):
+    """Run where the real hub runs (backups and emails on), its throwaway hub must not start the off-site backup loop,
+    which could replace that day's real backup with its own, nor the daily emails; and the setting is put back after."""
+    import threading
+    monkeypatch.setenv("RELAY_BACKUPS", "1")
+    monkeypatch.setenv("RELAY_DIGEST", "1")
+    sweep = P.sweep
+    monkeypatch.setattr(P, "sweep", lambda: sweep(seeds=(3,), effects=(0.0,), draws=20))
+    started = []
+    real_start = threading.Thread.start
+    monkeypatch.setattr(threading.Thread, "start", lambda self: (started.append(self.name), real_start(self))[1])
+    P.main()
+    assert "relay-backups" not in started and "relay-digest" not in started, started
+    import os
+    assert os.environ["RELAY_BACKUPS"] == "1" and os.environ["RELAY_DIGEST"] == "1"

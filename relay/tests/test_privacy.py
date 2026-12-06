@@ -78,6 +78,63 @@ def test_files_go_only_to_their_makers_circle_and_the_labs_they_are_in(hub):
     assert c.get(f"/files/{g['id']}", headers=H(t["ama"])).status_code == 400
 
 
+def test_two_people_uploading_the_same_bytes_each_get_their_own(hub):
+    c, t = hub
+    data = b"col1,col2\n1,2\n3,4\n"
+    hers = c.post("/artifacts", headers=H(t["ama-bot"]), params={"name": "ama_private.csv"}, content=data).json()
+    mine = c.post("/artifacts", headers=H(t["claude"]), params={"name": "kobby.csv"}, content=data).json()
+    # kobby's upload is his: his name for it, his maker, never ama's
+    assert mine["id"] != hers["id"] and mine["created_by"] == "claude" and mine["name"] == "kobby.csv", mine
+    assert c.get(f"/artifacts/{mine['id']}", headers=H(t["claude"])).content == data
+    assert c.get(f"/artifacts/{mine['id']}", headers=H(t["ama-bot"])).status_code == 404
+    assert c.get(f"/artifacts/{hers['id']}", headers=H(t["claude"])).status_code == 404
+    assert c.get(f"/artifacts/{mine['id']}", headers=H(t["claude"])).headers.get("content-length") == str(len(data))
+    # and he can use it: in a lab of his, and as a task's attachment
+    x = lab(c, t["kobby"], "claude", "muse")
+    assert c.post(f"/labs/{x['id']}/files", headers=H(t["kobby"]), json={"artifact": mine["id"]}).status_code == 200
+    n = c.post(f"/labs/{x['id']}/tasks", headers=H(t["kobby"]), json={"to": "claude", "what": "Notes"}).json()["task"]["id"]
+    res = c.post("/mcp", headers=H(t["claude"]), json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "finish_task", "arguments": {"task": n, "result": "done", "attach": [mine["id"]]}}}).json()["result"]
+    assert not res["isError"], res
+    # the first uploader (or their circle) sending the bytes again still gets the one stored file
+    assert c.post("/artifacts", headers=H(t["ama"]), params={"name": "again.csv"}, content=data).json()["id"] == hers["id"]
+    # ama forgetting hers leaves kobby's bytes alone
+    c.app.state.files.erase(["ama-bot"])
+    assert c.get(f"/artifacts/{mine['id']}", headers=H(t["claude"])).content == data
+
+
+def test_a_shared_upload_keeps_its_text_and_its_hash_when_the_first_uploader_goes(hub):
+    c, t = hub
+    files, data = c.app.state.files, b"# Notes\n\nThe same words, uploaded twice by two people.\n"
+    hers = c.post("/artifacts", headers=H(t["ama-bot"]), params={"name": "a.md"}, content=data).json()["id"]
+    mine = c.post("/artifacts", headers=H(t["claude"]), params={"name": "k.md"}, content=data).json()["id"]
+    assert mine != hers and files.sha(mine) == hers == files.sha(hers)
+    a, k = files.from_artifact("ama-bot", hers)["id"], files.from_artifact("claude", mine)["id"]
+    while files.run_once():
+        pass
+    assert "same words" in files.doc_text(k) and files.doc_text(k) == files.doc_text(a)
+    # a run staged with his file names its bytes by their hash, the same as anyone's copy
+    assert c.app.state.experiments._artifact(k) == c.app.state.experiments._artifact(a) == hers
+    files.erase(["ama-bot"])
+    assert "same words" in files.doc_text(k)
+
+
+def test_an_upload_cannot_hang_off_a_file_its_maker_cannot_see(hub):
+    c, t = hub
+    hers = c.post("/artifacts", headers=H(t["ama-bot"]), params={"name": "ama.csv"}, content=b"a,b\n1,2\n").json()["id"]
+    r = c.post("/artifacts", headers=H(t["claude"]), params={"name": "kobby_private.txt", "parent": hers},
+               content=b"KOBBY PRIVATE RESULTS")
+    # refused exactly like a parent that doesn't exist, so it says nothing about whether ama's file is there
+    unknown = c.post("/artifacts", headers=H(t["claude"]), params={"name": "x.txt", "parent": "0" * 64}, content=b"x")
+    assert r.status_code == unknown.status_code == 400 and r.json()["detail"].replace(hers, "") == \
+        unknown.json()["detail"].replace("0" * 64, "")
+    assert c.get(f"/artifacts/{hers}/meta", headers=H(t["ama-bot"])).json()["derived"] == []
+    # a parent of one's own still works, and its derivation is listed to who can see it
+    own = c.post("/artifacts", headers=H(t["claude"]), params={"name": "k.csv"}, content=b"k\n").json()["id"]
+    kid = c.post("/artifacts", headers=H(t["claude"]), params={"name": "k.txt", "parent": own}, content=b"kid").json()["id"]
+    assert [d["id"] for d in c.get(f"/artifacts/{own}/meta", headers=H(t["muse"])).json()["derived"]] == [kid]
+
+
 def test_the_admin_token_still_sees_everything(hub):
     c, t = hub
     up = c.post("/artifacts", headers=H(t["claude"]), params={"name": "k.bin"}, content=b"kobby only").json()

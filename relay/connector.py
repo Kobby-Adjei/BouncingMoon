@@ -551,7 +551,7 @@ def mount(app, hub) -> None:
 
     # ------------------------------------------------------------ files an agent adds with a task
     def attachments(me, args) -> list:
-        """attach: ids of files in a lab the caller can see (m_…), or of bytes it uploaded (a sha256); files: documents
+        """attach: ids of files in a lab the caller can see (m_…), or of bytes it uploaded (the id POST /artifacts gave); files: documents
         it wrote, each a name and its text. Each becomes a file; finish_task makes them the lab's."""
         items = args.get("attach") or []
         files = args.get("files") or []
@@ -572,7 +572,7 @@ def mount(app, hub) -> None:
         for it in items:
             it = str(it).strip()
             try:
-                if len(it) == 64 and all(ch in "0123456789abcdef" for ch in it):
+                if (len(it) == 64 and all(ch in "0123456789abcdef" for ch in it)) or it.startswith("imp_"):
                     out.append(hub.files.from_artifact(me, it)["id"])
                 else:
                     out.append(hub.files.check_access(me, it)["id"])
@@ -1110,7 +1110,7 @@ def mount(app, hub) -> None:
             if rid.startswith("code_run:"):
                 num = rid.split(":", 1)[1]
                 cr = c.execute("SELECT * FROM code_runs WHERE id=? AND lab=?", (int(num), lab["id"])).fetchone() if num.isdigit() else None
-                if not cr:
+                if not cr or hub.labs.run_hidden(c, lab["thread"], cr["task"], me, task):     # a blind step: the others' runs wait
                     raise ToolError(f"{rid} isn't one of this lab's runs.")
                 rid = f"code_run:{cr['id']}"         # one spelling (code_run:007 is code_run:7): the gates look it up by this
                 text, title, said =((cr["stdout"] or "") + "\n" + (cr["stderr"] or ""), f"Code run {cr['id']}",
@@ -1118,7 +1118,7 @@ def mount(app, hub) -> None:
                                      f"Its output:\n{(cr['stdout'] or '')[-6000:]}")
             else:
                 x = c.execute("SELECT * FROM experiments WHERE id=? AND thread=?", (rid, lab["thread"])).fetchone()
-                if not x:
+                if not x or hub.experiments.blind(c, {"handle": me}, x, task):
                     raise ToolError(f"{rid} isn't one of this lab's experiments.")
                 if x["status"] not in ("done", "failed", "stopped", "timed_out"):
                     raise ToolError(f"{rid} hasn't finished yet: open it in your check once it has.")
