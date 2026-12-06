@@ -221,6 +221,31 @@ def stuck_card(x: dict, lab: Optional[dict] = None) -> Optional[dict]:
             "action": "reply", "alt": "retry"}
 
 
+def approved_card(x: dict, card: Optional[dict]) -> Optional[dict]:
+    """A task that stopped after a person explicitly approved what it asked to do ("Approve switching to …?" answered
+    Approve), with nothing said since: "Reply with what it needs" doesn't fit, it has what it needs. Go ahead sends it
+    back with the question and the answer quoted (the app's reply); Reply stays the second choice. Only the plain
+    stuck card, only a task (a check's reply is routed elsewhere), only a person's answer (not autopilot's, not a model
+    proposal), and only when the latest answer on the task is that approval."""
+    if not card or card.get("action") != "reply" or card.get("alt") != "retry" or x.get("kind") != "task":
+        return card
+    from .talk import go_ahead
+    th, done = x.get("thread") or [], x.get("finished") or 0
+    answers = [y for y in th if y.get("kind") == "answer"]
+    if not answers:
+        return card
+    a = answers[-1]                                   # the latest decision stands
+    q = next((y for y in th if y.get("kind") == "ask" and y.get("answer") == a.get("id")), None)
+    said = (a.get("text") or "").strip()
+    if (not q or q.get("proposal") or a.get("by") in (None, "relay") or (a.get("at") or 0) > done
+            or not (re.match(r"approve", said, re.I) or (go_ahead(said) and re.match(r"\s*approve", q.get("text") or "", re.I)))):
+        return card
+    if any(y.get("kind") == "note" and (y.get("id") or 0) > (a.get("id") or 0) for y in th):
+        return card                                   # something said since: that comes first
+    return {**card, "todo": "You approved its plan. It hasn't done it yet.", "action": "ahead", "alt": "reply",
+            "approved": " ".join((q.get("text") or "").split())[:600], "answer": said[:300], "approver": a.get("by")}
+
+
 def run_card(x: dict) -> Optional[dict]:
     """A task "stuck" only on its own run (tasks.on_run): no Try again, which would start the same work twice. While
     the run goes, amber, and the run is one tap away; once it ended, grey: the result went on as a new task."""
@@ -423,7 +448,7 @@ def attach(cells: list, said: dict, lab: Optional[dict] = None) -> None:
                  "outcome_given": bool(out), "state": st, "progress": progress(v), "next": None}
             if st == "fail" and v["kind"] in ("run", "experiment"):
                 n["next"] = next_after(v, code, said, tasks)
-            card = run_card(v) or stuck_card(v, lab)
+            card = run_card(v) or approved_card(v, stuck_card(v, lab))
             if card:                              # stopped: what happened, what to do (its own words stay under Show work)
                 n.update(state=card["state"], outcome=card["what"], outcome_given=False, next=card["todo"], stuck=card)
             if v["kind"] in ("task", "check") and v.get("hold") and lab and lab.get("paused"):
