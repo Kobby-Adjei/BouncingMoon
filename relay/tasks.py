@@ -385,10 +385,12 @@ class Tasks:
         return top
 
     def _woke(self, owner: str, n: int) -> None:
-        """A task is the owner's turn: an agent BouncingMoon runs starts on it (see hosted.py)."""
+        """A task is the owner's turn: an agent BouncingMoon runs starts on it (see hosted.py). Inside a transaction the
+        wake waits for the commit: the worker is another thread, and it must read the task as committed, or it sees the
+        old status, does nothing, and the wake is lost."""
         hook = getattr(self.hub, "on_turn", None)
         if hook:
-            hook(owner, n)
+            self.hub.store.after_commit(lambda: hook(owner, n))
 
     # ------------------------------------------------------------ doing
     def _mine(self, c, me: str, n: int):
