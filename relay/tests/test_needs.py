@@ -3,6 +3,7 @@ see, never what they just did themselves. Sent through a stand-in push service a
 import json
 import pathlib
 import re
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -443,3 +444,61 @@ def test_tasks_stuck_for_one_reason_are_one_thing_to_do(w):
     w.finish("claude", w.give("kobby", "claude", "One more scan."), stuck=True, result=net)
     w.flush()
     assert [x["n"] for x in w.c.get("/me/needs", headers=H(w.t["kobby"])).json()["items"] if x["kind"] == "stuck"].count(4) == 1
+
+
+def test_a_task_stuck_only_on_its_own_run_waits_for_it_and_asks_nothing(w):
+    """An agent finished stuck while its own run was still going ("the new check is still running"): Try again would
+    start the same work twice. The task says it waits for its run (blue while the run waits for an OK, amber while it
+    runs), counts once in Needs you as the run's OK, and once the run ends it points at the task its result went to."""
+    n = w.give("kobby", "claude", "Check which photos are available and verify a target.")
+    r = w.c.post("/experiments", headers=H(w.t["claude"]), json={"thread": w.lab["thread"], "title": "Verify target", "code": "print(1)", "minutes": 2, "task": n})
+    assert r.status_code == 200, r.text
+    eid = r.json()["id"]
+    w.finish("claude", n, stuck=True, result="No usable marked target yet: the new check is still running, and the last one failed.")
+    w.flush()
+
+    def card():
+        nb = w.c.get(f"/labs/{w.lab['id']}/notebook", headers=H(w.t["kobby"])).json()
+        return next(x for x in nb["cells"] if x.get("task") == n and x["kind"] == "task")["narration"]["stuck"]
+    def needs():
+        return sorted(x["kind"] for x in w.c.get("/me/needs", headers=H(w.t["kobby"])).json()["items"])
+
+    k = card()
+    assert (k["action"], k["state"], k["run"]) == ("run", "need", eid) and "Try again" not in k["todo"]
+    assert needs() == ["approval"]                                           # the run's OK, not the task as well
+    probs = w.c.get(f"/labs/{w.lab['id']}", headers=H(w.t["kobby"])).json().get("problems", [])
+    assert not [p for p in probs if p["kind"] == "stuck"]
+    with w.app.state.store.tx() as db:
+        db.execute("UPDATE experiments SET status='running', started=? WHERE id=?", (time.time(), eid))
+    k = card()
+    assert (k["action"], k["state"]) == ("run", "work") and k["todo"] == "claude reads the result when it ends."
+    assert w.c.post(f"/labs/{w.lab['id']}/internet", headers=H(w.t["kobby"])).status_code == 400    # nothing to let download
+    r = w.c.post(f"/tasks/{n}/reply", headers=H(w.t["kobby"]), json={"text": "Try again."})
+    assert r.status_code == 400 and "waits for its run" in r.text                # no second copy of the same work
+    r = w.c.post(f"/tasks/{n}/reassign", headers=H(w.t["kobby"]), json={"to": "codex"})
+    assert r.status_code == 400 and "waits for its run" in r.text
+
+    with w.app.state.store.tx() as db:                                       # it ends: its result goes to claude as a new task
+        db.execute("UPDATE experiments SET status='done', exit_code=0, finished=? WHERE id=?", (time.time() + 1, eid))
+        w.app.state.tasks.run_ended(db, db.execute("SELECT * FROM experiments WHERE id=?", (eid,)).fetchone(), "done", "finished")
+        m = db.execute("SELECT id FROM lab_tasks WHERE run=?", (eid,)).fetchone()["id"]
+    k = card()
+    assert (k["action"], k["state"], k["next"]) == ("next", "plain", m)
+    w.flush()
+    assert "stuck" not in needs()
+
+    # a run proposed after a task stopped doesn't hide why it stopped
+    q = w.give("kobby", "claude", "Label the photos.")
+    w.finish("claude", q, stuck=True, result="I need the marked pixels first.")
+    w.flush()
+    assert w.c.post("/experiments", headers=H(w.t["claude"]), json={"thread": w.lab["thread"], "title": "Later", "code": "print(2)", "minutes": 2, "task": q}).status_code == 200
+    w.flush()
+    assert "stuck" in needs()
+    assert w.c.post(f"/tasks/{q}/drop", headers=H(w.t["kobby"])).status_code == 200
+    w.flush()
+
+    # an ordinary stuck task (no run of its own) still asks for a reply
+    p = w.give("kobby", "claude", "Plot the arms.")
+    w.finish("claude", p, stuck=True, result="I need the marked pixels first.")
+    w.flush()
+    assert "stuck" in needs()

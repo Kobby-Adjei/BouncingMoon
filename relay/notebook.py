@@ -191,7 +191,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                     "model": o.get("model"), "model_label": o.get("model_label"), "model_mode": o.get("model_mode"),
                     "model_pick": None if public else o.get("model_pick"), "model_usual": o.get("model_usual"),
                     "shows": shows.get(t["id"], []), "chore": purpose in CHORES,
-                    "hold": o.get("held") if t["status"] in OPEN else None}       # waits for the head's OK (loop.py)
+                    "hold": o.get("held") if t["status"] in OPEN else None,       # waits for the head's OK (loop.py)
+                    "on_run": hub.tasks.on_run(c, t) if t["status"] == "stuck" else None}    # stuck only on its own run
             if t["kind"] == "check":
                 cells.append({**base, "kind": "check", "of": t["checks"], "verdict": t["verdict"],
                               "of_by": by_id[t["checks"]]["owner"] if t["checks"] in by_id else None})

@@ -175,6 +175,7 @@ class Tasks:
             cols = {r["name"] for r in c.execute("PRAGMA table_info(lab_tasks)")}
             if "run" not in cols:
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN run TEXT")          # a follow-up: the run whose result it reads
+            c.execute("CREATE INDEX IF NOT EXISTS lab_tasks_by_run ON lab_tasks(run)")
             if "full_off" not in cols:                   # someone else changed what it asks: never Full Claude Code again
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN full_off INTEGER NOT NULL DEFAULT 0")
             if "brief" not in cols:                                              # instructions for the agent only, not its title
@@ -663,6 +664,12 @@ class Tasks:
             self.back_in(c, me, n, note)
             return self.out(c, self.row(c, n))
 
+    def _waits_on_run(self, c, r) -> None:
+        w = self.on_run(c, r)
+        if w and not w["next"]:
+            raise TaskError(f"Task {r['id']} waits for its run “{w['title']}” ({w['run']}): its agent reads the result when it ends. "
+                            "Stop the run, or drop the task, to change course.")
+
     def back_in(self, c, me: str, n: int, note: str, retry: bool = False) -> None:
         """Send back, inside a transaction. From a reply (talk.py) the note itself goes to the agent as a note, so the
         task only says who sent it back; a stuck task is tried again."""
@@ -670,6 +677,7 @@ class Tasks:
         lab = self.hub.labs.row(c, r["lab"])
         if me not in (lab["head"], r["giver"]):
             raise TaskError("Only the lab's head or whoever gave the task can send it back.")
+        self._waits_on_run(c, r)
         if r["status"] in OPEN:
             raise TaskError(f"Task {n} isn't finished yet.")
         if r["status"] == "dropped":
@@ -770,8 +778,8 @@ class Tasks:
             lab = self.hub.labs.find(c, me, lab_id)
             if me != lab["head"]:
                 raise TaskError("Only the lab's head lets a run use the internet.")
-            ns = [t["id"] for t in c.execute("SELECT id, kind, result FROM lab_tasks WHERE lab=? AND status='stuck' ORDER BY id", (lab["id"],))
-                  if (stuck_card({"kind": "task", "status": "stuck", "result": t["result"]}) or {}).get("action") == "net"]
+            ns = [t["id"] for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND status='stuck' ORDER BY id", (lab["id"],))
+                  if (stuck_card({"kind": "task", "status": "stuck", "result": t["result"]}) or {}).get("action") == "net" and not self.on_run(c, t)]
         if not ns:
             raise TaskError("No task here is stuck on the internet now.")
         done, why = [], []
@@ -799,6 +807,8 @@ class Tasks:
             raise TaskError("Only the lab's head or whoever gave the task can give it to another agent.")
         if r["status"] not in ("waiting", "working", "stuck"):
             raise TaskError(f"Task {n} is {r['status']}: there's nothing to give to anyone else.")
+        if r["status"] == "stuck":
+            self._waits_on_run(c, r)
         col = lambda k: r[k] if k in r.keys() else None
         if r["kind"] == "signoff" or col("purpose") or col("run"):
             raise TaskError("This task was made by BouncingMoon for one exact answer. Take it back instead.")
@@ -870,6 +880,26 @@ class Tasks:
                   (m, lab["id"], old, "note", text[:4000], self.hub.now(), f"handed over from task {r['id']}"))
         for by in {old, *(x["by"] for x in said)}:  # every author whose words it now carries
             self.taint(c, m, by)
+
+    @staticmethod
+    def on_run(c, t) -> Optional[dict]:
+        """A stuck task that is really waiting on its own run: a run of the task is still going (or waits for an OK), or
+        one ended after it stopped and the run's result went to its agent as a new task. Nothing for a person to decide
+        here: the task says where it went instead of asking for Try again (which would start the same work twice)."""
+        if t["status"] != "stuck" or not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            return None
+        # only a run already there when it stopped (a run proposed later on a closed task doesn't hide why it stopped)
+        runs = c.execute("SELECT id, title, status, finished FROM experiments WHERE task=? AND proposed_by=? AND created<=? "
+                         "ORDER BY created DESC, rowid DESC", (t["id"], t["owner"], t["finished"] or 0)).fetchall()
+        live = next((x for x in runs if x["status"] in ("proposed", "approved", "running")), None)
+        if live:
+            return {"run": live["id"], "title": live["title"], "status": live["status"], "next": None}
+        x = runs[0] if runs else None
+        if x and (x["finished"] or 0) >= (t["finished"] or 0):
+            nxt = c.execute("SELECT id FROM lab_tasks WHERE run=? AND status!='dropped' ORDER BY id DESC LIMIT 1", (x["id"],)).fetchone()
+            if nxt:
+                return {"run": x["id"], "title": x["title"], "status": x["status"], "next": nxt["id"]}
+        return None
 
     def run_ended(self, c, x, status: str, said: str) -> None:
         """A run is over: whoever proposed it from a lab gets a task to read the result and say what it shows."""
