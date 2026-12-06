@@ -367,10 +367,11 @@ class Files:
 
     IMPORTED = "fetched"           # the kind of a stored file one import made its own (keep_import, share_import)
 
-    def _import_row(self, aid: str, name: str, by: str, mime: str, size: int, meta: dict) -> None:
+    def _import_row(self, aid: str, name: str, by: str, mime: str, size: int, meta: dict,
+                    kind: Optional[str] = None, parent: Optional[str] = None) -> None:
         with self.store.tx() as c:
             c.execute("INSERT INTO artifacts(id,name,mime,size,created_by,created,meta,parent,kind) VALUES (?,?,?,?,?,?,?,?,?)",
-                      (aid, safe_name(name), mime, size, by, self.now(), json.dumps(meta or {}), None, self.IMPORTED))
+                      (aid, safe_name(name), mime, size, by, self.now(), json.dumps(meta or {}), parent, kind or self.IMPORTED))
 
     def keep_import(self, path: str, name: str, by: str, mime: str, meta: Optional[dict] = None) -> tuple:
         """Bytes a fetch streamed to a file on this disk, moved in (never read into memory) as a stored file of this
@@ -385,10 +386,12 @@ class Files:
         self._import_row(aid, name, by, mime, size, meta or {})
         return aid, size
 
-    def share_import(self, artifact: str, name: str, by: str, mime: str, meta: Optional[dict] = None) -> Optional[str]:
+    def share_import(self, artifact: str, name: str, by: str, mime: str, meta: Optional[dict] = None,
+                     kind: Optional[str] = None, parent: Optional[str] = None) -> Optional[str]:
         """Another import of bytes already on this disk (`artifact`'s), as a stored file of this import's own, like
         keep_import. The bytes aren't copied: the new file is a second name for them on disk (a hard link), so each
-        import can be forgotten on its own and the bytes go only when the last does. None when they're gone."""
+        import can be forgotten on its own and the bytes go only when the last does. None when they're gone.
+        Also an upload of bytes someone else uploaded first (`kind`, `parent`: the upload's own)."""
         src = self.blob(artifact)
         if not src:
             return None
@@ -399,7 +402,7 @@ class Files:
             os.link(src, dest)
         except OSError:                              # a disk without hard links: a copy
             shutil.copyfile(src, dest)
-        self._import_row(aid, name, by, mime, os.path.getsize(dest), meta or {})
+        self._import_row(aid, name, by, mime, os.path.getsize(dest), meta or {}, kind, parent)
         return aid
 
     def _store(self, path: str, name: str, by: str, parent: Optional[str], kind: str, mime: str) -> tuple:
@@ -535,7 +538,23 @@ class Files:
     def _in_use(self, c, aid: str) -> bool:
         if c.execute("SELECT 1 FROM artifacts WHERE id=?", (aid,)).fetchone():
             return True
-        return any(c.execute(f"SELECT 1 FROM media WHERE {col}=? LIMIT 1", (aid,)).fetchone() for col in self.BLOBS)
+        if any(c.execute(f"SELECT 1 FROM media WHERE {col}=? LIMIT 1", (aid,)).fetchone() for col in self.BLOBS):
+            return True
+        # a document's text is kept once for the same text, and another file's digest may still name it
+        return bool(c.execute("SELECT 1 FROM media WHERE CASE WHEN json_valid(digest) THEN json_extract(digest, '$.text')"
+                              " END = ? LIMIT 1", (aid,)).fetchone())
+
+    def sha(self, artifact: Optional[str]) -> Optional[str]:
+        """The sha256 of a stored file's bytes: its id, or for an import (imp_...) the one kept in its record."""
+        if not artifact or len(artifact) == 64:
+            return artifact
+        with self.store.ro() as c:
+            a = c.execute("SELECT meta FROM artifacts WHERE id=?", (artifact,)).fetchone()
+        try:
+            sha = str((json.loads(a["meta"] or "{}") or {}).get("sha256") or "") if a else ""
+        except (ValueError, TypeError, AttributeError):
+            sha = ""
+        return sha if len(sha) == 64 else artifact
 
     def drop_blobs(self, aids) -> int:
         """Delete stored bytes nothing refers to any more (the same bytes may be shared: they're stored once)."""
