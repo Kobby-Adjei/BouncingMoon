@@ -18,6 +18,7 @@ Run it with `python -m relay.planted` (an in-memory hub; nothing is sent anywher
 """
 from __future__ import annotations
 
+import os
 import random
 import re
 import tempfile
@@ -132,27 +133,41 @@ def main() -> None:
     from fastapi.testclient import TestClient
     from . import sandbox
     from .hub import create_app
-    with tempfile.TemporaryDirectory() as d:
-        admin = "planted-admin-token-1234567890"
-        app = create_app(data_dir=d, admin_token=admin, file_threads=False, hosted_workers=False,
-                         needs_threads=False, cloud_box=sandbox.LocalBox)
-        c = TestClient(app)
-        H = lambda t: {"Authorization": f"Bearer {t}"}
-        head = c.post("/owner", headers=H(admin), json={"handle": "head"}).json()["token"]
-        c.post("/agents", headers=H(head), json={"handle": "claude", "provider": "claude"})
-        c.post("/agents", headers=H(head), json={"handle": "gpt", "provider": "openai"})
-        c.post("/cloud/key", headers=H(head), json={"token_id": "ak-1", "token_secret": "as-2"})
-        lab = c.post("/labs", headers=H(head), json={"name": "Planted", "question": "Do the gates hold?",
-                                                     "members": [{"handle": "claude", "role": "lead"}, {"handle": "gpt", "role": "fact-checker"}]}).json()
-        c.put(f"/labs/{lab['id']}", headers=H(head), json={"runtime": "cloud"})
-        r = run(app, c, head, lab, H, checker="gpt")
-        s = r["score"]
-        print(f"False passes: {s['false_pass']} of {s['planted_false']} planted false. Missed: {s['missed_true']} of {s['planted_true']} planted true.")
-        for k in ("true", "wrong_way", "noise", "fake_quote"):
-            print(f"  {k}: {', '.join(r[k])}" + (f"  → {', '.join(r['status'][k])}" if k in r["status"] else ""))
+    quiet = {"RELAY_BACKUPS": "0", "RELAY_DIGEST": "0", "RELAY_NEEDS": "0"}  # a throwaway hub: never back it up off-site
+    was = {k: os.environ.get(k) for k in quiet}                                # (over the real one's) nor email anyone
+    os.environ.update(quiet)
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            _measure(create_app, sandbox, TestClient, d)
+    finally:
+        for k, v in was.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
     print("The bar, by simulation (pass = the declared arm passed; effect in seed standard deviations):")
     for x in sweep():
         print(f"  {x['seeds']:>2} seeds, effect {x['effect_sd']:.0f} SD: pass {x['pass']:.1%}, called a loss {x['wrong_way']:.1%}")
+
+
+def _measure(create_app, sandbox, TestClient, d: str) -> None:
+    admin = "planted-admin-token-1234567890"
+    app = create_app(data_dir=d, admin_token=admin, file_threads=False, hosted_workers=False,
+                     needs_threads=False, cloud_box=sandbox.LocalBox)
+    c = TestClient(app)
+    H = lambda t: {"Authorization": f"Bearer {t}"}
+    head = c.post("/owner", headers=H(admin), json={"handle": "head"}).json()["token"]
+    c.post("/agents", headers=H(head), json={"handle": "claude", "provider": "claude"})
+    c.post("/agents", headers=H(head), json={"handle": "gpt", "provider": "openai"})
+    c.post("/cloud/key", headers=H(head), json={"token_id": "ak-1", "token_secret": "as-2"})
+    lab = c.post("/labs", headers=H(head), json={"name": "Planted", "question": "Do the gates hold?",
+                                                 "members": [{"handle": "claude", "role": "lead"}, {"handle": "gpt", "role": "fact-checker"}]}).json()
+    c.put(f"/labs/{lab['id']}", headers=H(head), json={"runtime": "cloud"})
+    r = run(app, c, head, lab, H, checker="gpt")
+    s = r["score"]
+    print(f"False passes: {s['false_pass']} of {s['planted_false']} planted false. Missed: {s['missed_true']} of {s['planted_true']} planted true.")
+    for k in ("true", "wrong_way", "noise", "fake_quote"):
+        print(f"  {k}: {', '.join(r[k])}" + (f"  → {', '.join(r['status'][k])}" if k in r["status"] else ""))
 
 
 if __name__ == "__main__":   # pragma: no cover
