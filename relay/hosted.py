@@ -585,7 +585,18 @@ class OwnChat(OpenAIChat):
         finally:
             done.set()
         turn.text = clean(turn.text)
-        turn.calls = [(clean(i), clean(name), clean(args)) for i, name, args in turn.calls]
+        ids: dict = {}                                # each call's id, scrubbed, and kept distinct
+        for i, _, _ in turn.calls:
+            if i not in ids:
+                c_ = clean(i)
+                while c_ in ids.values():
+                    c_ += "_"
+                ids[i] = c_
+        turn.calls = [(ids[i], clean(name), clean(args)) for i, name, args in turn.calls]
+        last = self.messages[-1] if self.messages else None
+        if last and last.get("role") == "assistant":  # the same ids in the history the next request sends, so its tool
+            for tc in last.get("tool_calls") or []:   # results answer the calls they name
+                tc["id"] = ids.get(tc["id"], clean(tc["id"]))
         return turn
 
     @classmethod
@@ -1082,6 +1093,24 @@ class Hosted:
             with hub.store.ro() as c:
                 return bool(halted(c, lab["id"], n))
 
+        why_cut: list = []                              # why a call was cut short, as it was decided: "stop" or "pause"
+
+        def cancel() -> bool:
+            if stopping():
+                why_cut.append("stop")
+                return True
+            if paused_now():
+                why_cut.append("pause")
+                return True
+            return False
+
+        def park() -> None:                             # Stop everything cut it short: it waits; if Go came already, it goes
+            with hub.store.tx() as c:
+                c.execute("UPDATE lab_tasks SET status='waiting', doing='Paused', touched=? WHERE id=? AND status='working'", (hub.now(), n))
+                hub.lab_changed(c, lab["thread"])
+            if not paused_now():
+                hub.tasks._woke(me, n)
+
         finished, waits = False, None
         for _ in range(TURNS_MAX):
             if stopping():
@@ -1103,15 +1132,17 @@ class Hosted:
                     m_ = OR.CATALOG.cached().get(model)
                     chat.extra = {"extra_body": {"provider": {"max_price": OR.max_price(m_["rates"])}}} if m_ and m_["rates"] else {}
                 self._set(n, doing="Carrying on with its new model")
+            with hub.store.ro() as c:                  # what the lab has left, read again before every request: another task
+                limit, total = hub.labs.row(c, lab["id"])["budget"], self.spent(c, lab["id"])   # may have spent it meanwhile
+            if total >= limit:
+                return self._stuck(n, f"Stopped: the lab reached its spending limit (${limit:.2f}).")
             try:
-                turn = chat.step(on_text, lambda: stopping() or paused_now())     # Stop everything cuts the call short too
+                turn = chat.step(on_text, cancel)        # Stop everything cuts the call short too
             except Exception as e:
-                if paused_now():                          # Stop everything cut the call short: it waits, it isn't stuck
-                    with hub.store.tx() as c:
-                        c.execute("UPDATE lab_tasks SET status='waiting', doing='Paused', touched=? WHERE id=? AND status='working'", (hub.now(), n))
-                        hub.lab_changed(c, lab["thread"])
-                    return
-                if stopping():
+                # decided by why the call was cut, not by the switch now: a Resume and Go may have come since
+                if why_cut and why_cut[0] == "pause" or not why_cut and paused_now():
+                    return park()                         # Stop everything cut the call short: it waits, it isn't stuck
+                if why_cut or stopping():
                     return self._stuck(n, "Stopped before it finished.")
                 from .vault import scrub                 # the whole secret, and the key inside an own server's
                 msg = scrub(str(e), key)[:300]

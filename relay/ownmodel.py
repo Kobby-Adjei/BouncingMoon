@@ -122,6 +122,65 @@ def ssl_context() -> ssl.SSLContext:
 DROP = {b"content-length", b"transfer-encoding", b"content-encoding", b"connection", b"keep-alive"}
 
 
+def _lookup(host: str, port: int, deadline: float, abort) -> list:
+    """getaddrinfo, given until `deadline` and stopped by `abort`: a resolver that hangs can't hold a turn past either."""
+    box, done = {}, threading.Event()
+
+    def run():
+        try:
+            box["infos"] = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except OSError as e:
+            box["err"] = e
+        finally:
+            done.set()
+    threading.Thread(target=run, daemon=True, name="relay-own-dns").start()
+    while not done.wait(0.05):
+        if abort.is_set() or time.monotonic() >= deadline:
+            raise socket.timeout("Looking the name up took too long.")
+    if "err" in box:
+        raise literature.FetchError(f"Couldn't find {host}: {box['err']}")
+    return box["infos"]
+
+
+class _OwnHTTPS(http.client.HTTPSConnection):
+    """The name looked up, TCP and TLS, all within one allowance ending at `deadline`; only public peers (checked on the
+    socket itself, so a second answer from DNS can't lead elsewhere); nothing at all once `abort` is set."""
+
+    def __init__(self, host, port, *, deadline: float, abort, context):
+        super().__init__(host, port, timeout=max(0.05, deadline - time.monotonic()), context=context)
+        self._deadline, self._abort = deadline, abort
+
+    def _left(self) -> float:
+        left = self._deadline - time.monotonic()
+        if left <= 0 or self._abort.is_set():
+            raise socket.timeout("Connecting took too long.")
+        return left
+
+    def connect(self):
+        ok = [i for i in _lookup(self.host, self.port, self._deadline, self._abort) if literature.public_ip(i[4][0])]
+        if not ok:
+            raise literature.FetchError("That address leads to a private network, so BouncingMoon won't open it.")
+        last = None
+        for fam, _, proto, _, addr in ok:
+            sock = socket.socket(fam, socket.SOCK_STREAM, proto)
+            try:
+                sock.settimeout(self._left())
+                sock.connect(addr)
+                literature._peer_is_public(sock)
+                sock.settimeout(self._left())         # the TLS handshake within what's left
+                self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+                return
+            except literature.FetchError:
+                sock.close()
+                raise
+            except OSError as e:
+                sock.close()
+                last = e
+                if isinstance(e, socket.timeout):
+                    break
+        raise last or socket.timeout("Connecting took too long.")
+
+
 def _make_transport_class(h):
     class PublicTransport(h.BaseTransport):
         """One request, one connection, made by http.client on a socket literature._connect_public opened: the peer is
@@ -139,8 +198,10 @@ def _make_transport_class(h):
             host = u.host
             t = (request.extensions or {}).get("timeout") or {}
             timeout = t.get("read") or t.get("connect") or LIST_TIMEOUT
-            # connecting and the TLS handshake get their own short allowance: the watchdog has no socket to shut until then
-            conn = literature._PublicHTTPS(host, u.port or 443, timeout=min(CONNECT_TIMEOUT, timeout), context=ssl_context())
+            # the name, connecting and the TLS handshake get their own short allowance (Stop ends it too): the watchdog has
+            # no socket to shut until then
+            conn = _OwnHTTPS(host, u.port or 443, deadline=time.monotonic() + min(CONNECT_TIMEOUT, timeout), abort=self.abort,
+                             context=ssl_context())
             finished, cut, held = threading.Event(), [], []    # held: the socket (http.client lets go of it mid-answer)
 
             def watch():                              # the deadline and Stop: shut the socket, so a blocked read ends now
@@ -158,13 +219,14 @@ def _make_transport_class(h):
                     finished.wait(min(left, 0.25))
             threading.Thread(target=watch, daemon=True, name="relay-own-deadline").start()
             try:
-                out = self._exchange(h, request, conn, u, held)
+                out = self._exchange(h, request, conn, u, held, self.abort)
                 if cut:                               # the socket was shut mid-answer: what came is cut short, not an answer
                     raise TimeoutError()
                 return out
             except Exception as e:
-                if cut:
-                    why = "The task was stopped." if cut[0] == "stopped" else f"Your server didn't finish within {timeout:.0f} seconds."
+                if cut or self.abort.is_set():
+                    why = "The task was stopped." if self.abort.is_set() or cut[0] == "stopped" else \
+                        f"Your server didn't finish within {timeout:.0f} seconds."
                     raise h.ReadTimeout(why, request=request) from None
                 if isinstance(e, (socket.timeout, TimeoutError)):
                     raise h.ReadTimeout("Your server didn't answer in time.", request=request) from None
@@ -179,10 +241,12 @@ def _make_transport_class(h):
                 conn.close()
 
         @staticmethod
-        def _exchange(h, request, conn, u, held):
+        def _exchange(h, request, conn, u, held, abort):
             body = request.read()
             conn.connect()                            # name, TCP and TLS, within CONNECT_TIMEOUT
             held.append(conn.sock)
+            if abort.is_set():                        # stopped while connecting: nothing is sent
+                raise TimeoutError()
             remaining = (request.extensions or {}).get("timeout", {}).get("read") or LIST_TIMEOUT
             conn.sock.settimeout(remaining)           # then the request's own allowance (the watchdog holds the total)
             path = u.raw_path.decode("ascii") if isinstance(u.raw_path, bytes) else str(u.raw_path)
@@ -285,10 +349,23 @@ def body_in(body) -> tuple:
         key = ""
     if not isinstance(key, str) or any(ch in key for ch in "\r\n") or not (len(key.strip()) == 0 or KEY_MIN <= len(key.strip()) <= KEY_MAX):
         raise HTTPException(422, f"Send the key on one line, {KEY_MIN} to {KEY_MAX} characters, or leave it out.")
-    if key.strip() and not any(ch.isalpha() for ch in key):
-        # a key of digits alone could come back as a number, which no text scrub catches
-        raise HTTPException(422, "A key needs at least one letter. Make a new one on your server, or leave it out.")
-    return url, key.strip()
+    key = key.strip()
+    if key and (not any(ch.isalpha() for ch in key) or _number(key)):
+        # a key that reads as a number (digits, 1e10, inf) could come back as one, which no text scrub catches
+        raise HTTPException(422, "A key needs letters, not a number. Make a new one on your server, or leave it out.")
+    if key and json.dumps(key)[1:-1] != key:
+        # a quote, a backslash, a control or non-ASCII character comes back escaped in JSON, a form the scrub can't see
+        raise HTTPException(422, "A key can't contain quotes, backslashes or non-ASCII characters. Make a new one on your server, "
+                                 "or leave it out.")
+    return url, key
+
+
+def _number(s: str) -> bool:
+    try:
+        float(s)
+        return True
+    except ValueError:
+        return False
 
 
 def save(hosted, me: str, raw_url: str, key: str) -> dict:

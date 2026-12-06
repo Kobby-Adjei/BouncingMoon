@@ -77,12 +77,15 @@ class FakeServer:
             if t.get("status"):
                 return h.Response(t["status"], json={"error": {"message": t["error"]}})
             msg = {"role": "assistant", "content": t.get("text", "")}
+            if t.get("call"):                         # a tool call the turn goes on from
+                msg["tool_calls"] = [{"id": t.get("call_id", "c1"), "type": "function", "function": {
+                    "name": t["call"], "arguments": json.dumps(t.get("args", {}))}}]
             if t.get("finish"):
                 msg["tool_calls"] = [{"id": t.get("call_id", "c1"), "type": "function", "function": {
                     "name": "finish_task", "arguments": json.dumps({"result": t["finish"]})}}]
             usage = {"prompt_tokens": 1200, "completion_tokens": 80, "total_tokens": 1280, **({"cost": t["cost"]} if "cost" in t else {})}
             doc = {"id": "r1", "object": "chat.completion", "created": 0, "model": t.get("model", "qwen3-32b"),
-                   "choices": [{"index": 0, "finish_reason": "tool_calls" if t.get("finish") else "stop", "message": msg}], "usage": usage}
+                   "choices": [{"index": 0, "finish_reason": "tool_calls" if t.get("finish") or t.get("call") else "stop", "message": msg}], "usage": usage}
             return h.Response(200, content=json.dumps(doc).encode(), headers={"Content-Type": "application/json"})   # Infinity too
         return h.Response(404, json={"error": {"message": "not here"}})
 
@@ -239,9 +242,10 @@ def test_a_cost_the_server_reports_is_sane_and_capped_at_what_the_lab_has_left(l
 
 def test_a_short_or_letterless_key_is_refused(lab, server):
     c, app, kobby = lab
-    for bad in ("abc", "1234567890123"):                            # too short to scrub; digits could come back as a number
+    for bad in ("abc", "1234567890123", "1.5e+300", "Infinity", "abcd\\efgh1234", 'abcd"efgh1234', "abcdéfgh1234"):
+        # too short to scrub; a number could come back as one; JSON would escape the rest, out of the scrub's sight
         r = add_server(c, kobby, URL, bad)
-        assert r.status_code == 422 and bad not in r.text and server.seen == []
+        assert r.status_code == 422 and bad not in r.text and server.seen == [], bad
     assert add_server(c, kobby, URL, "").status_code == 400          # no key at all is fine; this server wants one
 
 
@@ -274,6 +278,89 @@ def test_stop_everything_leaves_a_turn_paused_not_stuck(lab, server):
     server.go.set()                                                 # the call comes back cut short
     t = until(lambda: (lambda x: x if x["status"] != "working" else None)(c.get(f"/tasks/{n}", headers=H(kobby)).json()))
     assert t and t["status"] == "waiting", t
+
+
+def _own_lab(c, kobby, *names):
+    assert add_server(c, kobby).status_code == 200
+    for name in names:
+        assert c.post("/hosted/agents", headers=H(kobby), json={"provider": "own", "name": name, "model": "qwen3-32b"}).status_code == 200
+    return c.post("/labs", headers=H(kobby), json={"name": "Open", "question": "Q?", "members": [
+        {"handle": names[0], "role": "lead"}] + [{"handle": x, "role": "researcher"} for x in names[1:]]}).json()
+
+
+def _ended(c, kobby, n):
+    return until(lambda: (lambda x: x if x["status"] not in ("waiting", "working") else None)(c.get(f"/tasks/{n}", headers=H(kobby)).json()))
+
+
+def test_a_scrubbed_call_id_is_the_same_in_the_call_and_its_result(lab, server):
+    c, app, kobby = lab
+    labx = _own_lab(c, kobby, "qwen")
+    server.turns = [{"call": "search_lab", "args": {"query": "seeds"}, "call_id": f"call-{KEY}"}, {"finish": "Done."}]
+    n = c.post(f"/labs/{labx['id']}/tasks", headers=H(kobby), json={"to": "qwen", "what": "Go."}).json()["task"]["id"]
+    t = _ended(c, kobby, n)
+    assert t and t["status"] == "done", t
+    second = [s for s in server.seen if s["path"] == "/v1/chat/completions"][1]["body"]["messages"]
+    asked = [tc["id"] for m in second if m["role"] == "assistant" for tc in m.get("tool_calls") or []]
+    answered = [m["tool_call_id"] for m in second if m["role"] == "tool"]
+    assert asked == answered and asked and KEY not in json.dumps(second)
+
+
+def test_the_limit_is_read_again_before_every_request(lab, server):
+    c, app, kobby = lab
+    labx = _own_lab(c, kobby, "qwen")
+    server.turns = [{"call": "search_lab", "args": {"query": "seeds"}, "cost": 1.0}, {"finish": "Done."}]
+    hosted = app.state.hosted
+    real = hosted.call
+
+    def slow_tool(*a, **k):                                         # while its tool runs, another task spends what's left
+        out = real(*a, **k)
+        with app.state.store.tx() as db:
+            db.execute("UPDATE labs SET budget=1.0 WHERE id=?", (labx["id"],))
+        return out
+    hosted.call = slow_tool
+    n = c.post(f"/labs/{labx['id']}/tasks", headers=H(kobby), json={"to": "qwen", "what": "Go."}).json()["task"]["id"]
+    t = _ended(c, kobby, n)
+    assert t and t["status"] == "stuck" and "spending limit" in json.dumps(t), t
+    assert len([s for s in server.seen if s["path"] == "/v1/chat/completions"]) == 1    # no request past the limit
+
+
+def test_a_stop_then_resume_and_go_before_the_call_ends_leaves_it_running(lab, server):
+    c, app, kobby = lab
+    labx = _own_lab(c, kobby, "qwen")
+    server.turns = [{"block": True, "status": 500, "error": "cut short"}, {"finish": "Done."}]
+    n = c.post(f"/labs/{labx['id']}/tasks", headers=H(kobby), json={"to": "qwen", "what": "Go."}).json()["task"]["id"]
+    assert until(lambda: any(s["path"] == "/v1/chat/completions" for s in server.seen))
+    with app.state.store.tx() as db:
+        db.execute("UPDATE labs SET paused=1 WHERE id=?", (labx["id"],))    # Stop everything: the call is told to stop
+    time.sleep(1.2)
+    with app.state.store.tx() as db:
+        db.execute("UPDATE labs SET paused=0 WHERE id=?", (labx["id"],))    # Resume and Go, before the call comes back
+    server.go.set()
+    t = _ended(c, kobby, n)
+    assert t and t["status"] == "done", t
+
+
+def test_a_name_that_never_resolves_or_a_stop_while_it_does_sends_nothing(monkeypatch):
+    import openai
+    sent = []
+
+    def slow(*a, **k):
+        time.sleep(5)
+        sent.append(a)
+        raise socket.gaierror("too late")
+    monkeypatch.setattr(socket, "getaddrinfo", slow)
+    monkeypatch.setattr(OM, "CONNECT_TIMEOUT", 0.5)
+    started = time.monotonic()
+    with pytest.raises(openai.APIConnectionError):
+        OM.client(OM.pack(URL, KEY), 3.0, 0).models.list()
+    assert time.monotonic() - started < 1.5                         # the lookup is held to the connect allowance
+    monkeypatch.setattr(OM, "CONNECT_TIMEOUT", 5.0)
+    stop = threading.Event()
+    threading.Timer(0.3, stop.set).start()
+    started = time.monotonic()
+    with pytest.raises(openai.APIConnectionError):
+        OM.client(OM.pack(URL, KEY), 3.0, 0, abort=stop).models.list()
+    assert time.monotonic() - started < 1.5 and sent == []          # Stop ends the lookup; nothing was sent
 
 
 # ---------------------------------------------------------------- the transport itself: real sockets, on this machine
