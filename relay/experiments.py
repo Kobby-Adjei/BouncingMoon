@@ -27,6 +27,8 @@ from typing import Optional
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from .hypotheses import CUT_END, CUT_FULL, CUT_HEAD  # noqa: F401  (a cut log's markers; cut_log writes them)
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS experiments(
   id TEXT PRIMARY KEY, thread INTEGER NOT NULL, msg INTEGER, proposed_by TEXT NOT NULL, title TEXT NOT NULL,
@@ -52,53 +54,46 @@ def ended(hub, c, row, status: str, said: str) -> None:
             hub.labs.event_in(c, row["thread"], "run", f"Run again of “{row['title']}”: {verdict['words']}", ref=row["id"])
 
 
-CUT_HEAD = "[earlier lines cut; their METRIC lines are kept here, as printed]\n"
-CUT_FULL = "[more METRIC lines were cut than fit here]\n"
-CUT_END = "[the end of the log]\n"
 CUT_METRICS = 2000            # METRIC lines kept from the cut part: as many as parse_metrics reads
+CUT_MID = "…"                 # starts a log's end that begins inside a line: never read as a METRIC line
 
 
 def cut_log(log: str, cap: int) -> str:
     """A log past `cap` characters keeps its end, where errors are, and every METRIC line of the part cut, in the order
     printed, in a block at its head. The stored log is what the code gate counts and a receipt pins (verify rebuilds the
     numbers from it), so a number printed early isn't lost to the cut, and the first value per (arm, seed) is still the
-    first one the run printed. A log within `cap` is left exactly as it is."""
+    first one the run printed (when the block is full, only it counts: hypotheses.parse_metrics). A log within `cap` is
+    left exactly as it is."""
     if len(log) <= cap:
         return log
-    from .hypotheses import METRIC_LINE, parse_metrics
-    kept, body, full, i = [], log, False, 0
-    if log.startswith(CUT_HEAD):                  # cut before: its block, then the rest of the log
-        i = len(CUT_HEAD)
-        while log.startswith("METRIC ", i) and log.find("\n", i) > 0:
-            j = log.find("\n", i) + 1
-            kept.append(log[i:j])
-            i = j
-        full = log.startswith(CUT_FULL, i)
-        i += len(CUT_FULL) if full else 0
-        if log.startswith(CUT_END, i) and len(kept) <= CUT_METRICS and sum(map(len, kept)) <= cap // 2:
-            body = log[i + len(CUT_END):]
-        else:                                     # not a block this function wrote: read it all as log
-            kept, body, full = [], log, False
+    from .hypotheses import METRIC_LINE, cut_block, parse_metrics
+    kept, body, full = [], log, False
+    b = cut_block(log)                            # cut before: its block, then the rest of the log
+    if b and len(b[0]) <= CUT_METRICS and sum(map(len, b[0])) <= cap // 2:
+        kept, full, body = list(b[0]), b[1], log[b[3]:]
     size, start = sum(map(len, kept)), 0
-    room = cap - len(CUT_HEAD) - len(CUT_FULL) - len(CUT_END)
+    room = cap - len(CUT_HEAD) - len(CUT_FULL) - len(CUT_END) - len(CUT_MID)
     while size + len(body) - start > room:
         over = size + len(body) - start - room
-        p = body.find("\n", start + over - 1) + 1          # cut at a line's end
-        if p:
-            cut, start = body[start:p], p
-        else:                                     # one line longer than the room: cut inside it, and a part line isn't read
+        q = body.find("\n", start + over - 1)
+        if q >= 0 and q + 1 - (start + over) <= room // 2:     # cut at a line's end
+            cut, start = body[start:q + 1], q + 1
+        else:                                     # a line too long to drop whole: cut inside it, and a part line isn't read
             nxt = start + over
             cut, start = body[start:body.rfind("\n", start, nxt) + 1], nxt
         for m in METRIC_LINE.finditer(cut):
             line = "METRIC " + m.group(1) + "\n"          # one line, and it reads back as the same numbers
             if not parse_metrics(line):
                 continue
-            if len(kept) < CUT_METRICS and size + len(line) <= cap // 2:
+            if not full and len(kept) < CUT_METRICS and size + len(line) <= cap // 2:
                 kept.append(line)
                 size += len(line)
             else:
                 full = True
-    return CUT_HEAD + "".join(kept) + (CUT_FULL if full else "") + CUT_END + body[start:]
+    rest = body[start:]
+    if start and body[start - 1] != "\n":       # it begins inside a line
+        rest = CUT_MID + rest
+    return CUT_HEAD + "".join(kept) + (CUT_FULL if full else "") + CUT_END + rest
 
 
 def compare(c, r) -> Optional[dict]:

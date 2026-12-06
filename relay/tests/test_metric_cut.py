@@ -91,11 +91,74 @@ def test_the_block_has_a_limit_and_says_when_it_was_reached():
     assert len(out) <= 1000 and X.CUT_FULL in out
     got, printed = parse_metrics(out), parse_metrics(log)
     k = out[:out.index(X.CUT_FULL)].count("\nMETRIC ")
-    assert 0 < k < len(got) and got[:k] == printed[:k] and got[k:] == printed[len(printed) - (len(got) - k):]
-    # the first ones printed, then (after the line saying some were cut) the end of the log, in order
+    assert 0 < k < len(printed) and got == printed[:k]
+    assert out[out.index(X.CUT_END):].count("METRIC ") > 0          # the end of the log still shows its lines, but only
+    # the first ones printed count: a line after a full block could repeat one whose first value was dropped
 
 
 def test_a_line_cut_in_two_is_never_read_as_a_number():
     log = "x\nMETRIC name=m value=123456789" + "9" * 3000          # its end not here yet: the cut goes through it
     out = X.cut_log(log, 500)
     assert len(out) <= 500 and parse_metrics(out) == [] and out.endswith("9" * 100)
+
+
+def _firsts(ms):
+    out = {}
+    for m in ms:
+        out.setdefault((m["name"], m["arm"], m["seed"]), m["value"])
+    return out
+
+
+def test_whatever_is_cut_every_number_counted_is_the_first_one_printed():
+    """Random logs, cut many times at random sizes: a value that counts for an (arm, seed) is always the first value
+    the run printed for it, even when the block runs out of room (then the end of the log doesn't count)."""
+    import random
+    rnd = random.Random(7)
+    for _ in range(200):
+        log, raw = "", ""
+        cap = rnd.choice([600, 1000, 2500])
+        for _ in range(rnd.randint(20, 120)):
+            k = rnd.random()
+            if k < 0.4:
+                line = f"METRIC name={rnd.choice(['ece', 'diag'])} value={rnd.randint(0, 99)} seed={rnd.randint(0, 4)} arm={rnd.choice('ab')}" \
+                       + (" pad=" + "p" * rnd.randint(0, 120) if rnd.random() < 0.3 else "") + "\n"
+            elif k < 0.5:
+                line = "z" * rnd.randint(cap // 2, cap * 2) + rnd.choice(["\n", ""])      # a line too long to keep whole
+            else:
+                line = "noise " + "y" * rnd.randint(0, 80) + "\n"
+            raw += line
+            log = X.cut_log(log + line, cap)
+            assert len(log) <= cap
+        first, got = _firsts(parse_metrics(raw)), _firsts(parse_metrics(log))
+        assert all(first[k] == v for k, v in got.items()), (got, first)
+
+
+def test_a_full_block_lets_no_later_reprint_count():
+    """Codex's case: diagnostic numbers fill the block, the test's first values are dropped, a reprint lands in the end."""
+    diag = "".join(f"METRIC name=diag value={i} seed={i} arm=x pad={'p' * 60}\n" for i in range(30))
+    log = diag + "METRIC name=ece value=0.19 seed=0 arm=anneal\n" + "q" * 2000 + "\nMETRIC name=ece value=0.10 seed=0 arm=anneal\n"
+    out = X.cut_log(log, 3000)
+    assert X.CUT_FULL in out and "value=0.10" in out                   # still shown, at the end of the log
+    assert all(m["name"] == "diag" for m in parse_metrics(out))       # but only the block counts
+
+
+def test_a_line_cut_where_an_inline_metric_starts_is_not_read_as_a_number():
+    for pad in range(0, 300):                                     # somewhere the cut lands right on METRIC
+        log = "x" * 600 + "METRIC name=m value=1 seed=0 arm=a pad=" + "p" * pad   # inside a line, never at its start
+        assert parse_metrics(log) == []
+        out = X.cut_log(log, 400)
+        assert len(out) <= 400 and parse_metrics(out) == []
+
+
+def test_a_line_longer_than_the_cap_keeps_its_end():
+    out = X.cut_log("start\n" + "a" * 5000 + " Error: boom\n", 1000)
+    assert len(out) <= 1000 and out.endswith("Error: boom\n")
+
+
+def test_blank_lines_dont_make_a_cut_slow():
+    import time
+    log = "Cloud machine\n" + "\n" * 16000 + "ordinary training progress\n" * 8000
+    t0 = time.perf_counter()
+    out = X.cut_log(log, X.CLOUD_LOG_MAX)
+    parse_metrics(log)
+    assert len(out) <= X.CLOUD_LOG_MAX and time.perf_counter() - t0 < 0.5
