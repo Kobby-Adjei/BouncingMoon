@@ -367,10 +367,11 @@ class Files:
 
     IMPORTED = "fetched"           # the kind of a stored file one import made its own (keep_import, share_import)
 
-    def _import_row(self, aid: str, name: str, by: str, mime: str, size: int, meta: dict) -> None:
+    def _import_row(self, aid: str, name: str, by: str, mime: str, size: int, meta: dict,
+                    kind: Optional[str] = None, parent: Optional[str] = None) -> None:
         with self.store.tx() as c:
             c.execute("INSERT INTO artifacts(id,name,mime,size,created_by,created,meta,parent,kind) VALUES (?,?,?,?,?,?,?,?,?)",
-                      (aid, safe_name(name), mime, size, by, self.now(), json.dumps(meta or {}), None, self.IMPORTED))
+                      (aid, safe_name(name), mime, size, by, self.now(), json.dumps(meta or {}), parent, kind or self.IMPORTED))
 
     def keep_import(self, path: str, name: str, by: str, mime: str, meta: Optional[dict] = None) -> tuple:
         """Bytes a fetch streamed to a file on this disk, moved in (never read into memory) as a stored file of this
@@ -385,10 +386,12 @@ class Files:
         self._import_row(aid, name, by, mime, size, meta or {})
         return aid, size
 
-    def share_import(self, artifact: str, name: str, by: str, mime: str, meta: Optional[dict] = None) -> Optional[str]:
+    def share_import(self, artifact: str, name: str, by: str, mime: str, meta: Optional[dict] = None,
+                     kind: Optional[str] = None, parent: Optional[str] = None) -> Optional[str]:
         """Another import of bytes already on this disk (`artifact`'s), as a stored file of this import's own, like
         keep_import. The bytes aren't copied: the new file is a second name for them on disk (a hard link), so each
-        import can be forgotten on its own and the bytes go only when the last does. None when they're gone."""
+        import can be forgotten on its own and the bytes go only when the last does. None when they're gone.
+        Also an upload of bytes someone else uploaded first (`kind`, `parent`: the upload's own)."""
         src = self.blob(artifact)
         if not src:
             return None
@@ -399,7 +402,7 @@ class Files:
             os.link(src, dest)
         except OSError:                              # a disk without hard links: a copy
             shutil.copyfile(src, dest)
-        self._import_row(aid, name, by, mime, os.path.getsize(dest), meta or {})
+        self._import_row(aid, name, by, mime, os.path.getsize(dest), meta or {}, kind, parent)
         return aid
 
     def _store(self, path: str, name: str, by: str, parent: Optional[str], kind: str, mime: str) -> tuple:

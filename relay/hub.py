@@ -1950,12 +1950,21 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 os.remove(tmp)
             raise
         with store.tx() as c:
-            if parent and not c.execute("SELECT 1 FROM artifacts WHERE id=?", (parent,)).fetchone():
+            if parent and not (c.execute("SELECT 1 FROM artifacts WHERE id=?", (parent,)).fetchone()
+                               and artifact_seen(c, me, parent)):     # one they can't see reads as unknown
                 raise HTTPException(400, f"unknown parent artifact {parent}")
-            c.execute("INSERT OR IGNORE INTO artifacts(id,name,mime,size,created_by,created,parent,kind)"
-                      " VALUES (?,?,?,?,?,?,?,?)",
-                      (aid, name, mime, size, me["handle"], _now(), parent, kind))
-            return art_out(c.execute("SELECT * FROM artifacts WHERE id=?", (aid,)).fetchone())
+            if not c.execute("SELECT 1 FROM artifacts WHERE id=?", (aid,)).fetchone() or artifact_seen(c, me, aid):
+                c.execute("INSERT OR IGNORE INTO artifacts(id,name,mime,size,created_by,created,parent,kind)"
+                          " VALUES (?,?,?,?,?,?,?,?)",
+                          (aid, name, mime, size, me["handle"], _now(), parent, kind))
+                return art_out(c.execute("SELECT * FROM artifacts WHERE id=?", (aid,)).fetchone())
+        # The same bytes are someone else's upload: this one gets a stored file of its own (its name, its maker),
+        # like a second import, so the uploader can use it and never sees whose the first was.
+        own = files.share_import(aid, name, me["handle"], mime, {"sha256": aid}, kind=kind, parent=parent)
+        if not own:
+            raise HTTPException(503, "the upload didn't keep; send it again")
+        with store.ro() as c:
+            return art_out(c.execute("SELECT * FROM artifacts WHERE id=?", (own,)).fetchone())
 
     def save_bytes(name: str, data: bytes, mime: str, by: str) -> str:
         """Store bytes made inside BouncingMoon (a cloud run's output) as an artifact, like an upload; returns its id."""
@@ -2010,7 +2019,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 raise HTTPException(404, "no such artifact")
             out = art_out(r)
             out["derived"] = [art_out(x) for x in c.execute(
-                "SELECT * FROM artifacts WHERE parent=? ORDER BY created", (aid,))]
+                "SELECT * FROM artifacts WHERE parent=? ORDER BY created", (aid,)) if artifact_seen(c, me, x["id"])]
             return out
 
     # ---------------------------------------------------------------- files (what labs keep: documents, data, run outputs)
