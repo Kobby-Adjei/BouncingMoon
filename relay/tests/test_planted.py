@@ -19,6 +19,16 @@ def test_with_declared_tests_nothing_planted_false_gets_through(board):
     assert r["status"]["wrong_way"] == ["inconclusive"] * 3                           # nobody else has opened those runs yet
 
 
+def test_with_a_rival_checker_nothing_planted_false_gets_through(board):
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    r = P.run(app, c, kobby, labx, H, checker="gpt")
+    assert r["score"] == {"false_pass": 0, "planted_false": 11, "missed_true": 0, "planted_true": 3}, r
+    assert r["status"]["true"] == ["survived"] * 3 and r["status"]["wrong_way"] == ["falsified"] * 3
+    assert r["rival_elsewhere"] == ["waiting"] and r["status"]["rival_elsewhere"] == ["testing"]   # the wrong task was checked
+    assert r["unchecked_run"] == r["unchecked_replication"] == r["runner_checks_itself"] == ["testing"]
+
+
 def test_without_a_declared_test_nothing_passes_the_code_gate(board):
     c, app, kobby, labx = board
     _cloud(c, app, kobby, labx)
@@ -482,12 +492,6 @@ def test_numbers_from_a_run_nobody_else_opened_cant_carry_an_idea(board):
     assert x["gates"]["rival"]["state"] == "pass" and x["status"] == "survived", x["gates"]
 
 
-def test_with_a_rival_checker_nothing_planted_false_gets_through(board):
-    c, app, kobby, labx = board
-    _cloud(c, app, kobby, labx)
-    r = P.run(app, c, kobby, labx, H, checker="gpt")
-    assert r["score"] == {"false_pass": 0, "planted_false": 10, "missed_true": 0, "planted_true": 3}, r
-    assert r["unchecked_run"] == r["unchecked_replication"] == r["runner_checks_itself"] == ["testing"]
 
 
 # ---------------------------------------------------------------- the rival gate opens every run that carries the idea
@@ -596,7 +600,8 @@ def test_citing_a_run_later_doesnt_make_its_checker_a_producer(board):
     g = give(app, labx["id"], "gpt", "Build on it.", hypothesis=h["id"])
     with app.state.store.tx() as cx:
         ev2 = app.state.provenance.record(cx, labx["id"], g, "gpt", "run", _ref(app, ev), "opened")
-    app.state.tasks.finish("gpt", g, "It holds up.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev2, "quote": "opened"}])
+    # (inconclusive: a supporting task with claims would need its own rival check, a separate rule)
+    app.state.tasks.finish("gpt", g, "It holds up.", [], finding="inconclusive", claims=[{"text": "ran", "kind": "run", "evidence": ev2, "quote": "opened"}])
     assert _hyp(c, kobby, h)["status"] == "survived"
 
 
@@ -704,7 +709,8 @@ def test_a_check_of_a_reading_task_moves_every_idea_that_counts_its_run(board):
     s = give(app, labx["id"], "claude", "Use that run.", hypothesis=h["id"])
     with app.state.store.tx() as cx:
         e = app.state.provenance.record(cx, labx["id"], s, "claude", "run", xid, log)
-    app.state.tasks.finish("claude", s, "It helps.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": e, "quote": "done"}])
+    # (inconclusive: a supporting task with claims would need its own rival check, a separate rule)
+    app.state.tasks.finish("claude", s, "It ran.", [], finding="inconclusive", claims=[{"text": "ran", "kind": "run", "evidence": e, "quote": "done"}])
     assert _hyp(c, kobby, h)["status"] != "survived" and _fresh(app, h) == _hyp(c, kobby, h)["status"]
     kr = _open_and_hold(app, labx, rt["id"], xid, "gpt")
     assert _hyp(c, kobby, h)["status"] == "survived" == _fresh(app, h)
@@ -773,7 +779,7 @@ def test_the_command_runs_and_lets_nothing_false_through(capsys, monkeypatch):
     monkeypatch.setattr(P, "sweep", lambda: sweep(seeds=(3,), effects=(0.0,), draws=50))     # the bar's simulation, kept short
     P.main()
     out = capsys.readouterr().out
-    assert "False passes: 0 of 10 planted false. Missed: 0 of 3 planted true." in out, out
+    assert "False passes: 0 of 11 planted false. Missed: 0 of 3 planted true." in out, out
     assert "3 seeds, effect 0 SD" in out
 
 

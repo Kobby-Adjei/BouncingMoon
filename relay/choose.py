@@ -242,16 +242,17 @@ class Chooser:
                 rows = self.hub.hosted.models(person, s["provider"])
                 hit = next((x for x in rows if x["id"] == model), None)
                 if not hit:
-                    raise ChooseError(f"Your {p['company']} account doesn't list {model} for agents.")
+                    raise ChooseError(f"{p.get('account') or 'Your ' + p['company'] + ' account'} doesn't list {model} for agents.")
                 takes, label = INPUTS.get(s["provider"], {"text"}), hit.get("label") or model
-                pin, pout = self.price(model)
+                # a person's own server has no price the hub knows: it costs nothing here (a cost the server reports still counts)
+                pin, pout = (0.0, 0.0) if s["provider"] == "own" else self.price(model)
         except HostedError as e:
             raise ChooseError(str(e)) from None
         missing = [n for n in needs if n not in takes]
         if missing:
             raise ChooseError(f"{label} doesn't take {' or '.join(missing)}, which this task needs.")
         return {"model": model, "label": label, "price_in": pin, "price_out": pout, "takes": takes,
-                "words": f"{money(pin)}/M in", "plan": False}
+                "words": "on your own server" if s["provider"] == "own" else f"{money(pin)}/M in", "plan": False}
 
     def hub_pick(self, person: str, s: dict, text: str) -> tuple:
         """(model, why) by the fixed rule: what the task needs, then the recommended default among models that take it."""
@@ -658,8 +659,10 @@ class Chooser:
                 from .hosted import PROVIDERS
                 p = PROVIDERS[s["provider"]]
                 what = ("any model in OpenRouter's list that can call tools (maker/model ids, like google/gemini-3-flash-preview)"
-                        if s["provider"] == "openrouter" else f"a {p['label']} model its key lists")
-                out.append(f"- {m['handle']} ({p['company']} key): its model is chosen per task: {what}.")
+                        if s["provider"] == "openrouter" else "a model its person's own server lists, by the id the server gives it"
+                        if s["provider"] == "own" else f"a {p['label']} model its key lists")
+                whose = "its person's own model server" if s["provider"] == "own" else f"{p['company']} key"
+                out.append(f"- {m['handle']} ({whose}): its model is chosen per task: {what}.")
         if not out:
             return []
         person_keys = sorted({k for m in c.execute("SELECT handle FROM lab_members WHERE lab=?", (lab["id"],))

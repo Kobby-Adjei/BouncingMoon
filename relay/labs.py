@@ -169,7 +169,7 @@ ESC50_CLIP = "https://github.com/karolpiczak/ESC-50/raw/master/audio/1-100032-A-
 DATASET_SOURCES = ("huggingface", "zenodo", "openml", "url")          # research.fetch_dataset's sources for datasets
 MEDIA_SOURCES = ("freesound", "openverse", "wikimedia")               # and for single clips and pictures
 # vault key -> its row in Keys (keys.py): the company's name, and its name in bm.model and run_experiment's models
-KEY_PROVIDERS = {k["vault"]: k for k in KEYS if k["provider"]}
+KEY_PROVIDERS = {k["vault"]: k for k in KEYS if k["provider"] and not k.get("agents_only")}   # an own server: agents only
 # A plan (the summary of a step that waits for the head's OK) in four labelled parts: the app shows it as a checklist.
 PLAN_SHAPE = ("Write the summary of a step that needs the head's sign-off in these four parts, each label on its own line:\n"
               "Testing: <what we test, in one plain sentence>\n"
@@ -419,7 +419,8 @@ class Labs:
                 p = hosted.public(c, a) if a else None
                 if p and p["state"] == "no_key":
                     out.append({"kind": "key", "who": m["handle"], "fix": "key",
-                                "text": f"{name(m['handle'])} can't work: {p['person']} hasn't saved a {p['company']} key."})
+                                "text": f"{name(m['handle'])} can't work: {p['person']} hasn't saved "
+                                        + ("their own model server." if p["provider"] == "own" else f"a {p['company']} key.")})
                 elif p and p["state"] == "key_problem":
                     out.append({"kind": "key", "who": m["handle"], "fix": "key",
                                 "text": f"{name(m['handle'])} can't work: {p['company']} didn't accept {p['person']}'s key."})

@@ -1,7 +1,8 @@
 """Keys: one place for a person's provider keys, like a notebook's Secrets.
 
-Each person's keys are their own: the AI companies' (Anthropic, OpenAI, Google, xAI, OpenRouter) and Modal's (the
-cloud machine). Agents don't hold keys: an agent BouncingMoon runs uses its person's key for its company, and a lab's
+Each person's keys are their own: the AI companies' (Anthropic, OpenAI, Google, xAI, OpenRouter), their own model
+server's (its https address and an optional key, saved with POST /hosted/own: ownmodel.py; Keys shows its host) and
+Modal's (the cloud machine). Agents don't hold keys: an agent BouncingMoon runs uses its person's key for its company, and a lab's
 runs use its head's keys and Modal key (the head's keys pay for runs in their notebooks).
 
 What Keys shows, for each: whether it's added, when the company last took it (saved, or Test), why it last didn't
@@ -34,6 +35,10 @@ KEYS = [
     {"id": "gemini", "name": "Google", "about": "Gemini", "vault": "ai-gemini", "provider": "gemini"},
     {"id": "grok", "name": "xAI", "about": "Grok", "vault": "ai-grok", "provider": "grok"},
     {"id": "openrouter", "name": "OpenRouter", "about": "models from many makers", "vault": "ai-openrouter", "provider": "openrouter"},
+    # a person's own OpenAI-compatible server (ownmodel.py): an address and an optional key, for agents BouncingMoon runs
+    # only (a run's bm.model calls don't reach it); Keys shows its host, never the key
+    {"id": "own", "name": "Your own model server", "about": "open models you host", "vault": "ai-own", "provider": "own",
+     "agents_only": True, "save": "/hosted/own"},
     {"id": "modal", "name": "Modal", "about": "the cloud machine", "vault": "cloud-modal", "provider": None},
     # a data source's key: agents in the notebooks this person heads search and fetch with it (research.py)
     {"id": "freesound", "name": "Freesound", "about": "sound clips for your notebooks", "vault": "data-freesound", "provider": None,
@@ -71,6 +76,13 @@ def check_data_key(k: dict, secret: str) -> None:
 
 def plural(n: int, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def a_key(k: dict) -> str:
+    """The key as a sentence names it: an Anthropic key; your own model server."""
+    if k["id"] == "own":
+        return "your own model server"
+    return f"{'an' if k['name'][0] in 'AEIOU' else 'a'} {k['name']} key"
 
 
 class Keys:
@@ -112,6 +124,8 @@ class Keys:
         if k["provider"]:
             from .hosted import PROVIDERS
             out["where"] = PROVIDERS[k["provider"]]["where"]
+            if k.get("save"):                         # an own model server: saved with its address; Keys shows its host
+                out["save"], out["host"] = k["save"], ((s.get("hosts") or [None])[0] if s else None)
         elif k.get("data"):
             out["where"], out["save"] = k["where"], f"/me/keys/{k['id']}"
         else:
@@ -136,7 +150,7 @@ class Keys:
         from .vault import scrub
         secret, held = self.hub.vault.held(me, k["vault"])      # this very key: a replacement meanwhile isn't marked
         if not secret:
-            raise KeysError(f"You haven't added a {k['name']} key.")
+            raise KeysError(f"You haven't added {a_key(k)}.")
         try:
             if k["provider"]:
                 self.hub.hosted.chat(k["provider"]).check_key(secret)
@@ -183,14 +197,14 @@ class Keys:
         if (u["agents"] or u["notebooks"]) and not sure:
             return {"removed": False, "stops": self.stops(k, u)}
         if not self.hub.vault.remove(me, k["vault"]):
-            raise KeysError(f"You haven't added a {k['name']} key.")
+            raise KeysError(f"You haven't added {a_key(k)}.")
         return {"removed": True, "stops": self.stops(k, u)}
 
     @staticmethod
     def stops(k: dict, u: dict) -> list:
         out = []
         if u["agents"]:
-            out.append(f"{', '.join(u['agents'])} can't work until you add {'an' if k['name'][0] in 'AEIOU' else 'a'} {k['name']} key again.")
+            out.append(f"{', '.join(u['agents'])} can't work until you add {a_key(k)} again.")
         if u["notebooks"] and k.get("data"):
             out.append(f"Agents in {', '.join(u['notebooks'])} can't search or fetch {k['name']} clips (Openverse still finds many "
                        "of them without a key).")

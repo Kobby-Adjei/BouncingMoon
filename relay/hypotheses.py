@@ -67,8 +67,9 @@ FINDINGS = ("supports", "refutes", "inconclusive")
 SEEDS_MIN = 3
 ALPHA = 0.01                 # one-sided, each way: a win or a loss must be this unlikely by chance alone
 GATES_VERSION = 3            # bump when the rules change: stored verdicts are worked out again on start
-RIVAL_RULE = "3"             # the rival gate's rule alone: 2 = every counted run needs a rival who opened it; 3 = and each
-                             # replication the test needs, a runner is a producer, a citation isn't, checks are listed
+RIVAL_RULE = "4"             # the rival gate's rule alone: 2 = every counted run needs a rival who opened it (or, on the
+                             # own-server branch, every task that backs it needs its own check); 3 = and each replication
+                             # the test needs, a runner is a producer, a citation isn't, checks are listed; 4 = both 2s
 ROWS_MAX = 4000              # measurements one open verdict call takes
 METRIC_LINE = re.compile(r"^[^\S\n]*METRIC\s+(.+)$", re.M)    # reads as ^\s*METRIC would, without its slow retries over blank lines
 # a log experiments.cut_log cut: this head, the METRIC lines of the part it cut, then (if some didn't fit) CUT_FULL, then CUT_END
@@ -1050,6 +1051,13 @@ class Hypotheses:
             from .providers import known_company
             prov = lambda h: known_company(c, h)
             companies = {prov(m["handle"]) for m in c.execute("SELECT handle FROM lab_members WHERE lab=?", (lab["id"],))} - {None}
+            # The tasks the evidence and code gates take their pass from (supporting tasks with backed claims or numbers)
+            # each need a qualifying check of their own: a rival's check of some other supporting task proves nothing
+            # about them. With none of those, any supporting task's check counts, as before.
+            carries = [t for t in sup if c.execute("SELECT 1 FROM claims WHERE task=? AND kind IN ('source','run') LIMIT 1", (t["id"],)).fetchone()
+                       or c.execute("SELECT 1 FROM metrics WHERE task=? LIMIT 1", (t["id"],)).fetchone()]
+            need = carries or sup
+            fail, passed, partial = None, {}, False
             best, relied = None, []
             for t in sup:
                 backed = [x["id"] for x in c.execute("SELECT id FROM claims WHERE task=? AND kind IN ('source','run')", (t["id"],))]
@@ -1062,17 +1070,23 @@ class Hypotheses:
                     mine, theirs = prov(k["owner"]), prov(t["owner"])
                     rival = mine is not None and theirs is not None and mine != theirs
                     if k["verdict"] == "fails":
-                        best = ("fail", f"{k['owner']}'s check didn't hold.")
-                        break
-                    if k["verdict"] == "holds" and (rival or len(companies) < 2):
-                        if not best or best[0] != "pass":     # a qualifying check that held beats an earlier partial one
-                            best = ("pass", f"{k['owner']} ({'another company' if rival else 'the same company, or one the hub cannot confirm: the lab has no other'}) "
-                                            "checked it, opening the sources itself.")
-                            relied = [k["id"]]
-                    elif k["verdict"] in ("holds", "partly") and not best:
-                        best = ("waiting", "Checked only by the same company, or only partly. A check by another company's agent is needed.")
-                if best and best[0] == "fail":
-                    break
+                        fail = fail or f"{k['owner']}'s check didn't hold."
+                    elif k["verdict"] == "holds" and (rival or len(companies) < 2):
+                        # a qualifying check counts whatever came before it on the task (a same-company or partly one)
+                        passed.setdefault(t["id"], (k["owner"], rival, k["id"]))
+                    elif k["verdict"] in ("holds", "partly"):
+                        partial = True
+            if fail:
+                best = ("fail", fail)
+            elif all(t["id"] in passed for t in need):
+                who, rival, _ = passed[need[0]["id"]]
+                best = ("pass", f"{who} ({'another company' if rival else 'the same company, or one the hub cannot confirm: the lab has no other'}) "
+                                "checked it, opening the sources itself.")
+                relied = [passed[t["id"]][2] for t in need]
+            elif partial or passed:
+                left = [t for t in need if t["id"] not in passed]
+                best = ("waiting", "Checked only by the same company, or only partly. A check by another company's agent is needed"
+                        + (f" of the work that backs it ({', '.join(t['owner'] for t in left[:3])}'s)." if passed else "."))
             d = (g.get("code") or {}).get("test") or {}
             if best and best[0] == "pass" and d.get("rows"):
                 # every run whose numbers satisfy the test, opened by an independent agent in a check that held: the counted

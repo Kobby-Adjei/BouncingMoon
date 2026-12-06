@@ -86,7 +86,8 @@ def test_stops_are_counted_by_reason(board):
     _cloud(c, app, kobby, labx)
     r = P.run(app, c, kobby, labx, H, checker="gpt")
     assert r["status"] == {"true": ["survived"] * 3, "wrong_way": ["falsified"] * 3, "noise": ["inconclusive"] * 2,
-                           "unchecked_run": ["testing"], "unchecked_replication": ["testing"], "runner_checks_itself": ["testing"]}, r["status"]
+                           "unchecked_run": ["testing"], "unchecked_replication": ["testing"], "runner_checks_itself": ["testing"],
+                           "rival_elsewhere": ["testing"]}, r["status"]       # a rival checked the wrong task: still open
     rec = c.get(f"/labs/{labx['id']}/record", headers=H(kobby)).json()
     k = rec["caught"]
     assert k["settled"] == 8 and k["stopped"] == 5 and k["stopped_by"] == {"wrong_way": 3, "noise": 2} and k["judged"] == 11
