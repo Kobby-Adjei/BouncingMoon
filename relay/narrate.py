@@ -222,23 +222,28 @@ def stuck_card(x: dict, lab: Optional[dict] = None) -> Optional[dict]:
 
 
 def approved_card(x: dict, card: Optional[dict]) -> Optional[dict]:
-    """A task that stopped after the person approved what it asked to do (a plan, a switch, a next step), with nothing
-    said since: the card's own "Reply with what it needs" doesn't fit, it has what it needs. Go ahead sends it back
-    with the approval quoted (the app's reply); Reply stays the second choice."""
-    if not card or card.get("action") != "reply" or x.get("kind") not in ("task", "check"):
+    """A task that stopped after a person explicitly approved what it asked to do ("Approve switching to …?" answered
+    Approve), with nothing said since: "Reply with what it needs" doesn't fit, it has what it needs. Go ahead sends it
+    back with the question and the answer quoted (the app's reply); Reply stays the second choice. Only the plain
+    stuck card, only a task (a check's reply is routed elsewhere), only a person's answer (not autopilot's, not a model
+    proposal), and only when the latest answer on the task is that approval."""
+    if not card or card.get("action") != "reply" or card.get("alt") != "retry" or x.get("kind") != "task":
         return card
     from .talk import go_ahead
     th, done = x.get("thread") or [], x.get("finished") or 0
-    pair = None
-    for q in th:
-        if q.get("kind") == "ask" and q.get("answer"):
-            a = next((y for y in th if y.get("id") == q["answer"]), None)
-            if a and (go_ahead(a.get("text") or "") or re.match(r"\s*approve", a.get("text") or "", re.I)) and (a.get("at") or 0) <= done:
-                pair = (q, a)
-    if not pair or any(y.get("kind") == "note" and (y.get("at") or 0) > pair[1]["at"] for y in th):
+    answers = [y for y in th if y.get("kind") == "answer"]
+    if not answers:
         return card
+    a = answers[-1]                                   # the latest decision stands
+    q = next((y for y in th if y.get("kind") == "ask" and y.get("answer") == a.get("id")), None)
+    said = (a.get("text") or "").strip()
+    if (not q or q.get("proposal") or a.get("by") in (None, "relay") or (a.get("at") or 0) > done
+            or not (re.match(r"approve", said, re.I) or (go_ahead(said) and re.match(r"\s*approve", q.get("text") or "", re.I)))):
+        return card
+    if any(y.get("kind") == "note" and (y.get("id") or 0) > (a.get("id") or 0) for y in th):
+        return card                                   # something said since: that comes first
     return {**card, "todo": "You approved its plan. It hasn't done it yet.", "action": "ahead", "alt": "reply",
-            "approved": line(pair[0].get("text") or "")}
+            "approved": " ".join((q.get("text") or "").split())[:600], "answer": said[:300], "approver": a.get("by")}
 
 
 def run_card(x: dict) -> Optional[dict]:

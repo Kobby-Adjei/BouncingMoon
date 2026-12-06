@@ -414,8 +414,8 @@ def test_a_task_that_stops_after_its_plan_was_approved_leads_with_go_ahead(lab):
     assert c.post(f"/tasks/{n}/reply", headers=H(head), json={"text": "Approve"}).status_code == 200
     call(c, lead, "finish_task", {"task": n, "stuck": True, "result": "The pilot still needs one verified furniture target from the approved alternate scan."})
     card = next(v for v in notebook(c, head, x)["cells"] if v.get("task") == n)["narration"]["stuck"]
-    assert (card["action"], card["alt"]) == ("ahead", "reply") and "another ARKitScenes scan" in card["approved"]
-    r = c.post(f"/tasks/{n}/reply", headers=H(head), json={"text": f"Go ahead with what I approved: {card['approved']}"})
+    assert (card["action"], card["alt"]) == ("ahead", "reply") and "another ARKitScenes scan" in card["approved"] and card["answer"] == "Approve"
+    r = c.post(f"/tasks/{n}/reply", headers=H(head), json={"text": f"You asked: “{card['approved']}” I answered: “{card['answer']}”. Carry on with it."})
     assert r.status_code == 200 and c.get(f"/tasks/{n}", headers=H(head)).json()["status"] == "waiting"
     # said something since the approval: the ordinary card, Reply first
     m = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "claude-lead", "what": "Check the depth."}).json()["task"]["id"]
@@ -426,3 +426,12 @@ def test_a_task_that_stops_after_its_plan_was_approved_leads_with_go_ahead(lab):
     call(c, lead, "finish_task", {"task": m, "stuck": True, "result": "I need the depth file first."})
     card = next(v for v in notebook(c, head, x)["cells"] if v.get("task") == m)["narration"]["stuck"]
     assert card["action"] == "reply"
+    # a later "Not now" supersedes the approval
+    k = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "claude-lead", "what": "Pick a scan."}).json()["task"]["id"]
+    call(c, lead, "start_task", {"task": k})
+    call(c, lead, "ask_person", {"task": k, "question": "Approve scan A?", "options": ["Approve", "Not now"]})
+    c.post(f"/tasks/{k}/reply", headers=H(head), json={"text": "Approve"})
+    call(c, lead, "ask_person", {"task": k, "question": "Approve the full run on scan A now?", "options": ["Approve", "Not now"]})
+    c.post(f"/tasks/{k}/reply", headers=H(head), json={"text": "Not now"})
+    call(c, lead, "finish_task", {"task": k, "stuck": True, "result": "Waiting to run on scan A."})
+    assert next(v for v in notebook(c, head, x)["cells"] if v.get("task") == k)["narration"]["stuck"]["action"] == "reply"
