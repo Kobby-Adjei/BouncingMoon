@@ -658,12 +658,14 @@ class DataChecks:
                 out.append(mid)
         return out
 
-    def gate(self, c, lab_id: str, runs: list) -> Optional[dict]:
+    def gate(self, c, lab_id: str, runs: list, groups: Optional[dict] = None) -> Optional[dict]:
         """The data gate for an idea's counted runs: every data file they read was checked and its source is known.
-        None when the runs read no data file (nothing to check)."""
-        files = []
+        groups: {run: the group= names its counted lines print}, for a grouped test: a run can't print more recordings than
+        the audio it read comes from. None when the runs read no data file (nothing to check)."""
+        files, read = [], {}
         for ref in runs:
-            for f in self.run_files(c, lab_id, ref):
+            read[ref] = self.run_files(c, lab_id, ref)
+            for f in read[ref]:
                 if f not in files:
                     files.append(f)
         if not files:
@@ -686,6 +688,14 @@ class DataChecks:
         if unknown:
             return {"state": "waiting", "why": "unknown_source", "files": len(files), "one_recording": one,
                     "says": f"Data not checked: where {lst(unknown)} came from isn't recorded. Fetch it from its source with fetch_dataset."}
+        over = self._more_groups(c, lab_id, read, groups or {}, names)
+        if over:
+            run, printed, real = over
+            return {"state": "fail", "why": "more_groups", "files": len(files), "one_recording": real == 1,
+                    "says": f"n = {real} recording{'s' if real != 1 else ''}, not {printed}: "
+                            + (f"run {run} prints" if run else "its runs print") + f" {printed} groups (group=) but the audio "
+                            + ("it reads comes" if run else "they read comes") + f" from {real} source recording{'s' if real != 1 else ''}. "
+                            "Each group is one recording: test clips from more recordings."}
         if one:
             src = next(iter(recs))
             root = c.execute("SELECT name FROM media WHERE id=?", (src[5:],)).fetchone() if src.startswith("file:") else None
@@ -696,6 +706,24 @@ class DataChecks:
         return {"state": "pass", "why": "checked", "files": len(files), "one_recording": False,
                 "says": f"{len(files)} data file{'s' if len(files) != 1 else ''} checked, each with a known source"
                         + (f", from {len(recs)} recordings" if len(recs) > 1 else "") + "."}
+
+    def _more_groups(self, c, lab_id: str, read: dict, groups: dict, names: dict) -> Optional[tuple]:
+        """(run or None, groups printed, recordings read) when the runs that read audio print more groups than the source
+        recordings that audio comes from, one run at a time and all of them together; else None. Clips sliced in memory
+        from one file, labelled as many groups, are still one recording."""
+        printed, real = set(), set()
+        for run, gs in groups.items():
+            audio = [f for f in read.get(run) or [] if is_audio(names.get(f) or "")]
+            if not audio or not gs:
+                continue
+            recs = {self.recording(c, lab_id, f) for f in audio}
+            if len(gs) > len(recs):
+                return run, len(gs), len(recs)
+            printed |= set(gs)
+            real |= recs
+        if len(printed) > len(real):
+            return None, len(printed), len(real)
+        return None
 
     # ------------------------------------------------------------ an agent's list of the lab's files
     def listing(self, files: list, lab_id: str) -> list:

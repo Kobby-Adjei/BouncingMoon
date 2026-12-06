@@ -1026,7 +1026,11 @@ class Hypotheses:
             g["code"]["test"] = d
             dc = getattr(self.hub, "datachecks", None)
             if dc and d["runs"]:                   # data: every data file the counted runs read was checked, its source known
-                dg = dc.gate(c, r["lab"], d["runs"])
+                groups = {}                        # and no run prints more groups (recordings) than the recordings it read
+                for u in d["rows"] if d.get("grouped") else []:
+                    if u.get("run"):
+                        groups.setdefault(u["run"], set()).add(u["group"])
+                dg = dc.gate(c, r["lab"], d["runs"], groups)
                 if dg:
                     g["data"] = dg
         elif cited or any(c.execute("SELECT 1 FROM metrics WHERE task=?", (t["id"],)).fetchone() for t in sup):
