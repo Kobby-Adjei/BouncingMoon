@@ -32,6 +32,7 @@ from contextlib import asynccontextmanager, contextmanager
 from typing import Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -578,6 +579,13 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             nxt = c.execute("SELECT new_hash FROM session_swaps WHERE old_hash=?", (token_hash,)).fetchone()
             c.execute("DELETE FROM session_swaps WHERE old_hash=?", (token_hash,))
             token_hash = nxt["new_hash"] if nxt else None
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, exc: RequestValidationError):
+        """FastAPI's 422, minus what was sent: its own body repeats each bad value (a pasted key one character too long
+        comes straight back). Which field and what's wrong with it stay."""
+        return JSONResponse({"detail": [{k: e[k] for k in ("type", "loc", "msg") if k in e} for e in exc.errors()]},
+                            status_code=422)
 
     @app.exception_handler(StepUpNeeded)
     async def step_up_needed(request: Request, exc: StepUpNeeded):
@@ -2173,7 +2181,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         return {"alg": "ed25519", "key": signer.public.hex(), "key_id": signer.key_id}
 
     @app.get("/hypotheses/{hid}/receipt")
-    def hypothesis_receipt(hid: str, request: Request, me: dict = Depends(auth)):
+    def hypothesis_receipt(hid: str, me: dict = Depends(auth)):
         """One hypothesis's signed receipt, for the lab's current members."""
         with store.ro() as c:                    # one consistent read, without holding up writers
             r = c.execute("SELECT lab FROM hypotheses WHERE id=?", (hid,)).fetchone()
@@ -2181,7 +2189,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             if not lab or (lab["head"] != me["handle"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?",
                                                                          (r["lab"], me["handle"])).fetchone()):
                 raise HTTPException(404, "No such hypothesis in a lab you're in.")
-            body = receipt_mod.build(c, hid, own_origin(request))
+            body = receipt_mod.build(c, hid, mail_home())   # the configured address, never one a request names (Host)
         return signer.sign(body)
     tasks.hub.hypotheses = hosted.hub.hypotheses = labs.hub.hypotheses = sharing.hub.hypotheses = hypotheses
     experiments.hub.hypotheses = hypotheses        # a person's code cell may test an idea: its run counts toward it

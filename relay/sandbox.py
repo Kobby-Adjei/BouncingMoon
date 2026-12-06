@@ -117,6 +117,7 @@ class ModalBox:
                  env: Optional[dict] = None, hosts: Optional[list] = None):
         import modal
         tid, secret = token.split(":", 1)
+        self.token = token                        # only to take it out of Modal's error words (scrub)
         self.client = modal.Client.from_credentials(tid, secret)
         self.env = dict(env or {})
         app = modal.App.lookup("relay-sandboxes", create_if_missing=True, client=self.client)
@@ -183,7 +184,8 @@ class ModalBox:
         except Exception as e:                    # the sandbox itself ended (its own time limit, or Stop)
             if stopped.is_set():
                 return {"stdout": "", "stderr": "[Stopped.]", "exit_code": -15, "stopped": True, "streamed": bool(out)}
-            return {"stdout": "", "stderr": f"The cloud machine stopped: {str(e)[:300]}", "exit_code": -1}
+            from .vault import scrub
+            return {"stdout": "", "stderr": f"The cloud machine stopped: {scrub(str(e), self.token)[:300]}", "exit_code": -1}
         finally:
             was = stopped.is_set()
             stopped.set()
@@ -612,7 +614,8 @@ class Cloud:
                             fresh.close()
                         except Exception:
                             pass
-                    print(f"[relay] cloud machine for task {task} failed to start: {e}", flush=True)
+                    from .vault import scrub
+                    print(f"[relay] cloud machine for task {task} failed to start: {scrub(str(e), token)}", flush=True)
                     raise SandboxError("The cloud machine couldn't be set up" + (f" with {', '.join(packages)}" if packages else "")
                                        + ". Check the package names and versions, or try again in a minute.") from None
                 box = fresh
@@ -706,7 +709,8 @@ class Cloud:
                 aid = self.hub.save_bytes(name, data, mime, me)
                 ids.append(self.hub.files.from_artifact(me, aid, check=False)["id"])
         except Exception as e:
-            print(f"[relay] couldn't gather task {task}'s files: {e}", flush=True)
+            from .vault import scrub
+            print(f"[relay] couldn't gather task {task}'s files: {scrub(str(e), getattr(box, 'token', None))}", flush=True)
         finally:
             if not keep:
                 box.close()
@@ -810,8 +814,9 @@ class Cloud:
             same = (result["stdout"] or "").strip() == (r["stdout"] or "").strip() and result["exit_code"] == r["exit_code"]
             status = "done"
         except Exception as e:
+            from .vault import scrub
             same, status = None, "failed"
-            result = {"stdout": "", "stderr": str(e)[:500], "exit_code": None}
+            result = {"stdout": "", "stderr": scrub(str(e), token)[:500], "exit_code": None}
         finally:
             if box:
                 box.close()
@@ -928,7 +933,8 @@ class Cloud:
                                                        else (r["stderr"] or "")[-300:] or None)
             ex.cloud_finish(eid, r["exit_code"], error, ids)
         except Exception as e:
-            ex.cloud_finish(eid, None, f"The cloud machine failed: {str(e)[:300]}", [])
+            from .vault import scrub
+            ex.cloud_finish(eid, None, f"The cloud machine failed: {scrub(str(e), token)[:300]}", [])
         finally:
             if models and mc:
                 mc.revoke(eid)                         # the run is over: its token with it

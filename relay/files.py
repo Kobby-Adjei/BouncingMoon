@@ -75,8 +75,12 @@ def _run(cmd: list, timeout: float, cwd: Optional[str] = None) -> subprocess.Com
     return p
 
 
+LOCAL_ONLY = ("-protocol_whitelist", "file,pipe")   # an upload (a playlist, say) never makes ffmpeg reach out
+
+
 def _ff(timeout: float, *args) -> subprocess.CompletedProcess:
-    return _run(["ffmpeg", "-hide_banner", "-nostdin", "-y", *args], timeout)
+    """ffmpeg on files here; every call's input comes first (`-i`), so LOCAL_ONLY applies to it."""
+    return _run(["ffmpeg", "-hide_banner", "-nostdin", "-y", *LOCAL_ONLY, *args], timeout)
 
 
 # ---------------------------------------------------------------- lossless metadata removal
@@ -696,7 +700,7 @@ class Files:
                 _ff(120, "-i", src, "-map_metadata", "-1", "-frames:v", "1", *([] if png else ["-q:v", "2"]), clean)
             except (RuntimeError, OSError):
                 raise FileError("The hub can't read this image format. Add it as JPEG or PNG.") from None
-        dims = _run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+        dims = _run(["ffprobe", "-v", "error", *LOCAL_ONLY, "-select_streams", "v:0", "-show_entries", "stream=width,height",
                      "-of", "json", clean], 60)
         st = (json.loads(dims.stdout).get("streams") or [{}])[0]
         w, h = int(st.get("width") or 0), int(st.get("height") or 0)
