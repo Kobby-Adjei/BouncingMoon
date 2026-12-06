@@ -770,8 +770,8 @@ class Tasks:
             lab = self.hub.labs.find(c, me, lab_id)
             if me != lab["head"]:
                 raise TaskError("Only the lab's head lets a run use the internet.")
-            ns = [t["id"] for t in c.execute("SELECT id, kind, result FROM lab_tasks WHERE lab=? AND status='stuck' ORDER BY id", (lab["id"],))
-                  if (stuck_card({"kind": "task", "status": "stuck", "result": t["result"]}) or {}).get("action") == "net"]
+            ns = [t["id"] for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND status='stuck' ORDER BY id", (lab["id"],))
+                  if (stuck_card({"kind": "task", "status": "stuck", "result": t["result"]}) or {}).get("action") == "net" and not self.on_run(c, t)]
         if not ns:
             raise TaskError("No task here is stuck on the internet now.")
         done, why = [], []
@@ -870,6 +870,25 @@ class Tasks:
                   (m, lab["id"], old, "note", text[:4000], self.hub.now(), f"handed over from task {r['id']}"))
         for by in {old, *(x["by"] for x in said)}:  # every author whose words it now carries
             self.taint(c, m, by)
+
+    @staticmethod
+    def on_run(c, t) -> Optional[dict]:
+        """A stuck task that is really waiting on its own run: a run of the task is still going (or waits for an OK), or
+        one ended after it stopped and the run's result went to its agent as a new task. Nothing for a person to decide
+        here: the task says where it went instead of asking for Try again (which would start the same work twice)."""
+        if t["status"] != "stuck" or not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            return None
+        x = c.execute("SELECT id, title, status, finished FROM experiments WHERE task=? AND proposed_by=? ORDER BY created DESC LIMIT 1",
+                      (t["id"], t["owner"])).fetchone()
+        if not x:
+            return None
+        if x["status"] in ("proposed", "approved", "running"):
+            return {"run": x["id"], "title": x["title"], "status": x["status"], "next": None}
+        if (x["finished"] or 0) >= (t["finished"] or 0):
+            nxt = c.execute("SELECT id FROM lab_tasks WHERE run=? ORDER BY id DESC LIMIT 1", (x["id"],)).fetchone()
+            if nxt:
+                return {"run": x["id"], "title": x["title"], "status": x["status"], "next": nxt["id"]}
+        return None
 
     def run_ended(self, c, x, status: str, said: str) -> None:
         """A run is over: whoever proposed it from a lab gets a task to read the result and say what it shows."""

@@ -428,6 +428,8 @@ class Labs:
                                "ORDER BY id", (r["id"], r["step"])):
                 if t["id"] in hidden:
                     continue
+                if t["status"] == "stuck" and hub.tasks.on_run(c, t):
+                    continue                                    # it waits on its own run, or its run's result went on as a new task
                 if t["status"] == "stuck":
                     why = " ".join((t["result"] or "").split())
                     from .narrate import stuck_card                 # what unsticks it: tasks stuck for one reason are one thing to do

@@ -221,6 +221,23 @@ def stuck_card(x: dict, lab: Optional[dict] = None) -> Optional[dict]:
             "action": "reply", "alt": "retry"}
 
 
+def run_card(x: dict) -> Optional[dict]:
+    """A task "stuck" only on its own run (tasks.on_run): no Try again, which would start the same work twice. While
+    the run goes, amber, and the run is one tap away; once it ended, grey: the result went on as a new task."""
+    r = x.get("on_run") if x.get("kind") in ("task", "check") and x.get("status") == "stuck" else None
+    if not r:
+        return None
+    who = x.get("by") or "Its agent"
+    if r["next"]:
+        return {"state": "plain", "what": f"Its run “{line(r['title'])}” ended.", "todo": f"{who} reads the result in task {r['next']}.",
+                "action": "next", "alt": None, "run": r["run"], "next": r["next"]}
+    if r["status"] == "proposed":
+        return {"state": "need", "what": f"Waiting for its run “{line(r['title'])}”.", "todo": "The run waits for your OK.",
+                "action": "run", "alt": None, "run": r["run"]}
+    return {"state": "work", "what": f"Waiting for its run “{line(r['title'])}”.", "todo": f"{who} reads the result when it ends.",
+            "action": "run", "alt": None, "run": r["run"]}
+
+
 NET_RX = re.compile(r"no internet|without internet|internet[- ]enabled|need(?:s)? the internet|can't reach the lab|over the 50 ?MB|"
                     r"50 ?MB (?:fetch |file )?limit|name resolution|URLError|urlopen error|network is unreachable|too (?:big|large) to fetch", re.I)
 
@@ -406,7 +423,7 @@ def attach(cells: list, said: dict, lab: Optional[dict] = None) -> None:
                  "outcome_given": bool(out), "state": st, "progress": progress(v), "next": None}
             if st == "fail" and v["kind"] in ("run", "experiment"):
                 n["next"] = next_after(v, code, said, tasks)
-            card = stuck_card(v, lab)
+            card = run_card(v) or stuck_card(v, lab)
             if card:                              # stopped: what happened, what to do (its own words stay under Show work)
                 n.update(state=card["state"], outcome=card["what"], outcome_given=False, next=card["todo"], stuck=card)
             if v["kind"] in ("task", "check") and v.get("hold") and lab and lab.get("paused"):

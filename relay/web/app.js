@@ -1442,7 +1442,7 @@ function tocPanel() {
     else if (c.kind === "idea" && x) put(c, anchor(c.id, "l1", iname(x), standing(x)));
     else if (c.kind === "run" || c.kind === "experiment") { const r = runs[c.id]; if (r) put(c, anchor(c.id, "l1", c.title || r.label, RUN_MARK[r.state], shortNum(r.metric))); }
     else if (c.kind === "task" && c.status === "done") put(c, anchor(c.id, "l1", short(bareLine(c.result) || c.what, 44), ["✓", "ok"]));
-    else if (c.kind === "task" && c.status === "stuck") put(c, anchor(c.id, "l1", short(c.what, 44), c.narration && c.narration.state === "paused" ? ["‖", "paused"] : ["✕", "no"]));
+    else if (c.kind === "task" && c.status === "stuck") put(c, anchor(c.id, "l1", short(c.what, 44), c.on_run ? ["·", "dim"] : c.narration && c.narration.state === "paused" ? ["‖", "paused"] : ["✕", "no"]));
     else if (c.kind === "night") put(c, anchor(c.id, "l1", c.status === "running" ? "Overnight, running" : `Overnight report, ${day(c.started)}`));
     else if (c.kind === "signoff" && c.yours) put(c, anchor(c.id, "l1 ask", `${c.step_name}: your OK`, ["?", "need"]));
     else if (c.kind === "discussion") put(c, anchor(c.id, "l1", "Earlier discussion"));
@@ -2323,7 +2323,9 @@ function taskCell(c, n) {
   const hosted = p && p.runs;
   const run = !isPerson() ? null : c.status === "working" && hosted ? runBtn("Stop it", press(() => api("POST", `/tasks/${c.task}/stop`)), "stop", "run-" + c.id)
     : c.status === "waiting" && hosted && !holds(c) && !NB.lab.paused ? runBtn("Run it now", press(() => api("POST", `/tasks/${c.task}/run`)), "go", "run-" + c.id) : null;
-  const mark = c.status === "done" ? tick(c.seconds) : c.status === "stuck" ? (c.narration && c.narration.state === "paused" ? h("span", { class: "mk paused", text: "paused" }) : cross("stuck"))
+  const onRun = c.status === "stuck" && c.on_run;           // stuck only on its own run: it waits, it didn't fail
+  const mark = c.status === "done" ? tick(c.seconds) : onRun ? (c.on_run.next ? h("span", { class: "mk dim", text: "→" }, h("span", { class: "vh", text: " went on" })) : h("span", { class: "mk dim", text: "waits" }))
+    : c.status === "stuck" ? (c.narration && c.narration.state === "paused" ? h("span", { class: "mk paused", text: "paused" }) : cross("stuck"))
     : c.status === "working" ? star() : null;
   const [what, more] = folded(c.what, "what-" + c.id, 8);
   const quotes = c.claims.filter((k) => k.kind === "source" && k.quote).map((k) => h("blockquote", null,
@@ -3702,6 +3704,9 @@ function stuckActs(c, card, keyProb) {
     budget: () => ({ label: card.action === "cloud" ? "Change limits" : "Change budget", run: () => runtimeSheet() }),
     keys: () => ({ label: "Fix it in Keys", run: () => openKeys(keyProb ? keyProb.key : null, true) }),
     reply: () => ({ label: "Reply", run: () => openReply(c, null) }),
+    // stuck only on its own run (relay/narrate.py run_card): the run, or the task its result went to, one tap away
+    run: () => ({ label: card.state === "need" ? "Go to the run" : "See the run", run: () => jump(card.run) }),
+    next: () => ({ label: `See task ${card.next}`, run: () => jump("t" + card.next) }),
     net: () => !(L.runtime && L.runtime.cloud) ? { label: null, note: "Approve its run when it asks, on the machine you pick." } : isHead() ? { label: "Let it download", run: here(lab, press(async () => (await api("POST", `/tasks/${task}/internet`)).said)) }
       : { label: null, note: `Only ${L.head} can let a run use the internet.` },
   };
@@ -3712,8 +3717,8 @@ function stuckActs(c, card, keyProb) {
     one && one.label ? h("button", { class: "btn small primary", type: "button", "data-k": `fix-${card.action}-${c.id}`, onclick: one.run }, one.label) : null,
     one && one.note ? h("span", { class: "dim", text: one.note }) : null,
     two && two.label ? h("button", { class: "btn small", type: "button", "data-k": `fix-${card.alt}-${c.id}`, onclick: two.run }, two.label) : null,
-    h("button", { class: "link quiet", type: "button", "data-k": "drop-" + c.id, onclick: here(lab, press(async () => { await api("POST", `/tasks/${task}/drop`); return "Dropped. It stays in the record."; })) }, "Drop it"),
-    giveFaces(c));
+    card.action === "next" ? null : h("button", { class: "link quiet", type: "button", "data-k": "drop-" + c.id, onclick: here(lab, press(async () => { await api("POST", `/tasks/${task}/drop`); return "Dropped. It stays in the record."; })) }, "Drop it"),
+    card.action === "run" || card.action === "next" ? null : giveFaces(c));
 }
 
 // held at a limit: the way out leads (relay/narrate.py blocked), worked out from real numbers. One big button that does it
@@ -4007,7 +4012,7 @@ function waitingList() {
     if (c.kind !== "task" && c.kind !== "check") continue;
     for (const q of openAsks(c)) if (q.to === ME.handle && !q.proposal) (c.kind === "check" ? checks : asks).push({ c, q, at: q.at, key: `q${q.id}` });
     if (c.kind === "task" && c.closing_ask && closingAsk(c) && !notYet().has(`${LAB}:${c.task}`)) proposes.push({ c, q: null, at: c.finished || 0, key: `p${c.task}`, proposes: true });
-    if (c.status === "stuck" && mayReply(c) && (lab_head() || c.giver === ME.handle)) stuck.push({ c, q: null, at: c.finished || 0, key: `s${c.task}` });
+    if (c.status === "stuck" && !c.on_run && mayReply(c) && (lab_head() || c.giver === ME.handle)) stuck.push({ c, q: null, at: c.finished || 0, key: `s${c.task}` });
   }
   return [...asks.sort(newest), ...proposes.sort(newest), ...checks.sort(newest), ...stuck.sort(newest)];
 }
@@ -4316,7 +4321,7 @@ function askAgent(preset = {}) {
 const STATE_WORDS = { work: "working", wait: "waiting for you", stuck: "stuck", idle: "idle" };
 function nowOf(p) {
   const mine = NB.cells.filter((c) => (c.kind === "task" || c.kind === "check") && c.by === p.handle);
-  const working = mine.find((c) => c.status === "working"), stuck = mine.find((c) => c.status === "stuck" && c.step === NB.lab.step),
+  const working = mine.find((c) => c.status === "working"), stuck = mine.find((c) => c.status === "stuck" && !c.on_run && c.step === NB.lab.step),
     waiting = mine.find((c) => c.status === "waiting");
   const ask = NB.cells.find((c) => c.kind === "experiment" && c.status === "proposed" && c.by === p.handle);
   const prob = NB.lab.problems.find((q) => q.who === p.handle && ["key", "asleep"].includes(q.kind));
