@@ -336,7 +336,12 @@ class Experiments:
         return d
 
     def may_see(self, c, me: dict, r) -> bool:
-        return r["runner"] == me["handle"] or self.hub.can_see(c, me["handle"], r["thread"])
+        return r["runner"] == me["handle"] or (self.hub.can_see(c, me["handle"], r["thread"]) and not self.blind(c, me, r))
+
+    def blind(self, c, me: dict, r, task: Optional[int] = None) -> bool:
+        """A blind step: another member's run in it waits until the step ends, as in the notebook (labs.run_hidden)."""
+        labs = getattr(self.hub, "labs", None)
+        return bool(labs) and labs.run_hidden(c, r["thread"], r["task"] if "task" in r.keys() else None, me["handle"], task)
 
     def get(self, me: dict, eid: str) -> dict:
         with self.hub.store.tx() as c:
@@ -1014,8 +1019,12 @@ class Experiments:
             self.sweep(c)
             if not self.hub.can_see(c, me["handle"], thread):
                 return []
+            labs = getattr(self.hub, "labs", None)
+            lab = labs.of_thread(c, thread) if labs and c.execute("SELECT 1 FROM sqlite_master WHERE name='labs'").fetchone() else None
+            from .labs import step_of
+            hidden = labs.blind_hidden(c, step_of(lab), me["handle"])["runs"] if lab and me["handle"] != lab["head"] else set()
             return [self.out(r, full=False) for r in c.execute(
-                "SELECT * FROM experiments WHERE thread=? ORDER BY created", (thread,))]
+                "SELECT * FROM experiments WHERE thread=? ORDER BY created", (thread,)) if r["id"] not in hidden]
 
 
 def mount(app, hub, ex: Experiments) -> None:
