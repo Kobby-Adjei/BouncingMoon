@@ -143,11 +143,17 @@ def test_a_wrong_verifier_or_a_reused_code_gets_nothing(hub):
     rid = rid_of(start(c, cid, ch))
     d = c.post("/oauth/decide", headers={"Authorization": f"Bearer {owner}"}, json={"request": rid, "new_agent": "claude"})
     code = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(d.json()["redirect"]).query))["code"]
-    wrong = c.post("/oauth/token", data={"grant_type": "authorization_code", "code": code, "code_verifier": "x" * 50, "client_id": cid})
+    wrong = c.post("/oauth/token", data={"grant_type": "authorization_code", "code": code, "code_verifier": "x" * 50,
+                                         "client_id": cid, "redirect_uri": CB})
     assert wrong.json()["error"] == "invalid_grant"
-    good = c.post("/oauth/token", data={"grant_type": "authorization_code", "code": code, "code_verifier": v, "client_id": cid})
+    no_redir = c.post("/oauth/token", data={"grant_type": "authorization_code", "code": code, "code_verifier": v,
+                                            "client_id": cid})
+    assert no_redir.status_code == 400 and no_redir.json()["error"] == "invalid_grant"
+    good = c.post("/oauth/token", data={"grant_type": "authorization_code", "code": code, "code_verifier": v,
+                                        "client_id": cid, "redirect_uri": CB})
     assert good.status_code == 200
-    again = c.post("/oauth/token", data={"grant_type": "authorization_code", "code": code, "code_verifier": v, "client_id": cid})
+    again = c.post("/oauth/token", data={"grant_type": "authorization_code", "code": code, "code_verifier": v,
+                                         "client_id": cid, "redirect_uri": CB})
     assert again.json()["error"] == "invalid_grant"
     assert mcp(c, good.json()["access_token"]).status_code == 401            # a copied code ends what it gave
     assert c.post("/oauth/decide", headers={"Authorization": f"Bearer {owner}"},
@@ -368,3 +374,34 @@ def test_a_passkey_must_check_who_it_is_and_the_last_one_cant_be_removed(hub):
     last = c.delete(f"/auth/passkeys/{keys[1]['id']}", headers=H)
     assert last.status_code == 409 and "only way" in last.json()["detail"]
     assert len(c.get("/auth/passkeys", headers=H).json()) == 1
+
+
+def test_a_rotated_refresh_token_allows_at_most_one_grace_retry(hub):
+    c, owner = hub
+    tokens, cid = connect(c, owner, new_agent="claude")
+    body = {"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"], "client_id": cid}
+    first = c.post("/oauth/token", data=body).json()
+    retry = c.post("/oauth/token", data=body).json()
+    assert "access_token" in first and "access_token" in retry
+    third = c.post("/oauth/token", data=body)
+    assert third.status_code == 400 and third.json()["error"] == "invalid_grant"
+    assert mcp(c, first["access_token"]).status_code == 401 and mcp(c, retry["access_token"]).status_code == 401
+
+
+def test_passkey_registration_refuses_duplicate_credential_id(hub):
+    c, owner = hub
+    H = lambda tok: {"Authorization": f"Bearer {tok}"}
+    inv = c.post("/invites", headers=H(owner), json={"handle": "ada", "role": "human"}).json()
+    ada = c.post("/invites/claim", json={"code": inv["code"]}).json()["token"]
+    kobby_dev = Authenticator()
+    opts = c.post("/auth/passkey/register/options", headers=H(owner)).json()
+    assert c.post("/auth/passkey/register", headers=H(owner), json=kobby_dev.create(opts, "http://testserver")).json() == {"added": True}
+    evil = Authenticator()
+    evil.cred = kobby_dev.cred
+    opts2 = c.post("/auth/passkey/register/options", headers=H(ada)).json()
+    r = c.post("/auth/passkey/register", headers=H(ada), json=evil.create(opts2, "http://testserver"))
+    assert r.status_code == 400
+    assert len(c.get("/auth/passkeys", headers=H(owner)).json()) == 1
+    assert c.get("/auth/passkeys", headers=H(ada)).json() == []
+    o = c.post("/auth/passkey/options").json()
+    assert c.post("/auth/passkey/signin", json=kobby_dev.get(o, "http://testserver", "kobby")).status_code == 200

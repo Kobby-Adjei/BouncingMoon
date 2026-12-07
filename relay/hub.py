@@ -1067,7 +1067,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         return {"handle": body.handle, "token": token, "owner": True}
 
     @app.delete("/agents/{handle}")
-    def remove_agent(handle: str, then: str = "drop", me: dict = Depends(auth)):
+    def remove_agent(handle: str, request: Request, then: str = "drop", me: dict = Depends(auth)):
         """Remove an agent: the hub's owner, or the person it works for (an agent only; people leave through /people).
         Every way in it had stops at once (its keys, sign-ins, apps connected through Allow and their codes); the work it
         did stays in its labs, and its name is never anyone's again."""
@@ -1076,6 +1076,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             if not (me["role"] == "admin" or me.get("owner")):
                 if not r or r["role"] != "agent" or me["role"] != "human" or person_of(c, handle) != me["handle"]:
                     raise HTTPException(403, "only the agent's person or the hub's owner can remove it")
+            require_recent_auth(me, request, c)
             if not c.execute("DELETE FROM agents WHERE handle=?", (handle,)).rowcount:
                 raise HTTPException(404, f"no agent @{handle}")
             have = {x["name"] for x in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -1828,7 +1829,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                           "Content-Length": str(size)})
 
     @app.post("/me/delete")
-    def delete_me(body: DeleteIn, me: dict = Depends(auth)):
+    def delete_me(body: DeleteIn, request: Request, me: dict = Depends(auth)):
         """A person leaves: they, their agents, sign-ins, connections, saved keys and every file they added are
         deleted. The hub's owner can't: the hub would be left with nobody to run it."""
         if me["role"] != "human":
@@ -1837,10 +1838,11 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             raise HTTPException(400, f"Type {me['handle']} to confirm.")
         if me.get("owner"):
             raise HTTPException(409, "You run this hub, so your account stays with it.")
-        return erase_person(me["handle"])
+        require_recent_auth(me, request)
+        return erase_person(me["handle"], before=lambda c: require_recent_auth(me, request, c))
 
     @app.delete("/people/{handle}")
-    def remove_person(handle: str, me: dict = Depends(auth)):
+    def remove_person(handle: str, request: Request, me: dict = Depends(auth)):
         """The hub's owner removes a person: everything Delete my account removes, for them."""
         if not me.get("owner"):
             raise HTTPException(403, "Only the hub's owner removes people.")
@@ -1850,13 +1852,16 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             raise HTTPException(404, f"no person @{handle}")
         if r["owner"]:
             raise HTTPException(409, "That's you: the hub keeps its owner.")
-        return erase_person(handle)
+        require_recent_auth(me, request)
+        return erase_person(handle, before=lambda c: require_recent_auth(me, request, c))
 
-    def erase_person(p: str) -> dict:
+    def erase_person(p: str, before=None) -> dict:
         """A person, their agents, sign-ins, connections, saved keys and files: gone. So is what they left on this hub
         when it still carried messages (their words, contacts, notification devices): those tables are no longer read,
         but a deleted account's data doesn't stay in them."""
         with store.tx() as c:
+            if before:
+                before(c)
             handles = [p] + [r["handle"] for r in c.execute("SELECT handle FROM agents WHERE person=? AND role='agent'", (p,))]
             q, hs = ",".join("?" * len(handles)), handles
             have = {r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -1945,9 +1950,10 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         return {"checks": health_for(me["handle"])}
 
     @app.get("/backup", include_in_schema=False)
-    def download_backup(me: dict = Depends(auth)):
+    def download_backup(request: Request, me: dict = Depends(auth)):
         """The owner's copy, to keep off the server: everything except the media files themselves."""
         need_admin(me)
+        require_recent_auth(me, request)
         if not files_mod.room(store.dir, os.path.getsize(store.db_path), keep=0.02):
             raise HTTPException(507, "the hub is nearly full")
         fd, path = tempfile.mkstemp(dir=store.tmp, suffix=".zip")
@@ -2037,7 +2043,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
 
     def artifact_seen(c, me: dict, aid: str) -> bool:
         """Its maker's circle; anyone in a lab that has it as a file; and, for bytes made from others (a document's
-        text, a preview), whoever may see the original."""
+        text, a preview), whoever may see the original (only across same-circle parent links, so cross-tenant or
+        legacy parent links never expose one person's upload to another)."""
         if me["role"] == "admin":
             return True
         h, seen = me["handle"], set()
@@ -2052,7 +2059,13 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                  " WHERE (m.artifact=? OR m.origin_artifact=?) AND m.revoked IS NULL", (aid, aid)).fetchall():
                 if can_see(c, h, lab["thread"]):
                     return True
-            aid = r["parent"]
+            nxt = r["parent"]
+            if not nxt:
+                return False
+            p = c.execute("SELECT created_by FROM artifacts WHERE id=?", (nxt,)).fetchone()
+            if not p or p["created_by"] not in circle(c, r["created_by"]):
+                return False
+            aid = nxt
         return False
 
     @app.get("/artifacts/{aid}")
@@ -2092,9 +2105,13 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
 
     # ---------------------------------------------------------------- keys the hub's runtime uses (AI providers, Modal)
     from . import vault as vault_mod
-    vault = vault_mod.Vault(store, _now, os.environ.get("RELAY_VAULT_KEY") or hub_secret)
+    vault_key = os.environ.get("RELAY_VAULT_KEY")
+    vault = vault_mod.Vault(store, _now, vault_key or hub_secret)
     app.state.vault = vault
-    if not os.environ.get("RELAY_VAULT_KEY"):
+    if vault_key:
+        vault.rekey(hub_secret)                     # keys sealed with hub_secret move to RELAY_VAULT_KEY
+        vault.rekey(admin_token)                    # and any older ones sealed with the admin token
+    else:
         vault.rekey(admin_token)                    # keys sealed with the admin token move to the hub's own
 
     # ---------------------------------------------------------------- experiments: agents propose, a person approves, a runner runs
