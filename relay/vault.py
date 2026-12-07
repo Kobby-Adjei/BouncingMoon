@@ -76,6 +76,7 @@ class Vault:
         old.aead = _aead(old_secret)
         moved = 0
         with self.store.tx() as c:
+            c.execute("PRAGMA secure_delete = ON")
             for r in c.execute("SELECT * FROM vault_keys").fetchall():
                 try:
                     self._open(r)

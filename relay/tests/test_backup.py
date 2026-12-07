@@ -165,18 +165,22 @@ def test_vault_key_migration_rekeys_from_hub_secret_and_isolates_backups(tmp_pat
     owner = c1.post("/owner", headers={"Authorization": "Bearer adm"}, json={"handle": "kobby"}).json()["token"]
     app1.state.vault.save_ai_key("kobby", "ai-claude", "api.anthropic.com", "sk-ant-secret-123456")
     assert app1.state.vault.ai_key("kobby", "ai-claude") == "sk-ant-secret-123456"
+    with app1.state.store.ro() as cx:
+        old_sealed = bytes(cx.execute("SELECT sealed FROM vault_keys WHERE owner='kobby' AND name='ai-claude'").fetchone()["sealed"])
 
     # Restart with RELAY_VAULT_KEY set: existing key still decrypts and is re-sealed under RELAY_VAULT_KEY
     monkeypatch.setenv("RELAY_VAULT_KEY", "separate-railway-vault-secret-abcdef123456")
     app2 = create_app(data_dir=str(tmp_path), admin_token="adm")
     assert app2.state.vault.ai_key("kobby", "ai-claude") == "sk-ant-secret-123456"
 
-    # Backup zip's hub_secret can no longer decrypt the vaulted key
+    # Backup zip's hub_secret can no longer decrypt the vaulted key, and compacted backup retains no pre-rekey ciphertext bytes
     c2 = TestClient(app2)
     z = zipfile.ZipFile(io.BytesIO(c2.get("/backup", headers={"Authorization": f"Bearer {owner}"}).content))
     hub_secret = z.read("hub_secret").decode().strip()
+    db_bytes = z.read("relay.db")
+    assert old_sealed not in db_bytes
     db_file = tmp_path / "restored.db"
-    db_file.write_bytes(z.read("relay.db"))
+    db_file.write_bytes(db_bytes)
     con = sqlite3.connect(str(db_file))
     con.row_factory = sqlite3.Row
     row = con.execute("SELECT * FROM vault_keys WHERE owner='kobby' AND name='ai-claude'").fetchone()

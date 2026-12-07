@@ -1072,11 +1072,13 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         Every way in it had stops at once (its keys, sign-ins, apps connected through Allow and their codes); the work it
         did stays in its labs, and its name is never anyone's again."""
         with store.tx() as c:
-            r = c.execute("SELECT role FROM agents WHERE handle=?", (handle,)).fetchone()
+            r = c.execute("SELECT role, owner FROM agents WHERE handle=?", (handle,)).fetchone()
             if not (me["role"] == "admin" or me.get("owner")):
                 if not r or r["role"] != "agent" or me["role"] != "human" or person_of(c, handle) != me["handle"]:
                     raise HTTPException(403, "only the agent's person or the hub's owner can remove it")
             require_recent_auth(me, request, c)
+            if r and r["owner"]:
+                raise HTTPException(409, "The hub keeps its owner.")
             if not c.execute("DELETE FROM agents WHERE handle=?", (handle,)).rowcount:
                 raise HTTPException(404, f"no agent @{handle}")
             have = {x["name"] for x in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}

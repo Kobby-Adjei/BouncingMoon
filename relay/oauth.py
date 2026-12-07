@@ -488,6 +488,8 @@ def mount(app, hub) -> None:
                             "SELECT 1 FROM oauth_tokens WHERE family=? AND kind='refresh' AND revoked IS NULL AND expires>?",
                             (r["family"], now())).fetchone() and same_agent(c, r["handle"], r["created"])):
                         c.execute("UPDATE oauth_tokens SET rotated=NULL WHERE token_hash=?", (r["token_hash"],))
+                        c.execute("UPDATE oauth_tokens SET revoked=? WHERE family=? AND kind='refresh' AND revoked IS NULL",
+                                  (now(), r["family"]))
                         return js(issue(c, r["handle"], r["person"], cl["client_id"], r["scope"] or SCOPE, r["family"]))
                     # an old refresh token again, later: it was copied. End the connection.
                     c.execute("UPDATE oauth_tokens SET revoked=? WHERE family=? AND revoked IS NULL", (now(), r["family"]))

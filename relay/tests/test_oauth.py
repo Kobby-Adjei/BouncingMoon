@@ -383,6 +383,10 @@ def test_a_rotated_refresh_token_allows_at_most_one_grace_retry(hub):
     first = c.post("/oauth/token", data=body).json()
     retry = c.post("/oauth/token", data=body).json()
     assert "access_token" in first and "access_token" in retry
+    # Only one live refresh token remains in the family (no branch split)
+    with c.app.state.store.ro() as db:
+        live = db.execute("SELECT COUNT(*) AS n FROM oauth_tokens WHERE kind='refresh' AND revoked IS NULL").fetchone()["n"]
+    assert live == 1
     third = c.post("/oauth/token", data=body)
     assert third.status_code == 400 and third.json()["error"] == "invalid_grant"
     assert mcp(c, first["access_token"]).status_code == 401 and mcp(c, retry["access_token"]).status_code == 401

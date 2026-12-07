@@ -986,8 +986,9 @@ def test_backup_and_destructive_routes_require_step_up(rs):
     stale_ada = stale_session(c, fake, "ada@example.com")
     assert is_step_up(c.post("/me/delete", headers=H(stale_ada), json={"confirm": "ada"}))
 
-    # After step-up confirmation, owner can back up, remove passkey, remove agent, and remove ada
+    # After step-up confirmation, owner can back up, remove passkey, remove agent, and remove ada — but never delete themselves
     fresh_owner = step_up_by_email(c, fake, stale_owner, "kobby@example.com")
+    assert c.delete("/agents/kobby", headers=H(fresh_owner)).status_code == 409
     assert c.get("/backup", headers=H(fresh_owner)).status_code == 200
     assert c.delete(f"/auth/passkeys/{pk_id}", headers=H(fresh_owner)).status_code == 200
     assert c.delete("/agents/bot", headers=H(fresh_owner)).status_code == 200
