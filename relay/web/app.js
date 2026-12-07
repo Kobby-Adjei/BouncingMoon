@@ -4749,8 +4749,11 @@ function agentsSheet() {
     };
     const others = head ? usable().filter((a) => !NB.people[a.handle]) : [];
     const addItems = () => [...others.map((a) => ({ face: a.handle, label: nm(a.handle), about: who(a.handle).kind, run: async () => {
+      const dialog = body.closest("dialog");
       const joined = await act(() => joinNotebook(a.handle), `${nm(a.handle)} is in`);
-      if (joined && body.closest("dialog[open]") && mayEdit(a)) openAgentSettings(a.handle);
+      if (!joined || !dialog?.open) return;
+      dialog.close();
+      if (!document.querySelector("dialog[open]") && mayEdit(a)) allAgentsSheet(a.handle);
     } })),
       others.length ? "-" : null, ...newAgentItems()];
     fill(body, ...Object.values(NB.people).map(row),
@@ -4901,14 +4904,21 @@ function freeName(base) {
 function agentHandleField(value) {
   const id = `f${++uid}`;
   const name = input({ value, maxlength: "32", autocapitalize: "off" });
-  const err = h("p", { id, class: "err", role: "alert", hidden: true }, "That's a server address. It goes in ",
+  const err = h("p", { id, class: "err", role: "alert", hidden: true });
+  const addressHint = h("span", null, "That's a server address. It goes in ",
     h("button", { class: "link", type: "button", onclick: () => openKeys("own", true) }, "Keys"), ".");
-  const check = () => {
-    const address = /:\/\/|\.\p{L}|^http/iu.test(name.value.trim());
-    err.hidden = !address;
-    name.setAttribute("aria-invalid", String(address));
-    if (address) name.setAttribute("aria-describedby", id);
+  const showError = (message) => {
+    fill(err, message);
+    err.hidden = !message;
+    name.setAttribute("aria-invalid", String(!!message));
+    if (message) name.setAttribute("aria-describedby", id);
     else name.removeAttribute("aria-describedby");
+  };
+  const check = () => {
+    const value = name.value.trim();
+    const ipv4 = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(value) && value.split(".").every((part) => Number(part) <= 255);
+    const address = value.includes("/") || /^www\.|\.(?:com|ai|io|org|net|co|dev|app)$/i.test(value) || ipv4;
+    showError(address ? addressHint : null);
     return !address;
   };
   slug(name);
@@ -4919,9 +4929,13 @@ function agentHandleField(value) {
       h("div", { class: "agent-handle" }, h("span", { "aria-hidden": "true" }, "@"), name), err),
     validate: () => {
       if (!check()) { name.focus(); return false; }
-      const handle = name.value.trim();
-      if (mayEdit(AGENTS[handle])) { openAgentSettings(handle); return false; }
-      return true;
+      const handle = name.value.trim().toLowerCase();
+      const existing = Object.hasOwn(AGENTS, handle) ? AGENTS[handle]
+        : Object.values(AGENTS).find((a) => a.name && a.name.toLowerCase() === handle);
+      if (!existing) return true;
+      if (existing.person === ME.handle && mayEdit(existing)) openAgentSettings(existing.handle);
+      else { showError("That name is taken."); name.focus(); }
+      return false;
     },
   };
 }
