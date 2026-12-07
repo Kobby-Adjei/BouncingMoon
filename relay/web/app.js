@@ -3275,7 +3275,7 @@ function proofBody(d, name) {
   const summary = j ? h("div", { class: "vnote proofsum", style: "border-top:0", "data-k": "proof-summary" },
     h("p", null, h("b", { text: `${STATUS[j.status] || j.status}` }), idea_ ? ` · ${idea_.text}` : ""),
     j.reason ? h("p", { class: "hint", text: j.reason }) : null,
-    j.gates ? h("ul", { class: "plist" }, ...Object.entries(j.gates).map(([k, g]) => h("li", null, m(g.state === "pass" ? "pass" : g.state === "fail" ? "fail" : "waiting"), ` ${GATE[k] || k}: `, h("span", { class: "dim", text: g.says || g.state || "" })))) : null,
+    j.gates ? h("ul", { class: "plist" }, ...Object.entries(j.gates).map(([k, g]) => h("li", null, m(g.state === "pass" ? "pass" : g.state === "fail" ? "fail" : "waiting"), ` ${GATE[k] || k}: `, h("span", { class: "dim", text: g.notice ? `${g.notice} ${g.says || ""}`.trim() : (g.says || g.state || "") })))) : null,
     h("p", { class: "hint", text: [(j.runs || []).length ? `${plural(j.runs.length, "counted run")}: ${(j.runs || []).map((r) => r.id).slice(0, 6).join(", ")}${j.runs.length > 6 ? "…" : ""}` : "No counted runs",
       (j.checks || []).length ? plural(j.checks.length, "second opinion") : null,
       `signed by ${j.hub || "this hub"}${sig.key_id ? ` (key ${sig.key_id})` : ""}`, j.issued ? `on ${stamp(j.issued)}` : null].filter(Boolean).join(" · ") })) : null;

@@ -790,8 +790,8 @@ class Hypotheses:
                      or (seen_gate["value"] if seen_gate else None) != GATE_RULES)
             ok = True
             # (a head's decision stands, but its gate snapshot is worked out again too: a receipt shows those gates)
-            for r in c.execute("SELECT id FROM hypotheses WHERE status!='untested' AND ((decided_by IS NULL "
-                               "AND COALESCE(gates_version, 0) < ?) OR ?)", (GATES_VERSION, int(stale))).fetchall():
+            for r in c.execute("SELECT id FROM hypotheses WHERE status!='untested' AND COALESCE(reason, '') NOT LIKE 'Replaced by %' "
+                               "AND ((decided_by IS NULL AND COALESCE(gates_version, 0) < ?) OR ?)", (GATES_VERSION, int(stale))).fetchall():
                 ok = self.safe_evaluate(c, r["id"], quiet=True) and ok     # one bad row mustn't stop the hub from starting
             if meta and ok:                           # only once every one was worked out: a failed one is tried next start
                 c.execute("INSERT INTO meta(key, value) VALUES ('rival_rule', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -1257,7 +1257,7 @@ class Hypotheses:
 
     def _run_failers(self, c, r, run: str, rows: list) -> list:
         """Finished 'fails' checks of a task that made, cited or read `run`, newer than that task's latest finish,
-        by someone with no hand in the run."""
+        by someone with no hand in the run, who opened that exact run before giving the verdict."""
         people, tasks = self._producers(c, r["id"], run, rows)
         out = []
         for t in sorted(tasks):
@@ -1269,6 +1269,9 @@ class Hypotheses:
                     continue
                 if tt["finished"] and k["finished"] is not None and k["finished"] < tt["finished"]:
                     continue
+                if not c.execute("SELECT 1 FROM evidence WHERE task=? AND ref=? AND (? IS NULL OR created<=?)",
+                                 (k["id"], run, k["finished"], k["finished"])).fetchone():
+                    continue                  # it didn't open the run itself, before its verdict
                 out.append(k)
         return out
 

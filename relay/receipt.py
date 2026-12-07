@@ -191,24 +191,25 @@ def build(c, hid: str, origin: str = "") -> dict:
         if r["status"] == "falsified":
             must |= set((g.get("code") or {}).get("checks") or [])
             must |= set((g.get("evidence") or {}).get("checks") or [])
-            if not must and code.get("why") == "wrong_way" and d.get("rows"):
+            if not must and not r["decided_by"] and code.get("why") == "wrong_way" and d.get("rows"):
+                def _opened_holds(tid, ref):
+                    return [k["id"] for k in c.execute(
+                        "SELECT k.id FROM lab_tasks k WHERE k.checks=? AND k.kind='check' AND k.status='done' AND k.verdict='holds' "
+                        "AND EXISTS (SELECT 1 FROM evidence e WHERE e.task=k.id AND e.ref=? AND (k.finished IS NULL OR e.created<=k.finished))",
+                        (tid, ref))]
                 for ref in sorted({u["run"] for u in d["rows"] if u.get("run")}):
                     for t in c.execute("SELECT id FROM lab_tasks WHERE run=?", (ref,)):
-                        for k in c.execute("SELECT id FROM lab_tasks WHERE checks=? AND kind='check' AND status='done' AND verdict='holds'", (t["id"],)):
-                            must.add(k["id"])
+                        must.update(_opened_holds(t["id"], ref))
                     for t in c.execute("SELECT task FROM hypothesis_runs WHERE hypothesis=? AND run=? AND task IS NOT NULL", (hid, ref)):
-                        for k in c.execute("SELECT id FROM lab_tasks WHERE checks=? AND kind='check' AND status='done' AND verdict='holds'", (t["task"],)):
-                            must.add(k["id"])
+                        must.update(_opened_holds(t["task"], ref))
                     if ref.startswith("code_run:") and ref.split(":", 1)[1].isdigit():
                         x = c.execute("SELECT task FROM code_runs WHERE id=?", (int(ref.split(":", 1)[1]),)).fetchone()
                         if x and x["task"]:
-                            for k in c.execute("SELECT id FROM lab_tasks WHERE checks=? AND kind='check' AND status='done' AND verdict='holds'", (x["task"],)):
-                                must.add(k["id"])
+                            must.update(_opened_holds(x["task"], ref))
                     elif c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='experiments'").fetchone():
                         x = c.execute("SELECT task FROM experiments WHERE id=?", (ref,)).fetchone()
                         if x and x["task"]:
-                            for k in c.execute("SELECT id FROM lab_tasks WHERE checks=? AND kind='check' AND status='done' AND verdict='holds'", (x["task"],)):
-                                must.add(k["id"])
+                            must.update(_opened_holds(x["task"], ref))
         checks = [check_of(k) for t in ids for k in c.execute("SELECT * FROM lab_tasks WHERE checks=? AND kind='check' AND status!='dropped' ORDER BY id", (t,))]
         listed = {x["task"] for x in checks}
         for kid in sorted(must):

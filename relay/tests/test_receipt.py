@@ -105,17 +105,23 @@ def test_signing_uses_a_vetted_library_and_matches_the_plain_python_verifier(tmp
 
 
 def test_a_falsified_receipt_includes_the_check_that_falsified_it(board):
-    """A losing run confirmed on the hub's reading task (hypothesis IS NULL) still appears in the falsified receipt's checks."""
+    """A losing run confirmed on an unlinked hub reading task (hypothesis IS NULL) still appears in the falsified receipt's checks."""
     from relay.tests.test_hypotheses import give
     from relay.tests.test_planted import _declared, _open_and_hold, _runner_run
     c, app, kobby, labx = board
     h = _declared(c, kobby, labx, "Packing hurts at 8B").json()
     loss = ([80.0, 80.4, 79.8], [76.0, 76.3, 75.9])
-    xid, _ = _runner_run(app, labx, None, "claude", h=h["id"], values=loss)
+    xid, log = _runner_run(app, labx, None, "claude", values=loss)
     with app.state.store.tx() as cx:
         app.state.tasks.run_ended(cx, cx.execute("SELECT * FROM experiments WHERE id=?", (xid,)).fetchone(), "done", "finished")
-        rt = cx.execute("SELECT id FROM lab_tasks WHERE run=?", (xid,)).fetchone()["id"]
-    app.state.tasks.finish("claude", rt, "It hurt.", [], finding="refutes")
+        rt_row = cx.execute("SELECT id, hypothesis FROM lab_tasks WHERE run=?", (xid,)).fetchone()
+    assert rt_row["hypothesis"] is None
+    rt = rt_row["id"]
+    app.state.tasks.finish("claude", rt, "It hurt.", [], finding="inconclusive")
+    s = give(app, labx["id"], "claude", "Cite run.", hypothesis=h["id"])
+    with app.state.store.tx() as cx:
+        er = app.state.provenance.record(cx, labx["id"], s, "claude", "run", xid, log)
+    app.state.tasks.finish("claude", s, "It hurt.", [], finding="refutes", claims=[{"text": "ran", "kind": "run", "evidence": er, "quote": "done"}])
     k = _open_and_hold(app, labx, rt, xid, "gpt")
     r = c.get(f"/hypotheses/{h['id']}/receipt", headers=H(kobby)).json()
     assert r["status"] == "falsified"

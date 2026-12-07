@@ -823,6 +823,11 @@ def test_a_failing_check_on_a_counted_runs_task_blocks_survival(board):
     app.state.tasks.finish("claude", t2, "Ran experiment.", [], finding="inconclusive")
     _open_and_hold(app, labx, t2, _ref(app, run_ev), "gpt")
     assert _hyp(c, kobby, h)["status"] == "survived"
+    # A fails check that didn't open the counted run cannot overturn a survived verdict
+    k_blind = give(app, labx["id"], "gemini", "Fail without opening.", checks=t2)
+    app.state.tasks.finish("gemini", k_blind, "Blind fail.", [], "fails")
+    assert _hyp(c, kobby, h)["status"] == "survived"
+
     kf = give(app, labx["id"], "gemini", "Check the run.", checks=t2)
     with app.state.store.tx() as cx:
         app.state.provenance.record(cx, labx["id"], kf, "gemini", "run", _ref(app, run_ev), "opened")
@@ -832,7 +837,7 @@ def test_a_failing_check_on_a_counted_runs_task_blocks_survival(board):
     rec = c.get(f"/hypotheses/{h['id']}/receipt", headers=H(kobby)).json()
     assert any(k["task"] == kf and k["verdict"] == "fails" for k in rec["checks"])
 
-    # Also on the hub's reading task (lab_tasks.run, hypothesis IS NULL)
+    # Also on an unlinked hub reading task (lab_tasks.run, hypothesis IS NULL)
     h2 = _declared(c, kobby, labx, "Packing helps at 11B").json()
     a2 = give(app, labx["id"], "claude", "Find source.", hypothesis=h2["id"])
     ev2 = opened(app, labx, "claude", a2)
@@ -841,11 +846,17 @@ def test_a_failing_check_on_a_counted_runs_task_blocks_survival(board):
     k2 = give(app, labx["id"], "gpt", "Check source.", checks=a2)
     opened(app, labx, "gpt", k2)
     app.state.tasks.finish("gpt", k2, "Holds.", [], "holds")
-    xid, _ = _runner_run(app, labx, None, "claude", h=h2["id"])
+    xid, log = _runner_run(app, labx, None, "claude")
     with app.state.store.tx() as cx:
         app.state.tasks.run_ended(cx, cx.execute("SELECT * FROM experiments WHERE id=?", (xid,)).fetchone(), "done", "finished")
-        rt = cx.execute("SELECT id FROM lab_tasks WHERE run=?", (xid,)).fetchone()["id"]
+        rt_row = cx.execute("SELECT id, hypothesis FROM lab_tasks WHERE run=?", (xid,)).fetchone()
+    assert rt_row["hypothesis"] is None
+    rt = rt_row["id"]
     app.state.tasks.finish("claude", rt, "It helped.", [], finding="inconclusive")
+    s2 = give(app, labx["id"], "claude", "Use that run.", hypothesis=h2["id"])
+    with app.state.store.tx() as cx:
+        er = app.state.provenance.record(cx, labx["id"], s2, "claude", "run", xid, log)
+    app.state.tasks.finish("claude", s2, "Cited run.", [], finding="inconclusive", claims=[{"text": "ran", "kind": "run", "evidence": er, "quote": "done"}])
     _open_and_hold(app, labx, rt, xid, "gpt")
     assert _hyp(c, kobby, h2)["status"] == "survived"
     kfr = give(app, labx["id"], "gemini", "Check the reading task.", checks=rt)
