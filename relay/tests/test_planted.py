@@ -109,7 +109,8 @@ def test_numbers_from_before_the_declaration_dont_count(board):
     app.state.cloud.close(n)
     app.state.tasks.finish("claude", n, "Ran it.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
     x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
-    assert x["gates"]["code"]["state"] == "waiting"                                   # every number predates the declaration
+    assert x["gates"]["code"]["test"]["arms"]["new"]["n"] == 0                        # every number predates the declaration
+    assert x["gates"]["code"]["state"] == "fail" and x["gates"]["code"]["why"] == "declared_late"   # and the run came first
 
 
 def _run(app, labx, n, base, new):

@@ -8,6 +8,7 @@ honest flow next to each still working:
 - an idea "supported" by quoting a file an agent wrote into the lab itself.
 """
 import re
+import zlib
 
 from relay import hypotheses as HY
 from relay.tests.test_hosted import H
@@ -216,7 +217,7 @@ def test_exploring_before_an_idea_exists_still_lets_its_test_be_declared(board):
 
 # ---------------------------------------------------------------- 18: a file written in the lab as a source
 def _supported_by_file(c, app, kobby, labx, by, text, fetched=False):
-    h = c.post(f"/labs/{labx['id']}/hypotheses", headers=H(kobby), json={"text": f"Method X helps ({by}, fetched={fetched})"}).json()
+    h = c.post(f"/labs/{labx['id']}/hypotheses", headers=H(kobby), json={"text": f"Method X helps ({by}, fetched={fetched}, {zlib.crc32(text.encode())})"}).json()
     n = give(app, labx["id"], "claude", "Read it.", hypothesis=h["id"])
     if by == "kobby":                                                                     # the person uploads it
         art = c.post("/artifacts", params={"name": "report.txt", "mime": "text/plain"}, content=text.encode(), headers=H(kobby)).json()["id"]
@@ -244,8 +245,11 @@ def test_a_file_an_agent_wrote_cant_support_an_idea_but_an_outside_one_can(board
     assert own["gates"]["code"]["state"] == "n/a" and own["status"] != "survived"
     fetched = _supported_by_file(c, app, kobby, labx, "claude", text, fetched=True)       # brought in from its source
     assert fetched["gates"]["evidence"]["state"] == "pass" and fetched["status"] == "survived", fetched["gates"]
-    uploaded = _supported_by_file(c, app, kobby, labx, "kobby", text)                     # a paper the person brought
+    paper = "In our study Method X achieved 95.0 percent accuracy against an 80.0 percent baseline."
+    uploaded = _supported_by_file(c, app, kobby, labx, "kobby", paper)                    # a paper the person brought
     assert uploaded["gates"]["evidence"]["state"] == "pass" and uploaded["status"] == "survived", uploaded["gates"]
+    again = _supported_by_file(c, app, kobby, labx, "kobby", text)                        # the agent's own bytes, re-added by
+    assert again["gates"]["evidence"]["why"] == "own_file" and again["status"] != "survived"   # the person: still the agent's
 
 
 # ---------------------------------------------------------------- stored verdicts are worked out again once
@@ -267,3 +271,119 @@ def test_a_stored_verdict_is_worked_out_again_under_these_rules(board):
         cx.execute("UPDATE hypotheses SET status='survived' WHERE id=?", (h["id"],))
     HY.Hypotheses(app.state.hypotheses.hub)
     assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] == "survived"
+
+
+# ---------------------------------------------------------------- review follow-ups
+def test_a_later_seed_without_group_doesnt_move_a_finished_grouped_verdict_and_a_receipt_keeps_the_lines():
+    rows = [{"arm": a, "seed": i, "value": v, "group": f"rec{i}"} for a, vals in (("base", BASE), ("new", NEW)) for i, v in enumerate(vals)]
+    assert HY.verdict(TEST, rows + [{"arm": "new", "seed": 9, "value": 1.0}])["verdict"] == "pass"
+    mixed = [{**r, "group": "rec1" if r["seed"] == 0 else None} for r in rows]
+    d = HY.directed_test(mixed, "new", "base", True, 3)
+    again = HY.directed_test(d["all_rows"], "new", "base", True, 3)                      # what a receipt carries, judged again
+    assert HY.judge(again, "acc", planned=3)["why"] == "ungrouped" and d["extra"] == 0
+    assert HY.replications({**d, "planned": 3}) == 0
+
+
+def test_two_files_of_one_name_the_run_had_the_newer(board):
+    c, app, kobby, labx = board
+    _cloud(c, kobby, labx)
+    old = _file(app, labx, "features.npy", _npy((3, 2)))
+    _fetched(app, labx, old, "https://zenodo.org/records/1/files/features.npy", "features.npy")
+    app.state.datachecks.inspect("claude", _row(app, labx), None, [old])
+    new = _file(app, labx, "features.npy", _npy((4, 2)))                                  # a replacement, never checked
+    h = _declared(c, kobby, labx, "The newer file of one name")
+    n = give(app, labx["id"], "claude", "Run on it.", hypothesis=h["id"])
+    ev, ref = _run(app, labx, n, "raw = open('data/features.npy', 'rb').read()\n" + _metric_lines(lambda i: None))
+    with app.state.store.ro() as cx:
+        assert app.state.datachecks.run_files(cx, labx["id"], ref) == [new]
+    _supports_and_check(app, labx, n, ev, ref)
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["gates"]["data"]["why"] == "unchecked" and x["status"] != "survived"
+
+
+def test_data_made_from_one_recording_is_still_one_recording(board):
+    c, app, kobby, labx = board
+    _cloud(c, kobby, labx)
+    (wav,) = _clips(app, labx, ["1-100032-A-0.wav"])
+    emb = _file(app, labx, "embeddings.npz", b"PK\x05\x06" + b"\x00" * 18)               # an empty zip a run made from it
+    with app.state.store.tx() as cx:
+        app.state.datachecks.made(cx, labx["id"], emb, "claude", "code_run:0", [wav])
+    app.state.datachecks.inspect("claude", _row(app, labx), None, [emb])
+    h = _declared(c, kobby, labx, "Embeddings of one recording as three groups")
+    n = give(app, labx["id"], "claude", "Run on them.", hypothesis=h["id"])
+    ev, ref = _run(app, labx, n, "raw = open('data/embeddings.npz', 'rb').read()\n" + _metric_lines(lambda i: f"chunk_{i}"))
+    _supports_and_check(app, labx, n, ev, ref)
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["gates"]["data"]["why"] == "more_groups" and x["status"] != "survived"
+
+
+def test_reading_and_preparing_dont_stop_a_test_being_declared(board):
+    c, app, kobby, labx = board
+    h = c.post(f"/labs/{labx['id']}/hypotheses", headers=H(kobby), json={"text": "Read the protocol first"}).json()
+    n = give(app, labx["id"], "claude", "Read the protocol.", hypothesis=h["id"])
+    mid = _file(app, labx, "protocol.txt", b"Run each arm on three seeds.", mime="text/plain")
+    with app.state.store.tx() as cx:
+        app.state.provenance.record(cx, labx["id"], n, "claude", "file", mid, "Run each arm on three seeds.")
+    ok = c.post(f"/hypotheses/{h['id']}/test", headers=H(kobby), json=TEST)
+    assert ok.status_code == 200
+
+
+def test_a_stored_verdict_declared_after_a_run_doesnt_pass(board):
+    c, app, kobby, labx = board
+    _cloud(c, kobby, labx)
+    h = _declared(c, kobby, labx, "Declared after a run, stored before the rule")
+    n = give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    _run(app, labx, n, "print('peek: new wins')")
+    with app.state.store.tx() as cx:                    # as an old declare() let it: the test stamped after that run
+        cx.execute("UPDATE hypotheses SET declared_at=? WHERE id=?", (app.state.hypotheses.hub.now(), h["id"]))
+    ev, ref = _run(app, labx, n, _metric_lines(lambda i: None))
+    _supports_and_check(app, labx, n, ev, ref)
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["gates"]["code"]["why"] == "declared_late" and x["status"] != "survived"
+
+
+def test_a_check_moves_a_verdict_that_waited_on_it(board):
+    c, app, kobby, labx = board
+    _cloud(c, kobby, labx)
+    mid = _file(app, labx, "features.npy", _npy((3, 2)))
+    _fetched(app, labx, mid, "https://zenodo.org/records/1/files/features.npy", "features.npy")
+    h = _declared(c, kobby, labx, "Waits on its data check")
+    n = give(app, labx["id"], "claude", "Run on it.", hypothesis=h["id"])
+    ev, ref = _run(app, labx, n, "raw = open('data/features.npy', 'rb').read()\n" + _metric_lines(lambda i: None))
+    _supports_and_check(app, labx, n, ev, ref)
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] == "testing"
+    app.state.datachecks.inspect("claude", _row(app, labx), None, [mid])                  # nothing else happens after it
+    assert c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()["status"] == "survived"
+
+
+def test_other_formats_are_read_by_their_headers_only(board, tmp_path):
+    from relay import datacheck as DC
+    p = tmp_path / "old.pkl"
+    p.write_bytes(b"(lp0\nI1\naI2\na.")                                                 # protocol 0: no version byte
+    assert "error" not in DC.inspect_other(str(p), "old.pkl")
+    c, app, kobby, labx = board
+    fake = _file(app, labx, "features.npy", b"a,b\n1,2\n", by="kobby")                   # a CSV named .npy
+    n = give(app, labx["id"], "claude", "Profile it.")
+    said = app.state.hosted.call("claude", {"id": labx["id"], "thread": labx["thread"], "head": "kobby"}, "profile_data", {"id": fake}, n)
+    assert "features.npy: npy file" in said
+    with app.state.store.ro() as cx:
+        assert cx.execute("SELECT kind FROM data_checks WHERE file=?", (fake,)).fetchone()["kind"] == "error"
+
+
+def test_a_failed_reevaluation_is_tried_again_next_start(board, monkeypatch):
+    c, app, kobby, labx = board
+    h = _declared(c, kobby, labx, "One that fails to work out")
+    give(app, labx["id"], "claude", "Run it.", hypothesis=h["id"])
+    with app.state.store.tx() as cx:
+        cx.execute("DELETE FROM meta WHERE key='gate_rules'")
+    def boom(self, c, hid, quiet=False):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(HY.Hypotheses, "evaluate", boom)
+    HY.Hypotheses(app.state.hypotheses.hub)
+    with app.state.store.ro() as cx:
+        assert not cx.execute("SELECT 1 FROM meta WHERE key='gate_rules'").fetchone()
+    monkeypatch.undo()
+    HY.Hypotheses(app.state.hypotheses.hub)
+    with app.state.store.ro() as cx:
+        assert cx.execute("SELECT value FROM meta WHERE key='gate_rules'").fetchone()["value"] == HY.GATE_RULES
+

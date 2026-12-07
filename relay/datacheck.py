@@ -393,10 +393,10 @@ def inspect_other(path: str, name: str) -> dict:
                     f.seek(max(0, size - 4))
                     if f.read(4) != b"PAR1":
                         raise ValueError("it doesn't end the way a Parquet file does")
-        elif ext in (".pkl", ".pickle"):
-            if not head[:1] == b"\x80":
-                raise ValueError("it isn't a pickle")
-            out["protocol"] = head[1] if len(head) > 1 else None
+        elif ext in (".pkl", ".pickle"):                  # never unpickled: protocol 2+ says its version, 0 and 1 don't
+            if not head:
+                raise ValueError("it's empty")
+            out["protocol"] = head[1] if head[:1] == b"\x80" and len(head) > 1 else None
         elif ext == ".mat":
             out["header"] = head[:116].decode("latin-1", "replace").strip("\x00 ")[:116] if head[:6] == b"MATLAB" else None
         elif ext in (".txt", ".arff"):
@@ -677,6 +677,7 @@ class DataChecks:
                 o = self.origin(c, lab["id"], mid, name, f["created_by"], *self._lab_row(c, lab["id"], mid))
             out.append(words + f"\nSource: {o['words']}.")
         text = "\n\n".join(out)
+        self.changed(lab["id"])
         prov = getattr(hub, "provenance", None)
         ev = prov.keep(lab["id"], task, me, "run", "inspect:" + ",".join(ids)[:200], text, title="Data check") if prov and task else None
         with hub.store.tx() as c:
@@ -684,6 +685,17 @@ class DataChecks:
         return ((f"Evidence {ev} (this check: cite it in claims of kind run).\n" if ev else "") + text
                 + "\nBefore a forced-choice test, ask a model to describe a few clips in its own words first: if it doesn't hear "
                   "what the label says, the test can't either.")
+
+    def changed(self, lab_id: str) -> None:
+        """A file was checked: the lab's open verdicts are worked out again (one waiting on that check can move now)."""
+        hy = getattr(self.hub, "hypotheses", None)
+        if hy is None:
+            return
+        try:
+            with self.hub.store.tx() as c:
+                hy.refresh_lab(c, lab_id)
+        except Exception as e:
+            print(f"[relay] couldn't work out the verdicts of {lab_id} again: {e}", flush=True)
 
     def _lab_row(self, c, lab_id: str, mid: str) -> tuple:
         r = c.execute("SELECT run, task FROM lab_files WHERE lab=? AND file=? ORDER BY id LIMIT 1", (lab_id, mid)).fetchone()
@@ -740,25 +752,43 @@ class DataChecks:
     # ------------------------------------------------------------ what a run read, and whether it was checked
     def run_files(self, c, lab_id: str, ref: str) -> list:
         """The lab's data files a run read: its named inputs, and every data file its code names (all of them when the
-        code lists data/ instead of naming files)."""
-        code, inputs = "", []
+        code lists data/ instead of naming files). A name is the file the run's machine had under it: from the cell's own
+        manifest when it has one, else the latest version of that name the lab had when the run started, as staging does."""
+        code, inputs, staged, when = "", [], None, None
         if ref.startswith("code_run:"):
             n = ref.split(":", 1)[1]
-            x = c.execute("SELECT code FROM code_runs WHERE id=?", (int(n),)).fetchone() if n.isdigit() and c.execute(
+            x = c.execute("SELECT * FROM code_runs WHERE id=?", (int(n),)).fetchone() if n.isdigit() and c.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='code_runs'").fetchone() else None
-            code = x["code"] if x else ""
+            if x:
+                code, when = x["code"], x["created"]
+                try:
+                    man = json.loads(x["manifest"] or "{}") if "manifest" in x.keys() else {}
+                except ValueError:
+                    man = {}
+                if isinstance(man, dict) and isinstance(man.get("files"), list):
+                    staged = {str(f["name"]): str(f["media"]) for f in man["files"]
+                              if isinstance(f, dict) and f.get("media") and f.get("name") and not f.get("model")}
         elif c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
-            x = c.execute("SELECT code, inputs FROM experiments WHERE id=?", (ref,)).fetchone()
+            x = c.execute("SELECT * FROM experiments WHERE id=?", (ref,)).fetchone()
             if x:
                 code, inputs = x["code"], json.loads(x["inputs"] or "[]")
+                when = x["started"] if "started" in x.keys() and x["started"] else None
         files = {}
         weights = self.model_file_ids(c, lab_id)          # a model's files (its config.json…) are a model, not data
-        for r in c.execute("SELECT f.file, m.name FROM lab_files f JOIN media m ON m.id=f.file WHERE f.lab=? AND m.revoked IS NULL "
-                           "ORDER BY f.id", (lab_id,)):
-            if r["file"] in weights:
-                continue
-            if r["name"] and is_data(r["name"]):
-                files.setdefault(r["name"], r["file"])
+        if staged is not None:
+            for name, mid in staged.items():
+                if mid not in weights and is_data(name):
+                    files.setdefault(name, mid)
+        else:
+            seen = set()
+            for r in c.execute("SELECT f.file, m.name FROM lab_files f JOIN media m ON m.id=f.file WHERE f.lab=? AND m.revoked IS NULL "
+                               "AND f.at<=? ORDER BY f.at DESC, f.id DESC", (lab_id, when if when is not None else float("inf"))):
+                key = (r["name"] or r["file"]).lower()
+                if r["file"] in weights or key in seen:
+                    continue
+                seen.add(key)                             # the latest version of a name is the one in data/
+                if r["name"] and is_data(r["name"]):
+                    files.setdefault(r["name"], r["file"])
         made = {r["file"] for r in c.execute("SELECT file FROM file_sources WHERE run=?", (ref,))}
         lists = bool(LISTS_DIR.search(code or "")) and "data" in (code or "")
         out = [m for m in inputs if c.execute("SELECT 1 FROM lab_files WHERE lab=? AND file=?", (lab_id, m)).fetchone()]
@@ -818,16 +848,30 @@ class DataChecks:
                 "says": f"{len(files)} data file{'s' if len(files) != 1 else ''} checked, each with a known source"
                         + (f", from {len(recs)} recordings" if len(recs) > 1 else "") + "."}
 
+    def recordings(self, c, lab_id: str, mid: str, name: str, depth: int = 0) -> set:
+        """The source recordings a data file holds: an audio file's own, or those of the audio a run (or a check) made it
+        from, through each step back. Empty for data that doesn't come from audio."""
+        if is_audio(name or ""):
+            return {self.recording(c, lab_id, mid)}
+        s = self.source(c, mid)
+        out = set()
+        if s and s["made_from"] and depth < 4:
+            for f in json.loads(s["made_from"] or "[]"):
+                m = c.execute("SELECT name FROM media WHERE id=?", (f,)).fetchone()
+                out |= self.recordings(c, lab_id, f, (m["name"] if m else "") or "", depth + 1)
+        return out
+
     def _more_groups(self, c, lab_id: str, read: dict, groups: dict, names: dict) -> Optional[tuple]:
-        """(run or None, groups printed, recordings read) when the runs that read audio print more groups than the source
-        recordings that audio comes from, one run at a time and all of them together; else None. Clips sliced in memory
-        from one file, labelled as many groups, are still one recording."""
+        """(run or None, groups printed, recordings read) when the runs that read audio (or data made from audio) print more
+        groups than the source recordings it comes from, one run at a time and all of them together; else None. Clips
+        sliced in memory from one file, labelled as many groups, are still one recording."""
         printed, real = set(), set()
         for run, gs in groups.items():
-            audio = [f for f in read.get(run) or [] if is_audio(names.get(f) or "")]
-            if not audio or not gs:
+            recs = set()
+            for f in read.get(run) or []:
+                recs |= self.recordings(c, lab_id, f, names.get(f) or "")
+            if not recs or not gs:
                 continue
-            recs = {self.recording(c, lab_id, f) for f in audio}
             if len(gs) > len(recs):
                 return run, len(gs), len(recs)
             printed |= set(gs)
