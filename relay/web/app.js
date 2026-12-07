@@ -141,7 +141,7 @@ async function api(method, path, body, key = KEY, retried = false) {
     e.offline = true;
     throw e;
   }
-  if (method === "GET" && r.ok && r.headers.get("X-Relay-State") && seq === nbSeq && LAB && path.split("?")[0] === `/labs/${enc(LAB)}/notebook`) nbState = r.headers.get("X-Relay-State");     // the notebook, as of this state
+  if (method === "GET" && r.ok && r.headers.get("X-Relay-State") && seq === nbSeq && LAB && path.split("?")[0] === `/labs/${enc(LAB)}/notebook` && !/[?&]full=1(&|$)/.test(path)) nbState = r.headers.get("X-Relay-State");     // the notebook, as of this state
   if (r.headers.get("X-Relay-Offline") === "1") offline(true, navigator.onLine !== false);   // a kept copy: say so
   else offline(false);
   let data = null;
@@ -1091,11 +1091,11 @@ function loadFiles(id) {
 async function refresh(force, woke) {
   if (!LAB) return;
   if (loading === LAB) { again = again === "force" || force ? "force" : true; askedFor = woke || null; return; }   // after this read, once more
-  const id = LAB;
+  const id = LAB, seq = nbSeq;
   loading = id;
   try {
     const got = await api("GET", `/labs/${enc(id)}/notebook` + (ui.showHidden ? "?hidden=1" : ""));
-    if (id !== LAB) return;
+    if (id !== LAB || seq !== nbSeq) return;
     const json = JSON.stringify(got);
     if (force || json !== lastJson) { if (json !== lastJson) lastChange = Date.now(); NB = got; lastJson = json; store.last(id); draw(force ? undefined : { live: true }); if (force) showViewer();
       if (ui.side === "files") loadFiles(id); if (ui.side === "activity" && ui.acts) { ui.acts.lab = null; } }      // something changed: Files and Activity again
@@ -1716,10 +1716,10 @@ function draw(opts) {
   for (const t of app.querySelectorAll("template")) if (t.real) t.replaceWith(t.real);     // stand-ins inside a part drawn anew
   { const v2 = $("viewer"), p2 = app.querySelector(".panel"); if (v2 && v2 !== vw) v2.scrollTop = keep.v; if (p2 && p2 !== pn) p2.scrollTop = keep.p; }
   requestAnimationFrame(() => { countNew(); placeNow(); measureAsk(); });
+  for (const fn of liveSheets) try { fn(); } catch {}
   if (document.activeElement === act && act !== document.body) return;          // the focus never left: nothing to give back
   if (keepFind) { const f = $("find"); if (f) { f.focus(); f.setSelectionRange(...keepFind); } }
   else if (k) { const el = app.querySelector(`[data-k="${CSS.escape(k)}"]`); if (el && !el.disabled) el.focus({ preventScroll: true }); }
-  for (const fn of liveSheets) try { fn(); } catch {}
 }
 // the lead's own housekeeping, by step: folded unless one of them asks you something (that stays in view)
 function choresBy() {
@@ -4454,7 +4454,7 @@ function nextSteps() {
   for (const q of asksFor(NB.cells, ME.handle)) {
     const cid = q.cell, qid = q.ask, task = q.task, c = NB.cells.find((k) => k.id === cid);
     if (q.proposal) {                          // the model a task runs on: approve it here, or pick another
-      out.push({ why: `${nm(c.by)}: ${q.text}`, label: can ? "Approve" : null, k: "model", at: cid, run: here(id, press(async () => { await api("POST", `/tasks/${task}/reply`, { text: "Approve", ask: qid }); return `Approved ${q.proposal.label}`; })),
+      out.push({ why: `${nm(c.by)}: ${q.text}`, label: can ? "Approve" : null, k: "model", at: cid, uid: `q${qid}`, run: here(id, press(async () => { await api("POST", `/tasks/${task}/reply`, { text: "Approve", ask: qid }); return `Approved ${q.proposal.label}`; })),
         alt: can ? [{ label: "Pick another", run: () => { const cc = NB.cells.find((k) => k.id === cid); if (cc) taskModelSheet(cc); } },
           autoOffer() ? { label: AUTO_WORDS, k: "auto", run: here(id, press(async () => { await api("POST", `/tasks/${task}/reply`, { text: "Approve", ask: qid }); await setAutopilot(id, true); return "Approved, autopilot on"; })) } : null] : null });
       continue;
@@ -4463,7 +4463,7 @@ function nextSteps() {
     const opts = can && q.options.length ? q.options.map((o) => ({ label: o.label, primary: o.primary, k: `opt-${o.i}`,
       run: here(id, press(async () => { if (o.show != null) { const r = await api("POST", `/shows/${o.show}/choose`, { option: o.i }); if (r.then === "run_overnight") addDraft("night"); return `Sent to ${nm(c.by)}: ${o.label}`; }
         await api("POST", `/tasks/${task}/reply`, { text: o.label, ask: qid }); return `Answered: ${o.label}`; })) })) : null;
-    out.push({ why: `${nm(c.by)} asks you: “${short(q.text, 140)}”` + (q.blocking ? " It waits for your answer." : ""), label: can ? (opts ? "Answer in words" : "Answer") : null, run: here(id, words), k: "question", at: cid, opts });
+    out.push({ why: `${nm(c.by)} asks you: “${short(q.text, 140)}”` + (q.blocking ? " It waits for your answer." : ""), label: can ? (opts ? "Answer in words" : "Answer") : null, run: here(id, words), k: "question", at: cid, uid: `q${qid}`, opts });
   }
   // your agent, working as Full Claude Code, waits for your OK to open a web page (relay/fetchok.py): Not now after 10 minutes
   for (const f of NB.fetch_asks || []) {
@@ -4703,7 +4703,7 @@ function agentsSheet() {
   const body = h("div", { class: "mrows", "data-k": "agents-rows" });
   const act = async (fn, said) => { try { const r = await fn(); await refresh(true); paint(); done(null, typeof said === "function" ? said(r) : said); } catch (x) { toast(x.message); } };
   function paint() {
-    const act = document.activeElement, fk = act && body.contains(act) && act.dataset ? act.dataset.k : null;
+    const cur = document.activeElement, fk = cur && body.contains(cur) && cur.dataset ? cur.dataset.k : null;
     const head = isHead();
     const takeOut = (p, to) => act(() => api("DELETE", `/labs/${enc(LAB)}/members/${enc(p.handle)}` + (to ? `?to=${enc(to)}` : "")),
       (r) => r && r.handed ? `${nm(r.handed.to)} in, ${nm(p.handle)} out` : `${nm(p.handle)} out`);
@@ -5689,8 +5689,10 @@ async function loadNeeds(force) {
   }
   clearTimeout(ui.needsLater); ui.needsLater = null;
   needsAt = Date.now();
+  const nseq = (ui.needsSeq = (ui.needsSeq || 0) + 1);
   try {
     const got = await api("GET", "/me/needs");
+    if (nseq !== ui.needsSeq) return;
     const was = NEEDS.count;
     NEEDS = got || { count: 0, items: [] };
     const mine = Date.now() - (ui.ownAt || 0) < OWN_QUIET;      // a count that went up after your own tap: not news
