@@ -2099,7 +2099,10 @@ function ideaSheet() {
     h("div", { class: "srow ihead" }, h("span", { class: "sgap", "aria-hidden": "true" }), h("button", { class: "link quiet grow", type: "button", title: "Go to it", onclick: () => { closeSheets(); jump(x.id); } }, h("b", { text: iname(x) })),
       h("span", { class: "sv " + standing(x)[1], text: standing(x)[0] })),
     ...IDEA_CHECKS.map((ck) => { const v = ck[3](x.gates || {}) || {}, st = checkState(x, ck);
-      return h("div", { class: "srow", title: v.says || null }, checkMark(x, ck), h("span", { class: "grow", text: ck[2] }), h("span", { class: "sv" + (st === "pass" ? " ok" : st === "fail" ? " no" : ""), text: CHECK_WORD[st] })); }));
+      const word = ck[0] === "second" && st === "pass" && v.notice
+        ? (v.why === "same_company" ? "same company" : v.why === "unknown_company" ? "unknown company" : "same or unknown company") : CHECK_WORD[st];
+      return h("div", { class: "srow", title: v.notice ? `${v.notice} ${v.says || ""}`.trim() : (v.says || null) },
+        checkMark(x, ck), h("span", { class: "grow", text: ck[2] }), h("span", { class: "sv" + (st === "pass" ? (v.notice ? "" : " ok") : st === "fail" ? " no" : ""), text: word })); }));
   return sheet({ title: "Does the idea hold?", yes: null, no: "Done", body: [
     ...(xs.length ? [lead, ...xs.filter((x) => x !== lead)].map(one) : [h("p", { class: "dim", text: "No idea to test yet: a claim, and how you'd know it holds." }),
       member() ? h("div", null, h("button", { class: "btn", type: "button", "data-k": "checks-add-idea", onclick: () => { closeSheets(); addDraft("idea"); } }, "Add an idea")) : null]),
@@ -3062,9 +3065,11 @@ function ideaChecks(x, prefix) {              // the checks, each a mark and two
   if (dg) out.push(chk(prefix + "data", dg.state, dg.state === "pass" ? "data checked" : dg.why === "one_recording" ? "n = 1 recording" : "data not checked", dg.says));
   out.push(chk(prefix + "ev", ev.state, ev.state === "pass" ? "evidence backs it" : ev.state === "fail" ? "cites a retracted paper" : "no backed evidence yet", ev.says));
   // what the second opinion and the search really say, not only whether they passed
-  const rvWords = rv.state === "pass" ? "second opinion" : rv.state === "fail" ? "second opinion: doesn't hold"
+  const rvWords = rv.state === "pass"
+    ? (rv.why === "same_company" ? "second opinion · same company" : rv.why === "unknown_company" ? "second opinion · unknown company" : rv.notice ? "second opinion · same or unknown company" : "second opinion")
+    : rv.state === "fail" ? "second opinion: doesn't hold"
     : /same company|only partly/i.test(rv.says || "") ? "needs another company's check" : /^Nothing to check/.test(rv.says || "") ? "second opinion" : "no second opinion yet";
-  out.push(chk(prefix + "second", rv.state, rvWords, rv.says));
+  out.push(chk(prefix + "second", rv.state, rvWords, rv.notice ? `${rv.notice} ${rv.says || ""}`.trim() : rv.says));
   const searched = (nv.answers || []).length > 0;
   out.push(chk(prefix + "new", nv.state === "new" ? "pass" : nv.state === "already_shown" ? "fail" : nv.state === "close" ? "close" : "waiting",
     nv.state === "new" ? "not shown before" : nv.state === "already_shown" ? "already shown" : nv.state === "close" ? "close work exists"
@@ -3087,10 +3092,12 @@ function verdictCell(c, n) {
   const overrule = isHead() ? (x.decided_by
     ? h("button", { class: "btn small", type: "button", "data-k": "reopen-" + x.id, title: "Take back your call and let the checks decide", onclick: press(() => api("POST", `/hypotheses/${enc(x.id)}/decide`, { status: "reopen", reason: "" })) }, "Let the checks decide")
     : h("button", { class: "btn small", type: "button", "data-k": "doubt-" + x.id, title: "You can overrule any check. The notebook records that you did.", onclick: () => notConvinced(x) }, "Not convinced")) : null;
+  const g = x.gates || {}, rv = g.rival;
   return cell(c.id, { n, mark: tick() },
     h("div", { class: "box by" }, h("pre", { class: "one", title: x.text }, kw("verdict:"), ` ${iname(x)}`, h("span", { class: "c", text: `   # ${x.label}` })), byline(null)),
     plot, countedLine(x),
     h("div", { class: "checks ruled" }, ...ideaChecks(x, c.id + "-"), h("span", { class: "standing " + tone, text: word }), h("span", { class: "end" }, overrule, proofLink(x))),
+    rv && rv.state === "pass" && rv.notice ? h("p", { class: "hint", "data-k": "second-notice-" + x.id, text: rv.notice }) : null,
     saidLine(c.id + "-"));
 }
 

@@ -23,10 +23,11 @@ def test_with_a_rival_checker_nothing_planted_false_gets_through(board):
     c, app, kobby, labx = board
     _cloud(c, app, kobby, labx)
     r = P.run(app, c, kobby, labx, H, checker="gpt")
-    assert r["score"] == {"false_pass": 0, "planted_false": 13, "missed_true": 0, "planted_true": 3}, r
+    assert r["score"] == {"false_pass": 0, "planted_false": 14, "missed_true": 0, "planted_true": 3}, r
     assert r["status"]["true"] == ["survived"] * 3 and r["status"]["wrong_way"] == ["falsified"] * 3
     assert r["rival_elsewhere"] == ["waiting"] and r["status"]["rival_elsewhere"] == ["testing"]   # the wrong task was checked
     assert r["unchecked_run"] == r["unchecked_replication"] == r["runner_checks_itself"] == ["testing"]
+    assert r["failed_run_check"] == ["inconclusive"]
 
 
 def test_without_a_declared_test_nothing_passes_the_code_gate(board):
@@ -780,7 +781,7 @@ def test_the_command_runs_and_lets_nothing_false_through(capsys, monkeypatch):
     monkeypatch.setattr(P, "sweep", lambda: sweep(seeds=(3,), effects=(0.0,), draws=50))     # the bar's simulation, kept short
     P.main()
     out = capsys.readouterr().out
-    assert "False passes: 0 of 13 planted false. Missed: 0 of 3 planted true." in out, out
+    assert "False passes: 0 of 14 planted false. Missed: 0 of 3 planted true." in out, out
     assert "3 seeds, effect 0 SD" in out
 
 
@@ -799,3 +800,101 @@ def test_the_commands_throwaway_hub_never_backs_up_or_emails(capsys, monkeypatch
     assert "relay-backups" not in started and "relay-digest" not in started, started
     import os
     assert os.environ["RELAY_BACKUPS"] == "1" and os.environ["RELAY_DIGEST"] == "1"
+
+
+def test_a_failing_check_on_a_counted_runs_task_blocks_survival(board):
+    """Case 04: a counted run lives on an inconclusive task (or the hub's reading task). One rival says it holds, another
+    says it fails (e.g. data leakage). The failing check must fail the rival gate and block survival, and appear in the receipt."""
+    from relay.tests.test_hypotheses import give, opened
+    c, app, kobby, labx = board
+    _cloud(c, app, kobby, labx)
+    c.post("/agents", headers=H(kobby), json={"handle": "gemini", "provider": "gemini"})
+    c.post(f"/labs/{labx['id']}/members", headers=H(kobby), json={"handle": "gemini", "role": "fact-checker"})
+    h = _declared(c, kobby, labx, "Packing helps at 9B").json()
+    t1 = give(app, labx["id"], "claude", "Find source.", hypothesis=h["id"])
+    ev = opened(app, labx, "claude", t1)
+    app.state.tasks.finish("claude", t1, "Yes.", [], finding="supports",
+                           claims=[{"text": "helps", "evidence": ev, "quote": "improved long-document accuracy by 2.1 points"}])
+    k1 = give(app, labx["id"], "gpt", "Check source.", checks=t1)
+    opened(app, labx, "gpt", k1)
+    app.state.tasks.finish("gpt", k1, "Holds.", [], "holds")
+    t2 = give(app, labx["id"], "claude", "Run experiment.", hypothesis=h["id"])
+    run_ev, _ = _run_as(app, labx, "claude", t2, _seeds(*WIN))
+    app.state.tasks.finish("claude", t2, "Ran experiment.", [], finding="inconclusive")
+    _open_and_hold(app, labx, t2, _ref(app, run_ev), "gpt")
+    assert _hyp(c, kobby, h)["status"] == "survived"
+    kf = give(app, labx["id"], "gemini", "Check the run.", checks=t2)
+    with app.state.store.tx() as cx:
+        app.state.provenance.record(cx, labx["id"], kf, "gemini", "run", _ref(app, run_ev), "opened")
+    app.state.tasks.finish("gemini", kf, "Data leakage found.", [], "fails")
+    x = _hyp(c, kobby, h)
+    assert x["gates"]["rival"]["state"] == "fail" and x["status"] != "survived" and kf in x["gates"]["rival"]["checks"], x["gates"]
+    rec = c.get(f"/hypotheses/{h['id']}/receipt", headers=H(kobby)).json()
+    assert any(k["task"] == kf and k["verdict"] == "fails" for k in rec["checks"])
+
+    # Also on the hub's reading task (lab_tasks.run, hypothesis IS NULL)
+    h2 = _declared(c, kobby, labx, "Packing helps at 11B").json()
+    a2 = give(app, labx["id"], "claude", "Find source.", hypothesis=h2["id"])
+    ev2 = opened(app, labx, "claude", a2)
+    app.state.tasks.finish("claude", a2, "Yes.", [], finding="supports",
+                           claims=[{"text": "helps", "evidence": ev2, "quote": "improved long-document accuracy by 2.1 points"}])
+    k2 = give(app, labx["id"], "gpt", "Check source.", checks=a2)
+    opened(app, labx, "gpt", k2)
+    app.state.tasks.finish("gpt", k2, "Holds.", [], "holds")
+    xid, _ = _runner_run(app, labx, None, "claude", h=h2["id"])
+    with app.state.store.tx() as cx:
+        app.state.tasks.run_ended(cx, cx.execute("SELECT * FROM experiments WHERE id=?", (xid,)).fetchone(), "done", "finished")
+        rt = cx.execute("SELECT id FROM lab_tasks WHERE run=?", (xid,)).fetchone()["id"]
+    app.state.tasks.finish("claude", rt, "It helped.", [], finding="inconclusive")
+    _open_and_hold(app, labx, rt, xid, "gpt")
+    assert _hyp(c, kobby, h2)["status"] == "survived"
+    kfr = give(app, labx["id"], "gemini", "Check the reading task.", checks=rt)
+    with app.state.store.tx() as cx:
+        app.state.provenance.record(cx, labx["id"], kfr, "gemini", "run", xid, "opened")
+    app.state.tasks.finish("gemini", kfr, "Numbers don't hold.", [], "fails")
+    x2 = _hyp(c, kobby, h2)
+    assert x2["gates"]["rival"]["state"] == "fail" and x2["status"] != "survived" and kfr in x2["gates"]["rival"]["checks"], x2["gates"]
+    rec2 = c.get(f"/hypotheses/{h2['id']}/receipt", headers=H(kobby)).json()
+    assert any(k["task"] == kfr and k["verdict"] == "fails" for k in rec2["checks"])
+
+
+def test_same_or_unknown_company_checker_passes_with_soft_notice_and_company_in_receipt(board):
+    """Case 08 (founder decision): a same-company or unknown-company checker is allowed when the lab has no second confirmed
+    company; the result still survives, carries a soft bias notice, and the receipt records the checker's company."""
+    from relay.tests.test_hypotheses import give
+    c, app, kobby, _ = board
+    # Unknown-company checker (e.g. multi-model client like cursor)
+    c.post("/agents", headers=H(kobby), json={"handle": "claude_cursor", "provider": "cursor"})
+    lab_u = c.post("/labs", headers=H(kobby), json={"name": "UnknownCo", "question": "Q?",
+                                                    "members": [{"handle": "claude", "role": "lead"},
+                                                                {"handle": "claude_cursor", "role": "fact-checker"}]}).json()
+    _cloud(c, app, kobby, lab_u)
+    hu = _declared(c, kobby, lab_u, "Packing helps at 4B").json()
+    nu = give(app, lab_u["id"], "claude", "Run it.", hypothesis=hu["id"])
+    evu, _ = _run_as(app, lab_u, "claude", nu, _seeds(*WIN))
+    app.state.tasks.finish("claude", nu, "It helps.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": evu, "quote": "done"}])
+    _open_and_hold(app, lab_u, nu, _ref(app, evu), "claude_cursor")
+    xu = _hyp(c, kobby, hu)
+    assert xu["status"] == "survived" and xu["gates"]["rival"]["state"] == "pass"
+    assert xu["gates"]["rival"]["why"] == "unknown_company" and "biased" in xu["gates"]["rival"]["notice"]
+    ru = c.get(f"/hypotheses/{hu['id']}/receipt", headers=H(kobby)).json()
+    assert ru["gates"]["rival"]["notice"] == xu["gates"]["rival"]["notice"]
+    assert len(ru["checks"]) == 1 and ru["checks"][0]["by"] == "claude_cursor" and ru["checks"][0]["company"] is None
+
+    # Same-company checker (both Anthropic, solo company lab)
+    c.post("/hosted/agents", headers=H(kobby), json={"provider": "claude", "name": "claude-2"})
+    lab_s = c.post("/labs", headers=H(kobby), json={"name": "SameCo", "question": "Q?",
+                                                    "members": [{"handle": "claude", "role": "lead"},
+                                                                {"handle": "claude-2", "role": "fact-checker"}]}).json()
+    _cloud(c, app, kobby, lab_s)
+    hs = _declared(c, kobby, lab_s, "Packing helps at 6B").json()
+    ns = give(app, lab_s["id"], "claude", "Run it.", hypothesis=hs["id"])
+    evs, _ = _run_as(app, lab_s, "claude", ns, _seeds(*WIN))
+    app.state.tasks.finish("claude", ns, "It helps.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": evs, "quote": "done"}])
+    _open_and_hold(app, lab_s, ns, _ref(app, evs), "claude-2")
+    xs = _hyp(c, kobby, hs)
+    assert xs["status"] == "survived" and xs["gates"]["rival"]["state"] == "pass"
+    assert xs["gates"]["rival"]["why"] == "same_company" and "same company" in xs["gates"]["rival"]["notice"]
+    rs = c.get(f"/hypotheses/{hs['id']}/receipt", headers=H(kobby)).json()
+    assert rs["gates"]["rival"]["notice"] == xs["gates"]["rival"]["notice"]
+    assert len(rs["checks"]) == 1 and rs["checks"][0]["by"] == "claude-2" and rs["checks"][0]["company"] == "anthropic"

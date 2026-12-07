@@ -88,12 +88,13 @@ def test_stops_are_counted_by_reason(board):
     assert r["status"] == {"true": ["survived"] * 3, "wrong_way": ["falsified"] * 3, "noise": ["inconclusive"] * 2,
                            "one_recording": ["inconclusive"],
                            "unchecked_run": ["testing"], "unchecked_replication": ["testing"], "runner_checks_itself": ["testing"],
+                           "failed_run_check": ["inconclusive"],
                            "rival_elsewhere": ["testing"]}, r["status"]       # a rival checked the wrong task: still open
     rec = c.get(f"/labs/{labx['id']}/record", headers=H(kobby)).json()
     k = rec["caught"]
-    assert k["settled"] == 9 and k["stopped"] == 6 and k["stopped_by"] == {"wrong_way": 3, "noise": 2, "ungrouped": 1} and k["judged"] == 11
-    assert rec["sentences"]["stopped"] == ("The gates stopped 6 of 9 hypotheses they settled: 3 went the wrong way, 2 could be chance, "
-                                           "1 had clips that didn't say their recording.")
+    assert k["settled"] == 10 and k["stopped"] == 7 and k["stopped_by"] == {"wrong_way": 3, "noise": 2, "check_failed": 1, "ungrouped": 1} and k["judged"] == 12
+    assert rec["sentences"]["stopped"] == ("The gates stopped 7 of 10 hypotheses they settled: 3 went the wrong way, 2 could be chance, "
+                                           "1 failed a check, 1 had clips that didn't say their recording.")
     assert "about 0.1 would still clear that bar" in rec["sentences"]["chance"]
     assert "11 from runs' own output" in rec["sentences"]["refused"] and "rerun" in rec and "reproduced" not in rec
     assert k["by_agent"] == [{"by": "claude", "refused": 2, "times": 2}]
