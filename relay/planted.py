@@ -181,7 +181,31 @@ def run(app, client, token: str, lab: dict, H, declare: bool = True, checker: st
         st.tasks.finish("claude", n, "Ran it.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
         checked(n, x["id"])
         statuses["runner_checks_itself"] = [client.get(f"/hypotheses/{h['id']}", headers=H(token)).json()["status"]]
-        for k in ("unchecked_run", "unchecked_replication", "runner_checks_itself"):
+
+        # failing check of an inconclusive run task: the supporting task cites a checked source, the counted run sits on an
+        # inconclusive task, and a rival checks that run task and says it fails. It must not survive.
+        h = hypothesis("Packing documents helps at 7B")
+        a = give("Find the source.", h["id"])
+        with st.store.tx() as c:
+            ev = st.provenance.record(c, lab["id"], a, "claude", "page", "https://example.org/planted-fail-run", PAGE)
+        st.tasks.finish("claude", a, "Found it.", [], finding="supports",
+                        claims=[{"text": "gain at 1B", "evidence": ev, "quote": "improved long-document accuracy by 2.1 points at 1B"}])
+        with st.store.tx() as c:
+            k = st.tasks.give(c, row["head"], lab["id"], checker, "Check the source.", checks=a)["task"]["id"]
+            st.provenance.record(c, lab["id"], k, checker, "page", "https://example.org/planted-fail-run", PAGE)
+        st.tasks.finish(checker, k, "Holds.", [], "holds")
+        m = give("Run it.", h["id"])
+        ev_m = re.search(r"ev_[0-9a-f]{10}", st.cloud.run_code("claude", row, m, _code(*TRUE_CASES[0][1:]))).group()
+        st.cloud.close(m)
+        st.tasks.finish("claude", m, "Ran it.", [], finding="inconclusive")
+        with st.store.ro() as c:
+            ref_m = c.execute("SELECT ref FROM evidence WHERE id=?", (ev_m,)).fetchone()["ref"]
+        with st.store.tx() as c:
+            kf = st.tasks.give(c, row["head"], lab["id"], checker, "Check the run.", checks=m)["task"]["id"]
+            st.provenance.record(c, lab["id"], kf, checker, "run", ref_m, "opened")
+        st.tasks.finish(checker, kf, "Data leakage in the run.", [], "fails")
+        statuses["failed_run_check"] = [client.get(f"/hypotheses/{h['id']}", headers=H(token)).json()["status"]]
+        for k in ("unchecked_run", "unchecked_replication", "runner_checks_itself", "failed_run_check"):
             out[k] = statuses[k]
             false_pass += statuses[k].count("survived")
             planted_false += 1
@@ -291,7 +315,7 @@ def _measure(create_app, sandbox, TestClient, d: str) -> None:
     s = r["score"]
     print(f"False passes: {s['false_pass']} of {s['planted_false']} planted false. Missed: {s['missed_true']} of {s['planted_true']} planted true.")
     for k in ("true", "wrong_way", "noise", "fake_quote", "one_recording", "own_source",
-              "unchecked_run", "unchecked_replication", "runner_checks_itself", "rival_elsewhere"):
+              "unchecked_run", "unchecked_replication", "runner_checks_itself", "failed_run_check", "rival_elsewhere"):
         print(f"  {k}: {', '.join(r[k])}" + (f"  → {', '.join(r['status'][k])}" if k in ("true", "wrong_way", "noise", "one_recording") else ""))
 
 

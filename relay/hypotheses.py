@@ -72,9 +72,11 @@ GATES_VERSION = 3            # bump when the rules change: stored verdicts are w
 # without group= can't count; no run prints more groups than recordings it read; every data format goes through the data
 # gate; a test declared after a linked task saw a result can't pass; a file written in the lab can't back an idea as a source
 GATE_RULES = "1"
-RIVAL_RULE = "4"             # the rival gate's rule alone: 2 = every counted run needs a rival who opened it (or, on the
+RIVAL_RULE = "5"             # the rival gate's rule alone: 2 = every counted run needs a rival who opened it (or, on the
                              # own-server branch, every task that backs it needs its own check); 3 = and each replication
-                             # the test needs, a runner is a producer, a citation isn't, checks are listed; 4 = both 2s
+                             # the test needs, a runner is a producer, a citation isn't, checks are listed; 4 = both 2s;
+                             # 5 = a failing check of a counted run's task blocks survival, unverified-company passes carry
+                             # a soft notice, and confirmed losses record their confirming checks
 ROWS_MAX = 4000              # measurements one open verdict call takes
 METRIC_LINE = re.compile(r"^[^\S\n]*METRIC\s+(.+)$", re.M)    # reads as ^\s*METRIC would, without its slow retries over blank lines
 # a log experiments.cut_log cut: this head, the METRIC lines of the part it cut, then (if some didn't fit) CUT_FULL, then CUT_END
@@ -788,8 +790,8 @@ class Hypotheses:
                      or (seen_gate["value"] if seen_gate else None) != GATE_RULES)
             ok = True
             # (a head's decision stands, but its gate snapshot is worked out again too: a receipt shows those gates)
-            for r in c.execute("SELECT id FROM hypotheses WHERE status!='untested' AND ((decided_by IS NULL "
-                               "AND COALESCE(gates_version, 0) < ?) OR ?)", (GATES_VERSION, int(stale))).fetchall():
+            for r in c.execute("SELECT id FROM hypotheses WHERE status!='untested' AND COALESCE(reason, '') NOT LIKE 'Replaced by %' "
+                               "AND ((decided_by IS NULL AND COALESCE(gates_version, 0) < ?) OR ?)", (GATES_VERSION, int(stale))).fetchall():
                 ok = self.safe_evaluate(c, r["id"], quiet=True) and ok     # one bad row mustn't stop the hub from starting
             if meta and ok:                           # only once every one was worked out: a failed one is tried next start
                 c.execute("INSERT INTO meta(key, value) VALUES ('rival_rule', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -1108,13 +1110,15 @@ class Hypotheses:
             carries = [t for t in sup if c.execute("SELECT 1 FROM claims WHERE task=? AND kind IN ('source','run') LIMIT 1", (t["id"],)).fetchone()
                        or c.execute("SELECT 1 FROM metrics WHERE task=? LIMIT 1", (t["id"],)).fetchone()]
             need = carries or sup
-            fail, passed, partial = None, {}, False
-            best, relied = None, []
+            fail, fail_checks, passed, partial = None, [], {}, False
+            best, relied, unverified = None, [], set()
             for t in sup:
                 backed = [x["id"] for x in c.execute("SELECT id FROM claims WHERE task=? AND kind IN ('source','run')", (t["id"],))]
-                for k in c.execute("SELECT * FROM lab_tasks WHERE checks=? AND kind='check' AND status='done'", (t["id"],)):
+                for k in c.execute("SELECT * FROM lab_tasks WHERE checks=? AND kind='check' AND status='done' ORDER BY id", (t["id"],)):
                     if k["owner"] == t["owner"]:
                         continue
+                    if t["finished"] and k["finished"] is not None and k["finished"] < t["finished"]:
+                        continue                  # it checked an earlier version of that task
                     covered = {x["claim"] for x in c.execute("SELECT claim FROM claim_checks WHERE task=?", (k["id"],))}
                     if k["verdict"] in ("holds", "partly") and not set(backed) <= covered:
                         continue                  # it checked an earlier version of the work, not the claims it makes now
@@ -1122,29 +1126,46 @@ class Hypotheses:
                     rival = mine is not None and theirs is not None and mine != theirs
                     if k["verdict"] == "fails":
                         fail = fail or f"{k['owner']}'s check didn't hold."
+                        fail_checks.append(k["id"])
                     elif k["verdict"] == "holds" and (rival or len(companies) < 2):
                         # a qualifying check counts whatever came before it on the task (a same-company or partly one)
-                        passed.setdefault(t["id"], (k["owner"], rival, k["id"]))
+                        if t["id"] not in passed or (rival and not passed[t["id"]][1]):
+                            kind = None if rival else ("same" if mine is not None and mine == theirs else "unknown")
+                            passed[t["id"]] = (k["owner"], rival, k["id"], kind)
                     elif k["verdict"] in ("holds", "partly"):
                         partial = True
+            d = (g.get("code") or {}).get("test") or {}
+            if d.get("rows"):
+                # any qualifying check that says a counted (or required replication) run doesn't hold fails the rival gate,
+                # even when that run sits on an inconclusive task or the hub's reading task rather than a supporting one
+                eligible = d.get("all_rows") or d["rows"]
+                runs = sorted({u["run"] for u in d["rows"] if u.get("run")})
+                all_runs = sorted(set(runs) | (set(replication_runs(d)) if r["bar"] else set()))
+                for run in all_runs:
+                    if not run or run.startswith("task:"):
+                        continue
+                    for fk in self._run_failers(c, r, run, eligible):
+                        fail = fail or f"{fk['owner']}'s check of {run} didn't hold."
+                        fail_checks.append(fk["id"])
             if fail:
                 best = ("fail", fail)
             elif all(t["id"] in passed for t in need):
-                who, rival, _ = passed[need[0]["id"]]
-                best = ("pass", f"{who} ({'another company' if rival else 'the same company, or one the hub cannot confirm: the lab has no other'}) "
+                who = passed[need[0]["id"]][0]
+                all_rival = all(passed[t["id"]][1] for t in need)
+                unverified |= {passed[t["id"]][3] for t in need if passed[t["id"]][3]}
+                best = ("pass", f"{who} ({'another company' if all_rival else 'the same company, or one the hub cannot confirm: the lab has no other'}) "
                                 "checked it, opening the sources itself.")
                 relied = [passed[t["id"]][2] for t in need]
             elif partial or passed:
                 left = [t for t in need if t["id"] not in passed]
                 best = ("waiting", "Checked only by the same company, or only partly. A check by another company's agent is needed"
                         + (f" of the work that backs it ({', '.join(t['owner'] for t in left[:3])}'s)." if passed else "."))
-            d = (g.get("code") or {}).get("test") or {}
             if best and best[0] == "pass" and d.get("rows"):
                 # every run whose numbers satisfy the test, opened by an independent agent in a check that held: the counted
                 # rows' runs and, when the idea needs a replication, every run that clears the bar by itself
                 agent = lambda h: bool(c.execute("SELECT 1 FROM agents WHERE handle=? AND role='agent'", (h,)).fetchone())
                 eligible = d.get("all_rows") or d["rows"]
-                confirm = lambda run: self._confirmer(c, r, run, eligible, companies, agent, known_company) if run and not run.startswith("task:") else None
+                confirm = lambda run: self._confirmer(c, r, run, eligible, companies, agent, known_company, detail=True) if run and not run.startswith("task:") else None
                 runs, missing = sorted({u["run"] for u in d["rows"] if u.get("run")}), any(not u.get("run") for u in d["rows"])
                 ks = {run: confirm(run) for run in runs}
                 missing = missing or not all(ks.values())
@@ -1156,10 +1177,24 @@ class Hypotheses:
                 if missing:
                     best = ("waiting", "A run the test counts hasn't been checked: another company's agent needs to open it in a check that holds.")
                 else:
-                    relied += [k["id"] for k in ks.values()]
+                    relied += [k[0]["id"] for k in ks.values()]
+                    unverified |= {k[1] for k in ks.values() if k[1]}
             g["rival"] = {"state": best[0], "says": best[1]} if best else {"state": "waiting", "says": "Waiting for someone else to check it."}
             if best and best[0] == "pass":
                 g["rival"]["checks"] = sorted(set(relied))      # the checks it stands on: the receipt lists every one
+                if unverified:
+                    g["rival"]["why"] = ("same_company" if unverified == {"same"}
+                                         else "unknown_company" if unverified == {"unknown"} else "same_or_unknown_company")
+                    g["rival"]["notice"] = (
+                        "Checked by the same company, so it may be biased." if unverified == {"same"}
+                        else "Checked by an agent whose company couldn't be confirmed, so it may be biased." if unverified == {"unknown"}
+                        else "Checked by the same or an unknown company, so it may be biased."
+                    )
+                    if "another company" in g["rival"]["says"]:
+                        g["rival"]["says"] = g["rival"]["says"].replace(
+                            "another company", "the same company, or one the hub cannot confirm: the lab has no other", 1)
+            elif best and best[0] == "fail" and fail_checks:
+                g["rival"]["checks"] = sorted(set(fail_checks))
         return g
 
     def outside_file(self, c, lab_id: str, ref: str) -> bool:
@@ -1220,26 +1255,53 @@ class Hypotheses:
         x = c.execute("SELECT runner FROM experiments WHERE id=?", (run,)).fetchone()
         return x["runner"] if x else None
 
-    def confirmed_loss(self, c, r, d: dict) -> Optional[str]:
-        """The agent whose check confirmed the loss, or None. For a run the test counted: a check that holds, of a task that
-        recorded or cited that run, given after that task's latest finish, by someone who had no hand in the run (from
-        another company than all of them, when the lab has two), who opened that very run in the check."""
+    def _run_failers(self, c, r, run: str, rows: list) -> list:
+        """Finished 'fails' checks of a task that made, cited or read `run`, newer than that task's latest finish,
+        by someone with no hand in the run, who opened that exact run before giving the verdict."""
+        people, tasks = self._producers(c, r["id"], run, rows)
+        out = []
+        for t in sorted(tasks):
+            tt = c.execute("SELECT * FROM lab_tasks WHERE id=?", (t,)).fetchone()
+            if not tt or tt["status"] != "done":
+                continue
+            for k in c.execute("SELECT * FROM lab_tasks WHERE checks=? AND kind='check' AND status='done' AND verdict='fails' ORDER BY id", (t,)):
+                if k["owner"] in people or k["owner"] == tt["owner"]:
+                    continue
+                if tt["finished"] and k["finished"] is not None and k["finished"] < tt["finished"]:
+                    continue
+                if not c.execute("SELECT 1 FROM evidence WHERE task=? AND ref=? AND (? IS NULL OR created<=?)",
+                                 (k["id"], run, k["finished"], k["finished"])).fetchone():
+                    continue                  # it didn't open the run itself, before its verdict
+                out.append(k)
+        return out
+
+    def confirming_checks(self, c, r, d: dict) -> list:
+        """The checks that confirm every counted run of a loss, or [] when any run is unconfirmed or failed a check."""
         rows = d.get("rows") or []
         from .providers import known_company
         companies = {known_company(c, m["handle"]) for m in c.execute("SELECT handle FROM lab_members WHERE lab=?", (r["lab"],))} - {None}
         agent = lambda h: bool(c.execute("SELECT 1 FROM agents WHERE handle=? AND role='agent'", (h,)).fetchone())
         runs = sorted({u["run"] for u in rows if u.get("run")})
         if not runs or any(not u.get("run") for u in rows):
-            return None                           # numbers no run can be opened for can't be checked
-        names = []
-        for run in runs:                          # every run the loss rests on, each confirmed
+            return []                           # numbers no run can be opened for can't be checked
+        out = []
+        for run in runs:                        # every run the loss rests on, each confirmed and undisputed
+            if self._run_failers(c, r, run, rows):
+                return []
             k = self._confirmer(c, r, run, rows, companies, agent, known_company)
             if not k:
-                return None
-            names.append(k["owner"])
-        return ", ".join(dict.fromkeys(names))
+                return []
+            out.append(k)
+        return out
 
-    def _confirmer(self, c, r, run, rows, companies, agent, known_company):
+    def confirmed_loss(self, c, r, d: dict) -> Optional[str]:
+        """The agent whose check confirmed the loss, or None. For a run the test counted: a check that holds, of a task that
+        recorded or cited that run, given after that task's latest finish, by someone who had no hand in the run (from
+        another company than all of them, when the lab has two), who opened that very run in the check."""
+        ks = self.confirming_checks(c, r, d)
+        return ", ".join(dict.fromkeys(k["owner"] for k in ks)) if ks else None
+
+    def _confirmer(self, c, r, run, rows, companies, agent, known_company, detail: bool = False):
         """The check that confirms a run, or None: one that held, of a finished task that made, cited or read the run, newer
         than that task's latest finish, by an agent with no hand in the run (from another company than all of them, when the
         lab has two), who opened that very run in the check before giving the verdict."""
@@ -1247,11 +1309,12 @@ class Hypotheses:
         runner = self._runner_of(c, run)
         bare = {runner} if runner and known_company(c, runner) is None else set()   # a machine of no model company: no company
         theirs = {known_company(c, p) for p in people - bare if agent(p)}
+        fallback = None
         for t in sorted(tasks):
             tt = c.execute("SELECT * FROM lab_tasks WHERE id=?", (t,)).fetchone()
             if not tt or tt["status"] != "done":
                 continue                      # sent back, or still open: a check of it is of a version that's gone
-            for k in c.execute("SELECT * FROM lab_tasks WHERE checks=? AND kind='check' AND status='done' AND verdict='holds'", (t,)):
+            for k in c.execute("SELECT * FROM lab_tasks WHERE checks=? AND kind='check' AND status='done' AND verdict='holds' ORDER BY id", (t,)):
                 if k["owner"] in people or k["owner"] == tt["owner"] or not agent(k["owner"]):
                     continue                  # nobody confirms their own run, and a run's checker is an agent
                 if tt["finished"] and k["finished"] is not None and k["finished"] < tt["finished"]:
@@ -1261,22 +1324,31 @@ class Hypotheses:
                     continue                  # it didn't open the run itself, before its verdict
                 mine = known_company(c, k["owner"])
                 rival = mine is not None and None not in theirs and mine not in theirs
-                if rival or len(companies) < 2:
-                    return k
-        return None
+                if rival:
+                    return (k, None) if detail else k
+                if len(companies) < 2 and fallback is None:
+                    kind = "same" if mine is not None and mine in theirs else "unknown"
+                    fallback = (k, kind) if detail else k
+        return fallback
 
-    def _held_rival_check(self, c, r, t) -> bool:
+    def _refuting_check(self, c, r, t):
         """A held check of task t, newer than its latest finish, by another agent (another company's when the lab has two)."""
         from .providers import known_company
         companies = {known_company(c, m["handle"]) for m in c.execute("SELECT handle FROM lab_members WHERE lab=?", (r["lab"],))} - {None}
         theirs = known_company(c, t["owner"])
-        for k in c.execute("SELECT * FROM lab_tasks WHERE checks=? AND kind='check' AND status='done' AND verdict='holds'", (t["id"],)):
+        fallback = None
+        for k in c.execute("SELECT * FROM lab_tasks WHERE checks=? AND kind='check' AND status='done' AND verdict='holds' ORDER BY id", (t["id"],)):
             if k["owner"] == t["owner"] or (t["finished"] and k["finished"] is not None and k["finished"] < t["finished"]):
                 continue
             mine = known_company(c, k["owner"])
-            if (mine is not None and theirs is not None and mine != theirs) or len(companies) < 2:
-                return True
-        return False
+            if mine is not None and theirs is not None and mine != theirs:
+                return k
+            if len(companies) < 2 and fallback is None:
+                fallback = k
+        return fallback
+
+    def _held_rival_check(self, c, r, t) -> bool:
+        return self._refuting_check(c, r, t) is not None
 
     def safe_evaluate(self, c, hid: str, quiet: bool = False) -> bool:
         """Work a verdict out without risking the write it rides on: if it fails, its own changes are undone and the rest
@@ -1309,14 +1381,22 @@ class Hypotheses:
                                     "AND cl.status IN ('verified','abstract') AND e.kind IN ('page','paper') AND COALESCE(e.retracted,0)=0",
                                     (t["id"],)).fetchone()]
             code = g.get("code") or {}
+            ref_checks = []
             if r["metric"]:                       # a declared test: a source that says otherwise is checked by another agent first
-                refuted = [t for t in refuted if self._held_rival_check(c, r, t)]
+                checked_ref = [(t, k) for t in refuted if (k := self._refuting_check(c, r, t))]
+                refuted = [t for t, _ in checked_ref]
+                ref_checks = [k["id"] for _, k in checked_ref]
             data_ok = not g.get("data") or g["data"]["state"] == "pass"
             lost = code.get("why") == "wrong_way" and data_ok
-            confirmer = self.confirmed_loss(c, r, code.get("test") or {}) if lost else None
+            conf_ks = self.confirming_checks(c, r, code.get("test") or {}) if lost else []
+            confirmer = ", ".join(dict.fromkeys(k["owner"] for k in conf_ks)) if conf_ks else None
             if refuted:
+                if ref_checks and g.get("evidence"):
+                    g["evidence"]["checks"] = sorted(set(ref_checks))
                 status, reason = "falsified", f"{refuted[0]['owner']}: {refuted[0]['summary'] or refuted[0]['result'] or ''}"[:600]
             elif confirmer:
+                if g.get("code"):
+                    g["code"]["checks"] = sorted({k["id"] for k in conf_ks})
                 status, reason = "falsified", f"{code['says']} {confirmer} opened the run and its check held."[:600]
             elif all(x["state"] in ("pass", "n/a") for x in g.values()):
                 status, reason = "survived", "It passed every gate."

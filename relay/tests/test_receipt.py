@@ -102,3 +102,51 @@ def test_signing_uses_a_vetted_library_and_matches_the_plain_python_verifier(tmp
     r = s.sign({"kind": RC.KIND, "v": 1, "x": "y"})
     import base64
     assert base64.b64decode(r["signature"]["value"]) == cli.ed25519_sign(seed, RC.canonical({"kind": RC.KIND, "v": 1, "x": "y"}))
+
+
+def test_a_falsified_receipt_includes_the_check_that_falsified_it(board):
+    """A losing run confirmed on an unlinked hub reading task (hypothesis IS NULL) still appears in the falsified receipt's checks."""
+    from relay.tests.test_hypotheses import give
+    from relay.tests.test_planted import _declared, _open_and_hold, _runner_run
+    c, app, kobby, labx = board
+    h = _declared(c, kobby, labx, "Packing hurts at 8B").json()
+    loss = ([80.0, 80.4, 79.8], [76.0, 76.3, 75.9])
+    xid, log = _runner_run(app, labx, None, "claude", values=loss)
+    with app.state.store.tx() as cx:
+        app.state.tasks.run_ended(cx, cx.execute("SELECT * FROM experiments WHERE id=?", (xid,)).fetchone(), "done", "finished")
+        rt_row = cx.execute("SELECT id, hypothesis FROM lab_tasks WHERE run=?", (xid,)).fetchone()
+    assert rt_row["hypothesis"] is None
+    rt = rt_row["id"]
+    app.state.tasks.finish("claude", rt, "It hurt.", [], finding="inconclusive")
+    s = give(app, labx["id"], "claude", "Cite run.", hypothesis=h["id"])
+    with app.state.store.tx() as cx:
+        er = app.state.provenance.record(cx, labx["id"], s, "claude", "run", xid, log)
+    app.state.tasks.finish("claude", s, "It hurt.", [], finding="refutes", claims=[{"text": "ran", "kind": "run", "evidence": er, "quote": "done"}])
+    k = _open_and_hold(app, labx, rt, xid, "gpt")
+    r = c.get(f"/hypotheses/{h['id']}/receipt", headers=H(kobby)).json()
+    assert r["status"] == "falsified"
+    assert any(x["task"] == k and x["by"] == "gpt" and x["verdict"] == "holds" and x["company"] == "openai" for x in r["checks"]), r["checks"]
+    assert RC.verify(r, c.get("/v1/receipt-key").json()["key"]) == []
+
+
+def test_a_passing_receipt_lists_only_the_relied_on_checks(board):
+    """Earlier partly checks and dropped checks aren't mixed into a passing receipt's checks."""
+    from relay.tests.test_hypotheses import give, hyp, opened
+    c, app, kobby, labx = board
+    h = hyp(c, kobby, labx, "Short-first ordering helps a 3B model on long documents")
+    a = give(app, labx["id"], "claude", "Find it.", hypothesis=h["id"])
+    ev = opened(app, labx, "claude", a)
+    app.state.tasks.finish("claude", a, "Yes.", [], finding="supports",
+                           claims=[{"text": "helps", "evidence": ev, "quote": "improved long-document accuracy by 2.1 points"}])
+    k_part = give(app, labx["id"], "gpt", "Check partly.", checks=a)
+    opened(app, labx, "gpt", k_part)
+    app.state.tasks.finish("gpt", k_part, "Partly.", [], "partly")
+    k_drop = give(app, labx["id"], "gpt", "Check dropped.", checks=a)
+    app.state.tasks.drop("kobby", k_drop)
+    k_hold = give(app, labx["id"], "gpt", "Check holds.", checks=a)
+    opened(app, labx, "gpt", k_hold)
+    app.state.tasks.finish("gpt", k_hold, "Holds.", [], "holds")
+    r = c.get(f"/hypotheses/{h['id']}/receipt", headers=H(kobby)).json()
+    assert r["status"] == "survived"
+    assert [x["task"] for x in r["checks"]] == [k_hold], r["checks"]
+    assert RC.verify(r, c.get("/v1/receipt-key").json()["key"]) == []

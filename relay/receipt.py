@@ -181,12 +181,43 @@ def build(c, hid: str, origin: str = "") -> dict:
                 "of": known_company(c, of["owner"]) if of else None, "verdict": k["verdict"],
                 "status": k["status"], "finished": k["finished"],
                 "opened": sorted({e["ref"] for e in c.execute("SELECT ref FROM evidence WHERE task=?", (k["id"],))})}
-    checks = [check_of(k) for t in ids for k in c.execute("SELECT * FROM lab_tasks WHERE checks=? AND kind='check' ORDER BY id", (t,))]
-    listed = {x["task"] for x in checks}
-    for kid in (g.get("rival") or {}).get("checks") or []:     # every check the rival gate stood on, wherever its task was
-        k = c.execute("SELECT * FROM lab_tasks WHERE id=? AND kind='check'", (kid,)).fetchone()
-        if k and k["id"] not in listed:
-            checks.append(check_of(k)); listed.add(k["id"])
+    relied = list((g.get("rival") or {}).get("checks") or [])
+    if r["status"] == "survived" and relied:
+        # a passing receipt carries only the checks the verdict actually stood on (no dropped, partial or superseded ones)
+        checks = [check_of(k) for kid in sorted(set(relied))
+                  for k in [c.execute("SELECT * FROM lab_tasks WHERE id=? AND kind='check' AND status='done'", (kid,)).fetchone()] if k]
+    else:
+        must = set(relied)
+        if r["status"] == "falsified":
+            must |= set((g.get("code") or {}).get("checks") or [])
+            must |= set((g.get("evidence") or {}).get("checks") or [])
+            if not must and not r["decided_by"] and code.get("why") == "wrong_way" and d.get("rows"):
+                def _opened_holds(tid, ref):
+                    return [k["id"] for k in c.execute(
+                        "SELECT k.id FROM lab_tasks k WHERE k.checks=? AND k.kind='check' AND k.status='done' AND k.verdict='holds' "
+                        "AND EXISTS (SELECT 1 FROM evidence e WHERE e.task=k.id AND e.ref=? AND (k.finished IS NULL OR e.created<=k.finished))",
+                        (tid, ref))]
+                for ref in sorted({u["run"] for u in d["rows"] if u.get("run")}):
+                    for t in c.execute("SELECT id FROM lab_tasks WHERE run=?", (ref,)):
+                        must.update(_opened_holds(t["id"], ref))
+                    for t in c.execute("SELECT task FROM hypothesis_runs WHERE hypothesis=? AND run=? AND task IS NOT NULL", (hid, ref)):
+                        must.update(_opened_holds(t["task"], ref))
+                    if ref.startswith("code_run:") and ref.split(":", 1)[1].isdigit():
+                        x = c.execute("SELECT task FROM code_runs WHERE id=?", (int(ref.split(":", 1)[1]),)).fetchone()
+                        if x and x["task"]:
+                            must.update(_opened_holds(x["task"], ref))
+                    elif c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='experiments'").fetchone():
+                        x = c.execute("SELECT task FROM experiments WHERE id=?", (ref,)).fetchone()
+                        if x and x["task"]:
+                            must.update(_opened_holds(x["task"], ref))
+        checks = [check_of(k) for t in ids for k in c.execute("SELECT * FROM lab_tasks WHERE checks=? AND kind='check' AND status!='dropped' ORDER BY id", (t,))]
+        listed = {x["task"] for x in checks}
+        for kid in sorted(must):
+            if kid not in listed:
+                k = c.execute("SELECT * FROM lab_tasks WHERE id=? AND kind='check' AND status!='dropped'", (kid,)).fetchone()
+                if k:
+                    checks.append(check_of(k)); listed.add(k["id"])
+        checks.sort(key=lambda x: x["task"])
     keep = ("arm", "seed", "value", "run") + (("group",) if d.get("grouped") else ())   # group: clips of one recording count once
     from .hypotheses import novelty
     nov = novelty(c, r) if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prior_work'").fetchone() else None
@@ -197,7 +228,8 @@ def build(c, hid: str, origin: str = "") -> dict:
         "hypothesis": {"id": r["id"], "lab": r["lab"], "text": r["text"], "by": r["by"], "created": r["created"], "bar": bool(r["bar"])},
         "test": test, "declared_at": r["declared_at"] if "declared_at" in r.keys() else None,
         "status": r["status"], "reason": reason, "decided_by": r["decided_by"],
-        "gates": {name: {"state": x.get("state"), "why": x.get("why"), "says": x.get("says")} for name, x in g.items()},
+        "gates": {name: {"state": x.get("state"), "why": x.get("why"), "says": x.get("says"),
+                         **({"notice": x["notice"]} if x.get("notice") else {})} for name, x in g.items()},
         "counted": ({"eligible": [{k: u.get(k) for k in keep} for u in eligible],
                      "rows": [{k: u.get(k) for k in keep} for u in d.get("rows") or []], "planned": d.get("planned"),
                      "p_win": d.get("p_win"), "p_loss": d.get("p_loss"), "alpha": d.get("alpha"), "effect": d.get("effect"),
