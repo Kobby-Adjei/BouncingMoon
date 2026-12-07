@@ -25,13 +25,14 @@ NOTE = ("BouncingMoon backup.\n\nrelay.db, hub_secret and push_key.pem go in the
 
 
 def copy_db(db_path: str, dest: str) -> None:
-    """A consistent copy while the hub keeps running (SQLite's online backup)."""
-    src, dst = sqlite3.connect(db_path), sqlite3.connect(dest)
+    """A consistent, compacted copy while the hub keeps running: VACUUM INTO writes only live pages, so superseded
+    bytes (such as pre-rekey vault ciphertexts) never leak into a backup."""
+    if os.path.exists(dest):
+        os.remove(dest)
+    src = sqlite3.connect(db_path)
     try:
-        with dst:
-            src.backup(dst)
+        src.execute("VACUUM INTO ?", (dest,))
     finally:
-        dst.close()
         src.close()
 
 

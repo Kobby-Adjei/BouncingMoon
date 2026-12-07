@@ -27,6 +27,7 @@ import html
 import json
 import re
 import secrets
+import sqlite3
 import time
 import urllib.parse
 import urllib.request
@@ -47,7 +48,7 @@ CHALLENGE_SECONDS = 300
 MAX_CLIENTS = 2000
 REGISTER_PER_HOUR = 20             # app registrations from one address in an hour
 UNUSED_CLIENT_SECONDS = 86400      # an app that registered but never finished signing in is forgotten after this
-REFRESH_GRACE = 60                 # a refresh token used again this soon after it was swapped: a retry, not a copy
+REFRESH_GRACE = 15                 # a refresh token used again this soon after it was swapped: one retry, not a copy
 SCOPE = "relay"
 BAD_SCHEMES = {"javascript", "data", "file", "vbscript", "about", "blob", "http"}
 LOOPBACK = ("localhost", "127.0.0.1", "[::1]", "::1")
@@ -465,7 +466,7 @@ def mount(app, hub) -> None:
                     return oauth_error("invalid_grant", "code already used")
                 if r["expires"] < now():
                     return oauth_error("invalid_grant", "code expired")
-                if f.get("redirect_uri") and f["redirect_uri"] != r["redirect_uri"]:
+                if r["redirect_uri"] and f.get("redirect_uri") != r["redirect_uri"]:
                     return oauth_error("invalid_grant", "redirect_uri doesn't match")
                 if s256(f.get("code_verifier", "")) != r["challenge"]:
                     return oauth_error("invalid_grant", "PKCE verifier doesn't match")
@@ -482,10 +483,13 @@ def mount(app, hub) -> None:
                     return oauth_error("invalid_grant", "unknown refresh token")
                 if r["revoked"]:
                     # Swapped a moment ago and the connection is still on: the app retried, or two of its
-                    # requests raced. Give it a fresh pair instead of signing the person out.
+                    # requests raced. Allow one grace retry instead of signing the person out; any further reuse revokes.
                     if (r["rotated"] and now() - r["rotated"] <= REFRESH_GRACE and r["expires"] >= now() and c.execute(
                             "SELECT 1 FROM oauth_tokens WHERE family=? AND kind='refresh' AND revoked IS NULL AND expires>?",
                             (r["family"], now())).fetchone() and same_agent(c, r["handle"], r["created"])):
+                        c.execute("UPDATE oauth_tokens SET rotated=NULL WHERE token_hash=?", (r["token_hash"],))
+                        c.execute("UPDATE oauth_tokens SET revoked=? WHERE family=? AND kind='refresh' AND revoked IS NULL",
+                                  (now(), r["family"]))
                         return js(issue(c, r["handle"], r["person"], cl["client_id"], r["scope"] or SCOPE, r["family"]))
                     # an old refresh token again, later: it was copied. End the connection.
                     c.execute("UPDATE oauth_tokens SET revoked=? WHERE family=? AND revoked IS NULL", (now(), r["family"]))
@@ -598,8 +602,11 @@ def mount(app, hub) -> None:
         label = re.sub(r"[\x00-\x1f]", "", str(body.get("label") or "passkey"))[:60]
         with store.tx() as c:
             hub.require_recent_auth(me, request, c)      # again here: a sign-in ended while the passkey was being made adds nothing
-            c.execute("INSERT OR REPLACE INTO passkeys(cred_id,handle,cose,count,name,created) VALUES (?,?,?,?,?,?)",
-                      (got["cred_id"], handle, got["cose"], got["count"], label, now()))
+            try:
+                c.execute("INSERT INTO passkeys(cred_id,handle,cose,count,name,created) VALUES (?,?,?,?,?,?)",
+                          (got["cred_id"], handle, got["cose"], got["count"], label, now()))
+            except sqlite3.IntegrityError:
+                raise HTTPException(400, "That passkey couldn't be added.") from None
         hub.notify(handle, "A passkey was added to your BouncingMoon account",
                    f"A passkey ({label}) was added to {handle}'s BouncingMoon account. It signs in without a code. If this "
                    f"wasn't you, remove it in BouncingMoon under Me › Passkeys, and tell whoever runs the hub.")
@@ -699,9 +706,11 @@ def mount(app, hub) -> None:
                     for r in c.execute("SELECT * FROM passkeys WHERE handle=? ORDER BY created", (handle,))]
 
     @app.delete("/auth/passkeys/{cred_id}")
-    def delete_passkey(cred_id: str, me: dict = Depends(auth)):
+    def delete_passkey(cred_id: str, request: Request, me: dict = Depends(auth)):
         handle = person_of(me)
+        hub.require_recent_auth(me, request)
         with store.tx() as c:
+            hub.require_recent_auth(me, request, c)
             mine = [r["cred_id"] for r in c.execute("SELECT cred_id FROM passkeys WHERE handle=?", (handle,))]
             if cred_id not in mine:
                 raise HTTPException(404, "no such passkey")

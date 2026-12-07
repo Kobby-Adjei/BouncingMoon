@@ -958,3 +958,47 @@ def test_a_push_registration_from_an_ended_sign_in_changes_nothing_and_send_resu
     pusher._send(now_as, b"{}", None, False)
     with c.app.state.store.ro() as db:
         assert not db.execute("SELECT 1 FROM push_subs").fetchone()
+
+
+def test_backup_and_destructive_routes_require_step_up(rs):
+    """A stale (>10 min) browser session gets 403 step_up on /backup, /me/delete, DELETE /people/{h},
+    DELETE /agents/{h}, and DELETE /auth/passkeys/{id}; confirming lets each proceed."""
+    c, fake, owner = rs
+    # Add a second person (ada) with email, an agent (bot), and two passkeys for kobby
+    inv = c.post("/invites", headers=H(owner), json={"handle": "ada", "role": "human"}).json()
+    c.post("/invites/claim", json={"code": inv["code"]})
+    assert c.put("/people/ada/email", headers=H(ADMIN), json={"email": "ada@example.com"}).status_code == 200
+    assert c.post("/agents", headers=H(owner), json={"handle": "bot"}).status_code == 200
+    for _ in range(2):
+        dev = Authenticator()
+        o = c.post("/auth/passkey/register/options", headers=H(owner)).json()
+        assert c.post("/auth/passkey/register", headers=H(owner), json=dev.create(o, ORIGIN)).json() == {"added": True}
+    pk_id = c.get("/auth/passkeys", headers=H(owner)).json()[0]["id"]
+
+    # Stale owner session blocked on /backup, DELETE /agents/bot, DELETE /auth/passkeys/{id}, DELETE /people/ada
+    stale_owner = stale_session(c, fake, "kobby@example.com")
+    assert is_step_up(c.get("/backup", headers=H(stale_owner)))
+    assert is_step_up(c.delete("/agents/bot", headers=H(stale_owner)))
+    assert is_step_up(c.delete(f"/auth/passkeys/{pk_id}", headers=H(stale_owner)))
+    assert is_step_up(c.delete("/people/ada", headers=H(stale_owner)))
+
+    # Stale member session blocked on POST /me/delete
+    stale_ada = stale_session(c, fake, "ada@example.com")
+    assert is_step_up(c.post("/me/delete", headers=H(stale_ada), json={"confirm": "ada"}))
+
+    # After step-up confirmation, owner can back up, remove passkey, remove agent, and remove ada — but never delete themselves
+    fresh_owner = step_up_by_email(c, fake, stale_owner, "kobby@example.com")
+    assert c.delete("/agents/kobby", headers=H(fresh_owner)).status_code == 409
+    assert c.get("/backup", headers=H(fresh_owner)).status_code == 200
+    assert c.delete(f"/auth/passkeys/{pk_id}", headers=H(fresh_owner)).status_code == 200
+    assert c.delete("/agents/bot", headers=H(fresh_owner)).status_code == 200
+    assert c.delete("/people/ada", headers=H(fresh_owner)).status_code == 200
+
+    # Fresh member session can delete own account
+    inv2 = c.post("/invites", headers=H(owner), json={"handle": "bo", "role": "human"}).json()
+    c.post("/invites/claim", json={"code": inv2["code"]})
+    assert c.put("/people/bo/email", headers=H(ADMIN), json={"email": "bo@example.com"}).status_code == 200
+    stale_bo = stale_session(c, fake, "bo@example.com")
+    assert is_step_up(c.post("/me/delete", headers=H(stale_bo), json={"confirm": "bo"}))
+    fresh_bo = step_up_by_email(c, fake, stale_bo, "bo@example.com")
+    assert c.post("/me/delete", headers=H(fresh_bo), json={"confirm": "bo"}).status_code == 200

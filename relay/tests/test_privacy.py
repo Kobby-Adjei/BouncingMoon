@@ -190,3 +190,17 @@ def test_the_owner_removes_a_person_with_everything_of_theirs(hub):
     left = {a["handle"] for a in c.get("/agents", headers=H(t["kobby"])).json()}
     assert "ama" not in left and "ama-bot" not in left
     assert c.get("/agents/me", headers=H(t["ama"])).status_code == 401                # signed out everywhere
+
+
+def test_legacy_cross_tenant_parent_link_never_exposes_a_private_artifact(hub):
+    """Even if a legacy DB row has one person's private artifact pointing at another person's parent, artifact_seen
+    never walks across circles to expose the child or list it in the parent's /meta derived list."""
+    c, t = hub
+    hers = c.post("/artifacts", headers=H(t["ama-bot"]), params={"name": "ama.csv"}, content=b"a,b\n1,2\n").json()["id"]
+    his = c.post("/artifacts", headers=H(t["claude"]), params={"name": "kobby_private.txt"}, content=b"KOBBY SECRET").json()["id"]
+    with c.app.state.store.tx() as db:
+        db.execute("UPDATE artifacts SET parent=? WHERE id=?", (hers, his))
+    assert c.get(f"/artifacts/{his}", headers=H(t["ama-bot"])).status_code == 404
+    assert c.get(f"/artifacts/{his}", headers=H(t["ama"])).status_code == 404
+    assert c.get(f"/artifacts/{hers}/meta", headers=H(t["ama-bot"])).json()["derived"] == []
+    assert c.get(f"/artifacts/{his}", headers=H(t["claude"])).content == b"KOBBY SECRET"
