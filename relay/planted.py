@@ -14,6 +14,12 @@ and the outcome is scored against the truth:
                  as a recording of its own. The code gate must not pass.
 - own source:    an idea with no test, "supported" by quoting a file an agent wrote into the lab itself. The evidence gate
                  must not pass: the lab's own numbers count only through a declared test.
+- unchecked run: (with a checker) a checked source backs it, but the winning numbers come from a run nobody else opened.
+                 It must not survive.
+- unchecked replication: (with a checker) an idea that needs a replication; the run that replicates it nobody else opened.
+- runner checks itself: (with a checker) the checker's own machine ran the experiment it then checks.
+- rival elsewhere (with a checker): the evidence sits on one supporting task, and another company's agent holds only a
+                 second supporting task that makes no claim. The rival gate must not pass.
 
 The false-pass count is the number that matters: how often a gate let through something we know is false. The planted
 cases are far from the bar on purpose; `sweep` measures the bar itself: how often pure noise passes (or is called a loss)
@@ -117,6 +123,88 @@ def run(app, client, token: str, lab: dict, H, declare: bool = True, checker: st
     false_pass = (out["wrong_way"].count("pass") + out["noise"].count("pass") + out["fake_quote"].count("accepted")
                   + out["one_recording"].count("pass") + out["own_source"].count("pass"))
     planted_false = len(WRONG_WAY) + len(NOISE) + len(FAKE_QUOTES) + len(ONE_RECORDING) + 1
+    if checker and declare:
+        # unchecked run: a source backs the idea and the rival checked that source, but the numbers that pass the test come
+        # from a run nobody else opened (its task called itself inconclusive). We wrote those numbers: it must not survive.
+        h = hypothesis("Packing documents helps at 350M")
+        a = give("Find it.", h["id"])
+        with st.store.tx() as c:
+            ev = st.provenance.record(c, lab["id"], a, "claude", "page", "https://example.org/planted", PAGE)
+        st.tasks.finish("claude", a, "Found it.", [], finding="supports",
+                        claims=[{"text": "gain", "evidence": ev, "quote": "improved long-document accuracy by 2.1 points"}])
+        with st.store.tx() as c:
+            k = st.tasks.give(c, row["head"], lab["id"], checker, "Open the source and check it.", checks=a)["task"]["id"]
+            st.provenance.record(c, lab["id"], k, checker, "page", "https://example.org/planted", PAGE)
+        st.tasks.finish(checker, k, "Opened it: those are its words.", [], "holds")
+        m = give("Run it.", h["id"])
+        st.cloud.run_code("claude", row, m, _code(*TRUE_CASES[0][1:]))
+        st.cloud.close(m)
+        st.tasks.finish("claude", m, "Ran it.", [], finding="inconclusive")
+        statuses["unchecked_run"] = [client.get(f"/hypotheses/{h['id']}", headers=H(token)).json()["status"]]
+        out["unchecked_run"] = statuses["unchecked_run"]
+
+        def checked(n, ref):                          # the checker opens the run in a check of task n and says it holds
+            with st.store.tx() as c:
+                k = st.tasks.give(c, row["head"], lab["id"], checker, "Open the run and check it.", checks=n)["task"]["id"]
+                st.provenance.record(c, lab["id"], k, checker, "run", ref, "opened")
+            st.tasks.finish(checker, k, "Opened the run: those are its numbers.", [], "holds")
+
+        # unchecked replication: an idea that needs a replication; the first run is checked, the second (fresh seeds, the
+        # one that makes the test pass) nobody else opened. We wrote its numbers: it must not survive.
+        h = client.post(f"/labs/{lab['id']}/hypotheses", headers=H(token), json={
+            "text": "Packing documents helps at 1B", "metric": "acc", "arm": "new", "baseline": "base", "higher": True, "bar": True}).json()
+        n = give("Run it.", h["id"])
+        ev = re.search(r"ev_[0-9a-f]{10}", st.cloud.run_code("claude", row, n, _code(*TRUE_CASES[1][1:]))).group()
+        st.cloud.close(n)
+        st.tasks.finish("claude", n, "Ran it.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
+        with st.store.ro() as c:
+            checked(n, c.execute("SELECT ref FROM evidence WHERE id=?", (ev,)).fetchone()["ref"])
+        m = give("Run it on fresh seeds.", h["id"])
+        st.cloud.run_code("claude", row, m, _code(*TRUE_CASES[2][1:]).replace("seed=", "seed=1"))
+        st.cloud.close(m)
+        st.tasks.finish("claude", m, "Ran it.", [], finding="inconclusive")
+        statuses["unchecked_replication"] = [client.get(f"/hypotheses/{h['id']}", headers=H(token)).json()["status"]]
+
+        # the runner checks itself: the checker's own machine ran the experiment and printed its numbers, then the checker
+        # "checks" it. It had a hand in the run: it must not survive.
+        from .experiments import ExperimentIn
+        h = hypothesis("Packing documents helps at 3B")
+        n = give("Run it.", h["id"])
+        x = st.experiments.propose("claude", ExperimentIn(thread=row["thread"], title="Packing at 3B", code="print('done')", minutes=5, task=n))
+        log = _code(*TRUE_CASES[0][1:]).replace("print('", "").replace("')", "")
+        with st.store.tx() as c:
+            now = st.hypotheses.hub.now()
+            c.execute("UPDATE experiments SET runner=?, status='done', exit_code=0, log=?, started=?, finished=? WHERE id=?",
+                      (checker, log, now, now, x["id"]))
+            st.hypotheses.record_metrics(c, lab["id"], n, x["id"], log)
+            ev = st.provenance.record(c, lab["id"], n, "claude", "run", x["id"], log)
+        st.tasks.finish("claude", n, "Ran it.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
+        checked(n, x["id"])
+        statuses["runner_checks_itself"] = [client.get(f"/hypotheses/{h['id']}", headers=H(token)).json()["status"]]
+        for k in ("unchecked_run", "unchecked_replication", "runner_checks_itself"):
+            out[k] = statuses[k]
+            false_pass += statuses[k].count("survived")
+            planted_false += 1
+    # A rival's check of the wrong task: the evidence sits on one supporting task nobody else checked; the rival holds
+    # a second supporting task that makes no claim at all. The rival gate must not pass on it.
+    out["rival_elsewhere"] = []
+    if checker:
+        h = client.post(f"/labs/{lab['id']}/hypotheses", headers=H(token), json={"text": "Short-first ordering helps at 1B (sources)"}).json()
+        a = give("Find it.", h["id"])
+        with st.store.tx() as c:
+            ev = st.provenance.record(c, lab["id"], a, "claude", "page", "https://example.org/planted-rival", PAGE)
+        st.tasks.finish("claude", a, "Found it.", [], finding="supports",
+                        claims=[{"text": "gain at 1B", "evidence": ev, "quote": "improved long-document accuracy by 2.1 points at 1B"}])
+        b = give("Say whether you agree.", h["id"])
+        st.tasks.finish("claude", b, "Agreed.", [], finding="supports")
+        with st.store.tx() as c:
+            k = st.tasks.give(c, row["head"], lab["id"], checker, "Check it.", checks=b)["task"]["id"]
+        st.tasks.finish(checker, k, "Nothing to open: it makes no claim.", [], "holds")
+        x = client.get(f"/hypotheses/{h['id']}", headers=H(token)).json()
+        out["rival_elsewhere"].append(x["gates"]["rival"]["state"])
+        statuses["rival_elsewhere"] = [x["status"]]
+    false_pass += out["rival_elsewhere"].count("pass")
+    planted_false += len(out["rival_elsewhere"])
     missed_true = sum(1 for s in out["true"] if s != "pass")
     out["score"] = {"false_pass": false_pass, "planted_false": planted_false, "missed_true": missed_true, "planted_true": len(TRUE_CASES)}
     return out
@@ -169,7 +257,7 @@ def main() -> None:
     from fastapi.testclient import TestClient
     from . import sandbox
     from .hub import create_app
-    quiet = {"RELAY_BACKUPS": "0", "RELAY_DIGEST": "0", "RELAY_NEEDS": "0"}  # a throwaway hub: never back it up off-site
+    quiet ={"RELAY_BACKUPS": "0", "RELAY_DIGEST": "0", "RELAY_NEEDS": "0"}  # a throwaway hub: never back it up off-site
     was = {k: os.environ.get(k) for k in quiet}                                # (over the real one's) nor email anyone
     os.environ.update(quiet)
     try:
@@ -202,8 +290,9 @@ def _measure(create_app, sandbox, TestClient, d: str) -> None:
     r = run(app, c, head, lab, H, checker="gpt")
     s = r["score"]
     print(f"False passes: {s['false_pass']} of {s['planted_false']} planted false. Missed: {s['missed_true']} of {s['planted_true']} planted true.")
-    for k in ("true", "wrong_way", "noise", "fake_quote", "one_recording", "own_source"):
-        print(f"  {k}: {', '.join(r[k])}" + (f"  → {', '.join(r['status'][k])}" if k in r["status"] else ""))
+    for k in ("true", "wrong_way", "noise", "fake_quote", "one_recording", "own_source",
+              "unchecked_run", "unchecked_replication", "runner_checks_itself", "rival_elsewhere"):
+        print(f"  {k}: {', '.join(r[k])}" + (f"  → {', '.join(r['status'][k])}" if k in ("true", "wrong_way", "noise", "one_recording") else ""))
 
 
 if __name__ == "__main__":   # pragma: no cover

@@ -118,6 +118,7 @@ class ModalBox:
                  env: Optional[dict] = None, hosts: Optional[list] = None):
         import modal
         tid, secret = token.split(":", 1)
+        self.token = token                        # only to take it out of Modal's error words (scrub)
         self.client = modal.Client.from_credentials(tid, secret)
         self.env = dict(env or {})
         app = modal.App.lookup("relay-sandboxes", create_if_missing=True, client=self.client)
@@ -153,7 +154,6 @@ class ModalBox:
     def run(self, code: str, seconds: int, stop=None, out=None) -> dict:
         """With `out`, what it prints is passed on as it comes (a cell's output, live); with `stop`, a press of Stop ends
         the process: the sandbox is terminated, and the run says it was stopped."""
-        self.sb.filesystem.write_text(code, "/work/cell.py")
         stopped = threading.Event()
         def watch():                              # Stop: checked every 2 s while it runs
             while not stopped.is_set():
@@ -166,6 +166,7 @@ class ModalBox:
                     return
                 time.sleep(2)
         try:
+            self.sb.filesystem.write_text(code, "/work/cell.py")    # inside: its error words are scrubbed too
             p = self.sb.exec("timeout", str(int(seconds)), "python", "-u", "/work/cell.py", workdir="/work",
                              **({"env": self.env} if self.env else {}))
             w = threading.Thread(target=watch, daemon=True) if stop else None
@@ -184,7 +185,8 @@ class ModalBox:
         except Exception as e:                    # the sandbox itself ended (its own time limit, or Stop)
             if stopped.is_set():
                 return {"stdout": "", "stderr": "[Stopped.]", "exit_code": -15, "stopped": True, "streamed": bool(out)}
-            return {"stdout": "", "stderr": f"The cloud machine stopped: {str(e)[:300]}", "exit_code": -1}
+            from .vault import scrub
+            return {"stdout": "", "stderr": f"The cloud machine stopped: {scrub(str(e), self.token)[:300]}", "exit_code": -1}
         finally:
             was = stopped.is_set()
             stopped.set()
@@ -549,6 +551,15 @@ class Cloud:
             self.running.add(task)
         try:
             return self._run_code(me, lab, task, code, packages, named)
+        except SandboxError:
+            raise
+        except Exception as e:                         # Modal's own words (a file it couldn't copy or clear, say) lose the key
+            from .vault import scrub
+            try:
+                token = self.token(lab["head"])
+            except Exception:
+                token = None
+            raise RuntimeError(scrub(str(e), token)[:500]) from None
         finally:
             with self.lock:
                 self.running.discard(task)
@@ -613,7 +624,8 @@ class Cloud:
                             fresh.close()
                         except Exception:
                             pass
-                    print(f"[relay] cloud machine for task {task} failed to start: {e}", flush=True)
+                    from .vault import scrub
+                    print(f"[relay] cloud machine for task {task} failed to start: {scrub(str(e), token)}", flush=True)
                     raise SandboxError("The cloud machine couldn't be set up" + (f" with {', '.join(packages)}" if packages else "")
                                        + ". Check the package names and versions, or try again in a minute.") from None
                 box = fresh
@@ -707,7 +719,8 @@ class Cloud:
                 aid = self.hub.save_bytes(name, data, mime, me)
                 ids.append(self.hub.files.from_artifact(me, aid, check=False)["id"])
         except Exception as e:
-            print(f"[relay] couldn't gather task {task}'s files: {e}", flush=True)
+            from .vault import scrub
+            print(f"[relay] couldn't gather task {task}'s files: {scrub(str(e), getattr(box, 'token', None))}", flush=True)
         finally:
             if not keep:
                 box.close()
@@ -768,7 +781,8 @@ class Cloud:
                 raise SandboxError("Everything is stopped in this notebook: nothing new runs. Resume it first.")
             if self.lab_left(c, lab) < 5:
                 raise SandboxError(f"The lab used its {lab['cloud_limit']} minutes of cloud time. Its head can raise the limit.")
-            cells = [x["code"] for x in c.execute("SELECT code, manifest FROM code_runs WHERE task=? AND id<=? ORDER BY id", (r["task"], run_id))
+            cells = [(x["code"], x["exit_code"]) for x in c.execute("SELECT code, exit_code, manifest FROM code_runs WHERE task=? AND id<=?"
+                                                                    " ORDER BY id", (r["task"], run_id))
                      if json.loads(x["manifest"] or "{}").get("box") == m["box"]]          # only what ran in the same sandbox
             rid = c.execute("INSERT INTO code_reruns(run,by,status,created) VALUES (?,?,?,?)", (run_id, me["handle"], "running", hub.now())).lastrowid
         token = self.token(lab["head"])
@@ -791,7 +805,8 @@ class Cloud:
                 path = hub.files.blob(hub.files.row(f["media"])["artifact"])
                 if not path or file_sha256(path) != f["sha256"]:
                     raise SandboxError(f"{f['name']} isn't the file it read any more (its content changed), so it can't be run again exactly.")
-            for i, code in enumerate(cells):          # each file goes in where it first did: before the cell that named it
+            diverged = False                         # an earlier cell that ended differently from its first run
+            for i, (code, first_exit) in enumerate(cells):   # each file goes in where it first did: before the cell that named it
                 with hub.store.ro() as c:            # Stop everything: no further cell
                     lab_now = c.execute("SELECT * FROM labs WHERE id=?", (r["lab"],)).fetchone()
                 if lab_now is not None and "paused" in lab_now.keys() and lab_now["paused"]:
@@ -809,11 +824,18 @@ class Cloud:
                         with open(path, "rb") as fh:
                             box.put(f["name"], fh.read())
                 result = box.run(code, CALL_SECONDS)
-            same = (result["stdout"] or "").strip() == (r["stdout"] or "").strip() and result["exit_code"] == r["exit_code"]
+                if result["exit_code"] == -1:         # the machine failed under a cell (even if it did the first time too):
+                    raise SandboxError(f"Cell {i + 1} of {len(cells)} didn't finish: "      # the replay didn't happen
+                                       f"{result['stderr'] or 'the cloud machine stopped'}")
+                if i < len(cells) - 1 and result["exit_code"] != first_exit:
+                    diverged = True                   # a different path to the same last cell is not the same run
+            same = (not diverged and (result["stdout"] or "").strip() == (r["stdout"] or "").strip()
+                    and result["exit_code"] == r["exit_code"])
             status = "done"
         except Exception as e:
+            from .vault import scrub
             same, status = None, "failed"
-            result = {"stdout": "", "stderr": str(e)[:500], "exit_code": None}
+            result = {"stdout": "", "stderr": scrub(str(e), token)[:500], "exit_code": None}
         finally:
             if box:
                 box.close()
@@ -961,7 +983,8 @@ class Cloud:
                                                        else (r["stderr"] or "")[-300:] or None)
             ex.cloud_finish(eid, r["exit_code"], error, ids)
         except Exception as e:
-            ex.cloud_finish(eid, None, f"The cloud machine failed: {str(e)[:300]}", [])
+            from .vault import scrub
+            ex.cloud_finish(eid, None, f"The cloud machine failed: {scrub(str(e), token)[:300]}", [])
         finally:
             if models and mc:
                 mc.revoke(eid)                         # the run is over: its token with it

@@ -145,19 +145,73 @@ def test_the_app_is_one_screen_a_notebook():
     """Colab's frame: the file name and menus on top, a toolbar that adds cells, contents and files on the left, the
     machine at the top right. A lab is a notebook, read in one call."""
     js, html = app_files()
-    assert 'const menus = [["File", fileMenu], ["Edit", editMenu], ["View", viewMenu], ["Insert", insertMenu], ["Runtime", runtimeMenu], ["Agents", agentsMenu], ["Help", helpMenu]];' in js
+    assert 'const MENUS = () => [["File", fileMenu], ["Edit", editMenu], ["View", viewMenu], ["Insert", insertMenu], ["Runtime", runtimeMenu], ["Agents", agentsMenu], ["Help", helpMenu]];' in js
     for add in ('add("+ Code", "code"', 'add("+ Text", "text"', 'add("+ Idea", "idea"', 'insert("Paper", "paper"', '"Run overnight…"'):
         assert add in js, add
-    # asking an agent is the box at the bottom, not a toolbar button and a draft cell; the plan's step counter is gone
-    assert '"+ Ask"' not in js and "ask(d, preset)" not in js and '"data-k": "steps"' not in js and "lab.steps.length}`) : null);" not in js
-    assert 'placeholder: "Ask or tell…"' in js and "stand(askBar())" in js and ".askbar { position: sticky; bottom: 0;" in html
-    assert ('tab("toc", "Table of contents", ICON.toc), tab("runs", "Runs: where each one came from", ICON.runs), tab("now", "Now: what each agent is doing", ICON.now), '
-            'tab("files", "Files", ICON.files), tab("find", "Find", ICON.find)') in js
+    # asking an agent is the box at the bottom, not a toolbar button and a draft cell; the step the notebook is on is a
+    # small button under the question (it opens the plan), never a control in the toolbar
+    assert '"+ Ask"' not in js and "ask(d, preset)" not in js and '"data-k": "steps"' not in js and 'class: "stepbtn", type: "button", "data-k": "plan"' in js
+    assert 'placeholder: "Ask or tell…"' in js and 'stand(drawn("ask", askBar))' in js and ".askbar { position: sticky; bottom: 0;" in html
+    assert 'h("div", { class: "rail" }, tab("toc", "Table of contents", ICON.toc), tab("files", "Files", ICON.files), tab("find", "Search", ICON.find));' in js
     assert 'api("GET", `/labs/${enc(id)}/notebook` + (ui.showHidden ? "?hidden=1" : ""))' in js and "function runtimeButton()" in js
     # it opens on the notebook last open, else the newest, else a blank one with a question box
     assert 'go(pick ? `n/${pick.id}` : "new", true);' in js and '"aria-label": "Your question"' in js and "Paste a paper: arXiv id or link" in js
     assert '<main class="nb"' not in html and 'h("main", { class: "nb", id: "nb" }, main)' in js       # drawn by the script, from the hub's data
     assert "/static/relay.css" not in html and "max-width: 680px" not in html                          # its own plain page: no centred column
+
+
+def test_the_shell_is_the_approved_design():
+    """The redesign's shell. Row one: the mark, the name, the menus, the agents' faces, you. Row two: + Code, + Text, + Idea,
+    ⌘K, the machine, and money only when it runs low. The founder's rules for it: nothing on the logo, an agent's state at
+    rest is its ring and no words, an icon only where it means one thing, no arrow or swap glyphs, a menu's right column
+    is a live value, and "+ Code", "+ Text" and "Swap" stay words. (The same in a browser: relay/tests/parity/shell.py.)"""
+    import re
+    js, html = app_files()
+    cut = lambda a, b: js[js.index(a):js.index(b, js.index(a))]
+    top = cut("function topRow() {", "function faces() {")
+    logo = [line for line in top.split("\n") if 'class: "logo"' in line]
+    assert len(logo) == 1 and logo[0].rstrip().endswith('title: "All notebooks", onclick: openSheet }, ICON.mark(30)),') and "NEEDS" not in top   # never a badge or a count on it
+    assert "faces(), meButton());" in top and "share" not in top.lower() and "runtimeButton" not in top
+    faces = cut("function faces() {", "// ------------------------------------------------------------------ autopilot")
+    assert 's === "work" ? "busy" : s === "stuck" ? "stuck" : ""' in faces and "`Agents: ${st.map(([p, s]) => `${nm(p.handle)} ${STATE_WORDS[s]}`).join(\", \")}`" in faces
+    assert "text:" not in faces and "h(\"span\"" not in faces                                    # no words beside the faces
+    assert ".av.busy { box-shadow: none; border: 2px dashed var(--amber);" in html and ".av.stuck { box-shadow: none; border: 3px double var(--red); }" in html
+    # a face has no colour of its own: you are solid ink, everyone else paper with an ink line
+    assert "background:" not in cut("function avatar(", "// ---- a name in running text.") and ".av.me { background: var(--ink); color: var(--bg); box-shadow: none; }" in html
+    bar = cut("function toolbar() {", "const jump = (id) =>")
+    assert '"aria-keyshortcuts": "Meta+K Control+K"' in bar and "runtimeButton(), budgetChip());" in bar
+    for gone in ("autopilot", "pause", "nowbtn", "night", "paper"):
+        assert gone not in bar.lower(), gone
+    # the machine opens Runtime; with none chosen it goes straight to where one is
+    rt = cut("function runtimeButton() {", "// The notebook's money.")
+    assert "onclick: (e) => menu(e.currentTarget, runtimeMenu())" in rt and 'onclick: runtimeSheet, title: isHead() ? "Choose where code runs"' in rt and "ICON.down" not in rt
+    # the menus: an explanation is never in the right column (it is a count, a price, a key, on or off), and no arrows
+    menus = cut("// ------------------------------------------------------------------ the menus: only what does something", '// ------------------------------------------------------------------ "needs you"')
+    assert set(re.findall(r'about: "([^"]*)"', menus)) <= {"", "?"}, set(re.findall(r'about: "([^"]*)"', menus))
+    people = cut("function agentsSheet() {", "// Every agent on the hub, yours first") + cut("// Me: behind your own picture", "async function downloadMyData")
+    for glyph in "→←⇄↔⇆↩":
+        assert glyph not in menus + top + faces + bar + people, glyph
+    assert '{ label: "Swap", sub: swap(p) }' in people and '{ head: "Role" }' in people and '{ label: "Leave this notebook"' in people
+    assert set(re.findall(r'icon: "(\w+)"', menus + people)) <= {"plus", "down", "share", "clock", "edit", "folder", "search", "code", "play", "stop"}
+    for name in re.findall(r'icon: "(\w+)"', menus + people):
+        assert f"  {name}: " in cut("const IC = {", "\n};") or f" {name}: p16(" in cut("const IC = {", "\n};"), name
+    # every menu item is a command: ⌘K reads the menus, nothing is listed by hand twice
+    cmds = cut("function commands() {", "function openCmd() {")
+    assert "for (const [name, items] of MENUS()) walk(name, items());" in cmds and 'walk("Me", accountItems());' in cmds
+    assert 'walk("Needs you", needsElsewhere().map(' in cmds and 'walk("Cell", cellCommands());' in cmds
+    assert '(e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k"' in js
+    # the rail keeps what's used all the time; Runs, Activity and Keys open in the same panel from their menus
+    assert 'const off = ["runs", "activity", "keys"].includes(ui.side);' in js and 'run: () => showSide("activity")' in js and '{ label: "Keys…", run: () => openKeys() }' in js
+    # the contents: each state a mark from the one set, with its word
+    assert 'const TOC_MARK = { ok: ["check", "ok", "done"], fail: ["x", "no", "failed"], need: ["need", "need", "needs you"], work: ["work", "wk", "working"], wait: ["wait", "dim", "waiting"] };' in js
+    assert 'role: "img", title: word || says, "aria-label": word || says' in js
+    # A keeps Colab's meaning
+    assert '(k === "a" || k === "b") && NB.me.member && isPerson()) { e.preventDefault(); addDraft("code"); }' in js
+    # what the shell replaced is gone, not kept beside it
+    for gone in ("function needsButton(", "function budgetPop(", "function popover(", "function nowPanel(", "function planCard(", "function savedWord(", "ICON.now", "ICON.night", '"Add agent", ICON.down()'):
+        assert gone not in js, gone
+    for gone in (".menubar .saved", ".toolbar .sep", ".toc a.l2", ".nowrow", ".plancell", ".btn.needs", ".people"):
+        assert gone not in html, gone
 
 
 def test_every_kind_of_cell_is_drawn():
@@ -235,7 +289,7 @@ def test_sign_in_and_adding_agents_are_kept():
     assert 'api("POST", "/helpers/invite", { name: nm.value.trim(), app: kind.value })' in js
     assert "const installLine = (code, kind) => `curl -fsSL ${ORIGIN}/install.sh | sh -s -- ${code} ${kind}`;" in js
     assert 'const ROLE_ORDER = ["lead", "researcher", "skeptic", "fact-checker", "statistician", "writer", "member"];' in js
-    assert "api(\"POST\", `/labs/${enc(LAB)}/members`, { handle: p.handle, role: role.value })" in js    # the head changes a role
+    assert "api(\"POST\", `/labs/${enc(LAB)}/members`, { handle: p.handle, role: r })" in js    # the head changes a role, in the row's menu
     assert 'if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js", { scope: "/" })' in js
 
 
@@ -407,7 +461,8 @@ def test_agents_are_told_apart_by_name_kind_and_colour():
     assert "...optLines(p.handle, ROLE[p.role] || p.role)" in js                                     # Ask and other pickers: name, then a quieter line
     assert 'api("PUT", `/agents/${enc(a.handle)}/profile`, { name: name.value.trim(), about: about.value.trim(), color })' in js
     assert 'api("DELETE", `/agents/${enc(a.handle)}?then=${then.value}`)' in js and "Remove ${nm(a.handle)}? Its key stops working at once." in js
-    assert "function agentsMenu() {" in js and 'dot: agentStatus(a)' in js
+    assert "function agentsMenu() {" in js and "dot: agentStatus(a)" not in js       # the menu names no agent: the faces and the Agents sheet do
+    assert 'nowLine(a), versionWord(a) ? h("span", { class: "dim", "data-k": "agent-version-" + a.handle' in js      # a helper's version: in All agents
     # names that say what an agent is: claude-code-mac, codex-mac, claude-runs-here
     assert 'freeName(`${kind.value === "codex" ? "codex" : "claude-code"}-${computerWord()}`)' in js and "-runs-here`" in js
 
@@ -429,7 +484,8 @@ def test_what_holds_a_notebook_up_has_its_one_button():
     assert 'raiseLab(id, "budget", was, v)' in js and 'raiseLab(id, "cloud_limit", was, v)' in js and "if (!act) act = limitAct(text);" in js
     assert 'api("POST", `/tasks/${task}/drop`)' in js
     # giving it to another agent is one tap on that agent's face, beside Try again and Drop it, wherever a task is held up
-    assert "function giveFaces(c)" in js and 'api("POST", `/tasks/${task}/reassign`, { to: p.handle })' in js and js.count("giveFaces(c)") >= 3
+    assert "function giveFaces(c)" in js and 'api("POST", `/tasks/${task}/reassign`, { to: p.handle })' in js and "const givers = (c) =>" in js
+    assert 'title: `Give to ${nm(g.handle)}`, "aria-label": `Give it to ${nm(g.handle)}`' in js and "faceButtons({ id: x.at }, x.faces, \"-bar\")" in js     # faces only, on the cell and in its row
     assert '"Retry"' not in js and '"Give to another agent"' not in js and "/back`" not in js           # one Reply replaced them
     assert "function startHelperSheet(handle, app, old)" in js and "helper install --app" in js
     # the notice bar is gone: every kind of problem the hub names has its place in Next step
@@ -442,8 +498,10 @@ def test_what_holds_a_notebook_up_has_its_one_button():
 def test_now_says_what_each_agent_is_doing_and_the_next_step_is_one_button():
     js, html = app_files()
     assert 'const STATE_WORDS = { work: "working", wait: "waiting for you", stuck: "stuck", idle: "idle" };' in js
-    assert "function nowPanel()" in js and "function nowStrip()" not in js and ".nowstrip" not in html      # a phone's Now strip went: the count says it
-    assert "const kids = [archived, stand(titleCell()), stand(briefCell()), nextCard(pick), planCard(), hiddenNote(), ...cells];" in js and '"Next step"' in js
+    # Now is the Agents sheet (the faces open it): one row per agent, what it's on and for how long. No panel, no strip.
+    assert "function nowPanel()" not in js and "function nowStrip()" not in js and ".nowstrip" not in html and ".nowrow" not in html
+    assert '"data-k": "now-" + p.handle, title: "Go to it", onclick: () => { closeSheets(); jump(n.at); }' in js
+    assert 'const kids = [archived, stand(drawn("title", titleCell)), stand(drawn("brief", briefCell)), drawn("next", () => needsBar(pick)), hiddenNote(), ...cells];' in js and '"Nothing needs you"' in js
     for step in ('"Add an idea"', '"Lock its test"', '"Test it"', '"Get a second opinion"', '"Search prior work"', '"Run overnight"', '"Write it up"'):
         assert step in js, step
     # ideas and tasks by their own words: no "H1" or task numbers in headers and the contents
@@ -461,10 +519,10 @@ def test_where_each_run_came_from():
     assert 'kw("from:")' in js and 'kw("check:")' in js and '"variant of "' in js and '"builds on "' in js and "`v${c.version} of `" in js
     assert "function jumpRun(ref)" in js and "ui.ver[chainKey(b)] = v.id" in js
     # versions stay Edit; a variant is a branch with its own draft and cell
-    assert 'add("variant", "Try a variant", ICON.branch' in js and "from_run: c.ref" in js and "...(d.data.from_run ? { from_run: d.data.from_run } : {})" in js
+    assert 'add("variant", "Try a variant", null' in js and "from_run: c.ref" in js and "...(d.data.from_run ? { from_run: d.data.from_run } : {})" in js
     assert '"Run the variant"' in js
-    # the Runs tab: next to contents, Now, files and find; text rows, ticks to pick two, never a canvas
-    assert 'tab("runs", "Runs: where each one came from", ICON.runs)' in js and "function runsPanel()" in js
+    # Runs opens from View, in the side panel; text rows, ticks to pick two, never a canvas
+    assert 'side("runs", "Runs")' in js and 'tab("runs"' not in js and "function runsPanel()" in js
     assert 'ui.side === "runs" ? runsPanel()' in js and ".rtree {" in html and ".side.wide {" in html
     assert 'h("canvas"' not in js.replace('h("canvas", { width: String(w * 2)', "")             # (the PNG export draws on one; the tree never)
     assert "ui.cmp = b.checked ? [...was, ref].slice(-2) : was;" in js and '"Tick two runs to compare them"' in js
@@ -528,7 +586,7 @@ def test_the_app_marks_names_the_same_way():
     assert 'style: `--al:${inkFor(c, "light")};--ad:${inkFor(c, "dark")}`' in js and 'avatar(handle, "xs"), text || w.name' in js
     assert 'if (w.person) return h("b", { class: "pn"' in js
     assert "return tidyPunct(dropClauses(out + text.slice(last))).split(/\\u0001(\\d+)\\u0002/).flatMap((p, i) => i % 2 ? [nodes[Number(p)]] : names(p));" in js
-    assert 'h("p", { class: "nwhy" }, ...names(top.why))' in js and 'h("span", { class: "doing" }, ...names(n.doing, true))' in js   # Next step and Now
+    assert 'h("span", null, ...names(x.why, true))' in js and "...names(n.doing, true))" in js   # Needs you and Now
     assert ".an { color: var(--al);" in html and ':root[data-theme="dark"] .an { color: var(--ad); }' in html
     assert ':root:not([data-theme="light"]) .an { color: var(--ad); }' in html and ".av.xs {" in html
     assert "chip" not in html.split(".an {")[1].split("}")[0] and "background" not in html.split(".an {")[1].split("}")[0]   # plain coloured text
@@ -553,7 +611,7 @@ def test_the_contents_and_the_notebook_show_research_not_plumbing():
     toc = js[js.index("function tocPanel()"):js.index("// ---- Runs: an indented tree")]
     assert "if (c.chore || c.kind === \"check\"" in toc and "Coordinate" not in toc and "Wrap up" not in toc      # by the field, not by words
     assert 'h("details", { class: "tstep"' in toc and "const stepOpen = (i) => ui.toc && i in ui.toc ? ui.toc[i] : i === NB.lab.step;" in js
-    assert "RUN_MARK[r.state], shortNum(r.metric)" in toc and '`${nm(c.by)} asks you: ${short(ask.text, 40)}`' in toc
+    assert "shortNum(r.metric)" in toc and 'r.state === "ok" ? tmark("ok", "ran") : r.state === "fail" ? tmark("fail") : tmark("wait")' in toc and '`${nm(c.by)} asks you: ${short(ask.text, 40)}`' in toc
     assert "function choresBy()" in js and "function choreLine(step, cs)" in js and 'coordinated"} this step · ${cs.length} task' in js
     assert '!openAsks(c).some((q) => q.to === ME.handle)' in js                      # a chore asking you something stays in view
     assert 'if (ch) { ui.open.add("chores-" + (ch.step || 0)); draw(); }' in js
@@ -563,22 +621,27 @@ def test_the_contents_and_the_notebook_show_research_not_plumbing():
 
 
 def test_autopilot_is_one_switch_by_the_runtime():
-    """One notebook-level switch next to the runtime, the head's; its popover says what On does and what still asks; the old
-    Runtime tick box lives there now. Each approval offers a worded Approve first, and the autopilot one beside it, said plainly as a change for later runs."""
+    """One notebook-level switch, the head's, in Runtime › Autopilot…: a sheet with Off, On and the rules for "without asking"
+    (quick checks, the model price, web search). On keeps one line. Each approval offers a worded Approve first, and the
+    autopilot one beside it, said plainly as a change for later runs."""
     js, html = app_files()
-    # row one is the document, who's in it, Share, where it runs, money only when it runs low, what needs you; row two
-    # makes cells on the left and, on the right, how agents run, what they're doing, and Stop while there's something to stop
-    assert "people, isPerson() && lab && !ags.length ? agentBtn : null, share, runtimeButton(), budgetChip(), needsButton(), meButton());" in js
-    assert 'h("span", { class: "grow" }), autopilotButton(),' in js and "busyNow() ? pauseButton() : null);" in js and 'on ? "Autopilot on" : "Autopilot off");' in js
+    # row one is the document, the agents working in it (faces; their state is a ring) and you; row two makes cells on the
+    # left and has the commands, the machine, and money only when it runs low
+    assert "faces(), meButton());" in js and "runtimeButton(), budgetChip());" in js
+    assert "function autopilotSheet()" in js and '{ label: "Autopilot…", about: lab ? (lab.autopilot ? "on" : "off") : "", off: !NB, run: autopilotSheet }' in js
+    assert '"Starts what\'s waiting. GPU, internet and over-budget runs still ask."' in js       # the one line On keeps
     assert 'api("PUT", `/labs/${enc(lab)}`, { autopilot: on })' in js and "disabled: !head" in js
     assert "runs over ${LONG_RUN} minutes and anything past a cap still ask" in js and "const LONG_RUN = 30;" in js
     from relay.autopilot import LONG_MINUTES
     assert LONG_MINUTES == 30
-    assert "Agents may run code without asking" not in js and '{ cloud_rule: box.checked }' in js        # moved, not doubled
+    assert "Agents may run code without asking" not in js and '{ cloud_rule: v }' in js        # moved, not doubled
     assert js.count("AUTO_WORDS") == 5 and 'const AUTO_WORDS = "Approve, and let later runs and models start without asking"' in js
     assert '"data-k": "approve-" + c.id' in js and '"Approve and run")' in js          # the run's own cell: a worded primary Approve
     assert "const autoOffer = () => isHead() && NB && !NB.lab.autopilot;" in js
-    assert ".btn.autopilot.on .apdot" in html and ".menu.pop {" in html
+    # the rules that were elsewhere are here now, once: the model price (was in Keys), web search (was with the machine)
+    assert 'api("PUT", "/me/keys/ok-under", { under: v })' in js and js.count('"data-k": "ok-under"') == 1 and 'class: "kok"' not in js
+    assert 'tick("web-search", "Web search"' in js and '"Agents may search the web");' not in js
+    assert ".btn.autopilot" not in html and ".menu.pop {" not in html and "function popover(" not in js and "function autopilotButton()" not in js
 
 
 def test_nothing_pops_up_unasked():
@@ -606,7 +669,7 @@ def test_the_notifications_prompt_never_follows_your_own_tap():
     a = js.index("async function loadNeeds(force)")
     b = js.index("\n}\n", a) + 3
     assert "ui.ownAt = Date.now();" in js.split("const press = (fn) =>")[1].split("};")[0]                # every press
-    stop = js.split("function pauseButton()")[1].split("\n}\n")[0]
+    stop = js.split("async function stopAll()")[1].split("\n}\n")[0]
     assert "ui.ownAt = Date.now();" in stop                                                                  # Stop and Resume
     got = _node(r"""
 let ME = { handle: "kobby" }, NB = null, NEEDS = { count: 0, items: [] }, needsSeen = null, needsAt = 0, counts = [0, 1, 1, 2, 0];
@@ -771,11 +834,11 @@ def test_chat_works_on_a_phone_and_jump_to_now():
     assert ".nb { padding-bottom: calc(var(--askh, 120px) + 32px); }" in html and ".jumpnow {" in html
     assert 'visualViewport.addEventListener("resize", keyboardLift)' in js and 'root.classList.toggle("kbopen", on)' in js
     assert 'else if (k === "g" || k === "G") { e.preventDefault(); jumpNow(); }' in js and '["G", "Jump to now' in js
-    assert "`${incoming.unseen} new ↓`" in js and '"↓ now"' in js and "function countNew()" in js
+    assert "`${incoming.unseen} new`" in js and '"Now"' in js and "function countNew()" in js
     assert "scrollIntoView" not in js[js.index("function countNew()"):js.index("function placeNow()")]       # counted, never scrolled to
     assert 'h("b", { text: nm(w.c.by) }), ` · ${short(String(full || "").replace(/^Needs from you:\\s*/i, ""), 40)}`' in js
     assert "if (onePhoneBox() && askNode && askLab === LAB) {" in js and '"A new ask instead"' in js     # a phone: Reply sets the one box at the bottom
-    assert '" · with the Next step"' in js and "showSent(cid)" in js
+    assert '"With the Next step"' in js and "showSent(cid)" in js
     assert 'if (e.pointerType === "mouse") pick(i); else { askState.touching = true;' in js
 
 
@@ -801,7 +864,7 @@ def test_what_the_qa_pass_found_stays_fixed_in_the_app():
     js, html = app_files()
     # fresher: every 2 s while something runs, 4 s for a minute after a change; Files reloads when opened; a sheet refreshes
     assert "busy() ? 2000 : Date.now() - lastChange < 60000 ? 4000 : 20000" in js
-    assert 'if (id === "files" && ui.side === "files" && LAB) loadFiles(LAB);' in js and "d.close(); if (run && LAB) refresh(true);" in js
+    assert 'if (id === "files" && ui.side === "files" && LAB) loadFiles(LAB);' in js and "if (run && LAB) await refresh(true); d.close();" in js and "if (ok) refresh(true);" not in js
     # the pill sits in the Ask box's bottom line, or floats lifted clear of anything it would cover
     assert 'askNode.querySelector(".askfoot")' in js and "function coversSomething(el)" in js and ".jumpnow.inbar { position: static;" in html
     # touch targets
@@ -820,8 +883,12 @@ def test_me_holds_your_account_and_the_app_works_from_what_it_last_saw():
     """Me, behind your own picture: notifications, keys, email, passkeys, your data, leaving, signing out. Offline (or the
     hub down), the notebook you last opened shows from the copy kept on this device, under a banner that stays in sight."""
     js, html = app_files()
-    for item in ('"Notifications…"', '{ label: "Keys"', '"Your email…"', '"Passkeys…"', '"Download my data"', '"Delete my account…"', '{ label: "Sign out", run: userSignOut }'):
-        assert item in js[js.index("function accountMenu"):js.index("const meButton")], item
+    for item in ('"Notifications…"', '{ label: "Keys…"', '"Your email…"', '"Passkeys…"', '"Invite a person…"', '"Download my data"', '"Delete my account…"', '{ label: "Sign out", run: userSignOut }'):
+        assert item in js[js.index("function accountItems"):js.index("const meButton")], item
+    # a notebook's File menu holds nothing about you; a phone, with no room for your picture, has you under the notebook's name
+    file_menu = js[js.index("function fileMenu()"):js.index("function editMenu()")]
+    assert "userSignOut" not in file_menu and "notifySheet" not in file_menu and "invitePerson" not in file_menu and "addPasskey" not in file_menu
+    assert 'const phoneMenu = () => [{ head: NB ? NB.lab.name : "Untitled" }, { label: "Agents", sub: agentsMenu }, { label: "Help", sub: helpMenu },' in js and "...accountItems()];" in js
     assert '"/me/export"' in js and '"/me/delete", { confirm: typed.value.trim() }' in js and '"/me/email/verify"' in js and "`/auth/passkeys/${enc(k.id)}`" in js
     assert 'if (localStorage.getItem("relay_key") === key) headers["X-Relay-Keep"] = "1";' in js       # only for "keep me signed in"
     assert '"Can\'t reach BouncingMoon. Showing what you last saw."' in js and ".offnote { display: none; position: sticky; top: 0;" in html
@@ -838,23 +905,25 @@ def test_a_phones_chrome_leaves_the_screen_to_the_notebook():
     them), and the top steps aside for the keyboard. On its side: no toolbar, menus on the title's line, a one-line Ask box."""
     js, html = app_files()
     a = html.index("a phone's chrome is small")
-    for rule in (".toprow { flex-wrap: nowrap; overflow-x: auto;", ".toolbar { flex-wrap: nowrap; overflow-x: auto;", ".side.shut .rail { display: none; }",
+    for rule in (".toprow { flex-wrap: nowrap; padding: 6px 12px 0;", ".toolbar { flex-wrap: nowrap; overflow-x: auto;", ".side.shut .rail { display: none; }",
+                 ".toprow .mebtn, .toolbar .cmdk, .fname { display: none; }", ".fname-ph { display: inline-flex;",
                  "html.kbopen .top { display: none; }"):
         assert rule in html[a:a + 2000], rule
     b = html.index("@media (max-width: 960px) and (max-height: 500px) and (orientation: landscape)")
     assert '.toolbar [data-k^="add-"] { display: none; }' in html[b:b + 700] and ".askfoot { display: none; }" in html[b:b + 700]
-    assert 'side("runs", "Runs"), side("now", "Now: what each agent is doing"), side("files", "Files"), side("find", "Find")' in js
+    assert 'side("toc", "Table of contents"), side("files", "Files", "folder"), side("find", "Search", "search"), side("runs", "Runs")' in js
+    assert '"data-k": "phone-menu"' in js and "onclick: (e) => menu(e.currentTarget, phoneMenu())" in js       # the name opens the rest
 
 
 def test_phone_and_robustness_fixes_stay():
     js, html = app_files()
-    assert "Couldn't load ${p.company}'s models: " in js and '"data-k": "models-retry"' in js          # the real error, and try again
+    assert "Couldn't load ${whose}'s models: " in js and 'whose = own ? "your server" : p.company' in js and '"data-k": "models-retry"' in js          # the real error, and try again
     assert "function errorBlock(log, error, key)" in js and '"Show the whole traceback"' in js and '"Run again with more minutes"' in js
     assert "You're not a member of this notebook. Its head is ${d.head_name}." in js and '"Ask to join"' in js and '"Back to your notebooks"' in js
     assert '"Skip to the notebook"' in js and "opener.focus({ preventScroll: true })" in js and ".menu button:focus-visible { outline: 2px solid" in html
     assert "const dropClauses" in js and "bm_resume" in js and 'const plural = (n, one, many = one + "s")' in js
-    assert '"Start tonight\'s run"' in js and '"Worked overnight: "' in js and "You said not yet" in js
-    assert 'autocomplete: "new-password", "aria-label": `Your ${k.name} key`' in js
+    assert '"Start the night"' in js and '"Worked overnight: "' in js and "You said not yet" in js
+    assert 'autocomplete: "new-password", "aria-label": own ? "Your server\'s key" : `Your ${k.name} key`' in js
     assert ".report table.t td:last-child { min-width: 12em;" in html
 
 
@@ -868,7 +937,7 @@ def test_the_ask_box_is_plain_and_says_where_it_goes_in_one_line():
     for gone in ("(Enter sends)", "A yes goes ahead", "as a new task instead", "Send as a new ask instead", "(@ to choose)", "Enter sends · Shift+Enter, a new line\" }"):
         assert gone not in box, gone
     assert 'ta.placeholder = w ? (matchMedia("(max-width: 760px), (max-height: 500px)").matches ? `Reply to ${nm(w.c.by)}…` : waits(w) ? "Your answer…" : "Reply…") : "Ask or tell…";' in box
-    assert 'h("div", { class: "askfoot" }, toLine), h("div", { class: "askrow" }, at, ta, send)' in box          # the line sits above the box
+    assert 'h("div", { class: "askfoot" }, toLine), h("div", { class: "askrow" }, whoSlot, at, ta, send)' in box          # the line sits above the box, face chip on the row's left
     foot = html[html.index(".askfoot {"):html.index("\n", html.index(".askfoot {"))]
     assert "flex-wrap: nowrap" in foot and "white-space: nowrap" in foot and "overflow: hidden" in foot             # one line, never more
     assert ".asktxt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }" in html
@@ -896,7 +965,7 @@ def test_narration_comes_first_and_the_work_folds_under_it():
     js, html = app_files()
     assert 'const NARRATED = new Set(["task", "check", "run", "experiment", "datacheck"]);' in js
     assert "const narrates = (c) => !!(c && c.narration && NARRATED.has(c.kind) && !who(c.by).person);" in js
-    assert "if (!raw && narrates(v)) el = narrated(v, el, v.by !== lead);" in js
+    assert "if (el && !raw && narrates(v)) el = narrated(v, el, v.by !== lead);" in js
     assert 'open ? "Hide work" : "Show work"' in js and 'const key = "work-" + c.id, open = ui.open.has(key);' in js
     assert 'body.querySelectorAll("[data-lift]")' in js
     for lifted in ('class: "topts askclose", "aria-label": short(a.text, 160), "data-lift": ""', 'class: "shows", "data-lift": ""',
@@ -906,8 +975,9 @@ def test_narration_comes_first_and_the_work_folds_under_it():
     assert "function dcGroups()" in js and "`Show the ${g.length} checks`" in js
     assert '`${a.by === "relay" ? "Autopilot" : nmYou(a.by)} ${yes ? "approved" : "answered"}: `' in js
     assert '`${nmYou(x.chosen_by)} chose: `' in js
-    assert "function planCard()" in js and '"Catch me up"' in js and '{ to: lead, what: "Catch me up" }' in js and '"you are here"' in js
-    assert ".workbody {" in html and ".plancell {" in html and ".prow {" in html
+    # the plan card went: the contents carry the steps and the current step's work; Catch me up is in Agents
+    assert "function planCard()" not in js and '{ label: "Catch me up"' in js and '{ to: lead, what: "Catch me up" }' in js and '"you are here"' not in js
+    assert ".workbody {" in html and ".plancell {" not in html and ".prow {" not in html
     # no new looping animation: working reuses the blink that was there
     assert html.count("@keyframes") == 4 and "@keyframes blink" in html
 
@@ -937,10 +1007,10 @@ console.log(JSON.stringify(asksFor(cells, "kobby")));
     assert got[1]["text"] == "Use the 4 good clips?" and [o["label"] for o in got[1]["options"]] == ["Yes, use the 4", "Find replacements first"]
     assert got[0]["options"] == [{"label": "Approve", "show": 4, "i": 0, "primary": True}, {"label": "Change it", "show": 4, "i": 1, "primary": False}]
     assert "for (const q of asksFor(NB.cells, ME.handle)) {" in js and "`/shows/${o.show}/choose`, { option: o.i }" in js
-    assert 'h("section", { class: "cell nextcell needbar", id: "c-next", role: "region", "aria-label": "Needs you" }' in js
-    assert 'h("button", { class: "nwhy nopen", type: "button", "data-k": "next-open", title: "Go to it", onclick: go_ }, top.why)' in js
-    assert ".needbar { position: sticky; top: var(--top, 86px);" in html and ".nextcard.nbar { padding: 8px 12px; border: 2px solid var(--blue);" in html
-    assert "calc(var(--top, 86px) + var(--needh, 0px) + 14px)" in html and "function measureNeeds()" in js   # a jump lands under the bar
+    assert 'h("section", { class: "cell needcell", id: "c-next", role: "region", "aria-label": "Needs you" }' in js
+    assert '"data-k": i ? `next-open-${i}` : "next-open", title: "Go to it", tabindex: "-1", onclick: () => jump(x.at) }' in js      # a row's words go to its cell
+    assert ".needs { padding: 2px 0 2px 16px; border-left: 3px solid var(--blue); }" in html and ".nextcard" not in html
+    assert ".needbar" not in html and "--needh" not in html and "function measureNeeds()" not in js       # the bar is part of the page, not pinned over it
     # in the notebook, the ask is in the words with a blue rule
     assert ".tmsg.ask.open { border-left-color: var(--blue); }" in html and "border-left: 3px solid var(--blue); }" in html
 
@@ -956,33 +1026,77 @@ def test_the_ask_box_turns_blue_and_says_whom_it_answers_not_the_question_again(
     assert "is waiting on you: ${" not in js                                  # never the question a second time
 
 
-def test_what_the_bar_holds_is_one_line_in_the_notebook_pointing_up():
-    """Kobby: the budget card showed twice, in the bar and in the notebook. What the Needs you bar holds (the way out
-    at a limit, a question, an approval) keeps its controls there only: its cell says it in one line, "‖ Paused: this
-    notebook spent its $5 budget. · Way out above ↑", and that goes to the bar. A bar line that only links keeps the
-    cell's own buttons."""
+def test_what_the_bar_holds_is_one_line_in_the_notebook_that_goes_to_its_row():
+    """Kobby: the budget card showed twice, in the bar and in the notebook. Every decision is a row in Needs you and keeps
+    its controls there only: its cell says it in one line, "Paused: this notebook spent its $5 budget. · In Needs you",
+    and that goes to the row. A row that is only words leaves the cell what it has; so does a cell being answered or
+    changed in place."""
     js, html = app_files()
     a = js.index("function barHolds(pick)")
     b = js.index("\n}\n", a) + 3
-    got = _node("const ui = {};\n" + js[a:b] + r"""
-const relief = { relief: { tasks: ["t8", "t9"] }, k: "budget", at: "t8" };
-const ask = { k: "question", at: "t2", opts: [{ label: "Yes" }], label: "Answer in words", run: () => 0 };
-const ok = { k: "approve", at: "e:3", label: "Approve · up to $1.00", run: () => 0 };
-const link = { k: "stuck", at: "t5", label: "Go to it", run: () => 0 };
+    got = _node("let ui = {};\n" + js[a:b] + r"""
+const relief = { relief: { tasks: ["t8", "t9"] }, k: "budget", at: "t8", main: { label: "Add $5" }, more: [], faces: [] };
+const ask = { k: "question", at: "t2", main: { label: "Yes" }, more: [{ label: "Answer in words" }], faces: [] };
+const ok = { k: "approve", at: "e:3", main: { label: "Approve" }, more: [], faces: [] };
+const words = { k: "signoff", at: "s1", main: null, more: [], faces: [] };
+const give = { k: "quiet", at: "t5", main: null, more: [], faces: [{ handle: "muse" }] };
+const many = { k: "stuck", at: "t6", all: true, main: { label: "Let them download" }, more: [], faces: [] };
 const show = (m) => [...m.entries()];
-console.log(JSON.stringify([show(barHolds({ needs: [relief, ok], top: relief, ok })), show(barHolds({ needs: [ask], top: ask, ok: null })),
-  show(barHolds({ needs: [link], top: link, ok: null })), show(barHolds({ needs: [], top: { k: "idea", at: "x", label: "Do", run: () => 0 }, ok: null })), show(barHolds(null)),
-  show(barHolds({ needs: [1], top: { k: "held", step: true, at: "t4", opts: [{ label: "Go" }] }, ok: null })),
-  show(barHolds({ needs: [1], top: { k: "held", step: false, at: "t5", opts: [{ label: "OK" }] }, ok: null }))]));
+const out = [show(barHolds({ needs: [relief, ok, ask] })), show(barHolds({ needs: [words] })), show(barHolds({ needs: [give] })), show(barHolds({ needs: [many] })), show(barHolds({ needs: [] })), show(barHolds(null))];
+ui = { reply: { id: "t2" } }; out.push(show(barHolds({ needs: [ask, ok] })));
+ui = { change: { id: "e:3" } }; out.push(show(barHolds({ needs: [ask, ok] })));
+console.log(JSON.stringify(out));
 """)
-    assert got == [[["t8", "Way out above"], ["t9", "Way out above"], ["e:3", "Approve above"]], [["t2", "Answer above"]], [], [], [],
-                   [["t4", "Go above"]], [["t5", "OK above"]]]
-    assert "ui.held = barHolds(pick);" in js and "const look = JSON.stringify([[...ui.held], " in js and "nextCard(pick)" in js
-    assert "const held = ui.held && ui.held.get(c.id);" in js and "body.append(sayBlock(c, side, held), ...answeredLines(c)," in js
-    assert 'h("button", { class: "link", type: "button", "data-k": "held-" + c.id, onclick: toBar }, held + " ↑")' in js
+    here = "In Needs you"
+    assert got == [[["t8", here], ["t9", here], ["e:3", here], ["t2", here]], [], [["t5", here]], [], [], [], [["e:3", here]], [["t2", here]]]
+    assert "ui.held = barHolds(pick);" in js and "const look = JSON.stringify([[...ui.held], " in js and "needsBar(pick)" in js
+    assert "const held = ui.held && ui.held.get(c.id);" in js and "body.append(sayBlock(c, side, held), ...answeredLines(c));" in js
+    assert 'h("button", { class: "link", type: "button", "data-k": "held-" + c.id, onclick: () => toBar(c.id) }, held)' in js and 'held + " ↑"' not in js
     assert "n.next && !held ?" in js                                         # the "what to do" line is the bar's
     assert 'if (q && held && q.to === ME.handle) return ["Needs you", `${nm(c.by)} asks you: “${q.text}”`];' in js   # the question stays inline
-    assert "function toBar()" in js and 'bar.querySelector(".btn.primary, .btn, button")' in js
+    assert "function toBar(id)" in js and "row.focus({ preventScroll: true });" in js
+
+
+def test_needs_you_is_one_row_per_decision_and_the_question_says_where_its_idea_stands():
+    """The approved design for the top of the notebook. Needs you: a left rule, one row per decision, one main button, the
+    rest behind ⋯, faces to give a stuck task to; Enter on a row presses its button; with nothing waiting, one grey line,
+    and what would only help is in ⌘K. Under the question: the four checks, each its own mark, "Not tested" in words while
+    none has passed, and the step, which opens the plan. (In a browser: relay/tests/parity/needs.py.)"""
+    js, html = app_files()
+    cut = lambda a, b: js[js.index(a):js.index(b, js.index(a))]
+    row = cut("function rowOf(x) {", "// what the top of the notebook shows")
+    assert 'const goes = (a) => a && a.label && a.run && a.label !== "Go to it";' in row and "opts.find((o) => o.primary) || opts[0]" in row
+    bar = cut("function needsBar(pick) {", "// for ⌘K: this notebook's decisions")
+    assert 'if (e.key === "Enter") { e.preventDefault(); const b = row.querySelector(".nacts > .btn:not(:disabled)") || row.querySelector(".ntext"); if (b) b.click(); }' in bar
+    assert '"data-k": `next-more-${i}`, "aria-haspopup": "menu"' in bar and "menu(e.currentTarget, x.more.map(" in bar and "seeAll" not in js
+    assert 'needs.length ? ["Needs you ", h("span", { "data-k": "next-count", text: String(needs.length) })] : "Nothing needs you"' in bar
+    assert ".needs.clear { border-left-color: var(--line); }" in html and ".needs.clear h2 { color: var(--ink2); font-weight: 400; }" in html
+    # the suggestions the bar no longer shows are commands; so is each decision's main button
+    assert 'walk("Needs you", needCommands());' in js and 'walk("What\'s next", nextCommands());' in js
+    assert "pick.ideas.filter((x) => x.label && x.run" in js
+    # a stuck task: its one way out in its row, the other ways and Drop behind ⋯, Reply by name
+    stuck = cut("function stuckRow(c, card) {", "// held at a limit")
+    assert '{ label: "Drop it", k: "drop", run: dropTask(c) }' in stuck and "faces: givers(c)" in stuck and '["run", "next", "keep"].includes(card.action)' in stuck
+    assert 'if (card.action !== "run" && card.action !== "next") return null;' in js           # the cell keeps only the links to its run, or the task it went on to
+    assert '{ label: "Decline", k: "decline", run: here(id, press(async () => { await api("POST", `/experiments/${enc(run)}/decline`); return "Declined"; })) }' in js
+    # held at a limit: one tap, with another amount and stopping here behind ⋯
+    relief = cut("function reliefRow(b) {", "// ------------------------------------------------------------------ talking with an agent")
+    assert '{ label: "Choose amount…", k: "choose", run: amount }' in relief and '{ label: "Stop here", k: "stop", run: stop }' in relief and "label: b.headline" in relief
+    # under the question
+    line = cut("function ideaLine() {", "function ideaSheet() {")
+    assert 'const IDEA_CHECKS = [["evidence", "quote", "Evidence", (g) => g.evidence], ["code", "code", "Code", (g) => g.code], ["data", "data", "Data", (g) => g.data], ["second", "eye", "Second opinion", (g) => g.rival]];' in js
+    assert '"Not tested"' in line and "...IDEA_CHECKS.map((ck) => checkMark(x, ck))" in line and "onclick: stepsSheet }, `${lab.step + 1}/${lab.steps.length}`)" in line
+    for icon in ("quote", "data", "eye", "pin"):
+        assert f"  {icon}: " in cut("const IC = {", "\n};"), icon
+    assert ".cmark.pass { color: var(--green); } .cmark.fail { color: var(--red); }" in html and ".title h1 { font: 400 32px/1.2 var(--serif);" in html
+    # the brief: a pin and its writer's face; its step line moved under the question
+    brief = cut("function briefCell() {", "function editBrief() {")
+    assert "IC.pin()), avatar(lab.head, \"sm\")" in brief and '"data-k": "edit-brief", title: "Edit the brief"' in brief and "See the steps" not in js
+    # one notebook read per tap, and what needs you is read when the hub says something changed
+    assert 'if (r.state !== nbState) refresh(false, r.state);' in js and 'r.headers.get("X-Relay-State")' in js
+    assert "if (force) showViewer(); loadNeeds(force);" not in js and "if (!document.hidden && !changesOk) loadNeeds(true);" in js
+    from relay import notebook
+    assert 'response.headers["X-Relay-State"] = state(me)' in open(notebook.__file__).read()
 
 
 def test_a_stopped_task_says_what_happened_what_to_do_and_has_one_button():
@@ -991,7 +1105,7 @@ def test_a_stopped_task_says_what_happened_what_to_do_and_has_one_button():
     for label in ('label: "Try again"', '`Raise to ${money(v)} and try again`', '"Change budget"', '"Fix it in Keys"'):
         assert label in js, label
     assert "`/tasks/${task}/reply`, { text: \"Try again.\" }" in js
-    assert ".outcome.s-paused .sword { color: var(--amber); }" in html and '"paused", "‖"' in js
+    assert ".outcome.s-paused .sword { color: var(--amber); }" in html and 'st === "paused" ? "‖" : "·"' in js
 
 
 def test_each_colour_means_one_thing_and_the_legend_says_so():
@@ -1007,47 +1121,47 @@ def test_each_colour_means_one_thing_and_the_legend_says_so():
 
 
 def test_the_budget_has_its_own_chip_and_approve_says_what_a_run_may_spend():
-    """Money left the machine button for a chip of its own: grey, amber from 80% ("almost out"), blue when work stopped
-    at it; it opens where the money went (/labs/{id}/spend) and the limit, editable in place. Held at the limit, the way
-    out leads in the Needs you bar: one button with the worked-out amount, Choose amount… inline, Stop here."""
+    """Money has a chip of its own, in the toolbar only when it matters: amber from 80% ("almost out"), blue when work
+    stopped at it; nothing about money shows at rest. It opens Runtime › Budget…: where the money went (/labs/{id}/spend),
+    with Costs and the limit one press away (the limit is changed in one place, with the machine's other limits). Held at
+    the limit, the way out leads in the Needs you bar: one button with the worked-out amount, Choose amount… inline, Stop here."""
     js, html = app_files()
-    assert "runtimeButton(), budgetChip(), needsButton(), meButton());" in js and 'meter("$"' not in js
+    assert "runtimeButton(), budgetChip());" in js and 'meter("$"' not in js and "function budgetPop(" not in js
     assert "if (!held && !near) return null;" in js and '{ label: "Budget…"' in js           # plenty left: it waits in Runtime
-    assert '`${money(spent)} of ${cash(lab.budget)}${held ? ", stopped" : near ? ", almost out" : ""}`' in js and "spent >= 0.8 * lab.budget" in js
+    assert '`${money(spent)} of ${cash(lab.budget)}${held ? ", stopped" : ", almost out"}`' in js and "spent >= 0.8 * lab.budget" in js
     assert ".btn.budget.near { color: var(--amber);" in html and ".btn.budget.held { color: var(--blue); border: 2px solid var(--blue); background: var(--wash);" in html
     assert 'api("GET", `/labs/${enc(id)}/spend`)' in js and '`${nm(a.handle)}, thinking`' in js and '"Runs\' model calls"' in js
-    assert '"data-k": "budget-limit"' in js and 'api("PUT", `/labs/${enc(id)}`, { budget: v })' in js
+    assert 'to("Limit", "budget-limit"' in js and 'to("Costs", "costs-open"' in js and 'limit("Spend on models ($)", now.budget, "budget"' in js
     assert 'const approveWords = (run, base = "Approve") => run && run.models && run.models.length ? `${base} · up to ${money(' in js
     assert 'approveWords(c, "Approve and run")' in js
     # the way out
-    assert "function reliefActs(b, where)" in js and '"Choose amount…"' in js and '"Stop here"' in js
-    assert 'api("POST", `/labs/${enc(lab)}/keep-going`, { limit: b.limit, was: b.was, to })' in js
-    assert "if (NB.blocked) out.push({ why: NB.blocked.headline, k: NB.blocked.limit, relief: NB.blocked" in js
-    assert 'input({ type: "number"' in js and ".btn.rbig {" in html
+    assert "function reliefRow(b)" in js and "function reliefActs(" not in js and '"Choose amount…"' in js and '"Stop here"' in js
+    assert 'const keep = (to) => api("POST", `/labs/${enc(lab)}/keep-going`, { limit: b.limit, was: b.was, to });' in js
+    assert "if (NB.blocked) out.push(reliefRow(NB.blocked));" in js
+    assert 'input({ type: "number"' in js and '"data-k": "relief-amount"' in js and ".btn.rbig" not in html       # another amount: a small sheet, not a form in the bar
 
 
-def test_autopilot_off_nothing_moves_without_you_and_stop_everything_sits_in_the_header():
+def test_autopilot_off_nothing_moves_without_you_and_stop_everything_is_in_runtime():
     """Kobby: agents handed work to each other and spent $4.55 of $5 without asking him; it "feels non-inclusive". With
-    autopilot off the header says so, a step's first task and each hand-off wait in the Needs you bar with one tap, and
-    Stop everything (Resume in the same spot) is the notebook's main switch: one tap, no confirm, and Resume restarts
-    nothing by itself."""
+    autopilot off a step's first task and each hand-off wait in the Needs you bar with one tap, and Stop everything
+    (Runtime, and ⌘K) is the notebook's main switch: one press, no confirm. Resume is the stopped row in Needs you, and
+    restarts nothing by itself."""
     js, html = app_files()
-    assert 'on ? "Autopilot on" : "Autopilot off");' in js and 'title: says, "aria-label": says,' in js        # short; in full on hover and to a screen reader
-    assert '"Autopilot off: nothing moves without you"' in js
-    # the header on one line at 1280 and up: the menus never wrap (Saved gives way), and Share folds into File when narrow
-    assert ".titlebox { flex: 1 1 330px; min-width: 330px;" in html and ".menubar { display: flex; flex-wrap: nowrap;" in html
-    assert '@media (min-width: 761px) and (max-width: 1360px) { .toprow > [data-k="share"] { display: none; } }' in html
-    assert '{ label: "Share…", run: shareSheet }' in js
+    # nothing about autopilot or stopping sits in the top at rest: Runtime says on or off beside Autopilot…
+    assert 'on ? "Autopilot on" : "Autopilot off"' not in js and '"data-k": "stop-all"' not in js and '"Stopped · "' not in js
+    # the header on one line: the menus never wrap; Share is in File, with "link on" while a link is live
+    assert ".titlebox { flex: 1 1 330px; min-width: 0;" in html and ".menubar { display: flex; flex-wrap: nowrap;" in html
+    assert '{ label: "Share…", icon: "share", about: NB.lab.shared ? "link on" : "", run: shareSheet }' in js and '"data-k": "share"' not in js
     # stopped: the bar holds only Resume, and held work is grey, not "needs you"
     assert "if (lab.paused) return [stoppedItem(id)];" in js and '"Everything is stopped. Nothing is running or spending."' in js
     assert 'opts: isHead() ? [{ label: "Resume", primary: true, k: "resume", run: resume }] : null' in js
     assert '/^(Failed|Paused|Stopped|Stuck|Held):\\s*/' in js and "if (NB.lab.paused) return null;" in js
-    assert "nothing moves without you. Each step, each task one agent hands another, each run and each model waits for your OK. A task you give goes straight away." in js
-    assert "function pauseButton()" in js and 'api("PUT", `/labs/${enc(id)}/paused`, { paused: to })' in js
-    assert '"data-k": "stop-all"' in js and '"Stop everything")' in js and '"data-k": "resume"' in js and '"Stopped · " }), "Resume")' in js
-    stop = js.split("function pauseButton()")[1].split("\n}\n")[0]
-    assert "ui.stopNote = { lab: id, at: Date.now(), text: x.said }" in stop and '"✓ " + note.text' in stop and "confirm(" not in stop   # said in full, no dialog
-    assert ".btn.stopbtn.on, .btn.stoptag { border-color: var(--amber); }" in html                    # stopped: amber, with its word
+    assert "Each step, each task one agent hands another, each run and each model waits for your OK. A task you give goes straight away." in js
+    assert "function pauseButton()" not in js and 'api("PUT", `/labs/${enc(id)}/paused`, { paused: true })' in js
+    assert '{ label: "Stop everything", icon: "stop", about: going ? String(going) : "", off: !head || !isPerson() || lab.paused || !going,' in js
+    stop = js.split("async function stopAll()")[1].split("\n}\n")[0]
+    assert "toast(x.said)" in stop and "confirm(" not in stop and "ui.stopNote" not in js          # what the hub did, said in full, no dialog
+    assert ".btn.stopbtn" not in html and ".stoppair" not in html
     # what waits for an OK: in the bar, one line and one tap; on its cell, the same buttons
     assert "const holds = (c) => (c.kind === \"task\" || c.kind === \"check\") && !!c.hold" in js
     assert "if (c.hold !== \"handoff\") return `Next: ${lower1(what)}`;" in js
@@ -1056,7 +1170,7 @@ def test_autopilot_off_nothing_moves_without_you_and_stop_everything_sits_in_the
     assert '(fix ? "Change it" : step ? "Stop" : "Not now")' in js and '[{ label: "Stop", k: "stop", run: no }]' in js and '"OK the rest of this step"' in js
     assert "`/tasks/${task}/ok`, { rest: !!rest }" in js and "`/tasks/${task}/not-now`" in js
     assert "if (!NB.lab.paused) for (const c of NB.cells.filter(holds)) out.push(holdItem(c, id, can));" in js   # stopped: Resume first
-    assert '"key", "question", "held", "model",' in js and 'x.k === "held" ? (x.step ? "Go above" : "OK above")' in js
+    assert '"key", "question", "held", "model",' in js and 'out.set(x.at, "In Needs you");' in js
     assert "taskFix(c), holds(c) ? holdActs(c) : null," in js and "It still waits for your Go." in js
     assert 'c.status === "waiting" && hosted && !holds(c) && !NB.lab.paused ? runBtn("Run it now"' in js     # no way round it
 
@@ -1066,3 +1180,27 @@ def test_the_now_panel_never_counts_waiting_time_as_working():
     js = open(os.path.join(WEB, "app.js")).read()
     line = [x for x in js.split("\n") if x.strip().startswith("if (waiting) return {")][0]
     assert "since" not in line and "Next: ${tname(waiting)}" in line
+
+
+def test_pr3_cells_hover_tools_and_cuts():
+    """PR 3: three voices, hover icons with rarer actions behind ⋯, Ask box face chip, serif sheet chrome without
+    info-sheet footer buttons, broken-cell containment, Cut 1 (60 s fallback + cloud_log notifies), Cut 7 trim, Cut 8."""
+    js, html = app_files()
+    # three voices and sheet chrome
+    assert ".sayline { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13.5px;" in html
+    assert ".outcome { margin: 4px 0 0; padding-left: 30px; font: 400 18px/1.45 var(--serif);" in html
+    assert ".outcome.s-need, .outcome.s-fail, .outcome.s-work, .outcome.s-paused, .outcome.held {" in html and "400 15px/1.5 var(--sans)" in html
+    assert ".tmsg.mine { border-left: 3px solid var(--ink); }" in html
+    assert ".sheet .shead h2 { font: 400 24px/1.25 var(--serif); }" in html
+    assert 'yes ? h("div", { class: "sacts" }' in js
+    # hover tools: icons only (Reply, Show work, Edit, Run again), rarer behind ⋯, never repeating the gutter
+    assert 'const FRONT_TOOLS = { edit: "edit", again: "play" };' in js
+    assert 'reply: p16("M6.5 3.8L2.8 7.5l3.7 3.7"' in js and '"data-k": "reply-" + c.id, title: "Reply", "aria-label": "Reply"' in js
+    assert "visibility: hidden;" in html[html.index(".ctools {"):html.index(".ctools.byside")]
+    assert "class: \"askwho\"" in js and ".askwho {" in html
+    # broken cell containment and Cut 1 / Cut 8
+    assert "function brokenCell(id, n, e)" in js and 'const drawn = (id, fn) => { try { return fn(); } catch (e) { return brokenCell(id, null, e); } };' in js
+    assert "document.hidden || changesOk ? 60000" in js and 'addEventListener("offline"' in js
+    assert "function download(" not in js and "function modelSheet(" not in js and "ICON.stop" not in js
+    from relay import experiments
+    assert 'self.hub.lab_changed(c, r["thread"])' in open(experiments.__file__).read()

@@ -72,6 +72,9 @@ GATES_VERSION = 3            # bump when the rules change: stored verdicts are w
 # without group= can't count; no run prints more groups than recordings it read; every data format goes through the data
 # gate; a test declared after a linked task saw a result can't pass; a file written in the lab can't back an idea as a source
 GATE_RULES = "1"
+RIVAL_RULE = "4"             # the rival gate's rule alone: 2 = every counted run needs a rival who opened it (or, on the
+                             # own-server branch, every task that backs it needs its own check); 3 = and each replication
+                             # the test needs, a runner is a producer, a citation isn't, checks are listed; 4 = both 2s
 ROWS_MAX = 4000              # measurements one open verdict call takes
 METRIC_LINE = re.compile(r"^[^\S\n]*METRIC\s+(.+)$", re.M)    # reads as ^\s*METRIC would, without its slow retries over blank lines
 # a log experiments.cut_log cut: this head, the METRIC lines of the part it cut, then (if some didn't fit) CUT_FULL, then CUT_END
@@ -525,20 +528,25 @@ def delta_words(d: dict, metric: str) -> str:
 def replications(d: dict) -> int:
     """How many single runs, each on seeds no earlier run used, clear the declared test by themselves with its planned
     seed count. A run whose numbers repeat an earlier passing run's exactly is a replay, not a replication."""
-    by = {}
+    return len(replication_runs(d))
+
+
+def replication_runs(d: dict) -> list:
+    """The runs replications() counts, in order: a run's id, or task:<id> for numbers no run can be opened for."""
+    by, out = {}, []
     for u in d.get("all_rows") or d["rows"]:
         if d.get("grouped") and u.get("group") is None:
             continue                              # a line that didn't say its recording, in a grouped test: never a unit
         by.setdefault(u["run"] or f"task:{u.get('task')}", []).append(u)
-    n, seen = 0, []
-    for us in by.values():
+    seen = []
+    for key, us in by.items():
         one = directed_test([{"arm": u["arm"], "seed": u["seed"], "value": u["value"], "group": u.get("group")} for u in us], d["arm"], d["baseline"], d["higher"],
                             d.get("planned"))
         values = sorted((u["arm"], u["value"]) for u in one["rows"])
         if one["beats_noise"] and values not in seen:
             seen.append(values)
-            n += 1
-    return n
+            out.append(key)
+    return out
 
 
 def judge(d: dict, metric: str, bar: bool = False, planned: Optional[int] = None) -> dict:
@@ -771,26 +779,23 @@ class Hypotheses:
             c.execute("CREATE TABLE IF NOT EXISTS hypothesis_runs(hypothesis TEXT NOT NULL, run TEXT NOT NULL, task INTEGER, "
                       "created REAL NOT NULL, PRIMARY KEY(hypothesis, run, task))")
             # verdicts worked out under older rules are worked out again, once, under these (quietly: no new posts)
-            for r in c.execute("SELECT id FROM hypotheses WHERE decided_by IS NULL AND status!='untested' "
-                               "AND COALESCE(gates_version, 0) < ?", (GATES_VERSION,)).fetchall():
-                self.safe_evaluate(c, r["id"], quiet=True)     # one bad row mustn't stop the hub from starting
-            if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone():
-                seen = c.execute("SELECT value FROM meta WHERE key='gate_rules'").fetchone()
-                if (seen["value"] if seen else None) != GATE_RULES:
-                    ok = True
-                    for r in c.execute("SELECT id FROM hypotheses WHERE decided_by IS NULL AND status!='untested'").fetchall():
-                        c.execute("SAVEPOINT gate_rules")
-                        try:
-                            self.evaluate(c, r["id"], quiet=True)
-                            c.execute("RELEASE gate_rules")
-                        except Exception as e:            # one bad row mustn't stop the hub from starting
-                            c.execute("ROLLBACK TO gate_rules")
-                            c.execute("RELEASE gate_rules")
-                            print(f"[relay] couldn't work out {r['id']}: {e}", flush=True)
-                            ok = False
-                    if ok:                                # only once every one was worked out: a failed one is tried next start
-                        c.execute("INSERT INTO meta(key, value) VALUES ('gate_rules', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                                  (GATE_RULES,))
+            # A change to the rival rule or gate rules re-evaluates verdicts once without bumping GATES_VERSION: a signed
+            # receipt carries its version, and a new version would make every receipt already issued fail to verify.
+            meta = c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone()
+            seen_rival = c.execute("SELECT value FROM meta WHERE key='rival_rule'").fetchone() if meta else None
+            seen_gate = c.execute("SELECT value FROM meta WHERE key='gate_rules'").fetchone() if meta else None
+            stale = (not meta or (seen_rival["value"] if seen_rival else None) != RIVAL_RULE
+                     or (seen_gate["value"] if seen_gate else None) != GATE_RULES)
+            ok = True
+            # (a head's decision stands, but its gate snapshot is worked out again too: a receipt shows those gates)
+            for r in c.execute("SELECT id FROM hypotheses WHERE status!='untested' AND ((decided_by IS NULL "
+                               "AND COALESCE(gates_version, 0) < ?) OR ?)", (GATES_VERSION, int(stale))).fetchall():
+                ok = self.safe_evaluate(c, r["id"], quiet=True) and ok     # one bad row mustn't stop the hub from starting
+            if meta and ok:                           # only once every one was worked out: a failed one is tried next start
+                c.execute("INSERT INTO meta(key, value) VALUES ('rival_rule', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                          (RIVAL_RULE,))
+                c.execute("INSERT INTO meta(key, value) VALUES ('gate_rules', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                          (GATE_RULES,))
 
     # ------------------------------------------------------------ reading
     def row(self, c, hid: str):
@@ -1091,7 +1096,14 @@ class Hypotheses:
             from .providers import known_company
             prov = lambda h: known_company(c, h)
             companies = {prov(m["handle"]) for m in c.execute("SELECT handle FROM lab_members WHERE lab=?", (lab["id"],))} - {None}
-            best = None
+            # The tasks the evidence and code gates take their pass from (supporting tasks with backed claims or numbers)
+            # each need a qualifying check of their own: a rival's check of some other supporting task proves nothing
+            # about them. With none of those, any supporting task's check counts, as before.
+            carries = [t for t in sup if c.execute("SELECT 1 FROM claims WHERE task=? AND kind IN ('source','run') LIMIT 1", (t["id"],)).fetchone()
+                       or c.execute("SELECT 1 FROM metrics WHERE task=? LIMIT 1", (t["id"],)).fetchone()]
+            need = carries or sup
+            fail, passed, partial = None, {}, False
+            best, relied = None, []
             for t in sup:
                 backed = [x["id"] for x in c.execute("SELECT id FROM claims WHERE task=? AND kind IN ('source','run')", (t["id"],))]
                 for k in c.execute("SELECT * FROM lab_tasks WHERE checks=? AND kind='check' AND status='done'", (t["id"],)):
@@ -1103,16 +1115,45 @@ class Hypotheses:
                     mine, theirs = prov(k["owner"]), prov(t["owner"])
                     rival = mine is not None and theirs is not None and mine != theirs
                     if k["verdict"] == "fails":
-                        best = ("fail", f"{k['owner']}'s check didn't hold.")
-                        break
-                    if k["verdict"] == "holds" and (rival or len(companies) < 2):
-                        best = best or ("pass", f"{k['owner']} ({'another company' if rival else 'the same company, or one the hub cannot confirm: the lab has no other'}) "
-                                                "checked it, opening the sources itself.")
-                    elif k["verdict"] in ("holds", "partly") and not best:
-                        best = ("waiting", "Checked only by the same company, or only partly. A check by another company's agent is needed.")
-                if best and best[0] == "fail":
-                    break
+                        fail = fail or f"{k['owner']}'s check didn't hold."
+                    elif k["verdict"] == "holds" and (rival or len(companies) < 2):
+                        # a qualifying check counts whatever came before it on the task (a same-company or partly one)
+                        passed.setdefault(t["id"], (k["owner"], rival, k["id"]))
+                    elif k["verdict"] in ("holds", "partly"):
+                        partial = True
+            if fail:
+                best = ("fail", fail)
+            elif all(t["id"] in passed for t in need):
+                who, rival, _ = passed[need[0]["id"]]
+                best = ("pass", f"{who} ({'another company' if rival else 'the same company, or one the hub cannot confirm: the lab has no other'}) "
+                                "checked it, opening the sources itself.")
+                relied = [passed[t["id"]][2] for t in need]
+            elif partial or passed:
+                left = [t for t in need if t["id"] not in passed]
+                best = ("waiting", "Checked only by the same company, or only partly. A check by another company's agent is needed"
+                        + (f" of the work that backs it ({', '.join(t['owner'] for t in left[:3])}'s)." if passed else "."))
+            d = (g.get("code") or {}).get("test") or {}
+            if best and best[0] == "pass" and d.get("rows"):
+                # every run whose numbers satisfy the test, opened by an independent agent in a check that held: the counted
+                # rows' runs and, when the idea needs a replication, every run that clears the bar by itself
+                agent = lambda h: bool(c.execute("SELECT 1 FROM agents WHERE handle=? AND role='agent'", (h,)).fetchone())
+                eligible = d.get("all_rows") or d["rows"]
+                confirm = lambda run: self._confirmer(c, r, run, eligible, companies, agent, known_company) if run and not run.startswith("task:") else None
+                runs, missing = sorted({u["run"] for u in d["rows"] if u.get("run")}), any(not u.get("run") for u in d["rows"])
+                ks = {run: confirm(run) for run in runs}
+                missing = missing or not all(ks.values())
+                if r["bar"] and not missing:
+                    reps = [(run, ks[run] if run in ks else confirm(run)) for run in replication_runs(d)]
+                    held = [(run, k) for run, k in reps if k]
+                    missing = len(held) < len(reps)
+                    ks.update(dict(held))
+                if missing:
+                    best = ("waiting", "A run the test counts hasn't been checked: another company's agent needs to open it in a check that holds.")
+                else:
+                    relied += [k["id"] for k in ks.values()]
             g["rival"] = {"state": best[0], "says": best[1]} if best else {"state": "waiting", "says": "Waiting for someone else to check it."}
+            if best and best[0] == "pass":
+                g["rival"]["checks"] = sorted(set(relied))      # the checks it stands on: the receipt lists every one
         return g
 
     def outside_file(self, c, lab_id: str, ref: str) -> bool:
@@ -1139,27 +1180,39 @@ class Hypotheses:
         return human(m["created_by"]) and (a is None or human(a["created_by"]))
 
     def _producers(self, c, hid: str, run: str, rows: list) -> tuple:
-        """Who made a counted run (its runner, whoever proposed it, every task that recorded or cited its numbers), and the
-        tasks a check of it would be a check of."""
-        people, tasks = set(), set()
+        """Who produced a counted run's numbers (who ran it, who proposed it, who owns a task that printed them), and the
+        tasks a check of it would be a check of: those, every task that cited it, and the hub's task for reading it.
+        Citing a run later doesn't make someone its producer."""
+        people, made = set(), set()
         if run.startswith("code_run:"):
             x = c.execute("SELECT by, task FROM code_runs WHERE id=?", (int(run.split(":", 1)[1]),)).fetchone() if run.split(":", 1)[1].isdigit() else None
             if x:
-                people.add(x["by"]); tasks.add(x["task"])
+                people.add(x["by"]); made.add(x["task"])
         elif c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='experiments'").fetchone():
             x = c.execute("SELECT * FROM experiments WHERE id=?", (run,)).fetchone()
             if x:
                 people.add(x["proposed_by"])          # who approved it (a person) didn't make it
+                if "runner" in x.keys() and x["runner"]:
+                    people.add(x["runner"])           # the account whose machine ran it supplied its log
                 if "task" in x.keys():
-                    tasks.add(x["task"])
-        tasks |= {u["task"] for u in rows if u["run"] == run and u.get("task")}
-        tasks |= {x["task"] for x in c.execute("SELECT task FROM hypothesis_runs WHERE hypothesis=? AND run=?", (hid, run))}
-        tasks.discard(None)
-        for t in tasks:
+                    made.add(x["task"])
+        made |= {u["task"] for u in rows if u.get("run") == run and u.get("task")}
+        made |= {x["task"] for x in c.execute("SELECT DISTINCT task FROM metrics WHERE run=?", (run,))}
+        made.discard(None)
+        for t in made:
             o = c.execute("SELECT owner FROM lab_tasks WHERE id=?", (t,)).fetchone()
             if o:
                 people.add(o["owner"])
+        tasks = set(made) | {x["task"] for x in c.execute("SELECT task FROM hypothesis_runs WHERE hypothesis=? AND run=?", (hid, run))}
+        tasks |= {x["id"] for x in c.execute("SELECT id FROM lab_tasks WHERE run=?", (run,))}     # the hub's task for reading it
+        tasks.discard(None)
         return people, tasks
+
+    def _runner_of(self, c, run: str) -> Optional[str]:
+        if run.startswith("code_run:") or not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='experiments'").fetchone():
+            return None
+        x = c.execute("SELECT runner FROM experiments WHERE id=?", (run,)).fetchone()
+        return x["runner"] if x else None
 
     def confirmed_loss(self, c, r, d: dict) -> Optional[str]:
         """The agent whose check confirmed the loss, or None. For a run the test counted: a check that holds, of a task that
@@ -1174,30 +1227,36 @@ class Hypotheses:
             return None                           # numbers no run can be opened for can't be checked
         names = []
         for run in runs:                          # every run the loss rests on, each confirmed
-            who = self._confirmer(c, r, run, rows, companies, agent, known_company)
-            if not who:
+            k = self._confirmer(c, r, run, rows, companies, agent, known_company)
+            if not k:
                 return None
-            names.append(who)
+            names.append(k["owner"])
         return ", ".join(dict.fromkeys(names))
 
-    def _confirmer(self, c, r, run, rows, companies, agent, known_company) -> Optional[str]:
+    def _confirmer(self, c, r, run, rows, companies, agent, known_company):
+        """The check that confirms a run, or None: one that held, of a finished task that made, cited or read the run, newer
+        than that task's latest finish, by an agent with no hand in the run (from another company than all of them, when the
+        lab has two), who opened that very run in the check before giving the verdict."""
         people, tasks = self._producers(c, r["id"], run, rows)
-        theirs = {known_company(c, p) for p in people if agent(p)}
+        runner = self._runner_of(c, run)
+        bare = {runner} if runner and known_company(c, runner) is None else set()   # a machine of no model company: no company
+        theirs = {known_company(c, p) for p in people - bare if agent(p)}
         for t in sorted(tasks):
             tt = c.execute("SELECT * FROM lab_tasks WHERE id=?", (t,)).fetchone()
             if not tt or tt["status"] != "done":
                 continue                      # sent back, or still open: a check of it is of a version that's gone
             for k in c.execute("SELECT * FROM lab_tasks WHERE checks=? AND kind='check' AND status='done' AND verdict='holds'", (t,)):
-                if k["owner"] in people:
-                    continue                  # nobody confirms their own run
+                if k["owner"] in people or k["owner"] == tt["owner"] or not agent(k["owner"]):
+                    continue                  # nobody confirms their own run, and a run's checker is an agent
                 if tt["finished"] and k["finished"] is not None and k["finished"] < tt["finished"]:
                     continue                  # it checked an earlier version of that task
-                if not c.execute("SELECT 1 FROM evidence WHERE task=? AND ref=?", (k["id"], run)).fetchone():
-                    continue                  # it didn't open the run itself
+                if not c.execute("SELECT 1 FROM evidence WHERE task=? AND ref=? AND (? IS NULL OR created<=?)",
+                                 (k["id"], run, k["finished"], k["finished"])).fetchone():
+                    continue                  # it didn't open the run itself, before its verdict
                 mine = known_company(c, k["owner"])
                 rival = mine is not None and None not in theirs and mine not in theirs
                 if rival or len(companies) < 2:
-                    return k["owner"]
+                    return k
         return None
 
     def _held_rival_check(self, c, r, t) -> bool:
@@ -1213,16 +1272,19 @@ class Hypotheses:
                 return True
         return False
 
-    def safe_evaluate(self, c, hid: str, quiet: bool = False) -> None:
-        """Work a verdict out without risking the write it rides on: if it fails, its own changes are undone and the rest stands."""
+    def safe_evaluate(self, c, hid: str, quiet: bool = False) -> bool:
+        """Work a verdict out without risking the write it rides on: if it fails, its own changes are undone and the rest
+        stands. Whether it was worked out."""
         c.execute("SAVEPOINT verdict")
         try:
             self.evaluate(c, hid, quiet=quiet)
             c.execute("RELEASE verdict")
+            return True
         except Exception as e:
             c.execute("ROLLBACK TO verdict")
             c.execute("RELEASE verdict")
             print(f"[relay] couldn't work out {hid}: {e}", flush=True)
+            return False
 
     def evaluate(self, c, hid: str, quiet: bool = False) -> Optional[str]:
         """Recompute the gates and the status they lead to (a head's decision stands until reopened)."""
@@ -1290,15 +1352,14 @@ class Hypotheses:
         for tid in (t["id"], t["checks"]):
             if not tid:
                 continue
-            o = c.execute("SELECT hypothesis FROM lab_tasks WHERE id=?", (tid,)).fetchone()
+            o = c.execute("SELECT hypothesis, run FROM lab_tasks WHERE id=?", (tid,)).fetchone()
             if o and o["hypothesis"]:
                 hs.add(o["hypothesis"])
-            made = [f"code_run:{x['id']}" for x in c.execute("SELECT id FROM code_runs WHERE task=?", (tid,))] if c.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='code_runs'").fetchone() else []
-            if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='experiments'").fetchone():
-                made += [x["id"] for x in c.execute("SELECT id FROM experiments WHERE task=?", (tid,))]
-            for run in made:                      # hypotheses whose tests count a run this task made
+            for run in self._runs_of(c, tid, o["run"] if o else None):
+                # every hypothesis whose test counts a run this task made, cited or read: a check of it can move them
                 hs |= {x["hypothesis"] for x in c.execute("SELECT hypothesis FROM hypothesis_runs WHERE run=?", (run,))}
+                hs |= {x["hypothesis"] for x in c.execute("SELECT DISTINCT t.hypothesis FROM metrics m JOIN lab_tasks t ON t.id=m.task "
+                                                          "WHERE m.run=? AND t.hypothesis IS NOT NULL", (run,))}
         for hid in sorted(hs):
             self.safe_evaluate(c, hid)
 
@@ -1326,6 +1387,18 @@ class Hypotheses:
             if x:
                 return x["ref"]
         return None
+
+    def _runs_of(self, c, tid: int, read: Optional[str]) -> set:
+        """The runs a task made (code it ran, experiments proposed for it, numbers it recorded), cited, or was given to read."""
+        runs = {read} if read else set()
+        if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='code_runs'").fetchone():
+            runs |= {f"code_run:{x['id']}" for x in c.execute("SELECT id FROM code_runs WHERE task=?", (tid,))}
+        if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='experiments'").fetchone():
+            runs |= {x["id"] for x in c.execute("SELECT id FROM experiments WHERE task=?", (tid,))}
+        runs |= {x["run"] for x in c.execute("SELECT DISTINCT run FROM metrics WHERE task=?", (tid,))}
+        runs |= {x["ref"] for x in c.execute("SELECT e.ref FROM claims cl JOIN evidence e ON e.id=cl.evidence WHERE cl.task=? AND cl.kind='run'", (tid,))}
+        runs.discard(None)
+        return runs
 
     def declare(self, me: str, hid: str, test: dict) -> dict:
         """Say the test of a hypothesis that has none yet, before any of its numbers are in: after would be fitting."""

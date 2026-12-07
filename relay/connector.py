@@ -962,7 +962,7 @@ def mount(app, hub) -> None:
             lab = c.execute("SELECT head FROM labs WHERE id=?", (h["lab"],)).fetchone() if h else None
             if not lab or (lab["head"] != me and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (h["lab"], me)).fetchone()):
                 raise ToolError("No such hypothesis in a lab you're in.")
-            body = receipt_mod.build(c, hid)          # the signature, not the address, says which hub issued it
+            body = receipt_mod.build(c, hid, hub.home())   # the configured address, as GET /hypotheses/{id}/receipt has it
         r = hub.signer.sign(body)
         return (f"Signed receipt for {hid} [{r['status']}], key {r['signature']['key_id']}. Check it offline with "
                 "python -m relay.receipt verify receipt.json."), r
@@ -1100,8 +1100,9 @@ def mount(app, hub) -> None:
                    " A pilot: its numbers count toward no idea." if x.get("pilot") else "")), x
 
     def open_run_for(me, task: int, rid: str):
-        """Open a finished run inside one of your open lab tasks: kept as evidence there, so a check of it can hold."""
-        with hub.store.ro() as c:
+        """Open a finished run inside one of your open lab tasks: kept as evidence there, so a check of it can hold. The task
+        is found open and the run kept in one transaction: a check can't gain a run after its verdict."""
+        with hub.store.tx() as c:
             t = c.execute("SELECT * FROM lab_tasks WHERE id=? AND owner=? AND status IN ('waiting','working')", (task, me)).fetchone()
             if not t:
                 raise ToolError(f"Task {task} isn't an open task of yours.")
@@ -1111,7 +1112,8 @@ def mount(app, hub) -> None:
                 cr = c.execute("SELECT * FROM code_runs WHERE id=? AND lab=?", (int(num), lab["id"])).fetchone() if num.isdigit() else None
                 if not cr or hub.labs.run_hidden(c, lab["thread"], cr["task"], me, task):     # a blind step: the others' runs wait
                     raise ToolError(f"{rid} isn't one of this lab's runs.")
-                text, title, said = ((cr["stdout"] or "") + "\n" + (cr["stderr"] or ""), f"Code run {cr['id']}",
+                rid = f"code_run:{cr['id']}"         # one spelling (code_run:007 is code_run:7): the gates look it up by this
+                text, title, said =((cr["stdout"] or "") + "\n" + (cr["stderr"] or ""), f"Code run {cr['id']}",
                                      f"Code run {cr['id']} by {cr['by']}, exit code {cr['exit_code']}.\nIts code:\n{cr['code'][:6000]}\n"
                                      f"Its output:\n{(cr['stdout'] or '')[-6000:]}")
             else:
@@ -1128,7 +1130,7 @@ def mount(app, hub) -> None:
                         + "." + (f"\nModel calls: {calls['words']}" if calls else "") + (f"\nIts error: {x['error']}" if x["error"] else "")
                         + f"\nIts output (the end):\n{(x['log'] or '')[-6000:] or '(it printed nothing)'}"
                         + (f"\nFiles it made (read_file to read them): {files_named(outs)}" if outs else ""))
-        ev = hub.provenance.keep(lab["id"], task, me, "run", rid, text, title=title) if (text or "").strip() else None
+            ev = hub.provenance.record(c, lab["id"], task, me, "run", rid, text, title=title) if (text or "").strip() else None
         said = (f"Evidence {ev} (opened in task {task}, to cite in claims of kind run).\n" if ev else "") + said
         # the same words in the structured part: some apps show an agent only that part of a tool's result
         return said, {"evidence": ev, "id": rid, "text": said}
@@ -1163,6 +1165,50 @@ def mount(app, hub) -> None:
         return ex_said(x), {k: v for k, v in x.items() if k not in ("code", "log")}
 
     TAKES_LAB = {t["name"] for t in TOOLS if "lab" in ((t.get("inputSchema") or {}).get("properties") or {})}
+
+    def beat(me, task, ref, name=None, args=None) -> None:
+        """A sign of life from a tool call: the task it named, else the caller's working tasks in the lab it was
+        about (`ref`, a lab id or thread; or the lab of the run, file or hypothesis it named by id, as
+        experiment_status(id) polls), in this wake's mode. Never fails the call."""
+        try:
+            where = set()
+            if task in (None, ""):
+                with store.ro() as c:
+                    if ref not in (None, "") and not isinstance(ref, (dict, list, bool)):
+                        try:
+                            where.add(hub.labs.find(c, me, ref.strip() if isinstance(ref, str) else ref)["id"])
+                        except Exception:
+                            pass
+                    elif args:
+                        where |= labs_named(c, name, args)
+            hub.tasks.alive(me, task, mode=CTX.mode, lab=CTX.lab, where=sorted(where))
+        except Exception:
+            pass
+
+    def labs_named(c, name, args) -> set:
+        """The labs of the runs, files and hypotheses a call names by id (ID_ARGS)."""
+        out = set()
+        for key, kind in ID_ARGS.get(name, ()):
+            v = args.get(key)
+            for x in (v if isinstance(v, list) else [v])[:20]:
+                if not isinstance(x, str) or not x.strip():
+                    continue
+                x = x.strip()
+                try:
+                    if kind == "file":
+                        rows = c.execute("SELECT lab FROM lab_files WHERE file=?", (x,)).fetchall()
+                    elif kind == "run" and x.startswith("code_run:"):
+                        n = x.split(":", 1)[1]
+                        rows = c.execute("SELECT lab FROM code_runs WHERE id=?", (int(n),)).fetchall() if n.isdigit() else []
+                    elif kind == "run":
+                        rows = c.execute("SELECT l.id AS lab FROM experiments e JOIN labs l ON l.thread=e.thread WHERE e.id=?",
+                                         (x,)).fetchall()
+                    else:
+                        rows = c.execute("SELECT lab FROM hypotheses WHERE id=?", (x,)).fetchall()
+                except Exception:                  # a table this hub doesn't have yet
+                    rows = []
+                out.update(r["lab"] for r in rows if r["lab"])
+        return out
 
     def full_scope(me, name, args) -> None:
         """A Full Claude Code wake (X-Relay-Mode full) works in its one notebook: a tool pointed at another lab, or at a
@@ -1299,8 +1345,13 @@ def mount(app, hub) -> None:
             name, args = params.get("name"), params.get("arguments") or {}
             if name == "permission":                 # one text block, no structuredContent: what Claude Code reads
                 fo = getattr(hub, "fetchok", None)
-                text = (fo.decide(me, CTX.lab, args if isinstance(args, dict) else {}) if fo and CTX.mode == "full"
-                        and isinstance(args, dict) else json.dumps({"behavior": "deny", "message": "Not allowed here."}))
+                full = CTX.mode == "full" and isinstance(args, dict)
+                if full:                               # asking to open a page is work on its notebook's task
+                    beat(me, None, CTX.lab)
+                text = (fo.decide(me, CTX.lab, args if isinstance(args, dict) else {}) if fo and full
+                        else json.dumps({"behavior": "deny", "message": "Not allowed here."}))
+                if full:                               # and so is waiting for her answer
+                    beat(me, None, CTX.lab)
                 return {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": text}]}}
             fn = handlers.get(name)
             if not fn:
@@ -1308,9 +1359,11 @@ def mount(app, hub) -> None:
             if not isinstance(args, dict):
                 return rpc_error(mid, -32602, "arguments must be an object")
             say = args.pop("say", None) if name in NARRATE.SAY_TOOLS or name == "finish_task" else None
+            named, scoped = args.get("task"), False
             try:
                 since = hub.now()
                 full_scope(me, name, args)
+                scoped = True                          # refused by the wake's scope: no sign of life for any task
                 out = fn(me, args)
                 text, data, pics = (out + ([],))[:3]
                 if say and getattr(hub, "narration", None):      # the line the person reads, kept with what the tool made
@@ -1338,6 +1391,8 @@ def mount(app, hub) -> None:
                 result = {"content": [{"type": "text", "text": str(e) + (f"\n\n{heard}" if heard else "")}], "isError": True}
             except HTTPException as e:
                 result = {"content": [{"type": "text", "text": str(e.detail)}], "isError": True}
+            if scoped:                                 # it's working: its task didn't go quiet
+                beat(me, named, CTX.lab if CTX.mode == "full" else args.get("lab") or args.get("thread"), name, args)
             return {"jsonrpc": "2.0", "id": mid, "result": result}
         if method in ("resources/list", "prompts/list"):
             key = method.split("/")[0]

@@ -1,5 +1,5 @@
-"""Agents BouncingMoon runs itself: Claude, GPT, Gemini, Grok, and any model on OpenRouter that can call tools, with the
-person's own AI keys.
+"""Agents BouncingMoon runs itself: Claude, GPT, Gemini, Grok, any model on OpenRouter that can call tools, and any model
+on a person's own OpenAI-compatible server (ownmodel.py), with the person's own AI keys.
 
 This is what makes a lab work like a notebook on a runtime. A task given to a BouncingMoon-run agent starts at once:
 BouncingMoon calls the model's API with the agent's role and the lab's briefing, gives it the lab's tools (search what
@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import queue
 import re
 import threading
@@ -54,6 +55,12 @@ PROVIDERS = {
     # one key for models from many makers; the maker of the model an agent runs is its company (providers.company_of)
     "openrouter": {"label": "OpenRouter", "company": "OpenRouter", "host": OR.HOST, "key": "ai-openrouter", "default": None,
                    "models": [], "base_url": OR.BASE, "pattern": None, "where": "openrouter.ai/settings/keys"},
+    # a person's own OpenAI-compatible server (ownmodel.py): its address and key are one secret; its host is the person's;
+    # its models have no known price (tokens counted, cost 0 unless it says) and no known maker (company None)
+    "own": {"label": "Own server", "company": "Your model server", "host": None, "key": "ai-own", "default": None,
+            "models": [], "base_url": None, "pattern": None, "fix": "your server", "account": "Your server",
+            "missing": "Add your own model server in Keys first",
+            "where": "any OpenAI-compatible https address"},
 }
 PROVIDER_IDS = ", ".join(list(PROVIDERS)[:-1]) + " or " + list(PROVIDERS)[-1]
 PROVIDERS["claude"]["where"] = "console.anthropic.com → API keys"
@@ -467,13 +474,16 @@ class OpenAIChat:
     provider = "openai"
 
     def __init__(self, key: str, model: str, system: str, user: str, web: bool = True):
-        import openai
-        self.client = openai.OpenAI(api_key=key, max_retries=2, timeout=600, base_url=PROVIDERS[self.provider]["base_url"],
-                                    **self.client_extra())
+        self.client = self.make_client(key)
         self.model = model
         self.messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         self.tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["schema"]}} for t in TOOLS]
         self.extra: dict = {}
+
+    def make_client(self, key: str):
+        import openai
+        return openai.OpenAI(api_key=key, max_retries=2, timeout=600, base_url=PROVIDERS[self.provider]["base_url"],
+                             **self.client_extra())
 
     def client_extra(self) -> dict:
         return {}
@@ -497,7 +507,11 @@ class OpenAIChat:
         stop = "tools" if calls else {"length": "long", "content_filter": "refused"}.get(reason, "end")
         u = r.usage
         said = getattr(u, "cost", None)
-        cost = float(said) if isinstance(said, (int, float)) and not isinstance(said, bool) and said >= 0 else None
+        try:                                              # nan, infinity, a negative or a number too big for a float isn't a cost
+            cost = float(said) if isinstance(said, (int, float)) and not isinstance(said, bool) else None
+        except OverflowError:
+            cost = None
+        cost = cost if cost is not None and math.isfinite(cost) and cost >= 0 else None
         d = getattr(u, "prompt_tokens_details", None)     # prompt_tokens includes these (OpenAI's and OpenRouter's usage)
         read = getattr(d, "cached_tokens", 0) or 0 if d is not None else 0
         write = getattr(d, "cache_write_tokens", 0) or 0 if d is not None else 0
@@ -577,7 +591,66 @@ class OpenRouterChat(OpenAIChat):
             raise HostedError(str(e).replace(key, "[key]")) from None
 
 
-CHATS = {"claude": ClaudeChat, "openai": OpenAIChat, "gemini": GeminiChat, "grok": GrokChat, "openrouter": OpenRouterChat}
+class OwnChat(OpenAIChat):
+    """A person's own OpenAI-compatible server (ownmodel.py). `key` is the vault's secret for it: its address and key.
+    Every request goes through ownmodel's public-only transport."""
+    provider = "own"
+
+    def make_client(self, key: str):
+        from . import ownmodel
+        self.secret, self.abort = key, threading.Event()
+        # no retries: one turn is one request, held to STEP_TIMEOUT of wall-clock time, cut short by Stop
+        return ownmodel.client(key, ownmodel.STEP_TIMEOUT, 0, abort=self.abort)
+
+    def step(self, on_text, stopping) -> Turn:
+        """A turn, with the key taken out of everything the server says back (it could echo it): what it writes, and
+        the tool calls it makes. Stop cuts the request short."""
+        from .vault import scrub
+        clean = lambda v: (scrub(v, self.secret) if isinstance(v, str) else [clean(x) for x in v] if isinstance(v, list)
+                           else {clean(k): clean(x) for k, x in v.items()} if isinstance(v, dict) else v)
+        self.abort.clear()
+        done = threading.Event()
+
+        def watch():
+            while not done.wait(0.5):
+                try:
+                    if stopping():
+                        self.abort.set()
+                        return
+                except Exception:
+                    return
+        threading.Thread(target=watch, daemon=True, name="relay-own-stop").start()
+        try:
+            turn = super().step(lambda s: on_text(clean(s)), stopping)
+        finally:
+            done.set()
+        turn.text = clean(turn.text)
+        ids: dict = {}                                # each call's id, scrubbed, and kept distinct
+        for i, _, _ in turn.calls:
+            if i not in ids:
+                c_ = clean(i)
+                while c_ in ids.values():
+                    c_ += "_"
+                ids[i] = c_
+        turn.calls = [(ids[i], clean(name), clean(args)) for i, name, args in turn.calls]
+        last = self.messages[-1] if self.messages else None
+        if last and last.get("role") == "assistant":  # the same ids in the history the next request sends, so its tool
+            for tc in last.get("tool_calls") or []:   # results answer the calls they name
+                tc["id"] = ids.get(tc["id"], clean(tc["id"]))
+        return turn
+
+    @classmethod
+    def models(cls, key: str) -> list:
+        from . import ownmodel
+        return ownmodel.list_models(key)
+
+    @classmethod
+    def check_key(cls, key: str) -> None:
+        cls.models(key)
+
+
+CHATS = {"claude": ClaudeChat, "openai": OpenAIChat, "gemini": GeminiChat, "grok": GrokChat, "openrouter": OpenRouterChat,
+         "own": OwnChat}
 
 
 class DemoChat:
@@ -619,7 +692,7 @@ class DemoChat:
         return ["gpt-demo"]
 
 
-DEMO_CHATS = {"claude": DemoChat, "openai": DemoChat, "gemini": DemoChat, "grok": DemoChat, "openrouter": DemoChat}
+DEMO_CHATS = {"claude": DemoChat, "openai": DemoChat, "gemini": DemoChat, "grok": DemoChat, "openrouter": DemoChat, "own": DemoChat}
 
 
 # ---------------------------------------------------------------- running agents
@@ -705,7 +778,10 @@ class Hosted:
         return f"{PROVIDERS[provider]['label']} · chosen per task"
 
     def label_of(self, me: str, provider: str, model: str, m: Optional[dict] = None) -> str:
-        """How a model reads on its agent: OpenRouter's name for it and the word OpenRouter (Claude Sonnet 4.5 · OpenRouter)."""
+        """How a model reads on its agent: OpenRouter's name for it and the word OpenRouter (Claude Sonnet 4.5 · OpenRouter);
+        a model on a person's own server, its id and where it runs (qwen3-32b · own server)."""
+        if provider == "own":
+            return f"{model} · own server"
         if provider != "openrouter":
             return (m or {}).get("label") or model
         m = m or next((x for x in self.models(me, provider) if x["id"] == model), None)
@@ -733,6 +809,8 @@ class Hosted:
         p = PROVIDERS.get(body.provider)
         if not p:
             raise HostedError(f"provider: {PROVIDER_IDS}.")
+        if body.provider == "own":                # an address and a key together: POST /hosted/own (ownmodel.py)
+            raise HostedError("Add your own model server with its address: Keys, Your own model server.")
         key = body.key.strip()
         from .vault import scrub
         try:
@@ -757,7 +835,7 @@ class Hosted:
             except OR.OpenRouterError as e:
                 raise HostedError(f"Couldn't get OpenRouter's model list ({e}). Try again in a moment.") from None
         if not key:
-            raise HostedError(f"Add your {p['company']} key in Keys first.")
+            raise HostedError(f"{p.get('missing') or ('Add your ' + p['company'] + ' key in Keys first')}.")
         return [{"id": m, "label": m} for m in self.chat(provider).models(key)]
 
     def create(self, me: dict, body: HostedIn) -> dict:
@@ -770,7 +848,8 @@ class Hosted:
         if not re.match(r"^[a-z0-9][a-z0-9_.-]{0,31}$", handle) or handle in ("admin", "relay", "me"):
             raise HostedError("Name it with lowercase letters, digits, . _ or -, like claude or gpt-lead.")
         if not self.hub.vault.ai_key(me["handle"], p["key"]):
-            raise HostedError(f"Add your {p['company']} key in Keys first: BouncingMoon calls {p['label']} with it.")
+            raise HostedError(f"{p['missing']}: BouncingMoon calls it there." if p.get("missing") else
+                              f"Add your {p['company']} key in Keys first: BouncingMoon calls {p['label']} with it.")
         model = (body.model or p["default"] or "").strip()
         if model == "auto":                                 # "Let my agents choose": each task's model is proposed and approved
             return self._insert(me, handle, body.provider, "auto", self.auto_label(body.provider))
@@ -786,14 +865,14 @@ class Hosted:
         if not model:
             ms = self.models(me["handle"], body.provider)
             if not ms:
-                raise HostedError(f"Your {p['company']} account lists no chat models BouncingMoon can use.")
+                raise HostedError(f"{p.get('account') or 'Your ' + p['company'] + ' account'} lists no chat models BouncingMoon can use.")
             model = ms[0]["id"]
         if not p["models"] and body.model and model not in [m["id"] for m in self.models(me["handle"], body.provider)]:
-            raise HostedError(f"Your {p['company']} account doesn't list {model}.")
+            raise HostedError(f"{p.get('account') or 'Your ' + p['company'] + ' account'} doesn't list {model}.")
         if p["models"] and model not in [m["id"] for m in p["models"]]:
             raise HostedError(f"model: one of {', '.join(m['id'] for m in p['models'])}.")
         label = next((m["label"] for m in p["models"] if m["id"] == model), model)
-        if body.provider == "openrouter":
+        if body.provider in ("openrouter", "own"):
             label = self.label_of(me["handle"], body.provider, model)
         return self._insert(me, handle, body.provider, model, label)
 
@@ -947,6 +1026,8 @@ class Hosted:
         if provider == "openrouter":
             r_ = openrouter_rates(model, key, tools=True)
             return r_["in_out"], r_["request"], r_["long"], {k: r_.get(k) for k in ("cache_read", "cache_write", "long_cache")}
+        if provider == "own":                         # a person's own server: no known price; a cost it reports still counts
+            return (0.0, 0.0), 0.0, None, None
         r_ = rates_of(model)
         return r_["in_out"], 0.0, r_["long"], None
 
@@ -999,7 +1080,8 @@ class Hosted:
             return self._stuck(n, f"The lab reached its spending limit (${budget:.2f}). Its head can raise it, then run this again.")
         key, kid = hub.vault.held(person, p["key"])
         if not key:
-            return self._stuck(n, f"{person} has no {p['company']} key in Keys any more, so {me} can't run.")
+            return self._stuck(n, f"{person} has no {'own model server' if cfg['provider'] == 'own' else p['company'] + ' key'} "
+                                  f"in Keys any more, so {me} can't run.")
         model = t["model"] if "model" in t.keys() and t["model"] else cfg["model"]
         if model == "auto":                            # its model is chosen for this task: proposed, then approved
             model = chooser.decide(n) if chooser else None
@@ -1052,6 +1134,24 @@ class Hosted:
             with hub.store.ro() as c:
                 return bool(halted(c, lab["id"], n))
 
+        why_cut: list = []                              # why a call was cut short, as it was decided: "stop" or "pause"
+
+        def cancel() -> bool:
+            if stopping():
+                why_cut.append("stop")
+                return True
+            if paused_now():
+                why_cut.append("pause")
+                return True
+            return False
+
+        def park() -> None:                             # Stop everything cut it short: it waits; if Go came already, it goes
+            with hub.store.tx() as c:
+                c.execute("UPDATE lab_tasks SET status='waiting', doing='Paused', touched=? WHERE id=? AND status='working'", (hub.now(), n))
+                hub.lab_changed(c, lab["thread"])
+            if not paused_now():
+                hub.tasks._woke(me, n)
+
         finished, waits = False, None
         for _ in range(TURNS_MAX):
             if stopping():
@@ -1073,22 +1173,40 @@ class Hosted:
                     m_ = OR.CATALOG.cached().get(model)
                     chat.extra = {"extra_body": {"provider": {"max_price": OR.max_price(m_["rates"])}}} if m_ and m_["rates"] else {}
                 self._set(n, doing="Carrying on with its new model")
+            with hub.store.ro() as c:                  # what the lab has left, read again before every request: another task
+                limit, total = hub.labs.row(c, lab["id"])["budget"], self.spent(c, lab["id"])   # may have spent it meanwhile
+            if total >= limit:
+                return self._stuck(n, f"Stopped: the lab reached its spending limit (${limit:.2f}).")
             try:
-                turn = chat.step(on_text, lambda: stopping() or paused_now())     # Stop everything cuts the call short too
+                turn = chat.step(on_text, cancel)        # Stop everything cuts the call short too
             except Exception as e:
-                msg = str(e).replace(key, "[key]")[:300]
+                # decided by why the call was cut, not by the switch now: a Resume and Go may have come since
+                if why_cut and why_cut[0] == "pause" or not why_cut and paused_now():
+                    return park()                         # Stop everything cut the call short: it waits, it isn't stuck
+                if why_cut or stopping():
+                    return self._stuck(n, "Stopped before it finished.")
+                from .vault import scrub                 # the whole secret, and the key inside an own server's
+                msg = scrub(str(e), key)[:300]
                 low = msg.lower()
+                src = p.get("fix") or p["where"].split(" ")[0]
                 if type(e).__name__ in ("AuthenticationError", "PermissionDeniedError") or "401" in low or "api key" in low or "api_key" in low:
-                    self._problem(person, cfg["provider"], f"{p['company']} didn't accept it. Paste a new one from {p['where'].split(' ')[0]}.", kid)
+                    self._problem(person, cfg["provider"], f"{p['company']} didn't accept it. Paste a new one from {src}.", kid)
                     return self._stuck(n, f"{p['company']} didn't accept {person}'s key, so {me} couldn't run. Replace it in Keys, then run this again.")
                 if type(e).__name__ == "RateLimitError" or "429" in low or "credit" in low or "billing" in low or "quota" in low:
-                    return self._stuck(n, f"{p['company']} says the account is out of credit or over its limit. Check billing at {p['where'].split(' ')[0]}, then run this again.")
+                    return self._stuck(n, f"{p['company']} says the account is out of credit or over its limit. Check billing at {src}, then run this again.")
                 return self._stuck(n, f"{p['company']}'s API said: {msg}")
             tin += turn.tokens_in
             tout += turn.tokens_out
             searches += turn.searches
             turns += 1
-            said += turn.cost or 0.0
+            if cfg["provider"] == "own" and turn.cost:     # a person's own server says its own cost: never past what the lab has left
+                with hub.store.tx() as c:                  # what's left and the cost it leaves, in one write: two turns at once
+                    room = hub.labs.row(c, lab["id"])["budget"] - self.spent(c, lab["id"])     # can't both spend it
+                    turn.cost = min(turn.cost, max(0.0, room))
+                    said += turn.cost                      # an own server has no price: its cost is what it says
+                    c.execute("UPDATE lab_tasks SET cost=? WHERE id=?", (round(base_cost + max(by_tokens, said), 6), n))
+            else:
+                said += turn.cost or 0.0
             past = bool(long and turn.tokens_in > long[0])
             rate = long[1] if past else price                                    # a turn's long prompt: its higher rate
             cache_rates = ((listed or {}).get("long_cache") or {}) if past else listed

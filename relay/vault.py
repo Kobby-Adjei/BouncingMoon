@@ -28,11 +28,20 @@ AI_ONLY = "-relay-runtime-"          # an agent name no one can have: these keys
 
 
 def scrub(text, secret: Optional[str]) -> str:
-    """Text with a credential taken out: the whole of it, and each part of one made of parts (Modal's id:secret)."""
+    """Text with a credential taken out: the whole of it, and each part of one made of parts (Modal's id:secret; an own
+    model server's {"url", "key"}, whose key is the credential)."""
     text = str(text or "")
     if not secret:
         return text
-    for part in sorted({secret, *secret.split(":")}, key=len, reverse=True):
+    parts = {secret, *secret.split(":")}
+    if secret.startswith("{"):
+        try:
+            inner = json.loads(secret).get("key") or ""
+        except (ValueError, AttributeError):
+            inner = None
+        if inner is not None:
+            parts = {secret} | ({inner, *inner.split(":")} if isinstance(inner, str) and inner else set())
+    for part in sorted(parts, key=len, reverse=True):
         if len(part) >= 4:
             text = text.replace(part, "[key]")
     return text
@@ -106,8 +115,9 @@ class Vault:
             r = c.execute("SELECT * FROM vault_keys WHERE owner=? AND name=?", (owner, name)).fetchone()
         return self._open(r) if r else None
 
-    def save_ai_key(self, owner: str, name: str, host: str, secret: str) -> dict:
-        """Save (or replace) the owner's key called `name`, for the one website `host`."""
+    def save_ai_key(self, owner: str, name: str, host: str, secret: str, hint: Optional[str] = "") -> dict:
+        """Save (or replace) the owner's key called `name`, for the one website `host`. `hint` is what Keys shows of it:
+        by default its last 4 characters when it's long enough; None shows nothing (a secret made of parts)."""
         secret = secret.strip()
         if not 4 <= len(secret) <= 8192 or any(ch in secret for ch in "\r\n"):
             raise VaultError("Paste the key itself (one line).")
@@ -117,15 +127,16 @@ class Vault:
             c.execute("INSERT INTO vault_keys(id,owner,name,hosts,place,field,sealed,hint,ask,agents,created,checked)"
                       " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                       (kid, owner, name, json.dumps([host]), "bearer", None, self._seal(kid, owner, secret),
-                       secret[-4:] if len(secret) >= 12 else None, "always", json.dumps([AI_ONLY]), now, now))
+                       (secret[-4:] if len(secret) >= 12 else None) if hint == "" else hint, "always", json.dumps([AI_ONLY]), now, now))
         return {"id": kid, "name": name, "hosts": [host], "created": now}
 
     def states(self, owner: str) -> dict:
         """The owner's saved keys by name, as Keys shows them: when saved and last checked, why it last failed, and the
         last 4 characters when the key is long enough to keep them. Never the key."""
         with self.store.ro() as c:
-            rows = c.execute("SELECT name, hint, created, checked, problem FROM vault_keys WHERE owner=?", (owner,)).fetchall()
-        return {r["name"]: {"last4": r["hint"], "saved": r["created"], "checked": r["checked"], "problem": r["problem"]} for r in rows}
+            rows = c.execute("SELECT name, hint, hosts, created, checked, problem FROM vault_keys WHERE owner=?", (owner,)).fetchall()
+        return {r["name"]: {"last4": r["hint"], "saved": r["created"], "checked": r["checked"], "problem": r["problem"],
+                            "hosts": json.loads(r["hosts"] or "[]")} for r in rows}
 
     def mark(self, owner: str, name: str, problem: Optional[str], kid: Optional[str] = None) -> bool:
         """The provider took the key just now (problem None), or didn't, and why. With `kid`, only that very key:
