@@ -36,7 +36,7 @@ import math
 import statistics
 from typing import Optional
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Response
 
 from .tasks import CHORES
 
@@ -122,6 +122,12 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         c.execute("BEGIN")                               # one snapshot: tasks, runs and verdicts agree with each other
         r = hub.labs.find(c, name, lab_id)
         lab = hub.labs.out(c, r, name)
+        # trim fields the notebook never reads (and runtime.last_seen, a clock that would redraw an idle notebook)
+        for m in lab.get("members") or ():
+            m.pop("task_time", None)
+        if isinstance(lab.get("runtime"), dict):
+            for k in ("last_seen", "arch", "docker", "queued"):
+                lab["runtime"].pop(k, None)
         has = lambda t: bool(c.execute("SELECT 1 FROM sqlite_master WHERE name=?", (t,)).fetchone())
         from .providers import describe, known_company
         agents = {a["handle"]: a for a in c.execute("SELECT * FROM agents")}
@@ -256,8 +262,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                               "pilot": bool(not counts and (e.get("pilot") or measures(e["code"]) or measures(e["log"]))),
                               "why": e["why"], **code_of(e["code"]), "log": _tail(e["log"]), "status": e["status"], "minutes": e["minutes"],
                               "seconds": e["seconds"], "runner": e["runner"], "error": e["error"], "exit_code": e["exit_code"],
-                              "approved_by": e["approved_by"], "network": e["network"], "gpu": e["gpu"], "preset": e["preset_label"],
-                              "filename": e["filename"], "task": e["task"], "idea": counts,
+                              "approved_by": e["approved_by"], "network": e["network"], "gpu": e["gpu"],
+                              "task": e["task"], "idea": counts,
                               "stop_requested": e["stop_requested"], "replaces": e.get("replaces"), "from_run": e.get("from_run"),
                               "held": held_by_autopilot(c, lab["id"], e["id"]) if e["status"] == "proposed" else None,
                               "check": bool(t and t["kind"] == "check"),
@@ -548,7 +554,7 @@ def lineage_view(shown: list, ideas: list, labels: dict, tasks: dict, seeds: dic
                          "metric": _metric(measured.get(v["ref"]) or [], test), "hidden": bool(v.get("hidden"))}
         n = {"kind": "run", **row(x), "versions": [dict(row(v), label=f"v{v.get('version') or 1}") for v in chain if v is not x],
              "time": chain[0]["time"], "task": next((v["task"] for v in chain if v.get("task") is not None), None),   # where the work started
-             "idea": next((v["idea"] for v in chain if v.get("idea")), None), "children": [], "rel": None, "of": None, "also": []}
+             "idea": next((v["idea"] for v in chain if v.get("idea")), None), "children": [], "rel": None, "of": None}
         nodes.append(n)
         for v in chain:
             of_ref[v["ref"]] = n
@@ -564,7 +570,6 @@ def lineage_view(shown: list, ideas: list, labels: dict, tasks: dict, seeds: dic
         if best:
             n["rel"], n["of"] = best[0], best[1]
             of_ref[best[1]]["children"].append(n)
-        n["also"] = [{"kind": k, "ref": r} for k, r in out if (k, r) != best]
     roots = [n for n in nodes if not n["rel"]]
     task_nodes, idea_nodes, loose = {}, {}, []
     def idea_node(hid):
@@ -643,9 +648,14 @@ def mount(app, auth) -> None:
         return {"a": side(x), "b": side(y), "test": test, **d}
 
     @app.get("/labs/{lab_id}/notebook")
-    def notebook(lab_id: str, hidden: int = 0, full: int = 0, me: dict = Depends(auth)):
+    def notebook(lab_id: str, response: Response, hidden: int = 0, full: int = 0, me: dict = Depends(auth)):
         if me["role"] == "admin":
             raise HTTPException(403, "use your own key")
+        # the state this read is at least as new as, taken before reading: the app skips the read a /changes wake would
+        # otherwise cause when the wake is for a state it has already seen (its own tap's)
+        state = getattr(app.state, "live_state", None)
+        if state:
+            response.headers["X-Relay-State"] = state(me)
         try:
             return build(parts(app), me, lab_id, show_hidden=bool(hidden), full=bool(full))
         except Exception as e:

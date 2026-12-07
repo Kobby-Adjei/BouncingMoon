@@ -232,4 +232,4 @@ def test_a_helper_on_its_plans_default_model_doesnt_say_so_on_every_cell(hub):
     x = cell(c, t, lab, n)
     assert x["model_usual"] is False and x["model_label"] == "Opus"
     js = open(__import__("os").path.join(__import__("os").path.dirname(__file__), "..", "web", "app.js")).read()
-    assert "if (c.model_usual) return sw" in js
+    assert "if (c.model_usual) return null;" in js

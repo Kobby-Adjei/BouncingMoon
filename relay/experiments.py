@@ -1025,6 +1025,9 @@ class Experiments:
             r = self.row(c, eid)
             c.execute("UPDATE experiments SET log=?, last_beat=?, updated=? WHERE id=?",
                       (cut_log(r["log"] + text, CLOUD_LOG_MAX), self.hub.now(), self.hub.now(), eid))
+            if text and time.monotonic() - self._last_news.get(eid, 0) > 1.5:      # live, without a wake per line
+                self._last_news[eid] = time.monotonic()
+                self.hub.lab_changed(c, r["thread"])
 
     def lab_files(self, c, thread: int, skip: set, runner: str, who: Optional[str] = None) -> list:
         """A lab's files (the latest version of each) for a run on a person's own machine, saved under data/ just as

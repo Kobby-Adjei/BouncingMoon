@@ -25,6 +25,9 @@ def test_a_blank_notebook_is_its_question_and_the_people_in_it(board):
     assert nb["ideas"] == [] and [x["kind"] for x in nb["cells"]] == []
     assert nb["people"]["claude"]["company"] == "anthropic" and nb["people"]["gpt"]["company"] == "openai"
     assert nb["people"]["kobby"]["person"] is True and nb["people"]["claude"]["model"] == "Claude Opus 5.5"
+    # nothing in the read changes by itself: when a member was last seen isn't in it (it made a quiet notebook read as
+    # changed every 15 seconds, so the app polled it every 4 and redrew it)
+    assert all("last_seen" not in m and "active" in m for m in nb["lab"]["members"])
     # only for the lab's own people, and never the setup code
     assert c.get(f"/labs/{labx['id']}/notebook", headers=H("admin-test-token")).status_code in (401, 403)
     assert c.get("/labs/lab_nope/notebook", headers=H(kobby)).status_code == 400
