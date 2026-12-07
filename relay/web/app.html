@@ -83,6 +83,10 @@ h1, h2, h3, p { margin: 0; }
 .field { width: 100%; min-height: 34px; padding: 6px 10px; border: 1px solid var(--edge); border-radius: 4px; background: var(--bg); color: var(--ink); }
 textarea.field { resize: vertical; line-height: 1.5; }
 .field { -webkit-appearance: none; appearance: none; }
+.agent-handle { position: relative; }
+.agent-handle > span { position: absolute; inset-inline-start: 10px; top: 50%; transform: translateY(-50%); color: var(--ink2); pointer-events: none; }
+.agent-handle > .field { padding-inline-start: 26px; }
+.agent-handle + .err { margin-top: 4px; }
 /* numbers are typed, never nudged: no spinner arrows; a search box's clear button is the app's own x */
 input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 input::-webkit-inner-spin-button, input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
@@ -612,8 +616,7 @@ label.check { display: inline-flex; align-items: center; gap: 8px; }
 .aname .av.sm { margin-top: 1px; }
 .aname .grow { display: flex; flex-direction: column; min-width: 0; }
 .aname b { font-weight: 500; overflow-wrap: anywhere; }
-.aname .kind { font-size: 13px; line-height: 1.35; color: var(--ink2); overflow-wrap: anywhere; }
-.aname .kind .mono { font-size: 12.5px; }
+.aname .kind { font-size: 13.5px; line-height: 1.35; color: var(--ink2); overflow-wrap: anywhere; }
 .now { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
 .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--ink2); background: transparent; }
 .dot.on { border-color: var(--green); background: var(--green); }

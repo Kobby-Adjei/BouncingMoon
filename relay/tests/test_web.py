@@ -286,11 +286,28 @@ def test_sign_in_and_adding_agents_are_kept():
     # a person's keys are saved in Keys (checked with the company first); Add agent asks for none, it uses them
     assert 'await api("POST", "/hosted/keys", { provider: k.id, key: one.value.trim() })' in js and 'api("POST", "/hosted/agents"' in js
     assert 'api("POST", "/cloud/key", { token_id: tid.value.trim(), token_secret: sec.value.trim() })' in js
-    assert 'api("POST", "/helpers/invite", { name: nm.value.trim(), app: kind.value })' in js
+    assert 'api("POST", "/helpers/invite", { name, app: kind.value })' in js
     assert "const installLine = (code, kind) => `curl -fsSL ${ORIGIN}/install.sh | sh -s -- ${code} ${kind}`;" in js
     assert 'const ROLE_ORDER = ["lead", "researcher", "skeptic", "fact-checker", "statistician", "writer", "member"];' in js
     assert "api(\"POST\", `/labs/${enc(LAB)}/members`, { handle: p.handle, role: r })" in js    # the head changes a role, in the row's menu
     assert 'if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js", { scope: "/" })' in js
+
+
+def test_adding_an_agent_labels_its_name_and_sends_server_addresses_to_keys():
+    js, _ = app_files()
+    name_field = js[js.index("function agentHandleField("):js.index("function computerWord(")]
+    hosted = js[js.index("async function hostedSheet("):js.index("async function helperSheet(")]
+    helper = js[js.index("async function helperSheet("):js.index("let KEYS = null;")]
+    assert 'h("label", { class: "lab", for: name.id }, "Name")' in name_field
+    assert 'h("span", { "aria-hidden": "true" }, "@"), name' in name_field
+    assert "Its address here" not in js and "Lowercase, and it stays." not in js
+    assert "slug(name);" in name_field
+    assert r"/:\/\/|\.\p{L}|^http/iu.test(name.value.trim())" in name_field
+    assert "That's a server address. It goes in " in name_field
+    assert 'onclick: () => openKeys("own", true) }, "Keys"), ".")' in name_field
+    assert "if (!check()) { name.focus(); return false; }" in name_field
+    assert "agentHandleField(name)" in hosted and "state.handle.validate()" in hosted
+    assert "agentHandleField(free())" in helper and "if (!handle.validate()) return;" in helper
 
 
 def test_the_saved_copy_of_the_app_names_files_that_exist(hub):
@@ -460,6 +477,12 @@ def test_agents_are_told_apart_by_name_kind_and_colour():
     assert 'h("i", { style: `--logo:url("/logos/${w.logo}.svg")` })' in js and "mask: var(--logo)" in html
     assert "...optLines(p.handle, ROLE[p.role] || p.role)" in js                                     # Ask and other pickers: name, then a quieter line
     assert 'api("PUT", `/agents/${enc(a.handle)}/profile`, { name: name.value.trim(), about: about.value.trim(), color })' in js
+    assert 'field("Name", name), field("What it\'s for", about)' in js
+    assert 'type: "submit", "data-k": "agent-save" }, "Save")' in js
+    assert 'text: `@${a.handle}`' in js
+    assert 'items.push({ label: "Edit", run: () => openAgentSettings(p.handle) })' in js
+    assert 'if (mayEdit(AGENTS[handle])) { openAgentSettings(handle); return false; }' in js
+    assert 'let open = edit && mayEdit(AGENTS[edit]) ? { handle: edit, what: "edit" } : null;' in js
     assert 'api("DELETE", `/agents/${enc(a.handle)}?then=${then.value}`)' in js and "Remove ${nm(a.handle)}? Its key stops working at once." in js
     assert "function agentsMenu() {" in js and "dot: agentStatus(a)" not in js       # the menu names no agent: the faces and the Agents sheet do
     assert 'nowLine(a), versionWord(a) ? h("span", { class: "dim", "data-k": "agent-version-" + a.handle' in js      # a helper's version: in All agents
