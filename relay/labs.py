@@ -425,7 +425,7 @@ class Labs:
                     out.append({"kind": "key", "who": m["handle"], "fix": "key",
                                 "text": f"{name(m['handle'])} can't work: {p['company']} didn't accept {p['person']}'s key."})
         if tk:
-            for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND step=? AND kind!='signoff' AND status IN ('stuck','working') "
+            for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND kind!='signoff' AND (status='stuck' OR (step=? AND status='working')) "
                                "ORDER BY id", (r["id"], r["step"])):
                 if t["id"] in hidden:
                     continue

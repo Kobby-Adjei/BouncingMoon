@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 import uuid
 from typing import Optional
@@ -336,6 +337,52 @@ class Experiments:
             from . import lineage
             lineage.setup(c)                          # where each run came from: versions, variants, builds-on, checks
         self._last_news: dict = {}
+        self._news_timers: dict = {}
+        self._news_lock = threading.Lock()
+
+    def _notify_log(self, eid: str, thread: int) -> None:
+        """Tell open apps about new run output (called after the log write commits): right away if >1.5 s since the last
+        wake, else once after the 1.5 s window so the tail of a burst never goes dark until the next line or the 60 s fallback."""
+        now_m = time.monotonic()
+        with self._news_lock:
+            wait = 1.5 - (now_m - self._last_news.get(eid, 0))
+            if wait <= 0:
+                t = self._news_timers.pop(eid, None)
+                self._last_news[eid] = now_m
+                immediate = True
+            else:
+                t = None
+                immediate = False
+                if eid not in self._news_timers:
+                    holder = [None]
+                    def flush():
+                        with self._news_lock:
+                            if self._news_timers.get(eid) is not holder[0]:
+                                return
+                            self._news_timers.pop(eid, None)
+                            self._last_news[eid] = time.monotonic()
+                        try:
+                            with self.hub.store.ro() as rc:
+                                self.hub.lab_changed(rc, thread)
+                        except Exception:
+                            pass
+                    timer = threading.Timer(wait, flush)
+                    timer.daemon = True
+                    holder[0] = timer
+                    self._news_timers[eid] = timer
+                    timer.start()
+        if t:
+            t.cancel()
+        if immediate:
+            with self.hub.store.ro() as rc:
+                self.hub.lab_changed(rc, thread)
+
+    def _clear_news(self, eid: str) -> None:
+        with self._news_lock:
+            t = self._news_timers.pop(eid, None)
+            self._last_news.pop(eid, None)
+        if t:
+            t.cancel()
 
     # ------------------------------------------------------------ reading
     def in_lab(self, thread: int, runner: Optional[str]) -> bool:
@@ -947,10 +994,10 @@ class Experiments:
             r = self.held(c, me, eid)
             log = cut_log(r["log"] + text, LOG_MAX)          # keep the end (that's where errors are) and every METRIC line
             c.execute("UPDATE experiments SET log=?, last_beat=?, updated=? WHERE id=?", (log, hub.now(), hub.now(), eid))
-            if text and time.monotonic() - self._last_news.get(eid, 0) > 1.5:      # live, without a wake per line
-                self._last_news[eid] = time.monotonic()
-                hub.lab_changed(c, r["thread"])
-            return {"stop": bool(r["stop_requested"])}
+            thread, stop = r["thread"], bool(r["stop_requested"])
+        if text:
+            self._notify_log(eid, thread)
+        return {"stop": stop}
 
     def finish(self, me: dict, eid: str, body: FinishIn) -> dict:
         hub = self.hub
@@ -985,6 +1032,7 @@ class Experiments:
                 text += " (Its files were kept back: adding files is off for this runner.)"
             self._filed(c, r, me["handle"], media, text)
             ended(hub, c, self.row(c, eid), status, said)
+            self._clear_news(eid)
             hub.lab_changed(c, r["thread"])
             return self.out(self.row(c, eid))
 
@@ -1025,9 +1073,9 @@ class Experiments:
             r = self.row(c, eid)
             c.execute("UPDATE experiments SET log=?, last_beat=?, updated=? WHERE id=?",
                       (cut_log(r["log"] + text, CLOUD_LOG_MAX), self.hub.now(), self.hub.now(), eid))
-            if text and time.monotonic() - self._last_news.get(eid, 0) > 1.5:      # live, without a wake per line
-                self._last_news[eid] = time.monotonic()
-                self.hub.lab_changed(c, r["thread"])
+            thread = r["thread"]
+        if text:
+            self._notify_log(eid, thread)
 
     def lab_files(self, c, thread: int, skip: set, runner: str, who: Optional[str] = None) -> list:
         """A lab's files (the latest version of each) for a run on a person's own machine, saved under data/ just as
@@ -1088,6 +1136,7 @@ class Experiments:
             files = f" {len(media)} file{'s' if len(media) != 1 else ''} came back." if media else ""
             self._filed(c, r, hub.SYSTEM, media, f"“{r['title']}” {said}.{files}" + (f" {error}" if error and status == "failed" else ""))
             ended(hub, c, self.row(c, eid), status, said)
+            self._clear_news(eid)
             hub.lab_changed(c, r["thread"])
 
     def in_thread(self, me: dict, thread: int) -> list:

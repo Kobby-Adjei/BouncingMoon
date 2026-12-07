@@ -362,3 +362,24 @@ def test_the_lab_says_what_is_holding_it_up(tmp_path):
     now = c.get(f"/labs/{lab['id']}", headers=H(kobby)).json()
     stuck = next(p for p in now["problems"] if p["kind"] == "stuck")
     assert stuck["text"].endswith("The clips are not in the lab files.") and stuck["fix"] == "open_task"
+
+
+def test_a_stuck_task_from_an_earlier_step_stays_in_problems(tmp_path):
+    """Moving to the next step must not drop an unrecovered stuck task (e.g. waiting for Let it download) from problems."""
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False)
+    c = TestClient(app)
+    kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
+    c.post("/agents", headers=H(kobby), json={"handle": "claude"})
+    lab = c.post("/labs", headers=H(kobby), json={
+        "method": "ready_standard", "name": "Earlier step stuck", "question": "Does it hold?",
+        "members": [{"handle": "claude", "role": "lead"}],
+    }).json()
+    tid = c.post(f"/labs/{lab['id']}/tasks", headers=H(kobby),
+                 json={"to": "claude", "what": "Download the dataset."}).json()["task"]["id"]
+    with app.state.tasks.hub.store.tx() as conn:
+        conn.execute("UPDATE lab_tasks SET status='stuck', result='No internet in sandbox; could not download dataset.' WHERE id=?", (tid,))
+    assert c.post(f"/labs/{lab['id']}/step", headers=H(kobby), json={"to": 1}).status_code == 200
+    now = c.get(f"/labs/{lab['id']}", headers=H(kobby)).json()
+    assert now["step"] == 1
+    stuck = [p for p in now["problems"] if p["kind"] == "stuck" and p["task"] == tid]
+    assert len(stuck) == 1 and stuck[0]["cause"] == "net", now["problems"]

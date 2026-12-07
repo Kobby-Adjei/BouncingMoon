@@ -131,3 +131,32 @@ def test_bad_proposals_are_refused_with_a_reason(lab):
     assert res["isError"] and "that you're in" in res["content"][0]["text"]
     nb = '{"cells": [{"cell_type": "code", "source": "print(2)", "metadata": {}, "outputs": [], "execution_count": null}], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}'
     assert propose(c, t, thread, filename="analysis.ipynb", code=nb)["filename"] == "analysis.ipynb"
+
+
+def test_cloud_log_bursts_under_throttle_still_wake_lab_changed(lab):
+    """Two bursts of output < 1.5 s apart: the first wakes /changes at once and the second wakes it once the 1.5 s window ends."""
+    import time
+    c, app, t, thread = lab
+    ex = app.state.experiments
+    p = propose(c, t, thread, title="Burst test")
+    c.post(f"/experiments/{p['id']}/approve", headers=H(t["kobby"]), json={})
+    ex.cloud_start(p["id"])
+    wakes = []
+    real = ex.hub.lab_changed
+    ex.hub.lab_changed = lambda conn, th: (wakes.append((time.monotonic(), th)), real(conn, th))
+    try:
+        ex.cloud_log(p["id"], "burst 1\n")
+        assert len(wakes) == 1
+        ex.cloud_log(p["id"], "burst 2\n")
+        assert len(wakes) == 1
+        deadline = time.monotonic() + 3.0
+        while len(wakes) < 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert len(wakes) == 2 and wakes[1][1] == wakes[0][1]
+        # cloud_finish cancels any pending timer cleanly
+        ex.cloud_log(p["id"], "burst 3\n")
+        assert p["id"] in ex._news_timers
+        ex.cloud_finish(p["id"], 0, None, [])
+        assert p["id"] not in ex._news_timers and p["id"] not in ex._last_news
+    finally:
+        ex.hub.lab_changed = real
