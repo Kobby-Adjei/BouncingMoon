@@ -806,9 +806,10 @@ class Research:
             raise ResearchError(str(e)) from None
 
     def _profile_data(self, me, lab, task, args) -> str:
-        from .datacheck import is_audio
-        if is_audio(self._name_of(lab, str(args["id"]))) and getattr(self.hub, "datachecks", None):
-            return self._inspect_data(me, lab, task, {"id": args["id"]})     # audio: what inspect_data measures
+        from .datacheck import is_audio, is_data, is_table
+        named = self._name_of(lab, str(args["id"]))
+        if (is_audio(named) or (is_data(named) and not is_table(named))) and getattr(self.hub, "datachecks", None):
+            return self._inspect_data(me, lab, task, {"id": args["id"]})     # audio, arrays, archives: what inspect_data reads
         name, data = self.lab_file(lab, str(args["id"]))
         if name.lower().endswith((".parquet", ".arff", ".zip", ".gz")):
             raise ResearchError(f"{name} isn't plain text: profile it with run_code (pandas reads it).")
@@ -820,4 +821,5 @@ class Research:
         dc = getattr(self.hub, "datachecks", None)
         if dc:                                    # a profiled table counts as checked, as inspect_data's would
             dc._record(me, lab, task, str(args["id"]), "table", {k: p[k] for k in ("rows", "columns", "duplicates", "truncated")}, None, text)
+            dc.changed(lab["id"])
         return (f"Evidence {ev} (this report: cite it in claims of kind run).\n" if ev else "") + text

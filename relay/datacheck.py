@@ -47,7 +47,10 @@ CREATE INDEX IF NOT EXISTS data_checks_by_lab ON data_checks(lab, file);
 """
 AUDIO_EXT = (".wav", ".wave", ".flac", ".mp3", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".aif", ".aiff", ".webm")
 TABLE_EXT = (".csv", ".tsv", ".jsonl", ".json")
-DATA_EXT = AUDIO_EXT + TABLE_EXT + (".parquet", ".arff", ".npy", ".npz")
+# every kind of file the hub treats as data: a run that reads one is held to the data gate. Besides audio and tables, the
+# formats fetch_dataset brings in (research.DATA_EXT) and the common array and container files a run could load
+OTHER_EXT = (".parquet", ".arff", ".npy", ".npz", ".txt", ".zip", ".gz", ".pkl", ".pickle", ".h5", ".hdf5", ".feather", ".mat")
+DATA_EXT = AUDIO_EXT + TABLE_EXT + OTHER_EXT
 SIZE_MAX = 50 * 2 ** 20            # bytes of one file inspect_data opens (a dataset file's cap)
 SECONDS_MAX = 60                   # of audio analysed (the whole file's length is still said)
 RATE = 16_000                      # the analysis rate: bands up to 8 kHz
@@ -338,6 +341,109 @@ def audio_words(name: str, r: dict) -> str:
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------- other data files: what format, how big, what shape
+MAGIC = {".parquet": (b"PAR1", "Parquet"), ".h5": (b"\x89HDF\r\n\x1a\n", "HDF5"), ".hdf5": (b"\x89HDF\r\n\x1a\n", "HDF5"),
+         ".feather": (b"ARROW1", "Feather (Arrow)"), ".gz": (b"\x1f\x8b", "gzip")}
+
+
+def _npy_header(head: bytes) -> dict:
+    """A .npy file's own header (dtype, shape, order), read without loading the array or running anything in it."""
+    import ast
+    if head[:6] != b"\x93NUMPY" or len(head) < 10:
+        raise ValueError("it isn't a NumPy .npy file")
+    major = head[6]
+    n, at = (int.from_bytes(head[8:10], "little"), 10) if major == 1 else (int.from_bytes(head[8:12], "little"), 12)
+    text = head[at:at + n]
+    if len(text) < n or n > 65536:
+        raise ValueError("its .npy header is cut short")
+    h = ast.literal_eval(text.decode("latin-1"))
+    if not isinstance(h, dict) or "descr" not in h or not isinstance(h.get("shape"), tuple):
+        raise ValueError("its .npy header isn't one NumPy wrote")
+    return {"dtype": str(h["descr"]), "shape": [int(x) for x in h["shape"]], "fortran_order": bool(h.get("fortran_order"))}
+
+
+def inspect_other(path: str, name: str) -> dict:
+    """A data file that isn't audio or a table, opened only as far as its own header says what it holds: its format,
+    size and sha256, and for arrays their dtype and shape, for archives their members. Nothing in it is run or unpickled."""
+    import hashlib
+    import zipfile
+    ext = os.path.splitext(name or "")[1].lower()
+    size = os.path.getsize(path)
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        head = f.read(70000)
+        h.update(head)
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    out = {"format": ext.strip("."), "size": size, "sha256": h.hexdigest()}
+    try:
+        if ext == ".npy":
+            out.update(_npy_header(head))
+        elif ext in (".npz", ".zip"):
+            with zipfile.ZipFile(path) as z:
+                infos = z.infolist()
+                out["members"] = len(infos)
+                out["unpacked"] = sum(i.file_size for i in infos)
+                arrays = []
+                for i in infos[:20]:
+                    item = {"name": i.filename[:120], "size": i.file_size}
+                    if i.filename.endswith(".npy"):
+                        with z.open(i) as m:
+                            item.update(_npy_header(m.read(4096)))
+                    arrays.append(item)
+                out["items"] = arrays
+        elif ext in MAGIC:
+            magic, fmt = MAGIC[ext]
+            if not head.startswith(magic):
+                raise ValueError(f"it doesn't start the way a {fmt} file does")
+            if ext == ".parquet":
+                with open(path, "rb") as f:
+                    f.seek(max(0, size - 4))
+                    if f.read(4) != b"PAR1":
+                        raise ValueError("it doesn't end the way a Parquet file does")
+        elif ext in (".pkl", ".pickle"):                  # never unpickled: protocol 2+ says its version, 0 and 1 don't
+            if not head:
+                raise ValueError("it's empty")
+            out["protocol"] = head[1] if head[:1] == b"\x80" and len(head) > 1 else None
+        elif ext == ".mat":
+            out["header"] = head[:116].decode("latin-1", "replace").strip("\x00 ")[:116] if head[:6] == b"MATLAB" else None
+        elif ext in (".txt", ".arff"):
+            with open(path, "rb") as f:
+                data = f.read(SIZE_MAX)
+            text = data.decode("utf-8", "replace")
+            out["lines"] = text.count("\n") + (1 if text and not text.endswith("\n") else 0)
+            if ext == ".arff":
+                low = [x.strip().lower() for x in text.splitlines()]
+                out["attributes"] = sum(1 for x in low if x.startswith("@attribute"))
+                at = next((i for i, x in enumerate(low) if x.startswith("@data")), None)
+                out["rows"] = sum(1 for x in low[at + 1:] if x and not x.startswith("%")) if at is not None else 0
+    except (ValueError, SyntaxError, zipfile.BadZipFile, OSError, EOFError, RuntimeError, NotImplementedError) as e:
+        return {**out, "error": str(e) or "it couldn't be read"}
+    return out
+
+
+def other_words(name: str, r: dict) -> str:
+    size = r.get("size") or 0
+    head = f"{name}: {r.get('format') or 'data'} file, {size:,} bytes, sha256 {str(r.get('sha256') or '')[:12]}"
+    if r.get("error"):
+        return f"{head}. {r['error'][:1].upper() + r['error'][1:]}."
+    more = []
+    if r.get("shape") is not None:
+        more.append(f"an array of {r['dtype']}, shape ({', '.join(str(x) for x in r['shape'])}{',' if len(r['shape']) == 1 else ''})")
+    if r.get("members") is not None:
+        more.append(f"{r['members']} member{'s' if r['members'] != 1 else ''}, {r['unpacked']:,} bytes unpacked")
+        arrays = [f"{i['name']} {i['dtype']} ({', '.join(str(x) for x in i['shape'])})" for i in r.get("items") or [] if "shape" in i]
+        if arrays:
+            more.append("arrays " + "; ".join(arrays[:6]))
+    if r.get("lines") is not None:
+        more.append(f"{r['lines']:,} line{'s' if r['lines'] != 1 else ''}")
+    if r.get("attributes") is not None:
+        more.append(f"{r['attributes']} attributes, {r['rows']:,} data rows")
+    if r.get("protocol") is not None:
+        more.append(f"pickle protocol {r['protocol']} (never unpickled here)")
+    return head + (": " + "; ".join(more) if more else "") + "."
+
+
 # ---------------------------------------------------------------- known datasets: their name, record, licence, recordings
 KNOWN = [
     # (pattern on the source link or id, dataset, licence, how a clip's name gives its source recording)
@@ -567,13 +673,19 @@ class DataChecks:
                 except Exception:
                     words = f"{name}: it couldn't be read as a table."
                     self._record(me, lab, task, mid, "error", {"error": "unreadable"}, None, words)
+            elif is_data(name):
+                r = inspect_other(path, name)
+                words = other_words(name, r)
+                self._record(me, lab, task, mid, "error" if r.get("error") else "file", r, None, words)
             else:
-                words = (f"{name}: inspect_data reads audio ({', '.join(e.strip('.') for e in AUDIO_EXT[:6])}…) and tables "
-                         "(csv, tsv, jsonl, json). Look at other files with run_code.")
+                words = (f"{name}: inspect_data reads audio ({', '.join(e.strip('.') for e in AUDIO_EXT[:6])}…), tables "
+                         "(csv, tsv, jsonl, json) and data files (" + ", ".join(e.strip(".") for e in OTHER_EXT) + "). "
+                         "Look at other files with run_code.")
             with hub.store.ro() as c:
                 o = self.origin(c, lab["id"], mid, name, f["created_by"], *self._lab_row(c, lab["id"], mid))
             out.append(words + f"\nSource: {o['words']}.")
         text = "\n\n".join(out)
+        self.changed(lab["id"])
         prov = getattr(hub, "provenance", None)
         ev = prov.keep(lab["id"], task, me, "run", "inspect:" + ",".join(ids)[:200], text, title="Data check") if prov and task else None
         with hub.store.tx() as c:
@@ -581,6 +693,17 @@ class DataChecks:
         return ((f"Evidence {ev} (this check: cite it in claims of kind run).\n" if ev else "") + text
                 + "\nBefore a forced-choice test, ask a model to describe a few clips in its own words first: if it doesn't hear "
                   "what the label says, the test can't either.")
+
+    def changed(self, lab_id: str) -> None:
+        """A file was checked: the lab's open verdicts are worked out again (one waiting on that check can move now)."""
+        hy = getattr(self.hub, "hypotheses", None)
+        if hy is None:
+            return
+        try:
+            with self.hub.store.tx() as c:
+                hy.refresh_lab(c, lab_id)
+        except Exception as e:
+            print(f"[relay] couldn't work out the verdicts of {lab_id} again: {e}", flush=True)
 
     def _lab_row(self, c, lab_id: str, mid: str) -> tuple:
         r = c.execute("SELECT run, task FROM lab_files WHERE lab=? AND file=? ORDER BY id LIMIT 1", (lab_id, mid)).fetchone()
@@ -634,28 +757,22 @@ class DataChecks:
                         "check": r["kind"], "report": rep, "words": r["words"], "image": r["image"]})
         return sorted(out, key=lambda x: x["time"])
 
-    # ------------------------------------------------------------ what a run read, and whether it was checked
-    def run_files(self, c, lab_id: str, ref: str) -> list:
-        """The lab's data files a run read: its named inputs, and every data file its code names (all of them when the
-        code lists data/ instead of naming files)."""
-        code, inputs = "", []
-        if ref.startswith("code_run:"):
-            n = ref.split(":", 1)[1]
-            x = c.execute("SELECT code FROM code_runs WHERE id=?", (int(n),)).fetchone() if n.isdigit() and c.execute(
-                "SELECT 1 FROM sqlite_master WHERE name='code_runs'").fetchone() else None
-            code = x["code"] if x else ""
-        elif c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
-            x = c.execute("SELECT code, inputs FROM experiments WHERE id=?", (ref,)).fetchone()
-            if x:
-                code, inputs = x["code"], json.loads(x["inputs"] or "[]")
+    def _cell_files(self, c, lab_id: str, ref: str, code: str, inputs: list, staged: Optional[dict], when: Optional[float], weights: set) -> list:
         files = {}
-        weights = self.model_file_ids(c, lab_id)          # a model's files (its config.json…) are a model, not data
-        for r in c.execute("SELECT f.file, m.name FROM lab_files f JOIN media m ON m.id=f.file WHERE f.lab=? AND m.revoked IS NULL "
-                           "ORDER BY f.id", (lab_id,)):
-            if r["file"] in weights:
-                continue
-            if r["name"] and (is_audio(r["name"]) or is_table(r["name"])):
-                files.setdefault(r["name"], r["file"])
+        if staged is not None:
+            for name, mid in staged.items():
+                if mid not in weights and is_data(name):
+                    files.setdefault(name, mid)
+        else:
+            seen = set()
+            for r in c.execute("SELECT f.file, m.name FROM lab_files f JOIN media m ON m.id=f.file WHERE f.lab=? AND m.revoked IS NULL "
+                               "AND f.at<=? ORDER BY f.at DESC, f.id DESC", (lab_id, when if when is not None else float("inf"))):
+                key = (r["name"] or r["file"]).lower()
+                if r["file"] in weights or key in seen:
+                    continue
+                seen.add(key)                             # the latest version of a name is the one in data/
+                if r["name"] and is_data(r["name"]):
+                    files.setdefault(r["name"], r["file"])
         made = {r["file"] for r in c.execute("SELECT file FROM file_sources WHERE run=?", (ref,))}
         lists = bool(LISTS_DIR.search(code or "")) and "data" in (code or "")
         out = [m for m in inputs if c.execute("SELECT 1 FROM lab_files WHERE lab=? AND file=?", (lab_id, m)).fetchone()]
@@ -666,12 +783,54 @@ class DataChecks:
                 out.append(mid)
         return out
 
-    def gate(self, c, lab_id: str, runs: list) -> Optional[dict]:
+    @staticmethod
+    def _manifest_files(row) -> Optional[dict]:
+        try:
+            man = json.loads(row["manifest"] or "{}") if "manifest" in row.keys() else {}
+        except ValueError:
+            return None
+        if isinstance(man, dict) and isinstance(man.get("files"), list):
+            return {str(f["name"]): str(f["media"]) for f in man["files"]
+                    if isinstance(f, dict) and f.get("media") and f.get("name") and not f.get("model")}
+        return None
+
+    # ------------------------------------------------------------ what a run read, and whether it was checked
+    def run_files(self, c, lab_id: str, ref: str) -> list:
+        """The lab's data files a run read: its named inputs, and every data file its code names (all of them when the
+        code lists data/ instead of naming files). A name is the file the run's machine had under it: from the cell's own
+        manifest when it has one, else the latest version of that name the lab had when the run started, as staging does.
+        For a code_run cell in a task's persistent /work sandbox, earlier cells in that task share /work so their inputs
+        stay attached to the later cell."""
+        weights = self.model_file_ids(c, lab_id)          # a model's files (its config.json…) are a model, not data
+        if ref.startswith("code_run:"):
+            n = ref.split(":", 1)[1]
+            x = c.execute("SELECT * FROM code_runs WHERE id=?", (int(n),)).fetchone() if n.isdigit() and c.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='code_runs'").fetchone() else None
+            if not x:
+                return []
+            cells = c.execute("SELECT * FROM code_runs WHERE task=? AND id<=? ORDER BY id", (x["task"], x["id"])).fetchall() if x["task"] else [x]
+            out = []
+            for cell in cells:
+                for mid in self._cell_files(c, lab_id, f"code_run:{cell['id']}", cell["code"] or "", [], self._manifest_files(cell), cell["created"], weights):
+                    if mid not in out:
+                        out.append(mid)
+            return out
+        code, inputs, when = "", [], None
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            x = c.execute("SELECT * FROM experiments WHERE id=?", (ref,)).fetchone()
+            if x:
+                code, inputs = x["code"], json.loads(x["inputs"] or "[]")
+                when = x["started"] if "started" in x.keys() and x["started"] else None
+        return self._cell_files(c, lab_id, ref, code, inputs, None, when, weights)
+
+    def gate(self, c, lab_id: str, runs: list, groups: Optional[dict] = None, grouped: bool = True) -> Optional[dict]:
         """The data gate for an idea's counted runs: every data file they read was checked and its source is known.
-        None when the runs read no data file (nothing to check)."""
-        files = []
+        groups: {run: the independent units (group= names or seeds) its counted lines print}: a run reading audio can't
+        claim more independent units than the source recordings it read. None when the runs read no data file."""
+        files, read = [], {}
         for ref in runs:
-            for f in self.run_files(c, lab_id, ref):
+            read[ref] = self.run_files(c, lab_id, ref)
+            for f in read[ref]:
                 if f not in files:
                     files.append(f)
         if not files:
@@ -694,6 +853,15 @@ class DataChecks:
         if unknown:
             return {"state": "waiting", "why": "unknown_source", "files": len(files), "one_recording": one,
                     "says": f"Data not checked: where {lst(unknown)} came from isn't recorded. Fetch it from its source with fetch_dataset."}
+        over = self._more_groups(c, lab_id, read, groups or {}, names)
+        if over:
+            run, printed, real = over
+            unit_words = "groups (group=)" if grouped else "independent samples"
+            return {"state": "fail", "why": "more_groups", "files": len(files), "one_recording": real == 1,
+                    "says": f"n = {real} recording{'s' if real != 1 else ''}, not {printed}: "
+                            + (f"run {run} prints" if run else "its runs print") + f" {printed} {unit_words} but the audio "
+                            + ("it reads comes" if run else "they read comes") + f" from {real} source recording{'s' if real != 1 else ''}. "
+                            "Each group is one recording: test clips from more recordings."}
         if one:
             src = next(iter(recs))
             root = c.execute("SELECT name FROM media WHERE id=?", (src[5:],)).fetchone() if src.startswith("file:") else None
@@ -704,6 +872,38 @@ class DataChecks:
         return {"state": "pass", "why": "checked", "files": len(files), "one_recording": False,
                 "says": f"{len(files)} data file{'s' if len(files) != 1 else ''} checked, each with a known source"
                         + (f", from {len(recs)} recordings" if len(recs) > 1 else "") + "."}
+
+    def recordings(self, c, lab_id: str, mid: str, name: str, depth: int = 0) -> set:
+        """The source recordings a data file holds: an audio file's own, or those of the audio a run (or a check) made it
+        from, through each step back. Empty for data that doesn't come from audio."""
+        if is_audio(name or ""):
+            return {self.recording(c, lab_id, mid)}
+        s = self.source(c, mid)
+        out = set()
+        if s and s["made_from"] and depth < 4:
+            for f in json.loads(s["made_from"] or "[]"):
+                m = c.execute("SELECT name FROM media WHERE id=?", (f,)).fetchone()
+                out |= self.recordings(c, lab_id, f, (m["name"] if m else "") or "", depth + 1)
+        return out
+
+    def _more_groups(self, c, lab_id: str, read: dict, groups: dict, names: dict) -> Optional[tuple]:
+        """(run or None, groups printed, recordings read) when the runs that read audio (or data made from audio) print more
+        groups than the source recordings it comes from, one run at a time and all of them together; else None. Clips
+        sliced in memory from one file, labelled as many groups, are still one recording."""
+        printed, real = set(), set()
+        for run, gs in groups.items():
+            recs = set()
+            for f in read.get(run) or []:
+                recs |= self.recordings(c, lab_id, f, names.get(f) or "")
+            if not recs or not gs:
+                continue
+            if len(gs) > len(recs):
+                return run, len(gs), len(recs)
+            printed |= set(gs)
+            real |= recs
+        if len(printed) > len(real):
+            return None, len(printed), len(real)
+        return None
 
     # ------------------------------------------------------------ an agent's list of the lab's files
     def listing(self, files: list, lab_id: str) -> list:

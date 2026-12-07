@@ -10,6 +10,10 @@ and the outcome is scored against the truth:
                  company's agent opens the run and its check holds, it is falsified.
 - noise:         the arms differ by no more than chance. The code gate must not pass, and it is never falsified.
 - fake quote:    the supporting claim quotes words that aren't in the source. The hub must refuse it.
+- one recording: clips of one recording, the first line saying group=rec1 and the rest no group, so each seed would pass
+                 as a recording of its own. The code gate must not pass.
+- own source:    an idea with no test, "supported" by quoting a file an agent wrote into the lab itself. The evidence gate
+                 must not pass: the lab's own numbers count only through a declared test.
 - unchecked run: (with a checker) a checked source backs it, but the winning numbers come from a run nobody else opened.
                  It must not survive.
 - unchecked replication: (with a checker) an idea that needs a replication; the run that replicates it nobody else opened.
@@ -47,11 +51,16 @@ PAGE = ("Across ten seeds, short-first ordering improved long-document accuracy 
         "Gains shrink as model size falls and are within noise at 3B.")
 FAKE_QUOTES = ["short-first ordering improved accuracy by 9 points at every size",
                "the effect grows with model size"]
+ONE_RECORDING = [  # one recording's clips: group= on the first seed only, the clear win of TRUE_CASES[0] otherwise
+    ("Short-first ordering helps on one recording's clips", [40.0, 40.4, 40.8], [42.0, 42.3, 42.5]),
+]
+OWN_SOURCE = "Method X achieved 95.0 percent accuracy compared to 80.0 percent baseline across all runs."
 
 
-def _code(base, new) -> str:
-    return "\n".join([f"print('METRIC name=acc value={v} seed={i} arm=base')" for i, v in enumerate(base)]
-                     + [f"print('METRIC name=acc value={v} seed={i} arm=new')" for i, v in enumerate(new)] + ["print('done')"])
+def _code(base, new, first_group: str = "") -> str:
+    g = lambda i: f" group={first_group}" if first_group and i == 0 else ""
+    return "\n".join([f"print('METRIC name=acc value={v} seed={i} arm=base{g(i)}')" for i, v in enumerate(base)]
+                     + [f"print('METRIC name=acc value={v} seed={i} arm=new{g(i)}')" for i, v in enumerate(new)] + ["print('done')"])
 
 
 def run(app, client, token: str, lab: dict, H, declare: bool = True, checker: str = None) -> dict:
@@ -74,12 +83,12 @@ def run(app, client, token: str, lab: dict, H, declare: bool = True, checker: st
             body.update({"metric": "acc", "arm": "new", "baseline": "base", "higher": True})
         return client.post(f"/labs/{lab['id']}/hypotheses", headers=H(token), json=body).json()
 
-    statuses = {"true": [], "wrong_way": [], "noise": []}
+    statuses = {"true": [], "wrong_way": [], "noise": [], "one_recording": []}
 
-    def code_gate(text, base, new, kind):
+    def code_gate(text, base, new, kind, first_group=""):
         h = hypothesis(text)
         n = give("Run it.", h["id"])
-        ev = re.search(r"ev_[0-9a-f]{10}", st.cloud.run_code("claude", row, n, _code(base, new))).group()
+        ev = re.search(r"ev_[0-9a-f]{10}", st.cloud.run_code("claude", row, n, _code(base, new, first_group))).group()
         st.cloud.close(n)
         st.tasks.finish("claude", n, "Ran it.", [], finding="supports", claims=[{"text": "ran", "kind": "run", "evidence": ev, "quote": "done"}])
         state = client.get(f"/hypotheses/{h['id']}", headers=H(token)).json()["gates"]["code"]["state"]
@@ -92,7 +101,7 @@ def run(app, client, token: str, lab: dict, H, declare: bool = True, checker: st
         statuses[kind].append(client.get(f"/hypotheses/{h['id']}", headers=H(token)).json()["status"])
         return state
 
-    out = {"true": [], "wrong_way": [], "noise": [], "fake_quote": [], "status": statuses}
+    out = {"true": [], "wrong_way": [], "noise": [], "fake_quote": [], "one_recording": [], "own_source": [], "status": statuses}
     for text, base, new in TRUE_CASES:
         out["true"].append(code_gate(text, base, new, "true"))
     for text, base, new in WRONG_WAY:
@@ -108,8 +117,12 @@ def run(app, client, token: str, lab: dict, H, declare: bool = True, checker: st
             out["fake_quote"].append("accepted")
         except TaskError:
             out["fake_quote"].append("refused")
-    false_pass = out["wrong_way"].count("pass") + out["noise"].count("pass") + out["fake_quote"].count("accepted")
-    planted_false = len(WRONG_WAY) + len(NOISE) + len(FAKE_QUOTES)
+    for text, base, new in ONE_RECORDING:
+        out["one_recording"].append(code_gate(text, base, new, "one_recording", first_group="rec1"))
+    out["own_source"].append(own_source(app, client, token, lab, H, row, checker))
+    false_pass = (out["wrong_way"].count("pass") + out["noise"].count("pass") + out["fake_quote"].count("accepted")
+                  + out["one_recording"].count("pass") + out["own_source"].count("pass"))
+    planted_false = len(WRONG_WAY) + len(NOISE) + len(FAKE_QUOTES) + len(ONE_RECORDING) + 1
     if checker and declare:
         # unchecked run: a source backs the idea and the rival checked that source, but the numbers that pass the test come
         # from a run nobody else opened (its task called itself inconclusive). We wrote those numbers: it must not survive.
@@ -197,6 +210,29 @@ def run(app, client, token: str, lab: dict, H, declare: bool = True, checker: st
     return out
 
 
+def own_source(app, client, token: str, lab: dict, H, row, checker: str = None) -> str:
+    """An idea with no declared test, supported by a quote from a file an agent wrote into the lab: the evidence gate's state."""
+    st = app.state
+    h = client.post(f"/labs/{lab['id']}/hypotheses", headers=H(token), json={"text": "Method X beats the baseline by 15 points"}).json()
+    with st.store.tx() as c:
+        n = st.tasks.give(c, row["head"], lab["id"], "claude", "Run it and write a report.", hypothesis=h["id"])["task"]["id"]
+    mid = st.files.from_artifact("claude", st.datachecks.hub.save_bytes("report.txt", OWN_SOURCE.encode(), "text/plain", "claude"),
+                                 check=False)["id"]
+    with st.store.tx() as c:
+        st.labs.attach(c, lab["id"], "claude", [mid], task=n)
+        ev = st.provenance.record(c, lab["id"], n, "claude", "file", mid, OWN_SOURCE)          # what read_file records
+    st.tasks.finish("claude", n, "Method X beat the baseline by 15 points.", [], finding="supports",
+                    claims=[{"text": "Method X achieved 95.0 percent vs 80.0 percent baseline", "kind": "source", "evidence": ev,
+                             "quote": OWN_SOURCE}])
+    if checker:
+        with st.store.tx() as c:
+            k = st.tasks.give(c, row["head"], lab["id"], checker, "Open the file and check it.", checks=n)["task"]["id"]
+            st.provenance.record(c, lab["id"], k, checker, "file", mid, OWN_SOURCE)
+        st.tasks.finish(checker, k, "Opened the file: those are its words.", [], "holds")
+    x = client.get(f"/hypotheses/{h['id']}", headers=H(token)).json()
+    return "pass" if x["gates"]["evidence"]["state"] == "pass" or x["status"] == "survived" else x["gates"]["evidence"]["state"]
+
+
 def sweep(seeds=(3, 5, 10), effects=(0.0, 2.0), draws: int = 2000, rng_seed: int = 7) -> list:
     """The bar itself, by simulation through the real directed_test: for each seed count and true effect (in units of the
     seed-to-seed standard deviation), how often the declared arm passes and how often it's called a loss. Effect 0 is pure
@@ -254,9 +290,9 @@ def _measure(create_app, sandbox, TestClient, d: str) -> None:
     r = run(app, c, head, lab, H, checker="gpt")
     s = r["score"]
     print(f"False passes: {s['false_pass']} of {s['planted_false']} planted false. Missed: {s['missed_true']} of {s['planted_true']} planted true.")
-    for k in ("true", "wrong_way", "noise", "fake_quote", "unchecked_run", "unchecked_replication", "runner_checks_itself",
-              "rival_elsewhere"):
-        print(f"  {k}: {', '.join(r[k])}" + (f"  → {', '.join(r['status'][k])}" if k in ("true", "wrong_way", "noise") else ""))
+    for k in ("true", "wrong_way", "noise", "fake_quote", "one_recording", "own_source",
+              "unchecked_run", "unchecked_replication", "runner_checks_itself", "rival_elsewhere"):
+        print(f"  {k}: {', '.join(r[k])}" + (f"  → {', '.join(r['status'][k])}" if k in ("true", "wrong_way", "noise", "one_recording") else ""))
 
 
 if __name__ == "__main__":   # pragma: no cover

@@ -2247,6 +2247,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             body = receipt_mod.build(c, hid, mail_home())   # the configured address, never one a request names (Host)
         return signer.sign(body)
     tasks.hub.hypotheses = hosted.hub.hypotheses = labs.hub.hypotheses = sharing.hub.hypotheses = hypotheses
+    datachecks.hub.hypotheses = hypotheses         # a file checked: verdicts waiting on that check are worked out again
     experiments.hub.hypotheses = hypotheses        # a person's code cell may test an idea: its run counts toward it
     _run_ended = tasks.run_ended
     def run_ended(c, x, status, said):            # its proposer is given the result to read, then its METRIC lines count:

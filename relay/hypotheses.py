@@ -67,6 +67,11 @@ FINDINGS = ("supports", "refutes", "inconclusive")
 SEEDS_MIN = 3
 ALPHA = 0.01                 # one-sided, each way: a win or a loss must be this unlikely by chance alone
 GATES_VERSION = 3            # bump when the rules change: stored verdicts are worked out again on start
+# fixes inside GATES_VERSION 3, each worked out again once on start (meta 'gate_rules'), without a new version: a signed
+# receipt names its version, and a new one would make every receipt already issued fail to verify. 1: a grouped test's line
+# without group= can't count; no run prints more groups than recordings it read; every data format goes through the data
+# gate; a test declared after a linked task saw a result can't pass; a file written in the lab can't back an idea as a source
+GATE_RULES = "1"
 RIVAL_RULE = "4"             # the rival gate's rule alone: 2 = every counted run needs a rival who opened it (or, on the
                              # own-server branch, every task that backs it needs its own check); 3 = and each replication
                              # the test needs, a runner is a producer, a citation isn't, checks are listed; 4 = both 2s
@@ -372,12 +377,15 @@ def directed_test(rows: list, arm: str, baseline: str, higher: bool, seeds: Opti
     # rows with a group (METRIC … group=<source recording>): clips of one recording aren't independent, so each group
     # is one unit, its values averaged, and n is the number of groups. A value counts once per (arm, seed, group).
     grouped = any(group_key(r.get("group")) for r in rows if " ".join(str(r.get("arm") or "").split()) in (arm, baseline))
+    # A line without group= in a test whose lines have one (group None below) is never a unit of its own: clips of one
+    # recording would pass as many. It's kept with the rows (a receipt carries it), and if its seed is among the planned
+    # ones the test can't pass (judge: ungrouped); a later seed's doesn't move the verdict.
     by, reported, seen = {}, {}, []
     for r in rows:
         a_ = " ".join(str(r.get("arm") or "").split())
         sk = seed_key(r.get("seed"))
         if a_ in (arm, baseline) and sk is not None:
-            g = (group_key(r.get("group")) or f"seed {sk}") if grouped else None
+            g = group_key(r.get("group")) if grouped else None
             k = (a_, sk, g) if grouped else (a_, sk)
             if k not in by:
                 by[k] = r["value"]
@@ -385,12 +393,22 @@ def directed_test(rows: list, arm: str, baseline: str, higher: bool, seeds: Opti
                 if grouped:
                     u["group"] = g
                 seen.append(u)
-            reported[k] = reported.get(k, 0) + 1
+            if not grouped or g:
+                reported[k] = reported.get(k, 0) + 1
+    ungrouped = 0
+    if grouped:
+        order = {arm: [], baseline: []}
+        for u in seen:
+            if u["seed"] not in order[u["arm"]]:
+                order[u["arm"]].append(u["seed"])
+        ungrouped = sum(1 for u in seen if u["group"] is None and (seeds is None or u["seed"] in order[u["arm"]][:seeds]))
     # the verdict is taken on the first `seeds` seeds of each arm, a number fixed with the test: no looking again after
     # every new seed until it passes. Later seeds are kept (a replication can use them) but don't move the verdict.
     used, count, firsts = [], {arm: 0, baseline: 0}, {arm: [], baseline: []}
     for u in seen:
         if grouped:                               # the first `seeds` distinct seeds of the arm, every group in them
+            if u["group"] is None:
+                continue
             if u["seed"] not in firsts[u["arm"]] and (seeds is None or len(firsts[u["arm"]]) < seeds):
                 firsts[u["arm"]].append(u["seed"])
             if u["seed"] in firsts[u["arm"]]:
@@ -447,11 +465,11 @@ def directed_test(rows: list, arm: str, baseline: str, higher: bool, seeds: Opti
         p_win, p_loss = (w["p_above"], w["p_below"]) if higher else (w["p_below"], w["p_above"])
     return {"arms": stats, "arm": arm, "baseline": baseline, "higher": higher, "effect": effect, "spread": spread, "seeds_ok": enough,
             "flat": flat, "broken": broken, "p_win": p_win, "p_loss": p_loss, "alpha": ALPHA, "planned": seeds,
-            "extra": len(seen) - len(used), "repeats": sum(n - 1 for n in reported.values()), "rows": used, "all_rows": seen,
+            "extra": sum(1 for u in seen if not grouped or u["group"] is not None) - len(used), "repeats": sum(n - 1 for n in reported.values()), "rows": used, "all_rows": seen,
             "runs": sorted({u["run"] for u in used if u["run"]}),
             "beats_noise": bool(p_win is not None and p_win < ALPHA),
             "wrong_way": bool(p_loss is not None and p_loss < ALPHA),
-            **({"grouped": True, "groups": {a: len(groups[a]) for a in (arm, baseline)},
+            **({"grouped": True, "groups": {a: len(groups[a]) for a in (arm, baseline)}, "ungrouped": ungrouped,
                 "seeds_in": seeds_in, "one_group": len(set(groups[arm]) | set(groups[baseline])) == 1} if grouped else {})}
 
 
@@ -517,6 +535,8 @@ def replication_runs(d: dict) -> list:
     """The runs replications() counts, in order: a run's id, or task:<id> for numbers no run can be opened for."""
     by, out = {}, []
     for u in d.get("all_rows") or d["rows"]:
+        if d.get("grouped") and u.get("group") is None:
+            continue                              # a line that didn't say its recording, in a grouped test: never a unit
         by.setdefault(u["run"] or f"task:{u.get('task')}", []).append(u)
     seen = []
     for key, us in by.items():
@@ -536,7 +556,13 @@ def judge(d: dict, metric: str, bar: bool = False, planned: Optional[int] = None
     repeats = (f" {d['repeats']} value{'s were' if d['repeats'] != 1 else ' was'} reported again for a seed already counted; "
                "the first one stood.") if d["repeats"] else ""
     unit = "recordings" if d.get("grouped") else "seeds"
-    if d["arms"][arm]["n"] == 0 or d["arms"][base]["n"] == 0:
+    if d.get("grouped") and d.get("ungrouped"):
+        n = d["ungrouped"]
+        out = {"state": "fail", "why": "ungrouped", "says": f"{n} METRIC line{'s' if n != 1 else ''} for {arm} or {base} "
+                                                            f"{'say' if n != 1 else 'says'} no group= while others do. Every line of a grouped "
+                                                            "test names its source recording, and a line without one can't count as a "
+                                                            "recording of its own, so the test can't pass."}
+    elif d["arms"][arm]["n"] == 0 or d["arms"][base]["n"] == 0:
         out = {"state": "waiting", "why": "not_run", "says": f"Its declared test hasn't run yet: no METRIC {metric} lines for both "
                                                              f"{arm} and {base} since it was declared."}
     elif d.get("one_group"):
@@ -620,7 +646,7 @@ def verdict(test: dict, rows: list) -> dict:
     d = directed_test(clean, t["arm"], t["baseline"], t["higher"], t["seeds"])
     j = judge(d, t["metric"], False, t["seeds"])
     keep = ("arms", "effect", "spread", "seeds_ok", "flat", "broken", "p_win", "p_loss", "alpha", "planned", "extra", "repeats", "rows", "runs",
-            "grouped", "groups", "one_group")
+            "grouped", "groups", "one_group", "ungrouped")
     return {"gates_version": GATES_VERSION, "test": t, "verdict": j["why"], "state": j["state"], "says": j["says"],
             "counted": {k: d[k] for k in keep if k in d}}
 
@@ -753,12 +779,14 @@ class Hypotheses:
             c.execute("CREATE TABLE IF NOT EXISTS hypothesis_runs(hypothesis TEXT NOT NULL, run TEXT NOT NULL, task INTEGER, "
                       "created REAL NOT NULL, PRIMARY KEY(hypothesis, run, task))")
             # verdicts worked out under older rules are worked out again, once, under these (quietly: no new posts)
-            # A change to the rival rule alone (which work needs a rival's check) re-evaluates open verdicts once, without a
-            # new GATES_VERSION: a signed receipt carries only the code gate, and a new version would make every receipt
-            # already issued fail to verify.
+            # A change to the rival rule or gate rules re-evaluates verdicts once without bumping GATES_VERSION: a signed
+            # receipt carries its version, and a new version would make every receipt already issued fail to verify.
             meta = c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone()
-            seen = c.execute("SELECT value FROM meta WHERE key='rival_rule'").fetchone() if meta else None
-            stale, ok = not meta or (seen["value"] if seen else None) != RIVAL_RULE, True
+            seen_rival = c.execute("SELECT value FROM meta WHERE key='rival_rule'").fetchone() if meta else None
+            seen_gate = c.execute("SELECT value FROM meta WHERE key='gate_rules'").fetchone() if meta else None
+            stale = (not meta or (seen_rival["value"] if seen_rival else None) != RIVAL_RULE
+                     or (seen_gate["value"] if seen_gate else None) != GATE_RULES)
+            ok = True
             # (a head's decision stands, but its gate snapshot is worked out again too: a receipt shows those gates)
             for r in c.execute("SELECT id FROM hypotheses WHERE status!='untested' AND ((decided_by IS NULL "
                                "AND COALESCE(gates_version, 0) < ?) OR ?)", (GATES_VERSION, int(stale))).fetchall():
@@ -766,6 +794,8 @@ class Hypotheses:
             if meta and ok:                           # only once every one was worked out: a failed one is tried next start
                 c.execute("INSERT INTO meta(key, value) VALUES ('rival_rule', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                           (RIVAL_RULE,))
+                c.execute("INSERT INTO meta(key, value) VALUES ('gate_rules', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                          (GATE_RULES,))
 
     # ------------------------------------------------------------ reading
     def row(self, c, hid: str):
@@ -990,11 +1020,14 @@ class Hypotheses:
         sup = [t for t in tasks if t["finding"] == "supports"]
         g = {}
         # evidence
-        backed, retracted = [], []
+        backed, retracted, own = [], [], []
         for t in sup:
             for cl in c.execute("SELECT * FROM claims WHERE task=? AND kind IN ('source','run')", (t["id"],)):
+                ev = c.execute("SELECT title, retracted, kind, ref FROM evidence WHERE id=?", (cl["evidence"],)).fetchone()
+                if cl["kind"] == "source" and ev and ev["kind"] == "file" and not self.outside_file(c, r["lab"], ev["ref"]):
+                    own.append(ev["title"] or ev["ref"])  # the lab's own words or a run's output: not a source from outside
+                    continue
                 backed.append(cl)
-                ev = c.execute("SELECT title, retracted FROM evidence WHERE id=?", (cl["evidence"],)).fetchone()
                 if ev and ev["retracted"]:
                     retracted.append(ev["title"])
         if retracted:
@@ -1003,6 +1036,10 @@ class Hypotheses:
             abstract = sum(1 for b in backed if b["status"] == "abstract")
             g["evidence"] = {"state": "pass", "says": f"{len(backed)} backed claim{'s' if len(backed) != 1 else ''}"
                              + (f" ({abstract} from abstracts only)" if abstract else "") + "."}
+        elif own:
+            g["evidence"] = {"state": "waiting", "why": "own_file",
+                             "says": f"Its sources are files written in the lab ({own[0]}), which can't back it: numbers an agent or a "
+                                     "run wrote count only through a declared test. Cite a page, a paper or a fetched file."}
         else:
             g["evidence"] = {"state": "waiting", "says": "No task has supported it with backed claims yet."}
         # code: a declared test, judged on every number recorded for it after it was declared, from any linked task or the
@@ -1030,12 +1067,26 @@ class Hypotheses:
                 if d["extra"]:
                     g["code"]["says"] += (f" {d['extra']} more seed value{'s' if d['extra'] != 1 else ''} came in after the planned "
                                           f"{planned} per arm; they don't move the verdict.")
+            elif (early := self._ran(c, r["id"], r["declared_at"]) if r["declared_at"] is not None else None):
+                g["code"] = {"state": "fail", "why": "declared_late",
+                             "says": f"Its test was declared after a task testing it had already run ({early}), so the test could "
+                                     "have been fitted to what that run showed. Propose it again with its test said first."}
             else:
                 g["code"] = judge(d, declared, bool(r["bar"]), planned)
             g["code"]["test"] = d
             dc = getattr(self.hub, "datachecks", None)
-            if dc and d["runs"]:                   # data: every data file the counted runs read was checked, its source known
-                dg = dc.gate(c, r["lab"], d["runs"])
+            if dc and d["runs"]:                   # data: every data file the counted (and replication) runs read was checked
+                rep_runs = set(replication_runs(d)) if r["bar"] else set()
+                data_runs = sorted(set(d["runs"]) | rep_runs)
+                extra_rep = rep_runs - set(d["runs"])
+                unit_rows = list(d["rows"]) + [u for u in (d.get("all_rows") or []) if u.get("run") in extra_rep]
+                groups = {}                        # no run reading audio prints more independent units than recordings read
+                for u in unit_rows:
+                    if u.get("run") in data_runs:
+                        unit = u.get("group") if d.get("grouped") else u.get("seed")
+                        if unit is not None:
+                            groups.setdefault(u["run"], set()).add(str(unit))
+                dg = dc.gate(c, r["lab"], data_runs, groups, grouped=bool(d.get("grouped")))
                 if dg:
                     g["data"] = dg
         elif cited or any(c.execute("SELECT 1 FROM metrics WHERE task=?", (t["id"],)).fetchone() for t in sup):
@@ -1110,6 +1161,29 @@ class Hypotheses:
             if best and best[0] == "pass":
                 g["rival"]["checks"] = sorted(set(relied))      # the checks it stands on: the receipt lists every one
         return g
+
+    def outside_file(self, c, lab_id: str, ref: str) -> bool:
+        """A lab file that came from outside the lab: fetched from its source (fetch_dataset) or uploaded by a person (who
+        uploaded the bytes themselves). A file an agent wrote, or a run made, is the lab's own work: it can't be quoted as a
+        source that supports an idea."""
+        mid = ref[5:] if str(ref or "").startswith("file:") else str(ref or "")
+        m = c.execute("SELECT name, created_by FROM media WHERE id=?", (mid,)).fetchone()
+        if not m:
+            return False
+        human = lambda h: bool(h and c.execute("SELECT 1 FROM agents WHERE handle=? AND role='human'", (h,)).fetchone())
+        a = c.execute("SELECT a.created_by FROM artifacts a JOIN media m ON m.artifact=a.id WHERE m.id=?", (mid,)).fetchone() if c.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='artifacts'").fetchone() else None
+        dc = getattr(self.hub, "datachecks", None)
+        kind = None
+        if dc:
+            run, task = dc._lab_row(c, lab_id, mid)
+            kind = dc.origin(c, lab_id, mid, m["name"], m["created_by"], run, task)["kind"]
+            if kind == "fetched":
+                return True
+            if kind != "uploaded":
+                return False
+        # a person's upload: the bytes were theirs too (a person attaching a run's output or an agent's file isn't a source)
+        return human(m["created_by"]) and (a is None or human(a["created_by"]))
 
     def _producers(self, c, hid: str, run: str, rows: list) -> tuple:
         """Who produced a counted run's numbers (who ran it, who proposed it, who owns a task that printed them), and the
@@ -1237,7 +1311,8 @@ class Hypotheses:
             code = g.get("code") or {}
             if r["metric"]:                       # a declared test: a source that says otherwise is checked by another agent first
                 refuted = [t for t in refuted if self._held_rival_check(c, r, t)]
-            lost = code.get("why") == "wrong_way"
+            data_ok = not g.get("data") or g["data"]["state"] == "pass"
+            lost = code.get("why") == "wrong_way" and data_ok
             confirmer = self.confirmed_loss(c, r, code.get("test") or {}) if lost else None
             if refuted:
                 status, reason = "falsified", f"{refuted[0]['owner']}: {refuted[0]['summary'] or refuted[0]['result'] or ''}"[:600]
@@ -1295,6 +1370,31 @@ class Hypotheses:
         for hid in sorted(hs):
             self.safe_evaluate(c, hid)
 
+    @staticmethod
+    def _ran(c, hid: str, before: Optional[float] = None) -> Optional[str]:
+        """A result a task linked to it could already have seen, even while the task was still waiting (run_code works on
+        a waiting task): a cell it ran, an experiment that started, a run's output it opened. Preparing (an experiment
+        proposed but not started, a paper or file read, a data check) isn't. With `before`: only what came before that
+        time. The first one's name, or None."""
+        has = lambda name: c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+        linked = "(SELECT id FROM lab_tasks WHERE hypothesis=?)"
+        until = before if before is not None else float("inf")
+        if has("code_runs"):
+            x = c.execute(f"SELECT id FROM code_runs WHERE task IN {linked} AND created<=? ORDER BY id LIMIT 1", (hid, until)).fetchone()
+            if x:
+                return f"code_run:{x['id']}"
+        if has("experiments"):
+            x = c.execute(f"SELECT id FROM experiments WHERE task IN {linked} AND started IS NOT NULL AND started<=? ORDER BY started LIMIT 1",
+                          (hid, until)).fetchone()
+            if x:
+                return x["id"]
+        if has("evidence"):
+            x = c.execute(f"SELECT ref FROM evidence WHERE task IN {linked} AND kind='run' AND ref NOT LIKE 'inspect:%' "
+                          "AND ref NOT LIKE 'profile:%' AND created<=? ORDER BY created LIMIT 1", (hid, until)).fetchone()
+            if x:
+                return x["ref"]
+        return None
+
     def _runs_of(self, c, tid: int, read: Optional[str]) -> set:
         """The runs a task made (code it ran, experiments proposed for it, numbers it recorded), cited, or was given to read."""
         runs = {read} if read else set()
@@ -1320,7 +1420,7 @@ class Hypotheses:
             if r["status"] == "withdrawn":
                 raise HypothesisError("It was withdrawn: propose it again to test it.")
             if c.execute("SELECT 1 FROM lab_tasks WHERE hypothesis=? AND status!='waiting'", (hid,)).fetchone() or c.execute(
-                    "SELECT 1 FROM metrics m JOIN lab_tasks t ON t.id=m.task WHERE t.hypothesis=?", (hid,)).fetchone():
+                    "SELECT 1 FROM metrics m JOIN lab_tasks t ON t.id=m.task WHERE t.hypothesis=?", (hid,)).fetchone() or self._ran(c, hid):
                 raise HypothesisError("Work on it has started, so its results may already be visible: a test declared now could be "
                                       "fitted to them. Propose it again with its test.")
             t = clean_test(test)
