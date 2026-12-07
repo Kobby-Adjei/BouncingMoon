@@ -757,32 +757,8 @@ class DataChecks:
                         "check": r["kind"], "report": rep, "words": r["words"], "image": r["image"]})
         return sorted(out, key=lambda x: x["time"])
 
-    # ------------------------------------------------------------ what a run read, and whether it was checked
-    def run_files(self, c, lab_id: str, ref: str) -> list:
-        """The lab's data files a run read: its named inputs, and every data file its code names (all of them when the
-        code lists data/ instead of naming files). A name is the file the run's machine had under it: from the cell's own
-        manifest when it has one, else the latest version of that name the lab had when the run started, as staging does."""
-        code, inputs, staged, when = "", [], None, None
-        if ref.startswith("code_run:"):
-            n = ref.split(":", 1)[1]
-            x = c.execute("SELECT * FROM code_runs WHERE id=?", (int(n),)).fetchone() if n.isdigit() and c.execute(
-                "SELECT 1 FROM sqlite_master WHERE name='code_runs'").fetchone() else None
-            if x:
-                code, when = x["code"], x["created"]
-                try:
-                    man = json.loads(x["manifest"] or "{}") if "manifest" in x.keys() else {}
-                except ValueError:
-                    man = {}
-                if isinstance(man, dict) and isinstance(man.get("files"), list):
-                    staged = {str(f["name"]): str(f["media"]) for f in man["files"]
-                              if isinstance(f, dict) and f.get("media") and f.get("name") and not f.get("model")}
-        elif c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
-            x = c.execute("SELECT * FROM experiments WHERE id=?", (ref,)).fetchone()
-            if x:
-                code, inputs = x["code"], json.loads(x["inputs"] or "[]")
-                when = x["started"] if "started" in x.keys() and x["started"] else None
+    def _cell_files(self, c, lab_id: str, ref: str, code: str, inputs: list, staged: Optional[dict], when: Optional[float], weights: set) -> list:
         files = {}
-        weights = self.model_file_ids(c, lab_id)          # a model's files (its config.json…) are a model, not data
         if staged is not None:
             for name, mid in staged.items():
                 if mid not in weights and is_data(name):
@@ -807,10 +783,50 @@ class DataChecks:
                 out.append(mid)
         return out
 
-    def gate(self, c, lab_id: str, runs: list, groups: Optional[dict] = None) -> Optional[dict]:
+    @staticmethod
+    def _manifest_files(row) -> Optional[dict]:
+        try:
+            man = json.loads(row["manifest"] or "{}") if "manifest" in row.keys() else {}
+        except ValueError:
+            return None
+        if isinstance(man, dict) and isinstance(man.get("files"), list):
+            return {str(f["name"]): str(f["media"]) for f in man["files"]
+                    if isinstance(f, dict) and f.get("media") and f.get("name") and not f.get("model")}
+        return None
+
+    # ------------------------------------------------------------ what a run read, and whether it was checked
+    def run_files(self, c, lab_id: str, ref: str) -> list:
+        """The lab's data files a run read: its named inputs, and every data file its code names (all of them when the
+        code lists data/ instead of naming files). A name is the file the run's machine had under it: from the cell's own
+        manifest when it has one, else the latest version of that name the lab had when the run started, as staging does.
+        For a code_run cell in a task's persistent /work sandbox, earlier cells in that task share /work so their inputs
+        stay attached to the later cell."""
+        weights = self.model_file_ids(c, lab_id)          # a model's files (its config.json…) are a model, not data
+        if ref.startswith("code_run:"):
+            n = ref.split(":", 1)[1]
+            x = c.execute("SELECT * FROM code_runs WHERE id=?", (int(n),)).fetchone() if n.isdigit() and c.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='code_runs'").fetchone() else None
+            if not x:
+                return []
+            cells = c.execute("SELECT * FROM code_runs WHERE task=? AND id<=? ORDER BY id", (x["task"], x["id"])).fetchall() if x["task"] else [x]
+            out = []
+            for cell in cells:
+                for mid in self._cell_files(c, lab_id, f"code_run:{cell['id']}", cell["code"] or "", [], self._manifest_files(cell), cell["created"], weights):
+                    if mid not in out:
+                        out.append(mid)
+            return out
+        code, inputs, when = "", [], None
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            x = c.execute("SELECT * FROM experiments WHERE id=?", (ref,)).fetchone()
+            if x:
+                code, inputs = x["code"], json.loads(x["inputs"] or "[]")
+                when = x["started"] if "started" in x.keys() and x["started"] else None
+        return self._cell_files(c, lab_id, ref, code, inputs, None, when, weights)
+
+    def gate(self, c, lab_id: str, runs: list, groups: Optional[dict] = None, grouped: bool = True) -> Optional[dict]:
         """The data gate for an idea's counted runs: every data file they read was checked and its source is known.
-        groups: {run: the group= names its counted lines print}, for a grouped test: a run can't print more recordings than
-        the audio it read comes from. None when the runs read no data file (nothing to check)."""
+        groups: {run: the independent units (group= names or seeds) its counted lines print}: a run reading audio can't
+        claim more independent units than the source recordings it read. None when the runs read no data file."""
         files, read = [], {}
         for ref in runs:
             read[ref] = self.run_files(c, lab_id, ref)
@@ -840,9 +856,10 @@ class DataChecks:
         over = self._more_groups(c, lab_id, read, groups or {}, names)
         if over:
             run, printed, real = over
+            unit_words = "groups (group=)" if grouped else "independent samples"
             return {"state": "fail", "why": "more_groups", "files": len(files), "one_recording": real == 1,
                     "says": f"n = {real} recording{'s' if real != 1 else ''}, not {printed}: "
-                            + (f"run {run} prints" if run else "its runs print") + f" {printed} groups (group=) but the audio "
+                            + (f"run {run} prints" if run else "its runs print") + f" {printed} {unit_words} but the audio "
                             + ("it reads comes" if run else "they read comes") + f" from {real} source recording{'s' if real != 1 else ''}. "
                             "Each group is one recording: test clips from more recordings."}
         if one:

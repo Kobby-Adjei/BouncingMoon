@@ -1075,12 +1075,18 @@ class Hypotheses:
                 g["code"] = judge(d, declared, bool(r["bar"]), planned)
             g["code"]["test"] = d
             dc = getattr(self.hub, "datachecks", None)
-            if dc and d["runs"]:                   # data: every data file the counted runs read was checked, its source known
-                groups = {}                        # and no run prints more groups (recordings) than the recordings it read
-                for u in d["rows"] if d.get("grouped") else []:
-                    if u.get("run"):
-                        groups.setdefault(u["run"], set()).add(u["group"])
-                dg = dc.gate(c, r["lab"], d["runs"], groups)
+            if dc and d["runs"]:                   # data: every data file the counted (and replication) runs read was checked
+                rep_runs = set(replication_runs(d)) if r["bar"] else set()
+                data_runs = sorted(set(d["runs"]) | rep_runs)
+                extra_rep = rep_runs - set(d["runs"])
+                unit_rows = list(d["rows"]) + [u for u in (d.get("all_rows") or []) if u.get("run") in extra_rep]
+                groups = {}                        # no run reading audio prints more independent units than recordings read
+                for u in unit_rows:
+                    if u.get("run") in data_runs:
+                        unit = u.get("group") if d.get("grouped") else u.get("seed")
+                        if unit is not None:
+                            groups.setdefault(u["run"], set()).add(str(unit))
+                dg = dc.gate(c, r["lab"], data_runs, groups, grouped=bool(d.get("grouped")))
                 if dg:
                     g["data"] = dg
         elif cited or any(c.execute("SELECT 1 FROM metrics WHERE task=?", (t["id"],)).fetchone() for t in sup):
@@ -1305,7 +1311,8 @@ class Hypotheses:
             code = g.get("code") or {}
             if r["metric"]:                       # a declared test: a source that says otherwise is checked by another agent first
                 refuted = [t for t in refuted if self._held_rival_check(c, r, t)]
-            lost = code.get("why") == "wrong_way"
+            data_ok = not g.get("data") or g["data"]["state"] == "pass"
+            lost = code.get("why") == "wrong_way" and data_ok
             confirmer = self.confirmed_loss(c, r, code.get("test") or {}) if lost else None
             if refuted:
                 status, reason = "falsified", f"{refuted[0]['owner']}: {refuted[0]['summary'] or refuted[0]['result'] or ''}"[:600]

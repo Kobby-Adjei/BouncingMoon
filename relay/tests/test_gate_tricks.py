@@ -387,3 +387,73 @@ def test_a_failed_reevaluation_is_tried_again_next_start(board, monkeypatch):
     with app.state.store.ro() as cx:
         assert cx.execute("SELECT value FROM meta WHERE key='gate_rules'").fetchone()["value"] == HY.GATE_RULES
 
+
+def test_one_recording_sliced_without_group_doesnt_survive(board):
+    c, app, kobby, labx = board
+    _cloud(c, kobby, labx)
+    _clips(app, labx, ["1-100032-A-0.wav"])
+    h = _declared(c, kobby, labx, "One recording sliced into 3 seeds without group=")
+    n = give(app, labx["id"], "claude", "Run on one wav.", hypothesis=h["id"])
+    ev, ref = _run(app, labx, n, "raw = open('data/1-100032-A-0.wav', 'rb').read()\n" + _metric_lines(lambda i: None))
+    _supports_and_check(app, labx, n, ev, ref)
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["gates"]["data"]["why"] == "more_groups" and x["gates"]["data"]["state"] == "fail"
+    assert x["status"] != "survived"
+
+
+def test_failed_data_gate_doesnt_falsify_a_losing_run(board):
+    c, app, kobby, labx = board
+    _cloud(c, kobby, labx)
+    _clips(app, labx, ["1-100032-A-0.wav"])
+    h = _declared(c, kobby, labx, "Loss on sliced single recording stays inconclusive")
+    n = give(app, labx["id"], "claude", "Run losing test on one wav.", hypothesis=h["id"])
+    loss_lines = "\n".join(
+        [f"print('METRIC name=acc value={v} seed={i} arm=base group=chunk_{i}')" for i, v in enumerate((0.90, 0.91, 0.92))]
+        + [f"print('METRIC name=acc value={v} seed={i} arm=new group=chunk_{i}')" for i, v in enumerate((0.50, 0.51, 0.52))]
+        + ["print('done')"]
+    )
+    ev, ref = _run(app, labx, n, "raw = open('data/1-100032-A-0.wav', 'rb').read()\n" + loss_lines)
+    _supports_and_check(app, labx, n, ev, ref)
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["gates"]["data"]["why"] == "more_groups" and x["status"] == "inconclusive"
+
+
+def test_bar_replication_on_unchecked_data_doesnt_survive(board):
+    c, app, kobby, labx = board
+    _cloud(c, kobby, labx)
+    mid = _file(app, labx, "rep_unchecked.npy", _npy((4, 2)))
+    _fetched(app, labx, mid, "https://zenodo.org/records/2/files/rep_unchecked.npy", "rep_unchecked.npy")
+    h = c.post(f"/labs/{labx['id']}/hypotheses", headers=H(kobby), json={"text": "Key idea needs checked replication", "bar": True, **TEST}).json()
+    n1 = give(app, labx["id"], "claude", "Primary run.", hypothesis=h["id"])
+    ev1, ref1 = _run(app, labx, n1, _metric_lines(lambda i: None))
+    _supports_and_check(app, labx, n1, ev1, ref1)
+    n2 = give(app, labx["id"], "claude", "Replication on unchecked npy.", hypothesis=h["id"])
+    rep_lines = "\n".join(
+        [f"print('METRIC name=acc value={v} seed={i + 10} arm=base')" for i, v in enumerate((0.50, 0.51, 0.52))]
+        + [f"print('METRIC name=acc value={v} seed={i + 10} arm=new')" for i, v in enumerate((0.90, 0.91, 0.92))]
+        + ["print('done')"]
+    )
+    ev2, ref2 = _run(app, labx, n2, "raw = open('data/rep_unchecked.npy', 'rb').read()\n" + rep_lines)
+    _supports_and_check(app, labx, n2, ev2, ref2)
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["gates"]["data"]["why"] == "unchecked" and x["status"] != "survived"
+
+
+def test_second_cloud_cell_keeps_first_cells_data_provenance(board):
+    c, app, kobby, labx = board
+    _cloud(c, kobby, labx)
+    mid = _file(app, labx, "hidden.npy", _npy((3, 2)))
+    _fetched(app, labx, mid, "https://zenodo.org/records/3/files/hidden.npy", "hidden.npy")
+    h = _declared(c, kobby, labx, "Two-cell sandbox keeps data provenance")
+    n = give(app, labx["id"], "claude", "Two cells in one sandbox.", hypothesis=h["id"])
+    row = _row(app, labx)
+    app.state.cloud.run_code("claude", row, n, "raw = open('data/hidden.npy', 'rb').read()\nopen('inter.bin', 'wb').write(raw)\nprint('cached')")
+    out = app.state.cloud.run_code("claude", row, n, "raw = open('inter.bin', 'rb').read()\n" + _metric_lines(lambda i: None))
+    app.state.cloud.close(n)
+    ev = re.search(r"ev_[0-9a-f]{10}", out).group()
+    ref = re.search(r"code_run:\d+", out).group()
+    _supports_and_check(app, labx, n, ev, ref)
+    x = c.get(f"/hypotheses/{h['id']}", headers=H(kobby)).json()
+    assert x["gates"]["data"]["why"] == "unchecked" and x["status"] != "survived"
+
+
