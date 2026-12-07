@@ -1204,3 +1204,67 @@ def test_pr3_cells_hover_tools_and_cuts():
     assert "function download(" not in js and "function modelSheet(" not in js and "ICON.stop" not in js
     from relay import experiments
     assert 'self.hub.lab_changed(c, r["thread"])' in open(experiments.__file__).read()
+
+
+def test_redesign_followup_fixes():
+    """PR C follow-up: trailing /me/needs after 8s throttle, unique Approve data-k keys, late notebook A reply never
+    overwriting notebook B's nbState, live redraw of Agents sheet, Not yet on proposal row, and ⌘K not deduping identical
+    decisions from two notebooks."""
+    js, _ = app_files()
+    # Medium 1: loadNeeds schedules a trailing read when called within 8s instead of dropping it
+    a = js.index("async function loadNeeds(force)")
+    b = js.index("\n}\n", a) + 3
+    got = _node(r"""
+let ME = { handle: "kobby" }, NB = null, NEEDS = { count: 0, items: [] }, needsSeen = null, needsAt = 0, calls = 0, scheduled = [];
+const OWN_QUIET = 60000, ui = {}, isPerson = () => true, pushDue = () => false, paintNeeds = () => {}, draw = () => {};
+const api = async () => ({ count: ++calls, items: [] });
+const origSet = setTimeout, origClear = clearTimeout;
+setTimeout = (fn, ms) => { scheduled.push({ fn, ms }); return scheduled.length; };
+clearTimeout = () => {};
+""" + js[a:b] + r"""
+(async () => {
+  await loadNeeds(true);
+  await loadNeeds(false);
+  const before = calls, nSched = scheduled.length;
+  await scheduled[0].fn();
+  console.log(JSON.stringify({ before, nSched, after: calls }));
+})();
+""")
+    assert got == {"before": 1, "nSched": 1, "after": 2}, got
+
+    # Medium 2: two Approve rows get distinct data-k keys
+    ra = js.index("function rowOf(x) {")
+    rb = js.index("\n}\n", ra) + 3
+    keys = _node(js[ra:rb] + r"""
+const a = rowOf({ k: "approve", at: "ex_1", label: "Approve", run: () => {} });
+const b = rowOf({ k: "approve", at: "ex_2", label: "Approve", run: () => {} });
+console.log(JSON.stringify([a.main.k, b.main.k]));
+""")
+    assert keys == ["next-approve-ex_1", "next-approve-ex_2"]
+
+    # Medium 4: openNotebook bumps nbSeq & clears nbState, api() scopes X-Relay-State to the active notebook
+    assert 'nbSeq++; LAB = id; NB = null; lastJson = ""; nbState = ""; askedFor = null;' in js
+    assert 'seq === nbSeq && LAB && path.split("?")[0] === `/labs/${enc(LAB)}/notebook`' in js
+
+    # Low 1: Agents sheet redraws live via onDraw/liveSheets
+    assert "const liveSheets = new Set();" in js and "for (const fn of liveSheets) try { fn(); } catch {}" in js
+    assert "onDraw: () => { if (NB && !openMenu) paint(); }" in js
+
+    # Low 2: finished-task proposal row includes "Not yet"
+    assert '{ label: "Not yet", k: "notyet", run: () => markNotYet(id, task) }' in js
+
+    # Low 3: ⌘K keeps identical decision labels from two different notebooks
+    ca = js.index("function commands() {")
+    cb = js.index("\n}\n", ca) + 3
+    cmds = _node(r"""
+const LAB = "lab_cur", openCmd = () => {};
+const NEEDS = { items: [
+  { lab: "lab_a", name: "Alpha", url: "#n/lab_a/c/ex_1", text: "Approve run" },
+  { lab: "lab_b", name: "Beta", url: "#n/lab_b/c/ex_2", text: "Approve run" },
+] };
+const needLab = (x) => x.lab, needsElsewhere = () => NEEDS.items.filter((x) => needLab(x) !== LAB);
+const needCommands = () => [], nextCommands = () => [], cellCommands = () => [], MENUS = () => [], accountItems = () => [], goNeed = () => {};
+""" + js[ca:cb] + r"""
+console.log(JSON.stringify(commands().map((x) => [x.label, x.about])));
+""")
+    assert cmds == [["Approve run", "Alpha"], ["Approve run", "Beta"]], cmds

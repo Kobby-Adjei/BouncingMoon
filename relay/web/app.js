@@ -116,6 +116,7 @@ const store = {
 // `retried`: this call already went once more after confirming it's you, or after taking another tab's new sign-in: it
 // doesn't go again (at most one retry per request), and it shows no sheet of its own
 async function api(method, path, body, key = KEY, retried = false) {
+  const seq = nbSeq;
   const headers = {};
   if (key) headers.Authorization = "Bearer " + key;
   // what you last saw may be kept on this device for when there's no signal (sw.js): only when you chose to stay signed in
@@ -140,7 +141,7 @@ async function api(method, path, body, key = KEY, retried = false) {
     e.offline = true;
     throw e;
   }
-  if (method === "GET" && r.ok && r.headers.get("X-Relay-State")) nbState = r.headers.get("X-Relay-State");     // the notebook, as of this state
+  if (method === "GET" && r.ok && r.headers.get("X-Relay-State") && seq === nbSeq && LAB && path.split("?")[0] === `/labs/${enc(LAB)}/notebook`) nbState = r.headers.get("X-Relay-State");     // the notebook, as of this state
   if (r.headers.get("X-Relay-Offline") === "1") offline(true, navigator.onLine !== false);   // a kept copy: say so
   else offline(false);
   let data = null;
@@ -301,7 +302,8 @@ function menu(btn, items) {
 
 // A sheet: a real dialog (the browser keeps the keyboard inside it and closes it on Escape).
 // `run` does the work when the main button is pressed; an error it throws shows in the sheet, which stays open.
-function sheet({ title, body, yes, run, no = "Cancel", wide = false, full = false, danger = false, busy }) {
+const liveSheets = new Set();
+function sheet({ title, body, yes, run, no = "Cancel", wide = false, full = false, danger = false, busy, onDraw }) {
   return new Promise((done) => {
     const err = h("p", { class: "err", role: "alert" });
     const go = yes ? h("button", { class: "btn primary" + (danger ? " danger" : ""), type: "submit" }, yes) : null;
@@ -320,7 +322,8 @@ function sheet({ title, body, yes, run, no = "Cancel", wide = false, full = fals
       yes ? h("div", { class: "sacts" }, no ? h("button", { class: "btn", type: "button", onclick: () => d.close() }, no) : null, go) : null);
     d.append(form);
     const opener = document.activeElement;           // focus goes back where it came from when the sheet closes
-    d.addEventListener("close", () => { if (toastEl && d.contains(toastEl)) document.body.append(toastEl); d.remove(); done(result);
+    if (onDraw) liveSheets.add(onDraw);
+    d.addEventListener("close", () => { if (onDraw) liveSheets.delete(onDraw); if (toastEl && d.contains(toastEl)) document.body.append(toastEl); d.remove(); done(result);
       if (opener && opener.isConnected && opener.focus && !document.querySelector("dialog[open]")) opener.focus({ preventScroll: true }); });
     document.body.append(d);
     d.showModal();                                   // modal: the rest of the page is inert, so Tab stays in the sheet
@@ -943,7 +946,7 @@ function signOut(message, was = KEY) {
   }
   KEY = null; ME = null; NB = null;
   const saved = store.get(); if (!saved || !was || saved === was) { store.clear(); store.markOut(); }
-  forgetKept(); stopLive(); clearInterval(timer); timer = null; closeSheets();
+  forgetKept(); stopLive(); clearInterval(timer); timer = null; clearInterval(needsTimer); needsTimer = null; clearTimeout(ui.needsLater); ui.needsLater = null; closeSheets();
   try { for (const k of Object.keys(localStorage)) if (k.startsWith("bm_ask_")) localStorage.removeItem(k); } catch {}
   signin(message);
 }
@@ -991,7 +994,7 @@ let AGENTS = {};          // everyone on the hub, by name
 let LABS = [];            // the notebooks this person is in
 let LAB = null;           // the open notebook's id; null on a blank one
 let lastJson = "", liveTimer = null, loading = null, again = false, lastChange = 0;   // loading: the notebook a read is in flight for
-let nbState = "", askedFor = null;         // the hub's state the last notebook read saw (X-Relay-State); the state a queued read was asked for
+let nbState = "", askedFor = null, nbSeq = 0;         // the hub's state the last notebook read saw (X-Relay-State); the state a queued read was asked for
 const ui = { side: matchMedia("(max-width: 760px)").matches ? null : "toc", viewer: null, drafts: [], open: new Set(), said: {}, find: "", editing: null, ver: {} };
 const idea = (id) => NB && NB.ideas.find((x) => x.id === id);
 // an idea or a task by its own words, never "H1" or "task 123": its first few words
@@ -1075,7 +1078,7 @@ async function route() {
 }
 async function openNotebook(id) {
   stopLive();
-  LAB = id; NB = null; lastJson = ""; again = false; ui.drafts = []; ui.said = {}; ui.editing = null; ui.editBrief = null; ui.reply = null; ui.find = ""; ui.data = []; ui.showHidden = false; ui.confirm = null; ui.sel = null; ui.ver = {};
+  nbSeq++; LAB = id; NB = null; lastJson = ""; nbState = ""; askedFor = null; again = false; ui.drafts = []; ui.said = {}; ui.editing = null; ui.editBrief = null; ui.reply = null; ui.find = ""; ui.data = []; ui.showHidden = false; ui.confirm = null; ui.sel = null; ui.ver = {};
   restoreDrafts(); restoreNoteEdit();
   loadFiles(id);
   fill(app, shell(h("div", { class: "empty", role: "status", text: "Loading…" })));
@@ -1716,6 +1719,7 @@ function draw(opts) {
   if (document.activeElement === act && act !== document.body) return;          // the focus never left: nothing to give back
   if (keepFind) { const f = $("find"); if (f) { f.focus(); f.setSelectionRange(...keepFind); } }
   else if (k) { const el = app.querySelector(`[data-k="${CSS.escape(k)}"]`); if (el && !el.disabled) el.focus({ preventScroll: true }); }
+  for (const fn of liveSheets) try { fn(); } catch {}
 }
 // the lead's own housekeeping, by step: folded unless one of them asks you something (that stays in view)
 function choresBy() {
@@ -2401,6 +2405,11 @@ function taskCell(c, n) {
 const NOTYET = "relay-notyet";
 const notYet = () => { try { return new Set(JSON.parse(localStorage.getItem(NOTYET) || "[]")); } catch { return new Set(); } };
 const notYetAt = () => { try { return JSON.parse(localStorage.getItem(NOTYET + "-at") || "{}"); } catch { return {}; } };
+function markNotYet(lab, task) {
+  const s_ = notYet(), at = notYetAt(); s_.add(`${lab}:${task}`); at[`${lab}:${task}`] = Date.now() / 1000;
+  try { localStorage.setItem(NOTYET, JSON.stringify([...s_].slice(-200))); localStorage.setItem(NOTYET + "-at", JSON.stringify(Object.fromEntries(Object.entries(at).slice(-200)))); } catch {}
+  draw();
+}
 // Approve under a finished task: the hand-offs it stands for, by id, so it OKs exactly those (talk.py)
 const approveBody = (a) => (a && a.handoffs && a.handoffs.length ? { text: "Approve", ok: a.handoffs } : { text: "Approve" });
 function closingAsk(c) {
@@ -2417,8 +2426,7 @@ function closingAsk(c) {
       h("button", { class: "btn small primary", type: "button", "data-k": "close-yes-" + c.id, onclick: here(lab, async (e) => { const b = e.currentTarget; b.disabled = true;
         try { const x = await api("POST", `/tasks/${task}/reply`, approveBody(a)); await refresh(true); done(c.id, x.said || "Approved", true); }
         catch (x) { done(c.id, x.message || "That didn't work.", true); b.disabled = false; } }) }, "Approve"),
-      h("button", { class: "btn small", type: "button", "data-k": "close-no-" + c.id, onclick: () => { const s_ = notYet(), at = notYetAt(); s_.add(`${lab}:${task}`); at[`${lab}:${task}`] = Date.now() / 1000;
-        try { localStorage.setItem(NOTYET, JSON.stringify([...s_].slice(-200))); localStorage.setItem(NOTYET + "-at", JSON.stringify(Object.fromEntries(Object.entries(at).slice(-200)))); } catch {} draw(); } }, "Not yet")));
+      h("button", { class: "btn small", type: "button", "data-k": "close-no-" + c.id, onclick: () => markNotYet(lab, task) }, "Not yet")));
 }
 // a task given to you: say what you found, here (the same finish an agent's tools use)
 function submitLine(c, x) {
@@ -4461,7 +4469,7 @@ function nextSteps() {
   for (const f of NB.fetch_asks || []) {
     const say = (answer, done) => here(id, press(async () => { await api("POST", `/fetch-asks/${f.id}`, { answer }); return done; }));
     const page = short(f.url.replace(/^https?:\/\//i, ""), 70);
-    out.push({ why: `${nm(f.agent)} wants to open ${page}`, k: "fetch", label: null,
+    out.push({ why: `${nm(f.agent)} wants to open ${page}`, k: "fetch", uid: `f${f.id}`, label: null,
       opts: [{ label: "Allow", primary: true, k: "allow", run: say("once", `Allowed ${f.host}`) },
              { label: "Allow this site for this notebook", k: "site", run: say("site", `${f.host} allowed in this notebook`) }],
       alt: [{ label: "Not now", k: "no", run: say("no", "Not now") }] });
@@ -4474,7 +4482,7 @@ function nextSteps() {
     const task = c.task, cid = c.id;
     out.push({ why: `${nm(c.by)} proposes: “${short(c.closing_ask.text.replace(/^Needs from you:\s*/i, ""), 120)}”`, label: can ? "Approve" : null, k: "proposal", at: cid,
       run: here(id, press(async () => { const x = await api("POST", `/tasks/${task}/reply`, approveBody(c.closing_ask)); return x.said || "Approved"; })),
-      alt: can ? [{ label: "See it", k: "see", run: () => jump(cid) }] : null });
+      alt: can ? [{ label: "Not yet", k: "notyet", run: () => markNotYet(id, task) }, { label: "See it", k: "see", run: () => jump(cid) }] : null });
   }
   // a run that measures the question with no idea: the drafted test, locked with the run in one press
   for (const d of NB.cells) if (d.kind === "draft" && d.run && d.status === "ready" && (d.by === ME.handle || isHead())) {
@@ -4565,9 +4573,11 @@ const NEEDS_YOU = new Set(["stopped", "hub-address", "budget", "cloud_limit", "k
 function rowOf(x) {
   const goes = (a) => a && a.label && a.run && a.label !== "Go to it";
   const opts = (x.opts || []).filter(goes), first = opts.find((o) => o.primary) || opts[0] || null;
-  const main = first ? { label: first.label, run: first.run, k: `next-${x.k}-${first.k}` } : goes(x) ? { label: x.label, run: x.run, k: `next-${x.k}${x.k2 ? "-" + x.k2 : ""}`, icon: x.icon } : null;
+  const tag = x.uid || x.at || "";
+  const suf = tag ? `-${tag}` : "";
+  const main = first ? { label: first.label, run: first.run, k: `next-${x.k}-${first.k}${suf}` } : goes(x) ? { label: x.label, run: x.run, k: `next-${x.k}${x.k2 ? "-" + x.k2 : ""}${suf}`, icon: x.icon } : null;
   const more = [...opts.filter((o) => o !== first), first && goes(x) ? { label: x.label, run: x.run, k: "words" } : null, ...[].concat(x.alt || [])].filter(Boolean)
-    .map((a) => ({ label: a.label, k: `next-${x.k}-${a.k || "alt"}`, run: a.run }));
+    .map((a) => ({ label: a.label, k: `next-${x.k}-${a.k || "alt"}${suf}`, run: a.run }));
   return { ...x, main, more, faces: x.faces || [] };
 }
 // what the top of the notebook shows: every decision that waits on you, most pressing first; what would only help is
@@ -4606,13 +4616,16 @@ function needsBar(pick) {
   const keys = (e) => { const row = e.currentTarget; if (e.target !== row) return;
     if (e.key === "Enter") { e.preventDefault(); const b = row.querySelector(".nacts > .btn:not(:disabled)") || row.querySelector(".ntext"); if (b) b.click(); }
     else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); const to = e.key === "ArrowDown" ? row.nextElementSibling : row.previousElementSibling; if (to && to.classList.contains("nrow")) to.focus(); } };
+  const seenK = new Set();
   const row = (x, i) => {
     const words = [x.mark ? h("span", { class: "ic no", role: "img", title: "Stuck", "aria-label": "Stuck" }, IC.x()) : null, h("span", null, ...names(x.why, true))];
     const m = x.main, icon = m && m.icon;
+    let mk = m && m.k;
+    if (mk) { if (seenK.has(mk)) mk = `${mk}-${i}`; seenK.add(mk); }
     return h("div", { class: "nrow", "data-need": x.k, "data-at": x.at || null, "data-tasks": x.relief ? (x.relief.tasks || []).join(" ") : null, tabindex: "0", "aria-keyshortcuts": m ? "Enter" : null, onkeydown: keys },
       x.at ? h("button", { class: "ntext", type: "button", "data-k": i ? `next-open-${i}` : "next-open", title: "Go to it", tabindex: "-1", onclick: () => jump(x.at) }, ...words) : h("span", { class: "ntext" }, ...words),
       m || x.faces.length || x.more.length ? h("span", { class: "nacts" },
-        m ? h("button", { class: "btn small" + (icon ? " ibtn" : "") + (i === 0 ? " primary" : ""), type: "button", "data-k": m.k, title: icon ? m.label : null, "aria-label": icon ? m.label : null, onclick: m.run },
+        m ? h("button", { class: "btn small" + (icon ? " ibtn" : "") + (i === 0 ? " primary" : ""), type: "button", "data-k": mk, title: icon ? m.label : null, "aria-label": icon ? m.label : null, onclick: m.run },
           icon ? IC[icon]() : x.k === "approve" || x.k === "model" || x.k === "proposal" ? [IC.check(), m.label] : m.label) : null,
         x.faces.length ? h("span", { class: "give", role: "group", "aria-label": "Give it to" }, ...faceButtons({ id: x.at }, x.faces, "-bar")) : null,
         x.more.length ? h("button", { class: "x nmore", type: "button", "data-k": `next-more-${i}`, "aria-haspopup": "menu", "aria-expanded": "false", title: "More", "aria-label": `More for: ${short(x.why, 60)}`,
@@ -4627,7 +4640,9 @@ function needsBar(pick) {
 // no longer shows)
 function needCommands() {
   const pick = barPick();
-  return !pick ? [] : pick.needs.filter((x) => x.main).map((x) => ({ label: `${x.main.label}: ${short(x.why, 70)}`, icon: x.main.icon || (x.k === "approve" ? "check" : null), run: () => x.main.run({ currentTarget: null }) }));
+  return !pick ? [] : pick.needs.filter((x) => x.main).map((x, i) => ({
+    key: `need-here:${x.k}:${x.uid || x.at || i}:${x.main.label}`,
+    label: `${x.main.label}: ${short(x.why, 70)}`, icon: x.main.icon || (x.k === "approve" ? "check" : null), run: () => x.main.run({ currentTarget: null }) }));
 }
 function nextCommands() {
   const pick = barPick(), list = pick ? pick.ideas.filter((x) => x.label && x.run && x.k !== "add-agent") : [];
@@ -4688,6 +4703,7 @@ function agentsSheet() {
   const body = h("div", { class: "mrows", "data-k": "agents-rows" });
   const act = async (fn, said) => { try { const r = await fn(); await refresh(true); paint(); done(null, typeof said === "function" ? said(r) : said); } catch (x) { toast(x.message); } };
   function paint() {
+    const act = document.activeElement, fk = act && body.contains(act) && act.dataset ? act.dataset.k : null;
     const head = isHead();
     const takeOut = (p, to) => act(() => api("DELETE", `/labs/${enc(LAB)}/members/${enc(p.handle)}` + (to ? `?to=${enc(to)}` : "")),
       (r) => r && r.handed ? `${nm(r.handed.to)} in, ${nm(p.handle)} out` : `${nm(p.handle)} out`);
@@ -4725,9 +4741,10 @@ function agentsSheet() {
         isPerson() ? h("button", { class: "btn small ibtn", type: "button", "data-k": "agents-add", "aria-haspopup": "menu", "aria-expanded": "false", title: "Add an agent to this notebook", "aria-label": "Add an agent to this notebook",
           onclick: (e) => menu(e.currentTarget, addItems()) }, IC.plus()) : null,
         h("button", { class: "link", type: "button", "data-k": "agents-all", title: "Every agent on this hub: rename, model, remove", onclick: () => { closeSheets(); allAgentsSheet(); } }, "All agents")));
+    if (fk) { const el = body.querySelector(`[data-k="${CSS.escape(fk)}"]`); if (el) el.focus({ preventScroll: true }); }
   }
   paint();
-  return sheet({ title: "Agents in this notebook", body, yes: null, no: "Done", wide: true });
+  return sheet({ title: "Agents in this notebook", body, yes: null, no: "Done", wide: true, onDraw: () => { if (NB && !openMenu) paint(); } });
 }
 // Every agent on the hub, yours first: its name, what kind it is, whether it works on its own; its person (or the owner)
 // renames it, says what it's for, gives it a colour, or removes it. Its handle stays its address through a rename.
@@ -5394,11 +5411,11 @@ function commands() {
   const walk = (where, items) => { for (const it of items) {
     if (!it || it === "-" || it.head) continue;
     if (it.sub) { walk(where, it.sub()); continue; }
-    const label = it.cmd || it.label, key = label.replace(/…$/, "").toLowerCase();
+    const label = it.cmd || it.label, key = it.key || label.replace(/…$/, "").toLowerCase();
     if (it.off || seen.has(key)) continue;
     seen.add(key); out.push({ label, where, about: it.about, need: it.need, icon: it.check ? "check" : it.icon, run: it.run }); } };
   walk("Needs you", needCommands());
-  walk("Needs you", needsElsewhere().map((x) => ({ label: x.text, about: x.name, need: true, run: () => goNeed(x) })));
+  walk("Needs you", needsElsewhere().map((x, i) => ({ key: `need-else:${x.lab}:${x.url || i}:${x.text}`, label: x.text, about: x.name, need: true, run: () => goNeed(x) })));
   walk("What's next", nextCommands());
   walk("Cell", cellCommands());
   for (const [name, items] of MENUS()) walk(name, items());
@@ -5659,12 +5676,18 @@ let needsSeen = null;              // the "need you" count when this page first 
 const OWN_QUIET = 60000;           // after you press something (Stop, Resume, Go), what changes is yours, not news: no prompt
 function titled(t) { baseTitle = t; document.title = (NEEDS.count ? `(${NEEDS.count}) ` : "") + t; }
 function watchNeeds() {
-  clearInterval(needsTimer);
+  clearInterval(needsTimer); clearTimeout(ui.needsLater); ui.needsLater = null;
   loadNeeds(true);
   needsTimer = setInterval(() => { if (!document.hidden && !changesOk) loadNeeds(true); }, 60000);
 }
 async function loadNeeds(force) {
-  if (!ME || !isPerson() || (!force && Date.now() - needsAt < 8000)) return;
+  if (!ME || !isPerson()) return;
+  const wait = 8000 - (Date.now() - needsAt);
+  if (!force && wait > 0) {
+    if (!ui.needsLater) ui.needsLater = setTimeout(() => { ui.needsLater = null; loadNeeds(true); }, wait);
+    return;
+  }
+  clearTimeout(ui.needsLater); ui.needsLater = null;
   needsAt = Date.now();
   try {
     const got = await api("GET", "/me/needs");
