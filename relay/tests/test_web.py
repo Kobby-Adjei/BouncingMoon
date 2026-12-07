@@ -286,11 +286,141 @@ def test_sign_in_and_adding_agents_are_kept():
     # a person's keys are saved in Keys (checked with the company first); Add agent asks for none, it uses them
     assert 'await api("POST", "/hosted/keys", { provider: k.id, key: one.value.trim() })' in js and 'api("POST", "/hosted/agents"' in js
     assert 'api("POST", "/cloud/key", { token_id: tid.value.trim(), token_secret: sec.value.trim() })' in js
-    assert 'api("POST", "/helpers/invite", { name: nm.value.trim(), app: kind.value })' in js
+    assert 'api("POST", "/helpers/invite", { name, app: kind.value })' in js
     assert "const installLine = (code, kind) => `curl -fsSL ${ORIGIN}/install.sh | sh -s -- ${code} ${kind}`;" in js
     assert 'const ROLE_ORDER = ["lead", "researcher", "skeptic", "fact-checker", "statistician", "writer", "member"];' in js
     assert "api(\"POST\", `/labs/${enc(LAB)}/members`, { handle: p.handle, role: r })" in js    # the head changes a role, in the row's menu
     assert 'if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js", { scope: "/" })' in js
+
+
+def test_adding_an_agent_labels_its_name_and_sends_server_addresses_to_keys():
+    js, _ = app_files()
+    name_field = js[js.index("function agentHandleField("):js.index("function computerWord(")]
+    hosted = js[js.index("async function hostedSheet("):js.index("async function helperSheet(")]
+    helper = js[js.index("async function helperSheet("):js.index("let KEYS = null;")]
+    assert 'h("label", { class: "lab", for: name.id }, "Name")' in name_field
+    assert 'h("span", { "aria-hidden": "true" }, "@"), name' in name_field
+    assert "Its address here" not in js and "Lowercase, and it stays." not in js
+    assert "slug(name);" in name_field
+    assert "That's a server address. It goes in " in name_field
+    assert 'onclick: () => openKeys("own", true) }, "Keys"), ".")' in name_field
+    assert "if (!check()) { name.focus(); return false; }" in name_field
+    assert "agentHandleField(name)" in hosted and "state.handle.validate()" in hosted
+    assert "agentHandleField(free())" in helper and "if (!handle.validate()) return;" in helper
+
+
+def test_add_agent_validates_addresses_and_only_opens_your_own_agent():
+    js, _ = app_files()
+    name_field = js[js.index("function agentHandleField("):js.index("function computerWord(")]
+    got = _node(name_field + r"""
+let uid = 0;
+const h = (tag, props, ...children) => ({ ...props, children });
+const fill = (el, message) => { el.message = message; };
+const slug = () => {};
+const input = () => ({
+  attributes: {},
+  addEventListener(event, handler) { this.oninput = handler; },
+  setAttribute(key, value) { this.attributes[key] = value; },
+  removeAttribute(key) { delete this.attributes[key]; },
+  focus() { this.focused = true; },
+});
+const ME = { handle: "me", owner: true };
+const AGENTS = {
+  mine: { handle: "mine", name: "MyAgent", person: "me" },
+  theirs: { handle: "theirs", name: "TheirAgent", person: "member" },
+};
+const mayEdit = () => ME.owner;
+let opened = null;
+const openAgentSettings = (handle) => { opened = handle; };
+const field = agentHandleField("");
+const err = field.el.children[2];
+function validate(value) {
+  opened = null;
+  field.name.focused = false;
+  field.name.value = value;
+  const valid = field.validate();
+  return { valid, opened, hidden: err.hidden, message: err.message, focused: field.name.focused,
+    described: field.name.attributes["aria-describedby"] === err.id };
+}
+const addresses = ["model://host", "WWW.host", "host/path", "192.168.0.1",
+  ...["com", "ai", "io", "org", "net", "co", "dev", "app"].map((tld) => "model." + tld)];
+const names = ["research.v2", "http-checker", "research.dev-notes", "www-checker", "256.168.0.1"];
+const results = {
+  addresses: addresses.map(validate), names: names.map(validate),
+  mine: validate("mine"), my_alias: validate("MyAgent"),
+  theirs: validate("theirs"), their_alias: validate("TheirAgent"),
+};
+field.name.value = "new-name";
+field.name.oninput();
+console.log(JSON.stringify({ ...results, edited: err.hidden }));
+""")
+    for address in got["addresses"]:
+        assert not address["valid"] and address["focused"] and address["described"] and not address["hidden"]
+        assert address["message"]["children"][0] == "That's a server address. It goes in "
+    assert all(name["valid"] and name["hidden"] and not name["described"] for name in got["names"])
+    for own in ("mine", "my_alias"):
+        assert not got[own]["valid"] and got[own]["opened"] == "mine"
+    for other in ("theirs", "their_alias"):
+        assert got[other] == {"valid": False, "opened": None, "hidden": False, "message": "That name is taken.",
+                              "focused": True, "described": True}
+    assert got["edited"]
+
+
+def test_joining_an_existing_agent_only_closes_the_dialog_that_started_it():
+    js, _ = app_files()
+    agents_sheet = js[js.index("function agentsSheet("):js.index("// Every agent on the hub, yours first")]
+    got = _node(agents_sheet + r"""
+const NB = { people: {} };
+const usable = () => [{ handle: "agent" }];
+const nm = (handle) => handle;
+const who = () => ({ kind: "Codex" });
+const isHead = () => true, isPerson = () => true, mayEdit = () => true;
+const IC = { plus: () => null };
+const h = (tag, props, ...children) => ({ props, children });
+const fill = (node, ...children) => { node.children = children; };
+const newAgentItems = () => [];
+const refresh = async () => {};
+const done = () => {};
+const toast = (message) => { throw new Error(message); };
+let dialogs, joinItem, finishJoin, editor;
+const joinNotebook = () => new Promise((resolve) => { finishJoin = resolve; });
+const document = { querySelector: () => dialogs.find((dialog) => dialog.open) };
+const allAgentsSheet = (handle) => { editor = handle; };
+const openAgentSettings = (handle) => { dialogs.forEach((dialog) => dialog.close()); allAgentsSheet(handle); };
+const menu = (_, items) => { joinItem = items[0]; };
+function makeDialog() {
+  const dialog = { open: true, close() { this.open = false; } };
+  dialogs.push(dialog);
+  return dialog;
+}
+function sheet({ body }) {
+  const dialog = makeDialog();
+  body.closest = (selector) => selector === "dialog" || (selector === "dialog[open]" && dialog.open) ? dialog : null;
+  body.children.at(-1).children[0].props.onclick({ currentTarget: null });
+  return dialog;
+}
+async function join({ openSecond = false, closeFirst = false } = {}) {
+  dialogs = [];
+  editor = null;
+  const first = agentsSheet();
+  const pending = joinItem.run();
+  if (closeFirst) first.close();
+  const second = openSecond ? makeDialog() : null;
+  finishJoin();
+  await pending;
+  return { first: first.open, second: second?.open ?? null, editor };
+}
+(async () => {
+  console.log(JSON.stringify({
+    alone: await join(),
+    stacked: await join({ openSecond: true }),
+    replaced: await join({ openSecond: true, closeFirst: true }),
+  }));
+})();
+""")
+    assert got["alone"] == {"first": False, "second": None, "editor": "agent"}
+    assert got["stacked"] == {"first": False, "second": True, "editor": None}
+    assert got["replaced"] == {"first": False, "second": True, "editor": None}
 
 
 def test_the_saved_copy_of_the_app_names_files_that_exist(hub):
@@ -460,6 +590,11 @@ def test_agents_are_told_apart_by_name_kind_and_colour():
     assert 'h("i", { style: `--logo:url("/logos/${w.logo}.svg")` })' in js and "mask: var(--logo)" in html
     assert "...optLines(p.handle, ROLE[p.role] || p.role)" in js                                     # Ask and other pickers: name, then a quieter line
     assert 'api("PUT", `/agents/${enc(a.handle)}/profile`, { name: name.value.trim(), about: about.value.trim(), color })' in js
+    assert 'field("Name", name), field("What it\'s for", about)' in js
+    assert 'type: "submit", "data-k": "agent-save" }, "Save")' in js
+    assert 'text: `@${a.handle}`' in js
+    assert 'items.push({ label: "Edit", run: () => openAgentSettings(p.handle) })' in js
+    assert 'let open = edit && mayEdit(AGENTS[edit]) ? { handle: edit, what: "edit" } : null;' in js
     assert 'api("DELETE", `/agents/${enc(a.handle)}?then=${then.value}`)' in js and "Remove ${nm(a.handle)}? Its key stops working at once." in js
     assert "function agentsMenu() {" in js and "dot: agentStatus(a)" not in js       # the menu names no agent: the faces and the Agents sheet do
     assert 'nowLine(a), versionWord(a) ? h("span", { class: "dim", "data-k": "agent-version-" + a.handle' in js      # a helper's version: in All agents

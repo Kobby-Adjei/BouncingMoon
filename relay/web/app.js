@@ -303,24 +303,26 @@ function menu(btn, items) {
 // A sheet: a real dialog (the browser keeps the keyboard inside it and closes it on Escape).
 // `run` does the work when the main button is pressed; an error it throws shows in the sheet, which stays open.
 const liveSheets = new Set();
-function sheet({ title, body, yes, run, no = "Cancel", wide = false, full = false, danger = false, busy, onDraw }) {
+function sheet({ title, body, yes, run, validate, no = "Cancel", wide = false, full = false, danger = false, busy, onDraw }) {
   return new Promise((done) => {
     const err = h("p", { class: "err", role: "alert" });
     const go = yes ? h("button", { class: "btn primary" + (danger ? " danger" : ""), type: "submit" }, yes) : null;
     const d = h("dialog", { class: "sheet" + (full ? " full" : wide ? " wide" : ""), "aria-labelledby": "sheet-t" });
     let result = null;
-    const form = h("form", { method: "dialog", onsubmit: async (e) => {
+    const content = h(go ? "form" : "div", go ? { method: "dialog", onsubmit: async (e) => {
       e.preventDefault();
-      if (!go || go.disabled) return;
-      go.disabled = true; err.textContent = ""; if (busy) go.textContent = busy;
+      if (go.disabled) return;
+      err.textContent = "";
+      if (validate && !validate()) return;
+      go.disabled = true; if (busy) go.textContent = busy;
       try { result = run ? ((await run()) ?? true) : true; if (run && LAB) await refresh(true); d.close(); }      // what it did is in the notebook when the sheet closes: its caller reads nothing again
       catch (x) { err.textContent = x.message || "That didn't work."; err.classList.toggle("ok", !!x.keep); go.disabled = false; go.textContent = x.keep ? "Confirm" : yes; }
-    } },
+    } } : null,
       h("div", { class: "shead" }, h("h2", { id: "sheet-t", text: title }),
         h("button", { class: "x", type: "button", "aria-label": "Close", title: "Close", onclick: () => d.close() }, IC.x())),
       h("div", { class: "sbody" }, body, err),
       yes ? h("div", { class: "sacts" }, no ? h("button", { class: "btn", type: "button", onclick: () => d.close() }, no) : null, go) : null);
-    d.append(form);
+    d.append(content);
     const opener = document.activeElement;           // focus goes back where it came from when the sheet closes
     if (onDraw) liveSheets.add(onDraw);
     d.addEventListener("close", () => { if (onDraw) liveSheets.delete(onDraw); if (toastEl && d.contains(toastEl)) document.body.append(toastEl); d.remove(); done(result);
@@ -4653,7 +4655,8 @@ function nextCommands() {
 // ------------------------------------------------------------------ agents: who is in the notebook, in what role, and adding one
 const isMachine = (a) => !!a && a.role === "agent" && (a.caps || []).includes("experiment");
 const worksAlone = (a) => !!a && (a.answers === "instantly" || (a.answers === "relay" && (!a.hosted || a.hosted.state === "ready")));
-const usable = () => Object.values(AGENTS).filter((a) => a.role === "agent" && a.handle !== "relay" && !isMachine(a));
+const isUsableAgent = (a) => !!a && a.role === "agent" && a.handle !== "relay" && !isMachine(a);
+const usable = () => Object.values(AGENTS).filter(isUsableAgent);
 // the role an agent's own name asks for: claude-lead leads, claude-checker checks the facts
 const ROLE_WORDS = [["lead", "lead"], ["skeptic", "skeptic"], ["checker", "fact-checker"], ["fact", "fact-checker"], ["researcher", "researcher"]];
 const roleByName = (handle) => { const t = `${handle} ${nm(handle)}`.toLowerCase(); const m = ROLE_WORDS.find(([word]) => t.includes(word)); return m ? m[1] : null; };
@@ -4697,11 +4700,18 @@ async function joinNotebook(handle, role) {
   await api("POST", `/labs/${enc(LAB)}/members`, { handle, role: role || roleFor(handle, Object.values(NB.people).map((p) => [p.handle, p.role])) });
 }
 // Agents: who is in this notebook and what each is doing now, one row each. Its face and ring, its name and role, what
-// it's on (a press goes there) and for how long, the model of the task it's on. A row's ⋯ holds Role, Swap and Leave
-// (the head's to change; Leave is your own). The + adds one: from the hub in one press, or a new one.
+// it's on (a press goes there) and for how long, the model of the task it's on. A row's ⋯ holds membership and editing.
+// The + adds one: from the hub in one press, or a new one.
 function agentsSheet() {
   const body = h("div", { class: "mrows", "data-k": "agents-rows" });
-  const act = async (fn, said) => { try { const r = await fn(); await refresh(true); paint(); done(null, typeof said === "function" ? said(r) : said); } catch (x) { toast(x.message); } };
+  const act = async (fn, said) => {
+    try {
+      const r = await fn();
+      await refresh(true); paint();
+      done(null, typeof said === "function" ? said(r) : said);
+      return true;
+    } catch (x) { toast(x.message); return false; }
+  };
   function paint() {
     const cur = document.activeElement, fk = cur && body.contains(cur) && cur.dataset ? cur.dataset.k : null;
     const head = isHead();
@@ -4719,7 +4729,11 @@ function agentsSheet() {
           "-", { label: "Swap", sub: swap(p) }]
       : p.handle === ME.handle ? [{ label: "Leave this notebook", run: () => takeOut(p, null) }] : null;
     const row = (p) => {
-      const w = who(p.handle), n = p.person ? null : nowOf(p), items = rowMenu(p);
+      const w = who(p.handle), n = p.person ? null : nowOf(p), items = rowMenu(p) || [];
+      if (mayEdit(AGENTS[p.handle])) {
+        if (items.length) items.push("-");
+        items.push({ label: "Edit", run: () => openAgentSettings(p.handle) });
+      }
       const on = n && n.at && NB.cells.find((c) => c.id === n.at && c.kind === "task" && ["waiting", "working"].includes(c.status));
       const face = avatar(p.handle, n && n.state === "work" ? "busy" : n && n.state === "stuck" ? "stuck" : "");
       if (n) face.title = `${w.name}, ${STATE_WORDS[n.state]}`;
@@ -4730,11 +4744,17 @@ function agentsSheet() {
           n ? h("div", { class: "anow" }, n.state === "wait" ? h("span", { class: "need", role: "img", title: "Waits for you", "aria-label": "Waits for you" }, IC.need()) : null, doing,
             n.since != null ? h("span", { class: "dim", title: `${STATE_WORDS[n.state]} for ${dur(n.since)}`, text: ` · ${dur(n.since)}` }) : null) : null),
         on && on.model_mode && on.model_label ? h("span", { class: "amodel", title: "The model of the task it's on. Its cell has Switch model.", text: on.model_label }) : h("span"),
-        items ? h("button", { class: "x amore", type: "button", "data-k": "member-" + p.handle, "aria-haspopup": "menu", "aria-expanded": "false", title: head ? "Role, Swap" : "Leave",
-          "aria-label": `${w.name}: ${head ? "role, swap" : "leave"}`, onclick: (e) => menu(e.currentTarget, items) }, IC.more()) : h("span"));
+        items.length ? h("button", { class: "x amore", type: "button", "data-k": "member-" + p.handle, "aria-haspopup": "menu", "aria-expanded": "false", title: "Actions",
+          "aria-label": `Actions for ${w.name}`, onclick: (e) => menu(e.currentTarget, items) }, IC.more()) : h("span"));
     };
     const others = head ? usable().filter((a) => !NB.people[a.handle]) : [];
-    const addItems = () => [...others.map((a) => ({ face: a.handle, label: nm(a.handle), about: who(a.handle).kind, run: () => act(() => joinNotebook(a.handle), `${nm(a.handle)} is in`) })),
+    const addItems = () => [...others.map((a) => ({ face: a.handle, label: nm(a.handle), about: who(a.handle).kind, run: async () => {
+      const dialog = body.closest("dialog");
+      const joined = await act(() => joinNotebook(a.handle), `${nm(a.handle)} is in`);
+      if (!joined || !dialog?.open) return;
+      dialog.close();
+      if (!document.querySelector("dialog[open]") && mayEdit(a)) allAgentsSheet(a.handle);
+    } })),
       others.length ? "-" : null, ...newAgentItems()];
     fill(body, ...Object.values(NB.people).map(row),
       h("div", { class: "row slinks" },
@@ -4748,15 +4768,18 @@ function agentsSheet() {
 }
 // Every agent on the hub, yours first: its name, what kind it is, whether it works on its own; its person (or the owner)
 // renames it, says what it's for, gives it a colour, or removes it. Its handle stays its address through a rename.
-const mayEdit = (a) => isOwner() || (isPerson() && a.person === ME.handle);
+const mayEdit = (a) => isUsableAgent(a) && (isOwner() || (isPerson() && a.person === ME.handle));
 const allAgents = () => usable().sort((a, b) => (b.person === ME.handle) - (a.person === ME.handle) || nm(a.handle).localeCompare(nm(b.handle)));
-function allAgentsSheet(focus) {
+function openAgentSettings(handle) {
+  closeSheets();
+  allAgentsSheet(handle);
+}
+function allAgentsSheet(edit) {
   const body = h("div", { class: "stack" });
-  let open = null;                                           // { handle, what: "edit" | "remove" }
+  let open = edit && mayEdit(AGENTS[edit]) ? { handle: edit, what: "edit" } : null;
   const after = async (handle) => { await loadAgents(); if (LAB && NB) await refresh(true); open = null; paint(); const r = body.querySelector(`[data-agent="${CSS.escape(handle)}"]`); if (r) r.focus(); };
   function editForm(a) {
-    const w = who(a.handle);
-    const name = input({ value: a.name || "", maxlength: "40", placeholder: a.handle, "data-k": "agent-name" });
+    const name = input({ value: a.name || a.handle, maxlength: "40", "data-k": "agent-name" });
     const about = input({ value: a.about || "", maxlength: "200", placeholder: "e.g. Reads papers and checks every citation", "data-k": "agent-about" });
     const group = `col-${++uid}`;
     const sw = (key, label) => h("label", { class: "swatch", title: label },
@@ -4813,7 +4836,7 @@ function allAgentsSheet(focus) {
       }
       catch (x) { err.textContent = x.message; save.disabled = false; }
     }, onkeydown: (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); open = null; paint(); } } },
-      h("div", { class: "agrid" }, field("Name", name, `At most 40 characters. Its address stays ${a.handle}.`), field("What it's for", about)),
+      h("div", { class: "agrid" }, field("Name", name), field("What it's for", about)),
       h("div", null, h("span", { class: "lab", text: "Colour" }), swatches),
       a.model && a.person === ME.handle ? mbox : null,
       fullBox.childNodes.length ? fullBox : null,
@@ -4837,7 +4860,7 @@ function allAgentsSheet(focus) {
       const w = who(a.handle), can = mayEdit(a), here = open && open.handle === a.handle;
       return h("li", { class: "arow" + (here ? " open" : ""), "data-agent": a.handle, tabindex: "-1" },
         h("div", { class: "amain" },
-          agentName(a.handle, h("span", { class: "kind" }, w.name !== a.handle ? h("span", { class: "mono", text: a.handle }) : null,
+          agentName(a.handle, h("span", { class: "kind" }, w.name !== a.handle ? h("span", { class: "mono", text: `@${a.handle}` }) : null,
             w.name !== a.handle && w.about ? " · " : null, w.about || null)),
           h("span", { class: "astate" }, nowLine(a), versionWord(a) ? h("span", { class: "dim", "data-k": "agent-version-" + a.handle, text: ` · ${versionWord(a)}` }) : null),
           h("span", { class: "aacts" }, can ? h("button", { class: "link", type: "button", "data-k": "agent-edit-" + a.handle, "aria-label": `Edit ${w.name}`, onclick: () => { open = { handle: a.handle, what: "edit" }; paint(); const f = body.querySelector('[data-k="agent-name"]'); if (f) f.focus(); } }, "Edit") : null,
@@ -4851,7 +4874,7 @@ function allAgentsSheet(focus) {
   }
   paint();
   const shown = sheet({ title: "Agents", body, yes: null, no: "Done", wide: true });     // not "done": that's the app's confirmation
-  if (focus) requestAnimationFrame(() => { const r = body.querySelector(`[data-agent="${CSS.escape(focus)}"]`); if (r) { r.scrollIntoView({ block: "nearest" }); r.focus(); } });
+  if (open) body.querySelector('[data-k="agent-name"]').focus();
   return shown;
 }
 // adding an agent: a new one (Claude Code or Codex on a computer, or one on your keys), or, for the head, one already on the hub
@@ -4878,6 +4901,44 @@ function freeName(base) {
   while (taken.has(n)) n = `${base}-${i++}`;
   return n;
 }
+function agentHandleField(value) {
+  const id = `f${++uid}`;
+  const name = input({ value, maxlength: "32", autocapitalize: "off" });
+  const err = h("p", { id, class: "err", role: "alert", hidden: true });
+  const addressHint = h("span", null, "That's a server address. It goes in ",
+    h("button", { class: "link", type: "button", onclick: () => openKeys("own", true) }, "Keys"), ".");
+  const showError = (message) => {
+    fill(err, message);
+    err.hidden = !message;
+    name.setAttribute("aria-invalid", String(!!message));
+    if (message) name.setAttribute("aria-describedby", id);
+    else name.removeAttribute("aria-describedby");
+  };
+  const check = () => {
+    const value = name.value.trim();
+    const ipv4 = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(value) && value.split(".").every((part) => Number(part) <= 255);
+    const address = value.includes("/") || /^www\.|\.(?:com|ai|io|org|net|co|dev|app)$/i.test(value) || ipv4;
+    showError(address ? addressHint : null);
+    return !address;
+  };
+  slug(name);
+  name.addEventListener("input", check);
+  return {
+    name, check,
+    el: h("div", null, h("label", { class: "lab", for: name.id }, "Name"),
+      h("div", { class: "agent-handle" }, h("span", { "aria-hidden": "true" }, "@"), name), err),
+    validate: () => {
+      if (!check()) { name.focus(); return false; }
+      const handle = name.value.trim().toLowerCase();
+      const existing = Object.hasOwn(AGENTS, handle) ? AGENTS[handle]
+        : Object.values(AGENTS).find((a) => a.name && a.name.toLowerCase() === handle);
+      if (!existing) return true;
+      if (existing.person === ME.handle && mayEdit(existing)) openAgentSettings(existing.handle);
+      else { showError("That name is taken."); name.focus(); }
+      return false;
+    },
+  };
+}
 function computerWord() {                     // the kind of computer this browser runs on: where "on this computer" is
   const p = String((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "").toLowerCase();
   return /mac/.test(p) ? "mac" : /win/.test(p) ? "windows" : /linux|x11|cros/.test(p) ? "linux" : "computer";
@@ -4897,7 +4958,7 @@ async function hostedSheet(provider) {
     const p = provs.find((x) => x.id === pick.value), k = keyOf(p.id);
     const name = freeName(`${{ openai: "gpt", claude: "claude", gemini: "gemini", grok: "grok", openrouter: "or", own: "open" }[p.id] || p.id}-runs-here`);
     const own = p.id === "own", whose = own ? "your server" : p.company;
-    const nm_ = input({ value: name, maxlength: "32" }); slug(nm_);
+    const handle = agentHandleField(name);
     let models = p.models, listErr = null;
     if (!models.length && (p.has_key || p.lists_models)) { try { models = await api("GET", `/hosted/models?provider=${enc(p.id)}`); } catch (x) { models = []; listErr = x.message || "It didn't answer."; } }
     if (pick.value !== p.id) return;                 // another company was picked while this one loaded
@@ -4925,19 +4986,21 @@ async function hostedSheet(provider) {
         return h("div", { "data-k": "needs-key", class: "stack tight" }, h("p", { text: `It uses your ${p.company} key, kept in Keys for you alone.` }),
           h("div", { class: "row" }, h("div", { class: "grow" }, kin), ksave), kerr);
       })();
-    state = { p, nm: nm_, mc };
-    fill(rest, keyLine, listLine, field("Its address here", nm_, "Lowercase, and it stays. Rename it any time after: Agents, All agents."),
+    state = { p, handle, mc };
+    fill(rest, keyLine, listLine, handle.el,
       h("div", null, h("span", { class: "lab", text: "Model" }), mc.el));
   }
   pick.addEventListener("change", paint);
   await paint();
   const made = await sheet({ title: "Add an agent on your keys", yes: "Add it", busy: "Adding…", body: [field("Company", pick), rest],
+    validate: () => state.p.id === pick.value && state.handle.validate(),
     run: async () => {
-      const { p, nm: nm_, mc } = state, v = mc.value();
+      const { p, handle, mc } = state, v = mc.value();
       if (!p.has_key) throw new Error(p.id === "own" ? "Add your own model server in Keys first." : `Add your ${p.company} key in Keys first.`);
-      if (!nm_.value.trim()) throw new Error("Give it a name.");
+      const name = handle.name.value.trim();
+      if (!name) throw new Error("Give it a name.");
       if (v.mode === "pick" && !v.model) throw new Error("Pick a model.");
-      return (await api("POST", "/hosted/agents", { provider: p.id, name: nm_.value.trim(), model: v.model })).handle;
+      return (await api("POST", "/hosted/agents", { provider: p.id, name, model: v.model })).handle;
     } });
   if (made) { await madeAgent(made); done(null, `${made} is ready`); }
 }
@@ -4945,17 +5008,20 @@ async function hostedSheet(provider) {
 async function helperSheet() {
   const kind = select([["claude-code", "Claude Code"], ["codex", "Codex"]], "claude-code");
   const free = () => freeName(`${kind.value === "codex" ? "codex" : "claude-code"}-${computerWord()}`);
-  const nm = input({ value: free(), maxlength: "32" }); slug(nm);
-  kind.addEventListener("change", () => { nm.value = free(); });
-  const out = h("div", { class: "stack" }), ask = h("div", { class: "stack" }, field("Which one", kind), field("Its address here", nm, "Lowercase, and it stays. Rename it any time after: Agents, All agents."));
+  const handle = agentHandleField(free());
+  kind.addEventListener("change", () => { handle.name.value = free(); handle.check(); });
+  const out = h("div", { class: "stack" }), ask = h("div", { class: "stack" }, field("Which one", kind), handle.el);
   let poll = null, made = null;
   const go_ = h("button", { class: "btn primary", type: "button" }, "Get the command");
   const err = h("p", { class: "err", role: "alert" });
   go_.addEventListener("click", async () => {
-    if (!nm.value.trim()) { err.textContent = "Give it a name."; return; }
-    go_.disabled = true; err.textContent = "";
+    err.textContent = "";
+    if (!handle.validate()) return;
+    const name = handle.name.value.trim();
+    if (!name) { err.textContent = "Give it a name."; return; }
+    go_.disabled = true;
     try {
-      const inv = await api("POST", "/helpers/invite", { name: nm.value.trim(), app: kind.value });
+      const inv = await api("POST", "/helpers/invite", { name, app: kind.value });
       const label = inv.app === "codex" ? "Codex" : "Claude Code";
       const state = h("p", { class: "hint", role: "status", text: `Waiting for ${inv.name} to start listening…` });
       ask.hidden = true; go_.hidden = true;
