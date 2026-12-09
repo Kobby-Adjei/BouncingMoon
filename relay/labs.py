@@ -220,6 +220,7 @@ class LabIn(BaseModel):
     method: Optional[str] = None                          # a saved method's id; the default method otherwise
     members: list[MemberIn] = Field(default_factory=list, max_length=30)
     start: bool = False                                   # its lead (if BouncingMoon runs one) starts on the first step now
+    papers_only: bool = False                             # its agents read only its own papers until its head opens it
 
 
 class MethodIn(BaseModel):
@@ -250,6 +251,7 @@ class LabEdit(BaseModel):
     runtime: Optional[str] = Field(default=None, max_length=32)          # the head's runner it runs on; "" for none
     budget: Optional[float] = Field(default=None, ge=0, le=10_000)       # dollars the lab's BouncingMoon-run agents may spend
     web: Optional[bool] = None                                           # may BouncingMoon-run agents search the web
+    papers_only: Optional[bool] = None                                   # agents read only the notebook's own papers
     cloud_rule: Optional[bool] = None                                    # quick sealed cloud cells (run_code) without asking
     autopilot: Optional[bool] = None                                     # agents go ahead without asking, inside the caps (autopilot.py)
     cloud_limit: Optional[int] = Field(default=None, ge=0, le=100_000)   # minutes of cloud time the lab may use
@@ -303,6 +305,8 @@ class Labs:
                 c.execute("ALTER TABLE labs ADD COLUMN brief TEXT")
             if "waiting" not in cols:                 # made with start=false: nobody works in it until its head presses Start
                 c.execute("ALTER TABLE labs ADD COLUMN waiting INTEGER NOT NULL DEFAULT 0")
+            if "papers_only" not in cols:             # agents read only the notebook's own papers until its head opens it
+                c.execute("ALTER TABLE labs ADD COLUMN papers_only INTEGER NOT NULL DEFAULT 0")
             self._from_before(c)
 
     def _from_before(self, c) -> None:
@@ -374,6 +378,7 @@ class Labs:
                 "autopilot": bool(r["autopilot"]) if "autopilot" in r.keys() else False,
                 "paused": bool(r["paused"]) if "paused" in r.keys() else False,
                 "waiting": bool(r["waiting"]) if "waiting" in r.keys() else False,
+                "papers_only": bool(r["papers_only"]) if "papers_only" in r.keys() else False,
                 "cloud_seconds": round(c.execute("SELECT COALESCE(SUM(seconds), 0) FROM code_runs WHERE lab=?", (r["id"],)).fetchone()[0])
                 if c.execute("SELECT 1 FROM sqlite_master WHERE name='code_runs'").fetchone() else 0,
                 "spent": round(lab_spent(c, r["id"]), 4) if "budget" in r.keys() else 0,
@@ -845,6 +850,8 @@ class Labs:
                       " VALUES (?,?,?,?,?,?,?,?,0,?,?)", (lab_id, body.name, question, self._number(c), me["handle"], name,
                                                           json.dumps(steps), json.dumps(rules), now, now))
             c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?)", (lab_id, me["handle"], "head", now))
+            if body.papers_only:
+                c.execute("UPDATE labs SET papers_only=1 WHERE id=?", (lab_id,))
             for h, role in members.items():
                 c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?)", (lab_id, h, role, now))
             self.event(c, lab_id, "lab", f"{me['handle']} started the lab: {body.name}." + (f" Question: {question}" if question else "")
@@ -939,6 +946,10 @@ class Labs:
                 sets.append("budget=?"); args.append(round(float(body.budget), 2))
             if body.web is not None:
                 sets.append("web=?"); args.append(1 if body.web else 0)
+            if body.papers_only is not None:
+                sets.append("papers_only=?"); args.append(1 if body.papers_only else 0)
+                self.event(c, r["id"], "lab", f"{me['handle']} " + ("kept the agents to this notebook's own papers." if body.papers_only
+                                                                   else "let the agents read other sources."), by=me["handle"])
             if body.cloud_rule is not None:
                 sets.append("cloud_rule=?"); args.append(1 if body.cloud_rule else 0)
             turned_on = False

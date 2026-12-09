@@ -393,7 +393,9 @@ def join_mail(r: "Resend", email: str, by: str, link: str, hours: float, note: s
     import html as _html
     e = _html.escape
     days = max(1, round(hours / 24))
-    when = f"{days} day{'s' if days != 1 else ''}" if hours >= 24 else f"{max(1, round(hours))} hours"
+    mins = max(1, int(hours * 60))
+    when = (f"{days} day{'s' if days != 1 else ''}" if hours >= 24 else f"{round(hours)} hour{'s' if round(hours) != 1 else ''}" if hours >= 1
+            else f"{mins} minute{'s' if mins != 1 else ''}")
     kicker = f"{by} invited you to BouncingMoon"
     body = ("<tr><td style=\"padding:30px 32px 4px\">"
             f"<div style=\"font-family:{r.SERIF};font-size:30px;line-height:1.2\">Research with {e(by)} and their AI agents</div>"
@@ -415,6 +417,14 @@ def join_mail(r: "Resend", email: str, by: str, link: str, hours: float, note: s
     return r.send("POST", "https://api.resend.com/emails",
                   {"Authorization": f"Bearer {r.key}", "Content-Type": "application/json", "User-Agent": "relay-hub"},
                   json.dumps(msg).encode())
+
+
+def invite_refusal(status: int, body: bytes) -> HTTPException:
+    """The answer when an invite's email didn't go (it isn't left open: nobody would know of it)."""
+    code, _ = resend_refusal(status, body)
+    why = ("Too many emails right now. Try again in a few minutes." if code == 429 else
+           "This hub's email sender isn't set up for outside addresses yet." if code == 503 else "Try again in a minute.")
+    return HTTPException(429 if code == 429 else 502, f"The email didn't go. {why}")
 
 
 def resend_refusal(status: int, body: bytes) -> tuple:
@@ -487,7 +497,7 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
         invite-only rather than asked for an admin key they don't have."""
         with store.ro() as c:
             claimed = bool(c.execute("SELECT 1 FROM agents WHERE owner=1 LIMIT 1").fetchone())
-        return {"email": bool(resend or supabase), "claimed": claimed, "home": getattr(hub, "public_url", None),
+        return {"email": bool(resend or supabase), "mail": bool(resend), "claimed": claimed, "home": getattr(hub, "public_url", None),
                 "open": open_signup() and bool(resend or supabase)}
 
     def open_signup(c=None) -> bool:
@@ -931,12 +941,14 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
         home = (getattr(hub, "public_url", None) or f"{request.url.scheme}://{request.url.netloc}").rstrip("/")
         link = f"{home}/app#n/{lab['id']}"
 
-        def send():
-            status, raw = invite_mail(resend, email, by, title[:200], where, people, note or "", link, INVITE_DAYS, False)
-            if not 200 <= status < 300:
-                log(f"Resend refused a notebook invite to {mask_email(email)}: status={status} "
-                    f"body={raw[:200].decode('utf-8', 'replace') if isinstance(raw, bytes) else str(raw)[:200]}")
-        background.add_task(send)
+        # sent now, so "Invited" is only said when the email went
+        status, raw = invite_mail(resend, email, by, title[:200], where, people, note or "", link, INVITE_DAYS, False)
+        if not 200 <= status < 300:
+            log(f"Resend refused a notebook invite to {mask_email(email)}: status={status} "
+                f"body={raw[:200].decode('utf-8', 'replace') if isinstance(raw, bytes) else str(raw)[:200]}")
+            with store.tx() as c:
+                c.execute("UPDATE lab_invites SET revoked=? WHERE id=?", (hub.now(), iid))
+            raise invite_refusal(status, raw if isinstance(raw, bytes) else b"")
         return {"id": iid, "email": email, "said": f"Invited {email}. They're in when they open the link signed in with it."}
 
     @app.post("/labs/{lab_id}/invites/accept")
@@ -1277,11 +1289,14 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
             raise HTTPException(400, "A few words, please.")
         mood = body.mood if body.mood in ("good", "mixed", "bad") else None
         with store.tx() as c:
+            lab = c.execute("SELECT * FROM labs WHERE id=?", (body.lab,)).fetchone() if body.lab else None
+            in_it = bool(lab) and (lab["head"] == me["handle"] or bool(c.execute(
+                "SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], me["handle"])).fetchone()))
             if c.execute("SELECT COUNT(*) FROM feedback WHERE by=? AND at>?", (me["handle"], now - 86400)).fetchone()[0] >= FEEDBACK_PER_DAY:
                 raise HTTPException(429, f"That's {FEEDBACK_PER_DAY} today. Thank you; send more tomorrow.")
             fid = "fb_" + secrets.token_hex(6)
             c.execute("INSERT INTO feedback(id, by, at, where_, lab, mood, text) VALUES (?,?,?,?,?,?,?)",
-                      (fid, me["handle"], now, body.where.strip()[:60] or None, body.lab, mood, text))
+                      (fid, me["handle"], now, body.where.strip()[:60] or None, body.lab if in_it else None, mood, text))
         return {"id": fid}
 
     @app.get("/feedback")
@@ -1293,8 +1308,10 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
                              + (" WHERE f.by=?" if mine else "") + " ORDER BY f.at DESC, f.rowid DESC LIMIT 500",
                              (me["handle"],) if mine else ()).fetchall()
             new = sum(1 for r in rows if r["seen"] is None)
-            if not mine:
-                c.execute("UPDATE feedback SET seen=? WHERE seen IS NULL", (hub.now(),))
+            if not mine:                              # only what was shown is read
+                ids = [r["id"] for r in rows if r["seen"] is None]
+                for i in range(0, len(ids), 400):
+                    c.execute(f"UPDATE feedback SET seen=? WHERE id IN ({','.join('?' * len(ids[i:i + 400]))})", (hub.now(), *ids[i:i + 400]))
         return {"all": not mine, "new": 0 if mine else new,
                 "items": [{"id": r["id"], "by": r["by"], "at": r["at"], "where": r["where_"], "lab": r["lab"], "lab_name": r["lab_name"],
                            "mood": r["mood"], "text": r["text"], "new": r["seen"] is None} for r in rows]}

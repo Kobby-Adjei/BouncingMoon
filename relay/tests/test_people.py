@@ -54,10 +54,10 @@ def setup(tmp_path):
 
 def test_config_says_whether_email_sign_in_is_on(setup, tmp_path):
     c, _, _ = setup
-    assert c.get("/auth/config").json() == {"email": True, "claimed": True, "home": None, "open": False}
+    assert c.get("/auth/config").json() == {"email": True, "mail": False, "claimed": True, "home": None, "open": False}
     off = TestClient(create_app(data_dir=str(tmp_path / "x"), admin_token=ADMIN))
     # no owner yet: the sign-in page may ask for the admin key; once claimed it says invite-only
-    assert off.get("/auth/config").json() == {"email": False, "claimed": False, "home": None, "open": False}
+    assert off.get("/auth/config").json() == {"email": False, "mail": False, "claimed": False, "home": None, "open": False}
     assert off.post("/auth/email", json={"email": "a@b.co"}).status_code == 404
 
 
@@ -607,3 +607,36 @@ def test_people_send_feedback_and_the_owner_reads_it(rs):
     assert got["all"] is True and got["new"] == 2 and got["items"][1]["text"].startswith("The report read well.")
     assert got["items"][1]["where"] == "report" and got["items"][1]["mood"] == "mixed" and got["items"][0]["mood"] is None
     assert c.get("/feedback", headers=H(kob)).json()["new"] == 0                                             # read once, not new again
+
+
+def test_an_invite_whose_email_did_not_go_says_so_and_stays_closed(rs):
+    """Codex on #132: the app said "we sent them the link" even when Resend refused it."""
+    c, fake = rs
+    kob = _kobby(c, fake)
+    fake.reply = (429, b'{"message":"rate limited"}')
+    r = c.post("/invites", headers=H(kob), json={"handle": "ama", "role": "human", "email": "ama@lab.org"})
+    assert r.status_code == 429 and "didn't go" in r.json()["detail"]
+    lab = c.post("/labs", headers=H(kob), json={"name": "audio", "question": "Q?"}).json()
+    r = c.post(f"/labs/{lab['id']}/invites", headers=H(kob), json={"email": "ben@lab.org"})
+    assert r.status_code == 429 and c.get(f"/labs/{lab['id']}/invites", headers=H(kob)).json()["invites"] == []
+    fake.reply = (200, b'{"id":"e_1"}')
+    got = c.post("/invites", headers=H(kob), json={"handle": "ama", "role": "human", "email": "ama@lab.org"}).json()
+    c.post(f"/labs/{lab['id']}/invites", headers=H(kob), json={"email": "ama@lab.org"})
+    c.post("/auth/email", json={"email": "ama@lab.org"})                           # she joins through the notebook first
+    c.post("/auth/verify", json={"email": "ama@lab.org", "code": fake.code()})
+    late = c.post("/invites/claim", json={"code": got["code"]})
+    assert late.status_code == 409 and "Sign in with it" in late.json()["detail"]  # no second account for one address
+
+
+def test_feedback_names_only_a_notebook_its_sender_is_in(rs):
+    c, fake = rs
+    kob = _kobby(c, fake)
+    lab = c.post("/labs", headers=H(kob), json={"name": "secret", "question": "Q?"}).json()
+    c.post("/people", headers=H(ADMIN), json={"handle": "ama", "email": "ama@lab.org"})
+    with c.app.state.store.tx() as db:
+        db.execute("DELETE FROM email_codes WHERE email='ama@lab.org'")
+    c.post("/auth/email", json={"email": "ama@lab.org"})
+    ama = c.post("/auth/verify", json={"email": "ama@lab.org", "code": fake.code()}).json()["token"]
+    c.post("/feedback", headers=H(ama), json={"text": "hi", "lab": lab["id"]})
+    mine = c.get("/feedback", headers=H(ama)).json()["items"][0]
+    assert mine["lab"] is None and mine["lab_name"] is None

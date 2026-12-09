@@ -96,6 +96,33 @@ def ax_base(a: Optional[str]) -> Optional[str]:
     return re.sub(r"v\d+$", "", a) if a else None
 
 
+OUTSIDE_TOOLS = ("search_papers", "prior_work", "fetch_url", "read_arxiv_source")
+
+
+def outside_refusal(c, lab_id: Optional[str], name: str, args: dict) -> Optional[str]:
+    """A notebook set to its own papers only (labs.papers_only): agents read those papers and nothing else from outside
+    until its head opens it. The refusal for a call that would go further, else None."""
+    if name not in OUTSIDE_TOOLS or not lab_id:
+        return None
+    lab = c.execute("SELECT * FROM labs WHERE id=?", (lab_id,)).fetchone()
+    if not lab or "papers_only" not in lab.keys() or not lab["papers_only"]:
+        return None
+    try:
+        ids = [r["arxiv"] for r in c.execute("SELECT arxiv FROM papers WHERE lab=? ORDER BY created", (lab_id,))]
+    except Exception:
+        ids = []
+    base = lambda x: re.sub(r"v\d+$", "", str(x or "").strip().lower())
+    mine = {base(x) for x in ids if x}
+    if name == "read_arxiv_source" and base(paper_id(str(args.get("arxiv_id") or ""))) in mine:
+        return None
+    if name == "fetch_url" and any(m and m in str(args.get("url") or "").lower() for m in mine):
+        return None
+    listed = ", ".join(ids[:8]) or "none yet"
+    return (f"This notebook reads only its own papers ({listed}) until {lab['head']} opens it to other sources. "
+            "Work from them: source_says, read_arxiv_source with their ids, read_file. If you need more, say what and why "
+            "with ask_person.")
+
+
 def paper_id(text: Optional[str]) -> Optional[str]:
     """The arXiv id in what a person pasted, or None: a bare id or arXiv:id, a link with or without https:// or www.
     (abs, pdf, html, export.), or arXiv's own DOI (10.48550/arXiv.<id>, also as a doi.org link)."""

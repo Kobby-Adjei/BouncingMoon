@@ -12,7 +12,7 @@ const enc = encodeURIComponent;
 
 let KEY = null;          // the signed-in session (or a recovery code); the setup code is never stored
 let ME = null;           // { handle, role, owner }
-let AUTH = { email: false, claimed: true };   // what this hub offers for signing in; claimed: it has an owner
+let AUTH = { email: false, mail: false, claimed: true };   // what this hub offers for signing in; claimed: it has an owner
 let timer = null;
 
 // ------------------------------------------------------------------ small helpers
@@ -1722,10 +1722,15 @@ function draw(opts) {
   // set up first: nobody works in it until its head presses Start (invite the team before the agents begin)
   const waiting = NB.lab.waiting && !NB.lab.archived ? h("section", { class: "cell needcell", "data-k": "waiting" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, h("div", { class: "needs" },
     h("h2", { text: "Not started" }), h("div", { class: "nrow" }, h("span", { class: "ntext", text: isHead() ? "The agents wait until you start it. Invite your team first if you like." : `The agents wait until ${nm(NB.lab.head)} starts it.` }),
-      isHead() ? h("span", { class: "nacts" }, AUTH.email ? h("button", { class: "btn small", type: "button", "data-k": "waiting-invite", onclick: () => shareSheet() }, "Invite people") : null,
+      isHead() ? h("span", { class: "nacts" }, AUTH.mail ? h("button", { class: "btn small", type: "button", "data-k": "waiting-invite", onclick: () => shareSheet() }, "Invite people") : null,
         h("button", { class: "btn small primary", type: "button", "data-k": "waiting-start", onclick: async (e) => { const b = e.currentTarget; b.disabled = true;
           try { await api("POST", `/labs/${enc(LAB)}/begin`); await refresh(true); done(null, "Started"); } catch (x) { toast(x.message); b.disabled = false; } } }, "Start")) : null)))) : null;
-  const kids = [archived, waiting, stand(drawn("title", titleCell)), stand(drawn("brief", briefCell)), drawn("next", () => needsBar(pick)), hiddenNote(), ...cells, reportCell()];
+  // kept to its own papers: said where everyone sees it, and the head opens it up in one press
+  const papersOnly = NB.lab.papers_only && !NB.lab.archived ? h("section", { class: "cell needcell", "data-k": "papers-only" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, h("div", { class: "needs clear" },
+    h("h2", { text: "Only its papers" }), h("div", { class: "nrow" }, h("span", { class: "ntext", text: "The agents read only this notebook's own papers, and search nothing else." }),
+      isHead() ? h("span", { class: "nacts" }, h("button", { class: "btn small", type: "button", "data-k": "papers-open", onclick: async (e) => { const b = e.currentTarget; b.disabled = true;
+        try { await api("PUT", `/labs/${enc(LAB)}`, { papers_only: false }); await refresh(true); done(null, "Other sources open"); } catch (x) { b.disabled = false; b.after(h("span", { class: "err", role: "alert", text: " " + x.message })); } } }, "Let them read other sources")) : null)))) : null;
+  const kids = [archived, waiting, papersOnly, stand(drawn("title", titleCell)), stand(drawn("brief", briefCell)), drawn("next", () => needsBar(pick)), hiddenNote(), ...cells, reportCell()];
   if (!NB.cells.length && !ui.drafts.length) kids.push(emptyCell());
   kids.push(...ui.drafts.filter((d) => !placed.has(d)).map((d) => stand(d.node)), stand(drawn("ask", askBar)));
   const vw = $("viewer"), pn = app.querySelector(".panel");          // panes that scroll on their own keep their place across a redraw
@@ -2342,7 +2347,8 @@ async function openReport(f, print) {
     h("article", { class: "rdbody" }, ...mdNodes(text, then),
       h("footer", { class: "rdmade" }, ICON.mark(22), h("span", null, "Created with ", h("a", { href: "https://bouncingmoon.space", target: "_blank", rel: "noopener noreferrer", text: "BouncingMoon" })),
         h("span", { class: "dim", text: new Date((f.time || Date.now() / 1000) * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }) })),
-      isPerson() ? h("p", { class: "rdask" }, h("button", { class: "link", type: "button", "data-k": "reader-feedback", onclick: () => feedbackSheet("report", "How did this notebook go?") }, "How did this notebook go? Tell us")) : null));
+      isPerson() ? h("p", { class: "rdask" }, h("button", { class: "link", type: "button", "data-k": "reader-feedback", onclick: async (e) => { const b = e.currentTarget;
+        if (await feedbackSheet("report", "How did this notebook go?")) { b.textContent = "Thank you. It went to whoever runs this hub."; b.disabled = true; } } }, "How did this notebook go? Tell us")) : null));
   document.body.append(box);
   document.addEventListener("keydown", esc, true);
   box.querySelector('[data-k="reader-close"]').focus({ preventScroll: true });
@@ -5550,7 +5556,7 @@ async function runtimeSheet() {
 // ------------------------------------------------------------------ sharing, the plan, the notebooks, you
 // The head invites a person by email: they join when they open the link, signed in with that address
 function inviteBox() {
-  if (!isHead() || !AUTH.email) return null;
+  if (!isHead() || !AUTH.mail) return null;
   const mail = input({ type: "email", placeholder: "name@lab.org", "aria-label": "Their email", autocomplete: "off", "data-k": "invite-email" });
   const note = input({ placeholder: "A note for them (optional)", maxlength: "300", "aria-label": "A note for them", "data-k": "invite-note" });
   const list = h("div", { class: "stack" }), err = h("p", { class: "err", role: "alert" });
@@ -5584,7 +5590,7 @@ function shareSheet() {
   const lab = NB.lab, body = h("div", { class: "stack" });
   async function paint() {
     if (!NB.lab.shared) return fill(body, h("p", { text: "Anyone with the link reads this notebook: the question, the ideas and their checks, the runs and their output. They can't run or change anything." }),
-      isHead() ? h("div", null, h("button", { class: AUTH.email ? "btn" : "btn primary", type: "button", onclick: async (e) => { e.currentTarget.disabled = true; try { await api("POST", `/labs/${enc(LAB)}/share`); await refresh(true); paint(); } catch (x) { toast(x.message); } } }, "Make a read-only link")) : null);
+      isHead() ? h("div", null, h("button", { class: AUTH.mail ? "btn" : "btn primary", type: "button", onclick: async (e) => { e.currentTarget.disabled = true; try { await api("POST", `/labs/${enc(LAB)}/share`); await refresh(true); paint(); } catch (x) { toast(x.message); } } }, "Make a read-only link")) : null);
     let url = null;
     try { url = (await api("GET", `/labs/${enc(LAB)}/share`)).url; } catch {}
     fill(body, h("p", { text: isHead() ? "Anyone with this link can read the notebook. Nobody can run or change anything from it." : `${lab.head} shared this notebook with a read-only link.` }),
@@ -5630,7 +5636,7 @@ async function openSheet() {
     isPerson() ? h("div", null, h("button", { class: "btn primary", type: "button", onclick: () => { closeSheets(); go("new"); } }, "New notebook")) : null] });
 }
 async function invitePerson() {
-  if (LAB && isHead() && AUTH.email) {             // in a notebook you lead: by email, as Share does (they get the notebook)
+  if (LAB && isHead() && AUTH.mail) {             // in a notebook you lead: by email, as Share does (they get the notebook)
     const lab = LAB, mail = input({ type: "email", placeholder: "name@lab.org", autocomplete: "off", "data-k": "invite-email" });
     const note = input({ placeholder: "A note for them (optional)", maxlength: "300", "aria-label": "A note for them" });
     const r = await sheet({ title: "Invite a person", yes: "Invite", busy: "Sending…", body: [field("Their email", mail, "They get an email with this notebook. The link works for 7 days."), note],
@@ -5644,10 +5650,14 @@ async function invitePerson() {
   const handleOf = (v) => (v.includes("@") ? v.split("@")[0] : v).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[-._]+|[-._]+$/g, "").slice(0, 32);
   const mailOf = (v) => (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v) ? v : null);
   const made = await sheet({ title: "Invite a person", yes: "Invite", busy: "Sending…",
-    body: [field("Their email or a name", nm, AUTH.email ? "With an email, we send them the link. They join with one press and a passkey. It works once, for three days."
+    body: [field("Their email or a name", nm, AUTH.mail ? "With an email, we send them the link. They join with one press and a passkey. It works once, for three days."
       : "They join with one press and a passkey. The link works once, for three days."), out],
-    run: async () => { const v = nm.value.trim(), hd = handleOf(v), em = AUTH.email ? mailOf(v) : null; if (!hd) throw new Error("Their email or a name, please.");
-      return api("POST", "/invites", { handle: hd, hours: 72, role: "human", ...(em ? { email: em } : {}) }); } });
+    run: async () => { const v = nm.value.trim(), hd = handleOf(v), em = AUTH.mail ? mailOf(v) : null; if (!hd) throw new Error("Their email or a name, please.");
+      for (let i = 1; ; i++) {                        // with an email, a taken name gets a number (ama, ama-2, …)
+        const handle = i === 1 ? hd : `${hd.slice(0, 29)}-${i}`;
+        try { return await api("POST", "/invites", { handle, hours: 72, role: "human", ...(em ? { email: em } : {}) }); }
+        catch (x) { if (!em || i >= 5 || !/already (exists|has an open invite)/.test(x.message)) throw x; }
+      } } });
   if (made && made.email) sheet({ title: `Invited ${made.email}`, yes: null, no: "Done", body: [h("p", { text: `We sent them the link. They'll join as ${made.handle}.` }),
     h("p", { class: "hint", text: "If it doesn't arrive, send them this yourself." }), copyBlock(`${ORIGIN}/join#${made.code}`, "Copy link")] });
   else if (made) sheet({ title: `A link for ${made.handle}`, yes: null, no: "Done", body: [h("p", { text: "Send them this. It carries no key of yours." }), copyBlock(`${ORIGIN}/join#${made.code}`, "Copy link"),
@@ -5663,7 +5673,8 @@ async function feedbackSheet(where, ask) {
   const text = area({ rows: "5", maxlength: "4000", placeholder: "What worked, what got in the way, what you wished it did", "data-k": "fb-text" });
   const r = await sheet({ title: ask || "Send feedback", yes: "Send", busy: "Sending…", body: [moods, field("Your words", text, "It goes to whoever runs this hub. Your name goes with it.")],
     run: async () => { if (!text.value.trim()) throw new Error("A few words, please."); return api("POST", "/feedback", { text: text.value.trim(), where, lab: LAB || null, mood }); } });
-  if (r) done(null, "Thank you", true);
+  if (r && !document.querySelector(".reader")) done(null, "Thank you", true);
+  return !!r;
 }
 async function feedbackList() {
   let got;
@@ -6403,7 +6414,11 @@ function blank() {
   // a question box that looks like one: a bordered field with an example, two labelled optional fields, and a Start button
   const q = h("textarea", { class: "field qfield", id: `f${++uid}`, rows: "3", maxlength: "600", "aria-label": "Your question", placeholder: "e.g. Can frontier models tell which of two sounds came first?" }); grow(q);
   const wc = input({ maxlength: "300", "aria-label": "What would change your mind", placeholder: "e.g. They do no better than chance on clips under 50 ms" });
-  const paper = input({ maxlength: "80", autocapitalize: "off", "aria-label": "Paste a paper: arXiv id or link", placeholder: "arXiv id or link, e.g. 2401.01234", class: "field code" });
+  const paper = input({ maxlength: "600", autocapitalize: "off", "aria-label": "Papers to start from: arXiv ids or links", placeholder: "arXiv ids or links, e.g. 2401.01234, 2312.00752", class: "field code" });
+  const naming = input({ maxlength: "72", "aria-label": "Name", placeholder: "Taken from the question if left empty", "data-k": "new-name" });
+  const only = h("input", { type: "checkbox", id: `f${++uid}`, "data-k": "papers-only" });
+  const onlyRow = h("label", { class: "check hint", for: only.id, hidden: true }, only, "Only these papers, until I open it to other sources");
+  paper.addEventListener("input", () => { onlyRow.hidden = !paper.value.trim(); });
   const people = input({ maxlength: "600", autocapitalize: "off", "aria-label": "Invite people: their emails", placeholder: "ama@lab.org, kofi@lab.org", "data-k": "new-invite" });
   const opt = (label, el) => h("div", null, h("label", { class: "lab", for: el.id }, label, h("span", { class: "optl", text: " optional" })), el);
   // how the agents work: measure early (the default), or a reading-only review for a question only sources can settle
@@ -6422,7 +6437,7 @@ function blank() {
   const submit = async (now = true) => {
     if (btn.disabled) return;
     movePaper();
-    const given = q.value.trim(), pap = paper.value.trim();
+    const given = q.value.trim(), paps = paper.value.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean).slice(0, 10), pap = paps.length > 0;
     if (given.length < 3 && !pap) { err.textContent = "Type your question, or give a paper to start from."; q.focus(); return; }
     const emails = people.value.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
     const odd = emails.find((x) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x));
@@ -6430,28 +6445,36 @@ function blank() {
     btn.disabled = startBtn.disabled = laterBtn.disabled = true; err.textContent = paperErr.textContent = ""; mark.textContent = "[*]"; mark.className = "spin";
     const undo = () => { btn.disabled = startBtn.disabled = laterBtn.disabled = false; mark.textContent = "[ ]"; mark.className = ""; };
     let lab = null;
+    const warn = [];
     try {
       // from a paper alone, the question is about the paper (editable once it's open)
-      const question = given.length >= 3 ? given : "What does this paper claim, and does it hold?";
-      const name = short(question.replace(/[?.!\s]+$/, ""), 72) || "Untitled";
-      lab = await api("POST", "/labs", { name, question, members: team ? team.members() : [], start: now && !pap,     // with a paper: it opens first; set up first: Start in it
+      const question = given.length >= 3 ? given : paps.length > 1 ? "What do these papers claim, and does it hold?" : "What does this paper claim, and does it hold?";
+      const name = naming.value.trim() || short(question.replace(/[?.!\s]+$/, ""), 72) || "Untitled";
+      lab = await api("POST", "/labs", { name, question, members: team ? team.members() : [], start: now && !pap,     // with papers: they open first; set up first: Start in it
+        ...(pap && only.checked ? { papers_only: true } : {}),
         ...(how.value ? { method: how.value } : {}) });
       if (pap) {
-        let p;
-        try { p = await api("POST", `/labs/${enc(lab.id)}/papers`, { arxiv: pap }); }
-        catch (x) {                             // the paper didn't open: no notebook without it; the form stays, the error under the field
-          try { await api("DELETE", `/labs/${enc(lab.id)}`); } catch {}
-          paperErr.textContent = x.message; paper.focus(); undo(); return;
+        const opened = [], bad = [];
+        for (const one of paps) {
+          try { opened.push(await api("POST", `/labs/${enc(lab.id)}/papers`, { arxiv: one })); } catch (x) { bad.push(`${one}: ${x.message}`); }
         }
-        try { await api("POST", `/papers/${enc(p.id)}/dig`); } catch {}
-        if (given.length < 3 && p.title) { try { await api("PUT", `/labs/${enc(lab.id)}`, { name: short(p.title, 72), question: `What does “${p.title}” claim, and does it hold?` }); } catch {} }
+        if (!opened.length) {                   // none opened: no notebook without them; the form stays, the error under the field
+          try { await api("DELETE", `/labs/${enc(lab.id)}`); } catch {}
+          paperErr.textContent = bad.join(" "); paper.focus(); undo(); return;
+        }
+        if (bad.length) warn.push(`Couldn't open ${bad.join("; ")}.`);
+        for (const p of opened) { try { await api("POST", `/papers/${enc(p.id)}/dig`); } catch {} }
+        const p = opened[0];
+        if (given.length < 3 && opened.length === 1 && p.title) { try { await api("PUT", `/labs/${enc(lab.id)}`, { ...(naming.value.trim() ? {} : { name: short(p.title, 72) }), question: `What does “${p.title}” claim, and does it hold?` }); } catch {} }
         if (now) { try { await api("POST", `/labs/${enc(lab.id)}/begin`); } catch {} }
       }
       if (wc.value.trim()) { try { await api("PUT", `/labs/${enc(lab.id)}`, { would_change: wc.value.trim().replace(/^would change my mind:\s*/i, "") }); } catch {} }
       const missed = [];
       for (const em of emails) { try { await api("POST", `/labs/${enc(lab.id)}/invites`, { email: em }); } catch (x) { missed.push(em); } }
       go(`n/${lab.id}`);
-      if (emails.length) done(null, missed.length ? `Invited ${emails.length - missed.length}. Couldn't invite ${missed.join(", ")}: try again from Share` : `Invited ${emails.length}`, true);
+      if (missed.length) warn.push(`Couldn't invite ${missed.join(", ")}. Try again from Share.`);
+      if (warn.length) toast(warn.join(" "));            // said after the move, so it isn't lost with the form
+      else if (emails.length) done(null, `Invited ${emails.length}`, true);
     } catch (x) { err.textContent = x.message; undo(); }
   };
   btn.addEventListener("click", () => submit());
@@ -6459,8 +6482,8 @@ function blank() {
   const laterBtn = h("button", { class: "btn", type: "button", "data-k": "setup-btn", title: "Make it now; the agents wait until you press Start in it", onclick: () => submit(false) }, "Set up first");
   const form = h("form", { class: "newq", onsubmit: (e) => { e.preventDefault(); submit(); }, onkeydown: (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey || e.shiftKey)) { e.preventDefault(); submit(); } } },
     h("label", { class: "lab qlab", for: q.id, text: "What do you want to find out?" }), q,
-    h("div", { class: "agrid" }, opt("What would change your mind", wc), h("div", null, opt("A paper to start from", paper), paperErr), opt("How the agents work", how),
-      AUTH.email ? opt("Invite people", people) : null),
+    h("div", { class: "agrid" }, opt("Name", naming), opt("What would change your mind", wc), h("div", null, opt("Papers to start from", paper), onlyRow, paperErr), opt("How the agents work", how),
+      AUTH.mail ? opt("Invite people", people) : null),
     h("div", { class: "row" }, startBtn, laterBtn, h("span", { class: "hint", text: "With Set up first, the agents wait while you invite your team." })));
   const hint = !mine.length ? "Start now and add an agent after, or add one first: Add agent, top right"
     : !mine.some(worksAlone) ? "These agents work when you open their app. An agent on your keys, or Claude Code or Codex, works on its own" : "The lead starts with a plan as soon as the notebook does";
@@ -6497,7 +6520,7 @@ function blank() {
       history.replaceState(null, "", "/app");
     }
   }
-  try { const c = await api("GET", "/auth/config", undefined, null); AUTH = { email: !!(c && c.email), claimed: !(c && c.claimed === false), home: (c && c.home) || null, open: !!(c && c.open) }; } catch { AUTH = { email: false, claimed: true }; }
+  try { const c = await api("GET", "/auth/config", undefined, null); AUTH = { email: !!(c && c.email), mail: !!(c && c.mail), claimed: !(c && c.claimed === false), home: (c && c.home) || null, open: !!(c && c.open) }; } catch { AUTH = { email: false, claimed: true }; }
   // the hub moved to a new address: take the person with it, signed in (a one-time code), or just go there
   if (AUTH.home && AUTH.home !== location.origin && /^https?:\/\//.test(AUTH.home)) {
     const saved = store.get();

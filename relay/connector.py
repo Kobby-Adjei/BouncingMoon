@@ -61,6 +61,7 @@ INSTRUCTIONS = (
 
 from . import show as SHOW
 from . import narrate as NARRATE              # each step's intent and outcome line (narrate.py)
+from .papers import OUTSIDE_TOOLS, outside_refusal
 from .research import NAMES as RESEARCH_NAMES   # read_arxiv_source … search_data, fetch_model: one handler for all of them
 from .hosted import RESULT_WORDS, STUCK_WORDS   # how a result is written for the person (labs.WRITING, in short); when stuck
 
@@ -1364,6 +1365,23 @@ def mount(app, hub) -> None:
             try:
                 since = hub.now()
                 full_scope(me, name, args)
+                if name in OUTSIDE_TOOLS:                 # a notebook kept to its own papers
+                    with store.ro() as c:
+                        where_ = args.get("lab") if args.get("lab") not in (None, "") else None
+                        if where_ is None and args.get("task") not in (None, ""):
+                            try:
+                                tr = c.execute("SELECT lab FROM lab_tasks WHERE id=?", (int(args["task"]),)).fetchone()
+                                where_ = tr["lab"] if tr else None
+                            except (TypeError, ValueError):
+                                pass
+                        if where_ is not None and not str(where_).startswith("lab_"):
+                            try:
+                                where_ = hub.labs.find(c, me, where_)["id"]
+                            except Exception:
+                                where_ = None
+                        no = outside_refusal(c, where_ or CTX.lab, name, args)
+                    if no:
+                        raise ToolError(no)
                 scoped = True                          # refused by the wake's scope: no sign of life for any task
                 if say and name in NARRATE.SAY_TOOLS and getattr(hub, "narration", None):
                     try:
