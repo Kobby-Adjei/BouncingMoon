@@ -353,6 +353,10 @@ class Cloud:
         for every lab's cloud time, so nobody they invite needs a Modal account to run a pandas script."""
         return self.hub.vault.ai_key(person, KEY_NAME) or (os.environ.get("RELAY_MODAL_TOKEN") or "").strip() or None
 
+    def own_token(self, person: str) -> Optional[str]:
+        """The person's own Modal token only: the cloud a member offers a notebook bills that member, never the hub."""
+        return self.hub.vault.ai_key(person, KEY_NAME) or None
+
     def save_key(self, me: dict, body: KeyIn) -> dict:
         if me["role"] != "human":
             raise SandboxError("A person adds their own Modal key.")
@@ -931,9 +935,10 @@ class Cloud:
             return
         if "paused" in lab.keys() and lab["paused"]:  # stopped everything: it never starts (loop.py stops what was approved)
             return
-        token = self.token(lab["head"])
+        payer = x["cloud_by"] if "cloud_by" in x.keys() and x["cloud_by"] else None    # a member's cloud the head sent it to
+        token = self.own_token(payer) if payer else self.token(lab["head"])
         if not token:
-            return ex.cloud_finish(eid, None, f"{lab['head']} has no Modal key in Keys, so the cloud couldn't run it.", [])
+            return ex.cloud_finish(eid, None, f"{payer or lab['head']} has no Modal key in Keys, so the cloud couldn't run it.", [])
         with hub.store.ro() as c:
             lab_left = self.lab_left(c, lab)
         if lab_left < x["minutes"] * 60:

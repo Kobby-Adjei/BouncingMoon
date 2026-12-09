@@ -160,3 +160,48 @@ def test_cloud_log_bursts_under_throttle_still_wake_lab_changed(lab):
         assert p["id"] not in ex._news_timers and p["id"] not in ex._last_news
     finally:
         ex.hub.lab_changed = real
+
+
+def test_a_member_offers_their_computer_and_the_head_sends_runs_to_it(lab):
+    c, app, t, thread = lab
+    box = c.post("/agents", headers=H(t["kobby"]), json={"handle": "ama-box"}).json()["token"]
+    c.put("/agents/me/caps", headers=H(box), json={"caps": ["experiment"]})
+    with app.state.store.tx() as db:
+        db.execute("UPDATE agents SET person='ama' WHERE handle='ama-box'")
+    offer = lambda who, m: c.post(f"/labs/{thread}/machines", headers=H(t[who]), json={"machine": m})
+    assert offer("ama", "ama-box").status_code in (400, 404)                         # not in the notebook yet
+    c.post(f"/labs/{thread}/members", headers=H(t["kobby"]), json={"handle": "ama", "role": "member"})
+    assert offer("ama", "gpu-box").status_code == 400                                 # not hers to offer
+    assert offer("ama", "cloud").status_code == 400                                   # no Modal key of her own
+    assert offer("ama", "ama-box").status_code == 200
+    needs = [p for p in c.get(f"/labs/{thread}", headers=H(t["kobby"])).json()["problems"] if p["kind"] == "offer"]
+    assert [p["machine"] for p in needs] == ["ama-box"]                               # the head is asked
+    x = propose(c, t, thread)
+    early = c.post(f"/experiments/{x['id']}/approve", headers=H(t["kobby"]), json={"runner": "ama-box"})
+    assert early.status_code == 400                                                   # not taken up yet: not his to send
+    assert c.post(f"/labs/{thread}/machines/ama-box/answer", headers=H(t["ama"]), json={"take": True}).status_code == 400
+    lab_ = c.post(f"/labs/{thread}/machines/ama-box/answer", headers=H(t["kobby"]), json={"take": True}).json()
+    assert [m["accepted"] is not None for m in lab_["machines"]] == [True]
+    ok = c.post(f"/experiments/{x['id']}/approve", headers=H(t["kobby"]), json={"runner": "ama-box"}).json()
+    assert ok["status"] == "approved" and ok["runner"] == "ama-box" and ok["lab_files"] is True
+    with app.state.store.ro() as db:
+        assert db.execute("SELECT sealed_only FROM experiments WHERE id=?", (x["id"],)).fetchone()[0] == 1   # sealed on her computer
+    y = propose(c, t, thread, title="Second")
+    c.post(f"/experiments/{y['id']}/approve", headers=H(t["kobby"]), json={"runner": "ama-box"})
+    assert c.delete(f"/labs/{thread}/machines/ama-box", headers=H(t["claude"])).status_code == 400
+    assert c.delete(f"/labs/{thread}/machines/ama-box", headers=H(t["ama"])).status_code == 200   # she takes it back
+    back = c.get(f"/experiments/{y['id']}", headers=H(t["kobby"])).json()
+    assert back["status"] == "proposed" and back["runner"] is None                   # waits for an OK again, to go elsewhere
+    assert c.post("/runner/claim", headers=H(box), json={"docker": True, "release": 99}).json()["experiment"] is None
+
+
+def test_a_member_offers_their_own_cloud_and_runs_sent_there_bill_them(lab, monkeypatch):
+    c, app, t, thread = lab
+    c.post(f"/labs/{thread}/members", headers=H(t["kobby"]), json={"handle": "ama", "role": "member"})
+    cloud = app.state.cloud
+    monkeypatch.setattr(cloud, "own_token", lambda p: "id:secret" if p == "ama" else None)
+    assert c.post(f"/labs/{thread}/machines", headers=H(t["ama"]), json={"machine": "cloud"}).status_code == 200
+    c.post(f"/labs/{thread}/machines/cloud:ama/answer", headers=H(t["kobby"]), json={"take": True})
+    x = propose(c, t, thread)
+    ok = c.post(f"/experiments/{x['id']}/approve", headers=H(t["kobby"]), json={"runner": "cloud:ama"}).json()
+    assert ok["runner"] == "cloud" and ok["cloud_by"] == "ama" and ok["lab_files"] is True
