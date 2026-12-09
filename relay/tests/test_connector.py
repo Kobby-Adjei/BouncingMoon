@@ -130,6 +130,33 @@ def test_my_tasks_lists_what_is_mine_and_a_task_goes_round(hub):
                                                                  f"Task {n} done: Smith 2023 found a 4 point gain. (1 file)"]
 
 
+def test_a_connected_writer_can_file_a_research_artifact(hub):
+    kobby, tokens, lab = lab_with(hub, "codex")
+    token = tokens["codex"]
+    given = hub.post(f"/labs/{lab['id']}/tasks", headers=H(kobby),
+                     json={"to": "codex", "what": "Write the final research report."})
+    task = given.json()["task"]["id"]
+    started = call(hub, token, "start_task", {"task": task})
+    assert not started["isError"] and "finish_task.files" in started["content"][0]["text"]
+
+    report = '<!doctype html><html lang="en"><title>Order effects</title><h1>Order effects</h1><p>No gain was found.</p></html>'
+    finished = call(hub, token, "finish_task", {"task": task, "result": "The report found no gain.", "files": [
+        {"name": "report.md", "content": "# Order effects\n\nNo gain was found."},
+        {"name": "report.html", "content": report},
+    ]})
+    assert not finished["isError"], finished
+    assert hub.app.state.files.run_once()
+    assert hub.app.state.files.run_once()
+    files = hub.get(f"/labs/{lab['id']}/files", headers=H(kobby)).json()["files"]
+    by_name = {f["name"]: f for f in files}
+    assert set(by_name) == {"report.md", "report.html"}
+    assert all(f["task"] == task for f in files)
+    artifact = by_name["report.html"]
+    download = hub.get(f"/files/{artifact['id']}/original?inline=true", headers=H(kobby))
+    assert download.status_code == 200 and download.text == report
+    assert download.headers["content-disposition"].startswith("attachment;")
+
+
 def test_read_file_reads_a_lab_file_only_for_its_lab(hub):
     kobby, t, lab = lab_with(hub, "claude", "codex")
     inv = hub.post("/invites", headers=H(kobby), json={"handle": "ama", "role": "human"}).json()

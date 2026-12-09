@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from pathlib import Path
 from typing import Optional
 
 from fastapi import Depends, HTTPException
@@ -20,6 +21,9 @@ from pydantic import BaseModel, Field
 
 from . import providers
 from .keys import KEYS
+
+ARTIFACTS_SKILL = Path(__file__).with_name("skills") / "artifacts" / "SKILL.md"
+ARTIFACTS = ARTIFACTS_SKILL.read_text(encoding="utf-8").split("---", 2)[2].strip()
 
 SCHEMA = """
 -- a signed-in person who isn't in a notebook asks its head to let them in (the head sees it in Next step)
@@ -1597,6 +1601,7 @@ class Labs:
             lines.append(f"- {m['handle']} ({m['role']}{', person' if m['person'] else ''})"
                          + (f": {m['task']}" if m["task"] else "") + ("" if m["active"] else " · not active lately"))
         lines.append(WRITING)
+        lines.append(ARTIFACTS)
         from .narrate import RULE as NARRATE_RULE         # a line before and after each step, for the person watching
         lines.append(NARRATE_RULE)
         if x["current"] and x["current"]["signoff"]:
