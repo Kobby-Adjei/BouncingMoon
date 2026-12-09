@@ -1193,12 +1193,16 @@ function topRow() {
 }
 // The agents in this notebook, as faces. Their state is the ring and nothing else at rest: dashed amber is working, red
 // is stuck. The words are in the label and each face's title; the sheet they open says what each is doing.
+// The people in it with you come after them, a little apart and with no ring, so a person who joins shows up here.
+const othersIn = () => NB ? Object.values(NB.people).filter((p) => p.person && !(ME && p.handle === ME.handle)) : [];
 function faces() {
-  const ags = NB ? agentsIn() : [];
-  if (!ags.length) return null;
+  const ags = NB ? agentsIn() : [], folk = othersIn();
+  if (!ags.length && !folk.length) return null;
   const st = ags.map((p) => [p, nowOf(p).state]);
-  return h("button", { class: "faces", type: "button", "data-k": "people", "aria-haspopup": "dialog", "aria-label": `Agents: ${st.map(([p, s]) => `${nm(p.handle)} ${STATE_WORDS[s]}`).join(", ")}`, onclick: agentsSheet },
-    ...st.slice(0, 7).map(([p, s]) => { const a = avatar(p.handle, s === "work" ? "busy" : s === "stuck" ? "stuck" : ""); a.title = `${nm(p.handle)}, ${STATE_WORDS[s]}`; a.dataset.face = p.handle; return a; }));
+  const said = [st.length ? `Agents: ${st.map(([p, s]) => `${nm(p.handle)} ${STATE_WORDS[s]}`).join(", ")}` : "", folk.length ? `People: ${folk.map((p) => nm(p.handle)).join(", ")}` : ""];
+  return h("button", { class: "faces", type: "button", "data-k": "people", "aria-haspopup": "dialog", "aria-label": said.filter(Boolean).join(". "), onclick: agentsSheet },
+    ...st.slice(0, 7).map(([p, s]) => { const a = avatar(p.handle, s === "work" ? "busy" : s === "stuck" ? "stuck" : ""); a.title = `${nm(p.handle)}, ${STATE_WORDS[s]}`; a.dataset.face = p.handle; return a; }),
+    ...folk.slice(0, 4).map((p) => { const a = avatar(p.handle, ""); a.classList.add("pface"); a.title = nm(p.handle); a.dataset.face = p.handle; return a; }));
 }
 // ------------------------------------------------------------------ autopilot: the head's one switch (relay/autopilot.py)
 const LONG_RUN = 30;                          // minutes: a longer run asks, autopilot or not (autopilot.LONG_MINUTES)
@@ -3307,7 +3311,7 @@ function paperCell(c, n) {
   return cell(c.id, { cls: "gap", run, n, mark: c.digging ? star() : sc.total && !todo ? tick() : null },
     cmdBox(c.by, kw("paper"), ` arXiv:${c.arxiv}`, c.title ? ["\n", c.title] : null),
     h("pre", { class: "out wrap", text: facts }),
-    c.digging ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: "Looking its sources up for retractions and withdrawals…" })) : null,
+    c.digging ? h("div", { class: "live", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), h("span", { text: "BouncingMoon is looking its sources up for retractions and withdrawals…" })) : null,
     weak.length ? h("div", { class: "outp" }, ...weak) : null, ...pending,
     h("div", { class: "checks" }, sc.bad ? h("span", null, m("fail"), ` ${sc.bad} retracted or withdrawn`) : sc.clean ? h("span", null, m("pass"), " none retracted so far") : null,
       h("a", { href: `#n/${enc(LAB)}/paper/${enc(c.id)}`, "data-k": "open-" + c.id, text: "Read its sentences" }),

@@ -173,6 +173,7 @@ label.lab { display: block; margin: 0 0 4px; font-weight: 500; }
 /* the agents here, as faces: a press opens what each is doing. Their state is a ring and nothing else */
 .faces { display: inline-flex; align-items: center; gap: 3px; padding: 4px 6px; border: 0; border-radius: 4px; background: none; }
 .faces:hover, .faces[aria-expanded="true"] { background: var(--hover); }
+.faces > :not(.pface) + .pface { margin-left: 7px; }
 /* a face carries no colour of its own: you are solid ink, everyone else is paper with an ink line. Colour is a state and
    only rings it: dashed amber is working now, a double red line is stuck */
 .av { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 26px; height: 26px; border: 0; border-radius: 50%;
