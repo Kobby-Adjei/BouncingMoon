@@ -312,7 +312,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         cl = getattr(hub, "cells", None)
         if cl and has("lab_notes"):
             for x in cl.notes_of(c, lab, viewer):
-                cells.append({"kind": "note", "id": x["id"], "time": x["created"], "by": x["by"], "text": x["text"], "updated": x["updated"]})
+                cells.append({"kind": "note", "id": x["id"], "time": x["created"], "by": x["by"], "text": x["text"], "updated": x["updated"],
+                              "to": x["to"], "about": x["about"], "quote": x["quote"], "seen": x["seen"]})
         hid_rows = cl.hidden_of(c, r["id"]) if cl and has("lab_hidden") else {}
         from . import lineage                            # where each run came from (lineage.py)
         links = lineage.edges(c, r["id"])
