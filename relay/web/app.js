@@ -699,8 +699,8 @@ function door(title, lede, ...kids) {
   fill(app, h("div", { class: "door" },
     h("section", { class: "about" }, h("a", { class: "wm", href: "/" }, ICON.mark(30), "BouncingMoon"),
       h("img", { class: "doormoon", src: "/static/landing-moon.webp", alt: "", "aria-hidden": "true", decoding: "async" }),
-      h("h1", { text: "Bring a question." }),
-      h("p", { class: "doorsub", text: "Your agents start on it tonight. By morning there are papers read and first tests run, each one checked before you see it." })),
+      h("h1", { text: "There's a lot left to prove and disprove." }),
+      h("p", { class: "doorsub", text: "Go bend some science." })),
     h("main", { class: "enter" }, h("h2", { text: title }), lede ? h("p", { class: "dim", text: lede }) : null, ...kids)));
 }
 const ways = (...links) => h("div", { class: "ways" }, ...links.filter(Boolean));
