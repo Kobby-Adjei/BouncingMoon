@@ -316,6 +316,8 @@ class Experiments:
             c.execute("CREATE INDEX IF NOT EXISTS experiments_by_task ON experiments(task, created)")
             if "network" not in cols:
                 c.execute("ALTER TABLE experiments ADD COLUMN network INTEGER NOT NULL DEFAULT 0")
+            if "cloud_by" not in cols:                # sent to a member's own cloud (labs.lab_machines): their Modal pays
+                c.execute("ALTER TABLE experiments ADD COLUMN cloud_by TEXT")
             if "again_of" not in cols:                # a run of the same code and inputs, to see the result hold
                 c.execute("ALTER TABLE experiments ADD COLUMN again_of TEXT")
             if "sealed_only" not in cols:             # approved on the promise of no internet: only a runner that keeps it
@@ -385,13 +387,22 @@ class Experiments:
             t.cancel()
 
     # ------------------------------------------------------------ reading
-    def in_lab(self, thread: int, runner: Optional[str]) -> bool:
-        """The run has its lab's files in data/: in the lab's cloud, or on the machine its head chose for the lab."""
+    def in_lab(self, thread: int, runner: Optional[str], cloud_by: Optional[str] = None) -> bool:
+        """The run has its lab's files in data/: in the lab's cloud, on the machine its head chose for the lab, or on a
+        machine a member offered it and the head took (a member's cloud, or their computer)."""
         with self.hub.store.ro() as c:
             if not c.execute("SELECT 1 FROM sqlite_master WHERE name='labs'").fetchone():
                 return False
             lab = c.execute("SELECT runtime FROM labs WHERE thread=?", (thread,)).fetchone()
-        return bool(lab and runner and (runner == lab["runtime"] or (runner == CLOUD_RUNNER and lab["runtime"] == "cloud")))
+            if runner == CLOUD_RUNNER and cloud_by:
+                return True
+            offered = bool(runner) and self.offered(c, thread, runner)
+        return bool(lab and runner and (offered or runner == lab["runtime"] or (runner == CLOUD_RUNNER and lab["runtime"] == "cloud")))
+
+    def offered(self, c, thread: int, machine: str):
+        """A member's machine the head took for this notebook (labs.lab_machines), else None."""
+        labs = getattr(self.hub, "labs", None)
+        return labs.accepted_machine(c, thread, machine) if labs else None
 
     def row(self, c, eid: str):
         r = c.execute("SELECT * FROM experiments WHERE id=?", (eid,)).fetchone()
@@ -416,7 +427,8 @@ class Experiments:
              "models": json.loads(r["models"] or "[]") if "models" in r.keys() else [],
              "model_cap": r["model_cap"] if "model_cap" in r.keys() else None,
              "model_ids": json.loads(r["model_ids"]) if "model_ids" in r.keys() and r["model_ids"] else None,
-             "lab_files": self.in_lab(r["thread"], r["runner"]),
+             "lab_files": self.in_lab(r["thread"], r["runner"], r["cloud_by"] if "cloud_by" in r.keys() else None),
+             "cloud_by": r["cloud_by"] if "cloud_by" in r.keys() else None,
              "pilot": bool(r["pilot"]) if "pilot" in r.keys() else False}
         if d["models"]:
             from .modelcalls import label
@@ -499,7 +511,11 @@ class Experiments:
                 eid = r["again_of"]                   # again of an again: compare with the first run
                 r = self.row(c, eid)
             now_on = self.lab_runtime(c, r["thread"])
-            if r["runner"] == CLOUD_RUNNER and now_on != CLOUD_RUNNER:
+            payer = r["cloud_by"]
+            if payer and not self.offered(c, r["thread"], f"cloud:{payer}"):
+                raise ExperimentError(f"The first run was on {payer}'s cloud, which this notebook no longer has, "
+                                      "so it wouldn't be the same run.")
+            if r["runner"] == CLOUD_RUNNER and not payer and now_on != CLOUD_RUNNER:
                 raise ExperimentError(f"The first run was on the cloud machine; this lab now runs on {now_on or 'no machine'}, "
                                       "so it wouldn't be the same run. Switch the lab back to the cloud to run it again.")
         body = ExperimentIn(thread=r["thread"], title=r["title"], code=r["code"], filename=r["filename"], preset=r["preset"],
@@ -509,7 +525,7 @@ class Experiments:
                             why=f"Again: the same code and inputs as {eid}, to see whether the numbers hold.")
         x = self.propose(me["handle"], body, again_of=eid)
         try:
-            return self.approve(me, x["id"], None)
+            return self.approve(me, x["id"], f"cloud:{payer}" if payer else None)   # the same cloud account, or it waits
         except ExperimentError:
             return self.get(me, x["id"])           # someone else approves where it runs: it waits for them
 
@@ -847,6 +863,9 @@ class Experiments:
             lab_ = c.execute("SELECT * FROM labs WHERE thread=?", (r["thread"],)).fetchone()
             if lab_ is not None and "paused" in lab_.keys() and lab_["paused"]:
                 raise ExperimentError("Everything is stopped in this notebook: nothing new starts. Resume it first.")
+            offer = self.offered(c, r["thread"], runner or r["runner"]) if (runner or r["runner"]) else None
+            if offer:                                  # a member's machine the head took: the head sends runs to it
+                return self._approve_on_offer(c, me, r, offer)
             runner = runner or r["runner"]
             if not runner and self.lab_runtime(c, r["thread"]) == CLOUD_RUNNER:
                 head = c.execute("SELECT * FROM labs WHERE thread=?", (r["thread"],)).fetchone()
@@ -887,6 +906,45 @@ class Experiments:
             hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} approved “{r['title']}”: it runs on {runner}.", by=me["handle"], ref=eid)
             hub.lab_changed(c, r["thread"])
             return self.out(self.row(c, eid))
+
+    def _approve_on_offer(self, c, me: dict, r, offer) -> dict:
+        """Approve a run onto compute a member offered this notebook. The head decides what runs there (the member said
+        yes to that when they offered it, and can take it back); the member may too, on their own machine. Its person pays."""
+        hub = self.hub
+        lab = c.execute("SELECT * FROM labs WHERE thread=?", (r["thread"],)).fetchone()
+        if me["handle"] != lab["head"]:              # what runs on it is the head's call; its person said yes to that, and can take it back
+            raise ExperimentError(f"Only {lab['head']}, who runs this notebook, sends runs to {offer['by']}'s machine.")
+        models = json.loads(r["models"] or "[]") if "models" in r.keys() else []
+        now = hub.now()
+        if offer["machine"].startswith("cloud:"):
+            if models:
+                self.models_ready(c, lab, models)      # model calls still go through the hub, on the head's keys
+            c.execute("UPDATE experiments SET status='approved', runner=?, cloud_by=?, approved_by=?, decided=?, updated=? WHERE id=?",
+                      (CLOUD_RUNNER, offer["by"], me["handle"], now, now, r["id"]))
+            hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} approved “{r['title']}”: it runs in {offer['by']}'s cloud.",
+                              by=me["handle"], ref=r["id"])
+            hub.lab_changed(c, r["thread"])
+            hook = getattr(hub, "on_cloud_run", None)
+            if hook:
+                hub.store.after_commit(lambda: hook(r["id"]))
+            return self.out(self.row(c, r["id"]))
+        if models:
+            raise ExperimentError("This run calls AI models, which only a cloud machine can do. Send it to a cloud.")
+        if r["network"]:
+            raise ExperimentError("This run needs the internet, and runs on someone else's computer stay sealed off from it. Send it to a cloud or a machine of yours.")
+        if not self.is_runner(c, offer["machine"]):
+            raise ExperimentError(f"{offer['machine']} isn't a BouncingMoon runner any more.")
+        said = self.machine(c, offer["machine"])
+        if said.get("reported") and not said.get("docker"):
+            raise ExperimentError(f"{offer['machine']} runs without containers, so it can't take someone else's code. "
+                                  f"{offer['by']} starts it with Docker running, then it can.")
+        # someone else's code on the member's own computer: only ever inside its sealed container (Docker), never loose
+        c.execute("UPDATE experiments SET status='approved', runner=?, cloud_by=NULL, sealed_only=1, approved_by=?, decided=?, updated=? WHERE id=?",
+                  (offer["machine"], me["handle"], now, now, r["id"]))
+        hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} approved “{r['title']}”: it runs on {offer['machine']}, {offer['by']}'s computer.",
+                          by=me["handle"], ref=r["id"])
+        hub.lab_changed(c, r["thread"])
+        return self.out(self.row(c, r["id"]))
 
     def decline(self, me: dict, eid: str) -> dict:
         if me["role"] != "human":
@@ -957,7 +1015,7 @@ class Experiments:
         hub = self.hub
         sealed = bool(can and can.docker and (can.release or 0) >= SEALED_RELEASE)
         with hub.store.tx() as c:
-            if not self.is_runner(c, me["handle"]):
+            if not self.is_runner(c, me["handle"]) or me["handle"] == CLOUD_RUNNER:
                 raise ExperimentError("Only a BouncingMoon runner claims experiments (cli.py runner).")
             self.sweep(c)
             paused = " AND thread NOT IN (SELECT thread FROM labs WHERE paused=1)" if "paused" in {
@@ -1053,12 +1111,18 @@ class Experiments:
         with self.hub.store.tx() as c:
             c.execute("UPDATE experiments SET staged=? WHERE id=?", (json.dumps(sorted(files)), eid))
 
-    def cloud_start(self, eid: str) -> bool:
-        """Approved -> running, atomically: False when it was stopped (or started) first, and then it doesn't run."""
+    def cloud_start(self, eid: str, payer: Optional[str] = None) -> bool:
+        """Approved -> running, atomically: False when it was stopped (or started) first, and then it doesn't run. It
+        starts only as the approval the caller read: on the cloud, on the same person's account (`payer`, None for the
+        head's), so a run taken out of a member's cloud and approved elsewhere never starts on their account."""
         with self.hub.store.tx() as c:
             now = self.hub.now()
+            r = c.execute("SELECT thread FROM experiments WHERE id=?", (eid,)).fetchone()
+            if payer and (not r or not self.offered(c, r["thread"], f"cloud:{payer}")):
+                return False                          # they took their cloud back: drop_machine already sent it back for an OK
             moved = c.execute("UPDATE experiments SET status='running', started=?, last_beat=?, updated=? WHERE id=? AND status='approved'"
-                              " AND stop_requested=0", (now, now, now, eid)).rowcount
+                              " AND stop_requested=0 AND runner=? AND COALESCE(cloud_by,'')=?",
+                              (now, now, now, eid, CLOUD_RUNNER, payer or "")).rowcount
             self.hub.lab_changed(c, self.row(c, eid)["thread"])
         return bool(moved)
 
@@ -1086,10 +1150,14 @@ class Experiments:
         blind step's hidden files stay out (as sandbox.stage does)."""
         labs = getattr(self.hub, "labs", None)
         lab = c.execute("SELECT id, head, runtime FROM labs WHERE thread=?", (thread,)).fetchone() if labs else None
-        if not lab or lab["runtime"] != runner:
-            return []                       # only the machine the head chose for this lab gets its files
+        if not lab or (lab["runtime"] != runner and not self.offered(c, thread, runner)):
+            return []                       # only the machine the head chose for this lab (or took from a member) gets its files
+        offer = self.offered(c, thread, runner) if lab["runtime"] != runner else None
         try:
             files = labs.files(who or lab["head"], lab["id"])["files"]
+            if offer:                       # a member's machine: only what its person may see too (a blind step's hidden files stay off it)
+                theirs = {f["id"] for f in labs.files(offer["by"], lab["id"])["files"]}
+                files = [f for f in files if f["id"] in theirs]
         except Exception:
             return []
         dc = getattr(self.hub, "datachecks", None)

@@ -2810,6 +2810,7 @@ function runCell(c, n) {
 }
 const listWords = (xs) => xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
 // ---- code that waits for an OK, then runs on the notebook's machine
+const taken = () => ((NB && NB.lab.machines) || []).filter((m) => m.accepted);     // compute the head took from people in it
 function experimentCell(c, n) {
   const lab = NB.lab, waiting = c.status === "proposed", going = c.status === "approved" || c.status === "running";
   const mine = isPerson() && (isHead() || c.runner && AGENTS[c.runner] && AGENTS[c.runner].person === ME.handle);
@@ -2823,6 +2824,10 @@ function experimentCell(c, n) {
     c.held ? h("span", { class: "need", "data-k": "held-" + c.id, text: `Autopilot left this for you: ${c.held}` }) : null,
     h("span", { text: `up to ${c.minutes} min` }), h("span", { class: c.network ? "warn" : "", text: c.network ? "needs the internet" : c.models ? "reaches only the hub" : "no internet" }), c.gpu ? h("span", { text: "needs a GPU" }) : null,
     mine ? h("button", { class: "btn small primary", type: "button", "data-k": "approve-" + c.id, onclick: press(async () => { await api("POST", `/experiments/${enc(c.id)}/approve`, {}); return "Approved"; }) }, approveWords(c, "Approve and run")) : null,
+    mine && isHead() && taken().length ? h("button", { class: "link", type: "button", "data-k": "approve-on-" + c.id, "aria-haspopup": "menu", "aria-expanded": "false",
+      title: "Approve it, and run it on compute someone in this notebook offered (their account pays)",
+      onclick: (e) => menu(e.currentTarget, [{ head: "Approve and run on" }, ...taken().map((o) => ({ label: o.name, about: `${nm(o.by)}'s account`,
+        run: press(async () => { await api("POST", `/experiments/${enc(c.id)}/approve`, { runner: o.machine }); return `Approved: it runs on ${o.name}`; }) }))]) }, "Run it elsewhere") : null,
     mine && autoOffer() ? h("button", { class: "link", type: "button", "data-k": "approve-auto-" + c.id, title: "Approve this run, and let agents start the runs they propose from now on, inside the caps",
       onclick: approveAuto(LAB, c.id) }, AUTO_WORDS) : null,
     mine ? h("button", { class: "link", type: "button", "data-k": "decline-" + c.id, onclick: press(() => api("POST", `/experiments/${enc(c.id)}/decline`)) }, "Decline") : null) : null;
@@ -4790,7 +4795,7 @@ function nextSteps() {
       alt: can ? [{ label: "See the test", k: "see", run: () => jump(did) }] : null });
   }
   // what waits for you comes first, a limit before anything it stopped (a task stuck at the limit is the same thing)
-  const rank = { hub_address: 0, budget: 0, cloud_limit: 0, approval: 1, join: 1, key: 2, asleep: 3, helper_old: 3, stuck: 4, quiet: 4, machine: 5 };
+  const rank = { hub_address: 0, budget: 0, cloud_limit: 0, approval: 1, join: 1, offer: 1, key: 2, asleep: 3, helper_old: 3, stuck: 4, quiet: 4, machine: 5 };
   const limited = lab.problems.some((p) => p.kind === "budget" || p.kind === "cloud_limit");
   const probs = lab.problems.filter((p) => p.kind in rank && !(limited && (p.kind === "stuck") && /limit|cloud time|AI budget/i.test(p.text)))
     .sort((a, b) => rank[a.kind] - rank[b.kind]);
@@ -4809,6 +4814,7 @@ function nextSteps() {
     if (p.kind === "approval" && lockable.has(p.run)) continue;      // its one approval is locking its idea, above
     if (p.kind === "approval") { const run = p.run; add(p.text, p.by === ME.handle ? approveWords(NB.cells.find((k) => k.id === run)) : "Go to it", p.by === ME.handle ? approve(id, run) : () => jump(run), "approve"); out[out.length - 1].at = run;
       if (p.by === ME.handle && can) out[out.length - 1].alt = [autoOffer() ? { label: AUTO_WORDS, k: "auto", run: approveAuto(id, run) } : null,
+        ...(isHead() ? taken() : []).map((o) => ({ label: `Run it on ${o.name}`, k: "on-" + o.machine, run: here(id, press(async () => { await api("POST", `/experiments/${enc(run)}/approve`, { runner: o.machine }); return `Approved: it runs on ${o.name}`; })) })),
         { label: "Decline", k: "decline", run: here(id, press(async () => { await api("POST", `/experiments/${enc(run)}/decline`); return "Declined"; })) }]; }
     else if (p.kind === "budget" || p.kind === "cloud_limit") { if (NB.blocked && NB.blocked.limit === p.kind) continue; const f = limitFix(p.kind); out.push({ why: f.label ? p.text : `${p.text} ${f.text}`, label: f.label, run: f.run, k: p.kind }); }
     else if (p.kind === "stuck") { const task = p.task, c = NB.cells.find((k) => k.id === `t${task}`), card = c && c.narration && c.narration.stuck;
@@ -4824,6 +4830,9 @@ function nextSteps() {
     else if (p.kind === "asleep") { const agent = p.who, app_ = p.app; add(p.text, "How to start it", () => startHelperSheet(agent, app_), "asleep"); theirs(p); }
     else if (p.kind === "helper_old") { const agent = p.who, app_ = p.app; add(p.text, "How to restart it", () => startHelperSheet(agent, app_, true), "helper-old"); }
     else if (p.kind === "key") { const kid = AGENTS[p.who] && AGENTS[p.who].hosted && AGENTS[p.who].hosted.key; add(p.text, "Fix it in Keys", () => openKeys(kid, true), "key"); theirs(p); }
+    else if (p.kind === "offer") { const mm = p.machine, ans = (take) => api("POST", `/labs/${enc(id)}/machines/${enc(mm)}/answer`, { take });
+      add(p.text, "Take it", here(id, press(async () => { await ans(true); return "Taken: send runs to it when you approve them"; })), "offer");
+      out[out.length - 1].alt = [{ label: "Decline", k: "offer-no", run: here(id, press(async () => { await ans(false); return "Declined"; })) }]; }
     else if (p.kind === "join") { const hd = p.who;
       add(p.text, "Let them in", press(async () => { await api("POST", `/labs/${enc(id)}/members`, { handle: hd, role: NB && LAB === id && !(AGENTS[hd] && AGENTS[hd].role === "human") ? roleFor(hd, Object.values(NB.people).map((q) => [q.handle, q.role])) : "member" }); return `${hd} is in`; }), "join");
       out[out.length - 1].alt = [{ label: "Decline", k: "decline", run: here(id, press(async () => { await api("DELETE", `/labs/${enc(id)}/join-asks/${enc(hd)}`); return "Declined"; })) }]; }
@@ -4862,7 +4871,7 @@ function nextSteps() {
   return out.map((x, i) => [x, i]).sort((a, b) => first(a[0]) - first(b[0]) || a[1] - b[1]).map(([x]) => x);
 }
 // what blocks on you (a run or a question waiting, a limit, a key, stuck work) comes before what would only help
-const NEEDS_YOU = new Set(["stopped", "hub-address", "budget", "cloud_limit", "key", "fetch", "held", "approve", "lock-run", "model", "question", "proposal", "join", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"]);
+const NEEDS_YOU = new Set(["stopped", "hub-address", "budget", "cloud_limit", "key", "fetch", "held", "approve", "lock-run", "model", "question", "proposal", "join", "offer", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"]);
 // A decision as a row: its words, one main button, the rest behind ⋯, and for a stuck task the faces to give it to.
 // The main button is the one marked first among its choices, else its own action. "Go to it" is the row's words.
 function rowOf(x) {
@@ -4880,7 +4889,7 @@ function rowOf(x) {
 function barPick() {
   if (!NB || !isPerson()) return null;
   const all = nextSteps();
-  const order = ["stopped", "hub-address", "budget", "cloud_limit", "fetch", "key", "question", "held", "model", "proposal", "approve", "lock-run", "join", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"];
+  const order = ["stopped", "hub-address", "budget", "cloud_limit", "fetch", "key", "question", "held", "model", "proposal", "approve", "lock-run", "join", "offer", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"];
   const needs = all.filter((x) => NEEDS_YOU.has(x.k)).map((x, i) => [x, i]).sort((a, b) => order.indexOf(a[0].k) - order.indexOf(b[0].k) || a[1] - b[1]).map(([x]) => rowOf(x));
   return { all, needs, ideas: all.filter((x) => !NEEDS_YOU.has(x.k)) };
 }
@@ -5516,6 +5525,38 @@ async function runtimeSheet() {
   const set = async (patch, said) => { await api("PUT", `/labs/${enc(lab.id)}`, patch); if (LAB !== lab.id) return; await refresh(true); paint(); if (said) done(null, said); };
   const facts = (mm) => [mm.gpus && mm.gpus.length ? mm.gpus.join(", ") : mm.reported ? "no GPU" : null, mm.memory_gb ? `${mm.memory_gb} GB` : null, mm.cpus ? `${mm.cpus} CPUs` : null, mm.os].filter(Boolean).join(" · ");
   let adding = null;
+  // compute people in it offer: a member offers their computer or their own cloud, the head takes it up, and then sends
+  // runs to it when approving them (each on its person's account); either of them takes it out
+  const offerIt = async (machine) => { await api("POST", `/labs/${enc(lab.id)}/machines`, { machine }); if (LAB !== lab.id) return; await refresh(true); paint(); done(null, `Offered to ${nm(NB.lab.head)}`); };
+  const offerErr = h("p", { class: "err", role: "alert", "data-k": "offer-err" });      // said where you pressed, not as a pop-up
+  const offerAct = (fn, said) => async (e) => { const b = e.currentTarget; b.disabled = true; offerErr.textContent = "";
+    try { await fn(); if (LAB !== lab.id) return; await refresh(true); paint(); if (said) done(null, said); } catch (x) { offerErr.textContent = x.message || "That didn't work."; b.disabled = false; } };
+  const btn = (k, label, fn, said, primary) => h("button", { class: `btn small${primary ? " primary" : ""}`, type: "button", "data-k": k, onclick: offerAct(fn, said) }, label);
+  const offerRow = (name, about, ...acts) => h("div", { class: "orow" }, h("span", { class: "grow" }, h("b", { text: name }), h("span", { class: "sline", text: about })), ...acts);
+  function offersPart(now) {
+    const there = now.machines || [], at = (m) => there.find((x) => x.machine === m);
+    const take = (m) => api("POST", `/labs/${enc(lab.id)}/machines/${enc(m)}/answer`, { take: true });
+    const drop = (m) => api("DELETE", `/labs/${enc(lab.id)}/machines/${enc(m)}`);
+    if (head) {
+      if (!there.length) return [];
+      return [h("h3", { text: "Offered by people in it" }), ...there.map((x) => offerRow(`${x.name}`, [`from ${nm(x.by)}, on their account`, x.info ? facts(x.info) : "", x.accepted ? "you send runs to it when you approve them" : "waits for you"].filter(Boolean).join(" · "),
+        ...(x.accepted ? [btn("offer-out-" + x.machine, "Take out", () => drop(x.machine), "Taken out")]
+          : [btn("offer-take-" + x.machine, "Take it", () => take(x.machine), "Taken", true),
+             btn("offer-no-" + x.machine, "Decline", () => api("POST", `/labs/${enc(lab.id)}/machines/${enc(x.machine)}/answer`, { take: false }), "Declined")]))), offerErr];
+    }
+    if (!isPerson() || !NB.me.member) return [];
+    const row = (m, name, about) => { const x = at(m === "cloud" ? `cloud:${ME.handle}` : m);
+      return offerRow(name, x ? (x.accepted ? `In use: ${nm(now.head)} can send runs to it` : `Offered, waits for ${nm(now.head)}`) : about,
+        x ? btn("offer-back-" + m, "Take back", () => drop(x.machine), "Taken back") : btn("offer-" + m, "Offer it", () => api("POST", `/labs/${enc(lab.id)}/machines`, { machine: m }), `Offered to ${nm(now.head)}`, true)); };
+    return [h("h3", { text: "Your compute for this notebook" }),
+      h("p", { class: "hint", text: `${nm(now.head)} sends runs to what you offer when approving them. They run on your account, sealed off from the internet, and you can take it back any time.` }),
+      ...mine.map((mm) => row(mm.handle, mm.handle, [mm.online ? "Connected" : "Not connected", facts(mm)].filter(Boolean).join(" · "))),
+      row("cloud", "Your cloud", "Your own Modal account, from Keys"),
+      h("button", { class: "opt", type: "button", "aria-expanded": String(adding === "own"), onclick: () => { adding = adding === "own" ? null : "own"; paint(); } },
+        h("span", { class: "grow" }, h("span", { text: "Connect a computer of yours" }), h("span", { class: "about", text: "One command there, then offer it here." }))),
+      adding === "own" ? ownBox() : null, offerErr];
+  }
+  let ownBox = () => null;
   function paint() {
     const now = NB.lab, cur = now.runtime ? (now.runtime.cloud ? "cloud" : now.runtime.handle) : "";
     const opt = (value, name, about, onPick) => h("button", { class: "opt", type: "button", role: "radio", "aria-checked": String(cur === value), disabled: !head,
@@ -5536,18 +5577,21 @@ async function runtimeSheet() {
           const state = h("p", { class: "hint", role: "status", text: `Waiting for ${inv.name} to connect…` });
           // both ways, said up front: in a fresh container each run (Docker Desktop running), or straight on the computer
           b.closest(".stack").replaceChildren(h("p", { text: "On that computer, in a terminal:" }), copyBlock(cmd),
-            h("p", { class: "hint", text: "Each run goes in a fresh container with no internet, so Docker Desktop must be running. Start Docker Desktop, or run without containers (each run in its own folder on that computer) with this instead, after the first line has joined:" }),
-            copyBlock(bare), h("p", { class: "hint", text: "It needs Python 3. The code works once, for a day." }), state);
+            ...(head ? [h("p", { class: "hint", text: "Each run goes in a fresh container with no internet, so Docker Desktop must be running. Start Docker Desktop, or run without containers (each run in its own folder on that computer) with this instead, after the first line has joined:" }),
+              copyBlock(bare)] : [h("p", { class: "hint", text: "Runs from this notebook are other people's code, so each one goes in a sealed container with no internet: Docker Desktop must be running." })]),
+            h("p", { class: "hint", text: "It needs Python 3. The code works once, for a day." }), state);
           const t0 = Date.now();
           const poll = setInterval(async () => {
             if (!body.isConnected) return clearInterval(poll);
             try { const all = await api("GET", "/runner/machines"), got = all.find((x) => x.handle === inv.name);
-              if (got && got.online) { clearInterval(poll); mine = all; adding = null; await set({ runtime: inv.name }, `Code now runs on ${inv.name}`); return; }
+              if (got && got.online) { clearInterval(poll); mine = all; adding = null;
+                if (head) await set({ runtime: inv.name }, `Code now runs on ${inv.name}`); else await offerIt(inv.name).catch((x) => { state.textContent = x.message || "It connected, but offering it didn't work. Offer it above."; }); return; }
               // a minute and nothing: say what usually stops it, instead of waiting forever
               if (Date.now() - t0 > 60000) state.textContent = got ? `${inv.name} joined but isn't running yet. If the terminal says Docker isn't running, start Docker Desktop, or use the second line (no containers). Still watching…`
                 : `${inv.name} hasn't joined yet. Check the terminal on that computer: it says why it stopped (most often Python 3 missing, or Docker not running). Still watching…`; } catch {}
           }, 3000);
         } catch (x) { toast(x.message); b.disabled = false; } } }, "Get the command"))) : null;
+    ownBox = () => own;
     const spec = `${cloud.spec.cpus} CPUs · ${cloud.spec.memory_gb} GB · sealed: no internet · a fresh machine for each task` + (cloud.gpu ? ` · a ${cloud.gpu} GPU for runs you approve` : "");
     const limit = (label, value, key, hint) => { const el = input({ value: String(value), inputmode: "decimal", style: "width:8em", disabled: !head });
       el.addEventListener("change", () => { const v = Number(String(el.value).replace(/[$,\s]/g, "")); if (!(v >= 0)) return toast("Type a number."); set({ [key]: key === "cloud_limit" ? Math.round(v) : v }, "Limit saved").catch((x) => toast(x.message)); });
@@ -5557,10 +5601,11 @@ async function runtimeSheet() {
       h("div", { class: "opts", role: "radiogroup", "aria-label": "Where code runs" },
         opt("cloud", "Cloud", cloud.has_key || cur === "cloud" ? spec : "No computer needed. It uses your Modal key, from Keys.", async () => { if (cloud.has_key || (now.runtime && now.runtime.cloud && now.runtime.ready)) { if (cur !== "cloud") await set({ runtime: "cloud" }, "Code in this notebook now runs in the cloud"); } else { adding = adding === "cloud" ? null : "cloud"; paint(); } }),
         tokenForm,
-        ...mine.map((mm) => opt(mm.handle, mm.handle, [mm.busy ? `Running “${mm.busy.title}”` : mm.online ? "Connected" : "Not connected", facts(mm)].filter(Boolean).join(" · "), () => set({ runtime: mm.handle }, `Code now runs on ${mm.handle}`))),
+        ...(head ? mine : []).map((mm) => opt(mm.handle, mm.handle, [mm.busy ? `Running “${mm.busy.title}”` : mm.online ? "Connected" : "Not connected", facts(mm)].filter(Boolean).join(" · "), () => set({ runtime: mm.handle }, `Code now runs on ${mm.handle}`))),
         head ? h("button", { class: "opt", type: "button", "aria-expanded": String(adding === "own"), onclick: () => { adding = adding === "own" ? null : "own"; paint(); } }, h("span", { class: "grow" }, h("span", { text: "A computer of your own" }), h("span", { class: "about", text: "Good for bigger GPUs and long jobs. One command there, and it shows up here." }))) : null,
-        own,
+        head ? own : null,
         cur ? opt("", "No machine", "Code waits until you pick one", () => set({ runtime: "" }, "No machine chosen")) : null),
+      ...offersPart(now),
       h("div", { class: "row", style: "align-items:flex-start;gap:16px" },
         now.cloud_limit != null ? limit("Cloud minutes", now.cloud_limit, "cloud_limit", `${Math.round((now.cloud_seconds || 0) / 60)} used`) : null,
         now.budget != null ? limit("Spend on models ($)", now.budget, "budget", `${money(now.spent || 0)} spent`) : null)].filter(Boolean));
@@ -6308,7 +6353,7 @@ function goTarget() {
   ui.target = null;
   history.replaceState(null, "", `/app#n/${enc(LAB)}`);
   requestAnimationFrame(() => {
-    const el = t.cell ? ($("c-" + t.cell) || (baseOf(t.cell) && $("c-" + inView(baseOf(t.cell)).id))) : app.querySelector(t.fix === "join" ? '[data-k="next-join"]' : `[data-k="fix-${CSS.escape(t.fix === "budget" || t.fix === "cloud_limit" ? t.fix : "")}"]`);
+    const el = t.cell ? ($("c-" + t.cell) || (baseOf(t.cell) && $("c-" + inView(baseOf(t.cell)).id))) : app.querySelector(t.fix === "join" ? '[data-k="next-join"]' : t.fix === "machine_offer" ? '[data-k^="next-offer"]' : `[data-k="fix-${CSS.escape(t.fix === "budget" || t.fix === "cloud_limit" ? t.fix : "")}"]`);
     if (!el) return toast(t.cell ? "That isn't in this notebook any more, or it's done." : "That's sorted already.");
     if (t.cell) jump(t.cell); else { el.scrollIntoView({ block: "nearest" }); el.focus({ preventScroll: true }); }
     el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
