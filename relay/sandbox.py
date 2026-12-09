@@ -38,6 +38,7 @@ from .autopilot import runs_code
 CLOUD = "cloud"                    # a lab's runtime when it runs in the cloud
 KEY_NAME, KEY_HOST = "cloud-modal", "api.modal.com"
 CALL_SECONDS = 600                 # one run_code call
+START_TRIES, START_PAUSE = 3, 5.0     # a cloud run whose start hit a locked database tries again
 TASK_SECONDS = 1200                # cloud time for one task
 RERUN_SECONDS = TASK_SECONDS + 120  # the most a Run again's machine lives (Box: its seconds + 120)
 OUT_MAX, FILES_MAX = 20 * 2**20, 12
@@ -896,8 +897,30 @@ class Cloud:
         threading.Thread(target=self._patiently, args=(eid,), daemon=True, name="relay-cloud-run").start()
 
     def _patiently(self, eid: str) -> None:
-        with self.hub.store.patient():                # nobody waits on this thread: a busy moment doesn't fail the run
-            self._experiment(eid)
+        """Nobody waits on this thread, so nothing above it sees an error: a run whose start failed (the database stayed
+        locked past patience) would sit approved, or running, forever. One that never started tries again; any other
+        ends as failed, with the reason, so Run it again works."""
+        err: Optional[Exception] = None
+        for tries in range(START_TRIES):
+            try:
+                with self.hub.store.patient():        # a busy moment doesn't fail the run
+                    return self._experiment(eid)
+            except Exception as e:
+                err = e
+                print(f"[relay] cloud run {eid}: {type(e).__name__} before it finished", flush=True)
+                try:
+                    with self.hub.store.ro() as c:
+                        r = c.execute("SELECT status FROM experiments WHERE id=?", (eid,)).fetchone()
+                except Exception:
+                    r = None
+                if not (r and r["status"] == "approved") or tries == START_TRIES - 1:
+                    break
+                time.sleep(START_PAUSE * (tries + 1))
+        try:
+            with self.hub.store.patient():
+                self.hub.experiments.cloud_finish(eid, None, f"BouncingMoon couldn't run this ({type(err).__name__}). Run it again.", [])
+        except Exception as e:                        # still locked: the restart sweep ends a running one
+            print(f"[relay] cloud run {eid}: couldn't mark it failed: {type(e).__name__}", flush=True)
 
     def _experiment(self, eid: str) -> None:
         ex, hub = self.hub.experiments, self.hub

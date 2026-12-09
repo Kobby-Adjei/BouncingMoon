@@ -73,6 +73,8 @@ class LabInviteIn(BaseModel):
     note: Optional[str] = Field(default=None, max_length=300)
 
 
+NEW_SENDS_PER_SOURCE = 10    # sign-in codes to addresses not on file, from one place, in an hour
+NEW_SENDS_PER_HUB = 200      # and from everywhere
 INVITE_DAYS = 7               # a notebook invite to a new address waits this long for its first sign-in
 INVITES_PER_DAY = 30          # notebook invites one person may send in a day (each is an email from the hub)
 
@@ -450,10 +452,19 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
         return {"email": bool(resend or supabase), "claimed": claimed, "home": getattr(hub, "public_url", None),
                 "open": open_signup() and bool(resend or supabase)}
 
-    def open_signup() -> bool:
+    def open_signup(c=None) -> bool:
         """RELAY_OPEN_SIGNUP=1: anyone may make an account with their email (the code is the check). A newcomer is a
-        person like any other: their own notebooks, their own keys (keys.py: a notebook's runs use its head's keys)."""
-        return os.environ.get("RELAY_OPEN_SIGNUP", "").strip() == "1"
+        person like any other: their own notebooks, their own keys (keys.py: a notebook's runs use its head's keys).
+        Never before the hub has an owner: until then every account sees every notebook."""
+        if os.environ.get("RELAY_OPEN_SIGNUP", "").strip() != "1":
+            return False
+        if c is None:
+            with store.ro() as cx:
+                return owned(cx)
+        return owned(c)
+
+    def owned(c) -> bool:
+        return bool(c.execute("SELECT 1 FROM agents WHERE owner=1 LIMIT 1").fetchone())
 
     def new_handle(c, email: str) -> str:
         """A free name for a newcomer, from their address's first part: lowercase, safe letters, a number if taken."""
@@ -463,9 +474,26 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
         for i in range(0, 500):
             h = base if i == 0 else f"{base}{i + 1}"
             if hub.HANDLE_RE.match(h) and h not in hub.RESERVED and not c.execute("SELECT 1 FROM agents WHERE handle=?", (h,)).fetchone() \
-                    and not hub.name_taken(c, h):
+                    and not hub.name_taken(c, h) and not hub.used_before(c, h) \
+                    and not c.execute("SELECT 1 FROM labs WHERE head=? LIMIT 1", (h,)).fetchone():   # a name with a past isn't new
                 return h
         return "r" + secrets.token_hex(6)
+
+    # Codes to addresses not on file yet (open sign-up, invites) are limited per source and for the whole hub, so nobody
+    # can spend the hub's mail on strangers. Past it the answer is the same; only the email doesn't go.
+    with store.tx() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS signup_sends(src TEXT NOT NULL, at REAL NOT NULL)")
+
+    def send_allowed(c, request) -> bool:
+        now = hub.now()
+        c.execute("DELETE FROM signup_sends WHERE at<?", (now - 3600,))
+        src = hub.hash("send:" + (hub.client_ip(request) or "-"))
+        if c.execute("SELECT COUNT(*) FROM signup_sends WHERE src=?", (src,)).fetchone()[0] >= NEW_SENDS_PER_SOURCE \
+                or c.execute("SELECT COUNT(*) FROM signup_sends").fetchone()[0] >= NEW_SENDS_PER_HUB:
+            log("No sign-in email to a new address: past the hourly limit")
+            return False
+        c.execute("INSERT INTO signup_sends(src, at) VALUES (?,?)", (src, now))
+        return True
 
     # ------------------------------------------------------------ moving to a new address
     # A passkey belongs to the address it was made on, and a browser keeps a sign-in per address. When the hub
@@ -517,9 +545,11 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
         if not (resend or supabase):
             raise HTTPException(404, "email sign-in isn't set up on this hub")
         email = norm_email(body.email)
-        with store.ro() as c:
-            known = bool(c.execute("SELECT 1 FROM people_emails WHERE email=?", (email,)).fetchone()) or invited(c, email)
-        known = known or open_signup()              # open (or invited to a notebook): a new address gets its code, and becomes an account
+        with store.tx() as c:
+            on_file = bool(c.execute("SELECT 1 FROM people_emails WHERE email=?", (email,)).fetchone())
+            known = on_file or invited(c, email) or open_signup(c)   # open (or invited): a new address gets its code, and becomes an account
+            if known and not on_file and not send_allowed(c, request):
+                known = False                       # past the limit for new addresses: the same answer, no email
         code = keep_signin(email, known)
         if code is None:
             log(f"No sign-in email to {mask_email(email)}: one was asked for less than a minute ago")
@@ -746,7 +776,7 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
         with store.tx() as c:
             r = c.execute("SELECT handle FROM people_emails WHERE email=?", (email,)).fetchone()
             new = False
-            if not r and (open_signup() or invited(c, email)):   # open sign-up, or a notebook invite: the address makes the account
+            if not r and (open_signup(c) or invited(c, email)):  # open sign-up, or a notebook invite: the address makes the account
                 h = new_handle(c, email)
                 c.execute("INSERT INTO agents(handle,token_hash,caps,role,created) VALUES (?,?,?,?,?)",
                           (h, hub.hash("rly_" + secrets.token_urlsafe(32)), "[]", "human", hub.now()))
@@ -784,7 +814,7 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
         c.execute("CREATE INDEX IF NOT EXISTS lab_invites_email ON lab_invites(email)")
 
     def invited(c, email: str) -> bool:
-        have = c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_invites'").fetchone()
+        have = c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_invites'").fetchone() and owned(c)
         return bool(have and c.execute("SELECT 1 FROM lab_invites i JOIN labs l ON l.id=i.lab WHERE i.email=? AND i.joined IS NULL"
                                        " AND i.revoked IS NULL AND i.expires>? AND COALESCE(l.archived,0)=0", (email, hub.now())).fetchone())
 
@@ -836,6 +866,9 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
         now = hub.now()
         with store.tx() as c:
             lab = head_lab(c, me, lab_id)
+            hub.require_recent_auth(me, request, c)      # an invite can make an account: a stale or borrowed sign-in can't
+            if "archived" in lab.keys() and lab["archived"]:
+                raise HTTPException(409, "This notebook is archived. Bring it back first, then invite.")
             if c.execute("SELECT COUNT(*) FROM lab_invites WHERE by=? AND created>?", (me["handle"], now - 86400)).fetchone()[0] >= INVITES_PER_DAY:
                 raise HTTPException(429, f"That's {INVITES_PER_DAY} invites today. Try again tomorrow.")
             if c.execute("SELECT 1 FROM lab_invites WHERE lab=? AND email=? AND created>? AND revoked IS NULL", (lab["id"], email, now - 600)).fetchone():
@@ -843,20 +876,17 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
             mine = c.execute("SELECT email FROM people_emails WHERE handle=?", (me["handle"],)).fetchone()
             if mine and mine["email"] == email:
                 raise HTTPException(400, "That's your own address.")
-            p = c.execute("SELECT handle FROM people_emails WHERE email=?", (email,)).fetchone()
-            if p and c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], p["handle"])).fetchone():
-                raise HTTPException(409, f"{p['handle']} is already in this notebook.")
+            # the same answer whether or not the address has an account here: the head learns nothing about who is on
+            # the hub. Everyone joins the same way, with this address: at its first sign-in, or by opening the link.
             iid = "li_" + secrets.token_hex(8)
             c.execute("UPDATE lab_invites SET revoked=? WHERE lab=? AND email=? AND joined IS NULL AND revoked IS NULL", (now, lab["id"], email))
-            c.execute("INSERT INTO lab_invites(id,lab,email,by,note,created,expires,joined,joined_as) VALUES (?,?,?,?,?,?,?,?,?)",
-                      (iid, lab["id"], email, me["handle"], note, now, now + INVITE_DAYS * 86400, now if p else None, p["handle"] if p else None))
-            if p:
-                add_to_lab(c, lab, p["handle"], me["handle"])
+            c.execute("INSERT INTO lab_invites(id,lab,email,by,note,created,expires) VALUES (?,?,?,?,?,?,?)",
+                      (iid, lab["id"], email, me["handle"], note, now, now + INVITE_DAYS * 86400))
             steps = json.loads(lab["steps"]) if "steps" in lab.keys() and lab["steps"] else []
             step = lab["step"] if "step" in lab.keys() else 0
             where = f"Step {step + 1} of {len(steps)}, {steps[step]['name']}." if steps and 0 <= step < len(steps) and isinstance(steps[step], dict) else ""
             members = [m["handle"] for m in c.execute("SELECT handle FROM lab_members WHERE lab=? ORDER BY joined", (lab["id"],))
-                       if m["handle"] != me["handle"] and (not p or m["handle"] != p["handle"])]
+                       if m["handle"] != me["handle"]]
             by = shown(c, me["handle"])
             people = [(by[:1].upper(), by, True)] + [(shown(c, h)[:1].upper(), shown(c, h), False) for h in members[:5]]
             title = (lab["question"] or lab["name"] or "").strip()
@@ -864,13 +894,29 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
         link = f"{home}/app#n/{lab['id']}"
 
         def send():
-            status, raw = invite_mail(resend, email, by, title[:200], where, people, note or "", link, INVITE_DAYS, bool(p))
+            status, raw = invite_mail(resend, email, by, title[:200], where, people, note or "", link, INVITE_DAYS, False)
             if not 200 <= status < 300:
                 log(f"Resend refused a notebook invite to {mask_email(email)}: status={status} "
                     f"body={raw[:200].decode('utf-8', 'replace') if isinstance(raw, bytes) else str(raw)[:200]}")
         background.add_task(send)
-        return {"id": iid, "email": email, "added": p["handle"] if p else None,
-                "said": f"{p['handle']} is in, and we emailed them." if p else f"Invited {email}. They're in when they sign in with it."}
+        return {"id": iid, "email": email, "said": f"Invited {email}. They're in when they open the link signed in with it."}
+
+    @app.post("/labs/{lab_id}/invites/accept")
+    def accept_lab_invite(lab_id: str, me: dict = Depends(auth)):
+        """A signed-in person opens a notebook they were invited to: the invite was for their address, so they're in."""
+        if me["role"] != "human":
+            raise HTTPException(403, "Only a person accepts an invite.")
+        with store.tx() as c:
+            mine = c.execute("SELECT email FROM people_emails WHERE handle=?", (me["handle"],)).fetchone()
+            r = c.execute("SELECT l.*, i.id AS iid, i.by AS iby FROM lab_invites i JOIN labs l ON l.id=i.lab WHERE i.lab=? AND i.email=?"
+                          " AND i.joined IS NULL AND i.revoked IS NULL AND i.expires>? AND COALESCE(l.archived,0)=0 ORDER BY i.created DESC",
+                          (lab_id, mine["email"] if mine else "", hub.now())).fetchone() if mine and owned(c) else None
+            if not r:
+                raise HTTPException(404, "No invite for you here.")
+            add_to_lab(c, r, me["handle"], r["iby"])
+            c.execute("UPDATE lab_invites SET joined=?, joined_as=? WHERE lab=? AND email=? AND joined IS NULL AND revoked IS NULL",
+                      (hub.now(), me["handle"], lab_id, mine["email"]))
+        return {"joined": True, "lab": lab_id}
 
     @app.get("/labs/{lab_id}/invites")
     def lab_invites(lab_id: str, me: dict = Depends(auth)):

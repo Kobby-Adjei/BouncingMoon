@@ -165,3 +165,53 @@ def test_a_cloud_run_that_prints_fast_writes_its_log_about_once_a_second(holding
     assert all(w.endswith("\n") for w in streamed[:-1])           # whole lines only, until the very end
     log = "".join(streamed)
     assert log.count("\n") == 3000 and log.index("step 0 ") < log.index("step 2999 ") and log.endswith("no newline at the end")
+
+
+def _cloud_lab(c, app, kobby):
+    labx = setup(c, kobby)
+    assert c.post("/cloud/key", headers=H(kobby), json={"token_id": "ak-1", "token_secret": "as-2"}).status_code == 200
+    assert c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"runtime": "cloud"}).status_code == 200
+    return labx
+
+
+def _run(c, kobby, labx, title):
+    x = c.post("/experiments", headers=H(kobby), json={"lab": labx["id"], "title": title, "code": "print('hello once')"}).json()
+    assert c.post(f"/experiments/{x['id']}/approve", headers=H(kobby), json={}).status_code == 200
+    return until(lambda: (lambda e: e if e["status"] in ("done", "failed") else None)(
+        c.get(f"/experiments/{x['id']}", headers=H(kobby)).json()), seconds=20)
+
+
+def test_a_cloud_run_whose_start_hits_a_locked_database_tries_again_or_says_it_failed(holding, monkeypatch):
+    """Codex M7: the start's write failing left the run approved, with nothing to start it again."""
+    c, app, kobby = holding
+    labx = _cloud_lab(c, app, kobby)
+    monkeypatch.setattr(SB, "START_PAUSE", 0.05)
+    ex, real, calls = app.state.cloud.hub.experiments, app.state.cloud.hub.experiments.cloud_start, []
+
+    def flaky(eid):
+        calls.append(eid)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real(eid)
+    ex.cloud_start = flaky
+    assert _run(c, kobby, labx, "Once locked")["status"] == "done" and len(calls) == 2
+
+    def locked(eid):
+        raise sqlite3.OperationalError("database is locked")
+    ex.cloud_start = locked
+    e = _run(c, kobby, labx, "Always locked")
+    assert e["status"] == "failed" and "Run it again" in e["error"]
+
+
+def test_a_failed_wake_after_the_log_is_written_does_not_write_it_twice(holding):
+    """Codex M8: the wake after the commit failing made the run's writer put the same lines back and write them again."""
+    c, app, kobby = holding
+    labx = _cloud_lab(c, app, kobby)
+    ex = app.state.cloud.hub.experiments
+
+    def broken(eid, thread):
+        raise RuntimeError("no wake")
+    ex._notify_log = broken
+    e = _run(c, kobby, labx, "Wake fails")
+    assert e["status"] == "done", e.get("error")
+    assert (e.get("log") or "").count("hello once") == 1, e.get("log")

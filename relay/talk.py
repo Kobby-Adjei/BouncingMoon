@@ -436,8 +436,8 @@ class Talk:
         an agent that can: the author of the work it checks, else the lab's lead, as a new task that carries the context."""
         col = lambda k: r[k] if k in r.keys() else None
         cannot = r["kind"] == "check" or col("purpose") in ("draft_test", "source_says", "prior_work")
-        if r["status"] == "stuck" and RETRY_ONLY.match(" ".join((text or "").split())):
-            return None                                  # Try again on a task that failed: that task runs again, not a new one
+        if RETRY_ONLY.match(" ".join((text or "").split())):
+            return None                                  # Try again: that task runs again (or already is), never a new one
         if not cannot or not actionish(text) or self.asks_open(c, r["id"]):
             return None
         tasks, target, base = self.hub.tasks, None, None

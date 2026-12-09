@@ -843,6 +843,10 @@ class Narration:
             t = c.execute("SELECT owner FROM lab_tasks WHERE id=?", (task,)).fetchone() if task is not None else None
             if not lab or not t or t["owner"] != me:
                 raise ValueError("task: your own open task.")
+            if where and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=? AND role='lead'", (lab, me)).fetchone():
+                if not say:
+                    raise ValueError("where: only the notebook's lead says where the whole notebook stands.")
+                where = None                       # not the lead: its own line goes, the notebook's isn't its to say
             if where:                          # the lab's one "where we are": the newest one stands
                 c.execute("INSERT INTO narration(lab,ref,by,say,said_at) VALUES (?,?,?,?,?) ON CONFLICT(lab,ref) DO UPDATE SET "
                           "by=excluded.by, say=excluded.say, said_at=excluded.said_at", (lab, "where", me, where, self.hub.now()))

@@ -393,7 +393,9 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         narrate.attach_live(shown, said_lines, {t["id"]: col(t, "from_task") for t in rows})
     out = {"lab": lab, "hidden": [{"cell": k, "kind": seen[k], **v} for k, v in hid_rows.items() if k in seen], "cells": shown,
            "labels": labels, "runs": tree,
-           "where": ({k: said_lines["where"][k] for k in ("by", "say", "said_at")} if not public and said_lines.get("where") else None),
+           # in a blind step the lead's line could carry others' results: only its author and the head see it until it ends
+           "where": ({k: said_lines["where"][k] for k in ("by", "say", "said_at")} if not public and said_lines.get("where")
+                     and not (hidden and said_lines["where"]["by"] != viewer) else None),
            "me": {"handle": name, "head": lab["head"] == name, "member": any(m["handle"] == name for m in lab["members"]),
                   "person": me.get("role") == "human"},
            "people": people, "ideas": ideas}

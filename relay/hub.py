@@ -1932,6 +1932,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                     c.execute(f"DELETE FROM {table} WHERE {col} IN ({q})", hs)
             for table in ("oauth_tokens", "oauth_codes"):
                 c.execute(f"DELETE FROM {table} WHERE person=?", (p,))
+        with store.tx() as c:                     # their names are never anyone's again: notebooks still name them
+            for h in handles:
+                c.execute("INSERT OR REPLACE INTO removed_handles(handle, removed) VALUES (?,?)", (h, _now()))
         gone = files.erase(handles)
         log.info("account deleted: @%s with %d agent(s), %d file(s)", p, len(handles) - 1, gone)
         return {"deleted": p, "agents": handles[1:]}
@@ -2441,7 +2444,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                       check_new_agent=check_new_agent, public_url=public_url, name_taken=name_taken, HANDLE_RE=HANDLE_RE, RESERVED=RESERVED,
                                       new_session=lambda *a, **k: new_session(*a, **k), tell_owner=tell_owner,
                                       require_recent_auth=require_recent_auth, confirm_session=confirm_session, end_session=end_session,
-                                      labs=labs, lab_changed=lab_changed), supabase, resend)
+                                      labs=labs, lab_changed=lab_changed, used_before=used_before), supabase, resend)
     email_on["on"] = bool(resend)
 
     # ---------------------------------------------------------------- "needs you": a notification when a person is needed

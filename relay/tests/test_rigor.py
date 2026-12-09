@@ -318,6 +318,10 @@ def test_try_again_on_a_check_that_failed_runs_that_check_again(hub):
         row = cx.execute("SELECT owner, status FROM lab_tasks WHERE id=?", (k,)).fetchone()
         mine = cx.execute("SELECT COUNT(*) FROM lab_tasks WHERE owner='codex'").fetchone()[0]
     assert row["owner"] == "gemini" and row["status"] == "waiting" and mine == 1     # no new task for the author
+    again = reply(c, t, k, "Try again.").json()                                       # a second tab presses it too
+    with app.state.store.ro() as cx:
+        mine = cx.execute("SELECT COUNT(*) FROM lab_tasks WHERE owner='codex'").fetchone()[0]
+    assert again["did"] != "rerouted" and mine == 1
 
 
 # ---------------------------------------------------------------- finish_task's one-time reminders

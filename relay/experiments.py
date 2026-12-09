@@ -1075,7 +1075,10 @@ class Experiments:
                       (cut_log(r["log"] + text, CLOUD_LOG_MAX), self.hub.now(), self.hub.now(), eid))
             thread = r["thread"]
         if text:
-            self._notify_log(eid, thread)
+            try:                            # written already: a failed wake mustn't look like a failed write (it'd go in twice)
+                self._notify_log(eid, thread)
+            except Exception as e:
+                print(f"[relay] run {eid}: couldn't wake open apps: {type(e).__name__}", flush=True)
 
     def lab_files(self, c, thread: int, skip: set, runner: str, who: Optional[str] = None) -> list:
         """A lab's files (the latest version of each) for a run on a person's own machine, saved under data/ just as

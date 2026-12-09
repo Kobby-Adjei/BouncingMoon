@@ -461,7 +461,7 @@ def test_a_notebook_invite_emails_a_new_address_and_its_first_sign_in_joins_it(r
     with c.app.state.store.tx() as db:
         db.execute("DELETE FROM email_codes WHERE email='ada@lab.org'")
     r = c.post(f"/labs/{lab['id']}/invites", headers=H(kob), json={"email": "Ada@Lab.org", "note": "Can you look at libshine?"})
-    assert r.status_code == 200 and r.json()["added"] is None
+    assert r.status_code == 200 and "added" not in r.json()
     m = fake.sent[-1]
     assert m["to"] == ["ada@lab.org"] and m["subject"].startswith("kobby invited you to a notebook: Do media libraries")
     assert "https://hub.example/app#n/" + lab["id"] in m["html"] and "Can you look at libshine?" in m["html"]
@@ -476,18 +476,21 @@ def test_a_notebook_invite_emails_a_new_address_and_its_first_sign_in_joins_it(r
     assert c.get(f"/labs/{lab['id']}/invites", headers=H(kob)).json()["invites"] == []
 
 
-def test_inviting_someone_already_here_adds_them_and_only_the_head_invites(rs):
+def test_inviting_someone_already_here_looks_the_same_and_only_the_head_invites(rs):
     c, fake = rs
     kob = _kobby(c, fake)
     lab = c.post("/labs", headers=H(kob), json={"name": "audio", "question": "Q?"}).json()
     c.post("/people", headers=H(ADMIN), json={"handle": "ama", "email": "ama@lab.org"})
-    r = c.post(f"/labs/{lab['id']}/invites", headers=H(kob), json={"email": "ama@lab.org"}).json()
-    assert r["added"] == "ama" and fake.sent[-1]["subject"].startswith("kobby added you to a notebook")
-    assert c.post(f"/labs/{lab['id']}/invites", headers=H(kob), json={"email": "ama@lab.org"}).status_code in (409, 429)
-    with c.app.state.store.tx() as db:
-        db.execute("DELETE FROM email_codes WHERE email='ama@lab.org'")
     c.post("/auth/email", json={"email": "ama@lab.org"})
-    ama = c.post("/auth/verify", json={"email": "ama@lab.org", "code": fake.code()}).json()["token"]
+    ama = c.post("/auth/verify", json={"email": "ama@lab.org", "code": fake.code()}).json()["token"]   # signed in already
+    assert c.post(f"/labs/{lab['id']}/invites/accept", headers=H(ama)).status_code == 404              # nothing to accept yet
+    r = c.post(f"/labs/{lab['id']}/invites", headers=H(kob), json={"email": "ama@lab.org"}).json()
+    stranger = c.post(f"/labs/{lab['id']}/invites", headers=H(kob), json={"email": "nobody@lab.org"}).json()
+    assert set(r) == set(stranger) and "added" not in r                    # Codex: the answer never tells who has an account
+    assert fake.sent[-1]["subject"].startswith("kobby invited you to a notebook")
+    assert c.get(f"/labs/{lab['id']}", headers=H(ama)).status_code in (400, 403, 404)  # not in until she opens the link
+    assert c.post(f"/labs/{lab['id']}/invites/accept", headers=H(ama)).json()["joined"] is True   # opening the link: she's in
+    assert c.get(f"/labs/{lab['id']}", headers=H(ama)).status_code == 200
     assert c.post(f"/labs/{lab['id']}/invites", headers=H(ama), json={"email": "x@lab.org"}).status_code == 403
     assert c.post(f"/labs/{lab['id']}/invites", headers=H(kob), json={"email": "kobby@example.com"}).status_code == 400
 
@@ -520,3 +523,46 @@ def test_every_email_has_the_same_top_with_the_mark_and_no_link_in_a_code(tmp_pa
         assert "https://bm.space/static/email-mark.png" in m["html"] and "#11100e" in m["html"] and ">BouncingMoon</span>" in m["html"]
         assert "4f44e0" not in m["html"] and "999px" not in m["html"]
     assert "href" not in sent[0]["html"]
+
+
+def test_a_new_account_never_gets_a_deleted_persons_name_or_their_notebooks(rs, monkeypatch):
+    """Codex: deleting a person left their notebooks keyed by their name; a new address with the same first part got
+    the name back, and with it the notebooks. A name with a past is never new again."""
+    c, fake = rs
+    monkeypatch.setenv("RELAY_OPEN_SIGNUP", "1")
+    c.post("/people", headers=H(ADMIN), json={"handle": "ada", "email": "ada@old.org"})
+    kob = _kobby(c, fake)
+    lab = c.post("/labs", headers=H(kob), json={"name": "audio", "question": "Q?"}).json()
+    assert c.post(f"/labs/{lab['id']}/members", headers=H(kob), json={"handle": "ada"}).status_code == 200
+    assert c.delete("/people/ada", headers=H(kob)).status_code == 200
+    c.post("/auth/email", json={"email": "ada@new.org"})
+    r = c.post("/auth/verify", json={"email": "ada@new.org", "code": fake.code()}).json()
+    assert r["new"] is True and r["handle"] != "ada"
+    assert c.get(f"/labs/{lab['id']}", headers=H(r["token"])).status_code != 200          # and not her notebook
+
+
+def test_open_sign_up_waits_for_the_hub_to_have_an_owner(tmp_path, monkeypatch):
+    """Codex: before an owner, every account sees every notebook, so self-service accounts wait for one."""
+    monkeypatch.setenv("RELAY_OPEN_SIGNUP", "1")
+    fake = FakeResend()
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, resend_key="re_test", email_from="BM <in@relay.test>", resend_send=fake)
+    c = TestClient(app, base_url="https://hub.example")
+    assert c.get("/auth/config").json()["open"] is False
+    c.post("/auth/email", json={"email": "eve@lab.org"})
+    assert fake.sent == []
+
+
+def test_codes_to_new_addresses_are_limited_per_source(rs, monkeypatch):
+    """Codex: open sign-up let anyone spend the hub's mail on strangers. Past the hourly limit the answer is the same
+    and no email goes; addresses already on file are never limited this way."""
+    from relay import people
+    c, fake = rs
+    monkeypatch.setenv("RELAY_OPEN_SIGNUP", "1")
+    n = len(fake.sent)
+    for i in range(people.NEW_SENDS_PER_SOURCE + 3):
+        assert c.post("/auth/email", json={"email": f"s{i}@spam.org"}).json() == {"sent": True}
+    assert len(fake.sent) - n == people.NEW_SENDS_PER_SOURCE
+    with c.app.state.store.tx() as db:
+        db.execute("DELETE FROM email_codes WHERE email='kobby@example.com'")
+    c.post("/auth/email", json={"email": "kobby@example.com"})
+    assert fake.sent[-1]["to"] == ["kobby@example.com"]

@@ -217,6 +217,13 @@ def test_the_lab_keeps_its_files_in_one_place(hub):
     for text in ("first draft", "second draft"):
         r = c.post(f"/labs/{lab['id']}/files", headers=H(t["claude"]), json={"name": "plan.md", "text": f"# Plan\n\n{text}"})
         assert r.status_code == 200, r.text
+        if text == "first draft":
+            first = c.get(f"/labs/{lab['id']}/files", headers=H(t["kobby"])).json()["files"][0]
+            with c.app.state.store.tx() as db:                                                 # the second comes later
+                db.execute("UPDATE lab_files SET at=at-60 WHERE file=?", (first["id"],))
+            first["time"] -= 60
+    then = c.get(f"/labs/{lab['id']}/files?at={first['time']}", headers=H(t["kobby"])).json()["files"]
+    assert [(f["name"], f["version"], f["id"]) for f in then] == [("plan.md", 1, first["id"])]  # as they were then (a report's charts)
     c.post(f"/labs/{lab['id']}/files", headers=H(t["grok"]), json={"name": "scores.csv", "text": "seed,score\n1,40.6\n"})
     assert c.post(f"/labs/{lab['id']}/files", headers=H(t["codex"]), json={"name": "x.txt", "text": "x"}).status_code == 400  # not a member
     got = c.get(f"/labs/{lab['id']}/files", headers=H(t["kobby"])).json()
