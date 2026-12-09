@@ -54,10 +54,10 @@ def setup(tmp_path):
 
 def test_config_says_whether_email_sign_in_is_on(setup, tmp_path):
     c, _, _ = setup
-    assert c.get("/auth/config").json() == {"email": True, "claimed": True, "home": None}
+    assert c.get("/auth/config").json() == {"email": True, "claimed": True, "home": None, "open": False}
     off = TestClient(create_app(data_dir=str(tmp_path / "x"), admin_token=ADMIN))
     # no owner yet: the sign-in page may ask for the admin key; once claimed it says invite-only
-    assert off.get("/auth/config").json() == {"email": False, "claimed": False, "home": None}
+    assert off.get("/auth/config").json() == {"email": False, "claimed": False, "home": None, "open": False}
     assert off.post("/auth/email", json={"email": "a@b.co"}).status_code == 404
 
 
@@ -417,3 +417,28 @@ def test_a_person_adds_or_changes_their_own_email_with_a_code(rs, tmp_path):
     own = bare.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
     r = bare.post("/me/email", headers=H(own), json={"email": "a@example.com"})
     assert r.status_code == 409 and "can't send email" in r.json()["detail"]
+
+
+def test_open_sign_up_makes_an_account_from_a_confirmed_email_and_only_when_on(rs, monkeypatch):
+    """Founder: anyone can sign up for the event. With RELAY_OPEN_SIGNUP=1 a new address gets a code, and the code makes a
+    person with a free name from the address; a second sign-in is the same person. Off, a stranger still gets nothing."""
+    c, fake = rs
+    assert c.get("/auth/config").json()["open"] is False
+    n = len(fake.sent)
+    c.post("/auth/email", json={"email": "ada@lab.org"})
+    assert len(fake.sent) == n                                   # off: no email to an address that isn't on the hub
+    monkeypatch.setenv("RELAY_OPEN_SIGNUP", "1")
+    assert c.get("/auth/config").json()["open"] is True
+    c.post("/people", headers=H(ADMIN), json={"handle": "ada", "email": "someone@else.org"})   # the plain name is taken
+    with c.app.state.store.tx() as db:
+        db.execute("DELETE FROM email_codes WHERE email='ada@lab.org'")                   # past the minute between asks
+    c.post("/auth/email", json={"email": "Ada@Lab.org"})
+    r = c.post("/auth/verify", json={"email": "ada@lab.org", "code": fake.code()}).json()
+    assert r["new"] is True and r["handle"] == "ada2" and r["owner"] is False and r["token"].startswith("rly_sess_")
+    me = c.get("/me/email", headers=H(r["token"]))
+    assert me.status_code == 200 and me.json()["email"] == "ada@lab.org"        # signed in as a person with that address
+    with c.app.state.store.tx() as db:
+        db.execute("DELETE FROM email_codes WHERE email='ada@lab.org'")
+    c.post("/auth/email", json={"email": "ada@lab.org"})
+    again = c.post("/auth/verify", json={"email": "ada@lab.org", "code": fake.code()}).json()
+    assert again["handle"] == "ada2" and again["new"] is False

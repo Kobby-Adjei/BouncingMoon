@@ -2392,7 +2392,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     resend = people.Resend(rs_key, email_from or os.environ.get("RELAY_EMAIL_FROM") or "BouncingMoon <onboarding@resend.dev>",
                            send=resend_send) if rs_key else None
     people.mount(app, SimpleNamespace(store=store, auth=auth, now=_now, hash=_hash, client_ip=client_ip,
-                                      check_new_agent=check_new_agent, public_url=public_url,
+                                      check_new_agent=check_new_agent, public_url=public_url, name_taken=name_taken, HANDLE_RE=HANDLE_RE, RESERVED=RESERVED,
                                       new_session=lambda *a, **k: new_session(*a, **k), tell_owner=tell_owner,
                                       require_recent_auth=require_recent_auth, confirm_session=confirm_session, end_session=end_session), supabase, resend)
     email_on["on"] = bool(resend)

@@ -33,6 +33,7 @@ A good token for an email that belongs to a person here becomes a hub session
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
 import urllib.error
@@ -373,7 +374,25 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
         invite-only rather than asked for an admin key they don't have."""
         with store.ro() as c:
             claimed = bool(c.execute("SELECT 1 FROM agents WHERE owner=1 LIMIT 1").fetchone())
-        return {"email": bool(resend or supabase), "claimed": claimed, "home": getattr(hub, "public_url", None)}
+        return {"email": bool(resend or supabase), "claimed": claimed, "home": getattr(hub, "public_url", None),
+                "open": open_signup() and bool(resend or supabase)}
+
+    def open_signup() -> bool:
+        """RELAY_OPEN_SIGNUP=1: anyone may make an account with their email (the code is the check). A newcomer is a
+        person like any other: their own notebooks, their own keys (keys.py: a notebook's runs use its head's keys)."""
+        return os.environ.get("RELAY_OPEN_SIGNUP", "").strip() == "1"
+
+    def new_handle(c, email: str) -> str:
+        """A free name for a newcomer, from their address's first part: lowercase, safe letters, a number if taken."""
+        base = re.sub(r"[^a-z0-9_.-]+", "", email.split("@", 1)[0].lower()).strip("._-")[:24] or "researcher"
+        if not base[0].isalnum():
+            base = "r" + base
+        for i in range(0, 500):
+            h = base if i == 0 else f"{base}{i + 1}"
+            if hub.HANDLE_RE.match(h) and h not in hub.RESERVED and not c.execute("SELECT 1 FROM agents WHERE handle=?", (h,)).fetchone() \
+                    and not hub.name_taken(c, h):
+                return h
+        return "r" + secrets.token_hex(6)
 
     # ------------------------------------------------------------ moving to a new address
     # A passkey belongs to the address it was made on, and a browser keeps a sign-in per address. When the hub
@@ -427,6 +446,7 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
         email = norm_email(body.email)
         with store.ro() as c:
             known = bool(c.execute("SELECT 1 FROM people_emails WHERE email=?", (email,)).fetchone())
+        known = known or open_signup()              # open: a new address gets its code too, and becomes an account
         code = keep_signin(email, known)
         if code is None:
             log(f"No sign-in email to {mask_email(email)}: one was asked for less than a minute ago")
@@ -652,6 +672,13 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
         email = u["email"].strip().lower()
         with store.tx() as c:
             r = c.execute("SELECT handle FROM people_emails WHERE email=?", (email,)).fetchone()
+            new = False
+            if not r and open_signup():                # open sign-up: the confirmed address makes the account
+                h = new_handle(c, email)
+                c.execute("INSERT INTO agents(handle,token_hash,caps,role,created) VALUES (?,?,?,?,?)",
+                          (h, hub.hash("rly_" + secrets.token_urlsafe(32)), "[]", "human", hub.now()))
+                set_email(c, h, email)
+                r, new = {"handle": h}, True
             if not r:
                 raise HTTPException(403, f"{email} isn't on this hub yet. Ask the owner to add it.")
             token = "rly_sess_" + secrets.token_urlsafe(32)
@@ -660,7 +687,7 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
                       (hub.hash(token), r["handle"], now, now + SESSION_DAYS * 86400, now, now))   # a sign-in: fresh
             c.execute("UPDATE agents SET last_seen=? WHERE handle=?", (now, r["handle"]))
             owner = bool(c.execute("SELECT owner FROM agents WHERE handle=?", (r["handle"],)).fetchone()["owner"])
-        return {"token": token, "handle": r["handle"], "owner": owner}
+        return {"token": token, "handle": r["handle"], "owner": owner, "new": new}
 
     @app.post("/auth/signout")
     def auth_signout(request: Request):
