@@ -79,9 +79,13 @@ h1 { font-size: clamp(46px, 5.4vw, 88px); line-height: 1.02; letter-spacing: -.0
 .sub .seen { color: var(--ink); font-weight: 500; letter-spacing: .02em; }
 .sub .unseen { display: inline-block; width: 1.195em; height: .7em; vertical-align: baseline; margin: 0 .04em; overflow: visible; }
 .sub .unseen circle { fill: var(--ink); }
-/* the surface turns slowly under a light that stays put: the lit part doesn't move, the craters do */
-.moon .spin { transform-box: view-box; transform-origin: 50px 50px; animation: turn 240s linear infinite; }
-@keyframes turn { to { transform: rotate(360deg); } }
+/* libration: the face we always see rocks a few degrees and drifts a little, under a light that stays put. Slightly
+   enlarged so the drift never shows the disc's edge */
+.moon .spin { transform-box: view-box; transform-origin: 50px 50px; animation: librate 64s ease-in-out infinite alternate; }
+@keyframes librate {
+  from { transform: rotate(-5deg) translate(-1.2px, .7px) scale(1.05); }
+  50% { transform: rotate(1deg) translate(.9px, 1px) scale(1.05); }
+  to { transform: rotate(5deg) translate(1.1px, -.8px) scale(1.05); } }
 @media (prefers-reduced-motion: reduce) { .moon .spin { animation: none; } }
 .moon { justify-self: end; width: min(100%, calc(100svh - 190px), 780px); }
 .moon figcaption, .hang figcaption { margin-top: 18px; font: 400 15px/1.4 var(--font); color: var(--soft); font-variant-numeric: tabular-nums; }
