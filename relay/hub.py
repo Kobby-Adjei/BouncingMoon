@@ -1518,6 +1518,23 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         return {"handle": r["handle"], "token": token, "role": r["role"],
                 "caps": _loads(r["caps"], [])}
 
+    def seen_by(c, me: dict) -> Optional[set]:
+        """Who `me` sees on the hub: everyone for the admin and the owner's circle; for anyone else their own circle and
+        the heads and members of the notebooks they're in. So a person invited to one notebook doesn't see the owner's
+        other agents, or the other people on the hub."""
+        boss = first_owner(c)
+        if me["role"] == "admin" or not boss or person_of(c, me["handle"]) == boss:
+            return None
+        mine = set(circle(c, me["handle"]))
+        marks = ",".join("?" * len(mine))
+        labs = c.execute(f"SELECT id, head FROM labs WHERE head IN ({marks}) OR id IN (SELECT lab FROM lab_members WHERE handle IN ({marks}))",
+                         [*mine, *mine]).fetchall()
+        seen = mine | {"relay"} | {r["head"] for r in labs}
+        if labs:
+            seen |= {r["handle"] for r in c.execute(f"SELECT handle FROM lab_members WHERE lab IN ({','.join('?' * len(labs))})",
+                                                    [r["id"] for r in labs])}
+        return seen
+
     @app.get("/agents")
     def agents(me: dict = Depends(auth)):
         sees_emails = me["role"] == "admin" or me.get("owner")
@@ -1536,6 +1553,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             rows = c.execute("SELECT * FROM agents ORDER BY handle").fetchall()
             boss = first_owner(c)
             joined = {r["handle"]: r["created"] for r in rows if r["role"] == "human"}
+            seen = seen_by(c, me)
+            if seen is not None:
+                rows = [r for r in rows if r["handle"] in seen]
 
             def works_for(r):            # whose agent it is: the person who connected it, else the hub's owner
                 if r["role"] != "agent":

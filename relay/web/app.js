@@ -1203,9 +1203,13 @@ function faces() {
   if (!ags.length && !folk.length) return null;
   const st = ags.map((p) => [p, nowOf(p).state]);
   const said = [st.length ? `Agents: ${st.map(([p, s]) => `${nm(p.handle)} ${STATE_WORDS[s]}`).join(", ")}` : "", folk.length ? `People: ${folk.map((p) => nm(p.handle)).join(", ")}` : ""];
+  // each person's agents sit right after their face (two Codex agents read as yours and Gabriel's), yours first
+  const whose = (p) => { const o = AGENTS[p.handle] && AGENTS[p.handle].person; return folk.some((f) => f.handle === o) ? o : null; };
+  const face = ([p, s]) => { const a = avatar(p.handle, s === "work" ? "busy" : s === "stuck" ? "stuck" : ""); a.title = `${nm(p.handle)}, ${STATE_WORDS[s]}`; a.dataset.face = p.handle; return a; };
   return h("button", { class: "faces", type: "button", "data-k": "people", "aria-haspopup": "dialog", "aria-label": said.filter(Boolean).join(". "), onclick: agentsSheet },
-    ...st.slice(0, 7).map(([p, s]) => { const a = avatar(p.handle, s === "work" ? "busy" : s === "stuck" ? "stuck" : ""); a.title = `${nm(p.handle)}, ${STATE_WORDS[s]}`; a.dataset.face = p.handle; return a; }),
-    ...folk.slice(0, 4).map((p) => { const a = avatar(p.handle, ""); a.classList.add("pface"); a.title = nm(p.handle); a.dataset.face = p.handle; return a; }));
+    ...st.filter(([p]) => !whose(p)).slice(0, 7).map(face),
+    ...folk.slice(0, 4).flatMap((f) => { const a = avatar(f.handle, ""); a.classList.add("pface"); a.title = nm(f.handle); a.dataset.face = f.handle;
+      return [a, ...st.filter(([p]) => whose(p) === f.handle).slice(0, 4).map(face)]; }));
 }
 // ------------------------------------------------------------------ autopilot: the head's one switch (relay/autopilot.py)
 const LONG_RUN = 30;                          // minutes: a longer run asks, autopilot or not (autopilot.LONG_MINUTES)
