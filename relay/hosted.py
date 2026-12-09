@@ -954,6 +954,10 @@ class Hosted:
             lab = hub.labs.find(c, me["handle"], lab_id)
             if me["role"] != "human" or not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], me["handle"])).fetchone():
                 raise HostedError("A person in the lab runs its step.")
+            if "waiting" in lab.keys() and lab["waiting"]:      # set up first: only its head starts it (running the step does)
+                if lab["head"] != me["handle"]:
+                    raise HostedError(f"It hasn't started yet: {lab['head']} starts it.")
+                c.execute("UPDATE labs SET waiting=0 WHERE id=?", (lab["id"],))
             if step is not None and step != lab["step"]:
                 raise HostedError("The lab has moved to another step since you opened this. Look again, then run it.")
             steps = json.loads(lab["steps"])
@@ -1113,7 +1117,7 @@ class Hosted:
                     return
             raise
         system = self.system_prompt(me, lab, cfg)
-        chat = self.chat(cfg["provider"])(key, model, system, self.task_text(ctx), web=bool(lab["web"]) if "web" in lab.keys() else True)
+        chat = self.chat(cfg["provider"])(key, model, system, self.task_text(ctx), web=(bool(lab["web"]) if "web" in lab.keys() else True) and not ("papers_only" in lab.keys() and lab["papers_only"]))
         self._set(n, doing="Thinking", progress="")
         seen_calls: list = []
         tin = tout = searches = turns = 0
@@ -1506,6 +1510,11 @@ class Hosted:
 
     def call(self, me: str, lab, name: str, args: dict, task: Optional[int] = None) -> str:
         hub = self.hub
+        from .papers import outside_refusal
+        with hub.store.ro() as c:
+            no = outside_refusal(c, lab["id"], name, args)
+        if no:
+            return no
         if name == "search_lab":
             from .memory import said
             labd = hub.labs.get(me, lab["id"])
@@ -1708,7 +1717,7 @@ class Hosted:
     # ------------------------------------------------------------ what the model is told
     def system_prompt(self, me: str, lab, cfg: dict) -> str:
         brief = self.hub.labs.briefing(me, lab["id"])
-        web_on = cfg["provider"] == "claude" and (bool(lab["web"]) if "web" in lab.keys() else True)
+        web_on = cfg["provider"] == "claude" and (bool(lab["web"]) if "web" in lab.keys() else True) and not ("papers_only" in lab.keys() and lab["papers_only"])
         web_line = ("You can search the web and read pages: cite each page you use by its address. " if web_on
                     else "You can't search the web in general, but you can search papers (search_papers) and open any public page, "
                          "DOI or PDF by its address (fetch_url): cite each source you opened by its address. ")

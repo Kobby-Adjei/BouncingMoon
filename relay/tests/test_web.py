@@ -155,7 +155,7 @@ def test_the_app_is_one_screen_a_notebook():
     assert 'h("div", { class: "rail" }, tab("toc", "Table of contents", ICON.toc), tab("files", "Files", ICON.files), tab("find", "Search", ICON.find));' in js
     assert 'api("GET", `/labs/${enc(id)}/notebook` + (ui.showHidden ? "?hidden=1" : ""))' in js and "function runtimeButton()" in js
     # it opens on the notebook last open, else the newest, else a blank one with a question box
-    assert 'go(pick ? `n/${pick.id}` : "new", true);' in js and '"aria-label": "Your question"' in js and "Paste a paper: arXiv id or link" in js
+    assert 'go(pick ? `n/${pick.id}` : "new", true);' in js and '"aria-label": "Your question"' in js and "Papers to start from: arXiv ids or links" in js
     assert '<main class="nb"' not in html and 'h("main", { class: "nb", id: "nb" }, main)' in js       # drawn by the script, from the hub's data
     assert "/static/relay.css" not in html and "max-width: 680px" not in html                          # its own plain page: no centred column
 
@@ -605,7 +605,7 @@ def test_agents_are_told_apart_by_name_kind_and_colour():
 def test_a_new_notebook_asks_its_question_plainly_and_names_pick_roles():
     js, html = app_files()
     assert 'placeholder: "e.g. Can frontier models tell which of two sounds came first?"' in js and '"Start notebook"' in js
-    assert 'opt("What would change your mind", wc), h("div", null, opt("A paper to start from", paper), paperErr)' in js and ".newq .qfield {" in html
+    assert 'opt("What would change your mind", wc), h("div", null, opt("Papers to start from", paper), onlyRow, paperErr)' in js and ".newq .qfield {" in html
     assert 'const ROLE_WORDS = [["lead", "lead"], ["skeptic", "skeptic"], ["checker", "fact-checker"], ["fact", "fact-checker"], ["researcher", "researcher"]];' in js
     assert "function starterRoles(" not in js and "const team = picker = mine.length ? teamPicker(mine) : null;" in js     # nobody is in until added
 
@@ -636,7 +636,7 @@ def test_now_says_what_each_agent_is_doing_and_the_next_step_is_one_button():
     # Now is the Agents sheet (the faces open it): one row per agent, what it's on and for how long. No panel, no strip.
     assert "function nowPanel()" not in js and "function nowStrip()" not in js and ".nowstrip" not in html and ".nowrow" not in html
     assert '"data-k": "now-" + p.handle, title: "Go to it", onclick: () => { closeSheets(); jump(n.at); }' in js
-    assert 'const kids = [archived, waiting, stand(drawn("title", titleCell)), stand(drawn("brief", briefCell)), drawn("next", () => needsBar(pick)), hiddenNote(), ...cells, reportCell()];' in js and '"Nothing needs you"' in js
+    assert 'const kids = [archived, waiting, papersOnly, stand(drawn("title", titleCell)), stand(drawn("brief", briefCell)), drawn("next", () => needsBar(pick)), hiddenNote(), ...cells, reportCell()];' in js and '"Nothing needs you"' in js
     for step in ('"Add an idea"', '"Lock its test"', '"Test it"', '"Get a second opinion"', '"Search prior work"', '"Run overnight"', '"Write it up"'):
         assert step in js, step
     # ideas and tasks by their own words: no "H1" or task numbers in headers and the contents
@@ -730,7 +730,7 @@ def test_the_app_marks_names_the_same_way():
 def test_a_new_notebook_measures_early_and_can_be_a_reading_only_review():
     """The default method is Experiment first; Standard review stays a choice for a question only sources can settle."""
     js, _ = app_files()
-    assert 'opt("What would change your mind", wc), h("div", null, opt("A paper to start from", paper), paperErr), opt("How the agents work", how)' in js
+    assert 'opt("What would change your mind", wc), h("div", null, opt("Papers to start from", paper), onlyRow, paperErr), opt("How the agents work", how)' in js
     assert '["", "Experiment first", "a short plan, a quick prior-work check, a pilot run, then the full test"]' in js
     assert '["ready_standard", "Standard review", "reading only: for a question only sources can settle"]' in js
     assert "...(how.value ? { method: how.value } : {})" in js
@@ -1082,7 +1082,7 @@ def test_the_ask_box_is_plain_and_says_where_it_goes_in_one_line():
 def test_first_time_and_setup_fixes_stay():
     js, html = app_files()
     assert 'if (!AUTH.claimed) door("Set up this BouncingMoon"' in js and "Email sign-in isn't set up on this hub, so no code would come." in js
-    assert "const PAPERISH" in js and '`/labs/${enc(lab.id)}/begin`' in js and 'paperErr.textContent = x.message' in js
+    assert "const PAPERISH" in js and '`/labs/${enc(lab.id)}/begin`' in js and 'paperErr.textContent = bad.join(" ")' in js
     assert "& ([scriptblock]::Create((irm ${ORIGIN}/install.ps1))) -Code ${code} -App ${kind}" in js and '"Mac or Linux"' in js
     assert "runner --no-container" in js and "Start Docker Desktop, or run without containers" in js
     assert "const closeBrief" in js and "const shown = sheet({ title: \"Agents\"" in js and "const done = " not in js.replace("const done = judged", "")

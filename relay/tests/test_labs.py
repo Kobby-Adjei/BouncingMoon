@@ -410,3 +410,26 @@ def test_set_up_first_waits_for_start_and_start_runs_once(hub):
     assert tasks() == once                                                                       # nothing made twice
     started = c.post("/labs", headers=H(t["kobby"]), json={"name": "b", "question": "Q?", "start": True}).json()
     assert started["waiting"] is False
+
+
+def test_only_the_head_starts_a_set_up_first_notebook_and_papers_only_keeps_agents_to_its_papers(hub):
+    c, t = hub
+    lab = new_lab(c, t, start=False, papers_only=True)
+    assert lab["waiting"] is True and lab["papers_only"] is True
+    r = c.post(f"/labs/{lab['id']}/run-step", headers=H(t["ama"]), json={})
+    assert r.status_code == 400 and "kobby starts it" in r.text                   # Codex on #132: a member couldn't start it
+    with c.app.state.store.tx() as db:
+        db.execute("INSERT INTO papers(id,lab,arxiv,title,by,source_sha256,created) VALUES ('p1',?,'2401.01234','A paper','kobby','x',0)", (lab["id"],))
+    from relay.papers import outside_refusal
+    with c.app.state.store.ro() as db:
+        assert "only its own papers (2401.01234)" in outside_refusal(db, lab["id"], "search_papers", {"query": "x"})
+        assert outside_refusal(db, lab["id"], "read_arxiv_source", {"arxiv_id": "2401.01234v2"}) is None
+        assert outside_refusal(db, lab["id"], "fetch_url", {"url": "https://arxiv.org/abs/2401.01234"}) is None
+        assert outside_refusal(db, lab["id"], "fetch_url", {"url": "https://example.org/other"})
+        assert outside_refusal(db, lab["id"], "read_file", {}) is None
+    n = c.post(f"/labs/{lab['id']}/tasks", headers=H(t["kobby"]), json={"to": "grok", "what": "Look around"}).json()["task"]["id"]
+    said = tool(c, t["grok"], "search_papers", {"query": "anything", "task": n})["content"][0]["text"]
+    assert "only its own papers" in said                                           # a connected agent is told too
+    assert c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"papers_only": False}).json()["papers_only"] is False
+    with c.app.state.store.ro() as db:
+        assert outside_refusal(db, lab["id"], "search_papers", {"query": "x"}) is None
