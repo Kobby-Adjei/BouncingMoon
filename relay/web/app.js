@@ -568,8 +568,11 @@ function avatar(handle, cls = "") {
   if (handle == null) return h("span", { class: "av hub " + cls, title: "Worked out by the hub from the record. No model is involved.", "aria-hidden": "true" }, h("i", { text: "H" }));
   const w = who(handle);
   return h("span", { class: `av ${w.you ? "me " : ""}${w.logo ? "logo " : ""}${cls}`, title: w.title, "aria-hidden": "true" },
-    w.logo ? h("i", { style: `--logo:url("/logos/${w.logo}.svg")` }) : h("i", { text: (w.name[0] || "?").toUpperCase() }));
+    w.logo ? h("i", { style: `--logo:url("/logos/${w.logo}.svg")` }) : h("i", { text: w.person && !w.you && !/\bxs\b/.test(cls) ? initials(w.name) : (w.name[0] || "?").toUpperCase() }));
 }
+// a person other than you: two letters, so they never read as an agent with the same first letter (Gabriel and glm)
+const initials = (name) => { const ws = String(name || "?").split(/[\s._-]+/).filter(Boolean);
+  return (ws.length > 1 ? ws[0][0] + ws[1][0] : (ws[0] || "?").slice(0, 2)).toUpperCase(); };
 // ---- a name in running text. An agent: plain text in its own colour (its colour, else its company's), made dark or light
 // enough for 4.5:1 on the page in each theme, with its small mark, linked to its latest cell. A person: bold, in the ink.
 const rgbOf = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
