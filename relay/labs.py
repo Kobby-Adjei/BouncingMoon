@@ -464,6 +464,8 @@ class Labs:
                                "ORDER BY id", (r["id"], r["step"])):
                 if t["id"] in hidden:
                     continue
+                if t["status"] == "stuck" and hub.tasks.superseded_check(c, t):
+                    continue                                    # a newer check of the same task replaced this attempt
                 if t["status"] == "stuck" and hub.tasks.on_run(c, t):
                     continue                                    # it waits on its own run, or its run's result went on as a new task
                 if t["status"] == "stuck":
