@@ -446,3 +446,21 @@ def test_only_the_head_starts_a_set_up_first_notebook_and_papers_only_keeps_agen
     assert c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"papers_only": False}).json()["papers_only"] is False
     with c.app.state.store.ro() as db:
         assert outside_refusal(db, lab["id"], "search_papers", {"query": "x"}) is None
+
+
+def test_a_person_in_a_notebook_brings_their_own_agents_to_work_and_the_head_keeps_the_lead(hub):
+    c, t = hub
+    lab = new_lab(c, t)
+    for h, p in (("ama-bot", "ama"), ("kofi-bot", "kofi")):
+        c.post("/agents", headers=H(t["kobby"]), json={"handle": h})
+        with c.app.state.store.tx() as db:
+            db.execute("UPDATE agents SET person=? WHERE handle=?", (p, h))
+    add = lambda who, handle, role: c.post(f"/labs/{lab['id']}/members", headers=H(t[who]), json={"handle": handle, "role": role})
+    assert add("ama", "ama-bot", "researcher").status_code == 200                  # her own agent works in it
+    assert ("ama-bot", "researcher") in {(m["handle"], m["role"]) for m in c.get(f"/labs/{lab['id']}", headers=H(t["kobby"])).json()["members"]}
+    assert add("ama", "ama-bot", "lead").status_code == 400                        # the head picks the lead
+    assert add("ama", "codex", "researcher").status_code == 400                    # not hers
+    assert add("ama", "claude", "researcher").status_code == 400                   # nor another's role to change
+    assert add("kofi", "kofi-bot", "researcher").status_code in (400, 404)         # not in the notebook
+    assert c.delete(f"/labs/{lab['id']}/members/grok", headers=H(t["ama"])).status_code == 400
+    assert c.delete(f"/labs/{lab['id']}/members/ama-bot", headers=H(t["ama"])).status_code == 200   # she takes hers out

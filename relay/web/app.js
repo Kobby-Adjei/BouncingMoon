@@ -4818,7 +4818,7 @@ function nextSteps() {
     else if (p.kind === "helper_old") { const agent = p.who, app_ = p.app; add(p.text, "How to restart it", () => startHelperSheet(agent, app_, true), "helper-old"); }
     else if (p.kind === "key") { const kid = AGENTS[p.who] && AGENTS[p.who].hosted && AGENTS[p.who].hosted.key; add(p.text, "Fix it in Keys", () => openKeys(kid, true), "key"); theirs(p); }
     else if (p.kind === "join") { const hd = p.who;
-      add(p.text, "Let them in", press(async () => { await api("POST", `/labs/${enc(id)}/members`, { handle: hd, role: "member" }); return `${hd} is in`; }), "join");
+      add(p.text, "Let them in", press(async () => { await api("POST", `/labs/${enc(id)}/members`, { handle: hd, role: NB && LAB === id && !(AGENTS[hd] && AGENTS[hd].role === "human") ? roleFor(hd, Object.values(NB.people).map((q) => [q.handle, q.role])) : "member" }); return `${hd} is in`; }), "join");
       out[out.length - 1].alt = [{ label: "Decline", k: "decline", run: here(id, press(async () => { await api("DELETE", `/labs/${enc(id)}/join-asks/${enc(hd)}`); return "Declined"; })) }]; }
     else if (p.kind === "hub_address") out.push({ why: p.text, label: null, run: null, k: "hub-address" });   // fixed in the hub's settings, not here
     else if (p.kind === "machine") p.fix === "modal_key" ? add(p.text, "Add it in Keys", () => openKeys("modal", true), "machine") : add(p.text, "Connect", runtimeSheet, "machine");
@@ -4983,7 +4983,8 @@ const agentName = (handle, extra) => { const w = who(handle);
     w.kind ? h("span", { class: "kind", text: w.kind }) : null, extra || null)); };
 async function joinNotebook(handle, role) {
   if (!LAB) return;
-  await api("POST", `/labs/${enc(LAB)}/members`, { handle, role: role || roleFor(handle, Object.values(NB.people).map((p) => [p.handle, p.role])) });
+  const pick = role || roleFor(handle, Object.values(NB.people).map((p) => [p.handle, p.role]));
+  await api("POST", `/labs/${enc(LAB)}/members`, { handle, role: pick === "lead" && !isHead() ? "researcher" : pick });     // the head picks the lead
 }
 // Agents: who is in this notebook and what each is doing now, one row each. Its face and ring, its name and role, what
 // it's on (a press goes there) and for how long, the model of the task it's on. A row's ⋯ holds membership and editing.
@@ -5010,10 +5011,14 @@ function agentsSheet() {
       const outside = p.person ? [] : usable().filter((a) => a.role !== "human" && !NB.people[a.handle]);
       return [inNb.length || outside.length ? { head: `Swap ${nm(p.handle)} for` } : null, ...inNb.map((q) => item(q.handle, q)), inNb.length && outside.length ? "-" : null, ...outside.map((a) => item(a.handle, null)), "-",
         { label: "Remove", run: () => takeOut(p, null) }]; };
+    // your own agent in someone else's notebook: you bring it in, set its role (the head picks the lead) and take it out
+    const mine = (p) => !p.person && p.role !== "lead" && isPerson() && AGENTS[p.handle] && AGENTS[p.handle].person === ME.handle;
     const rowMenu = (p) => p.role === "head" ? null
       : head ? [{ head: "Role" }, ...ROLE_ORDER.map((r) => ({ label: ROLE[r], check: p.role === r, run: () => p.role === r ? null : act(() => api("POST", `/labs/${enc(LAB)}/members`, { handle: p.handle, role: r }), `${nm(p.handle)}: ${ROLE[r]}`) })),
           "-", { label: "Swap", sub: swap(p) }]
-      : p.handle === ME.handle ? [{ label: "Leave this notebook", run: () => takeOut(p, null) }] : null;
+      : p.handle === ME.handle ? [{ label: "Leave this notebook", run: () => takeOut(p, null) }]
+      : mine(p) ? [{ head: "Role" }, ...ROLE_ORDER.filter((r) => r !== "lead").map((r) => ({ label: ROLE[r], check: p.role === r, run: () => p.role === r ? null : act(() => api("POST", `/labs/${enc(LAB)}/members`, { handle: p.handle, role: r }), `${nm(p.handle)}: ${ROLE[r]}`) })),
+          "-", { label: "Remove", run: () => takeOut(p, null) }] : null;
     const row = (p) => {
       const w = who(p.handle), n = p.person ? null : nowOf(p), items = rowMenu(p) || [];
       if (mayEdit(AGENTS[p.handle])) {
@@ -5033,7 +5038,7 @@ function agentsSheet() {
         items.length ? h("button", { class: "x amore", type: "button", "data-k": "member-" + p.handle, "aria-haspopup": "menu", "aria-expanded": "false", title: "Actions",
           "aria-label": `Actions for ${w.name}`, onclick: (e) => menu(e.currentTarget, items) }, IC.more()) : h("span"));
     };
-    const others = head ? usable().filter((a) => !NB.people[a.handle]) : [];
+    const others = usable().filter((a) => !NB.people[a.handle] && (head || (NB.me.member && a.person === ME.handle)));
     const addItems = () => [...others.map((a) => ({ face: a.handle, label: nm(a.handle), about: who(a.handle).kind, run: async () => {
       const dialog = body.closest("dialog");
       const joined = await act(() => joinNotebook(a.handle), `${nm(a.handle)} is in`);

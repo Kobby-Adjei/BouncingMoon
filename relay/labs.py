@@ -1027,13 +1027,21 @@ class Labs:
         hub = self.hub
         with hub.store.tx() as c:
             r = self.find(c, me["handle"], lab_id)
-            if r["head"] != me["handle"]:
-                raise LabError(f"Only the lab's head ({r['head']}) can add members.")
             if body.role not in ROLES or body.role == "head":
                 raise LabError(f"role must be one of: {', '.join(x for x in ROLES if x != 'head')}.")
             if not c.execute("SELECT 1 FROM agents WHERE handle=?", (body.handle,)).fetchone():
                 raise LabError(f"No one called {body.handle} on this hub.")
             known = c.execute("SELECT role FROM lab_members WHERE lab=? AND handle=?", (r["id"], body.handle)).fetchone()
+            if r["head"] != me["handle"]:
+                # a person in the notebook brings their own agents to work in it; the head still picks the lead
+                own = c.execute("SELECT 1 FROM agents WHERE handle=? AND role='agent'", (body.handle,)).fetchone() \
+                    and hub.person_of(c, body.handle) == me["handle"]
+                inside = me["role"] == "human" and c.execute(
+                    "SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (r["id"], me["handle"])).fetchone()
+                if not (own and inside):
+                    raise LabError(f"Only the lab's head ({r['head']}) can add members. You can bring in your own agents.")
+                if body.role == "lead" or (known and known["role"] == "lead"):
+                    raise LabError(f"Only the lab's head ({r['head']}) picks its lead.")
             now = hub.now()
             c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?) ON CONFLICT(lab,handle)"
                       " DO UPDATE SET role=excluded.role", (r["id"], body.handle, body.role, now))
@@ -1112,7 +1120,8 @@ class Labs:
         hub = self.hub
         with hub.store.tx() as c:
             r = self.find(c, me["handle"], lab_id)
-            if r["head"] != me["handle"] and handle != me["handle"]:
+            if r["head"] != me["handle"] and handle != me["handle"] and not (
+                    me["role"] == "human" and hub.person_of(c, handle) == me["handle"] and to is None):   # your own agent you may take out
                 raise LabError("Only the lab's head can remove someone else.")
             if handle == r["head"]:
                 raise LabError("The head can't leave their own lab.")
