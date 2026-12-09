@@ -566,3 +566,44 @@ def test_codes_to_new_addresses_are_limited_per_source(rs, monkeypatch):
         db.execute("DELETE FROM email_codes WHERE email='kobby@example.com'")
     c.post("/auth/email", json={"email": "kobby@example.com"})
     assert fake.sent[-1]["to"] == ["kobby@example.com"]
+
+
+def test_an_invite_to_the_hub_goes_by_email_and_the_address_becomes_theirs(rs):
+    c, fake = rs
+    kob = _kobby(c, fake)
+    r = c.post("/invites", headers=H(kob), json={"handle": "ama", "role": "human", "hours": 72, "email": "Ama@Lab.org", "note": "Come help"})
+    assert r.status_code == 200, r.text
+    got = r.json()
+    assert got["email"] == "ama@lab.org" and got["code"].startswith("inv_")
+    m = fake.sent[-1]
+    assert m["to"] == ["ama@lab.org"] and m["subject"] == "kobby invited you to BouncingMoon"
+    assert f"/join#{got['code']}" in m["html"] and "Come help" in m["html"] and ">BouncingMoon</span>" in m["html"]
+    claimed = c.post("/invites/claim", json={"code": got["code"]}).json()
+    assert claimed["handle"] == "ama"
+    with c.app.state.store.ro() as db:                                     # opening the emailed link: the address is hers
+        assert db.execute("SELECT handle FROM people_emails WHERE email='ama@lab.org'").fetchone()["handle"] == "ama"
+    again = c.post("/invites", headers=H(kob), json={"handle": "ama2", "role": "human", "email": "ama@lab.org"})
+    assert again.status_code == 409                                         # already here: a notebook's Share invites her
+    agent = c.post("/invites", headers=H(kob), json={"handle": "bot", "role": "agent", "email": "bot@lab.org"})
+    assert agent.status_code == 400                                         # only a person's invite goes by email
+
+
+def test_people_send_feedback_and_the_owner_reads_it(rs):
+    c, fake = rs
+    kob = _kobby(c, fake)
+    c.post("/people", headers=H(ADMIN), json={"handle": "ama", "email": "ama@lab.org"})
+    with c.app.state.store.tx() as db:
+        db.execute("DELETE FROM email_codes WHERE email='ama@lab.org'")
+    c.post("/auth/email", json={"email": "ama@lab.org"})
+    ama = c.post("/auth/verify", json={"email": "ama@lab.org", "code": fake.code()}).json()["token"]
+    assert c.post("/feedback", headers=H(ama), json={"text": "  "}).status_code == 400
+    assert c.post("/feedback", headers=H(ama), json={"text": "The report read well.\nCharts were small.", "where": "report", "mood": "mixed"}).status_code == 200
+    assert c.post("/feedback", headers=H(ama), json={"text": "Hi", "mood": "ecstatic"}).status_code == 200      # an odd mood is dropped
+    bot = c.post("/agents", headers=H(ADMIN), json={"handle": "claude"}).json()["token"]
+    assert c.post("/feedback", headers=H(bot), json={"text": "from an agent"}).status_code == 403              # people only
+    own = c.get("/feedback", headers=H(ama)).json()
+    assert own["all"] is False and len(own["items"]) == 2                                                    # she sees what she sent
+    got = c.get("/feedback", headers=H(kob)).json()
+    assert got["all"] is True and got["new"] == 2 and got["items"][1]["text"].startswith("The report read well.")
+    assert got["items"][1]["where"] == "report" and got["items"][1]["mood"] == "mixed" and got["items"][0]["mood"] is None
+    assert c.get("/feedback", headers=H(kob)).json()["new"] == 0                                             # read once, not new again

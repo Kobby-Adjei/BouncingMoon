@@ -31,7 +31,7 @@ import zipfile
 from contextlib import asynccontextmanager, contextmanager
 from typing import Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
@@ -229,6 +229,8 @@ class Store:
                 c.execute("ALTER TABLE invites ADD COLUMN rejoin INTEGER NOT NULL DEFAULT 0")
             if "person" not in invite_cols:          # whose agent it becomes (a machine a person added for their labs)
                 c.execute("ALTER TABLE invites ADD COLUMN person TEXT")
+            if "email" not in invite_cols:           # sent by email: the address goes on file when the link is opened
+                c.execute("ALTER TABLE invites ADD COLUMN email TEXT")
         finally:
             c.close()
 
@@ -365,6 +367,7 @@ class InviteIn(BaseModel):
     hours: float = 24
     note: Optional[str] = None
     rejoin: bool = False             # for an agent that already exists: one more key, on another computer
+    email: Optional[str] = None      # a person's invite, sent to this address (it becomes theirs once they join)
 
 
 class OwnerIn(BaseModel):
@@ -1302,9 +1305,16 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     # makes a one-time code, the agent's own machine trades it for a token
     # (`cli.py join`), and the token never passes through a browser or a chat.
     @app.post("/invites")
-    def new_invite(body: InviteIn, request: Request, me: dict = Depends(auth)):
+    def new_invite(body: InviteIn, request: Request, background: BackgroundTasks, me: dict = Depends(auth)):
         need_admin(me)
         require_recent_auth(me, request)          # an invite becomes a key
+        email = None
+        if body.email and not body.rejoin:
+            if body.role != "human":
+                raise HTTPException(400, "Only a person's invite goes by email.")
+            if not resend:
+                raise HTTPException(400, "Email isn't set up on this hub. Make a link and send it yourself.")
+            email = people.norm_email(body.email)
         if not 0.1 <= body.hours <= 168:
             raise HTTPException(400, "hours must be between 0.1 and 168")
         code = "inv_" + secrets.token_urlsafe(24)
@@ -1338,13 +1348,25 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             if c.execute("SELECT 1 FROM invites WHERE handle=? AND claimed IS NULL AND revoked IS NULL"
                          " AND expires>?", (body.handle, now)).fetchone():
                 raise HTTPException(409, f"@{body.handle} already has an open invite; revoke it first")
-            c.execute("INSERT INTO invites(id,code_hash,handle,role,caps,provider,note,created,expires)"
-                      " VALUES (?,?,?,?,?,?,?,?,?)",
+            if email and c.execute("SELECT 1 FROM people_emails WHERE email=?", (email,)).fetchone():
+                raise HTTPException(409, f"{email} already has an account here. Invite them from a notebook's Share.")
+            c.execute("INSERT INTO invites(id,code_hash,handle,role,caps,provider,note,created,expires,email)"
+                      " VALUES (?,?,?,?,?,?,?,?,?,?)",
                       (iid, _hash(code), body.handle, body.role,
                        json.dumps(sorted(set(body.caps))), provider, body.note, now,
-                       now + body.hours * 3600))
+                       now + body.hours * 3600, email))
             out = invite_out(c.execute("SELECT * FROM invites WHERE id=?", (iid,)).fetchone())
+            by = me["handle"]
         out["code"] = code          # the only time the code is ever returned
+        if email:
+            home = origin(request).rstrip("/")
+
+            def send():
+                status, raw = people.join_mail(resend, email, by, f"{home}/join#{code}", body.hours, body.note or "")
+                if not 200 <= status < 300:
+                    print(f"[relay] Resend refused a join invite to {people.mask_email(email)}: status={status}", flush=True)
+            background.add_task(send)
+            out["email"] = email
         return out
 
     def used_before(c, h: str) -> bool:
@@ -1478,6 +1500,10 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             if "person" in r.keys() and r["person"] and r["provider"]:
                 c.execute("UPDATE agents SET provider_source='owner' WHERE handle=?", (r["handle"],))
             c.execute("UPDATE invites SET claimed=? WHERE id=?", (now, r["id"]))
+            if r["role"] == "human" and "email" in r.keys() and r["email"] and not c.execute(
+                    "SELECT 1 FROM people_emails WHERE email=?", (r["email"],)).fetchone():
+                # the link went to this address, so opening it shows it's theirs: they can sign in with it from now on
+                c.execute("INSERT INTO people_emails(email, handle, created) VALUES (?,?,?)", (r["email"], r["handle"], now))
         return {"handle": r["handle"], "token": token, "role": r["role"],
                 "caps": _loads(r["caps"], [])}
 

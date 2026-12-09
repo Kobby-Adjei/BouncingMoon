@@ -390,3 +390,23 @@ def test_a_stuck_task_from_an_earlier_step_stays_in_problems(tmp_path):
     assert now["step"] == 1
     stuck = [p for p in now["problems"] if p["kind"] == "stuck" and p["task"] == tid]
     assert len(stuck) == 1 and stuck[0]["cause"] == "net", now["problems"]
+
+
+def test_set_up_first_waits_for_start_and_start_runs_once(hub):
+    """A head who wants the team in before the agents begin: start=false makes it, and nothing runs until Start."""
+    c, t = hub
+    lab = c.post("/labs", headers=H(t["kobby"]), json={"name": "audio", "question": "Do decoders agree?", "start": False,
+                                                        "members": [{"handle": "claude", "role": "lead"}]}).json()
+    assert lab["waiting"] is True
+    def tasks():
+        with c.app.state.store.ro() as db:
+            return db.execute("SELECT COUNT(*) FROM lab_tasks WHERE lab=?", (lab["id"],)).fetchone()[0]
+    before = tasks()
+    assert c.post(f"/labs/{lab['id']}/begin", headers=H(t["claude"])).status_code == 400          # only the head starts it
+    got = c.post(f"/labs/{lab['id']}/begin", headers=H(t["kobby"])).json()
+    assert got["waiting"] is False
+    once = tasks()
+    assert c.post(f"/labs/{lab['id']}/begin", headers=H(t["kobby"])).json()["waiting"] is False     # a second press: nothing twice
+    assert tasks() == once                                                                       # nothing made twice
+    started = c.post("/labs", headers=H(t["kobby"]), json={"name": "b", "question": "Q?", "start": True}).json()
+    assert started["waiting"] is False
