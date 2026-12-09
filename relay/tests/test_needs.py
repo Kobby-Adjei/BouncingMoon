@@ -139,6 +139,29 @@ def test_a_task_you_gave_that_is_stuck_tells_you(w):
     assert lines(w.flush(), "kobby") == ["Sound order · claude is stuck on “Summarise the results”"]
 
 
+def test_a_newer_check_replaces_an_older_stuck_check_in_needs(w):
+    original = w.give("kobby", "amabot", "Measure the audio controls.")
+    w.finish("amabot", original)
+    old = w.give("kobby", "codex", "Check the control measurements.", checks=original)
+    w.finish("codex", old, stuck=True, result="The evidence tool could not open the original record.")
+    w.flush()
+    assert w.c.get("/me/needs", headers=H(w.t["kobby"])).json()["count"] == 1
+
+    current = w.give("kobby", "claude", "Re-check the control measurements.", checks=original)
+    w.flush()
+    needs = w.c.get("/me/needs", headers=H(w.t["kobby"])).json()
+    problems = w.c.get(f"/labs/{w.lab['id']}", headers=H(w.t["kobby"])).json()["problems"]
+    assert needs["count"] == 0
+    assert not [p for p in problems if p["kind"] == "stuck"]
+
+    w.finish("claude", current, stuck=True, result="The same record is still unavailable.")
+    w.flush()
+    needs = w.c.get("/me/needs", headers=H(w.t["kobby"])).json()
+    problems = w.c.get(f"/labs/{w.lab['id']}", headers=H(w.t["kobby"])).json()["problems"]
+    assert needs["count"] == 1
+    assert [p["task"] for p in problems if p["kind"] == "stuck"] == [current]
+
+
 def test_a_verdict_tells_the_head_and_whoever_proposed_the_idea_but_not_who_decided_it(w):
     w.phone("kobby"), w.phone("ama")
     h = w.c.post(f"/labs/{w.lab['id']}/hypotheses", headers=H(w.t["ama"]), json={"text": "Models beat chance on 40 ms clips"}).json()

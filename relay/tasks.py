@@ -973,6 +973,16 @@ class Tasks:
                 return {"run": x["id"], "title": x["title"], "status": x["status"], "next": nxt["id"]}
         return None
 
+    @staticmethod
+    def superseded_check(c, t) -> bool:
+        """A newer non-dropped check of the same task replaces an older stuck check as a current blocker."""
+        if t["kind"] != "check" or not t["checks"]:
+            return False
+        return bool(c.execute(
+            "SELECT 1 FROM lab_tasks WHERE lab=? AND kind='check' AND checks=? AND id>? AND status!='dropped' LIMIT 1",
+            (t["lab"], t["checks"], t["id"]),
+        ).fetchone())
+
     def run_ended(self, c, x, status: str, said: str) -> None:
         """A run is over: whoever proposed it from a lab gets a task to read the result and say what it shows."""
         lab = c.execute("SELECT * FROM labs WHERE thread=?", (x["thread"],)).fetchone()

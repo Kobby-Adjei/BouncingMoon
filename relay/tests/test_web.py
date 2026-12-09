@@ -1499,11 +1499,17 @@ def test_the_report_cell_finds_the_report_and_its_reader_builds_the_page_from_te
     """The notebook ends in a report (report.md from the lead): the end cell finds the newest one, and the reader turns
     its markdown into page nodes with no HTML from the text: a tag stays text, and only http(s) links become links."""
     js, html = app_files()
-    a, b = js.index("const REPORT_RX"), js.index("const reportFile")
+    a, b = js.index("const REPORT_RX"), js.index("const reportTitles")
     c, d = js.index("function mdInline(s)"), js.index("async function openReport(")
     got = _node(r"""
 const h = (tag, props, ...kids) => ({ tag, props: props || {}, kids: kids.flat(3).filter((k) => k != null && k !== false) });
-const ui = { data: [{ id: "m1", name: "chart.png", time: 1 }] }, KEY = "k", enc = encodeURIComponent, fetched = [];
+const ui = { data: [
+  { id: "m1", name: "chart.png", time: 1 },
+  { id: "old-md", name: "report.md", task: 1, time: 2 },
+  { id: "old-html", name: "report.html", task: 1, time: 2 },
+  { id: "new-md", name: "report.md", task: 2, time: 3 },
+  { id: "new-html", name: "report.html", task: 2, time: 3 },
+] }, KEY = "k", enc = encodeURIComponent, fetched = [];
 const fetch = (u) => { fetched.push(u); return new Promise(() => {}); };
 """ + js[a:b] + js[c:d] + r"""
 const figs = mdNodes("![Error by model](chart.png)\n\n![x](other.png)\n\n![y](https://evil.example/c.png)");
@@ -1515,6 +1521,7 @@ const flat = (n) => typeof n === "string" ? n : n.kids.map(flat).join("");
 const nodes = mdNodes(md);
 console.log(JSON.stringify({
   match: names.filter((n) => REPORT_RX.test(n)),
+  report: [reportFile()?.id, reportHtmlFile(reportFile())?.id],
   tags: nodes.map((n) => n.tag),
   links: nodes[1].kids.filter((k) => k.tag === "a").map((k) => k.props.href),
   para: flat(nodes[1]),
@@ -1527,6 +1534,7 @@ console.log(JSON.stringify({
 """)
     r = got
     assert r["match"] == ["report.md", "Final_Report.md", "paper.md", "write-up v2.md"]
+    assert r["report"] == ["new-md", "new-html"]
     assert r["tags"] == ["h1", "p", "h2", "ul", "ol", "blockquote", "table", "pre"]
     assert r["links"] == ["https://x.org/r"]                      # a javascript: link stays text
     assert "<script>alert(1)</script>" in r["para"] and "[bad](javascript:alert(1))" in r["para"]
@@ -1541,4 +1549,5 @@ console.log(JSON.stringify({
     assert r["tight"] == ["p", "figure", "table"] and r["rows"] == 2          # a chart right after words; a "--" cell stays
     # the cell sits at the notebook's end, reloads files at the last step, and the reader prints as the PDF
     assert "...cells, reportCell()]" in js and 'ui.side === "files" || atLastStep()' in js
+    assert '"data-k": "report-html"' in js and "Download HTML" in js
     assert "@media print" in html and "body:has(> .reader) > :not(.reader)" in html   # no report open: the page prints

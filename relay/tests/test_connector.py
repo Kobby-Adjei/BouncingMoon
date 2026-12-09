@@ -134,10 +134,13 @@ def test_a_connected_writer_can_file_a_research_artifact(hub):
     kobby, tokens, lab = lab_with(hub, "codex")
     token = tokens["codex"]
     given = hub.post(f"/labs/{lab['id']}/tasks", headers=H(kobby),
-                     json={"to": "codex", "what": "Write the final research report."})
+                     json={"to": "codex", "what": "Write the final research report. Attach report.md and report.html."})
     task = given.json()["task"]["id"]
     started = call(hub, token, "start_task", {"task": task})
-    assert not started["isError"] and "finish_task.files" in started["content"][0]["text"]
+    instructions = started["content"][0]["text"]
+    assert not started["isError"] and "finish_task.files" in instructions and "Research artifacts" in instructions
+    rejected = call(hub, token, "finish_task", {"task": task, "result": "The report is complete."})
+    assert rejected["isError"] and "report.html" in rejected["content"][0]["text"]
 
     report = '<!doctype html><html lang="en"><title>Order effects</title><h1>Order effects</h1><p>No gain was found.</p></html>'
     finished = call(hub, token, "finish_task", {"task": task, "result": "The report found no gain.", "files": [

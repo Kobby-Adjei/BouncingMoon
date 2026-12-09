@@ -822,6 +822,20 @@ def mount(app, hub) -> None:
                 mine = c.execute("SELECT 1 FROM lab_tasks WHERE id=? AND owner=? AND status IN ('waiting','working')", (n_, me)).fetchone()
             if mine:                                # what its code saved in /work/out comes back as lab files; kept if the finish is refused
                 media = list(media or []) + cloud.collect(me, n_, keep=True)
+        if n_ is not None and not args.get("stuck"):
+            with store.ro() as c:
+                task = c.execute("SELECT what, brief FROM lab_tasks WHERE id=? AND owner=? AND status IN ('waiting','working')",
+                                 (n_, me)).fetchone()
+            if task:
+                prompt = f"{task['what'] or ''}\n{task['brief'] or ''}".casefold()
+                required = {name for name in ("report.md", "report.html") if name in prompt}
+                if required:
+                    attached = {str(hub.files.get(mid).get("name") or "").replace("\\", "/").rsplit("/", 1)[-1].casefold()
+                                for mid in media}
+                    missing = sorted(required - attached)
+                    if missing:
+                        raise ToolError(f"This task requires {', '.join(missing)}. Attach the complete files in `finish_task.files` "
+                                        "before finishing it.")
         then = args.get("then") or []
         if not isinstance(then, list):
             raise ToolError("then: a list of {to, what} (and checks, for a check).")

@@ -2308,6 +2308,11 @@ function editBrief() {
 // head can ask the lead for it in one tap.
 const REPORT_RX = /^(final[-_ ]?)?(report|paper|write-?up)[^/]*\.md$/i;
 const reportFile = () => (ui.data || []).filter((f) => REPORT_RX.test(f.name || "")).sort((a, b) => (b.time || 0) - (a.time || 0))[0] || null;
+const reportHtmlFile = (f) => {
+  if (!f || f.task == null) return null;
+  const name = (f.name || "").replace(/\.md$/i, ".html").toLowerCase();
+  return (ui.data || []).find((x) => x.task === f.task && (x.name || "").toLowerCase() === name) || null;
+};
 const reportTitles = new Map();
 async function fileText(f) {
   const r = await fetch(`/files/${enc(f.id)}/original`, { headers: { Authorization: "Bearer " + KEY }, cache: "no-store" });
@@ -2317,7 +2322,7 @@ async function fileText(f) {
 const atLastStep = () => { const n = ((NB && NB.lab.steps) || []).length; return n > 0 && NB.lab.step >= n - 1; };
 function reportCell() {
   if (!NB) return null;
-  const f = reportFile(), last = atLastStep();
+  const f = reportFile(), html = reportHtmlFile(f), last = atLastStep();
   if (!f && !last) return null;
   if (f && !reportTitles.has(f.id)) {
     reportTitles.set(f.id, null);
@@ -2329,11 +2334,12 @@ function reportCell() {
     h("div", { class: "row" }, h("button", { class: "btn primary", type: "button", "data-k": "report-read", onclick: () => openReport(f) }, "Read"),
       h("button", { class: "btn", type: "button", "data-k": "report-pdf", onclick: () => openReport(f, true) }, "PDF"),
       h("button", { class: "btn", type: "button", "data-k": "report-md", onclick: (e) => downloadFile(f, e.currentTarget) }, "Download"),
+      html ? h("button", { class: "btn", type: "button", "data-k": "report-html", onclick: (e) => downloadFile(html, e.currentTarget) }, "Download HTML") : null,
       isPerson() ? h("button", { class: "link", type: "button", "data-k": "report-feedback", onclick: () => feedbackSheet("report", "How did this notebook go?") }, "How did it go?") : null)]
     : [h("p", { class: "rpkick", text: "Report" }), h("p", { class: "dim", text: "This is the last step, and there's no report yet." }),
       lead && isHead() ? h("div", { class: "row" }, h("button", { class: "btn primary", type: "button", "data-k": "report-ask", onclick: (e) => {
         const b = e.currentTarget; b.disabled = true;
-        api("POST", `/labs/${enc(LAB)}/tasks`, { to: lead, what: "Write the final report as report.md, for someone who wasn't there: what we asked, what we found (each claim with its source or run), what held up under checks and what didn't, and what's next. First propose its tables and charts to me with ask_person, Approve first, then write it." })
+        api("POST", `/labs/${enc(LAB)}/tasks`, { to: lead, what: "Use the Research artifacts skill to write the final report as report.md and standalone report.html, for someone who wasn't there: what we asked, what we found (each claim with its source or run), what held up under checks and what didn't, and what's next. First propose its tables and charts to me with ask_person, Approve first, then attach both complete files with finish_task.files." })
           .then(() => { done(b, "Asked"); refresh(true); }).catch((x) => { toast(x.message); b.disabled = false; });
       } }, `Ask ${nm(lead)} to write it`)) : null];
   return h("section", { class: "cell rpcell", id: "c-report", "data-k": "report" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, ...kids));
@@ -2396,6 +2402,30 @@ function mdFigure(alt, src, files) {
     .then((r) => r.ok ? r.blob() : null).then((b) => { if (b && /^image\//.test(b.type)) { const u = URL.createObjectURL(b); figUrls.set(f.id, u); img.src = u; } }).catch(() => {});
   return h("figure", { class: "rdfig" }, img, cap);
 }
+function reportShareSheet(f) {
+  const companion = reportHtmlFile(f), body = h("div", { class: "stack" });
+  async function paint() {
+    if (!companion) return fill(body, h("p", { class: "hint", text: "Attach the matching standalone report.html before sharing." }));
+    let url = null;
+    try {
+      const state = await api("GET", `/labs/${enc(LAB)}/report-share?markdown=${enc(f.id)}&html=${enc(companion.id)}`);
+      url = state.url;
+    } catch (x) { return fill(body, h("p", { class: "err", role: "alert", text: x.message })); }
+    fill(body, h("p", { class: "hint", text: "This link opens only this report. It does not expose the notebook, its tasks, or its other files. Replacing the report turns the old link off." }),
+      url ? copyBlock(url, "Copy report link") : h("button", { class: "btn primary", type: "button", "data-k": "report-share-on", onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        try { await api("POST", `/labs/${enc(LAB)}/report-share`, { markdown: f.id, html: companion.id }); paint(); }
+        catch (x) { fill(body, h("p", { class: "err", role: "alert", text: x.message })); }
+      } }, "Make report link"),
+      url ? h("button", { class: "btn danger", type: "button", "data-k": "report-share-off", onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        try { await api("DELETE", `/labs/${enc(LAB)}/report-share`); paint(); done(null, "Report link turned off"); }
+        catch (x) { fill(body, h("p", { class: "err", role: "alert", text: x.message })); }
+      } }, "Turn off report link") : null);
+  }
+  paint();
+  return sheet({ title: "Share report", body, yes: null, no: "Done" });
+}
 async function openReport(f, print) {
   let text;
   try { text = await fileText(f); } catch (x) { toast(x.message); return; }
@@ -2408,6 +2438,7 @@ async function openReport(f, print) {
     h("div", { class: "rdbar" }, h("span", { class: "rdname", text: f.name }),
       h("button", { class: "btn small", type: "button", "data-k": "reader-pdf", onclick: () => window.print() }, "PDF"),
       h("button", { class: "btn small", type: "button", "data-k": "reader-md", onclick: () => saveFile(text, f.name || "report.md", "text/markdown") }, "Download"),
+      isHead() ? h("button", { class: "btn small", type: "button", "data-k": "reader-share", onclick: () => reportShareSheet(f) }, "Share") : null,
       h("button", { class: "btn small", type: "button", "data-k": "reader-close", onclick: close }, "Close")),
     h("article", { class: "rdbody" }, ...mdNodes(text, then),
       h("footer", { class: "rdmade" }, ICON.mark(22), h("span", null, "Created with ", h("a", { href: "https://bouncingmoon.space", target: "_blank", rel: "noopener noreferrer", text: "BouncingMoon" })),

@@ -38,11 +38,51 @@ def test_a_shared_lab_shows_its_findings_checks_and_code(lab):
     assert page.index("Measure the seed spread") < page.index("<h2>Activity")
 
 
+def test_report_shares_only_the_current_standalone_report_and_can_be_revoked(lab):
+    c, app, kobby = lab
+    labx = setup(c, kobby)
+    lid = labx["id"]
+
+    def attach_pair(task, md, page):
+        ids = []
+        for name, text in (("report.md", md), ("report.html", page)):
+            f = app.state.files.from_text("kobby", name, text)
+            with app.state.store.tx() as cx:
+                app.state.labs.attach(cx, lid, "kobby", [f["id"]], task=task)
+            ids.append(f["id"])
+        while app.state.files.run_once():
+            pass
+        return ids
+
+    md, page = attach_pair(235, "# Pilot report\n\nSupported result.", "<!doctype html><h1>Old report</h1>")
+    private = c.post(f"/labs/{lid}/files", headers=H(kobby), json={"name": "private.csv", "text": "secret dataset"}).json()["id"]
+    assert c.post(f"/labs/{lid}/report-share", headers=H(kobby), json={"markdown": md, "html": private}).status_code == 400
+    response = c.post(f"/labs/{lid}/report-share", headers=H(kobby), json={"markdown": md, "html": page})
+    assert response.status_code == 200
+    old_url = response.json()["url"]
+    old_token = old_url.rsplit("/", 1)[1]
+    served = c.get(f"/r/{old_token}")
+    assert served.status_code == 200 and "Old report" in served.text
+    assert "secret dataset" not in served.text
+    assert "script-src 'none'" in served.headers["content-security-policy"]
+
+    md2, page2 = attach_pair(236, "# Pilot report\n\nUpdated result.", "<!doctype html><h1>Updated report</h1>")
+    assert c.get(f"/r/{old_token}").status_code == 404
+    current = c.get(f"/labs/{lid}/report-share?markdown={md2}&html={page2}", headers=H(kobby)).json()
+    assert current == {"on": False, "url": None}
+    new = c.post(f"/labs/{lid}/report-share", headers=H(kobby), json={"markdown": md2, "html": page2})
+    new_token = new.json()["url"].rsplit("/", 1)[1]
+    assert new_token != old_token and "Updated report" in c.get(f"/r/{new_token}").text
+    assert c.delete(f"/labs/{lid}/report-share", headers=H(kobby)).status_code == 200
+    assert c.get(f"/r/{new_token}").status_code == 404
+
+
 def test_the_app_opens_on_a_notebook():
     js = (WEB / "app.js").read_text()
     # no notebook named: the one last open, else the newest, else a blank one with the question first
     assert "LABS.find((l) => l.id === last) || LABS[0]" in js and 'go(pick ? `n/${pick.id}` : "new", true)' in js
     assert 'text: "What do you want to find out?"' in js and 'placeholder: "e.g. Can frontier models tell which of two sounds came first?"' in js
+    assert '"data-k": "reader-share"' in js and "/report-share" in js and "only this report" in js
 
 
 def test_a_hub_owner_can_give_every_lab_cloud_time(lab, monkeypatch):
