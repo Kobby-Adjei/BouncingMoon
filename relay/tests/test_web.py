@@ -636,7 +636,7 @@ def test_now_says_what_each_agent_is_doing_and_the_next_step_is_one_button():
     # Now is the Agents sheet (the faces open it): one row per agent, what it's on and for how long. No panel, no strip.
     assert "function nowPanel()" not in js and "function nowStrip()" not in js and ".nowstrip" not in html and ".nowrow" not in html
     assert '"data-k": "now-" + p.handle, title: "Go to it", onclick: () => { closeSheets(); jump(n.at); }' in js
-    assert 'const kids = [archived, stand(drawn("title", titleCell)), stand(drawn("brief", briefCell)), drawn("next", () => needsBar(pick)), hiddenNote(), ...cells, reportCell()];' in js and '"Nothing needs you"' in js
+    assert 'const kids = [archived, waiting, stand(drawn("title", titleCell)), stand(drawn("brief", briefCell)), drawn("next", () => needsBar(pick)), hiddenNote(), ...cells, reportCell()];' in js and '"Nothing needs you"' in js
     for step in ('"Add an idea"', '"Lock its test"', '"Test it"', '"Get a second opinion"', '"Search prior work"', '"Run overnight"', '"Write it up"'):
         assert step in js, step
     # ideas and tasks by their own words: no "H1" or task numbers in headers and the contents

@@ -301,6 +301,8 @@ class Labs:
                 c.execute("ALTER TABLE labs ADD COLUMN archived REAL")
             if "brief" not in cols:                   # the head's brief for agents; NULL: made from the rules, stance and bar
                 c.execute("ALTER TABLE labs ADD COLUMN brief TEXT")
+            if "waiting" not in cols:                 # made with start=false: nobody works in it until its head presses Start
+                c.execute("ALTER TABLE labs ADD COLUMN waiting INTEGER NOT NULL DEFAULT 0")
             self._from_before(c)
 
     def _from_before(self, c) -> None:
@@ -371,6 +373,7 @@ class Labs:
                 "web": bool(r["web"]) if "web" in r.keys() else True,
                 "autopilot": bool(r["autopilot"]) if "autopilot" in r.keys() else False,
                 "paused": bool(r["paused"]) if "paused" in r.keys() else False,
+                "waiting": bool(r["waiting"]) if "waiting" in r.keys() else False,
                 "cloud_seconds": round(c.execute("SELECT COALESCE(SUM(seconds), 0) FROM code_runs WHERE lab=?", (r["id"],)).fetchone()[0])
                 if c.execute("SELECT 1 FROM sqlite_master WHERE name='code_runs'").fetchone() else 0,
                 "spent": round(lab_spent(c, r["id"]), 4) if "budget" in r.keys() else 0,
@@ -849,6 +852,8 @@ class Labs:
                        + f" Method: {name}, starting at step 1, {steps[0]['name']}.", by=me["handle"])
             if body.start and question:
                 self._entered(c, self.row(c, lab_id), me)
+            else:                                     # set up first (people, a paper): it starts when its head says so
+                c.execute("UPDATE labs SET waiting=1 WHERE id=?", (lab_id,))
             return self.out(c, self.row(c, lab_id), me["handle"])
 
     def _number(self, c) -> int:
@@ -873,6 +878,8 @@ class Labs:
     def _entered(self, c, r, me: Optional[dict] = None) -> None:
         """The lab is on a new step (or just started): whoever runs it gets to work (see hosted.kickoff). With autopilot off
         its lead's first task waits for the head's Go (loop.py), unless a person started or moved the step just now."""
+        if "waiting" in r.keys() and r["waiting"]:     # moved on by hand: it has started
+            c.execute("UPDATE labs SET waiting=0 WHERE id=?", (r["id"],))
         hook = getattr(self.hub, "on_step", None)
         if hook:
             hook(c, r)
@@ -1034,8 +1041,12 @@ class Labs:
             r = self.find(c, me["handle"], lab_id)
             if r["head"] != me["handle"]:
                 raise LabError("Only the notebook's head starts it.")
-            if r["question"]:
-                self._entered(c, r, me)
+            if not r["question"]:
+                raise LabError("Give the notebook its question first.")
+            if not ("waiting" in r.keys() and r["waiting"]):
+                return self.out(c, r, me["handle"])   # started already: a second press starts nothing twice
+            c.execute("UPDATE labs SET waiting=0, updated=? WHERE id=?", (self.hub.now(), r["id"]))
+            self._entered(c, self.row(c, r["id"]), me)
             return self.out(c, self.row(c, r["id"]), me["handle"])
 
     # ------------------------------------------------------------ someone who isn't in it

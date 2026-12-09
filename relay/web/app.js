@@ -1719,7 +1719,13 @@ function draw(opts) {
   const archived = NB.lab.archived ? h("section", { class: "cell needcell", "data-k": "archived" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, h("div", { class: "needs clear" },
     h("h2", { text: "Archived" }), h("div", { class: "nrow" }, h("span", { class: "ntext", text: "Everything in it is kept as it was, and nothing new starts." }),
       isHead() ? h("span", { class: "nacts" }, h("button", { class: "btn small", type: "button", "data-k": "unarchive", onclick: () => archiveNotebook(false) }, "Take it out of the archive")) : null)))) : null;
-  const kids = [archived, stand(drawn("title", titleCell)), stand(drawn("brief", briefCell)), drawn("next", () => needsBar(pick)), hiddenNote(), ...cells, reportCell()];
+  // set up first: nobody works in it until its head presses Start (invite the team before the agents begin)
+  const waiting = NB.lab.waiting && !NB.lab.archived ? h("section", { class: "cell needcell", "data-k": "waiting" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, h("div", { class: "needs" },
+    h("h2", { text: "Not started" }), h("div", { class: "nrow" }, h("span", { class: "ntext", text: isHead() ? "The agents wait until you start it. Invite your team first if you like." : `The agents wait until ${nm(NB.lab.head)} starts it.` }),
+      isHead() ? h("span", { class: "nacts" }, AUTH.email ? h("button", { class: "btn small", type: "button", "data-k": "waiting-invite", onclick: () => shareSheet() }, "Invite people") : null,
+        h("button", { class: "btn small primary", type: "button", "data-k": "waiting-start", onclick: async (e) => { const b = e.currentTarget; b.disabled = true;
+          try { await api("POST", `/labs/${enc(LAB)}/begin`); await refresh(true); done(null, "Started"); } catch (x) { toast(x.message); b.disabled = false; } } }, "Start")) : null)))) : null;
+  const kids = [archived, waiting, stand(drawn("title", titleCell)), stand(drawn("brief", briefCell)), drawn("next", () => needsBar(pick)), hiddenNote(), ...cells, reportCell()];
   if (!NB.cells.length && !ui.drafts.length) kids.push(emptyCell());
   kids.push(...ui.drafts.filter((d) => !placed.has(d)).map((d) => stand(d.node)), stand(drawn("ask", askBar)));
   const vw = $("viewer"), pn = app.querySelector(".panel");          // panes that scroll on their own keep their place across a redraw
@@ -6398,6 +6404,7 @@ function blank() {
   const q = h("textarea", { class: "field qfield", id: `f${++uid}`, rows: "3", maxlength: "600", "aria-label": "Your question", placeholder: "e.g. Can frontier models tell which of two sounds came first?" }); grow(q);
   const wc = input({ maxlength: "300", "aria-label": "What would change your mind", placeholder: "e.g. They do no better than chance on clips under 50 ms" });
   const paper = input({ maxlength: "80", autocapitalize: "off", "aria-label": "Paste a paper: arXiv id or link", placeholder: "arXiv id or link, e.g. 2401.01234", class: "field code" });
+  const people = input({ maxlength: "600", autocapitalize: "off", "aria-label": "Invite people: their emails", placeholder: "ama@lab.org, kofi@lab.org", "data-k": "new-invite" });
   const opt = (label, el) => h("div", null, h("label", { class: "lab", for: el.id }, label, h("span", { class: "optl", text: " optional" })), el);
   // how the agents work: measure early (the default), or a reading-only review for a question only sources can settle
   const how = select([["", "Experiment first", "a short plan, a quick prior-work check, a pilot run, then the full test"],
@@ -6412,19 +6419,22 @@ function blank() {
   const paperErr = h("p", { class: "err", role: "alert", "data-k": "paper-err" });
   const movePaper = () => { const v = q.value.trim(); if (PAPERISH.test(v) && !paper.value.trim()) { paper.value = v; q.value = ""; grow(q); paperErr.textContent = ""; } };
   q.addEventListener("paste", () => setTimeout(movePaper, 0)); q.addEventListener("blur", movePaper);
-  const submit = async () => {
+  const submit = async (now = true) => {
     if (btn.disabled) return;
     movePaper();
     const given = q.value.trim(), pap = paper.value.trim();
     if (given.length < 3 && !pap) { err.textContent = "Type your question, or give a paper to start from."; q.focus(); return; }
-    btn.disabled = startBtn.disabled = true; err.textContent = paperErr.textContent = ""; mark.textContent = "[*]"; mark.className = "spin";
-    const undo = () => { btn.disabled = startBtn.disabled = false; mark.textContent = "[ ]"; mark.className = ""; };
+    const emails = people.value.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
+    const odd = emails.find((x) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x));
+    if (odd) { err.textContent = `${odd} doesn't look like an email.`; people.focus(); return; }
+    btn.disabled = startBtn.disabled = laterBtn.disabled = true; err.textContent = paperErr.textContent = ""; mark.textContent = "[*]"; mark.className = "spin";
+    const undo = () => { btn.disabled = startBtn.disabled = laterBtn.disabled = false; mark.textContent = "[ ]"; mark.className = ""; };
     let lab = null;
     try {
       // from a paper alone, the question is about the paper (editable once it's open)
       const question = given.length >= 3 ? given : "What does this paper claim, and does it hold?";
       const name = short(question.replace(/[?.!\s]+$/, ""), 72) || "Untitled";
-      lab = await api("POST", "/labs", { name, question, members: team ? team.members() : [], start: !pap,     // with a paper: it opens first
+      lab = await api("POST", "/labs", { name, question, members: team ? team.members() : [], start: now && !pap,     // with a paper: it opens first; set up first: Start in it
         ...(how.value ? { method: how.value } : {}) });
       if (pap) {
         let p;
@@ -6435,18 +6445,23 @@ function blank() {
         }
         try { await api("POST", `/papers/${enc(p.id)}/dig`); } catch {}
         if (given.length < 3 && p.title) { try { await api("PUT", `/labs/${enc(lab.id)}`, { name: short(p.title, 72), question: `What does “${p.title}” claim, and does it hold?` }); } catch {} }
-        try { await api("POST", `/labs/${enc(lab.id)}/begin`); } catch {}
+        if (now) { try { await api("POST", `/labs/${enc(lab.id)}/begin`); } catch {} }
       }
       if (wc.value.trim()) { try { await api("PUT", `/labs/${enc(lab.id)}`, { would_change: wc.value.trim().replace(/^would change my mind:\s*/i, "") }); } catch {} }
+      const missed = [];
+      for (const em of emails) { try { await api("POST", `/labs/${enc(lab.id)}/invites`, { email: em }); } catch (x) { missed.push(em); } }
       go(`n/${lab.id}`);
+      if (emails.length) done(null, missed.length ? `Invited ${emails.length - missed.length}. Couldn't invite ${missed.join(", ")}: try again from Share` : `Invited ${emails.length}`, true);
     } catch (x) { err.textContent = x.message; undo(); }
   };
-  btn.addEventListener("click", submit);
+  btn.addEventListener("click", () => submit());
   const startBtn = h("button", { class: "btn primary", type: "submit", "data-k": "start-btn" }, "Start notebook");
+  const laterBtn = h("button", { class: "btn", type: "button", "data-k": "setup-btn", title: "Make it now; the agents wait until you press Start in it", onclick: () => submit(false) }, "Set up first");
   const form = h("form", { class: "newq", onsubmit: (e) => { e.preventDefault(); submit(); }, onkeydown: (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey || e.shiftKey)) { e.preventDefault(); submit(); } } },
     h("label", { class: "lab qlab", for: q.id, text: "What do you want to find out?" }), q,
-    h("div", { class: "agrid" }, opt("What would change your mind", wc), h("div", null, opt("A paper to start from", paper), paperErr), opt("How the agents work", how)),
-    h("div", { class: "row" }, startBtn, h("span", { class: "hint", text: "or Shift+Enter" })));
+    h("div", { class: "agrid" }, opt("What would change your mind", wc), h("div", null, opt("A paper to start from", paper), paperErr), opt("How the agents work", how),
+      AUTH.email ? opt("Invite people", people) : null),
+    h("div", { class: "row" }, startBtn, laterBtn, h("span", { class: "hint", text: "With Set up first, the agents wait while you invite your team." })));
   const hint = !mine.length ? "Start now and add an agent after, or add one first: Add agent, top right"
     : !mine.some(worksAlone) ? "These agents work when you open their app. An agent on your keys, or Claude Code or Codex, works on its own" : "The lead starts with a plan as soon as the notebook does";
   fill(app, shell([
