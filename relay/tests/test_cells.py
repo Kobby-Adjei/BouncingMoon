@@ -246,3 +246,25 @@ def test_a_notebook_with_evidence_is_archived_never_deleted(board):
     assert lid in [x["id"] for x in c.get("/labs?archived=1", headers=H(kobby)).json()]
     assert nb(c, kobby, lid)["ideas"][0]["text"] == "Short-first helps a 1B model"         # everything in it is kept
     assert c.post(f"/labs/{lid}/archive", headers=H(kobby), json={"on": False}).json()["archived"] is None
+
+
+def test_a_note_for_a_person_points_at_words_in_a_cell_and_waits_in_their_needs_you(board):
+    c, app, kobby, labx = board
+    lid = labx["id"]
+    ama, zed = person(c, kobby, "ama"), person(c, kobby, "zed")
+    c.post(f"/labs/{lid}/members", headers=H(kobby), json={"handle": "ama", "role": "member"})
+    first = c.post(f"/labs/{lid}/notes", headers=H(kobby), json={"text": "The plan: read Liu 2024 first."}).json()
+    send = lambda tok, **kw: c.post(f"/labs/{lid}/notes", headers=H(tok), json={"text": "Look at this line", **kw})
+    assert send(kobby, to="zed").status_code == 400                                 # not in the notebook
+    assert send(kobby, to="kobby").status_code == 400                               # not yourself
+    n = send(kobby, to="ama", about=first["id"], quote="read  Liu\n2024").json()
+    assert n["to_"] == "ama" and n["about"] == first["id"] and n["quote"] == "read Liu 2024"
+    cell = [k for k in nb(c, ama, lid)["cells"] if k["id"] == n["id"]][0]
+    assert cell["to"] == "ama" and cell["quote"] == "read Liu 2024" and cell["seen"] is None
+    need = [x for x in c.get("/me/needs", headers=H(ama)).json()["items"] if x["kind"] == "note"]
+    assert need and need[0]["cell"] == n["id"]                                      # it waits for her
+    assert not [x for x in c.get("/me/needs", headers=H(kobby)).json()["items"] if x["kind"] == "note"]
+    assert c.post(f"/labs/{lid}/notes/{n['id']}/seen", headers=H(kobby)).status_code == 400   # only she says she saw it
+    assert c.post(f"/labs/{lid}/notes/{n['id']}/seen", headers=H(ama)).json()["seen"]
+    assert not [x for x in c.get("/me/needs", headers=H(ama)).json()["items"] if x["kind"] == "note"]
+    assert c.post(f"/labs/{lid}/notes", headers=H(zed), json={"text": "hi", "to": "kobby"}).status_code == 400   # zed isn't in it

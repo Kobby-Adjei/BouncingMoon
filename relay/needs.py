@@ -30,10 +30,10 @@ from pydantic import BaseModel, Field
 
 log = logging.getLogger("relay.needs")
 
-KINDS = ("approval", "limit", "question", "task", "stuck", "verdict", "disagree", "night", "spend", "join", "offer")
+KINDS = ("approval", "limit", "question", "task", "stuck", "verdict", "disagree", "night", "spend", "join", "offer", "note")
 SPEND_AT = (50, 90)       # percent of a notebook's AI budget: on autopilot, its head is told as spending passes each
 OFF_UNLESS_ASKED = ("night",)
-OPEN = ("approval", "limit", "question", "task", "stuck", "join", "offer")      # what waits for the person to act: the count the app shows
+OPEN = ("approval", "limit", "question", "task", "stuck", "join", "offer", "note")      # what waits for the person to act: the count the app shows
 COLLAPSE = 600            # seconds: the same thing back within this is the same notification
 PER_HOUR = 6              # notifications a person gets in an hour, at most
 DEBOUNCE = 2.0            # a burst of changes in a lab is read once, after it settles
@@ -42,7 +42,7 @@ DECIDED = ("survived", "falsified", "inconclusive")
 VERDICT = {"survived": "holds", "falsified": "failed", "inconclusive": "isn't settled"}
 PLURAL = {"approval": "{n} runs wait for your OK", "question": "{n} questions for you", "task": "{n} tasks for you", "stuck": "{n} tasks you gave are stuck",
           "verdict": "{n} verdicts are in", "disagree": "{n} second opinions disagree", "night": "{n} nights finished",
-          "spend": "{n} notebooks passed a share of their budget", "join": "{n} people ask to join", "offer": "{n} offers of compute"}
+          "spend": "{n} notebooks passed a share of their budget", "join": "{n} people ask to join", "offer": "{n} offers of compute", "note": "{n} notes for you"}
 
 SCHEMA = """
 -- what this person was already told about (or would have been): one row per thing, so it isn't said twice
@@ -156,6 +156,10 @@ class Needs:
             tasks = {t["id"]: t for t in c.execute("SELECT * FROM lab_tasks WHERE lab=?", (r["id"],))}
         col = lambda t, k: t[k] if t is not None and k in t.keys() else None
 
+        if has("lab_notes") and "to_" in {k["name"] for k in c.execute("PRAGMA table_info(lab_notes)")}:   # notes people left for p
+            for n in c.execute("SELECT * FROM lab_notes WHERE lab=? AND to_=? AND seen IS NULL ORDER BY created", (r["id"], p)):
+                out.append(it("note", f"note:{n['id']}", cell=n["id"], at=n["created"], actor=n["by"], who=name(n["by"]),
+                              text=" ".join(n["text"].split())[:200]))
         for q in x["problems"]:
             if q["kind"] == "approval" and q.get("by") == p:
                 e = c.execute("SELECT * FROM experiments WHERE id=?", (q["run"],)).fetchone()
@@ -254,6 +258,8 @@ class Needs:
             what = label[:1].upper() + label[1:] if label else f"“{gist(x['title'])}”"
             return f"{what} waits for your OK" + (f": calls {', '.join(x['ids'][:2])}{' and more' if len(x['ids']) > 2 else ''}" if x.get("ids") else "") \
                 + (f" ({dollars(x['cap'])} cap)" if x.get("cap") else "")
+        if k == "note":
+            return f"{x['who']} left you a note: {x['text']}"
         if k == "join":
             return f"{x['who']} asks to join"
         if k == "offer":

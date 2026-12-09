@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS lab_hidden(
 """
 NOTE_MAX = 20_000
 NOTES_MAX = 500              # text cells in one notebook
+QUOTE_MAX = 600              # the words a note points at
 
 
 class CellError(Exception):
@@ -45,6 +46,9 @@ class CellError(Exception):
 
 class NoteIn(BaseModel):
     text: str = Field(min_length=1, max_length=NOTE_MAX)
+    to: Optional[str] = Field(default=None, max_length=40)            # a person in the notebook it is for: it waits in their Needs you
+    about: Optional[str] = Field(default=None, max_length=80)         # the cell it is about
+    quote: Optional[str] = Field(default=None, max_length=QUOTE_MAX)  # the words in that cell it points at, highlighted there
     was: Optional[str] = Field(default=None, max_length=NOTE_MAX)     # the text it was when editing began: a later change isn't overwritten
 
 
@@ -67,6 +71,12 @@ class Cells:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(lab_notes)")}
+            for col in ("to_", "about", "quote"):        # a note for a person, on a cell, pointing at its words
+                if col not in cols:
+                    c.execute(f"ALTER TABLE lab_notes ADD COLUMN {col} TEXT")
+            if "seen" not in cols:                      # when the person it is for said they saw it
+                c.execute("ALTER TABLE lab_notes ADD COLUMN seen REAL")
 
     # ------------------------------------------------------------ who may
     def _member(self, c, me: str, lab_ref):
@@ -85,7 +95,8 @@ class Cells:
         head sees all)."""
         from .labs import is_blind
         blind = labd["head"] != me and bool(labd.get("current")) and is_blind(labd["current"])
-        return [{"id": n["id"], "by": n["by"], "text": n["text"], "created": n["created"], "updated": n["updated"]}
+        return [{"id": n["id"], "by": n["by"], "text": n["text"], "created": n["created"], "updated": n["updated"],
+                 "to": n["to_"], "about": n["about"], "quote": n["quote"], "seen": n["seen"]}
                 for n in c.execute("SELECT * FROM lab_notes WHERE lab=? ORDER BY created, rowid", (labd["id"],))
                 if not (blind and n["step"] == labd["step"] and n["by"] != me)]
 
@@ -95,19 +106,40 @@ class Cells:
             raise CellError(f"No text cell {nid} in this notebook.")
         return n
 
-    def add_note(self, me: str, lab_ref, text: str) -> dict:
+    def add_note(self, me: str, lab_ref, text: str, to: Optional[str] = None, about: Optional[str] = None,
+                 quote: Optional[str] = None) -> dict:
         with self.hub.store.tx() as c:
             lab = self._member(c, me, lab_ref)
             text = (text or "").replace("\r", "").strip()
             if not text:
                 raise CellError("Write something first.")
+            to = (to or "").strip().lstrip("@").lower() or None
+            if to:                                       # for a person in this notebook, not an agent, not yourself
+                person = c.execute("SELECT role FROM agents WHERE handle=?", (to,)).fetchone()
+                inside = to == lab["head"] or c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], to)).fetchone()
+                if not (person and person["role"] == "human" and inside) or to == me:
+                    raise CellError(f"{to} isn't another person in this notebook. A note goes to a person; ask an agent in the box instead.")
+            quote = " ".join((quote or "").split())[:QUOTE_MAX] or None
+            about = (about or "").strip() or None
             if c.execute("SELECT COUNT(*) FROM lab_notes WHERE lab=?", (lab["id"],)).fetchone()[0] >= NOTES_MAX:
                 raise CellError(f"This notebook already has {NOTES_MAX} text cells.")
             nid, now = "tx_" + uuid.uuid4().hex[:10], self.hub.now()
-            c.execute("INSERT INTO lab_notes(id,lab,by,text,step,created,updated) VALUES (?,?,?,?,?,?,?)",
-                      (nid, lab["id"], me, text[:NOTE_MAX], lab["step"], now, now))
-            self.hub.labs.event(c, lab, "note", f"{me} added a text cell.", by=me, ref=nid)
+            c.execute("INSERT INTO lab_notes(id,lab,by,text,step,created,updated,to_,about,quote) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                      (nid, lab["id"], me, text[:NOTE_MAX], lab["step"], now, now, to, about, quote))
+            self.hub.labs.event(c, lab, "note", f"{me} left {to} a note." if to else f"{me} added a text cell.", by=me, ref=nid)
             self.hub.lab_changed(c, lab["thread"])
+            return dict(self._note(c, lab, nid))
+
+    def saw_note(self, me: str, lab_ref, nid: str) -> dict:
+        """The person a note is for says they saw it: it leaves their Needs you."""
+        with self.hub.store.tx() as c:
+            lab = self._member(c, me, lab_ref)
+            n = self._note(c, lab, nid)
+            if n["to_"] != me:
+                raise CellError("Only the person it's for marks it seen.")
+            if not n["seen"]:
+                c.execute("UPDATE lab_notes SET seen=? WHERE id=?", (self.hub.now(), nid))
+                self.hub.lab_changed(c, lab["thread"])
             return dict(self._note(c, lab, nid))
 
     def edit_note(self, me: str, lab_ref, nid: str, text: str, was: Optional[str] = None) -> dict:
@@ -211,7 +243,11 @@ def mount(app, auth, cells: Cells) -> None:
 
     @app.post("/labs/{lab_id}/notes")
     def add_note(lab_id: str, body: NoteIn, me: dict = Depends(auth)):
-        return guard(cells.add_note, who(me)["handle"], lab_id, body.text)
+        return guard(cells.add_note, who(me)["handle"], lab_id, body.text, body.to, body.about, body.quote)
+
+    @app.post("/labs/{lab_id}/notes/{nid}/seen")
+    def saw_note(lab_id: str, nid: str, me: dict = Depends(auth)):
+        return guard(cells.saw_note, who(me)["handle"], lab_id, nid)
 
     @app.put("/labs/{lab_id}/notes/{nid}")
     def edit_note(lab_id: str, nid: str, body: NoteIn, me: dict = Depends(auth)):

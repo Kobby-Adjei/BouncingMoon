@@ -1753,7 +1753,7 @@ function draw(opts) {
   patch(app, next, true, []);
   for (const t of app.querySelectorAll("template")) if (t.real) t.replaceWith(t.real);     // stand-ins inside a part drawn anew
   { const v2 = $("viewer"), p2 = app.querySelector(".panel"); if (v2 && v2 !== vw) v2.scrollTop = keep.v; if (p2 && p2 !== pn) p2.scrollTop = keep.p; }
-  requestAnimationFrame(() => { if (follow) toEnd(); countNew(); placeNow(); measureAsk(); });
+  requestAnimationFrame(() => { if (follow) toEnd(); countNew(); placeNow(); measureAsk(); markQuotes(); });
   for (const fn of liveSheets) try { fn(); } catch {}
   if (document.activeElement === act && act !== document.body) return;          // the focus never left: nothing to give back
   if (keepFind) { const f = $("find"); if (f) { f.focus(); f.setSelectionRange(...keepFind); } }
@@ -1827,9 +1827,63 @@ function retryDraw() { if (!pendingDraw) return; clearTimeout(retryTimer); retry
 document.addEventListener("selectionchange", () => { if (pendingDraw) { const s = getSelection(); if (!s || s.isCollapsed) retryDraw(); } });
 document.addEventListener("focusout", retryDraw);
 function cell(id, { cls = "", run = null, n = null, mark = null }, ...body) {
+  const notes = NB ? NB.cells.filter((k) => k.kind === "note" && k.about === id) : [];     // people's notes on it: one press goes there
   return h("section", { class: "cell " + cls, id: "c-" + id, tabindex: "-1", "data-cell": id },
     h("div", { class: "gut" }, run, n != null ? h("span", { text: `[${n}]` }) : null, mark),
-    h("div", { class: "cbody" }, ...body));
+    h("div", { class: "cbody" }, ...body, notes.length ? h("p", { class: "noteson", "data-k": "notes-on-" + id }, ...notes.flatMap((k, i) => [i ? " · " : "",
+      h("a", { href: "#c-" + k.id, class: k.to === ME.handle && !k.seen ? "forme" : "", onclick: (e) => { e.preventDefault(); jump(k.id); } },
+        `Note from ${who(k.by).you ? "you" : nm(k.by)}${k.to ? ` for ${k.to === ME.handle ? "you" : nm(k.to)}` : ""}`)])) : null));
+}
+// what you selected inside a cell, for a note that points at it (kept as you select: a menu press clears the selection)
+const selIn = (id) => ui.textSel && ui.textSel.cell === id ? ui.textSel.text : "";
+// select words in a cell and a small "Note for…" sits under them: the way to point someone in it at exactly that
+const noteFab = h("button", { class: "btn small notefab", type: "button", "data-k": "note-fab", hidden: true,
+  onmousedown: (e) => e.preventDefault(),                         // keeps the selection while it's pressed
+  onclick: () => { const t = ui.textSel, c = t && NB && NB.cells.find((k) => k.id === t.cell); noteFab.hidden = true; if (c) noteSheet(c, t.text); } }, "Note for…");
+document.body.append(noteFab);
+document.addEventListener("selectionchange", () => {
+  const s = document.getSelection(), n = s && s.rangeCount ? s.getRangeAt(0).commonAncestorContainer : null;
+  const at = n && (n.nodeType === 1 ? n : n.parentElement), c = at && at.closest && at.closest("section.cell[data-cell]");
+  const text = s ? String(s).trim() : "";
+  const can = !!(c && text && NB && isPerson() && NB.me.member && othersIn().length && !at.closest("textarea, input, [contenteditable]"));
+  if (can) { ui.textSel = { cell: c.dataset.cell, text: text.replace(/\s+/g, " ").slice(0, 600) };
+    const r = s.getRangeAt(0).getBoundingClientRect();
+    Object.assign(noteFab.style, { left: `${Math.max(8, Math.min(innerWidth - 120, r.left))}px`, top: `${Math.min(innerHeight - 44, r.bottom + 6)}px` }); }
+  noteFab.hidden = !can;
+});
+// the words a note points at, highlighted where they are in its cell (a note for you that you haven't seen: in blue)
+function markQuotes() {
+  if (!NB) return;
+  for (const k of NB.cells) {
+    if (k.kind !== "note" || !k.about || !k.quote) continue;
+    const body = document.querySelector(`#c-${CSS.escape(k.about)} > .cbody`);
+    if (!body || body.querySelector(`mark[data-note="${CSS.escape(k.id)}"]`)) continue;
+    const walk = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      if (n.parentElement.closest(".noteson, textarea, button, mark")) continue;
+      const i = n.data.indexOf(k.quote.slice(0, 80));
+      if (i < 0) continue;
+      const r = document.createRange(); r.setStart(n, i); r.setEnd(n, Math.min(n.data.length, i + k.quote.length));
+      const mk = h("mark", { class: "hl" + (k.to === ME.handle && !k.seen ? " forme" : ""), "data-note": k.id, title: `Note from ${nm(k.by)}: ${short(k.text, 160)}` });
+      try { r.surroundContents(mk); } catch {}
+      break;
+    }
+  }
+}
+// a cell in a few words, for a note that points at it
+const cellName = (c) => { const x = c.idea && idea(c.idea);
+  return short(c.kind === "task" || c.kind === "check" ? `“${c.what}”` : c.kind === "experiment" ? `“${c.title}”` : c.kind === "run" ? runLabel(c.ref)
+    : c.kind === "idea" && x ? `“${iname(x)}”` : c.kind === "paper" ? `arXiv ${c.arxiv}` : c.kind === "note" ? "a text cell" : c.title || "a cell", 60); };
+// a note for a person in the notebook, on a cell, pointing at the words you selected: it waits in their Needs you
+function noteSheet(c, quote) {
+  const folk = othersIn();
+  const to = select([...folk.map((p) => [p.handle, nm(p.handle)]), ["", "Everyone in it"]], folk[0] ? folk[0].handle : "", { "aria-label": "For", "data-k": "note-to" });
+  const q = h("textarea", { class: "plain", rows: "2", maxlength: "600", style: "width:100%", "data-k": "note-quote", placeholder: "Paste or select the words it points at (optional)", "aria-label": "The words it points at" }); q.value = quote || "";
+  const text = h("textarea", { class: "plain prose", rows: "4", maxlength: "20000", style: "width:100%", "data-k": "note-text", placeholder: "What you want them to see", "aria-label": "Your note" });
+  return sheet({ title: c ? `A note on ${cellName(c)}` : "A note", body: [field("For", to), field("Pointing at", q), field("Note", text)], yes: "Leave the note",
+    validate: () => text.value.trim() ? null : "Write the note first.",
+    run: async () => { const x = await api("POST", `/labs/${enc(LAB)}/notes`, { text: text.value.trim(), to: to.value || null, about: c ? c.id : null, quote: q.value.trim() || null });
+      await refresh(true); done(x.id, to.value ? `Left for ${nm(to.value)}` : "Left in the notebook"); return x; } });
 }
 const runBtn = (label, fn, kind, k) => h("button", { class: "runbtn" + (kind ? " " + kind : ""), type: "button", "aria-label": label, title: label, "data-k": k, onclick: fn },
   kind === "stop" ? IC.stop() : IC.play());
@@ -2893,7 +2947,14 @@ function noteCell(c) {
         h("span", { class: "hint", text: "Ctrl+Enter saves · Esc cancels · kept on this device until saved" })));
     return cell(c.id, { cls: "gap note draft" }, form, err);
   }
-  return cell(c.id, { cls: "gap note" }, h("div", { class: "outp textcell", ondblclick: () => canEditNote(c) && editNote(c) }, ...prose(c.text)),
+  const on = c.about ? NB.cells.find((k) => k.id === c.about) : null, forMe = c.to === ME.handle && !c.seen;
+  const head_ = c.to || c.about ? h("p", { class: "notefor", "data-k": "notefor-" + c.id },
+    c.to ? ["For ", h("b", { text: c.to === ME.handle ? "you" : nm(c.to) })] : "For everyone",
+    on ? [" · on ", h("a", { href: "#c-" + on.id, onclick: (e) => { e.preventDefault(); jump(on.id); } }, cellName(on))] : null,
+    forMe ? h("button", { class: "btn small", type: "button", "data-k": "note-seen-" + c.id, style: "margin-left:auto",
+      onclick: press(async () => { await api("POST", `/labs/${enc(LAB)}/notes/${enc(c.id)}/seen`); return "Marked seen"; }) }, "Got it") : null) : null;
+  return cell(c.id, { cls: "gap note" + (forMe ? " forme" : "") }, head_, c.quote ? h("blockquote", { class: "notequote" }, h("mark", { text: c.quote })) : null,
+    h("div", { class: "outp textcell", ondblclick: () => canEditNote(c) && editNote(c) }, ...prose(c.text)),
     h("p", { class: "noteby", text: `${who(c.by).you ? "You" : c.by} · ${stamp(c.updated)}${c.updated - c.created > 2 ? " · edited" : ""}` }));
 }
 const canEditNote = (c) => isPerson() && c.by === ME.handle;     // its author's words: the head hides or deletes, never rewrites
@@ -2970,6 +3031,7 @@ function cellActions(c) {
   if (c.hidden) { if (mine || head || c.hidden.by === ME.handle) add("unhide", "Unhide", null, press(() => api("DELETE", `/labs/${enc(LAB)}/hidden/${enc(c.id)}`))); }
   else if ((mine || head) && c.kind !== "signoff" && c.kind !== "draft") add("hide", "Hide from the notebook", null, press(async () => { await api("POST", `/labs/${enc(LAB)}/hidden`, { cell: c.id }); return "Hidden. Nothing in the record changed."; }));
   if ((c.kind === "task" || c.kind === "check") && c.status === "stuck" && !c.on_run && (c.giver === ME.handle || head)) add("drop", "Drop it", null, dropTask(c), { rule: true });
+  if (othersIn().length && c.kind !== "note") add("note-for", "Note for someone…", null, () => noteSheet(c, selIn(c.id)));
   return acts;
 }
 async function copyText(text, what) {
@@ -4404,6 +4466,11 @@ function askBar() {
     try {
       // a short message, or one that reads like an answer: what is open in the notebook goes with it (the hub adds it);
       // a question about where things stand gets the Next step and what's open
+      if (NB.people[to] && NB.people[to].person) {      // @a person: a note for them, in their Needs you, not a task
+        const n = await api("POST", `/labs/${enc(lab)}/notes`, { text: m.what, to });
+        if (LAB === lab) { sent(); paint(); await refresh(true); showSent(n.id); done(n.id, `Left for ${nm(to)}`); }
+        return;
+      }
       const x = await api("POST", `/labs/${enc(lab)}/tasks`, { to, what: m.what, ...(askState.idea ? { hypothesis: askState.idea } : {}) });
       if (LAB === lab) { sent(); askState.idea = null; askState.thread = r0.status ? null : { to, at: Date.now() / 1000 }; paint(); await refresh(true);
         const cid = x && x.task ? `t${x.task.id}` : null; showSent(cid); done(cid, `Asked ${nm(to)}`); }
@@ -4842,6 +4909,9 @@ function nextSteps() {
   // nothing is moving in this step: the one thing the old notice bar said that nothing else here does
   for (const p of lab.problems) if (p.kind === "idle") add(p.text, p.fix === "run_step" ? "Run this step" : "Ask an agent", p.fix === "run_step" ? () => runStep(id) : () => askAgent(), "idle");
   for (const c of NB.cells) if (c.kind === "signoff" && c.yours) out.push({ why: `${c.step_name} is done and waits for your OK to move on.`, k: "signoff", at: c.id });
+  for (const c of NB.cells) if (c.kind === "note" && c.to === ME.handle && !c.seen) {          // a note someone left you
+    out.push({ why: `${nm(c.by)} left you a note: ${short(c.text, 140)}`, k: "note", at: c.id,        // its words go to the note
+      label: "Got it", run: here(id, press(async () => { await api("POST", `/labs/${enc(id)}/notes/${enc(c.id)}/seen`); return "Marked seen"; })) }); }
   const ags = agentsIn();
   if (!ags.some(selfRunning)) add(ags.length ? "No agent here works on its own: each waits to be asked in its app." : "No agent is in this notebook yet.", "Add agent", (e) => addAgentMenu(e.currentTarget), "add-agent");
   const ideas = NB.ideas.filter((x) => x.status !== "withdrawn");
@@ -4871,7 +4941,7 @@ function nextSteps() {
   return out.map((x, i) => [x, i]).sort((a, b) => first(a[0]) - first(b[0]) || a[1] - b[1]).map(([x]) => x);
 }
 // what blocks on you (a run or a question waiting, a limit, a key, stuck work) comes before what would only help
-const NEEDS_YOU = new Set(["stopped", "hub-address", "budget", "cloud_limit", "key", "fetch", "held", "approve", "lock-run", "model", "question", "proposal", "join", "offer", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"]);
+const NEEDS_YOU = new Set(["stopped", "hub-address", "budget", "cloud_limit", "key", "fetch", "held", "approve", "lock-run", "model", "question", "proposal", "join", "offer", "note", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"]);
 // A decision as a row: its words, one main button, the rest behind ⋯, and for a stuck task the faces to give it to.
 // The main button is the one marked first among its choices, else its own action. "Go to it" is the row's words.
 function rowOf(x) {
@@ -4889,7 +4959,7 @@ function rowOf(x) {
 function barPick() {
   if (!NB || !isPerson()) return null;
   const all = nextSteps();
-  const order = ["stopped", "hub-address", "budget", "cloud_limit", "fetch", "key", "question", "held", "model", "proposal", "approve", "lock-run", "join", "offer", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"];
+  const order = ["stopped", "hub-address", "budget", "cloud_limit", "fetch", "key", "question", "held", "model", "proposal", "approve", "lock-run", "join", "offer", "note", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"];
   const needs = all.filter((x) => NEEDS_YOU.has(x.k)).map((x, i) => [x, i]).sort((a, b) => order.indexOf(a[0].k) - order.indexOf(b[0].k) || a[1] - b[1]).map(([x]) => rowOf(x));
   return { all, needs, ideas: all.filter((x) => !NEEDS_YOU.has(x.k)) };
 }
