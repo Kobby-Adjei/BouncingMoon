@@ -145,7 +145,8 @@ def test_a_connected_writer_can_file_a_research_artifact(hub):
         {"name": "report.html", "content": report},
     ]})
     assert not finished["isError"], finished
-    hub.app.state.files.run_once()
+    assert hub.app.state.files.run_once()
+    assert hub.app.state.files.run_once()
     files = hub.get(f"/labs/{lab['id']}/files", headers=H(kobby)).json()["files"]
     by_name = {f["name"]: f for f in files}
     assert set(by_name) == {"report.md", "report.html"}
