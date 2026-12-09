@@ -442,3 +442,81 @@ def test_open_sign_up_makes_an_account_from_a_confirmed_email_and_only_when_on(r
     c.post("/auth/email", json={"email": "ada@lab.org"})
     again = c.post("/auth/verify", json={"email": "ada@lab.org", "code": fake.code()}).json()
     assert again["handle"] == "ada2" and again["new"] is False
+
+
+def _kobby(c, fake):
+    c.post("/auth/email", json={"email": "kobby@example.com"})
+    return c.post("/auth/verify", json={"email": "kobby@example.com", "code": fake.code()}).json()["token"]
+
+
+def test_a_notebook_invite_emails_a_new_address_and_its_first_sign_in_joins_it(rs):
+    """Founder: invite someone to a notebook by email. Sign-up can be closed: the invite lets that one address make its
+    account, and signing in with it is what puts them in (the code proves the address; the link carries no secret)."""
+    c, fake = rs
+    kob = _kobby(c, fake)
+    lab = c.post("/labs", headers=H(kob), json={"name": "audio", "question": "Do media libraries decode audio correctly?"}).json()
+    n = len(fake.sent)
+    c.post("/auth/email", json={"email": "ada@lab.org"})
+    assert len(fake.sent) == n                                          # closed: a stranger gets no code
+    with c.app.state.store.tx() as db:
+        db.execute("DELETE FROM email_codes WHERE email='ada@lab.org'")
+    r = c.post(f"/labs/{lab['id']}/invites", headers=H(kob), json={"email": "Ada@Lab.org", "note": "Can you look at libshine?"})
+    assert r.status_code == 200 and r.json()["added"] is None
+    m = fake.sent[-1]
+    assert m["to"] == ["ada@lab.org"] and m["subject"].startswith("kobby invited you to a notebook: Do media libraries")
+    assert "https://hub.example/app#n/" + lab["id"] in m["html"] and "Can you look at libshine?" in m["html"]
+    assert c.get(f"/labs/{lab['id']}/invites", headers=H(kob)).json()["invites"][0]["email"] == "ada@lab.org"
+    with c.app.state.store.tx() as db:
+        db.execute("DELETE FROM email_codes WHERE email='ada@lab.org'")
+    c.post("/auth/email", json={"email": "ada@lab.org"})
+    s = c.post("/auth/verify", json={"email": "ada@lab.org", "code": fake.code()}).json()
+    assert s["new"] is True and s["handle"] == "ada" and s["lab"] == lab["id"]
+    nb = c.get(f"/labs/{lab['id']}", headers=H(s["token"]))
+    assert nb.status_code == 200                                                 # she's in
+    assert c.get(f"/labs/{lab['id']}/invites", headers=H(kob)).json()["invites"] == []
+
+
+def test_inviting_someone_already_here_adds_them_and_only_the_head_invites(rs):
+    c, fake = rs
+    kob = _kobby(c, fake)
+    lab = c.post("/labs", headers=H(kob), json={"name": "audio", "question": "Q?"}).json()
+    c.post("/people", headers=H(ADMIN), json={"handle": "ama", "email": "ama@lab.org"})
+    r = c.post(f"/labs/{lab['id']}/invites", headers=H(kob), json={"email": "ama@lab.org"}).json()
+    assert r["added"] == "ama" and fake.sent[-1]["subject"].startswith("kobby added you to a notebook")
+    assert c.post(f"/labs/{lab['id']}/invites", headers=H(kob), json={"email": "ama@lab.org"}).status_code in (409, 429)
+    with c.app.state.store.tx() as db:
+        db.execute("DELETE FROM email_codes WHERE email='ama@lab.org'")
+    c.post("/auth/email", json={"email": "ama@lab.org"})
+    ama = c.post("/auth/verify", json={"email": "ama@lab.org", "code": fake.code()}).json()["token"]
+    assert c.post(f"/labs/{lab['id']}/invites", headers=H(ama), json={"email": "x@lab.org"}).status_code == 403
+    assert c.post(f"/labs/{lab['id']}/invites", headers=H(kob), json={"email": "kobby@example.com"}).status_code == 400
+
+
+def test_a_cancelled_or_expired_invite_lets_nobody_in(rs):
+    c, fake = rs
+    kob = _kobby(c, fake)
+    lab = c.post("/labs", headers=H(kob), json={"name": "audio", "question": "Q?"}).json()
+    iid = c.post(f"/labs/{lab['id']}/invites", headers=H(kob), json={"email": "ben@lab.org"}).json()["id"]
+    assert c.delete(f"/labs/{lab['id']}/invites/{iid}", headers=H(kob)).status_code == 200
+    n = len(fake.sent)
+    c.post("/auth/email", json={"email": "ben@lab.org"})
+    assert len(fake.sent) == n                                                  # no code: nothing waits for this address
+    c.post(f"/labs/{lab['id']}/invites", headers=H(kob), json={"email": "cy@lab.org"})
+    with c.app.state.store.tx() as db:
+        db.execute("UPDATE lab_invites SET expires=0 WHERE email='cy@lab.org'")
+    n = len(fake.sent)
+    c.post("/auth/email", json={"email": "cy@lab.org"})
+    assert len(fake.sent) == n
+
+
+def test_every_email_has_the_same_top_with_the_mark_and_no_link_in_a_code(tmp_path):
+    from relay import people
+    sent = []
+    r = people.Resend("re_x", "BM <a@b.c>", send=lambda *a: sent.append(json.loads(a[3])) or (200, b"{}"), home="https://bm.space")
+    r.send_code("a@b.c", "123456")
+    r.send_digest("a@b.c", [{"text": "A run waits", "ask": True, "url": "/app#x"}], "https://bm.space")
+    people.invite_mail(r, "a@b.c", "Kobby", "Q?", "Step 1 of 7, Plan.", [("K", "Kobby", True)], "", "https://bm.space/app#n/x", 7, False)
+    for m in sent:
+        assert "https://bm.space/static/email-mark.png" in m["html"] and "#11100e" in m["html"] and ">BouncingMoon</span>" in m["html"]
+        assert "4f44e0" not in m["html"] and "999px" not in m["html"]
+    assert "href" not in sent[0]["html"]

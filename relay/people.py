@@ -68,6 +68,15 @@ class EmailChangeIn(BaseModel):
     old_code: Optional[str] = Field(default=None, max_length=20)   # sent to the address on file now, when there is one
 
 
+class LabInviteIn(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    note: Optional[str] = Field(default=None, max_length=300)
+
+
+INVITE_DAYS = 7               # a notebook invite to a new address waits this long for its first sign-in
+INVITES_PER_DAY = 30          # notebook invites one person may send in a day (each is an email from the hub)
+
+
 class InviteAsk(BaseModel):
     name: str
     contact: str
@@ -202,9 +211,36 @@ class Supabase:
 class Resend:
     """Sends the hub's own sign-in codes through Resend (resend.com). `send` is injectable for tests."""
 
-    def __init__(self, key: str, sender: str, send: Optional[Callable] = None):
+    def __init__(self, key: str, sender: str, send: Optional[Callable] = None, home: Optional[str] = None):
         self.key, self.sender = key, sender
         self.send = send or self._http
+        self.home = home                     # the hub's public address: the logo and the moon are images from it
+
+    # Every email has the same top: the night band, the mark and the wordmark, the moon at the corner (as the sign-in
+    # page). Mail apps don't show SVG, so the mark is web/email-mark.png, drawn from icon.svg. Nothing here is a link.
+    SANS = "-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif"
+    SERIF = "Charter,'Iowan Old Style',Georgia,serif"
+
+    def _shell(self, kicker: str, body: str, foot: str) -> str:
+        import html as _html
+        e, home = _html.escape, (self.home or "").rstrip("/")
+        mark = (f"<img src=\"{e(home)}/static/email-mark.png\" width=\"30\" height=\"30\" alt=\"\" style=\"display:inline-block;"
+                "width:30px;height:30px;vertical-align:-9px;margin-right:10px;border:0\">") if home else ""
+        moon = (f"<td align=\"right\" valign=\"top\" style=\"padding:0;width:150px\"><img src=\"{e(home)}/static/email-moon.jpg\" "
+                "width=\"150\" height=\"150\" alt=\"\" style=\"display:block;width:150px;height:150px;border-radius:50%;"
+                "margin:-26px -30px 0 0;border:0\"></td>") if home else ""
+        return ("<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"background:#F1F0EC\"><tr>"
+                "<td align=\"center\" style=\"padding:32px 12px\"><table role=\"presentation\" width=\"600\" cellpadding=\"0\" cellspacing=\"0\" "
+                "style=\"width:100%;max-width:600px;background:#FFFFFF;border:1px solid #E3E6EA;border-radius:8px;overflow:hidden;"
+                f"font-family:{self.SANS};color:#1F2328\">"
+                "<tr><td style=\"background:#11100e;padding:0\"><table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\"><tr>"
+                "<td valign=\"top\" style=\"padding:28px 32px;color:#ece8df;font-size:16px;font-weight:600\">"
+                f"<span style=\"white-space:nowrap\">{mark}BouncingMoon</span>"
+                f"<div style=\"font-weight:400;font-size:13.5px;color:#a8a296;margin-top:34px\">{e(kicker)}</div></td>{moon}</tr></table></td></tr>"
+                f"{body}"
+                "<tr><td style=\"padding:28px 32px 30px\"><div style=\"border-top:1px solid #E3E6EA;padding-top:16px;font-size:13.5px;"
+                f"line-height:1.5;color:#59636E\">{foot}</div></td></tr>"
+                "</table></td></tr></table>")
 
     def _http(self, method: str, url: str, headers: dict, body: Optional[bytes]):
         return http(method, url, headers, body)
@@ -244,17 +280,14 @@ class Resend:
                          json.dumps({"from": self.sender, "to": [email], "subject": f"{spaced} is your BouncingMoon code",
                                      "text": text, "html": page}).encode())
 
-    @staticmethod
-    def _page(title: str, big: str, then: str, aside: str, lead: str = "") -> str:
+    def _page(self, title: str, big: str, then: str, aside: str, lead: str = "") -> str:
         import html as _html
         e = _html.escape
-        return ("<div style=\"background:#f6f4ef;padding:40px 16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',"
-                "Helvetica,Arial,sans-serif;color:#18171d;text-align:center\">"
-                + (f"<div style=\"font-size:15px;color:#18171d;line-height:1.5;margin-bottom:12px\">{e(lead)}</div>" if lead else "")
-                + f"<div style=\"font-size:15px;color:#6b6972\">{e(title)}</div>"
-                + (f"<div style=\"font-size:40px;font-weight:700;letter-spacing:6px;margin:14px 0 18px\">{e(big)}</div>" if big else "")
-                + f"<div style=\"font-size:14px;color:#6b6972;line-height:1.5\">{e(then)}</div>"
-                + f"<div style=\"font-size:12px;color:#9a98a0;margin-top:28px\">{e(aside)}</div></div>")
+        body = ("<tr><td style=\"padding:30px 32px 0\">"
+                + (f"<div style=\"font-size:16px;line-height:1.5;margin-bottom:14px\">{e(lead)}</div>" if lead else "")
+                + (f"<div style=\"font-family:{self.SERIF};font-size:40px;letter-spacing:4px;margin:0 0 14px\">{e(big)}</div>" if big else "")
+                + f"<div style=\"font-size:16px;line-height:1.5;color:#1F2328\">{e(then)}</div></td></tr>")
+        return self._shell(title, body, e(aside) if aside else "BouncingMoon")
 
     def send_notice(self, email: str, subject: str, text: str) -> tuple:
         """A plain word to a person, nothing to click: e.g. that the email on their account changed."""
@@ -283,34 +316,72 @@ class Resend:
             text += f"\n\nOpen BouncingMoon: {home}/app#activity"
         text += "\n\nYou get this at most once a day, only when something waits." + (f"\nStop these emails: {stop_url}" if stop_url else "")
         block = "".join(
-            "<div style=\"background:#fff;border-radius:16px;padding:16px 18px;margin:0 0 10px;box-shadow:0 1px 2px rgba(24,23,29,.06)\">"
-            f"<div style=\"font-size:16px;font-weight:600;line-height:1.35\">{e(l['text'])}</div>"
-            + (f"<div style=\"font-size:14px;color:#6b6972;margin-top:4px\">{e(l['note'])}</div>" if l.get("note") else "")
-            + (f"<a href=\"{e(link(l))}\" style=\"display:inline-block;margin-top:12px;background:#4f44e0;color:#fff;text-decoration:none;"
-               f"padding:10px 20px;border-radius:999px;font-weight:600;font-size:15px\">Review</a>" if link(l) else "")
+            "<div style=\"padding:16px 0;border-top:1px solid #E3E6EA\">"
+            f"<div style=\"font-size:16px;font-weight:600;line-height:1.4\">{e(l['text'])}</div>"
+            + (f"<div style=\"font-size:15px;color:#59636E;margin-top:4px;line-height:1.45\">{e(l['note'])}</div>" if l.get("note") else "")
+            + (f"<a href=\"{e(link(l))}\" style=\"display:inline-block;margin-top:12px;background:#2456C8;color:#FFFFFF;text-decoration:none;"
+               f"padding:10px 20px;border-radius:6px;font-weight:600;font-size:15px\">Review</a>" if link(l) else "")
             + "</div>" for l in asks)
         also = ""
         if rest:
-            also = ((f"<div style=\"font-size:13px;font-weight:600;color:#6b6972;margin:18px 0 6px\">Also</div>" if asks else "")
+            also = ((f"<div style=\"font-size:13.5px;font-weight:600;color:#59636E;margin:18px 0 6px\">Also</div>" if asks else "")
                     + "".join(f"<div style=\"font-size:15px;line-height:1.45;padding:6px 0\">{e(l['text'])}</div>" for l in rest))
-        button = (f"<a href=\"{e(home)}/app#activity\" style=\"display:inline-block;margin-top:18px;color:#4f44e0;font-weight:600;"
+        button = (f"<a href=\"{e(home)}/app#activity\" style=\"display:inline-block;margin-top:18px;color:#2456C8;font-weight:600;"
                   f"text-decoration:none;font-size:15px\">Open BouncingMoon</a>") if home else ""
-        mark = (f"<img src=\"{e(home)}/icon-192.png\" width=\"28\" height=\"28\" alt=\"\" style=\"vertical-align:-7px;margin-right:10px;"
-                f"border-radius:7px\">") if home else ""
-        stop = f" · <a href=\"{e(stop_url)}\" style=\"color:#6b6972\">Stop these emails</a>" if stop_url else ""
-        page = ("<div style=\"background:#f6f4ef;padding:36px 16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',"
-                "Helvetica,Arial,sans-serif;color:#18171d\"><div style=\"max-width:460px;margin:0 auto\">"
-                f"<div style=\"font-size:20px;font-weight:700;margin-bottom:16px\">{mark}Waiting for you on BouncingMoon</div>"
-                f"{block}{also}{button}"
-                "<div style=\"font-size:12px;color:#6b6972;margin-top:28px;line-height:1.5\">You get this at most once a day, only when "
-                f"something waits{stop}</div>"
-                "</div></div>")
+        stop = f" · <a href=\"{e(stop_url)}\" style=\"color:#59636E\">Stop these emails</a>" if stop_url else ""
+        page = self._shell("Waiting for you", "<tr><td style=\"padding:26px 32px 0\">"
+                           f"<div style=\"font-family:{self.SERIF};font-size:24px;line-height:1.25;margin-bottom:12px\">Waiting for you on BouncingMoon</div>"
+                           f"{block}{also}{button}</td></tr>",
+                           f"You get this at most once a day, only when something waits{stop}")
         msg = {"from": self.sender, "to": [email], "subject": subject, "text": text, "html": page}
         if stop_url:
             msg["headers"] = {"List-Unsubscribe": f"<{stop_url}>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}
         return self.send("POST", "https://api.resend.com/emails",
                          {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json", "User-Agent": "relay-hub"},
                          json.dumps(msg).encode())
+
+
+def invite_mail(r: "Resend", email: str, by: str, title: str, where: str, people: list, note: str, link: str,
+                days: int, added: bool) -> tuple:
+    """A notebook invite: the question large, where it stands, the inviter's note, who's in it, one button. `people`:
+    (initial, name, is_person) with the inviter first. `added`: they already have an account and are in now."""
+    import html as _html
+    e = _html.escape
+    faces = "".join(
+        f"<td style=\"padding-right:6px\"><div style=\"width:{28 if i == 0 else 24}px;height:{28 if i == 0 else 24}px;border-radius:50%;"
+        + ("background:#1F2328;color:#FFFFFF;" if i == 0 else "border:2px solid #5F6772;color:#1F2328;")
+        + f"font-size:13.5px;font-weight:600;line-height:{28 if i == 0 else 24}px;text-align:center\">{e(k)}</div></td>"
+        for i, (k, _, _) in enumerate(people[:6]))
+    names = [n for _, n, _ in people]
+    who = names[0] + (", with " + (", ".join(names[1:-1]) + " and " + names[-1] if len(names) > 2 else names[1]) if len(names) > 1 else "")
+    body = ("<tr><td style=\"padding:30px 32px 4px\">"
+            f"<div style=\"font-family:{r.SERIF};font-size:30px;line-height:1.2\">{e(title)}</div>"
+            + (f"<div style=\"font-size:15px;line-height:1.5;color:#59636E;margin-top:12px\">{e(where)}</div>" if where else "")
+            + "</td></tr>"
+            + ("<tr><td style=\"padding:18px 32px 4px\"><table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" "
+               "style=\"border-left:2px solid #D8DCE1\"><tr><td style=\"padding:2px 0 2px 16px;font-family:" + r.SERIF + ";font-size:17px;"
+               f"line-height:1.5\">{e(note)}<div style=\"font-family:{r.SANS};font-size:13.5px;color:#59636E;margin-top:6px\">{e(by)}</div>"
+               "</td></tr></table></td></tr>" if note else "")
+            + "<tr><td style=\"padding:22px 32px 0\"><table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\"><tr>"
+            f"{faces}<td style=\"font-size:15px;color:#59636E;padding-left:6px\">{e(who)}</td></tr></table></td></tr>"
+            "<tr><td style=\"padding:26px 32px 0\">"
+            f"<a href=\"{e(link)}\" style=\"display:inline-block;background:#2456C8;color:#FFFFFF;text-decoration:none;font-size:16px;"
+            "font-weight:600;padding:13px 26px;border-radius:6px\">Open the notebook</a>"
+            "<div style=\"font-size:13.5px;line-height:1.5;color:#59636E;margin-top:14px\">"
+            + (f"Sign in with {e(email)} and it's there." if added else
+               f"New here? Sign in with {e(email)} and we make your account. The invite works for {days} days.")
+            + "</div></td></tr>")
+    kicker = f"{by} {'added you to' if added else 'invited you to'} a notebook"
+    foot = ("Not expecting this? Ignore it. You can leave the notebook any time." if added else
+            "Not expecting this? Ignore it. Nobody joins until you sign in with this address.")
+    text = (f"{kicker}\n\n{title}\n{where}\n\n" + (f"\"{note}\" ({by})\n\n" if note else "") + f"In it: {who}\n\n"
+            f"Open the notebook: {link}\n\n" + (f"Sign in with {email} and it's there." if added else
+            f"New here? Sign in with {email} and we make your account. The invite works for {days} days.") + f"\n\n{foot}")
+    msg = {"from": r.sender, "to": [email], "subject": f"{kicker}: {title}"[:180], "text": text,
+           "html": r._shell(kicker, body, e(foot))}
+    return r.send("POST", "https://api.resend.com/emails",
+                  {"Authorization": f"Bearer {r.key}", "Content-Type": "application/json", "User-Agent": "relay-hub"},
+                  json.dumps(msg).encode())
 
 
 def resend_refusal(status: int, body: bytes) -> tuple:
@@ -338,6 +409,8 @@ class StepUpIn(BaseModel):
 
 def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = None) -> None:
     store, auth = hub.store, hub.auth
+    if resend is not None and not resend.home:
+        resend.home = getattr(hub, "public_url", None)
 
     # One-time cleanup, Nov 18 2026: before sign-in links waited for a press of "Sign in", a mail
     # scanner that opened Kobby's links was handed two email sessions. Every email session made
@@ -445,8 +518,8 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
             raise HTTPException(404, "email sign-in isn't set up on this hub")
         email = norm_email(body.email)
         with store.ro() as c:
-            known = bool(c.execute("SELECT 1 FROM people_emails WHERE email=?", (email,)).fetchone())
-        known = known or open_signup()              # open: a new address gets its code too, and becomes an account
+            known = bool(c.execute("SELECT 1 FROM people_emails WHERE email=?", (email,)).fetchone()) or invited(c, email)
+        known = known or open_signup()              # open (or invited to a notebook): a new address gets its code, and becomes an account
         code = keep_signin(email, known)
         if code is None:
             log(f"No sign-in email to {mask_email(email)}: one was asked for less than a minute ago")
@@ -673,7 +746,7 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
         with store.tx() as c:
             r = c.execute("SELECT handle FROM people_emails WHERE email=?", (email,)).fetchone()
             new = False
-            if not r and open_signup():                # open sign-up: the confirmed address makes the account
+            if not r and (open_signup() or invited(c, email)):   # open sign-up, or a notebook invite: the address makes the account
                 h = new_handle(c, email)
                 c.execute("INSERT INTO agents(handle,token_hash,caps,role,created) VALUES (?,?,?,?,?)",
                           (h, hub.hash("rly_" + secrets.token_urlsafe(32)), "[]", "human", hub.now()))
@@ -687,7 +760,11 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
                       (hub.hash(token), r["handle"], now, now + SESSION_DAYS * 86400, now, now))   # a sign-in: fresh
             c.execute("UPDATE agents SET last_seen=? WHERE handle=?", (now, r["handle"]))
             owner = bool(c.execute("SELECT owner FROM agents WHERE handle=?", (r["handle"],)).fetchone()["owner"])
-        return {"token": token, "handle": r["handle"], "owner": owner, "new": new}
+            joined = join_invited(c, r["handle"], email)
+        out = {"token": token, "handle": r["handle"], "owner": owner, "new": new}
+        if joined:
+            out["lab"] = joined[0]                       # the notebook they were invited to: the app opens it
+        return out
 
     @app.post("/auth/signout")
     def auth_signout(request: Request):
@@ -696,6 +773,122 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
             with store.tx() as c:
                 hub.end_session(c, hub.hash(tok))
         return {"signed_out": True}
+
+    # ------------------------------------------------------------ inviting a person to a notebook by email
+    # The notebook's head types an address. Someone already on the hub is in at once (and told by email); a new address
+    # gets an invite that waits INVITE_DAYS for its first sign-in. The emailed code is the proof the address is theirs, so
+    # the link carries no secret: it opens the notebook, and signing in with that address is what lets them in.
+    with store.tx() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS lab_invites(id TEXT PRIMARY KEY, lab TEXT NOT NULL, email TEXT NOT NULL, by TEXT NOT NULL,"
+                  " note TEXT, created REAL NOT NULL, expires REAL NOT NULL, joined REAL, joined_as TEXT, revoked REAL)")
+        c.execute("CREATE INDEX IF NOT EXISTS lab_invites_email ON lab_invites(email)")
+
+    def invited(c, email: str) -> bool:
+        have = c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_invites'").fetchone()
+        return bool(have and c.execute("SELECT 1 FROM lab_invites i JOIN labs l ON l.id=i.lab WHERE i.email=? AND i.joined IS NULL"
+                                       " AND i.revoked IS NULL AND i.expires>? AND COALESCE(l.archived,0)=0", (email, hub.now())).fetchone())
+
+    def add_to_lab(c, lab, handle: str, by: str) -> bool:
+        if c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], handle)).fetchone():
+            return False
+        c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?)", (lab["id"], handle, "member", hub.now()))
+        c.execute("DELETE FROM lab_join_asks WHERE lab=? AND handle=?", (lab["id"], handle))
+        hub.labs.event(c, lab, "member", f"{handle} joined the notebook, invited by {by}.", by=by, ref=handle)
+        hub.lab_changed(c, lab["thread"])
+        return True
+
+    def join_invited(c, handle: str, email: str) -> list:
+        """At a sign-in with a confirmed address: every notebook it was invited to and still waits, it joins. Newest first."""
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_invites'").fetchone():
+            return []
+        rows = c.execute("SELECT l.*, i.id AS iid, i.by AS iby FROM lab_invites i JOIN labs l ON l.id=i.lab WHERE i.email=? AND i.joined IS NULL"
+                         " AND i.revoked IS NULL AND i.expires>? AND COALESCE(l.archived,0)=0 ORDER BY i.created DESC",
+                         (email, hub.now())).fetchall()
+        out = []
+        for r in rows:
+            add_to_lab(c, r, handle, r["iby"])
+            c.execute("UPDATE lab_invites SET joined=?, joined_as=? WHERE id=?", (hub.now(), handle, r["iid"]))
+            if r["id"] not in out:
+                out.append(r["id"])
+        return out
+
+    def head_lab(c, me: dict, lab_id: str):
+        from .labs import LabError
+        if me["role"] != "human":
+            raise HTTPException(403, "Only a person invites people to a notebook.")
+        try:
+            lab = hub.labs.find(c, me["handle"], lab_id)
+        except LabError as x:
+            raise HTTPException(404, str(x)) from None
+        if lab["head"] != me["handle"]:
+            raise HTTPException(403, f"Only the notebook's head ({lab['head']}) invites people.")
+        return lab
+
+    def shown(c, h: str) -> str:
+        r = c.execute("SELECT * FROM agents WHERE handle=?", (h,)).fetchone()
+        return ((r["display_name"] if r is not None and "display_name" in r.keys() else None) or h).split(" ")[0] if r else h
+
+    @app.post("/labs/{lab_id}/invites")
+    def invite_to_lab(lab_id: str, body: LabInviteIn, request: Request, background: BackgroundTasks, me: dict = Depends(auth)):
+        if resend is None:
+            raise HTTPException(404, "This hub can't send email, so it can't invite by email. Add people by name instead.")
+        email, note = norm_email(body.email), " ".join((body.note or "").split())[:300] or None
+        now = hub.now()
+        with store.tx() as c:
+            lab = head_lab(c, me, lab_id)
+            if c.execute("SELECT COUNT(*) FROM lab_invites WHERE by=? AND created>?", (me["handle"], now - 86400)).fetchone()[0] >= INVITES_PER_DAY:
+                raise HTTPException(429, f"That's {INVITES_PER_DAY} invites today. Try again tomorrow.")
+            if c.execute("SELECT 1 FROM lab_invites WHERE lab=? AND email=? AND created>? AND revoked IS NULL", (lab["id"], email, now - 600)).fetchone():
+                raise HTTPException(429, f"{email} was invited a moment ago.")
+            mine = c.execute("SELECT email FROM people_emails WHERE handle=?", (me["handle"],)).fetchone()
+            if mine and mine["email"] == email:
+                raise HTTPException(400, "That's your own address.")
+            p = c.execute("SELECT handle FROM people_emails WHERE email=?", (email,)).fetchone()
+            if p and c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], p["handle"])).fetchone():
+                raise HTTPException(409, f"{p['handle']} is already in this notebook.")
+            iid = "li_" + secrets.token_hex(8)
+            c.execute("UPDATE lab_invites SET revoked=? WHERE lab=? AND email=? AND joined IS NULL AND revoked IS NULL", (now, lab["id"], email))
+            c.execute("INSERT INTO lab_invites(id,lab,email,by,note,created,expires,joined,joined_as) VALUES (?,?,?,?,?,?,?,?,?)",
+                      (iid, lab["id"], email, me["handle"], note, now, now + INVITE_DAYS * 86400, now if p else None, p["handle"] if p else None))
+            if p:
+                add_to_lab(c, lab, p["handle"], me["handle"])
+            steps = json.loads(lab["steps"]) if "steps" in lab.keys() and lab["steps"] else []
+            step = lab["step"] if "step" in lab.keys() else 0
+            where = f"Step {step + 1} of {len(steps)}, {steps[step]['name']}." if steps and 0 <= step < len(steps) and isinstance(steps[step], dict) else ""
+            members = [m["handle"] for m in c.execute("SELECT handle FROM lab_members WHERE lab=? ORDER BY joined", (lab["id"],))
+                       if m["handle"] != me["handle"] and (not p or m["handle"] != p["handle"])]
+            by = shown(c, me["handle"])
+            people = [(by[:1].upper(), by, True)] + [(shown(c, h)[:1].upper(), shown(c, h), False) for h in members[:5]]
+            title = (lab["question"] or lab["name"] or "").strip()
+        home = (getattr(hub, "public_url", None) or f"{request.url.scheme}://{request.url.netloc}").rstrip("/")
+        link = f"{home}/app#n/{lab['id']}"
+
+        def send():
+            status, raw = invite_mail(resend, email, by, title[:200], where, people, note or "", link, INVITE_DAYS, bool(p))
+            if not 200 <= status < 300:
+                log(f"Resend refused a notebook invite to {mask_email(email)}: status={status} "
+                    f"body={raw[:200].decode('utf-8', 'replace') if isinstance(raw, bytes) else str(raw)[:200]}")
+        background.add_task(send)
+        return {"id": iid, "email": email, "added": p["handle"] if p else None,
+                "said": f"{p['handle']} is in, and we emailed them." if p else f"Invited {email}. They're in when they sign in with it."}
+
+    @app.get("/labs/{lab_id}/invites")
+    def lab_invites(lab_id: str, me: dict = Depends(auth)):
+        with store.ro() as c:
+            lab = head_lab(c, me, lab_id)
+            rows = c.execute("SELECT id, email, by, created, expires FROM lab_invites WHERE lab=? AND joined IS NULL AND revoked IS NULL"
+                             " AND expires>? ORDER BY created DESC", (lab["id"], hub.now())).fetchall()
+        return {"invites": [dict(r) for r in rows]}
+
+    @app.delete("/labs/{lab_id}/invites/{iid}")
+    def cancel_lab_invite(lab_id: str, iid: str, me: dict = Depends(auth)):
+        with store.tx() as c:
+            lab = head_lab(c, me, lab_id)
+            n = c.execute("UPDATE lab_invites SET revoked=? WHERE id=? AND lab=? AND joined IS NULL AND revoked IS NULL",
+                          (hub.now(), iid, lab["id"])).rowcount
+        if not n:
+            raise HTTPException(404, "That invite was used or cancelled already.")
+        return {"cancelled": iid}
 
     # ------------------------------------------------------------ asking for an invite (strangers)
     with store.tx() as c:
