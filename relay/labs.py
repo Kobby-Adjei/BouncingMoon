@@ -547,11 +547,11 @@ class Labs:
         with self.hub.store.ro() as c:
             return self.out(c, self.find(c, me, ref), me)
 
-    def files(self, me: str, ref, ids: Optional[set] = None, at: Optional[float] = None) -> dict:
+    def files(self, me: str, ref, ids: Optional[set] = None, at: Optional[float] = None, all_versions: bool = False) -> dict:
         """The lab's files in one place: what people added, what agents wrote, datasets, run outputs. One entry per
         name, its latest version first, with how many versions there are. With `ids`: exactly those files, older
         versions too (a task or a run shows the very file it made). With `at`: as they were then (a report shows the
-        chart it was written with, not one a later run saved under the same name)."""
+        chart it was written with, not one a later run saved under the same name). With all_versions: one entry per file ID."""
         with self.hub.store.ro() as c:
             r = self.find(c, me, ref)
             rows = c.execute("SELECT file AS media, by AS sender, at AS time, task, run FROM lab_files WHERE lab=?"
@@ -570,14 +570,13 @@ class Labs:
                 continue
             if m["revoked"]:
                 continue
-            if ids is not None:
-                if m["id"] not in ids or m["id"] in by_name:
-                    continue
-                key = m["id"]
-            else:
-                key = (m["name"] or m["id"]).lower()
+            if ids is not None and m["id"] not in ids:
+                continue
+            distinct = ids is not None or all_versions
+            key = m["id"] if distinct else (m["name"] or m["id"]).lower()
             if key in by_name:
-                by_name[key]["versions"] += 1
+                if not distinct:
+                    by_name[key]["versions"] += 1
                 continue
             try:
                 card = self.hub.files.brief(m["id"])               # what it is, how big, whether its text was read

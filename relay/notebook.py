@@ -109,13 +109,16 @@ def held_by_autopilot(c, lab_id: str, eid: str):
     return r["text"].split(": ", 1)[1] if r and ": " in r["text"] else None
 
 
-def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = False, public: bool = False) -> dict:
+def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = False, public: bool = False,
+          whole_output: bool = False) -> dict:
     """hub: store, labs, tasks, hypotheses, provenance, experiments, nights, papers, cells (any of the last six may be
     missing). show_hidden: include the cells someone hid, marked. full: each code cell's whole code, uncut. public: the
-    notebook as its shared read-only link shows it (me is its head): in a blind step, nobody's work in that step yet."""
+    notebook as its shared read-only link shows it (me is its head): in a blind step, nobody's work in that step yet.
+    whole_output: include the saved task results, logs, and run details for the ZIP export."""
     name = me["handle"]
     viewer = "\0" if public else name                   # who the blind step is blind for: on a shared page, everyone
     code_of = lambda code: {"code": (code or "") if full else _clip(code), "code_clipped": not full and len(code or "") > TEXT_MAX}
+    output = lambda text, limit=TEXT_MAX: (text or "") if whole_output else _tail(text, limit)
     hy, prov, tk = getattr(hub, "hypotheses", None), getattr(hub, "provenance", None), hub.tasks
     cells, ideas, paper_ids = [], [], []
     with hub.store.ro() as c:
@@ -189,7 +192,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                 continue                                 # "read your run's output", given to a person: the output is right there in its cell
             o = tk.out(c, t)
             base = {"id": f"t{t['id']}", "task": t["id"], "time": t["created"], "by": t["owner"], "giver": t["giver"], "what": _clip(t["what"], 4000),
-                    "status": t["status"], "result": _clip(t["result"]), "started": t["started"], "finished": t["finished"],
+                    "status": t["status"], "result": (t["result"] or "") if whole_output else _clip(t["result"]),
+                    "started": t["started"], "finished": t["finished"],
                     "seconds": round(t["finished"] - (t["started"] or t["created"])) if t["finished"] else None,
                     "doing": o.get("doing"), "progress": _tail(o.get("progress"), 2000) if t["status"] == "working" else None,
                     "quiet": o["quiet"], "reach": o["reach"], "cost": o.get("cost") or 0, "idea": idea_of(t), "purpose": purpose,
@@ -237,12 +241,16 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                 last = c.execute("SELECT status, same, exit_code, seconds, by FROM code_reruns WHERE run=? ORDER BY id DESC LIMIT 1", (x["id"],)).fetchone()
                 t = by_id.get(x["task"])
                 counts = (idea_of(t) if t else None) or ran_for.get(f"code_run:{x['id']}")
+                manifest = json.loads(x["manifest"] or "{}") if "manifest" in x.keys() else {}
                 cells.append({"kind": "run", "id": f"r{x['id']}", "run": x["id"], "ref": f"code_run:{x['id']}", "time": x["created"], "by": x["by"],
                               "task": x["task"], "idea": counts, "check": bool(t and t["kind"] == "check"),
                               "pilot": bool(not counts and measures(x["stdout"]) and not (t and t["kind"] == "check")),
-                              **code_of(x["code"]), "stdout": _tail(x["stdout"]), "stderr": _tail(x["stderr"], 3000),
+                              **code_of(x["code"]), "stdout": output(x["stdout"]), "stderr": output(x["stderr"], 3000),
                               "exit_code": x["exit_code"], "seconds": x["seconds"], "rerun": dict(last) if last else None,
-                              "can_rerun": bool(json.loads(x["manifest"] or "{}").get("box")) if "manifest" in x.keys() else False})
+                              "can_rerun": bool(manifest.get("box")),
+                              **({"packages": manifest.get("packages", []),
+                                  "inputs": [{k: f.get(k) for k in ("name", "sha256")} for f in manifest.get("files", [])
+                                             if isinstance(f, dict)]} if whole_output else {})})
 
         # ---- runs that wait for an OK (or ran after one), on the lab's machine
         from .modelcalls import summary as calls_summary     # a run's model calls, in one line (modelcalls.py)
@@ -260,13 +268,15 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                 counts = (idea_of(t) if t else None) or linked.get(e["id"]) or ran_for.get(e["id"])
                 cells.append({"kind": "experiment", "id": e["id"], "ref": e["id"], "time": e["created"], "by": e["proposed_by"], "title": e["title"],
                               "pilot": bool(not counts and (e.get("pilot") or measures(e["code"]) or measures(e["log"]))),
-                              "why": e["why"], **code_of(e["code"]), "log": _tail(e["log"]), "status": e["status"], "minutes": e["minutes"],
+                              "why": e["why"], **code_of(e["code"]), "log": output(e["log"]), "status": e["status"], "minutes": e["minutes"],
                               "seconds": e["seconds"], "runner": e["runner"], "error": e["error"], "exit_code": e["exit_code"],
                               "approved_by": e["approved_by"], "network": e["network"], "gpu": e["gpu"],
                               "task": e["task"], "idea": counts,
                               "stop_requested": e["stop_requested"], "replaces": e.get("replaces"), "from_run": e.get("from_run"),
                               "held": held_by_autopilot(c, lab["id"], e["id"]) if e["status"] == "proposed" else None,
                               "check": bool(t and t["kind"] == "check"),
+                              **({k: e[k] for k in ("filename", "preset", "requirements", "inputs", "outputs",
+                                                   "started", "finished")} if whole_output else {}),
                               **({"models": e["model_labels"], "model_cap": e["model_cap"], "model_ids": e["model_ids"], "model_calls": calls_summary(c, e["id"])}
                                  if e.get("models") else {})})
 

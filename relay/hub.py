@@ -2469,6 +2469,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     app.state.loop = autopilot.hub.loop = talk.hub.loop = loop     # the head's Approve on a finished task OKs what it handed on
     loop_mod.mount(app, auth, loop)
     from . import notebook as notebook_mod; notebook_mod.mount(app, auth)    # a lab as cells in order, one read (notebook.py)
+    from . import notebook_export
+    notebook_export.mount(app, auth, signer, lambda: mail_home())
     from . import cells as cells_mod                  # text cells, and hiding a cell without touching the record (cells.py)
     cells = cells_mod.Cells(SimpleNamespace(store=store, now=_now, labs=labs, person_of=person_of, lab_changed=lab_changed,
                                             notebook=lambda: notebook_mod.parts(app)))

@@ -6111,6 +6111,34 @@ async function downloadMarkdown() {
   saveFile(text + "\n", `${x.name}.md`, "text/markdown");
 }
 const fileName = (lab = NB.lab) => (lab.name || "notebook").replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "notebook";
+let downloadingNotebookZip = false;
+async function downloadNotebookZip() {
+  if (!NB || downloadingNotebookZip) return;
+  const lab = NB.lab;
+  downloadingNotebookZip = true;
+  try {
+    const response = await fetch(`/labs/${enc(lab.id)}/notebook.zip`, {
+      headers: { Authorization: "Bearer " + KEY }, cache: "no-store",
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      throw new Error(typeof body?.detail === "string" ? body.detail : "Couldn't download the notebook ZIP.");
+    }
+    saveBlob(await response.blob(), `${fileName(lab)}.zip`);
+    const missing = Number(response.headers.get("X-Relay-Missing-Files"));
+    if (missing) {
+      sheet({ title: "Notebook ZIP downloaded", yes: null, no: "Close", body: [
+        h("p", { text: `${plural(missing, "file")} could not be included. See files.json in the ZIP.` }),
+      ] });
+    } else done(null, "Downloaded");
+  } catch (error) {
+    sheet({ title: "Download notebook as ZIP", yes: null, no: "Close", body: [
+      h("p", { class: "err", text: error.message || "Couldn't download the notebook ZIP." }),
+    ] });
+  } finally {
+    downloadingNotebookZip = false;
+  }
+}
 async function downloadProofs() {
   const list = NB.ideas.filter((x) => x.status !== "untested" || x.test);
   if (!list.length) return toast("No proof files yet: an idea gets one once it's tested or its test is locked.");
@@ -6195,6 +6223,8 @@ function fileMenu() {
     { label: "Open…", about: n ? String(n) : "", need: !!n, title: n ? `${n} in your other notebooks ${n === 1 ? "needs" : "need"} you: they're listed first` : null, run: openSheet },
     head ? { label: "Rename", cmd: "Rename, or edit the question", run: editTitle } : null,
     member ? { label: "Make a copy…", title: "The question, the plan, the people and your text and unrun code. No evidence comes along.", run: copyNotebook } : null, "-",
+    member ? { label: downloadingNotebookZip ? "Preparing notebook ZIP…" : "Download notebook as ZIP",
+      icon: "down", off: downloadingNotebookZip, run: downloadNotebookZip } : null,
     NB ? { label: "Download as .ipynb", icon: "down", run: downloadIpynb } : null, NB ? { label: "Download as Markdown", icon: "down", run: downloadMarkdown } : null,
     NB ? { label: "Download the proof files", icon: "down", run: downloadProofs } : null, member ? { label: "Upload a .ipynb…", title: "As text and code cells", run: importIpynb } : null, "-",
     NB && (head || NB.lab.shared) ? { label: "Share…", icon: "share", about: NB.lab.shared ? "link on" : "", run: shareSheet } : null,
