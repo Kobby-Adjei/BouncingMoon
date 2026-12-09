@@ -174,6 +174,8 @@ def test_the_shell_is_the_approved_design():
     assert "faces(), meButton());" in top and "share" not in top.lower() and "runtimeButton" not in top
     faces = cut("function faces() {", "// ------------------------------------------------------------------ autopilot")
     assert 's === "work" ? "busy" : s === "stuck" ? "stuck" : ""' in faces and "`Agents: ${st.map(([p, s]) => `${nm(p.handle)} ${STATE_WORDS[s]}`).join(\", \")}`" in faces
+    # the people in it with you show too, after the agents and with no ring: a person who joins shows up
+    assert 'avatar(p.handle, ""); a.classList.add("pface");' in faces and "People: ${folk.map" in faces and ".faces > :not(.pface) + .pface" in html
     assert "text:" not in faces and "h(\"span\"" not in faces                                    # no words beside the faces
     assert ".av.busy { box-shadow: none; border: 2px dashed var(--amber);" in html and ".av.stuck { box-shadow: none; border: 3px double var(--red); }" in html
     # a face has no colour of its own: you are solid ink, everyone else paper with an ink line
