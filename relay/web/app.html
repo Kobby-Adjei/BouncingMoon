@@ -921,6 +921,12 @@ button.lvgo:hover { background: var(--hover); color: var(--ink); }
 .lvbrief .lvgo { align-items: flex-start; gap: 10px; flex: 1 1 auto; }
 .lvbrief .lvt { font-family: "BM Serif", Georgia, serif; font-size: 18px; line-height: 1.35; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .lvbrief.full .lvt { display: block; -webkit-line-clamp: unset; overflow: visible; }
+.lvbrief.structured { flex-wrap: wrap; gap: 6px 10px; }
+.lvreport { flex: 1 0 100%; min-width: 0; max-height: min(240px, 42dvh); overflow: auto; overflow-wrap: anywhere; }
+.lvreport-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; font: 18px/1.3 "BM Serif", Georgia, serif; }
+.lvreport dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 8px; margin: 7px 0 0; }
+.lvreport dt { font-weight: 600; }
+.lvreport dd { margin: 0; }
 .lvbrief .lvgo { cursor: pointer; text-align: left; }
 .lvbrief .lvage { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; color: var(--ink2); font-size: 13.5px; }
 .lvgoal { font-weight: 600; }

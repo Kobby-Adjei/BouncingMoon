@@ -4581,14 +4581,26 @@ function liveRetry(c) {
   return [w.one, w.two].find((a) => a && a.label === "Try again" && a.run) || null;
 }
 const liveSaid = new Map();                    // what each line said last: a line whose words change fades in
+const BRIEF_LABELS = ["Where we are", "Who did what", "What happens next"];
+function briefLines(say) {
+  const lines = say.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  if (lines.length !== BRIEF_LABELS.length) return null;
+  const parts = BRIEF_LABELS.map((label, i) => {
+    const prefix = label + ":";
+    return lines[i].toLowerCase().startsWith(prefix.toLowerCase()) ? lines[i].slice(prefix.length).trim() : "";
+  });
+  return parts.every(Boolean) ? parts : null;
+}
 function liveLines(box) {
   if (!NB || !box) return;
   if (openMenu && openMenu.btn && box.contains(openMenu.btn)) return;      // a menu open from a line: it stays as it is
   const pick = ui.pick, x = pick && pick.needs[0], c0 = x && x.at ? NB.cells.find((k) => k.id === x.at) : null;
   const rows = [], goal = goalSay(x);
-  const w = NB.where && NB.where.say ? NB.where : null, n = (NB.lab.steps || []).length;
-  if (goal || w) rows.push({ key: "goal", cls: "s-goal", face: w ? w.by : null, text: w ? w.say : `${goal.goal} ${goal.say}`.trim(), head: w ? null : goal.goal, rest: w ? null : goal.say,
-    at: w ? w.said_at : null });
+  const w = NB.where && NB.where.say ? NB.where : null;
+  const question = NB.lab.question || NB.lab.name || "";
+  if (goal || w) rows.push({ key: "goal", cls: "s-goal", face: w ? w.by : null,
+    text: `${question} ${w ? w.say : goal.say}`.trim(), head: question, rest: w ? w.say : goal.say,
+    lines: w ? briefLines(w.say) : null, at: w ? w.said_at : null });
   if (x) {
     const words = x.k === "approve" && c0 ? `Waiting for ${x.main ? "your" : "an"} OK on “${short(c0.title, 60)}”` : x.k === "stuck" && c0 ? stuckSay(c0) : short(x.why, 120);
     rows.push({ key: "need", cls: "s-need", target: `${x.k}:${x.at || ""}:${(x.ids || []).join(",")}`, face: c0 && c0.by !== ME.handle ? c0.by : null, ring: "need", text: words, at: null, go: x.at ? () => jump(x.at) : null,
@@ -4607,7 +4619,13 @@ function liveLines(box) {
   const gi = rows.findIndex((r) => r.key === "goal"), ni = rows.findIndex((r) => r.key === "need");
   if (gi >= 0 && ni >= 0) { Object.assign(rows[gi], { need: rows[ni] }); rows.splice(ni, 1); }   // the decision sits on the lead's line
   const fullK = "live-brief", full = ui.open.has(fullK);
-  const brief = (r) => h("div", { class: "lv s-goal lvbrief" + (full ? " full" : ""), "data-line": "goal" },
+  const brief = (r) => h("div", { class: "lv s-goal lvbrief" + (r.lines ? " structured" : full ? " full" : ""), "data-line": "goal" },
+    r.lines ? h("div", { class: "lvreport" },
+      h("div", { class: "lvreport-title" }, h("b", { class: "lvgoal", text: r.head }),
+        h("span", { class: "lvage", title: nm(r.face), "aria-label": `Updated by ${nm(r.face)} ${ago(r.at)}` },
+          avatar(r.face, "lvav"), ` ${ago(r.at)}`)),
+      h("dl", { "aria-label": "Research update" }, ...r.lines.flatMap((text, i) =>
+        [h("dt", { text: BRIEF_LABELS[i] }), h("dd", { text })]))) :
     h("button", { class: "lvgo", type: "button", "data-k": "live-go-goal", "aria-expanded": String(full), title: full ? "Show less" : "Read it all",
       "aria-label": r.text, onclick: () => { full ? ui.open.delete(fullK) : ui.open.add(fullK); box.dataset.sig = ""; liveLines(box); } },
       r.head != null ? h("span", { class: "lvt" }, h("b", { class: "lvgoal", text: r.head }), r.rest ? " " + r.rest : "") : h("span", { class: "lvt", text: r.text }),
