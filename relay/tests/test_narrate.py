@@ -475,6 +475,11 @@ def test_the_lead_says_where_the_whole_notebook_stands_and_the_newest_one_shows(
     call(c, lead, "narrate", {"task": n, "where": "The quick check says yes for 2 of 3 models. Next is the pilot; it needs your OK."})
     w = notebook(c, head, x)["where"]
     assert w["by"] == "claude-lead" and w["say"].startswith("The quick check says yes") and w["said_at"]
+    report = ("Where we are: The first test found a small gain.\n"
+              "Who did what: Codex found a difference in document length.\n"
+              "What happens next: We will check the comparison before asking you to run it again.")
+    call(c, lead, "narrate", {"task": n, "where": report})
+    assert notebook(c, head, x)["where"]["say"] == report
     r = c.post("/mcp", headers=H(lead), json={"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "narrate", "arguments": {"task": n}}}).json()["result"]
     assert r.get("isError")                                       # neither a line nor a where: nothing to say
 

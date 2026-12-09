@@ -35,13 +35,16 @@ SAY_DESCRIPTION = ("One short line to the person, before this runs: what you're 
                    "\"you\", like a colleague at their desk (\"Checking your 40 clips are usable\"). No IDs, no jargon.")
 OUTCOME_DESCRIPTION = ("One short line to the person on how it went, said to them as \"you\" (\"38 of your clips are fine; 2 are mostly "
                        "silence, swapping them\"). No IDs.")
-WHERE_DESCRIPTION = ("Where the whole notebook stands, for the person, one or two sentences as its lead: what we've found, what it "
-                     "means and what happens next (\"The quick check says yes for 2 of the 3 models, by about 12%. Next is the pilot on "
-                     "your 40 photos; it just needs your OK.\"). Shown first above their chat box until you send a newer one.")
+WHERE_DESCRIPTION = ("Lead only. Update the moon strip above the typing box after a meaningful change. Use three short lines, "
+                     "under 400 characters total: 'Where we are: …', 'Who did what: …', and 'What happens next: …'. "
+                     "Use a newline between lines. The notebook already shows its research question above them. Write in plain "
+                     "English for someone joining now. Name the people or agents whose work mattered and explain why the next "
+                     "step matters, who will take it, and whether it needs the person's decision.")
 NARRATE_DESCRIPTION = ("Tell the person in one short line what the run or check you just did showed, said to them as \"you\" "
                        "(\"38 of your clips are fine; 2 are mostly silence, so I'm swapping them\"). It's written under that step in the notebook. "
                        "Use it after a run whose result matters; `of` names the run (code_run:N or ex_…) when it isn't your last one. "
-                       "The notebook's lead also gives `where` after anything that changes the picture: a step ends, a result lands, something breaks.")
+                       "For a result, blocker, change of plan, or upcoming decision, record what changed in `say` so the lead "
+                       "can use it. The lead publishes `where` from the recorded findings before advancing the plan or asking for a decision.")
 RULE = ("Talk to the person, not about them: everything you write for them (say, narrate, your notes, questions and results) "
         "is addressed to them as \"you\", plainly, like a colleague at their desk. Never write about them in the third person, "
         "and never talk to other agents over their head. Narrate as you go: give `say` (one short line: \"Checking your 40 "
@@ -49,6 +52,10 @@ RULE = ("Talk to the person, not about them: everything you write for them (say,
         "them what it showed with narrate (\"38 of your clips are fine; 2 are mostly silence, so I'm swapping them\"); and give "
         "finish_task a `say` line too. No IDs, no jargon, no rhetorical questions. With autopilot off, a task you hand to "
         "another agent waits for the person's OK: say in its `say` why it's worth their OK. "
+        "When you have a result, blocker, or proposed change that affects the plan, record it with `narrate` and tell the "
+        "notebook lead in your handoff or task result, with the evidence. If you're the lead, read the team's updates and "
+        "refresh `narrate.where` at the first plan and whenever a finding, blocker, decision, or next step changes. "
+        "Use the three lines in the tool description. Say what remains uncertain and wait for approval where required. "
         "The notebook ends in a report the person can read and share: at its last step (or when they ask for the write-up), "
         "its lead writes it as report.md in finish_task's `files`. A title (# …), then in plain words: what we asked, what we "
         "found (each claim with its source or run), what held up under checks and what didn't, and what's next. Write it for "
