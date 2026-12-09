@@ -5540,7 +5540,7 @@ async function runtimeSheet() {
 }
 
 // ------------------------------------------------------------------ sharing, the plan, the notebooks, you
-// The head invites a person by email: someone already here is in at once, a new address joins at its first sign-in
+// The head invites a person by email: they join when they open the link, signed in with that address
 function inviteBox() {
   if (!isHead() || !AUTH.email) return null;
   const mail = input({ type: "email", placeholder: "name@lab.org", "aria-label": "Their email", autocomplete: "off", "data-k": "invite-email" });
@@ -5567,7 +5567,7 @@ function inviteBox() {
     } catch (y) { err.textContent = y.message; }
     go.disabled = false;
   } }, h("h3", { class: "shh", text: "Invite by email" }),
-    h("p", { class: "hint", text: "They get an email with the notebook. A new address joins the first time it signs in, within 7 days." }),
+    h("p", { class: "hint", text: "They get an email with the notebook. The link works for 7 days." }),
     h("div", { class: "row" }, h("div", { class: "grow" }, mail), go), note, err);
   paint();
   return h("div", { class: "stack" }, form, list);
@@ -5622,10 +5622,20 @@ async function openSheet() {
     isPerson() ? h("div", null, h("button", { class: "btn primary", type: "button", onclick: () => { closeSheets(); go("new"); } }, "New notebook")) : null] });
 }
 async function invitePerson() {
-  const nm = input({ placeholder: "ama", maxlength: "32" }); slug(nm);
+  if (LAB && isHead() && AUTH.email) {             // in a notebook you lead: by email, as Share does (they get the notebook)
+    const lab = LAB, mail = input({ type: "email", placeholder: "name@lab.org", autocomplete: "off", "data-k": "invite-email" });
+    const note = input({ placeholder: "A note for them (optional)", maxlength: "300", "aria-label": "A note for them" });
+    const r = await sheet({ title: "Invite a person", yes: "Invite", busy: "Sending…", body: [field("Their email", mail, "They get an email with this notebook. The link works for 7 days."), note],
+      run: async () => { if (!mail.value.trim()) throw new Error("Their email, please."); return api("POST", `/labs/${enc(lab)}/invites`, { email: mail.value.trim(), note: note.value.trim() || null }); } });
+    if (r) done(null, `Invited ${r.email}`, true);
+    return;
+  }
+  const nm = input({ placeholder: "ama or ama@lab.org", maxlength: "254" }); slug(nm);
   const out = h("div", { class: "stack" });
-  const made = await sheet({ title: "Invite a person", yes: "Make a link", busy: "Making it…", body: [field("Their name here", nm, "They join with one press and a passkey. The link works once, for three days."), out],
-    run: async () => { if (!nm.value.trim()) throw new Error("Give them a name."); return api("POST", "/invites", { handle: nm.value.trim(), hours: 72, role: "human" }); } });
+  // an email is fine: its name part becomes theirs (Ama.Mensah@lab.org → ama.mensah)
+  const handleOf = (v) => (v.includes("@") ? v.split("@")[0] : v).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[-._]+|[-._]+$/g, "").slice(0, 32);
+  const made = await sheet({ title: "Invite a person", yes: "Make a link", busy: "Making it…", body: [field("Their name or email", nm, "They join with one press and a passkey. The link works once, for three days."), out],
+    run: async () => { const hd = handleOf(nm.value.trim()); if (!hd) throw new Error("Give them a name."); return api("POST", "/invites", { handle: hd, hours: 72, role: "human" }); } });
   if (made) sheet({ title: `A link for ${made.handle}`, yes: null, no: "Done", body: [h("p", { text: "Send them this. It carries no key of yours." }), copyBlock(`${ORIGIN}/join#${made.code}`, "Copy link"),
     LAB && isHead() ? h("p", { class: "hint", text: `Once they've joined, add them to this notebook from Agents.` }) : null] });
 }
