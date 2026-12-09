@@ -157,8 +157,9 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {
             "task": {"type": "integer", "description": "Your open task"},
             "say": {"type": "string", "description": NARRATE.OUTCOME_DESCRIPTION},
-            "of": {"type": "string", "description": "The run it's about (code_run:N or ex_…), when it isn't your last one"}},
-            "required": ["task", "say"], "additionalProperties": False},
+            "of": {"type": "string", "description": "The run it's about (code_run:N or ex_…), when it isn't your last one"},
+            "where": {"type": "string", "description": NARRATE.WHERE_DESCRIPTION}},
+            "required": ["task"], "additionalProperties": False},
     },
     {
         "name": "switch_model",
@@ -742,7 +743,7 @@ def mount(app, hub) -> None:
 
     def tool_narrate(me, args):
         try:
-            return hub.narration.narrate(me, int(args.get("task")), args.get("say"), args.get("of")), {"task": int(args.get("task"))}
+            return hub.narration.narrate(me, int(args.get("task")), args.get("say"), args.get("of"), args.get("where")), {"task": int(args.get("task"))}
         except (TypeError, ValueError) as e:
             raise ToolError(str(e) if str(e) else "task: your open task.")
 

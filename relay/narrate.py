@@ -35,9 +35,13 @@ SAY_DESCRIPTION = ("One short line to the person, before this runs: what you're 
                    "\"you\", like a colleague at their desk (\"Checking your 40 clips are usable\"). No IDs, no jargon.")
 OUTCOME_DESCRIPTION = ("One short line to the person on how it went, said to them as \"you\" (\"38 of your clips are fine; 2 are mostly "
                        "silence, swapping them\"). No IDs.")
+WHERE_DESCRIPTION = ("Where the whole notebook stands, for the person, one or two sentences as its lead: what we've found, what it "
+                     "means and what happens next (\"The quick check says yes for 2 of the 3 models, by about 12%. Next is the pilot on "
+                     "your 40 photos; it just needs your OK.\"). Shown first above their chat box until you send a newer one.")
 NARRATE_DESCRIPTION = ("Tell the person in one short line what the run or check you just did showed, said to them as \"you\" "
                        "(\"38 of your clips are fine; 2 are mostly silence, so I'm swapping them\"). It's written under that step in the notebook. "
-                       "Use it after a run whose result matters; `of` names the run (code_run:N or ex_…) when it isn't your last one.")
+                       "Use it after a run whose result matters; `of` names the run (code_run:N or ex_…) when it isn't your last one. "
+                       "The notebook's lead also gives `where` after anything that changes the picture: a step ends, a result lands, something breaks.")
 RULE = ("Talk to the person, not about them: everything you write for them (say, narrate, your notes, questions and results) "
         "is addressed to them as \"you\", plainly, like a colleague at their desk. Never write about them in the third person, "
         "and never talk to other agents over their head. Narrate as you go: give `say` (one short line: \"Checking your 40 "
@@ -819,17 +823,23 @@ class Narration:
                 self.put(c, lab, f"task:{int(task)}", me, outcome=say)
                 self._changed(c, lab)
 
-    def narrate(self, me: str, task, say, of: Optional[str] = None) -> str:
+    def narrate(self, me: str, task, say, of: Optional[str] = None, where: Optional[str] = None) -> str:
         """narrate: the outcome line of the run or check the agent just did (or the one `of` names) in this task; with
         none, the task's own line for now."""
-        say = line(say)
-        if not say:
+        say, where = line(say), (str(where).strip()[:400] or None) if where else None
+        if not say and not where:
             raise ValueError("say: one short line on what it showed.")
         with self.hub.store.tx() as c:
             lab = self._lab_of_task(c, task)
             t = c.execute("SELECT owner FROM lab_tasks WHERE id=?", (task,)).fetchone() if task is not None else None
             if not lab or not t or t["owner"] != me:
                 raise ValueError("task: your own open task.")
+            if where:                          # the lab's one "where we are": the newest one stands
+                c.execute("INSERT INTO narration(lab,ref,by,say,said_at) VALUES (?,?,?,?,?) ON CONFLICT(lab,ref) DO UPDATE SET "
+                          "by=excluded.by, say=excluded.say, said_at=excluded.said_at", (lab, "where", me, where, self.hub.now()))
+                if not say:
+                    self._changed(c, lab)
+                    return "Shown first above the person's chat box."
             ref = None
             if of:
                 of = str(of).strip()

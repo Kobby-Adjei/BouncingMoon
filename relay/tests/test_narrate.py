@@ -461,3 +461,19 @@ def test_each_working_task_carries_its_agents_latest_line_for_the_live_lines_in_
     app.state.narration.live("claude-lead", n, "Too late")       # a closed task takes no live line
     with app.state.store.ro() as db:
         assert db.execute("SELECT say FROM narration WHERE lab=? AND ref=?", (x["id"], f"live:{n}")).fetchone()["say"] == "Splitting your audio into clips"
+
+
+def test_the_lead_says_where_the_whole_notebook_stands_and_the_newest_one_shows(lab):
+    """Founder: as the lead, tell me where we are in a sentence or two. narrate's `where` is the notebook's one standing
+    update: the newest stands, it needs no `say`, and the person's notebook carries it (a public page doesn't)."""
+    c, app, head, toks, x = lab
+    lead = toks["claude-lead"]
+    n = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "claude-lead", "what": "Run the quick check."}).json()["task"]["id"]
+    call(c, lead, "start_task", {"task": n})
+    assert notebook(c, head, x)["where"] is None
+    call(c, lead, "narrate", {"task": n, "where": "The clips are in. Next is the quick check."})
+    call(c, lead, "narrate", {"task": n, "where": "The quick check says yes for 2 of 3 models. Next is the pilot; it needs your OK."})
+    w = notebook(c, head, x)["where"]
+    assert w["by"] == "claude-lead" and w["say"].startswith("The quick check says yes") and w["said_at"]
+    r = c.post("/mcp", headers=H(lead), json={"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "narrate", "arguments": {"task": n}}}).json()["result"]
+    assert r.get("isError")                                       # neither a line nor a where: nothing to say

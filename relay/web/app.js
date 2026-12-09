@@ -4276,9 +4276,11 @@ function askBar() {
     onpointerdown: (e) => e.preventDefault(), onclick: () => { const i = ta.selectionStart ?? ta.value.length, pre = ta.value.slice(0, i);
       const add = (pre && !/\s$/.test(pre) ? " " : "") + "@"; ta.value = pre + add + ta.value.slice(i); ta.focus(); ta.setSelectionRange(i + add.length, i + add.length); fit(); show(); paint(); } }, "@");
   ta.title = "Enter sends · Shift+Enter, a new line · @ chooses who";
-  const form = h("form", { class: "askform", onsubmit: (e) => { e.preventDefault(); go(); } }, ideaLine, h("div", { class: "askfoot" }, toLine), h("div", { class: "askrow" }, whoSlot, at, ta, send), err);
-  const lines = h("div", { class: "asklive", "data-k": "ask-live", role: "status", "aria-live": "polite", "aria-label": "Working now" });
-  askNode = h("section", { class: "askbar", id: "c-ask", "aria-label": "Ask or tell an agent" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, list, lines, form));
+  // the box has two layers: on top the lead's word on where things stand (its one decision for you, the agents behind their
+  // faces), under a hairline the place you type
+  const lines = h("div", { class: "asklive", "data-k": "ask-live", role: "status", "aria-live": "polite", "aria-label": "Where things stand" });
+  const form = h("form", { class: "askform", onsubmit: (e) => { e.preventDefault(); go(); } }, lines, ideaLine, h("div", { class: "askfoot" }, toLine), h("div", { class: "askrow" }, whoSlot, at, ta, send), err);
+  askNode = h("section", { class: "askbar", id: "c-ask", "aria-label": "Ask or tell an agent" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, list, form));
   // typing: the lines fold to one, by a class only, so the box, its height and the caret never move
   const typing = () => askNode.classList.toggle("typing", document.activeElement === ta && !!ta.value.trim());
   ta.addEventListener("input", typing); ta.addEventListener("focus", typing); ta.addEventListener("blur", typing);
@@ -4328,6 +4330,14 @@ function liveAgents(skip, every) {
   const out = [...one.values()].sort((a, b) => b.at - a.at);
   return every ? out : out.slice(0, LIVE_MAX);
 }
+function chev(up) {
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  s.setAttribute("viewBox", "0 0 12 12"); s.setAttribute("class", "lvchev" + (up ? " up" : "")); s.setAttribute("aria-hidden", "true");
+  const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  for (const [k, v] of [["d", "M3 4.5 6 7.5 9 4.5"], ["fill", "none"], ["stroke", "currentColor"], ["stroke-width", "1.5"], ["stroke-linecap", "round"], ["stroke-linejoin", "round"]]) p.setAttribute(k, v);
+  s.append(p);
+  return s;
+}
 // the goal line, first above the box: the notebook's question, then where it stands, every agent's branch said in a sentence
 function goalSay(x) {
   const lab = NB.lab, n = (lab.steps || []).length, cur = lab.current && lab.current.name;
@@ -4353,7 +4363,9 @@ function liveLines(box) {
   if (openMenu && openMenu.btn && box.contains(openMenu.btn)) return;      // a menu open from a line: it stays as it is
   const pick = ui.pick, x = pick && pick.needs[0], c0 = x && x.at ? NB.cells.find((k) => k.id === x.at) : null;
   const rows = [], goal = goalSay(x);
-  if (goal) rows.push({ key: "goal", cls: "s-goal", text: `${goal.goal} ${goal.say}`.trim(), head: goal.goal, rest: goal.say, at: null, go: NB.lab.steps && NB.lab.steps.length ? stepsSheet : null });
+  const w = NB.where && NB.where.say ? NB.where : null, n = (NB.lab.steps || []).length;
+  if (goal || w) rows.push({ key: "goal", cls: "s-goal", face: w ? w.by : null, text: w ? w.say : `${goal.goal} ${goal.say}`.trim(), head: w ? null : goal.goal, rest: w ? null : goal.say,
+    at: w ? w.said_at : null, go: n ? stepsSheet : null });
   if (x) {
     const words = x.k === "approve" && c0 ? `Waiting for ${x.main ? "your" : "an"} OK on “${short(c0.title, 60)}”` : x.k === "stuck" && c0 ? stuckSay(c0) : short(x.why, 120);
     rows.push({ key: "need", cls: "s-need", face: c0 && c0.by !== ME.handle ? c0.by : null, ring: "need", text: words, at: null, go: x.at ? () => jump(x.at) : null,
@@ -4364,16 +4376,34 @@ function liveLines(box) {
     rows.push({ key: a.c.by, cls: "s-" + a.state, face: a.c.by, ring: a.state === "work" ? "busy" : a.state === "stuck" ? "stuck" : "need", text: a.text, at: a.at,
       go: () => jump(cid), retry: a.state === "stuck" ? liveRetry(a.c) : null, cid });
   }
-  const sig = JSON.stringify(rows.map((r) => [r.key, r.text, r.at == null ? null : ago(r.at), r.ring, r.main ? r.main.label : null, (r.more || []).length, r.also || 0, !!r.retry, r.cid || null]));
+  const sig = JSON.stringify([ui.open.has("live-agents"), NB.where ? NB.where.said_at : null, ...rows.map((r) => [r.key, r.text, r.at == null ? null : ago(r.at), r.ring, r.main ? r.main.label : null, (r.more || []).length, r.also || 0, !!r.retry, r.cid || null])]);
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
   const had = box.contains(document.activeElement) && document.activeElement.dataset.k;
+  const agents = rows.filter((r) => r.cid), openK = "live-agents", open = ui.open.has(openK);
+  const gi = rows.findIndex((r) => r.key === "goal"), ni = rows.findIndex((r) => r.key === "need");
+  if (gi >= 0 && ni >= 0) { Object.assign(rows[gi], { need: rows[ni] }); rows.splice(ni, 1); }   // the decision sits on the lead's line
+  const brief = (r) => h("div", { class: "lv s-goal lvbrief", "data-line": "goal" },
+    h("button", { class: "lvgo", type: "button", "data-k": "live-go-goal", title: `${NB.lab.question || NB.lab.name}. The plan`, "aria-label": `${r.text}. The plan`, onclick: r.go || null },
+      r.head != null ? h("span", { class: "lvt" }, h("b", { class: "lvgoal", text: r.head }), r.rest ? " " + r.rest : "") : h("span", { class: "lvt", text: r.text }),
+      r.at != null ? h("span", { class: "lvage" }, r.face ? avatar(r.face, "lvav") : null, ` ${ago(r.at)}`) : null),
+    r.need && r.need.main ? h("button", { class: "btn small primary", type: "button", "data-k": "live-" + r.need.main.k, title: r.need.text, "aria-label": `${r.need.main.label}: ${r.need.text}`,
+      onclick: r.need.main.run }, r.need.approve ? [IC.check(), r.need.main.label] : r.need.main.label) : null,
+    r.need && r.need.more && r.need.more.length ? h("button", { class: "x nmore", type: "button", "data-k": "live-more", "aria-haspopup": "menu", "aria-expanded": "false", title: "More", "aria-label": `More for: ${short(r.need.text, 60)}`,
+      onclick: (e) => menu(e.currentTarget, r.need.more.map((a) => ({ label: a.label, face: a.face, run: a.run }))) }, IC.more()) : null,
+    r.need && r.need.also > 0 ? h("button", { class: "link lvalso", type: "button", "data-k": "live-needs", title: `${r.need.also} more need${r.need.also === 1 ? "s" : ""} you`, "aria-label": `${r.need.also} more need${r.need.also === 1 ? "s" : ""} you`,
+      onclick: () => { const b = $("c-next"); if (!b) return; b.scrollIntoView({ block: "start", behavior: smooth() }); const rw = b.querySelectorAll(".nrow")[1]; if (rw) rw.focus({ preventScroll: true }); } }, `+${r.need.also}`) : null,
+    agents.length ? h("button", { class: "lvfaces", type: "button", "data-k": "live-faces", "aria-expanded": String(open), title: open ? "Hide what each agent is doing" : "What each agent is doing",
+      "aria-label": `${agents.length} agent${agents.length === 1 ? "" : "s"}: ${agents.map((a) => `${nm(a.face)} ${a.ring === "stuck" ? "stuck" : a.ring === "busy" ? "working" : "needs you"}`).join(", ")}`,
+      onclick: () => { ui.open.has(openK) ? ui.open.delete(openK) : ui.open.add(openK); box.dataset.sig = ""; liveLines(box); } },
+      ...agents.map((a) => avatar(a.face, "lvav " + a.ring)), chev(open)) : null);
   fill(box, ...rows.map((r) => {
+    if (r.key === "goal") return brief(r);
     const fresh = liveSaid.has(r.key) && liveSaid.get(r.key) !== r.text;
     liveSaid.set(r.key, r.text);
     const words = [r.face ? avatar(r.face, "lvav " + r.ring) : r.key === "need" ? h("span", { class: "lvdot", "aria-hidden": "true" }) : null,
       r.head != null ? h("span", { class: "lvt" }, h("b", { class: "lvgoal", text: r.head }), r.rest ? " " + r.rest : "") : h("span", { class: "lvt", text: r.text }), r.at != null ? h("span", { class: "lvage", text: `· ${ago(r.at)}` }) : null];
-    return h("div", { class: `lv ${r.cls}${fresh ? " fresh" : ""}`, "data-line": r.key },
+    return h("div", { class: `lv ${r.cls}${fresh ? " fresh" : ""}${r.cid ? " lvagent" : ""}`, "data-line": r.key, hidden: r.cid && !open ? "" : null },
       r.go ? h("button", { class: "lvgo", type: "button", "data-k": "live-go-" + r.key, title: "Go to it", "aria-label": `${r.face ? nm(r.face) + ": " : ""}${r.text}. Go to it`, onclick: r.go }, ...words)
         : h("span", { class: "lvgo" }, ...words),
       r.main ? h("button", { class: "btn small primary", type: "button", "data-k": "live-" + r.main.k, onclick: r.main.run }, r.approve ? [IC.check(), r.main.label] : r.main.label) : null,
