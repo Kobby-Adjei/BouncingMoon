@@ -696,12 +696,11 @@ const passkeyErr = (x) => x && x.name === "NotAllowedError" ? "Cancelled, or no 
 function door(title, lede, ...kids) {
   stopLive();
   document.title = "BouncingMoon";
-  const sample = ["H1 locked 21:14:07, before any run", "", "               n    mean      sd", "smooth         5  0.1716  0.0046", "smooth_anneal  5  0.1474  0.0030", "",
-    "Δ = -0.0242   Welch t = 9.78   p = 1.3e-05", "", "✓ locked first   ✓ beats chance", "✓ second opinion   ✓ not shown before"].join("\n");
   fill(app, h("div", { class: "door" },
-    h("section", { class: "about" }, h("span", { class: "wm" }, ICON.mark(30), "BouncingMoon"),
-      h("h1", { text: "A research notebook where every result is checked." }),
-      h("pre", { "aria-hidden": "true", text: sample })),
+    h("section", { class: "about" }, h("a", { class: "wm", href: "/" }, ICON.mark(30), "BouncingMoon"),
+      h("img", { class: "doormoon", src: "/static/landing-moon.webp", alt: "", "aria-hidden": "true", decoding: "async" }),
+      h("h1", { text: "There's a lot left to prove and disprove." }),
+      h("p", { class: "doorsub", text: "Go bend some science." })),
     h("main", { class: "enter" }, h("h2", { text: title }), lede ? h("p", { class: "dim", text: lede }) : null, ...kids)));
 }
 const ways = (...links) => h("div", { class: "ways" }, ...links.filter(Boolean));
@@ -723,7 +722,7 @@ function offerPasskey(title, lede, done, extra) {
 }
 
 function signin(message, mode) {
-  mode = mode || (!AUTH.claimed ? "key" : CAN_PASSKEY ? "start" : AUTH.email ? "email" : "key");
+  mode = mode || (!AUTH.claimed ? "key" : AUTH.open ? "email" : CAN_PASSKEY ? "start" : AUTH.email ? "email" : "key");
   if (mode === "email") return emailSignin(message);
   if (mode === "key") return keySignin(message);
   const err = h("p", { class: "err", role: "alert", text: message || "" });
@@ -738,7 +737,7 @@ function signin(message, mode) {
   b.focus();
 }
 // below the sign-in: a claimed hub is invite-only
-const firstTime = () => AUTH.claimed
+const firstTime = () => AUTH.open ? null : AUTH.claimed
   ? h("p", { class: "hint" }, "New here? BouncingMoon is invite-only for now. ", way("Ask for an invite", askInvite))
   : null;
 
@@ -800,7 +799,7 @@ function emailSignin(message, prefill) {
     try { await api("POST", "/auth/email", { email: v }, null); checkEmail(v); }
     catch (x) { err.textContent = x.message; btn.disabled = false; }
   } }, email, h("div", null, btn), err);
-  door("Sign in", "We'll email you a code.", form,
+  door(AUTH.open ? "Sign in or sign up" : "Sign in", AUTH.open ? "Your email, then the code we send. New here? The same code makes your account." : "We'll email you a code.", form,
     ways(CAN_PASSKEY ? way("Use a passkey", () => signin(null, "start")) : null, way("Use a recovery code", () => signin(null, "key"))));
   email.focus();
 }
@@ -6280,7 +6279,7 @@ function blank() {
       history.replaceState(null, "", "/app");
     }
   }
-  try { const c = await api("GET", "/auth/config", undefined, null); AUTH = { email: !!(c && c.email), claimed: !(c && c.claimed === false), home: (c && c.home) || null }; } catch { AUTH = { email: false, claimed: true }; }
+  try { const c = await api("GET", "/auth/config", undefined, null); AUTH = { email: !!(c && c.email), claimed: !(c && c.claimed === false), home: (c && c.home) || null, open: !!(c && c.open) }; } catch { AUTH = { email: false, claimed: true }; }
   // the hub moved to a new address: take the person with it, signed in (a one-time code), or just go there
   if (AUTH.home && AUTH.home !== location.origin && /^https?:\/\//.test(AUTH.home)) {
     const saved = store.get();

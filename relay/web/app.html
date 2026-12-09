@@ -606,15 +606,17 @@ label.srow { cursor: pointer; }
 .plist { margin: 0; padding: 0; list-style: none; } .plist li { padding: 6px 0; border-bottom: 1px solid var(--line2); }
 
 /* the door: sign in, join, make the hub yours */
+/* the way in: the landing's night on the left (the moon, the line, in the serif), the form on the right on paper */
 .door { display: flex; flex-wrap: wrap; min-height: 100vh; }
-.door .about { flex: 1 1 420px; padding: 56px 48px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 14px; }
-.door .about .wm { display: inline-flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 600; }
+.door .about { position: relative; overflow: hidden; flex: 1 1 460px; padding: 48px 56px; display: flex; flex-direction: column; gap: 16px; background: #11100e; color: #ece8df; }
+.door .about .wm { display: inline-flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 600; color: inherit; text-decoration: none; z-index: 1; }
 .door .about .wm svg { width: 30px; height: 30px; }
-.door .about h1 { margin-top: 24px; max-width: 16em; font-size: 34px; line-height: 1.15; font-weight: 600; letter-spacing: -.015em; }
-.door .about pre { margin: 18px 0 0; max-width: 520px; padding: 12px 14px; border: 1px solid var(--line2); border-radius: 4px; background: var(--code); font: 13.5px/1.6 var(--mono); overflow-x: auto; }
-.door .enter { flex: 1 1 380px; padding: 56px 48px; display: flex; flex-direction: column; gap: 14px; }
-.door .enter > * { max-width: 380px; }
-.door .enter h2 { font-size: 22px; line-height: 1.25; font-weight: 600; }
+.door .doormoon { position: absolute; right: -18%; top: 6%; width: min(72%, 560px); aspect-ratio: 1; border-radius: 50%; opacity: .9; }
+.door .about h1 { z-index: 1; margin-top: auto; max-width: 11em; font: 400 40px/1.1 "BM Serif", Georgia, serif; letter-spacing: -.01em; }
+.door .about .doorsub { z-index: 1; max-width: 26em; margin-bottom: 8px; font-size: 16px; line-height: 1.5; color: #b9b3a7; }
+.door .enter { flex: 1 1 380px; padding: 48px 56px; display: flex; flex-direction: column; justify-content: center; gap: 14px; background: radial-gradient(circle at 12% 70%, color-mix(in srgb, var(--ink) 3.5%, transparent) 0 21px, color-mix(in srgb, var(--ink) 7%, transparent) 21px 22px, transparent 23px), radial-gradient(circle at 34% 22%, color-mix(in srgb, var(--ink) 3.0%, transparent) 0 8px, color-mix(in srgb, var(--ink) 6%, transparent) 8px 9px, transparent 10px), radial-gradient(circle at 58% 78%, color-mix(in srgb, var(--ink) 3.0%, transparent) 0 13px, color-mix(in srgb, var(--ink) 6%, transparent) 13px 14px, transparent 15px), radial-gradient(circle at 76% 30%, color-mix(in srgb, var(--ink) 3.0%, transparent) 0 5px, color-mix(in srgb, var(--ink) 6%, transparent) 5px 6px, transparent 7px), radial-gradient(circle at 88% 64%, color-mix(in srgb, var(--ink) 2.5%, transparent) 0 17px, color-mix(in srgb, var(--ink) 5%, transparent) 17px 18px, transparent 19px), radial-gradient(circle at 47% 40%, color-mix(in srgb, var(--ink) 3.0%, transparent) 0 2px, color-mix(in srgb, var(--ink) 6%, transparent) 2px 3px, transparent 4px), radial-gradient(circle at 22% 18%, color-mix(in srgb, var(--ink) 3.0%, transparent) 0 3px, color-mix(in srgb, var(--ink) 6%, transparent) 3px 4px, transparent 5px), radial-gradient(color-mix(in srgb, var(--ink) 5%, transparent) .6px, transparent 1px) 0 0 / 5px 5px, radial-gradient(color-mix(in srgb, var(--ink) 4%, transparent) .6px, transparent 1px) 2px 3px / 7px 7px; }
+.door .enter > * { max-width: 400px; }
+.door .enter h2 { font: 400 32px/1.15 "BM Serif", Georgia, serif; letter-spacing: -.01em; }
 .door .ways { display: flex; flex-wrap: wrap; gap: 6px 16px; }
 .trap { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
 label.check { display: inline-flex; align-items: center; gap: 8px; }
@@ -1029,10 +1031,10 @@ table.t.newteam td { vertical-align: middle; }
   .viewer.cmpv { position: fixed; inset: 0; z-index: 30; display: block; max-width: none; height: 100vh; height: 100dvh; overflow-y: auto; border: 0; background: var(--bg); }   /* two runs compared: a full-screen sheet */
   .viewer.cmpv .vhead { position: sticky; top: 0; }
   .side.wide { flex-basis: auto; }
-  .door .about, .door .enter { padding: 28px 16px; border-right: 0; }
-  .door .about { border-bottom: 1px solid var(--line); }
-  .door .about h1 { font-size: 26px; margin-top: 8px; }
-  .door .about pre { display: none; }
+  .door .about, .door .enter { padding: 28px 20px; }
+  .door .about { min-height: 300px; }
+  .door .about h1 { font-size: 30px; }
+  .door .doormoon { width: 64%; right: -20%; top: -12%; }
   .checks .end { margin-left: 0; }
   .amain { grid-template-columns: minmax(0, 1fr) auto; }
   .amain .astate { grid-column: 1; grid-row: 2; padding-left: 30px; }
