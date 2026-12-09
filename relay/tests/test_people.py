@@ -520,3 +520,46 @@ def test_every_email_has_the_same_top_with_the_mark_and_no_link_in_a_code(tmp_pa
         assert "https://bm.space/static/email-mark.png" in m["html"] and "#11100e" in m["html"] and ">BouncingMoon</span>" in m["html"]
         assert "4f44e0" not in m["html"] and "999px" not in m["html"]
     assert "href" not in sent[0]["html"]
+
+
+def test_a_new_account_never_gets_a_deleted_persons_name_or_their_notebooks(rs, monkeypatch):
+    """Codex: deleting a person left their notebooks keyed by their name; a new address with the same first part got
+    the name back, and with it the notebooks. A name with a past is never new again."""
+    c, fake = rs
+    monkeypatch.setenv("RELAY_OPEN_SIGNUP", "1")
+    c.post("/people", headers=H(ADMIN), json={"handle": "ada", "email": "ada@old.org"})
+    kob = _kobby(c, fake)
+    lab = c.post("/labs", headers=H(kob), json={"name": "audio", "question": "Q?"}).json()
+    assert c.post(f"/labs/{lab['id']}/members", headers=H(kob), json={"handle": "ada"}).status_code == 200
+    assert c.delete("/people/ada", headers=H(kob)).status_code == 200
+    c.post("/auth/email", json={"email": "ada@new.org"})
+    r = c.post("/auth/verify", json={"email": "ada@new.org", "code": fake.code()}).json()
+    assert r["new"] is True and r["handle"] != "ada"
+    assert c.get(f"/labs/{lab['id']}", headers=H(r["token"])).status_code != 200          # and not her notebook
+
+
+def test_open_sign_up_waits_for_the_hub_to_have_an_owner(tmp_path, monkeypatch):
+    """Codex: before an owner, every account sees every notebook, so self-service accounts wait for one."""
+    monkeypatch.setenv("RELAY_OPEN_SIGNUP", "1")
+    fake = FakeResend()
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, resend_key="re_test", email_from="BM <in@relay.test>", resend_send=fake)
+    c = TestClient(app, base_url="https://hub.example")
+    assert c.get("/auth/config").json()["open"] is False
+    c.post("/auth/email", json={"email": "eve@lab.org"})
+    assert fake.sent == []
+
+
+def test_codes_to_new_addresses_are_limited_per_source(rs, monkeypatch):
+    """Codex: open sign-up let anyone spend the hub's mail on strangers. Past the hourly limit the answer is the same
+    and no email goes; addresses already on file are never limited this way."""
+    from relay import people
+    c, fake = rs
+    monkeypatch.setenv("RELAY_OPEN_SIGNUP", "1")
+    n = len(fake.sent)
+    for i in range(people.NEW_SENDS_PER_SOURCE + 3):
+        assert c.post("/auth/email", json={"email": f"s{i}@spam.org"}).json() == {"sent": True}
+    assert len(fake.sent) - n == people.NEW_SENDS_PER_SOURCE
+    with c.app.state.store.tx() as db:
+        db.execute("DELETE FROM email_codes WHERE email='kobby@example.com'")
+    c.post("/auth/email", json={"email": "kobby@example.com"})
+    assert fake.sent[-1]["to"] == ["kobby@example.com"]

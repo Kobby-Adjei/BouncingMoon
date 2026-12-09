@@ -1502,6 +1502,7 @@ const ui = { data: [{ id: "m1", name: "chart.png", time: 1 }] }, KEY = "k", enc 
 const fetch = (u) => { fetched.push(u); return new Promise(() => {}); };
 """ + js[a:b] + js[c:d] + r"""
 const figs = mdNodes("![Error by model](chart.png)\n\n![x](other.png)\n\n![y](https://evil.example/c.png)");
+const tight = mdNodes("Some words.\n![Error by model](chart.png)\n\n| a | b |\n|---|---|\n| -- | 1 |");
 const names = ["report.md", "Final_Report.md", "paper.md", "write-up v2.md", "notes.md", "report.csv", "reporting/x.md"];
 const md = "# What we found\n\nThe gap is **real** and `p<0.01`, see [run](https://x.org/r) or [bad](javascript:alert(1)).\n<script>alert(1)</script>\n\n## Held up\n\n- one\n- two\n\n1. first\n\n> a quote\n\n| arm | score |\n|---|---|\n| a | 1 |\n\n```\ncode <b>\n```\n";
 const flat = (n) => typeof n === "string" ? n : n.kids.map(flat).join("");
@@ -1514,6 +1515,7 @@ console.log(JSON.stringify({
   table: nodes[6].kids.map((r) => r.kids.map((c) => c.tag + ":" + flat(c))),
   pre: nodes[7].props.text,
   figs: figs.map((f) => [f.tag, f.props.class, f.kids.map((k) => k.tag)]),
+  tight: tight.map((n) => n.tag), rows: tight[2].kids.length,
   fetched,
 }));
 """)
@@ -1527,7 +1529,8 @@ console.log(JSON.stringify({
     # a chart is a lab file by name, fetched with the key; one not in the notebook, or from another site, isn't fetched
     assert r["figs"] == [["figure", "rdfig", ["img", "figcaption"]], ["figure", "rdfig missing", ["p", "figcaption"]],
                          ["figure", "rdfig missing", ["p", "figcaption"]]]
-    assert r["fetched"] == ["/files/m1/original"]
+    assert r["fetched"][0] == "/files/m1/original"
+    assert r["tight"] == ["p", "figure", "table"] and r["rows"] == 2          # a chart right after words; a "--" cell stays
     # the cell sits at the notebook's end, reloads files at the last step, and the reader prints as the PDF
     assert "...cells, reportCell()]" in js and 'ui.side === "files" || atLastStep()' in js
-    assert "@media print" in html and "body > :not(.reader)" in html
+    assert "@media print" in html and "body:has(> .reader) > :not(.reader)" in html   # no report open: the page prints

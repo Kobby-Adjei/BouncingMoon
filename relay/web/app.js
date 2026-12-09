@@ -2274,7 +2274,7 @@ function mdInline(s) {
   return out;
 }
 function mdNodes(text) {
-  const L = text.replace(/\r/g, "").split("\n"), out = [], item = /^\s*([-*]|\d+\.)\s+/, starts = /^(#{1,4}\s|```|>|\s*([-*]|\d+\.)\s|\s*\|)/;
+  const L = text.replace(/\r/g, "").split("\n"), out = [], item = /^\s*([-*]|\d+\.)\s+/, starts = /^(#{1,4}\s|```|>|\s*([-*]|\d+\.)\s|\s*\||\s*!\[[^\]]*\]\([^)\s]+\)\s*$)/;
   let i = 0;
   while (i < L.length) {
     const l = L[i];
@@ -2287,7 +2287,8 @@ function mdNodes(text) {
     if (/^\s*\|/.test(l)) {
       const rows = []; while (i < L.length && /^\s*\|/.test(L[i])) rows.push(L[i++]);
       const cells = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((x) => x.trim());
-      out.push(h("table", null, ...rows.filter((r) => !/^\s*\|?\s*:?-{2,}/.test(r)).map((r, k) => h("tr", null, ...cells(r).map((c) => h(k ? "td" : "th", null, ...mdInline(c)))))));
+      const sep = (r) => cells(r).every((x) => /^:?-{3,}:?$/.test(x));
+      out.push(h("table", null, ...rows.filter((r, k) => !(k === 1 && sep(r))).map((r, k) => h("tr", null, ...cells(r).map((c) => h(k ? "td" : "th", null, ...mdInline(c)))))));
       continue;
     }
     if (item.test(l)) {
