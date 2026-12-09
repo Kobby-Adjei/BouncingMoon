@@ -230,8 +230,18 @@ def stuck_card(x: dict, lab: Optional[dict] = None) -> Optional[dict]:
     if NET_RX.search(res):                    # what it needs is online and runs can't reach it: trying again changes nothing
         return {"state": "fail", "what": line("Stuck: " + (first_line(res) or "what it needs is online")), "todo": "Runs have no internet. Let one run download it.",
                 "action": "net", "alt": "reply"}
+    m = PICK_RX.search(res[:1200])
+    if m:                                     # it stopped on a choice it already made a pick for: that pick is one tap
+        pick = re.split(r"[.,;:](?:\s|$)", m.group(1))[0]     # a sentence ends the name; "v1.2" stays whole
+        return {"state": "need", "what": line(first_line(res) or f"It recommends {pick}."), "todo": f"Go with {pick}, or reply with another choice.",
+                "action": "pick", "alt": "reply", "pick": pick}
     return {"state": "fail", "what": line("Stuck: " + (first_line(res) or "it says why below")), "todo": "Reply with what it needs, or try again.",
             "action": "reply", "alt": "retry"}
+
+
+# "I recommend FSD50K because…": a named thing (capitalised, or with a digit) it picked, up to four words
+PICK_RX = re.compile(r"\b(?i:I(?:'d| would)? recommend|I suggest|I'd go with|my (?:pick|recommendation) is|recommended)\s*:?\s+(?i:using\s+|we use\s+|going with\s+)?(?i:the\s+)?"
+                     r"([A-Z0-9][\w\-.+/]*(?:\s+[A-Z0-9][\w\-.+/]*){0,3})")
 
 
 def approved_card(x: dict, card: Optional[dict]) -> Optional[dict]:

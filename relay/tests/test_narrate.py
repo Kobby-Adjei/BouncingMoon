@@ -483,3 +483,13 @@ def test_the_lead_is_told_the_notebook_ends_in_a_report_it_writes_as_report_md()
     assert "report.md" in narrate.RULE and "finish_task" in narrate.RULE and "wasn't there" in narrate.RULE
     assert "propose what goes in with ask_person" in narrate.RULE and "A table for every comparison" in narrate.RULE
     assert "![what it shows](its file name)" in narrate.RULE
+
+
+def test_a_task_stuck_on_a_choice_it_already_picked_offers_that_pick_as_one_tap():
+    from relay.narrate import stuck_card
+    card = lambda r: stuck_card({"kind": "task", "status": "stuck", "result": r})
+    x = card("I recommend FSD50K for the full test because it includes labelled faucet sounds.")
+    assert x["action"] == "pick" and x["pick"] == "FSD50K" and x["state"] == "need" and x["alt"] == "reply"
+    assert card("Recommended: AudioSet Balanced. It has more classes.")["pick"] == "AudioSet Balanced"
+    assert card("My recommendation is the ESC-50 set.")["pick"] == "ESC-50"
+    assert card("I recommend we wait for more data.")["action"] == "reply"     # no named pick: Reply, as before

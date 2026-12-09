@@ -3991,6 +3991,9 @@ function stuckWays(c, card, keyProb) {
     budget: () => ({ label: card.action === "cloud" ? "Change limits" : "Change budget", run: () => runtimeSheet() }),
     keys: () => ({ label: "Fix it in Keys", run: () => openKeys(keyProb ? keyProb.key : null, true) }),
     reply: () => ({ label: "Reply", run: () => openReply(c, null) }),
+    // it stopped on a choice and said its pick (relay/narrate.py PICK_RX): going with it is one tap
+    pick: () => ({ label: `Go with ${short(card.pick, 28)}`, run: here(lab, press(async () => { const x = await api("POST", `/tasks/${task}/reply`,
+      { text: `Go with your recommendation: ${card.pick}. Carry on with it.` }); return x && x.said ? x.said : `${nm(c.by)} is going with ${card.pick}`; })) }),
     // it stopped after you approved its plan (relay/narrate.py approved_card): send it back to do it, the approval quoted
     ahead: () => ({ label: "Go ahead", run: here(lab, press(async () => { const x = await api("POST", `/tasks/${task}/reply`,
       { text: `You asked: “${card.approved}” ${card.approver === ME.handle ? "I" : nm(card.approver)} answered: “${card.answer}”. Carry on with it.` });
