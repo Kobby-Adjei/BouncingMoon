@@ -372,7 +372,7 @@ def test_joining_an_existing_agent_only_closes_the_dialog_that_started_it():
     js, _ = app_files()
     agents_sheet = js[js.index("function agentsSheet("):js.index("// Every agent on the hub, yours first")]
     got = _node(agents_sheet + r"""
-const NB = { people: {} };
+const NB = { people: {}, cells: [] };
 const usable = () => [{ handle: "agent" }];
 const nm = (handle) => handle;
 const who = () => ({ kind: "Codex" });
@@ -1086,7 +1086,7 @@ def test_first_time_and_setup_fixes_stay():
     assert 'if (!AUTH.claimed) door("Set up this BouncingMoon"' in js and "Email sign-in isn't set up on this hub, so no code would come." in js
     assert "const PAPERISH" in js and '`/labs/${enc(lab.id)}/begin`' in js and 'paperErr.textContent = bad.join(" ")' in js
     assert "& ([scriptblock]::Create((irm ${ORIGIN}/install.ps1))) -Code ${code} -App ${kind}" in js and '"Mac or Linux"' in js
-    assert "runner --no-container" in js and "Start Docker Desktop, or run without containers" in js
+    assert "runner --no-container" in js and "Make sure Python 3 is installed and Docker is running" in js
     assert "const closeBrief" in js and "const shown = sheet({ title: \"Agents\"" in js and "const done = " not in js.replace("const done = judged", "")
     assert '"Give its open work to the notebook\'s lead"' in js and '"data-k": "inline-key-save"' in js
     assert "function teamPicker(mine)" in js and '"data-k": "team-cost"' in js
@@ -1235,8 +1235,8 @@ def test_the_goal_line_says_where_the_whole_notebook_stands_first():
 
 def test_the_notebook_reads_oldest_first_with_the_steps_as_dividers_and_follows_the_newest():
     """Founder: the notebook reads in the order it happened, oldest at the top and the newest just above the Ask box.
-    Where the work moves on to a later step, the step's name is a thin divider. It opens at the newest and follows it like
-    a chat, unless you scrolled up to read: then "New below" takes you there."""
+    Where the work moves on to a later step, the step's name is a thin divider. It opens at the question and its next
+    decision; when you're reading the newest work, it follows it like a chat."""
     js, html = app_files()
     assert "function stepLine(i)" in js and 'class: "stepline" + (now ? " atstep" : "")' in js
     assert "if (steps.length > 1 && st > shownStep && !(stepWait && stepWait.st === st)) stepWait = { at: cells.length, st };" in js
@@ -1244,7 +1244,7 @@ def test_the_notebook_reads_oldest_first_with_the_steps_as_dividers_and_follows_
     assert ".stepline .cbody::after { content: \"\"; flex: 1 1 auto; height: 1px; background: var(--line); }" in html
     assert ".stepname { margin: 0; font: 400 13.5px/1.3 var(--sans); color: var(--ink2); }" in html
     assert "follow = live && atEnd();" in js and "if (follow) toEnd();" in js
-    assert "if (LAB === id && NB && !ui.target) requestAnimationFrame(toEnd);" in js
+    assert 'if (LAB === id && NB && !ui.target && !ui.viewer) scrollTo({ top: 0, behavior: "instant" });' in js
     assert 'if (nowBtn.textContent !== "New below") nowBtn.textContent = "New below";' in js
 
 
