@@ -461,7 +461,7 @@ def test_a_notebook_invite_emails_a_new_address_and_its_first_sign_in_joins_it(r
     with c.app.state.store.tx() as db:
         db.execute("DELETE FROM email_codes WHERE email='ada@lab.org'")
     r = c.post(f"/labs/{lab['id']}/invites", headers=H(kob), json={"email": "Ada@Lab.org", "note": "Can you look at libshine?"})
-    assert r.status_code == 200 and r.json()["added"] is None
+    assert r.status_code == 200 and "added" not in r.json()
     m = fake.sent[-1]
     assert m["to"] == ["ada@lab.org"] and m["subject"].startswith("kobby invited you to a notebook: Do media libraries")
     assert "https://hub.example/app#n/" + lab["id"] in m["html"] and "Can you look at libshine?" in m["html"]
@@ -476,18 +476,21 @@ def test_a_notebook_invite_emails_a_new_address_and_its_first_sign_in_joins_it(r
     assert c.get(f"/labs/{lab['id']}/invites", headers=H(kob)).json()["invites"] == []
 
 
-def test_inviting_someone_already_here_adds_them_and_only_the_head_invites(rs):
+def test_inviting_someone_already_here_looks_the_same_and_only_the_head_invites(rs):
     c, fake = rs
     kob = _kobby(c, fake)
     lab = c.post("/labs", headers=H(kob), json={"name": "audio", "question": "Q?"}).json()
     c.post("/people", headers=H(ADMIN), json={"handle": "ama", "email": "ama@lab.org"})
-    r = c.post(f"/labs/{lab['id']}/invites", headers=H(kob), json={"email": "ama@lab.org"}).json()
-    assert r["added"] == "ama" and fake.sent[-1]["subject"].startswith("kobby added you to a notebook")
-    assert c.post(f"/labs/{lab['id']}/invites", headers=H(kob), json={"email": "ama@lab.org"}).status_code in (409, 429)
-    with c.app.state.store.tx() as db:
-        db.execute("DELETE FROM email_codes WHERE email='ama@lab.org'")
     c.post("/auth/email", json={"email": "ama@lab.org"})
-    ama = c.post("/auth/verify", json={"email": "ama@lab.org", "code": fake.code()}).json()["token"]
+    ama = c.post("/auth/verify", json={"email": "ama@lab.org", "code": fake.code()}).json()["token"]   # signed in already
+    assert c.post(f"/labs/{lab['id']}/invites/accept", headers=H(ama)).status_code == 404              # nothing to accept yet
+    r = c.post(f"/labs/{lab['id']}/invites", headers=H(kob), json={"email": "ama@lab.org"}).json()
+    stranger = c.post(f"/labs/{lab['id']}/invites", headers=H(kob), json={"email": "nobody@lab.org"}).json()
+    assert set(r) == set(stranger) and "added" not in r                    # Codex: the answer never tells who has an account
+    assert fake.sent[-1]["subject"].startswith("kobby invited you to a notebook")
+    assert c.get(f"/labs/{lab['id']}", headers=H(ama)).status_code in (400, 403, 404)  # not in until she opens the link
+    assert c.post(f"/labs/{lab['id']}/invites/accept", headers=H(ama)).json()["joined"] is True   # opening the link: she's in
+    assert c.get(f"/labs/{lab['id']}", headers=H(ama)).status_code == 200
     assert c.post(f"/labs/{lab['id']}/invites", headers=H(ama), json={"email": "x@lab.org"}).status_code == 403
     assert c.post(f"/labs/{lab['id']}/invites", headers=H(kob), json={"email": "kobby@example.com"}).status_code == 400
 

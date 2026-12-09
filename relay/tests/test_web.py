@@ -1503,6 +1503,7 @@ const fetch = (u) => { fetched.push(u); return new Promise(() => {}); };
 """ + js[a:b] + js[c:d] + r"""
 const figs = mdNodes("![Error by model](chart.png)\n\n![x](other.png)\n\n![y](https://evil.example/c.png)");
 const tight = mdNodes("Some words.\n![Error by model](chart.png)\n\n| a | b |\n|---|---|\n| -- | 1 |");
+mdNodes("![As written](chart.png)", [{ id: "m0", name: "chart.png", time: 0 }]);          // the files when the report was written
 const names = ["report.md", "Final_Report.md", "paper.md", "write-up v2.md", "notes.md", "report.csv", "reporting/x.md"];
 const md = "# What we found\n\nThe gap is **real** and `p<0.01`, see [run](https://x.org/r) or [bad](javascript:alert(1)).\n<script>alert(1)</script>\n\n## Held up\n\n- one\n- two\n\n1. first\n\n> a quote\n\n| arm | score |\n|---|---|\n| a | 1 |\n\n```\ncode <b>\n```\n";
 const flat = (n) => typeof n === "string" ? n : n.kids.map(flat).join("");
@@ -1530,6 +1531,8 @@ console.log(JSON.stringify({
     assert r["figs"] == [["figure", "rdfig", ["img", "figcaption"]], ["figure", "rdfig missing", ["p", "figcaption"]],
                          ["figure", "rdfig missing", ["p", "figcaption"]]]
     assert r["fetched"][0] == "/files/m1/original"
+    assert "/files/m0/original" in r["fetched"]                              # Codex M11: the chart it was written with
+    assert "/files?at=${f.time}" in js and "...mdNodes(text, then)" in js
     assert r["tight"] == ["p", "figure", "table"] and r["rows"] == 2          # a chart right after words; a "--" cell stays
     # the cell sits at the notebook's end, reloads files at the last step, and the reader prints as the PDF
     assert "...cells, reportCell()]" in js and 'ui.side === "files" || atLastStep()' in js

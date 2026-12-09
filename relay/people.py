@@ -876,20 +876,17 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
             mine = c.execute("SELECT email FROM people_emails WHERE handle=?", (me["handle"],)).fetchone()
             if mine and mine["email"] == email:
                 raise HTTPException(400, "That's your own address.")
-            p = c.execute("SELECT handle FROM people_emails WHERE email=?", (email,)).fetchone()
-            if p and c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], p["handle"])).fetchone():
-                raise HTTPException(409, f"{p['handle']} is already in this notebook.")
+            # the same answer whether or not the address has an account here: the head learns nothing about who is on
+            # the hub. Everyone joins the same way, with this address: at its first sign-in, or by opening the link.
             iid = "li_" + secrets.token_hex(8)
             c.execute("UPDATE lab_invites SET revoked=? WHERE lab=? AND email=? AND joined IS NULL AND revoked IS NULL", (now, lab["id"], email))
-            c.execute("INSERT INTO lab_invites(id,lab,email,by,note,created,expires,joined,joined_as) VALUES (?,?,?,?,?,?,?,?,?)",
-                      (iid, lab["id"], email, me["handle"], note, now, now + INVITE_DAYS * 86400, now if p else None, p["handle"] if p else None))
-            if p:
-                add_to_lab(c, lab, p["handle"], me["handle"])
+            c.execute("INSERT INTO lab_invites(id,lab,email,by,note,created,expires) VALUES (?,?,?,?,?,?,?)",
+                      (iid, lab["id"], email, me["handle"], note, now, now + INVITE_DAYS * 86400))
             steps = json.loads(lab["steps"]) if "steps" in lab.keys() and lab["steps"] else []
             step = lab["step"] if "step" in lab.keys() else 0
             where = f"Step {step + 1} of {len(steps)}, {steps[step]['name']}." if steps and 0 <= step < len(steps) and isinstance(steps[step], dict) else ""
             members = [m["handle"] for m in c.execute("SELECT handle FROM lab_members WHERE lab=? ORDER BY joined", (lab["id"],))
-                       if m["handle"] != me["handle"] and (not p or m["handle"] != p["handle"])]
+                       if m["handle"] != me["handle"]]
             by = shown(c, me["handle"])
             people = [(by[:1].upper(), by, True)] + [(shown(c, h)[:1].upper(), shown(c, h), False) for h in members[:5]]
             title = (lab["question"] or lab["name"] or "").strip()
@@ -897,13 +894,29 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
         link = f"{home}/app#n/{lab['id']}"
 
         def send():
-            status, raw = invite_mail(resend, email, by, title[:200], where, people, note or "", link, INVITE_DAYS, bool(p))
+            status, raw = invite_mail(resend, email, by, title[:200], where, people, note or "", link, INVITE_DAYS, False)
             if not 200 <= status < 300:
                 log(f"Resend refused a notebook invite to {mask_email(email)}: status={status} "
                     f"body={raw[:200].decode('utf-8', 'replace') if isinstance(raw, bytes) else str(raw)[:200]}")
         background.add_task(send)
-        return {"id": iid, "email": email, "added": p["handle"] if p else None,
-                "said": f"{p['handle']} is in, and we emailed them." if p else f"Invited {email}. They're in when they sign in with it."}
+        return {"id": iid, "email": email, "said": f"Invited {email}. They're in when they open the link signed in with it."}
+
+    @app.post("/labs/{lab_id}/invites/accept")
+    def accept_lab_invite(lab_id: str, me: dict = Depends(auth)):
+        """A signed-in person opens a notebook they were invited to: the invite was for their address, so they're in."""
+        if me["role"] != "human":
+            raise HTTPException(403, "Only a person accepts an invite.")
+        with store.tx() as c:
+            mine = c.execute("SELECT email FROM people_emails WHERE handle=?", (me["handle"],)).fetchone()
+            r = c.execute("SELECT l.*, i.id AS iid, i.by AS iby FROM lab_invites i JOIN labs l ON l.id=i.lab WHERE i.lab=? AND i.email=?"
+                          " AND i.joined IS NULL AND i.revoked IS NULL AND i.expires>? AND COALESCE(l.archived,0)=0 ORDER BY i.created DESC",
+                          (lab_id, mine["email"] if mine else "", hub.now())).fetchone() if mine and owned(c) else None
+            if not r:
+                raise HTTPException(404, "No invite for you here.")
+            add_to_lab(c, r, me["handle"], r["iby"])
+            c.execute("UPDATE lab_invites SET joined=?, joined_as=? WHERE lab=? AND email=? AND joined IS NULL AND revoked IS NULL",
+                      (hub.now(), me["handle"], lab_id, mine["email"]))
+        return {"joined": True, "lab": lab_id}
 
     @app.get("/labs/{lab_id}/invites")
     def lab_invites(lab_id: str, me: dict = Depends(auth)):

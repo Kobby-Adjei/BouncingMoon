@@ -1130,6 +1130,8 @@ async function refresh(force, woke) {
 }
 // a notebook you're not in: whose it is, a way to ask in, and back to your own. Nothing of it is shown.
 async function notMember(id) {
+  // invited to it by email: opening the link is the yes, so it lets you in (the invite is for this signed-in address)
+  if (isPerson()) { try { const j = await api("POST", `/labs/${enc(id)}/invites/accept`); if (j && j.joined && (LAB === id || LAB === null)) return openNotebook(id); } catch {} }
   let d = null; try { d = await api("GET", `/labs/${enc(id)}/door`); } catch {}
   if (LAB !== id && LAB !== null) return;
   const back = h("button", { class: "btn", type: "button", "data-k": "door-back", onclick: () => go("", true) }, "Back to your notebooks");
@@ -2273,7 +2275,7 @@ function mdInline(s) {
   if (i < s.length) out.push(s.slice(i));
   return out;
 }
-function mdNodes(text) {
+function mdNodes(text, files) {
   const L = text.replace(/\r/g, "").split("\n"), out = [], item = /^\s*([-*]|\d+\.)\s+/, starts = /^(#{1,4}\s|```|>|\s*([-*]|\d+\.)\s|\s*\||\s*!\[[^\]]*\]\([^)\s]+\)\s*$)/;
   let i = 0;
   while (i < L.length) {
@@ -2281,7 +2283,7 @@ function mdNodes(text) {
     if (!l.trim()) { i++; continue; }
     if (l.startsWith("```")) { const b = []; i++; while (i < L.length && !L[i].startsWith("```")) b.push(L[i++]); i++; out.push(h("pre", { text: b.join("\n") })); continue; }
     const im = l.trim().match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
-    if (im) { out.push(mdFigure(im[1], im[2])); i++; continue; }
+    if (im) { out.push(mdFigure(im[1], im[2], files)); i++; continue; }
     const hm = l.match(/^(#{1,4})\s+(.*)/);
     if (hm) { out.push(h("h" + hm[1].length, null, ...mdInline(hm[2]))); i++; continue; }
     if (/^\s*\|/.test(l)) {
@@ -2302,12 +2304,13 @@ function mdNodes(text) {
   return out;
 }
 // a chart in the report: one of the notebook's files, by its name (a run's out/chart.png keeps its name), fetched with the key; never a
-// picture from elsewhere (a link in a report shouldn't tell another site who read it)
+// picture from elsewhere (a link in a report shouldn't tell another site who read it). `files`: the notebook's files as they
+// were when the report was written, so a chart a later run saved under the same name doesn't take its place
 const figUrls = new Map();
-function mdFigure(alt, src) {
+function mdFigure(alt, src, files) {
   const cap = alt ? h("figcaption", { text: alt }) : null;
   const name = src.split("/").pop();
-  const f = /^https?:/i.test(src) ? null : (ui.data || []).filter((x) => x.name === name || x.name === src).sort((a, b) => (b.time || 0) - (a.time || 0))[0];
+  const f = /^https?:/i.test(src) ? null : (files || ui.data || []).filter((x) => x.name === name || x.name === src).sort((a, b) => (b.time || 0) - (a.time || 0))[0];
   if (!f) return h("figure", { class: "rdfig missing" }, h("p", { class: "dim", text: `Chart not in this notebook's files: ${name}` }), cap);
   const img = h("img", { alt: alt || name });
   const got = figUrls.get(f.id);
@@ -2319,6 +2322,8 @@ function mdFigure(alt, src) {
 async function openReport(f, print) {
   let text;
   try { text = await fileText(f); } catch (x) { toast(x.message); return; }
+  let then = null;
+  if (LAB && f.time && /!\[/.test(text)) { try { then = (await api("GET", `/labs/${enc(LAB)}/files?at=${f.time}`)).files; } catch {} }
   const back = document.activeElement;
   const esc = (e) => { if (e.key === "Escape") { e.preventDefault(); close(); } };
   const close = () => { box.remove(); document.removeEventListener("keydown", esc, true); if (back && back.focus) back.focus({ preventScroll: true }); };
@@ -2327,7 +2332,7 @@ async function openReport(f, print) {
       h("button", { class: "btn small", type: "button", "data-k": "reader-pdf", onclick: () => window.print() }, "PDF"),
       h("button", { class: "btn small", type: "button", "data-k": "reader-md", onclick: () => saveFile(text, f.name || "report.md", "text/markdown") }, "Download"),
       h("button", { class: "btn small", type: "button", "data-k": "reader-close", onclick: close }, "Close")),
-    h("article", { class: "rdbody" }, ...mdNodes(text),
+    h("article", { class: "rdbody" }, ...mdNodes(text, then),
       h("footer", { class: "rdmade" }, ICON.mark(22), h("span", null, "Created with ", h("a", { href: "https://bouncingmoon.space", target: "_blank", rel: "noopener noreferrer", text: "BouncingMoon" })),
         h("span", { class: "dim", text: new Date((f.time || Date.now() / 1000) * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }) }))));
   document.body.append(box);
@@ -4481,10 +4486,10 @@ function liveLines(box) {
   const rows = [], goal = goalSay(x);
   const w = NB.where && NB.where.say ? NB.where : null, n = (NB.lab.steps || []).length;
   if (goal || w) rows.push({ key: "goal", cls: "s-goal", face: w ? w.by : null, text: w ? w.say : `${goal.goal} ${goal.say}`.trim(), head: w ? null : goal.goal, rest: w ? null : goal.say,
-    at: w ? w.said_at : null, go: n ? stepsSheet : null });
+    at: w ? w.said_at : null });
   if (x) {
     const words = x.k === "approve" && c0 ? `Waiting for ${x.main ? "your" : "an"} OK on “${short(c0.title, 60)}”` : x.k === "stuck" && c0 ? stuckSay(c0) : short(x.why, 120);
-    rows.push({ key: "need", cls: "s-need", face: c0 && c0.by !== ME.handle ? c0.by : null, ring: "need", text: words, at: null, go: x.at ? () => jump(x.at) : null,
+    rows.push({ key: "need", cls: "s-need", target: `${x.k}:${x.at || ""}:${(x.ids || []).join(",")}`, face: c0 && c0.by !== ME.handle ? c0.by : null, ring: "need", text: words, at: null, go: x.at ? () => jump(x.at) : null,
       main: x.main, more: [...x.more, ...x.faces.map((g) => ({ face: g.handle, label: `Give to ${nm(g.handle)}`, run: g.run }))], also: pick.needs.length - 1, approve: ["approve", "model", "proposal"].includes(x.k) });
   }
   for (const a of liveAgents(x && x.at)) {
@@ -4492,15 +4497,17 @@ function liveLines(box) {
     rows.push({ key: a.c.by, cls: "s-" + a.state, face: a.c.by, ring: a.state === "work" ? "busy" : a.state === "stuck" ? "stuck" : "need", text: a.text, at: a.at,
       go: () => jump(cid), retry: a.state === "stuck" ? liveRetry(a.c) : null, cid });
   }
-  const sig = JSON.stringify([ui.open.has("live-agents"), NB.where ? NB.where.said_at : null, ...rows.map((r) => [r.key, r.text, r.at == null ? null : ago(r.at), r.ring, r.main ? r.main.label : null, (r.more || []).length, r.also || 0, !!r.retry, r.cid || null])]);
+  const sig = JSON.stringify([ui.open.has("live-agents"), ui.open.has("live-brief"), NB.where ? NB.where.said_at : null, ...rows.map((r) => [r.key, r.target || null, r.main ? r.main.k : null, r.text, r.at == null ? null : ago(r.at), r.ring, r.main ? r.main.label : null, (r.more || []).length, r.also || 0, !!r.retry, r.cid || null])]);
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
   const had = box.contains(document.activeElement) && document.activeElement.dataset.k;
   const agents = rows.filter((r) => r.cid), openK = "live-agents", open = ui.open.has(openK);
   const gi = rows.findIndex((r) => r.key === "goal"), ni = rows.findIndex((r) => r.key === "need");
   if (gi >= 0 && ni >= 0) { Object.assign(rows[gi], { need: rows[ni] }); rows.splice(ni, 1); }   // the decision sits on the lead's line
-  const brief = (r) => h("div", { class: "lv s-goal lvbrief", "data-line": "goal" },
-    h("button", { class: "lvgo", type: "button", "data-k": "live-go-goal", title: `${NB.lab.question || NB.lab.name}. The plan`, "aria-label": `${r.text}. The plan`, onclick: r.go || null },
+  const fullK = "live-brief", full = ui.open.has(fullK);
+  const brief = (r) => h("div", { class: "lv s-goal lvbrief" + (full ? " full" : ""), "data-line": "goal" },
+    h("button", { class: "lvgo", type: "button", "data-k": "live-go-goal", "aria-expanded": String(full), title: full ? "Show less" : "Read it all",
+      "aria-label": r.text, onclick: () => { full ? ui.open.delete(fullK) : ui.open.add(fullK); box.dataset.sig = ""; liveLines(box); } },
       r.head != null ? h("span", { class: "lvt" }, h("b", { class: "lvgoal", text: r.head }), r.rest ? " " + r.rest : "") : h("span", { class: "lvt", text: r.text }),
       r.at != null ? h("span", { class: "lvage" }, r.face ? avatar(r.face, "lvav") : null, ` ${ago(r.at)}`) : null),
     r.need && r.need.main ? h("button", { class: "btn small primary", type: "button", "data-k": "live-" + r.need.main.k, title: r.need.text, "aria-label": `${r.need.main.label}: ${r.need.text}`,
@@ -5556,7 +5563,7 @@ function inviteBox() {
     go.disabled = true;
     try {
       const r = await api("POST", `/labs/${enc(LAB)}/invites`, { email: mail.value.trim(), note: note.value.trim() || null });
-      mail.value = ""; note.value = ""; done(go, r.added ? `${r.added} is in` : "Invited"); paint(); if (r.added) refresh(true);
+      mail.value = ""; note.value = ""; done(go, "Invited"); paint();
     } catch (y) { err.textContent = y.message; }
     go.disabled = false;
   } }, h("h3", { class: "shh", text: "Invite by email" }),

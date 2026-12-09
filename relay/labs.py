@@ -516,10 +516,11 @@ class Labs:
         with self.hub.store.ro() as c:
             return self.out(c, self.find(c, me, ref), me)
 
-    def files(self, me: str, ref, ids: Optional[set] = None) -> dict:
+    def files(self, me: str, ref, ids: Optional[set] = None, at: Optional[float] = None) -> dict:
         """The lab's files in one place: what people added, what agents wrote, datasets, run outputs. One entry per
         name, its latest version first, with how many versions there are. With `ids`: exactly those files, older
-        versions too (a task or a run shows the very file it made)."""
+        versions too (a task or a run shows the very file it made). With `at`: as they were then (a report shows the
+        chart it was written with, not one a later run saved under the same name)."""
         with self.hub.store.ro() as c:
             r = self.find(c, me, ref)
             rows = c.execute("SELECT file AS media, by AS sender, at AS time, task, run FROM lab_files WHERE lab=?"
@@ -528,6 +529,8 @@ class Labs:
                 hidden = self.blind_hidden(c, step_of(r), me)["files"]
                 rows = [x for x in rows if x["media"] not in hidden]
             lab = {"id": r["id"], "name": r["name"], "thread": r["thread"]}
+        if at is not None:
+            rows = [x for x in rows if x["time"] <= at]
         by_name, out = {}, []
         for row in rows:
             try:
@@ -1590,8 +1593,8 @@ def mount(app, hub, labs: Labs) -> None:
         return guard(labs.move, who(me), lab_id, body.to)
 
     @app.get("/labs/{lab_id}/files")
-    def files(lab_id: str, ids: Optional[str] = None, me: dict = Depends(auth)):
-        return guard(labs.files, who(me)["handle"], lab_id, set(ids.split(",")[:40]) if ids else None)
+    def files(lab_id: str, ids: Optional[str] = None, at: Optional[float] = None, me: dict = Depends(auth)):
+        return guard(labs.files, who(me)["handle"], lab_id, set(ids.split(",")[:40]) if ids else None, at)
 
     @app.post("/labs/{lab_id}/files")
     def add_file(lab_id: str, body: FileIn, me: dict = Depends(auth)):
