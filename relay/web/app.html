@@ -895,7 +895,8 @@ button.lvgo:hover { background: var(--hover); color: var(--ink); }
 @starting-style { .lv.fresh { opacity: 0; } }          /* a line whose words changed fades in: no keyframes of its own */
 @media (prefers-reduced-motion: reduce) { .lv.fresh { transition: none; } }
 .askbar.typing .asklive > .lv:not(.s-goal):not(.s-need) { display: none; }
-.lv.s-goal { color: var(--ink); min-height: 0; padding: 2px 0 4px; }
+.lv.s-goal { color: var(--ink2); min-height: 0; padding: 2px 0 4px; }
+.lvgoal { color: var(--ink); font-weight: 600; }
 .lv.s-goal .lvt { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 @media (max-width: 760px) { .asklive > .lv:not([hidden]) ~ .lv:not([hidden]) ~ .lv { display: none; } .asklive { padding: 0 2px; } }
 .askrow { display: flex; align-items: center; gap: 8px; }

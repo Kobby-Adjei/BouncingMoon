@@ -1228,7 +1228,7 @@ def test_the_goal_line_says_where_the_whole_notebook_stands_first():
     live = _live_block(js)
     assert 'goal = goalSay(x)' in live and 'key: "goal"' in live
     assert live.index('key: "goal"') < live.index('key: "need"') < live.index("liveAgents(x && x.at)")
-    assert "steps done" in js and "your OK is next" in js and 'liveAgents(null, true)' in js
+    assert "lab.question || lab.name" in js and "waiting on you" in js and 'liveAgents(null, true)' in js
 
 
 def test_the_notebook_reads_oldest_first_with_the_steps_as_dividers_and_follows_the_newest():

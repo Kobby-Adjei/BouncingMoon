@@ -4328,18 +4328,17 @@ function liveAgents(skip, every) {
   const out = [...one.values()].sort((a, b) => b.at - a.at);
   return every ? out : out.slice(0, LIVE_MAX);
 }
-// the goal line, first above the box: where the whole notebook stands, every agent's branch said as one or two sentences
+// the goal line, first above the box: the notebook's question, then where it stands, every agent's branch said in a sentence
 function goalSay(x) {
   const lab = NB.lab, n = (lab.steps || []).length, cur = lab.current && lab.current.name;
-  const ag = liveAgents(null, true), work = ag.filter((a) => a.state === "work").length, stuck = ag.filter((a) => a.state === "stuck").length;
-  if (!n && !ag.length && !x) return "";
-  const where = n > 1 ? `${Math.min(lab.step, n)} of ${n} steps done${cur ? `, now on ${cur}` : ""}.` : cur ? `On ${cur}.` : "";
-  const parts = [];
-  if (work) parts.push(`${work} agent${work === 1 ? "" : "s"} working`);
-  if (stuck) parts.push(`${stuck} stuck`);
-  if (x) parts.push(["approve", "model", "proposal"].includes(x.k) ? "your OK is next" : "you're needed next");
-  const said = parts.length ? parts.slice(0, -1).join(", ") + (parts.length > 2 ? ", and " : parts.length > 1 ? " and " : "") + parts[parts.length - 1] : "";
-  return [where, said ? said[0].toUpperCase() + said.slice(1) + "." : ""].filter(Boolean).join(" ");
+  const ag = liveAgents(null, true), work = ag.filter((a) => a.state === "work"), stuck = ag.filter((a) => a.state === "stuck");
+  if (!n && !ag.length && !x) return null;
+  // one sentence, the one thing that matters most; who is doing what is in the lines just below it
+  const k = (v) => (v === 1 ? "one agent" : v === 2 ? "two agents" : `${v} agents`);
+  const where = cur ? (n > 1 ? `We're on ${cur}, step ${Math.min(lab.step + 1, n)} of ${n}` : `We're on ${cur}`) : "";
+  const then = x ? "waiting on you" : stuck.length ? `${k(stuck.length)} stuck` : work.length ? `${k(work.length)} on it` : "";
+  const t = where && then ? `${where}, ${then}.` : where ? `${where}.` : then ? `${then[0].toUpperCase()}${then.slice(1)}.` : "";
+  return { goal: short(lab.question || lab.name || "", 110), say: t };
 }
 // Try again, when that is how a stopped task moves (the same press as its row in Needs you)
 function liveRetry(c) {
@@ -4354,7 +4353,7 @@ function liveLines(box) {
   if (openMenu && openMenu.btn && box.contains(openMenu.btn)) return;      // a menu open from a line: it stays as it is
   const pick = ui.pick, x = pick && pick.needs[0], c0 = x && x.at ? NB.cells.find((k) => k.id === x.at) : null;
   const rows = [], goal = goalSay(x);
-  if (goal) rows.push({ key: "goal", cls: "s-goal", text: goal, at: null, go: NB.lab.steps && NB.lab.steps.length ? stepsSheet : null });
+  if (goal) rows.push({ key: "goal", cls: "s-goal", text: `${goal.goal} ${goal.say}`.trim(), head: goal.goal, rest: goal.say, at: null, go: NB.lab.steps && NB.lab.steps.length ? stepsSheet : null });
   if (x) {
     const words = x.k === "approve" && c0 ? `Waiting for ${x.main ? "your" : "an"} OK on “${short(c0.title, 60)}”` : x.k === "stuck" && c0 ? stuckSay(c0) : short(x.why, 120);
     rows.push({ key: "need", cls: "s-need", face: c0 && c0.by !== ME.handle ? c0.by : null, ring: "need", text: words, at: null, go: x.at ? () => jump(x.at) : null,
@@ -4373,7 +4372,7 @@ function liveLines(box) {
     const fresh = liveSaid.has(r.key) && liveSaid.get(r.key) !== r.text;
     liveSaid.set(r.key, r.text);
     const words = [r.face ? avatar(r.face, "lvav " + r.ring) : r.key === "need" ? h("span", { class: "lvdot", "aria-hidden": "true" }) : null,
-      h("span", { class: "lvt", text: r.text }), r.at != null ? h("span", { class: "lvage", text: `· ${ago(r.at)}` }) : null];
+      r.head != null ? h("span", { class: "lvt" }, h("b", { class: "lvgoal", text: r.head }), r.rest ? " " + r.rest : "") : h("span", { class: "lvt", text: r.text }), r.at != null ? h("span", { class: "lvage", text: `· ${ago(r.at)}` }) : null];
     return h("div", { class: `lv ${r.cls}${fresh ? " fresh" : ""}`, "data-line": r.key },
       r.go ? h("button", { class: "lvgo", type: "button", "data-k": "live-go-" + r.key, title: "Go to it", "aria-label": `${r.face ? nm(r.face) + ": " : ""}${r.text}. Go to it`, onclick: r.go }, ...words)
         : h("span", { class: "lvgo" }, ...words),
