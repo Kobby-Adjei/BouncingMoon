@@ -175,9 +175,19 @@ def test_a_person_can_delete_their_account_and_everything_of_theirs_goes(hub, tm
 # ------------------------------------------------------------------ whose is whose; the owner removes a person
 def test_every_agent_says_whose_it_is(hub):
     c, t = hub
-    by = {a["handle"]: a for a in c.get("/agents", headers=H(t["ama"])).json()}
+    by = {a["handle"]: a for a in c.get("/agents", headers=H(t["kobby"])).json()}
     assert by["claude"]["person"] == "kobby" and by["ama-bot"]["person"] == "ama"     # NULL person: the owner's
     assert by["ama"]["person"] is None and by["ama"]["joined"]
+
+
+def test_a_person_sees_only_their_own_agents_and_whoever_shares_a_notebook_with_them(hub):
+    c, t = hub
+    seen = lambda tok: {a["handle"] for a in c.get("/agents", headers=H(tok)).json()}
+    assert seen(t["ama"]) >= {"ama", "ama-bot"} and not seen(t["ama"]) & {"kobby", "claude", "muse"}   # the owner's agents stay his
+    assert {"claude", "muse", "ama", "ama-bot"} <= seen(t["kobby"])                     # the owner sees the hub
+    lab(c, t["kobby"], "claude", "ama")
+    assert {"kobby", "claude"} <= seen(t["ama"]) and "muse" not in seen(t["ama"])     # who's in her notebook, nobody else
+    assert "muse" not in seen(t["ama-bot"])                                            # her agent sees as she does
 
 
 def test_the_owner_removes_a_person_with_everything_of_theirs(hub):
