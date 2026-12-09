@@ -300,6 +300,26 @@ def test_a_reply_on_a_check_goes_to_an_agent_that_can_act(hub):
     assert reply(c, t, k, "You missed the second source.").json()["did"] == "sent_back"   # about the check itself: the checker
 
 
+def test_try_again_on_a_check_that_failed_runs_that_check_again(hub):
+    """Kobby pressed Try again on a check that hit a database error five times; each press made a new task for the
+    author of the work (the check "can't run things") and the check itself stayed failed. Try again retries the task."""
+    app, c, t, lab = hub
+    n = c.post(f"/labs/{lab['id']}/tasks", headers=H(t["kobby"]), json={"to": "codex", "what": "Plan the tap test."}).json()["task"]["id"]
+    app.state.tasks.start("codex", n)
+    app.state.tasks.finish("codex", n, PROPOSAL, [])
+    k = c.post(f"/labs/{lab['id']}/tasks", headers=H(t["kobby"]), json={"to": "gemini", "what": "Check it.", "checks": n}).json()["task"]["id"]
+    app.state.tasks.start("gemini", k)
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE lab_tasks SET status='stuck', result=? WHERE id=?",
+                   ("BouncingMoon couldn't run this (OperationalError). Try again; if it keeps happening, tell the lab's head.", k))
+    r = reply(c, t, k, "Try again.").json()
+    assert r["did"] == "retry" and r["task"] == k
+    with app.state.store.ro() as cx:
+        row = cx.execute("SELECT owner, status FROM lab_tasks WHERE id=?", (k,)).fetchone()
+        mine = cx.execute("SELECT COUNT(*) FROM lab_tasks WHERE owner='codex'").fetchone()[0]
+    assert row["owner"] == "gemini" and row["status"] == "waiting" and mine == 1     # no new task for the author
+
+
 # ---------------------------------------------------------------- finish_task's one-time reminders
 def test_finish_reminds_once_about_chores_and_repeats(hub):
     app, c, t, lab = hub
