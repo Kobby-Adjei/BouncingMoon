@@ -13,6 +13,57 @@
 })();
 
 document.addEventListener("DOMContentLoaded", () => {
+  // The Moon turns left to right on its axis, slowly: an orthographic globe drawn from NASA's Lunar Reconnaissance
+  // Orbiter map (public domain), its far side first. A few frames a second is enough at this speed; it rests when the
+  // page is hidden or out of view, and holds still under reduced motion.
+  (() => {
+    const imgs = document.querySelectorAll(".moon image.globe");
+    if (!imgs.length) return;
+    const map = new Image();
+    map.onload = () => {
+      const W = map.naturalWidth, H = map.naturalHeight, src = document.createElement("canvas");
+      src.width = W; src.height = H;
+      const sx = src.getContext("2d"); sx.drawImage(map, 0, 0);
+      const px = sx.getImageData(0, 0, W, H).data, grey = new Uint8ClampedArray(W * H);
+      for (let i = 0; i < W * H; i++) grey[i] = .3 * px[4 * i] + .59 * px[4 * i + 1] + .11 * px[4 * i + 2];
+      const N = 512, R = N / 2, out = document.createElement("canvas"); out.width = out.height = N;
+      const ox = out.getContext("2d"), frame = ox.createImageData(N, N), d = frame.data;
+      const idx = [], row = [], col = [], shade = [];          // each pixel of the disc: where it reads the map, how lit
+      for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+        const u = (x + .5 - R) / R, v = (y + .5 - R) / R, rr = u * u + v * v;
+        if (rr > 1) continue;
+        const z = Math.sqrt(1 - rr), lat = Math.asin(-v), lon = Math.atan2(u, z);
+        idx.push(4 * (y * N + x)); row.push(Math.min(H - 1, Math.floor((.5 - lat / Math.PI) * H)) * W);
+        col.push((lon / (2 * Math.PI)) * W); shade.push(.6 + .4 * z);
+      }
+      const still = matchMedia("(prefers-reduced-motion: reduce)").matches, turn = 240000;   // one turn in four minutes
+      let url = null, busy = false, seen = true;
+      const draw = (t) => {
+        if (busy) return;
+        busy = true;
+        const at = -(still ? 0 : (t % turn) / turn * W);                // the map's edge (180°, the far side) first; the surface moves left to right
+        for (let k = 0; k < idx.length; k++) {
+          const c = ((Math.floor(col[k] + at) % W) + W) % W, g = grey[row[k] + c] * shade[k], i = idx[k];
+          d[i] = d[i + 1] = d[i + 2] = g; d[i + 3] = 255;
+        }
+        ox.putImageData(frame, 0, 0);
+        out.toBlob((b) => {
+          busy = false;
+          if (!b) return;
+          const next = URL.createObjectURL(b);
+          for (const im of imgs) im.setAttribute("href", next);
+          if (url) setTimeout(((u) => () => URL.revokeObjectURL(u))(url), 1000);
+          url = next;
+        }, "image/jpeg", .88);
+      };
+      draw(performance.now());
+      if (still) return;
+      if (window.IntersectionObserver) new IntersectionObserver((es) => { seen = es.some((e) => e.isIntersecting); }).observe(imgs[0].closest("svg"));
+      setInterval(() => { if (seen && !document.hidden) draw(performance.now()); }, 125);
+    };
+    map.src = "/static/landing-moon-map.jpg";
+  })();
+
   // The page's one moment: while the first screen holds still, the Moon's far side fills in (the terminator sweeps
   // from the straight edge to the far limb), its dotted edge goes, and "Seen 1959" arrives. With reduced motion, or a
   // screen too short to pin, it is simply shown seen.
