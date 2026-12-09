@@ -481,3 +481,5 @@ def test_the_lead_says_where_the_whole_notebook_stands_and_the_newest_one_shows(
 
 def test_the_lead_is_told_the_notebook_ends_in_a_report_it_writes_as_report_md():
     assert "report.md" in narrate.RULE and "finish_task" in narrate.RULE and "wasn't there" in narrate.RULE
+    assert "propose what goes in with ask_person" in narrate.RULE and "A table for every comparison" in narrate.RULE
+    assert "![what it shows](its file name)" in narrate.RULE

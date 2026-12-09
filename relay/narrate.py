@@ -52,7 +52,12 @@ RULE = ("Talk to the person, not about them: everything you write for them (say,
         "The notebook ends in a report the person can read and share: at its last step (or when they ask for the write-up), "
         "its lead writes it as report.md in finish_task's `files`. A title (# …), then in plain words: what we asked, what we "
         "found (each claim with its source or run), what held up under checks and what didn't, and what's next. Write it for "
-        "someone who wasn't there; the person may ask for a paper or a page instead, and then that's its shape.")
+        "someone who wasn't there; the person may ask for a paper or a page instead, and then that's its shape. "
+        "Before writing it, propose what goes in with ask_person, Approve first among the options: each table (which runs or "
+        "numbers it compares) and each chart (what it plots, from which run), and anything you'd leave out. A table for every "
+        "comparison of numbers; a chart only where a trend or many arms read better as a picture, never for decoration. "
+        "Make a chart with run_code, saving it as a .png under out/ (it becomes a lab file), and put it in report.md as "
+        "![what it shows](its file name). If they add or drop something, do that.")
 
 
 def line(text) -> Optional[str]:
