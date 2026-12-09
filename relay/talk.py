@@ -115,6 +115,9 @@ def closing_ask(result: str) -> Optional[str]:
     return " ".join(m.group(1).split())[:300] if m else None
 
 
+RETRY_ONLY = re.compile(r"(?i)^(?:please\s+)?(?:try (?:it )?again|retry|run it again|again)[.!]?$")
+
+
 def actionish(text: str) -> bool:
     """A reply that asks for something to be done (rather than a word about the check itself)."""
     t = " ".join((text or "").split()).lower()
@@ -433,6 +436,8 @@ class Talk:
         an agent that can: the author of the work it checks, else the lab's lead, as a new task that carries the context."""
         col = lambda k: r[k] if k in r.keys() else None
         cannot = r["kind"] == "check" or col("purpose") in ("draft_test", "source_says", "prior_work")
+        if r["status"] == "stuck" and RETRY_ONLY.match(" ".join((text or "").split())):
+            return None                                  # Try again on a task that failed: that task runs again, not a new one
         if not cannot or not actionish(text) or self.asks_open(c, r["id"]):
             return None
         tasks, target, base = self.hub.tasks, None, None
