@@ -79,9 +79,7 @@ h1 { font-size: clamp(46px, 5.4vw, 88px); line-height: 1.02; letter-spacing: -.0
 .sub .seen { color: var(--ink); font-weight: 500; letter-spacing: .02em; }
 .sub .unseen { display: inline-block; width: 1.195em; height: .7em; vertical-align: baseline; margin: 0 .04em; overflow: visible; }
 .sub .unseen circle { fill: var(--ink); }
-/* the moon turns on its axis, slowly, around its own centre: a pure rotation, so the disc never shifts in its circle */
-.moon .spin { transform-box: view-box; transform-origin: 50px 50px; animation: turn 180s linear infinite; }
-@keyframes turn { to { transform: rotate(360deg); } }
+/* the moon turns left to right on its axis: landing.js draws the globe from NASA's map (landing-moon-map.jpg) */
 @media (prefers-reduced-motion: reduce) { .moon .spin { animation: none; } }
 .moon { justify-self: end; width: min(100%, calc(100svh - 190px), 780px); }
 .moon figcaption, .hang figcaption { margin-top: 18px; font: 400 15px/1.4 var(--font); color: var(--soft); font-variant-numeric: tabular-nums; }
@@ -154,10 +152,10 @@ footer summary:hover, footer summary:focus-visible { color: var(--ink); }
           <p class="sub">A research notebook where <span class="seen">YOU</span> and <svg class="unseen" role="img" aria-label="AI" viewBox="0 0 23.9 14"><circle cx="1.30" cy="12.70" r="1.30"/><circle cx="3.00" cy="8.90" r="1.30"/><circle cx="4.70" cy="5.10" r="1.30"/><circle cx="6.40" cy="1.30" r="1.30"/><circle cx="8.10" cy="5.10" r="1.30"/><circle cx="9.80" cy="8.90" r="1.30"/><circle cx="11.50" cy="12.70" r="1.30"/><circle cx="6.40" cy="8.90" r="1.30"/><circle cx="19.40" cy="1.30" r="1.30"/><circle cx="19.40" cy="5.10" r="1.30"/><circle cx="19.40" cy="8.90" r="1.30"/><circle cx="19.40" cy="12.70" r="1.30"/><circle cx="16.20" cy="1.30" r="1.30"/><circle cx="22.60" cy="1.30" r="1.30"/><circle cx="16.20" cy="12.70" r="1.30"/><circle cx="22.60" cy="12.70" r="1.30"/></svg> take on the questions nobody has answered.</p>
         </div>
         <figure class="moon">
-          <svg class="disc" viewBox="0 0 100 100" role="img" aria-label="The far side of the Moon, photographed by the Apollo 16 crew in 1972.">
+          <svg class="disc" viewBox="0 0 100 100" role="img" aria-label="The Moon turning on its axis, its far side coming round. Drawn from NASA's Lunar Reconnaissance Orbiter map.">
             <defs><mask id="m-moon" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><path id="lit-moon" fill="#fff" filter="url(#soft)" d="M50 2A48 48 0 0 0 50 98A48 48 0 0 0 50 2Z"/></mask></defs>
-            <image class="night spin" href="/static/landing-moon.webp" x="2" y="2" width="96" height="96" clip-path="url(#round)"/>
-            <g clip-path="url(#round)"><image class="spin" href="/static/landing-moon.webp" x="2" y="2" width="96" height="96" mask="url(#m-moon)"/></g>
+            <image class="night globe" href="/static/landing-moon.webp" x="2" y="2" width="96" height="96" clip-path="url(#round)"/>
+            <g clip-path="url(#round)"><image class="globe" href="/static/landing-moon.webp" x="2" y="2" width="96" height="96" mask="url(#m-moon)"/></g>
             <path class="edge" id="edge-moon" style="opacity: 0" d="M51.6 .4a49.6 49.6 0 0 1 0 99.2"/>
           </svg>
           <figcaption>Seen 1959</figcaption>
