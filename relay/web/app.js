@@ -3991,6 +3991,7 @@ function stuckWays(c, card, keyProb) {
     budget: () => ({ label: card.action === "cloud" ? "Change limits" : "Change budget", run: () => runtimeSheet() }),
     keys: () => ({ label: "Fix it in Keys", run: () => openKeys(keyProb ? keyProb.key : null, true) }),
     reply: () => ({ label: "Reply", run: () => openReply(c, null) }),
+    assign: () => ({ label: "Reply with instructions", run: () => openReply(c, null) }),
     // it stopped on a choice and said its pick (relay/narrate.py PICK_RX): going with it is one tap
     pick: () => ({ label: `Go with ${short(card.pick, 28)}`, run: here(lab, press(async () => { const x = await api("POST", `/tasks/${task}/reply`,
       { text: `Go with your recommendation: ${card.pick}. Carry on with it.` }); return x && x.said ? x.said : `${nm(c.by)} is going with ${card.pick}`; })) }),
@@ -4019,7 +4020,7 @@ function stuckActs(c, card, keyProb) {
 function stuckRow(c, card) {
   if (!isPerson() || !(isHead() || c.giver === ME.handle) || c.purpose || ["run", "next", "keep"].includes(card.action)) return null;
   const { one, two } = stuckWays(c, card, keyProbOf(c));
-  return { label: one && one.label, run: one && one.run, note: one && one.note, k2: card.action, icon: card.action === "net" ? "down" : card.action === "ahead" ? "play" : null, faces: givers(c),
+  return { label: one && one.label, run: one && one.run, note: [card.todo, one && one.note].filter(Boolean).join(" "), k2: card.action, icon: card.action === "net" ? "down" : card.action === "ahead" ? "play" : null, faces: givers(c),
     alt: [two && two.label ? { label: two.label, k: card.alt, run: two.run } : null,
       card.action !== "reply" && card.alt !== "reply" && mayReply(c) ? { label: `Reply to ${nm(c.by)}`, k: "reply", run: () => openReply(c, null) } : null,
       { label: "Drop it", k: "drop", run: dropTask(c) }] };

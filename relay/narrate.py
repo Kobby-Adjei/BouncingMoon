@@ -186,8 +186,8 @@ def stuck_card(x: dict, lab: Optional[dict] = None) -> Optional[dict]:
     """A stuck task in the same three parts every time: one sentence on what happened, one on what to do, and the
     action for the one primary button (and a second where it applies). State paused (amber) when it stopped at a limit,
     else fail (red). Actions, drawn by the app: retry (Try again), raise (raise the budget, then try again), budget
-    (Change budget), keys (Fix it in Keys), reply (Reply), cloud (raise the cloud time, then try again), net (Let it download:
-    one run of the task may use the internet)."""
+    (Change budget), keys (Fix it in Keys), reply (Reply), assign (reply with instructions), cloud (raise the cloud time,
+    then try again), net (Let it download: one run of the task may use the internet)."""
     if x.get("kind") not in ("task", "check") or x.get("status") != "stuck":
         return None
     lab, res = lab or {}, str(x.get("result") or "")
@@ -242,6 +242,14 @@ def stuck_card(x: dict, lab: Optional[dict] = None) -> Optional[dict]:
         pick = re.split(r"[.,;:](?:\s|$)", m.group(1))[0]     # a sentence ends the name; "v1.2" stays whole
         return {"state": "need", "what": line(first_line(res) or f"It recommends {pick}."), "todo": f"Go with {pick}, or reply with another choice.",
                 "action": "pick", "alt": "reply", "pick": pick}
+    if "inspect_data" in res and re.search(r"blocks?|can't|cannot|couldn't|unavailable|disabled", res, re.I):
+        return {"state": "fail", "what": "Stuck: this checker can't open the data.",
+                "todo": "Give it to a checker whose runtime has inspect_data enabled.", "action": "assign", "alt": None}
+    if ("audio" in res.lower() and "measurement" in res.lower()
+            and ("verdict" in res.lower() or "combined audio check" in res.lower())
+            and re.search(r"blocks?|requires?", res, re.I)):
+        return {"state": "fail", "what": "Stuck: Relay needs an opened data-check record, not just measurements.",
+                "todo": "Give it to a checker with inspect_data to open the original combined audio.", "action": "assign", "alt": None}
     return {"state": "fail", "what": line("Stuck: " + (first_line(res) or "it says why below")), "todo": "Reply with what it needs, or try again.",
             "action": "reply", "alt": "retry"}
 
