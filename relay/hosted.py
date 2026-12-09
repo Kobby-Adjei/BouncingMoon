@@ -317,8 +317,9 @@ TOOLS = [
                 "required": ["code"], "additionalProperties": False}},
     {"name": "narrate", "description": NARRATE.NARRATE_DESCRIPTION,
      "schema": {"type": "object", "properties": {"say": {"type": "string", "description": NARRATE.OUTCOME_DESCRIPTION},
-                                                 "of": {"type": "string", "description": "The run it's about (code_run:N or ex_…), when it isn't your last one"}},
-                "required": ["say"], "additionalProperties": False}},
+                                                 "of": {"type": "string", "description": "The run it's about (code_run:N or ex_…), when it isn't your last one"},
+                                                 "where": {"type": "string", "description": NARRATE.WHERE_DESCRIPTION}},
+                "additionalProperties": False}},
     {"name": "switch_model", "description": "Ask to work on another model for this task, with why (the task needs a model that hears audio; a lighter one is enough). Your person approves it, or it goes ahead under the price they set. Carry on meanwhile: once approved it applies from your next turn.",
      "schema": {"type": "object", "properties": {"model": {"type": "string"}, "why": {"type": "string"}},
                 "required": ["model", "why"], "additionalProperties": False}},
@@ -1277,7 +1278,7 @@ class Hosted:
                     continue
                 if name == "narrate":
                     try:
-                        outs.append((cid, hub.narration.narrate(me, n, args.get("say"), args.get("of")), False))
+                        outs.append((cid, hub.narration.narrate(me, n, args.get("say"), args.get("of"), args.get("where")), False))
                     except ValueError as e:
                         outs.append((cid, str(e), True))
                     continue
@@ -1312,6 +1313,8 @@ class Hosted:
                 self._set(n, doing=NARRATE.line(say) or self.doing_words(name, args))
                 try:
                     since = hub.now()
+                    if say and getattr(hub, "narration", None):
+                        hub.narration.live(me, n, say)
                     got = self.call(me, lab, name, args, n)
                     if say and getattr(hub, "narration", None):
                         hub.narration.after_tool(me, n, name, say, since)

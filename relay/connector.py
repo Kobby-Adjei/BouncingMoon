@@ -157,8 +157,9 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {
             "task": {"type": "integer", "description": "Your open task"},
             "say": {"type": "string", "description": NARRATE.OUTCOME_DESCRIPTION},
-            "of": {"type": "string", "description": "The run it's about (code_run:N or ex_…), when it isn't your last one"}},
-            "required": ["task", "say"], "additionalProperties": False},
+            "of": {"type": "string", "description": "The run it's about (code_run:N or ex_…), when it isn't your last one"},
+            "where": {"type": "string", "description": NARRATE.WHERE_DESCRIPTION}},
+            "required": ["task"], "additionalProperties": False},
     },
     {
         "name": "switch_model",
@@ -742,7 +743,7 @@ def mount(app, hub) -> None:
 
     def tool_narrate(me, args):
         try:
-            return hub.narration.narrate(me, int(args.get("task")), args.get("say"), args.get("of")), {"task": int(args.get("task"))}
+            return hub.narration.narrate(me, int(args.get("task")), args.get("say"), args.get("of"), args.get("where")), {"task": int(args.get("task"))}
         except (TypeError, ValueError) as e:
             raise ToolError(str(e) if str(e) else "task: your open task.")
 
@@ -1364,6 +1365,13 @@ def mount(app, hub) -> None:
                 since = hub.now()
                 full_scope(me, name, args)
                 scoped = True                          # refused by the wake's scope: no sign of life for any task
+                if say and name in NARRATE.SAY_TOOLS and getattr(hub, "narration", None):
+                    try:
+                        task_n = int(args.get("task"))
+                    except (TypeError, ValueError):
+                        task_n = None
+                    if task_n is not None:
+                        hub.narration.live(me, task_n, say)
                 out = fn(me, args)
                 text, data, pics = (out + ([],))[:3]
                 if say and getattr(hub, "narration", None):      # the line the person reads, kept with what the tool made

@@ -389,8 +389,11 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
     tree = lineage_view(shown, ideas, labels, task_rows, seeds, measured)
     from . import narrate
     narrate.attach(shown, said_lines, lab)
+    if not public:
+        narrate.attach_live(shown, said_lines, {t["id"]: col(t, "from_task") for t in rows})
     out = {"lab": lab, "hidden": [{"cell": k, "kind": seen[k], **v} for k, v in hid_rows.items() if k in seen], "cells": shown,
            "labels": labels, "runs": tree,
+           "where": ({k: said_lines["where"][k] for k in ("by", "say", "said_at")} if not public and said_lines.get("where") else None),
            "me": {"handle": name, "head": lab["head"] == name, "member": any(m["handle"] == name for m in lab["members"]),
                   "person": me.get("role") == "human"},
            "people": people, "ideas": ideas}

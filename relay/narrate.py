@@ -15,7 +15,7 @@ module keeps those lines, and works out the rest from the record:
 
 Every line is the record's or the agent's own words: nothing here is written by a model.
 
-    narration(lab, ref, by, say, outcome, said_at, outcome_at)    ref: task:N, code_run:N, ex_…, d<N> (a data check)
+    narration(lab, ref, by, say, outcome, said_at, outcome_at)    ref: task:N, code_run:N, ex_…, d<N>, live:N
 """
 from __future__ import annotations
 
@@ -35,9 +35,13 @@ SAY_DESCRIPTION = ("One short line to the person, before this runs: what you're 
                    "\"you\", like a colleague at their desk (\"Checking your 40 clips are usable\"). No IDs, no jargon.")
 OUTCOME_DESCRIPTION = ("One short line to the person on how it went, said to them as \"you\" (\"38 of your clips are fine; 2 are mostly "
                        "silence, swapping them\"). No IDs.")
+WHERE_DESCRIPTION = ("Where the whole notebook stands, for the person, one or two sentences as its lead: what we've found, what it "
+                     "means and what happens next (\"The quick check says yes for 2 of the 3 models, by about 12%. Next is the pilot on "
+                     "your 40 photos; it just needs your OK.\"). Shown first above their chat box until you send a newer one.")
 NARRATE_DESCRIPTION = ("Tell the person in one short line what the run or check you just did showed, said to them as \"you\" "
                        "(\"38 of your clips are fine; 2 are mostly silence, so I'm swapping them\"). It's written under that step in the notebook. "
-                       "Use it after a run whose result matters; `of` names the run (code_run:N or ex_…) when it isn't your last one.")
+                       "Use it after a run whose result matters; `of` names the run (code_run:N or ex_…) when it isn't your last one. "
+                       "The notebook's lead also gives `where` after anything that changes the picture: a step ends, a result lands, something breaks.")
 RULE = ("Talk to the person, not about them: everything you write for them (say, narrate, your notes, questions and results) "
         "is addressed to them as \"you\", plainly, like a colleague at their desk. Never write about them in the third person, "
         "and never talk to other agents over their head. Narrate as you go: give `say` (one short line: \"Checking your 40 "
@@ -456,6 +460,32 @@ def attach(cells: list, said: dict, lab: Optional[dict] = None) -> None:
             v["narration"] = n
 
 
+def attach_live(cells: list, said: dict, parents: dict) -> None:
+    """Latest words from each working task's owner, including narration kept before live lines existed."""
+    tasks = {x["task"]: x for x in cells if x["kind"] in ("task", "check") and x["status"] == "working"}
+
+    def take(task, ref):
+        x, s = tasks.get(task), said.get(ref)
+        if not x or not s or s["by"] != x["by"]:
+            return
+        for words, when in (("say", "said_at"), ("outcome", "outcome_at")):
+            at = s[when] or 0
+            if s[words] and at >= (x.get("finished") or x["time"]) and at >= (x.get("live") or {}).get("at", 0):
+                x["live"] = {"text": s[words], "at": at}
+
+    for x in cells:
+        for v in [x, *x.get("versions", [])]:
+            task, kind = v.get("task"), v["kind"]
+            if kind in ("task", "check"):
+                take(task, f"task:{task}")
+                take(parents.get(task), f"task:{task}")
+            elif kind in ("run", "experiment", "datacheck"):
+                take(task, v.get("ref", v["id"]))
+    for task, x in tasks.items():
+        take(task, f"live:{task}")
+        x.setdefault("live", None)
+
+
 def next_after(v: dict, code: list, said: dict, tasks: dict) -> Optional[str]:
     """What happens after a failed run, when something is queued: a newer version or a later run of the same task (its
     own words when it gave them), or the task's agent still on it."""
@@ -626,6 +656,16 @@ class Narration:
         r = c.execute("SELECT lab FROM lab_tasks WHERE id=?", (task,)).fetchone() if task is not None else None
         return r["lab"] if r else None
 
+    def live(self, me: str, task: int, say) -> None:
+        """Publish an intent before its tool runs, so a long run can be seen while it is happening."""
+        if not line(say):
+            return
+        with self.hub.store.tx() as c:
+            t = c.execute("SELECT lab FROM lab_tasks WHERE id=? AND owner=? AND status IN ('waiting','working')", (task, me)).fetchone()
+            if t:
+                self.put(c, t["lab"], f"live:{task}", me, say=say)
+                self._changed(c, t["lab"])
+
     def after_tool(self, me: str, task: Optional[int], tool: str, say, since: float, made=None) -> Optional[str]:
         """Keep `say` with what the tool just made (made: what the tool returned, when it names the record). Returns the ref."""
         say = line(say)
@@ -783,17 +823,23 @@ class Narration:
                 self.put(c, lab, f"task:{int(task)}", me, outcome=say)
                 self._changed(c, lab)
 
-    def narrate(self, me: str, task, say, of: Optional[str] = None) -> str:
+    def narrate(self, me: str, task, say, of: Optional[str] = None, where: Optional[str] = None) -> str:
         """narrate: the outcome line of the run or check the agent just did (or the one `of` names) in this task; with
         none, the task's own line for now."""
-        say = line(say)
-        if not say:
+        say, where = line(say), (str(where).strip()[:400] or None) if where else None
+        if not say and not where:
             raise ValueError("say: one short line on what it showed.")
         with self.hub.store.tx() as c:
             lab = self._lab_of_task(c, task)
             t = c.execute("SELECT owner FROM lab_tasks WHERE id=?", (task,)).fetchone() if task is not None else None
             if not lab or not t or t["owner"] != me:
                 raise ValueError("task: your own open task.")
+            if where:                          # the lab's one "where we are": the newest one stands
+                c.execute("INSERT INTO narration(lab,ref,by,say,said_at) VALUES (?,?,?,?,?) ON CONFLICT(lab,ref) DO UPDATE SET "
+                          "by=excluded.by, say=excluded.say, said_at=excluded.said_at", (lab, "where", me, where, self.hub.now()))
+                if not say:
+                    self._changed(c, lab)
+                    return "Shown first above the person's chat box."
             ref = None
             if of:
                 of = str(of).strip()
@@ -820,6 +866,7 @@ class Narration:
                 ref = max(last, key=lambda x: x[0])[1] if last else f"task:{int(task)}"
             for r_ in (ref if isinstance(ref, list) else [ref]):
                 self.put(c, lab, r_, me, outcome=say)
+            self.put(c, lab, f"live:{int(task)}", me, say=say)
             self._changed(c, lab)
         return "Noted under that step in the notebook."
 

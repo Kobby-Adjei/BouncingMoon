@@ -319,6 +319,14 @@ table.t.cmpt td, table.t.cmpt th { padding-top: 3px; padding-bottom: 3px; }
 
 /* a cell: the run button and its count on the left, then what ran, then what came out */
 .cell { display: flex; margin-top: 14px; scroll-margin-top: calc(var(--top, 86px) + 14px); }
+/* the notebook reads oldest to newest: where it moved on to a step, the step's name and a thin rule */
+.stepline { display: flex; margin-top: 30px; scroll-margin-top: calc(var(--top, 86px) + 14px); }
+.stepline .cbody { display: flex; align-items: center; gap: 12px; }
+.stepline .cbody::after { content: ""; flex: 1 1 auto; height: 1px; background: var(--line); }
+.stepname { margin: 0; font: 400 13.5px/1.3 var(--sans); color: var(--ink2); }
+.steplink { padding: 2px 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.steplink:hover { color: var(--ink); text-decoration: underline; }
+.stepline.atstep .stepname { color: var(--ink); font-weight: 600; }
 .cell.gap { margin-top: 26px; }
 .cell:first-child { margin-top: 0; }
 .gut { flex: 0 0 64px; display: flex; flex-direction: column; align-items: center; gap: 3px; padding-top: 5px; font: 13.5px/1.3 var(--mono); color: var(--ink2); }
@@ -862,10 +870,47 @@ p.bbody.dim { border-left-color: var(--line); font-size: 15px; }
 /* someone waits on you: the box says who and what, in the same blue as the Needs you bar */
 .askform.waiting { border: 2px solid var(--blue); background: var(--wash); }
 .askform.waiting .askta { background: transparent; }
-.askform.waiting .askfoot, .askform.waiting .askwait { color: var(--ink); }
-.askform.waiting .askfoot b, .askwait b { color: var(--blue); }
-.askwait { display: flex; align-items: baseline; gap: 0 10px; min-width: 0; font-size: 13.5px; white-space: nowrap; }
-.askwait .asktxt { color: var(--ink); text-decoration: none; }
+.askform.waiting .askfoot { color: var(--ink); }
+.askform.waiting .askfoot b { color: var(--blue); }
+/* live lines, just above the box: the top decision that needs you (its one button, ⋯ for the rest), then one faint line
+   per agent at work, its face's ring for its state. Typing folds them to the first line, by a class: the box never moves */
+.asklive { display: grid; gap: 2px; }
+.asklive:empty, .asklive:not(:has(> .lv:not([hidden]))) { display: none; }
+.lv[hidden] { display: none; }
+.lv { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; font-size: 13.5px; line-height: 1.35; color: var(--ink2); }
+.lvgo { display: flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0; margin: 0 -4px; padding: 2px 4px; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+span.lvgo { cursor: default; }
+button.lvgo:hover { background: var(--hover); color: var(--ink); }
+.lvt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lvage { flex: none; white-space: nowrap; }
+.av.lvav { width: 18px; height: 18px; font-size: 10px; }
+.av.lvav.busy { border-width: 1.5px; }
+.av.lvav.stuck { border-width: 3px; }
+.av.lvav.need { box-shadow: none; border: 2px solid var(--blue); }
+.lvdot { flex: none; width: 8px; height: 8px; margin: 0 5px; border-radius: 50%; background: var(--blue); }
+.lv.s-need { color: var(--ink); }
+.lv .btn.small { flex: none; }
+.lv .nmore, .lvalso { flex: none; }
+.lv.fresh { transition: opacity .6s ease-out; }
+@starting-style { .lv.fresh { opacity: 0; } }          /* a line whose words changed fades in: no keyframes of its own */
+@media (prefers-reduced-motion: reduce) { .lv.fresh { transition: none; } }
+.askbar.typing .asklive > .lv:not(.s-goal):not(.s-need) { display: none; }
+/* the box's top layer: the lead's line on where the whole notebook stands, in its voice (serif), over a faint moon surface
+   (craters and grain), with the one decision for you on it; the agents' own lines fold under it, behind their faces */
+.lv.lvbrief { align-items: flex-start; gap: 10px; min-height: 0; color: var(--ink); }
+.askform > .asklive { margin: -6px -6px 4px -8px; padding: 10px 12px 10px 14px; border-bottom: 1px solid var(--line2); border-radius: 6px 6px 0 0; background: radial-gradient(circle at 12% 70%, color-mix(in srgb, var(--ink) 3.5%, transparent) 0 21px, color-mix(in srgb, var(--ink) 7%, transparent) 21px 22px, transparent 23px), radial-gradient(circle at 34% 22%, color-mix(in srgb, var(--ink) 3.0%, transparent) 0 8px, color-mix(in srgb, var(--ink) 6%, transparent) 8px 9px, transparent 10px), radial-gradient(circle at 58% 78%, color-mix(in srgb, var(--ink) 3.0%, transparent) 0 13px, color-mix(in srgb, var(--ink) 6%, transparent) 13px 14px, transparent 15px), radial-gradient(circle at 76% 30%, color-mix(in srgb, var(--ink) 3.0%, transparent) 0 5px, color-mix(in srgb, var(--ink) 6%, transparent) 5px 6px, transparent 7px), radial-gradient(circle at 88% 64%, color-mix(in srgb, var(--ink) 2.5%, transparent) 0 17px, color-mix(in srgb, var(--ink) 5%, transparent) 17px 18px, transparent 19px), radial-gradient(circle at 47% 40%, color-mix(in srgb, var(--ink) 3.0%, transparent) 0 2px, color-mix(in srgb, var(--ink) 6%, transparent) 2px 3px, transparent 4px), radial-gradient(circle at 22% 18%, color-mix(in srgb, var(--ink) 3.0%, transparent) 0 3px, color-mix(in srgb, var(--ink) 6%, transparent) 3px 4px, transparent 5px), radial-gradient(color-mix(in srgb, var(--ink) 5%, transparent) .6px, transparent 1px) 0 0 / 5px 5px, radial-gradient(color-mix(in srgb, var(--ink) 4%, transparent) .6px, transparent 1px) 2px 3px / 7px 7px; }
+.askform > .asklive .lv.lvagent { padding-left: 2px; }
+.lvbrief .lvgo { align-items: flex-start; gap: 10px; flex: 1 1 auto; }
+.lvbrief .lvt { font-family: "BM Serif", Georgia, serif; font-size: 18px; line-height: 1.35; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.lvbrief .lvage { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; color: var(--ink2); font-size: 13.5px; }
+.lvgoal { font-weight: 600; }
+.lvfaces { flex: none; display: inline-flex; align-items: center; gap: 2px; margin-top: 1px; padding: 3px 6px; border: 0; border-radius: 999px; background: none; color: var(--ink2); cursor: pointer; }
+.lvfaces:hover { background: var(--hover); color: var(--ink); }
+.lvfaces .av.lvav + .av.lvav { margin-left: -5px; }
+.lvchev { width: 14px; height: 14px; margin-left: 4px; transition: transform .15s; }
+.lvchev.up { transform: rotate(180deg); }
+.lv.lvagent { padding-left: 32px; }
+@media (max-width: 760px) { .asklive > .lv:not([hidden]) ~ .lv:not([hidden]) ~ .lv { display: none; } .asklive { padding: 0 2px; } }
 .askrow { display: flex; align-items: center; gap: 8px; }
 .askwho-wrap { display: inline-flex; flex: none; }
 .askwho-wrap:empty { display: none; }
@@ -888,7 +933,7 @@ a.askans { color: var(--ink2); text-decoration: none; } a.askans:hover { color: 
 .askor { flex: none; font-size: 13.5px; }
 .askat { display: none; flex: none; align-self: flex-end; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--ink2); font: 500 19px/1 var(--mono); cursor: pointer; }
 @media (pointer: coarse) { .askat { display: inline-grid; place-items: center; } .askwho { min-height: 44px; min-width: 44px; justify-content: center; } .askrow .btn { min-height: 44px; min-width: 64px; } .askopt { min-height: 44px; } }
-/* jump to now: bottom right, over the notebook, only while the live thing is off screen */
+/* New below: in the Ask box's bottom line (else bottom right), only while new work came in below what you're reading */
 .jumpnow { position: fixed; z-index: 7; bottom: calc(max(var(--askh, 0px), env(safe-area-inset-bottom)) + var(--kb, 0px) + 12px); right: 16px; display: inline-flex; align-items: center; min-height: 36px; padding: 0 14px;
   border: 1px solid var(--edge); border-radius: 18px; background: var(--bg); color: var(--ink); box-shadow: var(--shadow); font: 500 13.5px/1 var(--sans); cursor: pointer; }
 .jumpnow:hover { background: var(--hover); }
