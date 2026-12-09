@@ -2326,7 +2326,9 @@ async function openReport(f, print) {
       h("button", { class: "btn small", type: "button", "data-k": "reader-pdf", onclick: () => window.print() }, "PDF"),
       h("button", { class: "btn small", type: "button", "data-k": "reader-md", onclick: () => saveFile(text, f.name || "report.md", "text/markdown") }, "Download"),
       h("button", { class: "btn small", type: "button", "data-k": "reader-close", onclick: close }, "Close")),
-    h("article", { class: "rdbody" }, ...mdNodes(text)));
+    h("article", { class: "rdbody" }, ...mdNodes(text),
+      h("footer", { class: "rdmade" }, ICON.mark(22), h("span", null, "Created with ", h("a", { href: "https://bouncingmoon.space", target: "_blank", rel: "noopener noreferrer", text: "BouncingMoon" })),
+        h("span", { class: "dim", text: new Date((f.time || Date.now() / 1000) * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }) }))));
   document.body.append(box);
   document.addEventListener("keydown", esc, true);
   box.querySelector('[data-k="reader-close"]').focus({ preventScroll: true });

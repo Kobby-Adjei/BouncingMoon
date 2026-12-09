@@ -1131,6 +1131,10 @@ table.t.newteam td { vertical-align: middle; }
 .rdbody table { border-collapse: collapse; font: 15px/1.45 var(--sans); }
 .rdbody th, .rdbody td { padding: 6px 10px; border-bottom: 1px solid var(--line2); text-align: left; }
 .rdbody a { color: var(--blue-ink); }
+.rdmade { display: flex; align-items: center; gap: 10px; margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line2); font: 13.5px/1.4 var(--sans); color: var(--ink2); }
+.rdmade a { color: var(--ink); text-decoration: none; font-weight: 600; }
+.rdmade .dim { margin-left: auto; }
+@media print { .rdmade a::after { content: " (bouncingmoon.space)"; font-weight: 400; color: var(--ink2); } }
 .rdfig { margin: 8px 0 20px; }
 .rdfig img { display: block; max-width: min(100%, 720px); height: auto; border: 1px solid var(--line2); border-radius: 4px; }
 .rdfig figcaption { margin-top: 6px; font: 13.5px/1.45 var(--sans); color: var(--ink2); }
