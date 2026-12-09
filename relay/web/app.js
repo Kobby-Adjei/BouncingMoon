@@ -6432,12 +6432,13 @@ function blank() {
   // a paper pasted into the question box is a paper: it moves to its own field
   const PAPERISH = /^(?:(?:https?:\/\/)?(?:www\.|export\.)?arxiv\.org\/(?:abs|pdf|html)\/\S+|(?:arxiv:\s*)?\d{4}\.\d{4,5}(?:v\d+)?|(?:(?:https?:\/\/)?(?:dx\.)?doi\.org\/|doi:\s*)?10\.48550\/arxiv\.\S+)$/i;
   const paperErr = h("p", { class: "err", role: "alert", "data-k": "paper-err" });
-  const movePaper = () => { const v = q.value.trim(); if (PAPERISH.test(v) && !paper.value.trim()) { paper.value = v; q.value = ""; grow(q); paperErr.textContent = ""; } };
+  const movePaper = () => { const v = q.value.trim(); if (PAPERISH.test(v) && !paper.value.trim()) { paper.value = v; q.value = ""; grow(q); paperErr.textContent = ""; onlyRow.hidden = false; } };
   q.addEventListener("paste", () => setTimeout(movePaper, 0)); q.addEventListener("blur", movePaper);
   const submit = async (now = true) => {
     if (btn.disabled) return;
     movePaper();
-    const given = q.value.trim(), paps = paper.value.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean).slice(0, 10), pap = paps.length > 0;
+    const given = q.value.trim(), paps = paper.value.replace(/\b(arxiv|doi):\s+/gi, "$1:").split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean), pap = paps.length > 0;
+    if (paps.length > 10) { paperErr.textContent = `Up to 10 papers at the start (${paps.length} given). Add more once it's open.`; paper.focus(); return; }
     if (given.length < 3 && !pap) { err.textContent = "Type your question, or give a paper to start from."; q.focus(); return; }
     const emails = people.value.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
     const odd = emails.find((x) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x));

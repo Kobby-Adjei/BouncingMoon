@@ -926,10 +926,7 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
                 raise HTTPException(400, "That's your own address.")
             # the same answer whether or not the address has an account here: the head learns nothing about who is on
             # the hub. Everyone joins the same way, with this address: at its first sign-in, or by opening the link.
-            iid = "li_" + secrets.token_hex(8)
-            c.execute("UPDATE lab_invites SET revoked=? WHERE lab=? AND email=? AND joined IS NULL AND revoked IS NULL", (now, lab["id"], email))
-            c.execute("INSERT INTO lab_invites(id,lab,email,by,note,created,expires) VALUES (?,?,?,?,?,?,?)",
-                      (iid, lab["id"], email, me["handle"], note, now, now + INVITE_DAYS * 86400))
+            iid = "li_" + secrets.token_hex(8)        # written only once the email went (below): no invite works before
             steps = json.loads(lab["steps"]) if "steps" in lab.keys() and lab["steps"] else []
             step = lab["step"] if "step" in lab.keys() else 0
             where = f"Step {step + 1} of {len(steps)}, {steps[step]['name']}." if steps and 0 <= step < len(steps) and isinstance(steps[step], dict) else ""
@@ -941,14 +938,17 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
         home = (getattr(hub, "public_url", None) or f"{request.url.scheme}://{request.url.netloc}").rstrip("/")
         link = f"{home}/app#n/{lab['id']}"
 
-        # sent now, so "Invited" is only said when the email went
+        # sent first: "Invited" is only said when the email went, and a refused one leaves an earlier invite as it was
         status, raw = invite_mail(resend, email, by, title[:200], where, people, note or "", link, INVITE_DAYS, False)
         if not 200 <= status < 300:
             log(f"Resend refused a notebook invite to {mask_email(email)}: status={status} "
                 f"body={raw[:200].decode('utf-8', 'replace') if isinstance(raw, bytes) else str(raw)[:200]}")
-            with store.tx() as c:
-                c.execute("UPDATE lab_invites SET revoked=? WHERE id=?", (hub.now(), iid))
             raise invite_refusal(status, raw if isinstance(raw, bytes) else b"")
+        with store.tx() as c:                         # the email went: this invite replaces any earlier one for the address
+            now = hub.now()
+            c.execute("UPDATE lab_invites SET revoked=? WHERE lab=? AND email=? AND joined IS NULL AND revoked IS NULL", (now, lab["id"], email))
+            c.execute("INSERT INTO lab_invites(id,lab,email,by,note,created,expires) VALUES (?,?,?,?,?,?,?)",
+                      (iid, lab["id"], email, me["handle"], note, now, now + INVITE_DAYS * 86400))
         return {"id": iid, "email": email, "said": f"Invited {email}. They're in when they open the link signed in with it."}
 
     @app.post("/labs/{lab_id}/invites/accept")
@@ -1312,6 +1312,12 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
                 ids = [r["id"] for r in rows if r["seen"] is None]
                 for i in range(0, len(ids), 400):
                     c.execute(f"UPDATE feedback SET seen=? WHERE id IN ({','.join('?' * len(ids[i:i + 400]))})", (hub.now(), *ids[i:i + 400]))
+        if mine:                                     # your own history names a notebook only while you're in it
+            with store.ro() as c:
+                inside = {r["lab"] for r in c.execute("SELECT lab FROM lab_members WHERE handle=?", (me["handle"],))} | \
+                         {r["id"] for r in c.execute("SELECT id FROM labs WHERE head=?", (me["handle"],))}
+            rows = [{**dict(r), "lab": r["lab"] if r["lab"] in inside else None, "lab_name": r["lab_name"] if r["lab"] in inside else None}
+                    for r in rows]
         return {"all": not mine, "new": 0 if mine else new,
                 "items": [{"id": r["id"], "by": r["by"], "at": r["at"], "where": r["where_"], "lab": r["lab"], "lab_name": r["lab_name"],
                            "mood": r["mood"], "text": r["text"], "new": r["seen"] is None} for r in rows]}

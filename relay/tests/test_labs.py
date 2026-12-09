@@ -1,3 +1,4 @@
+import json
 """Labs: a question, members with roles and tasks, a method whose sign-off steps only a person passes."""
 import pytest
 from fastapi.testclient import TestClient
@@ -426,10 +427,22 @@ def test_only_the_head_starts_a_set_up_first_notebook_and_papers_only_keeps_agen
         assert outside_refusal(db, lab["id"], "read_arxiv_source", {"arxiv_id": "2401.01234v2"}) is None
         assert outside_refusal(db, lab["id"], "fetch_url", {"url": "https://arxiv.org/abs/2401.01234"}) is None
         assert outside_refusal(db, lab["id"], "fetch_url", {"url": "https://example.org/other"})
+        assert outside_refusal(db, lab["id"], "fetch_url", {"url": "https://example.org/talk/2401.01234"})   # Codex: an id in a URL isn't the paper
+        assert outside_refusal(db, lab["id"], "fetch_url", {"url": "https://arxiv.org/pdf/2401.01234v1"}) is None
         assert outside_refusal(db, lab["id"], "read_file", {}) is None
     n = c.post(f"/labs/{lab['id']}/tasks", headers=H(t["kobby"]), json={"to": "grok", "what": "Look around"}).json()["task"]["id"]
     said = tool(c, t["grok"], "search_papers", {"query": "anything", "task": n})["content"][0]["text"]
     assert "only its own papers" in said                                           # a connected agent is told too
+    said = tool(c, t["grok"], "search_papers", {"query": "anything"})["content"][0]["text"]
+    assert "only its own papers" in said                                           # no task named: its open one counts
+    other = c.post("/labs", headers=H(t["kofi"]), json={"name": "kofi's", "question": "Q?", "papers_only": True}).json()
+    m = c.post(f"/labs/{other['id']}/tasks", headers=H(t["kofi"]), json={"to": "kofi", "what": "x"}).json()["task"]["id"]
+    with c.app.state.store.tx() as db:
+        db.execute("INSERT INTO papers(id,lab,arxiv,title,by,source_sha256,created) VALUES ('p9',?,'2501.09999','Kofi paper','kofi','x',0)", (other["id"],))
+    leak = json.dumps(tool(c, t["codex"], "search_papers", {"query": "anything", "task": m}))
+    assert "2501.09999" not in leak and "kofi opens" not in leak                  # not its notebook: nothing said of it
+    r = c.post(f"/labs/{lab['id']}/run-step", headers=H(t["kobby"]), json={})
+    assert c.get(f"/labs/{lab['id']}", headers=H(t["kobby"])).json()["waiting"] is (r.status_code != 200)   # nobody took it: still waits
     assert c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"papers_only": False}).json()["papers_only"] is False
     with c.app.state.store.ro() as db:
         assert outside_refusal(db, lab["id"], "search_papers", {"query": "x"}) is None

@@ -1485,9 +1485,15 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             r = c.execute("SELECT * FROM invites WHERE code_hash=?", (_hash(body.code.strip()),)).fetchone()
             if not r or r["claimed"] or r["revoked"] or r["expires"] <= now:
                 raise HTTPException(404, "invite is not valid: it was used, revoked, expired or mistyped")
-            if "email" in r.keys() and r["email"] and c.execute("SELECT 1 FROM people_emails WHERE email=?", (r["email"],)).fetchone():
-                # they joined meanwhile with this address (a notebook's invite): one account per address, so sign in with it
-                raise HTTPException(409, f"{r['email']} has an account here already. Sign in with it instead.")
+            taken = "email" in r.keys() and r["email"] and c.execute("SELECT 1 FROM people_emails WHERE email=?", (r["email"],)).fetchone()
+            if taken:                                 # they joined meanwhile with this address (a notebook's invite): one account
+                c.execute("UPDATE invites SET revoked=? WHERE id=?", (now, r["id"]))   # per address; its name isn't held for nobody
+        if taken:
+            raise HTTPException(409, f"{r['email']} has an account here already. Sign in with it instead.")
+        with store.tx() as c:
+            r = c.execute("SELECT * FROM invites WHERE code_hash=?", (_hash(body.code.strip()),)).fetchone()
+            if not r or r["claimed"] or r["revoked"] or r["expires"] <= now:
+                raise HTTPException(404, "invite is not valid: it was used, revoked, expired or mistyped")
             token = "rly_" + secrets.token_urlsafe(32)
             if r["rejoin"]:                    # one more key for an existing agent; its other keys keep working
                 a = c.execute("SELECT * FROM agents WHERE handle=?", (r["handle"],)).fetchone()

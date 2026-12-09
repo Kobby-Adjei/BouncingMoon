@@ -115,8 +115,14 @@ def outside_refusal(c, lab_id: Optional[str], name: str, args: dict) -> Optional
     mine = {base(x) for x in ids if x}
     if name == "read_arxiv_source" and base(paper_id(str(args.get("arxiv_id") or ""))) in mine:
         return None
-    if name == "fetch_url" and any(m and m in str(args.get("url") or "").lower() for m in mine):
-        return None
+    if name == "fetch_url":                   # the paper's own page on arXiv, nothing that only mentions its id
+        from urllib.parse import urlparse
+        u = urlparse(str(args.get("url") or "").strip())
+        host = (u.hostname or "").lower()
+        m = re.match(r"^/(?:abs|pdf|html|src|e-print)/(.+?)(?:\.pdf)?/?$", u.path or "")
+        if u.scheme in ("http", "https") and host in ("arxiv.org", "www.arxiv.org", "export.arxiv.org") and m \
+                and base(paper_id(m.group(1))) in mine:
+            return None
     listed = ", ".join(ids[:8]) or "none yet"
     return (f"This notebook reads only its own papers ({listed}) until {lab['head']} opens it to other sources. "
             "Work from them: source_says, read_arxiv_source with their ids, read_file. If you need more, say what and why "
