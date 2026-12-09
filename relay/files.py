@@ -631,7 +631,8 @@ class Files:
         idle_since = None
         while True:
             try:
-                did = self.run_once()
+                with self.store.patient():           # another writer holding the database a while doesn't fail the file
+                    did = self.run_once()
             except Exception as e:
                 self.log(f"[relay] files: {type(e).__name__}: {str(e)[:200]}")
                 did = False

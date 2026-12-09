@@ -908,11 +908,13 @@ class Hosted:
         while True:
             n = self.q.get()
             try:
-                self.run(n)
+                with self.hub.store.patient():           # another writer holding the database a while doesn't fail the task
+                    self.run(n)
             except Exception as e:                       # never take a worker down: the task says what happened
                 log.error("hosted task %s failed: %s", n, type(e).__name__)   # the class only: the text can hold a key
                 try:
-                    self._stuck(n, f"BouncingMoon couldn't run this ({type(e).__name__}). Try again; if it keeps happening, tell the lab's head.")
+                    with self.hub.store.patient():
+                        self._stuck(n, f"BouncingMoon couldn't run this ({type(e).__name__}). Try again; if it keeps happening, tell the lab's head.")
                 except Exception as e2:
                     log.error("couldn't mark task %s stuck: %s", n, type(e2).__name__)
             finally:

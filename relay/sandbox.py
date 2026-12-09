@@ -42,6 +42,7 @@ TASK_SECONDS = 1200                # cloud time for one task
 RERUN_SECONDS = TASK_SECONDS + 120  # the most a Run again's machine lives (Box: its seconds + 120)
 OUT_MAX, FILES_MAX = 20 * 2**20, 12
 OUTPUT_CHARS = 12_000              # what an agent reads back from one call
+LOG_EVERY = 1.0                    # a cloud run's live output is written to its log at most this often (seconds)
 PACKAGES = ("numpy", "pandas", "scipy", "matplotlib", "seaborn", "scikit-learn", "statsmodels",
             # audio, images and video: read, cut, measure and write them (ffmpeg itself is in the image too)
             "librosa", "soundfile", "pillow", "opencv-python-headless", "imageio", "imageio-ffmpeg")
@@ -892,7 +893,11 @@ class Cloud:
 
     # ------------------------------------------------------------ approved runs, in the cloud
     def run_experiment(self, eid: str) -> None:
-        threading.Thread(target=self._experiment, args=(eid,), daemon=True, name="relay-cloud-run").start()
+        threading.Thread(target=self._patiently, args=(eid,), daemon=True, name="relay-cloud-run").start()
+
+    def _patiently(self, eid: str) -> None:
+        with self.hub.store.patient():                # nobody waits on this thread: a busy moment doesn't fail the run
+            self._experiment(eid)
 
     def _experiment(self, eid: str) -> None:
         ex, hub = self.hub.experiments, self.hub
@@ -950,19 +955,43 @@ class Cloud:
             # its output goes to the cell as it comes, whole lines only and with the run's model token taken out (a token
             # cut across two chunks would otherwise slip past the scrub)
             secret = calls["env"]["BM_MODEL_TOKEN"] if models else None
-            pending = [""]
+            # one write a second, never one a line: each write rewrites the whole log, and a run printing thousands of
+            # lines a second otherwise holds the database's write lock nearly all the time (every other write waits)
+            pending, held, writing = [""], threading.Lock(), threading.Lock()
+            def flush(last: bool = False) -> None:
+                with writing:                          # in order, and never two at once; what it prints meanwhile waits in pending
+                    with held:                         # whole lines only (the token is taken out of whole lines), all at the end
+                        cut = len(pending[0]) if last else pending[0].rfind("\n") + 1
+                        done_, pending[0] = pending[0][:cut], pending[0][cut:]
+                    if done_:
+                        try:
+                            ex.cloud_log(eid, done_.replace(secret, "[run token]") if secret else done_)
+                        except Exception:
+                            with held:                 # not written: it goes first next time
+                                pending[0] = done_ + pending[0]
+                            raise
             def live(t: str) -> None:
-                pending[0] += t
-                done_, _, pending[0] = pending[0].rpartition("\n")
-                if done_:
-                    ex.cloud_log(eid, (done_.replace(secret, "[run token]") if secret else done_) + "\n")
+                with held:
+                    pending[0] += t
+            ticking = threading.Event()
+            def tick() -> None:
+                while not ticking.wait(LOG_EVERY):
+                    try:
+                        flush()
+                    except Exception as e:             # a busy moment: the lines stay, and go with the next write
+                        print(f"[relay] cloud run {eid}: couldn't write its output yet: {type(e).__name__}", flush=True)
+            ticker = threading.Thread(target=tick, daemon=True, name="relay-cloud-log")
+            ticker.start()
             try:
                 r = box.run(code, x["minutes"] * 60, stop=lambda: ex.stop_wanted(eid), out=live)
-                if pending[0]:
-                    ex.cloud_log(eid, pending[0].replace(secret, "[run token]") if secret else pending[0])
             finally:
-                if models and mc:
-                    mc.revoke(eid)                     # the process is gone: its token with it, before anything is collected
+                ticking.set()
+                ticker.join()
+                try:
+                    flush(last=True)
+                finally:
+                    if models and mc:
+                        mc.revoke(eid)                 # the process is gone: its token with it, before anything is collected
             tok = calls["env"]["BM_MODEL_TOKEN"].encode() if models else None
             if tok:                                   # dead now; still, it isn't kept in the record or the files
                 r = {**r, "stdout": (r["stdout"] or "").replace(tok.decode(), "[run token]"),
