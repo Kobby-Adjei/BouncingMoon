@@ -1881,8 +1881,8 @@ function noteSheet(c, quote) {
   const q = h("textarea", { class: "plain", rows: "2", maxlength: "600", style: "width:100%", "data-k": "note-quote", placeholder: "Paste or select the words it points at (optional)", "aria-label": "The words it points at" }); q.value = quote || "";
   const text = h("textarea", { class: "plain prose", rows: "4", maxlength: "20000", style: "width:100%", "data-k": "note-text", placeholder: "What you want them to see", "aria-label": "Your note" });
   return sheet({ title: c ? `A note on ${cellName(c)}` : "A note", body: [field("For", to), field("Pointing at", q), field("Note", text)], yes: "Leave the note",
-    validate: () => text.value.trim() ? null : "Write the note first.",
-    run: async () => { const x = await api("POST", `/labs/${enc(LAB)}/notes`, { text: text.value.trim(), to: to.value || null, about: c ? c.id : null, quote: q.value.trim() || null });
+    run: async () => { if (!text.value.trim()) { text.focus(); throw new Error("Write the note first."); }
+      const x = await api("POST", `/labs/${enc(LAB)}/notes`, { text: text.value.trim(), to: to.value || null, about: c ? c.id : null, quote: q.value.trim() || null });
       await refresh(true); done(x.id, to.value ? `Left for ${nm(to.value)}` : "Left in the notebook"); return x; } });
 }
 const runBtn = (label, fn, kind, k) => h("button", { class: "runbtn" + (kind ? " " + kind : ""), type: "button", "aria-label": label, title: label, "data-k": k, onclick: fn },
@@ -4450,6 +4450,8 @@ function askBar() {
     const r0 = route(), m = mentioned(ta.value), w = r0.answer, to = m.to || r0.thread || leadOf();
     err.textContent = "";
     if (!m.what) { err.textContent = "Write what to ask or tell."; ta.focus(); return; }
+    const named = /^@([\w.-]+)/.exec(ta.value.trim());      // @someone who left: say so, never send it to the lead instead
+    if (named && !m.to) { err.textContent = `${named[1]} isn't in this notebook any more.`; ta.focus(); return; }
     if (w) {                                   // the answer to the agent waiting on this person: on its task, not a new one
       const lab = LAB; send.disabled = true;
       try {

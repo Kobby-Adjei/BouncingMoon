@@ -268,3 +268,15 @@ def test_a_note_for_a_person_points_at_words_in_a_cell_and_waits_in_their_needs_
     assert c.post(f"/labs/{lid}/notes/{n['id']}/seen", headers=H(ama)).json()["seen"]
     assert not [x for x in c.get("/me/needs", headers=H(ama)).json()["items"] if x["kind"] == "note"]
     assert c.post(f"/labs/{lid}/notes", headers=H(zed), json={"text": "hi", "to": "kobby"}).status_code == 400   # zed isn't in it
+    # a note for her is between the two of them: someone else in the notebook, an agent, and a shared page don't see it
+    c.post(f"/labs/{lid}/members", headers=H(kobby), json={"handle": "zed", "role": "member"})
+    assert n["id"] not in [k["id"] for k in nb(c, zed, lid)["cells"]]
+    assert first["id"] in [k["id"] for k in nb(c, zed, lid)["cells"]]
+    bot = c.post("/agents", headers=H(kobby), json={"handle": "kb-bot"}).json()["token"]
+    c.post(f"/labs/{lid}/members", headers=H(kobby), json={"handle": "kb-bot", "role": "researcher"})
+    assert n["id"] not in [k["id"] for k in nb(c, bot, lid)["cells"]]
+    assert send(bot, to="ama").status_code == 400                                   # notes for a person come from a person
+    from relay import notebook as notebook_mod
+    shared = notebook_mod.build(notebook_mod.parts(app), {"handle": "kobby", "role": "human"}, lid, public=True)
+    assert n["id"] not in [k["id"] for k in shared["cells"]]
+    assert "left ama a note" not in c.get(f"/labs/{lid}", headers=H(zed)).text

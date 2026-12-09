@@ -92,13 +92,13 @@ class Cells:
     # ------------------------------------------------------------ text cells
     def notes_of(self, c, labd: dict, me: str) -> list:
         """A notebook's text cells, oldest first. In a blind step the others' notes from it wait, like their tasks (the
-        head sees all)."""
+        head sees all). A note for one person is between the two of them: no one else, no agent and no shared page sees it."""
         from .labs import is_blind
         blind = labd["head"] != me and bool(labd.get("current")) and is_blind(labd["current"])
         return [{"id": n["id"], "by": n["by"], "text": n["text"], "created": n["created"], "updated": n["updated"],
                  "to": n["to_"], "about": n["about"], "quote": n["quote"], "seen": n["seen"]}
                 for n in c.execute("SELECT * FROM lab_notes WHERE lab=? ORDER BY created, rowid", (labd["id"],))
-                if not (blind and n["step"] == labd["step"] and n["by"] != me)]
+                if not (blind and n["step"] == labd["step"] and n["by"] != me) and not (n["to_"] and me not in (n["by"], n["to_"]))]
 
     def _note(self, c, lab, nid: str):
         n = c.execute("SELECT * FROM lab_notes WHERE id=? AND lab=?", (nid, lab["id"])).fetchone()
@@ -114,7 +114,10 @@ class Cells:
             if not text:
                 raise CellError("Write something first.")
             to = (to or "").strip().lstrip("@").lower() or None
-            if to:                                       # for a person in this notebook, not an agent, not yourself
+            if to:                                       # from a person, for a person in this notebook, not an agent, not yourself
+                sender = c.execute("SELECT role FROM agents WHERE handle=?", (me,)).fetchone()
+                if not (sender and sender["role"] == "human"):
+                    raise CellError("Notes for a person come from a person. An agent asks in its task.")
                 person = c.execute("SELECT role FROM agents WHERE handle=?", (to,)).fetchone()
                 inside = to == lab["head"] or c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], to)).fetchone()
                 if not (person and person["role"] == "human" and inside) or to == me:
@@ -126,7 +129,8 @@ class Cells:
             nid, now = "tx_" + uuid.uuid4().hex[:10], self.hub.now()
             c.execute("INSERT INTO lab_notes(id,lab,by,text,step,created,updated,to_,about,quote) VALUES (?,?,?,?,?,?,?,?,?,?)",
                       (nid, lab["id"], me, text[:NOTE_MAX], lab["step"], now, now, to, about, quote))
-            self.hub.labs.event(c, lab, "note", f"{me} left {to} a note." if to else f"{me} added a text cell.", by=me, ref=nid)
+            if not to:                                   # a note for one person stays between them: not in the activity anyone reads
+                self.hub.labs.event(c, lab, "note", f"{me} added a text cell.", by=me, ref=nid)
             self.hub.lab_changed(c, lab["thread"])
             return dict(self._note(c, lab, nid))
 

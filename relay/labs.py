@@ -798,6 +798,8 @@ class Labs:
                 hidden = {h_["cell"]: h_ for h_ in c.execute("SELECT * FROM lab_hidden WHERE lab=?", (r["id"],))} \
                     if c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_hidden'").fetchone() else {}
                 for n in cl.notes_of(c, step_of(r), me["handle"]):
+                    if n["to"]:                          # a note between two people isn't the copy's to share
+                        continue
                     nid = "tx_" + uuid.uuid4().hex[:10]
                     # its own times (when it was written and changed), and hidden stays hidden
                     c.execute("INSERT INTO lab_notes(id,lab,by,text,step,created,updated) VALUES (?,?,?,?,0,?,?)",
