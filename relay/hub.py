@@ -2440,7 +2440,8 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     people.mount(app, SimpleNamespace(store=store, auth=auth, now=_now, hash=_hash, client_ip=client_ip,
                                       check_new_agent=check_new_agent, public_url=public_url, name_taken=name_taken, HANDLE_RE=HANDLE_RE, RESERVED=RESERVED,
                                       new_session=lambda *a, **k: new_session(*a, **k), tell_owner=tell_owner,
-                                      require_recent_auth=require_recent_auth, confirm_session=confirm_session, end_session=end_session), supabase, resend)
+                                      require_recent_auth=require_recent_auth, confirm_session=confirm_session, end_session=end_session,
+                                      labs=labs, lab_changed=lab_changed), supabase, resend)
     email_on["on"] = bool(resend)
 
     # ---------------------------------------------------------------- "needs you": a notification when a person is needed

@@ -833,6 +833,7 @@ function checkEmail(email) {
 
 async function signedIn(r, byPasskey) {      // a hub session from /auth/session, /auth/verify or a passkey
   clearInterval(timer); timer = null;
+  if (r.lab && !/^#n\//.test(location.hash)) history.replaceState(null, "", "#n/" + r.lab);   // invited: the notebook opens
   ME = await api("GET", "/agents/me", undefined, r.token); KEY = r.token;
   store.set(r.token, store.remember());
   if (!byPasskey && CAN_PASSKEY && ME.role === "human") {
@@ -5507,11 +5508,43 @@ async function runtimeSheet() {
 }
 
 // ------------------------------------------------------------------ sharing, the plan, the notebooks, you
+// The head invites a person by email: someone already here is in at once, a new address joins at its first sign-in
+function inviteBox() {
+  if (!isHead() || !AUTH.email) return null;
+  const mail = input({ type: "email", placeholder: "name@lab.org", "aria-label": "Their email", autocomplete: "off", "data-k": "invite-email" });
+  const note = input({ placeholder: "A note for them (optional)", maxlength: "300", "aria-label": "A note for them", "data-k": "invite-note" });
+  const list = h("div", { class: "stack" }), err = h("p", { class: "err", role: "alert" });
+  const paint = async () => {
+    let got = [];
+    try { got = (await api("GET", `/labs/${enc(LAB)}/invites`)).invites || []; } catch {}
+    fill(list, got.length ? h("table", { class: "t" }, h("tbody", null, ...got.map((x) => h("tr", null, h("td", { text: x.email }),
+      h("td", { class: "dim", text: `waiting, ${ago(x.created)}` }),
+      h("td", { class: "num" }, h("button", { class: "link", type: "button", "data-k": "invite-cancel", onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        try { await api("DELETE", `/labs/${enc(LAB)}/invites/${enc(x.id)}`); paint(); } catch (y) { err.textContent = y.message; }
+      } }, "Cancel")))))) : null);
+  };
+  const go = h("button", { class: "btn primary", type: "submit", "data-k": "invite-send" }, "Invite");
+  const form = h("form", { class: "stack", onsubmit: async (e) => {
+    e.preventDefault(); err.textContent = "";
+    if (!mail.value.trim()) return mail.focus();
+    go.disabled = true;
+    try {
+      const r = await api("POST", `/labs/${enc(LAB)}/invites`, { email: mail.value.trim(), note: note.value.trim() || null });
+      mail.value = ""; note.value = ""; done(go, r.added ? `${r.added} is in` : "Invited"); paint(); if (r.added) refresh(true);
+    } catch (y) { err.textContent = y.message; }
+    go.disabled = false;
+  } }, h("h3", { class: "shh", text: "Invite by email" }),
+    h("p", { class: "hint", text: "They get an email with the notebook. A new address joins the first time it signs in, within 7 days." }),
+    h("div", { class: "row" }, h("div", { class: "grow" }, mail), go), note, err);
+  paint();
+  return h("div", { class: "stack" }, form, list);
+}
 function shareSheet() {
   const lab = NB.lab, body = h("div", { class: "stack" });
   async function paint() {
     if (!NB.lab.shared) return fill(body, h("p", { text: "Anyone with the link reads this notebook: the question, the ideas and their checks, the runs and their output. They can't run or change anything." }),
-      isHead() ? h("div", null, h("button", { class: "btn primary", type: "button", onclick: async (e) => { e.currentTarget.disabled = true; try { await api("POST", `/labs/${enc(LAB)}/share`); await refresh(true); paint(); } catch (x) { toast(x.message); } } }, "Make a read-only link")) : null);
+      isHead() ? h("div", null, h("button", { class: AUTH.email ? "btn" : "btn primary", type: "button", onclick: async (e) => { e.currentTarget.disabled = true; try { await api("POST", `/labs/${enc(LAB)}/share`); await refresh(true); paint(); } catch (x) { toast(x.message); } } }, "Make a read-only link")) : null);
     let url = null;
     try { url = (await api("GET", `/labs/${enc(LAB)}/share`)).url; } catch {}
     fill(body, h("p", { text: isHead() ? "Anyone with this link can read the notebook. Nobody can run or change anything from it." : `${lab.head} shared this notebook with a read-only link.` }),
@@ -5519,7 +5552,8 @@ function shareSheet() {
       isHead() ? h("div", null, h("button", { class: "btn danger", type: "button", onclick: async (e) => { e.currentTarget.disabled = true; try { await api("DELETE", `/labs/${enc(LAB)}/share`); await refresh(true); paint(); done(null, "Link turned off"); } catch (x) { toast(x.message); } } }, "Turn off the link")) : null);
   }
   paint();
-  return sheet({ title: "Share, read-only", body, yes: null, no: "Done" });
+  const invite = inviteBox();
+  return sheet({ title: "Share", body: invite ? [invite, h("h3", { class: "shh", text: "Read-only link" }), body] : body, yes: null, no: "Done" });
 }
 function stepsSheet() {
   const lab = NB.lab, next = lab.steps[lab.step + 1];
