@@ -2254,7 +2254,7 @@ function reportCell() {
     : [h("p", { class: "rpkick", text: "Report" }), h("p", { class: "dim", text: "This is the last step, and there's no report yet." }),
       lead && isHead() ? h("div", { class: "row" }, h("button", { class: "btn primary", type: "button", "data-k": "report-ask", onclick: (e) => {
         const b = e.currentTarget; b.disabled = true;
-        api("POST", `/labs/${enc(LAB)}/tasks`, { to: lead, what: "Write the final report as report.md, for someone who wasn't there: what we asked, what we found (each claim with its source or run), what held up under checks and what didn't, and what's next." })
+        api("POST", `/labs/${enc(LAB)}/tasks`, { to: lead, what: "Write the final report as report.md, for someone who wasn't there: what we asked, what we found (each claim with its source or run), what held up under checks and what didn't, and what's next. First propose its tables and charts to me with ask_person, Approve first, then write it." })
           .then(() => { done(b, "Asked"); refresh(true); }).catch((x) => { toast(x.message); b.disabled = false; });
       } }, `Ask ${nm(lead)} to write it`)) : null];
   return h("section", { class: "cell rpcell", id: "c-report", "data-k": "report" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, ...kids));
@@ -2280,6 +2280,8 @@ function mdNodes(text) {
     const l = L[i];
     if (!l.trim()) { i++; continue; }
     if (l.startsWith("```")) { const b = []; i++; while (i < L.length && !L[i].startsWith("```")) b.push(L[i++]); i++; out.push(h("pre", { text: b.join("\n") })); continue; }
+    const im = l.trim().match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
+    if (im) { out.push(mdFigure(im[1], im[2])); i++; continue; }
     const hm = l.match(/^(#{1,4})\s+(.*)/);
     if (hm) { out.push(h("h" + hm[1].length, null, ...mdInline(hm[2]))); i++; continue; }
     if (/^\s*\|/.test(l)) {
@@ -2298,6 +2300,21 @@ function mdNodes(text) {
   }
   return out;
 }
+// a chart in the report: one of the notebook's files, by its name (a run's out/chart.png keeps its name), fetched with the key; never a
+// picture from elsewhere (a link in a report shouldn't tell another site who read it)
+const figUrls = new Map();
+function mdFigure(alt, src) {
+  const cap = alt ? h("figcaption", { text: alt }) : null;
+  const name = src.split("/").pop();
+  const f = /^https?:/i.test(src) ? null : (ui.data || []).filter((x) => x.name === name || x.name === src).sort((a, b) => (b.time || 0) - (a.time || 0))[0];
+  if (!f) return h("figure", { class: "rdfig missing" }, h("p", { class: "dim", text: `Chart not in this notebook's files: ${name}` }), cap);
+  const img = h("img", { alt: alt || name });
+  const got = figUrls.get(f.id);
+  if (got) img.src = got;
+  else fetch(`/files/${enc(f.id)}/original`, { headers: { Authorization: "Bearer " + KEY }, cache: "no-store" })
+    .then((r) => r.ok ? r.blob() : null).then((b) => { if (b && /^image\//.test(b.type)) { const u = URL.createObjectURL(b); figUrls.set(f.id, u); img.src = u; } }).catch(() => {});
+  return h("figure", { class: "rdfig" }, img, cap);
+}
 async function openReport(f, print) {
   let text;
   try { text = await fileText(f); } catch (x) { toast(x.message); return; }
@@ -2313,7 +2330,12 @@ async function openReport(f, print) {
   document.body.append(box);
   document.addEventListener("keydown", esc, true);
   box.querySelector('[data-k="reader-close"]').focus({ preventScroll: true });
-  if (print) setTimeout(() => window.print(), 300);
+  if (print) {
+    const imgs = [...box.querySelectorAll(".rdfig img")];
+    await Promise.race([Promise.all(imgs.map((x) => x.complete && x.src ? null : new Promise((ok) => { x.addEventListener("load", ok, { once: true }); x.addEventListener("error", ok, { once: true }); }))),
+      new Promise((ok) => setTimeout(ok, 4000))]);
+    window.print();
+  }
 }
 function emptyCell() {
   const ags = agentsIn(), rt = NB.lab.runtime;

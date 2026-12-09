@@ -1131,6 +1131,10 @@ table.t.newteam td { vertical-align: middle; }
 .rdbody table { border-collapse: collapse; font: 15px/1.45 var(--sans); }
 .rdbody th, .rdbody td { padding: 6px 10px; border-bottom: 1px solid var(--line2); text-align: left; }
 .rdbody a { color: var(--blue-ink); }
+.rdfig { margin: 8px 0 20px; }
+.rdfig img { display: block; max-width: min(100%, 720px); height: auto; border: 1px solid var(--line2); border-radius: 4px; }
+.rdfig figcaption { margin-top: 6px; font: 13.5px/1.45 var(--sans); color: var(--ink2); }
+@media print { .rdfig { break-inside: avoid; } }
 @media print { body > :not(.reader) { display: none !important; } .reader { position: static; overflow: visible; }
   .rdbar { display: none; } .rdbody { margin: 0; max-width: none; } }
 .shh { font: 600 15px/1.3 var(--sans); margin: 6px 0 0; }
