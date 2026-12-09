@@ -36,6 +36,13 @@ def test_every_block_type_validates_and_bad_ones_say_what_to_fix():
         S.validate([warn])
     assert S.validate([warn, {"type": "choices", "prompt": "What now?", "options": [{"label": "Swap it and keep going", "primary": True},
                                                                                    {"label": "Stop and look with me"}]}])
+    for options in [
+        ["Swap it and keep going", "Stop and look with me"],
+        ["Stop and look with me", {"label": "Swap it and keep going", "primary": True}],
+        [{"label": "Swap it and keep going", "primary": True}, "Stop and look with me", "Skip the check"],
+    ]:
+        with pytest.raises(S.ShowError, match="a warning needs a choices block"):
+            S.validate([warn, {"type": "choices", "options": options}])
     bad = [
         ([{"type": "html", "text": "x"}], "type is one of"),
         ([{"type": "callout", "text": "<script>alert(1)</script>"}], "no HTML"),
