@@ -268,8 +268,8 @@ def test_stuck_data_check_names_the_missing_tool_and_reassignment_action():
 ])
 def test_stuck_audio_verdict_says_to_open_the_original_combined_audio(result):
     card = narrate.stuck_card({"kind": "check", "status": "stuck", "result": result})
-    assert card["what"] == "Stuck: Relay has not recorded the required audio check."
-    assert card["todo"] == "Give it to a checker with inspect_data; ask it to open the original combined audio."
+    assert card["what"] == "Stuck: Relay needs an opened data-check record, not just measurements."
+    assert card["todo"] == "Give it to a checker with inspect_data to open the original combined audio."
     assert card["action"] == "assign" and card["alt"] is None
 
 

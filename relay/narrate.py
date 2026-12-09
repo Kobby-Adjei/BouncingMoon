@@ -241,8 +241,8 @@ def stuck_card(x: dict, lab: Optional[dict] = None) -> Optional[dict]:
     if ("audio" in res.lower() and "measurement" in res.lower()
             and ("verdict" in res.lower() or "combined audio check" in res.lower())
             and re.search(r"blocks?|requires?", res, re.I)):
-        return {"state": "fail", "what": "Stuck: Relay has not recorded the required audio check.",
-                "todo": "Give it to a checker with inspect_data; ask it to open the original combined audio.", "action": "assign", "alt": None}
+        return {"state": "fail", "what": "Stuck: Relay needs an opened data-check record, not just measurements.",
+                "todo": "Give it to a checker with inspect_data to open the original combined audio.", "action": "assign", "alt": None}
     return {"state": "fail", "what": line("Stuck: " + (first_line(res) or "it says why below")), "todo": "Reply with what it needs, or try again.",
             "action": "reply", "alt": "retry"}
 
