@@ -4469,7 +4469,7 @@ function goalSay(x) {
   const where = cur ? (n > 1 ? `We're on ${cur}, step ${Math.min(lab.step + 1, n)} of ${n}` : `We're on ${cur}`) : "";
   const then = x ? "waiting on you" : stuck.length ? `${k(stuck.length)} stuck` : work.length ? `${k(work.length)} on it` : "";
   const t = where && then ? `${where}, ${then}.` : where ? `${where}.` : then ? `${then[0].toUpperCase()}${then.slice(1)}.` : "";
-  return { goal: short(lab.question || lab.name || "", 110), say: t };
+  return { goal: lab.question || lab.name || "", say: t };            // whole: the line clamps it to two lines until it's opened
 }
 // Try again, when that is how a stopped task moves (the same press as its row in Needs you)
 function liveRetry(c) {
