@@ -511,7 +511,8 @@ def test_claiming_a_handoff_and_making_its_session_is_one_transaction(rs, monkey
     @contextlib.contextmanager
     def counting(self):
         with real_tx(self) as cx:
-            seen["n"] = seen.get("n", 0) + 1
+            if self is c.app.state.store:                              # another test's hub may still have a thread working
+                seen["n"] = seen.get("n", 0) + 1
             yield cx
     monkeypatch.setattr(type(c.app.state.store), "tx", counting)
     assert c.post("/auth/handoff/claim", json={"code": code}).status_code == 200
