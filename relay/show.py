@@ -59,7 +59,8 @@ DESCRIPTION = (
     "{type: compare, title?, left: {title, items}, right: {title, items}}; "
     "{type: metric, label, value, unit?, delta?, delta_label?, better?: up|down}; "
     "{type: chart, kind: strip|bar|line, title?, x_label?, y_label?, series: [{name?, points: [[x, y], ...] or [y, ...]}]}; "
-    "{type: callout, tone: note|warning, text}; "
+    "{type: callout, tone: note|warning, text} (a warning needs a choices block with exactly two options: the recommendation "
+    "first with primary: true, then the alternative. Use a note if the person has nothing to do); "
     "{type: link, label, to: {kind: cell|run|paper|file, id} or {kind: url, url: https://…}}. "
     "Plain text only, no HTML. With choices, blocking true stops you until they press one, like ask_person.")
 ARGS = {"type": "object", "properties": {
@@ -297,8 +298,14 @@ def validate(blocks) -> list:
         except ValueError:
             raise ShowError("blocks: a list of blocks, as JSON.") from None
     out = [block(b, i) for i, b in enumerate(_list(blocks, "blocks", 1, BLOCKS_MAX))]
-    if sum(1 for b in out if b["type"] == "choices") > 1:
+    choices = [b for b in out if b["type"] == "choices"]
+    if len(choices) > 1:
         raise ShowError("blocks: one choices block per show (one decision at a time).")
+    if any(b["type"] == "callout" and b["tone"] == "warning" for b in out):
+        options = choices[0]["options"] if choices else []
+        if len(options) != 2 or not options[0].get("primary"):
+            raise ShowError("blocks: a warning needs a choices block with exactly two options. Put the recommendation "
+                            "first (primary: true) and the alternative second. Use a note if the person has nothing to do.")
     if len(json.dumps(out).encode()) > JSON_MAX:
         raise ShowError(f"blocks: too big ({JSON_MAX // 1000} KB at most). Show less, or put the rest in a file.")
     return out

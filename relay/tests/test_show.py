@@ -27,10 +27,22 @@ def test_every_block_type_validates_and_bad_ones_say_what_to_fix():
     out = S.validate(good)
     assert [b["type"] for b in out] == ["choices", "checklist", "table", "compare", "metric", "chart"]
     assert out[0]["options"][1] == {"label": "Pick another"} and out[1]["items"][0] == {"text": "Fetch ESC-50 labels", "done": False}
-    assert S.validate([{"type": "callout", "tone": "warning", "text": "Clips under 1 s are dropped."},
+    assert S.validate([{"type": "callout", "tone": "note", "text": "Clips under 1 s are dropped."},
                        {"type": "link", "label": "The run", "to": {"kind": "run", "id": "ex_0123456789"}},
                        {"type": "link", "label": "ESC-50", "to": {"kind": "url", "url": "https://github.com/karolpiczak/ESC-50"}},
                        {"type": "chart", "kind": "line", "series": [{"points": [1, 2, 3]}]}])[3]["series"][0]["points"] == [[0, 1], [1, 2], [2, 3]]
+    warn = {"type": "callout", "tone": "warning", "text": "The silence check is broken."}
+    with pytest.raises(S.ShowError, match="a warning needs a choices block"):       # a warning says what to do about it
+        S.validate([warn])
+    assert S.validate([warn, {"type": "choices", "prompt": "What now?", "options": [{"label": "Swap it and keep going", "primary": True},
+                                                                                   {"label": "Stop and look with me"}]}])
+    for options in [
+        ["Swap it and keep going", "Stop and look with me"],
+        ["Stop and look with me", {"label": "Swap it and keep going", "primary": True}],
+        [{"label": "Swap it and keep going", "primary": True}, "Stop and look with me", "Skip the check"],
+    ]:
+        with pytest.raises(S.ShowError, match="a warning needs a choices block"):
+            S.validate([warn, {"type": "choices", "options": options}])
     bad = [
         ([{"type": "html", "text": "x"}], "type is one of"),
         ([{"type": "callout", "text": "<script>alert(1)</script>"}], "no HTML"),
