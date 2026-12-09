@@ -620,12 +620,21 @@ def test_an_invite_whose_email_did_not_go_says_so_and_stays_closed(rs):
     r = c.post(f"/labs/{lab['id']}/invites", headers=H(kob), json={"email": "ben@lab.org"})
     assert r.status_code == 429 and c.get(f"/labs/{lab['id']}/invites", headers=H(kob)).json()["invites"] == []
     fake.reply = (200, b'{"id":"e_1"}')
+    assert c.post(f"/labs/{lab['id']}/invites", headers=H(kob), json={"email": "cy@lab.org"}).status_code == 200
+    with c.app.state.store.tx() as db:
+        db.execute("UPDATE lab_invites SET created=created-3600 WHERE email='cy@lab.org'")
+    fake.reply = (500, b'{}')
+    assert c.post(f"/labs/{lab['id']}/invites", headers=H(kob), json={"email": "cy@lab.org"}).status_code == 502
+    assert [x["email"] for x in c.get(f"/labs/{lab['id']}/invites", headers=H(kob)).json()["invites"]] == ["cy@lab.org"]  # the first still works
+    fake.reply = (200, b'{"id":"e_1"}')
     got = c.post("/invites", headers=H(kob), json={"handle": "ama", "role": "human", "email": "ama@lab.org"}).json()
     c.post(f"/labs/{lab['id']}/invites", headers=H(kob), json={"email": "ama@lab.org"})
     c.post("/auth/email", json={"email": "ama@lab.org"})                           # she joins through the notebook first
     c.post("/auth/verify", json={"email": "ama@lab.org", "code": fake.code()})
     late = c.post("/invites/claim", json={"code": got["code"]})
     assert late.status_code == 409 and "Sign in with it" in late.json()["detail"]  # no second account for one address
+    with c.app.state.store.ro() as db:                                             # and the name it held is free again
+        assert db.execute("SELECT revoked FROM invites WHERE handle='ama'").fetchone()["revoked"] is not None
 
 
 def test_feedback_names_only_a_notebook_its_sender_is_in(rs):

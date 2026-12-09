@@ -1374,12 +1374,17 @@ def mount(app, hub) -> None:
                                 where_ = tr["lab"] if tr else None
                             except (TypeError, ValueError):
                                 pass
-                        if where_ is not None and not str(where_).startswith("lab_"):
+                        if where_ is not None:            # only a notebook this agent is in (another's says nothing)
                             try:
                                 where_ = hub.labs.find(c, me, where_)["id"]
                             except Exception:
                                 where_ = None
-                        no = outside_refusal(c, where_ or CTX.lab, name, args)
+                        where_ = where_ or CTX.lab
+                        if where_ is None:                # no notebook named: any open task of theirs in one kept to its papers
+                            kept = c.execute("SELECT t.lab FROM lab_tasks t JOIN labs l ON l.id=t.lab WHERE t.owner=? AND"
+                                             " t.status IN ('waiting','working') AND l.papers_only=1 LIMIT 1", (me,)).fetchone()
+                            where_ = kept["lab"] if kept else None
+                        no = outside_refusal(c, where_, name, args)
                     if no:
                         raise ToolError(no)
                 scoped = True                          # refused by the wake's scope: no sign of life for any task

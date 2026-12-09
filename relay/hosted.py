@@ -957,7 +957,6 @@ class Hosted:
             if "waiting" in lab.keys() and lab["waiting"]:      # set up first: only its head starts it (running the step does)
                 if lab["head"] != me["handle"]:
                     raise HostedError(f"It hasn't started yet: {lab['head']} starts it.")
-                c.execute("UPDATE labs SET waiting=0 WHERE id=?", (lab["id"],))
             if step is not None and step != lab["step"]:
                 raise HostedError("The lab has moved to another step since you opened this. Look again, then run it.")
             steps = json.loads(lab["steps"])
@@ -971,6 +970,8 @@ class Hosted:
                     continue
                 mine = f"{what} As the {role}: {ROLES[role]}" if role in ROLES and role != "member" else what
                 given.append(hub.tasks.give(c, me["handle"], lab["id"], h, mine)["task"]["id"])
+            if given and "waiting" in lab.keys() and lab["waiting"]:   # someone took the step: it has started (none: it still waits)
+                c.execute("UPDATE labs SET waiting=0 WHERE id=?", (lab["id"],))
         if not given and not busy:
             raise HostedError("No one in this lab works on their own yet. Add Claude, GPT, Gemini or Grok, or Claude Code or Codex "
                               "on your computer.")
