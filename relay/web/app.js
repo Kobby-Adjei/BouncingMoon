@@ -5632,11 +5632,17 @@ async function invitePerson() {
   }
   const nm = input({ placeholder: "ama or ama@lab.org", maxlength: "254" }); slug(nm);
   const out = h("div", { class: "stack" });
-  // an email is fine: its name part becomes theirs (Ama.Mensah@lab.org → ama.mensah)
+  // an email: we send them the link, and its name part becomes theirs (Ama.Mensah@lab.org → ama.mensah)
   const handleOf = (v) => (v.includes("@") ? v.split("@")[0] : v).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[-._]+|[-._]+$/g, "").slice(0, 32);
-  const made = await sheet({ title: "Invite a person", yes: "Make a link", busy: "Making it…", body: [field("Their name or email", nm, "They join with one press and a passkey. The link works once, for three days."), out],
-    run: async () => { const hd = handleOf(nm.value.trim()); if (!hd) throw new Error("Give them a name."); return api("POST", "/invites", { handle: hd, hours: 72, role: "human" }); } });
-  if (made) sheet({ title: `A link for ${made.handle}`, yes: null, no: "Done", body: [h("p", { text: "Send them this. It carries no key of yours." }), copyBlock(`${ORIGIN}/join#${made.code}`, "Copy link"),
+  const mailOf = (v) => (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v) ? v : null);
+  const made = await sheet({ title: "Invite a person", yes: "Invite", busy: "Sending…",
+    body: [field("Their email or a name", nm, AUTH.email ? "With an email, we send them the link. They join with one press and a passkey. It works once, for three days."
+      : "They join with one press and a passkey. The link works once, for three days."), out],
+    run: async () => { const v = nm.value.trim(), hd = handleOf(v), em = AUTH.email ? mailOf(v) : null; if (!hd) throw new Error("Their email or a name, please.");
+      return api("POST", "/invites", { handle: hd, hours: 72, role: "human", ...(em ? { email: em } : {}) }); } });
+  if (made && made.email) sheet({ title: `Invited ${made.email}`, yes: null, no: "Done", body: [h("p", { text: `We sent them the link. They'll join as ${made.handle}.` }),
+    h("p", { class: "hint", text: "If it doesn't arrive, send them this yourself." }), copyBlock(`${ORIGIN}/join#${made.code}`, "Copy link")] });
+  else if (made) sheet({ title: `A link for ${made.handle}`, yes: null, no: "Done", body: [h("p", { text: "Send them this. It carries no key of yours." }), copyBlock(`${ORIGIN}/join#${made.code}`, "Copy link"),
     LAB && isHead() ? h("p", { class: "hint", text: `Once they've joined, add them to this notebook from Agents.` }) : null] });
 }
 async function addPasskey() {

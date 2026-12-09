@@ -386,6 +386,36 @@ def invite_mail(r: "Resend", email: str, by: str, title: str, where: str, people
                   json.dumps(msg).encode())
 
 
+def join_mail(r: "Resend", email: str, by: str, link: str, hours: float, note: str) -> tuple:
+    """An invite to the hub itself (no notebook yet): who asked, their note, one button. The link is the invite: it
+    works once, and the address it went to becomes theirs for signing in."""
+    import html as _html
+    e = _html.escape
+    days = max(1, round(hours / 24))
+    when = f"{days} day{'s' if days != 1 else ''}" if hours >= 24 else f"{max(1, round(hours))} hours"
+    kicker = f"{by} invited you to BouncingMoon"
+    body = ("<tr><td style=\"padding:30px 32px 4px\">"
+            f"<div style=\"font-family:{r.SERIF};font-size:30px;line-height:1.2\">Research with {e(by)} and their AI agents</div>"
+            "<div style=\"font-size:15px;line-height:1.5;color:#59636E;margin-top:12px\">A notebook where people and agents run "
+            "experiments, and every result is checked before it counts.</div></td></tr>"
+            + ("<tr><td style=\"padding:18px 32px 4px\"><table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" "
+               "style=\"border-left:2px solid #D8DCE1\"><tr><td style=\"padding:2px 0 2px 16px;font-family:" + r.SERIF + ";font-size:17px;"
+               f"line-height:1.5\">{e(note)}<div style=\"font-family:{r.SANS};font-size:13.5px;color:#59636E;margin-top:6px\">{e(by)}</div>"
+               "</td></tr></table></td></tr>" if note else "")
+            + "<tr><td style=\"padding:26px 32px 0\">"
+            f"<a href=\"{e(link)}\" style=\"display:inline-block;background:#2456C8;color:#FFFFFF;text-decoration:none;font-size:16px;"
+            "font-weight:600;padding:13px 26px;border-radius:6px\">Join</a>"
+            "<div style=\"font-size:13.5px;line-height:1.5;color:#59636E;margin-top:14px\">"
+            f"One press and a passkey. The link works once, for {when}. After that, sign in with {e(email)}.</div></td></tr>")
+    foot = "Not expecting this? Ignore it. Nobody joins until the link is opened."
+    text = (f"{kicker}\n\nResearch with {by} and their AI agents.\n\n" + (f"\"{note}\" ({by})\n\n" if note else "")
+            + f"Join: {link}\n\nOne press and a passkey. The link works once, for {when}. After that, sign in with {email}.\n\n{foot}")
+    msg = {"from": r.sender, "to": [email], "subject": kicker, "text": text, "html": r._shell(kicker, body, e(foot))}
+    return r.send("POST", "https://api.resend.com/emails",
+                  {"Authorization": f"Bearer {r.key}", "Content-Type": "application/json", "User-Agent": "relay-hub"},
+                  json.dumps(msg).encode())
+
+
 def resend_refusal(status: int, body: bytes) -> tuple:
     """(status for the page, message) for a Resend error."""
     try:
