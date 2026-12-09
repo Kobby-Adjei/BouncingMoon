@@ -157,7 +157,13 @@ class Needs:
         col = lambda t, k: t[k] if t is not None and k in t.keys() else None
 
         if has("lab_notes") and "to_" in {k["name"] for k in c.execute("PRAGMA table_info(lab_notes)")}:   # notes people left for p
+            from .labs import step_of
+            inside = head or c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (r["id"], p)).fetchone()
+            cl = getattr(labs.hub, "cells", None)
+            shown = {n["id"] for n in cl.notes_of(c, step_of(r), p)} if inside and cl else set()
             for n in c.execute("SELECT * FROM lab_notes WHERE lab=? AND to_=? AND seen IS NULL ORDER BY created", (r["id"], p)):
+                if n["id"] not in shown:                 # not theirs to see yet (a blind step), or they left the notebook
+                    continue
                 out.append(it("note", f"note:{n['id']}", cell=n["id"], at=n["created"], actor=n["by"], who=name(n["by"]),
                               text=" ".join(n["text"].split())[:200]))
         for q in x["problems"]:
