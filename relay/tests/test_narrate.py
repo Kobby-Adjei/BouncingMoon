@@ -260,6 +260,7 @@ def test_stuck_data_check_names_the_missing_tool_and_reassignment_action():
     assert card["what"] == "Stuck: this checker can't open the data."
     assert card["todo"] == "Give it to a checker whose runtime has inspect_data enabled."
     assert card["action"] == "assign" and card["alt"] is None
+    assert "Use inspect_data" in card["prompt"] and "finish the task" in card["prompt"]
 
 
 @pytest.mark.parametrize("result", [
@@ -269,8 +270,9 @@ def test_stuck_data_check_names_the_missing_tool_and_reassignment_action():
 def test_stuck_audio_verdict_says_to_open_the_original_combined_audio(result):
     card = narrate.stuck_card({"kind": "check", "status": "stuck", "result": result})
     assert card["what"] == "Stuck: Relay needs an opened data-check record, not just measurements."
-    assert card["todo"] == "Give it to a checker with inspect_data to open the original combined audio."
-    assert card["action"] == "assign" and card["alt"] is None
+    assert card["todo"] == "Ask it to open the original combined audio with inspect_data, then give the verdict."
+    assert card["action"] == "inspect" and card["alt"] is None
+    assert "original combined audio" in card["prompt"] and "Saved measurements alone don't count." in card["prompt"]
 
 
 def test_a_limit_line_without_a_real_amount_is_an_ordinary_failure_not_a_crash():

@@ -620,9 +620,12 @@ def test_what_holds_a_notebook_up_has_its_one_button():
     js, html = app_files()
     assert 'raiseLab(id, "budget", was, v)' in js and 'raiseLab(id, "cloud_limit", was, v)' in js and "if (!act) act = limitAct(text);" in js
     assert 'api("POST", `/tasks/${task}/drop`)' in js
-    # giving it to another agent is one tap on that agent's face, beside Try again and Drop it, wherever a task is held up
-    assert "function giveFaces(c)" in js and 'api("POST", `/tasks/${task}/reassign`, { to: p.handle })' in js and "const givers = (c) =>" in js
-    assert 'title: `Give to ${nm(g.handle)}`, "aria-label": `Give it to ${nm(g.handle)}`' in js and "faceButtons({ id: x.at }, x.faces, \"-bar\")" in js     # faces only, on the cell and in its row
+    # giving it to another agent is one tap on that agent's face; stuck-check handoffs carry the recovery instruction
+    assert "function giveFaces(c)" in js and 'api("POST", `/tasks/${task}/reassign`, { to: p.handle })' in js and 'const givers = (c, instruction = "") =>' in js
+    assert '{ text: instruction, to: p.handle }' in js and "faces: givers(c, card.prompt)" in js
+    assert "function chooseChecker(c, instruction)" in js and "chooseChecker(c, card.prompt)" in js
+    assert '{ text: card.prompt, to: c.by }' in js
+    assert 'g.instructed ? `Give to ${nm(g.handle)} with instructions`' in js and "faceButtons({ id: x.at }, x.faces, \"-bar\")" in js   # faces only, on the cell and in its row
     assert '"Retry"' not in js and '"Give to another agent"' not in js and "/back`" not in js           # one Reply replaced them
     assert "function startHelperSheet(handle, app, old)" in js and "helper install --app" in js
     # the notice bar is gone: every kind of problem the hub names has its place in Next step
@@ -1298,7 +1301,7 @@ def test_needs_you_is_one_row_per_decision_and_the_question_says_where_its_idea_
     assert "pick.ideas.filter((x) => x.label && x.run" in js
     # a stuck task: its one way out in its row, the other ways and Drop behind ⋯, Reply by name
     stuck = cut("function stuckRow(c, card) {", "// held at a limit")
-    assert '{ label: "Drop it", k: "drop", run: dropTask(c) }' in stuck and "faces: givers(c)" in stuck and '["run", "next", "keep"].includes(card.action)' in stuck
+    assert '{ label: "Drop it", k: "drop", run: dropTask(c) }' in stuck and "faces: givers(c, card.prompt)" in stuck and '["run", "next", "keep"].includes(card.action)' in stuck
     assert 'if (card.action !== "run" && card.action !== "next") return null;' in js           # the cell keeps only the links to its run, or the task it went on to
     assert '{ label: "Decline", k: "decline", run: here(id, press(async () => { await api("POST", `/experiments/${enc(run)}/decline`); return "Declined"; })) }' in js
     # held at a limit: one tap, with another amount and stopping here behind ⋯

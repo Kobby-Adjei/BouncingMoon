@@ -3965,18 +3965,31 @@ function taskFix(c) {
 }
 
 // the other agents in this notebook as faces: one tap gives them this task, with where it got to (POST /tasks/{n}/reassign)
-const givers = (c) => { const lab = LAB, task = c.task;
+const givers = (c, instruction = "") => { const lab = LAB, task = c.task;
   if (!["waiting", "working", "stuck"].includes(c.status) || c.kind === "signoff") return [];
   return agentsIn().filter((p) => p.handle !== c.by && !p.person && p.role !== "head").map((p) => ({ handle: p.handle,
-    run: here(lab, press(async () => { await api("POST", `/tasks/${task}/reassign`, { to: p.handle }); return `${nm(p.handle)} has it`; })) })); };
+    instructed: Boolean(instruction),
+    run: here(lab, press(async () => { if (instruction) { const x = await api("POST", `/tasks/${task}/reply`, { text: instruction, to: p.handle }); return x.said; }
+      await api("POST", `/tasks/${task}/reassign`, { to: p.handle }); return `${nm(p.handle)} has it`; })) })); };
 // hand-to is just faces: each one's name is in its title and label, a press gives it the task
-const faceButtons = (c, list, where = "") => list.map((g) => h("button", { class: "face", type: "button", "data-k": `give-${g.handle}-${c.id}${where}`, title: `Give to ${nm(g.handle)}`, "aria-label": `Give it to ${nm(g.handle)}`, onclick: g.run }, avatar(g.handle)));
+const faceButtons = (c, list, where = "") => list.map((g) => h("button", { class: "face", type: "button", "data-k": `give-${g.handle}-${c.id}${where}`,
+  title: g.instructed ? `Give to ${nm(g.handle)} with instructions` : `Give to ${nm(g.handle)}`,
+  "aria-label": g.instructed ? `Give it to ${nm(g.handle)} with recovery instructions` : `Give it to ${nm(g.handle)}`, onclick: g.run }, avatar(g.handle)));
 function giveFaces(c) {
   const them = givers(c);
   return them.length ? h("span", { class: "give", role: "group", "aria-label": "Give it to" }, ...faceButtons(c, them)) : null;
 }
 const dropTask = (c) => { const lab = LAB, task = c.task; return here(lab, press(async () => { await api("POST", `/tasks/${task}/drop`); return "Dropped. It stays in the record."; })); };
 const keyProbOf = (c) => { const a = AGENTS[c.by]; return a && a.hosted && ["no_key", "key_problem"].includes(a.hosted.state) ? a.hosted : null; };
+function chooseChecker(c, instruction) {
+  const lab = LAB, others = agentsIn().filter((p) => p.handle !== c.by && !p.person && p.role !== "head");
+  if (!others.length) return sheet({ title: "No other checker", yes: null, body: h("p", { text: "Add another checker to this notebook, then hand this task to them." }) });
+  const to = select(others.map((p) => [p.handle, nm(p.handle)]), others[0].handle, { "aria-label": "Checker" });
+  return sheet({ title: "Give it to another checker", yes: "Give it", body: [
+    field("Checker", to), h("p", { class: "hint", text: "The recovery instruction will go with the task." })],
+    run: async () => { if (LAB !== lab) throw new Error("That was for another notebook. Nothing was sent.");
+      const x = await api("POST", `/tasks/${c.task}/reply`, { text: instruction, to: to.value }); return x.said; } });
+}
 // a stopped task, the same way every time: what happened and what to do are its two lines (relay/narrate.py stuck_card);
 // here, one primary button with the action in its label, a second where it applies, and Drop it
 function stuckWays(c, card, keyProb) {
@@ -3991,7 +4004,10 @@ function stuckWays(c, card, keyProb) {
     budget: () => ({ label: card.action === "cloud" ? "Change limits" : "Change budget", run: () => runtimeSheet() }),
     keys: () => ({ label: "Fix it in Keys", run: () => openKeys(keyProb ? keyProb.key : null, true) }),
     reply: () => ({ label: "Reply", run: () => openReply(c, null) }),
-    assign: () => ({ label: "Reply with instructions", run: () => openReply(c, null) }),
+    assign: () => ({ label: "Choose a checker", run: () => chooseChecker(c, card.prompt) }),
+    inspect: () => ({ label: "Ask it to open the original audio", run: here(lab, press(async () => {
+      const x = await api("POST", `/tasks/${task}/reply`, { text: card.prompt, to: c.by }); return x.said || `${nm(c.by)} is checking the original audio`;
+    })) }),
     // it stopped on a choice and said its pick (relay/narrate.py PICK_RX): going with it is one tap
     pick: () => ({ label: `Go with ${short(card.pick, 28)}`, run: here(lab, press(async () => { const x = await api("POST", `/tasks/${task}/reply`,
       { text: `Go with your recommendation: ${card.pick}. Carry on with it.` }); return x && x.said ? x.said : `${nm(c.by)} is going with ${card.pick}`; })) }),
@@ -4020,7 +4036,7 @@ function stuckActs(c, card, keyProb) {
 function stuckRow(c, card) {
   if (!isPerson() || !(isHead() || c.giver === ME.handle) || c.purpose || ["run", "next", "keep"].includes(card.action)) return null;
   const { one, two } = stuckWays(c, card, keyProbOf(c));
-  return { label: one && one.label, run: one && one.run, note: [card.todo, one && one.note].filter(Boolean).join(" "), k2: card.action, icon: card.action === "net" ? "down" : card.action === "ahead" ? "play" : null, faces: givers(c),
+  return { label: one && one.label, run: one && one.run, note: [card.todo, one && one.note].filter(Boolean).join(" "), k2: card.action, icon: card.action === "net" ? "down" : card.action === "ahead" ? "play" : null, faces: givers(c, card.prompt),
     alt: [two && two.label ? { label: two.label, k: card.alt, run: two.run } : null,
       card.action !== "reply" && card.alt !== "reply" && mayReply(c) ? { label: `Reply to ${nm(c.by)}`, k: "reply", run: () => openReply(c, null) } : null,
       { label: "Drop it", k: "drop", run: dropTask(c) }] };
