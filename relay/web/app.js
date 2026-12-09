@@ -4814,6 +4814,7 @@ function nextSteps() {
     if (p.kind === "approval" && lockable.has(p.run)) continue;      // its one approval is locking its idea, above
     if (p.kind === "approval") { const run = p.run; add(p.text, p.by === ME.handle ? approveWords(NB.cells.find((k) => k.id === run)) : "Go to it", p.by === ME.handle ? approve(id, run) : () => jump(run), "approve"); out[out.length - 1].at = run;
       if (p.by === ME.handle && can) out[out.length - 1].alt = [autoOffer() ? { label: AUTO_WORDS, k: "auto", run: approveAuto(id, run) } : null,
+        ...(isHead() ? taken() : []).map((o) => ({ label: `Run it on ${o.name}`, k: "on-" + o.machine, run: here(id, press(async () => { await api("POST", `/experiments/${enc(run)}/approve`, { runner: o.machine }); return `Approved: it runs on ${o.name}`; })) })),
         { label: "Decline", k: "decline", run: here(id, press(async () => { await api("POST", `/experiments/${enc(run)}/decline`); return "Declined"; })) }]; }
     else if (p.kind === "budget" || p.kind === "cloud_limit") { if (NB.blocked && NB.blocked.limit === p.kind) continue; const f = limitFix(p.kind); out.push({ why: f.label ? p.text : `${p.text} ${f.text}`, label: f.label, run: f.run, k: p.kind }); }
     else if (p.kind === "stuck") { const task = p.task, c = NB.cells.find((k) => k.id === `t${task}`), card = c && c.narration && c.narration.stuck;
@@ -5584,7 +5585,7 @@ async function runtimeSheet() {
             if (!body.isConnected) return clearInterval(poll);
             try { const all = await api("GET", "/runner/machines"), got = all.find((x) => x.handle === inv.name);
               if (got && got.online) { clearInterval(poll); mine = all; adding = null;
-                if (head) await set({ runtime: inv.name }, `Code now runs on ${inv.name}`); else await offerIt(inv.name); return; }
+                if (head) await set({ runtime: inv.name }, `Code now runs on ${inv.name}`); else await offerIt(inv.name).catch((x) => { state.textContent = x.message || "It connected, but offering it didn't work. Offer it above."; }); return; }
               // a minute and nothing: say what usually stops it, instead of waiting forever
               if (Date.now() - t0 > 60000) state.textContent = got ? `${inv.name} joined but isn't running yet. If the terminal says Docker isn't running, start Docker Desktop, or use the second line (no containers). Still watching…`
                 : `${inv.name} hasn't joined yet. Check the terminal on that computer: it says why it stopped (most often Python 3 missing, or Docker not running). Still watching…`; } catch {}
@@ -6352,7 +6353,7 @@ function goTarget() {
   ui.target = null;
   history.replaceState(null, "", `/app#n/${enc(LAB)}`);
   requestAnimationFrame(() => {
-    const el = t.cell ? ($("c-" + t.cell) || (baseOf(t.cell) && $("c-" + inView(baseOf(t.cell)).id))) : app.querySelector(t.fix === "join" ? '[data-k="next-join"]' : `[data-k="fix-${CSS.escape(t.fix === "budget" || t.fix === "cloud_limit" ? t.fix : "")}"]`);
+    const el = t.cell ? ($("c-" + t.cell) || (baseOf(t.cell) && $("c-" + inView(baseOf(t.cell)).id))) : app.querySelector(t.fix === "join" ? '[data-k="next-join"]' : t.fix === "machine_offer" ? '[data-k^="next-offer"]' : `[data-k="fix-${CSS.escape(t.fix === "budget" || t.fix === "cloud_limit" ? t.fix : "")}"]`);
     if (!el) return toast(t.cell ? "That isn't in this notebook any more, or it's done." : "That's sorted already.");
     if (t.cell) jump(t.cell); else { el.scrollIntoView({ block: "nearest" }); el.focus({ preventScroll: true }); }
     el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");

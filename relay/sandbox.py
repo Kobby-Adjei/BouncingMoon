@@ -944,7 +944,7 @@ class Cloud:
         if lab_left < x["minutes"] * 60:
             return ex.cloud_finish(eid, None, f"It could run past the lab's cloud time ({lab['cloud_limit']} min, "
                                                f"{max(0, int(lab_left // 60))} left). The head can raise the limit, then run it again.", [])
-        if not ex.cloud_start(eid):                  # stopped (Stop everything, or its own Stop) before it began: it never runs
+        if not ex.cloud_start(eid, payer):           # stopped (Stop everything, or its own Stop) before it began: it never runs
             return
         box = None
         models = json.loads(x["models"] or "[]") if "models" in x.keys() else []

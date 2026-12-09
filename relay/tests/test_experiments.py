@@ -186,13 +186,27 @@ def test_a_member_offers_their_computer_and_the_head_sends_runs_to_it(lab):
     assert ok["status"] == "approved" and ok["runner"] == "ama-box" and ok["lab_files"] is True
     with app.state.store.ro() as db:
         assert db.execute("SELECT sealed_only FROM experiments WHERE id=?", (x["id"],)).fetchone()[0] == 1   # sealed on her computer
+    assert c.post("/runner/claim", headers=H(box), json={"docker": True, "release": 99}).json()["experiment"]["id"] == x["id"]
     y = propose(c, t, thread, title="Second")
+    assert c.post(f"/experiments/{y['id']}/approve", headers=H(t["ama"]), json={"runner": "ama-box"}).status_code == 400   # the head's call
     c.post(f"/experiments/{y['id']}/approve", headers=H(t["kobby"]), json={"runner": "ama-box"})
     assert c.delete(f"/labs/{thread}/machines/ama-box", headers=H(t["claude"])).status_code == 400
     assert c.delete(f"/labs/{thread}/machines/ama-box", headers=H(t["ama"])).status_code == 200   # she takes it back
     back = c.get(f"/experiments/{y['id']}", headers=H(t["kobby"])).json()
     assert back["status"] == "proposed" and back["runner"] is None                   # waits for an OK again, to go elsewhere
+    with app.state.store.ro() as db:
+        assert db.execute("SELECT sealed_only FROM experiments WHERE id=?", (y["id"],)).fetchone()[0] == 0   # its seal was for her machine
+        assert db.execute("SELECT stop_requested FROM experiments WHERE id=?", (x["id"],)).fetchone()[0] == 1  # the one running there stops
     assert c.post("/runner/claim", headers=H(box), json={"docker": True, "release": 99}).json()["experiment"] is None
+    # a computer that said it has no Docker can't take someone else's code, and "cloud" is never a runner's name
+    offer("ama", "ama-box"); c.post(f"/labs/{thread}/machines/ama-box/answer", headers=H(t["kobby"]), json={"take": True})
+    c.post("/runner/hello", headers=H(box), json={"os": "linux", "docker": False, "release": 99})
+    z = c.post(f"/experiments/{y['id']}/approve", headers=H(t["kobby"]), json={"runner": "ama-box"})
+    assert z.status_code == 400 and "containers" in z.text
+    assert c.post("/agents", headers=H(t["kobby"]), json={"handle": "cloud"}).status_code == 400
+    assert c.delete("/agents/ama", headers=H(t["kobby"])).status_code == 200           # she leaves the hub: her offers go with her
+    with app.state.store.ro() as db:
+        assert db.execute("SELECT COUNT(*) FROM lab_machines").fetchone()[0] == 0
 
 
 def test_a_member_offers_their_own_cloud_and_runs_sent_there_bill_them(lab, monkeypatch):
@@ -200,8 +214,14 @@ def test_a_member_offers_their_own_cloud_and_runs_sent_there_bill_them(lab, monk
     c.post(f"/labs/{thread}/members", headers=H(t["kobby"]), json={"handle": "ama", "role": "member"})
     cloud = app.state.cloud
     monkeypatch.setattr(cloud, "own_token", lambda p: "id:secret" if p == "ama" else None)
+    monkeypatch.setattr(app.state.experiments.hub, "on_cloud_run", lambda eid: None)   # started by hand below
     assert c.post(f"/labs/{thread}/machines", headers=H(t["ama"]), json={"machine": "cloud"}).status_code == 200
     c.post(f"/labs/{thread}/machines/cloud:ama/answer", headers=H(t["kobby"]), json={"take": True})
     x = propose(c, t, thread)
     ok = c.post(f"/experiments/{x['id']}/approve", headers=H(t["kobby"]), json={"runner": "cloud:ama"}).json()
     assert ok["runner"] == "cloud" and ok["cloud_by"] == "ama" and ok["lab_files"] is True
+    ex = app.state.experiments
+    assert ex.cloud_start(x["id"]) is False                                           # only as approved: on her account
+    c.delete(f"/labs/{thread}/machines/cloud:ama", headers=H(t["ama"]))                # she takes her cloud back first
+    assert ex.cloud_start(x["id"], "ama") is False                                     # so nothing starts on her account
+    assert c.get(f"/experiments/{x['id']}", headers=H(t["kobby"])).json()["status"] == "proposed"

@@ -765,7 +765,7 @@ class Labs:
                 raise LabError("This notebook holds evidence (work, ideas, runs, papers or files), and proof files may point at it. "
                                "Archive it instead: it leaves your list and everything in it is kept.")
             have = {x["name"] for x in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            for table in ("lab_members", "lab_events", "lab_notes", "lab_hidden", "lab_step_notes"):
+            for table in ("lab_members", "lab_events", "lab_notes", "lab_hidden", "lab_step_notes", "lab_machines"):
                 if table in have:
                     c.execute(f"DELETE FROM {table} WHERE lab=?", (r["id"],))
             self._numbered(c, r["thread"])              # its number is never handed out again
@@ -1120,7 +1120,7 @@ class Labs:
                 info.update({"handle": m["machine"], "ready": bool(self._own_modal(m["by"]))})
                 name = f"{m['by']}'s cloud"
             else:
-                info = self.hub.experiments.machine(c, m["machine"])
+                info = {k: v for k, v in self.hub.experiments.machine(c, m["machine"]).items() if k not in ("busy", "queued")}   # not another notebook's runs
                 name = m["machine"]
             out.append({"machine": m["machine"], "by": m["by"], "name": name, "at": m["at"], "accepted": m["accepted"], "info": info})
         return out
@@ -1159,8 +1159,7 @@ class Labs:
             if not c.execute("INSERT OR IGNORE INTO lab_machines(lab,machine,by,at,accepted) VALUES (?,?,?,?,NULL)",
                              (r["id"], machine, me["handle"], hub.now())).rowcount:
                 return self.out(c, self.row(c, r["id"]), me["handle"])
-            self.event(c, r, "lab", f"{me['handle']} offered {name if name != 'your cloud' else 'their cloud'} for this notebook's runs.", by=me["handle"])
-            hub.lab_changed(c, r["thread"])
+            hub.lab_changed(c, r["thread"])          # no event yet: an offer is between them until the head takes it up
             return self.out(c, self.row(c, r["id"]), me["handle"])
 
     def answer_machine(self, me: dict, lab_id: str, machine: str, take: bool) -> dict:
@@ -1176,7 +1175,7 @@ class Labs:
                 c.execute("UPDATE lab_machines SET accepted=? WHERE lab=? AND machine=?", (hub.now(), r["id"], machine))
                 self.event(c, r, "lab", f"{me['handle']} took up {m['by']}'s offer: runs can go to {machine if not machine.startswith('cloud:') else m['by'] + chr(39) + 's cloud'}.", by=me["handle"])
             else:
-                self._drop_machine(c, r, machine)
+                self.drop_machine(c, r, machine)
             hub.lab_changed(c, r["thread"])
             return self.out(c, self.row(c, r["id"]), me["handle"])
 
@@ -1189,20 +1188,23 @@ class Labs:
                 raise LabError("That machine isn't offered here.")
             if me["handle"] not in (m["by"], r["head"]):
                 raise LabError("Only the person who offered it, or the head, takes it out.")
-            self._drop_machine(c, r, machine)
-            self.event(c, r, "lab", f"{me['handle']} took {machine if not machine.startswith('cloud:') else m['by'] + chr(39) + 's cloud'} out of this notebook.", by=me["handle"])
+            self.drop_machine(c, r, machine)
+            if m["accepted"]:
+                self.event(c, r, "lab", f"{me['handle']} took {machine if not machine.startswith('cloud:') else m['by'] + chr(39) + 's cloud'} out of this notebook.", by=me["handle"])
             hub.lab_changed(c, r["thread"])
             return self.out(c, self.row(c, r["id"]), me["handle"])
 
-    def _drop_machine(self, c, r, machine: str) -> None:
-        """The offer goes, and any run sent to it that hasn't started waits for an OK again, to go somewhere else."""
+    def drop_machine(self, c, r, machine: str) -> None:
+        """The offer goes. A run sent to it that hasn't started waits for an OK again, to go somewhere else (its seal
+        goes too: it was for that machine); one running there is asked to stop, so nothing keeps running on that account."""
         c.execute("DELETE FROM lab_machines WHERE lab=? AND machine=?", (r["id"], machine))
-        if machine.startswith("cloud:"):
-            c.execute("UPDATE experiments SET status='proposed', runner=NULL, cloud_by=NULL, approved_by=NULL, decided=NULL"
-                      " WHERE thread=? AND status='approved' AND cloud_by=?", (r["thread"], machine.split(":", 1)[1]))
-        else:
-            c.execute("UPDATE experiments SET status='proposed', runner=NULL, approved_by=NULL, decided=NULL"
-                      " WHERE thread=? AND status='approved' AND runner=?", (r["thread"], machine))
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            return
+        on = ("runner='cloud' AND cloud_by=?", machine.split(":", 1)[1]) if machine.startswith("cloud:") else ("runner=? AND cloud_by IS NULL", machine)
+        c.execute(f"UPDATE experiments SET status='proposed', runner=NULL, cloud_by=NULL, sealed_only=0, approved_by=NULL, decided=NULL"
+                  f" WHERE thread=? AND status='approved' AND {on[0]}", (r["thread"], on[1]))
+        c.execute(f"UPDATE experiments SET stop_requested=1, updated=? WHERE thread=? AND status='running' AND {on[0]}",
+                  (self.hub.now(), r["thread"], on[1]))
 
     def ask_to_join(self, me: str, lab_id: str) -> dict:
         d = self.door(me, lab_id)
@@ -1278,7 +1280,7 @@ class Labs:
             c.execute("DELETE FROM lab_members WHERE lab=? AND handle=?", (r["id"], handle))
             if c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_machines'").fetchone():   # a person who leaves takes their compute
                 for m in c.execute("SELECT machine FROM lab_machines WHERE lab=? AND by=?", (r["id"], handle)).fetchall():
-                    self._drop_machine(c, r, m["machine"])
+                    self.drop_machine(c, r, m["machine"])
             if c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone():   # its open work here is taken back
                 c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE lab=? AND owner=? AND status IN ('waiting','working')",
                           (hub.now(), r["id"], handle))
