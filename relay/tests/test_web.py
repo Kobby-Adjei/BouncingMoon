@@ -636,7 +636,7 @@ def test_now_says_what_each_agent_is_doing_and_the_next_step_is_one_button():
     # Now is the Agents sheet (the faces open it): one row per agent, what it's on and for how long. No panel, no strip.
     assert "function nowPanel()" not in js and "function nowStrip()" not in js and ".nowstrip" not in html and ".nowrow" not in html
     assert '"data-k": "now-" + p.handle, title: "Go to it", onclick: () => { closeSheets(); jump(n.at); }' in js
-    assert 'const kids = [archived, stand(drawn("title", titleCell)), stand(drawn("brief", briefCell)), drawn("next", () => needsBar(pick)), hiddenNote(), ...cells];' in js and '"Nothing needs you"' in js
+    assert 'const kids = [archived, stand(drawn("title", titleCell)), stand(drawn("brief", briefCell)), drawn("next", () => needsBar(pick)), hiddenNote(), ...cells, reportCell()];' in js and '"Nothing needs you"' in js
     for step in ('"Add an idea"', '"Lock its test"', '"Test it"', '"Get a second opinion"', '"Search prior work"', '"Run overnight"', '"Write it up"'):
         assert step in js, step
     # ideas and tasks by their own words: no "H1" or task numbers in headers and the contents
@@ -1488,3 +1488,37 @@ const needCommands = () => [], nextCommands = () => [], cellCommands = () => [],
 console.log(JSON.stringify(commands().map((x) => [x.label, x.about])));
 """)
     assert cmds == [["Approve run", "Alpha"], ["Approve run", "Beta"]], cmds
+
+
+def test_the_report_cell_finds_the_report_and_its_reader_builds_the_page_from_text_only():
+    """The notebook ends in a report (report.md from the lead): the end cell finds the newest one, and the reader turns
+    its markdown into page nodes with no HTML from the text: a tag stays text, and only http(s) links become links."""
+    js, html = app_files()
+    a, b = js.index("const REPORT_RX"), js.index("const reportFile")
+    c, d = js.index("function mdInline(s)"), js.index("async function openReport(")
+    got = _node(r"""
+const h = (tag, props, ...kids) => ({ tag, props: props || {}, kids: kids.flat(3).filter((k) => k != null && k !== false) });
+""" + js[a:b] + js[c:d] + r"""
+const names = ["report.md", "Final_Report.md", "paper.md", "write-up v2.md", "notes.md", "report.csv", "reporting/x.md"];
+const md = "# What we found\n\nThe gap is **real** and `p<0.01`, see [run](https://x.org/r) or [bad](javascript:alert(1)).\n<script>alert(1)</script>\n\n## Held up\n\n- one\n- two\n\n1. first\n\n> a quote\n\n| arm | score |\n|---|---|\n| a | 1 |\n\n```\ncode <b>\n```\n";
+const flat = (n) => typeof n === "string" ? n : n.kids.map(flat).join("");
+const nodes = mdNodes(md);
+console.log(JSON.stringify({
+  match: names.filter((n) => REPORT_RX.test(n)),
+  tags: nodes.map((n) => n.tag),
+  links: nodes[1].kids.filter((k) => k.tag === "a").map((k) => k.props.href),
+  para: flat(nodes[1]),
+  table: nodes[6].kids.map((r) => r.kids.map((c) => c.tag + ":" + flat(c))),
+  pre: nodes[7].props.text,
+}));
+""")
+    r = got
+    assert r["match"] == ["report.md", "Final_Report.md", "paper.md", "write-up v2.md"]
+    assert r["tags"] == ["h1", "p", "h2", "ul", "ol", "blockquote", "table", "pre"]
+    assert r["links"] == ["https://x.org/r"]                      # a javascript: link stays text
+    assert "<script>alert(1)</script>" in r["para"] and "[bad](javascript:alert(1))" in r["para"]
+    assert r["table"] == [["th:arm", "th:score"], ["td:a", "td:1"]]
+    assert r["pre"] == "code <b>"
+    # the cell sits at the notebook's end, reloads files at the last step, and the reader prints as the PDF
+    assert "...cells, reportCell()]" in js and 'ui.side === "files" || atLastStep()' in js
+    assert "@media print" in html and "body > :not(.reader)" in html
