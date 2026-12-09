@@ -169,6 +169,16 @@ def name_key(v) -> str:
 
 
 # --------------------------------------------------------------------------- store
+BUSY_SECONDS = 30          # how long one statement waits for another writer before "database is locked"
+LOCK_TRIES = 4             # a patient writer's BEGINs in all (Store.patient), with LOCK_PAUSE, then twice it, between
+LOCK_PAUSE = 1.0
+
+
+def is_locked(e: BaseException) -> bool:
+    """SQLite's "database is locked" (or busy): another connection held the write lock past the busy timeout."""
+    return isinstance(e, sqlite3.OperationalError) and ("locked" in str(e) or "busy" in str(e))
+
+
 class Store:
     def __init__(self, data_dir: str):
         self.dir = data_dir
@@ -177,6 +187,7 @@ class Store:
         os.makedirs(self.blobs, exist_ok=True)
         os.makedirs(self.tmp, exist_ok=True)
         self.db_path = os.path.join(data_dir, "relay.db")
+        self.busy = BUSY_SECONDS
         self.changed = threading.Condition()   # notified after every write: a helper waiting for a task hears at once
         self.writes = 0                         # counts them, so a write between a look and a wait isn't missed
         self.on_write: list = []                # also told after every write
@@ -222,10 +233,10 @@ class Store:
             c.close()
 
     def _connect(self) -> sqlite3.Connection:
-        c = sqlite3.connect(self.db_path, timeout=30, isolation_level=None)
+        c = sqlite3.connect(self.db_path, timeout=self.busy, isolation_level=None)
         c.row_factory = sqlite3.Row
         c.execute("PRAGMA journal_mode=WAL")
-        c.execute("PRAGMA busy_timeout=30000")
+        c.execute(f"PRAGMA busy_timeout={int(self.busy * 1000)}")
         return c
 
     def news(self, *handles) -> None:
@@ -240,21 +251,56 @@ class Store:
             self.on_news(hs)
 
     @contextmanager
+    def patient(self, tries: int = LOCK_TRIES):
+        """Writes on this thread wait out a busy database: a BEGIN that finds it locked tries again, after a pause,
+        up to `tries` times in all. For background work nobody waits on (a hosted agent's task, the files worker),
+        so another writer holding the lock a while doesn't fail it. Only BEGIN is retried: nothing has run yet."""
+        was = getattr(self.local, "tries", 1)
+        self.local.tries = max(was, tries)
+        try:
+            yield
+        finally:
+            self.local.tries = was
+
+    def _begin(self, c) -> None:
+        tries = max(1, getattr(self.local, "tries", 1)) if self.local.depth == 1 else 1   # inside another: no waiting on itself
+        for i in range(tries):
+            try:
+                c.execute("BEGIN IMMEDIATE")
+                return
+            except sqlite3.OperationalError as e:
+                if i == tries - 1 or not is_locked(e):
+                    raise
+                log.warning("database busy: trying again (%d of %d)", i + 2, tries)
+                time.sleep(LOCK_PAUSE * 2 ** i)
+
+    @contextmanager
     def tx(self):
         """Write transaction. BEGIN IMMEDIATE serialises writers, so a job can only
         ever be claimed once even with many nodes polling at the same moment."""
         c = self._connect()
         self.local.depth = getattr(self.local, "depth", 0) + 1
         try:
-            c.execute("BEGIN IMMEDIATE")
-            yield c
-            c.execute("COMMIT")
-        except BaseException:
-            c.execute("ROLLBACK")
-            if self.local.depth == 1:
-                self.local.pending = set()     # rolled back: nothing changed, nobody to tell
-                self.local.after = []
-            raise
+            try:
+                self._begin(c)
+            except BaseException:
+                if self.local.depth == 1:      # no transaction began, so there's nothing to roll back: the error says why
+                    self.local.pending = set()
+                    self.local.after = []
+                raise
+            try:
+                yield c
+                c.execute("COMMIT")
+            except BaseException:
+                if c.in_transaction:
+                    try:
+                        c.execute("ROLLBACK")
+                    except sqlite3.Error:      # the error that got here is the one to see
+                        pass
+                if self.local.depth == 1:
+                    self.local.pending = set()     # rolled back: nothing changed, nobody to tell
+                    self.local.after = []
+                raise
         finally:
             c.close()
             self.local.depth -= 1
