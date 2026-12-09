@@ -2252,7 +2252,8 @@ function reportCell() {
     h("p", { class: "dim", text: `${f.from ? nm(f.from) + " · " : ""}${ago(f.time)}` }),
     h("div", { class: "row" }, h("button", { class: "btn primary", type: "button", "data-k": "report-read", onclick: () => openReport(f) }, "Read"),
       h("button", { class: "btn", type: "button", "data-k": "report-pdf", onclick: () => openReport(f, true) }, "PDF"),
-      h("button", { class: "btn", type: "button", "data-k": "report-md", onclick: (e) => downloadFile(f, e.currentTarget) }, "Download"))]
+      h("button", { class: "btn", type: "button", "data-k": "report-md", onclick: (e) => downloadFile(f, e.currentTarget) }, "Download"),
+      isPerson() ? h("button", { class: "link", type: "button", "data-k": "report-feedback", onclick: () => feedbackSheet("report", "How did this notebook go?") }, "How did it go?") : null)]
     : [h("p", { class: "rpkick", text: "Report" }), h("p", { class: "dim", text: "This is the last step, and there's no report yet." }),
       lead && isHead() ? h("div", { class: "row" }, h("button", { class: "btn primary", type: "button", "data-k": "report-ask", onclick: (e) => {
         const b = e.currentTarget; b.disabled = true;
@@ -2334,7 +2335,8 @@ async function openReport(f, print) {
       h("button", { class: "btn small", type: "button", "data-k": "reader-close", onclick: close }, "Close")),
     h("article", { class: "rdbody" }, ...mdNodes(text, then),
       h("footer", { class: "rdmade" }, ICON.mark(22), h("span", null, "Created with ", h("a", { href: "https://bouncingmoon.space", target: "_blank", rel: "noopener noreferrer", text: "BouncingMoon" })),
-        h("span", { class: "dim", text: new Date((f.time || Date.now() / 1000) * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }) }))));
+        h("span", { class: "dim", text: new Date((f.time || Date.now() / 1000) * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }) })),
+      isPerson() ? h("p", { class: "rdask" }, h("button", { class: "link", type: "button", "data-k": "reader-feedback", onclick: () => feedbackSheet("report", "How did this notebook go?") }, "How did this notebook go? Tell us")) : null));
   document.body.append(box);
   document.addEventListener("keydown", esc, true);
   box.querySelector('[data-k="reader-close"]').focus({ preventScroll: true });
@@ -5645,6 +5647,32 @@ async function invitePerson() {
   else if (made) sheet({ title: `A link for ${made.handle}`, yes: null, no: "Done", body: [h("p", { text: "Send them this. It carries no key of yours." }), copyBlock(`${ORIGIN}/join#${made.code}`, "Copy link"),
     LAB && isHead() ? h("p", { class: "hint", text: `Once they've joined, add them to this notebook from Agents.` }) : null] });
 }
+// Feedback: a few words to whoever runs this hub, from Me or at a moment that matters (a report is in). `where` says which.
+async function feedbackSheet(where, ask) {
+  let mood = null;
+  const moods = h("div", { class: "seg", role: "radiogroup", "aria-label": "How it went" });
+  const paintMood = () => fill(moods, ...[["good", "Went well"], ["mixed", "Mixed"], ["bad", "Didn't work"]].map(([k, label]) =>
+    h("button", { type: "button", role: "radio", "aria-checked": String(mood === k), "data-k": "fb-" + k, onclick: () => { mood = mood === k ? null : k; paintMood(); } }, label)));
+  paintMood();
+  const text = area({ rows: "5", maxlength: "4000", placeholder: "What worked, what got in the way, what you wished it did", "data-k": "fb-text" });
+  const r = await sheet({ title: ask || "Send feedback", yes: "Send", busy: "Sending…", body: [moods, field("Your words", text, "It goes to whoever runs this hub. Your name goes with it.")],
+    run: async () => { if (!text.value.trim()) throw new Error("A few words, please."); return api("POST", "/feedback", { text: text.value.trim(), where, lab: LAB || null, mood }); } });
+  if (r) done(null, "Thank you", true);
+}
+async function feedbackList() {
+  let got;
+  try { got = await api("GET", "/feedback"); } catch (x) { toast(x.message); return; }
+  const mood = { good: "went well", mixed: "mixed", bad: "didn't work" };
+  const rows = got.items || [];
+  ME.feedbackNew = 0;
+  return sheet({ title: "Feedback", wide: true, yes: null, no: "Close", body: [rows.length ? h("div", { class: "tablewrap" }, h("table", { class: "t" },
+    h("thead", null, h("tr", null, ...["From", "Where", "What they said", "When"].map((t, i) => h("th", { scope: "col", class: i === 3 ? "num" : null, text: t })))),
+    h("tbody", null, ...rows.map((x) => h("tr", { class: x.new ? "fbnew" : null },
+      h("td", { class: "fbwho" }, x.new ? h("span", { class: "need", title: "New", text: "● " }) : null, x.by, x.new ? h("span", { class: "vh", text: " (new)" }) : null),
+      h("td", { class: "dim", text: [{ me: "Profile", report: "Report" }[x.where] || x.where || "Profile", x.lab_name, mood[x.mood]].filter(Boolean).join(" · ") }),
+      h("td", { class: "fbtext", text: x.text }),
+      h("td", { class: "num dim", text: ago(x.at) })))))) : h("p", { class: "dim", text: got.all ? "No feedback yet." : "You haven't sent any yet." })] });
+}
 async function addPasskey() {
   try { await passkeyAdd(); done(null, "Passkey added"); } catch (x) { toast(passkeyErr(x)); }
 }
@@ -5656,6 +5684,8 @@ function accountItems() {
     p ? { label: "Notifications…", run: notifySheet } : null, p ? { label: "Keys…", run: () => openKeys() } : null,
     p ? { label: "Your email…", run: emailSheet } : null, p ? { label: "Passkeys…", run: passkeysSheet } : null,
     p ? { label: "Invite a person…", icon: "plus", run: invitePerson } : null,
+    p ? { label: "Send feedback…", run: () => feedbackSheet("me") } : null,
+    ME.owner ? { label: "Feedback from people…", run: feedbackList } : null,
     p ? { label: "Download my data", icon: "down", run: downloadMyData } : null, p ? { label: "Delete my account…", run: deleteAccountSheet } : null,
     "-", { label: "Sign out", run: userSignOut }];
 }

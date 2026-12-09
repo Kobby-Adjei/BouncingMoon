@@ -73,6 +73,7 @@ class LabInviteIn(BaseModel):
     note: Optional[str] = Field(default=None, max_length=300)
 
 
+FEEDBACK_PER_DAY = 30
 NEW_SENDS_PER_SOURCE = 10    # sign-in codes to addresses not on file, from one place, in an hour
 NEW_SENDS_PER_HUB = 200      # and from everywhere
 INVITE_DAYS = 7               # a notebook invite to a new address waits this long for its first sign-in
@@ -433,6 +434,13 @@ def resend_refusal(status: int, body: bytes) -> tuple:
 
 class HandoffIn(BaseModel):
     code: str = Field(max_length=100)
+
+
+class FeedbackIn(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    where: str = Field(default="", max_length=60)       # the moment it was asked: me, report, ...
+    lab: Optional[str] = Field(default=None, max_length=40)
+    mood: Optional[str] = Field(default=None, max_length=12)   # good, mixed, bad: the one tap before the words
 
 
 class StepUpIn(BaseModel):
@@ -1254,3 +1262,39 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
             if not r or r["email"] != email:
                 raise HTTPException(409, "Your email changed meanwhile. Start again.")
         return {"confirmed": True, "token": hub.confirm_session(request, me["handle"], still_theirs, body.endpoint)}
+
+    # ---- feedback: anyone signed in sends a few words (from Me, or at a moment that matters); the hub's owner reads them
+    with store.tx() as c:
+        c.execute("CREATE TABLE IF NOT EXISTS feedback(id TEXT PRIMARY KEY, by TEXT NOT NULL, at REAL NOT NULL,"
+                  " where_ TEXT, lab TEXT, mood TEXT, text TEXT NOT NULL, seen REAL)")
+
+    @app.post("/feedback")
+    def send_feedback(body: FeedbackIn, me: dict = Depends(auth)):
+        if me["role"] != "human":
+            raise HTTPException(403, "Feedback comes from people.")
+        text, now = body.text.strip(), hub.now()
+        if not text:
+            raise HTTPException(400, "A few words, please.")
+        mood = body.mood if body.mood in ("good", "mixed", "bad") else None
+        with store.tx() as c:
+            if c.execute("SELECT COUNT(*) FROM feedback WHERE by=? AND at>?", (me["handle"], now - 86400)).fetchone()[0] >= FEEDBACK_PER_DAY:
+                raise HTTPException(429, f"That's {FEEDBACK_PER_DAY} today. Thank you; send more tomorrow.")
+            fid = "fb_" + secrets.token_hex(6)
+            c.execute("INSERT INTO feedback(id, by, at, where_, lab, mood, text) VALUES (?,?,?,?,?,?,?)",
+                      (fid, me["handle"], now, body.where.strip()[:60] or None, body.lab, mood, text))
+        return {"id": fid}
+
+    @app.get("/feedback")
+    def read_feedback(me: dict = Depends(auth)):
+        """The owner reads everyone's; anyone else, what they sent."""
+        mine = not (me["role"] == "admin" or me.get("owner"))
+        with store.tx() as c:
+            rows = c.execute("SELECT f.*, l.name AS lab_name FROM feedback f LEFT JOIN labs l ON l.id=f.lab"
+                             + (" WHERE f.by=?" if mine else "") + " ORDER BY f.at DESC, f.rowid DESC LIMIT 500",
+                             (me["handle"],) if mine else ()).fetchall()
+            new = sum(1 for r in rows if r["seen"] is None)
+            if not mine:
+                c.execute("UPDATE feedback SET seen=? WHERE seen IS NULL", (hub.now(),))
+        return {"all": not mine, "new": 0 if mine else new,
+                "items": [{"id": r["id"], "by": r["by"], "at": r["at"], "where": r["where_"], "lab": r["lab"], "lab_name": r["lab_name"],
+                           "mood": r["mood"], "text": r["text"], "new": r["seen"] is None} for r in rows]}
