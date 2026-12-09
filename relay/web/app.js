@@ -4020,7 +4020,7 @@ function stuckActs(c, card, keyProb) {
 function stuckRow(c, card) {
   if (!isPerson() || !(isHead() || c.giver === ME.handle) || c.purpose || ["run", "next", "keep"].includes(card.action)) return null;
   const { one, two } = stuckWays(c, card, keyProbOf(c));
-  return { label: one && one.label, run: one && one.run, note: card.todo || (one && one.note), k2: card.action, icon: card.action === "net" ? "down" : card.action === "ahead" ? "play" : null, faces: givers(c),
+  return { label: one && one.label, run: one && one.run, note: [card.todo, one && one.note].filter(Boolean).join(" "), k2: card.action, icon: card.action === "net" ? "down" : card.action === "ahead" ? "play" : null, faces: givers(c),
     alt: [two && two.label ? { label: two.label, k: card.alt, run: two.run } : null,
       card.action !== "reply" && card.alt !== "reply" && mayReply(c) ? { label: `Reply to ${nm(c.by)}`, k: "reply", run: () => openReply(c, null) } : null,
       { label: "Drop it", k: "drop", run: dropTask(c) }] };
