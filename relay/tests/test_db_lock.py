@@ -188,15 +188,15 @@ def test_a_cloud_run_whose_start_hits_a_locked_database_tries_again_or_says_it_f
     monkeypatch.setattr(SB, "START_PAUSE", 0.05)
     ex, real, calls = app.state.cloud.hub.experiments, app.state.cloud.hub.experiments.cloud_start, []
 
-    def flaky(eid):
+    def flaky(eid, payer=None):
         calls.append(eid)
         if len(calls) == 1:
             raise sqlite3.OperationalError("database is locked")
-        return real(eid)
+        return real(eid, payer)
     ex.cloud_start = flaky
     assert _run(c, kobby, labx, "Once locked")["status"] == "done" and len(calls) == 2
 
-    def locked(eid):
+    def locked(eid, payer=None):
         raise sqlite3.OperationalError("database is locked")
     ex.cloud_start = locked
     e = _run(c, kobby, labx, "Always locked")

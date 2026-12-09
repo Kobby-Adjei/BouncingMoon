@@ -125,10 +125,15 @@ BRIEF_MAX = 4000             # characters of the brief for agents
 # How every agent writes for the person, in every briefing (the lab tool, my_tasks, the hosted agents' system context)
 # and in finish_task's description: the app tidies what slips through (IDs become names, long text folds), but text
 # written this way needs none of that.
-WRITING = ("How to write for the person (every result, summary and plan): 1) the answer first, in one plain sentence; "
-           "2) then at most 3 short points; 3) no IDs or internal codes (no m_…, task numbers, ex_…, hy_…, ev_…, pw_…, "
-           "code_run:N): name things by their own words; 4) no jargon a newcomer wouldn't know, or say in a few plain words "
-           "what it means; 5) end with \"Next:\" (what happens next) or \"Needs from you:\" (what only the person can decide).")
+WRITING = ("How to write for the person (every result, summary, plan, question and line): write so someone outside the "
+           "field gets it on the first read, like telling a smart friend who isn't a researcher. 1) the answer first, in one "
+           "plain sentence of everyday words; 2) then at most 3 short points; 3) short sentences, 15 words or fewer, one idea "
+           "each; 4) no IDs or internal codes (no m_…, task numbers, ex_…, hy_…, ev_…, pw_…, code_run:N): name things by their "
+           "own words; 5) no jargon: say what a thing is or does, not its technical name (\"a free library of 50,000 labelled "
+           "sounds\", not \"FSD50K's CC-BY dev split\"); when a name or term is needed, say what it is in a few plain words the "
+           "first time; no stats words (p-value, baseline, arm, seed, held-out) without their plain meaning; 6) end with "
+           "\"Next:\" (what happens next) or \"Needs from you:\" (what only the person can decide). If the person says it's "
+           "unclear, say it again shorter and plainer, never longer.")
 # How agents spend their time: measure, don't read forever (in every briefing, after the capability card)
 WORK_RULE = ("Working rule: read at most about 5 sources, then propose a small pilot run. Prefer measuring over reading. "
              "Proposing a run means SUBMITTING it with run_experiment (fetch its data first with fetch_dataset): that is what "

@@ -269,7 +269,7 @@ def hub(tmp_path):
 
 
 def full_of(c, tok, handle="ama-cc"):
-    return next(a for a in c.get("/agents", headers=H(tok)).json() if a["handle"] == handle)["full"]
+    return next((a for a in c.get("/agents", headers=H(tok)).json() if a["handle"] == handle), {"full": None})["full"]   # None: not theirs to see
 
 
 def test_only_the_agents_own_person_turns_it_on(hub):
