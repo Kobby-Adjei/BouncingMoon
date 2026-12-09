@@ -1085,6 +1085,7 @@ async function openNotebook(id) {
   loadFiles(id);
   fill(app, shell(h("div", { class: "empty", role: "status", text: "Loading…" })));
   await refresh(true);
+  if (LAB === id && NB && !ui.target) requestAnimationFrame(toEnd);      // like a chat: it opens at the newest, just above the Ask box
 }
 // the notebook's data files, for the Files list (the hub keeps them with the lab; a hub without them shows none)
 function loadFiles(id) {
@@ -1661,11 +1662,12 @@ function brokenCell(id, n, e) {
 const drawn = (id, fn) => { try { return fn(); } catch (e) { return brokenCell(id, null, e); } };
 function draw(opts) {
   if (!NB) return;
-  const live = !!(opts && opts.live);
+  const live = !!(opts && opts.live), follow = live && atEnd();     // reading the newest, like a chat: it stays in view as work lands
   const act = document.activeElement, k = act && act.dataset && act.dataset.k;
   const keepFind = act && act.id === "find" ? [act.selectionStart, act.selectionEnd] : null;
   let n = 0;
   const pick = barPick();
+  ui.pick = pick;                               // the need line above the Ask box shows its first decision
   ui.held = barHolds(pick);                     // what the Needs you bar holds: its cells say so in one line, without the controls
   const look = JSON.stringify([[...ui.held], [...ui.open], ui.said.key || null, ui.confirm, ui.editNote ? ui.editNote.id : null, ui.ver, ui.reply ? [ui.reply.id, ui.reply.ask] : null, ui.change ? ui.change.id : null]);   // what a cell's look depends on, besides its data
   const cells = [], placed = new Set(), chores = choresBy(), lined = new Set(), lead = leadOf();
@@ -1681,7 +1683,16 @@ function draw(opts) {
     cells.push(el);
     return el;
   };
+  // the notebook reads in the order things happened (the hub sends the cells oldest first); where the work moves on to a
+  // later step, that step's name is a thin divider. A cell of an earlier step that comes in later draws no divider back,
+  // and a divider goes in only once something of its step is drawn after it.
+  const steps = NB.lab.steps || [];
+  let shownStep = -1, stepWait = null;
+  const flushStep = () => { if (!stepWait || cells.length <= stepWait.at) return; cells.splice(stepWait.at, 0, stepLine(stepWait.st)); shownStep = stepWait.st; stepWait = null; };
   for (const c of NB.cells) {
+    flushStep();
+    const st = Math.min(Math.max(0, c.step || 0), Math.max(0, steps.length - 1));
+    if (steps.length > 1 && st > shownStep && !(stepWait && stepWait.st === st)) stepWait = { at: cells.length, st };
     const g = groups.get(c.id);
     if (g) {                                    // a batch of data checks: one line where it began; opened, each check under it
       if (g[0] !== c) continue;
@@ -1701,6 +1712,7 @@ function draw(opts) {
     // a new version being written goes under the code it is a version of; a new cell goes under the focused cell
     for (const d of ui.drafts) if ((d.data && d.data.replaces && baseOf(d.data.replaces) === c) || d.after === c.id) { placed.add(d); cells.push(stand(d.node)); }
   }
+  flushStep();
   // an archived notebook says so before anything else, with the way back
   const archived = NB.lab.archived ? h("section", { class: "cell needcell", "data-k": "archived" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, h("div", { class: "needs clear" },
     h("h2", { text: "Archived" }), h("div", { class: "nrow" }, h("span", { class: "ntext", text: "Everything in it is kept as it was, and nothing new starts." }),
@@ -1717,7 +1729,7 @@ function draw(opts) {
   patch(app, next, true, []);
   for (const t of app.querySelectorAll("template")) if (t.real) t.replaceWith(t.real);     // stand-ins inside a part drawn anew
   { const v2 = $("viewer"), p2 = app.querySelector(".panel"); if (v2 && v2 !== vw) v2.scrollTop = keep.v; if (p2 && p2 !== pn) p2.scrollTop = keep.p; }
-  requestAnimationFrame(() => { countNew(); placeNow(); measureAsk(); });
+  requestAnimationFrame(() => { if (follow) toEnd(); countNew(); placeNow(); measureAsk(); });
   for (const fn of liveSheets) try { fn(); } catch {}
   if (document.activeElement === act && act !== document.body) return;          // the focus never left: nothing to give back
   if (keepFind) { const f = $("find"); if (f) { f.focus(); f.setSelectionRange(...keepFind); } }
@@ -1737,6 +1749,13 @@ function choreLine(step, cs) {
     h("div", { class: "cbody" }, h("button", { class: "choreline", type: "button", "data-k": key, "aria-expanded": String(open),
       onclick: () => { open ? ui.open.delete(key) : ui.open.add(key); draw(); } },
       busy ? h("span", { class: "spin", "aria-hidden": "true", text: "●" }) : null, h("span", { text: words }), h("span", { class: "chev", "aria-hidden": "true", text: open ? "⌃" : "›" }))));
+}
+// where the notebook moved on to a step: its name, a thin rule across the page (the plan opens from it)
+function stepLine(i) {
+  const st = NB.lab.steps[i] || {}, now = i === NB.lab.step;
+  return h("div", { class: "stepline" + (now ? " atstep" : ""), id: "step-" + i, "data-step": String(i) }, h("div", { class: "gut" }),
+    h("div", { class: "cbody" }, h("h2", { class: "stepname" }, h("button", { class: "steplink", type: "button", "data-k": "step-" + i,
+      title: now ? "The step the notebook is on: the plan" : "The plan", "aria-current": now ? "step" : null, onclick: stepsSheet }, st.name || `Step ${i + 1}`))));
 }
 // a node that lives across draws (a draft, the title being edited) goes in as a stand-in, so building the new page never
 // pulls it out of the old one (that would take the focus and the caret from it); patch puts the node itself in its place
@@ -4114,7 +4133,7 @@ function measureAsk() {
 const onScreenRaw = (el) => { const r = el.getBoundingClientRect(); return r.top < innerHeight && r.bottom > 0; };
 function askBar() {
   if (!NB || !isPerson() || !NB.me.member) return null;
-  if (askNode && askLab === LAB) { askNode.paint(); return askNode; }
+  if (askNode && askLab === LAB) { askNode.paint(); askNode.live(); return askNode; }
   askLab = LAB; askState.idea = null; askState.open = false; askState.pin = null; askState.lock = null; askState.thread = null;
   const ta = h("textarea", { class: "askta", rows: "1", maxlength: "1000", id: "ask-text", "data-k": "ask-text", placeholder: "Ask or tell…",
     "aria-label": "Ask or tell an agent", role: "combobox", "aria-autocomplete": "list", "aria-expanded": "false", "aria-controls": "ask-list", "aria-describedby": "ask-to" });
@@ -4122,7 +4141,6 @@ function askBar() {
   const toLine = h("span", { class: "askto", id: "ask-to", "aria-live": "polite" });
   const whoSlot = h("span", { class: "askwho-wrap" });
   const ideaLine = h("div", { class: "askidea", hidden: true });
-  const waitLine = h("div", { class: "askwait", hidden: true });          // someone waits on you, and this box isn't answering them
   const send = h("button", { class: "btn small primary", type: "submit", "data-k": "ask-send" }, "Send");
   const err = h("p", { class: "err", role: "alert" });
   const fit = () => { ta.style.height = "auto"; ta.style.height = Math.min(180, ta.scrollHeight + 2) + "px"; };
@@ -4159,14 +4177,10 @@ function askBar() {
     const ags = agentsIn(), m = mentioned(ta.value), r = route(), w = r.answer, to = m.to || r.thread || leadOf();
     askState.sig = `${w ? w.key : ""}|${r.skipped ? r.skipped.key : ""}`;
     askState.lock = m.what && w ? (askState.lock || w.key) : null;
-    // someone waiting on you turns the box blue, the same blue as the Needs you bar, with one line saying who
-    const waits = (x) => !!(x && (x.q || x.proposes)), other = !waits(w) && waitingList().find(waits);
-    form.classList.toggle("waiting", waits(w) || !!other);
-    waitLine.hidden = !other;
-    if (other) { const cid = other.c.id;
-      fill(waitLine, h("a", { class: "asktxt", href: "#c-" + cid, title: other.q ? other.q.text : other.c.closing_ask.text, "data-k": "ask-waiting", onclick: (e) => { e.preventDefault(); jump(cid); } },
-        h("b", { text: nm(other.c.by) }), " is waiting on you"),
-        h("button", { class: "link askor", type: "button", "data-k": "ask-answer-it", onclick: () => { askState.asNew = null; askState.pin = { cid, qid: other.q ? other.q.id : null }; jump(cid); paint(); ta.focus({ preventScroll: true }); } }, "Answer")); }
+    // the box turns blue, the same blue as Needs you, while what's typed answers someone waiting on you (who waits
+    // otherwise is the need line above the box, with its own button)
+    const waits = (x) => !!(x && (x.q || x.proposes));
+    form.classList.toggle("waiting", waits(w));
     // the box stays plain: a short placeholder, and ONE line above it saying where this goes
     ta.placeholder = w ? (matchMedia("(max-width: 760px), (max-height: 500px)").matches ? `Reply to ${nm(w.c.by)}…` : waits(w) ? "Your answer…" : "Reply…") : "Ask or tell…";     // a small screen: the target folds in here
     if (w) {
@@ -4262,39 +4276,143 @@ function askBar() {
     onpointerdown: (e) => e.preventDefault(), onclick: () => { const i = ta.selectionStart ?? ta.value.length, pre = ta.value.slice(0, i);
       const add = (pre && !/\s$/.test(pre) ? " " : "") + "@"; ta.value = pre + add + ta.value.slice(i); ta.focus(); ta.setSelectionRange(i + add.length, i + add.length); fit(); show(); paint(); } }, "@");
   ta.title = "Enter sends · Shift+Enter, a new line · @ chooses who";
-  const form = h("form", { class: "askform", onsubmit: (e) => { e.preventDefault(); go(); } }, ideaLine, waitLine, h("div", { class: "askfoot" }, toLine), h("div", { class: "askrow" }, whoSlot, at, ta, send), err);
-  askNode = h("section", { class: "askbar", id: "c-ask", "aria-label": "Ask or tell an agent" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, list, form));
-  askNode.paint = paint; askNode.ta = ta; askNode.fit = fit;
+  const form = h("form", { class: "askform", onsubmit: (e) => { e.preventDefault(); go(); } }, ideaLine, h("div", { class: "askfoot" }, toLine), h("div", { class: "askrow" }, whoSlot, at, ta, send), err);
+  const lines = h("div", { class: "asklive", "data-k": "ask-live", role: "status", "aria-live": "polite", "aria-label": "Working now" });
+  askNode = h("section", { class: "askbar", id: "c-ask", "aria-label": "Ask or tell an agent" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, list, lines, form));
+  // typing: the lines fold to one, by a class only, so the box, its height and the caret never move
+  const typing = () => askNode.classList.toggle("typing", document.activeElement === ta && !!ta.value.trim());
+  ta.addEventListener("input", typing); ta.addEventListener("focus", typing); ta.addEventListener("blur", typing);
+  askNode.paint = paint; askNode.ta = ta; askNode.fit = fit; askNode.live = () => liveLines(lines);
   askNode.follow = () => { const r = route(), sig = `${r.answer ? r.answer.key : ""}|${r.skipped ? r.skipped.key : ""}`; if (sig !== askState.sig) paint(); };   // scrolled: the target may have changed
   if (window.ResizeObserver) new ResizeObserver(() => { measureAsk(); placeNow(); }).observe(askNode);
-  paint();
+  paint(); askNode.live();
   return askNode;
 }
-// ------------------------------------------------------------------ jump to now, and what came in while you read above
-// A small button at the bottom right, only while the live thing is off screen: an agent working now, else what waits for
-// you, else the newest cell. G does the same in command mode. New cells while you read further up never move the page:
-// the button counts them ("1 new ↓") and takes you there when you want.
+// ------------------------------------------------------------------ live lines: what is happening, just above the box
+// One faint line per agent at work (its face, its own latest words, how long ago), newest first, three at most; an agent
+// that stopped says why in plain words, with Try again where that is the way out; and first, the top thing that needs
+// you, with its one button and ⋯ for the rest, so nobody scrolls up to approve. A line's words go to its cell. They are
+// drawn again with each read of the notebook (the /changes long poll) and the clocks' redraw: no timer of their own.
+const LIVE_MAX = 3;
+const ago = (at) => { const s_ = Math.max(0, Date.now() / 1000 - (at || 0));
+  return s_ < 60 ? "now" : s_ < 3600 ? `${Math.floor(s_ / 60)}m` : s_ < 86400 ? `${Math.floor(s_ / 3600)}h` : `${Math.floor(s_ / 86400)}d`; };
+const ERR_WORDS = { OperationalError: "a database error", DatabaseError: "a database error", TimeoutError: "it timed out", MemoryError: "it ran out of memory", ConnectionError: "the connection dropped" };
+// why a task stopped, said to the person in a few words (the hub's whole line, narrate.py stuck_card, stays on its cell)
+function stuckSay(c) {
+  const res = String(c.result || "").trim(), card = (c.narration && c.narration.stuck) || {};
+  if (/^approve\.?$/i.test(res) || (/^approve\b/i.test(c.what || "") && res.length < 40))
+    return `Waiting for your OK on ${short(String(c.what || "").replace(/^approve\s+(?:the\s+)?/i, "the ").replace(/\.$/, ""), 70)}`;
+  if (/Stopped after \d+ steps/.test(res)) return "Ran out of steps before finishing";
+  const m = /couldn't run this \(([^)]+)\)/.exec(res);
+  if (m) return `Its run failed: ${ERR_WORDS[m[1]] || m[1]}`;
+  if (/^Failed:/.test(card.what || "")) return `Its run failed: ${short(card.what.replace(/^Failed:\s*/, ""), 70)}`;
+  return short(card.what || res || "Stopped before finishing", 90);
+}
+const isAgent = (handle) => !!(handle && NB.people[handle] && !NB.people[handle].person);
+// each agent's one line: working beats waiting for an OK beats stuck; then newest first
+function liveAgents(skip, every) {
+  const all = [], rank = { work: 0, need: 1, stuck: 2 };
+  for (const c of NB.cells) {
+    if (c.id === skip || !isAgent(c.by)) continue;
+    if ((c.kind === "task" || c.kind === "check") && c.status === "working") {
+      const text = c.quiet ? "Gone quiet on it" : c.asking ? `Waiting for ${c.asking.to === ME.handle ? "your" : nm(c.asking.to) + "'s"} answer`
+        : (c.live && c.live.text) || c.doing || (c.narration && c.narration.intent) || tname(c);
+      all.push({ c, text, at: (c.live && c.live.at) || c.started || c.time, state: c.quiet ? "stuck" : "work" });
+    } else if ((c.kind === "task" || c.kind === "check") && c.status === "stuck" && !c.on_run && !(c.narration && c.narration.state === "paused"))
+      all.push({ c, text: stuckSay(c), at: c.finished || c.time, state: "stuck" });
+    else if (c.kind === "experiment" && c.status === "proposed")
+      all.push({ c, text: `Waiting for ${isHead() ? "your" : nm(NB.lab.head) + "'s"} OK on “${short(c.title, 60)}”`, at: c.time, state: "need" });
+  }
+  const one = new Map();
+  for (const x of all.sort((a, b) => rank[a.state] - rank[b.state] || b.at - a.at)) if (!one.has(x.c.by)) one.set(x.c.by, x);
+  const out = [...one.values()].sort((a, b) => b.at - a.at);
+  return every ? out : out.slice(0, LIVE_MAX);
+}
+// the goal line, first above the box: where the whole notebook stands, every agent's branch said as one or two sentences
+function goalSay(x) {
+  const lab = NB.lab, n = (lab.steps || []).length, cur = lab.current && lab.current.name;
+  const ag = liveAgents(null, true), work = ag.filter((a) => a.state === "work").length, stuck = ag.filter((a) => a.state === "stuck").length;
+  if (!n && !ag.length && !x) return "";
+  const where = n > 1 ? `${Math.min(lab.step, n)} of ${n} steps done${cur ? `, now on ${cur}` : ""}.` : cur ? `On ${cur}.` : "";
+  const parts = [];
+  if (work) parts.push(`${work} agent${work === 1 ? "" : "s"} working`);
+  if (stuck) parts.push(`${stuck} stuck`);
+  if (x) parts.push(["approve", "model", "proposal"].includes(x.k) ? "your OK is next" : "you're needed next");
+  const said = parts.length ? parts.slice(0, -1).join(", ") + (parts.length > 2 ? ", and " : parts.length > 1 ? " and " : "") + parts[parts.length - 1] : "";
+  return [where, said ? said[0].toUpperCase() + said.slice(1) + "." : ""].filter(Boolean).join(" ");
+}
+// Try again, when that is how a stopped task moves (the same press as its row in Needs you)
+function liveRetry(c) {
+  const card = c.narration && c.narration.stuck;
+  if (!card || !isPerson() || !(isHead() || c.giver === ME.handle) || c.purpose || (card.action !== "retry" && card.alt !== "retry")) return null;
+  const w = stuckWays(c, card, keyProbOf(c));
+  return [w.one, w.two].find((a) => a && a.label === "Try again" && a.run) || null;
+}
+const liveSaid = new Map();                    // what each line said last: a line whose words change fades in
+function liveLines(box) {
+  if (!NB || !box) return;
+  if (openMenu && openMenu.btn && box.contains(openMenu.btn)) return;      // a menu open from a line: it stays as it is
+  const pick = ui.pick, x = pick && pick.needs[0], c0 = x && x.at ? NB.cells.find((k) => k.id === x.at) : null;
+  const rows = [], goal = goalSay(x);
+  if (goal) rows.push({ key: "goal", cls: "s-goal", text: goal, at: null, go: NB.lab.steps && NB.lab.steps.length ? stepsSheet : null });
+  if (x) {
+    const words = x.k === "approve" && c0 ? `Waiting for ${x.main ? "your" : "an"} OK on “${short(c0.title, 60)}”` : x.k === "stuck" && c0 ? stuckSay(c0) : short(x.why, 120);
+    rows.push({ key: "need", cls: "s-need", face: c0 && c0.by !== ME.handle ? c0.by : null, ring: "need", text: words, at: null, go: x.at ? () => jump(x.at) : null,
+      main: x.main, more: [...x.more, ...x.faces.map((g) => ({ face: g.handle, label: `Give to ${nm(g.handle)}`, run: g.run }))], also: pick.needs.length - 1, approve: ["approve", "model", "proposal"].includes(x.k) });
+  }
+  for (const a of liveAgents(x && x.at)) {
+    const cid = a.c.id;
+    rows.push({ key: a.c.by, cls: "s-" + a.state, face: a.c.by, ring: a.state === "work" ? "busy" : a.state === "stuck" ? "stuck" : "need", text: a.text, at: a.at,
+      go: () => jump(cid), retry: a.state === "stuck" ? liveRetry(a.c) : null, cid });
+  }
+  const sig = JSON.stringify(rows.map((r) => [r.key, r.text, r.at == null ? null : ago(r.at), r.ring, r.main ? r.main.label : null, (r.more || []).length, r.also || 0, !!r.retry, r.cid || null]));
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  const had = box.contains(document.activeElement) && document.activeElement.dataset.k;
+  fill(box, ...rows.map((r) => {
+    const fresh = liveSaid.has(r.key) && liveSaid.get(r.key) !== r.text;
+    liveSaid.set(r.key, r.text);
+    const words = [r.face ? avatar(r.face, "lvav " + r.ring) : r.key === "need" ? h("span", { class: "lvdot", "aria-hidden": "true" }) : null,
+      h("span", { class: "lvt", text: r.text }), r.at != null ? h("span", { class: "lvage", text: `· ${ago(r.at)}` }) : null];
+    return h("div", { class: `lv ${r.cls}${fresh ? " fresh" : ""}`, "data-line": r.key },
+      r.go ? h("button", { class: "lvgo", type: "button", "data-k": "live-go-" + r.key, title: "Go to it", "aria-label": `${r.face ? nm(r.face) + ": " : ""}${r.text}. Go to it`, onclick: r.go }, ...words)
+        : h("span", { class: "lvgo" }, ...words),
+      r.main ? h("button", { class: "btn small primary", type: "button", "data-k": "live-" + r.main.k, onclick: r.main.run }, r.approve ? [IC.check(), r.main.label] : r.main.label) : null,
+      r.retry ? h("button", { class: "btn small", type: "button", "data-k": "live-retry-" + r.cid, onclick: r.retry.run }, "Try again") : null,
+      r.more && r.more.length ? h("button", { class: "x nmore", type: "button", "data-k": "live-more", "aria-haspopup": "menu", "aria-expanded": "false", title: "More", "aria-label": `More for: ${short(r.text, 60)}`,
+        onclick: (e) => menu(e.currentTarget, r.more.map((a) => ({ label: a.label, face: a.face, run: a.run }))) }, IC.more()) : null,
+      r.also > 0 ? h("button", { class: "link lvalso", type: "button", "data-k": "live-needs", title: `${r.also} more need${r.also === 1 ? "s" : ""} you`, "aria-label": `${r.also} more need${r.also === 1 ? "s" : ""} you`,
+        onclick: () => { const b = $("c-next"); if (!b) return; b.scrollIntoView({ block: "start", behavior: smooth() }); const rw = b.querySelectorAll(".nrow")[1]; if (rw) rw.focus({ preventScroll: true }); } }, `+${r.also}`) : null);
+  }));
+  if (had) { const el = box.querySelector(`[data-k="${CSS.escape(had)}"]`); if (el) el.focus({ preventScroll: true }); }
+  needInSight();
+  measureAsk();
+}
+// the need line is the Needs you bar's first row: while that row is in sight at the top, it isn't said twice down here
+function needInSight() {
+  const box = askNode && askNode.querySelector(".asklive"), ln = box && box.querySelector('.lv[data-line="need"]');
+  if (!ln) return;
+  const row = document.querySelector("#c-next .nrow"), r = row && row.getBoundingClientRect(), top = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--top")) || 0;
+  const seen = !!r && r.height > 0 && r.bottom > top && r.top < askNode.getBoundingClientRect().top;
+  if (ln.hidden !== seen) { ln.hidden = seen; measureAsk(); }
+}
+// ------------------------------------------------------------------ the newest, and what came in while you read above
+// The notebook follows the newest like a chat: it opens at the bottom, and while you are there new work lands in view.
+// Scrolled up to read, nothing moves: a small "New below" in the Ask box's bottom line takes you to what came in. G goes to
+// the newest in command mode.
 const incoming = { lab: null, ids: new Set(), unseen: 0, first: null };
 let nowBtn = null, nowFrame = 0;
 const isPhone = () => matchMedia("(max-width: 760px)").matches;
 const smooth = () => matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+const atEnd = () => innerHeight + scrollY >= document.documentElement.scrollHeight - 64;
+const toEnd = () => scrollTo({ top: document.documentElement.scrollHeight, behavior: "auto" });
 function flashEl(el) { el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 4000); }
-function nowTarget() {
-  if (!NB) return null;
-  const el = (c) => c && $("c-" + c.id);
-  const live = NB.cells.filter((c) => (c.kind === "task" || c.kind === "check") && c.status === "working" && !c.quiet
-    || c.kind === "experiment" && c.status === "running" || c.kind === "night" && c.status === "running").filter(el);
-  if (live.length) return el(live[live.length - 1]);
-  const w = waitingOnMe(); if (w && el(w.c)) return el(w.c);
-  const all = app.querySelectorAll(".nb section.cell[data-cell]");
-  return all.length ? all[all.length - 1] : null;
-}
 function jumpNow() {
-  const first = incoming.unseen && incoming.first && $("c-" + incoming.first), el = first || nowTarget();
-  if (!el) return;
-  el.scrollIntoView({ block: "start", behavior: smooth() });
-  el.setAttribute("tabindex", "-1"); el.focus({ preventScroll: true }); flashEl(el);
-  incoming.unseen = 0; incoming.first = null; placeNow();
+  const first = incoming.unseen && incoming.first && $("c-" + incoming.first);
+  incoming.unseen = 0; incoming.first = null;
+  if (first) { first.scrollIntoView({ block: "start", behavior: smooth() }); first.setAttribute("tabindex", "-1"); first.focus({ preventScroll: true }); flashEl(first); }
+  else scrollTo({ top: document.documentElement.scrollHeight, behavior: smooth() });
+  placeNow();
 }
 // after a send: where its answer will come, in view and marked for a moment (the keyboard goes away on a phone, to show it)
 function showSent(cid) {
@@ -4322,15 +4440,13 @@ function placeNow() {
     nowBtn = h("button", { class: "jumpnow", type: "button", "data-k": "jump-now", hidden: true, onclick: jumpNow });
     document.body.append(nowBtn);
   }
-  const nb = $("nb"), t = nb && NB ? nowTarget() : null;
-  if (incoming.unseen && incoming.first && onScreen($("c-" + incoming.first))) { incoming.unseen = 0; incoming.first = null; }
-  const show = !!nb && !askState.open && !document.querySelector("dialog[open]") && !document.documentElement.classList.contains("kbopen")   // typing: the keyboard has the room
-    && (incoming.unseen > 0 || (!!t && !onScreen(t)));
+  const nb = $("nb");
+  if (incoming.unseen && (atEnd() || (incoming.first && onScreen($("c-" + incoming.first))))) { incoming.unseen = 0; incoming.first = null; }
+  const show = !!nb && !!NB && incoming.unseen > 0 && !askState.open && !document.querySelector("dialog[open]") && !document.documentElement.classList.contains("kbopen");   // typing: the keyboard has the room
   nowBtn.hidden = !show;
   if (!show) return;
-  const label = incoming.unseen ? `${incoming.unseen} new` : "Now";
-  if (nowBtn.textContent !== label) nowBtn.textContent = label;
-  nowBtn.setAttribute("aria-label", incoming.unseen ? `${incoming.unseen} new in the notebook: go to ${incoming.unseen > 1 ? "them" : "it"} (G)` : "Jump to what's happening now (G)");
+  if (nowBtn.textContent !== "New below") nowBtn.textContent = "New below";
+  nowBtn.setAttribute("aria-label", `${plural(incoming.unseen, "new cell")} below: go to ${incoming.unseen > 1 ? "them" : "it"} (G)`);
   nowBtn.title = nowBtn.getAttribute("aria-label");
   // it never covers anything: in the Ask box's own bottom line when there is one, else floating, lifted clear of any button
   const foot = askNode && askNode.isConnected && askLab === LAB && onScreenRaw(askNode) ? askNode.querySelector(".askfoot") : null;
@@ -4351,7 +4467,7 @@ function coversSomething(el) {
   const b = el.getBoundingClientRect(), pts = [[b.left + 2, b.top + 2], [b.right - 2, b.top + 2], [b.left + 2, b.bottom - 2], [b.right - 2, b.bottom - 2], [(b.left + b.right) / 2, (b.top + b.bottom) / 2]];
   return pts.some(([x, y]) => document.elementsFromPoint(x, y).some((u) => u !== el && !el.contains(u) && u.closest && u.closest("button, a, input, textarea, select, summary, [role=button], [tabindex='0']")));
 }
-const followScroll = () => { if (nowFrame) return; nowFrame = requestAnimationFrame(() => { nowFrame = 0; placeNow(); if (askNode && askNode.isConnected) { measureAsk(); askNode.follow(); } }); };
+const followScroll = () => { if (nowFrame) return; nowFrame = requestAnimationFrame(() => { nowFrame = 0; placeNow(); if (askNode && askNode.isConnected) { needInSight(); measureAsk(); askNode.follow(); } }); };
 addEventListener("scroll", followScroll, { passive: true });
 addEventListener("resize", followScroll);
 // the on-screen keyboard: iOS Safari draws it over the page without making the page shorter, so the Ask box is lifted by
@@ -5456,7 +5572,7 @@ document.addEventListener("keydown", (e) => {
 const SHORTCUTS = [["⌘ or Ctrl + K", "Commands: everything the menus hold, by name"], ["Ctrl/⌘ + Enter", "Run the cell you're writing"], ["Shift + Enter", "Run it and move to the next cell"], ["Esc", "Leave the cell (command mode)"],
   ["Tab · Shift + Tab", "Indent · unindent code"], ["J or ↓ · K or ↑", "Next · previous cell (command mode)"], ["Enter", "Edit the selected cell (command mode)"],
   ["A or B", "Add a code cell (command mode). New cells go at the end: the notebook is in the order things happened"], ["T", "Add a text cell (command mode)"],
-  ["/", "Ask or tell an agent: the box at the bottom (command mode). @ picks who"], ["G", "Jump to now: the agent working, else what waits for you, else the newest cell (command mode)"], ["Enter · Shift + Enter", "In that box: send · a new line"], ["?", "This list"]];
+  ["/", "Ask or tell an agent: the box at the bottom (command mode). @ picks who"], ["G", "Go to the newest: what came in below, else the bottom of the notebook (command mode)"], ["Enter · Shift + Enter", "In that box: send · a new line"], ["?", "This list"]];
 function shortcutsSheet() {
   return sheet({ title: "Keyboard shortcuts", yes: null, no: "Close", body: h("div", { class: "tablewrap" }, h("table", { class: "t" }, h("tbody", null,
     ...SHORTCUTS.map(([k, what]) => h("tr", null, h("td", { class: "id", text: k }), h("td", { text: what })))))) });

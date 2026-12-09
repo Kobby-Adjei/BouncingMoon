@@ -1312,6 +1312,8 @@ class Hosted:
                 self._set(n, doing=NARRATE.line(say) or self.doing_words(name, args))
                 try:
                     since = hub.now()
+                    if say and getattr(hub, "narration", None):
+                        hub.narration.live(me, n, say)
                     got = self.call(me, lab, name, args, n)
                     if say and getattr(hub, "narration", None):
                         hub.narration.after_tool(me, n, name, say, since)

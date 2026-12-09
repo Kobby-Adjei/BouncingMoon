@@ -435,3 +435,29 @@ def test_a_task_that_stops_after_its_plan_was_approved_leads_with_go_ahead(lab):
     c.post(f"/tasks/{k}/reply", headers=H(head), json={"text": "Not now"})
     call(c, lead, "finish_task", {"task": k, "stuck": True, "result": "Waiting to run on scan A."})
     assert next(v for v in notebook(c, head, x)["cells"] if v.get("task") == k)["narration"]["stuck"]["action"] == "reply"
+
+
+def test_each_working_task_carries_its_agents_latest_line_for_the_live_lines_in_the_chat_box(lab):
+    """The Ask box shows one faint line per agent at work: the notebook read gives each working task `live`, the newest
+    of its agent's own words (a tool's say, published before the tool runs, or narrate's line), and nothing once it ends.
+    Only the task's own agent can set it, and only while the task is open."""
+    c, app, head, toks, x = lab
+    lead = toks["claude-lead"]
+    n = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "claude-lead", "what": "Get the clips ready."}).json()["task"]["id"]
+    call(c, lead, "start_task", {"task": n})
+    cell = lambda: next(v for v in notebook(c, head, x)["cells"] if v["id"] == f"t{n}")
+    assert cell()["live"] is None                                    # working, nothing said yet
+    call(c, lead, "run_code", {"task": n, "code": "print('METRIC name=n value=38 seed=1 arm=a')", "say": "Checking your 40 clips are usable"})
+    got = cell()["live"]
+    assert got["text"] == "Checking your 40 clips are usable" and got["at"] > 0
+    call(c, lead, "narrate", {"task": n, "say": "38 of your clips are fine; 2 are mostly silence"})
+    assert cell()["live"]["text"] == "38 of your clips are fine; 2 are mostly silence"
+    # published before the tool runs: a long run shows its line while it runs; another agent can't speak for this task
+    app.state.narration.live("claude-lead", n, "Splitting your audio into clips")
+    app.state.narration.live("codex-res", n, "Not mine to say")
+    assert cell()["live"]["text"] == "Splitting your audio into clips"
+    call(c, lead, "finish_task", {"task": n, "result": "The clips are ready.", "say": "The clips are ready"})
+    assert "live" not in cell()                                      # done: its outcome line says how it ended
+    app.state.narration.live("claude-lead", n, "Too late")       # a closed task takes no live line
+    with app.state.store.ro() as db:
+        assert db.execute("SELECT say FROM narration WHERE lab=? AND ref=?", (x["id"], f"live:{n}")).fetchone()["say"] == "Splitting your audio into clips"

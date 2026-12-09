@@ -15,7 +15,7 @@ module keeps those lines, and works out the rest from the record:
 
 Every line is the record's or the agent's own words: nothing here is written by a model.
 
-    narration(lab, ref, by, say, outcome, said_at, outcome_at)    ref: task:N, code_run:N, ex_…, d<N> (a data check)
+    narration(lab, ref, by, say, outcome, said_at, outcome_at)    ref: task:N, code_run:N, ex_…, d<N>, live:N
 """
 from __future__ import annotations
 
@@ -456,6 +456,32 @@ def attach(cells: list, said: dict, lab: Optional[dict] = None) -> None:
             v["narration"] = n
 
 
+def attach_live(cells: list, said: dict, parents: dict) -> None:
+    """Latest words from each working task's owner, including narration kept before live lines existed."""
+    tasks = {x["task"]: x for x in cells if x["kind"] in ("task", "check") and x["status"] == "working"}
+
+    def take(task, ref):
+        x, s = tasks.get(task), said.get(ref)
+        if not x or not s or s["by"] != x["by"]:
+            return
+        for words, when in (("say", "said_at"), ("outcome", "outcome_at")):
+            at = s[when] or 0
+            if s[words] and at >= (x.get("finished") or x["time"]) and at >= (x.get("live") or {}).get("at", 0):
+                x["live"] = {"text": s[words], "at": at}
+
+    for x in cells:
+        for v in [x, *x.get("versions", [])]:
+            task, kind = v.get("task"), v["kind"]
+            if kind in ("task", "check"):
+                take(task, f"task:{task}")
+                take(parents.get(task), f"task:{task}")
+            elif kind in ("run", "experiment", "datacheck"):
+                take(task, v.get("ref", v["id"]))
+    for task, x in tasks.items():
+        take(task, f"live:{task}")
+        x.setdefault("live", None)
+
+
 def next_after(v: dict, code: list, said: dict, tasks: dict) -> Optional[str]:
     """What happens after a failed run, when something is queued: a newer version or a later run of the same task (its
     own words when it gave them), or the task's agent still on it."""
@@ -625,6 +651,16 @@ class Narration:
     def _lab_of_task(self, c, task) -> Optional[str]:
         r = c.execute("SELECT lab FROM lab_tasks WHERE id=?", (task,)).fetchone() if task is not None else None
         return r["lab"] if r else None
+
+    def live(self, me: str, task: int, say) -> None:
+        """Publish an intent before its tool runs, so a long run can be seen while it is happening."""
+        if not line(say):
+            return
+        with self.hub.store.tx() as c:
+            t = c.execute("SELECT lab FROM lab_tasks WHERE id=? AND owner=? AND status IN ('waiting','working')", (task, me)).fetchone()
+            if t:
+                self.put(c, t["lab"], f"live:{task}", me, say=say)
+                self._changed(c, t["lab"])
 
     def after_tool(self, me: str, task: Optional[int], tool: str, say, since: float, made=None) -> Optional[str]:
         """Keep `say` with what the tool just made (made: what the tool returned, when it names the record). Returns the ref."""
@@ -820,6 +856,7 @@ class Narration:
                 ref = max(last, key=lambda x: x[0])[1] if last else f"task:{int(task)}"
             for r_ in (ref if isinstance(ref, list) else [ref]):
                 self.put(c, lab, r_, me, outcome=say)
+            self.put(c, lab, f"live:{int(task)}", me, say=say)
             self._changed(c, lab)
         return "Noted under that step in the notebook."
 

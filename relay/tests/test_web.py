@@ -961,15 +961,15 @@ def test_whats_next_goes_to_the_lead_with_the_next_step_and_open_items(hub):
 def test_chat_works_on_a_phone_and_jump_to_now():
     """On a phone the Ask box is a bar fixed at the bottom, above the home indicator and lifted over the keyboard
     (visualViewport); 16px text so iOS doesn't zoom, a 44px Send and @ button for touch, the notebook makes room for it.
-    Jump to now is a button only while the live thing is off screen, and G; new cells while reading above are counted
-    ("1 new ↓"), never scrolled to. The target is always in sight, and a send goes to its cell and marks it."""
+    The notebook follows the newest like a chat; new cells while reading above are never scrolled to: "New below" takes
+    you there, and G. The target is always in sight, and a send goes to its cell and marks it."""
     js, html = app_files()
     assert ".askbar { position: fixed; left: 0; right: 0; bottom: var(--kb, 0px);" in html and "env(safe-area-inset-bottom)" in html
     assert ".askta { font-size: 16px;" in html and ".askrow .btn { min-height: 44px; min-width: 64px; }" in html and ".askopt { min-height: 44px; }" in html
     assert ".nb { padding-bottom: calc(var(--askh, 120px) + 32px); }" in html and ".jumpnow {" in html
     assert 'visualViewport.addEventListener("resize", keyboardLift)' in js and 'root.classList.toggle("kbopen", on)' in js
-    assert 'else if (k === "g" || k === "G") { e.preventDefault(); jumpNow(); }' in js and '["G", "Jump to now' in js
-    assert "`${incoming.unseen} new`" in js and '"Now"' in js and "function countNew()" in js
+    assert 'else if (k === "g" || k === "G") { e.preventDefault(); jumpNow(); }' in js and '["G", "Go to the newest' in js
+    assert '"New below"' in js and "function countNew()" in js and "function nowTarget()" not in js and '"Now"' not in js[js.index("function placeNow()"):js.index("function coversSomething(el)")]
     assert "scrollIntoView" not in js[js.index("function countNew()"):js.index("function placeNow()")]       # counted, never scrolled to
     assert 'h("b", { text: nm(w.c.by) }), ` · ${short(String(full || "").replace(/^Needs from you:\\s*/i, ""), 40)}`' in js
     assert "if (onePhoneBox() && askNode && askLab === LAB) {" in js and '"A new ask instead"' in js     # a phone: Reply sets the one box at the bottom
@@ -1067,13 +1067,13 @@ def test_the_ask_box_is_plain_and_says_where_it_goes_in_one_line():
     about 40 characters, with × for a new ask). No "(Enter sends)", no "A yes goes ahead", no "Send as a new task
     instead"; the obvious action of a proposal is a button on its cell and in Next step, not in the box."""
     js, html = app_files()
-    a, b = js.index("function askBar()"), js.index("// ------------------------------------------------------------------ jump to now")
+    a, b = js.index("function askBar()"), js.index("// ------------------------------------------------------------------ live lines")
     box = js[a:b]
     for gone in ("(Enter sends)", "A yes goes ahead", "as a new task instead", "Send as a new ask instead", "(@ to choose)", "Enter sends · Shift+Enter, a new line\" }"):
         assert gone not in box, gone
     assert 'ta.placeholder = w ? (matchMedia("(max-width: 760px), (max-height: 500px)").matches ? `Reply to ${nm(w.c.by)}…` : waits(w) ? "Your answer…" : "Reply…") : "Ask or tell…";' in box
     assert 'h("div", { class: "askfoot" }, toLine), h("div", { class: "askrow" }, whoSlot, at, ta, send)' in box          # the line sits above the box, face chip on the row's left
-    foot = html[html.index(".askfoot {"):html.index("\n", html.index(".askfoot {"))]
+    foot = html[html.index("\n.askfoot {"):html.index("\n", html.index("\n.askfoot {") + 1)]
     assert "flex-wrap: nowrap" in foot and "white-space: nowrap" in foot and "overflow: hidden" in foot             # one line, never more
     assert ".asktxt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }" in html
     assert 'k: "proposal"' in js and '"Enter · Shift + Enter", "In that box: send · a new line"' in js
@@ -1155,10 +1155,95 @@ def test_the_ask_box_turns_blue_and_says_whom_it_answers_not_the_question_again(
     question itself is said once, on its cell: the box only says "Answering claude-lead" and has the field."""
     js, html = app_files()
     assert '.askform.waiting { border: 2px solid var(--blue); background: var(--wash); }' in html
-    assert 'form.classList.toggle("waiting", waits(w) || !!other);' in js
+    assert 'form.classList.toggle("waiting", waits(w));' in js                # blue while what's typed answers them
     assert '...(waits(w) ? ["Answering ", h("b", { text: nm(w.c.by) })]' in js
-    assert 'h("b", { text: nm(other.c.by) }), " is waiting on you"),' in js
+    # who else waits is the need line above the box, with its own button: the old "X is waiting on you · Answer" is gone
+    assert " is waiting on you" not in js and "askwait" not in js and ".askwait" not in html and '"ask-answer-it"' not in js
     assert "is waiting on you: ${" not in js                                  # never the question a second time
+
+
+def _live_block(js):
+    a = js.index("// ------------------------------------------------------------------ live lines")
+    return js[a:js.index("// ------------------------------------------------------------------ the newest, and what came in")]
+
+
+def test_each_agent_at_work_says_what_it_is_doing_in_a_faint_line_above_the_ask_box():
+    """Founder (Dec 8, lab_a7eced534c): he couldn't tell what the agents were doing. Just above the Ask box, one faint
+    line per agent at work: its face (the ring is its state), its own latest words (the hub's `live`, from say/narrate)
+    and how long ago, newest first, three at most; a line goes to its cell. Drawn with each read of the notebook (the
+    /changes long poll), with no timer of its own."""
+    js, html = app_files()
+    live = _live_block(js)
+    assert "const LIVE_MAX = 3;" in live and ".slice(0, LIVE_MAX)" in live and "b.at - a.at" in live          # newest first, three at most
+    assert "(c.live && c.live.text) || c.doing" in live and "(c.live && c.live.at) || c.started" in live        # the agent's own words
+    assert 'avatar(r.face, "lvav " + r.ring)' in live and 'ring: a.state === "work" ? "busy" : a.state === "stuck" ? "stuck" : "need"' in live
+    assert "go: () => jump(cid)" in live and "setInterval" not in live and "setTimeout" not in live
+    assert "askNode.live = () => liveLines(lines);" in js and "askNode.paint(); askNode.live(); return askNode;" in js
+    assert ".lv { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; font-size: 13.5px;" in html and "color: var(--ink2); }" in html
+    # a line whose words change fades in, and never with motion for someone who asked for less
+    assert 'liveSaid.get(r.key) !== r.text' in live and "@starting-style { .lv.fresh { opacity: 0; } }" in html
+    assert "@media (prefers-reduced-motion: reduce) { .lv.fresh { transition: none; } }" in html
+    # why an agent stopped, in plain words, from the hub's line; Try again where that is the way out (the row's own press)
+    got = _node(js[js.index("const short = "):js.index("\n", js.index("const short = "))] + "\n" + live[live.index("const ERR_WORDS"):live.index("const isAgent")] + r"""
+const st = (result, what, card) => stuckSay({ result, what, narration: card ? { stuck: card } : null });
+console.log(JSON.stringify([
+  st("approve", "Approve the submitted pilot run so step 3 can start"),
+  st("Stopped after 32 steps without finishing.", "Wrap up step 2"),
+  st("BouncingMoon couldn't run this (OperationalError). Try again; if it keeps happening, tell the lab's head.", "Check its numbers"),
+  st("The API said no", "x", { what: "Failed: The API said no" }),
+]));""")
+    assert got == ["Waiting for your OK on the submitted pilot run so step 3 can start", "Ran out of steps before finishing",
+                   "Its run failed: a database error", "Its run failed: The API said no"]
+    assert 'card.action !== "retry" && card.alt !== "retry"' in live and "stuckWays(c, card, keyProbOf(c))" in live and '"data-k": "live-retry-" + r.cid' in live
+
+
+def test_the_top_thing_that_needs_you_is_a_line_above_the_ask_box_with_its_one_button():
+    """Founder: he kept scrolling up to approve. The first row of Needs you is the first line above the box: its words,
+    its one main button (Approve, Reply, Try again) and ⋯ for the rest, the same row and the same presses as the bar
+    (no logic of its own). While the bar's row is in sight at the top it isn't said twice."""
+    js, html = app_files()
+    live = _live_block(js)
+    assert "ui.pick = pick;" in js and "x = pick && pick.needs[0]" in live
+    assert '"data-k": "live-" + r.main.k, onclick: r.main.run' in live and "...x.more" in live and "menu(e.currentTarget, r.more.map(" in live
+    assert "api(" not in live                                                  # every press is the Needs you row's own
+    assert "function needInSight()" in live and 'document.querySelector("#c-next .nrow")' in live
+    assert 'x.k === "approve" && c0 ? `Waiting for ${x.main ? "your" : "an"} OK on' in live
+    assert "liveAgents(x && x.at)" in live                                      # the agent it is about isn't a second line
+
+
+def test_typing_folds_the_live_lines_to_the_goal_and_never_moves_the_box():
+    """While the box has focus and text, the lines fold to the goal and the decision, by a class only: no node is rebuilt,
+    the caret, the focus and the box's height stay as they are."""
+    js, html = app_files()
+    assert 'const typing = () => askNode.classList.toggle("typing", document.activeElement === ta && !!ta.value.trim());' in js
+    assert 'ta.addEventListener("input", typing); ta.addEventListener("focus", typing); ta.addEventListener("blur", typing);' in js
+    assert ".askbar.typing .asklive > .lv:not(.s-goal):not(.s-need) { display: none; }" in html
+    live = _live_block(js)
+    assert "box.dataset.sig === sig" in live and ".focus(" in live and "ta." not in live      # drawn only when it changed; never touches the field
+
+
+def test_the_goal_line_says_where_the_whole_notebook_stands_first():
+    """Founder: one or two sentences on the whole goal, from every agent's branch, above each agent's own line."""
+    js, _ = app_files()
+    live = _live_block(js)
+    assert 'goal = goalSay(x)' in live and 'key: "goal"' in live
+    assert live.index('key: "goal"') < live.index('key: "need"') < live.index("liveAgents(x && x.at)")
+    assert "steps done" in js and "your OK is next" in js and 'liveAgents(null, true)' in js
+
+
+def test_the_notebook_reads_oldest_first_with_the_steps_as_dividers_and_follows_the_newest():
+    """Founder: the notebook reads in the order it happened, oldest at the top and the newest just above the Ask box.
+    Where the work moves on to a later step, the step's name is a thin divider. It opens at the newest and follows it like
+    a chat, unless you scrolled up to read: then "New below" takes you there."""
+    js, html = app_files()
+    assert "function stepLine(i)" in js and 'class: "stepline" + (now ? " atstep" : "")' in js
+    assert "if (steps.length > 1 && st > shownStep && !(stepWait && stepWait.st === st)) stepWait = { at: cells.length, st };" in js
+    assert "cells.splice(stepWait.at, 0, stepLine(stepWait.st))" in js
+    assert ".stepline .cbody::after { content: \"\"; flex: 1 1 auto; height: 1px; background: var(--line); }" in html
+    assert ".stepname { margin: 0; font: 400 13.5px/1.3 var(--sans); color: var(--ink2); }" in html
+    assert "follow = live && atEnd();" in js and "if (follow) toEnd();" in js
+    assert "if (LAB === id && NB && !ui.target) requestAnimationFrame(toEnd);" in js
+    assert 'if (nowBtn.textContent !== "New below") nowBtn.textContent = "New below";' in js
 
 
 def test_what_the_bar_holds_is_one_line_in_the_notebook_that_goes_to_its_row():

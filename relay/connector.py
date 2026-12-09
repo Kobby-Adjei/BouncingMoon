@@ -1364,6 +1364,13 @@ def mount(app, hub) -> None:
                 since = hub.now()
                 full_scope(me, name, args)
                 scoped = True                          # refused by the wake's scope: no sign of life for any task
+                if say and name in NARRATE.SAY_TOOLS and getattr(hub, "narration", None):
+                    try:
+                        task_n = int(args.get("task"))
+                    except (TypeError, ValueError):
+                        task_n = None
+                    if task_n is not None:
+                        hub.narration.live(me, task_n, say)
                 out = fn(me, args)
                 text, data, pics = (out + ([],))[:3]
                 if say and getattr(hub, "narration", None):      # the line the person reads, kept with what the tool made
