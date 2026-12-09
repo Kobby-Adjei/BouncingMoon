@@ -1111,6 +1111,28 @@ table.t.newteam td { vertical-align: middle; }
   .fname-ph { margin-bottom: -20px; }
   .menubar { position: relative; z-index: 1; }
 }
+/* the report: at the notebook's end, and a reader that prints as the PDF */
+.rpcell .cbody { padding: 18px 0 8px; display: grid; gap: 6px; }
+.rpkick { font-size: 13.5px; color: var(--ink2); }
+.rptitle { font: 400 24px/1.25 "BM Serif", Georgia, serif; }
+.rpcell .row { display: flex; gap: 8px; margin-top: 6px; }
+.reader { position: fixed; inset: 0; z-index: 60; overflow: auto; background: var(--bg); color: var(--ink); }
+.rdbar { position: sticky; top: 0; display: flex; align-items: center; gap: 8px; padding: 12px 56px; border-bottom: 1px solid var(--line2); background: var(--bg); }
+.rdname { margin-right: auto; color: var(--ink2); font-size: 13.5px; }
+.rdbody { max-width: 900px; margin: 40px 56px 96px; font: 18px/1.6 "BM Serif", Georgia, serif; }
+.rdbody h1 { font-size: 32px; line-height: 1.15; margin: 0 0 18px; font-weight: 400; }
+.rdbody h2 { font-size: 24px; line-height: 1.25; margin: 30px 0 10px; font-weight: 400; }
+.rdbody h3, .rdbody h4 { font-size: 18px; margin: 22px 0 6px; font-weight: 600; }
+.rdbody p, .rdbody ul, .rdbody ol, .rdbody blockquote, .rdbody table, .rdbody pre { margin: 0 0 14px; }
+.rdbody ul, .rdbody ol { padding-left: 24px; }
+.rdbody blockquote { padding-left: 14px; border-left: 2px solid var(--line); color: var(--ink2); }
+.rdbody code, .rdbody pre { font: 13.5px/1.55 var(--mono); }
+.rdbody pre { padding: 12px 14px; border: 1px solid var(--line2); border-radius: 4px; background: var(--code); overflow-x: auto; }
+.rdbody table { border-collapse: collapse; font: 15px/1.45 var(--sans); }
+.rdbody th, .rdbody td { padding: 6px 10px; border-bottom: 1px solid var(--line2); text-align: left; }
+.rdbody a { color: var(--blue-ink); }
+@media print { body > :not(.reader) { display: none !important; } .reader { position: static; overflow: visible; }
+  .rdbar { display: none; } .rdbody { margin: 0; max-width: none; } }
 </style>
 </head>
 <body>

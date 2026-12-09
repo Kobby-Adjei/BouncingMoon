@@ -1100,7 +1100,7 @@ async function refresh(force, woke) {
     if (id !== LAB || seq !== nbSeq) return;
     const json = JSON.stringify(got);
     if (force || json !== lastJson) { if (json !== lastJson) lastChange = Date.now(); NB = got; lastJson = json; store.last(id); draw(force ? undefined : { live: true }); if (force) showViewer();
-      if (ui.side === "files") loadFiles(id); if (ui.side === "activity" && ui.acts) { ui.acts.lab = null; } }      // something changed: Files and Activity again
+      if (ui.side === "files" || atLastStep()) loadFiles(id); if (ui.side === "activity" && ui.acts) { ui.acts.lab = null; } }      // something changed: Files and Activity again
     else if (pendingDraw) draw({ live: true });
   } catch (x) {
     if (id !== LAB || x.status === 401) return;
@@ -1716,7 +1716,7 @@ function draw(opts) {
   const archived = NB.lab.archived ? h("section", { class: "cell needcell", "data-k": "archived" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, h("div", { class: "needs clear" },
     h("h2", { text: "Archived" }), h("div", { class: "nrow" }, h("span", { class: "ntext", text: "Everything in it is kept as it was, and nothing new starts." }),
       isHead() ? h("span", { class: "nacts" }, h("button", { class: "btn small", type: "button", "data-k": "unarchive", onclick: () => archiveNotebook(false) }, "Take it out of the archive")) : null)))) : null;
-  const kids = [archived, stand(drawn("title", titleCell)), stand(drawn("brief", briefCell)), drawn("next", () => needsBar(pick)), hiddenNote(), ...cells];
+  const kids = [archived, stand(drawn("title", titleCell)), stand(drawn("brief", briefCell)), drawn("next", () => needsBar(pick)), hiddenNote(), ...cells, reportCell()];
   if (!NB.cells.length && !ui.drafts.length) kids.push(emptyCell());
   kids.push(...ui.drafts.filter((d) => !placed.has(d)).map((d) => stand(d.node)), stand(drawn("ask", askBar)));
   const vw = $("viewer"), pn = app.querySelector(".panel");          // panes that scroll on their own keep their place across a redraw
@@ -2223,6 +2223,97 @@ function editBrief() {
   draw(); ta.focus();
 }
 // nothing yet: say the one or two things that get it going, as the notebook's first cell
+// ------------------------------------------------------------------ the report: what the notebook ends in
+// The lead writes it as report.md at the last step (narrate.RULE); it is the newest lab file called report/paper/write-up .md.
+// At the end of the notebook: its title, who wrote it and when, Read, PDF and Download. At the last step with none yet, the
+// head can ask the lead for it in one tap.
+const REPORT_RX = /^(final[-_ ]?)?(report|paper|write-?up)[^/]*\.md$/i;
+const reportFile = () => (ui.data || []).filter((f) => REPORT_RX.test(f.name || "")).sort((a, b) => (b.time || 0) - (a.time || 0))[0] || null;
+const reportTitles = new Map();
+async function fileText(f) {
+  const r = await fetch(`/files/${enc(f.id)}/original`, { headers: { Authorization: "Bearer " + KEY }, cache: "no-store" });
+  if (!r.ok) throw new Error("Couldn't open the report.");
+  return r.text();
+}
+const atLastStep = () => { const n = ((NB && NB.lab.steps) || []).length; return n > 0 && NB.lab.step >= n - 1; };
+function reportCell() {
+  if (!NB) return null;
+  const f = reportFile(), last = atLastStep();
+  if (!f && !last) return null;
+  if (f && !reportTitles.has(f.id)) {
+    reportTitles.set(f.id, null);
+    fileText(f).then((t) => { const m = t.match(/^#\s+(.+)$/m); reportTitles.set(f.id, m ? m[1].trim() : null); draw(); }).catch(() => {});
+  }
+  const lead = leadOf();
+  const kids = f ? [h("p", { class: "rpkick", text: "Report" }), h("h2", { class: "rptitle", text: reportTitles.get(f.id) || NB.lab.question || NB.lab.name }),
+    h("p", { class: "dim", text: `${f.from ? nm(f.from) + " · " : ""}${ago(f.time)}` }),
+    h("div", { class: "row" }, h("button", { class: "btn primary", type: "button", "data-k": "report-read", onclick: () => openReport(f) }, "Read"),
+      h("button", { class: "btn", type: "button", "data-k": "report-pdf", onclick: () => openReport(f, true) }, "PDF"),
+      h("button", { class: "btn", type: "button", "data-k": "report-md", onclick: (e) => downloadFile(f, e.currentTarget) }, "Download"))]
+    : [h("p", { class: "rpkick", text: "Report" }), h("p", { class: "dim", text: "This is the last step, and there's no report yet." }),
+      lead && isHead() ? h("div", { class: "row" }, h("button", { class: "btn primary", type: "button", "data-k": "report-ask", onclick: (e) => {
+        const b = e.currentTarget; b.disabled = true;
+        api("POST", `/labs/${enc(LAB)}/tasks`, { to: lead, what: "Write the final report as report.md, for someone who wasn't there: what we asked, what we found (each claim with its source or run), what held up under checks and what didn't, and what's next." })
+          .then(() => { done(b, "Asked"); refresh(true); }).catch((x) => { toast(x.message); b.disabled = false; });
+      } }, `Ask ${nm(lead)} to write it`)) : null];
+  return h("section", { class: "cell rpcell", id: "c-report", "data-k": "report" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, ...kids));
+}
+// a report's markdown as page nodes, no HTML from the text: headings, paragraphs, lists, quotes, code, tables, links
+function mdInline(s) {
+  const out = [], rx = /(\*\*[^*]+\*\*|\*[^*\s][^*]*\*|`[^`]+`|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\))/g;
+  let i = 0, m;
+  while ((m = rx.exec(s))) {
+    if (m.index > i) out.push(s.slice(i, m.index));
+    const t = m[0];
+    out.push(t.startsWith("**") ? h("strong", { text: t.slice(2, -2) }) : t.startsWith("`") ? h("code", { text: t.slice(1, -1) })
+      : t.startsWith("[") ? h("a", { href: m[3], target: "_blank", rel: "noopener noreferrer", text: m[2] }) : h("em", { text: t.slice(1, -1) }));
+    i = m.index + t.length;
+  }
+  if (i < s.length) out.push(s.slice(i));
+  return out;
+}
+function mdNodes(text) {
+  const L = text.replace(/\r/g, "").split("\n"), out = [], item = /^\s*([-*]|\d+\.)\s+/, starts = /^(#{1,4}\s|```|>|\s*([-*]|\d+\.)\s|\s*\|)/;
+  let i = 0;
+  while (i < L.length) {
+    const l = L[i];
+    if (!l.trim()) { i++; continue; }
+    if (l.startsWith("```")) { const b = []; i++; while (i < L.length && !L[i].startsWith("```")) b.push(L[i++]); i++; out.push(h("pre", { text: b.join("\n") })); continue; }
+    const hm = l.match(/^(#{1,4})\s+(.*)/);
+    if (hm) { out.push(h("h" + hm[1].length, null, ...mdInline(hm[2]))); i++; continue; }
+    if (/^\s*\|/.test(l)) {
+      const rows = []; while (i < L.length && /^\s*\|/.test(L[i])) rows.push(L[i++]);
+      const cells = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((x) => x.trim());
+      out.push(h("table", null, ...rows.filter((r) => !/^\s*\|?\s*:?-{2,}/.test(r)).map((r, k) => h("tr", null, ...cells(r).map((c) => h(k ? "td" : "th", null, ...mdInline(c)))))));
+      continue;
+    }
+    if (item.test(l)) {
+      const ord = /^\s*\d+\./.test(l), its = []; while (i < L.length && item.test(L[i])) its.push(L[i++].replace(item, ""));
+      out.push(h(ord ? "ol" : "ul", null, ...its.map((t) => h("li", null, ...mdInline(t))))); continue;
+    }
+    if (l.startsWith(">")) { const b = []; while (i < L.length && L[i].startsWith(">")) b.push(L[i++].replace(/^>\s?/, "")); out.push(h("blockquote", null, ...mdInline(b.join(" ")))); continue; }
+    const b = []; while (i < L.length && L[i].trim() && (!b.length || !starts.test(L[i]))) b.push(L[i++]);
+    out.push(h("p", null, ...mdInline(b.join(" "))));
+  }
+  return out;
+}
+async function openReport(f, print) {
+  let text;
+  try { text = await fileText(f); } catch (x) { toast(x.message); return; }
+  const back = document.activeElement;
+  const esc = (e) => { if (e.key === "Escape") { e.preventDefault(); close(); } };
+  const close = () => { box.remove(); document.removeEventListener("keydown", esc, true); if (back && back.focus) back.focus({ preventScroll: true }); };
+  const box = h("div", { class: "reader", role: "dialog", "aria-modal": "true", "aria-label": "Report" },
+    h("div", { class: "rdbar" }, h("span", { class: "rdname", text: f.name }),
+      h("button", { class: "btn small", type: "button", "data-k": "reader-pdf", onclick: () => window.print() }, "PDF"),
+      h("button", { class: "btn small", type: "button", "data-k": "reader-md", onclick: () => saveFile(text, f.name || "report.md", "text/markdown") }, "Download"),
+      h("button", { class: "btn small", type: "button", "data-k": "reader-close", onclick: close }, "Close")),
+    h("article", { class: "rdbody" }, ...mdNodes(text)));
+  document.body.append(box);
+  document.addEventListener("keydown", esc, true);
+  box.querySelector('[data-k="reader-close"]').focus({ preventScroll: true });
+  if (print) setTimeout(() => window.print(), 300);
+}
 function emptyCell() {
   const ags = agentsIn(), rt = NB.lab.runtime;
   const hint = !ags.length && !rt ? "Add an agent and connect a machine, then ask your first question in the box at the bottom"

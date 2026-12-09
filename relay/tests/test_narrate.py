@@ -477,3 +477,7 @@ def test_the_lead_says_where_the_whole_notebook_stands_and_the_newest_one_shows(
     assert w["by"] == "claude-lead" and w["say"].startswith("The quick check says yes") and w["said_at"]
     r = c.post("/mcp", headers=H(lead), json={"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "narrate", "arguments": {"task": n}}}).json()["result"]
     assert r.get("isError")                                       # neither a line nor a where: nothing to say
+
+
+def test_the_lead_is_told_the_notebook_ends_in_a_report_it_writes_as_report_md():
+    assert "report.md" in narrate.RULE and "finish_task" in narrate.RULE and "wasn't there" in narrate.RULE
