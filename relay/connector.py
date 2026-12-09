@@ -26,6 +26,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 from . import __version__
+from .labs import ARTIFACTS
 
 
 class _Ctx(threading.local):
@@ -207,7 +208,8 @@ TOOLS = [
         "name": "finish_task",
         "title": "Finish a task and hand on",
         "description": "Post a task's result and hand the work on. Keep `result` short, with sources; put long work in "
-                       "`files`. A check needs a `verdict`: holds, partly or fails (fails gives the author a fix task). "
+                       "`files`, including the complete HTML or Markdown artifact for a final research report. "
+                       "A check needs a `verdict`: holds, partly or fails (fails gives the author a fix task). "
                        "If you can't do it, pass stuck with why. " + STUCK_WORDS + "`then` gives up to 3 next tasks "
                        "({to, what, checks}). The answer tells you your next task, or to stop. " + RESULT_WORDS,
         "inputSchema": {"type": "object", "properties": {
@@ -804,6 +806,7 @@ def mount(app, hub) -> None:
             lines.append("Finish with finish_task and a verdict: holds, partly or fails, saying why.")
         else:
             lines.append("When it's done, call finish_task with the result.")
+            lines.append(ARTIFACTS)
         return "\n".join(lines), x
 
     def tool_finish_task(me, args):
