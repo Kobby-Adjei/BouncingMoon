@@ -26,6 +26,11 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS lab_join_asks(lab TEXT NOT NULL, handle TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(lab, handle));
 -- the head said no: the same person can't ask that notebook again for a day (JOIN_DECLINE_HOURS)
 CREATE TABLE IF NOT EXISTS lab_join_declines(lab TEXT NOT NULL, handle TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(lab, handle));
+-- a person in a notebook offers it their own compute: a runner of theirs (its handle) or their Modal cloud ("cloud:<person>").
+-- The head accepts (accepted set) or declines (the row goes), and the person takes it back whenever they like. An accepted
+-- machine runs only the runs the head sends to it, and its person pays for them.
+CREATE TABLE IF NOT EXISTS lab_machines(lab TEXT NOT NULL, machine TEXT NOT NULL, by TEXT NOT NULL, at REAL NOT NULL,
+  accepted REAL, PRIMARY KEY(lab, machine));
 CREATE TABLE IF NOT EXISTS labs(
   id TEXT PRIMARY KEY, name TEXT NOT NULL, question TEXT NOT NULL DEFAULT '', thread INTEGER NOT NULL UNIQUE,
   head TEXT NOT NULL, method_name TEXT NOT NULL, steps TEXT NOT NULL, rules TEXT NOT NULL DEFAULT '[]',
@@ -209,6 +214,14 @@ class StepIn(BaseModel):
     blind: Optional[bool] = None            # members work alone: no one sees the others' results until the step ends
 
 
+class MachineOfferIn(BaseModel):
+    machine: str = Field(min_length=1, max_length=40)        # a runner of yours, or "cloud" for your own Modal
+
+
+class MachineAnswerIn(BaseModel):
+    take: bool
+
+
 class MemberIn(BaseModel):
     handle: str = Field(min_length=1, max_length=32)
     role: str = "member"
@@ -385,6 +398,7 @@ class Labs:
                 "method": r["method_name"], "steps": steps, "step": r["step"],
                 "current": steps[r["step"]] if 0 <= r["step"] < len(steps) else None,
                 "rules": json.loads(r["rules"]), "members": members, "created": r["created"], "updated": r["updated"],
+                "machines": self.machines_out(c, r),
                 "archived": r["archived"] if "archived" in r.keys() else None}
         x["problems"] = self.problems(c, r, x, me)
         return x
@@ -407,6 +421,10 @@ class Labs:
         if me is not None and me == r["head"]:            # people asking to join: only the head decides, so only the head sees them
             for a in c.execute("SELECT handle FROM lab_join_asks WHERE lab=? ORDER BY at", (r["id"],)):
                 out.append({"kind": "join", "who": a["handle"], "fix": "join", "text": f"{a['handle']} asks to join this notebook."})
+            for m in x.get("machines") or []:              # compute a member offers: the head takes it or not
+                if not m["accepted"]:
+                    out.append({"kind": "offer", "who": m["by"], "machine": m["machine"], "fix": "machine_offer",
+                                "text": f"{m['by']} offers {m['name']} to run this notebook's runs, on their own account."})
         # a blind step: the others' tasks in it (and the runs they asked for) stay out of sight until it ends, here as in the
         # notebook, the briefing and search; the head sees the whole lab
         if me is not None and me in (r["head"], hub.SYSTEM):
@@ -747,7 +765,7 @@ class Labs:
                 raise LabError("This notebook holds evidence (work, ideas, runs, papers or files), and proof files may point at it. "
                                "Archive it instead: it leaves your list and everything in it is kept.")
             have = {x["name"] for x in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            for table in ("lab_members", "lab_events", "lab_notes", "lab_hidden", "lab_step_notes"):
+            for table in ("lab_members", "lab_events", "lab_notes", "lab_hidden", "lab_step_notes", "lab_machines"):
                 if table in have:
                     c.execute(f"DELETE FROM {table} WHERE lab=?", (r["id"],))
             self._numbered(c, r["thread"])              # its number is never handed out again
@@ -1090,6 +1108,104 @@ class Labs:
         return bool(c.execute("SELECT 1 FROM lab_join_declines WHERE lab=? AND handle=? AND at>?",
                               (lab_id, handle, self.hub.now() - JOIN_DECLINE_HOURS * 3600)).fetchone())
 
+    # ------------------------------------------------------------ compute a member offers
+    def machines_out(self, c, r) -> list:
+        """The machines people in it offered this notebook, each with its name and what it has, and whether the head took it."""
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_machines'").fetchone():
+            return []
+        out = []
+        for m in c.execute("SELECT * FROM lab_machines WHERE lab=? ORDER BY at", (r["id"],)):
+            if m["machine"].startswith("cloud:"):
+                info = dict(self.hub.cloud.machine(r)) if getattr(self.hub, "cloud", None) else {"cloud": True}
+                info.update({"handle": m["machine"], "ready": bool(self._own_modal(m["by"]))})
+                name = f"{m['by']}'s cloud"
+            else:
+                info = {k: v for k, v in self.hub.experiments.machine(c, m["machine"]).items() if k not in ("busy", "queued")}   # not another notebook's runs
+                name = m["machine"]
+            out.append({"machine": m["machine"], "by": m["by"], "name": name, "at": m["at"], "accepted": m["accepted"], "info": info})
+        return out
+
+    def _own_modal(self, person: str):
+        """The person's own Modal key: never the hub's, so an offer bills its own person."""
+        cloud = getattr(self.hub, "cloud", None)
+        return cloud.own_token(person) if cloud else None
+
+    def accepted_machine(self, c, thread: int, machine: str):
+        """The offer row when `machine` is one the head took for the notebook with this number, else None."""
+        if not machine or not c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_machines'").fetchone():
+            return None
+        return c.execute("SELECT m.* FROM lab_machines m JOIN labs l ON l.id=m.lab WHERE l.thread=? AND m.machine=?"
+                         " AND m.accepted IS NOT NULL", (thread, machine)).fetchone()
+
+    def offer_machine(self, me: dict, lab_id: str, machine: str) -> dict:
+        hub = self.hub
+        if me["role"] != "human":
+            raise LabError("A person offers their own computer or cloud.")
+        with hub.store.tx() as c:
+            r = self.find(c, me["handle"], lab_id)
+            if not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (r["id"], me["handle"])).fetchone():
+                raise LabError("Join the notebook first, then offer it your compute.")
+            if r["head"] == me["handle"]:
+                raise LabError("Your own machines are already this notebook's: pick one in Runtime.")
+            machine = (machine or "").strip()
+            if machine == "cloud":
+                if not self._own_modal(me["handle"]):
+                    raise LabError("Add your Modal key in Keys first: runs you take on go on your own Modal account.")
+                machine, name = f"cloud:{me['handle']}", "your cloud"
+            else:
+                if not (hub.experiments.is_runner(c, machine) and hub.person_of(c, machine) == me["handle"]):
+                    raise LabError(f"{machine} isn't one of your BouncingMoon runners. Set one up on a computer you control first.")
+                name = machine
+            if not c.execute("INSERT OR IGNORE INTO lab_machines(lab,machine,by,at,accepted) VALUES (?,?,?,?,NULL)",
+                             (r["id"], machine, me["handle"], hub.now())).rowcount:
+                return self.out(c, self.row(c, r["id"]), me["handle"])
+            hub.lab_changed(c, r["thread"])          # no event yet: an offer is between them until the head takes it up
+            return self.out(c, self.row(c, r["id"]), me["handle"])
+
+    def answer_machine(self, me: dict, lab_id: str, machine: str, take: bool) -> dict:
+        hub = self.hub
+        with hub.store.tx() as c:
+            r = self.find(c, me["handle"], lab_id)
+            m = c.execute("SELECT * FROM lab_machines WHERE lab=? AND machine=?", (r["id"], machine)).fetchone()
+            if not m:
+                raise LabError("That offer isn't there any more.")
+            if r["head"] != me["handle"]:
+                raise LabError(f"Only the notebook's head ({r['head']}) takes up an offer.")
+            if take:
+                c.execute("UPDATE lab_machines SET accepted=? WHERE lab=? AND machine=?", (hub.now(), r["id"], machine))
+                self.event(c, r, "lab", f"{me['handle']} took up {m['by']}'s offer: runs can go to {machine if not machine.startswith('cloud:') else m['by'] + chr(39) + 's cloud'}.", by=me["handle"])
+            else:
+                self.drop_machine(c, r, machine)
+            hub.lab_changed(c, r["thread"])
+            return self.out(c, self.row(c, r["id"]), me["handle"])
+
+    def withdraw_machine(self, me: dict, lab_id: str, machine: str) -> dict:
+        hub = self.hub
+        with hub.store.tx() as c:
+            r = self.find(c, me["handle"], lab_id)
+            m = c.execute("SELECT * FROM lab_machines WHERE lab=? AND machine=?", (r["id"], machine)).fetchone()
+            if not m:
+                raise LabError("That machine isn't offered here.")
+            if me["handle"] not in (m["by"], r["head"]):
+                raise LabError("Only the person who offered it, or the head, takes it out.")
+            self.drop_machine(c, r, machine)
+            if m["accepted"]:
+                self.event(c, r, "lab", f"{me['handle']} took {machine if not machine.startswith('cloud:') else m['by'] + chr(39) + 's cloud'} out of this notebook.", by=me["handle"])
+            hub.lab_changed(c, r["thread"])
+            return self.out(c, self.row(c, r["id"]), me["handle"])
+
+    def drop_machine(self, c, r, machine: str) -> None:
+        """The offer goes. A run sent to it that hasn't started waits for an OK again, to go somewhere else (its seal
+        goes too: it was for that machine); one running there is asked to stop, so nothing keeps running on that account."""
+        c.execute("DELETE FROM lab_machines WHERE lab=? AND machine=?", (r["id"], machine))
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            return
+        on = ("runner='cloud' AND cloud_by=?", machine.split(":", 1)[1]) if machine.startswith("cloud:") else ("runner=? AND cloud_by IS NULL", machine)
+        c.execute(f"UPDATE experiments SET status='proposed', runner=NULL, cloud_by=NULL, sealed_only=0, approved_by=NULL, decided=NULL"
+                  f" WHERE thread=? AND status='approved' AND {on[0]}", (r["thread"], on[1]))
+        c.execute(f"UPDATE experiments SET stop_requested=1, updated=? WHERE thread=? AND status='running' AND {on[0]}",
+                  (self.hub.now(), r["thread"], on[1]))
+
     def ask_to_join(self, me: str, lab_id: str) -> dict:
         d = self.door(me, lab_id)
         if d["member"]:
@@ -1162,6 +1278,9 @@ class Labs:
                             raise
                         raise LabError(f"Task {t['id']} can't go to {to} ({e}) so nothing changed. Drop that task, then try again.") from None
             c.execute("DELETE FROM lab_members WHERE lab=? AND handle=?", (r["id"], handle))
+            if c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_machines'").fetchone():   # a person who leaves takes their compute
+                for m in c.execute("SELECT machine FROM lab_machines WHERE lab=? AND by=?", (r["id"], handle)).fetchall():
+                    self.drop_machine(c, r, m["machine"])
             if c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone():   # its open work here is taken back
                 c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE lab=? AND owner=? AND status IN ('waiting','working')",
                           (hub.now(), r["id"], handle))
@@ -1593,6 +1712,18 @@ def mount(app, hub, labs: Labs) -> None:
     @app.post("/labs/{lab_id}/members")
     def add(lab_id: str, body: MemberIn, me: dict = Depends(auth)):
         return guard(labs.add_member, who(me), lab_id, body)
+
+    @app.post("/labs/{lab_id}/machines")
+    def offer_machine(lab_id: str, body: MachineOfferIn, me: dict = Depends(auth)):
+        return guard(labs.offer_machine, who(me), lab_id, body.machine)
+
+    @app.post("/labs/{lab_id}/machines/{machine}/answer")
+    def answer_machine(lab_id: str, machine: str, body: MachineAnswerIn, me: dict = Depends(auth)):
+        return guard(labs.answer_machine, who(me), lab_id, machine, body.take)
+
+    @app.delete("/labs/{lab_id}/machines/{machine}")
+    def withdraw_machine(lab_id: str, machine: str, me: dict = Depends(auth)):
+        return guard(labs.withdraw_machine, who(me), lab_id, machine)
 
     @app.post("/labs/{lab_id}/begin")
     def begin(lab_id: str, me: dict = Depends(auth)):

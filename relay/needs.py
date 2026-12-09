@@ -30,10 +30,10 @@ from pydantic import BaseModel, Field
 
 log = logging.getLogger("relay.needs")
 
-KINDS = ("approval", "limit", "question", "task", "stuck", "verdict", "disagree", "night", "spend", "join", "note")
+KINDS = ("approval", "limit", "question", "task", "stuck", "verdict", "disagree", "night", "spend", "join", "offer", "note")
 SPEND_AT = (50, 90)       # percent of a notebook's AI budget: on autopilot, its head is told as spending passes each
 OFF_UNLESS_ASKED = ("night",)
-OPEN = ("approval", "limit", "question", "task", "stuck", "join", "note")      # what waits for the person to act: the count the app shows
+OPEN = ("approval", "limit", "question", "task", "stuck", "join", "offer", "note")      # what waits for the person to act: the count the app shows
 COLLAPSE = 600            # seconds: the same thing back within this is the same notification
 PER_HOUR = 6              # notifications a person gets in an hour, at most
 DEBOUNCE = 2.0            # a burst of changes in a lab is read once, after it settles
@@ -42,7 +42,7 @@ DECIDED = ("survived", "falsified", "inconclusive")
 VERDICT = {"survived": "holds", "falsified": "failed", "inconclusive": "isn't settled"}
 PLURAL = {"approval": "{n} runs wait for your OK", "question": "{n} questions for you", "task": "{n} tasks for you", "stuck": "{n} tasks you gave are stuck",
           "verdict": "{n} verdicts are in", "disagree": "{n} second opinions disagree", "night": "{n} nights finished",
-          "spend": "{n} notebooks passed a share of their budget", "join": "{n} people ask to join", "note": "{n} notes for you"}
+          "spend": "{n} notebooks passed a share of their budget", "join": "{n} people ask to join", "offer": "{n} offers of compute", "note": "{n} notes for you"}
 
 SCHEMA = """
 -- what this person was already told about (or would have been): one row per thing, so it isn't said twice
@@ -171,6 +171,8 @@ class Needs:
                                   title=e["title"], cap=cap, ids=ids))
             elif q["kind"] == "join" and head:
                 out.append(it("join", f"join:{r['id']}:{q['who']}", fix="join", who=name(q["who"])))
+            elif q["kind"] == "offer" and head:
+                out.append(it("offer", f"offer:{r['id']}:{q['machine']}", fix="machine_offer", who=name(q["who"]), machine=q["machine"]))
             elif q["kind"] in ("budget", "cloud_limit") and head:
                 cap = x["budget"] if q["kind"] == "budget" else x["cloud_limit"]
                 out.append(it("limit", f"limit:{r['id']}:{q['kind']}:{cap}", fix=q["kind"], limit=q["kind"], cap=cap))
@@ -260,6 +262,8 @@ class Needs:
             return f"{x['who']} left you a note: {x['text']}"
         if k == "join":
             return f"{x['who']} asks to join"
+        if k == "offer":
+            return f"{x['who']} offers their {'cloud' if x['machine'].startswith('cloud:') else 'computer ' + x['machine']} for runs"
         if k == "spend":
             return f"Autopilot has spent {dollars(x['spent'])} of its {dollars(x['cap'])} AI budget ({x['pct']}%)"
         if k == "limit":

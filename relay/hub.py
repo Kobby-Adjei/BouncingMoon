@@ -90,7 +90,7 @@ class StepUpNeeded(HTTPException):
 
 HANDLE_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,31}$")
 PROVIDER_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,23}$")   # "claude", "openai", "gemini", ... (display only)
-RESERVED = {"relay", "admin", "me"}
+RESERVED = {"relay", "admin", "me", "cloud"}     # "cloud": the Modal runs' runner, never an agent
 SYSTEM = "relay"            # who gives a task the hub itself hands out (a step's check, a run to read)
 
 
@@ -1147,6 +1147,10 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (_now(), t["id"]))
             if "experiments" in have:
                 c.execute("UPDATE experiments SET status='declined', updated=? WHERE proposed_by=? AND status='proposed'", (_now(), handle))
+            if "lab_machines" in have:                 # compute they offered goes with them: nothing bills them, nothing runs there
+                for m in c.execute("SELECT m.machine, l.* FROM lab_machines m JOIN labs l ON l.id=m.lab WHERE m.by=? OR m.machine=?",
+                                   (handle, handle)).fetchall():
+                    labs.drop_machine(c, m, m["machine"])
             moved = []
             if then == "lead":
                 for t in open_work:
