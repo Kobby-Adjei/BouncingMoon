@@ -355,6 +355,8 @@ class Experiments:
                 c.execute("ALTER TABLE experiments ADD COLUMN again_of TEXT")
             if "sealed_only" not in cols:             # approved on the promise of no internet: only a runner that keeps it
                 c.execute("ALTER TABLE experiments ADD COLUMN sealed_only INTEGER NOT NULL DEFAULT 0")
+            if "spec" not in cols:                    # the cloud machine it ran on: cores, memory, GPU (sandbox.spec_of)
+                c.execute("ALTER TABLE experiments ADD COLUMN spec TEXT")
             if "staged" not in cols:                  # the files it was given, by content: what a run again must match
                 c.execute("ALTER TABLE experiments ADD COLUMN staged TEXT")
             if "replaces" not in cols:                # an edited code cell: the run (ex_… or code_run:N) this is a new version of
@@ -631,7 +633,7 @@ class Experiments:
             if h in skip:
                 continue
             if h == CLOUD_RUNNER:
-                if not (cloud and cloud.has_key(lab["head"])) or cloud.lab_left(c, lab) < max(60, (r["minutes"] or 0) * 60):
+                if not (cloud and cloud.runs_ready(lab, models)) or cloud.lab_left(c, lab) < max(60, (r["minutes"] or 0) * 60):
                     continue
                 rank = (1, 0)
             else:
@@ -1239,6 +1241,10 @@ class Experiments:
             self.hub.labs.event(c, lab, "run", text, by=None if by == self.hub.SYSTEM else by, ref=r["id"])
 
     # ------------------------------------------------------------ the cloud's side (sandbox.py runs it)
+    def set_spec(self, eid: str, spec: dict) -> None:
+        with self.hub.store.tx() as c:
+            c.execute("UPDATE experiments SET spec=? WHERE id=?", (json.dumps(spec), eid))
+
     def set_staged(self, eid: str, files: list) -> None:
         with self.hub.store.tx() as c:
             c.execute("UPDATE experiments SET staged=? WHERE id=?", (json.dumps(sorted(files)), eid))

@@ -33,6 +33,7 @@ from typing import Optional
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from . import hfjobs
 from .autopilot import runs_code
 
 CLOUD = "cloud"                    # a lab's runtime when it runs in the cloud
@@ -50,15 +51,49 @@ PACKAGES = ("numpy", "pandas", "scipy", "matplotlib", "seaborn", "scikit-learn",
 SYSTEM_PACKAGES = ("ffmpeg", "libsndfile1")
 EXTRA_MAX = 20                     # extra pip packages a task's cloud machine may ask for
 SPEC = {"cpus": 2, "memory_gb": 4, "packages": list(PACKAGES)}
-GPU = "T4"                         # an approved pytorch-gpu run in the cloud: Modal's smallest GPU
-# Modal's list prices, per second, for the costs page's estimate (narrate.spend): a sandbox's CPU and memory are
-# billed at 3x a Function's, and a T4 on top (modal.com/pricing, Dec 2026). The exact figure is the head's Modal bill.
-PRICE = {"core": 0.00003942, "gib": 0.00000667, "T4": 0.000164}
+GPU = "T4"                         # an approved pytorch-gpu run in the cloud, unless its notebook picked another
+# the machine sizes a notebook's head picks from: physical cores (Modal's cpu=, 2 vCPUs each) and their memory in GiB
+SIZES = {2: 4, 4: 16, 8: 32, 16: 64}
+# the GPUs a GPU run may get, Modal's names (modal.com/docs/guide/gpu), with their memory in GB
+GPUS = {"T4": 16, "L4": 24, "A10": 24, "L40S": 48, "A100-40GB": 40, "A100-80GB": 80, "H100": 80, "H200": 141, "B200": 192}
+# Modal's list prices, per second, for estimates (the sheet, narrate.spend): a sandbox's CPU and memory are billed at 3x
+# a Function's, and its GPU on top (modal.com/pricing, read Dec 10 2026). The exact figure is the head's Modal bill.
+PRICE = {"core": 0.00003942, "gib": 0.00000667, "T4": 0.000150, "L4": 0.000206, "A10": 0.000275, "L40S": 0.000553,
+         "A100-40GB": 0.000608, "A100-80GB": 0.000747, "H100": 0.001192, "H200": 0.001386, "B200": 0.002081}
 
 
-def per_second(gpu: bool = False) -> float:
+def spec_of(lab=None) -> dict:
+    """The cloud machine a notebook's head picked (labs.cloud_spec): its cores, memory and the GPU a GPU run gets.
+    No pick, or one Modal no longer offers here: the default (2 cores, 4 GB, a T4)."""
+    pick = {}
+    if lab is not None and "cloud_spec" in lab.keys() and lab["cloud_spec"]:
+        try:
+            pick = json.loads(lab["cloud_spec"]) or {}
+        except ValueError:
+            pick = {}
+    cores = pick.get("cores") if pick.get("cores") in SIZES else SPEC["cpus"]
+    gpu = pick.get("gpu") if pick.get("gpu") in GPUS else GPU
+    hf = hfjobs.FLAVORS
+    hf_cpu = pick.get("hf_cpu") if pick.get("hf_cpu") in hf and not hf[pick["hf_cpu"]]["gpu"] else hfjobs.CPU_DEFAULT
+    hf_gpu = pick.get("hf_gpu") if pick.get("hf_gpu") in hf and hf[pick["hf_gpu"]]["gpu"] else hfjobs.GPU_DEFAULT
+    # where approved runs go: Modal, or the head's Hugging Face account (cells an agent runs itself are always Modal's)
+    return {"cpus": cores, "memory_gb": SIZES[cores], "gpu": gpu, "provider": "hf" if pick.get("provider") == "hf" else "modal",
+            "hf_cpu": hf_cpu, "hf_gpu": hf_gpu}
+
+
+def per_second(gpu: bool = False, spec: Optional[dict] = None) -> float:
     """Dollars a second of the cloud machine costs at list price, with the GPU when the run had one."""
-    return SPEC["cpus"] * PRICE["core"] + SPEC["memory_gb"] * PRICE["gib"] + (PRICE[GPU] if gpu else 0.0)
+    s = spec or {"cpus": SPEC["cpus"], "memory_gb": SPEC["memory_gb"], "gpu": GPU}
+    if s.get("flavor"):                           # a run that went to Hugging Face: its machine's price, GPU and all
+        return hfjobs.per_second(s["flavor"])
+    return s["cpus"] * PRICE["core"] + s["memory_gb"] * PRICE["gib"] + (PRICE.get(s.get("gpu") or GPU, 0.0) if gpu else 0.0)
+
+
+def options() -> dict:
+    """What the sheet offers: each size and GPU with its price an hour (list price, an estimate)."""
+    return {"sizes": [{"cores": k, "memory_gb": v, "per_hour": round((k * PRICE["core"] + v * PRICE["gib"]) * 3600, 2)} for k, v in SIZES.items()],
+            "gpus": [{"id": g, "memory_gb": m, "per_hour": round(PRICE[g] * 3600, 2)} for g, m in GPUS.items()],
+            "hf": hfjobs.options()}
 LAB_MINUTES = 300                  # a lab's cloud time, all tasks and runs together, until its head changes it
 DATA_DIR = "/work/data"            # the lab's files, in every run: data/<name>
 STAGE_MAX, STAGE_FILE_MAX, STAGE_FILES = 200 * 2**20, 50 * 2**20, 500      # a run's own inputs go in first
@@ -117,7 +152,7 @@ class ModalBox:
     `hosts`: the only domains it may reach (a run that calls models reaches the hub alone: Modal's outbound domain
     allowlist). `env`: variables for the run's code only (the run's model token and the hub's proxy address)."""
     def __init__(self, token: str, network: bool = False, seconds: int = TASK_SECONDS, packages: tuple = (), gpu: Optional[str] = None,
-                 env: Optional[dict] = None, hosts: Optional[list] = None):
+                 env: Optional[dict] = None, hosts: Optional[list] = None, cpus: Optional[int] = None, memory_gb: Optional[int] = None):
         import modal
         tid, secret = token.split(":", 1)
         self.token = token                        # only to take it out of Modal's error words (scrub)
@@ -128,8 +163,8 @@ class ModalBox:
         image = modal.Image.debian_slim(python_version="3.12").apt_install(*SYSTEM_PACKAGES).pip_install(*PACKAGES, *packages)
         net = ({"block_network": False} if network else {"block_network": False, "outbound_domain_allowlist": list(hosts)}
                if hosts else {"block_network": True})
-        self.sb = modal.Sandbox.create(app=app, image=image, timeout=seconds + 120, workdir="/work", cpu=SPEC["cpus"],
-                                       memory=SPEC["memory_gb"] * 1024, client=self.client, **net,
+        self.sb = modal.Sandbox.create(app=app, image=image, timeout=seconds + 120, workdir="/work", cpu=cpus or SPEC["cpus"],
+                                       memory=(memory_gb or SPEC["memory_gb"]) * 1024, client=self.client, **net,
                                        **({"gpu": gpu} if gpu else {}))
         self.sb.filesystem.make_directory("/work/out")
 
@@ -227,7 +262,7 @@ class LocalBox:
     _frozen: Optional[dict] = None                # this interpreter's `pip freeze`: it never installs, so one look is enough
     _freezing = threading.Lock()
     def __init__(self, token: str, network: bool = False, seconds: int = TASK_SECONDS, packages: tuple = (), gpu: Optional[str] = None,
-                 env: Optional[dict] = None, hosts: Optional[list] = None):
+                 env: Optional[dict] = None, hosts: Optional[list] = None, cpus: Optional[int] = None, memory_gb: Optional[int] = None):
         self.dir = tempfile.mkdtemp(prefix="relay-box-")
         self.packages, self.gpu, self.network = tuple(packages), gpu, network
         self.env, self.hosts = dict(env or {}), list(hosts) if hosts is not None else None
@@ -326,6 +361,8 @@ class Cloud:
         """hub: store, now, vault, labs, tasks, experiments, files, save_bytes, SYSTEM, lab_changed."""
         self.hub = hub
         self.Box = box or ModalBox
+        self.HFBox = hfjobs.HFBox          # approved runs on a Hugging Face notebook
+        self.hf_hub_url = None             # where a Job reaches the hub: the public address (a test sets its own)
         self.open: dict = {}               # task -> its sandbox, while the task runs
         self.manifests: dict = {}          # task -> the exact files and packages its sandbox has (for Run again)
         self.running: set = set()          # tasks with a cell running now: one at a time a task
@@ -353,6 +390,18 @@ class Cloud:
         for every lab's cloud time, so nobody they invite needs a Modal account to run a pandas script."""
         return self.hub.vault.ai_key(person, KEY_NAME) or (os.environ.get("RELAY_MODAL_TOKEN") or "").strip() or None
 
+    def hf_token(self, person: str) -> Optional[str]:
+        """The person's own Hugging Face token: Jobs bill their account. The hub never pays for these."""
+        return self.hub.vault.ai_key(person, hfjobs.KEY_NAME) or None
+
+    def can_run(self, person: str, provider: str = "modal") -> bool:
+        return bool(self.hf_token(person) if provider == "hf" else self.token(person))
+
+    def runs_ready(self, lab, models: bool = False) -> bool:
+        """The notebook's cloud can take an approved run: Hugging Face's token, or Modal's (a run that calls models is
+        always Modal's)."""
+        return self.can_run(lab["head"], "hf" if spec_of(lab)["provider"] == "hf" and not models else "modal")
+
     def own_token(self, person: str) -> Optional[str]:
         """The person's own Modal token only: the cloud a member offers a notebook bills that member, never the hub."""
         return self.hub.vault.ai_key(person, KEY_NAME) or None
@@ -373,11 +422,15 @@ class Cloud:
 
     def machine(self, lab) -> dict:
         """The cloud as the lab's machine, in the same shape as a runner's."""
-        return {"handle": "Cloud", "cloud": True, "provider": "Modal", "online": True, "busy": None, "queued": 0,
-                "os": "Linux", "arch": "x86_64", "cpus": SPEC["cpus"], "memory_gb": SPEC["memory_gb"], "gpus": [],
+        s = spec_of(lab)
+        hf = s["provider"] == "hf"
+        return {"handle": "Cloud", "cloud": True, "provider": "Hugging Face" if hf else "Modal", "online": True, "busy": None, "queued": 0,
+                "os": "Linux", "arch": "x86_64", "cpus": hfjobs.FLAVORS[s["hf_cpu"]]["cpus"] if hf else s["cpus"],
+                "memory_gb": hfjobs.FLAVORS[s["hf_cpu"]]["memory_gb"] if hf else s["memory_gb"], "gpus": [],
+                "gpu": hfjobs.FLAVORS[s["hf_gpu"]]["gpu"] if hf else s["gpu"], "spec": s,
                 "docker": True, "release": None, "reported": True, "last_seen": None,
                 "rule": runs_code(lab),
-                "ready": self.has_key(lab["head"])}
+                "ready": self.can_run(lab["head"], s["provider"])}
 
     # ------------------------------------------------------------ the lab's files, in every run
     def stage(self, box, lab, extra: tuple = (), code: str = "", state: Optional[dict] = None, who: Optional[str] = None) -> list:
@@ -582,6 +635,8 @@ class Cloud:
         if not runs_code(lab):
             raise SandboxError(f"{lab['head']} asks to approve each run in this lab. Propose it with run_experiment instead.")
         token = self.token(lab["head"])
+        if not token and spec_of(lab)["provider"] == "hf":
+            raise SandboxError("This notebook's cloud is Hugging Face, which runs approved runs only. Propose it with run_experiment instead.")
         if not token:
             raise SandboxError(f"{lab['head']} has no Modal key in Keys any more, so the cloud can't run code.")
         with hub.store.ro() as c:
@@ -621,7 +676,8 @@ class Cloud:
             if box is None:
                 fresh = None
                 try:
-                    fresh = self.Box(token, network=False, packages=packages)
+                    size = spec_of(lab)
+                    fresh = self.Box(token, network=False, packages=packages, cpus=size["cpus"], memory_gb=size["memory_gb"])
                     state: dict = {}
                     staged = self.stage(fresh, lab, code=code, state=state, who=me)
                     frozen = fresh.run(FREEZE, 120)
@@ -638,7 +694,7 @@ class Cloud:
                 box = fresh
                 with self.lock:
                     self.open[task] = box
-                    self.manifests[task] = {**state, "box": uuid.uuid4().hex[:12], "files": staged, "asked": list(packages),   # which sandbox: Run again replays only its cells
+                    self.manifests[task] = {**state, "box": uuid.uuid4().hex[:12], "files": staged, "asked": list(packages), "spec": size,   # which sandbox: Run again replays only its cells
                                             "packages": [l for l in (frozen.get("stdout") or "").splitlines() if "==" in l][:400],
                                             "cells": 0}
             else:                                    # a later cell that names a model the box lacks (or has at another commit, or in part)
@@ -806,7 +862,8 @@ class Cloud:
         result = {"stdout": "", "stderr": "", "exit_code": None}
         try:
             pinned = tuple(m.get("packages") or ())        # every version it had, its dependencies included
-            box = self.Box(token, network=False, packages=pinned)
+            size = m.get("spec") or {}                     # the same machine it had
+            box = self.Box(token, network=False, packages=pinned, cpus=size.get("cpus"), memory_gb=size.get("memory_gb"))
             files, removed = m.get("files") or [], m.get("removed") or []
             for f in files:                          # every file it read is checked by content before anything runs
                 path = hub.files.blob(hub.files.row(f["media"])["artifact"])
@@ -937,9 +994,20 @@ class Cloud:
         if "paused" in lab.keys() and lab["paused"]:  # stopped everything: it never starts (loop.py stops what was approved)
             return
         payer = x["cloud_by"] if "cloud_by" in x.keys() and x["cloud_by"] else None    # a member's cloud the head sent it to
-        token = self.own_token(payer) if payer else self.token(lab["head"])
+        size = spec_of(lab)
+        models = json.loads(x["models"] or "[]") if "models" in x.keys() else []
+        # a Hugging Face notebook: its approved runs are Jobs on the head's account, except one that calls models (only
+        # Modal can hold a machine to the hub alone) or one a member's own cloud takes
+        # one approved to run sealed (autopilot, overnight) stays sealed: never a Job, whatever the notebook picked since
+        sealed = bool("sealed_only" in x.keys() and x["sealed_only"])
+        hf = size["provider"] == "hf" and not payer and not models and not sealed
+        token = self.hf_token(lab["head"]) if hf else self.own_token(payer) if payer else self.token(lab["head"])
         if not token:
-            return ex.cloud_finish(eid, None, f"{payer or lab['head']} has no Modal key in Keys, so the cloud couldn't run it.", [])
+            return ex.cloud_finish(eid, None, f"{lab['head']} has no Hugging Face token in Keys, so the cloud couldn't run it." if hf
+                                   else f"Runs that call models run on Modal, and {lab['head']} has no Modal key in Keys." if models and size["provider"] == "hf"
+                                   else f"It was approved to run without the internet, which Hugging Face Jobs can't do, and {lab['head']} has no Modal key in Keys."
+                                   if sealed and size["provider"] == "hf" and not payer
+                                   else f"{payer or lab['head']} has no Modal key in Keys, so the cloud couldn't run it.", [])
         with hub.store.ro() as c:
             lab_left = self.lab_left(c, lab)
         if lab_left < x["minutes"] * 60:
@@ -948,11 +1016,10 @@ class Cloud:
         if not ex.cloud_start(eid, payer):           # stopped (Stop everything, or its own Stop) before it began: it never runs
             return
         box = None
-        models = json.loads(x["models"] or "[]") if "models" in x.keys() else []
         mc = getattr(hub, "modelcalls", None)
         try:
             reqs = json.loads(x["requirements"] or "[]")
-            gpu = GPU if x["preset"] == "pytorch-gpu" else None
+            gpu = size["gpu"] if x["preset"] == "pytorch-gpu" else None
             extra = tuple(reqs) + (("torch",) if gpu and not any(r.lower().startswith("torch") for r in reqs) else ())
             network = bool(x["network"]) if "network" in x.keys() else False
             calls = {}
@@ -961,12 +1028,28 @@ class Cloud:
                     raise SandboxError("This hub can't let a run call models.")
                 grant = mc.grant(eid)
                 calls = {"env": grant["env"], "hosts": None if network else [grant["host"]]}
-            box = self.Box(token, network=network, seconds=x["minutes"] * 60, packages=extra, gpu=gpu, **calls)
+            if hf:
+                flavor = size["hf_gpu"] if gpu else size["hf_cpu"]
+                f = hfjobs.FLAVORS[flavor]
+                from .modelcalls import proxy_base
+                box = self.HFBox(token, flavor=flavor, gpu=bool(gpu), packages=extra, seconds=x["minutes"] * 60,
+                                 hub_url=self.hf_hub_url or proxy_base())
+                ex.set_spec(eid, {"provider": "hf", "flavor": flavor, "cpus": f["cpus"], "memory_gb": f["memory_gb"], "gpu": f["gpu"]})
+                with hub.store.tx() as c:            # the record says what it had: Jobs can't be kept off the internet
+                    c.execute("UPDATE experiments SET network=1 WHERE id=?", (eid,))
+                ex.cloud_log(eid, f"Hugging Face Job: {f['label']}, {f['cpus']} CPUs, {f['memory_gb']} GB"
+                             + (f", {'an' if f['gpu'][0] in 'AEHL' else 'a'} {f['gpu']} GPU" if f["gpu"] else "")
+                             + ", with internet (Jobs always have it)" + (f". Installs: {', '.join(extra)}" if extra else "") + ".\n")
+            else:
+                box = self.Box(token, network=network, seconds=x["minutes"] * 60, packages=extra, gpu=gpu, cpus=size["cpus"],
+                               memory_gb=size["memory_gb"], **calls)
+                ex.set_spec(eid, {"cpus": size["cpus"], "memory_gb": size["memory_gb"], "gpu": gpu})
             if models:
                 from .modelcalls import HELPER, cap_of, label
                 box.tool("bm.py", HELPER)
             reach = (", with internet" if network else f", reaching only the hub ({calls['hosts'][0]})" if models else ", no internet")
-            ex.cloud_log(eid, f"Cloud machine: {SPEC['cpus']} CPUs, {SPEC['memory_gb']} GB" + (f", a {gpu} GPU" if gpu else "")
+            if not hf:
+                ex.cloud_log(eid, f"Cloud machine: {size['cpus']} cores, {size['memory_gb']} GB" + (f", a {gpu} GPU" if gpu else "")
                          + reach + (f". Installed: {', '.join(extra)}" if extra else "") + ".\n"
                          + (f"Model calls: {', '.join(label(p) for p in models)} through the hub with {x['approved_by'] or lab['head']}'s keys, "
                             f"up to ${cap_of(x['model_cap']):.2f} (import bm).\n" if models else ""))
@@ -1063,9 +1146,11 @@ def mount(app, hub, cloud: Cloud) -> None:
     def save_key(body: KeyIn, me: dict = Depends(auth)):
         return guard(cloud.save_key, me, body)
 
+    hfjobs.mount(app)
+
     @app.get("/cloud")
     def state(me: dict = Depends(auth)):
-        return {"has_key": cloud.has_key(me["handle"]), "spec": SPEC, "gpu": GPU, "call_minutes": CALL_SECONDS // 60,
+        return {"has_key": cloud.has_key(me["handle"]), "has_hf_key": bool(cloud.hf_token(me["handle"])), "spec": SPEC, "gpu": GPU, **options(), "call_minutes": CALL_SECONDS // 60,
                 "task_minutes": TASK_SECONDS // 60}
 
     @app.post("/code-runs/{run_id}/rerun")

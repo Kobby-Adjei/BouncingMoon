@@ -109,8 +109,12 @@ class Autopilot:
                 return f"{runtime} runs code without a container, so it couldn't be kept off the internet."
         else:
             cloud = getattr(hub, "cloud", None)
-            if not (cloud and cloud.has_key(lab["head"])):
+            models = bool("models" in x.keys() and x["models"] and json.loads(x["models"]))
+            if not (cloud and cloud.runs_ready(lab, models)):
                 return "the cloud has no key."
+            from .sandbox import spec_of
+            if spec_of(lab)["provider"] == "hf" and not models and not net and not ("network" in x.keys() and x["network"]):
+                return "the notebook's cloud is Hugging Face, whose Jobs always have the internet."
             held = c.execute("SELECT COALESCE(SUM(minutes), 0) FROM experiments WHERE thread=? AND runner='cloud' AND status='approved'",
                              (lab["thread"],)).fetchone()[0]
             if cloud.lab_left(c, lab) - held * 60 < x["minutes"] * 60:

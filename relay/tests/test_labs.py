@@ -252,6 +252,7 @@ def test_a_lab_runs_on_several_machines_and_each_run_goes_to_a_free_one(hub):
     assert run("Four")["runner"] == "kobby-b"
     # with the cloud too: a computer with a queue loses to the cloud; a run that calls models goes only to the cloud
     app.state.cloud.has_key = lambda person: person == "kobby"           # a Modal key in Keys (no vault in this hub)
+    app.state.cloud.can_run = lambda person, provider="modal": person == "kobby" and provider == "modal"
     c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"runs_on": ["kobby-b", "cloud"]})
     with app.state.store.ro() as cx:
         row = cx.execute("SELECT * FROM labs WHERE id=?", (lab["id"],)).fetchone()

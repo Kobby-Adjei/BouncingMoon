@@ -616,6 +616,20 @@ dialog.sheet::backdrop { background: rgba(31, 35, 40, .32); }
 .opt { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 8px 12px; border: 0; background: none; text-align: left; }
 .nrow.sending { opacity: .75; } .sendingword { color: var(--ink2); font-size: 13.5px; white-space: nowrap; }
 .btn.pressing { cursor: progress; opacity: .8; }
+.rtcols { display: grid; grid-template-columns: minmax(300px, 1fr) minmax(340px, 1.2fr); gap: 24px; align-items: start; }
+@media (max-width: 760px) { .rtcols { grid-template-columns: 1fr; } }
+.rtgroup { display: flex; align-items: center; gap: 8px; color: var(--ink2); font-size: 13.5px; font-weight: 600; margin-top: 6px; }
+.rtic { display: inline-grid; place-items: center; flex: none; color: var(--ink2); }
+.rtname { display: flex; align-items: center; gap: 8px; margin: 0; }
+.rtdetail { border-left: 1px solid var(--line); padding-left: 24px; }
+@media (max-width: 760px) { .rtdetail { border-left: 0; padding-left: 0; border-top: 1px solid var(--line); padding-top: 16px; } }
+table.gpus { width: 100%; border-collapse: collapse; font-size: 15px; }
+table.gpus th { text-align: left; font-weight: 500; font-size: 13.5px; color: var(--ink2); padding: 0 10px 6px; border-bottom: 1px solid var(--line); }
+table.gpus td { padding: 2px 10px; border-bottom: 1px solid var(--line2); vertical-align: middle; font-variant-numeric: tabular-nums; }
+table.gpus .num { text-align: right; } table.gpus tr.on td { background: var(--wash); }
+.rad { display: inline-flex; align-items: center; gap: 10px; border: 0; background: none; padding: 2px 0; color: var(--ink); font: inherit; min-height: 32px; }
+.rad .dot { width: 15px; height: 15px; border: 1.5px solid var(--edge); border-radius: 50%; flex: none; }
+.rad[aria-checked="true"] .dot { border: 4.5px solid var(--blue); }
 .optrow { display: flex; align-items: center; gap: 8px; } .optrow > .opt { flex: 1; } .optrow > .link { flex: none; margin-right: 12px; font-size: 13.5px; }
 .opt > .box { display: inline-grid; place-items: center; flex: none; width: 18px; height: 18px; border: 1.5px solid var(--edge); border-radius: 4px; color: var(--ink); }
 .opt[aria-checked="true"] > .box { border-color: var(--ink); }
