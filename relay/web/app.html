@@ -869,6 +869,7 @@ p.bbody.dim { border-left-color: var(--line); font-size: 15px; }
 
 /* What an agent showed (show.py): a decision, a plan, a result, drawn in the notebook's own style. Plain text only. */
 .shows { display: grid; gap: 12px; margin-top: 10px; max-width: 760px; }
+.shows:has(.sb-tablebox) { max-width: none; }     /* a table takes the cell's whole width, like the text around it */
 .sblk { display: grid; gap: 12px; }
 .sb { min-width: 0; }
 .sb-title { margin: 0 0 6px; font-size: 15px; font-weight: 600; color: var(--ink); line-height: 1.4; }
@@ -1155,6 +1156,12 @@ table.t.newteam td { vertical-align: middle; }
   .toprow > .titlebox { flex: 1 1 auto; min-width: 0; }
   .menubar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .menubar button { flex: none; }
+  .menubar [data-k="m-Agents"], .menubar [data-k="m-Help"] { display: none; }   /* both are under the name, which has room */
+  /* under the question on a phone: the four checks as their marks only (each says its name to a tap and a reader),
+     so they, where the idea stands, and the step fit on one line */
+  .passes .labeled-check > span:last-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .passes { flex-wrap: nowrap; gap: 6px; }
+  .idealine { flex-wrap: nowrap; gap: 6px; }
   .menu { min-width: min(300px, calc(100vw - 16px)); }
   .toolbar { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; padding: 0 8px 4px; }
   .toolbar > * { flex: none; }
