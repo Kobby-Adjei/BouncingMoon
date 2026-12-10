@@ -177,7 +177,7 @@ def connect_app(app: str, url: str, handle: str, token: str) -> str:
 # still cannot put code on anyone's computer. Each release has a number that only goes up, so an old
 # signed version with a known bug cannot be pushed back either. Bump HELPER_RELEASE whenever this
 # file changes, then sign it (`release sign`) and commit cli.sig.json next to it.
-HELPER_RELEASE = 15
+HELPER_RELEASE = 16
 RELEASE_KEYS: tuple = (     # Ed25519 public keys (hex) whose signature a new helper must carry
     "bfe767af03a2b83e89160bccebbea800ae836d55c62dac42e1c571eedc5c9708",   # the owner's release key (Nov 2026)
 )
@@ -1200,7 +1200,7 @@ HELPER_APPS = {"codex": "codex", "claude-code": "claude"}   # app -> its command
 # the lab tools only: never stop_experiment (someone else's run) or anything that changes this computer
 HELPER_TOOLS = ("my_tasks", "lab", "start_task", "finish_task", "give_task", "next_step", "search_lab", "lab_files",
                 "read_file", "search_papers", "fetch_url", "propose_hypothesis", "experiment_status", "run_experiment",
-                "read_arxiv_source", "check_integrity", "fetch_dataset", "profile_data",
+                "read_arxiv_source", "check_integrity", "fetch_dataset", "profile_data", "inspect_data",
                 # a hypothesis and its gates, declaring its test, the record, code in the lab's cloud machine (not this
                 # computer), "does the source say this?" and "has someone already shown this?" (verdicts, no prose)
                 "hypothesis", "declare_test", "lab_record", "run_code", "source_says", "prior_work",

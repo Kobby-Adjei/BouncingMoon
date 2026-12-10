@@ -33,7 +33,7 @@ def test_locked_down_is_still_the_default(home, fake_bin):
     argv, cwd = cli.helper_argv("claude-code", "cc", "https://hub.example.com")
     assert opt(argv, "--tools") == "" and opt(argv, "--max-turns") == str(cli.LOCKED_MAX_TURNS) == "60"
     assert "--settings" not in argv and "--setting-sources" not in argv and cwd == cli.helper_files("cc")["workdir"]
-    assert cli.HELPER_RELEASE == 15
+    assert cli.HELPER_RELEASE == 16
 
 
 def test_full_mode_argv(home, fake_bin, monkeypatch):
