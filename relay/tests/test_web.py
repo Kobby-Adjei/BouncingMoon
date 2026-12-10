@@ -735,7 +735,7 @@ def test_the_app_marks_names_the_same_way():
     assert 'style: `--al:${inkFor(c, "light")};--ad:${inkFor(c, "dark")}`' in js and 'avatar(handle, "xs"), text || w.name' in js
     assert 'if (w.person) return h("b", { class: "pn"' in js
     assert "return tidyPunct(dropClauses(out + text.slice(last))).split(/\\u0001(\\d+)\\u0002/).flatMap((p, i) => i % 2 ? [nodes[Number(p)]] : names(p));" in js
-    assert 'h("span", null, ...names(x.why, true))' in js and "...names(n.doing, true))" in js   # Needs you and Now
+    assert 'h("span", null, ...names(said, true))' in js and "...names(n.doing, true))" in js   # Needs you and Now
     assert ".an { color: var(--al);" in html and ':root[data-theme="dark"] .an { color: var(--ad); }' in html
     assert ':root:not([data-theme="light"]) .an { color: var(--ad); }' in html and ".av.xs {" in html
     assert "chip" not in html.split(".an {")[1].split("}")[0] and "background" not in html.split(".an {")[1].split("}")[0]   # plain coloured text
@@ -958,7 +958,7 @@ def test_whats_next_goes_to_the_lead_with_the_next_step_and_open_items(hub):
     mcp("skep-b", "start_task", {"task": q})
     mcp("skep-b", "ask_person", {"task": q, "question": "Is the file name a fair control?", "options": ["Rename them", "Keep the names"]})
     s = give("skep-b", "Fetch ESC-50.")
-    mcp("skep-b", "start_task", {"task": s}); mcp("skep-b", "finish_task", {"task": s, "stuck": True, "result": "Rate-limited twice."})
+    mcp("skep-b", "start_task", {"task": s}); mcp("skep-b", "finish_task", {"task": s, "stuck": True, "result": "Rate-limited twice.", "ask": "Try again in an hour?", "options": ["Try again later", "Give it to another"]})
 
     m = give("lead-a", "what's next?")
     brief = hub.get(f"/tasks/{m}", headers=H(owner)).json()["brief"]
