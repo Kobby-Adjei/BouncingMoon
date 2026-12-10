@@ -92,16 +92,20 @@ class Autopilot:
             return "it needs the internet."
         if x["minutes"] > LONG_MINUTES:
             return f"it asks for {x['minutes']} minutes, over {LONG_MINUTES}."
-        runtime = lab["runtime"] or ""
-        if not runtime:
+        from .labs import machines_of
+        pool = machines_of(lab)
+        if not pool:
             return "the notebook has no machine yet."
-        if x["runner"] not in (None, "", runtime):
-            return f"it's for {x['runner']}, not the notebook's own machine."
+        if x["runner"] not in (None, "") and x["runner"] not in pool:
+            return f"it's for {x['runner']}, not one of the notebook's machines."
         ex = hub.experiments
+        runtime = self.target(c, lab, x, net)
+        if not runtime:
+            return "none of the notebook's machines can take it now."
         if runtime != "cloud":
             if hub.person_of(c, runtime) != lab["head"]:
                 return f"{runtime} isn't {lab['head']}'s machine."
-            if not net and not ex.sealed(c, x):
+            if not net and not ex.runner_sealed(c, runtime):
                 return f"{runtime} runs code without a container, so it couldn't be kept off the internet."
         else:
             cloud = getattr(hub, "cloud", None)
@@ -122,6 +126,13 @@ class Autopilot:
                 return str(e).rstrip(".") + "."
         return None
 
+    def target(self, c, lab, x, net: bool = False) -> Optional[str]:
+        """The machine autopilot starts it on: the one it names, the cloud when it may use the internet (only a fresh
+        cloud machine is let online), else the free one among the notebook's machines (experiments.place)."""
+        from .labs import machines_of
+        pool = machines_of(lab)                     # none free: the default, so what stops it is said by name
+        return "cloud" if net else x["runner"] or self.hub.experiments.place(c, lab, x, sealed=True) or (pool[0] if pool else None)
+
     def on_proposed(self, eid: str) -> None:
         """A run was proposed (and an overnight run didn't take it): on autopilot, it starts now if it fits, approved for
         the head; else it waits for them, and the activity says why."""
@@ -139,7 +150,8 @@ class Autopilot:
             lab = c.execute("SELECT * FROM labs WHERE thread=?", (x["thread"],)).fetchone() if x else None
             if not lab or x["status"] != "proposed":
                 return False
-            net = self.net_grant(c, x) and lab["runtime"] == "cloud" and x["runner"] in (None, "", "cloud")   # online only in a fresh cloud machine
+            from .labs import has_cloud
+            net = self.net_grant(c, x) and has_cloud(lab) and x["runner"] in (None, "", "cloud")   # online only in a fresh cloud machine
             if not on(lab) and not net:
                 return False
             why = self.blocks(c, lab, x, net)
@@ -147,7 +159,7 @@ class Autopilot:
                 if c.execute("SELECT 1 FROM agents WHERE handle=? AND role!='human'", (x["proposed_by"],)).fetchone():
                     hub.labs.event(c, lab, "run", f"Autopilot left “{x['title']}” for {lab['head']}: {why}", ref=eid)
                 return False
-            runner = "cloud" if lab["runtime"] == "cloud" else lab["runtime"]
+            runner = self.target(c, lab, x, net)
             now = hub.now()
             c.execute("UPDATE experiments SET status='approved', runner=?, approved_by=?, decided=?, updated=?, sealed_only=?"
                       " WHERE id=? AND status='proposed'", (runner, lab["head"], now, now, 0 if net else 1, eid))

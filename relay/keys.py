@@ -110,7 +110,8 @@ class Keys:
                     if k["provider"] in json.loads(r["models"] or "[]") and r["name"] not in labs:
                         labs.append(r["name"])
         else:
-            labs = [r["name"] for r in c.execute("SELECT name FROM labs WHERE head=? AND runtime='cloud' ORDER BY name", (me,))]
+            from .labs import has_cloud
+            labs = [r["name"] for r in c.execute("SELECT * FROM labs WHERE head=? ORDER BY name", (me,)) if has_cloud(r)]
         bits = ([plural(len(agents), "agent")] if agents else []) + \
                ([("runs in " if k["provider"] else "the cloud machine in ") + plural(len(labs), "notebook")] if labs else [])
         return {"agents": agents, "notebooks": labs, "words": " · ".join(bits) or "Nothing uses it yet"}

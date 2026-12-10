@@ -378,3 +378,33 @@ def test_the_helper_reports_its_release():
 def test_a_plan_default_model_says_nothing_on_the_cell():
     js = open(os.path.join(os.path.dirname(DC.__file__), "web", "app.js")).read()
     assert "On its plan's default model" not in js
+
+
+def test_a_checker_opens_a_data_check_again_by_its_files_in_any_order(board):
+    """A data check's record is the list of files inspect_data read, cut at 200 characters: a checker who inspects the
+    same files in another order, one at a time, has opened it. Its files come from what that call recorded, so the
+    cut can't hide one. Another file, even one with the same name, hasn't."""
+    c, app, kobby, labx = board
+    clip = upload(c, kobby, labx, "tap.wav", wav_bytes(1.0, kind="noise"))
+    quiet = upload(c, kobby, labx, "quiet.wav", wav_bytes(1.0, kind="silence"))
+    other = upload(c, kobby, labx, "other.wav", wav_bytes(1.0, kind="tone"))
+    n = give(app, labx["id"], "claude", "Measure the clips.")
+    app.state.hosted.call("claude", lab_row(labx), "inspect_data", {"ids": [clip, quiet, other]}, n)
+    prov = app.state.provenance
+    with app.state.store.tx() as cx:
+        ev = cx.execute("SELECT * FROM evidence WHERE task=? AND ref LIKE 'inspect:%'", (n,)).fetchone()
+        cx.execute("UPDATE evidence SET ref=? WHERE id=?", (f"inspect:{clip},{quiet},{other[:9]}", ev["id"]))   # cut short
+        ev = cx.execute("SELECT * FROM evidence WHERE id=?", (ev["id"],)).fetchone()
+    k = give(app, labx["id"], "claude", "Check it.")
+    app.state.hosted.call("claude", lab_row(labx), "inspect_data", {"id": quiet}, k)       # the other order, one at a time
+    app.state.hosted.call("claude", lab_row(labx), "inspect_data", {"id": clip}, k)
+    with app.state.store.ro() as cx:
+        assert prov.same_inspection(cx, k, ev, prov.opened_in(cx, k)) is None             # other.wav, cut from the ref, not opened yet
+    app.state.hosted.call("claude", lab_row(labx), "inspect_data", {"id": other}, k)
+    with app.state.store.ro() as cx:
+        assert prov.same_inspection(cx, k, ev, prov.opened_in(cx, k))["ref"].startswith("inspect:")
+    twin = upload(c, kobby, labx, "tap.wav", wav_bytes(1.0, kind="tone"))                 # a different file of the same name
+    j = give(app, labx["id"], "claude", "Check it again.")
+    app.state.hosted.call("claude", lab_row(labx), "inspect_data", {"ids": [twin, quiet, other]}, j)
+    with app.state.store.ro() as cx:
+        assert prov.same_inspection(cx, j, ev, prov.opened_in(cx, j)) is None              # tap.wav itself still exists: not the same check

@@ -614,9 +614,12 @@ dialog.sheet::backdrop { background: rgba(31, 35, 40, .32); }
 .opts { display: grid; border: 1px solid var(--line); border-radius: 4px; }
 .opts > * + * { border-top: 1px solid var(--line2); }
 .opt { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 8px 12px; border: 0; background: none; text-align: left; }
+.optrow { display: flex; align-items: center; gap: 8px; } .optrow > .opt { flex: 1; } .optrow > .link { flex: none; margin-right: 12px; font-size: 13.5px; }
+.opt > .box { display: inline-grid; place-items: center; flex: none; width: 18px; height: 18px; border: 1.5px solid var(--edge); border-radius: 4px; color: var(--ink); }
+.opt[aria-checked="true"] > .box { border-color: var(--ink); }
 button.opt:hover:not(:disabled) { background: var(--hover); }
 .opt .about { display: block; font-size: 13.5px; color: var(--ink2); }
-.opt[aria-checked="true"] { background: var(--wash); }
+.opt[aria-checked="true"], .optrow:has(> .opt[aria-checked="true"]) { background: var(--wash); }
 .cmd { margin: 0; padding: 10px 12px; border: 0; border-radius: 4px; background: var(--code); font: 13.5px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .toast { position: fixed; z-index: 40; left: 50%; bottom: calc(20px + var(--kb, 0px) + var(--lift, max(var(--askh, 0px), env(safe-area-inset-bottom)))); transform: translateX(-50%); max-width: calc(100vw - 32px); padding: 9px 14px; border-radius: 4px; background: var(--btn); color: var(--on-btn); box-shadow: var(--shadow); }
 .offnote { display: none; position: sticky; top: 0; z-index: 40; padding: 4px 16px; background: var(--code); border-bottom: 1px solid var(--line); font-size: 13.5px; color: var(--ink2); }

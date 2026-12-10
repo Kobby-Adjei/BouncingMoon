@@ -2419,6 +2419,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     keys_mod.mount(app, SimpleNamespace(auth=auth), keys_mod.Keys(SimpleNamespace(
         store=store, vault=vault, person_of=person_of, hosted=hosted, cloud=cloud, chooser=chooser)))
     hosted.hub.cloud = cloud
+    experiments.hub.cloud = cloud                # a run that names no machine goes to a free one of its lab's (experiments.place)
     cloud.hub.provenance = provenance            # a run's output is evidence a claim can cite
     cloud.hub.hypotheses = hypotheses            # and its METRIC lines are data the gates read
     cloud.hub.ideas = ideas                      # a cell that measures with no idea: a pilot, and an idea drafted from it

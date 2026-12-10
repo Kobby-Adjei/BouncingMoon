@@ -54,7 +54,7 @@ def test_lab_files_go_only_to_the_machine_the_head_chose(still):
         c.post("/runner/hello", headers=H(toks[name]), json={"os": "Linux"})
     c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"runtime": "lab-box"})
     ex = app.state.experiments
-    with pytest.raises(ExperimentError, match="goes only to lab-box"):          # claude can't send it to another machine
+    with pytest.raises(ExperimentError, match=r"goes only to the lab's machines \(lab-box\)"):          # claude can't send it to another machine
         ex.propose("claude", ExperimentIn(thread=labx["thread"], title="t", code="print(1)", runner="other-box", inputs=[mid]))
     ok = ex.propose("claude", ExperimentIn(thread=labx["thread"], title="t", code="print(1)", inputs=[mid]))
     assert ok["runner"] == "lab-box" and ok["lab_files"]

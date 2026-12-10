@@ -573,8 +573,9 @@ class Cloud:
     def _run_code(self, me: str, lab, task: int, code: str, packages: tuple = (), named: tuple = ()) -> str:
         hub = self.hub
         self.sweep()
-        if lab["runtime"] != CLOUD:
-            raise SandboxError("This lab's machine isn't the cloud, so code can't run here. Propose it with run_experiment instead: "
+        from .labs import has_cloud
+        if not has_cloud(lab):
+            raise SandboxError("The cloud isn't one of this lab's machines, so code can't run here. Propose it with run_experiment instead: "
                                "a person approves it and it runs on the lab's machine.")
         if "paused" in lab.keys() and lab["paused"]:
             raise SandboxError(f"{lab['head']} stopped everything in this notebook: nothing new runs. Stop here; you're woken when they say Go.")
