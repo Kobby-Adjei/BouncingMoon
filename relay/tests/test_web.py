@@ -1326,7 +1326,7 @@ def test_needs_you_is_one_row_per_decision_and_the_question_says_where_its_idea_
     assert 'const IDEA_CHECKS = [["evidence", "quote", "Evidence", (g) => g.evidence], ["code", "code", "Code", (g) => g.code], ["data", "data", "Data", (g) => g.data], ["second", "eye", "Second opinion", (g) => g.rival]];' in js
     assert '"Not tested"' in line
     assert 'class: "labeled-check" }, checkMark(x, ck), h("span", { text: ck[2] })' in line
-    assert "onclick: stepsSheet }, `${lab.step + 1}/${lab.steps.length}`)" in line
+    assert "onclick: stepsSheet }, `Step ${lab.step + 1} of ${lab.steps.length}`)" in line
     for icon in ("quote", "data", "eye", "pin"):
         assert f"  {icon}: " in cut("const IC = {", "\n};"), icon
     assert ".cmark.pass { color: var(--green); } .cmark.fail { color: var(--red); }" in html and ".title h1 { font: 400 32px/1.2 var(--serif);" in html

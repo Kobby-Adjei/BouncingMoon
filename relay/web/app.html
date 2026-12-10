@@ -467,7 +467,7 @@ mark.hl.forme { box-shadow: inset 0 -2px 0 var(--blue); }
 .cmark.pass { color: var(--green); } .cmark.fail { color: var(--red); }
 .passes .labeled-check { display: inline-flex; align-items: center; gap: 4px; font-size: 13.5px; }
 .passes .cword { font-size: 13.5px; color: var(--ink); }
-.stepbtn { padding: 2px 6px; border: 0; border-radius: 4px; background: none; color: var(--ink2); font: 13.5px var(--mono); }
+.stepbtn { padding: 2px 6px; border: 0; border-radius: 4px; background: none; color: var(--ink2); font: 13.5px var(--sans); }
 .stepbtn:hover { background: var(--hover); color: var(--ink); }
 .cell.title .cbody { max-width: 1040px; }
 .srow.ihead { border-top: 0; padding-bottom: 4px; } .srow.ihead .link { text-align: left; text-decoration: none; color: var(--ink); } .srow.ihead .link:hover { text-decoration: underline; } .rows + .rows { margin-top: 10px; padding-top: 6px; border-top: 1px solid var(--line); }
@@ -885,7 +885,15 @@ p.bbody.dim { border-left-color: var(--line); font-size: 15px; }
 .sb-box { display: inline-grid; place-items: center; width: 14px; height: 14px; border: 1.5px solid var(--edge); border-radius: 3px; font-size: 11px; line-height: 1; color: var(--green); transform: translateY(2px); }
 .sb-scroll { overflow-x: auto; max-width: 100%; }
 /* a table sits in its own box, its header on a tint, so it never blends into the text around it */
-.sb-tablebox .sb-scroll { border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.sb-tablebox .sb-scroll { border: 1px solid var(--line); border-radius: 8px; background: var(--bg); scrollbar-width: thin; scrollbar-color: var(--edge) transparent; }
+.sb-tablebox .sb-scroll::-webkit-scrollbar { height: 8px; }
+.sb-tablebox .sb-scroll::-webkit-scrollbar-thumb { border: 2px solid var(--bg); border-radius: 4px; background: var(--edge); }
+.sb-thead { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; min-height: 30px; margin-bottom: 6px; }
+.sb-thead .sb-title { margin: 0; font-size: 16px; }
+.sb-thead .tmore { flex: none; }
+.sb-tablebox .tall { margin-top: 6px; font-size: 14px; }
+.sb-full .sb-table { font-size: 15px; }
+.sb-table th[aria-sort] { color: var(--blue-ink); }
 .sb-table { border-collapse: collapse; font-size: 14px; min-width: 100%; }
 .sb-table th, .sb-table td { padding: 8px 14px; border-bottom: 1px solid var(--line2); text-align: left; vertical-align: top; }
 .sb-table th { font-weight: 600; color: var(--ink); font-size: 13.5px; background: var(--code); border-bottom-color: var(--line); white-space: nowrap; }
