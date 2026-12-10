@@ -936,6 +936,9 @@ class Tasks:
             c.execute("UPDATE lab_tasks SET from_task=? WHERE id=?", (col("from_task"), m))
         self.taint(c, m, r["giver"])                # its words are still the first giver's, not the one handing it on
         self.handover(c, r, m, lab)
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='task_notes'").fetchone():   # the providers that failed it go with it
+            c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect) SELECT ?,lab,by,kind,text,at,effect FROM task_notes "
+                      "WHERE task=? AND kind='fallback' AND effect LIKE 'fallback:%' ORDER BY id", (m, n))   # (hosted.fallback)
         self.hub.labs.event(c, lab, "task", f"Task {n} taken back from {r['owner']}: given to {got['task']['owner']} as task {m}.",
                             by=None if me == self.hub.SYSTEM else me, ref=n)
         return {"task": got["task"], "dropped": n, "said": got["said"]}

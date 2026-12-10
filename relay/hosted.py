@@ -1021,6 +1021,92 @@ class Hosted:
             if r:
                 self.hub.lab_changed(c, self.hub.labs.row(c, r["lab"])["thread"])
 
+    def _down(self, n: int, provider: str, person: str, what: str, why: str) -> None:
+        """Its model provider failed (no key, a key it refused, no credit, or not answering): the task goes to another of
+        the notebook's agents on a working provider (fallback). On autopilot or overnight it goes now; else it stops, and
+        its card names who can take it (one tap). Each failure is a note of its own kind on the task (the hub's, never an
+        agent's words): what the card reads, and what keeps the task from coming back to a provider that failed it."""
+        hub = self.hub
+        company = PROVIDERS.get(provider, {}).get("company") or provider
+        from . import autopilot
+        from .tasks import TaskError
+        m = to = None
+        with hub.store.tx() as c:
+            t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
+            if t and t["status"] in ("waiting", "working") and not t["stop_requested"]:
+                now = hub.now()
+                c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect) VALUES (?,?,?,?,?,?,?)",
+                          (n, t["lab"], hub.SYSTEM, "fallback", f"{company} {what} for {t['owner']}.", now, f"fallback:{provider}:{person}"))
+                to = self.fallback(c, t, provider, person)
+                lab = hub.labs.row(c, t["lab"]) if to else None
+                if to and (autopilot.on(lab) or t["purpose"] == "night"):
+                    c.execute("SAVEPOINT fallback")
+                    try:
+                        m = hub.tasks.move(c, hub.SYSTEM, t, to, lab)["task"]["id"]
+                    except TaskError:
+                        c.execute("ROLLBACK TO fallback")
+                    c.execute("RELEASE fallback")
+                    if m:
+                        if t["purpose"] == "night":          # the night's own brief, word for word (campaigns._regive)
+                            c.execute("UPDATE lab_tasks SET purpose='night', brief=? WHERE id=?", (t["brief"], m))
+                            if c.execute("SELECT 1 FROM sqlite_master WHERE name='campaigns'").fetchone():
+                                c.execute("UPDATE campaigns SET proposing=? WHERE proposing=?", (m, n))
+                        them = self.public(c, c.execute("SELECT * FROM agents WHERE handle=?", (to,)).fetchone()) or {}
+                        hub.labs.event(c, lab, "task", f"{company} {what}, so {t['owner']}'s task went to {to}"
+                                       f"{' on ' + them['company'] if them.get('company') else ''}.", ref=m)
+                elif to:
+                    c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect) VALUES (?,?,?,?,?,?,?)",
+                              (n, t["lab"], hub.SYSTEM, "fallback", f"{to} can take it on another provider.", now, f"handto:{to}"))
+        if m:
+            return self._set(n, doing=None)
+        self._stuck(n, why)
+
+    def fallback(self, c, t, provider: str, person: str) -> Optional[str]:
+        """Who takes task t when its model provider failed: another agent BouncingMoon runs in the notebook, ready now, on
+        a provider and key that hasn't failed this task (so it never comes back round), with the fewest open tasks. A
+        check goes only to another company's agent than the work's author, so the rival gate still means what it says.
+        None for a task made for one exact answer, a run's follow-up, or a blind step (the handover would show the work)."""
+        col = lambda k: t[k] if k in t.keys() else None
+        if t["kind"] not in ("work", "check") or col("run") or col("purpose") not in (None, "night"):
+            return None
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone() and c.execute(
+                "SELECT 1 FROM experiments WHERE task=? AND status IN ('proposed','approved','running')", (t["id"],)).fetchone():
+            return None                              # its run still goes on, and comes back to this task
+        lab = self.hub.labs.row(c, t["lab"])
+        from .labs import is_blind
+        from .providers import known_company
+        steps = json.loads(lab["steps"] or "[]")
+        if 0 <= lab["step"] < len(steps) and is_blind(steps[lab["step"]]):
+            return None
+        down = {(provider, person)}
+        for x in c.execute("SELECT effect FROM task_notes WHERE task=? AND effect LIKE 'fallback:%'", (t["id"],)):
+            parts = x["effect"].split(":", 2)
+            if len(parts) == 3:
+                down.add((parts[1], parts[2]))
+        makers, theirs = set(), None
+        if t["kind"] == "check":
+            work = c.execute("SELECT * FROM lab_tasks WHERE id=?", (t["checks"],)).fetchone() if t["checks"] else None
+            theirs = known_company(c, work["owner"]) if work else None
+            if theirs is None:
+                return None
+            makers = {work["owner"]} | {x["owner"] for x in c.execute(
+                "SELECT owner FROM lab_tasks WHERE checks=? AND kind='check' AND id!=? AND status IN ('waiting','working','done')", (work["id"], t["id"]))}
+        best = None
+        for m in c.execute("SELECT handle FROM lab_members WHERE lab=? AND role!='head' ORDER BY joined, rowid", (lab["id"],)):
+            h = m["handle"]
+            if h == t["owner"] or h in makers:
+                continue
+            a = c.execute("SELECT * FROM agents WHERE handle=?", (h,)).fetchone()
+            cfg = json.loads(a["hosted"]) if a and "hosted" in a.keys() and a["hosted"] else None
+            if not cfg or (cfg.get("provider"), self.hub.person_of(c, h)) in down or not self.works_alone(c, h):
+                continue
+            if theirs is not None and known_company(c, h) in (None, theirs):
+                continue
+            load = c.execute("SELECT COUNT(*) FROM lab_tasks WHERE owner=? AND status IN ('waiting','working')", (h,)).fetchone()[0]
+            if best is None or load < best[0]:
+                best = (load, h)
+        return best[1] if best else None
+
     def _stuck(self, n: int, why: str) -> None:
         cloud = getattr(self.hub, "cloud", None)
         if cloud:
@@ -1091,8 +1177,9 @@ class Hosted:
             return self._stuck(n, f"The lab reached its spending limit (${budget:.2f}). Its head can raise it, then run this again.")
         key, kid = hub.vault.held(person, p["key"])
         if not key:
-            return self._stuck(n, f"{person} has no {'own model server' if cfg['provider'] == 'own' else p['company'] + ' key'} "
-                                  f"in Keys any more, so {me} can't run.")
+            return self._down(n, cfg["provider"], person, "has no key in Keys",
+                              f"{person} has no {'own model server' if cfg['provider'] == 'own' else p['company'] + ' key'} "
+                              f"in Keys any more, so {me} can't run.")
         model = t["model"] if "model" in t.keys() and t["model"] else cfg["model"]
         if model == "auto":                            # its model is chosen for this task: proposed, then approved
             model = chooser.decide(n) if chooser else None
@@ -1202,9 +1289,15 @@ class Hosted:
                 src = p.get("fix") or p["where"].split(" ")[0]
                 if type(e).__name__ in ("AuthenticationError", "PermissionDeniedError") or "401" in low or "api key" in low or "api_key" in low:
                     self._problem(person, cfg["provider"], f"{p['company']} didn't accept it. Paste a new one from {src}.", kid)
-                    return self._stuck(n, f"{p['company']} didn't accept {person}'s key, so {me} couldn't run. Replace it in Keys, then run this again.")
+                    return self._down(n, cfg["provider"], person, "didn't accept the key",
+                                      f"{p['company']} didn't accept {person}'s key, so {me} couldn't run. Replace it in Keys, then run this again.")
                 if type(e).__name__ == "RateLimitError" or "429" in low or "credit" in low or "billing" in low or "quota" in low:
-                    return self._stuck(n, f"{p['company']} says the account is out of credit or over its limit. Check billing at {src}, then run this again.")
+                    return self._down(n, cfg["provider"], person, "is out of credit or over its limit",
+                                      f"{p['company']} says the account is out of credit or over its limit. Check billing at {src}, then run this again.")
+                if type(e).__name__ in ("InternalServerError", "APIConnectionError", "APITimeoutError") or "overloaded" in low \
+                        or re.search(r"\b(500|502|503|504|529)\b", low):
+                    return self._down(n, cfg["provider"], person, "isn't answering",
+                                      f"{p['company']}'s API isn't answering ({msg[:120]}), so {me} couldn't run. Try again in a while.")
                 return self._stuck(n, f"{p['company']}'s API said: {msg}")
             tin += turn.tokens_in
             tout += turn.tokens_out

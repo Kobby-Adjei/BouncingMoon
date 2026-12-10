@@ -578,3 +578,74 @@ def test_openrouters_long_prompt_cache_prices_hold_past_the_threshold():
     scaled = OR.rates({"pricing": {**base, "overrides": [over]}})              # the override lists no cache price: scaled up
     assert MC.cost_of("anthropic/claude-haiku-x", 120_000, 1_000, rates=scaled, cached=(110_000, 0, 0)) == pytest.approx(right)
     assert MC.cost_of("anthropic/claude-haiku-x", 50_000, 0, rates=listed, cached=(50_000, 0, 0)) == pytest.approx(50_000 * .01 / 1e6)
+
+
+def test_a_provider_that_fails_hands_the_task_to_an_agent_on_another(lab):
+    """Out of credit, a key refused, or not answering: the task goes to another agent here on a provider that works.
+    With autopilot off it stops and names who can take it (one tap); on, it goes by itself. A check goes only to another
+    company's agent than the work's author, and a task never goes back to a provider that failed it."""
+    from relay import narrate
+    c, app, kobby = lab
+    for prov, key in (("claude", "sk-ant-a1b2c3"), ("grok", "xai-grok-123"), ("gemini", "AIza-gem-123")):
+        assert c.post("/hosted/keys", headers=H(kobby), json={"provider": prov, "key": key}).json()["saved"]
+    for prov in ("claude", "grok", "gemini"):
+        c.post("/hosted/agents", headers=H(kobby), json={"provider": prov, "name": prov})
+    labx = c.post("/labs", headers=H(kobby), json={"name": "Order", "question": "Does short-first help?", "method": "ready_standard",
+                                                   "members": [{"handle": "claude", "role": "lead"}, {"handle": "grok", "role": "researcher"},
+                                                               {"handle": "gemini", "role": "fact-checker"}]}).json()
+    class Limited(Exception):
+        pass
+    Limited.__name__ = "RateLimitError"
+    down, original = {"claude"}, FakeChat.step
+    SCRIPT["claude"] = []
+    def step(self, on_text, stopping):
+        if self.me in down:
+            raise Limited("Error code: 429 - rate limit")
+        return original(self, on_text, stopping)
+    FakeChat.step = step
+    task = lambda n: c.get(f"/tasks/{n}", headers=H(kobby)).json()
+    try:
+        # autopilot off: it stops, says who can take it, and one tap gives it to them
+        n = c.post(f"/labs/{labx['id']}/tasks", headers=H(kobby), json={"to": "claude", "what": "Find papers."}).json()["task"]["id"]
+        t = until(lambda: (lambda x: x if x["status"] == "stuck" else None)(task(n)))
+        assert "out of credit or over its limit" in t["result"]
+        with app.state.store.ro() as cx:
+            th = app.state.talk.thread(cx, n) if hasattr(app.state, "talk") else []
+        card = narrate.stuck_card({**t, "kind": "task", "thread": th})
+        assert narrate.stuck_card({**t, "kind": "task", "result": t["result"] + " grok can take it on another provider.",
+                                   "thread": []})["action"] != "handto"            # an agent's words never make the card
+        assert card["action"] == "handto" and card["to"] in ("grok", "gemini") and card["alt"] == "retry"
+        SCRIPT[card["to"]] = [{"calls": [("a", "finish_task", {"result": "Two papers."})]}]
+        assert c.post(f"/tasks/{n}/reply", headers=H(kobby), json={"text": card["prompt"], "to": card["to"]}).status_code == 200
+        until(lambda: any(x["owner"] == card["to"] and x["status"] == "done" for x in
+                          c.get(f"/labs/{labx['id']}/work", headers=H(kobby)).json()["tasks"]))
+        # autopilot on: it goes by itself, with a note on why, and the activity says so
+        c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"autopilot": True})
+        SCRIPT["grok"] = [{"calls": [("b", "finish_task", {"result": "One preprint."})]}]
+        SCRIPT["gemini"] = [{"calls": [("b", "finish_task", {"result": "One preprint."})]}]
+        m = c.post(f"/labs/{labx['id']}/tasks", headers=H(kobby), json={"to": "claude", "what": "Look again."}).json()["task"]["id"]
+        until(lambda: task(m)["status"] == "dropped")
+        moved = until(lambda: next((x for x in c.get(f"/labs/{labx['id']}/work", headers=H(kobby)).json()["tasks"]
+                                    if x["what"] == "Look again." and x["status"] == "done"), None))
+        assert moved["owner"] in ("grok", "gemini")
+        with app.state.store.ro() as cx:
+            said = " ".join(r["text"] for r in cx.execute("SELECT text FROM lab_events WHERE lab=?", (labx["id"],)))
+            notes = [r["effect"] for r in cx.execute("SELECT effect FROM task_notes WHERE task=?", (moved["id"],))]
+            hosted = app.state.hosted
+            assert "fallback:claude:kobby" in notes
+            # never back round: the moved task, failing on its new provider too, has nobody left but the other one
+            row = cx.execute("SELECT * FROM lab_tasks WHERE id=?", (moved["id"],)).fetchone()
+            other = ({"grok", "gemini"} - {moved["owner"]}).pop()
+            assert hosted.fallback(cx, row, "xai" if moved["owner"] == "grok" else "gemini", "kobby") in (other, None)
+            cfg_of = lambda h: __import__("json").loads(cx.execute("SELECT hosted FROM agents WHERE handle=?", (h,)).fetchone()["hosted"])["provider"]
+            assert hosted.fallback(cx, row, cfg_of(moved["owner"]), "kobby") == other
+            # a check of grok's work: never grok, never claude's own company when claude wrote it
+            work = cx.execute("SELECT * FROM lab_tasks WHERE owner=? AND kind='work' AND status='done'", (moved["owner"],)).fetchone()
+            fake = {**dict(row), "kind": "check", "checks": work["id"], "owner": "gemini" if moved["owner"] != "gemini" else "claude",
+                    "purpose": None, "run": None}
+            pick = hosted.fallback(cx, type("R", (), {"keys": lambda s: fake.keys(), "__getitem__": lambda s, k: fake[k]})(),
+                                   cfg_of(fake["owner"]), "kobby")
+            assert pick not in (moved["owner"], fake["owner"])
+        assert f"Anthropic is out of credit or over its limit, so claude's task went to {moved['owner']} on" in said
+    finally:
+        FakeChat.step = original
