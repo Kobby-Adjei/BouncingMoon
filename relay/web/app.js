@@ -5975,7 +5975,8 @@ async function runtimeSheet() {
       : save([...ids, value], ids.length ? `${name} added: runs go to whichever is free` : `Code in this notebook now runs on ${name}`);
     const opt = (value, name, about, onPick) => { const on = ids.includes(value), first = on && ids.length > 1 && ids[0] === value;
       return h("div", { class: "optrow" }, h("button", { class: "opt", type: "button", role: "checkbox", "aria-checked": String(on), disabled: !head, "data-k": "rt-" + value,
-        onclick: async (e) => { const b = e.currentTarget; b.disabled = true; try { await onPick(); } catch (x) { offerErr.textContent = x.message || "That didn't work."; } b.disabled = !head; } },
+        onclick: async (e) => { const all = [...e.currentTarget.closest(".sheet, body").querySelectorAll('[data-k^="rt-"]')]; all.forEach((x) => { x.disabled = true; });   // one save at a time: each sends the whole list
+          try { await onPick(); } catch (x) { offerErr.textContent = x.message || "That didn't work."; } all.forEach((x) => { x.disabled = !head; }); } },
         h("span", { class: "box", "aria-hidden": "true" }, on ? ICON.check() : null),
         h("span", { class: "grow" }, h("span", { text: name }), h("span", { class: "about", text: about + (first ? " · the default" : "") }))),
         on && !first && ids.length > 1 && head ? h("button", { class: "link quiet", type: "button", "data-k": "rt-default-" + value,

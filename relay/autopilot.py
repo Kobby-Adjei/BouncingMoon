@@ -105,7 +105,7 @@ class Autopilot:
         if runtime != "cloud":
             if hub.person_of(c, runtime) != lab["head"]:
                 return f"{runtime} isn't {lab['head']}'s machine."
-            if not net and not ex.sealed(c, x):
+            if not net and not ex.runner_sealed(c, runtime):
                 return f"{runtime} runs code without a container, so it couldn't be kept off the internet."
         else:
             cloud = getattr(hub, "cloud", None)
@@ -129,7 +129,9 @@ class Autopilot:
     def target(self, c, lab, x, net: bool = False) -> Optional[str]:
         """The machine autopilot starts it on: the one it names, the cloud when it may use the internet (only a fresh
         cloud machine is let online), else the free one among the notebook's machines (experiments.place)."""
-        return "cloud" if net else x["runner"] or self.hub.experiments.place(c, lab, x)
+        from .labs import machines_of
+        pool = machines_of(lab)                     # none free: the default, so what stops it is said by name
+        return "cloud" if net else x["runner"] or self.hub.experiments.place(c, lab, x, sealed=True) or (pool[0] if pool else None)
 
     def on_proposed(self, eid: str) -> None:
         """A run was proposed (and an overnight run didn't take it): on autopilot, it starts now if it fits, approved for

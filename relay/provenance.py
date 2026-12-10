@@ -369,7 +369,7 @@ class Provenance:
             ev = c.execute("SELECT * FROM evidence WHERE id=?", (cl["evidence"],)).fetchone()
             same = next((m for m in mine if ev and ({m["ref"], m["url"]} - {"", None}) & ({ev["ref"], ev["url"]} - {"", None})), None)
             if same is None and ev and (ev["ref"] or "").startswith("inspect:"):
-                same = self.same_inspection(c, check_task, ev["ref"], mine)
+                same = self.same_inspection(c, check_task, ev, mine)
             if same is None:
                 if ev and (ev["ref"] or "").startswith("inspect:"):   # a data check: the files to inspect_data, by name and id
                     files = [i for i in ev["ref"][len("inspect:"):].split(",") if re.fullmatch(r"m_[a-z0-9]{16}", i)]
@@ -387,29 +387,35 @@ class Provenance:
             c.execute("INSERT OR REPLACE INTO claim_checks(claim,task,by,verdict,evidence,created) VALUES (?,?,?,?,?,?)",
                       (cid, check_task, checker, verdict, eid, self.hub.now()))
 
-    def same_inspection(self, c, check_task: int, ref: str, mine: list):
-        """A data check (inspect_data) is opened again when the checker inspected the same files in this check: in any
-        order, in one call or several, or a newer version of the same file (same name). Its ref lists the files it read,
-        cut at 200 characters, so the exact ref is often one nobody could make again. Returns the checker's own data-check
-        evidence, or None."""
+    def same_inspection(self, c, check_task: int, ev, mine: list):
+        """A data check (inspect_data) is opened again when the checker inspected the same files in this check, in any
+        order, in one call or several. Its ref lists the files cut at 200 characters, so the files come from the data
+        checks that call recorded: the original task's, since its previous data check. A file that no longer exists
+        counts when the checker inspected the lab's file of the same name without an error. Returns the checker's own
+        data-check evidence, or None."""
         if not c.execute("SELECT 1 FROM sqlite_master WHERE name='data_checks'").fetchone():
             return None
-        ids = ref[len("inspect:"):].split(",")
-        full = [i for i in ids if re.fullmatch(r"m_[a-z0-9]{16}", i)]
-        cut = [i for i in ids[-1:] if i and i not in full]              # the last id, cut short by the 200 characters
-        opened = {r["file"] for r in c.execute("SELECT file FROM data_checks WHERE task=?", (check_task,))}
-        if not (full or cut) or not opened:
+        listed = [i for i in ev["ref"][len("inspect:"):].split(",") if re.fullmatch(r"m_[a-z0-9]{16}", i)]
+        files = set(listed)
+        if ev["task"] is not None:
+            before = c.execute("SELECT MAX(created) FROM evidence WHERE task=? AND by=? AND ref LIKE 'inspect:%' AND created<?",
+                               (ev["task"], ev["by"], ev["created"])).fetchone()[0] or 0
+            files |= {r["file"] for r in c.execute("SELECT file FROM data_checks WHERE task=? AND by=? AND at>? AND at<=?",
+                                                   (ev["task"], ev["by"], before, ev["created"]))}
+        rows = c.execute("SELECT file, kind FROM data_checks WHERE task=?", (check_task,)).fetchall()
+        opened = {r["file"] for r in rows}
+        if not files or not opened:
             return None
         name = lambda mid: (c.execute("SELECT name FROM media WHERE id=?", (mid,)).fetchone() or {"name": None})["name"]
-        names = {(name(f) or "").lower() for f in opened} - {""}
-        for mid in full:
-            if mid not in opened and (name(mid) or "").lower() not in names:
-                return None
-        for part in cut:
-            if not any(f.startswith(part) for f in opened):
-                like = c.execute("SELECT name FROM media WHERE id LIKE ?", (part.replace("%", "") + "%",)).fetchall()
-                if not any((r["name"] or "").lower() in names for r in like):
-                    return None
+        clean = {(name(r["file"]) or "").lower() for r in rows if r["kind"] != "error"} - {""}
+        for mid in files:
+            if mid in opened:
+                continue
+            old = c.execute("SELECT words FROM data_checks WHERE file=? ORDER BY at DESC LIMIT 1", (mid,)).fetchone()
+            was = (old["words"] or "").split(":", 1)[0].strip().lower() if old else ""
+            if name(mid) is None and was and was in clean:
+                continue                                  # the file was replaced: its namesake was inspected cleanly
+            return None
         return next((m for m in reversed(mine) if (m["ref"] or "").startswith("inspect:")), None)
 
     # ------------------------------------------------------------ what people and pages see

@@ -491,7 +491,9 @@ class Experiments:
     def sealed(self, c, r) -> bool:
         """Can this run be kept off the internet where it runs? The cloud machine: always. Someone's own computer: only
         when its runner uses containers (then the code runs with no network once its packages are in)."""
-        rn = r["runner"] or self.lab_runtime(c, r["thread"])
+        return self.runner_sealed(c, r["runner"] or self.lab_runtime(c, r["thread"]))
+
+    def runner_sealed(self, c, rn) -> bool:
         if rn == CLOUD_RUNNER:
             return True
         m = self.machine(c, rn) if rn else None
@@ -516,12 +518,13 @@ class Experiments:
             if payer and not self.offered(c, r["thread"], f"cloud:{payer}"):
                 raise ExperimentError(f"The first run was on {payer}'s cloud, which this notebook no longer has, "
                                       "so it wouldn't be the same run.")
-            if r["runner"] == CLOUD_RUNNER and not payer and now_on != CLOUD_RUNNER:
+            if r["runner"] == CLOUD_RUNNER and not payer and CLOUD_RUNNER not in self.lab_pool(c, r["thread"]):
                 raise ExperimentError(f"The first run was on the cloud machine; this lab now runs on {now_on or 'no machine'}, "
                                       "so it wouldn't be the same run. Switch the lab back to the cloud to run it again.")
         body = ExperimentIn(thread=r["thread"], title=r["title"], code=r["code"], filename=r["filename"], preset=r["preset"],
                             requirements=json.loads(r["requirements"]), inputs=json.loads(r["inputs"]), minutes=r["minutes"],
-                            runner=None if r["runner"] in (None, CLOUD_RUNNER) else r["runner"], network=bool(r["network"]),
+                            runner=CLOUD_RUNNER if r["runner"] == CLOUD_RUNNER and not payer else None if r["runner"] in (None, CLOUD_RUNNER) else r["runner"],
+                            network=bool(r["network"]),
                             models=json.loads(r["models"] or "[]"), model_cap=r["model_cap"],
                             why=f"Again: the same code and inputs as {eid}, to see whether the numbers hold.")
         x = self.propose(me["handle"], body, again_of=eid)
@@ -582,7 +585,7 @@ class Experiments:
         from .labs import machines_of
         return machines_of(r) if r else []
 
-    def place(self, c, lab, r, skip: tuple = (), now_only: bool = False) -> Optional[str]:
+    def place(self, c, lab, r, skip: tuple = (), now_only: bool = False, sealed: bool = False) -> Optional[str]:
         """Where a run that names no machine goes, among its lab's machines: one that calls models only in the cloud (the
         hub keeps the keys there), a GPU run only where there is a GPU (the cloud has one); of the rest, a connected
         computer with nothing to do, then the cloud, then the connected computer with the shortest queue, and last one
@@ -596,14 +599,14 @@ class Experiments:
             if h in skip:
                 continue
             if h == CLOUD_RUNNER:
-                if not (cloud and cloud.has_key(lab["head"])) or cloud.lab_left(c, lab) < 60:
+                if not (cloud and cloud.has_key(lab["head"])) or cloud.lab_left(c, lab) < max(60, (r["minutes"] or 0) * 60):
                     continue
                 rank = (1, 0)
             else:
                 if models or self.hub.person_of(c, h) != lab["head"]:
                     continue
                 m = self.machine(c, h)
-                if not m or (gpu and not m["gpus"]):
+                if not m or (gpu and not m["gpus"]) or (sealed and not self.runner_sealed(c, h)):
                     continue
                 load = m["queued"] + (1 if m["busy"] else 0)
                 rank = (0, 0) if m["online"] and not load else (2, load) if m["online"] else (3, load)
@@ -914,7 +917,9 @@ class Experiments:
             if offer:                                  # a member's machine the head took: the head sends runs to it
                 return self._approve_on_offer(c, me, r, offer)
             runner = runner or r["runner"]
-            if not runner and lab_ is not None and self.lab_pool(c, r["thread"]) and me["handle"] == lab_["head"]:
+            if not runner and lab_ is not None and self.lab_pool(c, r["thread"]) and me["handle"] != lab_["head"]:
+                raise ExperimentError(f"Only {lab_['head']}, who runs this lab, sends a run to one of its machines.")
+            if not runner and lab_ is not None and self.lab_pool(c, r["thread"]):
                 runner = self.place(c, lab_, r)        # the free one among the lab's machines
                 if not runner:
                     raise ExperimentError("None of this lab's machines can take this run" + (": a run that calls models needs the cloud."
@@ -1066,16 +1071,13 @@ class Experiments:
             m = self.machine(c, r["runner"])
             if m and (m["online"] or (m["last_seen"] and now - m["last_seen"] < MOVE_AFTER)):
                 continue
-            to = self.place(c, lab, r, skip=(r["runner"],), now_only=True)
+            to = self.place(c, lab, r, skip=(r["runner"], CLOUD_RUNNER), now_only=True)   # never onto cloud minutes nobody approved
             if not to or (to != CLOUD_RUNNER and r["sealed_only"] and not (self.machine(c, to) or {}).get("docker")):
                 continue
             c.execute("UPDATE experiments SET runner=?, updated=? WHERE id=? AND status='approved'", (to, now, r["id"]))
             self.hub.labs.event_in(c, r["thread"], "run", f"Moved “{r['title']}” from {r['runner']}, which isn't connected, to "
                                    f"{'the cloud' if to == CLOUD_RUNNER else to}.", ref=r["id"])
             self.hub.lab_changed(c, r["thread"])
-            hook = getattr(self.hub, "on_cloud_run", None)
-            if to == CLOUD_RUNNER and hook:
-                self.hub.store.after_commit(lambda eid=r["id"]: hook(eid))
 
     def cloud_restarted(self, c) -> list:
         """At startup: a cloud run still marked running lost its thread with the old process, so nothing would ever

@@ -255,7 +255,7 @@ def test_a_lab_runs_on_several_machines_and_each_run_goes_to_a_free_one(hub):
     c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"runs_on": ["kobby-b", "cloud"]})
     with app.state.store.ro() as cx:
         row = cx.execute("SELECT * FROM labs WHERE id=?", (lab["id"],)).fetchone()
-        plain = {"models": "[]", "preset": "python"}
+        plain = {"models": "[]", "preset": "python", "minutes": 5}
         fake = type("R", (), {"keys": lambda self: plain.keys(), "__getitem__": lambda self, k: plain[k]})()
         assert app.state.experiments.place(cx, row, fake) == "cloud"            # kobby-b has runs waiting
         plain["models"] = '["gemini"]'
