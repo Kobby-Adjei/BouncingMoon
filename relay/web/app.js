@@ -261,6 +261,7 @@ function menu(btn, items) {
   items = items.filter(Boolean).filter((it, i, all) => it !== "-" || (i > 0 && all[i - 1] !== "-"));   // no rule first or doubled,
   while (items[items.length - 1] === "-") items.pop();                                                // nor last
   const slot = items.some((it) => it.icon || it.face || it.check != null);
+  const host = btn.closest("dialog") || document.body;
   const box = h("div", { class: "menu" + (slot ? " slot" : ""), role: "menu" });
   for (const it of items) {
     if (it === "-") { box.append(h("hr")); continue; }
@@ -271,14 +272,7 @@ function menu(btn, items) {
       h("span", { class: "ml" }, lead, h("span", { text: it.label })),
       it.sub ? h("span", { class: "about", "aria-hidden": "true", text: "›" }) : it.about ? h("span", { class: "about" + (it.need ? " need" : ""), text: it.about }) : null));
   }
-  const host = btn.closest("dialog") || document.body;
   host.append(box);
-  const r = btn.getBoundingClientRect(), hr = host === document.body ? { left: -scrollX, top: -scrollY } : host.getBoundingClientRect();
-  const below = innerHeight - r.bottom - 12, above = r.top - 12, up = host === document.body && box.offsetHeight > below && above > below;   // no room under it: above it
-  box.style.maxHeight = `${Math.max(160, up ? above : below)}px`;
-  box.style.top = `${(up ? r.top - Math.min(box.offsetHeight, above) - 4 : r.bottom + 4) - hr.top + (host === document.body ? 0 : host.scrollTop - host.clientTop)}px`;
-  const from = r.left > innerWidth / 2 ? r.right - box.offsetWidth : r.left;        // opened from the right half of the screen: its right edge under the button's
-  box.style.left = `${Math.max(8, Math.min(from - hr.left, host === document.body ? document.documentElement.clientWidth - box.offsetWidth - 8 + scrollX : host.clientWidth - box.offsetWidth - 8))}px`;
   btn.setAttribute("aria-expanded", "true");
   const kids = () => [...box.querySelectorAll("button:not(:disabled)")];
   function keys(e) {
@@ -289,14 +283,40 @@ function menu(btn, items) {
     else if (e.key === "Tab") close();
   }
   function away(e) { if (!box.contains(e.target) && !btn.contains(e.target)) close(); }
+  function place() {
+    const r = btn.getBoundingClientRect();
+    const hr = host === document.body ? null : host.getBoundingClientRect();
+    const bounds = {
+      left: Math.max(8, (hr ? hr.left : 0) + 8),
+      right: Math.min(document.documentElement.clientWidth - 8, (hr ? hr.right : document.documentElement.clientWidth) - 8),
+      top: Math.max(8, (hr ? hr.top : 0) + 8),
+      bottom: Math.min(innerHeight - 8, (hr ? hr.bottom : innerHeight) - 8)
+    };
+    if (r.bottom < bounds.top || r.top > bounds.bottom || r.right < bounds.left || r.left > bounds.right) { close(); return; }
+    const width = Math.max(0, bounds.right - bounds.left);
+    box.style.minWidth = `${Math.min(220, width)}px`;
+    box.style.maxWidth = `${width}px`;
+    const below = bounds.bottom - r.bottom - 4, above = r.top - bounds.top - 4;
+    const up = box.scrollHeight > below && above > below;
+    box.style.maxHeight = `${Math.max(60, up ? above : below)}px`;
+    const top = up ? r.top - Math.min(box.offsetHeight, above) - 4 : Math.min(r.bottom + 4, bounds.bottom - box.offsetHeight);
+    const from = r.left > innerWidth / 2 ? r.right - box.offsetWidth : r.left;
+    box.style.top = `${Math.max(bounds.top, top)}px`;
+    box.style.left = `${Math.max(bounds.left, Math.min(from, bounds.right - box.offsetWidth))}px`;
+  }
   function close() {
     if (openMenu !== me) return;
     openMenu = null; box.remove(); btn.setAttribute("aria-expanded", "false"); retryDraw();
     document.removeEventListener("keydown", keys, true); document.removeEventListener("pointerdown", away, true);
+    document.removeEventListener("scroll", place, true);
+    window.removeEventListener("resize", place);
   }
   const me = { btn, close };
   openMenu = me;
   document.addEventListener("keydown", keys, true); document.addEventListener("pointerdown", away, true);
+  document.addEventListener("scroll", place, true);
+  window.addEventListener("resize", place);
+  place();
   const first = kids()[0]; if (first) first.focus();
 }
 
@@ -1544,11 +1564,16 @@ function filesPanel() {
   const cells = NB ? NB.cells : [];
   const dir = (name, items) => { if (items.length) kids.push(h("span", { class: "dir", text: `▾ ${name}/` }), ...items); };
   const to = (id, label) => h("a", { href: "#c-" + id, onclick: (e) => { e.preventDefault(); jump(id); } }, label);
-  dir("papers", cells.filter((c) => c.kind === "paper").map((c) => to(c.id, `${c.arxiv}`)));
   // the notebook's files by where they came from: fetched from a public source, made by runs (and data checks), uploaded
   const data = ui.data || [];
   const group = (f) => f.origin_kind === "fetched" ? "fetched" : f.origin_kind === "run" || f.origin_kind === "check" ? "made by runs" : "uploaded";
-  for (const g of ["fetched", "made by runs", "uploaded"]) dir(g, data.filter((f) => group(f) === g).map(fileItem));
+  const reportTasks = new Set(data.filter((f) => REPORT_RX.test(f.name || "") && f.task != null).map((f) => String(f.task)));
+  const reports = data.filter((f) => reportTasks.has(String(f.task)));
+  const reportIds = new Set(reports.map((f) => f.id));
+  dir("reports", reports.map(fileItem));
+  dir("papers", cells.filter((c) => c.kind === "paper").map((c) => to(c.id, `${c.arxiv}`)));
+  for (const g of ["fetched", "made by runs", "uploaded"])
+    dir(g, data.filter((f) => !reportIds.has(f.id) && group(f) === g).map(fileItem));
   dir("runs", cells.filter((c) => c.kind === "run" || c.kind === "experiment" && c.log).map((c) => to(c.id, `${c.kind === "run" ? c.run : c.id.replace(/^ex_/, "")}_${c.by}.log`)));
   dir("proof", (NB ? NB.ideas : []).filter((x) => x.status !== "untested" || x.test).map((x) => h("a", { href: `#n/${enc(LAB)}/proof/${enc(x.id)}`,
     "aria-current": ui.viewer && ui.viewer.kind === "proof" && ui.viewer.id === x.id ? "true" : null, title: "Its signed proof file", text: `${x.label}.json` })));
@@ -6269,6 +6294,7 @@ function fileMenu() {
   const member = NB && isPerson() && NB.me.member, head = NB && isHead(), n = isPerson() ? needsElsewhere().length : 0;
   return [isPerson() ? { label: "New notebook…", icon: "plus", run: () => go("new") } : null,
     { label: "Open…", about: n ? String(n) : "", need: !!n, title: n ? `${n} in your other notebooks ${n === 1 ? "needs" : "need"} you: they're listed first` : null, run: openSheet },
+    NB ? { label: "Reports in this notebook", icon: "folder", run: openReports } : null,
     head ? { label: "Rename", cmd: "Rename, or edit the question", run: editTitle } : null,
     member ? { label: "Make a copy…", title: "The question, the plan, the people and your text and unrun code. No evidence comes along.", run: copyNotebook } : null, "-",
     member ? { label: downloadingNotebookZip ? "Preparing notebook ZIP…" : "Download notebook as ZIP",
@@ -6279,6 +6305,11 @@ function fileMenu() {
     NB ? { label: "Activity", icon: "clock", check: ui.side === "activity" ? true : undefined, title: "Everything that happened", run: () => showSide("activity") } : null, "-",
     head ? (NB.lab.archived ? { label: "Take out of the archive", run: () => archiveNotebook(false) } : { label: "Archive", title: "Keeps everything; nothing new starts", run: () => archiveNotebook(true) }) : null,
     head ? { label: "Delete…", title: "Only a notebook with no evidence", run: deleteNotebook } : null];
+}
+function openReports() {
+  if (ui.side !== "files") showSide("files");
+  else if (LAB) loadFiles(LAB);
+  requestAnimationFrame(() => { const panel = document.querySelector(".side .panel"); if (panel) panel.scrollTop = 0; });
 }
 const toggleHidden = () => { ui.showHidden = !ui.showHidden; incoming.lab = null; refresh(true); };
 function editMenu() {
