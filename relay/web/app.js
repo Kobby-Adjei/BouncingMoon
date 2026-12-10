@@ -594,7 +594,7 @@ function avatar(handle, cls = "") {
   if (handle == null) return h("span", { class: "av hub " + cls, title: "Worked out by the hub from the record. No model is involved.", "aria-hidden": "true" }, h("i", { text: "H" }));
   const w = who(handle);
   return h("span", { class: `av ${w.you ? "me " : ""}${w.logo ? "logo " : ""}${cls}`, title: w.title, "aria-hidden": "true" },
-    w.logo ? h("i", { style: `--logo:url("/logos/${w.logo}.svg")` }) : h("i", { text: w.person && !w.you && !/\bxs\b/.test(cls) ? initials(w.name) : (w.name[0] || "?").toUpperCase() }));
+    w.logo ? h("i", { style: `--logo:url("/logos/${w.logo}.svg")` }) : h("i", { text: !w.you && !/\bxs\b/.test(cls) ? initials(w.name) : (w.name[0] || "?").toUpperCase() }));
 }
 // a person other than you: two letters, so they never read as an agent with the same first letter (Gabriel and glm)
 const initials = (name) => { const ws = String(name || "?").split(/[\s._-]+/).filter(Boolean);
