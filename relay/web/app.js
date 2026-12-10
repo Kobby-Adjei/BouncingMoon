@@ -1434,6 +1434,47 @@ const jump = (id) => { const ch = NB && !$("c-" + id) && NB.cells.find((c) => c.
 // Where a link lands: the part of the cell that matters (what it needs from you, its question's answers, why it
 // stopped), else the cell. The page keeps changing as outputs load and the notebook refreshes, so for a few seconds the
 // spot is held where it landed, until the person scrolls; it is marked so they see where they are.
+// A table people can work with. ⋯ copies it for a spreadsheet, downloads it as CSV, sorts it by a column, or opens it
+// full width. A long one shows its first rows and the rest on a press, so the page doesn't turn into one long scroll.
+const TABLE_ROWS = 8;
+const hashText = (t) => { let x = 0; for (let k = 0; k < t.length; k++) x = (x * 31 + t.charCodeAt(k)) | 0; return (x >>> 0).toString(36); };
+const cellNum = (v) => typeof v === "number" ? v : typeof v === "string" && /^\s*[-+−]?\d[\d,]*(\.\d+)?\s*%?\s*$/.test(v) ? Number(v.replace(/[,%\s]/g, "").replace("−", "-")) : null;
+function cmpCell(a, b) {
+  if (a == null || a === "") return b == null || b === "" ? 0 : 1;
+  if (b == null || b === "") return -1;
+  const x = cellNum(a), y = cellNum(b);
+  return x != null && y != null ? x - y : String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
+}
+function tableKit(key, name, columns, rows, td) {
+  const sorts = ui.tsort || (ui.tsort = new Map()), sort = sorts.get(key);
+  const list = rows.map((r) => r);
+  if (sort) list.sort((a, b) => cmpCell(a[sort.col], b[sort.col]) * sort.dir);
+  const all = ui.open.has("tall-" + key), long = list.length > TABLE_ROWS + 2, shown = all || !long ? list : list.slice(0, TABLE_ROWS);
+  const isNum = (k) => rows.every((r) => r[k] == null || typeof r[k] === "number");
+  const table = (lines) => h("table", { class: "sb-table" },
+    h("thead", null, h("tr", null, ...columns.map((col, k) => h("th", { scope: "col", class: isNum(k) ? "n" : "", "aria-sort": sort && sort.col === k ? (sort.dir > 0 ? "ascending" : "descending") : null },
+      String(col), sort && sort.col === k ? (sort.dir > 0 ? " ↑" : " ↓") : "")))),
+    h("tbody", null, ...lines.map((r) => h("tr", null, ...columns.map((_, k) => td(r[k], k))))));
+  const plain = (v) => v == null ? "" : String(v);
+  const grid = () => [columns, ...list].map((r) => columns.map((_, k) => plain(r[k])));
+  const csv = () => grid().map((r) => r.map((s) => /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s).join(",")).join("\n");
+  const file = (name || "table").replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-").toLowerCase().slice(0, 60) || "table";
+  const sortBy = (k) => { const cur = sorts.get(key); sorts.set(key, { col: k, dir: cur && cur.col === k ? -cur.dir : 1 }); draw(); };
+  const copied = async () => { let ok = true;
+    try { await navigator.clipboard.writeText(grid().map((r) => r.map((s) => s.replace(/[\t\n]/g, " ")).join("\t")).join("\n")); } catch { ok = false; }
+    toast(ok ? "Copied. Paste it into a sheet." : "This browser didn't allow copying. Download it as CSV instead."); };
+  const more = h("button", { class: "x tmore", type: "button", "data-k": "table-" + key, "aria-haspopup": "menu", "aria-expanded": "false", title: "Copy, download, sort",
+    "aria-label": `${name || "Table"}: copy, download or sort`, onclick: (e) => menu(e.currentTarget, [
+      { label: "Copy for a spreadsheet", run: copied },
+      { label: "Download as CSV", run: () => saveBlob(new Blob([csv()], { type: "text/csv" }), file + ".csv") }, "-",
+      { label: "Sort by…", sub: () => [...columns.map((col, k) => ({ label: String(col), check: !!(sort && sort.col === k), run: () => sortBy(k) })),
+        sort ? "-" : null, sort ? { label: "Original order", run: () => { sorts.delete(key); draw(); } } : null] },
+      { label: "Open full width", run: () => sheet({ title: name || "Table", full: true, yes: null, no: "Close", body: [h("div", { class: "sb-scroll sb-full" }, table(list))] }) }]) }, IC.more());
+  return h("div", { class: "sb sb-tablebox" }, h("div", { class: "sb-thead" }, name ? h("p", { class: "sb-title", text: name }) : h("span"), more),
+    h("div", { class: "sb-scroll", tabindex: "0", role: "region", "aria-label": name || "Table" }, table(shown)),
+    long ? h("button", { class: "link tall", type: "button", "aria-expanded": String(all), onclick: () => { all ? ui.open.delete("tall-" + key) : ui.open.add("tall-" + key); draw(); } },
+      all ? "Show fewer rows" : `Show all ${list.length} rows`) : null);
+}
 // a table cell that is only a state word reads in that state's colour (green held up, red didn't); the word stays
 const cellState = (v) => typeof v !== "string" ? "" : /^\s*(?:✓\s*)?(?:holds|held|pass(?:ed|es)?|yes|done|true)\s*$/i.test(v) ? "ok"
   : /^\s*(?:✕\s*)?(?:fails?|failed|no|false|didn't hold)\s*$/i.test(v) ? "no" : "";
@@ -1537,7 +1578,7 @@ function tocPanel() {
       put(c, anchor(c.id, "l1", c.title || r.label, live ? tmark("work", "running") : c.status === "proposed" ? (mine.has(c.id) ? tmark("need", "waits for your OK") : tmark("wait", "waits for an OK"))
         : r.state === "ok" ? tmark("ok", "ran") : r.state === "fail" ? tmark("fail") : tmark("wait"), shortNum(r.metric))); }
     else if (c.kind === "task" && c.status === "done") put(c, anchor(c.id, "l1", short(bareLine(c.result) || c.what, 44), tmark("ok")));
-    else if (c.kind === "task" && c.status === "stuck") put(c, anchor(c.id, "l1", short(c.what, 44), c.on_run ? tmark("wait", "waits on its run") : c.narration && c.narration.state === "paused" ? ["‖", "paused"] : tmark("fail", "stuck")));
+    else if (c.kind === "task" && c.status === "stuck") put(c, anchor(c.id, "l1", short(c.what, 44), c.on_run ? tmark("wait", "waits on its run") : c.narration && c.narration.state === "paused" ? ["‖", "paused"] : c.narration && c.narration.state === "need" ? tmark("need") : tmark("fail", "stuck")));
     else if (c.kind === "task" && c.status === "working") { going = going || (c.step || 0) === lab.step; put(c, anchor(c.id, "l1", short(c.what, 44), tmark("work"))); }
     else if (c.kind === "task" && c.status === "waiting") put(c, anchor(c.id, "l1", short(c.what, 44), holds(c) && c.hold !== "stopped" && isHead() ? tmark("need", "waits for your OK") : tmark("wait")));
     else if (c.kind === "night") put(c, anchor(c.id, "l1", c.status === "running" ? "Overnight, running" : `Overnight report, ${day(c.started)}`, c.status === "running" ? tmark("work", "running") : null));
@@ -2312,7 +2353,7 @@ function ideaLine() {
       ...IDEA_CHECKS.map((ck) => h("span", { class: "labeled-check" }, checkMark(x, ck), h("span", { text: ck[2] }))),
       word ? h("span", { class: "cword", text: word }) : null),
     lab.steps && lab.steps.length ? h("button", { class: "stepbtn", type: "button", "data-k": "plan", "aria-haspopup": "dialog", title: `Step ${lab.step + 1} of ${lab.steps.length}${lab.current ? `: ${lab.current.name}` : ""}`,
-      "aria-label": `Step ${lab.step + 1} of ${lab.steps.length}${lab.current ? `: ${lab.current.name}` : ""}. The plan`, onclick: stepsSheet }, `${lab.step + 1}/${lab.steps.length}`) : null);
+      "aria-label": `Step ${lab.step + 1} of ${lab.steps.length}${lab.current ? `: ${lab.current.name}` : ""}. The plan`, onclick: stepsSheet }, `Step ${lab.step + 1} of ${lab.steps.length}`) : null);
 }
 // idea by idea: each check with its mark and where it stands; the hub's own sentence is its title
 function ideaSheet() {
@@ -2496,7 +2537,9 @@ function mdNodes(text, files) {
       const rows = []; while (i < L.length && /^\s*\|/.test(L[i])) rows.push(L[i++]);
       const cells = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((x) => x.trim());
       const sep = (r) => cells(r).every((x) => /^:?-{3,}:?$/.test(x));
-      out.push(h("table", null, ...rows.filter((r, k) => !(k === 1 && sep(r))).map((r, k) => h("tr", null, ...cells(r).map((c) => h(k ? "td" : "th", null, ...mdInline(c)))))));
+      const body = rows.filter((r, k) => !(k === 1 && sep(r))).map(cells);
+      out.push(body.length > 1 && typeof tableKit === "function" ? tableKit("md:" + hashText(rows.join("\n")), null, body[0], body.slice(1), (v) => h("td", { class: cellState(v) }, ...mdInline(v)))
+        : h("table", null, ...body.map((r, k) => h("tr", null, ...r.map((c) => h(k ? "td" : "th", null, ...mdInline(c)))))));   // a page built from it alone
       continue;
     }
     if (item.test(l)) {
@@ -4327,9 +4370,8 @@ function showBlock(c, x, b, i) {
   if (b.type === "checklist") return h("div", { class: "sb sb-checklist" }, title(b.title),
     h("ul", null, ...b.items.map((it) => h("li", { class: it.done ? "done" : "" }, h("span", { class: "sb-box", "aria-hidden": "true", text: it.done ? "✓" : "" }),
       h("span", { class: "vh", text: it.done ? "Done: " : "To do: " }), h("span", { text: it.text })))));
-  if (b.type === "table") return h("div", { class: "sb sb-tablebox" }, title(b.title), h("div", { class: "sb-scroll", tabindex: "0", role: "region", "aria-label": b.title || "Table" },
-    h("table", { class: "sb-table" }, h("thead", null, h("tr", null, ...b.columns.map((col, k) => h("th", { scope: "col", class: b.rows.every((r) => r[k] == null || typeof r[k] === "number") ? "n" : "", text: col })))),
-      h("tbody", null, ...b.rows.map((r) => h("tr", null, ...r.map((v) => h("td", { class: typeof v === "number" ? "n" : cellState(v), text: v == null ? "–" : typeof v === "number" ? shownum(v) : v }))))))));
+  if (b.type === "table") return tableKit(`${x.id}:${i}`, b.title, b.columns, b.rows,
+    (v) => h("td", { class: typeof v === "number" ? "n" : cellState(v), text: v == null ? "–" : typeof v === "number" ? shownum(v) : v }));
   if (b.type === "compare") return h("div", { class: "sb sb-compare" }, title(b.title), h("div", { class: "sb-cols" },
     ...["left", "right"].map((side) => h("div", { class: "sb-col" }, h("p", { class: "sb-ctitle", text: b[side].title }), h("ul", null, ...b[side].items.map((t) => h("li", { text: t })))))));
   if (b.type === "metric") {
@@ -4634,9 +4676,9 @@ function askBar() {
           const what = mentioned(ta.value).what; jump(busy.id);
           if (mayReply(busy)) { ta.value = ""; fit(); openReply(busy, null, what); } } }, "or on its work") : null,
         back ? h("button", { class: "link askor", type: "button", "data-k": "ask-as-answer", title: back.q ? back.q.text : null, onclick: () => { askState.asNew = null; askState.pin = { cid: back.c.id, qid: back.q ? back.q.id : null }; jump(back.c.id); paint(); ta.focus({ preventScroll: true }); } },
-          `answer ${nm(back.c.by)}`) : null,
+          `Answer ${nm(back.c.by)}`) : null,
         keptTo ? h("button", { class: "link askor", type: "button", "data-k": "ask-to-lead", onclick: () => { askState.thread = null; paint(); ta.focus({ preventScroll: true }); } },
-          `ask ${nm(keptTo)}`) : null].filter(Boolean);
+          `Ask ${nm(keptTo)}`) : null].filter(Boolean);
       fill(toLine, ...extras);
     }
     const x = askState.idea && idea(askState.idea);
@@ -5133,7 +5175,7 @@ function nextSteps() {
         add(`${n} tasks need files from the internet, and runs have none.`, "Let them download", here(id, press(async () => (await api("POST", `/labs/${enc(id)}/internet`)).said)), "stuck");
         Object.assign(out[out.length - 1], { at: `t${task}`, icon: "down", mark: true, all: true }); }
       else { const plain = plainTaskProblem(p.text);
-        out.push({ why: (plain === p.text || !c ? plain : `${nm(c.by)} · ${plain}`) + (x && x.note ? ` ${x.note}` : ""), k: "stuck", at: `t${task}`, mark: true, ...(x && can ? x : {}) }); } }
+        out.push({ why: (plain === p.text || !c ? plain : `${nm(c.by)} · ${plain}`) + (x && x.note ? ` ${x.note}` : ""), k: "stuck", at: `t${task}`, mark: !card || card.state === "fail", ...(x && can ? x : {}) }); } }
     else if (p.kind === "quiet") { const task = p.task, c = NB.cells.find((k) => k.id === `t${task}`);      // gone quiet: give it to another, or drop it
       out.push({ why: p.text, k: "quiet", at: `t${task}`, ...(c && can && (isHead() || c.giver === ME.handle) ? { faces: givers(c), alt: [mayReply(c) ? { label: `Reply to ${nm(c.by)}`, k: "reply", run: () => openReply(c, null) } : null, { label: "Drop it", k: "drop", run: dropTask(c) }] } : {}) }); }
     else if (p.kind === "asleep" && p.fix === "sign_in") out.push({ why: p.text, label: null, run: null, k: "asleep" });     // fixed in that app
