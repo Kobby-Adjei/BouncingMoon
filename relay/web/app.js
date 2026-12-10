@@ -576,7 +576,11 @@ function who(handle) {                        // what the notebook knows about a
   const name = (a && a.name) || (p && p.name) || handle;
   const kind = person ? "" : (a && a.kind_label) || (p && p.kind_label) || "";
   const color = (a ? a.color : p && p.color) || null;
-  const logo = person ? null : LOGO[(a && a.hosted && a.hosted.provider) || (q && q.provider)] || null;
+  // its app's logo: the model it runs on, the app it was connected from, the helper app on its computer, else the app the hub
+  // names in its kind ("Codex · Mac"); never a guess from its handle
+  const app = /^(claude code|claude|codex|gemini|grok|cursor|copilot|openai|openrouter)\b/i.exec(kind);
+  const logo = person ? null : LOGO[(a && a.hosted && a.hosted.provider) || (q && q.provider)] || LOGO[a && a.listener && a.listener.app]
+    || (app && LOGO[app[1].toLowerCase().replace(" ", "-")]) || null;
   return { handle, name, kind, color, logo, person, company, tint: TINT[person ? "person" : company || "agent"] || TINT.agent, you: ME && handle === ME.handle,
     about: (a && a.about) || "", alone: a ? !!a.works_alone : !!(p && (p.runs || p.listening)),
     type: person ? "person" : (a && a.kind) || (p && (p.model ? "hosted" : p.helper ? "helper" : "chat_app")) || "chat_app",
@@ -594,7 +598,7 @@ function avatar(handle, cls = "") {
   if (handle == null) return h("span", { class: "av hub " + cls, title: "Worked out by the hub from the record. No model is involved.", "aria-hidden": "true" }, h("i", { text: "H" }));
   const w = who(handle);
   return h("span", { class: `av ${w.you ? "me " : ""}${w.logo ? "logo " : ""}${cls}`, title: w.title, "aria-hidden": "true" },
-    w.logo ? h("i", { style: `--logo:url("/logos/${w.logo}.svg")` }) : h("i", { text: !w.you && !/\bxs\b/.test(cls) ? initials(w.name) : (w.name[0] || "?").toUpperCase() }));
+    w.logo ? h("i", { style: `--logo:url("/logos/${w.logo}.svg")` }) : h("i", { text: w.person && !w.you && !/\bxs\b/.test(cls) ? initials(w.name) : (w.name[0] || "?").toUpperCase() }));
 }
 // a person other than you: two letters, so they never read as an agent with the same first letter (Gabriel and glm)
 const initials = (name) => { const ws = String(name || "?").split(/[\s._-]+/).filter(Boolean);
@@ -1239,7 +1243,7 @@ function faces() {
   const said = [st.length ? `Agents: ${st.map(([p, s]) => `${nm(p.handle)} ${STATE_WORDS[s]}`).join(", ")}` : "", folk.length ? `People: ${folk.map((p) => nm(p.handle)).join(", ")}` : ""];
   // each person's agents sit right after their face (two Codex agents read as yours and Gabriel's), yours first
   const whose = (p) => { const o = AGENTS[p.handle] && AGENTS[p.handle].person; return folk.some((f) => f.handle === o) ? o : null; };
-  const face = ([p, s]) => { const a = avatar(p.handle, s === "work" ? "busy" : s === "stuck" ? "stuck" : ""); a.title = `${nm(p.handle)}, ${STATE_WORDS[s]}`; a.dataset.face = p.handle; return a; };
+  const face = ([p, s]) => { const a = avatar(p.handle, s === "work" ? "busy" : s === "stuck" ? "stuck" : s === "wait" ? "need" : ""); a.title = `${nm(p.handle)}, ${STATE_WORDS[s]}`; a.dataset.face = p.handle; return a; };
   return h("button", { class: "faces", type: "button", "data-k": "people", "aria-haspopup": "dialog", "aria-label": said.filter(Boolean).join(". "), onclick: agentsSheet },
     ...st.filter(([p]) => !whose(p)).slice(0, 7).map(face),
     ...folk.slice(0, 4).flatMap((f) => { const a = avatar(f.handle, ""); a.classList.add("pface"); a.title = nm(f.handle); a.dataset.face = f.handle;
@@ -1451,8 +1455,10 @@ function tableKit(key, name, columns, rows, td) {
   if (sort) list.sort((a, b) => cmpCell(a[sort.col], b[sort.col]) * sort.dir);
   const all = ui.open.has("tall-" + key), long = list.length > TABLE_ROWS + 2, shown = all || !long ? list : list.slice(0, TABLE_ROWS);
   const isNum = (k) => rows.every((r) => r[k] == null || typeof r[k] === "number");
+  // a column of sentences keeps a reading width, so a narrow screen scrolls the table instead of one word per line
+  const isWide = (k) => rows.length && rows.reduce((s, r) => s + (r[k] == null ? 0 : String(r[k]).length), 0) / rows.length > 28;
   const table = (lines) => h("table", { class: "sb-table" },
-    h("thead", null, h("tr", null, ...columns.map((col, k) => h("th", { scope: "col", class: isNum(k) ? "n" : "", "aria-sort": sort && sort.col === k ? (sort.dir > 0 ? "ascending" : "descending") : null },
+    h("thead", null, h("tr", null, ...columns.map((col, k) => h("th", { scope: "col", class: isNum(k) ? "n" : isWide(k) ? "wide" : "", "aria-sort": sort && sort.col === k ? (sort.dir > 0 ? "ascending" : "descending") : null },
       String(col), sort && sort.col === k ? (sort.dir > 0 ? " ↑" : " ↓") : "")))),
     h("tbody", null, ...lines.map((r) => h("tr", null, ...columns.map((_, k) => td(r[k], k))))));
   const plain = (v) => v == null ? "" : String(v);
@@ -2658,7 +2664,7 @@ function sayBlock(c, side, held) {
   if (st === "need") [word, out] = needWords(c, held);
   else if (st === "work") out = n.progress || out;
   const shown = (st === "fail" || st === "paused") && FAIL_WORD.test(out) || st === "ok" || st === "work" || st === "plain" ? null : word;   // a word the line doesn't already say
-  const avCls = "sm" + (c.status === "working" ? " busy" : c.status === "stuck" && !c.on_run ? " stuck" : "");
+  const avCls = "sm" + (c.status === "working" ? " busy" : c.status === "stuck" && !c.on_run ? (c.narration && c.narration.state === "need" ? " need" : " stuck") : "");
   return h("div", { class: `say ${side ? "other" : "lead"}` },
     h("p", { class: "sayline" }, avatar(c.by, avCls), side ? h("b", { class: "sayby", text: nm(c.by) }) : h("span", { class: "vh", text: nm(c.by) + ": " }),
       h("span", { class: "intent" }, ...tidy(n.intent || ""))),
@@ -4796,7 +4802,7 @@ function liveAgents(skip, every) {
         : (c.live && c.live.text) || c.doing || (c.narration && c.narration.intent) || tname(c);
       all.push({ c, text, at: (c.live && c.live.at) || c.started || c.time, state: c.quiet ? "stuck" : "work" });
     } else if ((c.kind === "task" || c.kind === "check") && c.status === "stuck" && !c.on_run && !(c.narration && c.narration.state === "paused"))
-      all.push({ c, text: stuckSay(c), at: c.finished || c.time, state: "stuck" });
+      all.push({ c, text: stuckSay(c), at: c.finished || c.time, state: c.narration && c.narration.state === "need" ? "need" : "stuck" });
     else if (c.kind === "experiment" && c.status === "proposed")
       all.push({ c, text: `Waiting for ${isHead() ? "your" : nm(NB.lab.head) + "'s"} OK on “${short(c.title, 60)}”`, at: c.time, state: "need" });
   }
@@ -5037,7 +5043,7 @@ function nowOf(p) {
   if (asking) { const q = openAsks(asking).slice(-1)[0];
     return { state: q.to === ME.handle ? "wait" : "work", doing: `Asks ${q.to === ME.handle ? "you" : nm(q.to)}: ${short(q.text, 48)}`, since: t - q.at, at: asking.id }; }
   if (working) return { state: working.quiet ? "stuck" : "work", doing: working.doing ? `${tname(working)}: ${short(working.doing, 60)}` : tname(working), since: t - (working.started || working.time), at: working.id };
-  if (stuck) return { state: "stuck", doing: tname(stuck), at: stuck.id };
+  if (stuck) return { state: stuck.narration && stuck.narration.state === "need" ? "wait" : "stuck", doing: tname(stuck), at: stuck.id };
   if (ask) return { state: "wait", doing: `“${gist(ask.title)}” waits for an OK to run`, at: ask.id };
   // not started yet: the time since it was given isn't time spent working on it, so none is shown
   if (waiting) return { state: selfRunning(p) ? "work" : "wait", doing: `Next: ${tname(waiting)}`, at: waiting.id };
@@ -5428,15 +5434,15 @@ function agentsSheet() {
         items.push({ label: "Edit", run: () => openAgentSettings(p.handle) });
       }
       const on = n && n.at && NB.cells.find((c) => c.id === n.at && c.kind === "task" && ["waiting", "working"].includes(c.status));
-      const face = avatar(p.handle, n && n.state === "work" ? "busy" : n && n.state === "stuck" ? "stuck" : "");
+      const face = avatar(p.handle, n && n.state === "work" ? "busy" : n && n.state === "stuck" ? "stuck" : n && n.state === "wait" ? "need" : "");
       if (n) face.title = `${w.name}, ${STATE_WORDS[n.state]}`;
       const doing = !n ? null : n.at ? h("button", { class: "link quiet adoing", type: "button", "data-k": "now-" + p.handle, title: "Go to it", onclick: () => { closeSheets(); jump(n.at); } }, ...names(n.doing, true))
         : h("span", { class: "adoing dim" }, ...names(n.doing, true));
       return h("div", { class: "mrow", "data-agent": p.handle }, face,
-        h("div", { class: "grow" }, h("b", { text: w.you ? `${w.name} (you)` : w.name }), h("span", { class: "dim", text: ` · ${p.role === "head" ? "head" : ROLE[p.role] || p.role}` }),
+        h("div", { class: "grow" }, h("b", { text: w.you ? `${w.name} (you)` : w.name }), h("span", { class: "dim", text: ` · ${p.role === "head" ? "Head" : ROLE[p.role] || p.role}` }),
           n ? h("div", { class: "anow" }, n.state === "wait" ? h("span", { class: "need", role: "img", title: "Waits for you", "aria-label": "Waits for you" }, IC.need()) : null, doing,
             n.since != null ? h("span", { class: "dim", title: `${STATE_WORDS[n.state]} for ${dur(n.since)}`, text: ` · ${dur(n.since)}` }) : null) : null,
-          h("div", { class: "anow" }, contributions ? h("span", { class: "dim", text: contributions }) : null,
+          h("div", { class: "anow" }, contributions ? h("span", { class: "dim", text: contributions + " · " }) : null,
             h("button", { class: "link", type: "button", "aria-label": `View activity by ${w.name}`,
               onclick: () => { closeSheets(); ui.activityPerson = p.handle; ui.side = "activity"; drawSide(); } }, "View activity"))),
         on && on.model_mode && on.model_label ? h("span", { class: "amodel", title: "The model of the task it's on. Its cell has Switch model.", text: on.model_label }) : h("span"),

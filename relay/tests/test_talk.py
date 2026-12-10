@@ -102,7 +102,8 @@ def test_a_reply_follows_where_the_task_is(hub):
     assert "(kobby sent it back: Add the 2024 ones too.)" in text and "Note from kobby: Add the 2024 ones too." in text
     # stuck: it tries again with the note (what Retry did)
     mcp(c, t["codex"], "start_task", {"task": n})
-    mcp(c, t["codex"], "finish_task", {"task": n, "result": "No access to the 2024 PDFs.", "stuck": True})
+    mcp(c, t["codex"], "finish_task", {"task": n, "result": "No access to the 2024 PDFs.", "stuck": True,
+                                           "ask": "Use the arXiv versions instead?", "options": ["Yes", "No"]})
     r = reply(c, t, n, "Use the arXiv versions.").json()
     assert r["did"] == "retry" and cell(c, t, lab, n)["status"] == "waiting"
     with app.state.store.ro() as db:

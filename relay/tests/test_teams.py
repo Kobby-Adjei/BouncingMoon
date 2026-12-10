@@ -108,13 +108,13 @@ def test_who_works_on_it_starts_empty_with_those_in_first_and_the_rest_folded():
     js, html = app_files()
     picker = js[js.index("function teamPicker(mine)"):js.index("// ------------------------------------------------------------------ a blank notebook")]
     assert "const roles = new Map()" in picker and "starterRoles" not in js and "defaultRoles" not in js      # no role picked for you
-    assert 'h("th", { scope: "col", text: "Agent" }), h("th", { scope: "col", text: "Role" })' in picker and '"Now"' not in picker
+    assert 'h("th", { scope: "col", text: "Agent" }), h("th", { scope: "col", text: "Notebook role" })' in picker and '"Now"' not in picker
     assert 'plural(rest.length, "more agent")' in picker and '"aria-expanded": String(more)' in picker and "let teams = [], more = false;" in picker
     assert '}, "Add"))) : null);' in picker and "roleFor(a.handle, [...roles])" in picker                           # Add, then its role
     assert 'class: "rolepick"' in picker and '"aria-haspopup": "menu"' in picker and '"Take out of this notebook"' in picker
     assert "roleSelect(" not in picker                                                                       # no dropdown box per row
     # the state: a dot on the avatar with its words as a label, and the words in the row whenever it isn't plainly Ready
-    assert 'role: "img", "aria-label": word' in js and 'word !== "Ready" ? h("span", { class: "stw"' in js
+    assert 'role: "img", "aria-label": word' in js and 'h("span", { class: "stw", text: (w.kind ? " · " : "") + word })' in js
     assert ".avst .dot {" in html and "animation" not in html[html.index(".avst {"):html.index(".teamrow {")]
     # teams
     for k in ('"Save as team"', '"Use a team"', '"Rename or delete teams…"', 'api("POST", "/teams", {', "`/teams/${enc(t.id)}/apply`",
@@ -151,6 +151,6 @@ console.log(JSON.stringify(cases.map((a) => { const n = teamAgent(a), dot = n.ki
 """)
     out = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
-    assert json.loads(out.stdout) == [["dot on", "Ready", "Codex · Mac"],
+    assert json.loads(out.stdout) == [["dot on", "Ready", "Codex · Mac · Ready"],
                                       ["dot s-wait", "Codex signed out", "Codex · Mac · Codex signed out"],
                                       ["dot", "Asleep", "Codex · Mac · Asleep"]]

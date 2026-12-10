@@ -182,7 +182,7 @@ def test_the_shell_is_the_approved_design():
     assert len(logo) == 1 and logo[0].rstrip().endswith('title: "All notebooks", onclick: openSheet }, ICON.mark(30)),') and "NEEDS" not in top   # never a badge or a count on it
     assert "faces(), meButton());" in top and "share" not in top.lower() and "runtimeButton" not in top
     faces = cut("function faces() {", "// ------------------------------------------------------------------ autopilot")
-    assert 's === "work" ? "busy" : s === "stuck" ? "stuck" : ""' in faces and "`Agents: ${st.map(([p, s]) => `${nm(p.handle)} ${STATE_WORDS[s]}`).join(\", \")}`" in faces
+    assert 's === "work" ? "busy" : s === "stuck" ? "stuck" : s === "wait" ? "need" : ""' in faces and "`Agents: ${st.map(([p, s]) => `${nm(p.handle)} ${STATE_WORDS[s]}`).join(\", \")}`" in faces
     # the people in it with you show too, after the agents and with no ring: a person who joins shows up
     assert 'avatar(f.handle, ""); a.classList.add("pface");' in faces and "whose(p) === f.handle" in faces and "People: ${folk.map" in faces and ".faces > :not(.pface) + .pface" in html
     assert "text:" not in faces and "h(\"span\"" not in faces                                    # no words beside the faces

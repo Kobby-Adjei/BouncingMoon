@@ -199,6 +199,7 @@ a.an:hover { text-decoration: underline; text-underline-offset: 2px; }
 .av.busy { box-shadow: none; border: 2px dashed var(--amber); animation: ring 6s linear infinite; }
 .av.busy > i { animation: ring 6s linear infinite reverse; }      /* the ring turns, the letter stays upright */
 .av.stuck { box-shadow: none; border: 3px double var(--red); }
+.av.need { box-shadow: none; border: 2px solid var(--blue); }     /* waits on you: blue, like Needs you */
 @keyframes ring { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .av.busy, .av.busy > i, .spin { animation: none !important; } }
 .rt { gap: 8px; font-size: 13.5px; border-color: var(--line); }
@@ -900,6 +901,8 @@ p.bbody.dim { border-left-color: var(--line); font-size: 15px; }
 .sb-table th { font-weight: 600; color: var(--ink); font-size: 13.5px; background: var(--code); border-bottom-color: var(--line); white-space: nowrap; }
 .sb-table tbody tr:last-child td { border-bottom: 0; }
 .sb-table td:first-child { font-weight: 600; }
+.sb-table th.wide { min-width: 15em; }
+.sb-table td:first-child { min-width: 7em; }
 .sb-table td.ok, .sb-table td.no { font-weight: 600; }
 .sb-table .n { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .sb-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 0; border: 1px solid var(--line); border-radius: 6px; }

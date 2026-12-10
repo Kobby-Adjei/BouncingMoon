@@ -176,7 +176,7 @@ def test_let_it_download_lets_one_run_of_that_task_use_the_internet(lab):
     card = stuck_card({"kind": "task", "status": "stuck", "result": why})
     assert card["action"] == "net" and card["alt"] == "reply" and "Let one run download it" in card["todo"]
     assert stuck_card({"kind": "task", "status": "stuck", "result": "URLError: <urlopen error [Errno -3] Temporary failure in name resolution>"})["action"] == "net"
-    assert stuck_card({"kind": "task", "status": "stuck", "result": "I need the photo researcher's marked pixels."})["action"] == "reply"
+    assert stuck_card({"kind": "task", "status": "stuck", "result": "I need the photo researcher's marked pixels."})["action"] == "carry"
 
     inv = c.post("/invites", headers=H(kobby), json={"handle": "ama", "role": "human"}).json()
     ama = c.post("/invites/claim", json={"code": inv["code"]}).json()["token"]
