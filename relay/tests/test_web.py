@@ -799,7 +799,9 @@ def test_nothing_pops_up_unasked():
     import re
     js, html = app_files()
     assert "function done(where, text, whole)" in js and ".donemark {" in html and "animation: donefade" in html
-    assert 'await refresh(true); done(b, typeof said === "string" ? said : "Done");' in js and 'if (typeof said === "string") toast(said)' not in js
+    assert 'if (ok) done(b, typeof said === "string" ? said : "Done");' in js and 'if (typeof said === "string") toast(said)' not in js
+    # pressed stays pressed until the hub has it: the notebook redraws meanwhile, and the press is drawn again each time
+    assert "ui.sending.set(k, true)" in js and "\n  pressing();\n  requestAnimationFrame(" in js and ".nrow.sending" in html
     for gone in ('toast("Saved', 'toast("Passkey added")', 'toast("Link turned off")', 'toast(`Copied', 'toast("Notifications on',
                  'toast("Deleted")', 'toast(`Made ', 'toast(`Asked ', '"This run waits for your OK."'):
         assert gone not in js, gone
@@ -1140,8 +1142,8 @@ def test_what_waits_on_you_is_pinned_at_the_top_even_after_a_long_code_cell():
     The Needs you bar is drawn from the notebook's asks, wherever they sit: an ask after a 300-line code cell is in it,
     with its own buttons (an ask's options, or a show's choices), and the bar stays at the top as the notebook scrolls."""
     js, html = app_files()
-    a = js.index("function asksFor(cells, me)")
-    b = js.index("\n}\n", a) + 3
+    a = js.index("const sameQ = ")
+    b = js.index("\n}\n", js.index("function asksFor(cells, me)")) + 3
     got = _node(js[a:b] + r"""
 const code = Array.from({ length: 300 }, (_, i) => `x_${i} = ${i}`).join("\n");
 const cells = [
@@ -1153,11 +1155,14 @@ const cells = [
     thread: [{ id: 9, kind: "ask", open: true, to: "kobby", at: 20, text: "Approve the plan?", options: [] }] },
   { id: "t4", kind: "task", task: 4, by: "codex-res", status: "done", thread: [{ id: 11, kind: "ask", open: true, to: "kobby", at: 30, text: "Old", options: [] }] },
   { id: "t5", kind: "task", task: 5, by: "codex-res", status: "working", thread: [{ id: 12, kind: "ask", open: true, to: "ama", at: 40, text: "Not yours", options: [] }] },
+  { id: "t6", kind: "task", task: 6, by: "claude-lead", status: "done", thread: [{ id: 3, kind: "ask", open: false, to: "kobby", at: 5, text: "Use the 4 good clips", answer: 4 },
+                                                                            { id: 4, kind: "answer", by: "kobby", at: 6, text: "Yes, use the 4" }] },
 ];
 console.log(JSON.stringify(asksFor(cells, "kobby")));
 """)
     assert [x["cell"] for x in got] == ["t3", "t2"]                        # newest first; a closed task's or someone else's ask isn't yours
     assert got[1]["text"] == "Use the 4 good clips?" and [o["label"] for o in got[1]["options"]] == ["Yes, use the 4", "Find replacements first"]
+    assert got[1]["again"] == {"text": "Yes, use the 4", "at": 6} and got[0]["again"] is None     # asked before, by the same agent: what you said
     assert got[0]["options"] == [{"label": "Approve", "show": 4, "i": 0, "primary": True}, {"label": "Change it", "show": 4, "i": 1, "primary": False}]
     assert "for (const q of asksFor(NB.cells, ME.handle)) {" in js and "`/shows/${o.show}/choose`, { option: o.i }" in js
     assert 'h("section", { class: "cell needcell", id: "c-next", role: "region", "aria-label": "Needs you" }' in js
