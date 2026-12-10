@@ -614,6 +614,8 @@ dialog.sheet::backdrop { background: rgba(31, 35, 40, .32); }
 .opts { display: grid; border: 1px solid var(--line); border-radius: 4px; }
 .opts > * + * { border-top: 1px solid var(--line2); }
 .opt { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 8px 12px; border: 0; background: none; text-align: left; }
+.nrow.sending { opacity: .75; } .sendingword { color: var(--ink2); font-size: 13.5px; white-space: nowrap; }
+.btn.pressing { cursor: progress; opacity: .8; }
 .optrow { display: flex; align-items: center; gap: 8px; } .optrow > .opt { flex: 1; } .optrow > .link { flex: none; margin-right: 12px; font-size: 13.5px; }
 .opt > .box { display: inline-grid; place-items: center; flex: none; width: 18px; height: 18px; border: 1.5px solid var(--edge); border-radius: 4px; color: var(--ink); }
 .opt[aria-checked="true"] > .box { border-color: var(--ink); }
