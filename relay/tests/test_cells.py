@@ -235,13 +235,20 @@ def test_a_notebook_with_evidence_is_archived_never_deleted(board):
     assert copy["name"] == "Copy of Order" and copy["question"] == labx["question"] and copy["head"] == "kobby"
     assert {m["handle"] for m in copy["members"]} == {m["handle"] for m in c.get(f"/labs/{lid}", headers=H(kobby)).json()["members"]}
     assert [x["text"] for x in nb(c, kobby, copy["id"])["cells"]] == ["Start with Liu 2024."]
-    # the copy holds no evidence, so it can go; the original has an idea, so it can only be archived
+    original_status = f"/labs/{lid}/deletion-status"
+    copy_status = f"/labs/{copy['id']}/deletion-status"
+    assert c.get(original_status, headers=H(kobby)).json() == {"can_delete": True, "archived": False}
+    ama = person(c, kobby, "ama")
+    assert c.get(original_status, headers=H(ama)).status_code == 400
     c.post(f"/labs/{lid}/hypotheses", headers=H(kobby), json={"text": "Short-first helps a 1B model"})
+    assert c.get(original_status, headers=H(kobby)).json() == {"can_delete": False, "archived": False}
+    assert c.get(copy_status, headers=H(kobby)).json() == {"can_delete": True, "archived": False}
     r = c.delete(f"/labs/{lid}", headers=H(kobby))
     assert r.status_code == 400 and "Archive it instead" in r.json()["detail"]
     assert c.delete(f"/labs/{copy['id']}", headers=H(kobby)).json() == {"deleted": copy["id"]}
     assert c.get(f"/labs/{copy['id']}", headers=H(kobby)).status_code == 400
     assert c.post(f"/labs/{lid}/archive", headers=H(kobby), json={"on": True}).json()["archived"]
+    assert c.get(original_status, headers=H(kobby)).json() == {"can_delete": False, "archived": True}
     assert lid not in [x["id"] for x in c.get("/labs", headers=H(kobby)).json()]
     assert lid in [x["id"] for x in c.get("/labs?archived=1", headers=H(kobby)).json()]
     assert nb(c, kobby, lid)["ideas"][0]["text"] == "Short-first helps a 1B model"         # everything in it is kept

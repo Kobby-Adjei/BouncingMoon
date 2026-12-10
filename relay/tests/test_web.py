@@ -71,6 +71,15 @@ def test_the_landing_page_says_one_thing_plainly(hub):
     assert "/static/serif-400-latin.woff2" in page and hub.get("/static/serif-400-latin.woff2").status_code == 200
 
 
+def test_the_landing_example_is_public_and_does_not_expose_notebook_records(hub):
+    assert 'href="/example">View an example notebook' in hub.get("/").text
+    response = hub.get("/example")
+    assert response.status_code == 200 and "script-src 'self'" in response.headers["content-security-policy"]
+    assert "Example notebook with simulated results. Read-only." in response.text
+    assert "Pilot run" in response.text and "Second opinion" in response.text
+    assert "<form" not in response.text and "<script" not in response.text
+
+
 def test_the_home_page_shows_the_owners_shared_lab(hub):
     owner = hub.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
     hub.post("/agents", headers=H(owner), json={"handle": "claude"})
@@ -759,16 +768,16 @@ def test_the_contents_and_the_notebook_show_research_not_plumbing():
 
 def test_autopilot_is_one_switch_by_the_runtime():
     """One notebook-level switch, the head's, in Runtime › Autopilot…: a sheet with Off, On and the rules for "without asking"
-    (quick checks, the model price, web search). On keeps one line. Each approval offers a worded Approve first, and the
+    (quick checks, the model price, web search). The switch explains both states. Each approval offers a worded Approve first, and the
     autopilot one beside it, said plainly as a change for later runs."""
     js, html = app_files()
     # row one is the document, the agents working in it (faces; their state is a ring) and you; row two makes cells on the
     # left and has the commands, the machine, and money only when it runs low
     assert "faces(), meButton());" in js and "runtimeButton(), budgetChip());" in js
     assert "function autopilotSheet()" in js and '{ label: "Autopilot…", about: lab ? (lab.autopilot ? "on" : "off") : "", off: !NB, run: autopilotSheet }' in js
-    assert '"Starts what\'s waiting. GPU, internet and over-budget runs still ask."' in js       # the one line On keeps
+    assert 'pick(true, "On", `Agents can start work and choose models on their own.' in js
     assert 'api("PUT", `/labs/${enc(lab)}`, { autopilot: on })' in js and "disabled: !head" in js
-    assert "runs over ${LONG_RUN} minutes and anything past a cap still ask" in js and "const LONG_RUN = 30;" in js
+    assert "take more than ${LONG_RUN} minutes, or exceed a limit still ask" in js and "const LONG_RUN = 30;" in js
     from relay.autopilot import LONG_MINUTES
     assert LONG_MINUTES == 30
     assert "Agents may run code without asking" not in js and '{ cloud_rule: v }' in js        # moved, not doubled
@@ -1380,7 +1389,7 @@ def test_autopilot_off_nothing_moves_without_you_and_stop_everything_is_in_runti
     assert "if (lab.paused) return [stoppedItem(id)];" in js and '"Everything is stopped. Nothing is running or spending."' in js
     assert 'opts: isHead() ? [{ label: "Resume", primary: true, k: "resume", run: resume }] : null' in js
     assert '/^(Failed|Paused|Stopped|Stuck|Held):\\s*/' in js and "if (NB.lab.paused) return null;" in js
-    assert "Each step, each task one agent hands another, each run and each model waits for your OK. A task you give goes straight away." in js
+    assert "Each step, task handed from one agent to another, run and model choice waits for your approval." in js
     assert "function pauseButton()" not in js and 'api("PUT", `/labs/${enc(id)}/paused`, { paused: true })' in js
     assert '{ label: "Stop everything", icon: "stop", about: going ? String(going) : "", off: !head || !isPerson() || lab.paused || !going,' in js
     stop = js.split("async function stopAll()")[1].split("\n}\n")[0]

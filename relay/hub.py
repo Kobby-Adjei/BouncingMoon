@@ -930,6 +930,11 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     def app_page():
         return web("app.html")
 
+    @app.get("/example", include_in_schema=False)
+    def example_page():
+        from .readonly import example
+        return Response(example(), media_type="text/html; charset=utf-8", headers=page_headers)
+
     @app.get("/", include_in_schema=False)
     def landing_page(request: Request):
         # link previews need the page's own address spelled out (a shared link shows BouncingMoon's card)

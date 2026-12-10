@@ -783,6 +783,14 @@ class Labs:
                 c.execute("DELETE FROM meta WHERE key='home_lab'")
             return {"deleted": r["id"]}
 
+    def deletion_status(self, me: dict, lab_id: str) -> dict:
+        with self.hub.store.ro() as c:
+            c.execute("BEGIN")
+            r = self.find(c, me["handle"], lab_id)
+            if r["head"] != me["handle"]:
+                raise LabError("Only the notebook's head can delete it.")
+            return {"can_delete": not self.evidence(c, r), "archived": r["archived"] is not None}
+
     def duplicate(self, me: dict, lab_id: str, name: Optional[str] = None) -> dict:
         """A new notebook with the same question, plan, members and the text cells its maker sees now (in a blind step,
         not the others' notes from it): none of the evidence comes along."""
@@ -1711,6 +1719,10 @@ def mount(app, hub, labs: Labs) -> None:
     @app.delete("/labs/{lab_id}")
     def delete(lab_id: str, me: dict = Depends(auth)):
         return guard(labs.delete, who(me), lab_id)
+
+    @app.get("/labs/{lab_id}/deletion-status")
+    def deletion_status(lab_id: str, me: dict = Depends(auth)):
+        return guard(labs.deletion_status, who(me), lab_id)
 
     @app.post("/labs/{lab_id}/archive")
     def archive(lab_id: str, body: ArchiveIn, me: dict = Depends(auth)):

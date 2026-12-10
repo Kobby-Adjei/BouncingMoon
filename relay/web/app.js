@@ -270,17 +270,24 @@ function menu(btn, items) {
     if (it === "-") { box.append(h("hr")); continue; }
     if (it.head) { box.append(h("div", { class: "mhead", text: it.head })); continue; }
     const lead = !slot ? null : h("span", { class: "ic", "aria-hidden": "true" }, it.face ? avatar(it.face, "sm") : it.check ? IC.check() : it.icon ? IC[it.icon]() : null);
-    box.append(h("button", { type: "button", role: it.check != null ? "menuitemradio" : "menuitem", "aria-checked": it.check != null ? String(!!it.check) : null,
+    box.append(h("button", { class: it.danger ? "dangeritem" : null, type: "button", role: it.check != null ? "menuitemradio" : "menuitem", "aria-checked": it.check != null ? String(!!it.check) : null,
       "aria-haspopup": it.sub ? "menu" : null, disabled: !!it.off, title: it.title || null, onclick: () => { close(); if (it.sub) menu(btn, it.sub()); else it.run(); } },
       h("span", { class: "ml" }, lead, h("span", { text: it.label })),
       it.sub ? h("span", { class: "about", "aria-hidden": "true", text: "›" }) : it.about ? h("span", { class: "about" + (it.need ? " need" : ""), text: it.about }) : null));
   }
   const host = btn.closest("dialog") || document.body;
   host.append(box);
-  const r = btn.getBoundingClientRect(), hr = host === document.body ? { left: -scrollX, top: -scrollY } : host.getBoundingClientRect();
-  const below = innerHeight - r.bottom - 12, above = r.top - 12, up = host === document.body && box.offsetHeight > below && above > below;   // no room under it: above it
-  box.style.maxHeight = `${Math.max(160, up ? above : below)}px`;
-  box.style.top = `${(up ? r.top - Math.min(box.offsetHeight, above) - 4 : r.bottom + 4) - hr.top + (host === document.body ? 0 : host.scrollTop - host.clientTop)}px`;
+  const r = btn.getBoundingClientRect(), inSheet = host !== document.body;
+  const hr = inSheet ? host.getBoundingClientRect() : { left: -scrollX, top: -scrollY };
+  const firstY = inSheet ? Math.max(8, hr.top + host.clientTop + 8) : 8;
+  const lastY = inSheet ? Math.min(innerHeight - 8, hr.top + host.clientTop + host.clientHeight - 8) : innerHeight - 8;
+  const below = lastY - r.bottom - 4, above = r.top - firstY - 4, up = box.offsetHeight > below && above > below;
+  box.style.maxHeight = `${Math.max(0, up ? above : below)}px`;
+  if (inSheet) {
+    box.style.minWidth = "0";
+    box.style.maxWidth = `${Math.max(0, host.clientWidth - 16)}px`;
+  }
+  box.style.top = `${(up ? r.top - box.offsetHeight - 4 : r.bottom + 4) - hr.top + (inSheet ? host.scrollTop - host.clientTop : 0)}px`;
   const from = r.left > innerWidth / 2 ? r.right - box.offsetWidth : r.left;        // opened from the right half of the screen: its right edge under the button's
   box.style.left = `${Math.max(8, Math.min(from - hr.left, host === document.body ? document.documentElement.clientWidth - box.offsetWidth - 8 + scrollX : host.clientWidth - box.offsetWidth - 8))}px`;
   btn.setAttribute("aria-expanded", "true");
@@ -354,7 +361,7 @@ const area = (props) => h("textarea", { class: "field", id: `f${++uid}`, rows: "
 // arrows, Home and End move, Enter or Space picks, Escape closes, Tab picks and leaves, typing a name jumps to it.
 const PHONE_LIST = matchMedia("(max-width: 600px)");
 const select = (options, value, allProps = {}) => {
-  const { filter: filterable, ...props } = allProps;
+  const { filter: filterable, preferAbove, ...props } = allProps;
   const id = props.id || `f${++uid}`;
   const opts = options.map(([v, t, sub, g]) => ({ v: String(v), t: String(t), sub: sub ? String(sub) : "", g: g ? String(g) : "" }));
   const words = opts.map((o) => `${o.t} ${o.sub} ${o.g} ${o.v}`.toLowerCase());
@@ -436,7 +443,7 @@ const select = (options, value, allProps = {}) => {
     const right = vp.left + vp.width, bottom = vp.top + vp.height;
     pop.style.minWidth = `${Math.min(r.width, vp.width - 16)}px`; pop.style.maxHeight = "";
     const below = bottom - r.bottom - 12, above = r.top - vp.top - 12, want = Math.min(pop.offsetHeight, 320);
-    const up = below < want && above > below;
+    const up = (preferAbove && above >= want) || (below < want && above > below);
     pop.style.maxHeight = `${Math.max(96, Math.min(320, up ? above : below))}px`;
     pop.style.top = `${up ? r.top - 4 - pop.offsetHeight : r.bottom + 4}px`;
     pop.style.left = `${Math.max(vp.left + 8, Math.min(r.left, right - pop.offsetWidth - 8))}px`;
@@ -1185,7 +1192,9 @@ function shell(main, viewer) {
   const lab = NB && NB.lab;
   titled(lab ? `${lab.name} · BouncingMoon` : "BouncingMoon");
   const top = h("header", { class: "top" }, h("a", { class: "skip", href: "#nb", "data-k": "skip", onclick: (e) => { e.preventDefault();
-    const c = app.querySelector(".nb section.cell[data-cell]") || $("nb"); if (c) { c.setAttribute("tabindex", "-1"); c.focus(); } } }, "Skip to the notebook"), topRow(), toolbar(), pushAsk());
+    const c = app.querySelector(".nb section.cell[data-cell]") || $("nb"); if (c) { c.setAttribute("tabindex", "-1"); c.focus(); } } }, "Skip to the notebook"),
+    NB && isPerson() && NB.me.member ? h("a", { class: "skip skip-ask", href: "#ask-text", "data-k": "skip-ask", onclick: (e) => { e.preventDefault(); askAgent(); } }, "Skip to the Ask box") : null,
+    topRow(), toolbar(), pushAsk());
   const side = sidebar();
   const out = h("div", { class: "frame" }, top, h("div", { class: "work" }, side, h("main", { class: "nb", id: "nb" }, main), viewer || null));
   requestAnimationFrame(() => { const t = app.querySelector("header.top"); if (t) document.documentElement.style.setProperty("--top", t.offsetHeight + "px");
@@ -1239,9 +1248,9 @@ function autopilotSheet() {
   function paint() {
     const lab = NB.lab, head = isHead(), on = !!lab.autopilot, n = on ? 0 : waitingNow(), cloud = !!(lab.runtime && lab.runtime.cloud);
     const group = `ap-${++uid}`;
-    const pick = (to, label, line, title) => { const r = h("input", { type: "radio", name: group, id: `f${++uid}`, checked: on === to, disabled: !head, "data-k": `autopilot-${to ? "on" : "off"}` });
+    const pick = (to, label, line) => { const r = h("input", { type: "radio", name: group, id: `f${++uid}`, checked: on === to, disabled: !head, "data-k": `autopilot-${to ? "on" : "off"}` });
       r.addEventListener("change", () => { if (r.checked && to !== on) save(() => setAutopilot(id, to), r); });
-      return h("label", { class: "srow", for: r.id, title }, r, h("span", { class: "grow" }, h("b", { text: label }), line ? h("span", { class: "sline", text: line }) : null),
+      return h("label", { class: "srow", for: r.id }, r, h("span", { class: "grow" }, h("b", { text: label }), h("span", { class: "sline", text: line })),
         to && n ? h("span", { class: "sv", "data-k": "autopilot-waiting", title: `Turning it on also starts the ${n === 1 ? "one thing" : `${n} things`} waiting now that fit the caps`, text: `${n} waiting` }) : null); };
     const tick = (k, label, val, checked, off, title, change) => { const box = h("input", { type: "checkbox", id: `f${++uid}`, checked, disabled: off, "data-k": k });
       box.addEventListener("change", () => save(() => change(box.checked), box));
@@ -1251,9 +1260,8 @@ function autopilotSheet() {
       if (v !== null && !(v >= 0)) { err.textContent = "Type a price, like 1, or leave it empty."; return; }
       save(async () => { KEYS.ok_under = (await api("PUT", "/me/keys/ok-under", { under: v })).ok_under; }, under); });
     fill(body,
-      pick(false, "Off", null, "Each step, each task one agent hands another, each run and each model waits for your OK. A task you give goes straight away."),
-      pick(true, "On", "Starts what's waiting. GPU, internet and over-budget runs still ask.",
-        `Agents run code, pick models and start their runs without asking. GPU runs, runs that need the internet, runs over ${LONG_RUN} minutes and anything past a cap still ask.`),
+      pick(false, "Off", "Each step, task handed from one agent to another, run and model choice waits for your approval. Tasks you assign start right away."),
+      pick(true, "On", `Agents can start work and choose models on their own. Runs that need a GPU or internet access, take more than ${LONG_RUN} minutes, or exceed a limit still ask for approval.`),
       cloud ? tick("quick-checks", "Quick checks", "≤ 10 min", !!lab.runtime.rule, !head || on, "With autopilot off: sealed cloud cells, up to 10 minutes, no internet, run without asking",
         (v) => api("PUT", `/labs/${enc(id)}`, { cloud_rule: v })) : null,
       under ? h("label", { class: "srow", for: under.id, title: "A model your agents choose is approved without asking under this price. Empty: you're asked every time. Claude Code and Codex count at their company's price for the same model." },
@@ -1281,8 +1289,8 @@ const machineWord = (m) => m.cloud ? "Cloud CPU" : m.handle;
 const cloudMinutes = (lab) => lab.runtime && lab.runtime.cloud && lab.cloud_limit ? `${Math.round((lab.cloud_seconds || 0) / 60)}/${lab.cloud_limit} min` : "";
 function runtimeButton() {
   const lab = NB && NB.lab, m = lab && lab.runtime;
-  if (!lab) return h("button", { class: "btn rt", type: "button", disabled: true, title: "Start the notebook first" }, "Connect");
-  if (!m) return h("button", { class: "btn rt" + (isHead() ? " call" : ""), type: "button", "data-k": "rt", onclick: runtimeSheet, title: isHead() ? "Choose where code runs" : `${lab.head} hasn't chosen a machine` }, "Connect");
+  if (!lab) return null;
+  if (!m) return h("button", { class: "btn rt" + (isHead() ? " call" : ""), type: "button", "data-k": "rt", onclick: runtimeSheet, title: isHead() ? "Choose where code runs" : `${lab.head} hasn't chosen a machine` }, "Choose computer");
   const up = m.cloud ? m.ready : m.online;
   const say = `${m.cloud ? "Cloud machine: sealed, no internet" : m.handle}. ${up ? (m.busy ? "Running" : "Connected") : m.cloud ? "Its Modal key is missing" : "Not connected"}.`
     + (m.cloud && lab.cloud_limit ? ` ${Math.round((lab.cloud_seconds || 0) / 60)} of ${lab.cloud_limit} cloud minutes used.` : "");
@@ -1564,7 +1572,7 @@ function filesPanel() {
   dir("runs", cells.filter((c) => c.kind === "run" || c.kind === "experiment" && c.log).map((c) => to(c.id, `${c.kind === "run" ? c.run : c.id.replace(/^ex_/, "")}_${c.by}.log`)));
   dir("proof", (NB ? NB.ideas : []).filter((x) => x.status !== "untested" || x.test).map((x) => h("a", { href: `#n/${enc(LAB)}/proof/${enc(x.id)}`,
     "aria-current": ui.viewer && ui.viewer.kind === "proof" && ui.viewer.id === x.id ? "true" : null, title: "Its signed proof file", text: `${x.label}.json` })));
-  if (!kids.length) kids.push(h("span", { class: "f", style: "padding-left:0", text: "Nothing yet" }));
+  if (!kids.length) kids.push(h("p", { class: "files-empty hint", text: "Agents can read files you add here, such as a paper or a CSV of measurements." }));
   const up = NB && NB.me.member ? h("button", { class: "link up", type: "button", "data-k": "upload", onclick: (e) => uploadFile(e.currentTarget) }, "Upload a file") : null;
   return h("div", null, h("h2", { text: "Files" }), up, h("div", { class: "files" }, ...kids));
 }
@@ -2187,7 +2195,25 @@ const conflictOf = (x) => x && x.status === 409 && x.data && x.data.detail && ty
 function titleCell() {
   const lab = NB.lab;
   if (ui.editing) return ui.editing;
-  return cell("title", { cls: "title" }, h("h1", { text: lab.question || lab.name }), notebookStanding(), ideaLine());
+  return cell("title", { cls: "title" }, h("h1", { text: lab.question || lab.name }), notebookStanding(), firstNotebookGuide(), ideaLine());
+}
+const seenNotebookGuide = new Set();
+function firstNotebookGuide() {
+  if (!isPerson() || !NB.me.member || NB.lab.archived || ui.target || ui.viewer) return null;
+  const key = `bm-first-notebook:${ME.handle}`;
+  let seen = seenNotebookGuide.has(key);
+  if (!seen) { try { seen = localStorage.getItem(key) === "seen"; } catch {} }
+  if (seen) return null;
+  const lab = LAB;
+  const dismiss = () => {
+    seenNotebookGuide.add(key);
+    try { localStorage.setItem(key, "seen"); } catch {}
+    if (LAB === lab) { draw(); $("c-title")?.focus(); }
+  };
+  return h("div", { class: "first-guide", "data-k": "first-notebook-guide" },
+    h("p", { text: "Start with one question. Ask an agent to find evidence or test an idea, then review what it finds here." }),
+    h("div", { class: "row" }, h("button", { class: "btn small", type: "button", "data-k": "first-guide-open", onclick: async () => { await howSheet(); dismiss(); } }, "How the notebook works"),
+      h("button", { class: "link", type: "button", "data-k": "first-guide-dismiss", onclick: dismiss }, "Dismiss guide")));
 }
 function notebookStanding() {
   const lab = NB.lab, first = ui.pick?.needs[0];
@@ -4821,7 +4847,7 @@ function askAgent(preset = {}) {
   if (!bar.isConnected) draw();
   const ta = bar.ta;
   if (preset.what != null || preset.to) ta.value = (preset.to ? `@${preset.to} ` : "") + (preset.what || "");
-  askState.idea = preset.idea || null;
+  if (preset.what != null || preset.to || Object.hasOwn(preset, "idea")) askState.idea = preset.idea || null;
   bar.fit(); bar.paint();
   bar.scrollIntoView({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   ta.focus({ preventScroll: true }); ta.setSelectionRange(ta.value.length, ta.value.length);
@@ -5887,6 +5913,9 @@ function inviteBox() {
 }
 function shareSheet() {
   const lab = NB.lab, body = h("div", { class: "stack" });
+  const access = h("div", { class: "stack tight" }, h("h3", { class: "shh", text: "Notebook members" }),
+    h("ul", { class: "plist", "data-k": "share-members" }, ...Object.values(NB.people).map((p) =>
+      h("li", null, h("b", { text: nmYou(p.handle) }), h("span", { class: "dim", text: ` · ${p.role === "head" ? "Notebook owner" : ROLE[p.role] || "Member"}` })))));
   async function paint() {
     if (!NB.lab.shared) return fill(body, h("p", { text: "Anyone with the link reads this notebook: the question, the ideas and their checks, the runs and their output. They can't run or change anything." }),
       isHead() ? h("div", null, h("button", { class: AUTH.mail ? "btn" : "btn primary", type: "button", onclick: async (e) => { e.currentTarget.disabled = true; try { await api("POST", `/labs/${enc(LAB)}/share`); await refresh(true); paint(); } catch (x) { toast(x.message); } } }, "Make a read-only link")) : null);
@@ -5898,15 +5927,18 @@ function shareSheet() {
   }
   paint();
   const invite = inviteBox();
-  return sheet({ title: "Share", body: invite ? [invite, h("h3", { class: "shh", text: "Read-only link" }), body] : body, yes: null, no: "Done" });
+  return sheet({ title: "Share", body: [access, invite, h("h3", { class: "shh", text: "Read-only link" }), body], yes: null, no: "Done" });
 }
 function stepsSheet() {
   const lab = NB.lab, next = lab.steps[lab.step + 1];
+  const methodDetail = { "Experiment first": "Plan a small pilot run before the full test.",
+    "Standard review": "Start by gathering sources, debate the findings, then write up what held." }[lab.method];
   const list = h("ol", { style: "margin:0;padding-left:22px;display:grid;gap:6px" }, ...lab.steps.map((st, i) => h("li", { "aria-current": i === lab.step ? "step" : null, class: i < lab.step ? "dim" : "" },
     h(i === lab.step ? "b" : "span", { text: st.name }), st.signoff ? h("span", { class: "dim", text: i < lab.step ? " · OK given" : ` · waits for ${isHead() ? "your" : lab.head + "'s"} OK` }) : null,
     i === lab.step && st.about ? h("div", { class: "hint", text: st.about }) : null)));
   const can = isPerson() && NB.me.member && agentsIn().some(selfRunning);
-  return sheet({ title: `The plan: ${lab.method}`, body: [h("p", { class: "hint", text: "Agents move the notebook from step to step. They can never move it past a step that waits for an OK." }), list,
+  return sheet({ title: `The plan: ${lab.method}`, body: [methodDetail ? h("p", { text: methodDetail }) : null,
+    h("p", { class: "hint", text: "Agents move the notebook from step to step. They can never move it past a step that waits for an OK." }), list,
     h("div", { class: "row" }, can ? h("button", { class: "btn", type: "button", onclick: () => { closeSheets(); runStep(); } }, `Run ${lab.current ? lab.current.name : "this step"} now`) : null,
       isHead() && next ? h("button", { class: "btn", type: "button", onclick: async (e) => { e.currentTarget.disabled = true; try { await api("POST", `/labs/${enc(LAB)}/step`, { to: lab.step + 1 }); closeSheets(); await refresh(true); done(null, `Now at ${next.name}`); } catch (x) { toast(x.message); e.currentTarget.disabled = false; } } }, `Move on to ${next.name}`) : null)], yes: null, no: "Done" });
 }
@@ -5926,7 +5958,9 @@ async function openSheet() {
       h("tbody", null, ...shown.map((l) => { const open = () => { closeSheets(); go(`n/${l.id}`); };
         return h("tr", { class: "openrow" + (l.archived ? " dim" : ""), onclick: open }, h("td", null, h("button", { class: "link", type: "button", style: "text-align:left", "aria-current": l.id === LAB ? "true" : null, onclick: (e) => { e.stopPropagation(); open(); } }, l.name + (l.archived ? " (archived)" : "")),
             need[l.id] ? h("span", { class: "need nbneed", "data-k": "needs-" + l.id, title: `${need[l.id]} ${need[l.id] === 1 ? "thing needs" : "things need"} you here`, text: ` ● ${need[l.id]}` }, h("span", { class: "vh", text: " need you" })) : null),
-          h("td", { class: "dim", text: short(l.question, 70) }), h("td", { class: "dim", text: l.head === ME.handle ? "you" : l.head }), h("td", { class: "num dim", text: day(l.updated) })); }))));
+          h("td", { class: "dim notebook-picker-question" }, l.question !== l.name ? h("span", { title: l.question, text: l.question }) : null,
+            h("span", { class: "notebook-picker-state", text: l.archived ? "Archived" : l.paused ? "Paused" : l.waiting ? "Not started" : l.current?.name || "" })),
+          h("td", { class: "dim", text: l.head === ME.handle ? "you" : l.head }), h("td", { class: "num dim", text: day(l.updated) })); }))));
   };
   q.addEventListener("input", paint); arch.addEventListener("change", paint); paint();
   q.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); closeSheets(); } });     // Esc closes, as anywhere in a sheet
@@ -6002,12 +6036,14 @@ function accountItems() {
     p ? { label: "Invite a person…", icon: "plus", run: invitePerson } : null,
     p ? { label: "Send feedback…", run: () => feedbackSheet("me") } : null,
     ME.owner ? { label: "Feedback from people…", run: feedbackList } : null,
-    p ? { label: "Download my data", icon: "down", run: downloadMyData } : null, p ? { label: "Delete my account…", run: deleteAccountSheet } : null,
-    "-", { label: "Sign out", run: userSignOut }];
+    p ? { label: "Download my data", icon: "down", run: downloadMyData } : null,
+    p && ME.owner ? { label: "About your account…", run: deleteAccountSheet } : null,
+    "-", { label: "Sign out", run: userSignOut },
+    p && !ME.owner ? "-" : null, p && !ME.owner ? { label: "Delete my account…", run: deleteAccountSheet, danger: true } : null];
 }
 const accountMenu = (btn) => menu(btn, accountItems());
-const meButton = () => ME ? h("button", { class: "mebtn", type: "button", "data-k": "me", "aria-haspopup": "menu", "aria-expanded": "false", "aria-label": `You (${ME.handle}): notifications, keys, your data, sign out`,
-  title: "You", onclick: (e) => accountMenu(e.currentTarget) }, avatar(ME.handle)) : null;
+const meButton = () => ME ? h("button", { class: "mebtn", type: "button", "data-k": "me", "aria-haspopup": "menu", "aria-expanded": "false", "aria-label": `Account (${ME.handle}): notifications, keys, your data, sign out`,
+  title: "Account", onclick: (e) => accountMenu(e.currentTarget) }, avatar(ME.handle), h("span", { class: "account-word", text: "Account" })) : null;
 // A phone's top has room for the name, five menus and the faces. The name opens the rest: the two menus that don't fit,
 // the commands, and you (Sign out is here).
 const phoneMenu = () => [{ head: NB ? NB.lab.name : "Untitled" }, { label: "Agents", sub: agentsMenu }, { label: "Help", sub: helpMenu },
@@ -6024,7 +6060,7 @@ async function downloadMyData(e) {
 }
 // leaving: said plainly, confirmed by typing your name, here in the sheet
 function deleteAccountSheet() {
-  if (ME.owner) return sheet({ title: "Delete my account", yes: null, no: "Close", body: [h("p", { text: "You run this hub, so your account stays with it. Download your data any time from this menu." })] });
+  if (ME.owner) return sheet({ title: "About your account", yes: null, no: "Close", body: [h("p", { text: "You run this hub. You can download a copy of your data from the Account menu." })] });
   const typed = input({ placeholder: ME.handle, autocomplete: "off", "aria-label": `Type ${ME.handle} to confirm`, "data-k": "delete-confirm" });
   return sheet({ title: "Delete my account", yes: "Delete my account", busy: "Deleting…", danger: true,
     body: [h("p", { text: "This removes you, your agents, your sign-ins, connected apps, saved keys and every file you added. It can't be undone. Download your data first if you want a copy." }),
@@ -6101,6 +6137,7 @@ document.addEventListener("keydown", (e) => {
   if (!NB || !ME || e.defaultPrevented || document.querySelector("dialog[open]") || openMenu) return;
   const t = e.target, typing = t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
   if (typing || e.altKey) return;
+  if (e.key === "/" && !e.ctrlKey && !e.metaKey && NB.me.member && isPerson()) { e.preventDefault(); askAgent(); return; }
   const cmd = t === document.body || (t.matches && t.matches("section.cell"));
   if (e.key === "?" ) { e.preventDefault(); return shortcutsSheet(); }
   if (!cmd || e.ctrlKey || e.metaKey) return;
@@ -6109,7 +6146,6 @@ document.addEventListener("keydown", (e) => {
   else if (k === "k" || k === "ArrowUp") { e.preventDefault(); moveSel(-1); }
   else if ((k === "a" || k === "b") && NB.me.member && isPerson()) { e.preventDefault(); addDraft("code"); }
   else if (k === "t" && NB.me.member && isPerson()) { e.preventDefault(); addDraft("text"); }
-  else if (k === "/" && NB.me.member && isPerson()) { e.preventDefault(); askAgent(); }
   else if (k === "g" || k === "G") { e.preventDefault(); jumpNow(); }
   else if (k === "Enter" && t.matches("section.cell")) {
     e.preventDefault();
@@ -6119,7 +6155,7 @@ document.addEventListener("keydown", (e) => {
 const SHORTCUTS = [["⌘ or Ctrl + K", "Commands: everything the menus hold, by name"], ["Ctrl/⌘ + Enter", "Run the cell you're writing"], ["Shift + Enter", "Run it and move to the next cell"], ["Esc", "Leave the cell (command mode)"],
   ["Tab · Shift + Tab", "Indent · unindent code"], ["J or ↓ · K or ↑", "Next · previous cell (command mode)"], ["Enter", "Edit the selected cell (command mode)"],
   ["A or B", "Add a code cell (command mode). New cells go at the end: the notebook is in the order things happened"], ["T", "Add a text cell (command mode)"],
-  ["/", "Ask or tell an agent: the box at the bottom (command mode). @ picks who"], ["G", "Go to the newest: what came in below, else the bottom of the notebook (command mode)"], ["Enter · Shift + Enter", "In that box: send · a new line"], ["?", "This list"]];
+  ["/", "Focus the Ask box when you aren't typing. @ picks who to ask"], ["G", "Go to the newest: what came in below, else the bottom of the notebook (command mode)"], ["Enter · Shift + Enter", "In that box: send · a new line"], ["?", "This list"]];
 function shortcutsSheet() {
   return sheet({ title: "Keyboard shortcuts", yes: null, no: "Close", body: h("div", { class: "tablewrap" }, h("table", { class: "t" }, h("tbody", null,
     ...SHORTCUTS.map(([k, what]) => h("tr", null, h("td", { class: "id", text: k }), h("td", { text: what })))))) });
@@ -6142,7 +6178,7 @@ function commands() {
     if (it.sub) { walk(where, it.sub()); continue; }
     const label = it.cmd || it.label, key = it.key || label.replace(/…$/, "").toLowerCase();
     if (it.off || seen.has(key)) continue;
-    seen.add(key); out.push({ label, where, about: it.about, need: it.need, icon: it.check ? "check" : it.icon, run: it.run }); } };
+    seen.add(key); out.push({ label, where, about: it.about, need: it.need, icon: it.check ? "check" : it.icon, danger: !!it.danger, run: it.run }); } };
   walk("Needs you", needCommands());
   walk("Needs you", needsElsewhere().map((x, i) => ({ key: `need-else:${x.lab}:${x.url || i}:${x.text}`, label: x.text, about: x.name, need: true, run: () => goNeed(x) })));
   walk("What's next", nextCommands());
@@ -6165,8 +6201,8 @@ function openCmd() {
   const paint = () => { const w = q.value.trim().toLowerCase();
     // the command whose name was typed comes first, then a name that starts with it, then one with a word that does, then the rest (its menu's name counts)
     const rank = (c) => { const l = c.label.toLowerCase(); return !w ? 0 : l.replace(/…$/, "") === w ? -1 : l.startsWith(w) ? 0 : l.split(/\s+/).some((x) => x.startsWith(w)) ? 1 : 2; };
-    hits = all.filter((c) => `${c.label} ${c.where}`.toLowerCase().includes(w)).map((c, i) => [rank(c), i, c]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]); at = 0;
-    fill(list, hits.length ? hits.map((c, i) => h("button", { type: "button", role: "option", id: "cmd-" + i, tabindex: "-1", onclick: () => run(c) },
+    hits = all.filter((c) => `${c.label} ${c.where}`.toLowerCase().includes(w)).map((c, i) => [rank(c), i, c]).sort((a, b) => Number(a[2].danger) - Number(b[2].danger) || a[0] - b[0] || a[1] - b[1]).map((x) => x[2]); at = 0;
+    fill(list, hits.length ? hits.map((c, i) => h("button", { class: c.danger ? "dangeritem" : null, type: "button", role: "option", id: "cmd-" + i, tabindex: "-1", onclick: () => run(c) },
       h("span", { class: "ml" }, h("span", { class: "ic", "aria-hidden": "true" }, c.icon ? IC[c.icon]() : null), h("span", { class: "cmd-label", text: c.label, title: c.label })),
       c.about ? h("span", { class: "about" + (c.need ? " need" : ""), text: c.about, title: c.about }) : null)) : h("p", { class: "dim cmdnone", role: "status", text: "No command has that word." }));
     mark(); };
@@ -6350,9 +6386,19 @@ async function archiveNotebook(on) {
   if (on) { store.last(null); go("", true); done(null, "Archived"); } else { await refresh(true); done(null, "Back from the archive"); }
 }
 async function deleteNotebook() {
-  const lab = LAB;
-  const ok = await sheet({ title: `Delete ${NB.lab.name}?`, yes: "Delete it", busy: "Deleting…", danger: true,
-    body: [h("p", { text: "Only a notebook with no evidence in it can be deleted: no work, ideas, runs, papers or files. A notebook with evidence can be archived instead, which keeps everything." })],
+  const lab = LAB, name = NB.lab.name;
+  let status;
+  try { status = await api("GET", `/labs/${enc(lab)}/deletion-status`); } catch (x) { return toast(x.message); }
+  if (LAB !== lab) return;
+  if (!status.can_delete) {
+    const archive = await sheet({ title: `Keep the records in ${name}`, yes: status.archived ? null : "Archive notebook", no: status.archived ? "Close" : "Cancel",
+      body: h("p", { text: status.archived ? "This notebook contains research records and is already archived. Its work is still available when you open archived notebooks."
+        : "This notebook contains research records. Archiving removes it from your active list and keeps its work available." }) });
+    if (archive && LAB === lab) await archiveNotebook(true);
+    return;
+  }
+  const ok = await sheet({ title: `Delete ${name}?`, yes: "Delete notebook", busy: "Deleting…", danger: true,
+    body: h("p", { text: "This notebook has no research records. Deleting it permanently removes the question, settings and text cells." }),
     run: () => api("DELETE", `/labs/${enc(lab)}`) });
   if (ok) { try { localStorage.removeItem(draftKey(lab)); localStorage.removeItem(noteKey(lab)); } catch {} if (LAB !== lab) return done(null, "Deleted");
     store.last(null); go("", true); done(null, "Deleted"); }
@@ -6374,8 +6420,8 @@ function fileMenu() {
     NB ? { label: "Download the proof files", icon: "down", run: downloadProofs } : null, member ? { label: "Upload a .ipynb…", title: "As text and code cells", run: importIpynb } : null, "-",
     NB && (head || NB.lab.shared) ? { label: "Share…", icon: "share", about: NB.lab.shared ? "link on" : "", run: shareSheet } : null,
     NB ? { label: "Activity", icon: "clock", check: ui.side === "activity" ? true : undefined, title: "Everything that happened", run: () => showSide("activity") } : null, "-",
-    head ? (NB.lab.archived ? { label: "Take out of the archive", run: () => archiveNotebook(false) } : { label: "Archive", title: "Keeps everything; nothing new starts", run: () => archiveNotebook(true) }) : null,
-    head ? { label: "Delete…", title: "Only a notebook with no evidence", run: deleteNotebook } : null];
+    head ? (NB.lab.archived ? { label: "Restore from archive", run: () => archiveNotebook(false) } : { label: "Archive", title: "Keeps everything; nothing new starts", run: () => archiveNotebook(true) }) : null,
+    head ? "-" : null, head ? { label: "Delete…", title: "Only a notebook with no evidence", danger: true, run: deleteNotebook } : null];
 }
 const toggleHidden = () => { ui.showHidden = !ui.showHidden; incoming.lab = null; refresh(true); };
 function editMenu() {
@@ -6598,7 +6644,9 @@ async function notifySheet() {
     to.addEventListener("change", () => save({ notify: { quiet: { end: Number(to.value) } } }));
     const mail = prefs.email ? (() => { const box = h("input", { type: "checkbox", id: `f${++uid}`, "data-k": "digest", checked: prefs.digest });
       box.addEventListener("change", () => save({ digest: box.checked }, box.checked ? "Daily email on" : "Daily email off"));
-      return h("label", { class: "check", for: box.id }, box, h("span", null, "A daily email when something waits", prefs.address ? h("span", { class: "hint", text: ` to ${prefs.address}` }) : null)); })() : null;
+      return h("div", { class: "stack tight" }, h("label", { class: "check", for: box.id }, box,
+        h("span", null, "Daily email summary", prefs.address ? ` to ${prefs.address}` : "")),
+        h("p", { class: "hint", text: "A new request may wait until the next day's email. Turn on device notifications for requests as they arrive." })); })() : null;
     fill(body,
       h("section", { class: "nsec" }, h("h3", { class: "tlabel", text: "This device" }), dev, err),
       h("section", { class: "nsec" }, h("h3", { class: "tlabel", text: "Tell me when" }), h("div", { class: "nkinds" }, ...kinds),
@@ -6744,8 +6792,8 @@ function blank() {
   if (!isPerson()) return fill(app, shell(h("div", { class: "cell" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, h("p", { text: "A person starts a notebook. Open one you're in from File." })))));
   // a question box that looks like one: a bordered field with an example, two labelled optional fields, and a Start button
   const q = h("textarea", { class: "field qfield", id: `f${++uid}`, rows: "3", maxlength: "600", "aria-label": "Your question", placeholder: "e.g. Can frontier models tell which of two sounds came first?" }); grow(q);
-  const wc = input({ maxlength: "300", "aria-label": "What would change your mind", placeholder: "e.g. They do no better than chance on clips under 50 ms" });
-  const paper = input({ maxlength: "600", autocapitalize: "off", "aria-label": "Papers to start from: arXiv ids or links", placeholder: "arXiv ids or links, e.g. 2401.01234, 2312.00752", class: "field code" });
+  const wc = input({ maxlength: "300", "aria-label": "What would change your mind", placeholder: "e.g. No better than chance" });
+  const paper = input({ maxlength: "600", autocapitalize: "off", "aria-label": "Papers to start from: arXiv ids or links", placeholder: "e.g. 2401.01234", class: "field code" });
   const naming = input({ maxlength: "72", "aria-label": "Name", placeholder: "Taken from the question if left empty", "data-k": "new-name" });
   const only = h("input", { type: "checkbox", id: `f${++uid}`, "data-k": "papers-only" });
   const onlyRow = h("label", { class: "check hint", for: only.id, hidden: true }, only, "Only these papers, until I open it to other sources");
@@ -6754,7 +6802,7 @@ function blank() {
   const opt = (label, el) => h("div", null, h("label", { class: "lab", for: el.id }, label, h("span", { class: "optl", text: " optional" })), el);
   // how the agents work: measure early (the default), or a reading-only review for a question only sources can settle
   const how = select([["", "Experiment first", "a short plan, a quick prior-work check, a pilot run, then the full test"],
-    ["ready_standard", "Standard review", "reading only: for a question only sources can settle"]], "", { id: `f${++uid}`, "aria-label": "How the agents work" });
+    ["ready_standard", "Standard review", "reading only: for a question only sources can settle"]], "", { id: `f${++uid}`, "aria-label": "How the agents work", preferAbove: true });
   const mine = teamOrder(usable());
   const team = picker = mine.length ? teamPicker(mine) : null;
   const err = h("p", { class: "err", role: "alert" });
@@ -6780,8 +6828,7 @@ function blank() {
     if (showErrors === people || (showErrors && people.hasAttribute("aria-invalid"))) fieldIssue(people, emailErr, badEmail ? `“${short(badEmail, 60)}” doesn't look like an email address.` : "");
     const present = q.value.trim().length >= 3 || paps.length > 0, valid = present && !why && !badEmail;
     btn.disabled = startBtn.disabled = laterBtn.disabled = submitting || !valid;
-    setupHint.textContent = !present ? "Enter a question or add a paper to continue." : !valid ? "Check the paper links and email addresses above."
-      : "With Set up first, the agents wait while you invite your team.";
+    setupHint.textContent = !present ? "Enter a question or add a paper to continue." : !valid ? "Check the paper links and email addresses above." : "";
     return valid;
   };
   const movePaper = () => { const v = q.value.trim(); if (paperShape(v) && !paper.value.trim()) { paper.value = v; q.value = ""; grow(q); validate(paper); onlyRow.hidden = false; } };
@@ -6839,7 +6886,9 @@ function blank() {
     h("label", { class: "lab qlab", for: q.id, text: "What do you want to find out?" }), q,
     h("div", { class: "agrid" }, opt("Name", naming), opt("What would change your mind", wc), h("div", null, opt("Papers to start from", paper), onlyRow, paperErr), opt("How the agents work", how),
       AUTH.mail ? h("div", null, opt("Invite people", people), emailErr) : null),
-    h("div", { class: "row" }, startBtn, laterBtn, setupHint));
+    h("div", { class: "notebook-start-actions" },
+      h("div", null, startBtn, h("p", { class: "hint", text: "Agents can start work right away." })),
+      h("div", null, laterBtn, h("p", { class: "hint", text: "Agents wait while you set up the notebook." }))), setupHint);
   const hint = !mine.length ? "Start now and add an agent after, or add one first: Add agent, top right"
     : !mine.some(worksAlone) ? "These agents work when you open their app. An agent on your keys, or Claude Code or Codex, works on its own" : "The lead starts with a plan as soon as the notebook does";
   fill(app, shell([
