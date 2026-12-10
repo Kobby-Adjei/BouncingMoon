@@ -215,6 +215,13 @@ def stuck_card(x: dict, lab: Optional[dict] = None) -> Optional[dict]:
         return {"state": "need", "what": line(need["ask"]), "todo": None, "action": "answer", "alt": None,
                 "ask": need["ask"], "options": need["options"][:3]}
     lab, res = lab or {}, str(x.get("result") or "")
+    th = x.get("thread") or []
+    last = max((i for i, t in enumerate(th) if str(t.get("effect") or "").startswith("handto:") and t.get("kind") == "fallback"), default=-1)
+    if last >= 0 and not any(t.get("effect") == "try again" for t in th[last + 1:]):
+        to = th[last]["effect"].split(":", 1)[1]   # its model provider failed; another agent here runs on one that works (hosted._down)
+        return {"state": "paused" if limit_of(res) == "credit" else "fail", "what": line(first_line(res) or "Its model provider failed."),
+                "todo": f"{to} can take it on another provider.", "action": "handto", "alt": "retry", "to": to,
+                "prompt": "Its model provider stopped answering. Pick up from its notes and finish it."}
     kind = limit_of(res)
     if kind == "budget":
         was = float(LIMIT_RX[0][1].search(res).group(1))

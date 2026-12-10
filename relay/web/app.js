@@ -4238,6 +4238,9 @@ function stuckWays(c, card, keyProb) {
     assign: () => ({ label: "Choose a checker", run: () => chooseChecker(c, card.prompt, card.tool) }),
     // asked and stuck again, or its app lacks a tool (relay/narrate.py stuck_card): another agent, never the same question
     give: () => ({ label: "Give it to another agent", run: () => chooseChecker(c, card.prompt) }),
+    // its model provider failed; another agent here runs on one that works (relay/hosted.py _down): one tap hands it on
+    handto: () => ({ label: `Give it to ${nm(card.to)}`, run: here(lab, press(async () => {
+      const x = await api("POST", `/tasks/${task}/reply`, { text: card.prompt, to: card.to }); return x && x.said ? x.said : `${nm(card.to)} has it`; })) }),
     inspect: () => ({ label: "Ask it to open the original audio", run: here(lab, press(async () => {
       const x = await api("POST", `/tasks/${task}/reply`, { text: card.prompt, to: c.by }); return x.said || `${nm(c.by)} is checking the original audio`;
     })) }),
