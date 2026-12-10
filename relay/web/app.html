@@ -76,6 +76,7 @@ h1, h2, h3, p { margin: 0; }
 .btn.call { border-color: var(--blue); }
 .btn.small { min-height: 30px; padding: 0 10px; }
 .btn.danger { color: var(--red); }
+.btn.primary.danger, .btn.primary.danger:hover:not(:disabled) { background: var(--red); border-color: var(--red); color: var(--bg); }
 .tool { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 0 10px; border: 0; border-radius: 4px; background: transparent; color: var(--ink); white-space: nowrap; }
 .tool:hover:not(:disabled) { background: var(--hover); }
 .link { padding: 0; border: 0; background: none; color: var(--blue); text-decoration: underline; text-underline-offset: 2px; }
@@ -161,10 +162,10 @@ label.lab { display: block; margin: 0 0 4px; font-weight: 500; }
 .logo { display: inline-flex; padding: 0; border: 0; background: none; color: var(--ink); }
 .logo svg { width: 30px; height: 30px; }
 .titlebox { flex: 1 1 330px; min-width: 0; display: flex; flex-direction: column; }
-.fname { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fname { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 15px; overflow: hidden; overflow-wrap: anywhere; }
 /* on a phone the notebook's name is a button: it opens what the narrow top has no room for */
 .fname-ph { display: none; max-width: 100%; padding: 0; border: 0; background: none; color: var(--ink); font-size: 15px; text-align: left; }
-.fname-ph > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fname-ph > span:first-child { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .fname-ph .caret { margin-left: 6px; color: var(--ink2); font-size: 13.5px; }
 .menubar { display: flex; flex-wrap: nowrap; gap: 0 2px; margin-left: -6px; min-width: 0; }
 .menubar button { flex: none; }
@@ -242,7 +243,7 @@ a.an:hover { text-decoration: underline; text-underline-offset: 2px; }
 .pclose { position: absolute; top: 6px; right: 6px; z-index: 1; }
 .toc { display: flex; flex-direction: column; }
 .toc a { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px 4px 0; border-radius: 4px; color: var(--ink2); font-size: 13.5px; text-decoration: none; }
-.toc a span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.toc a span:first-child { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .toc a:hover { background: var(--hover); color: var(--ink); }
 .toc a.l1 { padding-left: 14px; }
 .toc .st { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 14px; font-size: 13.5px; font-weight: 600; }
@@ -280,6 +281,12 @@ pre.out.res { white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px 12px
 .askclose .tbtns { display: inline-flex; gap: 8px; }
 .tmeta { color: var(--ink2); font-size: 13.5px; opacity: .8; }
 .nb { flex: 999 1 640px; min-width: 0; padding: 22px 32px 160px 0; }
+.notebook-standing { color: var(--ink2); margin: 10px 0 8px; }
+.first-guide { margin: 12px 0; padding: 10px 0 10px 12px; border-left: 2px solid var(--line); }
+.first-guide p { margin: 0 0 8px; }
+.files-empty { font-family: var(--sans); }
+.notebook-load { display: grid; justify-items: start; gap: 12px; margin-left: 22px; }
+.notebook-load h1 { font-size: 22px; }
 .viewer { flex: 1 1 420px; min-width: 0; max-width: 560px; display: flex; flex-direction: column; border-left: 1px solid var(--line);
           position: sticky; top: var(--top, 86px); align-self: flex-start; height: calc(100vh - var(--top, 86px)); overflow-y: auto; }   /* its own scroll: a file opens at its top wherever the notebook is */
 .viewer .vhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 8px 0 0; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); z-index: 1; flex: none; }
@@ -450,12 +457,13 @@ mark.hl.forme { box-shadow: inset 0 -2px 0 var(--blue); }
 .title h1 { font: 400 32px/1.2 var(--serif); overflow-wrap: anywhere; }
 /* under the question: the four checks its idea must pass, each its own mark in a circle, and the step the notebook is on */
 .idealine { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 10px 0 0; }
-.passes { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px 3px 0; border: 0; border-radius: 4px; background: none; color: var(--ink2); }
+.passes { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; text-align: left; padding: 3px 8px 3px 0; border: 0; border-radius: 4px; background: none; color: var(--ink2); }
 .passes:hover { background: var(--hover); color: var(--ink); }
 .cmark { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border: 1.5px solid currentColor; border-radius: 50%; color: var(--ink2); }
 .cmark svg.i { width: 12px; height: 12px; }
 .cmark.pass { color: var(--green); } .cmark.fail { color: var(--red); }
-.passes .cword { margin-left: 4px; font-size: 13.5px; color: var(--ink); }
+.passes .labeled-check { display: inline-flex; align-items: center; gap: 4px; font-size: 13.5px; }
+.passes .cword { font-size: 13.5px; color: var(--ink); }
 .stepbtn { padding: 2px 6px; border: 0; border-radius: 4px; background: none; color: var(--ink2); font: 13.5px var(--mono); }
 .stepbtn:hover { background: var(--hover); color: var(--ink); }
 .cell.title .cbody { max-width: 1040px; }
@@ -479,6 +487,10 @@ mark.hl.forme { box-shadow: inset 0 -2px 0 var(--blue); }
 .plan > dt:last-of-type, .plan > dd:last-of-type { border-bottom: 0; padding-bottom: 0; }
 table.opent tr.openrow { cursor: pointer; } table.opent tr.openrow:hover { background: var(--hover); }
 table.opent td, table.opent th { vertical-align: top; text-align: left; } table.opent .num { text-align: right; white-space: nowrap; }
+.notebook-picker-question { overflow-wrap: anywhere; }
+.notebook-picker-question span { display: block; }
+.notebook-picker-state { font-size: 13.5px; }
+.notebook-picker-state:empty { display: none; }
 .hit.on { background: var(--hover); box-shadow: inset 2px 0 0 var(--blue); }
 mark.findhit { background: color-mix(in srgb, var(--blue) 22%, transparent); color: inherit; }
 .actlist { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 8px; font-size: 13.5px; }
@@ -530,6 +542,8 @@ table.t tr.pick:hover td { background: var(--hover); }
 .menu button { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 20px; min-height: 34px; padding: 7px 10px; border: 0; border-radius: 4px; background: transparent; color: var(--ink); font-size: 15px; text-align: left; }
 .menu button:hover:not(:disabled), .menu button:focus-visible { background: var(--hover); outline: none; }
 .menu button:disabled { color: var(--ink2); }
+.menu button.dangeritem:not(:disabled) { color: var(--red); }
+#cmdlist button:not(.dangeritem) + button.dangeritem { margin-top: 4px; border-top: 1px solid var(--line); }
 /* the right column is a live value (a count, a price, a key, on or off), never an explanation */
 .menu button .about { flex: none; font-size: 13.5px; color: var(--ink2); white-space: nowrap; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; max-width: 290px; }
 .menu button .about.need { color: var(--blue); }
@@ -547,7 +561,17 @@ svg.i { display: block; width: 15px; height: 15px; flex: none; overflow: visible
 .cmdq input { width: 100%; padding: 10px 0; border: 0; background: none; color: var(--ink); font: 16px var(--sans); outline: none; }
 #cmdlist { display: flex; flex-direction: column; max-height: min(60vh, 520px); margin-top: 4px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--edge) transparent; }
 #cmdlist button.on { background: var(--hover); }
+#cmdlist button { gap: 12px; min-width: 0; }
+#cmdlist .ml { flex: 1 1 0; }
+#cmdlist .cmd-label, #cmdlist .about { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#cmdlist .about { flex: 0 1 36%; max-width: 36%; text-align: right; }
+@media (max-width: 520px) {
+  #cmdlist button:has(.about) { display: grid; gap: 1px; grid-template-columns: minmax(0, 1fr); }
+  #cmdlist .about { max-width: 100%; margin-left: 24px; text-align: left; }
+}
 .cmdnone { margin: 8px 10px; font-size: 13.5px; }
+.machine-setup { padding: 10px 12px; }
+.machine-steps { display: grid; gap: 6px; margin: 0; padding-left: 1.25em; }
 dialog.sheet { width: min(560px, calc(100vw - 24px)); max-height: calc(100svh - 24px); padding: 0; border: 1px solid var(--edge); border-radius: 6px; background: var(--bg); color: var(--ink); box-shadow: var(--shadow); }
 dialog.sheet.wide { width: min(860px, calc(100vw - 24px)); }
 dialog.sheet.full { width: calc(100vw - 48px); max-width: 1400px; }
@@ -620,6 +644,8 @@ label.srow { cursor: pointer; }
 .nbneed { font-size: 13.5px; white-space: nowrap; }
 .mebtn { display: inline-flex; align-items: center; justify-content: center; min-width: 34px; min-height: 34px; padding: 0; border: 0; border-radius: 50%; background: none; }
 .mebtn:hover { background: var(--hover); }
+.mebtn:has(.account-word) { gap: 6px; padding: 3px 8px; border-radius: 4px; }
+.account-word { font-size: 13.5px; }
 .err.ok { color: var(--ink2); }
 .plist { margin: 0; padding: 0; list-style: none; } .plist li { padding: 6px 0; border-bottom: 1px solid var(--line2); }
 
@@ -716,6 +742,8 @@ label.opt:has(input:focus-visible) { box-shadow: inset 0 0 0 2px var(--blue); }
 .needs.clear h2 { color: var(--ink2); font-weight: 400; }
 .nrow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; margin: 0 -8px; padding: 8px; border-radius: 4px; }
 .nrow + .nrow { border-top: 1px solid var(--line); }
+.need-group { padding: 6px 0; border-block: 1px solid var(--line); }
+.need-group > summary { padding: 6px 0; cursor: pointer; color: var(--ink); }
 .nrow:focus { outline: none; background: var(--hover); }
 .nrow:focus-visible { box-shadow: inset 3px 0 0 var(--blue); }
 .ntext { display: inline-flex; align-items: center; gap: 8px; flex: 1 1 320px; min-width: 0; padding: 0; border: 0; background: none; color: var(--ink); font-size: 15px; text-align: left; }
@@ -896,7 +924,7 @@ p.bbody.dim { border-left-color: var(--line); font-size: 15px; }
    per agent at work, its face's ring for its state. Typing folds them to the first line, by a class: the box never moves */
 .asklive { display: grid; gap: 2px; }
 .asklive:empty, .asklive:not(:has(> .lv:not([hidden]))) { display: none; }
-.lv[hidden] { display: none; }
+.lv[hidden], .lv [data-dock-need][hidden] { display: none; }
 .lv { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; font-size: 13.5px; line-height: 1.35; color: var(--ink2); }
 .lvgo { display: flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0; margin: 0 -4px; padding: 2px 4px; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 span.lvgo { cursor: default; }
@@ -1013,6 +1041,8 @@ a.askans { color: var(--ink2); text-decoration: none; } a.askans:hover { color: 
 .newq .qfield { min-height: 84px; padding: 10px 12px; font-size: 16px; line-height: 1.5; border-color: var(--edge); }
 .newq .qfield:focus { border-color: var(--blue); box-shadow: 0 0 0 1px var(--blue); outline: none; }
 .newq .optl { font-weight: 400; color: var(--ink2); }
+.notebook-start-actions { display: flex; flex-wrap: wrap; gap: 12px 24px; }
+.notebook-start-actions p { margin-top: 5px; }
 .team { margin: 22px 0 0 12px; }
 .team .tlabel { margin: 0 0 6px; font-size: 14px; font-weight: 600; }
 /* its table: those in first, the role as plain text that opens the role menu; the rest folded under "N more agents" */
@@ -1087,6 +1117,8 @@ table.t.newteam td { vertical-align: middle; }
   html.kbopen .askbar { padding-bottom: 8px; }
   .askbar .cbody { flex: 1 1 auto; min-width: 0; }
   .askform { box-shadow: none; padding: 4px 6px 4px 8px; }
+  .lvbrief:has(> [data-dock-need]:not([hidden])) { flex-wrap: wrap; }
+  .lvbrief:has(> [data-dock-need]:not([hidden])) > .lvgo { flex-basis: 100%; }
   .askta { font-size: 16px; max-height: 30vh; }     /* under 16px, iOS zooms the page in when the box gets the focus */
   .asklist { min-width: 0; width: 100%; max-height: 40vh; overflow-y: auto; }
   .asktxt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1131,12 +1163,6 @@ table.t.newteam td { vertical-align: middle; }
   .report .tablewrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .report table.t { min-width: 560px; }
   .report table.t td:last-child { min-width: 12em; white-space: normal; }
-}
-/* a phone's name button is a finger tall (44px) without making the top taller: its words sit at its top and the menus
-   lie over the empty rest of it */
-@media (max-width: 760px) and (pointer: coarse) {
-  .fname-ph { margin-bottom: -20px; }
-  .menubar { position: relative; z-index: 1; }
 }
 /* the report: at the notebook's end, and a reader that prints as the PDF */
 .rpcell .cbody { padding: 18px 0 8px; display: grid; gap: 6px; }

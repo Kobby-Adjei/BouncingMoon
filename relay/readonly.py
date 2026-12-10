@@ -1191,6 +1191,26 @@ def document(title: str, main: str, side: str = "", right: str = "") -> str:
             f"<div class=work><main class=nb id=nb>{main}</main>{side}</div></div></body></html>")
 
 
+def example() -> str:
+    """A public walkthrough with illustrative measurements and no connection to notebook records."""
+    title = "Can an audio model distinguish tap water from rain?"
+    cells = [
+        ("Plan", "Compare the model's accuracy on the same clips with and without a one-sentence recording description. "
+                 "Set the rule before measuring: the description must help on new recordings, too."),
+        ("Pilot run", "On the pilot clips, the model got 60% right without descriptions and 75% with them."),
+        ("Second opinion", "The checker found that several pilot clips came from the same recording. "
+                           "On a separate set of recordings, both versions got 60% right."),
+        ("Write-up", "The pilot gain didn't carry over to new recordings. A larger test with recordings from more places is still needed."),
+    ]
+    main = ("<section class='cell title'><div class=gut></div><div class=cbody>"
+            f"<h1>{esc(title)}</h1><p class=dim>Example notebook with simulated results. Read-only.</p></div></section>")
+    main += "".join(f"<section class=cell id='step-{i}'><div class=gut></div><div class=cbody><h2>{esc(name)}</h2>"
+                    f"<p>{esc(text)}</p></div></section>" for i, (name, text) in enumerate(cells))
+    links = "".join(f"<a href='#step-{i}'>{esc(name)}</a>" for i, (name, _) in enumerate(cells))
+    side = f"<nav class=side aria-label='Example contents'><div class=panel><h2>Contents</h2><div class=toc>{links}</div></div></nav>"
+    return document(title, main, side, "<a class=ro href='/app'>Open BouncingMoon</a>")
+
+
 def page(nb: dict, snap: dict, about: str = "") -> str:
     """The shared notebook: the app's cells, read-only, then the lab's activity folded away at the bottom."""
     pg = Page(nb)

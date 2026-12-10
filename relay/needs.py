@@ -266,6 +266,10 @@ class Needs:
                 + (f" ({dollars(x['cap'])} cap)" if x.get("cap") else "")
         if k == "note":
             return f"{x['who']} left you a note: {x['text']}"
+        if k == "resume":
+            return "Resume paused work"
+        if k == "fetch":
+            return f"Decide whether your agent can open {x['host']}"
         if k == "join":
             return f"{x['who']} asks to join"
         if k == "offer":
@@ -346,10 +350,19 @@ class Needs:
         three tasks stuck for one reason count once."""
         groups = {}
         with self.hub.store.ro() as c:
+            c.execute("BEGIN")
             if not self.is_person(c, p):
                 return []
             for r in self.labs_of(c, p):
+                if r["paused"]:
+                    if r["head"] == p:
+                        groups[f"resume:{r['id']}"] = [(r, {"kind": "resume", "lab": r["id"], "cell": None, "fix": None})]
+                    continue
                 items = [x for x in self.collect(c, r, p) if x["kind"] in OPEN]
+                fetchok = getattr(self.hub, "fetchok", None)
+                if fetchok:
+                    for ask in fetchok.open_for(c, p, r["id"]):
+                        groups[f"fetch:{ask['id']}"] = [(r, {"kind": "fetch", "lab": r["id"], "cell": None, "fix": None, "host": ask["host"]})]
                 at = {f"keep:{x['limit']}" for x in items if x["kind"] == "limit"}
                 items = [x for x in items if not (x["kind"] == "stuck" and x.get("cause") in at)]   # stopped at that limit: the limit is the one thing
                 for x in items:
@@ -357,7 +370,7 @@ class Needs:
         out = []
         for key, xs in groups.items():
             r, x = xs[0]
-            out.append({"kind": x["kind"], "lab": r["id"], "name": r["name"], "cell": x["cell"], "fix": x["fix"], "n": len(xs),
+            out.append({"id": key, "kind": x["kind"], "lab": r["id"], "name": r["name"], "cell": x["cell"], "fix": x["fix"], "n": len(xs),
                         "text": self.group_line(x, len(xs)) if len(xs) > 1 else self.line(x, {}), "url": self.url(x)})
         return out
 
@@ -500,7 +513,10 @@ def mount(app, hub, needs: Needs) -> None:
         if me["role"] != "human":
             return {"count": 0, "items": []}
         items = needs.open_for(me["handle"])
-        return {"count": len(items), "items": items[:50]}
+        by_lab = {}
+        for x in items:
+            by_lab[x["lab"]] = by_lab.get(x["lab"], 0) + 1
+        return {"count": len(items), "by_lab": by_lab, "items": items[:50]}
 
     @app.get("/push/key")
     def push_key():

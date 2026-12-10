@@ -13,6 +13,12 @@
 })();
 
 document.addEventListener("DOMContentLoaded", () => {
+  const account = document.querySelector("[data-landing-account]");
+  if (account) {
+    try {
+      if (localStorage.getItem("relay_key") || sessionStorage.getItem("relay_key")) account.textContent = "Open your notebooks";
+    } catch {}
+  }
   // The Moon turns left to right on its axis, slowly: an orthographic globe drawn from NASA's Lunar Reconnaissance
   // Orbiter map (public domain), its far side first. A few frames a second is enough at this speed; it rests when the
   // page is hidden or out of view, and holds still under reduced motion.

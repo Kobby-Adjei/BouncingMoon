@@ -71,6 +71,15 @@ def test_the_landing_page_says_one_thing_plainly(hub):
     assert "/static/serif-400-latin.woff2" in page and hub.get("/static/serif-400-latin.woff2").status_code == 200
 
 
+def test_the_landing_example_is_public_and_does_not_expose_notebook_records(hub):
+    assert 'href="/example">View an example notebook' in hub.get("/").text
+    response = hub.get("/example")
+    assert response.status_code == 200 and "script-src 'self'" in response.headers["content-security-policy"]
+    assert "Example notebook with simulated results. Read-only." in response.text
+    assert "Pilot run" in response.text and "Second opinion" in response.text
+    assert "<form" not in response.text and "<script" not in response.text
+
+
 def test_the_home_page_shows_the_owners_shared_lab(hub):
     owner = hub.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
     hub.post("/agents", headers=H(owner), json={"handle": "claude"})
@@ -372,7 +381,7 @@ def test_joining_an_existing_agent_only_closes_the_dialog_that_started_it():
     js, _ = app_files()
     agents_sheet = js[js.index("function agentsSheet("):js.index("// Every agent on the hub, yours first")]
     got = _node(agents_sheet + r"""
-const NB = { people: {} };
+const NB = { people: {}, cells: [] };
 const usable = () => [{ handle: "agent" }];
 const nm = (handle) => handle;
 const who = () => ({ kind: "Codex" });
@@ -762,16 +771,16 @@ def test_the_contents_and_the_notebook_show_research_not_plumbing():
 
 def test_autopilot_is_one_switch_by_the_runtime():
     """One notebook-level switch, the head's, in Runtime › Autopilot…: a sheet with Off, On and the rules for "without asking"
-    (quick checks, the model price, web search). On keeps one line. Each approval offers a worded Approve first, and the
+    (quick checks, the model price, web search). The switch explains both states. Each approval offers a worded Approve first, and the
     autopilot one beside it, said plainly as a change for later runs."""
     js, html = app_files()
     # row one is the document, the agents working in it (faces; their state is a ring) and you; row two makes cells on the
     # left and has the commands, the machine, and money only when it runs low
     assert "faces(), meButton());" in js and "runtimeButton(), budgetChip());" in js
     assert "function autopilotSheet()" in js and '{ label: "Autopilot…", about: lab ? (lab.autopilot ? "on" : "off") : "", off: !NB, run: autopilotSheet }' in js
-    assert '"Starts what\'s waiting. GPU, internet and over-budget runs still ask."' in js       # the one line On keeps
+    assert 'pick(true, "On", `Agents can start work and choose models on their own.' in js
     assert 'api("PUT", `/labs/${enc(lab)}`, { autopilot: on })' in js and "disabled: !head" in js
-    assert "runs over ${LONG_RUN} minutes and anything past a cap still ask" in js and "const LONG_RUN = 30;" in js
+    assert "take more than ${LONG_RUN} minutes, or exceed a limit still ask" in js and "const LONG_RUN = 30;" in js
     from relay.autopilot import LONG_MINUTES
     assert LONG_MINUTES == 30
     assert "Agents may run code without asking" not in js and '{ cloud_rule: v }' in js        # moved, not doubled
@@ -813,6 +822,7 @@ def test_the_notifications_prompt_never_follows_your_own_tap():
     assert "ui.ownAt = Date.now();" in stop                                                                  # Stop and Resume
     got = _node(r"""
 let ME = { handle: "kobby" }, NB = null, NEEDS = { count: 0, items: [] }, needsSeen = null, needsAt = 0, counts = [0, 1, 1, 2, 0];
+const LAB = "lab_here", needCount = (lab) => NEEDS.by_lab?.[lab] || 0;
 const OWN_QUIET = 60000, ui = {}, isPerson = () => true, pushDue = () => true, paintNeeds = () => {}, draw = () => {};
 const api = async () => { const n = counts.shift(); return { count: n, items: [] }; };
 """ + js[a:b] + r"""
@@ -827,7 +837,7 @@ const api = async () => { const n = counts.shift(); return { count: n, items: []
 })();
 """)
     assert got == [None, None, None, True, False]
-    assert "if (was !== NEEDS.count && NB) draw({ live: true });" in js                                    # the chip's count stays true
+    assert "if (NB && (was !== NEEDS.count || wasHere !== needCount(LAB))) draw({ live: true });" in js
 
 
 def test_rigor_shows_data_checks_files_and_a_closing_ask_as_buttons():
@@ -837,7 +847,10 @@ def test_rigor_shows_data_checks_files_and_a_closing_ask_as_buttons():
     locks a drafted idea with its run, asks for the data check and names an old helper; Agents says each helper's version."""
     js, html = app_files()
     assert "datacheck: datacheckCell" in js and 'spectro(c.image, `Spectrogram of ${c.name}' in js and "player(c.file, `Play ${c.name}`)" in js
-    assert 'for (const g of ["fetched", "made by runs", "uploaded"]) dir(g, data.filter((f) => group(f) === g).map(fileItem));' in js
+    files = js.split("function filesPanel()")[1].split("\n}\n")[0]
+    assert 'dir("reports", reports.map(fileItem));' in files
+    assert 'for (const g of ["fetched", "made by runs", "uploaded"])' in files
+    assert 'dir(g, data.filter((f) => !reportIds.has(f.id) && group(f) === g).map(fileItem));' in files
     assert 'open ? "Close" : audio ? "Play" : "Preview"' in js and "f.friendly || f.name" in js
     assert 'text: "tests no idea yet · Lock one to count it"' in js and "resultsBox(o.res, c.id)" in js and "headLine(o.head, c.id)" in js
     assert '}, "Approve"),' in js and '"Not yet")' in js and "closingAsk(c)" in js
@@ -1089,7 +1102,7 @@ def test_first_time_and_setup_fixes_stay():
     assert 'if (!AUTH.claimed) door("Set up this BouncingMoon"' in js and "Email sign-in isn't set up on this hub, so no code would come." in js
     assert "const PAPERISH" in js and '`/labs/${enc(lab.id)}/begin`' in js and 'paperErr.textContent = bad.join(" ")' in js
     assert "& ([scriptblock]::Create((irm ${ORIGIN}/install.ps1))) -Code ${code} -App ${kind}" in js and '"Mac or Linux"' in js
-    assert "runner --no-container" in js and "Start Docker Desktop, or run without containers" in js
+    assert "runner --no-container" in js and "Make sure Python 3 is installed and Docker is running" in js
     assert "const closeBrief" in js and "const shown = sheet({ title: \"Agents\"" in js and "const done = " not in js.replace("const done = judged", "")
     assert '"Give its open work to the notebook\'s lead"' in js and '"data-k": "inline-key-save"' in js
     assert "function teamPicker(mine)" in js and '"data-k": "team-cost"' in js
@@ -1238,8 +1251,8 @@ def test_the_goal_line_says_where_the_whole_notebook_stands_first():
 
 def test_the_notebook_reads_oldest_first_with_the_steps_as_dividers_and_follows_the_newest():
     """Founder: the notebook reads in the order it happened, oldest at the top and the newest just above the Ask box.
-    Where the work moves on to a later step, the step's name is a thin divider. It opens at the newest and follows it like
-    a chat, unless you scrolled up to read: then "New below" takes you there."""
+    Where the work moves on to a later step, the step's name is a thin divider. It opens at the question and its next
+    decision; when you're reading the newest work, it follows it like a chat."""
     js, html = app_files()
     assert "function stepLine(i)" in js and 'class: "stepline" + (now ? " atstep" : "")' in js
     assert "if (steps.length > 1 && st > shownStep && !(stepWait && stepWait.st === st)) stepWait = { at: cells.length, st };" in js
@@ -1247,7 +1260,7 @@ def test_the_notebook_reads_oldest_first_with_the_steps_as_dividers_and_follows_
     assert ".stepline .cbody::after { content: \"\"; flex: 1 1 auto; height: 1px; background: var(--line); }" in html
     assert ".stepname { margin: 0; font: 400 13.5px/1.3 var(--sans); color: var(--ink2); }" in html
     assert "follow = live && atEnd();" in js and "if (follow) toEnd();" in js
-    assert "if (LAB === id && NB && !ui.target) requestAnimationFrame(toEnd);" in js
+    assert 'if (LAB === id && NB && !ui.target && !ui.viewer) scrollTo({ top: 0, behavior: "instant" });' in js
     assert 'if (nowBtn.textContent !== "New below") nowBtn.textContent = "New below";' in js
 
 
@@ -1294,7 +1307,8 @@ def test_needs_you_is_one_row_per_decision_and_the_question_says_where_its_idea_
     bar = cut("function needsBar(pick) {", "// for ⌘K: this notebook's decisions")
     assert 'if (e.key === "Enter") { e.preventDefault(); const b = row.querySelector(".nacts > .btn:not(:disabled)") || row.querySelector(".ntext"); if (b) b.click(); }' in bar
     assert '"data-k": `next-more-${i}`, "aria-haspopup": "menu"' in bar and "menu(e.currentTarget, x.more.map(" in bar and "seeAll" not in js
-    assert 'needs.length ? ["Needs you ", h("span", { "data-k": "next-count", text: String(needs.length) })] : "Nothing needs you"' in bar
+    assert 'const needs = pick.needs, count = needCount(LAB);' in bar and 'text: String(count)' in bar
+    assert 'class: "need-group"' in bar and 'grouped.size, "run"' in bar
     assert ".needs.clear { border-left-color: var(--line); }" in html and ".needs.clear h2 { color: var(--ink2); font-weight: 400; }" in html
     # the suggestions the bar no longer shows are commands; so is each decision's main button
     assert 'walk("Needs you", needCommands());' in js and 'walk("What\'s next", nextCommands());' in js
@@ -1303,14 +1317,16 @@ def test_needs_you_is_one_row_per_decision_and_the_question_says_where_its_idea_
     stuck = cut("function stuckRow(c, card) {", "// held at a limit")
     assert '{ label: "Drop it", k: "drop", run: dropTask(c) }' in stuck and "faces: givers(c, card.prompt)" in stuck and '["run", "next", "keep"].includes(card.action)' in stuck
     assert 'if (card.action !== "run" && card.action !== "next") return null;' in js           # the cell keeps only the links to its run, or the task it went on to
-    assert '{ label: "Decline", k: "decline", run: here(id, press(async () => { await api("POST", `/experiments/${enc(run)}/decline`); return "Declined"; })) }' in js
+    assert '{ label: "Decline run", k: "decline", run: here(id, press(async () => { await api("POST", `/experiments/${enc(run)}/decline`);' in js
     # held at a limit: one tap, with another amount and stopping here behind ⋯
     relief = cut("function reliefRow(b) {", "// ------------------------------------------------------------------ talking with an agent")
     assert '{ label: "Choose amount…", k: "choose", run: amount }' in relief and '{ label: "Stop here", k: "stop", run: stop }' in relief and "label: b.headline" in relief
     # under the question
     line = cut("function ideaLine() {", "function ideaSheet() {")
     assert 'const IDEA_CHECKS = [["evidence", "quote", "Evidence", (g) => g.evidence], ["code", "code", "Code", (g) => g.code], ["data", "data", "Data", (g) => g.data], ["second", "eye", "Second opinion", (g) => g.rival]];' in js
-    assert '"Not tested"' in line and "...IDEA_CHECKS.map((ck) => checkMark(x, ck))" in line and "onclick: stepsSheet }, `${lab.step + 1}/${lab.steps.length}`)" in line
+    assert '"Not tested"' in line
+    assert 'class: "labeled-check" }, checkMark(x, ck), h("span", { text: ck[2] })' in line
+    assert "onclick: stepsSheet }, `${lab.step + 1}/${lab.steps.length}`)" in line
     for icon in ("quote", "data", "eye", "pin"):
         assert f"  {icon}: " in cut("const IC = {", "\n};"), icon
     assert ".cmark.pass { color: var(--green); } .cmark.fail { color: var(--red); }" in html and ".title h1 { font: 400 32px/1.2 var(--serif);" in html
@@ -1381,7 +1397,7 @@ def test_autopilot_off_nothing_moves_without_you_and_stop_everything_is_in_runti
     assert "if (lab.paused) return [stoppedItem(id)];" in js and '"Everything is stopped. Nothing is running or spending."' in js
     assert 'opts: isHead() ? [{ label: "Resume", primary: true, k: "resume", run: resume }] : null' in js
     assert '/^(Failed|Paused|Stopped|Stuck|Held):\\s*/' in js and "if (NB.lab.paused) return null;" in js
-    assert "Each step, each task one agent hands another, each run and each model waits for your OK. A task you give goes straight away." in js
+    assert "Each step, task handed from one agent to another, run and model choice waits for your approval." in js
     assert "function pauseButton()" not in js and 'api("PUT", `/labs/${enc(id)}/paused`, { paused: true })' in js
     assert '{ label: "Stop everything", icon: "stop", about: going ? String(going) : "", off: !head || !isPerson() || lab.paused || !going,' in js
     stop = js.split("async function stopAll()")[1].split("\n}\n")[0]

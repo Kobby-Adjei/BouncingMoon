@@ -59,7 +59,7 @@ h1, h2 { margin: 0; font-family: var(--serif); font-weight: 400; color: var(--in
 nav { display: flex; align-items: center; gap: 12px 28px; height: 80px; }
 nav .wm { display: flex; align-items: center; gap: 10px; min-height: 44px; font: 500 18px/1 var(--font); }
 nav .wm svg { width: 22px; height: 22px; }
-nav .q { display: inline-flex; align-items: center; min-height: 44px; margin-inline-start: auto; color: var(--soft); font: 400 15px/1 var(--font); white-space: nowrap; }
+nav .q { display: inline-flex; align-items: center; min-height: 44px; margin-inline-start: auto; color: var(--soft); font: 400 15px/1.25 var(--font); text-align: right; }
 nav .q:hover { color: var(--ink); }
 .go { display: inline-flex; align-items: center; height: 44px; padding: 0 22px; border-radius: 8px; background: var(--ink); color: var(--on-ink);
       font: 500 15px/1 var(--font); white-space: nowrap; }
@@ -75,6 +75,7 @@ nav .q:hover { color: var(--ink); }
         min-height: calc(100svh - 80px); padding-block: 16px 56px; }
 h1 { font-size: clamp(46px, 5.4vw, 88px); line-height: 1.02; letter-spacing: -.022em; text-wrap: balance; }
 .sub { margin: 24px 0 0; font: 400 20px/1.5 var(--font); color: var(--soft); max-width: 30ch; text-wrap: balance; }
+.example-link { display: inline-flex; align-items: center; min-height: 44px; margin-top: 8px; text-decoration: underline; text-underline-offset: 3px; }
 /* the line echoes the mark: YOU in solid ink, like the seen half; AI only a dotted outline, like the unseen edge */
 .sub .seen { color: var(--ink); font-weight: 500; letter-spacing: .02em; }
 .sub .unseen { display: inline-block; width: 1.195em; height: .7em; vertical-align: baseline; margin: 0 .04em; overflow: visible; }
@@ -141,7 +142,7 @@ footer summary:hover, footer summary:focus-visible { color: var(--ink); }
 <div class="l">
   <nav aria-label="BouncingMoon">
     <a class="wm" href="/"><svg aria-hidden="true"><use href="#mark"/></svg>BouncingMoon</a>
-    <a class="q" href="/app">Sign in</a>
+    <a class="q" href="/app" data-landing-account>Sign in</a>
   </nav>
 
   <main>
@@ -150,6 +151,7 @@ footer summary:hover, footer summary:focus-visible { color: var(--ink); }
         <div>
           <h1>We have only seen one side.</h1>
           <p class="sub">A research notebook where <span class="seen">YOU</span> and <svg class="unseen" role="img" aria-label="AI" viewBox="0 0 23.9 14"><circle cx="1.30" cy="12.70" r="1.30"/><circle cx="3.00" cy="8.90" r="1.30"/><circle cx="4.70" cy="5.10" r="1.30"/><circle cx="6.40" cy="1.30" r="1.30"/><circle cx="8.10" cy="5.10" r="1.30"/><circle cx="9.80" cy="8.90" r="1.30"/><circle cx="11.50" cy="12.70" r="1.30"/><circle cx="6.40" cy="8.90" r="1.30"/><circle cx="19.40" cy="1.30" r="1.30"/><circle cx="19.40" cy="5.10" r="1.30"/><circle cx="19.40" cy="8.90" r="1.30"/><circle cx="19.40" cy="12.70" r="1.30"/><circle cx="16.20" cy="1.30" r="1.30"/><circle cx="22.60" cy="1.30" r="1.30"/><circle cx="16.20" cy="12.70" r="1.30"/><circle cx="22.60" cy="12.70" r="1.30"/></svg> take on the questions nobody has answered.</p>
+          <a class="example-link" href="/example">View an example notebook</a>
         </div>
         <figure class="moon">
           <svg class="disc" viewBox="0 0 100 100" role="img" aria-label="The Moon turning on its axis, its far side coming round. Drawn from NASA's Lunar Reconnaissance Orbiter map.">

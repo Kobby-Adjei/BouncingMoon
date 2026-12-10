@@ -97,9 +97,26 @@ def test_a_run_waiting_for_an_ok_tells_only_the_person_who_may_approve_it(w):
     assert lines(got, "kobby") == ["Sound order · Run 1 waits for your OK"] and "ama" not in got
     assert got["kobby"][0]["url"] == f"/app#n/{w.lab['id']}/c/{x['id']}"               # that cell
     assert w.flush() == {}                                                             # still waiting: not said again
-    assert w.c.get("/me/needs", headers=H(w.t["kobby"])).json()["count"] == 1          # and counted in the app
+    pending = w.c.get("/me/needs", headers=H(w.t["kobby"])).json()
+    assert pending["count"] == 1 and pending["by_lab"] == {w.lab["id"]: 1}
     assert w.c.post(f"/experiments/{x['id']}/decline", headers=H(w.t["kobby"])).status_code == 200    # answered
     assert w.flush() == {} and w.c.get("/me/needs", headers=H(w.t["kobby"])).json()["count"] == 0
+
+
+def test_needs_counts_all_notebooks_before_truncating_the_palette_items(w, monkeypatch):
+    other = w.c.post("/labs", headers=H(w.t["kobby"]), json={"name": "Other notebook"}).json()["id"]
+    amounts = {w.lab["id"]: 51, other: 19}
+
+    def collect(_c, lab, _person):
+        ref = lab["id"]
+        return [{"kind": "approval", "key": f"approval:{ref}:{n}", "lab": ref, "cell": f"ex_{n}",
+                 "fix": None, "title": f"Run {n}"} for n in range(amounts[ref])]
+
+    monkeypatch.setattr(w.app.state.needs, "collect", collect)
+    got = w.c.get("/me/needs", headers=H(w.t["kobby"])).json()
+    assert got["by_lab"] == amounts and got["count"] == 70
+    assert len(got["items"]) == 50
+    assert len({x["id"] for x in got["items"]}) == 50
 
 
 def test_a_run_that_calls_models_says_its_cap():
