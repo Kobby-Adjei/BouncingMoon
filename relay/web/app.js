@@ -2602,7 +2602,8 @@ async function openReport(f, print) {
   let text;
   try { text = await fileText(f); } catch (x) { toast(x.message); return; }
   let then = null;
-  if (LAB && f.time && /!\[/.test(text)) { try { then = (await api("GET", `/labs/${enc(LAB)}/files?at=${f.time}`)).files; } catch {} }
+  const lab = f.lab || LAB, here = !f.lab || f.lab === LAB;
+  if (lab && f.time && /!\[/.test(text)) { try { then = (await api("GET", `/labs/${enc(lab)}/files?at=${f.time}`)).files; } catch {} }
   const back = document.activeElement;
   const esc = (e) => { if (e.key === "Escape") { e.preventDefault(); close(); } };
   const close = () => { box.remove(); document.removeEventListener("keydown", esc, true); if (back && back.focus) back.focus({ preventScroll: true }); };
@@ -2610,7 +2611,7 @@ async function openReport(f, print) {
     h("div", { class: "rdbar" }, h("span", { class: "rdname", text: f.name }),
       h("button", { class: "btn small", type: "button", "data-k": "reader-pdf", onclick: () => window.print() }, "PDF"),
       h("button", { class: "btn small", type: "button", "data-k": "reader-md", onclick: () => saveFile(text, f.name || "report.md", "text/markdown") }, "Download"),
-      isHead() ? h("button", { class: "btn small", type: "button", "data-k": "reader-share", onclick: () => reportShareSheet(f) }, "Share") : null,
+      here && isHead() ? h("button", { class: "btn small", type: "button", "data-k": "reader-share", onclick: () => reportShareSheet(f) }, "Share") : null,
       h("button", { class: "btn small", type: "button", "data-k": "reader-close", onclick: close }, "Close")),
     h("article", { class: "rdbody" }, ...mdNodes(text, then),
       h("footer", { class: "rdmade" }, ICON.mark(22), h("span", null, "Created with ", h("a", { href: "https://bouncingmoon.space", target: "_blank", rel: "noopener noreferrer", text: "BouncingMoon" })),
@@ -4199,12 +4200,18 @@ function giveFaces(c) {
 }
 const dropTask = (c) => { const lab = LAB, task = c.task; return here(lab, press(async () => { await api("POST", `/tasks/${task}/drop`); return "Dropped. It stays in the record."; })); };
 const keyProbOf = (c) => { const a = AGENTS[c.by]; return a && a.hosted && ["no_key", "key_problem"].includes(a.hosted.state) ? a.hosted : null; };
-function chooseChecker(c, instruction) {
-  const lab = LAB, others = agentsIn().filter((p) => p.handle !== c.by && !p.person && p.role !== "head");
-  if (!others.length) return sheet({ title: "No other checker", yes: null, body: h("p", { text: "Add another checker to this notebook, then hand this task to them." }) });
-  const to = select(others.map((p) => [p.handle, nm(p.handle)]), others[0].handle, { "aria-label": "Checker" });
-  return sheet({ title: "Give it to another checker", yes: "Give it", body: [
-    field("Checker", to), h("p", { class: "hint", text: "The recovery instruction will go with the task." })],
+// `tool`: the one it couldn't use. A helper on someone's computer has fewer tools than an agent in the cloud or a connected
+// app, so for that only those are offered: handing it to another helper would stop on the same thing.
+function chooseChecker(c, instruction, tool) {
+  const lab = LAB, others = agentsIn().filter((p) => p.handle !== c.by && !p.person && p.role !== "head" && !(tool && who(p.handle).type === "helper"));
+  const who_ = c.kind === "check" ? "checker" : "agent";
+  if (!others.length) return sheet({ title: `No other ${who_}`, yes: null, body: h("p", { text: tool ? `No other ${who_} here can use ${tool}: the Claude Code and Codex helpers can't. Add an agent on your keys (Agents › On your keys…), then hand this task to it.`
+    : `Add another ${who_} to this notebook, then hand this task to them.` }) });
+  // agents that run in the cloud first: they have every tool (a helper on someone's computer has fewer)
+  others.sort((a, b) => !!(AGENTS[b.handle] && AGENTS[b.handle].hosted) - !!(AGENTS[a.handle] && AGENTS[a.handle].hosted));
+  const to = select(others.map((p) => [p.handle, [nm(p.handle), who(p.handle).kind].filter(Boolean).join(" · ")]), others[0].handle, { "aria-label": who_[0].toUpperCase() + who_.slice(1) });
+  return sheet({ title: `Give it to another ${who_}`, yes: "Give it", body: [
+    field(who_[0].toUpperCase() + who_.slice(1), to), h("p", { class: "hint", text: "Its notes and what it found go with the task." })],
     run: async () => { if (LAB !== lab) throw new Error("That was for another notebook. Nothing was sent.");
       const x = await api("POST", `/tasks/${c.task}/reply`, { text: instruction, to: to.value }); return x.said; } });
 }
@@ -4226,7 +4233,9 @@ function stuckWays(c, card, keyProb) {
     carry: () => ({ label: "Carry on", run: here(lab, press(async () => { const x = await api("POST", `/tasks/${task}/reply`,
       { text: "Carry on: take the next step you think is right. If only I can decide something, finish stuck with ask and options so I can tap an answer." });
       return x && x.said ? x.said : `${nm(c.by)} is carrying on`; })) }),
-    assign: () => ({ label: "Choose a checker", run: () => chooseChecker(c, card.prompt) }),
+    assign: () => ({ label: "Choose a checker", run: () => chooseChecker(c, card.prompt, card.tool) }),
+    // asked and stuck again, or its app lacks a tool (relay/narrate.py stuck_card): another agent, never the same question
+    give: () => ({ label: "Give it to another agent", run: () => chooseChecker(c, card.prompt) }),
     inspect: () => ({ label: "Ask it to open the original audio", run: here(lab, press(async () => {
       const x = await api("POST", `/tasks/${task}/reply`, { text: card.prompt, to: c.by }); return x.said || `${nm(c.by)} is checking the original audio`;
     })) }),
@@ -6146,7 +6155,46 @@ async function openSheet() {
   q.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); closeSheets(); } });     // Esc closes, as anywhere in a sheet
   return sheet({ title: "Notebooks", wide: true, yes: null, no: "Close", body: [h("div", { class: "row" }, h("div", { class: "grow" }, q),
       all.some((l) => l.archived) ? h("label", { class: "check hint", for: arch.id }, arch, "Show archived") : null), list,
-    isPerson() ? h("div", null, h("button", { class: "btn primary", type: "button", onclick: () => { closeSheets(); go("new"); } }, "New notebook")) : null] });
+    h("div", { class: "row" }, isPerson() ? h("button", { class: "btn primary", type: "button", onclick: () => { closeSheets(); go("new"); } }, "New notebook") : null,
+      h("button", { class: "btn", type: "button", "data-k": "open-reports", onclick: () => { closeSheets(); reportsSheet(null); } }, "Reports"))] });
+}
+// Reports: every report in every notebook you're in, newest first, in one table to search and sort. From a notebook it
+// opens on that notebook's reports, with one tap to see them all. A row reads the report; its HTML page downloads beside it.
+async function reportsSheet(only) {
+  let all;
+  try { all = await api("GET", "/reports"); } catch (x) { return sheet({ title: "Reports", yes: null, no: "Close", body: [h("p", { class: "dim", text: x.message })] }); }
+  const q = input({ type: "search", placeholder: "Search reports", "aria-label": "Search reports", "data-k": "reports-q" });
+  const mine = h("input", { type: "checkbox", id: `f${++uid}`, "data-k": "reports-here" });
+  mine.checked = !!(only && all.some((r) => r.lab === only));
+  const list = h("div", { class: "tablewrap" });
+  let sort = { col: "time", dir: -1 };
+  const title = (r) => r.title || r.question || r.notebook;
+  const cols = [["title", "Report"], ["notebook", "Notebook"], ["from", "By"], ["time", "Date"]];
+  const key = { title: (r) => title(r).toLowerCase(), notebook: (r) => (r.notebook || "").toLowerCase(), from: (r) => nm(r.from).toLowerCase(), time: (r) => r.time || 0 };
+  const read = (r) => { closeSheets(); openReport({ id: r.id, name: r.name, time: r.time, from: r.from, task: r.task, lab: r.lab }); };
+  const paint = () => {
+    const w = q.value.trim().toLowerCase();
+    const shown = all.filter((r) => (!mine.checked || r.lab === only) && (!w || `${title(r)} ${r.notebook} ${r.name} ${nm(r.from)}`.toLowerCase().includes(w)))
+      .sort((a, b) => { const x = key[sort.col](a), y = key[sort.col](b); return (x < y ? -1 : x > y ? 1 : 0) * sort.dir; });
+    if (!shown.length) return fill(list, h("p", { class: "dim", text: !all.length ? "No reports yet. A notebook's lead writes one at its last step." : mine.checked && !w ? "This notebook has no report yet." : "No report matches." }));
+    const th = ([k, label]) => h("th", { scope: "col", class: k === "time" ? "num" : null, "aria-sort": sort.col === k ? (sort.dir > 0 ? "ascending" : "descending") : null },
+      h("button", { class: "thsort", type: "button", "data-k": "reports-sort-" + k, onclick: () => { sort = { col: k, dir: sort.col === k ? -sort.dir : k === "time" ? -1 : 1 }; paint(); } },
+        label, sort.col === k ? (sort.dir > 0 ? " ↑" : " ↓") : ""));
+    fill(list, h("table", { class: "t opent rpt" }, h("thead", null, h("tr", null, ...cols.map(th), h("th", { scope: "col" }, h("span", { class: "vh", text: "Download" })))),
+      h("tbody", null, ...shown.map((r) => h("tr", { class: "openrow" + (r.archived ? " dim" : ""), "data-k": "report-" + r.id, onclick: () => read(r) },
+        h("td", null, h("button", { class: "link rptname", type: "button", onclick: (e) => { e.stopPropagation(); read(r); } }, title(r)),
+          h("span", { class: "dim rpfile", text: ` ${r.name}${r.version > 1 ? ` · version ${r.version}` : ""}${r.shared ? " · link shared" : ""}` })),
+        h("td", { class: "dim" }, h("a", { href: `#n/${enc(r.lab)}`, onclick: (e) => { e.stopPropagation(); closeSheets(); }, text: r.notebook }), r.archived ? " · archived" : ""),
+        h("td", { class: "dim", text: nmYou(r.from) }),
+        h("td", { class: "num dim", text: dayOf(r.time) }),
+        h("td", { class: "rpdl" }, h("button", { class: "btn small", type: "button", title: "Download the Markdown", onclick: (e) => { e.stopPropagation(); downloadFile(r, e.currentTarget); } }, "Download"),
+          r.html ? h("button", { class: "btn small", type: "button", title: "Download the web page", onclick: (e) => { e.stopPropagation(); downloadFile({ id: r.html, name: r.name.replace(/\.md$/i, ".html") }, e.currentTarget); } }, "HTML") : null))))));
+  };
+  q.addEventListener("input", paint); mine.addEventListener("change", paint); paint();
+  q.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); closeSheets(); } });
+  const here = only && all.some((r) => r.lab === only);
+  return sheet({ title: "Reports", wide: true, yes: null, no: "Close", body: [h("div", { class: "row" }, h("div", { class: "grow" }, q),
+    here ? h("label", { class: "check hint", for: mine.id }, mine, "Only this notebook") : null), list] });
 }
 async function invitePerson() {
   if (LAB && isHead() && AUTH.mail) {             // in a notebook you lead: by email, as Share does (they get the notebook)
@@ -6592,7 +6640,7 @@ function fileMenu() {
   const member = NB && isPerson() && NB.me.member, head = NB && isHead(), n = isPerson() ? NEEDS.count : 0;
   return [isPerson() ? { label: "New notebook…", icon: "plus", run: () => go("new") } : null,
     { label: "Open…", about: n ? String(n) : "", need: !!n, title: n ? `${plural(n, "decision")} across your notebooks` : null, run: openSheet },
-    NB ? { label: "Reports in this notebook", icon: "folder", run: openReports } : null,
+    { label: "Reports…", cmd: "Reports: every notebook's", run: () => reportsSheet(NB ? LAB : null) },
     head ? { label: "Rename", cmd: "Rename, or edit the question", run: editTitle } : null,
     member ? { label: "Make a copy…", title: "The question, the plan, the people and your text and unrun code. No evidence comes along.", run: copyNotebook } : null, "-",
     member ? { label: downloadingNotebookZip ? "Preparing notebook ZIP…" : "Download notebook as ZIP",
@@ -6603,11 +6651,6 @@ function fileMenu() {
     NB ? { label: "Activity", icon: "clock", check: ui.side === "activity" ? true : undefined, title: "Everything that happened", run: () => showSide("activity") } : null, "-",
     head ? (NB.lab.archived ? { label: "Restore from archive", run: () => archiveNotebook(false) } : { label: "Archive", title: "Keeps everything; nothing new starts", run: () => archiveNotebook(true) }) : null,
     head ? "-" : null, head ? { label: "Delete…", title: "Only a notebook with no evidence", danger: true, run: deleteNotebook } : null];
-}
-function openReports() {
-  if (ui.side !== "files") showSide("files");
-  else if (LAB) loadFiles(LAB);
-  requestAnimationFrame(() => { const panel = document.querySelector(".side .panel"); if (panel) panel.scrollTop = 0; });
 }
 const toggleHidden = () => { ui.showHidden = !ui.showHidden; incoming.lab = null; refresh(true); };
 function editMenu() {

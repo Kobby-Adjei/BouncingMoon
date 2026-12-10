@@ -197,6 +197,20 @@ def stuck_card(x: dict, lab: Optional[dict] = None) -> Optional[dict]:
             need = json.loads(need)
         except ValueError:
             need = None
+    res0 = str(x.get("result") or "")
+    # its app can't use the tool the data gate needs (a helper on someone's computer has no inspect_data): no answer of
+    # the person's changes that, so this comes before its own question, and the way out is an agent that has the tool
+    if "inspect_data" in res0 and re.search(r"blocks?|can't|cannot|couldn't|unavailable|disabled", res0, re.I) and not re.search(r"\bopened\b[^.]{0,60}inspect_data", res0):
+        return {"state": "fail", "what": "Stuck: this checker can't open the data.",
+                "todo": "Give it to a checker whose runtime has inspect_data enabled.",
+                "action": "assign", "alt": None, "tool": "inspect_data",
+                "prompt": "Use inspect_data to open the data this task needs, then finish the task. If you still can't access it, explain why."}
+    # asked and answered, and stuck again: another try won't change it (each answer only sent it back to the same agent)
+    tries = sum(1 for t in x.get("thread") or [] if t.get("effect") == "try again")
+    if tries >= 2:
+        why = line(need["ask"]) if need and need.get("ask") else first_line(res0) or "it stopped again"
+        return {"state": "need", "what": f"Stuck again after {tries} tries: {why}", "todo": "Another try won't change it. Give it to another agent, or drop it.",
+                "action": "give", "alt": "reply", "prompt": "The last agent kept stopping on this. Pick up from its notes and finish it another way."}
     if need and need.get("ask") and need.get("options"):   # it said what it needs: its question, and its answers as buttons
         return {"state": "need", "what": line(need["ask"]), "todo": None, "action": "answer", "alt": None,
                 "ask": need["ask"], "options": need["options"][:3]}
@@ -252,11 +266,6 @@ def stuck_card(x: dict, lab: Optional[dict] = None) -> Optional[dict]:
         pick = re.split(r"[.,;:](?:\s|$)", m.group(1))[0]     # a sentence ends the name; "v1.2" stays whole
         return {"state": "need", "what": line(first_line(res) or f"It recommends {pick}."), "todo": f"Go with {pick}, or reply with another choice.",
                 "action": "pick", "alt": "reply", "pick": pick}
-    if "inspect_data" in res and re.search(r"blocks?|can't|cannot|couldn't|unavailable|disabled", res, re.I):
-        return {"state": "fail", "what": "Stuck: this checker can't open the data.",
-                "todo": "Give it to a checker whose runtime has inspect_data enabled.",
-                "action": "assign", "alt": None,
-                "prompt": "Use inspect_data to open the data this task needs, then finish the task. If you still can't access it, explain why."}
     if ("audio" in res.lower() and "measurement" in res.lower()
             and ("verdict" in res.lower() or "combined audio check" in res.lower())
             and re.search(r"blocks?|requires?", res, re.I)):

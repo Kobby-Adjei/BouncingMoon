@@ -12,6 +12,7 @@ hub from before, it is the number of the conversation the lab once had.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from pathlib import Path
 from typing import Optional
@@ -738,6 +739,51 @@ class Labs:
             rows = c.execute("SELECT l.* FROM labs l WHERE (l.id IN (SELECT lab FROM lab_members WHERE handle=?)"
                              " OR l.head=?)" + ("" if archived else " AND l.archived IS NULL") + " ORDER BY l.updated DESC", (me, me)).fetchall()
             return [self.out(c, r, me) for r in rows if self.visible(c, me, r)]
+
+    REPORT_RX = re.compile(r"^(final[-_ ]?)?(report|paper|write-?up)[^/]*\.md$", re.I)     # share.REPORT_FILE_RE, the app's REPORT_RX
+
+    def reports(self, me: str) -> list:
+        """Every report in the notebooks `me` is in (archived ones too), newest first: one row per report name per
+        notebook, its latest version, with its title (its first heading), who wrote it, when, its HTML page if there is
+        one, and whether a link to it is shared. A blind step's hidden files stay hidden, as in files()."""
+        out = []
+        with self.hub.store.ro() as c:
+            labs = c.execute("SELECT l.* FROM labs l WHERE l.id IN (SELECT lab FROM lab_members WHERE handle=?) OR l.head=?",
+                             (me, me)).fetchall()
+            has_shares = bool(c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='report_shares'").fetchone())
+            for r in labs:
+                if not self.visible(c, me, r):
+                    continue
+                rows = c.execute("SELECT f.file, f.by, f.at, f.task, m.name, m.revoked, m.version FROM lab_files f JOIN media m ON m.id=f.file"
+                                 " WHERE f.lab=? ORDER BY f.at DESC, f.id DESC", (r["id"],)).fetchall()
+                hidden = self.blind_hidden(c, step_of(r), me)["files"] if me != r["head"] else set()
+                shared = c.execute("SELECT markdown FROM report_shares WHERE lab=?", (r["id"],)).fetchone() if has_shares else None
+                seen, pages = set(), {}
+                for x in rows:                                     # each task's HTML page, to pair with its markdown
+                    if not x["revoked"] and x["file"] not in hidden and (x["name"] or "").lower().endswith(".html"):
+                        pages.setdefault((x["task"], x["name"].lower()), x["file"])
+                for x in rows:
+                    name = x["name"] or ""
+                    if x["revoked"] or x["file"] in hidden or not self.REPORT_RX.match(name) or name.lower() in seen:
+                        continue
+                    seen.add(name.lower())
+                    out.append({"id": x["file"], "name": name, "lab": r["id"], "notebook": r["name"], "question": r["question"],
+                                "archived": r["archived"] is not None, "from": x["by"], "time": x["at"], "task": x["task"],
+                                "version": x["version"] or 1, "title": None,
+                                "html": pages.get((x["task"], name.rsplit(".", 1)[0].lower() + ".html")),
+                                "shared": bool(shared and shared["markdown"] == x["file"])})
+        for item in out:                                           # its title: the report's first heading
+            try:
+                path = self.hub.files.blob(self.hub.files.row(item["id"])["artifact"])
+                if path:
+                    with open(path, encoding="utf-8", errors="replace") as f:
+                        head = f.read(4096)
+                    m = re.search(r"^#\s+(.+)$", head, re.M)
+                    item["title"] = m.group(1).strip()[:200] if m else None
+            except Exception:
+                pass
+        out.sort(key=lambda x: x["time"] or 0, reverse=True)
+        return out
 
     # ------------------------------------------------------------ putting a lab away, copying one, deleting an empty one
     EVIDENCE = (("lab_tasks", "lab=?"), ("hypotheses", "lab=?"), ("code_runs", "lab=?"), ("papers", "lab=?"), ("campaigns", "lab=?"),
@@ -1704,6 +1750,10 @@ def mount(app, hub, labs: Labs) -> None:
     @app.post("/labs")
     def new_lab(body: LabIn, me: dict = Depends(auth)):
         return guard(labs.create, who(me), body)
+
+    @app.get("/reports")
+    def reports(me: dict = Depends(auth)):
+        return labs.reports(who(me)["handle"])
 
     @app.get("/labs/roles")
     def roles(me: dict = Depends(auth)):
