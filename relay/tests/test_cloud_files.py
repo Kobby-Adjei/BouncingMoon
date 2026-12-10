@@ -7,8 +7,8 @@ BOXES: list = []
 
 
 class Recording(SB.LocalBox):
-    def __init__(self, token, network=False, seconds=SB.TASK_SECONDS, packages=(), gpu=None):
-        super().__init__(token, network, seconds, packages, gpu)
+    def __init__(self, token, network=False, seconds=SB.TASK_SECONDS, packages=(), gpu=None, **kw):
+        super().__init__(token, network, seconds, packages, gpu, **kw)
         BOXES.append(self)
 
 
