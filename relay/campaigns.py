@@ -609,6 +609,10 @@ class Campaigns:
         if runtime != "cloud":                    # the lease promises no internet: only a machine that can keep that promise
             if not self.hub.experiments.sealed(c, x):
                 return f"{runtime} runs code without a container, so tonight's runs couldn't be kept off the internet."
+        else:
+            from .sandbox import spec_of
+            if spec_of(lab)["provider"] == "hf":
+                return "the notebook's cloud is Hugging Face, whose Jobs always have the internet, and tonight's runs don't get it."
         if x["preset"] == "pytorch-gpu" and self.gpu_used(c, k["id"]) + x["minutes"] > k["gpu_min"]:
             return f"it needs GPU time beyond tonight's {k['gpu_min']:.0f} GPU minutes."
         if runtime == "cloud" and self.cloud_used(c, k) + self.reserved(c, k["id"], cloud=True) + x["minutes"] > k["cloud_min"]:

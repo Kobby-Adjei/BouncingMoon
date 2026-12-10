@@ -633,7 +633,7 @@ class Experiments:
             if h in skip:
                 continue
             if h == CLOUD_RUNNER:
-                if not (cloud and cloud.has_key(lab["head"])) or cloud.lab_left(c, lab) < max(60, (r["minutes"] or 0) * 60):
+                if not (cloud and cloud.runs_ready(lab, models)) or cloud.lab_left(c, lab) < max(60, (r["minutes"] or 0) * 60):
                     continue
                 rank = (1, 0)
             else:

@@ -1343,7 +1343,7 @@ function runtimeButton() {
   if (!m) return h("button", { class: "btn rt" + (isHead() ? " call" : ""), type: "button", "data-k": "rt", onclick: runtimeSheet, title: isHead() ? "Choose where code runs" : `${lab.head} hasn't chosen a machine` }, "Choose computer");
   const all = lab.runs_on && lab.runs_on.length ? lab.runs_on : [m], live = (x) => x.cloud ? x.ready : x.online;
   const up = all.some(live);
-  const one = (x) => `${x.cloud ? "Cloud machine: sealed, no internet" : x.handle}, ${live(x) ? (x.busy ? "running" : "connected") : x.cloud ? "its Modal key is missing" : "not connected"}`;
+  const one = (x) => `${x.cloud ? (x.provider === "Hugging Face" ? "Cloud: Hugging Face Jobs, with internet" : "Cloud machine: sealed, no internet") : x.handle}, ${live(x) ? (x.busy ? "running" : "connected") : x.cloud ? (x.provider === "Hugging Face" ? "its Hugging Face token is missing" : "its Modal key is missing") : "not connected"}`;
   const say = (all.length > 1 ? `${all.length} machines, runs go to whichever is free: ` : "") + all.map(one).join("; ") + "."
     + (all.some((x) => x.cloud) && lab.cloud_limit ? ` ${Math.round((lab.cloud_seconds || 0) / 60)} of ${lab.cloud_limit} cloud minutes used.` : "");
   return h("button", { class: "btn rt", type: "button", "data-k": "rt", "aria-haspopup": "menu", "aria-expanded": "false", title: say, "aria-label": say, onclick: (e) => menu(e.currentTarget, runtimeMenu()) },
@@ -5262,7 +5262,7 @@ function nextSteps() {
       add(p.text, "Let them in", press(async () => { await api("POST", `/labs/${enc(id)}/members`, { handle: hd, role: NB && LAB === id && !(AGENTS[hd] && AGENTS[hd].role === "human") ? roleFor(hd, Object.values(NB.people).map((q) => [q.handle, q.role])) : "member" }); return `${hd} is in`; }), "join");
       out[out.length - 1].alt = [{ label: "Decline", k: "decline", run: here(id, press(async () => { await api("DELETE", `/labs/${enc(id)}/join-asks/${enc(hd)}`); return "Declined"; })) }]; }
     else if (p.kind === "hub_address") out.push({ why: p.text, label: null, run: null, k: "hub-address" });   // fixed in the hub's settings, not here
-    else if (p.kind === "machine") p.fix === "modal_key" ? add(p.text, "Add it in Keys", () => openKeys("modal", true), "machine") : add(p.text, "Connect", runtimeSheet, "machine");
+    else if (p.kind === "machine") p.fix === "modal_key" || p.fix === "hf_key" ? add(p.text, "Add it in Keys", () => openKeys(p.fix === "hf_key" ? "huggingface" : "modal", true), "machine") : add(p.text, "Connect", runtimeSheet, "machine");
   }
   // nothing is moving in this step: the one thing the old notice bar said that nothing else here does
   for (const p of lab.problems) if (p.kind === "idle") add(p.text, p.fix === "run_step" ? "Run this step" : "Ask an agent", p.fix === "run_step" ? () => runStep(id) : () => askAgent(), "idle");
@@ -6029,7 +6029,7 @@ async function runtimeSheet() {
     const save = (list, said) => set({ runs_on: list }, said);
     const toggle = (value, name) => ids.includes(value) ? save(ids.filter((x) => x !== value), `${name} is out of this notebook`)
       : save([...ids, value], ids.length ? `${name} added: runs go to whichever is free` : `Code in this notebook now runs on ${name}`);
-    const opt = (value, name, about, onPick, icon) => { const on = ids.includes(value), first = on && ids.length > 1 && ids[0] === value;
+    const opt = (value, name, about, onPick, icon, ticked) => { const on = ticked !== undefined ? ticked : ids.includes(value), first = on && ids.length > 1 && ids[0] === value;
       return h("div", { class: "optrow" }, h("button", { class: "opt", type: "button", role: "checkbox", "aria-checked": String(on), disabled: !head, "data-k": "rt-" + value,
         onclick: async (e) => { const all = [...e.currentTarget.closest(".sheet, body").querySelectorAll('[data-k^="rt-"]')]; all.forEach((x) => { x.disabled = true; });   // one save at a time: each sends the whole list
           try { await onPick(); } catch (x) { offerErr.textContent = x.message || "That didn't work."; } all.forEach((x) => { x.disabled = !head; }); } },
@@ -6039,7 +6039,10 @@ async function runtimeSheet() {
           onclick: () => save([value, ...ids.filter((x) => x !== value)], `${name} is the default`).catch((x) => { offerErr.textContent = x.message; }) }, "Make default") : null); };
     const tokenForm = adding === "cloud" ? h("div", { class: "stack tight", style: "padding:10px 12px" },
       h("p", { class: "hint", text: "The cloud machine runs on Modal, with your own Modal key: a free account at modal.com. Add it in Keys, then pick Cloud here." }),
-      h("div", null, h("button", { class: "btn primary", type: "button", "data-k": "modal-to-keys", onclick: () => openKeys("modal", true) }, "Add your Modal key in Keys"))) : null;
+      h("div", null, h("button", { class: "btn primary", type: "button", "data-k": "modal-to-keys", onclick: () => openKeys("modal", true) }, "Add your Modal key in Keys")))
+      : adding === "hf" ? h("div", { class: "stack tight", style: "padding:10px 12px" },
+      h("p", { class: "hint", text: "Runs go to Hugging Face Jobs on your account, billed by the minute from its credits. Add a token with Jobs access in Keys, then pick Hugging Face here." }),
+      h("div", null, h("button", { class: "btn primary", type: "button", "data-k": "hf-to-keys", onclick: () => openKeys("huggingface", true) }, "Add your Hugging Face token in Keys"))) : null;
     const name = input({ value: machineName, maxlength: "32", "data-k": "machine-name" });
     slug(name);
     const err = h("p", { id: `${name.id}-error`, class: "err", role: "alert" });
@@ -6101,11 +6104,35 @@ async function runtimeSheet() {
       ] : [field("Name this computer", name, "Choose a name you'll recognize in the list."), err,
         h("div", null, h("button", { class: "btn primary", type: "button", "data-k": "machine-command-get", onclick: get }, "Get the command"))]) : null;
     ownBox = () => own;
-    const cs = now.cloud_spec || { cpus: 2, memory_gb: 4, gpu: "T4" }, sizes = cloud.sizes || [], gpus = cloud.gpus || [];
+    const cs = now.cloud_spec || { cpus: 2, memory_gb: 4, gpu: "T4", provider: "modal" }, sizes = cloud.sizes || [], gpus = cloud.gpus || [];
+    const hfo = cloud.hf || { cpus: [], gpus: [] }, onHF = cs.provider === "hf", inCloud = ids.includes("cloud");
+    const hfCpu = hfo.cpus.find((f) => f.id === cs.hf_cpu), hfGpu = hfo.gpus.find((f) => f.id === cs.hf_gpu);
+    // one cloud a notebook: ticking the other one moves its runs there (in one save, so it's never on neither)
+    const pickCloud = async (provider, name) => {
+      if (inCloud && (onHF ? "hf" : "modal") === provider) return toggle("cloud", name);
+      return set({ cloud_spec: { provider }, ...(inCloud ? {} : { runs_on: [...ids, "cloud"] }) },
+        inCloud ? `Approved runs now go to ${name}` : ids.length ? `${name} added: runs go to whichever is free` : `Code in this notebook now runs on ${name}`); };
     const sizeOf = sizes.find((z) => z.cores === cs.cpus), gpuOf = gpus.find((g) => g.id === cs.gpu);
     const spec = `${cs.cpus} cores · ${cs.memory_gb} GB · ${cs.gpu} for GPU runs`;
     const article = (g) => (/^[AEHL]/.test(g) ? "an " : "a ") + g;
     // the cloud's machine, beside the list: its size for every run, the GPU a GPU run gets, and what an hour costs
+    const hfDetail = () => {
+      const keep = (patch, said) => set({ cloud_spec: patch }, said).catch((x) => { offerErr.textContent = x.message || "That didn't work."; });
+      const mach = select(hfo.cpus.map((f) => [f.id, `${f.label} · ${f.cpus} CPUs · ${f.memory_gb} GB`]), cs.hf_cpu, { "data-k": "hf-cpu", disabled: !head });
+      mach.addEventListener("change", () => keep({ hf_cpu: mach.value }, "Hugging Face machine saved"));
+      const row = (f) => { const on = f.id === cs.hf_gpu;
+        return h("tr", { class: on ? "on" : "" }, h("td", null, h("button", { class: "rad", type: "button", role: "radio", "aria-checked": String(on), disabled: !head, "data-k": "hf-gpu-" + f.id,
+          onclick: () => on || keep({ hf_gpu: f.id }, `GPU runs get ${article(f.gpu)}`) }, h("span", { class: "dot", "aria-hidden": "true" }), f.label)),
+          h("td", { class: "num", text: `${f.vram} GB` }), h("td", { class: "num", text: `${f.cpus} · ${f.memory_gb} GB` }), h("td", { class: "num", text: money(f.per_hour) })); };
+      return h("div", { class: "rtdetail stack", "data-k": "hf-detail" },
+        h("h3", { class: "rtname" }, IC.cloud(), "Hugging Face"),
+        h("p", { class: "hint", text: "Approved runs become Jobs on your account, which pays by the minute. Jobs always have the internet, so autopilot and overnight runs ask you first. Prices are list prices." }),
+        field("Machine", mach, hfCpu ? `For every run · ${money(hfCpu.per_hour)} an hour` : "For every run"),
+        h("div", { role: "radiogroup", "aria-label": "GPU for GPU runs" }, h("h4", { class: "shh", text: "GPU for GPU runs" }),
+          h("table", { class: "gpus" }, h("thead", null, h("tr", null, h("th", { text: "GPU" }), h("th", { class: "num", text: "Memory" }), h("th", { class: "num", text: "CPUs · RAM" }), h("th", { class: "num", text: "An hour" }))),
+            h("tbody", null, ...hfo.gpus.map(row)))),
+        h("p", { class: "hint", text: cloud.has_key ? "Cells agents run on their own still use Modal." : "Agents propose runs for you to approve: cells they'd run on their own need Modal." }));
+    };
     const cloudDetail = () => {
       const keep = (patch, said) => set({ cloud_spec: patch }, said).catch((x) => { offerErr.textContent = x.message || "That didn't work."; });
       const size = select(sizes.map((z) => [String(z.cores), `${z.cores} cores · ${z.memory_gb} GB`]), String(cs.cpus), { "data-k": "cloud-size", disabled: !head });
@@ -6132,7 +6159,11 @@ async function runtimeSheet() {
       h("div", { class: "rtcols" }, h("div", { class: "stack tight" },
         h("div", { class: "rtgroup" }, IC.cloud(), "Clouds"),
         h("div", { class: "opts", role: "group", "aria-label": "Clouds" },
-          opt("cloud", "Modal", cloud.has_key || ids.includes("cloud") ? spec : "Add a Modal key to get started. A free account at modal.com.", async () => { if (cloud.has_key || ids.includes("cloud")) await toggle("cloud", "the cloud"); else { adding = adding === "cloud" ? null : "cloud"; paint(); } }, IC.cloud),
+          opt(onHF ? "cloud-modal" : "cloud", "Modal", cloud.has_key || (inCloud && !onHF) ? spec : "Add a Modal key to get started. A free account at modal.com.",
+            async () => { if (cloud.has_key || (inCloud && !onHF)) await pickCloud("modal", "Modal"); else { adding = adding === "cloud" ? null : "cloud"; paint(); } }, IC.cloud, inCloud && !onHF),
+          opt(onHF ? "cloud" : "cloud-hf", "Hugging Face", cloud.has_hf_key || (inCloud && onHF) ? `${hfCpu ? hfCpu.label : "CPU"} · ${hfGpu ? hfGpu.label : "a GPU"} for GPU runs · internet on`
+            : "Add a Hugging Face token to get started. Jobs use your account's credits.",
+            async () => { if (cloud.has_hf_key || (inCloud && onHF)) await pickCloud("hf", "Hugging Face"); else { adding = adding === "hf" ? null : "hf"; paint(); } }, IC.cloud, inCloud && onHF),
           tokenForm),
         h("div", { class: "rtgroup" }, IC.computer(), "Your computers"),
         h("div", { class: "opts", role: "group", "aria-label": "Your computers" },
@@ -6140,7 +6171,7 @@ async function runtimeSheet() {
           head ? h("button", { class: "opt", type: "button", "aria-expanded": String(adding === "own"), onclick: () => { adding = adding === "own" ? null : "own"; paint(); } }, h("span", { class: "rtic", "aria-hidden": "true" }, IC.plus()), h("span", { class: "grow" }, h("span", { text: "Connect a computer" }), h("span", { class: "about", text: "You get one command to run on it." }))) : null,
           head ? own : null,
           null)),
-        cloud.has_key || ids.includes("cloud") ? cloudDetail() : null),
+        inCloud ? (onHF ? hfDetail() : cloudDetail()) : cloud.has_key ? cloudDetail() : cloud.has_hf_key ? hfDetail() : null),
       pairedName ? h("p", { class: "ok", role: "status", tabindex: "-1", "data-k": "machine-connected",
         text: `${pairedName} is connected. ${head ? "Select it above to use it in this notebook." : "You can now offer it to this notebook."}` }) : null,
       ...offersPart(now),

@@ -40,6 +40,9 @@ KEYS = [
     {"id": "own", "name": "Your own model server", "about": "open models you host", "vault": "ai-own", "provider": "own",
      "agents_only": True, "save": "/hosted/own"},
     {"id": "modal", "name": "Modal", "about": "the cloud machine", "vault": "cloud-modal", "provider": None},
+    # the other cloud: approved runs as Jobs on the person's own Hugging Face account (hfjobs.py)
+    {"id": "huggingface", "name": "Hugging Face", "about": "runs as Hugging Face Jobs", "vault": "cloud-hf", "provider": None,
+     "cloud": "hf", "host": "huggingface.co", "where": "huggingface.co/settings/tokens (Jobs access; Jobs use your account's credits)"},
     # a data source's key: agents in the notebooks this person heads search and fetch with it (research.py)
     {"id": "freesound", "name": "Freesound", "about": "sound clips for your notebooks", "vault": "data-freesound", "provider": None,
      "data": "freesound", "host": "freesound.org", "where": "freesound.org/apiv2/apply (the Client secret/API key column)"},
@@ -69,6 +72,10 @@ def data_key_in(body) -> str:
 
 def check_data_key(k: dict, secret: str) -> None:
     """The data source takes the key, or SourceError says why (never with the key in it)."""
+    if k.get("cloud") == "hf":
+        from . import hfjobs
+        hfjobs.check(secret)
+        return
     from . import datasources
     if k["data"] == "freesound":
         datasources.check_freesound_key(secret)
@@ -111,7 +118,10 @@ class Keys:
                         labs.append(r["name"])
         else:
             from .labs import has_cloud
-            labs = [r["name"] for r in c.execute("SELECT * FROM labs WHERE head=? ORDER BY name", (me,)) if has_cloud(r)]
+            from .sandbox import spec_of
+            want = "hf" if k.get("cloud") == "hf" else "modal"     # the notebooks whose cloud is this one
+            labs = [r["name"] for r in c.execute("SELECT * FROM labs WHERE head=? ORDER BY name", (me,))
+                    if has_cloud(r) and (spec_of(r)["provider"] == want or want == "modal")]
         bits = ([plural(len(agents), "agent")] if agents else []) + \
                ([("runs in " if k["provider"] else "the cloud machine in ") + plural(len(labs), "notebook")] if labs else [])
         return {"agents": agents, "notebooks": labs, "words": " · ".join(bits) or "Nothing uses it yet"}
@@ -127,7 +137,7 @@ class Keys:
             out["where"] = PROVIDERS[k["provider"]]["where"]
             if k.get("save"):                         # an own model server: saved with its address; Keys shows its host
                 out["save"], out["host"] = k["save"], ((s.get("hosts") or [None])[0] if s else None)
-        elif k.get("data"):
+        elif k.get("data") or k.get("cloud"):
             out["where"], out["save"] = k["where"], f"/me/keys/{k['id']}"
         else:
             out["where"] = "modal.com → Settings → API tokens"
@@ -155,7 +165,7 @@ class Keys:
         try:
             if k["provider"]:
                 self.hub.hosted.chat(k["provider"]).check_key(secret)
-            elif k.get("data"):
+            elif k.get("data") or k.get("cloud"):
                 check_data_key(k, secret)
             else:
                 self.hub.cloud.Box.check(secret)
@@ -173,14 +183,14 @@ class Keys:
     def save(self, me: str, kid: str, secret: str) -> dict:
         """A data source's key (Freesound), checked with the source first, then sealed in the vault."""
         k = BY_ID.get(kid)
-        if not k or not k.get("data"):
+        if not k or not (k.get("data") or k.get("cloud")):
             raise KeysError(f"No data key called {kid}. AI keys are saved with their company; Modal's with the cloud machine.")
         from .vault import VaultError, scrub
         secret = secret.strip()
         try:
             check_data_key(k, secret)
         except Exception as e:
-            if type(e).__name__ != "SourceError":
+            if type(e).__name__ not in ("SourceError", "SandboxError"):
                 raise KeysError(f"Couldn't check it with {k['name']} ({type(e).__name__}). Try again in a moment.") from None
             raise KeysError(scrub(str(e), secret)) from None
         try:
