@@ -469,12 +469,15 @@ class Labs:
                 if t["status"] == "stuck" and hub.tasks.on_run(c, t):
                     continue                                    # it waits on its own run, or its run's result went on as a new task
                 if t["status"] == "stuck":
-                    why = " ".join((t["result"] or "").split())
-                    from .narrate import stuck_card                 # what unsticks it: tasks stuck for one reason are one thing to do
-                    card = stuck_card({"kind": "task", "status": "stuck", "result": t["result"]}) or {}
+                    from .narrate import stuck_card, sentences      # what unsticks it: tasks stuck for one reason are one thing to do
+                    card = stuck_card({"kind": "task", "status": "stuck", "result": t["result"],
+                                       "stuck_ask": t["stuck_ask"] if "stuck_ask" in t.keys() else None}) or {}
                     cause = f"keep:{card.get('limit')}" if card.get("action") == "keep" else card.get("action")
-                    out.append({"kind": "stuck", "who": t["owner"], "task": t["id"], "fix": "open_task", "cause": cause,
-                                "text": f"{name(t['owner'])} is stuck on “{gist(t['what'])}”" + (f": {why[:160]}" if why else ".")})
+                    why = sentences(t["result"])
+                    text = (f"{name(t['owner'])} asks: {card['ask']}" if card.get("action") == "answer"     # its question, said whole
+                            else f"{name(t['owner'])} stopped on “{gist(t['what'])}”" + (f": {why}" if why else ".") if card.get("action") == "carry"
+                            else f"{name(t['owner'])} is stuck on “{gist(t['what'])}”" + (f": {why}" if why else "."))
+                    out.append({"kind": "stuck", "who": t["owner"], "task": t["id"], "fix": "open_task", "cause": cause, "text": text})
                 elif hub.now() - (t["touched"] or 0) > QUIET_AFTER and not (getattr(hub, "talk", None) and hub.talk.blocked(c, t["id"])):
                     out.append({"kind": "quiet", "who": t["owner"], "task": t["id"], "fix": "open_task",
                                 "text": f"{name(t['owner'])} went quiet on “{gist(t['what'])}”: nothing from it in {ago(hub.now() - t['touched'])}."})

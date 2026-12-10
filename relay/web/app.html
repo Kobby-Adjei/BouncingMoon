@@ -333,6 +333,9 @@ table.t.cmpt td, table.t.cmpt th { padding-top: 3px; padding-bottom: 3px; }
 
 /* a cell: the run button and its count on the left, then what ran, then what came out */
 .cell { display: flex; margin-top: 14px; scroll-margin-top: calc(var(--top, 86px) + 14px); }
+/* where a link landed: a blue mark (needs you) that fades, so the eye finds the spot */
+.landed { outline: 2px solid var(--blue, #2f6fdf); outline-offset: 4px; border-radius: 6px; transition: outline-color .6s; }
+@media (prefers-reduced-motion: reduce) { .landed { transition: none; } }
 /* the notebook reads oldest to newest: where it moved on to a step, the step's name and a thin rule */
 .stepline { display: flex; margin-top: 30px; scroll-margin-top: calc(var(--top, 86px) + 14px); }
 .stepline .cbody { display: flex; align-items: center; gap: 12px; }
@@ -881,9 +884,14 @@ p.bbody.dim { border-left-color: var(--line); font-size: 15px; }
 .sb-checklist li.done > span:last-child { color: var(--ink2); }
 .sb-box { display: inline-grid; place-items: center; width: 14px; height: 14px; border: 1.5px solid var(--edge); border-radius: 3px; font-size: 11px; line-height: 1; color: var(--green); transform: translateY(2px); }
 .sb-scroll { overflow-x: auto; max-width: 100%; }
+/* a table sits in its own box, its header on a tint, so it never blends into the text around it */
+.sb-tablebox .sb-scroll { border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
 .sb-table { border-collapse: collapse; font-size: 14px; min-width: 100%; }
-.sb-table th, .sb-table td { padding: 5px 12px 5px 0; border-bottom: 1px solid var(--line2); text-align: left; vertical-align: top; }
-.sb-table th { font-weight: 600; color: var(--ink2); font-size: 13px; border-bottom-color: var(--line); white-space: nowrap; }
+.sb-table th, .sb-table td { padding: 8px 14px; border-bottom: 1px solid var(--line2); text-align: left; vertical-align: top; }
+.sb-table th { font-weight: 600; color: var(--ink); font-size: 13.5px; background: var(--code); border-bottom-color: var(--line); white-space: nowrap; }
+.sb-table tbody tr:last-child td { border-bottom: 0; }
+.sb-table td:first-child { font-weight: 600; }
+.sb-table td.ok, .sb-table td.no { font-weight: 600; }
 .sb-table .n { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .sb-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 0; border: 1px solid var(--line); border-radius: 6px; }
 .sb-col { padding: 10px 12px; min-width: 0; }
@@ -960,6 +968,10 @@ button.lvgo:hover { background: var(--hover); color: var(--ink); }
 .lvbrief .lvgo { cursor: pointer; text-align: left; }
 .lvbrief .lvage { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; color: var(--ink2); font-size: 13.5px; }
 .lvgoal { font-weight: 600; }
+/* "Where we are" and the like: a label above what it says, in another face and weight, so the line has an order */
+.lvcol { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
+.lvlab { font: 600 13.5px/1.3 var(--sans); letter-spacing: .04em; text-transform: uppercase; color: var(--ink2); }
+.nq { font-weight: 600; color: var(--ink); }
 .lvfaces { flex: none; display: inline-flex; align-items: center; gap: 2px; margin-top: 1px; padding: 3px 6px; border: 0; border-radius: 999px; background: none; color: var(--ink2); cursor: pointer; }
 .lvfaces:hover { background: var(--hover); color: var(--ink); }
 .lvfaces .av.lvav + .av.lvav { margin-left: -5px; }
@@ -1181,7 +1193,9 @@ table.t.newteam td { vertical-align: middle; }
 .rdbody blockquote { padding-left: 14px; border-left: 2px solid var(--line); color: var(--ink2); }
 .rdbody code, .rdbody pre { font: 13.5px/1.55 var(--mono); }
 .rdbody pre { padding: 12px 14px; border: 1px solid var(--line2); border-radius: 4px; background: var(--code); overflow-x: auto; }
-.rdbody table { border-collapse: collapse; font: 15px/1.45 var(--sans); }
+.rdbody table { border-collapse: separate; border-spacing: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; font: 15px/1.45 var(--sans); }
+.rdbody th { background: var(--code); font-weight: 600; }
+.rdbody tr:last-child td { border-bottom: 0; }
 .rdbody th, .rdbody td { padding: 6px 10px; border-bottom: 1px solid var(--line2); text-align: left; }
 .rdbody a { color: var(--blue-ink); }
 .rdmade { display: flex; align-items: center; gap: 10px; margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line2); font: 13.5px/1.4 var(--sans); color: var(--ink2); }

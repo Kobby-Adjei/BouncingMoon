@@ -20,6 +20,7 @@ Every line is the record's or the agent's own words: nothing here is written by 
 from __future__ import annotations
 
 import math
+import json
 import re
 from typing import Optional
 
@@ -190,6 +191,15 @@ def stuck_card(x: dict, lab: Optional[dict] = None) -> Optional[dict]:
     then try again), net (Let it download: one run of the task may use the internet)."""
     if x.get("kind") not in ("task", "check") or x.get("status") != "stuck":
         return None
+    need = x.get("stuck_ask")
+    if isinstance(need, str):
+        try:
+            need = json.loads(need)
+        except ValueError:
+            need = None
+    if need and need.get("ask") and need.get("options"):   # it said what it needs: its question, and its answers as buttons
+        return {"state": "need", "what": line(need["ask"]), "todo": None, "action": "answer", "alt": None,
+                "ask": need["ask"], "options": need["options"][:3]}
     lab, res = lab or {}, str(x.get("result") or "")
     kind = limit_of(res)
     if kind == "budget":
@@ -254,8 +264,28 @@ def stuck_card(x: dict, lab: Optional[dict] = None) -> Optional[dict]:
                 "todo": "Ask it to open the original combined audio with inspect_data, then give the verdict.",
                 "action": "inspect", "alt": None,
                 "prompt": "Use inspect_data on the original combined audio to create the data-check record, then submit the verdict. Saved measurements alone don't count."}
-    return {"state": "fail", "what": line("Stuck: " + (first_line(res) or "it says why below")), "todo": "Reply with what it needs, or try again.",
-            "action": "reply", "alt": "retry"}
+    # it stopped with a report and no question (often a result, not a blocker): what it said, whole sentences, and one
+    # tap to let it take the next step itself; Reply to steer it is second
+    return {"state": "need", "what": sentences(res) or "It stopped without saying why.", "todo": "It didn't ask you anything.",
+            "action": "carry", "alt": "reply"}
+
+
+def sentences(text, n: int = 160) -> Optional[str]:
+    """The first whole sentences of text that fit in n characters, never cut mid-word (one long sentence ends in …)."""
+    t = " ".join(str(text or "").replace("**", "").replace("`", "").split())
+    t = re.sub(r"^#{1,6}\s+", "", t)
+    t = re.sub(r"(?:^|\s)[-•*]\s+(?=\S)", " ", t).strip()     # list marks: their items read as sentences
+    if not t:
+        return None
+    parts = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"“(])", t)
+    out = ""
+    for s in parts:
+        if len(out) + len(s) + (1 if out else 0) > n:
+            break
+        out = f"{out} {s}" if out else s
+    if out:
+        return out
+    return t[:n - 1].rsplit(" ", 1)[0].rstrip(",;:-–") + "…"
 
 
 # "I recommend FSD50K because…": a named thing (capitalised, or with a digit) it picked, up to four words
@@ -269,7 +299,7 @@ def approved_card(x: dict, card: Optional[dict]) -> Optional[dict]:
     back with the question and the answer quoted (the app's reply); Reply stays the second choice. Only the plain
     stuck card, only a task (a check's reply is routed elsewhere), only a person's answer (not autopilot's, not a model
     proposal), and only when the latest answer on the task is that approval."""
-    if not card or card.get("action") != "reply" or card.get("alt") != "retry" or x.get("kind") != "task":
+    if not card or card.get("action") not in ("reply", "carry") or x.get("kind") != "task":
         return card
     from .talk import go_ahead
     th, done = x.get("thread") or [], x.get("finished") or 0
@@ -374,7 +404,8 @@ def state_of(x: dict) -> str:
         if st == "working":
             return "work"
         if st == "stuck":
-            return "paused" if limit_of(x.get("result")) else "fail"
+            card = stuck_card(x) or {}
+            return card.get("state") or ("paused" if limit_of(x.get("result")) else "fail")
         if st == "done":
             return "fail" if k == "check" and x.get("verdict") == "fails" else "ok"
         return "plain"

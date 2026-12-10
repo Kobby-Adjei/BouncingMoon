@@ -44,6 +44,29 @@ FIX_ROUNDS = 2                # a failed check's fix, then its check failing aga
 ALIVE_EVERY = 60              # a connected agent's tool calls mark its working task alive at most this often
 THEN_MAX = 3                  # tasks an agent may hand on in one finish_task
 RESULT_MAX = 32_000           # a task's full result, kept whole: a checker reads every citation in it
+ASK_MAX, ANSWER_MAX = 200, 48  # a stuck task's one question for the person, and each answer they can tap (2 or 3)
+STUCK_NEEDS = ("Stuck needs `ask`: the one question the person answers to unblock you, in plain words (\"Measure the other 27 "
+               "clips?\"), and `options`: 2 or 3 short answers they can tap, your recommendation first ([\"Yes, measure them\", "
+               "\"Skip them\"]). Nothing to ask them? It isn't stuck: finish with your result and say what's next.")
+
+
+def stuck_ask(ask, options) -> Optional[dict]:
+    """A stuck task's question and its answers, as stored (None when it has none), or TaskError saying what's wrong."""
+    ask = " ".join(str(ask or "").split())
+    if not ask and not options:
+        return None
+    if len(ask) < 3 or len(ask) > ASK_MAX:
+        raise TaskError(f"ask: one question, at most {ASK_MAX} characters. " + STUCK_NEEDS)
+    if not isinstance(options, list):
+        raise TaskError("options: a list of 2 or 3 short answers. " + STUCK_NEEDS)
+    out = []
+    for o in options:
+        o = " ".join(str(o or "").split())
+        if o and o.lower() not in {x.lower() for x in out}:
+            out.append(o[:ANSWER_MAX])
+    if not 2 <= len(out) <= 3:
+        raise TaskError("options: 2 or 3 different short answers. " + STUCK_NEEDS)
+    return {"ask": ask, "options": out}
 DIGEST_CHARS = 4_000          # of each file attached to a task, what a checker gets with the result
 DIGEST_FILES = 4
 VERDICTS = ("holds", "partly", "fails")
@@ -81,6 +104,8 @@ class FinishIn(BaseModel):
     result: str = Field(default="", max_length=RESULT_MAX)
     verdict: Optional[str] = None
     stuck: bool = False
+    ask: Optional[str] = Field(default=None, max_length=1000)
+    options: Optional[list] = None
     claims: Optional[list] = None
     finding: Optional[str] = None
 
@@ -196,6 +221,8 @@ class Tasks:
                 if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reads'").fetchone():   # from before: the task's message, read
                     c.execute("UPDATE lab_tasks SET seen=(SELECT r.time FROM reads r WHERE r.msg=lab_tasks.msg AND r.handle=lab_tasks.owner)"
                               " WHERE msg IS NOT NULL")
+            if "stuck_ask" not in cols:                                          # a stuck task's question for the person, with its answers
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN stuck_ask TEXT")
             if "note" not in cols:                                               # why it was sent back, for its owner
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN note TEXT")
             if "nudged" not in cols:                                             # reminders finish_task gave once (chore, repeat)
@@ -573,8 +600,15 @@ class Tasks:
 
     def finish(self, me: str, n: int, result: str, media: list, verdict: Optional[str] = None, stuck: bool = False,
                then: Optional[list] = None, claims: Optional[list] = None, finding: Optional[str] = None, typed: bool = False,
-               mode: Optional[str] = None, mode_lab: Optional[str] = None) -> dict:
+               mode: Optional[str] = None, mode_lab: Optional[str] = None, ask: Optional[str] = None,
+               options: Optional[list] = None, strict: bool = False) -> dict:
+        """`strict` (an agent's finish_task): stuck says what it needs, as a question with answers to tap (STUCK_NEEDS)."""
         then = then or []
+        need = stuck_ask(ask, options) if stuck else None
+        if stuck and strict and not need:
+            from .narrate import stuck_card            # a blocker the hub knows (a limit, a key, the internet) has its own button
+            if (stuck_card({"kind": "task", "status": "stuck", "result": result}) or {}).get("action") == "carry":
+                raise TaskError(STUCK_NEEDS)
         if len(then) > THEN_MAX:
             raise TaskError(f"Hand on at most {THEN_MAX} tasks at once.")
         talk = getattr(self.hub, "talk", None)
@@ -590,7 +624,7 @@ class Tasks:
         nudge = self.nudge(me, n, result, typed)
         if nudge:
             raise TaskError(nudge)
-        out = self._finish(me, n, result, media, verdict, stuck, then, claims, finding, typed, mode, mode_lab)
+        out = self._finish(me, n, result, media, verdict, stuck, then, claims, finding, typed, mode, mode_lab, need)
         if isinstance(out, _Refused):                 # nothing of the finish was written; the refusal was, in the same transaction
             raise TaskError(out.problems)
         return out
@@ -621,7 +655,7 @@ class Tasks:
                 c.execute("UPDATE lab_tasks SET nudged=? WHERE id=?", (json.dumps(sorted(done)), n))
             return said
 
-    def _finish(self, me, n, result, media, verdict, stuck, then, claims, finding, typed=False, mode=None, mode_lab=None) -> dict:
+    def _finish(self, me, n, result, media, verdict, stuck, then, claims, finding, typed=False, mode=None, mode_lab=None, need=None) -> dict:
         with self.hub.store.tx() as c:
             r = self._mine(c, me, n)
             if "held" in r.keys() and r["held"] and not (r["held"] == "stopped" and r["started"]):
@@ -659,8 +693,9 @@ class Tasks:
             status = "stuck" if stuck else "done"
             if media and not self.hub.files_ok(c, me):
                 raise TaskError(self.hub.FILES_OFF.format(who=me))
-            c.execute("UPDATE lab_tasks SET status=?, verdict=?, result=?, summary=?, finished=?, touched=? WHERE id=?",
-                      (status, verdict, result[:RESULT_MAX] or None, first_line(result) or None, now, now, n))
+            c.execute("UPDATE lab_tasks SET status=?, verdict=?, result=?, summary=?, finished=?, touched=?, stuck_ask=? WHERE id=?",
+                      (status, verdict, result[:RESULT_MAX] or None, first_line(result) or None, now, now,
+                       json.dumps(need) if need else None, n))
             self._ended(c, n)
             self.hub.labs.attach(c, lab["id"], me, media, task=n)          # what it wrote and what its code saved: the lab's files now
             head = (f"Task {n} stuck: " if stuck else f"Check of task {r['checks']}: {VERDICT_WORDS[verdict]}. " if r["kind"] == "check"
@@ -843,7 +878,8 @@ class Tasks:
             if me != lab["head"]:
                 raise TaskError("Only the lab's head lets a run use the internet.")
             ns = [t["id"] for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND status='stuck' ORDER BY id", (lab["id"],))
-                  if (stuck_card({"kind": "task", "status": "stuck", "result": t["result"]}) or {}).get("action") == "net" and not self.on_run(c, t)]
+                  if (stuck_card({"kind": "task", "status": "stuck", "result": t["result"], "stuck_ask": t["stuck_ask"] if "stuck_ask" in t.keys() else None})
+                      or {}).get("action") == "net" and not self.on_run(c, t)]
         if not ns:
             raise TaskError("No task here is stuck on the internet now.")
         done, why = [], []
@@ -1216,9 +1252,9 @@ class Tasks:
 def mount(app, hub, tasks: Tasks) -> None:
     auth = hub.auth
 
-    def guard(fn, *a):
+    def guard(fn, *a, **kw):
         try:
-            return fn(*a)
+            return fn(*a, **kw)
         except TaskError as e:
             raise HTTPException(400, str(e)) from None
         except Exception as e:
@@ -1299,7 +1335,8 @@ def mount(app, hub, tasks: Tasks) -> None:
 
     @app.post("/tasks/{n}/finish")
     def finish(n: int, body: FinishIn, me: dict = Depends(auth)):
-        return guard(tasks.finish, who(me)["handle"], n, body.result, [], body.verdict, body.stuck, None, body.claims, body.finding)
+        return guard(tasks.finish, who(me)["handle"], n, body.result, [], body.verdict, body.stuck, None, body.claims, body.finding,
+                     ask=body.ask, options=body.options)
 
     @app.post("/tasks/{n}/sources")
     def open_source(n: int, body: SourceIn, me: dict = Depends(auth)):
