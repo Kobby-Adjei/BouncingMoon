@@ -158,6 +158,7 @@ ONLINE_FOR = 60               # seconds: a runner asks for work every few second
 SEALED_RELEASE = 6            # the first helper that runs containers with no network unless a run needs it (cli.py)
 CLOUD_RUNNER = "cloud"        # the runner name of runs BouncingMoon sends to a lab's cloud machine (sandbox.py)
 LOST_AFTER = 600              # seconds without a word from a running experiment's machine
+MOVE_AFTER = 300              # seconds a lab's computer is off before a run waiting on it moves to another of the lab's machines
 FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.\-]{0,80}\.(py|ipynb)$")
 PACKAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-\[\],<>=!~ ]{0,100}$")
 FINISHED = ("done", "failed", "stopped", "timed_out", "declined")
@@ -393,11 +394,11 @@ class Experiments:
         with self.hub.store.ro() as c:
             if not c.execute("SELECT 1 FROM sqlite_master WHERE name='labs'").fetchone():
                 return False
-            lab = c.execute("SELECT runtime FROM labs WHERE thread=?", (thread,)).fetchone()
             if runner == CLOUD_RUNNER and cloud_by:
                 return True
             offered = bool(runner) and self.offered(c, thread, runner)
-        return bool(lab and runner and (offered or runner == lab["runtime"] or (runner == CLOUD_RUNNER and lab["runtime"] == "cloud")))
+            pool = self.lab_pool(c, thread)
+        return bool(runner and (offered or runner in pool))
 
     def offered(self, c, thread: int, machine: str):
         """A member's machine the head took for this notebook (labs.lab_machines), else None."""
@@ -572,6 +573,46 @@ class Experiments:
             return None
         return (r["runtime"] or None) if r else None
 
+    def lab_pool(self, c, thread: int) -> list:
+        """Every machine a lab may run on, its default first (labs.machines_of): "cloud" and its head's computers."""
+        try:
+            r = c.execute("SELECT * FROM labs WHERE thread=?", (thread,)).fetchone()
+        except Exception:
+            return []
+        from .labs import machines_of
+        return machines_of(r) if r else []
+
+    def place(self, c, lab, r, skip: tuple = (), now_only: bool = False) -> Optional[str]:
+        """Where a run that names no machine goes, among its lab's machines: one that calls models only in the cloud (the
+        hub keeps the keys there), a GPU run only where there is a GPU (the cloud has one); of the rest, a connected
+        computer with nothing to do, then the cloud, then the connected computer with the shortest queue, and last one
+        that isn't connected (the run waits for it). None: none of the lab's machines can take it."""
+        from .labs import machines_of
+        models = "models" in r.keys() and bool(json.loads(r["models"] or "[]"))
+        gpu = bool(PRESETS.get(r["preset"], {}).get("gpu"))
+        cloud = getattr(self.hub, "cloud", None)
+        best = None
+        for i, h in enumerate(machines_of(lab)):
+            if h in skip:
+                continue
+            if h == CLOUD_RUNNER:
+                if not (cloud and cloud.has_key(lab["head"])) or cloud.lab_left(c, lab) < 60:
+                    continue
+                rank = (1, 0)
+            else:
+                if models or self.hub.person_of(c, h) != lab["head"]:
+                    continue
+                m = self.machine(c, h)
+                if not m or (gpu and not m["gpus"]):
+                    continue
+                load = m["queued"] + (1 if m["busy"] else 0)
+                rank = (0, 0) if m["online"] and not load else (2, load) if m["online"] else (3, load)
+                if now_only and not m["online"]:
+                    continue
+            if best is None or (rank, i) < best[0]:
+                best = ((rank, i), h)
+        return best[1] if best else None
+
     def is_runner(self, c, h: str) -> bool:
         r = c.execute("SELECT role, caps FROM agents WHERE handle=?", (h,)).fetchone()
         return bool(r) and r["role"] == "agent" and CAPABILITY in json.loads(r["caps"] or "[]")
@@ -616,33 +657,39 @@ class Experiments:
                 raise ExperimentError(str(e)) from None
             if body.from_run and not parent:
                 raise ExperimentError(f"from_run: {body.from_run[:40]} isn't a run in this lab that you can see.")
-            lab_machine = self.lab_runtime(c, thread)               # the lab's machine, unless the agent named one
-            runner = body.runner or (lab_machine if lab_machine and self.is_runner(c, lab_machine) else None)
-            own_machine = lab_machine is not None and (runner is None or runner == lab_machine)
+            lab_machine = self.lab_runtime(c, thread)               # the lab's default machine, unless the agent named one
+            pool = self.lab_pool(c, thread)
+            # several machines: left unnamed, it goes to whichever is free when it's approved (place); one: that one
+            runner = body.runner or (lab_machine if len(pool) == 1 and lab_machine and self.is_runner(c, lab_machine) else None)
+            own_machine = bool(pool) and (runner is None or runner in pool)
             for mid in body.inputs:
                 # a lab's file goes to the machine its head chose for the lab, never to someone else's
                 f = hub.labs.has_file(c, lab["id"], mid)
                 if f and not f["revoked"] and own_machine:
                     continue
                 if f and lab_machine and f["created_by"] != me:
-                    raise ExperimentError(f"Input {mid[:40]} is one of the lab's files: it goes only to {lab_machine}, the "
-                                          "machine the lab's head chose. Leave runner out to run it there.")
+                    raise ExperimentError(f"Input {mid[:40]} is one of the lab's files: it goes only to the lab's machines "
+                                          f"({', '.join(pool)}), the ones its head chose. Leave runner out, or name one of those.")
                 try:
                     if hub.files.check_access(me, mid)["revoked"]:
                         raise ExperimentError("removed")
                 except Exception:
                     raise ExperimentError(f"Input {mid[:40]} isn't a file in a lab of yours (use a file id from lab_files, m_…).")
-            if runner and not self.is_runner(c, runner):
+            if runner == CLOUD_RUNNER and CLOUD_RUNNER not in pool:
+                raise ExperimentError("This lab doesn't run in the cloud. Leave runner out, or name one of its machines: " + (", ".join(pool) or "it has none yet") + ".")
+            if runner and runner != CLOUD_RUNNER and not self.is_runner(c, runner):
                 raise ExperimentError(f"{runner} isn't a BouncingMoon runner. Leave runner out to let the approver pick a machine.")
-            approver = hub.person_of(c, runner) if runner else hub.person_of(c, me)
-            if not runner and lab_machine == CLOUD_RUNNER:      # a lab in the cloud: its head approves (their Modal account)
+            approver = hub.person_of(c, runner) if runner and runner != CLOUD_RUNNER else hub.person_of(c, me)
+            if (not runner and pool) or runner == CLOUD_RUNNER:  # the lab's own machines are its head's: its head approves
                 approver = lab["head"]
-            models, model_ids = self.model_ids_of(body, models, lab_machine == CLOUD_RUNNER and not runner, lab["head"])
+            cloud_ok = CLOUD_RUNNER in pool and runner in (None, CLOUD_RUNNER)
+            models, model_ids = self.model_ids_of(body, models, cloud_ok, lab["head"])
             if body.model_cap is not None and not models:
                 raise ExperimentError("model_cap is for a run that calls models: name them in models, or call bm.model in the code.")
-            if models and (runner or lab_machine != CLOUD_RUNNER):
+            if models and not cloud_ok:
                 raise ExperimentError("Model calls run only in the lab's cloud machine, where the hub keeps the keys out of the "
-                                      "machine. This lab's machine isn't the cloud: its head can switch it, or leave models out.")
+                                      "machine. " + ("Leave runner out: it goes to the cloud." if CLOUD_RUNNER in pool else
+                                                     "The cloud isn't one of this lab's machines: its head can add it, or leave models out."))
             eid = "ex_" + uuid.uuid4().hex[:10]
             now = hub.now()
             c.execute("INSERT INTO experiments(id,thread,proposed_by,title,why,filename,code,preset,requirements,inputs,"
@@ -867,7 +914,16 @@ class Experiments:
             if offer:                                  # a member's machine the head took: the head sends runs to it
                 return self._approve_on_offer(c, me, r, offer)
             runner = runner or r["runner"]
-            if not runner and self.lab_runtime(c, r["thread"]) == CLOUD_RUNNER:
+            if not runner and lab_ is not None and self.lab_pool(c, r["thread"]) and me["handle"] == lab_["head"]:
+                runner = self.place(c, lab_, r)        # the free one among the lab's machines
+                if not runner:
+                    raise ExperimentError("None of this lab's machines can take this run" + (": a run that calls models needs the cloud."
+                                          if "models" in r.keys() and json.loads(r["models"] or "[]") else
+                                          ": it needs a GPU." if PRESETS.get(r["preset"], {}).get("gpu") else
+                                          ". Add your Modal key, or connect one of its computers."))
+            if runner == CLOUD_RUNNER and CLOUD_RUNNER not in self.lab_pool(c, r["thread"]):
+                raise ExperimentError("The cloud isn't one of this lab's machines. Its head can add it where code runs.")
+            if runner == CLOUD_RUNNER or (not runner and self.lab_runtime(c, r["thread"]) == CLOUD_RUNNER):
                 head = c.execute("SELECT * FROM labs WHERE thread=?", (r["thread"],)).fetchone()
                 if not head or head["head"] != me["handle"]:
                     raise ExperimentError(f"This lab runs in {head['head'] if head else 'its head'}'s cloud account, so only they can approve.")
@@ -983,7 +1039,9 @@ class Experiments:
 
     # ------------------------------------------------------------ the runner's side
     def sweep(self, c) -> None:
-        """A running experiment whose machine went quiet has failed: say so, once."""
+        """A running experiment whose machine went quiet has failed: say so, once. An approved one still waiting on one of
+        its lab's computers that has been off for a while moves to another of the lab's machines that can run it now."""
+        self.move_waiting(c)
         cutoff = self.hub.now() - LOST_AFTER
         for r in c.execute("SELECT * FROM experiments WHERE status='running' AND last_beat<? AND runner!=?", (cutoff, CLOUD_RUNNER)).fetchall():
             now = self.hub.now()
@@ -992,6 +1050,32 @@ class Experiments:
             self.hub.labs.event_in(c, r["thread"], "run", f"“{r['title']}” stopped: {r['runner']} stopped answering.", ref=r["id"])
             ended(self.hub, c, self.row(c, r["id"]), "failed", f"stopped because {r['runner']} stopped answering")
             self.hub.lab_changed(c, r["thread"])
+
+    def move_waiting(self, c) -> None:
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='labs'").fetchone():
+            return
+        from .labs import machines_of
+        now = self.hub.now()
+        for r in c.execute("SELECT * FROM experiments WHERE status='approved' AND runner IS NOT NULL AND runner!=?", (CLOUD_RUNNER,)).fetchall():
+            lab = c.execute("SELECT * FROM labs WHERE thread=?", (r["thread"],)).fetchone()
+            if not lab or ("paused" in lab.keys() and lab["paused"]):
+                continue
+            pool = machines_of(lab)
+            if len(pool) < 2 or r["runner"] not in pool:
+                continue                                  # a member's offered machine, or the lab's only one: it waits
+            m = self.machine(c, r["runner"])
+            if m and (m["online"] or (m["last_seen"] and now - m["last_seen"] < MOVE_AFTER)):
+                continue
+            to = self.place(c, lab, r, skip=(r["runner"],), now_only=True)
+            if not to or (to != CLOUD_RUNNER and r["sealed_only"] and not (self.machine(c, to) or {}).get("docker")):
+                continue
+            c.execute("UPDATE experiments SET runner=?, updated=? WHERE id=? AND status='approved'", (to, now, r["id"]))
+            self.hub.labs.event_in(c, r["thread"], "run", f"Moved “{r['title']}” from {r['runner']}, which isn't connected, to "
+                                   f"{'the cloud' if to == CLOUD_RUNNER else to}.", ref=r["id"])
+            self.hub.lab_changed(c, r["thread"])
+            hook = getattr(self.hub, "on_cloud_run", None)
+            if to == CLOUD_RUNNER and hook:
+                self.hub.store.after_commit(lambda eid=r["id"]: hook(eid))
 
     def cloud_restarted(self, c) -> list:
         """At startup: a cloud run still marked running lost its thread with the old process, so nothing would ever
@@ -1150,9 +1234,10 @@ class Experiments:
         blind step's hidden files stay out (as sandbox.stage does)."""
         labs = getattr(self.hub, "labs", None)
         lab = c.execute("SELECT id, head, runtime FROM labs WHERE thread=?", (thread,)).fetchone() if labs else None
-        if not lab or (lab["runtime"] != runner and not self.offered(c, thread, runner)):
-            return []                       # only the machine the head chose for this lab (or took from a member) gets its files
-        offer = self.offered(c, thread, runner) if lab["runtime"] != runner else None
+        mine = runner in self.lab_pool(c, thread)
+        if not lab or (not mine and not self.offered(c, thread, runner)):
+            return []                       # only the machines the head chose for this lab (or took from a member) get its files
+        offer = self.offered(c, thread, runner) if not mine else None
         try:
             files = labs.files(who or lab["head"], lab["id"])["files"]
             if offer:                       # a member's machine: only what its person may see too (a blind step's hidden files stay off it)

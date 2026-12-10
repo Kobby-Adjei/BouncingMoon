@@ -378,3 +378,30 @@ def test_the_helper_reports_its_release():
 def test_a_plan_default_model_says_nothing_on_the_cell():
     js = open(os.path.join(os.path.dirname(DC.__file__), "web", "app.js")).read()
     assert "On its plan's default model" not in js
+
+
+def test_a_checker_opens_a_data_check_again_by_its_files_in_any_order(board):
+    """A data check's record is the list of files inspect_data read, cut at 200 characters: a checker who inspects the
+    same files in another order, one at a time, or a newer version of one, has opened it. A different file hasn't."""
+    c, app, kobby, labx = board
+    clip = upload(c, kobby, labx, "tap.wav", wav_bytes(1.0, kind="noise"))
+    quiet = upload(c, kobby, labx, "quiet.wav", wav_bytes(1.0, kind="silence"))
+    other = upload(c, kobby, labx, "other.wav", wav_bytes(1.0, kind="tone"))
+    n = give(app, labx["id"], "claude", "Measure the clips.")
+    app.state.hosted.call("claude", lab_row(labx), "inspect_data", {"ids": [clip, quiet]}, n)
+    prov = app.state.provenance
+    with app.state.store.ro() as cx:
+        ref = next(r["ref"] for r in prov.opened_in(cx, n) if r["ref"].startswith("inspect:"))
+    k = give(app, labx["id"], "claude", "Check it.")
+    app.state.hosted.call("claude", lab_row(labx), "inspect_data", {"id": quiet}, k)       # the other order, one at a time
+    with app.state.store.ro() as cx:
+        assert prov.same_inspection(cx, k, ref, prov.opened_in(cx, k)) is None            # tap.wav not opened yet
+    app.state.hosted.call("claude", lab_row(labx), "inspect_data", {"id": clip}, k)
+    with app.state.store.ro() as cx:
+        mine = prov.opened_in(cx, k)
+        assert prov.same_inspection(cx, k, ref, mine)["ref"].startswith("inspect:")
+        assert prov.same_inspection(cx, k, f"inspect:{clip},{quiet},{other[:9]}", mine) is None    # cut short: other.wav isn't opened
+    j = give(app, labx["id"], "claude", "Check it again.")
+    app.state.hosted.call("claude", lab_row(labx), "inspect_data", {"ids": [other]}, j)
+    with app.state.store.ro() as cx:
+        assert prov.same_inspection(cx, j, ref, prov.opened_in(cx, j)) is None             # another file is not the same check

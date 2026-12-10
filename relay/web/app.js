@@ -1303,16 +1303,18 @@ async function stopAll() {
 // The machine, in the toolbar: its name and a dot when it's connected ("!" when it isn't; the words are in its label).
 // It opens the Runtime menu; with no machine yet it says Connect and goes straight to where one is chosen.
 const machineWord = (m) => m.cloud ? "Cloud CPU" : m.handle;
-const cloudMinutes = (lab) => lab.runtime && lab.runtime.cloud && lab.cloud_limit ? `${Math.round((lab.cloud_seconds || 0) / 60)}/${lab.cloud_limit} min` : "";
+const cloudMinutes = (lab) => ((lab.runtime && lab.runtime.cloud) || (lab.runs_on || []).some((m) => m.cloud)) && lab.cloud_limit ? `${Math.round((lab.cloud_seconds || 0) / 60)}/${lab.cloud_limit} min` : "";
 function runtimeButton() {
   const lab = NB && NB.lab, m = lab && lab.runtime;
   if (!lab) return null;
   if (!m) return h("button", { class: "btn rt" + (isHead() ? " call" : ""), type: "button", "data-k": "rt", onclick: runtimeSheet, title: isHead() ? "Choose where code runs" : `${lab.head} hasn't chosen a machine` }, "Choose computer");
-  const up = m.cloud ? m.ready : m.online;
-  const say = `${m.cloud ? "Cloud machine: sealed, no internet" : m.handle}. ${up ? (m.busy ? "Running" : "Connected") : m.cloud ? "Its Modal key is missing" : "Not connected"}.`
-    + (m.cloud && lab.cloud_limit ? ` ${Math.round((lab.cloud_seconds || 0) / 60)} of ${lab.cloud_limit} cloud minutes used.` : "");
+  const all = lab.runs_on && lab.runs_on.length ? lab.runs_on : [m], live = (x) => x.cloud ? x.ready : x.online;
+  const up = all.some(live);
+  const one = (x) => `${x.cloud ? "Cloud machine: sealed, no internet" : x.handle}, ${live(x) ? (x.busy ? "running" : "connected") : x.cloud ? "its Modal key is missing" : "not connected"}`;
+  const say = (all.length > 1 ? `${all.length} machines, runs go to whichever is free: ` : "") + all.map(one).join("; ") + "."
+    + (all.some((x) => x.cloud) && lab.cloud_limit ? ` ${Math.round((lab.cloud_seconds || 0) / 60)} of ${lab.cloud_limit} cloud minutes used.` : "");
   return h("button", { class: "btn rt", type: "button", "data-k": "rt", "aria-haspopup": "menu", "aria-expanded": "false", title: say, "aria-label": say, onclick: (e) => menu(e.currentTarget, runtimeMenu()) },
-    h("span", { text: machineWord(m) }), up ? h("span", { class: "rtdot", "aria-hidden": "true" }) : h("span", { class: "no", "aria-hidden": "true", text: "!" }));
+    h("span", { text: machineWord(m) + (all.length > 1 ? ` + ${all.length - 1}` : "") }), up ? h("span", { class: "rtdot", "aria-hidden": "true" }) : h("span", { class: "no", "aria-hidden": "true", text: "!" }));
 }
 // The notebook's money. Nothing about it shows at rest: the chip is in the toolbar only when work stopped at the budget
 // (blue: it waits on you) or 80% is used (amber, "almost out"). Runtime › Budget… has it the rest of the time.
@@ -5932,14 +5934,6 @@ async function runtimeSheet() {
   let pairing = null, pairedName = null, machineName = "lab-4090";
   let pairingPoll = null;
   const stopPairing = () => { clearInterval(pairingPoll); pairingPoll = null; };
-  const choose = (value, label, said) => sheet({ title: value ? `Run future code on ${label}?` : "Remove this notebook's computer?",
-    yes: value ? `Use ${label}` : "Remove computer", busy: "Saving…",
-    body: h("p", { text: value ? "This changes where the notebook sends new runs. You can change it again here."
-      : "New runs will wait until you choose a computer." }),
-    run: async () => {
-      if (LAB !== lab.id || !body.isConnected) throw new Error("Open the notebook again before changing its computer.");
-      await set({ runtime: value }, said);
-    } });
   // compute people in it offer: a member offers their computer or their own cloud, the head takes it up, and then sends
   // runs to it when approving them (each on its person's account); either of them takes it out
   const offerIt = async (machine) => { await api("POST", `/labs/${enc(lab.id)}/machines`, { machine }); if (LAB !== lab.id) return; await refresh(true); paint(); done(null, `Offered to ${nm(NB.lab.head)}`); };
@@ -5974,9 +5968,18 @@ async function runtimeSheet() {
   let ownBox = () => null;
   function paint() {
     const now = NB.lab, cur = now.runtime ? (now.runtime.cloud ? "cloud" : now.runtime.handle) : "";
-    const opt = (value, name, about, onPick) => h("button", { class: "opt", type: "button", role: "radio", "aria-checked": String(cur === value), disabled: !head,
-      onclick: async (e) => { if (cur === value && value !== "cloud") return; const b = e.currentTarget; b.disabled = true; try { await onPick(); } catch (x) { toast(x.message); } b.disabled = !head; } },
-      h("span", { class: "grow" }, h("span", { text: name }), h("span", { class: "about", text: about })), cur === value ? h("span", { class: "ok" }, ICON.check()) : null);
+    // every machine it may run on, ticked; the first is the default, and a run that names none goes to whichever is free
+    const ids = (now.runs_on && now.runs_on.length ? now.runs_on : now.runtime ? [now.runtime] : []).map((x) => x.cloud ? "cloud" : x.handle);
+    const save = (list, said) => set({ runs_on: list }, said);
+    const toggle = (value, name) => ids.includes(value) ? save(ids.filter((x) => x !== value), `${name} is out of this notebook`)
+      : save([...ids, value], ids.length ? `${name} added: runs go to whichever is free` : `Code in this notebook now runs on ${name}`);
+    const opt = (value, name, about, onPick) => { const on = ids.includes(value), first = on && ids.length > 1 && ids[0] === value;
+      return h("div", { class: "optrow" }, h("button", { class: "opt", type: "button", role: "checkbox", "aria-checked": String(on), disabled: !head, "data-k": "rt-" + value,
+        onclick: async (e) => { const b = e.currentTarget; b.disabled = true; try { await onPick(); } catch (x) { offerErr.textContent = x.message || "That didn't work."; } b.disabled = !head; } },
+        h("span", { class: "box", "aria-hidden": "true" }, on ? ICON.check() : null),
+        h("span", { class: "grow" }, h("span", { text: name }), h("span", { class: "about", text: about + (first ? " · the default" : "") }))),
+        on && !first && ids.length > 1 && head ? h("button", { class: "link quiet", type: "button", "data-k": "rt-default-" + value,
+          onclick: () => save([value, ...ids.filter((x) => x !== value)], `${name} is the default`).catch((x) => { offerErr.textContent = x.message; }) }, "Make default") : null); };
     const tokenForm = adding === "cloud" ? h("div", { class: "stack tight", style: "padding:10px 12px" },
       h("p", { class: "hint", text: "The cloud machine runs on Modal, with your own Modal key: a free account at modal.com. Add it in Keys, then pick Cloud here." }),
       h("div", null, h("button", { class: "btn primary", type: "button", "data-k": "modal-to-keys", onclick: () => openKeys("modal", true) }, "Add your Modal key in Keys"))) : null;
@@ -6048,13 +6051,14 @@ async function runtimeSheet() {
       return field(label, el, hint); };
     fill(body, ...[
       head ? null : h("p", { class: "hint", text: `${now.head}, who started this notebook, chooses where its code runs.` }),
-      h("div", { class: "opts", role: "radiogroup", "aria-label": "Where code runs" },
-        opt("cloud", cur === "cloud" ? "Cloud" : "Cloud (recommended)", cloud.has_key || cur === "cloud" ? spec : "Use a cloud computer through your Modal account. Add a Modal key to get started.", async () => { if (cloud.has_key || (now.runtime && now.runtime.cloud && now.runtime.ready)) { if (cur !== "cloud") await choose("cloud", "Cloud", "Code in this notebook now runs in the cloud"); } else { adding = adding === "cloud" ? null : "cloud"; paint(); } }),
+      head ? h("p", { class: "hint", text: "Tick one or more. A run goes to whichever is free: one that calls models to the cloud, a GPU run to a GPU. If a computer goes offline, its waiting runs move to another." }) : null,
+      h("div", { class: "opts", role: "group", "aria-label": "Where code runs" },
+        opt("cloud", ids.includes("cloud") ? "Cloud" : "Cloud (recommended)", cloud.has_key || ids.includes("cloud") ? spec : "Use a cloud computer through your Modal account. Add a Modal key to get started.", async () => { if (cloud.has_key || ids.includes("cloud")) await toggle("cloud", "the cloud"); else { adding = adding === "cloud" ? null : "cloud"; paint(); } }),
         tokenForm,
-        ...(head ? mine : []).map((mm) => opt(mm.handle, mm.handle, [mm.busy ? `Running “${mm.busy.title}”` : mm.online ? "Connected" : "Offline. Start the runner on this computer.", facts(mm)].filter(Boolean).join(" · "), () => choose(mm.handle, mm.handle, `Code now runs on ${mm.handle}`))),
+        ...(head ? mine : []).map((mm) => opt(mm.handle, mm.handle, [mm.busy ? `Running “${mm.busy.title}”` : mm.online ? "Connected" : "Offline. Start the runner on this computer.", facts(mm)].filter(Boolean).join(" · "), () => toggle(mm.handle, mm.handle))),
         head ? h("button", { class: "opt", type: "button", "aria-expanded": String(adding === "own"), onclick: () => { adding = adding === "own" ? null : "own"; paint(); } }, h("span", { class: "grow" }, h("span", { text: "Connect your own computer" }), h("span", { class: "about", text: "Use a computer you own. You’ll get a command to run on it." }))) : null,
         head ? own : null,
-        cur ? opt("", "No computer", "New runs wait until you pick one.", () => choose("", "", "No computer chosen")) : null),
+        null),
       pairedName ? h("p", { class: "ok", role: "status", tabindex: "-1", "data-k": "machine-connected",
         text: `${pairedName} is connected. ${head ? "Select it above to use it in this notebook." : "You can now offer it to this notebook."}` }) : null,
       ...offersPart(now),
@@ -6676,7 +6680,7 @@ function runtimeMenu() {
     { label: "Run all your unrun code", icon: "play", about: NB ? String(drafts) : "", off: !can || !drafts, run: runAll },
     { label: lab && lab.current ? `Run the ${lab.current.name} step now` : "Run this step now", icon: "play", off: !can || !agentsIn().some(selfRunning), title: "Every agent that works alone starts on this step", run: runStep },
     { label: "The plan…", about: lab ? `${lab.step + 1}/${lab.steps.length}` : "", off: !NB, run: stepsSheet }, "-",
-    { label: "Change machine…", cmd: "Change machine, and limits…", about: lab && lab.runtime ? [machineWord(lab.runtime), cloudMinutes(lab)].filter(Boolean).join(" · ") : "", off: !NB, run: runtimeSheet },
+    { label: "Change machine…", cmd: "Change machine, and limits…", about: lab && lab.runtime ? [machineWord(lab.runtime) + ((lab.runs_on || []).length > 1 ? ` + ${lab.runs_on.length - 1}` : ""), cloudMinutes(lab)].filter(Boolean).join(" · ") : "", off: !NB, run: runtimeSheet },
     { label: "Budget…", about: lab && lab.budget != null ? `${money(lab.spent || 0)} / ${cash(lab.budget)}` : "", off: !can || lab.budget == null, run: budgetSheet },
     { label: "Costs…", off: !head, title: NB && !head ? `Only ${lab.head} sees the costs` : "Every charge", run: costsSheet }, "-",
     { label: "Autopilot…", about: lab ? (lab.autopilot ? "on" : "off") : "", off: !NB, run: autopilotSheet },

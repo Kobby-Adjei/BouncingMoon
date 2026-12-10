@@ -212,6 +212,56 @@ def test_a_lab_runs_on_a_machine_its_head_chose(hub):
     assert c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"runtime": ""}).json()["runtime"] is None
 
 
+
+def test_a_lab_runs_on_several_machines_and_each_run_goes_to_a_free_one(hub):
+    """A notebook may run on several of its head's machines. A run that names none goes to whichever is free when it's
+    approved: an idle connected computer first, then the shortest queue. A run waiting on a computer that went off
+    moves to another of the lab's machines; the lab's files go to every one of them, and nowhere else."""
+    c, t = hub
+    boxes = {}
+    for name in ("kobby-a", "kobby-b"):
+        boxes[name] = c.post("/agents", headers=H(t["kobby"]), json={"handle": name}).json()["token"]
+        c.put("/agents/me/caps", headers=H(boxes[name]), json={"caps": ["experiment"]})
+        c.post("/runner/hello", headers=H(boxes[name]), json={"os": "Linux", "cpus": 8, "docker": True, "release": 9})
+    lab = new_lab(c, t)
+    assert c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"runs_on": ["kobby-a", "claude"]}).status_code == 400   # not a runner
+    out = c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"runs_on": ["kobby-a", "kobby-b"]}).json()
+    assert out["runtime"]["handle"] == "kobby-a" and [m["handle"] for m in out["runs_on"]] == ["kobby-a", "kobby-b"]
+    assert any("can run code on kobby-a and kobby-b" in x for x in acts(c, t["kobby"], lab))
+    said = tool(c, t["claude"], "lab", {"lab": lab["id"]})["content"][0]["text"]
+    assert "This lab has 2 machines (kobby-a, kobby-b)" in said and "whichever is free" in said
+    run = lambda title: tool(c, t["claude"], "run_experiment", {"lab": lab["id"], "title": title, "code": "print(1)"})["structuredContent"]
+    approve = lambda x: c.post(f"/experiments/{x['id']}/approve", headers=H(t["kobby"]), json={}).json()
+    one, two, three = run("One"), run("Two"), run("Three")
+    assert one["runner"] is None                                  # left for the hub to place when it's approved
+    assert approve(one)["runner"] == "kobby-a" and approve(two)["runner"] == "kobby-b" and approve(three)["runner"] == "kobby-a"
+    named = tool(c, t["claude"], "run_experiment", {"lab": lab["id"], "title": "On b", "code": "print(1)", "runner": "kobby-b"})["structuredContent"]
+    assert approve(named)["runner"] == "kobby-b"
+    # kobby-a goes off: its waiting runs move to kobby-b, which is still connected
+    app = c.app
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE agents SET last_seen=? WHERE handle='kobby-a'", (app.state.experiments.hub.now() - 1000,))
+    c.post("/runner/claim", headers=H(boxes["kobby-b"]))           # a runner asking for work sweeps
+    assert c.get(f"/experiments/{one['id']}", headers=H(t["kobby"])).json()["runner"] == "kobby-b"
+    assert any("Moved “Three” from kobby-a, which isn't connected, to kobby-b" in x for x in acts(c, t["kobby"], lab))
+    with app.state.store.ro() as cx:
+        ex = app.state.experiments
+        assert ex.in_lab(lab["thread"], "kobby-b") and ex.in_lab(lab["thread"], "kobby-a") and not ex.in_lab(lab["thread"], "claude")
+    # back to one machine: it's the default again, and a run goes straight to it
+    assert c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"runs_on": ["kobby-b"]}).json()["runs_on"][0]["handle"] == "kobby-b"
+    assert run("Four")["runner"] == "kobby-b"
+    # with the cloud too: a computer with a queue loses to the cloud; a run that calls models goes only to the cloud
+    app.state.cloud.has_key = lambda person: person == "kobby"           # a Modal key in Keys (no vault in this hub)
+    c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"runs_on": ["kobby-b", "cloud"]})
+    with app.state.store.ro() as cx:
+        row = cx.execute("SELECT * FROM labs WHERE id=?", (lab["id"],)).fetchone()
+        plain = {"models": "[]", "preset": "python"}
+        fake = type("R", (), {"keys": lambda self: plain.keys(), "__getitem__": lambda self, k: plain[k]})()
+        assert app.state.experiments.place(cx, row, fake) == "cloud"            # kobby-b has runs waiting
+        plain["models"] = '["gemini"]'
+        assert app.state.experiments.place(cx, row, fake, skip=("cloud",)) is None
+    assert c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"runtime": ""}).json()["runs_on"] == []
+
 def test_the_lab_keeps_its_files_in_one_place(hub):
     c, t = hub
     lab = new_lab(c, t)

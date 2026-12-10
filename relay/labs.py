@@ -197,6 +197,29 @@ class LabError(Exception):
     pass
 
 
+MACHINES_MAX = 8
+
+
+def machines_of(r) -> list:
+    """The notebook's machines, its default first: "cloud" (the head's Modal account) and the head's own computers. Runs
+    that don't name one go to whichever is free (experiments.place). A notebook from before there could be several has
+    only its one runtime."""
+    raw = r["machines"] if "machines" in r.keys() else None
+    try:
+        ms = [m for m in (json.loads(raw) if raw else []) if isinstance(m, str) and m]
+    except ValueError:
+        ms = []
+    rt = r["runtime"] or ""
+    if rt and rt not in ms:
+        ms.insert(0, rt)
+    return ms
+
+
+def has_cloud(r) -> bool:
+    """Code can run in the cloud here: the cloud is one of the notebook's machines."""
+    return "cloud" in machines_of(r)
+
+
 def brief_of(r) -> str:
     """The brief every agent reads before its work: what the head wrote, or, until they write one, what the lab already
     said in its rules, where it leans and what would change its mind (those columns are kept as they were)."""
@@ -272,6 +295,7 @@ class LabEdit(BaseModel):
     was_question: Optional[str] = Field(default=None, max_length=600)
     brief: Optional[str] = Field(default=None, max_length=BRIEF_MAX)       # the brief for agents: plain text, the head's
     runtime: Optional[str] = Field(default=None, max_length=32)          # the head's runner it runs on; "" for none
+    runs_on: Optional[list[str]] = Field(default=None, max_length=MACHINES_MAX)    # every machine it may run on, its default first
     budget: Optional[float] = Field(default=None, ge=0, le=10_000)       # dollars the lab's BouncingMoon-run agents may spend
     web: Optional[bool] = None                                           # may BouncingMoon-run agents search the web
     papers_only: Optional[bool] = None                                   # agents read only the notebook's own papers
@@ -322,6 +346,8 @@ class Labs:
             for col in ("stance", "would_change", "runtime"):   # where it leans, what would change its mind, where code runs
                 if col not in cols:
                     c.execute(f"ALTER TABLE labs ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+            if "machines" not in cols:                # every machine it may run on, as JSON, its default (runtime) first
+                c.execute("ALTER TABLE labs ADD COLUMN machines TEXT")
             if "archived" not in cols:                # put away by its head: out of the list, everything in it kept
                 c.execute("ALTER TABLE labs ADD COLUMN archived REAL")
             if "brief" not in cols:                   # the head's brief for agents; NULL: made from the rules, stance and bar
@@ -392,8 +418,8 @@ class Labs:
         x = {"id": r["id"], "name": r["name"], "question": r["question"], "thread": r["thread"], "head": r["head"],
                 "stance": r["stance"], "would_change": r["would_change"],
                 "brief": brief_of(r), "brief_written": "brief" in r.keys() and r["brief"] is not None,
-                "runtime": (self.hub.cloud.machine(r) if r["runtime"] == "cloud" and getattr(self.hub, "cloud", None)
-                            else self.hub.experiments.machine(c, r["runtime"]) if r["runtime"] else None),
+                "runtime": self.machine_out(c, r, r["runtime"]) if r["runtime"] else None,
+                "runs_on": [m for m in (self.machine_out(c, r, h) for h in machines_of(r)) if m],
                 "shared": bool(r["share"]) if "share" in r.keys() else False,
                 "budget": r["budget"] if "budget" in r.keys() else None,
                 "cloud_limit": r["cloud_limit"] if "cloud_limit" in r.keys() else None,
@@ -533,12 +559,14 @@ class Labs:
                 out.append({"kind": "approval", "who": e["proposed_by"], "run": e["id"], "fix": "approve", "by": ok_by,
                             "text": f"“{gist(e['title'])}” waits for {ok_by}'s OK to run." + self._calls(e)})
         rt = x["runtime"]
-        if rt and rt.get("cloud") and not rt.get("ready"):
+        ready = [m for m in x.get("runs_on") or [] if (m.get("ready") if m.get("cloud") else m.get("online"))]
+        down = None if ready else rt                        # another of its machines can run: runs go there (experiments.place)
+        if down and down.get("cloud") and not down.get("ready"):
             out.append({"kind": "machine", "who": None, "fix": "modal_key",
                         "text": f"The notebook runs code in the cloud, but {r['head']}'s Modal key isn't in Keys, so nothing can run."})
-        elif rt and not rt.get("cloud") and not rt.get("online"):
+        elif down and not down.get("cloud") and not down.get("online"):
             out.append({"kind": "machine", "who": None, "fix": "machine",
-                        "text": f"{rt['handle']}, the lab's computer, isn't connected. Runs wait until it is."})
+                        "text": f"{down['handle']}, the lab's computer, isn't connected. Runs wait until it is."})
         if x.get("budget") and x["spent"] >= x["budget"]:
             out.append({"kind": "budget", "who": None, "fix": "budget",
                         "text": f"${x['spent']:.2f} of ${x['budget']:.2f} spent: the lab reached its limit. Agents BouncingMoon runs stop until it's raised."})
@@ -732,6 +760,10 @@ class Labs:
                 return ref in notes or e["at"] >= entered        # still there and held back, or removed during this step
             return e["kind"] == "hide" and ref in cells
         return unseen
+
+    def machine_out(self, c, r, handle: str) -> Optional[dict]:
+        return (self.hub.cloud.machine(r) if handle == "cloud" and getattr(self.hub, "cloud", None)
+                else self.hub.experiments.machine(c, handle) if handle and handle != "cloud" else None)
 
     def mine(self, me: str, archived: bool = False) -> list:
         """The labs `me` is in, newest change first; archived ones only when asked for."""
@@ -1013,19 +1045,29 @@ class Labs:
                     note = (f"{me['handle']} changed the lab's steps: "
                             + "; ".join(f"{i + 1}. {s['name']}" + (" (needs sign-off)" if s["signoff"] else "") for i, s in enumerate(steps))
                             + f". The lab is at step {at + 1}, {steps[at]['name']}.")
-            if body.runtime is not None:
+            if body.runtime is not None or body.runs_on is not None:
                 ex = self.hub.experiments
                 cloud = getattr(self.hub, "cloud", None)
-                if body.runtime == "cloud":
-                    if not (cloud and cloud.has_key(me["handle"])):
-                        raise LabError("Add your Modal key in Keys first: the cloud runs on your own Modal account.")
-                elif body.runtime and not (ex.is_runner(c, body.runtime) and self.hub.person_of(c, body.runtime) == me["handle"]):
-                    raise LabError(f"{body.runtime} isn't one of your BouncingMoon runners. Set one up on a machine you control first.")
-                if body.runtime != r["runtime"]:
-                    sets.append("runtime=?"); args.append(body.runtime)
+                if body.runs_on is not None:
+                    want = list(dict.fromkeys(m.strip() for m in body.runs_on if m and m.strip()))
+                else:                                       # one machine (an older app): it becomes the default, the rest stay
+                    want = [body.runtime] + [m for m in machines_of(r) if m != body.runtime] if body.runtime else []
+                for m in want:
+                    if m == "cloud":
+                        if not (cloud and cloud.has_key(me["handle"])):
+                            raise LabError("Add your Modal key in Keys first: the cloud runs on your own Modal account.")
+                    elif not (ex.is_runner(c, m) and self.hub.person_of(c, m) == me["handle"]):
+                        raise LabError(f"{m} isn't one of your BouncingMoon runners. Set one up on a machine you control first.")
+                if len(want) > MACHINES_MAX:
+                    raise LabError(f"At most {MACHINES_MAX} machines in a notebook.")
+                if want != machines_of(r):
+                    sets += ["runtime=?", "machines=?"]; args += [want[0] if want else "", json.dumps(want)]
+                    words = lambda m: "the cloud" if m == "cloud" else m
                     said = ("Code in this lab now runs in the cloud: a fresh Modal machine for each task, 2 CPUs, 4 GB, no internet."
-                            if body.runtime == "cloud"
-                            else f"Experiments in this lab now run on {body.runtime}." if body.runtime
+                            if want == ["cloud"]
+                            else f"Experiments in this lab now run on {want[0]}." if len(want) == 1
+                            else f"This lab can run code on {', '.join(map(words, want[:-1]))} and {words(want[-1])}. A run that doesn't name "
+                                 f"one goes to whichever is free; {words(want[0])} is the default." if want
                             else "This lab has no machine now: each experiment waits for one to be picked when it's approved.")
                     said += " Nothing else changed: the plan, the step and your tasks are the same."
                     note = f"{note} {said}" if note else f"{me['handle']} set where this lab's code runs, in the BouncingMoon app. {said}"
@@ -1540,7 +1582,8 @@ class Labs:
         cloud = getattr(hub, "cloud", None)
         from .autopilot import LONG_MINUTES, on as autopilot_on, runs_code
         rule = runs_code(r)
-        if r["runtime"] == "cloud":
+        pool = machines_of(r)
+        if has_cloud(r):
             ready = bool(cloud and cloud.has_key(r["head"]))
             lines.append(f"- Compute: the cloud (Modal), a fresh machine for each run: {SPEC['cpus']} CPUs, {SPEC['memory_gb']:g} GB, no internet, "
                          f"up to {CALL_SECONDS // 60} minutes per run_code call and {TASK_SECONDS // 60} per task; an approved run_experiment "
@@ -1550,16 +1593,21 @@ class Labs:
         ex = getattr(hub, "experiments", None)
         if ex and c.execute("SELECT 1 FROM sqlite_master WHERE name='runner_machines'").fetchone():
             mine = [m for m in (ex.machine(c, h) for h in ex.runners_of(c, r["head"])) if m]
-            if r["runtime"] and r["runtime"] != "cloud" and r["runtime"] not in {m["handle"] for m in mine}:
-                m = ex.machine(c, r["runtime"])
+            for h in reversed([h for h in pool if h != "cloud" and h not in {m["handle"] for m in mine}]):
+                m = ex.machine(c, h)
                 mine = ([m] if m else []) + mine
             for m in mine:
                 lines.append(f"- Computer: {machine_line(m)}" + (" (Windows)" if (m.get("os") or "").lower().startswith("win") and "Windows" not in machine_line(m) else "")
-                             + (" (the lab's machine)" if m["handle"] == r["runtime"] else ""))
+                             + (" (the lab's machine)" if pool == [m["handle"]] else " (one of the lab's machines)" if m["handle"] in pool
+                                else " (the head's, not one of this lab's)" if pool else ""))
                 if m["gpus"] and m["online"]:
                     gpus.append(f"{', '.join(m['gpus'])} on {m['handle']}")
         if len(lines) == 1:
             lines.append("- Compute: no machine yet. The head connects one (the cloud, or a computer of theirs); until then, plan the run.")
+        elif len(pool) > 1:
+            lines.append(f"- This lab has {len(pool)} machines ({', '.join(pool)}). Leave runner out of run_experiment and the hub sends "
+                         "the run to whichever is free (a run that calls models goes to the cloud, a GPU run to a GPU); name one in "
+                         "runner to use it. Several runs can go at once, one per machine.")
         lines.append("- Presets for run_experiment: python (plain Python 3.12), data (numpy, pandas, scipy, scikit-learn, statsmodels, "
                      "matplotlib), pytorch-gpu (PyTorch on a GPU). " + (f"GPU available now: {'; '.join(gpus)}." if gpus else
                                                                          "No GPU is available now: use python or data."))
@@ -1587,7 +1635,7 @@ class Labs:
         left = []
         if x.get("budget") is not None:
             left.append(f"${max(0.0, (x['budget'] or 0) - (x.get('spent') or 0)):.2f} of ${x['budget']:.2f} left for models")
-        if x.get("cloud_limit") is not None and r["runtime"] == "cloud":
+        if x.get("cloud_limit") is not None and has_cloud(r):
             left.append(f"{max(0, x['cloud_limit'] - round((x.get('cloud_seconds') or 0) / 60))} of {x['cloud_limit']} cloud minutes left")
         if left:
             lines.append("- Budget: " + "; ".join(left) + ".")
@@ -1596,8 +1644,8 @@ class Labs:
                          f"each run's model cap), and your task's model is approved too. A run on a GPU, one that needs the internet, "
                          f"one over {LONG_MINUTES} minutes or one past a cap still waits for the head.")
         else:
-            lines.append("- Approval: " + ("run_code in the cloud runs without asking; " if r["runtime"] == "cloud" and rule else
-                                           "run_code waits for the head's OK; " if r["runtime"] == "cloud" else "")
+            lines.append("- Approval: " + ("run_code in the cloud runs without asking; " if has_cloud(r) and rule else
+                                           "run_code waits for the head's OK; " if has_cloud(r) else "")
                          + "every run_experiment waits for the head's OK (a night approves short ones inside its limits); "
                          "a run that needs the internet or calls models always waits for the head.")
         lines.append(METHOD_RULE)
@@ -1647,7 +1695,8 @@ class Labs:
                 lines += hy.for_agent(c, x["id"])
         if x["problems"]:
             lines.append("Holding the lab up: " + " ".join(p["text"] for p in x["problems"]))
-        lines.append("Runs on: " + (machine_line(x["runtime"]) if x["runtime"] else
+        lines.append("Runs on: " + ("; ".join(machine_line(m) for m in x["runs_on"]) if len(x.get("runs_on") or []) > 1
+                                    else machine_line(x["runtime"]) if x["runtime"] else
                                     "no machine chosen yet. Experiments wait until the head approves them on one."))
         with self.hub.store.ro() as c:
             lines.append(self.capabilities(c, self.row(c, x["id"]), x))

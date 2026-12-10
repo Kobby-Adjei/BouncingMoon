@@ -1731,7 +1731,8 @@ class Hosted:
                      "clips, each with its size and licence) before you fetch any, bring data in with fetch_dataset and model "
                      "weights with fetch_model, and profile_data a table before you trust it. ")
         from .autopilot import runs_code
-        if "runtime" in lab.keys() and lab["runtime"] == "cloud" and runs_code(lab):
+        from .labs import has_cloud
+        if "runtime" in lab.keys() and has_cloud(lab) and runs_code(lab):
             web_line += ("You can run Python with run_code in your own cloud machine: test your analysis there and report numbers "
                          "the code really produced. ")
         with self.hub.store.ro() as c:
