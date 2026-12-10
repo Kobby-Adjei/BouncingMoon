@@ -998,11 +998,15 @@ class Cloud:
         models = json.loads(x["models"] or "[]") if "models" in x.keys() else []
         # a Hugging Face notebook: its approved runs are Jobs on the head's account, except one that calls models (only
         # Modal can hold a machine to the hub alone) or one a member's own cloud takes
-        hf = size["provider"] == "hf" and not payer and not models
+        # one approved to run sealed (autopilot, overnight) stays sealed: never a Job, whatever the notebook picked since
+        sealed = bool("sealed_only" in x.keys() and x["sealed_only"])
+        hf = size["provider"] == "hf" and not payer and not models and not sealed
         token = self.hf_token(lab["head"]) if hf else self.own_token(payer) if payer else self.token(lab["head"])
         if not token:
             return ex.cloud_finish(eid, None, f"{lab['head']} has no Hugging Face token in Keys, so the cloud couldn't run it." if hf
                                    else f"Runs that call models run on Modal, and {lab['head']} has no Modal key in Keys." if models and size["provider"] == "hf"
+                                   else f"It was approved to run without the internet, which Hugging Face Jobs can't do, and {lab['head']} has no Modal key in Keys."
+                                   if sealed and size["provider"] == "hf" and not payer
                                    else f"{payer or lab['head']} has no Modal key in Keys, so the cloud couldn't run it.", [])
         with hub.store.ro() as c:
             lab_left = self.lab_left(c, lab)

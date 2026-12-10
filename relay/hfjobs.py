@@ -112,6 +112,11 @@ class Jobs:
         with self._call("GET", "/api/whoami-v2") as r:
             return json.loads(r.read())["name"]
 
+    def can_run_jobs(self, ns: str) -> None:
+        """Lists the account's Jobs: a token without Jobs access is refused here (HFError), not at the first run."""
+        with self._call("GET", f"/api/jobs/{ns}"):
+            pass
+
     def create(self, ns: str, body: dict) -> str:
         with self._call("POST", f"/api/jobs/{ns}", body) as r:
             return json.loads(r.read())["id"]
@@ -147,7 +152,8 @@ def check(token: str) -> None:
     from .sandbox import SandboxError
     from .vault import scrub
     try:
-        Jobs(token).whoami()
+        api = Jobs(token)
+        api.can_run_jobs(api.whoami())
     except HFError as e:
         raise SandboxError(scrub(str(e), token)) from None
 
@@ -162,12 +168,21 @@ class Handoff:
     def open(self, bundle: str) -> str:
         tok = secrets.token_urlsafe(32)
         with self.lock:
-            self.runs[tok] = {"bundle": bundle, "out": None, "exit": None, "sent": threading.Event()}
+            self.runs[tok] = {"bundle": bundle, "out": None, "exit": None, "sent": threading.Event(), "taking": False}
         return tok
 
     def get(self, tok: str) -> Optional[dict]:
         with self.lock:
             return self.runs.get(tok)
+
+    def take(self, tok: str) -> Optional[dict]:
+        """The one answer a run gets: the first upload holds it while it streams, a second is refused."""
+        with self.lock:
+            h = self.runs.get(tok)
+            if not h or h["taking"] or h["sent"].is_set():
+                return None
+            h["taking"] = True
+            return h
 
     def close(self, tok: str) -> None:
         with self.lock:
@@ -182,7 +197,8 @@ BOOT = r'''
 import io, os, subprocess, sys, tarfile, time, urllib.request
 hub, run, work = os.environ["BM_HUB"], os.environ["BM_RUN"], os.environ.get("BM_WORK", "/work")
 os.makedirs(os.path.join(work, "out"), exist_ok=True)
-with urllib.request.urlopen(f"{hub}/cloud/hf/{run}/bundle", timeout=900) as r, open(os.path.join(work, ".bundle.tar"), "wb") as f:
+ask = lambda path, **kw: urllib.request.Request(f"{hub}/cloud/hf/{path}", headers={"X-BM-Run": run, **kw.pop("headers", {})}, **kw)
+with urllib.request.urlopen(ask("bundle"), timeout=900) as r, open(os.path.join(work, ".bundle.tar"), "wb") as f:
     while True:
         b = r.read(1 << 20)
         if not b:
@@ -215,8 +231,7 @@ with tarfile.open(fileobj=buf, mode="w:gz") as t:
         p = os.path.join(out, n)
         if os.path.isfile(p) and os.path.getsize(p) <= 20 * 2**20:
             t.add(p, arcname=n)
-req = urllib.request.Request(f"{hub}/cloud/hf/{run}/out", data=buf.getvalue(), method="POST",
-                             headers={"X-BM-Exit": str(code), "Content-Type": "application/gzip"})
+req = ask("out", data=buf.getvalue(), method="POST", headers={"X-BM-Exit": str(code), "Content-Type": "application/gzip"})
 for i in range(4):
     try:
         urllib.request.urlopen(req, timeout=300).read()
@@ -224,6 +239,9 @@ for i in range(4):
     except Exception as e:
         print(f"[bm] couldn't send the out/ files yet ({type(e).__name__})", file=sys.stderr, flush=True)
         time.sleep(5 * (i + 1))
+else:
+    print("[bm] the out/ files never reached the hub", file=sys.stderr, flush=True)
+    sys.exit(code or 1)
 sys.exit(code)
 '''
 
@@ -316,11 +334,13 @@ class HFBox:
         t = threading.Thread(target=read_logs, daemon=True, name="relay-hf-logs")
         t.start()
         stage, msg = "SCHEDULING", None
+        deadline, lost = time.time() + seconds + SETUP_SECONDS + 600, False    # past its own timeout and then some
         try:
             while True:
-                if stop and stop() and not stopped:
+                if stop and stop():
                     stopped = True
-                    try:
+                if stopped or time.time() > deadline:
+                    try:                              # again each time round, until Hugging Face has it
                         self.api.cancel(self.ns, self.job)
                     except Exception:
                         pass
@@ -329,6 +349,9 @@ class HFBox:
                 except Exception:
                     pass
                 if stage in DONE:
+                    break
+                if time.time() > deadline + 120:      # Hugging Face stopped answering: the run ends here, said plainly
+                    lost = True
                     break
                 time.sleep(POLL)
             h = self.handoff.get(self.tok) or {}
@@ -343,10 +366,12 @@ class HFBox:
         err = ""
         if stopped:
             code_, err = -15, "[Stopped.]"
-        elif code_ is None:
-            code_ = 0 if stage == "COMPLETED" else -1
-            if stage != "COMPLETED":
-                err = f"The Job ended {stage.lower()}" + (f": {scrub(str(msg), self.token)[:300]}" if msg else ".")
+        elif lost:
+            code_, err = -1, "Hugging Face stopped answering about the Job, so the hub ended the run (and asked Hugging Face to cancel it)."
+        elif code_ is None:                           # no answer from the Job: its out/ files and exit code never came back
+            code_ = -1
+            err = ("The Job finished, but its out/ files never reached the hub." if stage == "COMPLETED"
+                   else f"The Job ended {stage.lower()}" + (f": {scrub(str(msg), self.token)[:300]}" if msg else "."))
         if code_ == 124:
             err += f"\n[Stopped at the {seconds // 60}-minute limit for one run.]"
         return {"stdout": "\n".join(lines) + ("\n" if lines else ""), "stderr": err, "exit_code": code_, "stopped": stopped,
@@ -357,17 +382,20 @@ class HFBox:
         h = self.handoff.get(self.tok) if self.tok else None
         if not h or not h.get("out"):
             return []
-        files = []
-        try:
-            with tarfile.open(fileobj=io.BytesIO(h["out"]), mode="r:gz") as t:
-                for m in t.getmembers():
-                    if len(files) >= FILES_MAX:
+        files, seen, total = [], 0, 0
+        try:                                          # a stream, member by member: never more than one file in memory,
+            with tarfile.open(fileobj=io.BytesIO(h["out"]), mode="r|gz") as t:      # and it stops at the limits
+                for m in t:
+                    seen += 1
+                    total += max(0, m.size)
+                    if seen > FILES_MAX * 2 or total > FILES_MAX * OUT_MAX or len(files) >= FILES_MAX:
                         break
                     name = os.path.basename(m.name)
                     if m.isfile() and name and name == m.name and 0 < m.size <= OUT_MAX:
-                        files.append((name, t.extractfile(m).read()))
-        except (tarfile.TarError, OSError, EOFError):
-            return []
+                        f = t.extractfile(m)
+                        files.append((name, f.read(OUT_MAX + 1)[:OUT_MAX]))
+        except (tarfile.TarError, OSError, EOFError, ValueError):
+            return files
         return files
 
     def close(self) -> None:
@@ -388,28 +416,33 @@ class HFBox:
 
 
 def mount(app, handoff: Handoff = HANDOFF) -> None:
-    """The two addresses a Job uses: its bundle, and its out/ files back. The random token in the path is the only key,
-    and it works only while its run does."""
-    @app.get("/cloud/hf/{tok}/bundle")
-    def bundle(tok: str):
-        h = handoff.get(tok)
+    """The two addresses a Job uses: its bundle, and its out/ files back. The run's random token, in a header (never in
+    the path, which access logs keep), is the only key, and it works only while its run does."""
+    @app.get("/cloud/hf/bundle")
+    def bundle(request: Request):
+        h = handoff.get(request.headers.get("x-bm-run", ""))
         if not h or not os.path.exists(h["bundle"]):
             raise HTTPException(404, "No such run.")
         return FileResponse(h["bundle"], media_type="application/x-tar")
 
-    @app.post("/cloud/hf/{tok}/out")
-    async def sent(tok: str, request: Request):
-        h = handoff.get(tok)
-        if not h:
+    @app.post("/cloud/hf/out")
+    async def sent(request: Request):
+        tok = request.headers.get("x-bm-run", "")
+        if not handoff.get(tok):
             raise HTTPException(404, "No such run.")
-        if h["sent"].is_set():
+        h = handoff.take(tok)
+        if not h:
             raise HTTPException(409, "Already sent.")
         body, n = bytearray(), 0
-        async for chunk in request.stream():
-            n += len(chunk)
-            if n > OUT_BYTES:
-                raise HTTPException(413, "Too much: out/ holds at most 12 files of 20 MB.")
-            body += chunk
+        try:
+            async for chunk in request.stream():
+                n += len(chunk)
+                if n > OUT_BYTES:
+                    raise HTTPException(413, "Too much: out/ holds at most 12 files of 20 MB.")
+                body += chunk
+        except BaseException:
+            h["taking"] = False                       # it never arrived: the Job may try again
+            raise
         try:
             code = int(request.headers.get("x-bm-exit", ""))
         except ValueError:

@@ -27,6 +27,10 @@ class FakeJobs:
             raise hfjobs.HFError("Hugging Face didn't accept the token.")
         self.token = token
 
+    def can_run_jobs(self, ns):
+        if "nojobs" in self.token:
+            raise hfjobs.HFError("The token can't run Jobs: give it Jobs access at huggingface.co/settings/tokens.")
+
     def whoami(self):
         if "bad" in self.token:
             raise hfjobs.HFError("Hugging Face didn't accept the token. Make a new one.")
@@ -103,6 +107,8 @@ def test_the_token_goes_in_keys_and_the_head_picks_hugging_face(hf):
     c, app, kobby, labx = hf
     bad = c.post("/me/keys/huggingface", headers=H(kobby), json={"key": "hf_bad_token_999"})
     assert bad.status_code == 400 and "hf_bad_token_999" not in bad.text and "didn't accept" in bad.text
+    nojobs = c.post("/me/keys/huggingface", headers=H(kobby), json={"key": "hf_nojobs_token_1"})
+    assert nojobs.status_code == 400 and "Jobs access" in nojobs.text
     no = c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"cloud_spec": {"provider": "hf"}})
     assert no.status_code == 400 and "Hugging Face token in Keys" in no.text
     lab = pick_hf(c, kobby, labx, hf_cpu="cpu-xl", hf_gpu="l40sx1")
@@ -183,13 +189,13 @@ def test_cells_need_modal_and_overnight_runs_ask_first(hf):
 
 def test_the_handoff_takes_one_answer_from_a_known_run(hf):
     c, app, kobby, labx = hf
-    assert c.get("/cloud/hf/nope/bundle").status_code == 404
-    assert c.post("/cloud/hf/nope/out", content=b"x").status_code == 404
+    assert c.get("/cloud/hf/bundle", headers={"X-BM-Run": "nope"}).status_code == 404
+    assert c.post("/cloud/hf/out", content=b"x").status_code == 404
     tok = hfjobs.HANDOFF.open("/nonexistent")
     try:
-        assert c.get(f"/cloud/hf/{tok}/bundle").status_code == 404
-        assert c.post(f"/cloud/hf/{tok}/out", content=b"x", headers={"X-BM-Exit": "0"}).status_code == 200
-        assert c.post(f"/cloud/hf/{tok}/out", content=b"y").status_code == 409
+        assert c.get("/cloud/hf/bundle", headers={"X-BM-Run": tok}).status_code == 404
+        assert c.post("/cloud/hf/out", content=b"x", headers={"X-BM-Exit": "0", "X-BM-Run": tok}).status_code == 200
+        assert c.post("/cloud/hf/out", content=b"y", headers={"X-BM-Run": tok}).status_code == 409
     finally:
         hfjobs.HANDOFF.close(tok)
 
@@ -212,3 +218,15 @@ def test_the_modal_machine_size_and_gpu(board):
     until(lambda: c.get(f"/experiments/{e['id']}", headers=H(kobby)).json()["status"] == "done", 20)
     with app.state.store.ro() as cx:
         assert json.loads(cx.execute("SELECT spec FROM experiments WHERE id=?", (e["id"],)).fetchone()["spec"]) == {"cpus": 8, "memory_gb": 32, "gpu": None}
+
+
+def test_a_run_approved_to_stay_sealed_never_becomes_a_job(hf):
+    c, app, kobby, labx = hf
+    c.post("/cloud/key", headers=H(kobby), json={"token_id": "ak-1", "token_secret": "as-2"})
+    pick_hf(c, kobby, labx)
+    x = c.post("/experiments", headers=H(kobby), json={"thread": labx["thread"], "title": "Sealed", "minutes": 2, "code": "print('in modal')"}).json()
+    with app.state.store.tx() as cx:                    # what autopilot and overnight approvals carry
+        cx.execute("UPDATE experiments SET sealed_only=1 WHERE id=?", (x["id"],))
+    c.post(f"/experiments/{x['id']}/approve", headers=H(kobby), json={})
+    e = until(lambda: (lambda e: e if e["status"] not in ("approved", "running") else None)(c.get(f"/experiments/{x['id']}", headers=H(kobby)).json()), 20)
+    assert e["status"] == "done" and not FakeJobs.made and "Cloud machine:" in e["log"]

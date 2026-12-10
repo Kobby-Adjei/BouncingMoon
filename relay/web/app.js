@@ -3123,6 +3123,12 @@ function runCell(c, n) {
 const listWords = (xs) => xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
 // ---- code that waits for an OK, then runs on the notebook's machine
 const taken = () => ((NB && NB.lab.machines) || []).filter((m) => m.accepted);     // compute the head took from people in it
+// an approved run that would go to Hugging Face Jobs, which always have the internet: the card says so before the OK
+function hfRun(c) {
+  const lab = NB.lab, ms = lab.runs_on || [];
+  if (c.models || !(lab.cloud_spec && lab.cloud_spec.provider === "hf") || !ms.some((m) => m.cloud) || (c.runner && c.runner !== "cloud")) return null;
+  return ms.length === 1 || c.runner === "cloud" ? "on Hugging Face, with internet" : "may go to Hugging Face, with internet";
+}
 function experimentCell(c, n) {
   const lab = NB.lab, waiting = c.status === "proposed", going = c.status === "approved" || c.status === "running";
   const mine = isPerson() && (isHead() || c.runner && AGENTS[c.runner] && AGENTS[c.runner].person === ME.handle);
@@ -3134,7 +3140,7 @@ function experimentCell(c, n) {
   const facts = waiting ? h("div", { class: "checks", "data-lift": "" },
     h("span", { text: mine ? "Waits for your OK" : `Waits for ${c.runner && AGENTS[c.runner] ? AGENTS[c.runner].person : lab.head}'s OK` }),
     c.held ? h("span", { class: "need", "data-k": "held-" + c.id, text: `Autopilot left this for you: ${c.held}` }) : null,
-    h("span", { text: `up to ${c.minutes} min` }), h("span", { class: c.network ? "warn" : "", text: c.network ? "needs the internet" : c.models ? "reaches only the hub" : "no internet" }), c.gpu ? h("span", { text: "needs a GPU" }) : null,
+    h("span", { text: `up to ${c.minutes} min` }), h("span", { class: c.network || hfRun(c) ? "warn" : "", text: c.network ? "needs the internet" : c.models ? "reaches only the hub" : hfRun(c) ? hfRun(c) : "no internet" }), c.gpu ? h("span", { text: "needs a GPU" }) : null,
     mine ? h("button", { class: "btn small primary", type: "button", "data-k": "approve-" + c.id, onclick: press(async () => { await api("POST", `/experiments/${enc(c.id)}/approve`, {}); return "Approved"; }) }, approveWords(c, "Approve and run")) : null,
     mine && isHead() && taken().length ? h("button", { class: "link", type: "button", "data-k": "approve-on-" + c.id, "aria-haspopup": "menu", "aria-expanded": "false",
       title: "Approve it, and run it on compute someone in this notebook offered (their account pays)",

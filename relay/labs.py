@@ -1116,8 +1116,11 @@ class Labs:
                     want = [body.runtime] + [m for m in machines_of(r) if m != body.runtime] if body.runtime else []
                 for m in want:
                     if m == "cloud":
-                        if not (cloud and (cloud.can_run(me["handle"], "modal") or cloud.can_run(me["handle"], "hf"))):
-                            raise LabError("Add your Modal key or Hugging Face token in Keys first: the cloud runs on your own account.")
+                        from .sandbox import spec_of
+                        prov = body.cloud_spec.provider if body.cloud_spec is not None and body.cloud_spec.provider else spec_of(r)["provider"]
+                        if not (cloud and cloud.can_run(me["handle"], prov)):
+                            raise LabError("Add your Hugging Face token in Keys first: Jobs run on your own Hugging Face account." if prov == "hf"
+                                           else "Add your Modal key in Keys first: the cloud runs on your own Modal account.")
                     elif not (ex.is_runner(c, m) and self.hub.person_of(c, m) == me["handle"]):
                         raise LabError(f"{m} isn't one of your BouncingMoon runners. Set one up on a machine you control first.")
                 if len(want) > MACHINES_MAX:
