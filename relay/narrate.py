@@ -833,7 +833,7 @@ class Narration:
         its own line: each task's thinking, each run's model calls, each cloud cell and run, each run on a computer of
         the head's. Cloud time is priced at Modal's list price, so it's an estimate (est: true); the rest is exact."""
         from .modelcalls import has_table
-        from .sandbox import GPU, SPEC, per_second
+        from .sandbox import per_second, spec_of
         hub = self.hub
         now = hub.now()
         with hub.store.ro() as c:
@@ -854,7 +854,11 @@ class Narration:
                 if t["cost"]:
                     rows.append({"time": t["t"], "kind": "model", "what": t["what"], "task": t["id"], "by": t["owner"],
                                  "model": t["model"], "tokens_in": t["i"], "tokens_out": t["o"], "cost": round(t["cost"], 4), "est": False})
-            exps = {e["id"]: e for e in c.execute("SELECT id, title, proposed_by, preset, runner, started, finished FROM experiments WHERE thread=?", (r["thread"],))}
+            size = spec_of(r)                            # cells: the notebook's machine now; a run: the one it ran on
+            ecols = {k["name"] for k in c.execute("PRAGMA table_info(experiments)")}
+            exps = {e["id"]: e for e in c.execute("SELECT id, title, proposed_by, preset, runner, started, finished, "
+                                                  f"{'spec' if 'spec' in ecols else 'NULL AS spec'} FROM experiments WHERE thread=?", (r["thread"],))}
+            dollars = {"cloud": 0.0, "gpu": 0.0}
             if calls:
                 for m in c.execute("SELECT experiment, COUNT(*) AS n, COALESCE(SUM(cost), 0) AS cost, MIN(created) AS t,"
                                    " GROUP_CONCAT(DISTINCT model) AS models, SUM(audio_tokens > 0) AS audio FROM model_calls WHERE lab=?"
@@ -868,29 +872,34 @@ class Narration:
                 secs["cloud"] += k["seconds"] or 0
                 rows.append({"time": k["created"], "kind": "cell", "what": titles.get(k["task"]) or f"Task {k['task']}", "run": f"code_run:{k['id']}",
                              "task": k["task"], "by": k["by"], "seconds": round(k["seconds"] or 0, 1),
-                             "cost": round((k["seconds"] or 0) * per_second(), 4), "est": True})
+                             "cost": round((k["seconds"] or 0) * per_second(spec=size), 4), "est": True})
+                dollars["cloud"] += (k["seconds"] or 0) * per_second(spec=size)
             for k in c.execute("SELECT x.id, x.run, x.by, x.created, COALESCE(x.seconds, CASE WHEN x.status='running' THEN ? - x.created ELSE 0 END)"
                                " AS s, r.task FROM code_reruns x"
                                " JOIN code_runs r ON r.id=x.run WHERE r.lab=?", (now, r["id"])):
                 secs["cloud"] += k["s"] or 0
                 rows.append({"time": k["created"], "kind": "cell", "again": True, "what": titles.get(k["task"]) or f"Task {k['task']}",
                              "run": f"code_run:{k['run']}", "task": k["task"], "by": k["by"], "seconds": round(k["s"] or 0, 1),
-                             "cost": round((k["s"] or 0) * per_second(), 4), "est": True})
+                             "cost": round((k["s"] or 0) * per_second(spec=size), 4), "est": True})
+                dollars["cloud"] += (k["s"] or 0) * per_second(spec=size)
             for e in exps.values():
                 if not e["started"]:
                     continue
                 s = max(0.0, (e["finished"] or now) - e["started"])
                 cloud, gpu = e["runner"] == "cloud", e["preset"] == "pytorch-gpu"
                 where = "gpu" if cloud and gpu else "cloud" if cloud else "own"
+                ran = json.loads(e["spec"]) if e["spec"] else None
                 secs[where] += s
                 rows.append({"time": e["started"], "kind": "run", "where": where, "what": e["title"], "run": e["id"], "by": e["proposed_by"],
                              "machine": e["runner"], "seconds": round(s, 1), "running": not e["finished"],
-                             "cost": round(s * per_second(gpu) if cloud else 0.0, 4), "est": cloud})
+                             "cost": round(s * per_second(gpu, ran) if cloud else 0.0, 4), "est": cloud})
+                if cloud:
+                    dollars[where] += s * per_second(gpu, ran)
         rows.sort(key=lambda w: w["time"] or 0, reverse=True)
-        cost = lambda where: round(secs[where] * per_second(where == "gpu"), 4) if where != "own" else 0.0
+        cost = lambda where: round(dollars[where], 4) if where != "own" else 0.0
         return {"budget": x.get("budget"), "spent": x.get("spent") or 0, "agents": agents, "runs": round(runs or 0, 4),
-                "cloud": {"seconds": round(secs["cloud"]), "cost": cost("cloud"), "cpus": SPEC["cpus"], "memory_gb": SPEC["memory_gb"]},
-                "gpu": {"seconds": round(secs["gpu"]), "cost": cost("gpu"), "name": GPU}, "own": {"seconds": round(secs["own"])},
+                "cloud": {"seconds": round(secs["cloud"]), "cost": cost("cloud"), "cpus": size["cpus"], "memory_gb": size["memory_gb"]},
+                "gpu": {"seconds": round(secs["gpu"]), "cost": cost("gpu"), "name": size["gpu"]}, "own": {"seconds": round(secs["own"])},
                 "cloud_limit": x.get("cloud_limit"), "rows": rows}
 
     def _changed(self, c, lab_id: str) -> None:

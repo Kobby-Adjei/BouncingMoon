@@ -282,6 +282,16 @@ class LabConflict(Exception):
         self.current = current
 
 
+def cloud_spec_of(r) -> dict:
+    from .sandbox import spec_of
+    return spec_of(r)
+
+
+class CloudSpecIn(BaseModel):
+    cores: Optional[int] = None                                          # sandbox.SIZES: physical cores, with their memory
+    gpu: Optional[str] = Field(default=None, max_length=16)              # sandbox.GPUS: what a GPU run gets
+
+
 class LabEdit(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=80)
     method: Optional[str] = Field(default=None, min_length=1, max_length=60)      # the name of the lab's method
@@ -296,6 +306,7 @@ class LabEdit(BaseModel):
     brief: Optional[str] = Field(default=None, max_length=BRIEF_MAX)       # the brief for agents: plain text, the head's
     runtime: Optional[str] = Field(default=None, max_length=32)          # the head's runner it runs on; "" for none
     runs_on: Optional[list[str]] = Field(default=None, max_length=MACHINES_MAX)    # every machine it may run on, its default first
+    cloud_spec: Optional[CloudSpecIn] = None                             # the cloud machine's size and the GPU a GPU run gets
     budget: Optional[float] = Field(default=None, ge=0, le=10_000)       # dollars the lab's BouncingMoon-run agents may spend
     web: Optional[bool] = None                                           # may BouncingMoon-run agents search the web
     papers_only: Optional[bool] = None                                   # agents read only the notebook's own papers
@@ -346,6 +357,8 @@ class Labs:
             for col in ("stance", "would_change", "runtime"):   # where it leans, what would change its mind, where code runs
                 if col not in cols:
                     c.execute(f"ALTER TABLE labs ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+            if "cloud_spec" not in cols:              # the cloud machine its head picked, as JSON (sandbox.spec_of)
+                c.execute("ALTER TABLE labs ADD COLUMN cloud_spec TEXT")
             if "machines" not in cols:                # every machine it may run on, as JSON, its default (runtime) first
                 c.execute("ALTER TABLE labs ADD COLUMN machines TEXT")
             if "archived" not in cols:                # put away by its head: out of the list, everything in it kept
@@ -420,6 +433,7 @@ class Labs:
                 "brief": brief_of(r), "brief_written": "brief" in r.keys() and r["brief"] is not None,
                 "runtime": self.machine_out(c, r, r["runtime"]) if r["runtime"] else None,
                 "runs_on": [m for m in (self.machine_out(c, r, h) for h in machines_of(r)) if m],
+                "cloud_spec": cloud_spec_of(r),
                 "shared": bool(r["share"]) if "share" in r.keys() else False,
                 "budget": r["budget"] if "budget" in r.keys() else None,
                 "cloud_limit": r["cloud_limit"] if "cloud_limit" in r.keys() else None,
@@ -1055,6 +1069,19 @@ class Labs:
                     note = (f"{me['handle']} changed the lab's steps: "
                             + "; ".join(f"{i + 1}. {s['name']}" + (" (needs sign-off)" if s["signoff"] else "") for i, s in enumerate(steps))
                             + f". The lab is at step {at + 1}, {steps[at]['name']}.")
+            if body.cloud_spec is not None:
+                from .sandbox import GPUS, SIZES, spec_of
+                was = spec_of(r)
+                cores = body.cloud_spec.cores if body.cloud_spec.cores is not None else was["cpus"]
+                gpu = body.cloud_spec.gpu if body.cloud_spec.gpu is not None else was["gpu"]
+                if cores not in SIZES:
+                    raise LabError("Pick a size: " + ", ".join(f"{k} cores" for k in SIZES) + ".")
+                if gpu not in GPUS:
+                    raise LabError("Pick a GPU: " + ", ".join(GPUS) + ".")
+                if (cores, gpu) != (was["cpus"], was["gpu"]):
+                    sets.append("cloud_spec=?"); args.append(json.dumps({"cores": cores, "gpu": gpu}))
+                    self.event_in(c, r["thread"], "lab", f"The cloud machine is now {cores} cores and {SIZES[cores]} GB; a GPU run gets "
+                                  f"{'an' if gpu[0] in 'AEHL' else 'a'} {gpu}.", by=me["handle"])
             if body.runtime is not None or body.runs_on is not None:
                 ex = self.hub.experiments
                 cloud = getattr(self.hub, "cloud", None)
@@ -1587,7 +1614,8 @@ class Labs:
         from, the money and cloud minutes left, and what needs the head's OK. Ends with the working rule."""
         hub = self.hub
         x = x or self.out(c, r)
-        from .sandbox import CALL_SECONDS, GPU, SPEC, TASK_SECONDS
+        from .sandbox import CALL_SECONDS, TASK_SECONDS, spec_of
+        size = spec_of(r)
         lines, gpus = ["What you can do here:"], []
         cloud = getattr(hub, "cloud", None)
         from .autopilot import LONG_MINUTES, on as autopilot_on, runs_code
@@ -1595,11 +1623,11 @@ class Labs:
         pool = machines_of(r)
         if has_cloud(r):
             ready = bool(cloud and cloud.has_key(r["head"]))
-            lines.append(f"- Compute: the cloud (Modal), a fresh machine for each run: {SPEC['cpus']} CPUs, {SPEC['memory_gb']:g} GB, no internet, "
+            lines.append(f"- Compute: the cloud (Modal), a fresh machine for each run: {size['cpus']} cores, {size['memory_gb']:g} GB, no internet, "
                          f"up to {CALL_SECONDS // 60} minutes per run_code call and {TASK_SECONDS // 60} per task; an approved run_experiment "
-                         f"with preset pytorch-gpu gets a {GPU} GPU." + ("" if ready else " (Not ready: the head has no cloud key yet.)"))
+                         f"with preset pytorch-gpu gets a {size['gpu']} GPU." + ("" if ready else " (Not ready: the head has no cloud key yet.)"))
             if ready:
-                gpus.append(f"a {GPU} in the cloud, for an approved run_experiment")
+                gpus.append(f"a {size['gpu']} in the cloud, for an approved run_experiment")
         ex = getattr(hub, "experiments", None)
         if ex and c.execute("SELECT 1 FROM sqlite_master WHERE name='runner_machines'").fetchone():
             mine = [m for m in (ex.machine(c, h) for h in ex.runners_of(c, r["head"])) if m]

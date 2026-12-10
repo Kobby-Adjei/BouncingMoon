@@ -50,15 +50,41 @@ PACKAGES = ("numpy", "pandas", "scipy", "matplotlib", "seaborn", "scikit-learn",
 SYSTEM_PACKAGES = ("ffmpeg", "libsndfile1")
 EXTRA_MAX = 20                     # extra pip packages a task's cloud machine may ask for
 SPEC = {"cpus": 2, "memory_gb": 4, "packages": list(PACKAGES)}
-GPU = "T4"                         # an approved pytorch-gpu run in the cloud: Modal's smallest GPU
-# Modal's list prices, per second, for the costs page's estimate (narrate.spend): a sandbox's CPU and memory are
-# billed at 3x a Function's, and a T4 on top (modal.com/pricing, Dec 2026). The exact figure is the head's Modal bill.
-PRICE = {"core": 0.00003942, "gib": 0.00000667, "T4": 0.000164}
+GPU = "T4"                         # an approved pytorch-gpu run in the cloud, unless its notebook picked another
+# the machine sizes a notebook's head picks from: physical cores (Modal's cpu=, 2 vCPUs each) and their memory in GiB
+SIZES = {2: 4, 4: 16, 8: 32, 16: 64}
+# the GPUs a GPU run may get, Modal's names (modal.com/docs/guide/gpu), with their memory in GB
+GPUS = {"T4": 16, "L4": 24, "A10": 24, "L40S": 48, "A100-40GB": 40, "A100-80GB": 80, "H100": 80, "H200": 141, "B200": 192}
+# Modal's list prices, per second, for estimates (the sheet, narrate.spend): a sandbox's CPU and memory are billed at 3x
+# a Function's, and its GPU on top (modal.com/pricing, read Dec 10 2026). The exact figure is the head's Modal bill.
+PRICE = {"core": 0.00003942, "gib": 0.00000667, "T4": 0.000150, "L4": 0.000206, "A10": 0.000275, "L40S": 0.000553,
+         "A100-40GB": 0.000608, "A100-80GB": 0.000747, "H100": 0.001192, "H200": 0.001386, "B200": 0.002081}
 
 
-def per_second(gpu: bool = False) -> float:
+def spec_of(lab=None) -> dict:
+    """The cloud machine a notebook's head picked (labs.cloud_spec): its cores, memory and the GPU a GPU run gets.
+    No pick, or one Modal no longer offers here: the default (2 cores, 4 GB, a T4)."""
+    pick = {}
+    if lab is not None and "cloud_spec" in lab.keys() and lab["cloud_spec"]:
+        try:
+            pick = json.loads(lab["cloud_spec"]) or {}
+        except ValueError:
+            pick = {}
+    cores = pick.get("cores") if pick.get("cores") in SIZES else SPEC["cpus"]
+    gpu = pick.get("gpu") if pick.get("gpu") in GPUS else GPU
+    return {"cpus": cores, "memory_gb": SIZES[cores], "gpu": gpu}
+
+
+def per_second(gpu: bool = False, spec: Optional[dict] = None) -> float:
     """Dollars a second of the cloud machine costs at list price, with the GPU when the run had one."""
-    return SPEC["cpus"] * PRICE["core"] + SPEC["memory_gb"] * PRICE["gib"] + (PRICE[GPU] if gpu else 0.0)
+    s = spec or {"cpus": SPEC["cpus"], "memory_gb": SPEC["memory_gb"], "gpu": GPU}
+    return s["cpus"] * PRICE["core"] + s["memory_gb"] * PRICE["gib"] + (PRICE.get(s.get("gpu") or GPU, 0.0) if gpu else 0.0)
+
+
+def options() -> dict:
+    """What the sheet offers: each size and GPU with its price an hour (list price, an estimate)."""
+    return {"sizes": [{"cores": k, "memory_gb": v, "per_hour": round((k * PRICE["core"] + v * PRICE["gib"]) * 3600, 2)} for k, v in SIZES.items()],
+            "gpus": [{"id": g, "memory_gb": m, "per_hour": round(PRICE[g] * 3600, 2)} for g, m in GPUS.items()]}
 LAB_MINUTES = 300                  # a lab's cloud time, all tasks and runs together, until its head changes it
 DATA_DIR = "/work/data"            # the lab's files, in every run: data/<name>
 STAGE_MAX, STAGE_FILE_MAX, STAGE_FILES = 200 * 2**20, 50 * 2**20, 500      # a run's own inputs go in first
@@ -117,7 +143,7 @@ class ModalBox:
     `hosts`: the only domains it may reach (a run that calls models reaches the hub alone: Modal's outbound domain
     allowlist). `env`: variables for the run's code only (the run's model token and the hub's proxy address)."""
     def __init__(self, token: str, network: bool = False, seconds: int = TASK_SECONDS, packages: tuple = (), gpu: Optional[str] = None,
-                 env: Optional[dict] = None, hosts: Optional[list] = None):
+                 env: Optional[dict] = None, hosts: Optional[list] = None, cpus: Optional[int] = None, memory_gb: Optional[int] = None):
         import modal
         tid, secret = token.split(":", 1)
         self.token = token                        # only to take it out of Modal's error words (scrub)
@@ -128,8 +154,8 @@ class ModalBox:
         image = modal.Image.debian_slim(python_version="3.12").apt_install(*SYSTEM_PACKAGES).pip_install(*PACKAGES, *packages)
         net = ({"block_network": False} if network else {"block_network": False, "outbound_domain_allowlist": list(hosts)}
                if hosts else {"block_network": True})
-        self.sb = modal.Sandbox.create(app=app, image=image, timeout=seconds + 120, workdir="/work", cpu=SPEC["cpus"],
-                                       memory=SPEC["memory_gb"] * 1024, client=self.client, **net,
+        self.sb = modal.Sandbox.create(app=app, image=image, timeout=seconds + 120, workdir="/work", cpu=cpus or SPEC["cpus"],
+                                       memory=(memory_gb or SPEC["memory_gb"]) * 1024, client=self.client, **net,
                                        **({"gpu": gpu} if gpu else {}))
         self.sb.filesystem.make_directory("/work/out")
 
@@ -227,7 +253,7 @@ class LocalBox:
     _frozen: Optional[dict] = None                # this interpreter's `pip freeze`: it never installs, so one look is enough
     _freezing = threading.Lock()
     def __init__(self, token: str, network: bool = False, seconds: int = TASK_SECONDS, packages: tuple = (), gpu: Optional[str] = None,
-                 env: Optional[dict] = None, hosts: Optional[list] = None):
+                 env: Optional[dict] = None, hosts: Optional[list] = None, cpus: Optional[int] = None, memory_gb: Optional[int] = None):
         self.dir = tempfile.mkdtemp(prefix="relay-box-")
         self.packages, self.gpu, self.network = tuple(packages), gpu, network
         self.env, self.hosts = dict(env or {}), list(hosts) if hosts is not None else None
@@ -374,7 +400,8 @@ class Cloud:
     def machine(self, lab) -> dict:
         """The cloud as the lab's machine, in the same shape as a runner's."""
         return {"handle": "Cloud", "cloud": True, "provider": "Modal", "online": True, "busy": None, "queued": 0,
-                "os": "Linux", "arch": "x86_64", "cpus": SPEC["cpus"], "memory_gb": SPEC["memory_gb"], "gpus": [],
+                "os": "Linux", "arch": "x86_64", "cpus": spec_of(lab)["cpus"], "memory_gb": spec_of(lab)["memory_gb"], "gpus": [],
+                "gpu": spec_of(lab)["gpu"],
                 "docker": True, "release": None, "reported": True, "last_seen": None,
                 "rule": runs_code(lab),
                 "ready": self.has_key(lab["head"])}
@@ -621,7 +648,8 @@ class Cloud:
             if box is None:
                 fresh = None
                 try:
-                    fresh = self.Box(token, network=False, packages=packages)
+                    size = spec_of(lab)
+                    fresh = self.Box(token, network=False, packages=packages, cpus=size["cpus"], memory_gb=size["memory_gb"])
                     state: dict = {}
                     staged = self.stage(fresh, lab, code=code, state=state, who=me)
                     frozen = fresh.run(FREEZE, 120)
@@ -638,7 +666,7 @@ class Cloud:
                 box = fresh
                 with self.lock:
                     self.open[task] = box
-                    self.manifests[task] = {**state, "box": uuid.uuid4().hex[:12], "files": staged, "asked": list(packages),   # which sandbox: Run again replays only its cells
+                    self.manifests[task] = {**state, "box": uuid.uuid4().hex[:12], "files": staged, "asked": list(packages), "spec": size,   # which sandbox: Run again replays only its cells
                                             "packages": [l for l in (frozen.get("stdout") or "").splitlines() if "==" in l][:400],
                                             "cells": 0}
             else:                                    # a later cell that names a model the box lacks (or has at another commit, or in part)
@@ -806,7 +834,8 @@ class Cloud:
         result = {"stdout": "", "stderr": "", "exit_code": None}
         try:
             pinned = tuple(m.get("packages") or ())        # every version it had, its dependencies included
-            box = self.Box(token, network=False, packages=pinned)
+            size = m.get("spec") or {}                     # the same machine it had
+            box = self.Box(token, network=False, packages=pinned, cpus=size.get("cpus"), memory_gb=size.get("memory_gb"))
             files, removed = m.get("files") or [], m.get("removed") or []
             for f in files:                          # every file it read is checked by content before anything runs
                 path = hub.files.blob(hub.files.row(f["media"])["artifact"])
@@ -952,7 +981,8 @@ class Cloud:
         mc = getattr(hub, "modelcalls", None)
         try:
             reqs = json.loads(x["requirements"] or "[]")
-            gpu = GPU if x["preset"] == "pytorch-gpu" else None
+            size = spec_of(lab)
+            gpu = size["gpu"] if x["preset"] == "pytorch-gpu" else None
             extra = tuple(reqs) + (("torch",) if gpu and not any(r.lower().startswith("torch") for r in reqs) else ())
             network = bool(x["network"]) if "network" in x.keys() else False
             calls = {}
@@ -961,12 +991,14 @@ class Cloud:
                     raise SandboxError("This hub can't let a run call models.")
                 grant = mc.grant(eid)
                 calls = {"env": grant["env"], "hosts": None if network else [grant["host"]]}
-            box = self.Box(token, network=network, seconds=x["minutes"] * 60, packages=extra, gpu=gpu, **calls)
+            box = self.Box(token, network=network, seconds=x["minutes"] * 60, packages=extra, gpu=gpu, cpus=size["cpus"],
+                           memory_gb=size["memory_gb"], **calls)
+            ex.set_spec(eid, {**size, "gpu": gpu})
             if models:
                 from .modelcalls import HELPER, cap_of, label
                 box.tool("bm.py", HELPER)
             reach = (", with internet" if network else f", reaching only the hub ({calls['hosts'][0]})" if models else ", no internet")
-            ex.cloud_log(eid, f"Cloud machine: {SPEC['cpus']} CPUs, {SPEC['memory_gb']} GB" + (f", a {gpu} GPU" if gpu else "")
+            ex.cloud_log(eid, f"Cloud machine: {size['cpus']} cores, {size['memory_gb']} GB" + (f", a {gpu} GPU" if gpu else "")
                          + reach + (f". Installed: {', '.join(extra)}" if extra else "") + ".\n"
                          + (f"Model calls: {', '.join(label(p) for p in models)} through the hub with {x['approved_by'] or lab['head']}'s keys, "
                             f"up to ${cap_of(x['model_cap']):.2f} (import bm).\n" if models else ""))
@@ -1065,7 +1097,7 @@ def mount(app, hub, cloud: Cloud) -> None:
 
     @app.get("/cloud")
     def state(me: dict = Depends(auth)):
-        return {"has_key": cloud.has_key(me["handle"]), "spec": SPEC, "gpu": GPU, "call_minutes": CALL_SECONDS // 60,
+        return {"has_key": cloud.has_key(me["handle"]), "spec": SPEC, "gpu": GPU, **options(), "call_minutes": CALL_SECONDS // 60,
                 "task_minutes": TASK_SECONDS // 60}
 
     @app.post("/code-runs/{run_id}/rerun")
