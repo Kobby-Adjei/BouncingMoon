@@ -409,7 +409,8 @@ def test_each_wake_leaves_the_other_modes_tasks_alone(labs):
     # a full wake that finishes its task is told only of its own next one, never a locked-down task's words
     full_in = {"X-Relay-Mode": "full", "X-Relay-Lab": mine}
     assert not mcp(c, cc, "start_task", {"task": t["mine_by_ama"]}, **full_in)["isError"]
-    r = mcp(c, cc, "finish_task", {"task": t["mine_by_ama"], "result": "Read it.", "stuck": True}, **full_in)
+    r = mcp(c, cc, "finish_task", {"task": t["mine_by_ama"], "result": "Read it.", "stuck": True,
+                                       "ask": "Read the next one too?", "options": ["Yes", "No"]}, **full_in)
     assert not r["isError"], r
     text = r["content"][0]["text"]
     assert "zed's task in zed's notebook" not in text and "ama's own task in zed's notebook" not in text
