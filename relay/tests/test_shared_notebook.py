@@ -93,3 +93,34 @@ def test_a_hub_owner_can_give_every_lab_cloud_time(lab, monkeypatch):
     assert cloud.has_key("kobby") and cloud.token("kobby") == "ak-hub:as-hub"
     labx = setup(c, kobby)
     assert c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"runtime": "cloud"}).json()["runtime"]["ready"]
+
+
+def test_reports_lists_every_notebooks_reports_newest_first_with_title_page_and_share(lab):
+    """GET /reports: one row per report per notebook (its latest version), across the notebooks you're in, newest first,
+    each with its title, its HTML page and whether its link is shared; nothing from a notebook you aren't in."""
+    c, app, kobby = lab
+    one = setup(c, kobby)["id"]
+    two = c.post("/labs", headers=H(kobby), json={"name": "second", "question": "Does it hold at 7B?"}).json()["id"]
+
+    def attach(lid, task, name, text):
+        f = app.state.files.from_text("kobby", name, text)
+        with app.state.store.tx() as cx:
+            app.state.labs.attach(cx, lid, "kobby", [f["id"]], task=task)
+        while app.state.files.run_once():
+            pass
+        return f["id"]
+
+    attach(one, 300, "report.md", "# First draft\n\nOld.")
+    md = attach(one, 301, "report.md", "# Pilot report\n\nSupported result.")
+    page = attach(one, 301, "report.html", "<!doctype html><h1>Pilot report</h1>")
+    attach(one, 301, "notes.md", "# Not a report")
+    other = attach(two, 302, "final-paper.md", "Intro without a heading.")
+    assert c.post(f"/labs/{one}/report-share", headers=H(kobby), json={"markdown": md, "html": page}).status_code == 200
+    rows = c.get("/reports", headers=H(kobby)).json()
+    assert [r["id"] for r in rows] == [other, md]                        # newest first; the older report.md is a version
+    first = rows[1]
+    assert first["title"] == "Pilot report" and first["notebook"] and first["lab"] == one and first["html"] == page
+    assert first["shared"] is True and first["version"] == 2 and first["from"] == "kobby"
+    assert rows[0]["title"] is None and rows[0]["html"] is None and rows[0]["shared"] is False and rows[0]["question"] == "Does it hold at 7B?"
+    stranger = c.post("/agents", headers=H(kobby), json={"handle": "outsider"}).json()["token"]
+    assert c.get("/reports", headers=H(stranger)).json() == []

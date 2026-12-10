@@ -526,3 +526,24 @@ def test_a_task_stuck_on_a_choice_it_already_picked_offers_that_pick_as_one_tap(
     assert card("Recommended: AudioSet Balanced. It has more classes.")["pick"] == "AudioSet Balanced"
     assert card("My recommendation is the ESC-50 set.")["pick"] == "ESC-50"
     assert card("I recommend we wait for more data.")["action"] == "carry"     # no named pick: Carry on, Reply second
+
+
+def test_a_task_stuck_again_after_answers_offers_another_agent_not_the_same_question():
+    """Each answer sends a stuck task back to the same agent: stuck again after two of them, the way out is another
+    agent (Give it to another agent), never the same question again. An app that lacks a tool the work needs goes
+    straight there: no answer of the person's gives it that tool."""
+    ask = json.dumps({"ask": "Reassign this check?", "options": ["Approve reassignment", "Enable inspection access"]})
+    x = {"kind": "check", "status": "stuck", "result": "The hub needs two data check records opened.", "stuck_ask": ask, "thread": []}
+    assert narrate.stuck_card(x)["action"] == "answer"
+    x["thread"] = [{"kind": "note", "effect": "try again"}]
+    assert narrate.stuck_card(x)["action"] == "answer"                     # one more try can still help
+    x["thread"] *= 2
+    card = narrate.stuck_card(x)
+    assert card["action"] == "give" and card["what"].startswith("Stuck again after 2 tries: Reassign this check?")
+    assert "Give it to another agent" in card["todo"] and card["prompt"]
+    blocked = {"kind": "check", "status": "stuck", "stuck_ask": ask, "thread": [],
+               "result": "The hub requires me to open two data check records, but my runtime blocks the `inspect_data` tool needed to open them."}
+    card = narrate.stuck_card(blocked)                                    # before its own question: answering can't help
+    assert card["action"] == "assign" and card["tool"] == "inspect_data" and card["what"] == "Stuck: this checker can't open the data."
+    assert narrate.stuck_card({**blocked, "result": "I can't use inspect_data in this app."})["action"] == "assign"
+    assert narrate.stuck_card({**blocked, "result": "I opened every clip with inspect_data; two disagree."})["action"] == "answer"

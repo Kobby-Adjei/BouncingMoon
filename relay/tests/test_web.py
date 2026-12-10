@@ -632,7 +632,7 @@ def test_what_holds_a_notebook_up_has_its_one_button():
     # giving it to another agent is one tap on that agent's face; stuck-check handoffs carry the recovery instruction
     assert "function giveFaces(c)" in js and 'api("POST", `/tasks/${task}/reassign`, { to: p.handle })' in js and 'const givers = (c, instruction = "") =>' in js
     assert '{ text: instruction, to: p.handle }' in js and "faces: givers(c, card.prompt)" in js
-    assert "function chooseChecker(c, instruction)" in js and "chooseChecker(c, card.prompt)" in js
+    assert "function chooseChecker(c, instruction, tool)" in js and "chooseChecker(c, card.prompt, card.tool)" in js and "!(tool && who(p.handle).type === \"helper\")" in js
     assert '{ text: card.prompt, to: c.by }' in js
     assert 'g.instructed ? `Give to ${nm(g.handle)} with instructions`' in js and "faceButtons({ id: x.at }, x.faces, \"-bar\")" in js   # faces only, on the cell and in its row
     assert '"Retry"' not in js and '"Give to another agent"' not in js and "/back`" not in js           # one Reply replaced them
