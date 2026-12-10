@@ -576,7 +576,11 @@ function who(handle) {                        // what the notebook knows about a
   const name = (a && a.name) || (p && p.name) || handle;
   const kind = person ? "" : (a && a.kind_label) || (p && p.kind_label) || "";
   const color = (a ? a.color : p && p.color) || null;
-  const logo = person ? null : LOGO[(a && a.hosted && a.hosted.provider) || (q && q.provider)] || null;
+  // its app's logo: the model it runs on, the app it was connected from, the helper app on its computer, else the app the hub
+  // names in its kind ("Codex · Mac"); never a guess from its handle
+  const app = /^(claude code|claude|codex|gemini|grok|cursor|copilot|openai|openrouter)\b/i.exec(kind);
+  const logo = person ? null : LOGO[(a && a.hosted && a.hosted.provider) || (q && q.provider)] || LOGO[a && a.listener && a.listener.app]
+    || (app && LOGO[app[1].toLowerCase().replace(" ", "-")]) || null;
   return { handle, name, kind, color, logo, person, company, tint: TINT[person ? "person" : company || "agent"] || TINT.agent, you: ME && handle === ME.handle,
     about: (a && a.about) || "", alone: a ? !!a.works_alone : !!(p && (p.runs || p.listening)),
     type: person ? "person" : (a && a.kind) || (p && (p.model ? "hosted" : p.helper ? "helper" : "chat_app")) || "chat_app",
@@ -594,7 +598,7 @@ function avatar(handle, cls = "") {
   if (handle == null) return h("span", { class: "av hub " + cls, title: "Worked out by the hub from the record. No model is involved.", "aria-hidden": "true" }, h("i", { text: "H" }));
   const w = who(handle);
   return h("span", { class: `av ${w.you ? "me " : ""}${w.logo ? "logo " : ""}${cls}`, title: w.title, "aria-hidden": "true" },
-    w.logo ? h("i", { style: `--logo:url("/logos/${w.logo}.svg")` }) : h("i", { text: !w.you && !/\bxs\b/.test(cls) ? initials(w.name) : (w.name[0] || "?").toUpperCase() }));
+    w.logo ? h("i", { style: `--logo:url("/logos/${w.logo}.svg")` }) : h("i", { text: w.person && !w.you && !/\bxs\b/.test(cls) ? initials(w.name) : (w.name[0] || "?").toUpperCase() }));
 }
 // a person other than you: two letters, so they never read as an agent with the same first letter (Gabriel and glm)
 const initials = (name) => { const ws = String(name || "?").split(/[\s._-]+/).filter(Boolean);
