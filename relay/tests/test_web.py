@@ -837,7 +837,9 @@ def test_rigor_shows_data_checks_files_and_a_closing_ask_as_buttons():
     locks a drafted idea with its run, asks for the data check and names an old helper; Agents says each helper's version."""
     js, html = app_files()
     assert "datacheck: datacheckCell" in js and 'spectro(c.image, `Spectrogram of ${c.name}' in js and "player(c.file, `Play ${c.name}`)" in js
-    assert 'for (const g of ["fetched", "made by runs", "uploaded"]) dir(g, data.filter((f) => group(f) === g).map(fileItem));' in js
+    assert 'const reportTasks = new Set(data.filter((f) => REPORT_RX.test(f.name || "") && f.task != null)' in js
+    assert 'dir("reports", reports.map(fileItem));' in js
+    assert 'data.filter((f) => !reportIds.has(f.id) && group(f) === g).map(fileItem)' in js
     assert 'open ? "Close" : audio ? "Play" : "Preview"' in js and "f.friendly || f.name" in js
     assert 'text: "tests no idea yet · Lock one to count it"' in js and "resultsBox(o.res, c.id)" in js and "headLine(o.head, c.id)" in js
     assert '}, "Approve"),' in js and '"Not yet")' in js and "closingAsk(c)" in js

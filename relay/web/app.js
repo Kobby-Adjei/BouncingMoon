@@ -1416,8 +1416,12 @@ const jump = (id) => { const ch = NB && !$("c-" + id) && NB.cells.find((c) => c.
   if (ch) { ui.open.add("chores-" + (ch.step || 0)); draw(); }
   const dg = NB && !$("c-" + id) && dcGroups().find((g) => g.some((k) => k.id === id));      // a check folded in its batch
   if (dg) { ui.open.add(dcKey(dg)); draw(); }
-  const b = !$("c-" + id) && baseOf(id), el = $("c-" + id) || (b && $("c-" + inView(b).id)); if (el) { el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); el.setAttribute("tabindex", "-1"); el.focus({ preventScroll: true });
-    setTimeout(() => { const e2 = $(el.id); if (e2) { const t = e2.getBoundingClientRect().top, want = parseFloat(getComputedStyle(e2).scrollMarginTop) || 0; if (Math.abs(t - want) > 24) e2.scrollIntoView({ block: "start" }); } }, 700); } };
+  const b = !$("c-" + id) && baseOf(id), el = $("c-" + id) || (b && $("c-" + inView(b).id)); if (el) {
+    const margin = parseFloat(getComputedStyle(el).scrollMarginTop) || 0, delta = el.getBoundingClientRect().top - margin;
+    const behavior = Math.abs(delta) > innerHeight * 2 || matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+    window.scrollTo({ top: scrollY + delta, behavior });
+    el.setAttribute("tabindex", "-1"); el.focus({ preventScroll: true }); flashEl(el);
+  } };
 
 // ------------------------------------------------------------------ the side: contents, files, find
 // one word for where an idea stands, agreeing with its verdict and its checks: a run that went the other way didn't hold

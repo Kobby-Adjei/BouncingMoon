@@ -87,6 +87,23 @@ def checks(x, only):
         page.wait_for_selector(".menu[role=menu]")
         return x.item(page, label) if label else page.locator(".menu[role=menu]")
 
+    @on("J1 long cell links land on the target and mark it")
+    def _():
+        x.fresh(pg)
+        pg.evaluate("""() => {
+            const spacer = document.createElement("div");
+            spacer.style.height = "30000px";
+            document.querySelector("#nb").append(spacer);
+            window.scrollTo(0, document.documentElement.scrollHeight);
+        }""")
+        pg.locator('.toc a[href="#c-t1"]').click()
+        x.until(pg, """(() => {
+            const e = document.querySelector("#c-t1");
+            const top = parseFloat(getComputedStyle(e).scrollMarginTop) || 0;
+            return Math.abs(e.getBoundingClientRect().top - top) < 24;
+        })()""")
+        assert pg.locator("#c-t1.flash").count() == 1
+
     # ------------------------------------------------------------------ Three voices, gutter & hover tools (C1-C18)
     @on("C13 C14 C15 RULES three voices: 13.5px grey process, 18px serif findings, 3px ink rule, state lines, approved/answered")
     def _():
