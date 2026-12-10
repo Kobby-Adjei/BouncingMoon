@@ -547,9 +547,18 @@ class Labs:
                 out.append({"kind": "idle", "who": None, "fix": "run_step" if runs else "give_task",
                             "text": f"Nothing has happened in {cur['name']} for {ago(hub.now() - last)}. No one has a task in it."})
         if c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
-            for e in c.execute("SELECT * FROM experiments WHERE thread=? AND status='proposed' ORDER BY created", (r["thread"],)):
+            from .experiments import version_stem
+            waiting = c.execute("SELECT * FROM experiments WHERE thread=? AND status='proposed' ORDER BY created, rowid", (r["thread"],)).fetchall()
+            newest = {}                                 # one run's versions (v6, v7, v8 from one agent): the newest stands for them
+            for e in waiting:
+                newest[(e["proposed_by"], e["task"], version_stem(e["title"]))] = e["id"]
+            for e in waiting:
                 if "task" in e.keys() and e["task"] in hidden:
                     continue
+                if newest[(e["proposed_by"], e["task"], version_stem(e["title"]))] != e["id"]:
+                    continue
+                older = sum(1 for o in waiting if o["id"] != e["id"] and (o["proposed_by"], o["task"], version_stem(o["title"]))
+                            == (e["proposed_by"], e["task"], version_stem(e["title"])))
                 # who may approve it, by the same rules as approving does: the person whose machine runs it; in the cloud,
                 # the head (their account); else the person whose machine the lab runs on; else the head
                 rt, ex = r["runtime"], getattr(hub, "experiments", None)
@@ -557,7 +566,8 @@ class Labs:
                          else r["head"] if e["runner"] == "cloud" or rt == "cloud"
                          else hub.person_of(c, rt) if rt and ex and ex.is_runner(c, rt) else None) or r["head"]
                 out.append({"kind": "approval", "who": e["proposed_by"], "run": e["id"], "fix": "approve", "by": ok_by,
-                            "text": f"“{gist(e['title'])}” waits for {ok_by}'s OK to run." + self._calls(e)})
+                            "text": f"“{gist(e['title'])}” waits for {ok_by}'s OK to run." + self._calls(e)
+                            + (f" Its {older} earlier version{'s' if older > 1 else ''} go{'' if older > 1 else 'es'} with it." if older else "")})
         rt = x["runtime"]
         ready = [m for m in x.get("runs_on") or [] if (m.get("ready") if m.get("cloud") else m.get("online"))]
         down = None if ready else rt                        # another of its machines can run: runs go there (experiments.place)
