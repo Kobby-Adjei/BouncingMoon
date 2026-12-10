@@ -26,6 +26,7 @@ Additional run approvals fold into a group. Reviewing a run shows the configured
 - F-11, F-12, F-17, F-23, V-16. The plan names the method, the switcher shows questions and notebook state, the Files panel gives an upload example, and both creation actions explain what they start.
 - F-13, F-14, F-18, P-02, P-08, P-10. The desktop account menu is labeled, account information replaces the owner-only delete dead end, destructive commands sort last, and Share shows current members and roles. Autopilot explains both modes in visible text. Notifications explain how the daily email differs from device notifications.
 
+- F-20, F-24, P-05. The four idea checks have visible names, and the creation form shows agent status even when ready and explains the availability labels.
 - P-01. The owner can check whether the notebook can be deleted before confirming. A notebook with research records offers Archive, and the File menu exposes Restore from archive. Empty notebook deletion is permanent.
 
 ## Release sequence

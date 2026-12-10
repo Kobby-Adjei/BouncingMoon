@@ -2233,7 +2233,7 @@ function notebookStanding() {
 // source, code, data, another's eye): green once passed, red if it failed, grey until then. While none has passed the
 // line says "Not tested" in words. Then the step the notebook is on, which opens the plan.
 const IDEA_CHECKS = [["evidence", "quote", "Evidence", (g) => g.evidence], ["code", "code", "Code", (g) => g.code], ["data", "data", "Data", (g) => g.data], ["second", "eye", "Second opinion", (g) => g.rival]];
-const CHECK_WORD = { pass: "passed", fail: "failed", wait: "not yet" };
+const CHECK_WORD = { pass: "passed", fail: "failed", wait: "not yet tested" };
 const checkState = (x, ck) => { const g = x && x.gates && ck[3](x.gates); return g && g.state === "pass" ? "pass" : g && g.state === "fail" ? "fail" : "wait"; };
 const checkMark = (x, ck) => { const st = checkState(x, ck); return h("span", { class: "cmark " + st, "data-check": ck[0], role: "img", title: `${ck[2]}: ${CHECK_WORD[st]}`, "aria-label": `${ck[2]}: ${CHECK_WORD[st]}` }, IC[ck[1]]()); };
 // the idea the line stands for: the one furthest along, else the first
@@ -2244,7 +2244,8 @@ function ideaLine() {
   return h("p", { class: "idealine" },
     h("button", { class: "passes", type: "button", "data-k": "checks", "aria-haspopup": "dialog", title: x ? `“${iname(x)}”: ${standing(x)[0].toLowerCase()}` : "No idea to test yet",
       "aria-label": `${x ? `The idea “${iname(x)}”` : "No idea yet"}: ${IDEA_CHECKS.map((ck) => `${ck[2].toLowerCase()} ${CHECK_WORD[checkState(x, ck)]}`).join(", ")}`, onclick: ideaSheet },
-      ...IDEA_CHECKS.map((ck) => checkMark(x, ck)), word ? h("span", { class: "cword", text: word }) : null),
+      ...IDEA_CHECKS.map((ck) => h("span", { class: "labeled-check" }, checkMark(x, ck), h("span", { text: ck[2] }))),
+      word ? h("span", { class: "cword", text: word }) : null),
     lab.steps && lab.steps.length ? h("button", { class: "stepbtn", type: "button", "data-k": "plan", "aria-haspopup": "dialog", title: `Step ${lab.step + 1} of ${lab.steps.length}${lab.current ? `: ${lab.current.name}` : ""}`,
       "aria-label": `Step ${lab.step + 1} of ${lab.steps.length}${lab.current ? `: ${lab.current.name}` : ""}. The plan`, onclick: stepsSheet }, `${lab.step + 1}/${lab.steps.length}`) : null);
 }
@@ -6684,13 +6685,13 @@ function goTarget() {
 // ------------------------------------------------------------------ a new notebook's team
 // Nobody is in a new notebook until you add them: no role is picked for you. Those in come first, each with its role as
 // plain text that opens the role menu; the rest fold under one line, "N more agents", each with Add. Each agent's avatar
-// carries its state as a small dot (with a label), and its words show beside it whenever it isn't plainly Ready.
+// carries its state as a small dot, with the status shown beside its name.
 // A team (agents and their roles) can be saved under a name, on the hub, and used for the next notebook in one click.
 const stateAvatar = (a) => { const [word, dot] = agentStatus(a);
   return h("span", { class: "avst" }, avatar(a.handle, "sm"), h("span", { class: "dot" + (dot ? " " + dot : ""), role: "img", "aria-label": word })); };
 const teamAgent = (a) => { const w = who(a.handle), [word] = agentStatus(a);
   return h("span", { class: "aname" }, stateAvatar(a), h("span", { class: "grow" }, h("b", { text: w.name }),
-    h("span", { class: "kind" }, w.kind || null, word !== "Ready" ? h("span", { class: "stw", text: (w.kind ? " · " : "") + word }) : null))); };
+    h("span", { class: "kind" }, w.kind || null, h("span", { class: "stw", text: (w.kind ? " · " : "") + word })))); };
 const teamOrder = (list) => list.sort((a, b) => worksAlone(b) - worksAlone(a) || nm(a.handle).localeCompare(nm(b.handle)));
 let picker = null;           // the new notebook's team picker on screen: its agents are read again when the hub says so
 function teamPicker(mine) {
@@ -6776,7 +6777,8 @@ function teamPicker(mine) {
   draw(); loadTeams(); reload();
   const el = h("div", { class: "team" }, h("div", { class: "thead" }, h("h2", { class: "tlabel", text: "Who works on it" }), h("span", { class: "tacts" }, useBtn, saveBtn)),
     h("div", { class: "tablewrap" }, h("table", { class: "t newteam" },
-      h("thead", null, h("tr", null, h("th", { scope: "col", text: "Agent" }), h("th", { scope: "col", text: "Role" }))), tbody)), note, costLine);
+      h("thead", null, h("tr", null, h("th", { scope: "col", text: "Agent" }), h("th", { scope: "col", text: "Notebook role" }))), tbody)), note, costLine,
+    h("p", { class: "hint", text: "Ready agents can start as soon as assigned. Open the app for agents marked When asked. Asleep means the agent’s computer or helper is offline." }));
   return { el, reload, members: () => inNb().map((a) => ({ handle: a.handle, role: roles.get(a.handle) })) };
 }
 // the picker's agents stay true: read again when it opens, when the hub says something changed, when the tab comes back,

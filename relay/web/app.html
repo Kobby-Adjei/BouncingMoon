@@ -455,12 +455,13 @@ mark.hl.forme { box-shadow: inset 0 -2px 0 var(--blue); }
 .title h1 { font: 400 32px/1.2 var(--serif); overflow-wrap: anywhere; }
 /* under the question: the four checks its idea must pass, each its own mark in a circle, and the step the notebook is on */
 .idealine { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 10px 0 0; }
-.passes { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px 3px 0; border: 0; border-radius: 4px; background: none; color: var(--ink2); }
+.passes { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; text-align: left; padding: 3px 8px 3px 0; border: 0; border-radius: 4px; background: none; color: var(--ink2); }
 .passes:hover { background: var(--hover); color: var(--ink); }
 .cmark { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border: 1.5px solid currentColor; border-radius: 50%; color: var(--ink2); }
 .cmark svg.i { width: 12px; height: 12px; }
 .cmark.pass { color: var(--green); } .cmark.fail { color: var(--red); }
-.passes .cword { margin-left: 4px; font-size: 13.5px; color: var(--ink); }
+.passes .labeled-check { display: inline-flex; align-items: center; gap: 4px; font-size: 13.5px; }
+.passes .cword { font-size: 13.5px; color: var(--ink); }
 .stepbtn { padding: 2px 6px; border: 0; border-radius: 4px; background: none; color: var(--ink2); font: 13.5px var(--mono); }
 .stepbtn:hover { background: var(--hover); color: var(--ink); }
 .cell.title .cbody { max-width: 1040px; }
