@@ -161,6 +161,38 @@ LOST_AFTER = 600              # seconds without a word from a running experiment
 MOVE_AFTER = 300              # seconds a lab's computer is off before a run waiting on it moves to another of the lab's machines
 FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.\-]{0,80}\.(py|ipynb)$")
 PACKAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-\[\],<>=!~ ]{0,100}$")
+# a title's version mark at its end: "v8", "(v2)", "version 3", "attempt 2", "retry", "#4"
+VERSION_TAIL = re.compile(r"[\s\-–—_:,(\[]*(?:\b(?:v|ver|version|attempt|try|take)\s*\.?\s*#?\d+|\bre-?(?:try|run)(?:\s*#?\d+)?|#\d+)[)\]]?\s*$", re.I)
+
+
+def version_stem(title: str) -> str:
+    """A run's title without its version mark: "Caption test v8" and "Caption test (v7)" are one run's versions."""
+    s = " ".join((title or "").split())
+    for _ in range(3):
+        t = VERSION_TAIL.sub("", s).strip()
+        if t == s:
+            break
+        s = t
+    return (s or " ".join((title or "").split())).lower()
+
+
+def version_key(c, r) -> tuple:
+    """What makes two waiting runs versions of one run: the same proposer, lab, task and machine (so the same person
+    approves both), the same ideas they count toward, and the same title once its version mark is off."""
+    ideas = frozenset(x[0] for x in c.execute("SELECT hypothesis FROM hypothesis_runs WHERE run=?", (r["id"],))) if c.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='hypothesis_runs'").fetchone() else frozenset()
+    col = lambda k: r[k] if k in r.keys() else None
+    return (r["thread"], r["proposed_by"], col("task"), r["runner"], col("from_run"), bool(col("pilot")), ideas, version_stem(r["title"]))
+
+
+def earlier_versions(c, r) -> list:
+    """The runs still waiting for an OK that this one is a newer version of (version_key). An agent that proposes v8
+    without saying it replaces v7 leaves one run to decide on, not three."""
+    key = version_key(c, r)
+    return [o for o in c.execute("SELECT * FROM experiments WHERE thread=? AND proposed_by=? AND status='proposed' AND id!=? "
+                                 "AND (created < ? OR (created = ? AND rowid < (SELECT rowid FROM experiments WHERE id=?))) "
+                                 "ORDER BY created, rowid", (r["thread"], r["proposed_by"], r["id"], r["created"], r["created"], r["id"]))
+            if version_key(c, o) == key]
 FINISHED = ("done", "failed", "stopped", "timed_out", "declined")
 STAGE_MAX, STAGE_FILE_MAX, STAGE_FILES = 200 * 2**20, 50 * 2**20, 40     # a lab's files in one run (as in sandbox.py)
 
@@ -737,6 +769,11 @@ class Experiments:
                     raise ExperimentError(str(e)) from None
             if body.pilot:
                 c.execute("UPDATE experiments SET pilot=1 WHERE id=?", (eid,))
+            olds = [] if body.replaces or parent or again_of else earlier_versions(c, self.row(c, eid))
+            if olds:                                  # v8 proposed while v6 and v7 still wait: v8 takes their place
+                old_title = self._replaces(c, me, lab, olds[-1]["id"], eid)
+                body = body.model_copy(update={"replaces": olds[-1]["id"]})
+                self.supersede(c, olds[:-1], eid)
             drafted = None
             tested = body.hypothesis or (task is not None and (c.execute("SELECT hypothesis FROM lab_tasks WHERE id=?", (task,)).fetchone() or {"hypothesis": None})["hypothesis"])
             if "METRIC" in body.code and not tested and not body.pilot and not again_of:
@@ -790,6 +827,13 @@ class Experiments:
             c.execute("UPDATE experiments SET status='stopped', error=?, finished=?, updated=? WHERE id=?",
                       (f"Replaced by a new version ({eid}) before it ran.", now, now, ref))
         return title
+
+    def supersede(self, c, olds: list, eid: str) -> None:
+        """Earlier versions still waiting for an OK never run: the newer one stands for them."""
+        now = self.hub.now()
+        for o in olds:
+            c.execute("UPDATE experiments SET status='stopped', error=?, finished=?, updated=? WHERE id=? AND status='proposed'",
+                      (f"Replaced by a newer version ({eid}) before it ran.", now, now, o["id"]))
 
     def models_of(self, body: ExperimentIn) -> list:
         """The providers a proposed run asks to call, checked: the ones the hub knows, each once."""
@@ -913,6 +957,7 @@ class Experiments:
             lab_ = c.execute("SELECT * FROM labs WHERE thread=?", (r["thread"],)).fetchone()
             if lab_ is not None and "paused" in lab_.keys() and lab_["paused"]:
                 raise ExperimentError("Everything is stopped in this notebook: nothing new starts. Resume it first.")
+            self.supersede(c, [o for o in earlier_versions(c, r) if self.may_decide(c, me, o)], eid)   # its earlier versions: this one stands for them
             offer = self.offered(c, r["thread"], runner or r["runner"]) if (runner or r["runner"]) else None
             if offer:                                  # a member's machine the head took: the head sends runs to it
                 return self._approve_on_offer(c, me, r, offer)
@@ -1017,6 +1062,7 @@ class Experiments:
                 raise ExperimentError(f"No experiment {eid}.")
             if r["status"] != "proposed":
                 raise ExperimentError(f"This experiment is {r['status']}.")
+            self.supersede(c, [o for o in earlier_versions(c, r) if self.may_decide(c, me, o)], eid)   # declining the newest declines the run
             now = hub.now()
             c.execute("UPDATE experiments SET status='declined', approved_by=?, decided=?, finished=?, updated=? WHERE id=?",
                       (me["handle"], now, now, now, eid))

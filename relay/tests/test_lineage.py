@@ -300,3 +300,41 @@ def test_the_shared_page_shows_from_lines_and_counted_runs(board):
     assert "counted: </span><a href='#c-" in page and "seeds 0–2" in page
     # the from line's text is escaped like everything else on the page
     assert "<script" not in page
+
+
+def test_an_agent_proposing_v8_while_v6_and_v7_wait_leaves_one_run_to_decide(board):
+    c, app, kobby, labx = board
+    cloud(c, app, kobby, labx)
+    from relay.experiments import version_stem
+    assert version_stem("Caption test v8") == version_stem("Caption test (v7)") == version_stem("caption test - version 6") == "caption test"
+    assert version_stem("Caption test retry 2") == "caption test" and version_stem("v2") == "v2"
+    with app.state.store.tx() as cx:                    # what an older hub left: three versions all waiting
+        for i, t in enumerate(["Caption test v6", "Caption test v7", "Caption test v7"]):
+            cx.execute("INSERT INTO experiments(id,thread,proposed_by,title,filename,code,preset,requirements,inputs,minutes,status,created,updated)"
+                       " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", (f"ex_old{i}", labx["thread"], "kobby", t, "main.py", "print(1)",
+                                                             "python", "[]", "[]", 2, "proposed", 100 + i, 100 + i))
+    other = c.post("/experiments", headers=H(kobby), json={"thread": labx["thread"], "title": "Loss sweep", "code": "print(2)"}).json()
+    asks = [p for p in c.get(f"/labs/{labx['id']}", headers=H(kobby)).json()["problems"] if p["kind"] == "approval"]
+    assert [p["run"] for p in asks] == ["ex_old2", other["id"]]          # the newest of the three stands for them
+    assert "Its 2 earlier versions go with it." in asks[0]["text"]
+    # a new version proposed without saying so replaces the ones still waiting
+    v8 = c.post("/experiments", headers=H(kobby), json={"thread": labx["thread"], "title": "Caption test v8", "code": "print(3)"}).json()
+    assert v8["replaces"] == "ex_old2"
+    st = {e: c.get(f"/experiments/{e}", headers=H(kobby)).json()["status"] for e in ("ex_old0", "ex_old1", "ex_old2", other["id"], v8["id"])}
+    assert st == {"ex_old0": "stopped", "ex_old1": "stopped", "ex_old2": "stopped", other["id"]: "proposed", v8["id"]: "proposed"}
+    assert [p["run"] for p in c.get(f"/labs/{labx['id']}", headers=H(kobby)).json()["problems"] if p["kind"] == "approval"] == [other["id"], v8["id"]]
+    # declining the newest settles its waiting earlier versions too
+    with app.state.store.tx() as cx:
+        cx.execute("INSERT INTO experiments(id,thread,proposed_by,title,filename,code,preset,requirements,inputs,minutes,status,created,updated)"
+                   " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", ("ex_old9", labx["thread"], "kobby", "Loss sweep (v0)", "main.py", "print(0)",
+                                                         "python", "[]", "[]", 2, "proposed", 1, 1))
+    assert c.post(f"/experiments/{other['id']}/decline", headers=H(kobby)).status_code == 200
+    assert c.get("/experiments/ex_old9", headers=H(kobby)).json()["status"] == "stopped"
+    # on another machine, or toward another idea, it's another run: someone else may approve it
+    with app.state.store.tx() as cx:
+        cx.execute("INSERT INTO experiments(id,thread,proposed_by,title,filename,code,preset,requirements,inputs,minutes,runner,status,created,updated)"
+                   " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", ("ex_gabby", labx["thread"], "kobby", "Caption test v9", "main.py", "print(9)",
+                                                            "python", "[]", "[]", 2, "gabby-box", "proposed", 2, 2))
+    v10 = c.post("/experiments", headers=H(kobby), json={"thread": labx["thread"], "title": "Caption test v10", "code": "print(10)"}).json()
+    assert v10["replaces"] == v8["id"] and c.get("/experiments/ex_gabby", headers=H(kobby)).json()["status"] == "proposed"
+

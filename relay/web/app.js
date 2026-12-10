@@ -1030,7 +1030,8 @@ let LABS = [];            // the notebooks this person is in
 let LAB = null;           // the open notebook's id; null on a blank one
 let lastJson = "", liveTimer = null, loading = null, again = false, lastChange = 0;   // loading: the open attempt a read is in flight for
 let nbState = "", askedFor = null, nbSeq = 0;         // the hub's state the last notebook read saw (X-Relay-State); the state a queued read was asked for
-const ui = { side: matchMedia("(max-width: 760px)").matches ? null : "toc", viewer: null, drafts: [], open: new Set(), said: {}, find: "", editing: null, ver: {} };
+const ui = { side: matchMedia("(max-width: 760px)").matches ? null : "toc", viewer: null, drafts: [], open: new Set(), said: {}, find: "", editing: null, ver: {},
+  sending: new Map() };      // what was pressed and is on its way to the hub: by data-k, and "row:" + a Needs you row's uid (press)
 const idea = (id) => NB && NB.ideas.find((x) => x.id === id);
 // an idea or a task by its own words, never "H1" or "task 123": its first few words
 const gist = (text, n = 6) => { const w = String(text || "").replace(/\s+/g, " ").trim().split(" "); return w.slice(0, n).join(" ").replace(/[.,;:!?]+$/, "") + (w.length > n ? "…" : ""); };
@@ -1193,16 +1194,46 @@ function busy() {
     || c.kind === "night" && c.status === "running" || c.kind === "paper" && c.digging || c.kind === "run" && c.rerun && c.rerun.status === "running"
     || (c.pending || []).length);
 }
-// press a button that changes something: one press at a time, the error next to the work, then the notebook again
+// press a button that changes something: one press at a time, the error next to the work, then the notebook again. Until
+// the hub has it and the notebook is fresh, the button stays pressed and says Sending…, and its Needs you row is locked
+// with the answer it is sending: the notebook redraws every few seconds, and a button that came back unpressed would look
+// like nothing happened (and a second press would send it twice).
 const press = (fn) => async (e) => {
-  const b = e && e.currentTarget;
+  const b = e && e.currentTarget, k = b && b.dataset.k, row = b && b.closest(".nrow"), rk = row && row.dataset.uid ? "row:" + row.dataset.uid : null;
   ui.ownAt = Date.now();                       // (the notifications prompt doesn't follow your own taps)
-  if (b && b.disabled) return;
+  if (b && (b.disabled || k && ui.sending.has(k) || rk && ui.sending.has(rk))) return;
   if (b) b.disabled = true;
-  try { const said = await fn(); await refresh(true); done(b, typeof said === "string" ? said : "Done"); }
+  if (k) ui.sending.set(k, true);
+  if (rk) ui.sending.set(rk, (b.textContent || "").trim());
+  pressing();
+  let said = null, ok = false;
+  try { said = await fn(); ok = true; await refresh(true); }
   catch (x) { toast(x.message || "That didn't work."); }
-  finally { if (b) b.disabled = false; }
+  finally {
+    if (k) ui.sending.delete(k);
+    if (rk) ui.sending.delete(rk);
+    if (b) b.disabled = false;
+    if (NB) draw();                            // as the hub has it now: answered, or back as it was when it failed
+    if (ok) done(b, typeof said === "string" ? said : "Done");
+  }
 };
+// what is on its way to the hub, pressed again after every redraw
+function pressing() {
+  for (const [k, v] of ui.sending) {
+    if (k.startsWith("row:")) {
+      const r = app.querySelector(`.nrow[data-uid="${CSS.escape(k.slice(4))}"]`);
+      if (!r || r.classList.contains("sending")) continue;
+      r.classList.add("sending"); r.setAttribute("aria-busy", "true");
+      const acts = r.querySelector(".nacts");
+      if (acts) acts.replaceChildren(h("span", { class: "sendingword", role: "status", text: v ? `Sending “${short(v, 40)}”…` : "Sending…" }));
+      continue;
+    }
+    const el = app.querySelector(`[data-k="${CSS.escape(k)}"]`);
+    if (!el || el.classList.contains("pressing")) continue;
+    el.disabled = true; el.classList.add("pressing"); el.setAttribute("aria-busy", "true");
+    if (!el.querySelector("svg") && el.textContent.trim()) el.textContent = "Sending…";
+  }
+}
 
 // ------------------------------------------------------------------ the frame: file name and menus, who's here, the machine
 function shell(main, viewer) {
@@ -1875,6 +1906,7 @@ function draw(opts) {
   patch(app, next, true, []);
   for (const t of app.querySelectorAll("template")) if (t.real) t.replaceWith(t.real);     // stand-ins inside a part drawn anew
   { const v2 = $("viewer"), p2 = app.querySelector(".panel"); if (v2 && v2 !== vw) v2.scrollTop = keep.v; if (p2 && p2 !== pn) p2.scrollTop = keep.p; }
+  pressing();
   requestAnimationFrame(() => { if (follow) toEnd(); countNew(); placeNow(); needInSight(); measureAsk(); markQuotes(); });
   for (const fn of liveSheets) try { fn(); } catch {}
   if (document.activeElement === act && act !== document.body) return;          // the focus never left: nothing to give back
@@ -2767,6 +2799,23 @@ function coloursSheet() {
 // what an agent is asking this person, from the notebook alone: the question, the buttons that answer it (its own
 // options, or the choices of the show it came with) and the cell it sits in, newest first. However long the code above
 // it, the Needs you bar at the top is drawn from this.
+// the same question, from the same agent, answered already (on this task or another): what you said then
+const sameQ = (t) => String(t || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+function answeredBefore(cells, by, text, not) {
+  const want = sameQ(text);
+  if (!want) return null;
+  let best = null;
+  for (const c of cells) {
+    if (c.by !== by) continue;
+    const th = c.thread || [];
+    for (const q of th) {
+      if (q.kind !== "ask" || q.open || q.id === not || !q.answer || sameQ(q.text) !== want) continue;
+      const a = th.find((x) => x.id === q.answer);
+      if (a && (!best || (a.at || 0) > best.at)) best = { text: a.text, at: a.at || 0 };
+    }
+  }
+  return best;
+}
 function asksFor(cells, me) {
   const out = [];
   for (const c of cells) {
@@ -2775,6 +2824,7 @@ function asksFor(cells, me) {
       if (q.kind !== "ask" || !q.open || q.to !== me) continue;
       const sh = (c.shows || []).find((s) => s.ask === q.id && s.open), b = sh && sh.blocks.find((k) => k.type === "choices");
       out.push({ cell: c.id, task: c.task, by: c.by, ask: q.id, text: b ? b.prompt : q.text, at: q.at, proposal: q.proposal || null, blocking: !!q.blocking,
+        again: q.proposal ? null : answeredBefore(cells, c.by, b ? b.prompt : q.text, q.id),
         options: b ? b.options.map((o, i) => ({ label: o.label, show: sh.id, i, primary: !!o.primary })) : (q.options || []).map((o, i) => ({ label: o, i })) });
     }
   }
@@ -5132,7 +5182,8 @@ function nextSteps() {
     const opts = can && q.options.length ? q.options.map((o) => ({ label: o.label, primary: o.primary, k: `opt-${o.i}`,
       run: here(id, press(async () => { if (o.show != null) { const r = await api("POST", `/shows/${o.show}/choose`, { option: o.i }); if (r.then === "run_overnight") addDraft("night"); return `Sent to ${nm(c.by)}: ${o.label}`; }
         await api("POST", `/tasks/${task}/reply`, { text: o.label, ask: qid }); return `Answered: ${o.label}`; })) })) : null;
-    out.push({ why: `${nm(c.by)} asks you: “${short(q.text, 140)}”` + (q.blocking ? " It waits for your answer." : ""), label: can ? (opts ? "Answer in words" : "Answer") : null, run: here(id, words), k: "question", at: cid, uid: `q${qid}`, opts });
+    out.push({ why: q.again ? `${nm(c.by)} asks again: “${short(q.text, 120)}” You answered “${short(q.again.text, 40)}” ${ago(q.again.at) === "now" ? "just now" : ago(q.again.at) + " ago"}.`
+        : `${nm(c.by)} asks you: “${short(q.text, 140)}”` + (q.blocking ? " It waits for your answer." : ""), label: can ? (opts ? "Answer in words" : "Answer") : null, run: here(id, words), k: "question", at: cid, uid: `q${qid}`, opts });
   }
   // your agent, working as Full Claude Code, waits for your OK to open a web page (relay/fetchok.py): Not now after 10 minutes
   for (const f of NB.fetch_asks || []) {
@@ -5311,7 +5362,7 @@ function needsBar(pick) {
     const m = x.main, icon = m && m.icon;
     let mk = m && m.k;
     if (mk) { if (seenK.has(mk)) mk = `${mk}-${i}`; seenK.add(mk); }
-    return h("div", { class: "nrow", "data-need": x.k, "data-at": x.at || null, "data-tasks": x.relief ? (x.relief.tasks || []).join(" ") : null, tabindex: "0", "aria-keyshortcuts": m ? "Enter" : null, onkeydown: keys },
+    return h("div", { class: "nrow", "data-need": x.k, "data-at": x.at || null, "data-uid": x.uid ? `${x.k}-${x.uid}` : null, "data-tasks": x.relief ? (x.relief.tasks || []).join(" ") : null, tabindex: "0", "aria-keyshortcuts": m ? "Enter" : null, onkeydown: keys },
       x.at ? h("button", { class: "ntext", type: "button", "data-k": i ? `next-open-${i}` : "next-open", title: "Go to it", tabindex: "-1", onclick: () => jump(x.at) }, ...words) : h("span", { class: "ntext" }, ...words),
       m || x.faces.length || x.more.length ? h("span", { class: "nacts" },
         m ? h("button", { class: "btn small" + (icon ? " ibtn" : "") + (i === 0 ? " primary" : ""), type: "button", "data-k": mk, title: icon ? m.label : null, "aria-label": icon ? m.label : null, onclick: m.run },
