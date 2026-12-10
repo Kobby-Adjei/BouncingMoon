@@ -17,9 +17,11 @@ import secrets
 from typing import Optional
 
 from fastapi import Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 TOKEN_RE = re.compile(r"^s_[A-Za-z0-9_-]{20,40}$")
+REPORT_TOKEN_RE = re.compile(r"^rs_[A-Za-z0-9_-]{20,40}$")
+REPORT_FILE_RE = re.compile(r"^(final[-_ ]?)?(report|paper|write-?up)[^/]*\.md$", re.I)
 EVENTS_MAX = 300
 LOG_LINES = 14
 
@@ -52,14 +54,87 @@ class Sharing:
             cols = {r["name"] for r in c.execute("PRAGMA table_info(labs)")}
             if "share" not in cols:
                 c.execute("ALTER TABLE labs ADD COLUMN share TEXT NOT NULL DEFAULT ''")
+            c.execute("""CREATE TABLE IF NOT EXISTS report_shares(
+                lab TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, scope TEXT NOT NULL UNIQUE,
+                markdown TEXT NOT NULL, html TEXT NOT NULL, created REAL NOT NULL, by TEXT NOT NULL
+            )""")
         if getattr(hub, "files", None) is not None:      # a file link the shared page gave out works while it stays shared
             hub.files.scope_live = self.scope_live
 
     def scope_live(self, scope: str) -> bool:
-        """Is a lab still shared under the link whose scope this is? Turning sharing off, or on again (a new link),
-        ends every file link the old page gave out."""
+        """Is the lab or exact report that issued this file link still shared?"""
         with self.hub.store.ro() as c:
-            return any(scope_of(r["share"]) == scope for r in c.execute("SELECT share FROM labs WHERE share!=''"))
+            if any(scope_of(r["share"]) == scope for r in c.execute("SELECT share FROM labs WHERE share!=''")):
+                return True
+            r = c.execute("SELECT lab, markdown, html FROM report_shares WHERE scope=?", (scope,)).fetchone()
+            return bool(r and self._current_report_pair(c, r["lab"], r["markdown"], r["html"]))
+
+    def _current_report_pair(self, c, lab_id: str, markdown: str, html_id: str):
+        """A report link remains valid only while both exact attachments are the latest pair in its lab."""
+        def file(mid):
+            return c.execute("SELECT m.id, m.name, m.status, m.revoked, f.task FROM lab_files f JOIN media m ON m.id=f.file"
+                             " WHERE f.lab=? AND f.file=? ORDER BY f.id DESC LIMIT 1", (lab_id, mid)).fetchone()
+
+        md, page = file(markdown), file(html_id)
+        if not md or not page or md["revoked"] or page["revoked"] or md["task"] != page["task"]:
+            return None
+        if not REPORT_FILE_RE.match(md["name"] or "") or (page["name"] or "").lower() != (md["name"] or "").rsplit(".", 1)[0].lower() + ".html":
+            return None
+        if any(m["status"] != "ready" for m in (md, page)):
+            return None
+        for m in (md, page):
+            latest = c.execute("SELECT f.file FROM lab_files f JOIN media x ON x.id=f.file"
+                               " WHERE f.lab=? AND lower(x.name)=lower(?) AND x.revoked IS NULL"
+                               " ORDER BY f.id DESC LIMIT 1", (lab_id, m["name"])).fetchone()
+            if not latest or latest["file"] != m["id"]:
+                return None
+        return {"markdown": markdown, "html": html_id}
+
+    def report_share(self, me: dict, lab_id: str, markdown: str, html_id: str) -> dict:
+        labs = self.hub.labs
+        with self.hub.store.tx() as c:
+            r = labs.find(c, me["handle"], lab_id)
+            if r["head"] != me["handle"]:
+                raise ShareError(f"Only the lab's head ({r['head']}) can share its report.")
+            if not self._current_report_pair(c, r["id"], markdown, html_id):
+                raise ShareError("Attach the current report.md and its matching report.html before sharing.")
+            old = c.execute("SELECT token, markdown, html FROM report_shares WHERE lab=?", (r["id"],)).fetchone()
+            if old and old["markdown"] == markdown and old["html"] == html_id:
+                token = old["token"]
+            else:
+                token = "rs_" + secrets.token_urlsafe(24)
+                c.execute("INSERT INTO report_shares(lab,token,scope,markdown,html,created,by) VALUES (?,?,?,?,?,?,?)"
+                          " ON CONFLICT(lab) DO UPDATE SET token=excluded.token, scope=excluded.scope,"
+                          " markdown=excluded.markdown, html=excluded.html, created=excluded.created, by=excluded.by",
+                          (r["id"], token, scope_of(token), markdown, html_id, self.hub.now(), me["handle"]))
+                labs.event(c, r, "share", f"{me['handle']} shared only the standalone report with a read-only link.", by=me["handle"])
+            return {"lab": r["id"], "token": token}
+
+    def report_share_off(self, me: dict, lab_id: str) -> dict:
+        labs = self.hub.labs
+        with self.hub.store.tx() as c:
+            r = labs.find(c, me["handle"], lab_id)
+            if r["head"] != me["handle"]:
+                raise ShareError(f"Only the lab's head ({r['head']}) can turn off its report link.")
+            if c.execute("DELETE FROM report_shares WHERE lab=?", (r["id"],)).rowcount:
+                labs.event(c, r, "share", f"{me['handle']} turned off the report's read-only link.", by=me["handle"])
+            return {"lab": r["id"], "token": None}
+
+    def current_report_share(self, me: dict, lab_id: str, markdown: str, html_id: str) -> Optional[str]:
+        with self.hub.store.ro() as c:
+            r = self.hub.labs.find(c, me["handle"], lab_id)
+            if r["head"] != me["handle"]:
+                raise ShareError(f"Only the lab's head ({r['head']}) can share its report.")
+            row = c.execute("SELECT token FROM report_shares WHERE lab=? AND markdown=? AND html=?",
+                            (r["id"], markdown, html_id)).fetchone()
+            return row["token"] if row and self._current_report_pair(c, r["id"], markdown, html_id) else None
+
+    def shared_report(self, token: str):
+        if not REPORT_TOKEN_RE.match(token or ""):
+            return None
+        with self.hub.store.ro() as c:
+            r = c.execute("SELECT lab, markdown, html FROM report_shares WHERE token=?", (token,)).fetchone()
+            return dict(r) if r and self._current_report_pair(c, r["lab"], r["markdown"], r["html"]) else None
 
     # ------------------------------------------------------------ on and off
     def turn(self, me: dict, lab_id: str, on: bool) -> dict:
@@ -252,6 +327,9 @@ def mount(app, hub, sharing: Sharing) -> None:
     def link(request: Request, token: Optional[str]) -> Optional[str]:
         return f"{hub.origin(request)}/l/{token}" if token else None
 
+    def report_link(request: Request, token: Optional[str]) -> Optional[str]:
+        return f"{hub.origin(request)}/r/{token}" if token else None
+
     @app.post("/labs/{lab_id}/share")
     def share_on(lab_id: str, request: Request, me: dict = Depends(auth)):
         x = guard(sharing.turn, who(me), lab_id, True)
@@ -260,6 +338,24 @@ def mount(app, hub, sharing: Sharing) -> None:
     @app.delete("/labs/{lab_id}/share")
     def share_off(lab_id: str, me: dict = Depends(auth)):
         x = guard(sharing.turn, who(me), lab_id, False)
+        return {"lab": x["lab"], "url": None}
+
+    @app.get("/labs/{lab_id}/report-share")
+    def report_share_state(lab_id: str, request: Request, markdown: str, html: str, me: dict = Depends(auth)):
+        token = guard(sharing.current_report_share, who(me), lab_id, markdown, html)
+        return {"on": bool(token), "url": report_link(request, token)}
+
+    @app.post("/labs/{lab_id}/report-share")
+    def report_share_on(lab_id: str, body: dict, request: Request, me: dict = Depends(auth)):
+        markdown, html = body.get("markdown"), body.get("html")
+        if not isinstance(markdown, str) or not isinstance(html, str):
+            raise HTTPException(422, "markdown and html file IDs are required")
+        x = guard(sharing.report_share, who(me), lab_id, markdown, html)
+        return {"lab": x["lab"], "url": report_link(request, x["token"])}
+
+    @app.delete("/labs/{lab_id}/report-share")
+    def report_share_off(lab_id: str, me: dict = Depends(auth)):
+        x = guard(sharing.report_share_off, who(me), lab_id)
         return {"lab": x["lab"], "url": None}
 
     @app.put("/home-lab")
@@ -279,6 +375,21 @@ def mount(app, hub, sharing: Sharing) -> None:
     def gone(msg: str) -> HTMLResponse:
         return HTMLResponse(page("Link turned off", f"<h1>{esc(msg)}</h1><p class=dim>Ask the person who shared it for a new link.</p>"),
                             status_code=404, headers=HEADERS)
+
+    @app.get("/r/{token}", response_class=HTMLResponse)
+    def shared_report(token: str):
+        x = sharing.shared_report(token)
+        if not x:
+            return gone("This report link was turned off, replaced, or never existed.")
+        with hub.store.ro() as c:
+            m = c.execute("SELECT artifact, status, revoked FROM media WHERE id=?", (x["html"],)).fetchone()
+        path = sharing.hub.files.blob(m["artifact"]) if m and m["status"] == "ready" and not m["revoked"] else None
+        if not path:
+            return gone("This report is no longer available.")
+        csp = ("default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; "
+               "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+        return FileResponse(path, media_type="text/html; charset=utf-8",
+                            headers={**HEADERS, "Content-Security-Policy": csp})
 
     @app.get("/l/{token}.json")
     def shared_json(token: str):

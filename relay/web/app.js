@@ -265,6 +265,7 @@ function menu(btn, items) {
   items = items.filter(Boolean).filter((it, i, all) => it !== "-" || (i > 0 && all[i - 1] !== "-"));   // no rule first or doubled,
   while (items[items.length - 1] === "-") items.pop();                                                // nor last
   const slot = items.some((it) => it.icon || it.face || it.check != null);
+  const host = btn.closest("dialog") || document.body;
   const box = h("div", { class: "menu" + (slot ? " slot" : ""), role: "menu" });
   for (const it of items) {
     if (it === "-") { box.append(h("hr")); continue; }
@@ -275,21 +276,7 @@ function menu(btn, items) {
       h("span", { class: "ml" }, lead, h("span", { text: it.label })),
       it.sub ? h("span", { class: "about", "aria-hidden": "true", text: "›" }) : it.about ? h("span", { class: "about" + (it.need ? " need" : ""), text: it.about }) : null));
   }
-  const host = btn.closest("dialog") || document.body;
   host.append(box);
-  const r = btn.getBoundingClientRect(), inSheet = host !== document.body;
-  const hr = inSheet ? host.getBoundingClientRect() : { left: -scrollX, top: -scrollY };
-  const firstY = inSheet ? Math.max(8, hr.top + host.clientTop + 8) : 8;
-  const lastY = inSheet ? Math.min(innerHeight - 8, hr.top + host.clientTop + host.clientHeight - 8) : innerHeight - 8;
-  const below = lastY - r.bottom - 4, above = r.top - firstY - 4, up = box.offsetHeight > below && above > below;
-  box.style.maxHeight = `${Math.max(0, up ? above : below)}px`;
-  if (inSheet) {
-    box.style.minWidth = "0";
-    box.style.maxWidth = `${Math.max(0, host.clientWidth - 16)}px`;
-  }
-  box.style.top = `${(up ? r.top - box.offsetHeight - 4 : r.bottom + 4) - hr.top + (inSheet ? host.scrollTop - host.clientTop : 0)}px`;
-  const from = r.left > innerWidth / 2 ? r.right - box.offsetWidth : r.left;        // opened from the right half of the screen: its right edge under the button's
-  box.style.left = `${Math.max(8, Math.min(from - hr.left, host === document.body ? document.documentElement.clientWidth - box.offsetWidth - 8 + scrollX : host.clientWidth - box.offsetWidth - 8))}px`;
   btn.setAttribute("aria-expanded", "true");
   const kids = () => [...box.querySelectorAll("button:not(:disabled)")];
   function keys(e) {
@@ -300,14 +287,40 @@ function menu(btn, items) {
     else if (e.key === "Tab") close();
   }
   function away(e) { if (!box.contains(e.target) && !btn.contains(e.target)) close(); }
+  function place() {
+    const r = btn.getBoundingClientRect();
+    const hr = host === document.body ? null : host.getBoundingClientRect();
+    const bounds = {
+      left: Math.max(8, (hr ? hr.left : 0) + 8),
+      right: Math.min(document.documentElement.clientWidth - 8, (hr ? hr.right : document.documentElement.clientWidth) - 8),
+      top: Math.max(8, (hr ? hr.top : 0) + 8),
+      bottom: Math.min(innerHeight - 8, (hr ? hr.bottom : innerHeight) - 8)
+    };
+    if (r.bottom < bounds.top || r.top > bounds.bottom || r.right < bounds.left || r.left > bounds.right) { close(); return; }
+    const width = Math.max(0, bounds.right - bounds.left);
+    box.style.minWidth = `${Math.min(220, width)}px`;
+    box.style.maxWidth = `${width}px`;
+    const below = bounds.bottom - r.bottom - 4, above = r.top - bounds.top - 4;
+    const up = box.scrollHeight > below && above > below;
+    box.style.maxHeight = `${Math.max(60, up ? above : below)}px`;
+    const top = up ? r.top - Math.min(box.offsetHeight, above) - 4 : Math.min(r.bottom + 4, bounds.bottom - box.offsetHeight);
+    const from = r.left > innerWidth / 2 ? r.right - box.offsetWidth : r.left;
+    box.style.top = `${Math.max(bounds.top, top)}px`;
+    box.style.left = `${Math.max(bounds.left, Math.min(from, bounds.right - box.offsetWidth))}px`;
+  }
   function close() {
     if (openMenu !== me) return;
     openMenu = null; box.remove(); btn.setAttribute("aria-expanded", "false"); retryDraw();
     document.removeEventListener("keydown", keys, true); document.removeEventListener("pointerdown", away, true);
+    document.removeEventListener("scroll", place, true);
+    window.removeEventListener("resize", place);
   }
   const me = { btn, close };
   openMenu = me;
   document.addEventListener("keydown", keys, true); document.addEventListener("pointerdown", away, true);
+  document.addEventListener("scroll", place, true);
+  window.addEventListener("resize", place);
+  place();
   const first = kids()[0]; if (first) first.focus();
 }
 
@@ -1564,11 +1577,16 @@ function filesPanel() {
   const cells = NB ? NB.cells : [];
   const dir = (name, items) => { if (items.length) kids.push(h("span", { class: "dir", text: `▾ ${name}/` }), ...items); };
   const to = (id, label) => h("a", { href: "#c-" + id, onclick: (e) => { e.preventDefault(); jump(id); } }, label);
-  dir("papers", cells.filter((c) => c.kind === "paper").map((c) => to(c.id, `${c.arxiv}`)));
   // the notebook's files by where they came from: fetched from a public source, made by runs (and data checks), uploaded
   const data = ui.data || [];
   const group = (f) => f.origin_kind === "fetched" ? "fetched" : f.origin_kind === "run" || f.origin_kind === "check" ? "made by runs" : "uploaded";
-  for (const g of ["fetched", "made by runs", "uploaded"]) dir(g, data.filter((f) => group(f) === g).map(fileItem));
+  const reportTasks = new Set(data.filter((f) => REPORT_RX.test(f.name || "") && f.task != null).map((f) => String(f.task)));
+  const reports = data.filter((f) => reportTasks.has(String(f.task)));
+  const reportIds = new Set(reports.map((f) => f.id));
+  dir("reports", reports.map(fileItem));
+  dir("papers", cells.filter((c) => c.kind === "paper").map((c) => to(c.id, `${c.arxiv}`)));
+  for (const g of ["fetched", "made by runs", "uploaded"])
+    dir(g, data.filter((f) => !reportIds.has(f.id) && group(f) === g).map(fileItem));
   dir("runs", cells.filter((c) => c.kind === "run" || c.kind === "experiment" && c.log).map((c) => to(c.id, `${c.kind === "run" ? c.run : c.id.replace(/^ex_/, "")}_${c.by}.log`)));
   dir("proof", (NB ? NB.ideas : []).filter((x) => x.status !== "untested" || x.test).map((x) => h("a", { href: `#n/${enc(LAB)}/proof/${enc(x.id)}`,
     "aria-current": ui.viewer && ui.viewer.kind === "proof" && ui.viewer.id === x.id ? "true" : null, title: "Its signed proof file", text: `${x.label}.json` })));
@@ -2366,6 +2384,11 @@ function editBrief() {
 // head can ask the lead for it in one tap.
 const REPORT_RX = /^(final[-_ ]?)?(report|paper|write-?up)[^/]*\.md$/i;
 const reportFile = () => (ui.data || []).filter((f) => REPORT_RX.test(f.name || "")).sort((a, b) => (b.time || 0) - (a.time || 0))[0] || null;
+const reportHtmlFile = (f) => {
+  if (!f || f.task == null) return null;
+  const name = (f.name || "").replace(/\.md$/i, ".html").toLowerCase();
+  return (ui.data || []).find((x) => x.task === f.task && (x.name || "").toLowerCase() === name) || null;
+};
 const reportTitles = new Map();
 async function fileText(f) {
   const r = await fetch(`/files/${enc(f.id)}/original`, { headers: { Authorization: "Bearer " + KEY }, cache: "no-store" });
@@ -2375,7 +2398,7 @@ async function fileText(f) {
 const atLastStep = () => { const n = ((NB && NB.lab.steps) || []).length; return n > 0 && NB.lab.step >= n - 1; };
 function reportCell() {
   if (!NB) return null;
-  const f = reportFile(), last = atLastStep();
+  const f = reportFile(), html = reportHtmlFile(f), last = atLastStep();
   if (!f && !last) return null;
   if (f && !reportTitles.has(f.id)) {
     reportTitles.set(f.id, null);
@@ -2387,11 +2410,12 @@ function reportCell() {
     h("div", { class: "row" }, h("button", { class: "btn primary", type: "button", "data-k": "report-read", onclick: () => openReport(f) }, "Read"),
       h("button", { class: "btn", type: "button", "data-k": "report-pdf", onclick: () => openReport(f, true) }, "PDF"),
       h("button", { class: "btn", type: "button", "data-k": "report-md", onclick: (e) => downloadFile(f, e.currentTarget) }, "Download"),
+      html ? h("button", { class: "btn", type: "button", "data-k": "report-html", onclick: (e) => downloadFile(html, e.currentTarget) }, "Download HTML") : null,
       isPerson() ? h("button", { class: "link", type: "button", "data-k": "report-feedback", onclick: () => feedbackSheet("report", "How did this notebook go?") }, "How did it go?") : null)]
     : [h("p", { class: "rpkick", text: "Report" }), h("p", { class: "dim", text: "This is the last step, and there's no report yet." }),
       lead && isHead() ? h("div", { class: "row" }, h("button", { class: "btn primary", type: "button", "data-k": "report-ask", onclick: (e) => {
         const b = e.currentTarget; b.disabled = true;
-        api("POST", `/labs/${enc(LAB)}/tasks`, { to: lead, what: "Write the final report as report.md, for someone who wasn't there: what we asked, what we found (each claim with its source or run), what held up under checks and what didn't, and what's next. First propose its tables and charts to me with ask_person, Approve first, then write it." })
+        api("POST", `/labs/${enc(LAB)}/tasks`, { to: lead, what: "Use the Research artifacts skill to write the final report as report.md and standalone report.html, for someone who wasn't there: what we asked, what we found (each claim with its source or run), what held up under checks and what didn't, and what's next. First propose its tables and charts to me with ask_person, Approve first, then attach both complete files with finish_task.files." })
           .then(() => { done(b, "Asked"); refresh(true); }).catch((x) => { toast(x.message); b.disabled = false; });
       } }, `Ask ${nm(lead)} to write it`)) : null];
   return h("section", { class: "cell rpcell", id: "c-report", "data-k": "report" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, ...kids));
@@ -2454,6 +2478,30 @@ function mdFigure(alt, src, files) {
     .then((r) => r.ok ? r.blob() : null).then((b) => { if (b && /^image\//.test(b.type)) { const u = URL.createObjectURL(b); figUrls.set(f.id, u); img.src = u; } }).catch(() => {});
   return h("figure", { class: "rdfig" }, img, cap);
 }
+function reportShareSheet(f) {
+  const companion = reportHtmlFile(f), body = h("div", { class: "stack" });
+  async function paint() {
+    if (!companion) return fill(body, h("p", { class: "hint", text: "Attach the matching standalone report.html before sharing." }));
+    let url = null;
+    try {
+      const state = await api("GET", `/labs/${enc(LAB)}/report-share?markdown=${enc(f.id)}&html=${enc(companion.id)}`);
+      url = state.url;
+    } catch (x) { return fill(body, h("p", { class: "err", role: "alert", text: x.message })); }
+    fill(body, h("p", { class: "hint", text: "This link opens only this report. It does not expose the notebook, its tasks, or its other files. Replacing the report turns the old link off." }),
+      url ? copyBlock(url, "Copy report link") : h("button", { class: "btn primary", type: "button", "data-k": "report-share-on", onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        try { await api("POST", `/labs/${enc(LAB)}/report-share`, { markdown: f.id, html: companion.id }); paint(); }
+        catch (x) { fill(body, h("p", { class: "err", role: "alert", text: x.message })); }
+      } }, "Make report link"),
+      url ? h("button", { class: "btn danger", type: "button", "data-k": "report-share-off", onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        try { await api("DELETE", `/labs/${enc(LAB)}/report-share`); paint(); done(null, "Report link turned off"); }
+        catch (x) { fill(body, h("p", { class: "err", role: "alert", text: x.message })); }
+      } }, "Turn off report link") : null);
+  }
+  paint();
+  return sheet({ title: "Share report", body, yes: null, no: "Done" });
+}
 async function openReport(f, print) {
   let text;
   try { text = await fileText(f); } catch (x) { toast(x.message); return; }
@@ -2466,6 +2514,7 @@ async function openReport(f, print) {
     h("div", { class: "rdbar" }, h("span", { class: "rdname", text: f.name }),
       h("button", { class: "btn small", type: "button", "data-k": "reader-pdf", onclick: () => window.print() }, "PDF"),
       h("button", { class: "btn small", type: "button", "data-k": "reader-md", onclick: () => saveFile(text, f.name || "report.md", "text/markdown") }, "Download"),
+      isHead() ? h("button", { class: "btn small", type: "button", "data-k": "reader-share", onclick: () => reportShareSheet(f) }, "Share") : null,
       h("button", { class: "btn small", type: "button", "data-k": "reader-close", onclick: close }, "Close")),
     h("article", { class: "rdbody" }, ...mdNodes(text, then),
       h("footer", { class: "rdmade" }, ICON.mark(22), h("span", null, "Created with ", h("a", { href: "https://bouncingmoon.space", target: "_blank", rel: "noopener noreferrer", text: "BouncingMoon" })),
@@ -4038,18 +4087,31 @@ function taskFix(c) {
 }
 
 // the other agents in this notebook as faces: one tap gives them this task, with where it got to (POST /tasks/{n}/reassign)
-const givers = (c) => { const lab = LAB, task = c.task;
+const givers = (c, instruction = "") => { const lab = LAB, task = c.task;
   if (!["waiting", "working", "stuck"].includes(c.status) || c.kind === "signoff") return [];
   return agentsIn().filter((p) => p.handle !== c.by && !p.person && p.role !== "head").map((p) => ({ handle: p.handle,
-    run: here(lab, press(async () => { await api("POST", `/tasks/${task}/reassign`, { to: p.handle }); return `${nm(p.handle)} has it`; })) })); };
+    instructed: Boolean(instruction),
+    run: here(lab, press(async () => { if (instruction) { const x = await api("POST", `/tasks/${task}/reply`, { text: instruction, to: p.handle }); return x.said; }
+      await api("POST", `/tasks/${task}/reassign`, { to: p.handle }); return `${nm(p.handle)} has it`; })) })); };
 // hand-to is just faces: each one's name is in its title and label, a press gives it the task
-const faceButtons = (c, list, where = "") => list.map((g) => h("button", { class: "face", type: "button", "data-k": `give-${g.handle}-${c.id}${where}`, title: `Give to ${nm(g.handle)}`, "aria-label": `Give it to ${nm(g.handle)}`, onclick: g.run }, avatar(g.handle)));
+const faceButtons = (c, list, where = "") => list.map((g) => h("button", { class: "face", type: "button", "data-k": `give-${g.handle}-${c.id}${where}`,
+  title: g.instructed ? `Give to ${nm(g.handle)} with instructions` : `Give to ${nm(g.handle)}`,
+  "aria-label": g.instructed ? `Give it to ${nm(g.handle)} with recovery instructions` : `Give it to ${nm(g.handle)}`, onclick: g.run }, avatar(g.handle)));
 function giveFaces(c) {
   const them = givers(c);
   return them.length ? h("span", { class: "give", role: "group", "aria-label": "Give it to" }, ...faceButtons(c, them)) : null;
 }
 const dropTask = (c) => { const lab = LAB, task = c.task; return here(lab, press(async () => { await api("POST", `/tasks/${task}/drop`); return "Dropped. It stays in the record."; })); };
 const keyProbOf = (c) => { const a = AGENTS[c.by]; return a && a.hosted && ["no_key", "key_problem"].includes(a.hosted.state) ? a.hosted : null; };
+function chooseChecker(c, instruction) {
+  const lab = LAB, others = agentsIn().filter((p) => p.handle !== c.by && !p.person && p.role !== "head");
+  if (!others.length) return sheet({ title: "No other checker", yes: null, body: h("p", { text: "Add another checker to this notebook, then hand this task to them." }) });
+  const to = select(others.map((p) => [p.handle, nm(p.handle)]), others[0].handle, { "aria-label": "Checker" });
+  return sheet({ title: "Give it to another checker", yes: "Give it", body: [
+    field("Checker", to), h("p", { class: "hint", text: "The recovery instruction will go with the task." })],
+    run: async () => { if (LAB !== lab) throw new Error("That was for another notebook. Nothing was sent.");
+      const x = await api("POST", `/tasks/${c.task}/reply`, { text: instruction, to: to.value }); return x.said; } });
+}
 // a stopped task, the same way every time: what happened and what to do are its two lines (relay/narrate.py stuck_card);
 // here, one primary button with the action in its label, a second where it applies, and Drop it
 function stuckWays(c, card, keyProb) {
@@ -4064,6 +4126,10 @@ function stuckWays(c, card, keyProb) {
     budget: () => ({ label: card.action === "cloud" ? "Change limits" : "Change budget", run: () => runtimeSheet() }),
     keys: () => ({ label: "Fix it in Keys", run: () => openKeys(keyProb ? keyProb.key : null, true) }),
     reply: () => ({ label: "Reply", run: () => openReply(c, null) }),
+    assign: () => ({ label: "Choose a checker", run: () => chooseChecker(c, card.prompt) }),
+    inspect: () => ({ label: "Ask it to open the original audio", run: here(lab, press(async () => {
+      const x = await api("POST", `/tasks/${task}/reply`, { text: card.prompt, to: c.by }); return x.said || `${nm(c.by)} is checking the original audio`;
+    })) }),
     // it stopped on a choice and said its pick (relay/narrate.py PICK_RX): going with it is one tap
     pick: () => ({ label: `Go with ${short(card.pick, 28)}`, run: here(lab, press(async () => { const x = await api("POST", `/tasks/${task}/reply`,
       { text: `Go with your recommendation: ${card.pick}. Carry on with it.` }); return x && x.said ? x.said : `${nm(c.by)} is going with ${card.pick}`; })) }),
@@ -4092,7 +4158,7 @@ function stuckActs(c, card, keyProb) {
 function stuckRow(c, card) {
   if (!isPerson() || !(isHead() || c.giver === ME.handle) || c.purpose || ["run", "next", "keep"].includes(card.action)) return null;
   const { one, two } = stuckWays(c, card, keyProbOf(c));
-  return { label: one && one.label, run: one && one.run, note: one && one.note, k2: card.action, icon: card.action === "net" ? "down" : card.action === "ahead" ? "play" : null, faces: givers(c),
+  return { label: one && one.label, run: one && one.run, note: [card.todo, one && one.note].filter(Boolean).join(" "), k2: card.action, icon: card.action === "net" ? "down" : card.action === "ahead" ? "play" : null, faces: givers(c, card.prompt),
     alt: [two && two.label ? { label: two.label, k: card.alt, run: two.run } : null,
       card.action !== "reply" && card.alt !== "reply" && mayReply(c) ? { label: `Reply to ${nm(c.by)}`, k: "reply", run: () => openReply(c, null) } : null,
       { label: "Drop it", k: "drop", run: dropTask(c) }] };
@@ -6413,6 +6479,7 @@ function fileMenu() {
   const member = NB && isPerson() && NB.me.member, head = NB && isHead(), n = isPerson() ? NEEDS.count : 0;
   return [isPerson() ? { label: "New notebook…", icon: "plus", run: () => go("new") } : null,
     { label: "Open…", about: n ? String(n) : "", need: !!n, title: n ? `${plural(n, "decision")} across your notebooks` : null, run: openSheet },
+    NB ? { label: "Reports in this notebook", icon: "folder", run: openReports } : null,
     head ? { label: "Rename", cmd: "Rename, or edit the question", run: editTitle } : null,
     member ? { label: "Make a copy…", title: "The question, the plan, the people and your text and unrun code. No evidence comes along.", run: copyNotebook } : null, "-",
     member ? { label: downloadingNotebookZip ? "Preparing notebook ZIP…" : "Download notebook as ZIP",
@@ -6423,6 +6490,11 @@ function fileMenu() {
     NB ? { label: "Activity", icon: "clock", check: ui.side === "activity" ? true : undefined, title: "Everything that happened", run: () => showSide("activity") } : null, "-",
     head ? (NB.lab.archived ? { label: "Restore from archive", run: () => archiveNotebook(false) } : { label: "Archive", title: "Keeps everything; nothing new starts", run: () => archiveNotebook(true) }) : null,
     head ? "-" : null, head ? { label: "Delete…", title: "Only a notebook with no evidence", danger: true, run: deleteNotebook } : null];
+}
+function openReports() {
+  if (ui.side !== "files") showSide("files");
+  else if (LAB) loadFiles(LAB);
+  requestAnimationFrame(() => { const panel = document.querySelector(".side .panel"); if (panel) panel.scrollTop = 0; });
 }
 const toggleHidden = () => { ui.showHidden = !ui.showHidden; incoming.lab = null; refresh(true); };
 function editMenu() {

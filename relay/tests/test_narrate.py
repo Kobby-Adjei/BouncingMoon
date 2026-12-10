@@ -254,6 +254,27 @@ def test_every_stuck_reason_reads_the_same_way(result, state, what, action):
     assert narrate.state_of({"kind": "task", "status": "stuck", "result": result}) == state
 
 
+def test_stuck_data_check_names_the_missing_tool_and_reassignment_action():
+    result = "The hub requires me to open one data check record, but my runtime blocks the inspect_data tool."
+    card = narrate.stuck_card({"kind": "check", "status": "stuck", "result": result})
+    assert card["what"] == "Stuck: this checker can't open the data."
+    assert card["todo"] == "Give it to a checker whose runtime has inspect_data enabled."
+    assert card["action"] == "assign" and card["alt"] is None
+    assert "Use inspect_data" in card["prompt"] and "finish the task" in card["prompt"]
+
+
+@pytest.mark.parametrize("result", [
+    "The saved measurements support all four claims, but Relay still requires the original combined audio check.",
+    "All four audio claims are supported by the measurements. Relay still blocks the verdict.",
+])
+def test_stuck_audio_verdict_says_to_open_the_original_combined_audio(result):
+    card = narrate.stuck_card({"kind": "check", "status": "stuck", "result": result})
+    assert card["what"] == "Stuck: Relay needs an opened data-check record, not just measurements."
+    assert card["todo"] == "Ask it to open the original combined audio with inspect_data, then give the verdict."
+    assert card["action"] == "inspect" and card["alt"] is None
+    assert "original combined audio" in card["prompt"] and "Saved measurements alone don't count." in card["prompt"]
+
+
 def test_a_limit_line_without_a_real_amount_is_an_ordinary_failure_not_a_crash():
     x = {"kind": "task", "status": "stuck", "result": "Stopped: the lab reached its spending limit ($.)."}
     assert narrate.limit_of(x["result"]) is None

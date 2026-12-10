@@ -629,9 +629,12 @@ def test_what_holds_a_notebook_up_has_its_one_button():
     js, html = app_files()
     assert 'raiseLab(id, "budget", was, v)' in js and 'raiseLab(id, "cloud_limit", was, v)' in js and "if (!act) act = limitAct(text);" in js
     assert 'api("POST", `/tasks/${task}/drop`)' in js
-    # giving it to another agent is one tap on that agent's face, beside Try again and Drop it, wherever a task is held up
-    assert "function giveFaces(c)" in js and 'api("POST", `/tasks/${task}/reassign`, { to: p.handle })' in js and "const givers = (c) =>" in js
-    assert 'title: `Give to ${nm(g.handle)}`, "aria-label": `Give it to ${nm(g.handle)}`' in js and "faceButtons({ id: x.at }, x.faces, \"-bar\")" in js     # faces only, on the cell and in its row
+    # giving it to another agent is one tap on that agent's face; stuck-check handoffs carry the recovery instruction
+    assert "function giveFaces(c)" in js and 'api("POST", `/tasks/${task}/reassign`, { to: p.handle })' in js and 'const givers = (c, instruction = "") =>' in js
+    assert '{ text: instruction, to: p.handle }' in js and "faces: givers(c, card.prompt)" in js
+    assert "function chooseChecker(c, instruction)" in js and "chooseChecker(c, card.prompt)" in js
+    assert '{ text: card.prompt, to: c.by }' in js
+    assert 'g.instructed ? `Give to ${nm(g.handle)} with instructions`' in js and "faceButtons({ id: x.at }, x.faces, \"-bar\")" in js   # faces only, on the cell and in its row
     assert '"Retry"' not in js and '"Give to another agent"' not in js and "/back`" not in js           # one Reply replaced them
     assert "function startHelperSheet(handle, app, old)" in js and "helper install --app" in js
     # the notice bar is gone: every kind of problem the hub names has its place in Next step
@@ -1309,7 +1312,7 @@ def test_needs_you_is_one_row_per_decision_and_the_question_says_where_its_idea_
     assert "pick.ideas.filter((x) => x.label && x.run" in js
     # a stuck task: its one way out in its row, the other ways and Drop behind ⋯, Reply by name
     stuck = cut("function stuckRow(c, card) {", "// held at a limit")
-    assert '{ label: "Drop it", k: "drop", run: dropTask(c) }' in stuck and "faces: givers(c)" in stuck and '["run", "next", "keep"].includes(card.action)' in stuck
+    assert '{ label: "Drop it", k: "drop", run: dropTask(c) }' in stuck and "faces: givers(c, card.prompt)" in stuck and '["run", "next", "keep"].includes(card.action)' in stuck
     assert 'if (card.action !== "run" && card.action !== "next") return null;' in js           # the cell keeps only the links to its run, or the task it went on to
     assert '{ label: "Decline run", k: "decline", run: here(id, press(async () => { await api("POST", `/experiments/${enc(run)}/decline`);' in js
     # held at a limit: one tap, with another amount and stopping here behind ⋯
@@ -1509,11 +1512,17 @@ def test_the_report_cell_finds_the_report_and_its_reader_builds_the_page_from_te
     """The notebook ends in a report (report.md from the lead): the end cell finds the newest one, and the reader turns
     its markdown into page nodes with no HTML from the text: a tag stays text, and only http(s) links become links."""
     js, html = app_files()
-    a, b = js.index("const REPORT_RX"), js.index("const reportFile")
+    a, b = js.index("const REPORT_RX"), js.index("const reportTitles")
     c, d = js.index("function mdInline(s)"), js.index("async function openReport(")
     got = _node(r"""
 const h = (tag, props, ...kids) => ({ tag, props: props || {}, kids: kids.flat(3).filter((k) => k != null && k !== false) });
-const ui = { data: [{ id: "m1", name: "chart.png", time: 1 }] }, KEY = "k", enc = encodeURIComponent, fetched = [];
+const ui = { data: [
+  { id: "m1", name: "chart.png", time: 1 },
+  { id: "old-md", name: "report.md", task: 1, time: 2 },
+  { id: "old-html", name: "report.html", task: 1, time: 2 },
+  { id: "new-md", name: "report.md", task: 2, time: 3 },
+  { id: "new-html", name: "report.html", task: 2, time: 3 },
+] }, KEY = "k", enc = encodeURIComponent, fetched = [];
 const fetch = (u) => { fetched.push(u); return new Promise(() => {}); };
 """ + js[a:b] + js[c:d] + r"""
 const figs = mdNodes("![Error by model](chart.png)\n\n![x](other.png)\n\n![y](https://evil.example/c.png)");
@@ -1525,6 +1534,7 @@ const flat = (n) => typeof n === "string" ? n : n.kids.map(flat).join("");
 const nodes = mdNodes(md);
 console.log(JSON.stringify({
   match: names.filter((n) => REPORT_RX.test(n)),
+  report: [reportFile()?.id, reportHtmlFile(reportFile())?.id],
   tags: nodes.map((n) => n.tag),
   links: nodes[1].kids.filter((k) => k.tag === "a").map((k) => k.props.href),
   para: flat(nodes[1]),
@@ -1537,6 +1547,7 @@ console.log(JSON.stringify({
 """)
     r = got
     assert r["match"] == ["report.md", "Final_Report.md", "paper.md", "write-up v2.md"]
+    assert r["report"] == ["new-md", "new-html"]
     assert r["tags"] == ["h1", "p", "h2", "ul", "ol", "blockquote", "table", "pre"]
     assert r["links"] == ["https://x.org/r"]                      # a javascript: link stays text
     assert "<script>alert(1)</script>" in r["para"] and "[bad](javascript:alert(1))" in r["para"]
@@ -1551,4 +1562,5 @@ console.log(JSON.stringify({
     assert r["tight"] == ["p", "figure", "table"] and r["rows"] == 2          # a chart right after words; a "--" cell stays
     # the cell sits at the notebook's end, reloads files at the last step, and the reader prints as the PDF
     assert "...cells, reportCell()]" in js and 'ui.side === "files" || atLastStep()' in js
+    assert '"data-k": "report-html"' in js and "Download HTML" in js
     assert "@media print" in html and "body:has(> .reader) > :not(.reader)" in html   # no report open: the page prints
