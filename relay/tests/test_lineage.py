@@ -330,4 +330,11 @@ def test_an_agent_proposing_v8_while_v6_and_v7_wait_leaves_one_run_to_decide(boa
                                                          "python", "[]", "[]", 2, "proposed", 1, 1))
     assert c.post(f"/experiments/{other['id']}/decline", headers=H(kobby)).status_code == 200
     assert c.get("/experiments/ex_old9", headers=H(kobby)).json()["status"] == "stopped"
+    # on another machine, or toward another idea, it's another run: someone else may approve it
+    with app.state.store.tx() as cx:
+        cx.execute("INSERT INTO experiments(id,thread,proposed_by,title,filename,code,preset,requirements,inputs,minutes,runner,status,created,updated)"
+                   " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", ("ex_gabby", labx["thread"], "kobby", "Caption test v9", "main.py", "print(9)",
+                                                            "python", "[]", "[]", 2, "gabby-box", "proposed", 2, 2))
+    v10 = c.post("/experiments", headers=H(kobby), json={"thread": labx["thread"], "title": "Caption test v10", "code": "print(10)"}).json()
+    assert v10["replaces"] == v8["id"] and c.get("/experiments/ex_gabby", headers=H(kobby)).json()["status"] == "proposed"
 

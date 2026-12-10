@@ -176,17 +176,23 @@ def version_stem(title: str) -> str:
     return (s or " ".join((title or "").split())).lower()
 
 
+def version_key(c, r) -> tuple:
+    """What makes two waiting runs versions of one run: the same proposer, lab, task and machine (so the same person
+    approves both), the same ideas they count toward, and the same title once its version mark is off."""
+    ideas = frozenset(x[0] for x in c.execute("SELECT hypothesis FROM hypothesis_runs WHERE run=?", (r["id"],))) if c.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='hypothesis_runs'").fetchone() else frozenset()
+    col = lambda k: r[k] if k in r.keys() else None
+    return (r["thread"], r["proposed_by"], col("task"), r["runner"], col("from_run"), bool(col("pilot")), ideas, version_stem(r["title"]))
+
+
 def earlier_versions(c, r) -> list:
-    """The runs still waiting for an OK that this one is a newer version of: the same proposer's, in the same lab and
-    task, under the same title once its version mark is off. An agent that proposes v8 without saying it replaces v7
-    leaves one run to decide on, not three."""
-    task = r["task"] if "task" in r.keys() else None
-    stem = version_stem(r["title"])
+    """The runs still waiting for an OK that this one is a newer version of (version_key). An agent that proposes v8
+    without saying it replaces v7 leaves one run to decide on, not three."""
+    key = version_key(c, r)
     return [o for o in c.execute("SELECT * FROM experiments WHERE thread=? AND proposed_by=? AND status='proposed' AND id!=? "
                                  "AND (created < ? OR (created = ? AND rowid < (SELECT rowid FROM experiments WHERE id=?))) "
-                                 "AND task IS ? ORDER BY created, rowid",
-                                 (r["thread"], r["proposed_by"], r["id"], r["created"], r["created"], r["id"], task))
-            if version_stem(o["title"]) == stem]
+                                 "ORDER BY created, rowid", (r["thread"], r["proposed_by"], r["id"], r["created"], r["created"], r["id"]))
+            if version_key(c, o) == key]
 FINISHED = ("done", "failed", "stopped", "timed_out", "declined")
 STAGE_MAX, STAGE_FILE_MAX, STAGE_FILES = 200 * 2**20, 50 * 2**20, 40     # a lab's files in one run (as in sandbox.py)
 
@@ -746,11 +752,6 @@ class Experiments:
                 if t:
                     c.execute("UPDATE experiments SET task=? WHERE id=?", (body.task, eid))
                     task = body.task
-            olds = [] if body.replaces or parent or again_of else earlier_versions(c, self.row(c, eid))
-            if olds:                                  # v8 proposed while v6 and v7 still wait: v8 takes their place
-                old_title = self._replaces(c, me, lab, olds[-1]["id"], eid)
-                body = body.model_copy(update={"replaces": olds[-1]["id"]})
-                self.supersede(c, olds[:-1], eid)
             if parent:                                # a variant: its own experiment, branching from that run
                 c.execute("UPDATE experiments SET from_run=? WHERE id=?", (parent["ref"], eid))
                 lineage.link(c, lab["id"], eid, parent["ref"], "variant", me, now)
@@ -768,6 +769,11 @@ class Experiments:
                     raise ExperimentError(str(e)) from None
             if body.pilot:
                 c.execute("UPDATE experiments SET pilot=1 WHERE id=?", (eid,))
+            olds = [] if body.replaces or parent or again_of else earlier_versions(c, self.row(c, eid))
+            if olds:                                  # v8 proposed while v6 and v7 still wait: v8 takes their place
+                old_title = self._replaces(c, me, lab, olds[-1]["id"], eid)
+                body = body.model_copy(update={"replaces": olds[-1]["id"]})
+                self.supersede(c, olds[:-1], eid)
             drafted = None
             tested = body.hypothesis or (task is not None and (c.execute("SELECT hypothesis FROM lab_tasks WHERE id=?", (task,)).fetchone() or {"hypothesis": None})["hypothesis"])
             if "METRIC" in body.code and not tested and not body.pilot and not again_of:
@@ -951,7 +957,7 @@ class Experiments:
             lab_ = c.execute("SELECT * FROM labs WHERE thread=?", (r["thread"],)).fetchone()
             if lab_ is not None and "paused" in lab_.keys() and lab_["paused"]:
                 raise ExperimentError("Everything is stopped in this notebook: nothing new starts. Resume it first.")
-            self.supersede(c, earlier_versions(c, r), eid)      # its earlier versions waiting too: this one stands for them
+            self.supersede(c, [o for o in earlier_versions(c, r) if self.may_decide(c, me, o)], eid)   # its earlier versions: this one stands for them
             offer = self.offered(c, r["thread"], runner or r["runner"]) if (runner or r["runner"]) else None
             if offer:                                  # a member's machine the head took: the head sends runs to it
                 return self._approve_on_offer(c, me, r, offer)
@@ -1056,7 +1062,7 @@ class Experiments:
                 raise ExperimentError(f"No experiment {eid}.")
             if r["status"] != "proposed":
                 raise ExperimentError(f"This experiment is {r['status']}.")
-            self.supersede(c, earlier_versions(c, r), eid)      # declining the newest version declines the run
+            self.supersede(c, [o for o in earlier_versions(c, r) if self.may_decide(c, me, o)], eid)   # declining the newest declines the run
             now = hub.now()
             c.execute("UPDATE experiments SET status='declined', approved_by=?, decided=?, finished=?, updated=? WHERE id=?",
                       (me["handle"], now, now, now, eid))

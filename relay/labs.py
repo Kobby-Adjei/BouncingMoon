@@ -547,18 +547,18 @@ class Labs:
                 out.append({"kind": "idle", "who": None, "fix": "run_step" if runs else "give_task",
                             "text": f"Nothing has happened in {cur['name']} for {ago(hub.now() - last)}. No one has a task in it."})
         if c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
-            from .experiments import version_stem
+            from .experiments import version_key
             waiting = c.execute("SELECT * FROM experiments WHERE thread=? AND status='proposed' ORDER BY created, rowid", (r["thread"],)).fetchall()
             newest = {}                                 # one run's versions (v6, v7, v8 from one agent): the newest stands for them
+            keys = {e["id"]: version_key(c, e) for e in waiting}
             for e in waiting:
-                newest[(e["proposed_by"], e["task"], version_stem(e["title"]))] = e["id"]
+                newest[keys[e["id"]]] = e["id"]
             for e in waiting:
                 if "task" in e.keys() and e["task"] in hidden:
                     continue
-                if newest[(e["proposed_by"], e["task"], version_stem(e["title"]))] != e["id"]:
+                if newest[keys[e["id"]]] != e["id"]:
                     continue
-                older = sum(1 for o in waiting if o["id"] != e["id"] and (o["proposed_by"], o["task"], version_stem(o["title"]))
-                            == (e["proposed_by"], e["task"], version_stem(e["title"])))
+                older = sum(1 for o in waiting if o["id"] != e["id"] and keys[o["id"]] == keys[e["id"]])
                 # who may approve it, by the same rules as approving does: the person whose machine runs it; in the cloud,
                 # the head (their account); else the person whose machine the lab runs on; else the head
                 rt, ex = r["runtime"], getattr(hub, "experiments", None)
