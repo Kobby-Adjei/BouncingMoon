@@ -35,7 +35,7 @@ def test_a_stuck_task_is_named_by_what_it_asks_and_its_agent_by_its_name(tmp_pat
     with app.state.tasks.hub.store.tx() as conn:
         conn.execute("UPDATE lab_tasks SET status='stuck', result='No access to the clips.' WHERE id=?", (n,))
     stuck = next(p for p in problems(c, kobby, lab) if p["kind"] == "stuck")
-    assert stuck["text"] == "Stats checker is stuck on “Find the two benchmarks that test sound order…”: No access to the clips."
+    assert stuck["text"] == "Stats checker stopped on “Find the two benchmarks that test sound order…”: No access to the clips."
     assert stuck["task"] == n and f"task {n}" not in stuck["text"]
     # sent back, it's the agent's again: the one-click retry
     assert c.post(f"/tasks/{n}/back", headers=H(kobby), json={"note": "Try again"}).json()["status"] == "waiting"

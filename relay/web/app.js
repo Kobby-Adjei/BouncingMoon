@@ -1429,8 +1429,42 @@ const jump = (id) => { const ch = NB && !$("c-" + id) && NB.cells.find((c) => c.
   if (ch) { ui.open.add("chores-" + (ch.step || 0)); draw(); }
   const dg = NB && !$("c-" + id) && dcGroups().find((g) => g.some((k) => k.id === id));      // a check folded in its batch
   if (dg) { ui.open.add(dcKey(dg)); draw(); }
-  const b = !$("c-" + id) && baseOf(id), el = $("c-" + id) || (b && $("c-" + inView(b).id)); if (el) { el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); el.setAttribute("tabindex", "-1"); el.focus({ preventScroll: true });
-    setTimeout(() => { const e2 = $(el.id); if (e2) { const t = e2.getBoundingClientRect().top, want = parseFloat(getComputedStyle(e2).scrollMarginTop) || 0; if (Math.abs(t - want) > 24) e2.scrollIntoView({ block: "start" }); } }, 700); } };
+  const b = !$("c-" + id) && baseOf(id), el = $("c-" + id) || (b && $("c-" + inView(b).id));
+  if (el) land(el.id); };
+// Where a link lands: the part of the cell that matters (what it needs from you, its question's answers, why it
+// stopped), else the cell. The page keeps changing as outputs load and the notebook refreshes, so for a few seconds the
+// spot is held where it landed, until the person scrolls; it is marked so they see where they are.
+// a table cell that is only a state word reads in that state's colour (green held up, red didn't); the word stays
+const cellState = (v) => typeof v !== "string" ? "" : /^\s*(?:✓\s*)?(?:holds|held|pass(?:ed|es)?|yes|done|true)\s*$/i.test(v) ? "ok"
+  : /^\s*(?:✕\s*)?(?:fails?|failed|no|false|didn't hold)\s*$/i.test(v) ? "no" : "";
+const LAND_AT = [".outcome.s-need", ".outcome.s-fail", ".outcome.s-paused", ".topts", ".sb-opts"];
+let landing = null;
+function land(cid) {
+  if (landing) landing();
+  const spot = () => { const e = $(cid); if (!e) return null; for (const s of LAND_AT) { const t = e.querySelector(s); if (t) return t; } return e; };
+  const first = spot(); if (!first) return;
+  for (let d = first.closest("details:not([open])"); d; d = d.parentElement && d.parentElement.closest("details:not([open])")) d.open = true;
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const where = (t) => t.getBoundingClientRect().height > innerHeight * 0.6 ? "start" : "center";
+  const off = (t) => { const r = t.getBoundingClientRect();
+    return where(t) === "start" ? r.top - (parseFloat(getComputedStyle(t).scrollMarginTop) || parseFloat(getComputedStyle($(cid) || t).scrollMarginTop) || 0)
+      : r.top + r.height / 2 - innerHeight / 2; };
+  first.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: where(first) });
+  const cell = $(cid); cell.setAttribute("tabindex", "-1"); cell.focus({ preventScroll: true });
+  const t0 = performance.now();
+  let tick = null;
+  const stop = () => { clearInterval(tick); for (const k of ["wheel", "touchstart", "keydown", "mousedown"]) removeEventListener(k, stop, true);
+    if (landing === stop) landing = null; };
+  for (const k of ["wheel", "touchstart", "keydown", "mousedown"]) addEventListener(k, stop, { capture: true, passive: true });
+  landing = stop;
+  tick = setInterval(() => {
+    const t = spot(), now = performance.now() - t0;
+    if (!t) return stop();
+    t.classList.toggle("landed", now < 2400);
+    if (now > 600 && Math.abs(off(t)) > 32) t.scrollIntoView({ block: where(t) });   // the page moved under it: back to the spot
+    if (now > 3000) { t.classList.remove("landed"); stop(); }
+  }, 120);
+}
 
 // ------------------------------------------------------------------ the side: contents, files, find
 // one word for where an idea stands, agreeing with its verdict and its checks: a run that went the other way didn't hold
@@ -2039,6 +2073,19 @@ function refNode(ref, before, after) {         // what a reference names, as a l
 const dropClauses = (t) => t.replace(/(^|[.!?:]\s+|\n\s*)\u0003[^;.!?()\n\u0001]*[.!?;]?[ \t]*/g, "$1").replace(/([;(]\s*)\u0003[^;.!?()\n\u0001]*/g, "$1").replace(/\u0003/g, "").replace(/\s*;\s*([.!?)]|$)/g, "$1");
 const tidyPunct = (t) => t.replace(/\(\s*(?:[,;]\s*)*\)/g, "").replace(/\(\s*[,;]\s*/g, "(").replace(/\s*[,;]\s*\)/g, ")").replace(/,(\s*,)+/g, ",")
   .replace(/[ \t]{2,}/g, " ").replace(/[ \t]+([,.;:)])/g, "$1").replace(/^\s*[,;:]\s*/, "");
+// the same, as plain text for a line with no links (a Needs you row): a run by its title, a task by its words, a file by
+// its name; what has no name here goes, with the punctuation it leaves
+function plainRefs(text) {
+  const s = String(text == null ? "" : text);
+  if (!NB || s.search(REF) < 0) return s;
+  return tidyPunct(s.replace(REF, (ref) => { let m;
+    if ((m = /^[Tt]ask\s+#?(\d+)$/.exec(ref))) { const c = NB.cells.find((k) => k.task === Number(m[1]) && ["task", "check", "signoff"].includes(k.kind)); return c ? `“${gist(c.what, 5)}”` : "a task"; }
+    if (/^(ex_|code_run:)/.test(ref)) return NB.labels && NB.labels[ref] ? `“${NB.labels[ref]}”` : "a run";
+    if (/^hy_/.test(ref)) { const x = idea(ref); return x ? x.label : "an idea"; }
+    if (/^m_/.test(ref)) { const f = (ui.data || []).find((y) => y.id === ref); return f ? f.name : "a file"; }
+    if (/^lab_/.test(ref)) return "this notebook";
+    return ""; }).replace(/\(\s*\)/g, ""));
+}
 function tidy(text) {                            // plain words: references named or left out, then the names in them marked
   text = String(text == null ? "" : text);
   const found = [...text.matchAll(REF)];
@@ -4125,7 +4172,11 @@ function stuckWays(c, card, keyProb) {
       return { label: `Raise to ${v} min and try again`, run: here(lab, press(async () => { await raiseLab(lab, "cloud_limit", was, v); return retry(`Cloud time is now ${plural(v, "minute")}`)(); })) }; },
     budget: () => ({ label: card.action === "cloud" ? "Change limits" : "Change budget", run: () => runtimeSheet() }),
     keys: () => ({ label: "Fix it in Keys", run: () => openKeys(keyProb ? keyProb.key : null, true) }),
-    reply: () => ({ label: "Reply", run: () => openReply(c, null) }),
+    reply: () => ({ label: card.action === "carry" ? `Reply to ${nm(c.by)}` : "Reply", run: () => openReply(c, null) }),
+    // it stopped with a report and no question (relay/narrate.py stuck_card): let it take the next step itself
+    carry: () => ({ label: "Carry on", run: here(lab, press(async () => { const x = await api("POST", `/tasks/${task}/reply`,
+      { text: "Carry on: take the next step you think is right. If only I can decide something, finish stuck with ask and options so I can tap an answer." });
+      return x && x.said ? x.said : `${nm(c.by)} is carrying on`; })) }),
     assign: () => ({ label: "Choose a checker", run: () => chooseChecker(c, card.prompt) }),
     inspect: () => ({ label: "Ask it to open the original audio", run: here(lab, press(async () => {
       const x = await api("POST", `/tasks/${task}/reply`, { text: card.prompt, to: c.by }); return x.said || `${nm(c.by)} is checking the original audio`;
@@ -4157,6 +4208,14 @@ function stuckActs(c, card, keyProb) {
 // a stuck task's row: its one way out as the main button, the other agents' faces to give it to, the rest behind ⋯
 function stuckRow(c, card) {
   if (!isPerson() || !(isHead() || c.giver === ME.handle) || c.purpose || ["run", "next", "keep"].includes(card.action)) return null;
+  if (card.action === "answer" && (card.options || []).length) {      // it asked one question: its answers are the buttons
+    const lab = LAB, say = (o) => here(lab, press(async () => { const x = await api("POST", `/tasks/${c.task}/reply`, { text: o });
+      return x && x.said ? x.said : `Sent to ${nm(c.by)}: ${o}`; }));
+    const [first, ...rest] = card.options;
+    return { label: first, run: say(first), note: null, k2: "answer", faces: givers(c, card.prompt),
+      shown: rest.map((o, i) => ({ label: o, k: "answer-" + (i + 1), run: say(o) })),
+      alt: [mayReply(c) ? { label: "Answer in your own words", k: "reply", run: () => openReply(c, null) } : null, { label: "Drop it", k: "drop", run: dropTask(c) }] };
+  }
   const { one, two } = stuckWays(c, card, keyProbOf(c));
   return { label: one && one.label, run: one && one.run, note: [card.todo, one && one.note].filter(Boolean).join(" "), k2: card.action, icon: card.action === "net" ? "down" : card.action === "ahead" ? "play" : null, faces: givers(c, card.prompt),
     alt: [two && two.label ? { label: two.label, k: card.alt, run: two.run } : null,
@@ -4270,7 +4329,7 @@ function showBlock(c, x, b, i) {
       h("span", { class: "vh", text: it.done ? "Done: " : "To do: " }), h("span", { text: it.text })))));
   if (b.type === "table") return h("div", { class: "sb sb-tablebox" }, title(b.title), h("div", { class: "sb-scroll", tabindex: "0", role: "region", "aria-label": b.title || "Table" },
     h("table", { class: "sb-table" }, h("thead", null, h("tr", null, ...b.columns.map((col, k) => h("th", { scope: "col", class: b.rows.every((r) => r[k] == null || typeof r[k] === "number") ? "n" : "", text: col })))),
-      h("tbody", null, ...b.rows.map((r) => h("tr", null, ...r.map((v) => h("td", { class: typeof v === "number" ? "n" : "", text: v == null ? "–" : typeof v === "number" ? shownum(v) : v }))))))));
+      h("tbody", null, ...b.rows.map((r) => h("tr", null, ...r.map((v) => h("td", { class: typeof v === "number" ? "n" : cellState(v), text: v == null ? "–" : typeof v === "number" ? shownum(v) : v }))))))));
   if (b.type === "compare") return h("div", { class: "sb sb-compare" }, title(b.title), h("div", { class: "sb-cols" },
     ...["left", "right"].map((side) => h("div", { class: "sb-col" }, h("p", { class: "sb-ctitle", text: b[side].title }), h("ul", null, ...b[side].items.map((t) => h("li", { text: t })))))));
   if (b.type === "metric") {
@@ -4752,7 +4811,7 @@ function liveLines(box) {
     text: w ? w.say : goal.say,
     lines: w ? briefLines(w.say) : null, at: w ? w.said_at : null });
   if (x) {
-    const words = x.k === "approve" && c0 ? `Waiting for ${x.main ? "your" : "an"} OK on “${short(c0.title, 60)}”` : x.k === "stuck" && c0 ? stuckSay(c0) : short(x.why, 120);
+    const words = x.k === "approve" && c0 ? `Waiting for ${x.main ? "your" : "an"} OK on “${short(c0.title, 60)}”` : x.k === "stuck" && c0 ? plainRefs(stuckSay(c0)) : short(plainRefs(x.why), 120);
     rows.push({ key: "need", cls: "s-need", target: `${x.k}:${x.at || ""}:${(x.ids || []).join(",")}`, face: c0 && c0.by !== ME.handle ? c0.by : null, ring: "need", text: words, at: null, go: x.at ? () => jump(x.at) : null,
       main: x.main, more: [...x.more, ...x.faces.map((g) => ({ face: g.handle, label: `Give to ${nm(g.handle)}`, run: g.run }))], also: pick.needs.length > 1, approve: ["model", "proposal"].includes(x.k) });
   }
@@ -4779,7 +4838,9 @@ function liveLines(box) {
     !r.face ? h("span", { class: "lvgo" }, h("span", { class: "lvt", text: r.text })) :
     h("button", { class: "lvgo", type: "button", "data-k": "live-go-goal", "aria-expanded": String(full), title: full ? "Show less" : "Read it all",
       "aria-label": r.text, onclick: () => { full ? ui.open.delete(fullK) : ui.open.add(fullK); box.dataset.sig = ""; liveLines(box); } },
-      h("span", { class: "lvt", text: r.text }),
+      ...(() => { const m = /^\s*(Where we are|Who did what|What happens next|Needs from you|Next)\s*:\s*/i.exec(r.text || "");
+        return m ? [h("span", { class: "lvcol" }, h("span", { class: "lvlab", text: m[1] }), h("span", { class: "lvt", text: r.text.slice(m[0].length) }))]
+          : [h("span", { class: "lvt", text: r.text })]; })(),
       r.at != null ? h("span", { class: "lvage" }, r.face ? avatar(r.face, "lvav") : null, ` ${ago(r.at)}`) : null),
     r.need && r.need.main ? h("button", { class: "btn small primary", type: "button", "data-dock-need": "", "data-k": "live-" + r.need.main.k, title: r.need.text, "aria-label": `${r.need.main.label}: ${r.need.text}`,
       onclick: r.need.main.run }, r.need.approve ? [IC.check(), r.need.main.label] : r.need.main.label) : null,
@@ -5134,7 +5195,8 @@ function rowOf(x) {
   const main = first ? { label: first.label, run: first.run, k: `next-${x.k}-${first.k}${suf}` } : goes(x) ? { label: x.label, run: x.run, k: `next-${x.k}${x.k2 ? "-" + x.k2 : ""}${suf}`, icon: x.icon } : null;
   const more = [...opts.filter((o) => o !== first), first && goes(x) ? { label: x.label, run: x.run, k: "words" } : null, ...[].concat(x.alt || [])].filter(Boolean)
     .map((a) => ({ label: a.label, k: `next-${x.k}-${a.k || "alt"}${suf}`, run: a.run }));
-  return { ...x, main, more, faces: x.faces || [] };
+  const shown = (x.shown || []).filter(goes).map((a) => ({ label: a.label, k: `next-${x.k}-${a.k}${suf}`, run: a.run }));   // a question's other answers, in view
+  return { ...x, main, more, shown, faces: x.faces || [] };
 }
 // what the top of the notebook shows: every decision that waits on you, most pressing first; what would only help is
 // in ⌘K ("What's next"), never in the bar
@@ -5181,7 +5243,9 @@ function needsBar(pick) {
       visible[visible.indexOf(row) + (e.key === "ArrowDown" ? 1 : -1)]?.focus(); } };
   const seenK = new Set();
   const row = (x, i) => {
-    const words = [x.mark ? h("span", { class: "ic no", role: "img", title: "Stuck", "aria-label": "Stuck" }, IC.x()) : null, h("span", null, ...names(x.why, true))];
+    const said = plainRefs(x.why), q = /^(.{1,60}?) asks: (.+)$/.exec(said);
+    const words = [x.mark && !q ? h("span", { class: "ic no", role: "img", title: "Stuck", "aria-label": "Stuck" }, IC.x()) : null,
+      q ? h("span", null, ...names(q[1], true), " asks: ", h("b", { class: "nq", text: q[2] })) : h("span", null, ...names(said, true))];
     const m = x.main, icon = m && m.icon;
     let mk = m && m.k;
     if (mk) { if (seenK.has(mk)) mk = `${mk}-${i}`; seenK.add(mk); }
@@ -5190,6 +5254,7 @@ function needsBar(pick) {
       m || x.faces.length || x.more.length ? h("span", { class: "nacts" },
         m ? h("button", { class: "btn small" + (icon ? " ibtn" : "") + (i === 0 ? " primary" : ""), type: "button", "data-k": mk, title: icon ? m.label : null, "aria-label": icon ? m.label : null, onclick: m.run },
           icon ? IC[icon]() : x.k === "model" || x.k === "proposal" ? [IC.check(), m.label] : m.label) : null,
+        ...(x.shown || []).map((s) => h("button", { class: "btn small", type: "button", "data-k": s.k, onclick: s.run }, s.label)),
         x.faces.length ? h("span", { class: "give", role: "group", "aria-label": "Give it to" }, ...faceButtons({ id: x.at }, x.faces, "-bar")) : null,
         x.more.length ? h("button", { class: "x nmore", type: "button", "data-k": `next-more-${i}`, "aria-haspopup": "menu", "aria-expanded": "false", title: "More", "aria-label": `More for: ${short(x.why, 60)}`,
           onclick: (e) => menu(e.currentTarget, x.more.map((a) => ({ label: a.label, run: a.run }))) }, IC.more()) : null) : null);

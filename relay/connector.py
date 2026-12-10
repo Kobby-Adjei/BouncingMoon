@@ -216,7 +216,9 @@ TOOLS = [
             "task": {"type": "integer", "description": "The task number"},
             "result": {"type": "string", "description": "What you found, short, with sources; or why you're stuck"},
             "verdict": {"type": "string", "enum": ["holds", "partly", "fails"], "description": "For a check only"},
-            "stuck": {"type": "boolean", "description": "True if you can't do it"},
+            "stuck": {"type": "boolean", "description": "True if you can't do it without the person: then give ask and options"},
+            "ask": {"type": "string", "description": "With stuck: the one question the person answers to unblock you, in plain words (\"Measure the other 27 clips?\")"},
+            "options": {"type": "array", "items": {"type": "string"}, "description": "With stuck: 2 or 3 short answers they can tap, your recommendation first"},
             "say": {"type": "string", "description": "One short line to the person on how this task went, said to them as \"you\" (\"I found 3 papers for you; none tested 1B\"). It heads your cell; `result` sits under it."},
             "files": {"type": "array", "description": "Documents you wrote: each {name, content}. Each becomes a file in the lab", "items": {"type": "object"}},
             "attach": {"type": "array", "description": "Files to add with it: ids of files in a lab of yours (m_…), or of bytes you uploaded to the hub", "items": {"type": "string"}},
@@ -842,7 +844,7 @@ def mount(app, hub) -> None:
         try:
             x = hub.tasks.finish(me, int(args.get("task")), str(args.get("result") or ""), media,
                                  args.get("verdict"), bool(args.get("stuck")), then, args.get("claims"), args.get("finding"),
-                                 mode=CTX.mode, mode_lab=CTX.lab)
+                                 mode=CTX.mode, mode_lab=CTX.lab, ask=args.get("ask"), options=args.get("options"), strict=True)
         except (TaskError, LabError) as e:
             raise ToolError(str(e))
         except (TypeError, ValueError):

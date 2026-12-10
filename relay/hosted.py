@@ -33,9 +33,10 @@ from .research import NAMES as RESEARCH_NAMES, TOOLS as RESEARCH_TOOLS
 from . import show as SHOW
 from .labs import PLAN_SHAPE, WRITING        # how agents write for the person; a plan's four parts (labs.py)
 from . import narrate as NARRATE              # each step's intent and outcome line (narrate.py)
-STUCK_WORDS = ("Stuck is for a real blocker only, and says the one action that unblocks it. When something is merely "
-               "unclear, don't finish stuck with an open question: pick a sensible default and propose it with an Approve "
-               "button (ask_person, or show with choices) first. ")
+STUCK_WORDS = ("Stuck is for a real blocker only: finish stuck with `ask`, the one question the person answers to unblock "
+               "you, and `options`, 2 or 3 short answers they can tap, your recommendation first. A result with nothing to ask "
+               "isn't stuck: finish it normally and say what's next. When something is merely unclear, pick a sensible default "
+               "and propose it with an Approve button (ask_person, or show with choices) first. ")
 RESULT_WORDS = ("Write `result` for the person: the answer first in one plain sentence, at most 3 short points, no IDs or "
                 "internal codes, no unexplained jargon, and end with \"Next:\" or \"Needs from you:\".")
 
@@ -343,6 +344,8 @@ TOOLS = [
          "files": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "content": {"type": "string"}},
                                               "required": ["name", "content"], "additionalProperties": False}},
          "stuck": {"type": "boolean"},
+         "ask": {"type": "string", "description": "With stuck: the one question the person answers to unblock you, in plain words"},
+         "options": {"type": "array", "items": {"type": "string"}, "description": "With stuck: 2 or 3 short answers to tap, your recommendation first"},
          "say": {"type": "string", "description": "One short line to the person on how this task went, said to them as \"you\" (\"I found 3 papers for you; none tested 1B\"). It heads your cell; `result` sits under it."},
          "finding": {"type": "string", "enum": ["supports", "refutes", "inconclusive"], "description": "For a task that tests a hypothesis: what it found"},
          "claims": {"type": "array", "description": "What backs your result: each claim with its kind (source: a quote from evidence ev_…; run: a line from a run's output; inference: your reasoning, shown as unverified). The hub checks every quote.",
@@ -1364,7 +1367,8 @@ class Hosted:
                 raise HostedError("Each file needs a name (like results.csv) and its text, under 2 MB.")
             media.append(self.hub.files.from_text(me, name, content)["id"])
         x = self.hub.tasks.finish(me, n, str(args.get("result") or ""), media, args.get("verdict"), bool(args.get("stuck")),
-                                  args.get("then") or [], args.get("claims"), args.get("finding"))
+                                  args.get("then") or [], args.get("claims"), args.get("finding"),
+                                  ask=args.get("ask"), options=args.get("options"), strict=True)
         if cloud:
             cloud.close(n)                                # the finish stood: its sandbox stops
         said = x["said"]

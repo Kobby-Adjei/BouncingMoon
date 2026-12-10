@@ -245,7 +245,7 @@ def test_a_task_stopped_at_the_spending_limit_says_what_happened_what_to_do_and_
     ("Stopped before it finished.", "fail", "Stopped before it finished.", "retry"),
     ("Stopped after 40 steps without finishing.", "fail", "Stopped: 40 steps without finishing.", "reply"),
     ("codex-res couldn't run: connection reset", "fail", "Failed: codex-res couldn't run: connection reset", "retry"),
-    ("The paper is behind a paywall I can't open.", "fail", "Stuck: The paper is behind a paywall I can't open.", "reply"),
+    ("The paper is behind a paywall I can't open.", "need", "The paper is behind a paywall I can't open.", "carry"),   # no question: Carry on
 ])
 def test_every_stuck_reason_reads_the_same_way(result, state, what, action):
     card = narrate.stuck_card({"kind": "task", "status": "stuck", "result": result}, {"budget": 5, "spent": 1})
@@ -279,7 +279,7 @@ def test_a_limit_line_without_a_real_amount_is_an_ordinary_failure_not_a_crash()
     x = {"kind": "task", "status": "stuck", "result": "Stopped: the lab reached its spending limit ($.)."}
     assert narrate.limit_of(x["result"]) is None
     card = narrate.stuck_card(x, {"budget": 5, "spent": 5})
-    assert card["state"] == "fail" and card["action"] == "reply"
+    assert card["state"] == "need" and card["action"] == "carry"
 
 
 def test_an_ask_after_a_long_code_cell_is_what_the_plan_says_needs_you(lab):
@@ -433,7 +433,12 @@ def test_a_task_that_stops_after_its_plan_was_approved_leads_with_go_ahead(lab):
     call(c, lead, "start_task", {"task": n})
     call(c, lead, "ask_person", {"task": n, "question": "Approve switching to another ARKitScenes scan with wide photos?", "options": ["Approve", "Not now"]})
     assert c.post(f"/tasks/{n}/reply", headers=H(head), json={"text": "Approve"}).status_code == 200
-    call(c, lead, "finish_task", {"task": n, "stuck": True, "result": "The pilot still needs one verified furniture target from the approved alternate scan."})
+    refused = c.post("/mcp", headers=H(lead), json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "finish_task", "arguments":
+        {"task": n, "stuck": True, "result": "The pilot still needs one verified furniture target from the approved alternate scan."}}}).json()["result"]
+    assert refused["isError"] and "Stuck needs `ask`" in refused["content"][0]["text"]       # stuck now asks its question
+    with app.state.store.tx() as db:                                                       # one stuck from before that rule
+        db.execute("UPDATE lab_tasks SET status='stuck', result=?, finished=? WHERE id=?",
+                   ("The pilot still needs one verified furniture target from the approved alternate scan.", app.state.store and __import__("time").time() + 5, n))
     card = next(v for v in notebook(c, head, x)["cells"] if v.get("task") == n)["narration"]["stuck"]
     assert (card["action"], card["alt"]) == ("ahead", "reply") and "another ARKitScenes scan" in card["approved"] and card["answer"] == "Approve"
     r = c.post(f"/tasks/{n}/reply", headers=H(head), json={"text": f"You asked: “{card['approved']}” I answered: “{card['answer']}”. Carry on with it."})
@@ -444,9 +449,10 @@ def test_a_task_that_stops_after_its_plan_was_approved_leads_with_go_ahead(lab):
     call(c, lead, "ask_person", {"task": m, "question": "Use the high-resolution depth?", "options": ["Approve", "Not now"]})
     c.post(f"/tasks/{m}/reply", headers=H(head), json={"text": "Approve"})
     c.post(f"/tasks/{m}/reply", headers=H(head), json={"text": "Actually use the low-res depth for the pilot."})
-    call(c, lead, "finish_task", {"task": m, "stuck": True, "result": "I need the depth file first."})
+    call(c, lead, "finish_task", {"task": m, "stuck": True, "result": "I need the depth file first.",
+                                  "ask": "Can you add the depth file?", "options": ["I'll add it", "Skip depth"]})
     card = next(v for v in notebook(c, head, x)["cells"] if v.get("task") == m)["narration"]["stuck"]
-    assert card["action"] == "reply"
+    assert card["action"] == "answer" and card["options"] == ["I'll add it", "Skip depth"]     # its own question, not Go ahead
     # a later "Not now" supersedes the approval
     k = c.post(f"/labs/{x['id']}/tasks", headers=H(head), json={"to": "claude-lead", "what": "Pick a scan."}).json()["task"]["id"]
     call(c, lead, "start_task", {"task": k})
@@ -454,8 +460,9 @@ def test_a_task_that_stops_after_its_plan_was_approved_leads_with_go_ahead(lab):
     c.post(f"/tasks/{k}/reply", headers=H(head), json={"text": "Approve"})
     call(c, lead, "ask_person", {"task": k, "question": "Approve the full run on scan A now?", "options": ["Approve", "Not now"]})
     c.post(f"/tasks/{k}/reply", headers=H(head), json={"text": "Not now"})
-    call(c, lead, "finish_task", {"task": k, "stuck": True, "result": "Waiting to run on scan A."})
-    assert next(v for v in notebook(c, head, x)["cells"] if v.get("task") == k)["narration"]["stuck"]["action"] == "reply"
+    call(c, lead, "finish_task", {"task": k, "stuck": True, "result": "Waiting to run on scan A.",
+                                  "ask": "Run on scan A now?", "options": ["Run it now", "Wait"]})
+    assert next(v for v in notebook(c, head, x)["cells"] if v.get("task") == k)["narration"]["stuck"]["action"] == "answer"
 
 
 def test_each_working_task_carries_its_agents_latest_line_for_the_live_lines_in_the_chat_box(lab):
@@ -518,4 +525,4 @@ def test_a_task_stuck_on_a_choice_it_already_picked_offers_that_pick_as_one_tap(
     assert x["action"] == "pick" and x["pick"] == "FSD50K" and x["state"] == "need" and x["alt"] == "reply"
     assert card("Recommended: AudioSet Balanced. It has more classes.")["pick"] == "AudioSet Balanced"
     assert card("My recommendation is the ESC-50 set.")["pick"] == "ESC-50"
-    assert card("I recommend we wait for more data.")["action"] == "reply"     # no named pick: Reply, as before
+    assert card("I recommend we wait for more data.")["action"] == "carry"     # no named pick: Carry on, Reply second
