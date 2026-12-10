@@ -13,9 +13,15 @@ The December 9 audit lists 67 issues. The rollout starts with the paths that pre
 | V-01, V-02, V-10 | Bound palette columns, stack them at phone width and give titles room for a second line. | Long labels and notebook names stay in their own column or row at desktop and 390 px. |
 | F-05, F-09, F-22, P-03 | Add visible contributions and a person filter, index the notebook question and title, and validate input in the creation form. | A title-only query finds the notebook question. A person can open the activity filtered to a collaborator. The form explains invalid papers or emails and blocks submission until corrected. |
 
+## Approval queue follow-up
+
+The browser title and File menu use the hub's total. The notebook and switcher show the same per-notebook count, computed before the palette preview is capped at 50. The hub counts pending decisions such as run approvals and web access requests. A locally dismissed proposal or a diagnostic can still appear as notebook context without changing the hub count.
+
+Additional run approvals fold into a group. Reviewing a run shows the configured time limit, any model-spend cap, and what happens when the user keeps waiting or declines. Each approval still applies to one run. Budget notices explain whose account can be charged and that completed work is kept.
+
 ## Release sequence
 
-1. Unify the action queue and its counts (F-04, F-06, F-08, D-04, C-02, P-06). Use one decision ID per actionable item across the notebook, switcher, browser title and palette. Group similar decisions while keeping the scope, costs and refusal outcome legible for each approval. Test the 19-item case and a notebook whose approval queue exceeds the cross-notebook list limit.
+1. Complete pricing and approval details (F-06, F-08, D-04, C-02, P-06). Add reliable estimates where the provider and the planned work supply enough information. Cover other approval types, including model changes and proposals, and verify what can be estimated for connected agents.
 2. Complete recovery and setup (F-02, F-03, F-07, D-05, P-07, P-08). Verify a real remote computer end to end, design the runner pairing handoff, measure failed notebook loads, and wire the existing Help explanation into first use. Confirm which failure page Railway serves when the application itself is unreachable.
 3. Sweep the remaining presentation and navigation findings with populated fixtures. Include duplicate notebook names, long questions, busy and stuck agents, the bottom composer, notification and agent submenus, and the landing page. Check desktop and phone viewports with keyboard and touch input.
 4. Specify changes to permissions, deletion and history separately (P-01, P-02, P-09, P-10). Confirm what can be restored, what counts as immutable evidence, and who can change access before implementing those changes.

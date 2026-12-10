@@ -727,6 +727,8 @@ label.opt:has(input:focus-visible) { box-shadow: inset 0 0 0 2px var(--blue); }
 .needs.clear h2 { color: var(--ink2); font-weight: 400; }
 .nrow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; margin: 0 -8px; padding: 8px; border-radius: 4px; }
 .nrow + .nrow { border-top: 1px solid var(--line); }
+.need-group { padding: 6px 0; border-block: 1px solid var(--line); }
+.need-group > summary { padding: 6px 0; cursor: pointer; color: var(--ink); }
 .nrow:focus { outline: none; background: var(--hover); }
 .nrow:focus-visible { box-shadow: inset 3px 0 0 var(--blue); }
 .ntext { display: inline-flex; align-items: center; gap: 8px; flex: 1 1 320px; min-width: 0; padding: 0; border: 0; background: none; color: var(--ink); font-size: 15px; text-align: left; }
@@ -907,7 +909,7 @@ p.bbody.dim { border-left-color: var(--line); font-size: 15px; }
    per agent at work, its face's ring for its state. Typing folds them to the first line, by a class: the box never moves */
 .asklive { display: grid; gap: 2px; }
 .asklive:empty, .asklive:not(:has(> .lv:not([hidden]))) { display: none; }
-.lv[hidden] { display: none; }
+.lv[hidden], .lv [data-dock-need][hidden] { display: none; }
 .lv { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; font-size: 13.5px; line-height: 1.35; color: var(--ink2); }
 .lvgo { display: flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0; margin: 0 -4px; padding: 2px 4px; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 span.lvgo { cursor: default; }
@@ -1098,6 +1100,8 @@ table.t.newteam td { vertical-align: middle; }
   html.kbopen .askbar { padding-bottom: 8px; }
   .askbar .cbody { flex: 1 1 auto; min-width: 0; }
   .askform { box-shadow: none; padding: 4px 6px 4px 8px; }
+  .lvbrief:has(> [data-dock-need]:not([hidden])) { flex-wrap: wrap; }
+  .lvbrief:has(> [data-dock-need]:not([hidden])) > .lvgo { flex-basis: 100%; }
   .askta { font-size: 16px; max-height: 30vh; }     /* under 16px, iOS zooms the page in when the box gets the focus */
   .asklist { min-width: 0; width: 100%; max-height: 40vh; overflow-y: auto; }
   .asktxt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

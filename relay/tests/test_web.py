@@ -810,6 +810,7 @@ def test_the_notifications_prompt_never_follows_your_own_tap():
     assert "ui.ownAt = Date.now();" in stop                                                                  # Stop and Resume
     got = _node(r"""
 let ME = { handle: "kobby" }, NB = null, NEEDS = { count: 0, items: [] }, needsSeen = null, needsAt = 0, counts = [0, 1, 1, 2, 0];
+const LAB = "lab_here", needCount = (lab) => NEEDS.by_lab?.[lab] || 0;
 const OWN_QUIET = 60000, ui = {}, isPerson = () => true, pushDue = () => true, paintNeeds = () => {}, draw = () => {};
 const api = async () => { const n = counts.shift(); return { count: n, items: [] }; };
 """ + js[a:b] + r"""
@@ -824,7 +825,7 @@ const api = async () => { const n = counts.shift(); return { count: n, items: []
 })();
 """)
     assert got == [None, None, None, True, False]
-    assert "if (was !== NEEDS.count && NB) draw({ live: true });" in js                                    # the chip's count stays true
+    assert "if (NB && (was !== NEEDS.count || wasHere !== needCount(LAB))) draw({ live: true });" in js
 
 
 def test_rigor_shows_data_checks_files_and_a_closing_ask_as_buttons():
@@ -1291,7 +1292,8 @@ def test_needs_you_is_one_row_per_decision_and_the_question_says_where_its_idea_
     bar = cut("function needsBar(pick) {", "// for ⌘K: this notebook's decisions")
     assert 'if (e.key === "Enter") { e.preventDefault(); const b = row.querySelector(".nacts > .btn:not(:disabled)") || row.querySelector(".ntext"); if (b) b.click(); }' in bar
     assert '"data-k": `next-more-${i}`, "aria-haspopup": "menu"' in bar and "menu(e.currentTarget, x.more.map(" in bar and "seeAll" not in js
-    assert 'needs.length ? ["Needs you ", h("span", { "data-k": "next-count", text: String(needs.length) })] : "Nothing needs you"' in bar
+    assert 'const needs = pick.needs, count = needCount(LAB);' in bar and 'text: String(count)' in bar
+    assert 'class: "need-group"' in bar and 'grouped.size, "run"' in bar
     assert ".needs.clear { border-left-color: var(--line); }" in html and ".needs.clear h2 { color: var(--ink2); font-weight: 400; }" in html
     # the suggestions the bar no longer shows are commands; so is each decision's main button
     assert 'walk("Needs you", needCommands());' in js and 'walk("What\'s next", nextCommands());' in js
@@ -1300,7 +1302,7 @@ def test_needs_you_is_one_row_per_decision_and_the_question_says_where_its_idea_
     stuck = cut("function stuckRow(c, card) {", "// held at a limit")
     assert '{ label: "Drop it", k: "drop", run: dropTask(c) }' in stuck and "faces: givers(c)" in stuck and '["run", "next", "keep"].includes(card.action)' in stuck
     assert 'if (card.action !== "run" && card.action !== "next") return null;' in js           # the cell keeps only the links to its run, or the task it went on to
-    assert '{ label: "Decline", k: "decline", run: here(id, press(async () => { await api("POST", `/experiments/${enc(run)}/decline`); return "Declined"; })) }' in js
+    assert '{ label: "Decline run", k: "decline", run: here(id, press(async () => { await api("POST", `/experiments/${enc(run)}/decline`);' in js
     # held at a limit: one tap, with another amount and stopping here behind ⋯
     relief = cut("function reliefRow(b) {", "// ------------------------------------------------------------------ talking with an agent")
     assert '{ label: "Choose amount…", k: "choose", run: amount }' in relief and '{ label: "Stop here", k: "stop", run: stop }' in relief and "label: b.headline" in relief

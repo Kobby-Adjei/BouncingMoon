@@ -1766,7 +1766,7 @@ function draw(opts) {
   patch(app, next, true, []);
   for (const t of app.querySelectorAll("template")) if (t.real) t.replaceWith(t.real);     // stand-ins inside a part drawn anew
   { const v2 = $("viewer"), p2 = app.querySelector(".panel"); if (v2 && v2 !== vw) v2.scrollTop = keep.v; if (p2 && p2 !== pn) p2.scrollTop = keep.p; }
-  requestAnimationFrame(() => { if (follow) toEnd(); countNew(); placeNow(); measureAsk(); markQuotes(); });
+  requestAnimationFrame(() => { if (follow) toEnd(); countNew(); placeNow(); needInSight(); measureAsk(); markQuotes(); });
   for (const fn of liveSheets) try { fn(); } catch {}
   if (document.activeElement === act && act !== document.body) return;          // the focus never left: nothing to give back
   if (keepFind) { const f = $("find"); if (f) { f.focus(); f.setSelectionRange(...keepFind); } }
@@ -2196,7 +2196,7 @@ function notebookStanding() {
   const step = stage ? `Step ${lab.step + 1} of ${lab.steps.length} · ${stage}. ` : "";
   if (first) return h("p", { class: "notebook-standing", "data-k": "notebook-standing" },
     step, lab.paused ? "Work is paused. " : "A decision is waiting for you. ",
-    h("button", { class: "link", type: "button", onclick: () => toBar(first.at) }, first.main ? `Review: ${first.main.label}` : "Review what needs you"));
+    h("button", { class: "link", type: "button", onclick: () => toBar(first.at) }, "Go to decision"));
   if (!NB.me.member) return h("p", { class: "notebook-standing", text: `${step}You can read the research and its results here.` });
   if (busy()) return h("p", { class: "notebook-standing", text: `${step}Work is underway. Updates appear below.` });
   return h("p", { class: "notebook-standing", "data-k": "notebook-standing" }, step,
@@ -3948,6 +3948,21 @@ function limitAct(text) {
   return f && f.label ? { label: f.label, run: f.run } : null;
 }
 const approve = (lab, id) => here(lab, press(async () => { await api("POST", `/experiments/${enc(id)}/approve`, {}); return "Approved: it runs next"; }));
+function reviewRun(lab, id, run, offer) {
+  const title = run?.title || "this run";
+  const cap = run?.models?.length ? money(Number(run.model_cap ?? 2)) : null;
+  return sheet({ title: `Approve ${title === "this run" ? title : `“${title}”`}?`, yes: "Approve run", busy: "Approving…", no: "Keep waiting",
+    body: [h("p", { text: offer ? `This sends the run to ${offer.name}.` : "This queues the run on the notebook's selected computer." }),
+      run?.minutes > 0 ? h("p", { text: `Time limit ${plural(run.minutes, "minute")}.` }) : null,
+      h("p", { text: cap ? `Model calls can spend up to ${cap}. Computer charges are billed separately by the provider, if applicable.`
+        : "There is no model-call budget on this run. The computer provider may charge for runtime." }),
+      h("p", { class: "hint", text: "Keep waiting leaves this request open. Decline run in its menu dismisses it without running the code." })],
+    run: async () => {
+      if (LAB !== lab) throw new Error("That approval was for another notebook.");
+      await api("POST", `/experiments/${enc(id)}/approve`, offer ? { runner: offer.machine } : {});
+      loadNeeds(true);
+    } });
+}
 // approve this one, then let the rest go ahead on their own (what already waits and fits goes too)
 const approveAuto = (lab, id) => here(lab, press(async () => { await api("POST", `/experiments/${enc(id)}/approve`, {}); await setAutopilot(lab, true); return "Approved, autopilot on"; }));
 const autoOffer = () => isHead() && NB && !NB.lab.autopilot;
@@ -4068,7 +4083,10 @@ function reliefRow(b) {
       run: async () => { const v = Number(f.value); if (!(v > 0)) throw new Error("Type an amount."); if (LAB !== lab) throw new Error("That was for another notebook."); return keep(v); } }); };
   const stop = here(lab, press(async () => { for (const id of b.tasks) { const c = NB.cells.find((k) => k.id === id); if (c) await api("POST", `/tasks/${c.task}/drop`); }
     return "Stopped here. Everything so far is kept."; }));
-  return { why: b.detail || (unit ? "Work stopped at the budget." : "Work stopped at the cloud time."), k: b.limit, relief: b, at, label: b.headline, run: here(lab, press(async () => (await keep(b.to)).said)),
+  const bill = unit ? "Raising the limit lets pending work resume. The model provider charges the account whose key the work uses."
+    : "Raising this limit lets pending work use more cloud time on the selected account.";
+  return { why: [b.detail || (unit ? "Work stopped at the budget." : "Work stopped at the cloud time."), bill,
+    "Completed work stays in the notebook either way."].join(" "), k: b.limit, relief: b, at, label: b.headline, run: here(lab, press(async () => (await keep(b.to)).said)),
     alt: [{ label: "Choose amount…", k: "choose", run: amount }, b.tasks.length ? { label: "Stop here", k: "stop", run: stop } : null] };
 }
 
@@ -4643,7 +4661,7 @@ function liveLines(box) {
   if (x) {
     const words = x.k === "approve" && c0 ? `Waiting for ${x.main ? "your" : "an"} OK on “${short(c0.title, 60)}”` : x.k === "stuck" && c0 ? stuckSay(c0) : short(x.why, 120);
     rows.push({ key: "need", cls: "s-need", target: `${x.k}:${x.at || ""}:${(x.ids || []).join(",")}`, face: c0 && c0.by !== ME.handle ? c0.by : null, ring: "need", text: words, at: null, go: x.at ? () => jump(x.at) : null,
-      main: x.main, more: [...x.more, ...x.faces.map((g) => ({ face: g.handle, label: `Give to ${nm(g.handle)}`, run: g.run }))], also: pick.needs.length - 1, approve: ["approve", "model", "proposal"].includes(x.k) });
+      main: x.main, more: [...x.more, ...x.faces.map((g) => ({ face: g.handle, label: `Give to ${nm(g.handle)}`, run: g.run }))], also: pick.needs.length > 1, approve: ["model", "proposal"].includes(x.k) });
   }
   for (const a of liveAgents(x && x.at)) {
     const cid = a.c.id;
@@ -4670,12 +4688,12 @@ function liveLines(box) {
       "aria-label": r.text, onclick: () => { full ? ui.open.delete(fullK) : ui.open.add(fullK); box.dataset.sig = ""; liveLines(box); } },
       h("span", { class: "lvt", text: r.text }),
       r.at != null ? h("span", { class: "lvage" }, r.face ? avatar(r.face, "lvav") : null, ` ${ago(r.at)}`) : null),
-    r.need && r.need.main ? h("button", { class: "btn small primary", type: "button", "data-k": "live-" + r.need.main.k, title: r.need.text, "aria-label": `${r.need.main.label}: ${r.need.text}`,
+    r.need && r.need.main ? h("button", { class: "btn small primary", type: "button", "data-dock-need": "", "data-k": "live-" + r.need.main.k, title: r.need.text, "aria-label": `${r.need.main.label}: ${r.need.text}`,
       onclick: r.need.main.run }, r.need.approve ? [IC.check(), r.need.main.label] : r.need.main.label) : null,
-    r.need && r.need.more && r.need.more.length ? h("button", { class: "x nmore", type: "button", "data-k": "live-more", "aria-haspopup": "menu", "aria-expanded": "false", title: "More", "aria-label": `More for: ${short(r.need.text, 60)}`,
+    r.need && r.need.more && r.need.more.length ? h("button", { class: "x nmore", type: "button", "data-dock-need": "", "data-k": "live-more", "aria-haspopup": "menu", "aria-expanded": "false", title: "More", "aria-label": `More for: ${short(r.need.text, 60)}`,
       onclick: (e) => menu(e.currentTarget, r.need.more.map((a) => ({ label: a.label, face: a.face, run: a.run }))) }, IC.more()) : null,
-    r.need && r.need.also > 0 ? h("button", { class: "link lvalso", type: "button", "data-k": "live-needs", title: `${r.need.also} more need${r.need.also === 1 ? "s" : ""} you`, "aria-label": `${r.need.also} more need${r.need.also === 1 ? "s" : ""} you`,
-      onclick: () => { const b = $("c-next"); if (!b) return; b.scrollIntoView({ block: "start", behavior: smooth() }); const rw = b.querySelectorAll(".nrow")[1]; if (rw) rw.focus({ preventScroll: true }); } }, `+${r.need.also}`) : null,
+    r.need && r.need.also ? h("button", { class: "link lvalso", type: "button", "data-dock-need": "", "data-k": "live-needs",
+      onclick: () => focusNeed($("c-next")?.querySelectorAll(".nrow")[1]) }, "See queue") : null,
     agents.length ? h("button", { class: "lvfaces", type: "button", "data-k": "live-faces", "aria-expanded": String(open), title: open ? "Hide what each agent is doing" : "What each agent is doing",
       "aria-label": `${agents.length} agent${agents.length === 1 ? "" : "s"}: ${agents.map((a) => `${nm(a.face)} ${a.ring === "stuck" ? "stuck" : a.ring === "busy" ? "working" : "needs you"}`).join(", ")}`,
       onclick: () => { ui.open.has(openK) ? ui.open.delete(openK) : ui.open.add(openK); box.dataset.sig = ""; liveLines(box); } },
@@ -4693,8 +4711,8 @@ function liveLines(box) {
       r.retry ? h("button", { class: "btn small", type: "button", "data-k": "live-retry-" + r.cid, onclick: r.retry.run }, "Try again") : null,
       r.more && r.more.length ? h("button", { class: "x nmore", type: "button", "data-k": "live-more", "aria-haspopup": "menu", "aria-expanded": "false", title: "More", "aria-label": `More for: ${short(r.text, 60)}`,
         onclick: (e) => menu(e.currentTarget, r.more.map((a) => ({ label: a.label, face: a.face, run: a.run }))) }, IC.more()) : null,
-      r.also > 0 ? h("button", { class: "link lvalso", type: "button", "data-k": "live-needs", title: `${r.also} more need${r.also === 1 ? "s" : ""} you`, "aria-label": `${r.also} more need${r.also === 1 ? "s" : ""} you`,
-        onclick: () => { const b = $("c-next"); if (!b) return; b.scrollIntoView({ block: "start", behavior: smooth() }); const rw = b.querySelectorAll(".nrow")[1]; if (rw) rw.focus({ preventScroll: true }); } }, `+${r.also}`) : null);
+      r.also ? h("button", { class: "link lvalso", type: "button", "data-k": "live-needs",
+        onclick: () => focusNeed($("c-next")?.querySelectorAll(".nrow")[1]) }, "See queue") : null);
   }));
   if (had) { const el = box.querySelector(`[data-k="${CSS.escape(had)}"]`); if (el) el.focus({ preventScroll: true }); }
   needInSight();
@@ -4702,11 +4720,16 @@ function liveLines(box) {
 }
 // the need line is the Needs you bar's first row: while that row is in sight at the top, it isn't said twice down here
 function needInSight() {
-  const box = askNode && askNode.querySelector(".asklive"), ln = box && box.querySelector('.lv[data-line="need"]');
-  if (!ln) return;
+  const box = askNode && askNode.querySelector(".asklive");
+  if (!box) return;
   const row = document.querySelector("#c-next .nrow"), r = row && row.getBoundingClientRect(), top = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--top")) || 0;
-  const seen = !!r && r.height > 0 && r.bottom > top && r.top < askNode.getBoundingClientRect().top;
-  if (ln.hidden !== seen) { ln.hidden = seen; measureAsk(); }
+  const seen = !!r && r.height > 0 && r.top >= top && r.bottom <= askNode.getBoundingClientRect().top;
+  let changed = false;
+  for (const el of box.querySelectorAll('.lv[data-line="need"], [data-dock-need]')) {
+    if (el.hidden === seen || (seen && document.activeElement === el)) continue;
+    el.hidden = seen; changed = true;
+  }
+  if (changed) measureAsk();
 }
 // ------------------------------------------------------------------ the newest, and what came in while you read above
 // The notebook opens at its question. At the bottom, new work lands in view.
@@ -4942,10 +4965,12 @@ function nextSteps() {
   for (const p of probs) if (p.kind === "stuck" && p.cause === "net") stuckBy.set("net", [...(stuckBy.get("net") || []), p]);
   for (const p of probs) {
     if (p.kind === "approval" && lockable.has(p.run)) continue;      // its one approval is locking its idea, above
-    if (p.kind === "approval") { const run = p.run; add(p.text, p.by === ME.handle ? approveWords(NB.cells.find((k) => k.id === run), "Approve run") : "Go to it", p.by === ME.handle ? approve(id, run) : () => jump(run), "approve"); out[out.length - 1].at = run;
+    if (p.kind === "approval") { const run = p.run, info = NB.cells.find((k) => k.id === run);
+      add(p.text, p.by === ME.handle ? approveWords(info, "Review run") : "Go to it", p.by === ME.handle ? here(id, () => reviewRun(id, run, info)) : () => jump(run), "approve");
+      Object.assign(out[out.length - 1], { at: run, runApproval: p.by === ME.handle });
       if (p.by === ME.handle && can) out[out.length - 1].alt = [autoOffer() ? { label: AUTO_WORDS, k: "auto", run: approveAuto(id, run) } : null,
-        ...(isHead() ? taken() : []).map((o) => ({ label: `Run it on ${o.name}`, k: "on-" + o.machine, run: here(id, press(async () => { await api("POST", `/experiments/${enc(run)}/approve`, { runner: o.machine }); return `Approved: it runs on ${o.name}`; })) })),
-        { label: "Decline", k: "decline", run: here(id, press(async () => { await api("POST", `/experiments/${enc(run)}/decline`); return "Declined"; })) }]; }
+        ...(isHead() ? taken() : []).map((o) => ({ label: `Review run on ${o.name}`, k: "on-" + o.machine, run: here(id, () => reviewRun(id, run, info, o)) })),
+        { label: "Decline run", k: "decline", run: here(id, press(async () => { await api("POST", `/experiments/${enc(run)}/decline`); loadNeeds(true); return "Declined"; })) }]; }
     else if (p.kind === "budget" || p.kind === "cloud_limit") { if (NB.blocked && NB.blocked.limit === p.kind) continue; const f = limitFix(p.kind); out.push({ why: f.label ? p.text : `${p.text} ${f.text}`, label: f.label, run: f.run, k: p.kind }); }
     else if (p.kind === "stuck") { const task = p.task, c = NB.cells.find((k) => k.id === `t${task}`), card = c && c.narration && c.narration.stuck;
       const x = c && card ? stuckRow(c, card) : null, n = stuckBy.get("net") ? stuckBy.get("net").length : 0;
@@ -5042,7 +5067,12 @@ function barHolds(pick) {
 // "In Needs you", on a cell: to its row, in focus (Enter there presses its main button)
 function toBar(id) {
   const bar = document.getElementById("c-next"), row = bar && ([...bar.querySelectorAll(".nrow")].find((r) => r.dataset.at === id || (r.dataset.tasks || "").split(" ").includes(id)) || bar.querySelector(".nrow"));
+  focusNeed(row);
+}
+function focusNeed(row) {
   if (!row) return;
+  const group = row.closest("details.need-group");
+  if (group) group.open = true;
   row.scrollIntoView({ block: "center" }); row.focus({ preventScroll: true });
 }
 // Needs you: a blue rule on the left, one row per decision. A row is its words (they go to the cell), one main button,
@@ -5050,10 +5080,12 @@ function toBar(id) {
 // arrows move between rows. With nothing waiting it is one grey line.
 function needsBar(pick) {
   if (!pick) return null;
-  const needs = pick.needs;
+  const needs = pick.needs, count = needCount(LAB);
   const keys = (e) => { const row = e.currentTarget; if (e.target !== row) return;
     if (e.key === "Enter") { e.preventDefault(); const b = row.querySelector(".nacts > .btn:not(:disabled)") || row.querySelector(".ntext"); if (b) b.click(); }
-    else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); const to = e.key === "ArrowDown" ? row.nextElementSibling : row.previousElementSibling; if (to && to.classList.contains("nrow")) to.focus(); } };
+    else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault();
+      const visible = [...row.closest(".needs").querySelectorAll(".nrow")].filter((r) => !r.closest("details:not([open])"));
+      visible[visible.indexOf(row) + (e.key === "ArrowDown" ? 1 : -1)]?.focus(); } };
   const seenK = new Set();
   const row = (x, i) => {
     const words = [x.mark ? h("span", { class: "ic no", role: "img", title: "Stuck", "aria-label": "Stuck" }, IC.x()) : null, h("span", null, ...names(x.why, true))];
@@ -5064,15 +5096,25 @@ function needsBar(pick) {
       x.at ? h("button", { class: "ntext", type: "button", "data-k": i ? `next-open-${i}` : "next-open", title: "Go to it", tabindex: "-1", onclick: () => jump(x.at) }, ...words) : h("span", { class: "ntext" }, ...words),
       m || x.faces.length || x.more.length ? h("span", { class: "nacts" },
         m ? h("button", { class: "btn small" + (icon ? " ibtn" : "") + (i === 0 ? " primary" : ""), type: "button", "data-k": mk, title: icon ? m.label : null, "aria-label": icon ? m.label : null, onclick: m.run },
-          icon ? IC[icon]() : x.k === "approve" || x.k === "model" || x.k === "proposal" ? [IC.check(), m.label] : m.label) : null,
+          icon ? IC[icon]() : x.k === "model" || x.k === "proposal" ? [IC.check(), m.label] : m.label) : null,
         x.faces.length ? h("span", { class: "give", role: "group", "aria-label": "Give it to" }, ...faceButtons({ id: x.at }, x.faces, "-bar")) : null,
         x.more.length ? h("button", { class: "x nmore", type: "button", "data-k": `next-more-${i}`, "aria-haspopup": "menu", "aria-expanded": "false", title: "More", "aria-label": `More for: ${short(x.why, 60)}`,
           onclick: (e) => menu(e.currentTarget, x.more.map((a) => ({ label: a.label, run: a.run }))) }, IC.more()) : null) : null);
   };
+  const extraRuns = needs.filter((x, i) => i > 0 && x.runApproval);
+  const grouped = extraRuns.length > 1 ? new Set(extraRuns) : new Set();
+  const groupKey = `needs-runs-${LAB}`;
+  const rows = needs.map((x, i) => {
+    if (!grouped.has(x)) return row(x, i);
+    if (x !== extraRuns[0]) return null;
+    return h("details", { class: "need-group", open: ui.open.has(groupKey), ontoggle: (e) => {
+      if (e.currentTarget.isConnected) { if (e.currentTarget.open) ui.open.add(groupKey); else ui.open.delete(groupKey); }
+    } }, h("summary", { text: `${plural(grouped.size, "run")} to review` }), ...extraRuns.map((item) => row(item, needs.indexOf(item))));
+  });
   return h("section", { class: "cell needcell", id: "c-next", role: "region", "aria-label": "Needs you" }, h("div", { class: "gut" }),
     h("div", { class: "cbody" }, h("div", { class: "needs" + (needs.length ? "" : " clear") },
-      h("h2", { "data-k": "next-label" }, needs.length ? ["Needs you ", h("span", { "data-k": "next-count", text: String(needs.length) })] : "Nothing needs you"),
-      ...needs.map(row))));
+      h("h2", { "data-k": "next-label" }, count ? ["Needs you ", h("span", { "data-k": "next-count", text: String(count) })]
+        : needs.length ? "Needs attention" : "Nothing needs you"), ...rows)));
 }
 // for ⌘K: this notebook's decisions, each with its main button's words, and what would help next (the suggestions the bar
 // no longer shows)
@@ -5080,7 +5122,7 @@ function needCommands() {
   const pick = barPick();
   return !pick ? [] : pick.needs.filter((x) => x.main).map((x, i) => ({
     key: `need-here:${x.k}:${x.uid || x.at || i}:${x.main.label}`,
-    label: `${x.main.label}: ${short(x.why, 70)}`, icon: x.main.icon || (x.k === "approve" ? "check" : null), run: () => x.main.run({ currentTarget: null }) }));
+    label: `${x.main.label}: ${short(x.why, 70)}`, icon: x.main.icon, run: () => x.main.run({ currentTarget: null }) }));
 }
 function nextCommands() {
   const pick = barPick(), list = pick ? pick.ideas.filter((x) => x.label && x.run && x.k !== "add-agent") : [];
@@ -5870,13 +5912,13 @@ function stepsSheet() {
 }
 async function openSheet() {
   let all;
-  try { all = await api("GET", "/labs?archived=1"); } catch (x) { return toast(x.message); }
+  try { [all] = await Promise.all([api("GET", "/labs?archived=1"), loadNeeds(true)]); } catch (x) { return toast(x.message); }
   LABS = all.filter((l) => !l.archived);
   const q = input({ type: "search", placeholder: "Search your notebooks", "aria-label": "Search your notebooks" });
   const arch = h("input", { type: "checkbox", id: `f${++uid}` });
   const list = h("div", { class: "tablewrap" });
   const paint = () => {
-    const need = {}; for (const x of NEEDS.items) need[needLab(x)] = (need[needLab(x)] || 0) + 1;
+    const need = NEEDS.by_lab || {};
     const w = q.value.trim().toLowerCase(), shown = all.filter((l) => (arch.checked || !l.archived) && (!w || `${l.name} ${l.question} ${l.head}`.toLowerCase().includes(w)))
       .sort((a, b) => !!need[b.id] - !!need[a.id]);
     if (!shown.length) return fill(list, h("p", { class: "dim", text: all.length ? "No notebook matches." : "No notebooks yet. Start one with New notebook." }));
@@ -6321,9 +6363,9 @@ async function deleteNotebook() {
 // says the same thing everywhere: + a new thing, the tray a download, ▷ runs, □ stops.
 const insert = (label, kind, about) => ({ label, about, cmd: `Insert: ${label.toLowerCase()}`, off: !NB || !isPerson() || !NB.me.member, run: () => addDraft(kind) });
 function fileMenu() {
-  const member = NB && isPerson() && NB.me.member, head = NB && isHead(), n = isPerson() ? needsElsewhere().length : 0;
+  const member = NB && isPerson() && NB.me.member, head = NB && isHead(), n = isPerson() ? NEEDS.count : 0;
   return [isPerson() ? { label: "New notebook…", icon: "plus", run: () => go("new") } : null,
-    { label: "Open…", about: n ? String(n) : "", need: !!n, title: n ? `${n} in your other notebooks ${n === 1 ? "needs" : "need"} you: they're listed first` : null, run: openSheet },
+    { label: "Open…", about: n ? String(n) : "", need: !!n, title: n ? `${plural(n, "decision")} across your notebooks` : null, run: openSheet },
     head ? { label: "Rename", cmd: "Rename, or edit the question", run: editTitle } : null,
     member ? { label: "Make a copy…", title: "The question, the plan, the people and your text and unrun code. No evidence comes along.", run: copyNotebook } : null, "-",
     member ? { label: downloadingNotebookZip ? "Preparing notebook ZIP…" : "Download notebook as ZIP",
@@ -6385,6 +6427,7 @@ const helpMenu = () => [{ label: "How BouncingMoon works", run: howSheet }, { la
 // the tab and a dot on its icon. Notifications are asked for in context (the first time something needs you, or from
 // Notifications…), never on page load. The hub decides what is worth a tap; the app is where it's acted on.
 let NEEDS = { count: 0, items: [] }, needsTimer = null, baseTitle = "BouncingMoon", needsAt = 0;
+const needCount = (lab) => NEEDS.by_lab?.[lab] || 0;
 const pushable = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const homeScreen = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
@@ -6411,6 +6454,7 @@ async function loadNeeds(force) {
     const got = await api("GET", "/me/needs");
     if (nseq !== ui.needsSeq) return;
     const was = NEEDS.count;
+    const wasHere = needCount(LAB);
     NEEDS = got || { count: 0, items: [] };
     const mine = Date.now() - (ui.ownAt || 0) < OWN_QUIET;      // a count that went up after your own tap: not news
     const fresh = needsSeen !== null && NEEDS.count > needsSeen && !mine && ui.pushAsk === undefined && pushDue();
@@ -6418,7 +6462,7 @@ async function loadNeeds(force) {
     if (fresh) { ui.pushAsk = true; if (NB) draw({ live: true }); }
     paintNeeds();
     if (!NEEDS.count && ui.pushAsk === true) ui.pushAsk = false;   // nothing needs you now: an offered prompt is done, not saved for later
-    if (was !== NEEDS.count && NB) draw({ live: true });          // the chip's count (and the prompt, which may show now)
+    if (NB && (was !== NEEDS.count || wasHere !== needCount(LAB))) draw({ live: true });
   } catch {}
 }
 let iconPlain = null;
