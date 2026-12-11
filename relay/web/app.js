@@ -5921,7 +5921,8 @@ function keyRow(k) {
       modal ? [field("Token ID", tid), field("Token secret", sec)] : own ? [field("Address", url), field("Key", one)] : one,
       h("p", { class: "hint", text: own ? "A public https address: vLLM, Ollama or LM Studio behind a tunnel, llama.cpp, Groq, Together, Fireworks. Checked now by listing its models, then kept sealed."
         : `From ${k.where}. Checked with ${k.name} now, then kept sealed: never shown again, never in a log.` }),
-      h("div", { class: "row" }, save, h("button", { class: "btn small", type: "button", onclick: () => { ui.keyOpen = null; drawKeys(); focusKey(k.id); } }, "Cancel")), err);
+      h("div", { class: "row" }, save, h("button", { class: "btn small", type: "button", onclick: () => { ui.keyOpen = null; drawKeys(); focusKey(k.id); } }, "Cancel"),
+        own ? howTo() : null), err);
   } else if (open === "remove") {
     const yes = h("button", { class: "btn small danger", type: "button", "data-k": "key-remove-yes", onclick: press(async () => {
       await api("DELETE", `/me/keys/${enc(k.id)}?sure=true`); await reload(); return `${k.name} key removed`; }) }, "Remove anyway");
@@ -5939,6 +5940,20 @@ function keyRow(k) {
           k.id === "own" && k.status === "ok" && ui.ownModels && ui.ownModels.length
             ? h("span", { class: "kmodels", "data-k": "own-models", text: `Lists ${ui.ownModels.slice(0, 6).join(", ")}${ui.ownModels.length > 6 ? ` and ${ui.ownModels.length - 6} more` : ""}` }) : null)),
     h("div", { class: "kacts" }, ...acts), form);
+}
+// a model server on Modal: a 46-second video of where its Address and Key come from, played in place under the form
+function howTo() {
+  let shown = null;
+  const btn = h("button", { class: "link howto", type: "button", "aria-expanded": "false", "data-k": "own-howto", onclick: () => {
+    if (shown) { shown.remove(); shown = null; btn.setAttribute("aria-expanded", "false"); return; }
+    shown = h("video", { class: "howvid", src: "/static/modal-guide.mp4", autoplay: "", muted: "", loop: "", playsinline: "", preload: "metadata", tabindex: "0",
+      title: "Click to pause", "aria-label": "Where a Modal model's Address and Key come from. Click to pause or play.",
+      // no player bar: it would sit over the captions at the bottom of each step; a click pauses or plays
+      onclick: (e) => { const v = e.currentTarget; v.paused ? v.play() : v.pause(); },
+      onkeydown: (e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); const v = e.currentTarget; v.paused ? v.play() : v.pause(); } } });
+    shown.muted = true; btn.closest("form").append(shown); btn.setAttribute("aria-expanded", "true");
+  } }, IC.play(), "On Modal? Watch how · 46 s");
+  return btn;
 }
 function focusKey(id, sel) { requestAnimationFrame(() => { const r = keysBox && keysBox.querySelector(`[data-key="${CSS.escape(id)}"]`); if (!r) return; const f = (sel && r.querySelector(sel)) || r.querySelector("form input") || r; f.focus(); }); }
 function keysPanel() {
