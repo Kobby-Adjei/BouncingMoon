@@ -49,6 +49,9 @@ KEYS = [
     # the other cloud: approved runs as Jobs on the person's own Hugging Face account (hfjobs.py)
     {"id": "huggingface", "name": "Hugging Face", "about": "runs as Hugging Face Jobs", "vault": "cloud-hf", "provider": None,
      "cloud": "hf", "host": "huggingface.co", "where": "huggingface.co/settings/tokens (Jobs access; Jobs use your account's credits)"},
+    # GPU machines for approved runs on the person's own Lambda Cloud account, one a run (lambdacloud.py)
+    {"id": "lambda", "name": "Lambda Labs", "about": "GPU machines for runs", "vault": "cloud-lambda", "provider": None,
+     "cloud": "lambda", "host": "cloud.lambda.ai", "where": "cloud.lambda.ai → API keys (Lambda bills your account while a run's machine is on)"},
     # a data source's key: agents in the notebooks this person heads search and fetch with it (research.py)
     {"id": "freesound", "name": "Freesound", "about": "sound clips for your notebooks", "vault": "data-freesound", "provider": None,
      "data": "freesound", "host": "freesound.org", "where": "freesound.org/apiv2/apply (the Client secret/API key column)"},
@@ -91,6 +94,10 @@ def check_data_key(k: dict, secret: str) -> None:
     if k.get("cloud") == "hf":
         from . import hfjobs
         hfjobs.check(secret)
+        return
+    if k.get("cloud") == "lambda":
+        from . import lambdacloud
+        lambdacloud.check(secret)
         return
     from . import datasources
     if k["data"] == "freesound":
@@ -146,7 +153,7 @@ class Keys:
         elif first or k["vault"] == "cloud-modal":            # a Modal key: the notebooks set to it, else the first's
             from .labs import has_cloud
             from .sandbox import spec_of
-            want = "hf" if k.get("cloud") == "hf" else "modal"     # the notebooks whose cloud is this one
+            want = k.get("cloud") or "modal"                     # the notebooks whose cloud is this one (hf, lambda, modal)
             labs = [r["name"] for r in c.execute("SELECT * FROM labs WHERE head=? ORDER BY name", (me,))
                     if has_cloud(r) and (spec_of(r)["provider"] == want or want == "modal")
                     and (want != "modal" or ((spec_of(r)["modal_key"] == name) if spec_of(r)["modal_key"] else first))]

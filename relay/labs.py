@@ -290,7 +290,8 @@ def cloud_spec_of(r) -> dict:
 class CloudSpecIn(BaseModel):
     cores: Optional[int] = None                                          # sandbox.SIZES: physical cores, with their memory
     gpu: Optional[str] = Field(default=None, max_length=16)              # sandbox.GPUS: what a GPU run gets
-    provider: Optional[str] = Field(default=None, max_length=8)          # where approved runs go: modal or hf (hfjobs.py)
+    provider: Optional[str] = Field(default=None, max_length=8)          # where approved runs go: modal, hf (hfjobs.py) or lambda
+    lambda_gpus: Optional[list[str]] = Field(default=None, max_length=6)  # Lambda machine types a run may get, in order (lambdacloud.py)
     hf_cpu: Optional[str] = Field(default=None, max_length=24)           # hfjobs.FLAVORS: the machine a run gets there
     hf_gpu: Optional[str] = Field(default=None, max_length=24)           # and the one a GPU run gets
     modal_key: Optional[str] = Field(default=None, max_length=64)        # which of the head's Modal keys runs it ("": the first)
@@ -652,10 +653,10 @@ class Labs:
         ready = [m for m in x.get("runs_on") or [] if (m.get("ready") if m.get("cloud") else m.get("online"))]
         down = None if ready else rt                        # another of its machines can run: runs go there (experiments.place)
         if down and down.get("cloud") and not down.get("ready"):
-            hf = down.get("provider") == "Hugging Face"
-            out.append({"kind": "machine", "who": None, "fix": "hf_key" if hf else "modal_key",
-                        "text": f"The notebook runs code in the cloud, but {r['head']}'s {'Hugging Face token' if hf else 'Modal key'} "
-                                "isn't in Keys, so nothing can run."})
+            hf, lam = down.get("provider") == "Hugging Face", down.get("provider") == "Lambda Labs"
+            out.append({"kind": "machine", "who": None, "fix": "hf_key" if hf else "lambda_key" if lam else "modal_key",
+                        "text": f"The notebook runs code in the cloud, but {r['head']}'s "
+                                f"{'Hugging Face token' if hf else 'Lambda Labs key' if lam else 'Modal key'} isn't in Keys, so nothing can run."})
         elif down and not down.get("cloud") and not down.get("online"):
             out.append({"kind": "machine", "who": None, "fix": "machine",
                         "text": f"{down['handle']}, the lab's computer, isn't connected. Runs wait until it is."})
@@ -1154,8 +1155,12 @@ class Labs:
                     raise LabError("Pick a size: " + ", ".join(f"{k} cores" for k in SIZES) + ".")
                 if gpu not in GPUS:
                     raise LabError("Pick a GPU: " + ", ".join(GPUS) + ".")
-                if provider not in ("modal", "hf"):
-                    raise LabError("The cloud is Modal (modal) or Hugging Face (hf).")
+                if provider not in ("modal", "hf", "lambda"):
+                    raise LabError("The cloud is Modal (modal), Hugging Face (hf) or Lambda Labs (lambda).")
+                from .lambdacloud import DEFAULT_TYPES, TYPE_RE, TYPES_MAX, label_of
+                lg = list(dict.fromkeys(t.strip() for t in b.lambda_gpus)) if b.lambda_gpus is not None else was["lambda_gpus"]
+                if not lg or len(lg) > TYPES_MAX or not all(TYPE_RE.match(t) for t in lg):
+                    raise LabError(f"Pick 1 to {TYPES_MAX} Lambda machines by their names (gpu_1x_a10, gpu_1x_a100_sxm4 …), in order.")
                 if hf_cpu not in FLAVORS or FLAVORS[hf_cpu]["gpu"]:
                     raise LabError("Pick a Hugging Face machine: " + ", ".join(k for k, f in FLAVORS.items() if not f["gpu"]) + ".")
                 if hf_gpu not in FLAVORS or not FLAVORS[hf_gpu]["gpu"]:
@@ -1163,12 +1168,20 @@ class Labs:
                 cloud = getattr(self.hub, "cloud", None)
                 if provider == "hf" and was["provider"] != "hf" and not (cloud and cloud.can_run(me["handle"], "hf")):
                     raise LabError("Add your Hugging Face token in Keys first: Jobs run on your own Hugging Face account.")
-                now_ = {"cores": cores, "gpu": gpu, "provider": provider, "hf_cpu": hf_cpu, "hf_gpu": hf_gpu, **({"modal_key": mk} if mk else {})}
+                if provider == "lambda" and was["provider"] != "lambda" and not (cloud and cloud.can_run(me["handle"], "lambda")):
+                    raise LabError("Add your Lambda Labs key in Keys first: the GPU machines run on your own Lambda account.")
+                lam_of = lambda x: {"lambda_gpus": x} if x != list(DEFAULT_TYPES) else {}
+                now_ = {"cores": cores, "gpu": gpu, "provider": provider, "hf_cpu": hf_cpu, "hf_gpu": hf_gpu, **({"modal_key": mk} if mk else {}),
+                        **lam_of(lg)}
                 if now_ != {"cores": was["cpus"], "gpu": was["gpu"], "provider": was["provider"], "hf_cpu": was["hf_cpu"], "hf_gpu": was["hf_gpu"],
-                            **({"modal_key": was["modal_key"]} if was["modal_key"] else {})}:
+                            **({"modal_key": was["modal_key"]} if was["modal_key"] else {}), **lam_of(was["lambda_gpus"])}:
                     sets.append("cloud_spec=?"); args.append(json.dumps(now_))
                     an = lambda g: f"{'an' if g[0] in 'AEHLR' else 'a'} {g}"
-                    if provider == "hf":
+                    if provider == "lambda":
+                        said = (f"Approved runs now go to Lambda Labs: {label_of(lg[0])}"
+                                + (f", then {', '.join(label_of(t) for t in lg[1:])} when it's sold out" if lg[1:] else "")
+                                + ". A machine starts for each run and ends with it; no internet unless a run is approved with it.")
+                    elif provider == "hf":
                         f, g = FLAVORS[hf_cpu], FLAVORS[hf_gpu]
                         said = (f"Approved runs now go to Hugging Face Jobs: {f['label']} ({f['cpus']} CPUs, {f['memory_gb']} GB); "
                                 f"a GPU run gets {an(g['gpu'])} ({g['label']}). Jobs always have the internet.")
@@ -1190,6 +1203,8 @@ class Labs:
                         prov = body.cloud_spec.provider if body.cloud_spec is not None and body.cloud_spec.provider else spec_of(r)["provider"]
                         if not (cloud and cloud.can_run(me["handle"], prov)):
                             raise LabError("Add your Hugging Face token in Keys first: Jobs run on your own Hugging Face account." if prov == "hf"
+                                           else "Add your Lambda Labs key in Keys first: the GPU machines run on your own Lambda account."
+                                           if prov == "lambda"
                                            else "Add your Modal key in Keys first: the cloud runs on your own Modal account.")
                     elif not (ex.is_runner(c, m) and self.hub.person_of(c, m) == me["handle"]):
                         raise LabError(f"{m} isn't one of your BouncingMoon runners. Set one up on a machine you control first.")
@@ -1750,6 +1765,18 @@ class Labs:
                              + ("" if ready else " (Not ready: the head has no Hugging Face token yet.)"))
                 if ready:
                     gpus.append(f"{'an' if g['gpu'][0] in 'AEHLR' else 'a'} {g['gpu']} on Hugging Face, for an approved run_experiment")
+            elif size["provider"] == "lambda":
+                from .lambdacloud import label_of
+                picks = [label_of(t) for t in size["lambda_gpus"]]
+                modal = bool(cloud and cloud.can_run(r["head"], "modal"))
+                lines.append(f"- Compute: the cloud (Lambda Labs). An approved run_experiment gets its own GPU machine ({picks[0]}"
+                             + (f", else {', '.join(picks[1:])}" if picks[1:] else "") + "), sealed with no internet unless approved with it; "
+                             "it takes 2 to 5 minutes to start, so batch work into fewer, longer runs. Use preset pytorch-gpu for the GPU. "
+                             + (f"run_code cells run on Modal: {size['cpus']} cores, {size['memory_gb']:g} GB, no internet, "
+                                f"up to {CALL_SECONDS // 60} minutes a call." if modal else "run_code isn't available here: propose runs with run_experiment.")
+                             + ("" if ready else " (Not ready: the head has no Lambda Labs key yet.)"))
+                if ready:
+                    gpus.append(f"{picks[0]} on Lambda Labs, for an approved run_experiment")
             else:
                 lines.append(f"- Compute: the cloud (Modal), a fresh machine for each run: {size['cpus']} cores, {size['memory_gb']:g} GB, no internet, "
                              f"up to {CALL_SECONDS // 60} minutes per run_code call and {TASK_SECONDS // 60} per task; an approved run_experiment "

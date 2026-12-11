@@ -33,7 +33,7 @@ from typing import Optional
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from . import hfjobs
+from . import hfjobs, lambdacloud
 from .autopilot import runs_code
 
 CLOUD = "cloud"                    # a lab's runtime when it runs in the cloud
@@ -76,14 +76,20 @@ def spec_of(lab=None) -> dict:
     hf = hfjobs.FLAVORS
     hf_cpu = pick.get("hf_cpu") if pick.get("hf_cpu") in hf and not hf[pick["hf_cpu"]]["gpu"] else hfjobs.CPU_DEFAULT
     hf_gpu = pick.get("hf_gpu") if pick.get("hf_gpu") in hf and hf[pick["hf_gpu"]]["gpu"] else hfjobs.GPU_DEFAULT
-    # where approved runs go: Modal, or the head's Hugging Face account (cells an agent runs itself are always Modal's)
-    return {"cpus": cores, "memory_gb": SIZES[cores], "gpu": gpu, "provider": "hf" if pick.get("provider") == "hf" else "modal",
-            "hf_cpu": hf_cpu, "hf_gpu": hf_gpu, "modal_key": pick.get("modal_key") if isinstance(pick.get("modal_key"), str) else None}
+    # Lambda Labs: the machine types an approved run may get, in the head's order (the next when one is sold out)
+    lam = [t for t in pick.get("lambda_gpus") or [] if isinstance(t, str) and lambdacloud.TYPE_RE.match(t)][:lambdacloud.TYPES_MAX]
+    # where approved runs go: Modal, or the head's Hugging Face or Lambda account (cells an agent runs itself are always Modal's)
+    provider = pick.get("provider") if pick.get("provider") in ("hf", "lambda") else "modal"
+    return {"cpus": cores, "memory_gb": SIZES[cores], "gpu": gpu, "provider": provider,
+            "hf_cpu": hf_cpu, "hf_gpu": hf_gpu, "lambda_gpus": lam or list(lambdacloud.DEFAULT_TYPES),
+            "modal_key": pick.get("modal_key") if isinstance(pick.get("modal_key"), str) else None}
 
 
 def per_second(gpu: bool = False, spec: Optional[dict] = None) -> float:
     """Dollars a second of the cloud machine costs at list price, with the GPU when the run had one."""
     s = spec or {"cpus": SPEC["cpus"], "memory_gb": SPEC["memory_gb"], "gpu": GPU}
+    if s.get("per_hour") is not None:             # a run on Lambda: its machine's price as Lambda's API gave it, GPU and all
+        return s["per_hour"] / 3600
     if s.get("flavor"):                           # a run that went to Hugging Face: its machine's price, GPU and all
         return hfjobs.per_second(s["flavor"])
     return s["cpus"] * PRICE["core"] + s["memory_gb"] * PRICE["gib"] + (PRICE.get(s.get("gpu") or GPU, 0.0) if gpu else 0.0)
@@ -362,8 +368,10 @@ class Cloud:
         self.hub = hub
         self.Box = box or ModalBox
         self.HFBox = hfjobs.HFBox          # approved runs on a Hugging Face notebook
-        self.hf_hub_url = None             # where a Job reaches the hub: the public address (a test sets its own)
-        self.open: dict = {}               # task -> its sandbox, while the task runs
+        self.hf_hub_url = None             # where a Job (or a Lambda machine) reaches the hub: the public address (a test sets its own)
+        self.LambdaBox = lambdacloud.LambdaBox     # approved runs on a Lambda Labs notebook
+        self.lambda_watch = lambdacloud.Watch(hub.store, hub.now, hub.vault)   # every Lambda machine launched, and its watchdog
+        self.open: dict = {}              # task -> its sandbox, while the task runs
         self.manifests: dict = {}          # task -> the exact files and packages its sandbox has (for Run again)
         self.running: set = set()          # tasks with a cell running now: one at a time a task
         self.reserved: dict = {}           # lab -> seconds held by cells running now, so two can't spend the same minutes
@@ -402,14 +410,23 @@ class Cloud:
         """The person's own Hugging Face token: Jobs bill their account. The hub never pays for these."""
         return self.hub.vault.ai_key(person, hfjobs.KEY_NAME) or None
 
+    def lambda_token(self, person: str) -> tuple:
+        """(the person's first Lambda key, its name in Keys), or (None, None): Lambda bills their account, never the hub's."""
+        pool = self.hub.vault.pool(person, lambdacloud.KEY_NAME)
+        if not pool:
+            return None, None
+        return self.hub.vault.held_named(person, pool[0]["key"])[0], pool[0]["key"]
+
     def can_run(self, person: str, provider: str = "modal") -> bool:
+        if provider == "lambda":
+            return bool(self.lambda_token(person)[0])
         return bool(self.hf_token(person) if provider == "hf" else self.token(person))
 
     def runs_ready(self, lab, models: bool = False) -> bool:
-        """The notebook's cloud can take an approved run: Hugging Face's token, or Modal's (a run that calls models is
-        always Modal's)."""
-        if spec_of(lab)["provider"] == "hf" and not models:
-            return self.can_run(lab["head"], "hf")
+        """The notebook's cloud can take an approved run: Hugging Face's token, Lambda's key, or Modal's (a run that
+        calls models is always Modal's)."""
+        if spec_of(lab)["provider"] in ("hf", "lambda") and not models:
+            return self.can_run(lab["head"], spec_of(lab)["provider"])
         return bool(self.token(lab["head"], lab)) if spec_of(lab)["modal_key"] else self.can_run(lab["head"], "modal")
 
     def own_token(self, person: str) -> Optional[str]:
@@ -437,11 +454,12 @@ class Cloud:
     def machine(self, lab) -> dict:
         """The cloud as the lab's machine, in the same shape as a runner's."""
         s = spec_of(lab)
-        hf = s["provider"] == "hf"
-        return {"handle": "Cloud", "cloud": True, "provider": "Hugging Face" if hf else "Modal", "online": True, "busy": None, "queued": 0,
-                "os": "Linux", "arch": "x86_64", "cpus": hfjobs.FLAVORS[s["hf_cpu"]]["cpus"] if hf else s["cpus"],
-                "memory_gb": hfjobs.FLAVORS[s["hf_cpu"]]["memory_gb"] if hf else s["memory_gb"], "gpus": [],
-                "gpu": hfjobs.FLAVORS[s["hf_gpu"]]["gpu"] if hf else s["gpu"], "spec": s,
+        hf, lam = s["provider"] == "hf", s["provider"] == "lambda"
+        return {"handle": "Cloud", "cloud": True, "provider": "Hugging Face" if hf else "Lambda Labs" if lam else "Modal", "online": True,
+                "busy": None, "queued": 0, "os": "Linux", "arch": "x86_64",
+                "cpus": hfjobs.FLAVORS[s["hf_cpu"]]["cpus"] if hf else None if lam else s["cpus"],
+                "memory_gb": hfjobs.FLAVORS[s["hf_cpu"]]["memory_gb"] if hf else None if lam else s["memory_gb"], "gpus": [],
+                "gpu": hfjobs.FLAVORS[s["hf_gpu"]]["gpu"] if hf else lambdacloud.label_of(s["lambda_gpus"][0]) if lam else s["gpu"], "spec": s,
                 "docker": True, "release": None, "reported": True, "last_seen": None,
                 "rule": runs_code(lab),
                 "ready": self.can_run(lab["head"], s["provider"])}
@@ -649,8 +667,9 @@ class Cloud:
         if not runs_code(lab):
             raise SandboxError(f"{lab['head']} asks to approve each run in this lab. Propose it with run_experiment instead.")
         token = self.token(lab["head"], lab)
-        if not token and spec_of(lab)["provider"] == "hf":
-            raise SandboxError("This notebook's cloud is Hugging Face, which runs approved runs only. Propose it with run_experiment instead.")
+        if not token and spec_of(lab)["provider"] in ("hf", "lambda"):
+            raise SandboxError(f"This notebook's cloud is {'Hugging Face' if spec_of(lab)['provider'] == 'hf' else 'Lambda Labs'}, "
+                               "which runs approved runs only. Propose it with run_experiment instead.")
         if not token:
             raise SandboxError(f"{lab['head']} has no Modal key in Keys any more, so the cloud can't run code.")
         with hub.store.ro() as c:
@@ -953,8 +972,34 @@ class Cloud:
         mc = getattr(hub, "modelcalls", None)
         for eid in live if mc else ():
             mc.revoke(eid)
+        if self.lambda_watch.open_rows():             # Lambda machines the old process left on: the watchdog ends them now
+            self.lambda_watch.ensure()
         for eid in waiting:
             self.run_experiment(eid)
+
+    def lambda_options(self, person: str, lab=None) -> dict:
+        """Lambda's machine types for this person's key, with Lambda's prices an hour and what is free now, read from
+        the API (kept a minute); with a lab, its picks in order. What the sheet and an approval show before the OK.
+        A key Lambda refuses is marked in Keys."""
+        token, name = self.lambda_token(person)
+        if not token:
+            raise SandboxError("Add your Lambda Labs key in Keys first.")
+        from .vault import scrub
+        try:
+            types = lambdacloud.types_of(token)
+        except lambdacloud.Refused as e:
+            self.hub.vault.mark(person, lambdacloud.KEY_NAME, scrub(str(e), token), named=name)
+            raise SandboxError(scrub(str(e), token)) from None
+        except lambdacloud.LambdaError as e:
+            raise SandboxError(scrub(str(e), token)) from None
+        out = {"types": types, "read": self.hub.now()}
+        if lab is not None:
+            by = {t["id"]: t for t in types}
+            picks = spec_of(lab)["lambda_gpus"]
+            out["picks"] = [by.get(t) or {"id": t, "label": lambdacloud.label_of(t), "per_hour": None, "available": False, "gone": True}
+                            for t in picks]
+            out["first_free"] = next((p for p in out["picks"] if p.get("available")), None)
+        return out
 
     def lab_left(self, c, lab) -> float:
         """Seconds of cloud time the lab has left: its limit minus every task's calls and every cloud run so far."""
@@ -1015,10 +1060,17 @@ class Cloud:
         # one approved to run sealed (autopilot, overnight) stays sealed: never a Job, whatever the notebook picked since
         sealed = bool("sealed_only" in x.keys() and x["sealed_only"])
         hf = size["provider"] == "hf" and not payer and not models and not sealed
-        token = self.hf_token(lab["head"]) if hf else self.own_token(payer) if payer else self.token(lab["head"], lab)
+        # a Lambda notebook: a GPU machine on the head's Lambda account, sealed in Docker; one that calls models stays on Modal
+        lam, lam_key = size["provider"] == "lambda" and not payer and not models, None
+        if lam:
+            token, lam_key = self.lambda_token(lab["head"])
+        else:
+            token = self.hf_token(lab["head"]) if hf else self.own_token(payer) if payer else self.token(lab["head"], lab)
         if not token:
-            return ex.cloud_finish(eid, None, f"{lab['head']} has no Hugging Face token in Keys, so the cloud couldn't run it." if hf
-                                   else f"Runs that call models run on Modal, and {lab['head']} has no Modal key in Keys." if models and size["provider"] == "hf"
+            return ex.cloud_finish(eid, None, f"{lab['head']} has no Lambda Labs key in Keys, so the cloud couldn't run it." if lam
+                                   else f"{lab['head']} has no Hugging Face token in Keys, so the cloud couldn't run it." if hf
+                                   else f"Runs that call models run on Modal, and {lab['head']} has no Modal key in Keys."
+                                   if models and size["provider"] in ("hf", "lambda")
                                    else f"It was approved to run without the internet, which Hugging Face Jobs can't do, and {lab['head']} has no Modal key in Keys."
                                    if sealed and size["provider"] == "hf" and not payer
                                    else f"{payer or lab['head']} has no Modal key in Keys, so the cloud couldn't run it.", [])
@@ -1042,7 +1094,33 @@ class Cloud:
                     raise SandboxError("This hub can't let a run call models.")
                 grant = mc.grant(eid)
                 calls = {"env": grant["env"], "hosts": None if network else [grant["host"]]}
-            if hf:
+            if lam:
+                from .modelcalls import proxy_base
+                try:
+                    box = self.LambdaBox(token, network=network, seconds=x["minutes"] * 60, packages=extra, gpu=gpu,
+                                         types=tuple(size["lambda_gpus"]), hub_url=self.hf_hub_url or proxy_base(),
+                                         watch=self.lambda_watch, owner=lab["head"], key=lam_key, experiment=eid)
+                except lambdacloud.SoldOut as e:      # every GPU the head allowed is taken: Modal runs it, and the run says so
+                    modal = self.token(lab["head"], lab)
+                    tried = ", ".join(e.tried)
+                    if not modal:
+                        return ex.cloud_finish(eid, None, f"GPUs sold out on Lambda ({tried}), and {lab['head']} has no Modal key "
+                                                          "to run it on instead. Run it again later.", [])
+                    ex.cloud_log(eid, f"GPUs sold out on Lambda ({tried}): ran on Modal.\n")
+                    lam, token = False, modal
+                    gpu = (lambdacloud.modal_gpu(e.tried[0]) if e.tried else None) or gpu if gpu else None
+                except lambdacloud.Refused as e:      # the key itself: Keys shows it, as with any key a provider refused
+                    from .vault import scrub
+                    why = scrub(str(e), token)
+                    self.hub.vault.mark(lab["head"], lambdacloud.KEY_NAME, why, named=lam_key)
+                    raise SandboxError(why) from None
+            if lam:
+                t = box.t
+                ex.set_spec(eid, {"provider": "lambda", "instance_type": t["id"], "label": t["label"], "gpu": t["gpu"], "gpus": t["gpus"],
+                                  "cpus": t["vcpus"], "memory_gb": t["memory_gb"], "per_hour": t["per_hour"]})
+                ex.cloud_log(eid, f"Lambda Labs: {t['label']}, ${t['per_hour']:.2f} an hour (Lambda's price now), "
+                             + ("with internet" if network else "no internet") + (f". Installs: {', '.join(extra)}" if extra else "") + ".\n")
+            elif hf:
                 flavor = size["hf_gpu"] if gpu else size["hf_cpu"]
                 f = hfjobs.FLAVORS[flavor]
                 from .modelcalls import proxy_base
@@ -1062,7 +1140,7 @@ class Cloud:
                 from .modelcalls import HELPER, cap_of, label
                 box.tool("bm.py", HELPER)
             reach = (", with internet" if network else f", reaching only the hub ({calls['hosts'][0]})" if models else ", no internet")
-            if not hf:
+            if not hf and not lam:
                 ex.cloud_log(eid, f"Cloud machine: {size['cpus']} cores, {size['memory_gb']} GB" + (f", a {gpu} GPU" if gpu else "")
                          + reach + (f". Installed: {', '.join(extra)}" if extra else "") + ".\n"
                          + (f"Model calls: {', '.join(label(p) for p in models)} through the hub with {x['approved_by'] or lab['head']}'s keys, "
@@ -1136,6 +1214,14 @@ class Cloud:
                                       "each settles when its reply comes back, and its record says so.]\n")
             error = None if r["exit_code"] == 0 else (f"Stopped at its {x['minutes']}-minute limit." if r["exit_code"] == 124
                                                        else (r["stderr"] or "")[-300:] or None)
+            if lam:                                   # the machine is ended: what it was on for, and what that cost on Lambda
+                box.end()
+                t, secs = box.t, box.machine_seconds()
+                ex.set_spec(eid, {"provider": "lambda", "instance_type": t["id"], "label": t["label"], "gpu": t["gpu"], "gpus": t["gpus"],
+                                  "cpus": t["vcpus"], "memory_gb": t["memory_gb"], "per_hour": t["per_hour"],
+                                  "machine_seconds": round(secs, 1), "cost": box.cost()})
+                ex.cloud_log(eid, f"\nThe Lambda machine ({t['label']}) was on for {max(1, round(secs / 60))} min at ${t['per_hour']:.2f} "
+                                  f"an hour: about ${box.cost():.2f} on your Lambda bill. It's ended.\n")
             ex.cloud_finish(eid, r["exit_code"], error, ids)
         except Exception as e:
             from .vault import scrub
@@ -1164,8 +1250,25 @@ def mount(app, hub, cloud: Cloud) -> None:
 
     @app.get("/cloud")
     def state(me: dict = Depends(auth)):
-        return {"has_key": cloud.has_key(me["handle"]), "has_hf_key": bool(cloud.hf_token(me["handle"])), "spec": SPEC, "gpu": GPU, **options(), "call_minutes": CALL_SECONDS // 60,
+        return {"has_key": cloud.has_key(me["handle"]), "has_hf_key": bool(cloud.hf_token(me["handle"])),
+                "has_lambda_key": cloud.can_run(me["handle"], "lambda"), "spec": SPEC, "gpu": GPU, **options(), "call_minutes": CALL_SECONDS // 60,
                 "task_minutes": TASK_SECONDS // 60}
+
+    lambdacloud.mount(app)
+
+    @app.get("/cloud/lambda")
+    def lambda_types(lab: Optional[str] = None, me: dict = Depends(auth)):
+        """Lambda's machines for your key: each with Lambda's price an hour and whether it's free now; with ?lab=, that
+        notebook's picks in order and the first one free (what an approved run would get, and its price)."""
+        if me["role"] != "human":
+            raise HTTPException(403, "A person's keys are theirs: agents never see them.")
+        row = None
+        if lab:
+            with cloud.hub.store.ro() as c:
+                row = c.execute("SELECT * FROM labs WHERE id=?", (lab,)).fetchone()
+            if not row or row["head"] != me["handle"]:
+                raise HTTPException(404, "No notebook of yours with that id.")
+        return guard(cloud.lambda_options, me["handle"], row)
 
     @app.post("/code-runs/{run_id}/rerun")
     def rerun(run_id: int, me: dict = Depends(auth)):
