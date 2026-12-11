@@ -31,18 +31,21 @@ arithmetic (hypotheses.welch, hypotheses.t_upper), so the plot and the table can
 """
 from __future__ import annotations
 
+import gzip
 import json
 import math
 import statistics
+import time
 from typing import Optional
 
-from fastapi import Depends, HTTPException, Response
+from fastapi import Depends, HTTPException, Request, Response
 
 from .tasks import CHORES
 
 WEAK_MAX = 8                 # sentences a paper's cell shows: the flagged ones first
 TEXT_MAX = 12_000            # of one result, one output, one piece of code
 OPEN = ("waiting", "working")
+ZIP_MIN = 1400               # bytes of a read worth packing with gzip
 
 
 def _clip(s: Optional[str], n: int = TEXT_MAX) -> str:
@@ -110,11 +113,19 @@ def held_by_autopilot(c, lab_id: str, eid: str):
 
 
 def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = False, public: bool = False,
-          whole_output: bool = False) -> dict:
+          whole_output: bool = False, timing: Optional[dict] = None) -> dict:
     """hub: store, labs, tasks, hypotheses, provenance, experiments, nights, papers, cells (any of the last six may be
     missing). show_hidden: include the cells someone hid, marked. full: each code cell's whole code, uncut. public: the
     notebook as its shared read-only link shows it (me is its head): in a blind step, nobody's work in that step yet.
-    whole_output: include the saved task results, logs, and run details for the ZIP export."""
+    whole_output: include the saved task results, logs, and run details for the ZIP export. timing: filled with the
+    milliseconds each part of the read took (the route sends them as Server-Timing)."""
+    clock = [time.perf_counter()]
+
+    def tick(part: str) -> None:
+        now = time.perf_counter()
+        if timing is not None:
+            timing[part] = timing.get(part, 0.0) + (now - clock[0]) * 1000
+        clock[0] = now
     name = me["handle"]
     viewer = "\0" if public else name                   # who the blind step is blind for: on a shared page, everyone
     code_of = lambda code: {"code": (code or "") if full else _clip(code), "code_clipped": not full and len(code or "") > TEXT_MAX}
@@ -155,6 +166,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         # sees the whole lab: they run it and aren't one of the researchers searching alone)
         hidden = set() if lab["head"] == viewer else hub.labs.blind_hidden(c, lab, viewer)["tasks"]
 
+        tick("lab")
         # ---- tasks: what agents were asked and what they found; checks are second opinions; sign-offs wait for the head
         rows = c.execute("SELECT * FROM lab_tasks WHERE lab=? AND status!='dropped' ORDER BY id", (r["id"],)).fetchall() if has("lab_tasks") else []
         rows = [t for t in rows if t["id"] not in hidden]
@@ -210,7 +222,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                 continue
             claims = []
             if prov and has("claims"):
-                for x in prov.of_task(c, t["id"]):
+                for x in prov.of_task(c, t["id"], context=False):
                     ev = x["evidence"]
                     bad = c.execute("SELECT retracted FROM evidence WHERE id=?", (ev["id"],)).fetchone() if ev else None
                     claims.append({"text": x["text"], "kind": x["kind"], "status": x["status"], "status_words": x["status_words"],
@@ -231,6 +243,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
             cells.append({**base, "kind": "task", "finding": col(t, "finding"), "claims": claims,
                           "checks": [{"task": k["id"], "by": k["owner"], "status": k["status"], "verdict": k["verdict"]} for k in o["checked_by"]]})
 
+        tick("tasks")
         # runs counted toward an idea, whatever linked them (a task testing it, a claim citing them, locked with it)
         ran_for = {u["run"]: u["hypothesis"] for u in c.execute("SELECT run, hypothesis FROM hypothesis_runs")} if has("hypothesis_runs") else {}
         measures = lambda text: "METRIC " in (text or "")
@@ -253,6 +266,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                                   "inputs": [{k: f.get(k) for k in ("name", "sha256")} for f in manifest.get("files", [])
                                              if isinstance(f, dict)]} if whole_output else {})})
 
+        tick("code_runs")
         # ---- runs that wait for an OK (or ran after one), on the lab's machine
         from .modelcalls import summary as calls_summary     # a run's model calls, in one line (modelcalls.py)
         if has("experiments"):
@@ -281,10 +295,12 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                               **({"models": e["model_labels"], "model_cap": e["model_cap"], "model_ids": e["model_ids"], "model_calls": calls_summary(c, e["id"])}
                                  if e.get("models") else {})})
 
+        tick("experiments")
         # ---- data checks: what each file holds (inspect_data), with its spectrogram and where it came from
         dc = getattr(hub, "datachecks", None)
         if dc and has("data_checks"):
             cells += dc.cells(c, r["id"], hidden)
+        tick("datachecks")
         # ---- ideas: the claim, its test and when it was locked, the checks, novelty
         if hy and has("hypotheses"):
             for n, x in enumerate(c.execute("SELECT * FROM hypotheses WHERE lab=? ORDER BY created, rowid", (r["id"],)).fetchall(), 1):
@@ -307,6 +323,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                     cells.append({"kind": "novelty", "id": f"n_{o['id']}", "idea": o["id"], "pending": pending,
                                   "by": answers[-1]["by"] if answers else pending[-1]["owner"],
                                   "time": answers[-1]["created"] if answers else pending[-1]["created"]})
+        tick("ideas")
         # ---- ideas whose test is being drafted or waits for its OK (ideas.py): never on a shared page, never evidence
         drafts = getattr(hub, "drafts", None)
         if drafts and not public:
@@ -342,6 +359,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         nr = getattr(hub, "narration", None)
         said_lines = nr.of_lab(c, r["id"]) if nr else {}     # each step's intent and outcome lines (narrate.py)
 
+    tick("rest")
     # ---- papers someone opened: the sentences worth a look (a source retracted, a source that doesn't say it, a mark)
     papers = getattr(hub, "papers", None)
     for pid in paper_ids if papers else []:
@@ -356,6 +374,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                       "digging": p["digging"], "dig_note": p["dig_note"], "sentences": len(p["claims"]), "weak": weak,
                       "pending": asks.get(p["id"], [])})
 
+    tick("papers")
     # ---- nights: the limits set, where it stands, what the morning found
     nights = getattr(hub, "nights", None)
     for k in (nights.of_lab(name, lab["id"]) if nights else []):
@@ -363,6 +382,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
             "status", "started", "ends", "finished", "stop_reason", "round", "rounds", "per_round", "lease", "spent", "cloud_used",
             "gpu_used", "proposing", "tested", "counts", "hypotheses", "models")}})
 
+    tick("nights")
     order = {"discussion": -1, "paper": 0, "task": 1, "idea": 2, "run": 3, "experiment": 3, "verdict": 4, "check": 5, "novelty": 6, "night": 7, "signoff": 8, "draft": 2}
     cells.sort(key=lambda x: (x["time"] or 0, order.get(x["kind"], 9)))
     last = max(0, len(lab["steps"]) - 1)
@@ -398,7 +418,9 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         elif x.get("hidden") and not show_hidden:
             continue
         shown.append(x)
+    tick("order")
     tree = lineage_view(shown, ideas, labels, task_rows, seeds, measured)
+    tick("lineage")
     from . import narrate
     narrate.attach(shown, said_lines, lab)
     if not public:
@@ -417,6 +439,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
             out["fetch_asks"] = fo.open_for(c, name, lab["id"])
     out["plan"] = narrate.plan(out)                  # the steps, with where the work stands in this one (narrate.py)
     out["blocked"] = narrate.blocked(out, head=lab["head"] == name and not public)  # held at a limit: the way out, worked out from real numbers
+    tick("narrate")
     return out
 
 
@@ -630,6 +653,63 @@ def lineage_view(shown: list, ideas: list, labels: dict, tasks: dict, seeds: dic
     return {"tree": ideas_top + top + loose, "nights": nights}
 
 
+class Reads:
+    """Notebook reads, built once and shared. A read is kept under the reader's live state (hub.live_state, which moves
+    whenever anything in a lab of theirs changes), so a read after a change is always built again; and for at most TTL
+    seconds, so what depends on the clock (how long a task has been quiet) stays near now. While one read is being built,
+    others asking for the same one wait for it rather than building it again: on a big notebook a build takes seconds,
+    and the app, its other tabs and the reads a change wakes would otherwise each pay for it, all at once."""
+    TTL = 10.0
+    KEEP = 24                                            # reads kept: a few megabytes each
+
+    def __init__(self):
+        import threading
+        from collections import OrderedDict
+        self.lock = threading.Lock()
+        self.done: "OrderedDict" = OrderedDict()         # key -> (built at, value)
+        self.going: dict = {}                            # key -> [Event, value, error]: a build under way
+
+    def get(self, key, make):
+        import threading
+        with self.lock:
+            hit = self.done.get(key)
+            if hit and time.monotonic() - hit[0] < self.TTL:
+                self.done.move_to_end(key)
+                return hit[1]
+            flight = self.going.get(key)
+            mine = flight is None
+            if mine:
+                flight = self.going[key] = [threading.Event(), None, None]
+        if not mine:
+            flight[0].wait()
+            if flight[2] is not None:
+                raise flight[2]
+            return flight[1]
+        try:
+            flight[1] = make()
+            return flight[1]
+        except BaseException as e:
+            flight[2] = e
+            raise
+        finally:
+            with self.lock:
+                self.going.pop(key, None)
+                if flight[2] is None:
+                    self.done[key] = (time.monotonic(), flight[1])
+                    while len(self.done) > self.KEEP:
+                        self.done.popitem(last=False)
+            flight[0].set()
+
+
+def encode(nb: dict) -> bytes:
+    """The read as JSON, as FastAPI would send it."""
+    try:
+        return json.dumps(nb, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    except TypeError:                                    # something json can't write as it is (a set): FastAPI's encoder can
+        from fastapi.encoders import jsonable_encoder
+        return json.dumps(jsonable_encoder(nb), ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+
+
 def parts(app):
     """What build reads, from app.state (each part is set there as the hub builds it)."""
     from types import SimpleNamespace
@@ -664,18 +744,34 @@ def mount(app, auth) -> None:
         side = lambda v: {k: v[k] for k in ("ref", "by", "title", "status", "created", "kind")}
         return {"a": side(x), "b": side(y), "test": test, **d}
 
+    reads = app.state.notebook_reads = Reads()
+
     @app.get("/labs/{lab_id}/notebook")
-    def notebook(lab_id: str, response: Response, hidden: int = 0, full: int = 0, me: dict = Depends(auth)):
+    def notebook(lab_id: str, request: Request, hidden: int = 0, full: int = 0, me: dict = Depends(auth)):
         if me["role"] == "admin":
             raise HTTPException(403, "use your own key")
         # the state this read is at least as new as, taken before reading: the app skips the read a /changes wake would
         # otherwise cause when the wake is for a state it has already seen (its own tap's)
-        state = getattr(app.state, "live_state", None)
-        if state:
-            response.headers["X-Relay-State"] = state(me)
+        live = getattr(app.state, "live_state", None)
+        state = live(me) if live else None
+
+        def make():
+            timing: dict = {}
+            body = encode(build(parts(app), me, lab_id, show_hidden=bool(hidden), full=bool(full), timing=timing))
+            t = time.perf_counter()
+            packed = gzip.compress(body, 5) if len(body) > ZIP_MIN else None
+            timing["gzip"] = (time.perf_counter() - t) * 1000
+            return body, packed, ", ".join(f"{k};dur={v:.0f}" for k, v in timing.items())
         try:
-            return build(parts(app), me, lab_id, show_hidden=bool(hidden), full=bool(full))
+            key = (lab_id, me["handle"], me.get("role"), bool(hidden), bool(full), state)
+            body, packed, took = reads.get(key, make) if state else make()
         except Exception as e:
             if type(e).__name__ == "LabError":
                 raise HTTPException(400, str(e)) from None
             raise
+        headers = {"Server-Timing": took, "Vary": "Accept-Encoding"}
+        if state:
+            headers["X-Relay-State"] = state
+        if packed is not None and "gzip" in (request.headers.get("accept-encoding") or ""):
+            return Response(packed, media_type="application/json", headers={**headers, "Content-Encoding": "gzip"})
+        return Response(body, media_type="application/json", headers=headers)

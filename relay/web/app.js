@@ -124,7 +124,7 @@ const store = {
 async function api(method, path, body, key = KEY, retried = false) {
   const seq = nbSeq;
   const opening = method === "GET" && !NB && /^\/labs\/[^/]+\/notebook(?:\?|$)/.test(path);
-  const signal = opening ? AbortSignal.timeout(15000) : undefined;
+  const signal = opening ? AbortSignal.timeout(90000) : undefined;   // a big notebook's first read can take a while
   const headers = {};
   if (key) headers.Authorization = "Bearer " + key;
   // what you last saw may be kept on this device for when there's no signal (sw.js): only when you chose to stay signed in
@@ -1173,7 +1173,9 @@ async function openNotebook(id) {
   restoreDrafts(); restoreNoteEdit();
   loadFiles(id);
   fill(app, shell(h("div", { class: "empty notebook-load", role: "status", text: "Opening notebook…" })));
-  await refresh(true);
+  const seq = nbSeq;                          // still opening after a while: say it's on its way, so it doesn't look stuck
+  const slow = setTimeout(() => { const el = app.querySelector(".notebook-load[role=status]"); if (el && seq === nbSeq && !NB) el.textContent = "Still opening. A big notebook takes a little longer the first time."; }, 8000);
+  try { await refresh(true); } finally { clearTimeout(slow); }
   if (LAB === id && NB && !ui.target && !ui.viewer) scrollTo({ top: 0, behavior: "instant" });
 }
 // the notebook's data files, for the Files list (the hub keeps them with the lab; a hub without them shows none)

@@ -419,13 +419,15 @@ class Provenance:
         return next((m for m in reversed(mine) if (m["ref"] or "").startswith("inspect:")), None)
 
     # ------------------------------------------------------------ what people and pages see
-    def of_task(self, c, task: int) -> list:
+    def of_task(self, c, task: int, context: bool = True) -> list:
+        """A task's claims, each with its source and checks. context: the words around each quote, cut from the source's
+        text (up to TEXT_MAX characters each); the notebook doesn't show them, so it leaves them out and reads no text."""
         out = []
+        cols = "id, kind, ref, title, url, abstract_only, created, original" + (", text" if context else "")
         for cl in c.execute("SELECT * FROM claims WHERE task=? ORDER BY rowid", (task,)):
-            ev = c.execute("SELECT id, kind, ref, title, url, text, abstract_only, created, original FROM evidence WHERE id=?",
-                           (cl["evidence"],)).fetchone() if cl["evidence"] else None
+            ev = c.execute(f"SELECT {cols} FROM evidence WHERE id=?", (cl["evidence"],)).fetchone() if cl["evidence"] else None
             ctx = None
-            if ev and cl["start"] is not None:
+            if ev and context and cl["start"] is not None:
                 t = ev["text"]
                 ctx = {"before": " ".join(t[max(0, cl["start"] - CONTEXT):cl["start"]].split()),
                        "match": " ".join(t[cl["start"]:cl["end"]].split()),
