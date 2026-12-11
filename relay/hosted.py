@@ -154,6 +154,7 @@ WRAPUP_WAIT = 1800             # seconds the last wrap-up must be old before the
 AGENT_REST = {"rate": (120.0, 1800.0), "outage": (300.0, 3600.0)}
 PROBE_HOLD = 600.0             # seconds an agent's other tasks wait while one task tries a key whose rest is over
 LOOK_AGAIN = 300.0             # seconds at most before a task waiting on a rest is looked at again (no model call)
+CARRY_MAX = 2                  # runs a task that got somewhere carries on by itself after using all its steps
 HOPS_MAX = 2                   # times one task moves to another agent because a provider failed (fallback)
 
 
@@ -1371,6 +1372,77 @@ class Hosted:
             return self._later(n, until, why)
         self._stuck(n, why)
 
+    def _made(self, c, n: int) -> int:
+        """What task n has made so far: runs of its code, runs it proposed, files it saved."""
+        has = lambda name: c.execute("SELECT 1 FROM sqlite_master WHERE name=?", (name,)).fetchone()
+        return sum(c.execute(f"SELECT COUNT(*) FROM {tb} WHERE task=?", (n,)).fetchone()[0]
+                   for tb in ("code_runs", "experiments", "lab_files") if has(tb))
+
+    def _tired(self, n: int) -> None:
+        """It used every step (TURNS_MAX) without finishing. When it got somewhere (a run, a file) since it last ran out,
+        it carries on by itself, at most CARRY_MAX times: a long job (forty pictures fetched and checked) needs more than
+        one run. Otherwise the work goes to another of the notebook's agents that can take it (fallback), as when a model
+        provider fails. Both happen by themselves on autopilot or overnight; else it stops, and its card offers them in one
+        tap. An agent that ran out of steps on this work isn't picked for it again, and the work moves at most HOPS_MAX
+        times. With nobody to take it, it stops as before: the person decides."""
+        hub = self.hub
+        from . import autopilot
+        from .tasks import TaskError
+        why = f"Stopped after {TURNS_MAX} steps without finishing."
+        m = None
+        carry = False
+        with hub.store.tx() as c:
+            t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
+            live = t and t["status"] in ("waiting", "working") and not t["stop_requested"]
+            made = self._made(c, n) if live else 0
+            carried = [x["effect"] for x in c.execute("SELECT effect FROM task_notes WHERE task=? AND effect LIKE 'carry:steps:%' ORDER BY id", (n,))]
+            got_somewhere = bool(live and made > (int(carried[-1].split(":")[2]) if carried else 0))
+            lab = hub.labs.row(c, t["lab"]) if live else None
+            alone = bool(live and (autopilot.on(lab) or t["purpose"] == "night"))
+            if got_somewhere and alone and len(carried) < CARRY_MAX:
+                c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect) VALUES (?,?,?,?,?,?,?)",
+                          (n, t["lab"], hub.SYSTEM, "note", f"You used all {TURNS_MAX} steps and got somewhere. Carry on from where you "
+                           "stopped: what you saved is in the lab's files, so don't do it again.", hub.now(), f"carry:steps:{made}"))
+                c.execute("UPDATE lab_tasks SET status='waiting', doing=NULL, touched=? WHERE id=?", (hub.now(), n))
+                hub.labs.event(c, lab, "task", f"{t['owner']} used all its steps on task {n} and got somewhere, so it carries on.", ref=n)
+                hub.lab_changed(c, lab["thread"])
+                carry = True
+            to = self.fallback(c, t) if live and not carry else None
+            if to:
+                now = hub.now()
+                c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect) VALUES (?,?,?,?,?,?,?)",
+                          (n, t["lab"], hub.SYSTEM, "fallback", f"{t['owner']} used all {TURNS_MAX} steps without finishing.", now,
+                           f"fallback:steps:{t['owner']}:steps"))
+                if alone:
+                    c.execute("SAVEPOINT tired")
+                    try:
+                        m = hub.tasks.move(c, hub.SYSTEM, t, to, lab)["task"]["id"]
+                    except TaskError:
+                        c.execute("ROLLBACK TO tired")
+                    c.execute("RELEASE tired")
+                    if m:
+                        if t["purpose"] == "night":          # the night's own brief, word for word (campaigns._regive)
+                            c.execute("UPDATE lab_tasks SET purpose='night', brief=? WHERE id=?", (t["brief"], m))
+                            if c.execute("SELECT 1 FROM sqlite_master WHERE name='campaigns'").fetchone():
+                                c.execute("UPDATE campaigns SET proposing=? WHERE proposing=?", (m, n))
+                        hub.labs.event(c, lab, "task", f"{t['owner']} used all its steps on a task without finishing, so it went to {to}.", ref=m)
+                else:
+                    c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect) VALUES (?,?,?,?,?,?,?)",
+                              (n, t["lab"], hub.SYSTEM, "fallback", f"{to} can take it from here.", now,
+                               f"handto:{to}:steps{'+' if got_somewhere else ''}"))
+        if carry:
+            cloud = getattr(hub, "cloud", None)
+            if cloud:
+                cloud.close(n)
+            self._set(n, doing=None)
+            return self.enqueue(n)
+        if m:
+            cloud = getattr(hub, "cloud", None)
+            if cloud:
+                cloud.close(n)
+            return self._set(n, doing=None)
+        self._stuck(n, why)
+
     def fallback(self, c, t, provider: Optional[str] = None, person: Optional[str] = None, fault: Optional[str] = None) -> Optional[str]:
         """Who takes task t when its agent can't call its model: another agent BouncingMoon runs in the notebook that can
         call its own now (health), with the fewest open tasks.
@@ -1395,10 +1467,13 @@ class Hosted:
         if not coord and 0 <= lab["step"] < len(steps) and is_blind(steps[lab["step"]]):
             return None
         gone = set()                                 # providers that weren't answering for this task
+        tired = set()                                # agents that used all their steps on it
         hops = 0
         for x in c.execute("SELECT effect FROM task_notes WHERE task=? AND effect LIKE 'fallback:%'", (t["id"],)):
             hops += 1
             parts = x["effect"].split(":")
+            if len(parts) >= 3 and parts[1] == "steps":
+                tired.add(parts[2])
             if len(parts) >= 4 and parts[3] == "outage" and parts[1] != "own":
                 gone.add(parts[1])
         if hops >= HOPS_MAX:
@@ -1416,7 +1491,7 @@ class Hosted:
         best = None
         for m in c.execute("SELECT handle FROM lab_members WHERE lab=? AND role!='head' ORDER BY joined, rowid", (lab["id"],)):
             h = m["handle"]
-            if h == t["owner"] or h in makers:
+            if h == t["owner"] or h in makers or h in tired:
                 continue
             cfg = self.config(c, h)
             if not cfg or cfg.get("provider") in gone or self.health(c, h, cfg=cfg)["state"] != "ready":   # BouncingMoon-run only
@@ -1811,7 +1886,7 @@ class Hosted:
             self._set(n, doing=f"Waiting for {waits}'s answer")
             return
         if not finished:
-            self._stuck(n, f"Stopped after {TURNS_MAX} steps without finishing.")
+            return self._tired(n)
         cloud = getattr(hub, "cloud", None)
         if cloud:
             cloud.close(n)

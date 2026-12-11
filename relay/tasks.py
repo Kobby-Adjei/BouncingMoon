@@ -374,6 +374,8 @@ class Tasks:
                 raise TaskError(f"Task {checks} is itself a check of task {target['checks']}. Check task {target['checks']} instead.")
             if target["status"] == "dropped":
                 raise TaskError(f"Task {checks} was taken back: there's nothing to check.")
+            if target["kind"] == "signoff":          # the head's own decision: nothing in it to check, so it would never end
+                raise TaskError(f"Task {checks} is {target['owner']}'s sign-off of the step: there's nothing in it to check.")
             stuck = c.execute("SELECT COUNT(*) FROM lab_tasks WHERE kind='check' AND checks=? AND status='stuck'", (target["id"],)).fetchone()[0]
             if stuck >= STUCK_CHECKS_MAX and c.execute("SELECT 1 FROM agents WHERE handle=? AND role='agent'", (me,)).fetchone():
                 raise TaskError(f"Task {checks} was checked {stuck} times and each check got stuck. Don't check it again: "
