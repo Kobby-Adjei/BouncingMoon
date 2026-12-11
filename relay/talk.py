@@ -453,6 +453,18 @@ class Talk:
         if not target:
             return None
         go = go_ahead(text) and proposes_run((base["result"] if base else None) or r["result"] or "")
+        if go_ahead(text) and not go:                 # an OK with nothing that waits for it: no new task named "Approve"
+            from .loop import unfinished
+            why = unfinished(c, r) if r["kind"] == "check" else None
+            self._note(c, r["id"], lab["id"], me, text)
+            self.hub.lab_changed(c, lab["thread"])
+            if why and base:
+                said = (f"This check waits for task {base['id']} by {base['owner']}"
+                        + (", which is stuck: try that one again." if base["status"] == "stuck" else " to finish.")
+                        + " The check runs once it's done.")
+            else:
+                said = "Noted. Nothing here waits for your OK."
+            return {"task": r["id"], "did": "note", "said": said}
         kind = "check" if r["kind"] == "check" else "task"
         what = (SUBMIT if go else text)[:1000]
         brief = (f"{me} wrote “{gist(text, 40)}” on {r['owner']}'s {kind} (task {r['id']}: “{gist(r['what'], 20)}”), which can't act on it, "

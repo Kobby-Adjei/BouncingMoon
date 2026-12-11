@@ -76,7 +76,23 @@ def waits(c, t, person: str = "its head") -> Optional[str]:
         return f"{lab['head']} stopped everything in this notebook. Leave task {t['id']}: it waits for their Go."
     if col(t, "held"):
         return f"Task {t['id']} waits for {lab['head']}'s OK. Leave it: BouncingMoon wakes you for it once it has one."
-    return None
+    return unfinished(c, t)
+
+
+def unfinished(c, t) -> Optional[str]:
+    """A check of work that isn't finished can't give a verdict that counts (provenance.check_verdict): it waits, at no
+    cost, and the work's finish wakes it (tasks._finished). Words for the agent, or None."""
+    if col(t, "kind") != "check" or not col(t, "checks"):
+        return None
+    o = c.execute("SELECT id, owner, status FROM lab_tasks WHERE id=?", (t["checks"],)).fetchone()
+    if not o or o["status"] == "done":
+        return None
+    if o["status"] == "dropped":
+        return (f"Task {t['id']} checks task {o['id']}, which was taken back: there's nothing to check. "
+                "Its giver or the head can take this check back.")
+    how = "is stuck" if o["status"] == "stuck" else "isn't finished yet"
+    return (f"Task {t['id']} checks task {o['id']} by {o['owner']}, which {how}. Leave it: BouncingMoon wakes you "
+            "for it once that work is finished.")
 
 
 def halted(c, lab_id: str, task: Optional[int] = None) -> Optional[str]:
