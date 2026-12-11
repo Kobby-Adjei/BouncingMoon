@@ -125,12 +125,16 @@ class Keys:
             return {"agents": [], "notebooks": labs,
                     "words": f"{k['name']} clips in {plural(len(labs), 'notebook')}" if labs else "Nothing uses it yet"}
         if k["provider"]:
-            from .hosted import pinned
+            from .hosted import pinned, prefer
+            from .vault import Vault
+            pref = prefer(k["provider"])
+            if pref and not Vault.meta(c, me, k["vault"], pref, None):
+                pref = None                           # not saved: unpinned agents are on the first key
             for r in c.execute("SELECT handle, hosted FROM agents WHERE hosted IS NOT NULL ORDER BY handle"):
                 cfg = json.loads(r["hosted"])
                 if cfg.get("provider") != k["provider"] or self.hub.person_of(c, r["handle"]) != me:
                     continue
-                pin = pinned(k["provider"], cfg)
+                pin = pinned(k["provider"], cfg) or pref
                 if (pin == name) if (pin and name) else first:        # an own server: the agents on this one
                     agents.append(r["handle"])
             has_models = "models" in {x["name"] for x in c.execute("PRAGMA table_info(experiments)")}

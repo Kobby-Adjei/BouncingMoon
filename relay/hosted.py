@@ -245,6 +245,15 @@ def pinned(provider: str, cfg: Optional[dict] = None) -> Optional[str]:
     return (cfg or {}).get("server") or None if provider == "own" else None
 
 
+OWN_LEGACY = "ai-own"          # the one server a person could keep before there were many: its key keeps this name
+
+
+def prefer(provider: str) -> Optional[str]:
+    """The key an unpinned agent runs on when it is saved: an own-server agent made before servers were pinned stays on
+    the server it always used (OWN_LEGACY), wherever that server now sits in the person's order."""
+    return OWN_LEGACY if provider == "own" else None
+
+
 class Turn:
     """One model turn, the same shape whatever the company: what it wrote, the tools it called, why it stopped,
     how many web searches it ran (Claude searches on Anthropic's side), and what the provider said it cost when it
@@ -746,8 +755,9 @@ class Hosted:
             self.enqueue(n)
 
     # ------------------------------------------------------------ who is BouncingMoon-run, and can it run right now
-    def public(self, c, r) -> Optional[dict]:
-        """An agent BouncingMoon runs, as the app shows it: its model, and whether it can run (ready, no key, key problem)."""
+    def public(self, c, r, viewer: Optional[str] = None) -> Optional[dict]:
+        """An agent BouncingMoon runs, as the app shows it: its model, and whether it can run (ready, no key, key problem).
+        `viewer`: who is looking; an own server's address and key name are shown only to the agent's person."""
         cfg = json.loads(r["hosted"]) if r["hosted"] else None
         if not cfg:
             return None
@@ -755,19 +765,20 @@ class Hosted:
         person = self.hub.person_of(c, r["handle"])
         from .vault import Vault
         kind = key_kind(cfg["provider"]) if p else None
-        k = Vault.meta(c, person, kind, pinned(cfg["provider"], cfg)) if kind else None
+        k = Vault.meta(c, person, kind, pinned(cfg["provider"], cfg), prefer(cfg["provider"])) if kind else None
+        mine = viewer is None or viewer == person
         state = "no_key" if not k else "key_problem" if k["problem"] else "ready"
         from .providers import company_of
         return {**{k_: cfg[k_] for k_ in ("provider", "model", "label")}, "company": p.get("company"), "state": state,
                 "key": (kind or "").replace("ai-", "", 1),                  # its group in Keys
-                "server": k["name"] if k and cfg["provider"] == "own" else None,      # the very key it runs on
-                "host": (json.loads(k["hosts"] or "[]") or [None])[0] if k and cfg["provider"] == "own" else None,
+                "server": k["name"] if k and mine and cfg["provider"] == "own" else None,      # the very key it runs on
+                "host": (json.loads(k["hosts"] or "[]") or [None])[0] if k and mine and cfg["provider"] == "own" else None,
                 "maker": company_of(cfg["provider"], cfg.get("model")),     # the company whose model it runs
                 "problem": k["problem"] if state == "key_problem" else None, "person": person}
 
     def _problem(self, person: str, provider: str, text: str, kid: Optional[str] = None, cfg: Optional[dict] = None) -> None:
         """The company refused the person's key (that very key, `kid`): Keys says so, and every agent on it shows it."""
-        self.hub.vault.mark(person, key_kind(provider), text, kid, named=pinned(provider, cfg))
+        self.hub.vault.mark(person, key_kind(provider), text, kid, named=pinned(provider, cfg), prefer=prefer(provider))
 
     def set_model(self, me: dict, handle: str, model: str) -> dict:
         """Switch an agent BouncingMoon runs to another model of the same company. Its next task uses it."""
@@ -842,7 +853,11 @@ class Hosted:
             raise HostedError(scrub(str(e), key)) from None
         except Exception as e:                    # the company's own error, caught here: its words may echo the key
             raise HostedError(f"Couldn't check the key with {p['company']} ({type(e).__name__}). Try again in a moment.") from None
-        self.hub.vault.save_ai_key(me["handle"], p["key"], p["host"], key)       # checked now, with no problem
+        from .vault import VaultError
+        try:
+            self.hub.vault.save_ai_key(me["handle"], p["key"], p["host"], key)   # checked now, with no problem
+        except VaultError as e:                   # a copy of a key they keep further down: said, not a crash
+            raise HostedError(str(e)) from None
         return {"provider": body.provider, "saved": True}
 
     def own_server(self, me: str, server: Optional[str]) -> Optional[str]:
@@ -853,7 +868,7 @@ class Hosted:
             if server not in have:
                 raise HostedError("server: one of your model servers in Keys" + (f" ({', '.join(have)})." if have else "."))
             return server
-        return have[0] if have else None
+        return OWN_LEGACY if OWN_LEGACY in have else have[0] if have else None
 
     def models(self, me: str, provider: str, server: Optional[str] = None) -> list:
         p = PROVIDERS.get(provider)
@@ -1217,7 +1232,7 @@ class Hosted:
         p = PROVIDERS[cfg["provider"]]
         if spent >= budget:
             return self._stuck(n, f"The lab reached its spending limit (${budget:.2f}). Its head can raise it, then run this again.")
-        key, kid = hub.vault.held_for(person, key_kind(cfg["provider"]), pinned(cfg["provider"], cfg))
+        key, kid = hub.vault.held_for(person, key_kind(cfg["provider"]), pinned(cfg["provider"], cfg), prefer(cfg["provider"]))
         if not key:
             return self._down(n, cfg["provider"], person, "has no key in Keys",
                               f"{person} has no {'own model server' if cfg['provider'] == 'own' else p['company'] + ' key'} "

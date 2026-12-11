@@ -215,3 +215,51 @@ def test_with_one_server_an_agent_needs_no_server_named(lab, server):
     assert ag["server"] == one and ag["state"] == "ready"
     # replacing the server through the old route keeps its name, so the agent stays on it
     assert add_server(c, kobby, URL + "/").json()["server"] == one
+
+
+def test_an_own_agent_made_before_pinning_stays_on_its_old_server(lab, server, dns):
+    """An agent saved before servers were pinned has no server in its config: it keeps the server it always used,
+    even after another is added and moved first."""
+    c, app, kobby = lab
+    dns[0]["llm2.example.org"] = dns[0]["llm.example.org"]
+    assert add_server(c, kobby).json()["server"] == "ai-own"
+    assert c.post("/hosted/agents", headers=H(kobby), json={"provider": "own", "name": "qwen", "model": "qwen3-32b"}).status_code == 200
+    with app.state.store.tx() as cx:                 # as the hub kept it before: no "server"
+        cfg = __import__("json").loads(cx.execute("SELECT hosted FROM agents WHERE handle='qwen'").fetchone()["hosted"])
+        cfg.pop("server")
+        cx.execute("UPDATE agents SET hosted=? WHERE handle='qwen'", (__import__("json").dumps(cfg),))
+    two = c.post("/me/keys/own/add", headers=H(kobby), json={"url": URL2, "key": KEY}).json()["added"]
+    assert c.put("/me/keys/own/order", headers=H(kobby), json={"keys": [two, "ai-own"]}).status_code == 200
+
+    ag = next(x for x in c.get("/agents", headers=H(kobby)).json() if x["handle"] == "qwen")["hosted"]
+    assert (ag["server"], ag["host"]) == ("ai-own", "llm.example.org")
+    assert [k["used_by"] for k in group(c, kobby, "own")["keys"]] == [[], ["qwen"]]
+    server.seen.clear()
+    assert c.get("/hosted/models?provider=own", headers=H(kobby)).status_code == 200
+    assert server.seen[-1]["host"] == "llm.example.org"
+    labx = c.post("/labs", headers=H(kobby), json={"name": "Open", "question": "Q?", "members": [{"handle": "qwen", "role": "lead"}]}).json()
+    server.seen.clear()
+    server.turns = [{"finish": "done."}]
+    n = c.post(f"/labs/{labx['id']}/tasks", headers=H(kobby), json={"to": "qwen", "what": "Find papers."}).json()["task"]["id"]
+    assert until(lambda: c.get(f"/tasks/{n}", headers=H(kobby)).json()["status"] == "done")
+    assert {s["host"] for s in server.seen if s["path"] == "/v1/chat/completions"} == {"llm.example.org"}
+
+    # someone else looking at the agent never sees the person's server
+    with app.state.store.ro() as cx:
+        row = cx.execute("SELECT * FROM agents WHERE handle='qwen'").fetchone()
+        theirs = app.state.hosted.public(cx, row, "ada")
+        mine = app.state.hosted.public(cx, row, "kobby")
+    assert theirs["host"] is None and theirs["server"] is None and theirs["state"] == "ready"
+    assert mine["host"] == "llm.example.org"
+
+
+def test_saving_a_token_kept_further_down_says_so(lab):
+    c, app, kobby = lab
+    assert c.post("/cloud/key", headers=H(kobby), json={"token_id": "ak-first-1", "token_secret": "as-first-1"}).status_code == 200
+    assert c.post("/me/keys/modal/add", headers=H(kobby), json={"token_id": "ak-second-2", "token_secret": "as-second-2"}).status_code == 200
+    r = c.post("/cloud/key", headers=H(kobby), json={"token_id": "ak-second-2", "token_secret": "as-second-2"})
+    assert r.status_code == 400 and r.json()["detail"].startswith("You already have this as") and "as-second-2" not in r.text
+    c.post("/hosted/keys", headers=H(kobby), json={"provider": "claude", "key": "sk-ant-first-key-0001"})
+    c.post("/me/keys/claude/add", headers=H(kobby), json={"key": "sk-ant-second-key-0002"})
+    r = c.post("/hosted/keys", headers=H(kobby), json={"provider": "claude", "key": "sk-ant-second-key-0002"})
+    assert r.status_code == 400 and r.json()["detail"] == "You already have this as '…0002'."
