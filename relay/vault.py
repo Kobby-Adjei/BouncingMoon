@@ -355,6 +355,11 @@ class Vault:
             return c.execute("UPDATE vault_keys SET probing=? WHERE id=? AND fault='credit' AND (rest_until IS NULL OR rest_until<=?)"
                              " AND (probing IS NULL OR probing<=?)", (now + hold, kid, now, now)).rowcount == 1
 
+    def wake(self, kid: str) -> bool:
+        """Its person asked it to try now: an out-of-credit key's rest ends, so its next task tries it (one, as after any rest)."""
+        with self.store.tx() as c:
+            return c.execute("UPDATE vault_keys SET rest_until=?, probing=NULL WHERE id=? AND fault='credit'", (self.now(), kid)).rowcount > 0
+
     def cleared(self, kid: str, since: float) -> bool:
         """A call on this very key just worked: a mark set before that call began goes (one set while it ran stays)."""
         with self.store.tx() as c:

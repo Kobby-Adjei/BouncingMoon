@@ -282,23 +282,36 @@ function done(where, text, whole) {          // whole: the hub's own sentence, s
 // something waiting for you: blue, with its dot), `off`, `title`. "-" is a rule, { head } a quiet heading.
 // Every menu is built this way, so ⌘K can list what the menus hold (commands()).
 let openMenu = null;
-function menu(btn, items) {
+// opts.moon: the row it belongs to, in a sheet. The menu rises from the sheet's right edge beside that row (the row lit and
+// joined to it), inside the sheet's own top and bottom; with no room beside the sheet it opens as any menu does
+const MOON = (on) => { const NS = "http://www.w3.org/2000/svg", el = (tag, at) => { const e = document.createElementNS(NS, tag); for (const k in at) e.setAttribute(k, at[k]); return e; };
+  const s = el("svg", { viewBox: "0 0 14 14", class: "mo", "aria-hidden": "true" });
+  s.append(el("circle", { cx: "7", cy: "7", r: "5.6", fill: "none", stroke: "currentColor", "stroke-width": "1.2" }));
+  if (on) s.append(el("path", { d: "M7 1.4a5.6 5.6 0 0 0 0 11.2z", fill: "currentColor" }));      // half lit, as the mark is
+  return s; };
+function menu(btn, items, opts) {
   if (openMenu) { const same = openMenu.btn === btn; openMenu.close(); if (same) return; }
   items = items.filter(Boolean).filter((it, i, all) => it !== "-" || (i > 0 && all[i - 1] !== "-"));   // no rule first or doubled,
   while (items[items.length - 1] === "-") items.pop();                                                // nor last
   const slot = items.some((it) => it.icon || it.face || it.check != null);
   const host = btn.closest("dialog") || document.body;
-  const box = h("div", { class: "menu" + (slot ? " slot" : ""), role: "menu" });
+  const row = opts && opts.moon && host !== document.body ? opts.moon : null;
+  const box = h("div", { class: "menu" + (slot ? " slot" : ""), role: "menu", "aria-label": opts && opts.label || null });
   for (const it of items) {
     if (it === "-") { box.append(h("hr")); continue; }
-    if (it.head) { box.append(h("div", { class: "mhead", text: it.head })); continue; }
-    const lead = !slot ? null : h("span", { class: "ic", "aria-hidden": "true" }, it.face ? avatar(it.face, "sm") : it.check ? IC.check() : it.icon ? IC[it.icon]() : null);
+    if (it.head) { box.append(h("div", { class: "mhead" + (it.quiet ? " quiet" : ""), text: it.head })); continue; }
+    const lead = !slot ? null : h("span", { class: "ic", "aria-hidden": "true" }, it.face ? avatar(it.face, "sm") : it.check != null && row ? MOON(it.check) : it.check ? IC.check() : it.icon ? IC[it.icon]() : null);
     box.append(h("button", { class: it.danger ? "dangeritem" : null, type: "button", role: it.check != null ? "menuitemradio" : "menuitem", "aria-checked": it.check != null ? String(!!it.check) : null,
-      "aria-haspopup": it.sub ? "menu" : null, disabled: !!it.off, title: it.title || null, onclick: () => { close(); if (it.sub) menu(btn, it.sub()); else it.run(); } },
+      "aria-haspopup": it.sub ? "menu" : null, disabled: !!it.off, title: it.title || null, onclick: () => { close(); if (it.sub) menu(btn, it.sub(), opts); else it.run(); } },
       h("span", { class: "ml" }, lead, h("span", { text: it.label })),
-      it.sub ? h("span", { class: "about", "aria-hidden": "true", text: "›" }) : it.about ? h("span", { class: "about" + (it.need ? " need" : ""), text: it.about }) : null));
+      it.sub ? h("span", { class: "about", "aria-hidden": "true", text: "›" }) : it.aboutFace ? h("span", { class: "about face", title: it.about || null }, avatar(it.aboutFace, "sm"))
+        : it.about ? h("span", { class: "about" + (it.need ? " need" : ""), text: it.about }) : null));
   }
   host.append(box);
+  const band = row ? h("div", { class: "mband", "aria-hidden": "true" }) : null;
+  let moon = false;
+  if (row) { box.classList.add("moon"); moon = innerWidth - host.getBoundingClientRect().right - 8 >= box.offsetWidth;
+    if (moon) { host.append(band); row.classList.add("lit"); } else box.classList.remove("moon"); }
   btn.setAttribute("aria-expanded", "true");
   const kids = () => [...box.querySelectorAll("button:not(:disabled)")];
   function keys(e) {
@@ -310,6 +323,15 @@ function menu(btn, items) {
   }
   function away(e) { if (!box.contains(e.target) && !btn.contains(e.target)) close(); }
   function place() {
+    if (moon) {                                   // beside the sheet, joined to its row, never past the sheet's top or bottom
+      const rr = row.getBoundingClientRect(), dr = host.getBoundingClientRect(), list = row.closest(".sbody"), lr = list ? list.getBoundingClientRect() : dr;
+      if (rr.bottom <= lr.top || rr.top >= lr.bottom) { close(); return; }
+      Object.assign(band.style, { left: `${rr.right}px`, top: `${Math.max(rr.top, lr.top)}px`, width: `${Math.max(0, dr.right - rr.right)}px`, height: `${Math.min(rr.bottom, lr.bottom) - Math.max(rr.top, lr.top)}px` });
+      box.style.maxHeight = `${dr.height}px`;
+      box.style.left = `${dr.right - 1}px`;
+      box.style.top = `${Math.max(dr.top, Math.min(rr.top + rr.height / 2 - box.offsetHeight / 2, dr.bottom - box.offsetHeight))}px`;
+      return;
+    }
     const r = btn.getBoundingClientRect();
     const hr = host === document.body ? null : host.getBoundingClientRect();
     const bounds = {
@@ -332,7 +354,7 @@ function menu(btn, items) {
   }
   function close() {
     if (openMenu !== me) return;
-    openMenu = null; box.remove(); btn.setAttribute("aria-expanded", "false"); retryDraw();
+    openMenu = null; box.remove(); if (band) band.remove(); if (row) row.classList.remove("lit"); btn.setAttribute("aria-expanded", "false"); retryDraw();
     document.removeEventListener("keydown", keys, true); document.removeEventListener("pointerdown", away, true);
     document.removeEventListener("scroll", place, true);
     window.removeEventListener("resize", place);
@@ -349,12 +371,12 @@ function menu(btn, items) {
 // A sheet: a real dialog (the browser keeps the keyboard inside it and closes it on Escape).
 // `run` does the work when the main button is pressed; an error it throws shows in the sheet, which stays open.
 const liveSheets = new Set();
-function sheet({ title, body, yes, run, validate, no = "Cancel", wide = false, full = false, danger = false, busy, onDraw }) {
+function sheet({ title, body, yes, run, validate, no = "Cancel", wide = false, full = false, danger = false, busy, onDraw, pinned = false }) {
   return new Promise((done) => {
     const err = h("p", { class: "err", role: "alert" });
     const go = yes ? h("button", { class: "btn primary" + (danger ? " danger" : ""), type: "submit" }, yes) : null;
     const titleId = `sheet-title-${++uid}`;
-    const d = h("dialog", { class: "sheet" + (full ? " full" : wide ? " wide" : ""), "aria-labelledby": titleId });
+    const d = h("dialog", { class: "sheet" + (full ? " full" : wide ? " wide" : "") + (pinned ? " pinned" : ""), "aria-labelledby": titleId });
     let result = null;
     const content = h(go ? "form" : "div", go ? { method: "dialog", onsubmit: async (e) => {
       e.preventDefault();
@@ -1300,7 +1322,7 @@ function faces() {
   const said = [st.length ? `Agents: ${st.map(([p, s]) => `${nm(p.handle)} ${STATE_WORDS[s]}`).join(", ")}` : "", folk.length ? `People: ${folk.map((p) => nm(p.handle)).join(", ")}` : ""];
   // each person's agents sit right after their face (two Codex agents read as yours and Gabriel's), yours first
   const whose = (p) => { const o = AGENTS[p.handle] && AGENTS[p.handle].person; return folk.some((f) => f.handle === o) ? o : null; };
-  const face = ([p, s]) => { const a = avatar(p.handle, s === "work" ? "busy" : s === "stuck" ? "stuck" : s === "wait" ? "need" : ""); a.title = `${nm(p.handle)}, ${STATE_WORDS[s]}`; a.dataset.face = p.handle; return a; };
+  const face = ([p, s]) => { const a = avatar(p.handle, ringOf(s)); a.title = `${nm(p.handle)}, ${STATE_WORDS[s]}`; a.dataset.face = p.handle; return a; };
   return h("button", { class: "faces", type: "button", "data-k": "people", "aria-haspopup": "dialog", "aria-label": said.filter(Boolean).join(". "), onclick: agentsSheet },
     ...st.filter(([p]) => !whose(p)).slice(0, 7).map(face),
     ...folk.slice(0, 4).flatMap((f) => { const a = avatar(f.handle, ""); a.classList.add("pface"); a.title = nm(f.handle); a.dataset.face = f.handle;
@@ -1948,7 +1970,8 @@ function choresBy() {
 function choreLine(step, cs) {
   const key = "chores-" + step, open = ui.open.has(key), by = [...new Set(cs.map((c) => c.by))];
   const busy = cs.some((c) => c.status === "waiting" || c.status === "working");
-  const words = `${by.length === 1 ? nm(by[0]) : "The lead"} ${busy ? "is coordinating" : "coordinated"} this step · ${cs.length} task${cs.length === 1 ? "" : "s"}`;
+  const si = NB.lab.standin && step === NB.lab.step && by.includes(NB.lab.standin.handle) ? NB.lab.standin : null;     // running it in the lead's place
+  const words = `${si ? `${nm(si.handle)} ${busy ? "is running" : "ran"} this step for ${nm(si.for)}` : `${by.length === 1 ? nm(by[0]) : "The lead"} ${busy ? "is coordinating" : "coordinated"} this step`} · ${cs.length} task${cs.length === 1 ? "" : "s"}`;
   return h("section", { class: "cell chores", id: "c-chores-" + step, "data-cell": "chores-" + step }, h("div", { class: "gut" }),
     h("div", { class: "cbody" }, h("button", { class: "choreline", type: "button", "data-k": key, "aria-expanded": String(open),
       onclick: () => { open ? ui.open.delete(key) : ui.open.add(key); draw(); } },
@@ -5130,7 +5153,12 @@ function askAgent(preset = {}) {
 }
 
 // ------------------------------------------------------------------ Now: what each agent in the notebook is doing, in one row each
-const STATE_WORDS = { work: "working", wait: "waiting for you", stuck: "stuck", idle: "idle" };
+const STATE_WORDS = { work: "working", wait: "waiting for you", stuck: "stuck", idle: "idle", pause: "paused" };
+// at a limit that lifts by itself (out of credit, a rate limit, its provider not answering): when it tries again
+const PAUSE_WORDS = { credit: (co) => `out of ${co} credit`, rate: (co) => `at ${co}'s rate limit`, outage: (co) => `${co} isn't answering` };
+const pausedOf = (handle) => { const x = AGENTS[handle] && AGENTS[handle].hosted;
+  return x && x.until && PAUSE_WORDS[x.fault] && x.health !== "ready" ? { why: PAUSE_WORDS[x.fault](x.company || "its provider"), at: hhmm(x.until), mine: x.person === (ME && ME.handle) } : null; };
+const ringOf = (s) => s === "work" ? "busy" : s === "stuck" ? "stuck" : s === "wait" ? "need" : s === "pause" ? "pause" : "";
 function nowOf(p) {
   const mine = NB.cells.filter((c) => (c.kind === "task" || c.kind === "check") && c.by === p.handle);
   const working = mine.find((c) => c.status === "working"), stuck = mine.find((c) => c.status === "stuck" && !c.on_run && c.step === NB.lab.step),
@@ -5138,7 +5166,8 @@ function nowOf(p) {
   const ask = NB.cells.find((c) => c.kind === "experiment" && c.status === "proposed" && c.by === p.handle);
   const prob = NB.lab.problems.find((q) => q.who === p.handle && ["key", "asleep"].includes(q.kind));
   const asking = mine.find((c) => openAsks(c).length);
-  const t = Date.now() / 1000;
+  const t = Date.now() / 1000, paused = pausedOf(p.handle);
+  if (paused) return { state: "pause", doing: `Paused: ${paused.why}. Tries again at ${paused.at}`, at: null, paused };
   if (prob) return { state: "stuck", doing: prob.text, at: prob.task ? `t${prob.task}` : null };
   if (asking) { const q = openAsks(asking).slice(-1)[0];
     return { state: q.to === ME.handle ? "wait" : "work", doing: `Asks ${q.to === ME.handle ? "you" : nm(q.to)}: ${short(q.text, 48)}`, since: t - q.at, at: asking.id }; }
@@ -5288,6 +5317,10 @@ function nextSteps() {
     else if (p.kind === "asleep" && p.fix === "sign_in") out.push({ why: p.text, label: null, run: null, k: "asleep" });     // fixed in that app
     else if (p.kind === "asleep") { const agent = p.who, app_ = p.app; add(p.text, "How to start it", () => startHelperSheet(agent, app_), "asleep"); theirs(p); }
     else if (p.kind === "helper_old") { const agent = p.who, app_ = p.app; add(p.text, "How to restart it", () => startHelperSheet(agent, app_, true), "helper-old"); }
+    else if (p.kind === "key" && p.fault === "credit" && p.until) { const kid = AGENTS[p.who] && AGENTS[p.who].hosted && AGENTS[p.who].hosted.key, who_ = p.who, mine = p.person === ME.handle;
+      out.push({ why: `${nm(who_)} is out of ${p.company} credit.${p.to ? ` ${nm(p.to)} has its work.` : ""} It tries again at ${hhmm(p.until)}.`, k: "key",
+        label: can && mine ? "Try now" : null, run: can && mine ? here(id, press(async () => (await api("POST", `/hosted/agents/${enc(who_)}/try-now`)).said)) : null,
+        alt: can && mine ? [{ label: "Keys", k: "keys", run: () => openKeys(kid, true) }] : null }); }
     else if (p.kind === "key") { const kid = AGENTS[p.who] && AGENTS[p.who].hosted && AGENTS[p.who].hosted.key; add(p.text, "Fix it in Keys", () => openKeys(kid, true), "key"); theirs(p); }
     else if (p.kind === "offer") { const mm = p.machine, ans = (take) => api("POST", `/labs/${enc(id)}/machines/${enc(mm)}/answer`, { take });
       add(p.text, "Take it", here(id, press(async () => { await ans(true); return "Taken: send runs to it when you approve them"; })), "offer");
@@ -5526,35 +5559,43 @@ function agentsSheet() {
         { label: "Remove", run: () => takeOut(p, null) }]; };
     // your own agent in someone else's notebook: you bring it in, set its role (the head picks the lead) and take it out
     const mine = (p) => !p.person && p.role !== "lead" && isPerson() && AGENTS[p.handle] && AGENTS[p.handle].person === ME.handle;
+    const leadNow = Object.values(NB.people).find((q) => q.role === "lead");
+    const roleSaid = (p, r) => r === "lead" && leadNow && leadNow.handle !== p.handle ? `${nm(p.handle)} is the lead. ${nm(leadNow.handle)} is a researcher` : `${nm(p.handle)}: ${ROLE[r]}`;
     const rowMenu = (p) => p.role === "head" ? null
-      : head ? [{ head: "Role" }, ...ROLE_ORDER.map((r) => ({ label: ROLE[r], check: p.role === r, run: () => p.role === r ? null : act(() => api("POST", `/labs/${enc(LAB)}/members`, { handle: p.handle, role: r }), `${nm(p.handle)}: ${ROLE[r]}`) })),
+      : head ? [{ head: "Role", quiet: true }, ...ROLE_ORDER.map((r) => ({ label: ROLE[r], check: p.role === r,
+          ...(r === "lead" && leadNow && leadNow.handle !== p.handle ? { aboutFace: leadNow.handle, about: `${nm(leadNow.handle)} leads now` } : {}),
+          run: () => p.role === r ? null : act(() => api("POST", `/labs/${enc(LAB)}/members`, { handle: p.handle, role: r }), roleSaid(p, r)) })),
           "-", { label: "Swap", sub: swap(p) }]
       : p.handle === ME.handle ? [{ label: "Leave this notebook", run: () => takeOut(p, null) }]
-      : mine(p) ? [{ head: "Role" }, ...ROLE_ORDER.filter((r) => r !== "lead").map((r) => ({ label: ROLE[r], check: p.role === r, run: () => p.role === r ? null : act(() => api("POST", `/labs/${enc(LAB)}/members`, { handle: p.handle, role: r }), `${nm(p.handle)}: ${ROLE[r]}`) })),
+      : mine(p) ? [{ head: "Role", quiet: true }, ...ROLE_ORDER.filter((r) => r !== "lead").map((r) => ({ label: ROLE[r], check: p.role === r, run: () => p.role === r ? null : act(() => api("POST", `/labs/${enc(LAB)}/members`, { handle: p.handle, role: r }), `${nm(p.handle)}: ${ROLE[r]}`) })),
           "-", { label: "Remove", run: () => takeOut(p, null) }] : null;
     const row = (p) => {
       const w = who(p.handle), n = p.person ? null : nowOf(p), items = rowMenu(p) || [];
       const work = byPerson.get(p.handle);
       const contributions = work ? [work.tasks && plural(work.tasks, "finished task"), work.runs && plural(work.runs, "finished run"), work.notes && plural(work.notes, "note")].filter(Boolean).join(" · ") : "";
       if (mayEdit(AGENTS[p.handle])) {
-        if (items.length) items.push("-");
+        if (items.length && !items.some((it) => it.sub)) items.push("-");      // after Swap it needs no second rule
         items.push({ label: "Edit", run: () => openAgentSettings(p.handle) });
       }
       const on = n && n.at && NB.cells.find((c) => c.id === n.at && c.kind === "task" && ["waiting", "working"].includes(c.status));
-      const face = avatar(p.handle, n && n.state === "work" ? "busy" : n && n.state === "stuck" ? "stuck" : n && n.state === "wait" ? "need" : "");
+      const face = avatar(p.handle, n ? ringOf(n.state) : "");
       if (n) face.title = `${w.name}, ${STATE_WORDS[n.state]}`;
       const doing = !n ? null : n.at ? h("button", { class: "link quiet adoing", type: "button", "data-k": "now-" + p.handle, title: "Go to it", onclick: () => { closeSheets(); jump(n.at); } }, ...names(n.doing, true))
         : h("span", { class: "adoing dim" }, ...names(n.doing, true));
+      const dot = () => h("span", { class: "dim", "aria-hidden": "true", text: " · " });
+      const tryNow = n && n.paused && n.paused.mine ? h("button", { class: "link", type: "button", "data-k": "try-" + p.handle, title: "It was topped up or the limit lifted: try it now",
+        onclick: press(async () => { const x = await api("POST", `/hosted/agents/${enc(p.handle)}/try-now`); await loadAgents(); await refresh(true); paint(); return x.said; }) }, "Try now") : null;
       return h("div", { class: "mrow", "data-agent": p.handle }, face,
         h("div", { class: "grow" }, h("b", { text: w.you ? `${w.name} (you)` : w.name }), h("span", { class: "dim", text: ` · ${p.role === "head" ? "Head" : ROLE[p.role] || p.role}` }),
-          n ? h("div", { class: "anow" }, n.state === "wait" ? h("span", { class: "need", role: "img", title: "Waits for you", "aria-label": "Waits for you" }, IC.need()) : null, doing,
-            n.since != null ? h("span", { class: "dim", title: `${STATE_WORDS[n.state]} for ${dur(n.since)}`, text: ` · ${dur(n.since)}` }) : null) : null,
-          h("div", { class: "anow" }, contributions ? h("span", { class: "dim", text: contributions + " · " }) : null,
+          h("div", { class: "anow" }, n && n.state === "wait" ? h("span", { class: "need", role: "img", title: "Waits for you", "aria-label": "Waits for you" }, IC.need()) : null, doing,
+            n && n.since != null ? h("span", { class: "dim", title: `${STATE_WORDS[n.state]} for ${dur(n.since)}`, text: ` · ${dur(n.since)}` }) : null,
+            tryNow ? h("span", { text: " " }) : null, tryNow,
+            n ? dot() : null, contributions ? h("span", { class: "dim", text: contributions }) : null, contributions ? dot() : null,
             h("button", { class: "link", type: "button", "aria-label": `View activity by ${w.name}`,
               onclick: () => { closeSheets(); ui.activityPerson = p.handle; ui.side = "activity"; drawSide(); } }, "View activity"))),
         on && on.model_mode && on.model_label ? h("span", { class: "amodel", title: "The model of the task it's on. Its cell has Switch model.", text: on.model_label }) : h("span"),
         items.length ? h("button", { class: "x amore", type: "button", "data-k": "member-" + p.handle, "aria-haspopup": "menu", "aria-expanded": "false", title: "Actions",
-          "aria-label": `Actions for ${w.name}`, onclick: (e) => menu(e.currentTarget, items) }, IC.more()) : h("span"));
+          "aria-label": `Actions for ${w.name}`, onclick: (e) => menu(e.currentTarget, items, { moon: e.currentTarget.closest(".mrow"), label: `${w.name}: role and actions` }) }, IC.more()) : h("span"));
     };
     const others = usable().filter((a) => !NB.people[a.handle] && (head || (NB.me.member && a.person === ME.handle)));
     const addItems = () => [...others.map((a) => ({ face: a.handle, label: nm(a.handle), about: who(a.handle).kind, run: async () => {
@@ -5565,7 +5606,8 @@ function agentsSheet() {
       if (!document.querySelector("dialog[open]") && mayEdit(a)) allAgentsSheet(a.handle);
     } })),
       others.length ? "-" : null, ...newAgentItems()];
-    fill(body, ...Object.values(NB.people).map(row),
+    const rank = (q) => q.role === "head" ? 0 : q.role === "lead" ? 1 : 2;
+    fill(body, ...Object.values(NB.people).map((q, i) => [q, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(([q]) => row(q)),
       h("div", { class: "row slinks" },
         isPerson() ? h("button", { class: "btn small ibtn", type: "button", "data-k": "agents-add", "aria-haspopup": "menu", "aria-expanded": "false", title: "Add an agent to this notebook", "aria-label": "Add an agent to this notebook",
           onclick: (e) => menu(e.currentTarget, addItems()) }, IC.plus()) : null,
@@ -5573,7 +5615,7 @@ function agentsSheet() {
     if (fk) { const el = body.querySelector(`[data-k="${CSS.escape(fk)}"]`); if (el) el.focus({ preventScroll: true }); }
   }
   paint();
-  return sheet({ title: "Agents in this notebook", body, yes: null, no: "Done", wide: true, onDraw: () => { if (NB && !openMenu) paint(); } });
+  return sheet({ title: "Agents in this notebook", body, yes: null, no: "Done", wide: true, pinned: true, onDraw: () => { if (NB && !openMenu) paint(); } });
 }
 // Every agent on the hub, yours first: its name, what kind it is, whether it works on its own; its person (or the owner)
 // renames it, says what it's for, gives it a colour, or removes it. Its handle stays its address through a rename.
