@@ -310,8 +310,12 @@ function menu(btn, items, opts) {
   host.append(box);
   const band = row ? h("div", { class: "mband", "aria-hidden": "true" }) : null;
   let moon = false;
-  if (row) { box.classList.add("moon"); moon = innerWidth - host.getBoundingClientRect().right - 8 >= box.offsetWidth;
-    if (moon) { host.append(band); row.classList.add("lit"); } else box.classList.remove("moon"); }
+  let slid = false;
+  if (row) { box.classList.add("moon");
+    const dr = host.getBoundingClientRect(), need = box.offsetWidth + 8 - (innerWidth - dr.right);
+    if (need > 0 && dr.left - need >= 8) { host.style.right = `${2 * need}px`; slid = true; }      // no room beside it: the sheet moves over (centred by auto margins, so twice)
+    moon = innerWidth - host.getBoundingClientRect().right - 8 >= box.offsetWidth;
+    if (moon) { host.append(band); row.classList.add("lit"); } else { box.classList.remove("moon"); if (slid) { host.style.right = ""; slid = false; } } }
   btn.setAttribute("aria-expanded", "true");
   const kids = () => [...box.querySelectorAll("button:not(:disabled)")];
   function keys(e) {
@@ -329,7 +333,9 @@ function menu(btn, items, opts) {
       Object.assign(band.style, { left: `${rr.right}px`, top: `${Math.max(rr.top, lr.top)}px`, width: `${Math.max(0, dr.right - rr.right)}px`, height: `${Math.min(rr.bottom, lr.bottom) - Math.max(rr.top, lr.top)}px` });
       box.style.maxHeight = `${dr.height}px`;
       box.style.left = `${dr.right - 1}px`;
-      box.style.top = `${Math.max(dr.top, Math.min(rr.top + rr.height / 2 - box.offsetHeight / 2, dr.bottom - box.offsetHeight))}px`;
+      const hgt = box.offsetHeight; let top = Math.max(dr.top, Math.min(rr.top + rr.height / 2 - hgt / 2, dr.bottom - hgt));
+      if (dr.bottom - (top + hgt) < 12) top = dr.bottom - hgt; else if (top - dr.top < 12) top = dr.top;      // near an edge: on it, never a sliver off
+      box.style.top = `${top}px`;
       return;
     }
     const r = btn.getBoundingClientRect();
@@ -354,7 +360,7 @@ function menu(btn, items, opts) {
   }
   function close() {
     if (openMenu !== me) return;
-    openMenu = null; box.remove(); if (band) band.remove(); if (row) row.classList.remove("lit"); btn.setAttribute("aria-expanded", "false"); retryDraw();
+    openMenu = null; box.remove(); if (band) band.remove(); if (row) row.classList.remove("lit"); if (slid) host.style.right = ""; btn.setAttribute("aria-expanded", "false"); retryDraw();
     document.removeEventListener("keydown", keys, true); document.removeEventListener("pointerdown", away, true);
     document.removeEventListener("scroll", place, true);
     window.removeEventListener("resize", place);
