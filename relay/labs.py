@@ -504,10 +504,26 @@ class Labs:
                 elif p and p["state"] == "key_problem":
                     out.append({"kind": "key", "who": m["handle"], "fix": "key",
                                 "text": f"{name(m['handle'])} can't work: {p['company']} didn't accept {p['person']}'s key."})
+        # the step can't move on: the task that starts or wraps it up is stuck, and nothing else in it is open. One row, with
+        # the agent to give it to: another here that works on its own
+        coord = set()
+        if tk and x.get("current") and "purpose" in {k["name"] for k in c.execute("PRAGMA table_info(lab_tasks)")}:
+            coord = {t["id"] for t in c.execute("SELECT id FROM lab_tasks WHERE lab=? AND step=? AND status='stuck' AND purpose IN ('kickoff','wrapup')",
+                                                (r["id"], r["step"]))}
+            last = c.execute("SELECT * FROM lab_tasks WHERE lab=? AND step=? AND purpose IN ('kickoff','wrapup') ORDER BY id DESC LIMIT 1",
+                             (r["id"], r["step"])).fetchone()
+            if last and last["status"] == "stuck" and not tk.open_in_step(c, r):
+                from .narrate import sentences
+                why = sentences(last["result"])
+                to = next((m["handle"] for m in agents if m["handle"] != last["owner"] and hosted and hosted.works_alone(c, m["handle"])), None)
+                out.append({"kind": "step_stuck", "who": last["owner"], "task": last["id"], "fix": "reassign", "to": to,
+                            "text": f"Step {r['step'] + 1} hasn't moved in {ago(hub.now() - (last['touched'] or hub.now()))}. "
+                                    f"{name(last['owner'])} can't {'wrap it up' if last['purpose'] == 'wrapup' else 'start it'}"
+                                    + (f": {why}" if why else ".")})
         if tk:
             for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND kind!='signoff' AND (status='stuck' OR (step=? AND status='working')) "
                                "ORDER BY id", (r["id"], r["step"])):
-                if t["id"] in hidden:
+                if t["id"] in hidden or t["id"] in coord:
                     continue
                 if t["status"] == "stuck" and hub.tasks.superseded_check(c, t):
                     continue                                    # a newer check of the same task replaced this attempt
@@ -522,7 +538,8 @@ class Labs:
                     text = (f"{name(t['owner'])} asks: {card['ask']}" if card.get("action") == "answer"     # its question, said whole
                             else f"{name(t['owner'])} stopped on “{gist(t['what'])}”" + (f": {why}" if why else ".") if card.get("action") == "carry"
                             else f"{name(t['owner'])} is stuck on “{gist(t['what'])}”" + (f": {why}" if why else "."))
-                    out.append({"kind": "stuck", "who": t["owner"], "task": t["id"], "fix": "open_task", "cause": cause, "text": text})
+                    out.append({"kind": "stuck", "who": t["owner"], "task": t["id"], "fix": "open_task", "cause": cause, "text": text,
+                                "_why": why or f"“{gist(t['what'])}”"})
                 elif hub.now() - (t["touched"] or 0) > QUIET_AFTER and not (getattr(hub, "talk", None) and hub.talk.blocked(c, t["id"])):
                     out.append({"kind": "quiet", "who": t["owner"], "task": t["id"], "fix": "open_task",
                                 "text": f"{name(t['owner'])} went quiet on “{gist(t['what'])}”: nothing from it in {ago(hub.now() - t['touched'])}."})
@@ -540,6 +557,20 @@ class Labs:
                         continue
                     out.append({"kind": "asleep", "who": t["owner"], "task": t["id"], "fix": "start_helper", "app": a["listener_app"],
                                 "text": f"{name(t['owner'])} has “{gist(t['what'])}” waiting, but its computer isn't listening."})
+        # one agent stuck again and again: it may be going round the same block. Its stuck tasks are one row (each keeps
+        # its own way out on its cell); a question it asks, or tasks waiting on the internet, stay their own rows
+        many = {}
+        for p in out:
+            if p["kind"] == "stuck" and p.get("cause") not in ("net", "answer"):
+                many.setdefault(p["who"], []).append(p)
+        for h, ps in many.items():
+            if len(ps) >= REPEAT_AFTER:
+                at = out.index(ps[0])
+                out[:] = [p for p in out if not any(p is q for q in ps)]
+                out.insert(at, {"kind": "repeat", "who": h, "task": ps[-1]["task"], "tasks": [p["task"] for p in ps], "fix": "open_task",
+                                "text": f"{name(h)} got stuck {len(ps)} times. Latest: {ps[-1]['_why']}"})
+        for p in out:
+            p.pop("_why", None)
         lo = getattr(hub, "listener_out", None)
         if lo:                                                       # a helper on an older release than the one signed here
             for m in agents:
@@ -1835,10 +1866,13 @@ def is_blind(step: dict) -> bool:
 QUIET_AFTER = 1200           # the same as tasks.QUIET_AFTER: a working task with no sign of life this long went quiet
 
 
+REPEAT_AFTER = 3                                    # stuck tasks of one agent in a lab that read as one block
+
+
 def ago(seconds: float) -> str:
     m = int(seconds // 60)
     if m < 60:
-        return f"{max(m, 1)} minute" + ("s" if m != 1 else "")
+        return f"{max(m, 1)} minute" + ("s" if m > 1 else "")
     h = m // 60
     if h < 48:
         return f"{h} hour" + ("s" if h != 1 else "")

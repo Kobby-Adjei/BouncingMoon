@@ -3308,6 +3308,8 @@ function cellActions(c) {
     add("cancel", "Cancel", null, press(async () => { await api("POST", `/tasks/${c.task}/drop`); return "Cancelled"; }), { ask: "Cancel this task? It stays in the activity.", yes: "Cancel the task" });
   } else if (c.kind === "task" && c.result) add("copy-out", "Copy the result", null, () => copyText(c.result, "the result"));
   if (c.kind === "task") {
+    if ((head || c.giver === ME.handle) && !c.run && (!c.purpose || COORD.includes(c.purpose))) { const gs = givers(c);
+      if (gs.length) add("give", "Give to…", null, gs[0].run, { sub: () => gs.map((g) => ({ label: nm(g.handle), run: g.run })) }); }
     if (c.status === "done" && !c.purpose && agentsIn().some((a) => a.handle !== c.by)) add("second", c.checks.length ? "Another second opinion" : "Get a second opinion", null, () => secondOpinion(c));
     const a = AGENTS[c.by];
     if (a && a.person === ME.handle && a.model && ["waiting", "working"].includes(c.status) && (c.model_label || c.model_mode) && !openAsks(c).some((q) => q.proposal))
@@ -4267,6 +4269,8 @@ function taskFix(c) {
   return h("div", { class: "fixline", role: "status", "data-lift": "" }, h("span", { class: "why", text: why }), ...btns);
 }
 
+// the hub's own tasks that start and wrap up a step: any agent can do them, so they can be given to another (tasks.COORDINATING)
+const COORD = ["kickoff", "wrapup"];
 // the other agents in this notebook as faces: one tap gives them this task, with where it got to (POST /tasks/{n}/reassign)
 const givers = (c, instruction = "") => { const lab = LAB, task = c.task;
   if (!["waiting", "working", "stuck"].includes(c.status) || c.kind === "signoff") return [];
@@ -4574,7 +4578,7 @@ function talkBlock(c) {
   if (!r) return h("div", { class: "talk", "data-lift": lift }, list, h("div", { class: "treply" }, h("button", { class: "link", type: "button", "data-k": "reply-" + c.id,
     onclick: () => openReply(c, asked.length ? asked[asked.length - 1].id : null) }, asked.length ? "Answer" : "Reply")));
   const boss = isHead() || c.giver === ME.handle;
-  const others = boss && !c.purpose && c.kind !== "signoff" ? agentsIn().filter((p) => p.handle !== c.by) : [];
+  const others = boss && (!c.purpose || COORD.includes(c.purpose)) && c.kind !== "signoff" ? agentsIn().filter((p) => p.handle !== c.by) : [];
   const to = others.length ? select([[c.by, `${nm(c.by)} (keeps it)`], ...others.map((p) => [p.handle, nm(p.handle)])], r.to || c.by, { "aria-label": "Who gets it", "data-k": "reply-to-" + c.id }) : null;
   const ta = h("textarea", { class: "field", rows: "2", maxlength: "2000", "data-k": "reply-text-" + c.id, "aria-label": `Reply to ${nm(c.by)}`,
     placeholder: openAsks(c).length ? "Your answer" : `Tell ${nm(c.by)} something`, });
@@ -5247,7 +5251,7 @@ function nextSteps() {
       alt: can ? [{ label: "See the test", k: "see", run: () => jump(did) }] : null });
   }
   // what waits for you comes first, a limit before anything it stopped (a task stuck at the limit is the same thing)
-  const rank = { hub_address: 0, budget: 0, cloud_limit: 0, approval: 1, join: 1, offer: 1, key: 2, asleep: 3, helper_old: 3, stuck: 4, quiet: 4, machine: 5 };
+  const rank = { hub_address: 0, budget: 0, cloud_limit: 0, approval: 1, join: 1, offer: 1, key: 2, step_stuck: 2, asleep: 3, helper_old: 3, stuck: 4, repeat: 4, quiet: 4, machine: 5 };
   const limited = lab.problems.some((p) => p.kind === "budget" || p.kind === "cloud_limit");
   const probs = lab.problems.filter((p) => p.kind in rank && !(limited && (p.kind === "stuck") && /limit|cloud time|AI budget/i.test(p.text)))
     .sort((a, b) => rank[a.kind] - rank[b.kind]);
@@ -5291,6 +5295,12 @@ function nextSteps() {
     else if (p.kind === "join") { const hd = p.who;
       add(p.text, "Let them in", press(async () => { await api("POST", `/labs/${enc(id)}/members`, { handle: hd, role: NB && LAB === id && !(AGENTS[hd] && AGENTS[hd].role === "human") ? roleFor(hd, Object.values(NB.people).map((q) => [q.handle, q.role])) : "member" }); return `${hd} is in`; }), "join");
       out[out.length - 1].alt = [{ label: "Decline", k: "decline", run: here(id, press(async () => { await api("DELETE", `/labs/${enc(id)}/join-asks/${enc(hd)}`); return "Declined"; })) }]; }
+    else if (p.kind === "step_stuck") { const task = p.task, to = p.to, c = NB.cells.find((k) => k.id === `t${task}`);
+      add(p.text, to && isHead() ? `Give it to ${nm(to)}` : "Go to it",
+        to && isHead() ? press(async () => { await api("POST", `/tasks/${task}/reassign`, { to }); return `${nm(to)} has it`; }) : () => jump(`t${task}`), "step-stuck");
+      Object.assign(out[out.length - 1], { at: `t${task}`, mark: true, ...(c && can && isHead() ? { faces: givers(c).filter((g) => g.handle !== to) } : {}) }); }
+    else if (p.kind === "repeat") { const task = p.task;
+      add(p.text, "Go to the latest", () => jump(`t${task}`), "repeat"); Object.assign(out[out.length - 1], { at: `t${task}`, mark: true }); }
     else if (p.kind === "hub_address") out.push({ why: p.text, label: null, run: null, k: "hub-address" });   // fixed in the hub's settings, not here
     else if (p.kind === "machine") p.fix === "modal_key" || p.fix === "hf_key" ? add(p.text, "Add it in Keys", () => openKeys(p.fix === "hf_key" ? "huggingface" : "modal", true), "machine") : add(p.text, "Connect", runtimeSheet, "machine");
   }
@@ -5329,7 +5339,7 @@ function nextSteps() {
   return out.map((x, i) => [x, i]).sort((a, b) => first(a[0]) - first(b[0]) || a[1] - b[1]).map(([x]) => x);
 }
 // what blocks on you (a run or a question waiting, a limit, a key, stuck work) comes before what would only help
-const NEEDS_YOU = new Set(["stopped", "hub-address", "budget", "cloud_limit", "key", "fetch", "held", "approve", "lock-run", "model", "question", "proposal", "join", "offer", "note", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"]);
+const NEEDS_YOU = new Set(["stopped", "hub-address", "budget", "cloud_limit", "key", "fetch", "held", "approve", "lock-run", "model", "question", "proposal", "join", "offer", "note", "signoff", "step-stuck", "stuck", "repeat", "quiet", "asleep", "helper-old", "machine"]);
 // A decision as a row: its words, one main button, the rest behind ⋯, and for a stuck task the faces to give it to.
 // The main button is the one marked first among its choices, else its own action. "Go to it" is the row's words.
 function rowOf(x) {
@@ -5348,7 +5358,7 @@ function rowOf(x) {
 function barPick() {
   if (!NB || !isPerson()) return null;
   const all = nextSteps();
-  const order = ["stopped", "hub-address", "budget", "cloud_limit", "fetch", "key", "question", "held", "model", "proposal", "approve", "lock-run", "join", "offer", "note", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"];
+  const order = ["stopped", "hub-address", "budget", "cloud_limit", "fetch", "key", "question", "held", "model", "proposal", "approve", "lock-run", "join", "offer", "note", "signoff", "step-stuck", "stuck", "repeat", "quiet", "asleep", "helper-old", "machine"];
   const needs = all.filter((x) => NEEDS_YOU.has(x.k)).map((x, i) => [x, i]).sort((a, b) => order.indexOf(a[0].k) - order.indexOf(b[0].k) || a[1] - b[1]).map(([x]) => rowOf(x));
   return { all, needs, ideas: all.filter((x) => !NEEDS_YOU.has(x.k)) };
 }
