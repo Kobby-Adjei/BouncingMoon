@@ -199,7 +199,7 @@ def checks(x, only):
     def _():
         scene(pg, stuck("keys"))
         with x.req(pg, "GET", "/me/keys$"): row(pg, "stuck").locator(".nacts > .btn", has_text="Fix it in Keys").click()
-        pg.wait_for_selector(".klist")
+        pg.wait_for_selector(".kbox")
 
     @on("CT17 Go ahead: it stopped after its plan was approved")
     def _():
