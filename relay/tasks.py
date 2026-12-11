@@ -43,6 +43,7 @@ QUIET_AFTER = 1200            # seconds a task can say "working" without a sign 
 FIX_ROUNDS = 2                # a failed check's fix, then its check failing again: this many rounds, then the person decides
 ALIVE_EVERY = 60              # a connected agent's tool calls mark its working task alive at most this often
 THEN_MAX = 3                  # tasks an agent may hand on in one finish_task
+STUCK_CHECKS_MAX = 2          # checks of one task that got stuck: after these, an agent doesn't check it again
 RESULT_MAX = 32_000           # a task's full result, kept whole: a checker reads every citation in it
 ASK_MAX, ANSWER_MAX = 200, 48  # a stuck task's one question for the person, and each answer they can tap (2 or 3)
 STUCK_NEEDS = ("Stuck needs `ask`: the one question the person answers to unblock you, in plain words (\"Measure the other 27 "
@@ -369,6 +370,14 @@ class Tasks:
             gone = self.withdrawn_idea(c, target)
             if gone:
                 raise TaskError(f"Task {checks} worked on {gone}, which was withdrawn: it takes no new work, checks included.")
+            if target["kind"] == "check":            # a check of a check never ends: the verdict stands on the work
+                raise TaskError(f"Task {checks} is itself a check of task {target['checks']}. Check task {target['checks']} instead.")
+            if target["status"] == "dropped":
+                raise TaskError(f"Task {checks} was taken back: there's nothing to check.")
+            stuck = c.execute("SELECT COUNT(*) FROM lab_tasks WHERE kind='check' AND checks=? AND status='stuck'", (target["id"],)).fetchone()[0]
+            if stuck >= STUCK_CHECKS_MAX and c.execute("SELECT 1 FROM agents WHERE handle=? AND role='agent'", (me,)).fetchone():
+                raise TaskError(f"Task {checks} was checked {stuck} times and each check got stuck. Don't check it again: "
+                                f"{lab['head']} decides what's next from the last check.")
             kind = "check"
         owner = self._pick(c, lab, to, target["owner"] if target else None)
         if target and owner == target["owner"]:
@@ -787,6 +796,13 @@ class Tasks:
             raise TaskError(f"Task {n} isn't finished yet.")
         if r["status"] == "dropped":
             raise TaskError(f"Task {n} was taken back: there's nothing to send back.")
+        if r["owner"] != lab["head"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], r["owner"])).fetchone():
+            raise TaskError(f"{r['owner']} isn't in this notebook any more: give the task to someone who is.")
+        if r["purpose"] in COORDINATING:              # one coordinator per step: a newer one open means the step moved on
+            m = c.execute("SELECT id FROM lab_tasks WHERE lab=? AND step=? AND purpose IN ('kickoff','wrapup') AND id!=? "
+                          "AND status IN ('waiting','working','stuck') ORDER BY id DESC LIMIT 1", (r["lab"], r["step"], n)).fetchone()
+            if m:
+                raise TaskError(f"The step has already moved on from task {n}: reply on task {m['id']} instead.")
         gone = self.withdrawn_idea(c, r)
         if gone:
             raise TaskError(f"Task {n} works on {gone}, which was withdrawn: it takes no new work. Propose the idea again to work on it.")
@@ -847,6 +863,7 @@ class Tasks:
                 raise TaskError(f"Task {n} is {r['status']}: the step has already moved on from it.")
             c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (self.hub.now(), n))
             self._ended(c, n)
+            self._drop_checks_of(c, lab, n)
             if open_:                                   # a finished task taken back retracts its result (a check's verdict)
                 self._finished(c, self.row(c, n))       # the step's last open task gone: its coordinator may wrap it up
             hy = getattr(self.hub, "hypotheses", None)
@@ -1107,6 +1124,35 @@ class Tasks:
     def open_in_step(self, c, lab) -> list:
         return c.execute("SELECT * FROM lab_tasks WHERE lab=? AND step=? AND kind!='signoff' AND status IN ('waiting','working') ORDER BY id",
                          (lab["id"], lab["step"])).fetchall()
+
+    def _drop_checks_of(self, c, lab, n: int) -> list:
+        """Work taken back takes its open checks with it: they could never give a verdict that counts."""
+        ids = [k["id"] for k in c.execute("SELECT id FROM lab_tasks WHERE kind='check' AND checks=? AND status IN ('waiting','working','stuck')", (n,))]
+        for k in ids:
+            c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (self.hub.now(), k))
+            self._ended(c, k)
+            self.hub.labs.event(c, lab, "task", f"Task {k} taken back with task {n}, the work it checked.", ref=k)
+            ids += self._drop_checks_of(c, lab, k)
+        return ids
+
+    def tidy(self) -> list:
+        """Open checks that can never end (of work taken back, or of another check) are taken back. Runs at start, so
+        a notebook left in that state by an older release mends itself."""
+        with self.hub.store.tx() as c:
+            rows = c.execute("SELECT k.id, k.lab, k.checks FROM lab_tasks k JOIN lab_tasks w ON w.id=k.checks WHERE k.kind='check'"
+                             " AND k.status IN ('waiting','working','stuck') AND (w.status='dropped' OR w.kind='check') ORDER BY k.id").fetchall()
+            done = []
+            for r in rows:
+                if c.execute("SELECT status FROM lab_tasks WHERE id=?", (r["id"],)).fetchone()["status"] == "dropped":
+                    continue
+                lab = self.hub.labs.row(c, r["lab"])
+                c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (self.hub.now(), r["id"]))
+                self._ended(c, r["id"])
+                self.hub.labs.event(c, lab, "task", f"Task {r['id']} taken back: task {r['checks']}, which it checked, can't be "
+                                                    "checked (taken back, or itself a check).", ref=r["id"])
+                done += [r["id"]] + self._drop_checks_of(c, lab, r["id"])
+                self.hub.lab_changed(c, lab["thread"])
+            return done
 
     def _ended(self, c, n: int) -> None:
         """A task is over (finished, stuck or taken back): a question it asked needs no answer now."""

@@ -2,7 +2,8 @@
 every action (relay/rules.py, and what the simulator watches while work runs). Hypothesis picks the sequences and,
 when a rule breaks, shrinks the failure to the shortest sequence that still breaks it.
 
-People here: give and check work, take a task back or give it to another agent (also in the middle of a run), stop it,
+People here: give and check work (also work that isn't finished, was taken back, or is a check), press Approve on
+anything, take a task back or give it to another agent (also in the middle of a run), stop it,
 take an agent out (with or without someone taking over), bring it back in another role, make another agent the lead,
 move an agent to another key, remove a key, let a key run out of credit or be refused or rate-limited, have a provider
 go down, pause and resume, switch autopilot, and let time pass. At the end everything is mended and time passes: every
@@ -74,6 +75,20 @@ class Notebook(RuleBasedStateMachine):
         n = self.pick(i, ("done",))
         if n:
             self.api("post", f"{self.lab()}/tasks", json={"to": who, "what": "Check this.", "checks": n})
+
+    @rule(i=st.integers(0, 50), who=st.sampled_from(AGENTS))
+    def check_anything(self, i, who):
+        """A check of work in any state: open, stuck, taken back, or itself a check."""
+        n = self.pick(i, ("waiting", "working", "stuck", "done", "dropped"))
+        if n:
+            self.api("post", f"{self.lab()}/tasks", json={"to": who, "what": "Check this.", "checks": n})
+
+    @rule(i=st.integers(0, 50), now=st.booleans())
+    def approve(self, i, now):
+        """Approve pressed on any task, again and again, whether or not anything waits for it."""
+        n = self.pick(i, ("waiting", "working", "stuck", "done"))
+        if n:
+            self.act(now, lambda: self.api("post", f"/tasks/{n}/reply", json={"text": "Approve"}))
 
     @rule(i=st.integers(0, 50), to=st.sampled_from(AGENTS), now=st.booleans())
     def give_to_another(self, i, to, now):

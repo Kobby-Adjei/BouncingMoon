@@ -2254,6 +2254,10 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     labs.hub.tasks = tasks                       # moving on closes the sign-off a lab was waiting for
     experiments.hub.on_run_end = tasks.run_ended  # a run that ends goes back to whoever proposed it, as a task
     tasks_mod.mount(app, SimpleNamespace(auth=auth, store=store), tasks)
+    try:                                          # checks that can never end, left by an older release, are taken back
+        tasks.tidy()
+    except Exception:
+        logging.getLogger("relay.hub").exception("tidying checks failed")
     from . import talk as talk_mod                    # replies on a task while it runs, and an agent's questions (talk.py)
     talk = talk_mod.Talk(SimpleNamespace(store=store, now=_now, labs=labs, tasks=tasks, person_of=person_of, lab_changed=lab_changed))
     app.state.talk = talk
