@@ -245,3 +245,53 @@ def test_work_an_agent_the_hub_doesnt_run_hasnt_picked_up_shows_after_an_hour(hu
     with app.state.store.tx() as cx:
         cx.execute("UPDATE lab_tasks SET touched=touched-7300, created=created-7300 WHERE id=?", (k,))
     assert not [p for p in c.get(f"/labs/{lab['id']}", headers=H(t["kobby"])).json()["problems"] if p.get("task") == k]
+
+
+# ---------------------------------------------------------------- "go ahead" in the notebook's box (task 646)
+def say_in_box(c, t, lab, to, what):
+    return c.post(f"/labs/{lab['id']}/tasks", headers=H(t["kobby"]), json={"to": to, "what": what})
+
+
+def test_go_ahead_in_the_box_answers_the_agents_open_question(hub):
+    app, c, t, lab = hub
+    n = task(c, t, lab, "codex", "Plan the picture test.")
+    app.state.tasks.start("codex", n)
+    app.state.talk.ask("codex", n, "Use the 40 packed clips for the picture test?", ["Yes", "No"])
+    before = count(app)
+    r = say_in_box(c, t, lab, "codex", "go ahead").json()
+    assert r["did"] == "answered" and r["task"] == n and count(app) == before
+
+
+def test_go_ahead_in_the_box_approves_what_its_finished_work_asked(hub):
+    app, c, t, lab = hub
+    n = task(c, t, lab, "codex", "Plan it.")
+    app.state.tasks.start("codex", n)
+    app.state.tasks.finish("codex", n, "The pilot worked.\nNeeds from you: approve the full run on 12 clips.", [])
+    before = count(app)
+    r = say_in_box(c, t, lab, "codex", "Go ahead").json()
+    assert r["task"] == n and r["did"] in ("go", "sent_back") and count(app) == before
+    assert status(app, n) == "waiting"                                  # its own work goes on, with its own context
+
+
+def test_go_ahead_with_nothing_waiting_is_still_a_task(hub):
+    app, c, t, lab = hub
+    r = say_in_box(c, t, lab, "codex", "go ahead").json()
+    assert r["task"]["owner"] == "codex"
+
+
+def test_the_leads_three_lines_are_never_cut_mid_word(hub):
+    """The live update read "…no new ca": it was cut at 400 characters."""
+    app, c, t, lab = hub
+    c.post(f"/labs/{lab['id']}/members", headers=H(t["kobby"]), json={"handle": "codex", "role": "lead"})
+    n = task(c, t, lab, "codex", "Lead the step.")
+    app.state.tasks.start("codex", n)
+    where = ("Where we are: the literature search is complete and the pilot and clip checks hold.\n"
+             "Who did what: researchers ran the tests; independent checkers re-counted the answers and checked the clips.\n"
+             "What happens next: the lead will try to advance the notebook, then prepare the picture test. Two old clip-check "
+             "tasks still need record handling; no new cards for you, and the picture test waits only for its pictures.")
+    assert 400 < len(where) <= 500
+    app.state.narration.narrate("codex", n, None, where=where)
+    with app.state.store.ro() as cx:
+        assert cx.execute("SELECT say FROM narration WHERE lab=? AND ref='where'", (lab["id"],)).fetchone()["say"] == where
+    with pytest.raises(ValueError, match="Say it in under 400"):
+        app.state.narration.narrate("codex", n, None, where=where + " " + "More detail. " * 10)

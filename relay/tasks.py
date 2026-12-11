@@ -1343,7 +1343,7 @@ def mount(app, hub, tasks: Tasks) -> None:
         except TaskError as e:
             raise HTTPException(400, str(e)) from None
         except Exception as e:
-            if type(e).__name__ == "LabError":
+            if type(e).__name__ in ("LabError", "TalkError"):
                 raise HTTPException(400, str(e)) from None
             raise
 
@@ -1382,6 +1382,15 @@ def mount(app, hub, tasks: Tasks) -> None:
                 return ""
 
         def run():
+            talk = getattr(tasks.hub, "talk", None)
+            if talk and me["role"] == "human" and not body.checks and not body.hypothesis:
+                from .talk import go_ahead                  # "go ahead" to an agent waiting on this person: it is the answer
+                if go_ahead(body.what):
+                    with hub.store.ro() as c:
+                        lab = tasks.hub.labs.find(c, who(me)["handle"], lab_id)
+                        got = talk.waiting_ok(c, lab["id"], who(me)["handle"], body.to.strip().lstrip("@").lower())
+                    if got:
+                        return talk.reply(who(me)["handle"], got[0], body.what, ask=got[1])
             state = standing()
             with hub.store.tx() as c:
                 brief = None

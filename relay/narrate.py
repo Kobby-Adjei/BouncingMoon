@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS narration(
   PRIMARY KEY(lab, ref));
 """
 SAY_MAX = 200                 # characters in one line
+WHERE_MAX = 500               # characters in the lead's three lines: asked for under 400, kept whole up to this, never cut
 SAY_TOOLS = ("run_code", "run_experiment", "give_task", "inspect_data")      # tools that start work: they take `say`
 PLAN_ITEMS = 8                # items listed under the current step
 SAY_DESCRIPTION = ("One short line to the person, before this runs: what you're doing for them and why, said to them as "
@@ -920,7 +921,9 @@ class Narration:
     def narrate(self, me: str, task, say, of: Optional[str] = None, where: Optional[str] = None) -> str:
         """narrate: the outcome line of the run or check the agent just did (or the one `of` names) in this task; with
         none, the task's own line for now."""
-        say, where = line(say), (str(where).strip()[:400] or None) if where else None
+        say, where = line(say), (str(where).strip() or None) if where else None
+        if where and len(where) > WHERE_MAX:        # cut, it would end mid-word on the person's screen: the lead says it shorter
+            raise ValueError(f"where: {len(where)} characters. Say it in under 400: one short sentence per line.")
         if not say and not where:
             raise ValueError("say: one short line on what it showed.")
         with self.hub.store.tx() as c:
