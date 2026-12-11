@@ -103,3 +103,101 @@ def test_a_finish_refused_three_times_for_one_reason_stops_early(lab, monkeypatc
     t = until(lambda: (lambda x: x if x["status"] in ("done", "stuck") else None)(c.get(f"/tasks/{n}", headers=H(kobby)).json()))
     assert t["status"] == "stuck" and len(tries) == HO.REPEATS_MAX == 3
     assert "refused 3 times for the same reason. Task 362 isn't finished yet" in t["result"]
+
+
+# ---------------------------------------------------------------- the notebook mends itself (the same night, part two)
+def status(app, n):
+    with app.state.store.ro() as cx:
+        return cx.execute("SELECT status FROM lab_tasks WHERE id=?", (n,)).fetchone()["status"]
+
+
+def test_a_check_of_a_check_or_of_work_taken_back_is_refused(hub):
+    app, c, t, lab = hub
+    n = task(c, t, lab, "codex", "Screen the clips.")
+    k = task(c, t, lab, "gemini", "Check the screening.", checks=n)
+    r = c.post(f"/labs/{lab['id']}/tasks", headers=H(t["kobby"]), json={"to": "amabot", "what": "Check the check.", "checks": k})
+    assert r.status_code == 400 and f"Task {k} is itself a check of task {n}. Check task {n} instead." in r.text
+    gone = task(c, t, lab, "codex", "Caption test.")
+    c.post(f"/tasks/{gone}/drop", headers=H(t["kobby"]))
+    r = c.post(f"/labs/{lab['id']}/tasks", headers=H(t["kobby"]), json={"to": "gemini", "what": "Check it.", "checks": gone})
+    assert r.status_code == 400 and "was taken back: there's nothing to check" in r.text
+
+
+def test_taking_work_back_takes_its_open_checks_with_it(hub):
+    app, c, t, lab = hub
+    n = task(c, t, lab, "codex", "Caption test.")
+    k = task(c, t, lab, "gemini", "Check the caption test.", checks=n)
+    with app.state.store.tx() as cx:                                    # a check that already finished keeps its place
+        cx.execute("UPDATE lab_tasks SET status='stuck' WHERE id=?", (k,))
+    assert c.post(f"/tasks/{n}/drop", headers=H(t["kobby"])).status_code == 200
+    assert status(app, n) == "dropped" and status(app, k) == "dropped"
+
+
+def test_at_start_checks_that_can_never_end_are_taken_back(hub):
+    """How lab_3e70b9fe9b was left: checks of a check (614-616 on 494) and of an Approve task taken back (618, 620 on 551)."""
+    app, c, t, lab = hub
+    work = task(c, t, lab, "codex", "Screening rerun.")
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE lab_tasks SET status='done' WHERE id=?", (work,))
+    first = task(c, t, lab, "gemini", "Check the screening.", checks=work)
+    gone = task(c, t, lab, "codex", "Approve")
+    late = [task(c, t, lab, "gemini", "Check the caption test.", checks=gone)]
+    with app.state.store.tx() as cx:                                    # written by an older release, past today's rules
+        cx.execute("UPDATE lab_tasks SET status='stuck' WHERE id=?", (first,))
+        cx.execute("UPDATE lab_tasks SET status='dropped' WHERE id=?", (gone,))
+        cx.execute("UPDATE lab_tasks SET status='stuck' WHERE id=?", (late[0],))
+        for _ in range(3):
+            late.append(cx.execute("INSERT INTO lab_tasks(lab,step,kind,owner,giver,what,checks,status,created,touched,turn) "
+                                   "VALUES (?,0,'check','amabot','kobby','Close the stuck check.',?,'stuck',0,0,0)", (lab["id"], first)).lastrowid)
+    from relay import rules
+    with app.state.store.ro() as cx:
+        assert len(rules.checks_can_end(cx)) == 4
+    assert sorted(app.state.tasks.tidy()) == sorted(late)
+    assert status(app, first) == "stuck" and all(status(app, k) == "dropped" for k in late)   # the real check stays
+    with app.state.store.ro() as cx:
+        assert rules.check(cx) == []
+    assert app.state.tasks.tidy() == []
+
+
+def test_after_two_stuck_checks_agents_stop_checking_and_the_person_sees_one_card(hub):
+    app, c, t, lab = hub
+    work = task(c, t, lab, "codex", "Screening rerun.")
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE lab_tasks SET status='done' WHERE id=?", (work,))
+    ks = [task(c, t, lab, "gemini", "Check the screening.", checks=work) for _ in range(2)]
+    with app.state.store.tx() as cx:
+        for k in ks:
+            cx.execute("UPDATE lab_tasks SET status='stuck', result='The original inspections cannot be opened.' WHERE id=?", (k,))
+    r = c.post(f"/labs/{lab['id']}/tasks", headers=H(t["amabot"]), json={"to": "gemini", "what": "Close the stuck check.", "checks": work})
+    assert r.status_code == 400 and "was checked 2 times and each check got stuck. Don't check it again: kobby decides" in r.text
+    cards = [p for p in c.get(f"/labs/{lab['id']}", headers=H(t["kobby"])).json()["problems"] if p.get("task") in ks]
+    assert [p["task"] for p in cards] == [ks[-1]]                        # one card: the latest check
+    assert cards[0]["text"].startswith("2 checks of “Screening rerun.” got stuck, so agents won't check it again. The last, by gemini")
+    assert task(c, t, lab, "amabot", "Check the screening once more.", checks=work)   # the person still may
+
+
+def test_approve_on_a_finished_kickoff_never_opens_a_second_coordinator(tmp_path, monkeypatch):
+    """Found by the chaos test's new Approve press: a finished kickoff sent back while its step's wrap-up was open made two
+    coordinators for one step."""
+    from relay import rules
+    from relay.tests.sim import H as SH, Sim
+    s = Sim(tmp_path, monkeypatch)
+    s.agent("glm", "claude", s.key("claude", "sk-ant-key-aaaa-0001"))
+    s.lab([{"handle": "glm", "role": "lead"}], False)
+    s.drain()
+    kick = next(t for t in s.tasks() if t.get("purpose") == "kickoff" or t["what"].startswith("Coordinate"))
+    r = s.c.post(f"/tasks/{kick['id']}/reply", headers=SH(s.tok), json={"text": "Approve"})
+    assert r.status_code == 400 and "The step has already moved on from task" in r.text
+    with s.app.state.store.ro() as cx:
+        assert rules.one_coordinator(cx) == []
+
+
+def test_approve_on_finished_work_of_an_agent_taken_out_never_reopens_it_for_them(hub):
+    """Also found by the chaos test: sending back a finished task reopened it for an agent no longer in the notebook."""
+    app, c, t, lab = hub
+    n = task(c, t, lab, "codex", "Summarise.")
+    app.state.tasks.start("codex", n)
+    app.state.tasks.finish("codex", n, "Two papers found.", [])
+    assert c.delete(f"/labs/{lab['id']}/members/codex", headers=H(t["kobby"])).status_code == 200
+    r = reply(c, t, n, "Approve")
+    assert r.status_code == 400 and "codex isn't in this notebook any more" in r.text and status(app, n) == "done"

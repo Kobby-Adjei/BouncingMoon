@@ -94,6 +94,20 @@ def checks_are_independent(c) -> list:
         " WHERE k.kind='check' AND k.status!='dropped' AND k.owner=w.owner")]
 
 
+def checks_can_end(c) -> list:
+    """No open check waits on work that was taken back or on another check: it could never give a verdict that counts."""
+    return [f"check {r['id']} is {r['status']} on task {r['checks']}, which is {'a check' if r['kind'] == 'check' else 'taken back'}"
+            for r in c.execute("SELECT k.id, k.status, k.checks, w.kind, w.status ws FROM lab_tasks k JOIN lab_tasks w ON w.id=k.checks"
+                               " WHERE k.kind='check' AND k.status IN ('waiting','working','stuck') AND (w.status='dropped' OR w.kind='check')")]
+
+
+def approvals_make_no_work(c) -> list:
+    """An OK ("Approve", "go ahead") is never itself a task: it approves something, or it is a note."""
+    from .talk import go_ahead
+    return [f"task {r['id']} for {r['owner']} asks only “{r['what']}”" for r in c.execute(
+        "SELECT id, owner, what FROM lab_tasks WHERE status!='dropped' AND length(what) < 60") if go_ahead(r["what"])]
+
+
 def spend_within_budget(c, slack: float = 0.05) -> list:
     """A lab never spends past its limit by more than one call's worth."""
     if not _has(c, "labs", "budget"):
@@ -107,7 +121,8 @@ def spend_within_budget(c, slack: float = 0.05) -> list:
     return out
 
 
-ALL = (one_coordinator, owners_are_here, moves_keep_everything, checks_are_independent, spend_within_budget)
+ALL = (one_coordinator, owners_are_here, moves_keep_everything, checks_are_independent, checks_can_end, approvals_make_no_work,
+       spend_within_budget)
 
 
 def check(c) -> list:

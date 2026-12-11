@@ -554,6 +554,12 @@ class Labs:
                     text = (f"{name(t['owner'])} asks: {card['ask']}" if card.get("action") == "answer"     # its question, said whole
                             else f"{name(t['owner'])} stopped on “{gist(t['what'])}”" + (f": {why}" if why else ".") if card.get("action") == "carry"
                             else f"{name(t['owner'])} is stuck on “{gist(t['what'])}”" + (f": {why}" if why else "."))
+                    tries = c.execute("SELECT COUNT(*) FROM lab_tasks WHERE kind='check' AND checks=? AND status='stuck'",
+                                      (t["checks"],)).fetchone()[0] if t["kind"] == "check" and t["checks"] else 0
+                    if tries >= 2:                       # checks of one task keep getting stuck: one card, the latest, says so
+                        w = c.execute("SELECT what FROM lab_tasks WHERE id=?", (t["checks"],)).fetchone()
+                        text = (f"{tries} checks of “{gist(w['what'] if w else '')}” got stuck, so agents won't check it again. "
+                                f"The last, by {name(t['owner'])}" + (f": {why}" if why else ".")) if card.get("action") != "answer" else text
                     out.append({"kind": "stuck", "who": t["owner"], "task": t["id"], "fix": "open_task", "cause": cause, "text": text,
                                 "_why": why or f"“{gist(t['what'])}”"})
                 elif hub.now() - (t["touched"] or 0) > QUIET_AFTER and not (getattr(hub, "talk", None) and hub.talk.blocked(c, t["id"])):
