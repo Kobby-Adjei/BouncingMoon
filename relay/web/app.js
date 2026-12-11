@@ -5131,10 +5131,10 @@ function workSpot() {
   const at = (id) => (id && $("c-" + id) ? id : null), step = NB.lab ? NB.lab.step : null, here = (c) => c.step == null || c.step === step;
   const tasks = NB.cells.filter((c) => c.kind === "task" && here(c));
   const stuck = [...tasks].reverse().find((c) => c.status === "stuck" && at(c.id));
-  if (stuck) return { id: stuck.id, state: "stopped", word: "Stopped" };
+  const busy = [...tasks].reverse().find((c) => c.status === "working" && at(c.id));
+  if (stuck && !busy) return { id: stuck.id, state: "stopped", word: "Stopped" };   // work that moved on past it is where you go
   const pick = isPerson() ? barPick() : null, need = pick && pick.needs.find((x) => at(x.at));
   if (need) return { id: need.at, state: "needs", word: "Needs you" };
-  const busy = [...tasks].reverse().find((c) => c.status === "working" && at(c.id));
   if (busy) return { id: busy.id, state: "working", word: "Working" };
   const last = [...NB.cells].reverse().find((c) => at(c.id));
   return last ? { id: last.id, state: "", word: "Newest" } : null;

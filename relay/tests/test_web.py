@@ -1279,13 +1279,14 @@ def test_the_notebook_reads_oldest_first_with_the_steps_as_dividers_and_follows_
 
 def test_the_notebook_opens_where_the_work_is_and_one_button_goes_back_there():
     """Kobby (Dec 11): a task stopped and he couldn't tell where, in a notebook of 1,325 cells that opened at the top.
-    It opens at a task of this step that stopped, else the first thing waiting on him, else the task working now, else
-    the newest cell; off screen, one button names that spot in its state's colour and goes back to it."""
+    It opens at a task of this step that stopped while nothing else works, else the first thing waiting on him, else the
+    task working now, else the newest cell; off screen, one button names that spot in its state's colour and goes back
+    to it. (Live: task 663 stayed stuck after the work moved on to 666 and 667: those are where it opens.)"""
     js, html = app_files()
     spot = js[js.index("function workSpot()"):js.index("function jumpNow()")]
     order = [spot.index(w) for w in ('word: "Stopped"', 'word: "Needs you"', 'word: "Working"', 'word: "Newest"')]
     assert order == sorted(order)
-    assert 'c.status === "stuck"' in spot and "here(c)" in spot and "pick.needs.find((x) => at(x.at))" in spot
+    assert 'c.status === "stuck"' in spot and "if (stuck && !busy)" in spot and "here(c)" in spot and "pick.needs.find((x) => at(x.at))" in spot
     assert "ui.spot = workSpot(); placeNow();" in js                     # recomputed on every draw, not on every scroll
     now = js[js.index("function placeNow()"):js.index("function coversSomething(el)")]
     assert "away = !incoming.unseen && !!spotEl && !onScreen(spotEl);" in now and "(incoming.unseen > 0 || away)" in now
