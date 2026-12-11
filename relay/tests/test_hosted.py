@@ -23,7 +23,7 @@ class FakeChat:
     def __init__(self, key, model, system, user, web=True):
         self.me = next(n for n in SCRIPT if f"You are {n}," in system)
         self.key, self.turns = key, list(SCRIPT[self.me])
-        SEEN[self.me] = {"system": system, "task": user, "results": [], "model": model}
+        SEEN[self.me] = {"system": system, "task": user, "results": [], "model": model, "key": key}
 
     def step(self, on_text, stopping):
         t = self.turns.pop(0) if self.turns else {"text": "done"}

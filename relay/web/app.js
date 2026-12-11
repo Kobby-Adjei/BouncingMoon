@@ -5600,6 +5600,9 @@ function allAgentsSheet(edit) {
     }
     // Full Claude Code: its own person's switch, saved the moment it flips (turning it on asks them to confirm it's them).
     // It also takes `helper full on` on that computer, so whoever runs the hub can never hand itself a shell there.
+    const hk = a.hosted && a.person === ME.handle ? a.hosted : null;
+    const keyNow = hk ? (hk.provider === "own" ? hk.on_key : hk.pinned ? hk.on_key : "") || "" : "";
+    const kp = hk ? keyPick(hk.provider, keyNow) : null;
     const fullBox = h("div", { class: "stack tight", "data-k": "agent-full" });
     if (a.person === ME.handle && ((a.listener && a.listener.app === "claude-code") || a.full)) {
       const box = h("input", { type: "checkbox", id: `f${++uid}`, "data-k": "agent-full-on", checked: !!a.full });
@@ -5626,6 +5629,7 @@ function allAgentsSheet(edit) {
       const color = (swatches.querySelector("input:checked") || {}).value || "";
       try {
         await api("PUT", `/agents/${enc(a.handle)}/profile`, { name: name.value.trim(), about: about.value.trim(), color });
+        if (kp && kp.value !== keyNow) await api("PUT", `/hosted/agents/${enc(a.handle)}/key`, { key: kp.value || null });
         const v = mc && mc.value();
         if (v && (v.mode !== a.model.mode || (v.mode === "pick" && v.model !== a.model.model))) {
           if (v.mode === "pick" && !v.model) throw new Error("Pick a model.");
@@ -5637,6 +5641,7 @@ function allAgentsSheet(edit) {
     }, onkeydown: (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); open = null; paint(); } } },
       h("div", { class: "agrid" }, field("Name", name), field("What it's for", about)),
       h("div", null, h("span", { class: "lab", text: "Colour" }), swatches),
+      kp ? field(hk.provider === "own" ? "Server" : "Key", kp) : null,
       a.model && a.person === ME.handle ? mbox : null,
       fullBox.childNodes.length ? fullBox : null,
       h("div", { class: "row" }, save, h("button", { class: "btn small", type: "button", onclick: () => { open = null; paint(); } }, "Cancel"), err));
@@ -5657,7 +5662,8 @@ function allAgentsSheet(edit) {
   const keyLine = (a) => { const k = a.hosted; if (!k || !k.key || !ME || k.person !== ME.handle) return null;
     const name = KEY_NAME[k.key] || k.key, bad = k.state === "key_problem", none = k.state === "no_key";
     return h("button", { class: "link akey" + (bad ? " danger" : none ? "" : " quiet"), type: "button", "data-k": "agent-key-" + a.handle, onclick: () => openKeys(k.key, bad || none) }, IC.key(),
-      bad ? `Your ${name} key didn't work. Replace it` : none ? `No ${name} key yet. Add it` : `Uses your ${name} key`); };
+      bad ? `Your ${name} key didn't work. Replace it` : none ? `No ${name} key yet. Add it`
+        : `Uses ${k.on_label ? `“${k.on_label}”` : `your ${name} key`}`); };
   function paint() {
     const list = allAgents();
     const row = (a) => {
@@ -5796,8 +5802,9 @@ async function hostedSheet(provider) {
         return h("div", { "data-k": "needs-key", class: "stack tight" }, h("p", { text: `It uses your ${p.company} key, kept in Keys for you alone.` }),
           h("div", { class: "row" }, h("div", { class: "grow" }, kin), ksave), kerr);
       })();
-    state = { p, handle, mc, on };
-    fill(rest, servers.length > 1 ? field("Server", server) : keyLine, listLine, handle.el,
+    const kp = own ? null : keyPick(p.id, "");
+    state = { p, handle, mc, on, kp };
+    fill(rest, servers.length > 1 ? field("Server", server) : kp ? field("Key", kp) : keyLine, listLine, handle.el,
       h("div", null, h("span", { class: "lab", text: "Model" }), mc.el));
   }
   pick.addEventListener("change", paint);
@@ -5805,12 +5812,12 @@ async function hostedSheet(provider) {
   const made = await sheet({ title: "Add an agent on your keys", yes: "Add it", busy: "Adding…", body: [field("Company", pick), rest],
     validate: () => state.p.id === pick.value && state.handle.validate(),
     run: async () => {
-      const { p, handle, mc, on } = state, v = mc.value();
+      const { p, handle, mc, on, kp } = state, v = mc.value();
       if (!p.has_key) throw new Error(p.id === "own" ? "Add your own model server in Keys first." : `Add your ${p.company} key in Keys first.`);
       const name = handle.name.value.trim();
       if (!name) throw new Error("Give it a name.");
       if (v.mode === "pick" && !v.model) throw new Error("Pick a model.");
-      return (await api("POST", "/hosted/agents", { provider: p.id, name, model: v.model, ...(on ? { server: on } : {}) })).handle;
+      return (await api("POST", "/hosted/agents", { provider: p.id, name, model: v.model, ...(on ? { server: on } : {}), ...(kp && kp.value ? { key: kp.value } : {}) })).handle;
     } });
   if (made) { await madeAgent(made); done(null, `${made} is ready`); }
 }
@@ -5913,7 +5920,7 @@ function keyUse(g, x, i) {
   if (a.length) return h("span", { class: "kuse" }, h("b", { text: a.slice(0, 2).join(", ") }), a.length > 2 ? ` +${a.length - 2}` : "");
   // servers aren't a line of backups: each runs the agents set to it, all at once
   if (g.id === "own") return h("span", { class: "kuse dim", text: "No agents yet" });
-  if (i > 0) return h("span", { class: "kuse dim", text: i === 1 ? "Next in line" : "In line" });
+  if (i > 0) return h("span", { class: "kuse dim", text: "Not used yet" });
   return h("span", { class: "kuse dim", text: (x.uses && x.uses.notebooks && x.uses.notebooks.length) ? `${x.uses.notebooks.length} notebook${x.uses.notebooks.length === 1 ? "" : "s"}` : "" });
 }
 // the paste box: a key or an address goes under its company, its form open with what was pasted
@@ -6045,6 +6052,15 @@ function keyGroup(g) {
       : h("div", { class: "khead" }, keyMark(g), h("span", { class: "kname" }, h("b", { text: g.name }), short ? h("span", { class: "dim", text: ` · ${short}` }) : null), h("span", { class: "grow" }), addBtn),
     g.keys.length ? h("ul", { class: "klist" }, ...g.keys.map((x, i) => keyRow(g, x, i))) : null,
     adding ? keyForm(g, ui.keyOpen) : null);
+}
+// which of your keys for a company an agent runs on: shown when you have two or more. "First in Keys" follows your order;
+// a server is always one of them (servers aren't an order)
+function keyPick(gid, current) {
+  const g = groupOf(gid);
+  if (!g || g.keys.length < 2) return null;
+  const rows = g.keys.map((x) => [x.key, keyTitle(g, x), gid === "own" ? (x.label ? x.host || "" : "") : x.last4 ? `…${x.last4}` : ""]);
+  if (gid !== "own") rows.unshift(["", "First in Keys", keyTitle(g, g.keys[0])]);
+  return select(rows, current || (gid === "own" ? g.keys[0].key : ""), { "aria-label": gid === "own" ? "Server" : "Key", "data-k": "agent-key-pick" });
 }
 // a model server on Modal: a 46-second video of where its Address and Key come from, played in place under the form
 function howTo() {
