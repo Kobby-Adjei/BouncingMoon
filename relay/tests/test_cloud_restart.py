@@ -1,14 +1,18 @@
-"""A hub restart (every Railway deploy) mid cloud run: the old process's thread is gone, so the run and any Run again
-it had going are ended at startup, plainly. Stop isn't stuck, the run's model token dies, and the lab's cloud time
-stops counting on the wall clock."""
+"""A hub restart (every Railway deploy) mid cloud run: the old process's thread is gone. A run whose machine was
+recorded is reached again and goes on, its output kept from exactly where the log stopped. One that can't be reached
+(and any Run again) is ended at startup, plainly: Stop isn't stuck, the run's model token dies, and the lab's cloud
+time stops counting on the wall clock."""
+import json
 import os
+import threading
 
 from fastapi.testclient import TestClient
 
 from relay import sandbox as SB
 from relay.hub import create_app
 from relay.tests.test_hosted import ADMIN, FakeChat, H, lab, setup  # noqa: F401  (lab is a fixture)
-from relay.tests.test_modelcalls import Provider, call, hub, start  # noqa: F401  (hub is a fixture)
+from relay.tests.test_modelcalls import BOXES, Box, Provider, call, hub, propose, start  # noqa: F401  (hub is a fixture)
+from relay.tests.test_orchestrator import until
 
 
 def restart(tmp_path):
@@ -26,11 +30,20 @@ def left(app, lab_id):
         return app.state.cloud.lab_left(db, db.execute("SELECT * FROM labs WHERE id=?", (lab_id,)).fetchone())
 
 
+def forget_machine(app, eid):
+    """As a run started before machines were recorded (or one whose record was lost): nothing to reach again."""
+    with app.state.store.tx() as db:
+        spec = json.loads(db.execute("SELECT spec FROM experiments WHERE id=?", (eid,)).fetchone()[0] or "{}")
+        spec.pop("box", None)
+        db.execute("UPDATE experiments SET spec=? WHERE id=?", (json.dumps(spec), eid))
+
+
 def test_a_cloud_run_in_flight_at_restart_is_ended_and_its_token_dies(hub, tmp_path):
     t = hub
     eid, env, box = start(t)                                       # running in its (fake) cloud machine, token minted
     tok = env["BM_MODEL_TOKEN"]
     try:
+        forget_machine(t.app, eid)
         app2, c2 = restart(tmp_path)
         x = c2.get(f"/experiments/{eid}", headers=H(t.kobby)).json()
         assert x["status"] == "failed" and "hub restarted" in x["error"]
@@ -129,3 +142,78 @@ def test_a_cloud_run_approved_but_not_started_at_restart_is_started(hub, tmp_pat
     monkeypatch.setattr(SB.Cloud, "run_experiment", lambda self, eid: began.append(eid))
     restart(tmp_path)
     assert began == [x["id"]]
+
+
+# ---------------------------------------------------------------- reached again after a restart
+class Dies(Box):
+    """The old process: once the run has printed its first line, its thread is gone (it hangs, as a dead process
+    would), while the code goes on in its machine."""
+    gone = threading.Event()
+
+    def follow(self, seconds, stop=None, out=None, sent=0):
+        def first(text):
+            out(text)
+            Dies.gone.wait(60)                                     # never comes back while the test runs
+        return super().follow(seconds, stop, first, sent)
+
+
+GOES_ON = ("import os, time\n"
+           "print('METRIC acc arm=a seed=1 value=0.5', flush=True)\n"
+           "while not os.path.exists('go'):\n"
+           "    time.sleep(0.05)\n"
+           "print('printed while the hub was down', flush=True)\n"
+           "open('out/result.txt', 'w').write('kept')\n"
+           "print('token', os.environ.get('BM_MODEL_TOKEN'))\n")
+
+
+def test_a_cloud_run_in_flight_at_restart_is_reached_again_and_finishes(hub, tmp_path):
+    t = hub
+    Dies.gone.clear()
+    t.app.state.cloud.Box = Dies
+    x = propose(t, ("gemini",), None, GOES_ON, None)
+    n = len(BOXES)
+    assert t.c.post(f"/experiments/{x['id']}/approve", headers=H(t.kobby), json={}).status_code == 200
+    eid = x["id"]
+    try:
+        def logged():
+            with t.app.state.store.ro() as db:
+                r = db.execute("SELECT log, spec FROM experiments WHERE id=?", (eid,)).fetchone()
+            return r if "METRIC acc" in (r["log"] or "") and json.loads(r["spec"] or "{}").get("sent") else None
+        until(logged, seconds=20)                                  # the old process wrote the first line, then died
+        box = BOXES[n]
+        with t.app.state.store.ro() as db:
+            spec = json.loads(db.execute("SELECT spec FROM experiments WHERE id=?", (eid,)).fetchone()[0])
+        assert spec["box"] == box.dir and spec["sent"] > 0
+        open(os.path.join(box.dir, "go"), "w").close()             # it prints on while nobody watches
+        app2, c2 = restart(tmp_path)
+        done = until(lambda: (lambda e: e if e["status"] in ("done", "failed", "stopped") else None)(
+            c2.get(f"/experiments/{eid}", headers=H(t.kobby)).json()), seconds=20)
+        assert done["status"] == "done", done.get("error")
+        with app2.state.store.ro() as db:
+            log = db.execute("SELECT log FROM experiments WHERE id=?", (eid,)).fetchone()[0]
+            live = db.execute("SELECT COUNT(*) FROM model_tokens WHERE experiment=? AND revoked IS NULL", (eid,)).fetchone()[0]
+            ev = [r["text"] for r in db.execute("SELECT text FROM lab_events WHERE ref=?", (eid,))]
+        assert log.count("METRIC acc") == 1                        # from exactly where the log stopped: nothing twice
+        assert "printed while the hub was down" in log and "reached the machine again" in log
+        assert "bmm_" not in log and "token [run token]" in log    # the token taken out by its shape: it isn't kept
+        assert live == 0                                           # its token died when it ended
+        assert not any("hub restarted" in e and "lost" in e for e in ev), ev
+        assert done.get("media") or done.get("outputs") or "result.txt" in json.dumps(done)
+    finally:
+        Dies.gone.set()
+
+
+def test_a_run_whose_machine_is_gone_at_restart_is_ended_as_lost(hub, tmp_path):
+    t = hub
+    eid, env, box = start(t)
+    try:
+        with t.app.state.store.tx() as db:                         # its machine ended while the hub was down
+            db.execute("UPDATE experiments SET spec=? WHERE id=?", (json.dumps({"box": str(tmp_path / "no-such-box")}), eid))
+        app2, c2 = restart(tmp_path)
+        x = until(lambda: (lambda e: e if e["status"] != "running" else None)(
+            c2.get(f"/experiments/{eid}", headers=H(t.kobby)).json()), seconds=10)
+        assert x["status"] == "failed" and "hub restarted" in x["error"]
+        with app2.state.store.ro() as db:
+            assert db.execute("SELECT COUNT(*) FROM model_tokens WHERE experiment=? AND revoked IS NULL", (eid,)).fetchone()[0] == 0
+    finally:
+        open(os.path.join(box.dir, "stop"), "w").close()

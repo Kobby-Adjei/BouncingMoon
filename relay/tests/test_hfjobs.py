@@ -217,7 +217,9 @@ def test_the_modal_machine_size_and_gpu(board):
     c.post(f"/experiments/{e['id']}/approve", headers=H(kobby), json={})
     until(lambda: c.get(f"/experiments/{e['id']}", headers=H(kobby)).json()["status"] == "done", 20)
     with app.state.store.ro() as cx:
-        assert json.loads(cx.execute("SELECT spec FROM experiments WHERE id=?", (e["id"],)).fetchone()["spec"]) == {"cpus": 8, "memory_gb": 32, "gpu": None}
+        spec = json.loads(cx.execute("SELECT spec FROM experiments WHERE id=?", (e["id"],)).fetchone()["spec"])
+    assert {k: spec[k] for k in ("cpus", "memory_gb", "gpu")} == {"cpus": 8, "memory_gb": 32, "gpu": None}
+    assert spec["box"] and spec["sent"] == 3          # its machine, for a restart to reach again, and how much it printed
 
 
 def test_a_run_approved_to_stay_sealed_never_becomes_a_job(hf):

@@ -23,6 +23,7 @@ import json
 import mimetypes
 import uuid
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -194,9 +195,109 @@ class ModalBox:
             if "NotFound" not in type(e).__name__:
                 raise
 
+    @classmethod
+    def attach(cls, token: str, box_id: str) -> "ModalBox":
+        """The machine a run started in, from a new hub process (the old one restarted while it ran)."""
+        import modal
+        self = cls.__new__(cls)
+        tid, secret = token.split(":", 1)
+        self.token, self.env = token, {}
+        self.client = modal.Client.from_credentials(tid, secret)
+        self.sb = modal.Sandbox.from_id(box_id, client=self.client)
+        if self.sb.poll() is not None:
+            raise SandboxError("Its cloud machine has already ended.")
+        return self
+
+    def box_id(self) -> str:
+        return self.sb.object_id
+
+    def start(self, code: str, seconds: int) -> None:
+        """The run's code, started on its own inside the machine: what it prints and how it exits go to files there, so
+        it keeps running, and keeps its output, if the hub restarts meanwhile (attach, then follow, picks it up)."""
+        import shlex
+        self.sb.filesystem.write_text(code, "/work/cell.py")
+        job = (f"timeout {int(seconds)} python -u /work/cell.py > /work/.out 2> /work/.err; "
+               "echo $? > /work/.exit.tmp; mv /work/.exit.tmp /work/.exit")
+        # the last run's files go first, before it starts, so follow never reads them as this one's
+        p = self.sb.exec("bash", "-c", "rm -f /work/.out /work/.err /work/.exit /work/.exit.tmp; "
+                         f"setsid nohup bash -c {shlex.quote(job)} > /dev/null 2>&1 &", workdir="/work",
+                         **({"env": self.env} if self.env else {}))
+        p.wait()
+
+    def follow(self, seconds: int, stop=None, out=None, sent: int = 0) -> dict:
+        """What a started run prints from byte `sent` on, passed to `out` as it comes, until it exits; Stop terminates the
+        machine. Returns as run does, with `sent`: the bytes of its output passed on in all."""
+        stopped = threading.Event()
+        def watch():
+            while not stopped.is_set():
+                if stop and stop():
+                    stopped.set()
+                    try:
+                        self.sb.terminate()
+                    except Exception:
+                        pass
+                    return
+                time.sleep(2)
+        done, said = [sent], []
+        def give(t: str) -> None:
+            done[0] += len(t.encode("utf-8"))
+            said.append(t)
+            if out:
+                out(t)
+        try:
+            w = threading.Thread(target=watch, daemon=True) if stop else None
+            if w:
+                w.start()
+            p = self.sb.exec("bash", "-c", f"tail -c +{int(sent) + 1} -F /work/.out 2>/dev/null & t=$!; "
+                             "while [ ! -f /work/.exit ]; do sleep 1; done; sleep 1; kill $t", workdir="/work")
+            for line in p.stdout:
+                give(line)
+            p.wait()
+            rest = self.sb.exec("tail", "-c", f"+{done[0] + 1}", "/work/.out", workdir="/work")   # what tail hadn't sent yet
+            more = rest.stdout.read()
+            rest.wait()
+            if more:
+                give(more)
+            err = self._text("/work/.err")
+            code_ = int(self._text("/work/.exit").strip())
+        except Exception as e:                    # the sandbox itself ended (its own time limit, or Stop)
+            if stopped.is_set():
+                return {"stdout": "", "stderr": "[Stopped.]", "exit_code": -15, "stopped": True, "streamed": True, "sent": done[0]}
+            from .vault import scrub
+            return {"stdout": "", "stderr": f"The cloud machine stopped: {scrub(str(e), self.token)[:300]}", "exit_code": -1,
+                    "streamed": True, "sent": done[0]}
+        finally:
+            was = stopped.is_set()
+            stopped.set()
+        if code_ == 124:
+            err += f"\n[Stopped at the {seconds // 60}-minute limit for one run.]"
+        return {"stdout": "".join(said), "stderr": err, "exit_code": code_, "stopped": was, "streamed": True, "sent": done[0]}
+
+    def _text(self, path: str) -> str:
+        try:
+            return self.sb.filesystem.read_text(path)
+        except Exception as e:
+            if "NotFound" in type(e).__name__ or "FileNotFound" in type(e).__name__:
+                return ""
+            raise
+
     def run(self, code: str, seconds: int, stop=None, out=None) -> dict:
-        """With `out`, what it prints is passed on as it comes (a cell's output, live); with `stop`, a press of Stop ends
-        the process: the sandbox is terminated, and the run says it was stopped."""
+        """With `out`, what it prints is passed on as it comes (a cell's output, live), and the run is started on its own
+        in the machine, so a hub restart doesn't lose it (on_start, when set, gets the machine's id first); with `stop`,
+        a press of Stop ends the process: the sandbox is terminated, and the run says it was stopped."""
+        if out:
+            try:
+                self.start(code, seconds)
+            except Exception as e:
+                from .vault import scrub
+                return {"stdout": "", "stderr": f"The cloud machine stopped: {scrub(str(e), self.token)[:300]}", "exit_code": -1}
+            told = getattr(self, "on_start", None)
+            if told:
+                try:
+                    told(self.box_id())
+                except Exception as e:            # not recorded: it still runs, it just can't be picked up after a restart
+                    print(f"[relay] cloud machine id not recorded: {type(e).__name__}", flush=True)
+            return self.follow(seconds, stop, out)
         stopped = threading.Event()
         def watch():                              # Stop: checked every 2 s while it runs
             while not stopped.is_set():
@@ -215,14 +316,7 @@ class ModalBox:
             w = threading.Thread(target=watch, daemon=True) if stop else None
             if w:
                 w.start()
-            if out:
-                lines = []
-                for line in p.stdout:
-                    lines.append(line)
-                    out(line)
-                text = "".join(lines)
-            else:
-                text = p.stdout.read()
+            text = p.stdout.read()
             err = p.stderr.read()
             code_ = p.wait()
         except Exception as e:                    # the sandbox itself ended (its own time limit, or Stop)
@@ -306,45 +400,126 @@ class LocalBox:
 
     def _run(self, code: str, seconds: int, stop=None, out=None) -> dict:
         path = os.path.join(self.dir, "cell.py")
-        with open(path, "w") as f:
-            f.write(code)
-        env = {**os.environ, **self.env} if self.env else dict(os.environ)
-        env["PYTHONUNBUFFERED"] = "1"                 # its lines come as they're printed
         if not stop and not out:
+            with open(path, "w") as f:
+                f.write(code)
             try:
-                p = subprocess.run([sys.executable, path], cwd=self.dir, capture_output=True, text=True, timeout=seconds, env=env)
+                p = subprocess.run([sys.executable, path], cwd=self.dir, capture_output=True, text=True, timeout=seconds, env=self._env())
                 return {"stdout": p.stdout, "stderr": p.stderr, "exit_code": p.returncode}
             except subprocess.TimeoutExpired:
                 return {"stdout": "", "stderr": f"[Stopped at the {seconds}-second limit.]", "exit_code": 124}
-        # live: its output passed on as it comes, and Stop ends the process
-        o_path, e_path = os.path.join(self.dir, ".stdout"), os.path.join(self.dir, ".stderr")
-        with open(o_path, "wb") as fo, open(e_path, "wb") as fe:
-            p = subprocess.Popen([sys.executable, path], cwd=self.dir, stdout=fo, stderr=fe, env=env)
-            t0, sent, stopped, code_ = time.time(), 0, False, None
-            while True:
-                code_ = p.poll()
+        # live: started on its own (as on Modal), its output passed on as it comes, and Stop ends the process
+        self.start(code, seconds)
+        told = getattr(self, "on_start", None)
+        if told:
+            try:
+                told(self.box_id())
+            except Exception as e:
+                print(f"[relay] box id not recorded: {type(e).__name__}", flush=True)
+        return self.follow(seconds, stop, out)
+
+    def _env(self) -> dict:
+        env = {**os.environ, **self.env} if self.env else dict(os.environ)
+        env["PYTHONUNBUFFERED"] = "1"                 # its lines come as they're printed
+        return env
+
+    # the run's own keeper: it holds the time limit and writes how the code exited, whoever (if anyone) is watching
+    KEEPER = ("import os, subprocess, sys\n"
+              "cell, secs = sys.argv[1], float(sys.argv[2]); d = os.path.dirname(cell)\n"
+              "with open(os.path.join(d, '.stdout'), 'wb') as o, open(os.path.join(d, '.stderr'), 'wb') as e:\n"
+              "    p = subprocess.Popen([sys.executable, cell], cwd=d, stdout=o, stderr=e)\n"
+              "    try:\n        code = p.wait(timeout=secs)\n"
+              "    except subprocess.TimeoutExpired:\n        p.kill(); p.wait(); code = 124\n"
+              "open(os.path.join(d, '.exit.tmp'), 'w').write(str(code)); os.replace(os.path.join(d, '.exit.tmp'), os.path.join(d, '.exit'))\n")
+
+    @classmethod
+    def attach(cls, token: str, box_id: str) -> "LocalBox":
+        if not os.path.isfile(os.path.join(box_id, "cell.py")) or not os.path.isfile(os.path.join(box_id, ".pid")):
+            raise SandboxError("Its machine has already ended.")
+        self = cls.__new__(cls)
+        self.dir, self.env, self.packages, self.gpu, self.network, self.hosts = box_id, {}, (), None, False, None
+        return self
+
+    def box_id(self) -> str:
+        return self.dir
+
+    def start(self, code: str, seconds: int) -> None:
+        path = os.path.join(self.dir, "cell.py")
+        for name in (".stdout", ".stderr", ".exit", ".exit.tmp"):    # a box used again: none of the last run's left
+            try:
+                os.remove(os.path.join(self.dir, name))
+            except FileNotFoundError:
+                pass
+        with open(path, "w") as f:
+            f.write(code)
+        p = subprocess.Popen([sys.executable, "-c", self.KEEPER, path, str(seconds)], cwd=self.dir, env=self._env(),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self._keeper = p
+        with open(os.path.join(self.dir, ".pid"), "w") as f:
+            f.write(str(p.pid))
+
+    def _alive(self) -> bool:
+        p = getattr(self, "_keeper", None)
+        if p is not None:
+            return p.poll() is None
+        try:
+            pid = int(open(os.path.join(self.dir, ".pid")).read())
+            os.kill(pid, 0)
+            return True
+        except (OSError, ValueError):
+            return False
+
+    def _kill(self) -> None:
+        try:
+            os.killpg(int(open(os.path.join(self.dir, ".pid")).read()), 9)
+        except (OSError, ValueError):
+            pass
+        p = getattr(self, "_keeper", None)
+        if p is not None:
+            p.wait()
+
+    def follow(self, seconds: int, stop=None, out=None, sent: int = 0) -> dict:
+        o_path, e_path, x_path = (os.path.join(self.dir, n) for n in (".stdout", ".stderr", ".exit"))
+        t0, stopped, code_, gone, said = time.time(), False, None, 0, []
+        def read() -> None:
+            nonlocal sent
+            try:
+                with open(o_path, "rb") as r:
+                    r.seek(sent)
+                    new = r.read()
+            except FileNotFoundError:
+                return
+            if new:
+                sent += len(new)
+                said.append(new.decode("utf-8", "replace"))
                 if out:
-                    with open(o_path, "rb") as r:
-                        r.seek(sent)
-                        new = r.read()
-                    if new:
-                        sent += len(new)
-                        out(new.decode("utf-8", "replace"))
-                if code_ is not None:
+                    out(said[-1])
+        while True:
+            done = os.path.exists(x_path)
+            read()
+            if done:
+                code_ = int(open(x_path).read().strip() or -1)
+                break
+            if stop and stop():
+                self._kill(); stopped, code_ = True, -15
+                break
+            if time.time() - t0 > seconds + 30:       # its keeper holds the limit; this is only if the keeper itself hung
+                self._kill(); code_ = 124
+                break
+            if not self._alive():
+                gone += 1
+                if gone > 3:                          # the keeper died without saying how the code exited
+                    code_ = -1
                     break
-                if stop and stop():
-                    p.kill(); p.wait(); stopped, code_ = True, -15
-                    break
-                if time.time() - t0 > seconds:
-                    p.kill(); p.wait(); code_ = 124
-                    break
-                time.sleep(0.3)
-        text, err = open(o_path, encoding="utf-8", errors="replace").read(), open(e_path, encoding="utf-8", errors="replace").read()
+            time.sleep(0.3)
+        err = open(e_path, encoding="utf-8", errors="replace").read() if os.path.exists(e_path) else ""
         if code_ == 124:
             err += f"\n[Stopped at the {seconds}-second limit.]"
         if stopped:
             err += "\n[Stopped.]"
-        return {"stdout": text, "stderr": err, "exit_code": code_, "stopped": stopped, "streamed": bool(out)}
+        if code_ == -1 and not stopped:
+            err += "\nThe cloud machine stopped."
+        return {"stdout": "".join(said), "stderr": err, "exit_code": code_, "stopped": stopped, "streamed": True, "sent": sent}
 
     def outputs(self) -> list:
         out = os.path.join(self.dir, "out")
@@ -945,13 +1120,14 @@ class Cloud:
                 hub.lab_changed(c, lab["thread"])
 
     def restarted(self) -> None:
-        """At startup nothing runs in the cloud for this process yet: what the old process left running is ended
-        (runs and Run again alike), so Stop isn't stuck and the lab's cloud time stops counting, and every run token
+        """At startup nothing runs in the cloud for this process yet: a run whose machine was recorded is reached again
+        and goes on (resume); anything else the old process left running is ended (runs and Run again alike), so Stop isn't stuck and the lab's cloud time stops counting, and every run token
         still live is revoked. A cloud run approved but not yet started is started now: its thread died before it
         could."""
         hub = self.hub
         with hub.store.tx() as c:
-            hub.experiments.cloud_restarted(c)
+            resume = hub.experiments.cloud_resumable(c)          # its machine was recorded: reached again, and it goes on
+            hub.experiments.cloud_restarted(c, keep=resume)
             now = hub.now()
             for x in c.execute("SELECT x.id, x.created, r.lab FROM code_reruns x JOIN code_runs r ON r.id=x.run"
                                " WHERE x.status='running'").fetchall():
@@ -976,6 +1152,8 @@ class Cloud:
             self.lambda_watch.ensure()
         for eid in waiting:
             self.run_experiment(eid)
+        for eid in resume:
+            self.resume(eid)
 
     def lambda_options(self, person: str, lab=None) -> dict:
         """Lambda's machine types for this person's key, with Lambda's prices an hour and what is free now, read from
@@ -1184,61 +1362,19 @@ class Cloud:
             # its output goes to the cell as it comes, whole lines only and with the run's model token taken out (a token
             # cut across two chunks would otherwise slip past the scrub)
             secret = calls["env"]["BM_MODEL_TOKEN"] if models else None
-            # one write a second, never one a line: each write rewrites the whole log, and a run printing thousands of
-            # lines a second otherwise holds the database's write lock nearly all the time (every other write waits)
-            pending, held, writing = [""], threading.Lock(), threading.Lock()
-            def flush(last: bool = False) -> None:
-                with writing:                          # in order, and never two at once; what it prints meanwhile waits in pending
-                    with held:                         # whole lines only (the token is taken out of whole lines), all at the end
-                        cut = len(pending[0]) if last else pending[0].rfind("\n") + 1
-                        done_, pending[0] = pending[0][:cut], pending[0][cut:]
-                    if done_:
-                        try:
-                            ex.cloud_log(eid, done_.replace(secret, "[run token]") if secret else done_)
-                        except Exception:
-                            with held:                 # not written: it goes first next time
-                                pending[0] = done_ + pending[0]
-                            raise
-            def live(t: str) -> None:
-                with held:
-                    pending[0] += t
-            ticking = threading.Event()
-            def tick() -> None:
-                while not ticking.wait(LOG_EVERY):
-                    try:
-                        flush()
-                    except Exception as e:             # a busy moment: the lines stay, and go with the next write
-                        print(f"[relay] cloud run {eid}: couldn't write its output yet: {type(e).__name__}", flush=True)
-            ticker = threading.Thread(target=tick, daemon=True, name="relay-cloud-log")
-            ticker.start()
+            if not hf and not lam:                    # its machine's id: a new hub process picks the run up (resume)
+                spec_now = {"cpus": size["cpus"], "memory_gb": size["memory_gb"], "gpu": gpu, **note}
+                box.on_start = lambda bid: ex.set_spec(eid, {**spec_now, "box": bid})
+            pump = Pump(ex, eid, secret)
             try:
-                r = box.run(code, x["minutes"] * 60, stop=lambda: ex.stop_wanted(eid), out=live)
+                r = box.run(code, x["minutes"] * 60, stop=lambda: ex.stop_wanted(eid), out=pump.live)
             finally:
-                ticking.set()
-                ticker.join()
                 try:
-                    flush(last=True)
+                    pump.close()
                 finally:
                     if models and mc:
                         mc.revoke(eid)                 # the process is gone: its token with it, before anything is collected
-            tok = calls["env"]["BM_MODEL_TOKEN"].encode() if models else None
-            if tok:                                   # dead now; still, it isn't kept in the record or the files
-                r = {**r, "stdout": (r["stdout"] or "").replace(tok.decode(), "[run token]"),
-                     "stderr": (r["stderr"] or "").replace(tok.decode(), "[run token]")}
-            ex.cloud_log(eid, ("" if r.get("streamed") else (r["stdout"] or "")) + (("\n" + r["stderr"]) if r["stderr"].strip() else ""))
-            ids = []
-            for name, data in box.outputs():
-                if tok and tok in data:
-                    data = data.replace(tok, b"[run token]")
-                aid = hub.save_bytes(name, data, mimetypes.guess_type(name)[0] or "application/octet-stream", "relay")
-                ids.append(aid)
-            if models and mc:
-                left = mc.wait_settled(eid)            # calls it made before it exited come back before it's called done
-                if left:
-                    ex.cloud_log(eid, f"\n[{left} model call{'s' if left != 1 else ''} still open when the run ended: "
-                                      "each settles when its reply comes back, and its record says so.]\n")
-            error = None if r["exit_code"] == 0 else (f"Stopped at its {x['minutes']}-minute limit." if r["exit_code"] == 124
-                                                       else (r["stderr"] or "")[-300:] or None)
+            ids, error = self._collect(eid, x, box, r, models)
             if lam:                                   # the machine is ended: what it was on for, and what that cost on Lambda
                 box.end()
                 t, secs = box.t, box.machine_seconds()
@@ -1255,6 +1391,134 @@ class Cloud:
                 mc.revoke(eid)                         # the run is over: its token with it
             if box:
                 box.close()
+
+    def _collect(self, eid: str, x, box, r: dict, models) -> tuple:
+        """After the run's process ended: its errors into the log, its out/ files saved, its open model calls given a
+        moment to come back. Returns (file ids, the run's error or None). The run token is taken out of everything."""
+        ex, hub, mc = self.hub.experiments, self.hub, getattr(self.hub, "modelcalls", None)
+        clean = scrub_tokens if models else (lambda t: t)
+        r = {**r, "stdout": clean(r.get("stdout") or ""), "stderr": clean(r.get("stderr") or "")}
+        ex.cloud_log(eid, ("" if r.get("streamed") else r["stdout"]) + (("\n" + r["stderr"]) if r["stderr"].strip() else ""))
+        ids = []
+        for name, data in box.outputs():
+            if models:
+                data = TOKEN_BYTES.sub(b"[run token]", data)
+            ids.append(hub.save_bytes(name, data, mimetypes.guess_type(name)[0] or "application/octet-stream", "relay"))
+        if models and mc:
+            left = mc.wait_settled(eid)            # calls it made before it exited come back before it's called done
+            if left:
+                ex.cloud_log(eid, f"\n[{left} model call{'s' if left != 1 else ''} still open when the run ended: "
+                                  "each settles when its reply comes back, and its record says so.]\n")
+        error = None if r["exit_code"] == 0 else (f"Stopped at its {x['minutes']}-minute limit." if r["exit_code"] == 124
+                                                   else (r["stderr"] or "")[-300:] or None)
+        return ids, error
+
+    def resume(self, eid: str) -> None:
+        threading.Thread(target=self._resume, args=(eid,), daemon=True, name="relay-cloud-resume").start()
+
+    def _resume(self, eid: str) -> None:
+        """A cloud run the old hub process left running: its machine is reached again and the run goes on, its output
+        from where the log stopped, then collected as any run's is. When the machine can't be reached (gone, or no key
+        now), the run ends as it always did at a restart: lost, and Run it again."""
+        ex, hub = self.hub.experiments, self.hub
+        mc = getattr(hub, "modelcalls", None)
+        with hub.store.ro() as c:
+            x = c.execute("SELECT * FROM experiments WHERE id=?", (eid,)).fetchone()
+            lab = c.execute("SELECT * FROM labs WHERE thread=?", (x["thread"],)).fetchone() if x else None
+        if not x or x["status"] != "running" or not lab:
+            return
+        models = json.loads(x["models"] or "[]") if "models" in x.keys() else []
+        spec = json.loads(x["spec"] or "{}") if x["spec"] else {}
+        payer = x["cloud_by"] if "cloud_by" in x.keys() and x["cloud_by"] else None
+        token = self.own_token(payer) if payer else self.token(lab["head"], lab)
+        box = None
+        try:
+            if not token or not spec.get("box"):
+                raise SandboxError("nothing to reach")
+            box = self.Box.attach(token, spec["box"])
+        except Exception as e:
+            print(f"[relay] cloud run {eid}: couldn't reach its machine after the restart ({type(e).__name__})", flush=True)
+            with hub.store.patient():
+                ex.cloud_lost(eid)
+            if models and mc:
+                mc.revoke(eid)
+            return
+        try:
+            ex.cloud_log(eid, "\n[The hub restarted while this ran. It reached the machine again, and the run went on.]\n")
+            sent = int(spec.get("sent") or 0)
+            left = max(60, int((x["started"] or hub.now()) + x["minutes"] * 60 - hub.now()))
+            pump = Pump(ex, eid, None, sent=sent, scrub=scrub_tokens if models else None)
+            try:
+                r = box.follow(left, stop=lambda: ex.stop_wanted(eid), out=pump.live, sent=sent)
+            finally:
+                try:
+                    pump.close()
+                finally:
+                    if models and mc:
+                        mc.revoke(eid)
+            ids, error = self._collect(eid, x, box, r, models)
+            ex.cloud_finish(eid, r["exit_code"], error, ids)
+        except Exception as e:
+            from .vault import scrub
+            ex.cloud_finish(eid, None, f"The cloud machine failed: {scrub(str(e), token)[:300]}", [])
+        finally:
+            if models and mc:
+                mc.revoke(eid)
+            box.close()
+
+
+TOKEN_TEXT = re.compile(r"bmm_[A-Za-z0-9_\-]{20,}")
+TOKEN_BYTES = re.compile(rb"bmm_[A-Za-z0-9_\-]{20,}")
+
+
+def scrub_tokens(text: str) -> str:
+    """Any run token (bmm_...) taken out: the plain token isn't kept anywhere, so after a restart it's found by its shape."""
+    return TOKEN_TEXT.sub("[run token]", text)
+
+
+class Pump:
+    """A cloud run's output into its log as it comes: whole lines only, one write a second at most (each write rewrites
+    the whole log, and a run printing thousands of lines a second would otherwise hold the database's write lock nearly
+    all the time), the run token taken out. Each write also records `sent`, the bytes of the machine's output now in the
+    log, so a new hub process goes on from exactly there."""
+    def __init__(self, ex, eid: str, secret: Optional[str], sent: int = 0, scrub=None):
+        self.ex, self.eid, self.sent = ex, eid, sent
+        self.clean = scrub or ((lambda t: scrub_tokens(t.replace(secret, "[run token]"))) if secret else (lambda t: t))
+        self.pending, self.held, self.writing = "", threading.Lock(), threading.Lock()
+        self.ticking = threading.Event()
+        self.ticker = threading.Thread(target=self._tick, daemon=True, name="relay-cloud-log")
+        self.ticker.start()
+
+    def live(self, t: str) -> None:
+        with self.held:
+            self.pending += t
+
+    def flush(self, last: bool = False) -> None:
+        with self.writing:                        # in order, and never two at once; what it prints meanwhile waits in pending
+            with self.held:                       # whole lines only (the token is taken out of whole lines), all at the end
+                cut = len(self.pending) if last else self.pending.rfind("\n") + 1
+                done_, self.pending = self.pending[:cut], self.pending[cut:]
+            if done_:
+                sent = self.sent + len(done_.encode("utf-8"))
+                try:
+                    self.ex.cloud_log(self.eid, self.clean(done_), sent=sent)
+                except Exception:
+                    with self.held:               # not written: it goes first next time
+                        self.pending = done_ + self.pending
+                    raise
+                self.sent = sent
+
+    def _tick(self) -> None:
+        while not self.ticking.wait(LOG_EVERY):
+            try:
+                self.flush()
+            except Exception as e:                # a busy moment: the lines stay, and go with the next write
+                print(f"[relay] cloud run {self.eid}: couldn't write its output yet: {type(e).__name__}", flush=True)
+
+    def close(self) -> None:
+        self.ticking.set()
+        self.ticker.join()
+        self.flush(last=True)
 
 
 def mount(app, hub, cloud: Cloud) -> None:

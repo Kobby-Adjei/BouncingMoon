@@ -154,7 +154,7 @@ def test_a_cloud_run_that_prints_fast_writes_its_log_about_once_a_second(holding
     app.state.cloud.Box = ChattyBox
     ex = app.state.cloud.hub.experiments
     writes, real = [], ex.cloud_log
-    ex.cloud_log = lambda eid, text: (writes.append(text), real(eid, text))[1]
+    ex.cloud_log = lambda eid, text, **kw: (writes.append(text), real(eid, text, **kw))[1]
     x = c.post("/experiments", headers=H(kobby), json={"lab": labx["id"], "title": "Chatty", "code": "print(1)"}).json()
     assert c.post(f"/experiments/{x['id']}/approve", headers=H(kobby), json={}).status_code == 200
     done = until(lambda: (lambda e: e if e["status"] in ("done", "failed") else None)(

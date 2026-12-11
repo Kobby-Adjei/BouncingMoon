@@ -1172,6 +1172,41 @@ class Tasks:
                 self.hub.lab_changed(c, lab["thread"])
             return done
 
+    def moot(self) -> list:
+        """Stuck work the same agent has since done another way is taken back, with a note naming the task that did it:
+        a later task of the same agent in the same step, finished after this one stopped, that carries it on (made from
+        it), tests the same idea, coordinates the step the same way, or asks the same thing word for word. Left stuck,
+        it keeps the step from wrapping up and sends the person to a card nobody needs to answer."""
+        with self.hub.store.tx() as c:
+            cols = {k["name"] for k in c.execute("PRAGMA table_info(lab_tasks)")}
+            same = ["n.what=s.what"]
+            if "from_task" in cols:
+                same.append("n.from_task=s.id")
+            if "hypothesis" in cols:
+                same.append("(s.hypothesis IS NOT NULL AND n.hypothesis=s.hypothesis)")
+            if "purpose" in cols:
+                same.append("(s.purpose IS NOT NULL AND n.purpose=s.purpose)")
+            rows = c.execute("SELECT s.id, s.lab, s.owner, n.id later FROM lab_tasks s JOIN labs l ON l.id=s.lab JOIN lab_tasks n"
+                             " ON n.lab=s.lab AND n.step=s.step AND n.owner=s.owner AND n.kind=s.kind AND n.id>s.id"
+                             " AND n.status='done' AND n.finished>COALESCE(s.finished, s.touched)"
+                             f" WHERE s.kind='work' AND s.status='stuck' AND s.step=l.step AND ({' OR '.join(same)})"
+                             " ORDER BY s.id, n.finished").fetchall()
+            done = []
+            for r in rows:
+                if r["id"] in done:
+                    continue
+                lab = self.hub.labs.row(c, r["lab"])
+                now = self.hub.now()
+                c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=? AND status='stuck'", (now, r["id"]))
+                self._ended(c, r["id"])
+                self._drop_checks_of(c, lab, r["id"])
+                self.hub.labs.event(c, lab, "task", f"Task {r['id']} taken back: {r['owner']} did that work since, in task "
+                                                    f"{r['later']}, so nothing more is needed from it.", ref=r["id"])
+                self._finished(c, self.row(c, r["id"]))     # the step's last open task gone: its lead may wrap it up
+                self.hub.lab_changed(c, lab["thread"])
+                done.append(r["id"])
+            return done
+
     def _ended(self, c, n: int) -> None:
         """A task is over (finished, stuck or taken back): a question it asked needs no answer now."""
         talk = getattr(self.hub, "talk", None)

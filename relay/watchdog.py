@@ -11,6 +11,9 @@ What it mends, each through the part of the hub that owns it, with a note saying
   it (a restart, a lost wake): it is started again, and hosted.run's own gates decide (paused, held, budget, keys);
 - a question an agent asked that the work has since answered: a later task on the same idea finished, or the idea was
   settled. It is closed with the hub's own answer naming what settled it, and the agent carries on.
+- stuck work the same agent has since done another way (a later finished task of theirs in the same step that carries
+  it on, tests the same idea, or asks the same thing): it is taken back, with a note naming the task that did it
+  (tasks.moot), so the step can wrap up and nobody is sent to a card that needs no answer.
 
 Every rule that still breaks after that is reported: kept in watch_findings (first seen, last seen, how often) and
 logged once, so it becomes the next rule to mend here and the next test.
@@ -61,7 +64,8 @@ class Watchdog:
             with self.hub.store.tx() as c:
                 ex.sweep(c)
         out = {"tidied": tasks.tidy() if tasks and hasattr(tasks, "tidy") else [],
-               "handed": self.unpicked(), "restarted": self.silent(), "closed": self.stale_asks(), "resumed": self.stalled()}
+               "handed": self.unpicked(), "restarted": self.silent(), "closed": self.stale_asks(), "resumed": self.stalled(),
+               "mooted": tasks.moot() if tasks and hasattr(tasks, "moot") else []}
         out["found"] = self.report()
         return out
 
