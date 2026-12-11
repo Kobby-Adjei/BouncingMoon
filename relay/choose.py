@@ -676,8 +676,8 @@ class Chooser:
         if not person:
             return []
         from .keys import KEYS
-        names = {r["name"] for r in c.execute("SELECT name FROM vault_keys WHERE owner=?", (person,))}
-        return [k["name"] for k in KEYS if k["vault"] in names or k["id"] == "own" and any(n.startswith("ai-own") for n in names)]
+        kinds = {r["kind"] for r in c.execute("SELECT DISTINCT kind FROM vault_keys WHERE owner=?", (person,))}
+        return [k["name"] for k in KEYS if k["vault"] in kinds]
 
 
 def mount(app, hub, chooser: Chooser) -> None:

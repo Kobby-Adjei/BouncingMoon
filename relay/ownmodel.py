@@ -3,8 +3,9 @@ public tunnel, a llama.cpp server, Groq, Together, Fireworks…), so the agents 
 models the researcher hosts themselves, like they work on OpenAI's or OpenRouter's.
 
 The person gives a base address (https://my-box.example.com/v1), a key when the server wants one, and picks a model
-from what the server lists. Both are theirs, sealed in the vault as one secret, one slot per server (ai-own, then ai-own-2 … ai-own-8);
-Keys shows each host, never the key. An agent on an own server names its slot (its config's "server").
+from what the server lists. Both are theirs, sealed in the vault as one secret: one key of kind ai-own per
+server, as many as they keep. Keys shows each host, never the key. An agent on an own server names its server's key
+(its config's "server").
 
 The hub runs on someone else's network, so a person must never be able to point it at a private address. Every request
 to an own server, the model list, a key check and each model turn alike, goes through PublicTransport:
@@ -23,7 +24,6 @@ from __future__ import annotations
 
 import http.client
 import json
-import re
 import socket
 import ssl
 import threading
@@ -37,31 +37,18 @@ from fastapi.concurrency import run_in_threadpool
 from . import literature
 
 PROVIDER = "own"
-VAULT = "ai-own"                 # the first server's slot; more servers get ai-own-2 … ai-own-8
-SLOTS = 8                        # model servers one person can keep at once
-
-
-def slot(n: int) -> str:
-    return VAULT if n == 1 else f"{VAULT}-{n}"
-
-
-def slot_of(x) -> Optional[str]:
-    """The vault slot a name points to: its Keys row (own, own-2) or the slot itself (ai-own, ai-own-2); None for anything else."""
-    if not isinstance(x, str):
-        return None
-    m = re.fullmatch(r"(?:ai-)?own(?:-([2-8]))?", x.strip())
-    return slot(int(m.group(1) or 1)) if m else None
-
-
-def row_id(name: str) -> str:
-    """A slot's row in Keys: own, own-2 …"""
-    return name.replace("ai-", "", 1)
+VAULT = "ai-own"                 # the kind of key each model server is
 
 
 def saved(vault, me: str) -> list:
-    """[(slot, host)] of the person's saved model servers, in slot order."""
-    st = vault.states(me)
-    return [(slot(n), (st[slot(n)].get("hosts") or [None])[0]) for n in range(1, SLOTS + 1) if slot(n) in st]
+    """[{id (its key's name), host, label}] of the person's model servers, in their order (the first is the default)."""
+    out = []
+    for k in vault.pool(me, VAULT):
+        host = (k.get("hosts") or [None])[0]
+        out.append({"id": k["key"], "host": host, "label": k["label"] or host})
+    return out
+
+
 URL_MAX = 300
 KEY_MIN, KEY_MAX = 8, 400        # a key shorter than 8 couldn't be reliably taken out of what the server says back
 BODY_MAX = 16 * 2 ** 20          # bytes of one answer from the server
@@ -393,25 +380,14 @@ def _number(s: str) -> bool:
         return False
 
 
-def save(hosted, me: str, raw_url: str, key: str, server: Optional[str] = None) -> dict:
-    """Check the address and the key by listing the server's models, then seal both in the vault: in the slot `server`
-    names (replacing what's there), else the slot already holding this host, else the first free one."""
+def checked(hosted, raw_url: str, key: str) -> tuple:
+    """(host, secret, models): the address and key, checked by listing the server's models. HostedError says why not."""
     from .hosted import HostedError
-    from .vault import VaultError, scrub
+    from .vault import scrub
     try:
         url, host = clean_url(raw_url)
     except OwnError as e:
         raise HostedError(str(e)) from None
-    have = saved(hosted.hub.vault, me)
-    if server is not None:
-        name = slot_of(server)
-        if not name:
-            raise HostedError("server: own, or own-2 to own-8.")
-    else:
-        name = next((n for n, h in have if h == host), None) or next(
-            (slot(i) for i in range(1, SLOTS + 1) if slot(i) not in {n for n, _ in have}), None)
-        if not name:
-            raise HostedError(f"You have {SLOTS} model servers. Remove one in Keys to add another.")
     secret = pack(url, key)
     try:
         models = hosted.chat(PROVIDER).models(secret)
@@ -419,11 +395,23 @@ def save(hosted, me: str, raw_url: str, key: str, server: Optional[str] = None) 
         raise HostedError(scrub(str(e), secret)) from None
     except Exception as e:
         raise HostedError(f"Couldn't check {host} ({type(e).__name__}). Try again in a moment.") from None
+    return host, secret, list(models)[:MODELS_MAX]
+
+
+def save(hosted, me: str, raw_url: str, key: str, server: Optional[str] = None) -> dict:
+    """Check the address and the key, then seal both in the vault: as the server `server` names (replacing it), else
+    as the person's first server (replacing it, or the first one they add). More servers: POST /me/keys/own/add."""
+    from .hosted import HostedError
+    from .vault import VaultError
+    vault = hosted.hub.vault
+    if server is not None and server not in {s["id"] for s in saved(vault, me)}:
+        raise HostedError("server: one of your model servers in Keys.")
+    host, secret, models = checked(hosted, raw_url, key)
     try:
-        hosted.hub.vault.save_ai_key(me, name, host, secret, hint=None)
+        r = vault.replace(me, server, host, secret, hint=None) if server else vault.save_ai_key(me, VAULT, host, secret, hint=None)
     except VaultError as e:
         raise HostedError(str(e)) from None
-    return {"provider": PROVIDER, "saved": True, "host": host, "server": row_id(name), "models": list(models)[:MODELS_MAX]}
+    return {"provider": PROVIDER, "saved": True, "host": host, "server": r["name"], "models": models}
 
 
 def mount(app, hub, hosted) -> None:

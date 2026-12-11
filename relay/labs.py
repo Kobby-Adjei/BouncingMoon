@@ -1689,8 +1689,8 @@ class Labs:
         lines.append("- Presets for run_experiment: python (plain Python 3.12), data (numpy, pandas, scipy, scikit-learn, statsmodels, "
                      "matplotlib), pytorch-gpu (PyTorch on a GPU). " + (f"GPU available now: {'; '.join(gpus)}." if gpus else
                                                                          "No GPU is available now: use python or data."))
-        keys = [KEY_PROVIDERS[k["name"]] for k in c.execute("SELECT name FROM vault_keys WHERE owner=? ORDER BY name", (r["head"],))
-                if k["name"] in KEY_PROVIDERS] if c.execute("SELECT 1 FROM sqlite_master WHERE name='vault_keys'").fetchone() else []
+        keys = [KEY_PROVIDERS[k["kind"]] for k in c.execute("SELECT DISTINCT kind FROM vault_keys WHERE owner=? ORDER BY kind", (r["head"],))
+                if k["kind"] in KEY_PROVIDERS] if c.execute("SELECT 1 FROM sqlite_master WHERE name='vault_keys'").fetchone() else []
         keys.sort(key=lambda k: KEYS.index(k))
         lines.append("- Model keys the head saved in Keys, for bm.model calls from a run (name them in run_experiment's models): "
                      + (", ".join(f"{k['name']} (\"{k['provider']}\")" for k in keys) + ". " if keys else "none yet: the head adds them in Keys. ")
