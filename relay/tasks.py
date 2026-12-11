@@ -79,6 +79,8 @@ VERDICT_WORDS = {"holds": "holds", "partly": "partly holds", "fails": "doesn't h
 CHORES = {"kickoff": "hands out the step's work", "wrapup": "pulls the step together"}
 
 
+COORDINATING = ("kickoff", "wrapup")              # the hub's own tasks that start and wrap up a step (hosted.py)
+
 class _Refused(Exception):
     """A finish whose claims didn't hold up: rolled back, then recorded."""
     def __init__(self, lab: str, problems: str, offered: int):
@@ -910,12 +912,16 @@ class Tasks:
         if r["status"] == "stuck":
             self._waits_on_run(c, r)
         col = lambda k: r[k] if k in r.keys() else None
-        if r["kind"] == "signoff" or col("purpose") or col("run"):
+        coord = col("purpose") in COORDINATING       # starting or wrapping up a step: any agent can, so it can go to another
+        if r["kind"] == "signoff" or (col("purpose") and not coord) or col("run"):
             raise TaskError("This task was made by BouncingMoon for one exact answer. Take it back instead.")
         to = to.strip().lstrip("@").lower()
         if to == r["owner"]:
             raise TaskError(f"Task {n} is already {to}'s. Send it back to retry it.")
-        return self.move(c, me, r, to, lab)
+        out = self.move(c, me, r, to, lab)
+        if coord:
+            c.execute("UPDATE lab_tasks SET purpose=? WHERE id=?", (col("purpose"), out["task"]["id"]))
+        return out
 
     def move(self, c, me: str, r, to: str, lab) -> dict:
         """Task r taken back and given to `to`, word for word, with a handover note (reassign_in, and an overnight run's
