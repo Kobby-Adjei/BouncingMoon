@@ -3,8 +3,9 @@ public tunnel, a llama.cpp server, Groq, Together, Fireworks…), so the agents 
 models the researcher hosts themselves, like they work on OpenAI's or OpenRouter's.
 
 The person gives a base address (https://my-box.example.com/v1), a key when the server wants one, and picks a model
-from what the server lists. Both are theirs, sealed in the vault as one secret (ai-own); Keys shows the host, never the
-key.
+from what the server lists. Both are theirs, sealed in the vault as one secret: one key of kind ai-own per
+server, as many as they keep. Keys shows each host, never the key. An agent on an own server names its server's key
+(its config's "server").
 
 The hub runs on someone else's network, so a person must never be able to point it at a private address. Every request
 to an own server, the model list, a key check and each model turn alike, goes through PublicTransport:
@@ -36,7 +37,18 @@ from fastapi.concurrency import run_in_threadpool
 from . import literature
 
 PROVIDER = "own"
-VAULT = "ai-own"
+VAULT = "ai-own"                 # the kind of key each model server is
+
+
+def saved(vault, me: str) -> list:
+    """[{id (its key's name), host, label}] of the person's model servers, in their order (the first is the default)."""
+    out = []
+    for k in vault.pool(me, VAULT):
+        host = (k.get("hosts") or [None])[0]
+        out.append({"id": k["key"], "host": host, "label": k["label"] or host})
+    return out
+
+
 URL_MAX = 300
 KEY_MIN, KEY_MAX = 8, 400        # a key shorter than 8 couldn't be reliably taken out of what the server says back
 BODY_MAX = 16 * 2 ** 20          # bytes of one answer from the server
@@ -368,10 +380,10 @@ def _number(s: str) -> bool:
         return False
 
 
-def save(hosted, me: str, raw_url: str, key: str) -> dict:
-    """Check the address and the key by listing the server's models, then seal both in the vault."""
+def checked(hosted, raw_url: str, key: str) -> tuple:
+    """(host, secret, models): the address and key, checked by listing the server's models. HostedError says why not."""
     from .hosted import HostedError
-    from .vault import VaultError, scrub
+    from .vault import scrub
     try:
         url, host = clean_url(raw_url)
     except OwnError as e:
@@ -383,11 +395,23 @@ def save(hosted, me: str, raw_url: str, key: str) -> dict:
         raise HostedError(scrub(str(e), secret)) from None
     except Exception as e:
         raise HostedError(f"Couldn't check {host} ({type(e).__name__}). Try again in a moment.") from None
+    return host, secret, list(models)[:MODELS_MAX]
+
+
+def save(hosted, me: str, raw_url: str, key: str, server: Optional[str] = None) -> dict:
+    """Check the address and the key, then seal both in the vault: as the server `server` names (replacing it), else
+    as the person's first server (replacing it, or the first one they add). More servers: POST /me/keys/own/add."""
+    from .hosted import HostedError
+    from .vault import VaultError
+    vault = hosted.hub.vault
+    if server is not None and server not in {s["id"] for s in saved(vault, me)}:
+        raise HostedError("server: one of your model servers in Keys.")
+    host, secret, models = checked(hosted, raw_url, key)
     try:
-        hosted.hub.vault.save_ai_key(me, VAULT, host, secret, hint=None)
+        r = vault.replace(me, server, host, secret, hint=None) if server else vault.save_ai_key(me, VAULT, host, secret, hint=None)
     except VaultError as e:
         raise HostedError(str(e)) from None
-    return {"provider": PROVIDER, "saved": True, "host": host, "models": list(models)[:MODELS_MAX]}
+    return {"provider": PROVIDER, "saved": True, "host": host, "server": r["name"], "models": models}
 
 
 def mount(app, hub, hosted) -> None:
@@ -402,11 +426,12 @@ def mount(app, hub, hosted) -> None:
         except Exception:
             body = None
         url, key = body_in(body)
+        server = body.get("server")
         from .hosted import HostedError
 
         def go():
             try:
-                return save(hosted, me["handle"], url, key)
+                return save(hosted, me["handle"], url, key, server if server not in (None, "") else None)
             except HostedError as e:
                 raise HTTPException(400, str(e)) from None
         return await run_in_threadpool(go)

@@ -417,7 +417,11 @@ class Cloud:
             raise SandboxError(scrub(str(e), token)) from None
         except Exception as e:                    # Modal's own error, caught here: its words may echo a part of the key
             raise SandboxError(f"Couldn't check the key with Modal ({type(e).__name__}). Try again in a moment.") from None
-        self.hub.vault.save_ai_key(me["handle"], KEY_NAME, KEY_HOST, token)
+        from .vault import VaultError
+        try:
+            self.hub.vault.save_ai_key(me["handle"], KEY_NAME, KEY_HOST, token)
+        except VaultError as e:                   # this token is already one of theirs, further down: said, not a crash
+            raise SandboxError(str(e)) from None
         return {"saved": True}
 
     def machine(self, lab) -> dict:

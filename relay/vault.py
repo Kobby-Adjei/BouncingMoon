@@ -6,10 +6,17 @@ web app, not in a log. No agent can use one: only the hub's runtime reads it, to
 
   stored   encrypted (AES-GCM) with a key derived from RELAY_VAULT_KEY, or the hub's own secret when that isn't
            set; the database alone can't open it. Each key is bound to its id and its owner.
+  many     a person can keep several keys of one kind (two Anthropic keys, three model servers): each is its own row,
+           with the kind it is (ai-claude, ai-own, cloud-modal…), a label of the person's, and a rank (its order).
+           `name` stays unique per owner and is the key's handle: a key saved before this keeps its name (the kind
+           itself); a key added after is named <kind>~<6 hex>. A replace keeps name, kind, label and rank; only the
+           id (and so the seal) is new. Callers that ask by kind get the first key by rank, so one key works as before.
+           No caller switches to another key by itself: when one fails, the person decides (PR 2: ask first).
 """
 from __future__ import annotations
 
 import json
+import re
 import secrets
 from typing import Optional
 
@@ -25,6 +32,7 @@ CREATE TABLE IF NOT EXISTS vault_keys(
   created REAL NOT NULL, updated REAL, last_used REAL, UNIQUE(owner, name));
 """
 AI_ONLY = "-relay-runtime-"          # an agent name no one can have: these keys are for BouncingMoon's runtime alone
+PER_KIND = 20                        # keys of one kind a person can keep (a soft bound, so a list stays readable)
 
 
 def scrub(text, secret: Optional[str]) -> str:
@@ -51,6 +59,19 @@ class VaultError(Exception):
     """Something the person can fix; the text says how."""
 
 
+def fault_of(problem: Optional[str]) -> Optional[str]:
+    """What kind of refusal a provider's words describe: credit (out of money or quota), rate (too many requests for
+    now), else auth (the key itself was refused)."""
+    if not problem:
+        return None
+    t = problem.lower()
+    if re.search(r"\b402\b|credit|billing|balance|quota|insufficient|payment|out of funds", t):
+        return "credit"
+    if re.search(r"\b429\b|rate.?limit|too many requests|overloaded", t):
+        return "rate"
+    return "auth"
+
+
 def _aead(secret: str) -> AESGCM:
     return AESGCM(HKDF(algorithm=hashes.SHA256(), length=32, salt=b"relay-vault", info=b"keys v1").derive(secret.encode()))
 
@@ -68,6 +89,14 @@ class Vault:
                 c.execute("ALTER TABLE vault_keys ADD COLUMN checked REAL")
             if "problem" not in cols:                 # why it last didn't work, in the provider's plain words
                 c.execute("ALTER TABLE vault_keys ADD COLUMN problem TEXT")
+            # many keys of one kind: added columns only (never a rebuild), so an older hub still reads every row
+            for col, decl in (("kind", "TEXT"), ("label", "TEXT"), ("rank", "REAL"), ("fault", "TEXT"),
+                              ("rest_until", "REAL"), ("backup", "INTEGER NOT NULL DEFAULT 1")):
+                if col not in cols:
+                    c.execute(f"ALTER TABLE vault_keys ADD COLUMN {col} {decl}")
+            c.execute("UPDATE vault_keys SET kind=name WHERE kind IS NULL")          # a key saved before: its name is its kind
+            c.execute("UPDATE vault_keys SET rank=created WHERE rank IS NULL")
+            c.execute("CREATE INDEX IF NOT EXISTS vault_keys_kind ON vault_keys(owner, kind, rank)")
 
     def rekey(self, old_secret: str) -> int:
         """Re-seal saved keys an older secret sealed (the admin token, before the hub had its own).
@@ -103,54 +132,202 @@ class Vault:
             raise VaultError(f"The hub can't open the key '{row['name']}' any more (its vault key changed). "
                              f"Ask {row['owner']} to save it again.") from None
 
-    def held(self, owner: str, name: str) -> tuple:
-        """(secret, its id) of the owner's key called `name`, or (None, None): the id names this very key, so what is
-        learned about it (a refusal) is never pinned on a key saved in its place meanwhile."""
+    # ------------------------------------------------------------ one kind's keys, in the person's order
+    @staticmethod
+    def _first(c, owner: str, kind: str):
+        return c.execute("SELECT * FROM vault_keys WHERE owner=? AND kind=? ORDER BY rank, created, id LIMIT 1", (owner, kind)).fetchone()
+
+    @staticmethod
+    def _named(c, owner: str, name: str):
+        return c.execute("SELECT * FROM vault_keys WHERE owner=? AND name=?", (owner, name)).fetchone()
+
+    def held(self, owner: str, kind: str) -> tuple:
+        """(secret, its id) of the owner's first key of `kind` (ai-claude, cloud-modal…), or (None, None): the id names
+        this very key, so what is learned about it (a refusal) is never pinned on a key saved in its place meanwhile."""
         with self.store.ro() as c:
-            r = c.execute("SELECT * FROM vault_keys WHERE owner=? AND name=?", (owner, name)).fetchone()
+            r = self._first(c, owner, kind)
         return (self._open(r), r["id"]) if r else (None, None)
 
-    def ai_key(self, owner: str, name: str) -> Optional[str]:
-        """The secret of the owner's key called `name` (ai-claude, ai-openai, modal), for the hub's runtime."""
+    def held_named(self, owner: str, name: str) -> tuple:
+        """(secret, its id) of the owner's key with this handle (an agent pinned to one model server), or (None, None)."""
         with self.store.ro() as c:
-            r = c.execute("SELECT * FROM vault_keys WHERE owner=? AND name=?", (owner, name)).fetchone()
-        return self._open(r) if r else None
+            r = self._named(c, owner, name)
+        return (self._open(r), r["id"]) if r else (None, None)
 
-    def save_ai_key(self, owner: str, name: str, host: str, secret: str, hint: Optional[str] = "") -> dict:
-        """Save (or replace) the owner's key called `name`, for the one website `host`. `hint` is what Keys shows of it:
-        by default its last 4 characters when it's long enough; None shows nothing (a secret made of parts)."""
+    def held_for(self, owner: str, kind: str, name: Optional[str] = None, prefer: Optional[str] = None) -> tuple:
+        """The key `name` when one is pinned (it must be of `kind`), else the key `prefer` if it is saved, else the
+        owner's first key of `kind`."""
+        with self.store.ro() as c:
+            r = self.meta(c, owner, kind, name, prefer)
+        return (self._open(r), r["id"]) if r else (None, None)
+
+    @classmethod
+    def meta(cls, c, owner: str, kind: str, name: Optional[str] = None, prefer: Optional[str] = None):
+        """The row (never opened) of the key `name` of `kind`; with no name, the key `prefer` when it is saved, else the
+        owner's first of `kind`. None if missing."""
+        if name:
+            r = cls._named(c, owner, name)
+            return r if r and r["kind"] == kind else None
+        if prefer:
+            r = cls._named(c, owner, prefer)
+            if r and r["kind"] == kind:
+                return r
+        return cls._first(c, owner, kind)
+
+    def ai_key(self, owner: str, kind: str) -> Optional[str]:
+        """The secret of the owner's first key of `kind` (ai-claude, ai-openai, cloud-modal), for the hub's runtime."""
+        return self.held(owner, kind)[0]
+
+    def named_key(self, owner: str, name: str) -> Optional[str]:
+        return self.held_named(owner, name)[0]
+
+    @staticmethod
+    def _state(r) -> dict:
+        return {"key": r["name"], "id": r["id"], "kind": r["kind"], "label": r["label"], "rank": r["rank"],
+                "last4": r["hint"], "saved": r["created"], "checked": r["checked"], "problem": r["problem"],
+                "fault": r["fault"] or fault_of(r["problem"]), "rest_until": r["rest_until"], "backup": bool(r["backup"]),
+                "hosts": json.loads(r["hosts"] or "[]")}
+
+    def pool(self, owner: str, kind: str) -> list:
+        """The owner's keys of `kind`, in their order, as Keys shows them: never the secret."""
+        with self.store.ro() as c:
+            rows = c.execute("SELECT * FROM vault_keys WHERE owner=? AND kind=? ORDER BY rank, created, id", (owner, kind)).fetchall()
+        return [self._state(r) for r in rows]
+
+    def kinds(self, owner: str) -> set:
+        """The kinds the owner has at least one key of."""
+        with self.store.ro() as c:
+            return {r["kind"] for r in c.execute("SELECT DISTINCT kind FROM vault_keys WHERE owner=?", (owner,))}
+
+    def _check(self, c, owner: str, kind: str, secret: str, skip: Optional[str] = None) -> None:
+        """Refuse a second copy of a key the person already has in this kind (`skip`: the key being replaced)."""
+        for r in c.execute("SELECT * FROM vault_keys WHERE owner=? AND kind=?", (owner, kind)).fetchall():
+            if r["name"] == skip:
+                continue
+            try:
+                same = self._open(r) == secret
+            except VaultError:
+                continue
+            if same:
+                raise VaultError(f"You already have this as '{self.title(r)}'.")
+
+    @staticmethod
+    def title(r) -> str:
+        """How a key reads when no label was given: its label, else its host (a model server), else its last 4."""
+        if r["label"]:
+            return r["label"]
+        hosts = json.loads(r["hosts"] or "[]")
+        if r["kind"] == "ai-own" and hosts:
+            return hosts[0]
+        return f"…{r['hint']}" if r["hint"] else "your key"
+
+    @staticmethod
+    def _clean(secret: str) -> str:
         secret = secret.strip()
         if not 4 <= len(secret) <= 8192 or any(ch in secret for ch in "\r\n"):
             raise VaultError("Paste the key itself (one line).")
+        return secret
+
+    def _write(self, c, owner, name, kind, host, secret, hint, label, rank, backup=1) -> dict:
         kid, now = "k_" + secrets.token_hex(6), self.now()
+        c.execute("INSERT INTO vault_keys(id,owner,name,hosts,place,field,sealed,hint,ask,agents,created,checked,kind,label,rank,backup)"
+                  " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  (kid, owner, name, json.dumps([host]), "bearer", None, self._seal(kid, owner, secret),
+                   (secret[-4:] if len(secret) >= 12 else None) if hint == "" else hint, "always", json.dumps([AI_ONLY]), now, now,
+                   kind, label, rank, backup))
+        return {"id": kid, "name": name, "key": name, "kind": kind, "hosts": [host], "created": now}
+
+    def add(self, owner: str, kind: str, host: str, secret: str, hint: Optional[str] = "", label: Optional[str] = None) -> dict:
+        """One more key of `kind`, last in the order. A copy of one the person has is refused."""
+        secret = self._clean(secret)
         with self.store.tx() as c:
-            c.execute("DELETE FROM vault_keys WHERE owner=? AND name=?", (owner, name))
-            c.execute("INSERT INTO vault_keys(id,owner,name,hosts,place,field,sealed,hint,ask,agents,created,checked)"
-                      " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                      (kid, owner, name, json.dumps([host]), "bearer", None, self._seal(kid, owner, secret),
-                       (secret[-4:] if len(secret) >= 12 else None) if hint == "" else hint, "always", json.dumps([AI_ONLY]), now, now))
-        return {"id": kid, "name": name, "hosts": [host], "created": now}
+            self._check(c, owner, kind, secret)
+            have = c.execute("SELECT COUNT(*) n, MAX(rank) top FROM vault_keys WHERE owner=? AND kind=?", (owner, kind)).fetchone()
+            if have["n"] >= PER_KIND:
+                raise VaultError(f"You have {PER_KIND} of these. Remove one to add another.")
+            return self._write(c, owner, f"{kind}~{secrets.token_hex(3)}", kind, host, secret, hint, label,
+                               (have["top"] or 0) + 1)
+
+    def replace(self, owner: str, name: str, host: str, secret: str, hint: Optional[str] = "") -> dict:
+        """A new secret for the key `name`: its name, kind, label, order and backup stay; the seal and id are new."""
+        secret = self._clean(secret)
+        with self.store.tx() as c:
+            r = self._named(c, owner, name)
+            if not r:
+                raise VaultError("That key isn't saved any more.")
+            self._check(c, owner, r["kind"], secret, skip=name)
+            c.execute("DELETE FROM vault_keys WHERE id=?", (r["id"],))
+            return self._write(c, owner, name, r["kind"], host, secret, hint, r["label"], r["rank"], r["backup"])
+
+    def save_ai_key(self, owner: str, name: str, host: str, secret: str, hint: Optional[str] = "") -> dict:
+        """Save the owner's key of kind `name` the way one key always was: replace their first key of it, or add it.
+        `hint` is what Keys shows of it: by default its last 4 characters when it's long enough; None shows nothing
+        (a secret made of parts)."""
+        secret = self._clean(secret)
+        with self.store.ro() as c:
+            r = self._first(c, owner, name)
+            free = not self._named(c, owner, name)
+        if r:
+            return self.replace(owner, r["name"], host, secret, hint)
+        if not free:
+            return self.add(owner, name, host, secret, hint)
+        with self.store.tx() as c:                 # a person's only key of a kind keeps the kind as its handle, as it always had
+            return self._write(c, owner, name, name, host, secret, hint, None, 1.0)
+
+    def relabel(self, owner: str, name: str, label: Optional[str] = None, backup: Optional[bool] = None) -> bool:
+        sets, args = [], []
+        if label is not None:
+            sets.append("label=?"); args.append(label.strip()[:60] or None)
+        if backup is not None:
+            sets.append("backup=?"); args.append(1 if backup else 0)
+        if not sets:
+            return False
+        with self.store.tx() as c:
+            return c.execute(f"UPDATE vault_keys SET {', '.join(sets)} WHERE owner=? AND name=?", (*args, owner, name)).rowcount > 0
+
+    def order(self, owner: str, kind: str, names: list) -> list:
+        """Put the owner's keys of `kind` in this order: every one of them, each once."""
+        with self.store.tx() as c:
+            have = [r["name"] for r in c.execute("SELECT name FROM vault_keys WHERE owner=? AND kind=?", (owner, kind))]
+            if sorted(have) != sorted(names) or len(set(names)) != len(names):
+                raise VaultError("Send every key of this kind once, in the order you want.")
+            for i, n in enumerate(names, 1):
+                c.execute("UPDATE vault_keys SET rank=? WHERE owner=? AND name=?", (float(i), owner, n))
+        return names
 
     def states(self, owner: str) -> dict:
-        """The owner's saved keys by name, as Keys shows them: when saved and last checked, why it last failed, and the
-        last 4 characters when the key is long enough to keep them. Never the key."""
+        """The owner's first key of each kind, by kind, as Keys shows it: when saved and last checked, why it last
+        failed, and the last 4 characters when the key is long enough to keep them. Never the key."""
         with self.store.ro() as c:
-            rows = c.execute("SELECT name, hint, hosts, created, checked, problem FROM vault_keys WHERE owner=?", (owner,)).fetchall()
-        return {r["name"]: {"last4": r["hint"], "saved": r["created"], "checked": r["checked"], "problem": r["problem"],
-                            "hosts": json.loads(r["hosts"] or "[]")} for r in rows}
+            rows = c.execute("SELECT * FROM vault_keys WHERE owner=? ORDER BY rank DESC, created DESC, id DESC", (owner,)).fetchall()
+        return {r["kind"]: self._state(r) for r in rows}           # the last written per kind wins: the first by rank
 
-    def mark(self, owner: str, name: str, problem: Optional[str], kid: Optional[str] = None) -> bool:
+    def mark(self, owner: str, name: str, problem: Optional[str], kid: Optional[str] = None, named: Optional[str] = None,
+             prefer: Optional[str] = None) -> bool:
         """The provider took the key just now (problem None), or didn't, and why. With `kid`, only that very key:
-        if it was replaced meanwhile, nothing is marked (returns False)."""
-        only, args = (" AND id=?", (kid,)) if kid else ("", ())
+        if it was replaced meanwhile, nothing is marked (returns False). Without, the key `named` of kind `name`,
+        else the owner's first key of kind `name`."""
         with self.store.tx() as c:
-            if problem is None:
-                n = c.execute("UPDATE vault_keys SET checked=?, problem=NULL WHERE owner=? AND name=?" + only, (self.now(), owner, name, *args)).rowcount
+            if kid:
+                where, args = "owner=? AND id=?", (owner, kid)
             else:
-                n = c.execute("UPDATE vault_keys SET problem=? WHERE owner=? AND name=?" + only, (problem[:300], owner, name, *args)).rowcount
+                r = self.meta(c, owner, name, named, prefer)
+                if not r:
+                    return False
+                where, args = "id=?", (r["id"],)
+            if problem is None:
+                n = c.execute(f"UPDATE vault_keys SET checked=?, problem=NULL, fault=NULL, rest_until=NULL WHERE {where}", (self.now(), *args)).rowcount
+            else:
+                n = c.execute(f"UPDATE vault_keys SET problem=?, fault=? WHERE {where}", (problem[:300], fault_of(problem), *args)).rowcount
         return n > 0
 
     def remove(self, owner: str, name: str) -> bool:
+        """Remove the owner's first key of kind `name` (one key, as before)."""
+        with self.store.tx() as c:
+            r = self._first(c, owner, name)
+            return bool(r) and c.execute("DELETE FROM vault_keys WHERE id=?", (r["id"],)).rowcount > 0
+
+    def remove_named(self, owner: str, name: str) -> bool:
         with self.store.tx() as c:
             return c.execute("DELETE FROM vault_keys WHERE owner=? AND name=?", (owner, name)).rowcount > 0
 

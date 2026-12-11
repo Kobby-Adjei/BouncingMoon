@@ -232,6 +232,26 @@ class HostedIn(BaseModel):
     provider: str
     name: str = Field(min_length=1, max_length=32)
     model: Optional[str] = Field(default=None, max_length=160)
+    server: Optional[str] = Field(default=None, max_length=64)     # own: which model server (its key's name in Keys); else unused
+
+
+def key_kind(provider: str) -> str:
+    """The kind of key an agent of this company runs on (ai-claude …; ai-own for a person's model servers)."""
+    return PROVIDERS[provider]["key"]
+
+
+def pinned(provider: str, cfg: Optional[dict] = None) -> Optional[str]:
+    """The one key an agent is pinned to (an own-server agent's server), or None: it runs on its person's first key."""
+    return (cfg or {}).get("server") or None if provider == "own" else None
+
+
+OWN_LEGACY = "ai-own"          # the one server a person could keep before there were many: its key keeps this name
+
+
+def prefer(provider: str) -> Optional[str]:
+    """The key an unpinned agent runs on when it is saved: an own-server agent made before servers were pinned stays on
+    the server it always used (OWN_LEGACY), wherever that server now sits in the person's order."""
+    return OWN_LEGACY if provider == "own" else None
 
 
 class Turn:
@@ -735,24 +755,30 @@ class Hosted:
             self.enqueue(n)
 
     # ------------------------------------------------------------ who is BouncingMoon-run, and can it run right now
-    def public(self, c, r) -> Optional[dict]:
-        """An agent BouncingMoon runs, as the app shows it: its model, and whether it can run (ready, no key, key problem)."""
+    def public(self, c, r, viewer: Optional[str] = None) -> Optional[dict]:
+        """An agent BouncingMoon runs, as the app shows it: its model, and whether it can run (ready, no key, key problem).
+        `viewer`: who is looking; an own server's address and key name are shown only to the agent's person."""
         cfg = json.loads(r["hosted"]) if r["hosted"] else None
         if not cfg:
             return None
         p = PROVIDERS.get(cfg["provider"], {})
         person = self.hub.person_of(c, r["handle"])
-        k = c.execute("SELECT problem FROM vault_keys WHERE owner=? AND name=?", (person, p.get("key"))).fetchone()
+        from .vault import Vault
+        kind = key_kind(cfg["provider"]) if p else None
+        k = Vault.meta(c, person, kind, pinned(cfg["provider"], cfg), prefer(cfg["provider"])) if kind else None
+        mine = viewer is None or viewer == person
         state = "no_key" if not k else "key_problem" if k["problem"] else "ready"
         from .providers import company_of
         return {**{k_: cfg[k_] for k_ in ("provider", "model", "label")}, "company": p.get("company"), "state": state,
-                "key": p.get("key", "").replace("ai-", ""),                 # its row in Keys
+                "key": (kind or "").replace("ai-", "", 1),                  # its group in Keys
+                "server": k["name"] if k and mine and cfg["provider"] == "own" else None,      # the very key it runs on
+                "host": (json.loads(k["hosts"] or "[]") or [None])[0] if k and mine and cfg["provider"] == "own" else None,
                 "maker": company_of(cfg["provider"], cfg.get("model")),     # the company whose model it runs
                 "problem": k["problem"] if state == "key_problem" else None, "person": person}
 
-    def _problem(self, person: str, provider: str, text: str, kid: Optional[str] = None) -> None:
+    def _problem(self, person: str, provider: str, text: str, kid: Optional[str] = None, cfg: Optional[dict] = None) -> None:
         """The company refused the person's key (that very key, `kid`): Keys says so, and every agent on it shows it."""
-        self.hub.vault.mark(person, PROVIDERS[provider]["key"], text, kid)
+        self.hub.vault.mark(person, key_kind(provider), text, kid, named=pinned(provider, cfg), prefer=prefer(provider))
 
     def set_model(self, me: dict, handle: str, model: str) -> dict:
         """Switch an agent BouncingMoon runs to another model of the same company. Its next task uses it."""
@@ -769,7 +795,8 @@ class Hosted:
                 cfg.update(model="auto", label=label)
                 c.execute("UPDATE agents SET hosted=? WHERE handle=?", (json.dumps(cfg), handle))
             return {"handle": handle, "model": "auto", "label": label}
-        ids = {m["id"]: self.label_of(me["handle"], cfg["provider"], m["id"], m) for m in self.models(me["handle"], cfg["provider"])}
+        ids = {m["id"]: self.label_of(me["handle"], cfg["provider"], m["id"], m)
+               for m in self.models(me["handle"], cfg["provider"], cfg.get("server"))}
         if model not in ids:
             raise HostedError(f"model: one of {', '.join(ids)}.")
         with self.hub.store.tx() as c:
@@ -799,12 +826,15 @@ class Hosted:
         return self.chats.get(provider) or CHATS[provider]
 
     def providers(self, me: str) -> list:
+        from . import ownmodel
+        servers = ownmodel.saved(self.hub.vault, me)
         out = []
         for pid, p in PROVIDERS.items():
             out.append({"id": pid, "label": p["label"], "company": p["company"], "models": p["models"], "default": p["default"],
                         "where": p["where"], "web": pid == "claude", "papers": True, "fetch": True, "vision": True,
-                        "has_key": bool(self.hub.vault.ai_key(me, p["key"])),
-                        "lists_models": pid == "openrouter"})      # its models show before a key is saved
+                        "has_key": bool(self.hub.vault.ai_key(me, p["key"])) if pid != "own" else bool(servers),
+                        "lists_models": pid == "openrouter",       # its models show before a key is saved
+                        **({"servers": servers} if pid == "own" else {})})
         return out
 
     def save_key(self, me: dict, body: KeyIn) -> dict:
@@ -823,16 +853,34 @@ class Hosted:
             raise HostedError(scrub(str(e), key)) from None
         except Exception as e:                    # the company's own error, caught here: its words may echo the key
             raise HostedError(f"Couldn't check the key with {p['company']} ({type(e).__name__}). Try again in a moment.") from None
-        self.hub.vault.save_ai_key(me["handle"], p["key"], p["host"], key)       # checked now, with no problem
+        from .vault import VaultError
+        try:
+            self.hub.vault.save_ai_key(me["handle"], p["key"], p["host"], key)   # checked now, with no problem
+        except VaultError as e:                   # a copy of a key they keep further down: said, not a crash
+            raise HostedError(str(e)) from None
         return {"provider": body.provider, "saved": True}
 
-    def models(self, me: str, provider: str) -> list:
+    def own_server(self, me: str, server: Optional[str]) -> Optional[str]:
+        """The key name of the person's model server `server` names, or with none named their first one (None: none saved)."""
+        from . import ownmodel
+        have = [s["id"] for s in ownmodel.saved(self.hub.vault, me)]
+        if server not in (None, ""):
+            if server not in have:
+                raise HostedError("server: one of your model servers in Keys" + (f" ({', '.join(have)})." if have else "."))
+            return server
+        return OWN_LEGACY if OWN_LEGACY in have else have[0] if have else None
+
+    def models(self, me: str, provider: str, server: Optional[str] = None) -> list:
         p = PROVIDERS.get(provider)
         if not p:
             raise HostedError(f"provider: {PROVIDER_IDS}.")
         if p["models"]:
             return p["models"]
-        key = self.hub.vault.ai_key(me, p["key"])
+        if provider == "own":
+            name = self.own_server(me, server)
+            key = self.hub.vault.named_key(me, name) if name else None
+        else:
+            key = self.hub.vault.ai_key(me, p["key"])
         if provider == "openrouter":              # OpenRouter's own list: only models that can call tools, with their prices
             try:
                 return OR.listing(OR.CATALOG.all(key), tools_only=True)
@@ -851,12 +899,21 @@ class Hosted:
         handle = body.name.strip().lower()
         if not re.match(r"^[a-z0-9][a-z0-9_.-]{0,31}$", handle) or handle in ("admin", "relay", "me"):
             raise HostedError("Name it with lowercase letters, digits, . _ or -, like claude or gpt-lead.")
-        if not self.hub.vault.ai_key(me["handle"], p["key"]):
+        server = None
+        if body.provider == "own":
+            from . import ownmodel
+            have = ownmodel.saved(self.hub.vault, me["handle"])
+            if len(have) > 1 and body.server in (None, ""):
+                raise HostedError("server: which model server it runs on: "
+                                  + ", ".join(f"{s['id']} ({s['label']})" for s in have) + ".")
+            server = self.own_server(me["handle"], body.server)
+        if not (self.hub.vault.named_key(me["handle"], server) if server else self.hub.vault.ai_key(me["handle"], p["key"])):
             raise HostedError(f"{p['missing']}: BouncingMoon calls it there." if p.get("missing") else
                               f"Add your {p['company']} key in Keys first: BouncingMoon calls {p['label']} with it.")
         model = (body.model or p["default"] or "").strip()
+        extra = {"server": server} if server else {}
         if model == "auto":                                 # "Let my agents choose": each task's model is proposed and approved
-            return self._insert(me, handle, body.provider, "auto", self.auto_label(body.provider))
+            return self._insert(me, handle, body.provider, "auto", self.auto_label(body.provider), extra)
         if body.provider == "openrouter":
             if not model:                                   # none chosen: the hub picks a good one that can work as an agent
                 try:
@@ -867,20 +924,20 @@ class Hosted:
                     raise HostedError("Couldn't load OpenRouter's models. Try again in a moment.")
             openrouter_rates(model, self.hub.vault.ai_key(me["handle"], p["key"]), tools=True)
         if not model:
-            ms = self.models(me["handle"], body.provider)
+            ms = self.models(me["handle"], body.provider, server)
             if not ms:
                 raise HostedError(f"{p.get('account') or 'Your ' + p['company'] + ' account'} lists no chat models BouncingMoon can use.")
             model = ms[0]["id"]
-        if not p["models"] and body.model and model not in [m["id"] for m in self.models(me["handle"], body.provider)]:
+        if not p["models"] and body.model and model not in [m["id"] for m in self.models(me["handle"], body.provider, server)]:
             raise HostedError(f"{p.get('account') or 'Your ' + p['company'] + ' account'} doesn't list {model}.")
         if p["models"] and model not in [m["id"] for m in p["models"]]:
             raise HostedError(f"model: one of {', '.join(m['id'] for m in p['models'])}.")
         label = next((m["label"] for m in p["models"] if m["id"] == model), model)
         if body.provider in ("openrouter", "own"):
             label = self.label_of(me["handle"], body.provider, model)
-        return self._insert(me, handle, body.provider, model, label)
+        return self._insert(me, handle, body.provider, model, label, extra)
 
-    def _insert(self, me: dict, handle: str, provider: str, model: str, label: str) -> dict:
+    def _insert(self, me: dict, handle: str, provider: str, model: str, label: str, extra: Optional[dict] = None) -> dict:
         import secrets as _s
         import hashlib
         with self.hub.store.tx() as c:
@@ -891,8 +948,8 @@ class Hosted:
                 raise HostedError(said)
             c.execute("INSERT INTO agents(handle,token_hash,caps,role,created,provider,person,hosted) VALUES (?,?,?,?,?,?,?,?)",
                       (handle, hashlib.sha256(_s.token_bytes(32)).hexdigest(), "[]", "agent", self.hub.now(), provider,
-                       me["handle"], json.dumps({"provider": provider, "model": model, "label": label})))
-        return {"handle": handle, "provider": provider, "model": model, "label": label}
+                       me["handle"], json.dumps({"provider": provider, "model": model, "label": label, **(extra or {})})))
+        return {"handle": handle, "provider": provider, "model": model, "label": label, **(extra or {})}
 
     # ------------------------------------------------------------ the queue
     def enqueue(self, n: int) -> None:
@@ -1175,7 +1232,7 @@ class Hosted:
         p = PROVIDERS[cfg["provider"]]
         if spent >= budget:
             return self._stuck(n, f"The lab reached its spending limit (${budget:.2f}). Its head can raise it, then run this again.")
-        key, kid = hub.vault.held(person, p["key"])
+        key, kid = hub.vault.held_for(person, key_kind(cfg["provider"]), pinned(cfg["provider"], cfg), prefer(cfg["provider"]))
         if not key:
             return self._down(n, cfg["provider"], person, "has no key in Keys",
                               f"{person} has no {'own model server' if cfg['provider'] == 'own' else p['company'] + ' key'} "
@@ -1288,7 +1345,7 @@ class Hosted:
                 low = msg.lower()
                 src = p.get("fix") or p["where"].split(" ")[0]
                 if type(e).__name__ in ("AuthenticationError", "PermissionDeniedError") or "401" in low or "api key" in low or "api_key" in low:
-                    self._problem(person, cfg["provider"], f"{p['company']} didn't accept it. Paste a new one from {src}.", kid)
+                    self._problem(person, cfg["provider"], f"{p['company']} didn't accept it. Paste a new one from {src}.", kid, cfg)
                     return self._down(n, cfg["provider"], person, "didn't accept the key",
                                       f"{p['company']} didn't accept {person}'s key, so {me} couldn't run. Replace it in Keys, then run this again.")
                 if type(e).__name__ == "RateLimitError" or "429" in low or "credit" in low or "billing" in low or "quota" in low:
@@ -1900,8 +1957,8 @@ def mount(app, hub, hosted: Hosted) -> None:
         return guard(hosted.save_key, person(me), body)
 
     @app.get("/hosted/models")
-    def models(provider: str, me: dict = Depends(auth)):
-        return guard(hosted.models, person(me)["handle"], provider)
+    def models(provider: str, server: Optional[str] = None, me: dict = Depends(auth)):
+        return guard(hosted.models, person(me)["handle"], provider, server)
 
     @app.post("/hosted/agents")
     def create(body: HostedIn, me: dict = Depends(auth)):
