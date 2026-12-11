@@ -111,7 +111,8 @@ class Autopilot:
             cloud = getattr(hub, "cloud", None)
             models = bool("models" in x.keys() and x["models"] and json.loads(x["models"]))
             if not (cloud and cloud.runs_ready(lab, models)):
-                return "the cloud has no key."
+                return ("it calls AI models, which run only on Modal, and there's no Modal key in Keys." if models
+                        else "the cloud has no key.")
             from .sandbox import spec_of
             if spec_of(lab)["provider"] == "hf" and not models and not net and not ("network" in x.keys() and x["network"]):
                 return "the notebook's cloud is Hugging Face, whose Jobs always have the internet."
@@ -135,6 +136,9 @@ class Autopilot:
         cloud machine is let online), else the free one among the notebook's machines (experiments.place)."""
         from .labs import machines_of
         pool = machines_of(lab)                     # none free: the default, so what stops it is said by name
+        models = "models" in x.keys() and bool(json.loads(x["models"] or "[]"))
+        if models and not x["runner"]:               # only the cloud has the keys: never another machine, so what stops it is the cloud's
+            return "cloud"
         return "cloud" if net else x["runner"] or self.hub.experiments.place(c, lab, x, sealed=True) or (pool[0] if pool else None)
 
     def on_proposed(self, eid: str) -> None:

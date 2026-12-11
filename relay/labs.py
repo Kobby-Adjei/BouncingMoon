@@ -660,6 +660,15 @@ class Labs:
         elif down and not down.get("cloud") and not down.get("online"):
             out.append({"kind": "machine", "who": None, "fix": "machine",
                         "text": f"{down['handle']}, the lab's computer, isn't connected. Runs wait until it is."})
+        ex_ = getattr(hub, "experiments", None)
+        if ex_ and not down:                              # another machine is ready, but these wait for one that isn't
+            stuck_runs = ex_.stranded(c, r)
+            if stuck_runs:
+                n, on = len(stuck_runs), sorted({e["runner"] for e in stuck_runs})
+                out.append({"kind": "machine", "who": None, "fix": "to_cloud" if "cloud" in machines_of(r) else "machine",
+                            "runs": [e["id"] for e in stuck_runs],
+                            "text": f"{n} approved run{'s' if n > 1 else ''} wait{'' if n > 1 else 's'} for {' and '.join(on)}, "
+                                    f"which {'isn' if len(on) == 1 else 'aren'}'t connected."})
         if x.get("budget") and x["spent"] >= x["budget"]:
             out.append({"kind": "budget", "who": None, "fix": "budget",
                         "text": f"${x['spent']:.2f} of ${x['budget']:.2f} spent: the lab reached its limit. Agents BouncingMoon runs stop until it's raised."})

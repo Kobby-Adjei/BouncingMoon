@@ -56,6 +56,10 @@ class Watchdog:
     # ------------------------------------------------------------ one sweep
     def sweep(self) -> dict:
         tasks = getattr(self.hub, "tasks", None)
+        ex = getattr(self.hub, "experiments", None)
+        if ex:                                    # runs whose machine went quiet, or that nothing will start (experiments.rescue)
+            with self.hub.store.tx() as c:
+                ex.sweep(c)
         out = {"tidied": tasks.tidy() if tasks and hasattr(tasks, "tidy") else [],
                "handed": self.unpicked(), "restarted": self.silent(), "closed": self.stale_asks(), "resumed": self.stalled()}
         out["found"] = self.report()
