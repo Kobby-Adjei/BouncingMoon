@@ -706,7 +706,7 @@ label.check { display: inline-flex; align-items: center; gap: 8px; }
 .arow:focus { outline: none; } .arow:focus-visible { box-shadow: inset 3px 0 0 var(--blue); }
 .arow.open { background: var(--code); }
 .amain { display: grid; grid-template-columns: minmax(0, 1fr) 190px auto; align-items: center; gap: 6px 16px; padding: 10px 8px; }
-.aacts { display: inline-flex; gap: 14px; justify-content: flex-end; }
+.aacts { display: inline-flex; gap: 2px; justify-content: flex-end; }
 .link.danger { color: var(--red); }
 .aedit { display: grid; gap: 12px; padding: 4px 8px 14px 36px; }
 .arow .confirm { margin: 0 8px 12px 36px; }
@@ -743,12 +743,20 @@ label.check { display: inline-flex; align-items: center; gap: 8px; }
 .krow .kmain { display: flex; gap: 9px; align-items: flex-start; min-width: 0; }
 .krow .grow { display: flex; flex-direction: column; min-width: 0; padding-left: 0; }
 .krow .kname b { font-weight: 500; }
-.krow .kname .dim { font-size: 12.5px; }
-.krow .kstate { font-size: 13px; margin-top: 2px; overflow-wrap: anywhere; }
+.krow .kname .dim { font-size: 13.5px; }
+.krow .kstate { font-size: 13.5px; margin-top: 2px; overflow-wrap: anywhere; }
 .krow .kstate.dim { color: var(--ink2); }
-.krow .kuse { font-size: 12.5px; }
+.krow .kuse { font-size: 13.5px; }
+.arow .akey { display: flex; width: fit-content; align-items: center; gap: 6px; padding: 0; margin-top: 3px; font-size: 13.5px; text-align: left; }
+.arow .akey.quiet { color: var(--ink2); text-decoration: none; } .arow .akey.quiet:hover { color: var(--ink); text-decoration: underline; }
+.arow .akey svg.i { width: 14px; height: 14px; }
+/* an icon button: the action's mark, its name on hover; a remove turns red only when pointed at */
+.ib { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--ink2); cursor: pointer; }
+.ib:hover { background: var(--line2); color: var(--ink); } .ib.danger:hover { color: var(--red); }
+.ib:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+.btn.small svg.i { margin-right: 4px; }
 .krow .kmodels { font-size: 13.5px; margin-top: 2px; overflow-wrap: anywhere; }
-.krow .kacts { display: flex; gap: 10px; align-items: flex-start; padding-top: 1px; white-space: nowrap; }
+.krow .kacts { display: flex; gap: 2px; align-items: flex-start; padding-top: 1px; white-space: nowrap; }
 .krow .kform, .krow .confirm { grid-column: 1 / -1; }
 .krow .kform { display: grid; gap: 8px; margin: 6px 0 2px 31px; }
 .krow .confirm { margin: 6px 0 2px 31px; }
