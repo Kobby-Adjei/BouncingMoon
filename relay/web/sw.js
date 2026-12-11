@@ -39,8 +39,18 @@ self.addEventListener("fetch", (e) => {
   const r = e.request, u = new URL(r.url);
   if (r.method !== "GET" || u.origin !== self.location.origin) return;
   if (r.mode === "navigate" && u.pathname === "/app" || SHELL_FILES.includes(u.pathname) && r.mode !== "navigate") {
-    // the app: from here at once; the copy is for this version of the hub, so it's never stale
-    e.respondWith(caches.open(SHELL).then(async (c) => (await c.match(u.pathname)) || fetch(r)));
+    // the app: the network first, so every load is the version deployed now; the kept copy only offline, or when
+    // the network takes longer than 4 seconds
+    e.respondWith((async () => {
+      const c = await caches.open(SHELL);
+      const net = fetch(r.mode === "navigate" ? r : new Request(r, { cache: "no-cache" })).then((res) => {
+        if (res.ok) c.put(u.pathname, res.clone()).catch(() => {});
+        return res;
+      });
+      const late = new Promise((ok) => setTimeout(ok, 4000)).then(() => c.match(u.pathname));
+      try { return (await Promise.race([net, late.then((x) => x || net)])) || await net; }
+      catch (err) { const kept = await c.match(u.pathname); if (kept) return kept; throw err; }
+    })());
     return;
   }
   const mine = KEEP.test(u.pathname + u.search) && r.headers.get("Authorization") && r.headers.get("X-Relay-Keep") === "1";

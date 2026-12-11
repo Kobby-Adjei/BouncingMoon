@@ -1077,6 +1077,7 @@ async function enter() {                      // signed in: the notebook
   clearInterval(timer); timer = null;
   if (ME.role === "admin") return claim(store.remember());
   await loadAgents();
+  if (isPerson()) loadKeys();                  // ready before Keys opens: it opens at once, never on "Loading…"
   route();
   relinkPush(); watchNeeds(); listenForChanges();
 }
@@ -5869,10 +5870,11 @@ async function openKeys(id, add) {
   const shown = sheet({ title: "Keys", body: keysBox, yes: null, wide: true });
   // closed: nothing typed or pasted stays behind
   shown.then(() => { ui.keyOpen = null; ui.keyAt = null; keysBox = null; });
-  await loadKeys();
-  const g = id && add ? groupOf(id) : null;
-  if (id && add) ui.keyOpen = g && g.keys.length ? { id, what: "replace", key: g.keys[0].key } : { id, what: "add" };
-  drawKeys();
+  // the keys it already has, at once; the hub's answer redraws behind, unless a form is being filled in by then
+  const open = () => { const g = id && add ? groupOf(id) : null;
+    if (id && add) ui.keyOpen = g && g.keys.length ? { id, what: "replace", key: g.keys[0].key } : { id, what: "add" }; };
+  if (KEYS && !KEYS.err) { open(); drawKeys(); loadKeys().then(() => { const a = document.activeElement; if (keysBox && !ui.keyOpen && !(a && a.tagName === "INPUT" && keysBox.contains(a))) drawKeys(); }); }
+  else { await loadKeys(); open(); drawKeys(); }
   const r = id && keysBox.querySelector(`[data-key="${CSS.escape(id)}"]`);
   if (r) { r.scrollIntoView({ block: "nearest" }); const f = r.querySelector("input") || r; f.focus(); }
   return shown;
