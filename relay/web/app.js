@@ -5899,7 +5899,7 @@ function keyRow(k) {
     const modal = k.id === "modal", own = k.id === "own";     // own: a server's address, and its key when it needs one
     const url = own ? input({ type: "url", inputmode: "url", placeholder: "https://my-box.example.com/v1", "aria-label": "Your server's address", "data-k": "key-input" }) : null;
     const one = modal ? null : input({ type: "password", autocomplete: "new-password", "aria-label": own ? "Your server's key" : `Your ${k.name} key`,
-      placeholder: own ? "Only if it asks for one" : "Paste the key", ...(own ? {} : { "data-k": "key-input" }) });     // never filled from saved passwords
+      placeholder: own ? "Only if it asks for one. Modal: wk-….ws-…" : "Paste the key", ...(own ? {} : { "data-k": "key-input" }) });     // never filled from saved passwords
     const tid = modal ? input({ placeholder: "ak-…", "aria-label": "Modal token ID", "data-k": "key-input" }) : null;
     const sec = modal ? input({ type: "password", autocomplete: "new-password", placeholder: "as-…", "aria-label": "Modal token secret" }) : null;
     const save = h("button", { class: "btn primary small", type: "submit", "data-k": "key-save" }, "Save");
@@ -5909,7 +5909,12 @@ function keyRow(k) {
         if (modal) { if (!tid.value.trim() || !sec.value.trim()) throw new Error("Paste both parts of the token."); await api("POST", "/cloud/key", { token_id: tid.value.trim(), token_secret: sec.value.trim() }); }
         else if (own) {
           if (!url.value.trim()) throw new Error("Paste your server's address.");
-          const r = await api("POST", k.save, { url: url.value.trim(), key: one.value.trim() });
+          // a Modal key is its proxy token's ID and secret joined by a dot: wk-….ws-…
+          let key = one.value.trim().replace(/^(wk-\S+?)[\s.:]+(ws-\S+)$/, "$1.$2");
+          if (/^ws-/.test(key)) throw new Error("That's only the token secret. Modal wants the token ID first, a dot, then the secret: wk-….ws-…");
+          if (/^wk-[^.\s]+$/.test(key)) throw new Error("That's only the token ID. Add a dot and the secret after it: wk-….ws-…");
+          one.value = key;
+          const r = await api("POST", k.save, { url: url.value.trim(), key });
           ui.ownModels = r.models;
           return await reload(`Saved. ${r.host} lists ${r.models.length} model${r.models.length === 1 ? "" : "s"}.`);
         }
@@ -5921,7 +5926,8 @@ function keyRow(k) {
       modal ? [field("Token ID", tid), field("Token secret", sec)] : own ? [field("Address", url), field("Key", one)] : one,
       h("p", { class: "hint", text: own ? "A public https address: vLLM, Ollama or LM Studio behind a tunnel, llama.cpp, Groq, Together, Fireworks. Checked now by listing its models, then kept sealed."
         : `From ${k.where}. Checked with ${k.name} now, then kept sealed: never shown again, never in a log.` }),
-      h("div", { class: "row" }, save, h("button", { class: "btn small", type: "button", onclick: () => { ui.keyOpen = null; drawKeys(); focusKey(k.id); } }, "Cancel")), err);
+      h("div", { class: "row" }, save, h("button", { class: "btn small", type: "button", onclick: () => { ui.keyOpen = null; drawKeys(); focusKey(k.id); } }, "Cancel"),
+        own ? howTo() : null), err);
   } else if (open === "remove") {
     const yes = h("button", { class: "btn small danger", type: "button", "data-k": "key-remove-yes", onclick: press(async () => {
       await api("DELETE", `/me/keys/${enc(k.id)}?sure=true`); await reload(); return `${k.name} key removed`; }) }, "Remove anyway");
@@ -5939,6 +5945,26 @@ function keyRow(k) {
           k.id === "own" && k.status === "ok" && ui.ownModels && ui.ownModels.length
             ? h("span", { class: "kmodels", "data-k": "own-models", text: `Lists ${ui.ownModels.slice(0, 6).join(", ")}${ui.ownModels.length > 6 ? ` and ${ui.ownModels.length - 6} more` : ""}` }) : null)),
     h("div", { class: "kacts" }, ...acts), form);
+}
+// a model server on Modal: a 46-second video of where its Address and Key come from, played in place under the form
+function howTo() {
+  let shown = null;
+  const flip = (v) => { if (v.paused) v.play().catch(() => {}); else v.pause(); };
+  const btn = h("button", { class: "link howto", type: "button", "aria-expanded": "false", "data-k": "own-howto", onclick: () => {
+    if (shown) { shown.remove(); shown = null; btn.setAttribute("aria-expanded", "false"); return; }
+    shown = h("video", { class: "howvid", src: "/static/modal-guide.mp4", autoplay: "", muted: "", loop: "", playsinline: "", preload: "metadata", tabindex: "0",
+      role: "button", "aria-pressed": "true", title: "Pause", "aria-label": "Where a Modal model's Address and Key come from. Playing",
+      // no player bar: it would sit over the captions at the bottom of each step; a click pauses or plays
+      onclick: (e) => flip(e.currentTarget),
+      onkeydown: (e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); flip(e.currentTarget); } } });
+    const said = (v) => { v.title = v.paused ? "Play" : "Pause"; v.setAttribute("aria-pressed", String(!v.paused));
+      v.setAttribute("aria-label", `Where a Modal model's Address and Key come from. ${v.paused ? "Paused" : "Playing"}`); };
+    shown.addEventListener("play", () => said(shown)); shown.addEventListener("pause", () => said(shown));
+    shown.addEventListener("error", () => { const gone = h("p", { class: "err", role: "alert", text: "The video didn't load. Try again later." });
+      shown.replaceWith(gone); shown = gone; });
+    shown.muted = true; btn.closest("form").append(shown); btn.setAttribute("aria-expanded", "true");
+  } }, IC.play(), "On Modal? Watch how · 46 s");
+  return btn;
 }
 function focusKey(id, sel) { requestAnimationFrame(() => { const r = keysBox && keysBox.querySelector(`[data-key="${CSS.escape(id)}"]`); if (!r) return; const f = (sel && r.querySelector(sel)) || r.querySelector("form input") || r; f.focus(); }); }
 function keysPanel() {
