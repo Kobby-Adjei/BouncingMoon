@@ -5905,6 +5905,8 @@ function keyState(x) {
 function keyUse(g, x, i) {
   const a = x.used_by || [];
   if (a.length) return h("span", { class: "kuse" }, h("b", { text: a.slice(0, 2).join(", ") }), a.length > 2 ? ` +${a.length - 2}` : "");
+  // servers aren't a line of backups: each runs the agents set to it, all at once
+  if (g.id === "own") return h("span", { class: "kuse dim", text: "No agents yet" });
   if (i > 0) return h("span", { class: "kuse dim", text: i === 1 ? "Next in line" : "In line" });
   return h("span", { class: "kuse dim", text: (x.uses && x.uses.notebooks && x.uses.notebooks.length) ? `${x.uses.notebooks.length} notebook${x.uses.notebooks.length === 1 ? "" : "s"}` : "" });
 }
@@ -5981,7 +5983,7 @@ function keyForm(g, open) {
   return form;
 }
 function keyRow(g, x, i) {
-  const many = g.keys.length > 1, title = keyTitle(g, x), [state, tone] = keyState(x);
+  const many = g.keys.length > 1 && g.id !== "own", title = keyTitle(g, x), [state, tone] = keyState(x);
   const open = ui.keyOpen && ui.keyOpen.id === g.id && ui.keyOpen.key === x.key ? ui.keyOpen : null;
   const go = (what) => { ui.keyOpen = { id: g.id, what, key: x.key }; drawKeys(); focusKey(g.id, `[data-row="${CSS.escape(x.key)}"] input`); };
   const move = (to) => { const names = g.keys.map((y) => y.key); names.splice(i, 1); names.splice(to, 0, x.key); return keyOrder(g, names); };
