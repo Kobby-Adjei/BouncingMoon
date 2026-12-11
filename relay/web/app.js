@@ -5757,15 +5757,21 @@ async function hostedSheet(provider) {
   const pick = select(provs.map((p) => [p.id, p.company, p.id === "own" ? `open models you host · ${p.has_key ? "added in Keys" : "add it in Keys"}`
     : `${p.id === "openrouter" ? "models from many makers" : p.label} · ${p.has_key ? "your key is in Keys" : "needs your key"}`]), first);
   const rest = h("div", { class: "stack" });
-  let state = null;
+  let state = null, server = null;
   async function paint() {
     const p = provs.find((x) => x.id === pick.value), k = keyOf(p.id);
+    // several model servers: which one it runs on, each listing its own models
+    const servers = p.id === "own" ? p.servers || [] : [];
+    if (servers.length && !servers.some((x) => x.id === (server && server.value)))
+      server = select(servers.map((x) => [x.id, x.label, x.label !== x.host ? x.host || "" : ""]), servers[0].id, { "aria-label": "Server", "data-k": "own-server" });
+    if (servers.length && !server.dataset.wired) { server.dataset.wired = "1"; server.addEventListener("change", paint); }
     const name = freeName(`${{ openai: "gpt", claude: "claude", gemini: "gemini", grok: "grok", openrouter: "or", own: "open" }[p.id] || p.id}-runs-here`);
     const own = p.id === "own", whose = own ? "your server" : p.company;
     const handle = agentHandleField(name);
     let models = p.models, listErr = null;
-    if (!models.length && (p.has_key || p.lists_models)) { try { models = await api("GET", `/hosted/models?provider=${enc(p.id)}`); } catch (x) { models = []; listErr = x.message || "It didn't answer."; } }
-    if (pick.value !== p.id) return;                 // another company was picked while this one loaded
+    const on = servers.length ? server.value : null;
+    if (!models.length && (p.has_key || p.lists_models)) { try { models = await api("GET", `/hosted/models?provider=${enc(p.id)}${on ? `&server=${enc(on)}` : ""}`); } catch (x) { models = []; listErr = x.message || "It didn't answer."; } }
+    if (pick.value !== p.id || (on && server.value !== on)) return;      // another company or server was picked while this one loaded
     const best = (models.find((x) => x.recommended) || {}).id || p.default || null;
     const many = p.id === "openrouter";
     const mc = modelChoice({ plan: false, models: models.map((x) => many ? x : { id: x.id, label: x.label }), mode: "auto", best, listErr });
@@ -5775,7 +5781,7 @@ async function hostedSheet(provider) {
     const bad = k && k.status === "bad";
     const keyLine = p.has_key
       ? h("p", { class: bad ? "no" : "ok", "data-k": "uses-key" }, bad ? (own ? `Your server didn't work: ${k.problem} ` : `Your ${p.company} key didn't work: ${k.problem} `)
-          : own ? `Runs on your server${k && k.host ? ` at ${k.host}` : ""} ` : `Uses your ${p.company} key `, bad ? null : ICON.check(),
+          : own ? (servers.length > 1 ? "" : `Runs on your server${k && k.host ? ` at ${k.host}` : ""} `) : `Uses your ${p.company} key `, bad || servers.length > 1 ? null : ICON.check(),
           bad ? h("button", { class: "link", type: "button", onclick: () => openKeys(p.id, true) }, "Replace it in Keys") : null)
       : own ? h("p", { "data-k": "needs-key" }, "Add your server's address in Keys first. ",      // an address and a key: they go in Keys
           h("button", { class: "link", type: "button", "data-k": "own-to-keys", onclick: () => openKeys("own", true) }, "Add it in Keys"))
@@ -5790,8 +5796,8 @@ async function hostedSheet(provider) {
         return h("div", { "data-k": "needs-key", class: "stack tight" }, h("p", { text: `It uses your ${p.company} key, kept in Keys for you alone.` }),
           h("div", { class: "row" }, h("div", { class: "grow" }, kin), ksave), kerr);
       })();
-    state = { p, handle, mc };
-    fill(rest, keyLine, listLine, handle.el,
+    state = { p, handle, mc, on };
+    fill(rest, servers.length > 1 ? field("Server", server) : keyLine, listLine, handle.el,
       h("div", null, h("span", { class: "lab", text: "Model" }), mc.el));
   }
   pick.addEventListener("change", paint);
@@ -5799,12 +5805,12 @@ async function hostedSheet(provider) {
   const made = await sheet({ title: "Add an agent on your keys", yes: "Add it", busy: "Adding…", body: [field("Company", pick), rest],
     validate: () => state.p.id === pick.value && state.handle.validate(),
     run: async () => {
-      const { p, handle, mc } = state, v = mc.value();
+      const { p, handle, mc, on } = state, v = mc.value();
       if (!p.has_key) throw new Error(p.id === "own" ? "Add your own model server in Keys first." : `Add your ${p.company} key in Keys first.`);
       const name = handle.name.value.trim();
       if (!name) throw new Error("Give it a name.");
       if (v.mode === "pick" && !v.model) throw new Error("Pick a model.");
-      return (await api("POST", "/hosted/agents", { provider: p.id, name, model: v.model })).handle;
+      return (await api("POST", "/hosted/agents", { provider: p.id, name, model: v.model, ...(on ? { server: on } : {}) })).handle;
     } });
   if (made) { await madeAgent(made); done(null, `${made} is ready`); }
 }

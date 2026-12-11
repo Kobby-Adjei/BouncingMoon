@@ -904,8 +904,8 @@ class Hosted:
             from . import ownmodel
             have = ownmodel.saved(self.hub.vault, me["handle"])
             if len(have) > 1 and body.server in (None, ""):
-                raise HostedError("server: which model server it runs on: "
-                                  + ", ".join(f"{s['id']} ({s['label']})" for s in have) + ".")
+                raise HostedError("Pick which of your model servers it runs on: "
+                                  + ", ".join(s["label"] for s in have) + ".")
             server = self.own_server(me["handle"], body.server)
         if not (self.hub.vault.named_key(me["handle"], server) if server else self.hub.vault.ai_key(me["handle"], p["key"])):
             raise HostedError(f"{p['missing']}: BouncingMoon calls it there." if p.get("missing") else
