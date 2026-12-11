@@ -1334,8 +1334,8 @@ async function stopAll() {
   catch (x) { toast(x.message || "That didn't work."); }
 }
 // The machine, in the toolbar: its name and a dot when it's connected ("!" when it isn't; the words are in its label).
-// It opens the Runtime menu; with no machine yet it says Connect and goes straight to where one is chosen.
-const machineWord = (m) => m.cloud ? "Cloud CPU" : m.handle;
+// It opens where code runs (the Runtime menu is in the menu bar); with no machine yet it says Choose computer.
+const machineWord = (m) => m.cloud ? m.provider || "Cloud" : m.handle;
 const cloudMinutes = (lab) => ((lab.runtime && lab.runtime.cloud) || (lab.runs_on || []).some((m) => m.cloud)) && lab.cloud_limit ? `${Math.round((lab.cloud_seconds || 0) / 60)}/${lab.cloud_limit} min` : "";
 function runtimeButton() {
   const lab = NB && NB.lab, m = lab && lab.runtime;
@@ -1346,7 +1346,8 @@ function runtimeButton() {
   const one = (x) => `${x.cloud ? (x.provider === "Hugging Face" ? "Cloud: Hugging Face Jobs, with internet" : "Cloud machine: sealed, no internet") : x.handle}, ${live(x) ? (x.busy ? "running" : "connected") : x.cloud ? (x.provider === "Hugging Face" ? "its Hugging Face token is missing" : "its Modal key is missing") : "not connected"}`;
   const say = (all.length > 1 ? `${all.length} machines, runs go to whichever is free: ` : "") + all.map(one).join("; ") + "."
     + (all.some((x) => x.cloud) && lab.cloud_limit ? ` ${Math.round((lab.cloud_seconds || 0) / 60)} of ${lab.cloud_limit} cloud minutes used.` : "");
-  return h("button", { class: "btn rt", type: "button", "data-k": "rt", "aria-haspopup": "menu", "aria-expanded": "false", title: say, "aria-label": say, onclick: (e) => menu(e.currentTarget, runtimeMenu()) },
+  return h("button", { class: "btn rt", type: "button", "data-k": "rt", "aria-haspopup": "dialog", title: say, "aria-label": say, onclick: runtimeSheet },
+    h("span", { class: "rtic", "aria-hidden": "true" }, m.cloud ? IC.cloud() : IC.computer()),
     h("span", { text: machineWord(m) + (all.length > 1 ? ` + ${all.length - 1}` : "") }), up ? h("span", { class: "rtdot", "aria-hidden": "true" }) : h("span", { class: "no", "aria-hidden": "true", text: "!" }));
 }
 // The notebook's money. Nothing about it shows at rest: the chip is in the toolbar only when work stopped at the budget
