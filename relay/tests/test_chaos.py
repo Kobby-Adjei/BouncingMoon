@@ -5,7 +5,7 @@ when a rule breaks, shrinks the failure to the shortest sequence that still brea
 People here: give and check work (also work that isn't finished, was taken back, or is a check), press Approve on
 anything, take a task back or give it to another agent (also in the middle of a run), stop it,
 take an agent out (with or without someone taking over), bring it back in another role, make another agent the lead,
-move an agent to another key, remove a key, let a key run out of credit or be refused or rate-limited, have a provider
+move an agent to another key, remove a key, have an agent use all its steps without finishing, let a key run out of credit or be refused or rate-limited, have a provider
 go down, pause and resume, switch autopilot, and let time pass. At the end everything is mended and time passes: every
 task must then be finished, or stopped with a reason a person can see. Nothing may wait in silence.
 
@@ -35,6 +35,8 @@ class Notebook(RuleBasedStateMachine):
     @initialize(autopilot=st.booleans())
     def setup(self, autopilot):
         self.mp, self.dir = pytest.MonkeyPatch(), tempfile.mkdtemp()
+        from relay import hosted as HO
+        self.mp.setattr(HO, "TURNS_MAX", 4)              # steps run out quickly here
         s = self.s = Sim(Path(self.dir), self.mp)
         self.names = {k: s.key(p, secret) for k, (p, secret) in SECRETS.items()}
         for a in AGENTS:
@@ -142,6 +144,11 @@ class Notebook(RuleBasedStateMachine):
     def provider(self, key, fault):
         self.s.fault[SECRETS[key][1]] = fault
 
+    @rule(who=st.sampled_from(AGENTS), slow=st.booleans())
+    def runs_out_of_steps(self, who, slow):
+        """An agent stays busy and never finishes, until its steps run out (hosted._tired hands the work on)."""
+        (self.s.slow.add if slow else self.s.slow.discard)(who)
+
     @rule()
     def sign_off(self):
         """The head passes a step that waits for their sign-off."""
@@ -184,6 +191,7 @@ class Notebook(RuleBasedStateMachine):
         s = self.s
         s.mid.clear()
         s.fault.clear()
+        s.slow.clear()
         for key in SECRETS:
             self.save_key_again(key)
         for a, k in HOME.items():

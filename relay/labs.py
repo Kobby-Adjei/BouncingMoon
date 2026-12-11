@@ -1099,6 +1099,15 @@ class Labs:
         its lead's first task waits for the head's Go (loop.py), unless a person started or moved the step just now."""
         if "waiting" in r.keys() and r["waiting"]:     # moved on by hand: it has started
             c.execute("UPDATE labs SET waiting=0 WHERE id=?", (r["id"],))
+        # starting or wrapping up another step is over once the lab is on this one: left open, it would be handed on with the
+        # rest (a lead taken out) and two would coordinate this step
+        tasks = getattr(self.hub, "tasks", None)
+        for t in c.execute("SELECT id FROM lab_tasks WHERE lab=? AND step!=? AND purpose IN ('kickoff','wrapup')"
+                           " AND status IN ('waiting','working','stuck')", (r["id"], r["step"])).fetchall():
+            c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (self.hub.now(), t["id"]))
+            if tasks:
+                tasks._ended(c, t["id"])
+            self.event(c, r, "task", f"Task {t['id']} coordinated a step the notebook has moved on from, so it was taken back.", ref=t["id"])
         hook = getattr(self.hub, "on_step", None)
         if hook:
             hook(c, r)
@@ -1538,11 +1547,16 @@ class Labs:
                 tasks = getattr(hub, "tasks", None)
                 tcols = {k["name"] for k in c.execute("PRAGMA table_info(lab_tasks)")} if tasks else set()
                 own = lambda k: k if k in tcols else "NULL"
-                for t in c.execute(f"SELECT id, kind, {own('purpose')} AS purpose, {own('run')} AS run FROM lab_tasks WHERE lab=? AND owner=?"
+                for t in c.execute(f"SELECT id, kind, step, {own('purpose')} AS purpose, {own('run')} AS run FROM lab_tasks WHERE lab=? AND owner=?"
                                    " AND status IN ('waiting','working','stuck') ORDER BY id", (r["id"], handle)).fetchall() if tasks else []:
                     if t["kind"] == "signoff" or (t["purpose"] and t["purpose"] not in ("kickoff", "wrapup")) or t["run"]:
                         dropped.append(t["id"])            # made by BouncingMoon for one exact answer: taken back, as before
                         continue
+                    if t["purpose"] in ("kickoff", "wrapup") and (t["step"] != r["step"] or c.execute(
+                            "SELECT 1 FROM lab_tasks WHERE lab=? AND owner=? AND step=? AND purpose IN ('kickoff','wrapup')"
+                            " AND status IN ('waiting','working','stuck')", (r["id"], to, r["step"])).fetchone()):
+                        dropped.append(t["id"])            # coordinating a step the notebook has left, or one `to` already
+                        continue                           # coordinates: moved, two would coordinate the step
                     try:
                         moved.append(tasks.reassign_in(c, me["handle"], t["id"], to)["task"]["id"])
                     except Exception as e:                 # anything else stops the whole Take out: nothing is half-done

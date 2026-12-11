@@ -2293,6 +2293,20 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     app.state.chooser = chooser
     tasks.hub.chooser = talk.hub.chooser = hosted.hub.chooser = labs.hub.chooser = chooser
     choose_mod.mount(app, SimpleNamespace(auth=auth), chooser)
+    from . import watchdog as watchdog_mod         # every few minutes: work that stopped moving is mended or reported
+    watchdog = watchdog_mod.Watchdog(SimpleNamespace(store=store, now=_now, SYSTEM=SYSTEM, labs=labs, tasks=tasks, hosted=hosted,
+                                                     talk=talk, lab_changed=lab_changed))
+    app.state.watchdog = watchdog
+
+    @app.get("/watch")
+    def watch_findings(all: int = 0, me: dict = Depends(auth)):
+        """What the watchdog found and couldn't mend (the hub's owner only): each broken rule, when first and last seen."""
+        with store.ro() as c:
+            if me["role"] != "admin" and me["handle"] != first_owner(c):
+                raise HTTPException(403, "Only the hub's owner can read this.")
+        return {"findings": watchdog.findings(bool(all))}
+    if os.environ.get("RELAY_WATCH", "1") != "0" and os.environ.get("RELAY_BACKUPS", "1") != "0":
+        watchdog.start()
     from . import provenance as provenance_mod
     provenance = provenance_mod.Provenance(SimpleNamespace(store=store, now=_now, room_for=files.room_for))
     app.state.provenance = provenance

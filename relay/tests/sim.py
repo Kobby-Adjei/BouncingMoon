@@ -78,6 +78,8 @@ class SimChat:
         while sim.mid:                                 # a person acts while the model is thinking
             sim.mid.pop(0)()
         self.i += 1
+        if self.me in sim.slow:                        # busy and never done: a new search every step, until its steps run out
+            return HO.Turn("", [("s", "search_lab", {"query": f"what we know, try {self.i}"})], "tools", 100, 50)
         if self.i == 1:
             return HO.Turn("", [("s", "search_lab", {"query": "what we know"})], "tools", 100, 50)
         with sim.app.state.store.ro() as c:
@@ -110,6 +112,7 @@ class Sim:
         self.timers: list = []
         self.agents: list = []
         self.fault: dict = {}                          # key secret -> how its provider fails
+        self.slow: set = set()                         # agents that use all their steps without finishing
         self.mid: list = []                            # person actions to do during the next model call
         self.broken: list = []                         # what a run showed that must never happen
         self.calls = 0
@@ -207,6 +210,7 @@ class Sim:
         for t in due:
             t.fn(*t.args)
         self.app.state.nights.tick()
+        self.app.state.watchdog.sweep()                # the live watchdog's sweep, on the simulated clock
         self.drain()
 
     def during(self, action: Callable) -> None:
