@@ -1263,8 +1263,8 @@ def test_the_goal_line_says_where_the_whole_notebook_stands_first():
 
 def test_the_notebook_reads_oldest_first_with_the_steps_as_dividers_and_follows_the_newest():
     """Founder: the notebook reads in the order it happened, oldest at the top and the newest just above the Ask box.
-    Where the work moves on to a later step, the step's name is a thin divider. It opens at the question and its next
-    decision; when you're reading the newest work, it follows it like a chat."""
+    Where the work moves on to a later step, the step's name is a thin divider. It opens where the work is (Dec 11, Kobby:
+    "scrolling up and down manually is still a thing"); when you're reading the newest work, it follows it like a chat."""
     js, html = app_files()
     assert "function stepLine(i)" in js and 'class: "stepline" + (now ? " atstep" : "")' in js
     assert "if (steps.length > 1 && st > shownStep && !(stepWait && stepWait.st === st)) stepWait = { at: cells.length, st };" in js
@@ -1272,8 +1272,28 @@ def test_the_notebook_reads_oldest_first_with_the_steps_as_dividers_and_follows_
     assert ".stepline .cbody::after { content: \"\"; flex: 1 1 auto; height: 1px; background: var(--line); }" in html
     assert ".stepname { margin: 0; font: 400 13.5px/1.3 var(--sans); color: var(--ink2); }" in html
     assert "follow = live && atEnd();" in js and "if (follow) toEnd();" in js
-    assert 'if (LAB === id && NB && !ui.target && !ui.viewer) scrollTo({ top: 0, behavior: "instant" });' in js
-    assert 'if (nowBtn.textContent !== "New below") nowBtn.textContent = "New below";' in js
+    assert 'if (LAB === id && NB && !ui.target && !ui.viewer) requestAnimationFrame(() => {   // it opens where the work is' in js
+    assert 'if (el) el.scrollIntoView({ block: "center", behavior: "instant" }); else scrollTo({ top: 0, behavior: "instant" });' in js
+    assert 'const word = incoming.unseen ? "New below" : ui.spot.word;' in js
+
+
+def test_the_notebook_opens_where_the_work_is_and_one_button_goes_back_there():
+    """Kobby (Dec 11): a task stopped and he couldn't tell where, in a notebook of 1,325 cells that opened at the top.
+    It opens at a task of this step that stopped, else the first thing waiting on him, else the task working now, else
+    the newest cell; off screen, one button names that spot in its state's colour and goes back to it."""
+    js, html = app_files()
+    spot = js[js.index("function workSpot()"):js.index("function jumpNow()")]
+    order = [spot.index(w) for w in ('word: "Stopped"', 'word: "Needs you"', 'word: "Working"', 'word: "Newest"')]
+    assert order == sorted(order)
+    assert 'c.status === "stuck"' in spot and "here(c)" in spot and "pick.needs.find((x) => at(x.at))" in spot
+    assert "ui.spot = workSpot(); placeNow();" in js                     # recomputed on every draw, not on every scroll
+    now = js[js.index("function placeNow()"):js.index("function coversSomething(el)")]
+    assert "away = !incoming.unseen && !!spotEl && !onScreen(spotEl);" in now and "(incoming.unseen > 0 || away)" in now
+    assert "nowBtn.dataset.state = incoming.unseen ? \"\" : ui.spot.state;" in now
+    jump = js[js.index("function jumpNow()"):js.index("function showSent(cid)")]
+    assert 'spot.scrollIntoView({ block: "center", behavior: smooth() })' in jump and "flashEl(spot)" in jump
+    for state, colour in (("stopped", "red"), ("needs", "blue"), ("working", "amber")):
+        assert f".jumpnow[data-state={state}] {{ color: var(--{colour}); border-color: var(--{colour}); }}" in html
 
 
 def test_what_the_bar_holds_is_one_line_in_the_notebook_that_goes_to_its_row():

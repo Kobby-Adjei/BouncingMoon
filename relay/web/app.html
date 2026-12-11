@@ -1111,6 +1111,9 @@ a.askans { color: var(--ink2); text-decoration: none; } a.askans:hover { color: 
 .jumpnow { position: fixed; z-index: 7; bottom: calc(max(var(--askh, 0px), env(safe-area-inset-bottom)) + var(--kb, 0px) + 12px); right: 16px; display: inline-flex; align-items: center; min-height: 36px; padding: 0 14px;
   border: 1px solid var(--edge); border-radius: 18px; background: var(--bg); color: var(--ink); box-shadow: var(--shadow); font: 500 13.5px/1 var(--sans); cursor: pointer; }
 .jumpnow:hover { background: var(--hover); }
+.jumpnow[data-state=stopped] { color: var(--red); border-color: var(--red); }       /* the word says it; the colour is the state (docs/colour.md) */
+.jumpnow[data-state=needs] { color: var(--blue); border-color: var(--blue); }
+.jumpnow[data-state=working] { color: var(--amber); border-color: var(--amber); }
 .jumpnow.inbar { position: static; order: 3; margin-left: auto; min-height: 28px; padding: 0 12px; box-shadow: none; }     /* in the Ask box's bottom line: over nothing */
 .jumpnow[hidden] { display: none; }
 @media (pointer: coarse) { .jumpnow { min-height: 44px; padding: 0 16px; border-radius: 22px; } }
