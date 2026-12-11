@@ -181,10 +181,10 @@ class Keys:
 
     def entry(self, c, me: str, k: dict, s: dict, first: bool) -> dict:
         """One saved key in its provider's group: never the secret. state: ok, bad (the provider refused it), rest (out
-        of credit or rate-limited until rest_until), untested (never checked)."""
+        of credit or rate-limited until rest_until). Keys saved before dates were kept read ok: each was checked when saved."""
         now = self.hub.vault.now()
         state = "bad" if s["problem"] and s["fault"] not in ("credit", "rate") else \
-            "rest" if s["problem"] or (s["rest_until"] or 0) > now else "untested" if not s["checked"] else "ok"
+            "rest" if s["problem"] or (s["rest_until"] or 0) > now else "ok"     # every key is checked before it's saved; older rows just kept no date
         u = self.uses(c, me, k, s["key"], first)
         return {"key": s["key"], "label": s["label"], "last4": s["last4"], "state": state, "fault": s["fault"],
                 "rest_until": s["rest_until"], "used_by": u["agents"],
