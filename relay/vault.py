@@ -154,18 +154,24 @@ class Vault:
             r = self._named(c, owner, name)
         return (self._open(r), r["id"]) if r else (None, None)
 
-    def held_for(self, owner: str, kind: str, name: Optional[str] = None) -> tuple:
-        """The key `name` when one is pinned (it must be of `kind`), else the owner's first key of `kind`."""
+    def held_for(self, owner: str, kind: str, name: Optional[str] = None, prefer: Optional[str] = None) -> tuple:
+        """The key `name` when one is pinned (it must be of `kind`), else the key `prefer` if it is saved, else the
+        owner's first key of `kind`."""
         with self.store.ro() as c:
-            r = self.meta(c, owner, kind, name)
+            r = self.meta(c, owner, kind, name, prefer)
         return (self._open(r), r["id"]) if r else (None, None)
 
     @classmethod
-    def meta(cls, c, owner: str, kind: str, name: Optional[str] = None):
-        """The row (never opened) of the key `name` of `kind`, or with no name the owner's first of `kind`; None if missing."""
+    def meta(cls, c, owner: str, kind: str, name: Optional[str] = None, prefer: Optional[str] = None):
+        """The row (never opened) of the key `name` of `kind`; with no name, the key `prefer` when it is saved, else the
+        owner's first of `kind`. None if missing."""
         if name:
             r = cls._named(c, owner, name)
             return r if r and r["kind"] == kind else None
+        if prefer:
+            r = cls._named(c, owner, prefer)
+            if r and r["kind"] == kind:
+                return r
         return cls._first(c, owner, kind)
 
     def ai_key(self, owner: str, kind: str) -> Optional[str]:
@@ -296,7 +302,8 @@ class Vault:
             rows = c.execute("SELECT * FROM vault_keys WHERE owner=? ORDER BY rank DESC, created DESC, id DESC", (owner,)).fetchall()
         return {r["kind"]: self._state(r) for r in rows}           # the last written per kind wins: the first by rank
 
-    def mark(self, owner: str, name: str, problem: Optional[str], kid: Optional[str] = None, named: Optional[str] = None) -> bool:
+    def mark(self, owner: str, name: str, problem: Optional[str], kid: Optional[str] = None, named: Optional[str] = None,
+             prefer: Optional[str] = None) -> bool:
         """The provider took the key just now (problem None), or didn't, and why. With `kid`, only that very key:
         if it was replaced meanwhile, nothing is marked (returns False). Without, the key `named` of kind `name`,
         else the owner's first key of kind `name`."""
@@ -304,7 +311,7 @@ class Vault:
             if kid:
                 where, args = "owner=? AND id=?", (owner, kid)
             else:
-                r = self.meta(c, owner, name, named)
+                r = self.meta(c, owner, name, named, prefer)
                 if not r:
                     return False
                 where, args = "id=?", (r["id"],)

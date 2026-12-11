@@ -1581,7 +1581,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                      "joined": joined.get(r["handle"]),
                      "name": r["display_name"], "about": r["about"], "color": r["color"],
                      **providers.describe(r, answers(r) == "instantly", r["handle"] in twin),
-                     "hosted": hosted.public(c, r) if "hosted" in r.keys() and r["hosted"] else None,
+                     "hosted": hosted.public(c, r, me["handle"]) if "hosted" in r.keys() and r["hosted"] else None,
                      "company": providers.known_company(c, r["handle"]) if r["role"] == "agent" else None,
                      "model": chooser.describe(c, r["handle"]) if r["role"] == "agent" else None}
                     for r in rows]
