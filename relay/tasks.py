@@ -1136,11 +1136,14 @@ class Tasks:
         return ids
 
     def tidy(self) -> list:
-        """Open checks that can never end (of work taken back, or of another check) are taken back. Runs at start, so
-        a notebook left in that state by an older release mends itself."""
+        """Open checks that can never end (of work taken back, or of another check), and waiting or stuck checks a newer
+        finished check of the same work replaced, are taken back. Runs at start, so a notebook left in that state by an
+        older release mends itself."""
         with self.hub.store.tx() as c:
             rows = c.execute("SELECT k.id, k.lab, k.checks FROM lab_tasks k JOIN lab_tasks w ON w.id=k.checks WHERE k.kind='check'"
-                             " AND k.status IN ('waiting','working','stuck') AND (w.status='dropped' OR w.kind='check') ORDER BY k.id").fetchall()
+                             " AND k.status IN ('waiting','working','stuck') AND (w.status='dropped' OR w.kind='check'"
+                             " OR (k.status IN ('waiting','stuck') AND EXISTS (SELECT 1 FROM lab_tasks n WHERE n.kind='check'"
+                             " AND n.checks=k.checks AND n.id>k.id AND n.status='done'))) ORDER BY k.id").fetchall()
             done = []
             for r in rows:
                 if c.execute("SELECT status FROM lab_tasks WHERE id=?", (r["id"],)).fetchone()["status"] == "dropped":
@@ -1148,8 +1151,8 @@ class Tasks:
                 lab = self.hub.labs.row(c, r["lab"])
                 c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (self.hub.now(), r["id"]))
                 self._ended(c, r["id"])
-                self.hub.labs.event(c, lab, "task", f"Task {r['id']} taken back: task {r['checks']}, which it checked, can't be "
-                                                    "checked (taken back, or itself a check).", ref=r["id"])
+                self.hub.labs.event(c, lab, "task", f"Task {r['id']} taken back: a newer check of task {r['checks']} gave its "
+                                                    "verdict, or that task can't be checked (taken back, or itself a check).", ref=r["id"])
                 done += [r["id"]] + self._drop_checks_of(c, lab, r["id"])
                 self.hub.lab_changed(c, lab["thread"])
             return done
@@ -1168,6 +1171,14 @@ class Tasks:
         if r["status"] == "done":                     # checks that waited for this work to finish (loop.unfinished) start now
             for k in c.execute("SELECT id, owner FROM lab_tasks WHERE checks=? AND kind='check' AND status='waiting'", (r["id"],)).fetchall():
                 self._woke(k["owner"], k["id"])
+            if r["kind"] == "check" and r["checks"]:  # a newer check of the same work gave its verdict: older ones still
+                lab = self.hub.labs.row(c, r["lab"])  # waiting or stuck on it are replaced, so they go
+                for k in c.execute("SELECT id FROM lab_tasks WHERE kind='check' AND checks=? AND id<? AND status IN ('waiting','stuck')",
+                                   (r["checks"], r["id"])).fetchall():
+                    c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (self.hub.now(), k["id"]))
+                    self._ended(c, k["id"])
+                    self.hub.labs.event(c, lab, "task", f"Task {k['id']} taken back: task {r['id']}, a newer check of the same work, "
+                                                        "gave its verdict.", ref=k["id"])
 
     def digests(self, files: list) -> list:
         """What a task's files say, for whoever checks it: each file's name and the start of its text."""
@@ -1332,7 +1343,7 @@ def mount(app, hub, tasks: Tasks) -> None:
         except TaskError as e:
             raise HTTPException(400, str(e)) from None
         except Exception as e:
-            if type(e).__name__ == "LabError":
+            if type(e).__name__ in ("LabError", "TalkError"):
                 raise HTTPException(400, str(e)) from None
             raise
 
@@ -1371,6 +1382,15 @@ def mount(app, hub, tasks: Tasks) -> None:
                 return ""
 
         def run():
+            talk = getattr(tasks.hub, "talk", None)
+            if talk and me["role"] == "human" and not body.checks and not body.hypothesis:
+                from .talk import go_ahead                  # "go ahead" to an agent waiting on this person: it is the answer
+                if go_ahead(body.what):
+                    with hub.store.ro() as c:
+                        lab = tasks.hub.labs.find(c, who(me)["handle"], lab_id)
+                        got = talk.waiting_ok(c, lab["id"], who(me)["handle"], body.to.strip().lstrip("@").lower())
+                    if got:
+                        return talk.reply(who(me)["handle"], got[0], body.what, ask=got[1])
             state = standing()
             with hub.store.tx() as c:
                 brief = None

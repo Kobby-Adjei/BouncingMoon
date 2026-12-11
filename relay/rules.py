@@ -102,10 +102,12 @@ def checks_can_end(c) -> list:
 
 
 def approvals_make_no_work(c) -> list:
-    """An OK ("Approve", "go ahead") is never itself a task: it approves something, or it is a note."""
+    """An OK ("Approve", "go ahead") replied on a task never becomes a task of its own: it approves something, or it is
+    a note. (A person may still write "go ahead" to an agent in the notebook's box: that is their own ask.)"""
     from .talk import go_ahead
     return [f"task {r['id']} for {r['owner']} asks only “{r['what']}”" for r in c.execute(
-        "SELECT id, owner, what FROM lab_tasks WHERE status!='dropped' AND length(what) < 60") if go_ahead(r["what"])]
+        "SELECT id, owner, what FROM lab_tasks WHERE status!='dropped' AND length(what) < 60 AND brief LIKE '%which can''t act on it%'")
+        if go_ahead(r["what"])]
 
 
 def spend_within_budget(c, slack: float = 0.05) -> list:

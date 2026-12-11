@@ -4856,6 +4856,7 @@ function askBar() {
       }
       const x = await api("POST", `/labs/${enc(lab)}/tasks`, { to, what: m.what, ...(askState.idea ? { hypothesis: askState.idea } : {}) });
       if (LAB === lab) { sent(); askState.idea = null; askState.thread = r0.status ? null : { to, at: Date.now() / 1000 }; paint(); await refresh(true);
+        if (x && x.did) { const cid = `t${x.task}`; showSent(cid); done(cid, x.said, true); return; }   // "go ahead": the answer to what it asked
         const cid = x && x.task ? `t${x.task.id}` : null; showSent(cid); done(cid, `Asked ${nm(to)}`); }
     } catch (x) { err.textContent = x.message || "That didn't work."; }
     finally { send.disabled = false; }

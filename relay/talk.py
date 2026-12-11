@@ -142,6 +142,27 @@ class Talk:
                 c.execute("ALTER TABLE task_notes ADD COLUMN proposal TEXT")   # a question proposing the task's model (choose.py)
 
     # ------------------------------------------------------------ reading
+    def waiting_ok(self, c, lab_id: str, me: str, to: str) -> Optional[tuple]:
+        """What agent `to` waits on `me` for in this notebook, newest first: its open question to them, a run of its task
+        waiting for an OK, or its finished work ending in an ask to go ahead that nobody answered. (task, question id or
+        None), or None. A bare "go ahead" in the notebook's box goes there, rather than becoming a task to guess about."""
+        q = c.execute("SELECT n.id, n.task FROM task_notes n JOIN lab_tasks t ON t.id=n.task WHERE n.lab=? AND n.by=? AND n.kind='ask'"
+                      " AND n.closed IS NULL AND t.status IN ('waiting','working') AND (n.ask_for=? OR n.ask_for IS NULL)"
+                      " ORDER BY n.id DESC LIMIT 1", (lab_id, to, me)).fetchone()
+        if q:
+            return q["task"], q["id"]
+        runs = bool(c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone())
+        for t in c.execute("SELECT * FROM lab_tasks WHERE lab=? AND owner=? AND kind='work' AND status IN ('waiting','working','done')"
+                           " ORDER BY COALESCE(finished, touched) DESC LIMIT 5", (lab_id, to)):
+            if runs and c.execute("SELECT 1 FROM experiments WHERE task=? AND status='proposed'", (t["id"],)).fetchone():
+                return t["id"], None
+            after = t["finished"] or 0
+            if t["status"] == "done" and closing_ask(t["result"] or "") \
+                    and not c.execute("SELECT 1 FROM task_notes WHERE task=? AND at>=?", (t["id"], after)).fetchone() \
+                    and not (runs and c.execute("SELECT 1 FROM experiments WHERE task=? AND created>=?", (t["id"], after)).fetchone()):
+                return t["id"], None
+        return None
+
     def asks_open(self, c, n: int) -> list:
         """The task's questions still waiting for an answer, oldest first."""
         return c.execute("SELECT * FROM task_notes WHERE task=? AND kind='ask' AND closed IS NULL ORDER BY id", (n,)).fetchall()
