@@ -143,12 +143,13 @@ class Keys:
                                    " WHERE l.head=? AND x.models IS NOT NULL", (me,)):
                     if k["provider"] in json.loads(r["models"] or "[]") and r["name"] not in labs:
                         labs.append(r["name"])
-        elif first:
+        elif first or k["vault"] == "cloud-modal":            # a Modal key: the notebooks set to it, else the first's
             from .labs import has_cloud
             from .sandbox import spec_of
             want = "hf" if k.get("cloud") == "hf" else "modal"     # the notebooks whose cloud is this one
             labs = [r["name"] for r in c.execute("SELECT * FROM labs WHERE head=? ORDER BY name", (me,))
-                    if has_cloud(r) and (spec_of(r)["provider"] == want or want == "modal")]
+                    if has_cloud(r) and (spec_of(r)["provider"] == want or want == "modal")
+                    and (want != "modal" or ((spec_of(r)["modal_key"] == name) if spec_of(r)["modal_key"] else first))]
         bits = ([plural(len(agents), "agent")] if agents else []) + \
                ([("runs in " if k["provider"] else "the cloud machine in ") + plural(len(labs), "notebook")] if labs else [])
         return {"agents": agents, "notebooks": labs, "words": " · ".join(bits) or "Nothing uses it yet"}

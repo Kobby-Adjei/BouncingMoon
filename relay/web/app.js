@@ -5919,9 +5919,10 @@ function keyUse(g, x, i) {
   const a = x.used_by || [];
   if (a.length) return h("span", { class: "kuse" }, h("b", { text: a.slice(0, 2).join(", ") }), a.length > 2 ? ` +${a.length - 2}` : "");
   // servers aren't a line of backups: each runs the agents set to it, all at once
+  const nb = (x.uses && x.uses.notebooks && x.uses.notebooks.length) || 0;
+  if (nb) return h("span", { class: "kuse dim", text: `${nb} notebook${nb === 1 ? "" : "s"}` });
   if (g.id === "own") return h("span", { class: "kuse dim", text: "No agents yet" });
-  if (i > 0) return h("span", { class: "kuse dim", text: "Not used yet" });
-  return h("span", { class: "kuse dim", text: (x.uses && x.uses.notebooks && x.uses.notebooks.length) ? `${x.uses.notebooks.length} notebook${x.uses.notebooks.length === 1 ? "" : "s"}` : "" });
+  return h("span", { class: "kuse dim", text: i > 0 ? "Not used yet" : "" });
 }
 // the paste box: a key or an address goes under its company, its form open with what was pasted
 const KEY_SHAPES = [[/^https?:\/\//i, "own", "url"], [/^sk-ant-/, "claude"], [/^sk-or-/, "openrouter"], [/^xai-/, "grok"], [/^AIza/, "gemini"],
@@ -6321,6 +6322,9 @@ async function runtimeSheet() {
       const keep = (patch, said) => set({ cloud_spec: patch }, said).catch((x) => { offerErr.textContent = x.message || "That didn't work."; });
       const size = select(sizes.map((z) => [String(z.cores), `${z.cores} cores · ${z.memory_gb} GB`]), String(cs.cpus), { "data-k": "cloud-size", disabled: !head });
       size.addEventListener("change", () => keep({ cores: Number(size.value) }, "Cloud machine saved"));
+      // which of your Modal keys this notebook runs on, when you have two or more
+      const mk = head ? keyPick("modal", cs.modal_key || "") : null;
+      if (mk) { mk.setAttribute("data-k", "cloud-modal-key"); mk.addEventListener("change", () => keep({ modal_key: mk.value }, "Modal key saved")); }
       const row = (g) => { const on = g.id === cs.gpu;
         return h("tr", { class: on ? "on" : "" }, h("td", null, h("button", { class: "rad", type: "button", role: "radio", "aria-checked": String(on), disabled: !head, "data-k": "cloud-gpu-" + g.id,
           onclick: () => on || keep({ gpu: g.id }, `GPU runs get ${article(g.id)}`) }, h("span", { class: "dot", "aria-hidden": "true" }), g.id)),
@@ -6328,6 +6332,7 @@ async function runtimeSheet() {
       return h("div", { class: "rtdetail stack", "data-k": "cloud-detail" },
         h("h3", { class: "rtname" }, IC.cloud(), "Modal"),
         h("p", { class: "hint", text: "Runs on your Modal account, which pays for it. Prices are Modal's list prices, so they're estimates." }),
+        mk ? field("Key", mk) : null,
         field("Machine", size, sizeOf ? `For every cloud run · ${money(sizeOf.per_hour)} an hour` : "For every cloud run"),
         h("div", { role: "radiogroup", "aria-label": "GPU for GPU runs" }, h("h4", { class: "shh", text: "GPU for GPU runs" }),
           h("table", { class: "gpus" }, h("thead", null, h("tr", null, h("th", { text: "GPU" }), h("th", { class: "num", text: "Memory" }), h("th", { class: "num", text: "An hour, with the machine" }))),

@@ -306,3 +306,31 @@ def test_each_agent_can_run_on_its_own_key_all_at_once(lab):
     assert c.delete(f"/me/keys/claude/{second}?sure=true", headers=H(kobby)).status_code == 200
     ags = {a["handle"]: a["hosted"] for a in c.get("/agents", headers=H(kobby)).json() if a.get("hosted")}
     assert ags["c2"]["state"] == "no_key" and ags["claude"]["state"] == "ready"
+
+
+def test_each_notebook_can_run_on_its_own_modal_key(lab):
+    """Two Modal keys: a notebook set to the second runs there while the rest use the first. Cleared, it's back on the
+    first; a key that isn't the head's is refused; its key removed, it runs on none rather than another account."""
+    c, app, kobby = lab
+    assert c.post("/cloud/key", headers=H(kobby), json={"token_id": "ak-first-1", "token_secret": "as-first-1"}).status_code == 200
+    second = c.post("/me/keys/modal/add", headers=H(kobby), json={"token_id": "ak-second-2", "token_secret": "as-second-2"}).json()["added"]
+    lx = c.post("/labs", headers=H(kobby), json={"name": "On two", "question": "Q?", "method": "ready_standard"}).json()
+    assert c.put(f"/labs/{lx['id']}", headers=H(kobby), json={"runs_on": ["cloud"]}).status_code == 200
+    def row():
+        with app.state.store.ro() as cx:
+            return cx.execute("SELECT * FROM labs WHERE id=?", (lx["id"],)).fetchone()
+    tok = lambda: app.state.cloud.token("kobby", row())
+    assert tok() == "ak-first-1:as-first-1"
+
+    r = c.put(f"/labs/{lx['id']}", headers=H(kobby), json={"cloud_spec": {"modal_key": second}})
+    assert r.status_code == 200, r.text
+    assert tok() == "ak-second-2:as-second-2" and app.state.cloud.runs_ready(row())
+    g = group(c, kobby, "modal")
+    assert g["keys"][0]["uses"]["notebooks"] == [] and g["keys"][1]["uses"]["notebooks"] == ["On two"]
+    assert c.put(f"/labs/{lx['id']}", headers=H(kobby), json={"cloud_spec": {"modal_key": "ai-claude"}}).status_code == 400
+    assert c.put(f"/labs/{lx['id']}", headers=H(kobby), json={"cloud_spec": {"modal_key": ""}}).status_code == 200
+    assert tok() == "ak-first-1:as-first-1"
+
+    assert c.put(f"/labs/{lx['id']}", headers=H(kobby), json={"cloud_spec": {"modal_key": second, "cores": 8}}).status_code == 200
+    assert c.delete(f"/me/keys/modal/{second}?sure=true", headers=H(kobby)).status_code == 200
+    assert tok() is None and not app.state.cloud.runs_ready(row())
