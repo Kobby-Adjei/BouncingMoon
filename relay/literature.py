@@ -36,9 +36,10 @@ PAPERS_MAX = 10
 
 class FetchError(Exception):
     """A fetch that didn't work. Its words never carry the hub's OpenAlex key, whatever a server echoed back."""
-    def __init__(self, msg: str = ""):
+    def __init__(self, msg: str = "", code: Optional[int] = None, retry_after: Optional[float] = None):
         key = os.environ.get("OPENALEX_API_KEY", "").strip()
         super().__init__(str(msg).replace(key, "[key]") if key else str(msg))
+        self.code, self.retry_after = code, retry_after      # the site's status, and how long it asked us to wait (429, 503)
 
 
 def public(host: str, resolve: Callable = socket.getaddrinfo) -> bool:
@@ -224,7 +225,9 @@ def _open(url: str, allow_private: bool, resolve: Callable, accept: str, timeout
             if e.code in (301, 302, 303, 307, 308) and e.headers.get("Location"):
                 url = urllib.parse.urljoin(url, e.headers["Location"])
                 continue
-            raise FetchError(f"The site answered {e.code} {e.reason}.") from None
+            wait = str(e.headers.get("Retry-After") or "").strip() if e.headers else ""
+            raise FetchError(f"The site answered {e.code} {e.reason}.", code=e.code,
+                             retry_after=float(wait) if wait.isdigit() else None) from None
         except (urllib.error.URLError, OSError) as e:
             raise FetchError(f"Couldn't reach {u.hostname}: {getattr(e, 'reason', e)}") from None
     raise FetchError("Too many redirects.")
