@@ -454,8 +454,18 @@ class Labs:
                 "rules": json.loads(r["rules"]), "members": members, "created": r["created"], "updated": r["updated"],
                 "machines": self.machines_out(c, r),
                 "archived": r["archived"] if "archived" in r.keys() else None}
+        x["standin"] = self._standin(c, r)
         x["problems"] = self.problems(c, r, x, me)
         return x
+
+    def _standin(self, c, r) -> Optional[dict]:
+        """Who runs the steps in the lead's place while the lead can't work (hosted.coordinator): {handle, for}, else None."""
+        hosted = getattr(self.hub, "hosted", None)
+        lead = c.execute("SELECT handle FROM lab_members WHERE lab=? AND role='lead' ORDER BY joined, rowid LIMIT 1", (r["id"],)).fetchone()
+        if not hosted or not lead or not c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone():
+            return None
+        who = hosted.coordinator(c, r)
+        return {"handle": who, "for": lead["handle"]} if who and who != lead["handle"] else None
 
     @staticmethod
     def _calls(e) -> str:
@@ -502,7 +512,11 @@ class Labs:
                                 "text": f"{name(m['handle'])} can't work: {p['person']} hasn't saved "
                                         + ("their own model server." if p["provider"] == "own" else f"a {p['company']} key.")})
                 elif p and p["state"] == "key_problem":
-                    out.append({"kind": "key", "who": m["handle"], "fix": "key",
+                    to = c.execute("SELECT t.owner FROM lab_tasks f JOIN lab_tasks t ON t.id=f.moved_to WHERE f.lab=? AND f.owner=?"
+                                   " AND t.status IN ('waiting','working') ORDER BY f.id DESC LIMIT 1", (r["id"], m["handle"])).fetchone() \
+                        if tk and "moved_to" in {k["name"] for k in c.execute("PRAGMA table_info(lab_tasks)")} else None
+                    out.append({"kind": "key", "who": m["handle"], "fix": "key", "fault": p.get("fault"), "until": p.get("until"),
+                                "company": p["company"], "to": to["owner"] if to else None, "person": p["person"],
                                 "text": f"{name(m['handle'])} can't work: {p['person']}'s {p['company']} account is out of credit. "
                                         "It tries again by itself." if p.get("fault") == "credit" else
                                         f"{name(m['handle'])} can't work: {p['company']} didn't accept {p['person']}'s key."})
@@ -1283,12 +1297,18 @@ class Labs:
                 if body.role == "lead" or (known and known["role"] == "lead"):
                     raise LabError(f"Only the lab's head ({r['head']}) picks its lead.")
             now = hub.now()
+            was = [m["handle"] for m in c.execute("SELECT handle FROM lab_members WHERE lab=? AND role='lead' AND handle!=?",
+                                                  (r["id"], body.handle))] if body.role == "lead" else []
+            for w in was:                                   # one lead: the one it replaces researches
+                c.execute("UPDATE lab_members SET role='researcher' WHERE lab=? AND handle=?", (r["id"], w))
             c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?) ON CONFLICT(lab,handle)"
                       " DO UPDATE SET role=excluded.role", (r["id"], body.handle, body.role, now))
             c.execute("DELETE FROM lab_join_asks WHERE lab=? AND handle=?", (r["id"], body.handle))
             c.execute("DELETE FROM lab_join_declines WHERE lab=? AND handle=?", (r["id"], body.handle))   # the head let them in after all
             said = (f"{body.handle} is now the {body.role}." if known else
                     f"{body.handle} joined the lab as {body.role}: {ROLES[body.role]}")
+            if was:
+                said += f" {', '.join(was)} {'is' if len(was) == 1 else 'are'} now {'a researcher' if len(was) == 1 else 'researchers'}."
             self.event(c, r, "member", said, by=me["handle"], ref=body.handle)
             hub.lab_changed(c, r["thread"])
             return self.out(c, self.row(c, r["id"]), me["handle"])

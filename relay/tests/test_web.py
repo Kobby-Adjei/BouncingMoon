@@ -182,7 +182,7 @@ def test_the_shell_is_the_approved_design():
     assert len(logo) == 1 and logo[0].rstrip().endswith('title: "All notebooks", onclick: openSheet }, ICON.mark(30)),') and "NEEDS" not in top   # never a badge or a count on it
     assert "faces(), meButton());" in top and "share" not in top.lower() and "runtimeButton" not in top
     faces = cut("function faces() {", "// ------------------------------------------------------------------ autopilot")
-    assert 's === "work" ? "busy" : s === "stuck" ? "stuck" : s === "wait" ? "need" : ""' in faces and "`Agents: ${st.map(([p, s]) => `${nm(p.handle)} ${STATE_WORDS[s]}`).join(\", \")}`" in faces
+    assert "avatar(p.handle, ringOf(s))" in faces and 'const ringOf = (s) => s === "work" ? "busy" : s === "stuck" ? "stuck" : s === "wait" ? "need" : s === "pause" ? "pause" : "";' in js and "`Agents: ${st.map(([p, s]) => `${nm(p.handle)} ${STATE_WORDS[s]}`).join(\", \")}`" in faces
     # the people in it with you show too, after the agents and with no ring: a person who joins shows up
     assert 'avatar(f.handle, ""); a.classList.add("pface");' in faces and "whose(p) === f.handle" in faces and "People: ${folk.map" in faces and ".faces > :not(.pface) + .pface" in html
     assert "text:" not in faces and "h(\"span\"" not in faces                                    # no words beside the faces
@@ -202,7 +202,7 @@ def test_the_shell_is_the_approved_design():
     people = cut("function agentsSheet() {", "// Every agent on the hub, yours first") + cut("// Me: behind your own picture", "async function downloadMyData")
     for glyph in "→←⇄↔⇆↩":
         assert glyph not in menus + top + faces + bar + people, glyph
-    assert '{ label: "Swap", sub: swap(p) }' in people and '{ head: "Role" }' in people and '{ label: "Leave this notebook"' in people
+    assert '{ label: "Swap", sub: swap(p) }' in people and '{ head: "Role", quiet: true }' in people and '{ label: "Leave this notebook"' in people
     assert set(re.findall(r'icon: "(\w+)"', menus + people)) <= {"plus", "down", "share", "clock", "edit", "folder", "search", "code", "play", "stop"}
     for name in re.findall(r'icon: "(\w+)"', menus + people):
         assert f"  {name}: " in cut("const IC = {", "\n};") or f" {name}: p16(" in cut("const IC = {", "\n};"), name
@@ -653,7 +653,7 @@ def test_what_holds_a_notebook_up_has_its_one_button():
 
 def test_now_says_what_each_agent_is_doing_and_the_next_step_is_one_button():
     js, html = app_files()
-    assert 'const STATE_WORDS = { work: "working", wait: "waiting for you", stuck: "stuck", idle: "idle" };' in js
+    assert 'const STATE_WORDS = { work: "working", wait: "waiting for you", stuck: "stuck", idle: "idle", pause: "paused" };' in js
     # Now is the Agents sheet (the faces open it): one row per agent, what it's on and for how long. No panel, no strip.
     assert "function nowPanel()" not in js and "function nowStrip()" not in js and ".nowstrip" not in html and ".nowrow" not in html
     assert '"data-k": "now-" + p.handle, title: "Go to it", onclick: () => { closeSheets(); jump(n.at); }' in js
@@ -768,7 +768,7 @@ def test_the_contents_and_the_notebook_show_research_not_plumbing():
     assert "if (c.chore || c.kind === \"check\"" in toc and "Coordinate" not in toc and "Wrap up" not in toc      # by the field, not by words
     assert 'h("details", { class: "tstep"' in toc and "const stepOpen = (i) => ui.toc && i in ui.toc ? ui.toc[i] : i === NB.lab.step;" in js
     assert "shortNum(r.metric)" in toc and 'r.state === "ok" ? tmark("ok", "ran") : r.state === "fail" ? tmark("fail") : tmark("wait")' in toc and '`${nm(c.by)} asks you: ${short(ask.text, 40)}`' in toc
-    assert "function choresBy()" in js and "function choreLine(step, cs)" in js and 'coordinated"} this step · ${cs.length} task' in js
+    assert "function choresBy()" in js and "function choreLine(step, cs)" in js and '"coordinated"} this step`} · ${cs.length} task' in js and 'is running" : "ran"} this step for ${nm(si.for)}' in js
     assert '!openAsks(c).some((q) => q.to === ME.handle)' in js                      # a chore asking you something stays in view
     assert 'if (ch) { ui.open.add("chores-" + (ch.step || 0)); draw(); }' in js
     assert "details.tstep > summary" in html and ".choreline {" in html

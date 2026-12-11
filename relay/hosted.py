@@ -956,6 +956,27 @@ class Hosted:
         """The company refused the person's key (that very key, `kid`): Keys says so, and every agent on it shows it."""
         self.hub.vault.mark(person, key_kind(provider), text, kid, named=pinned(provider, cfg), prefer=prefer(provider))
 
+    def try_now(self, me: str, handle: str) -> dict:
+        """Its person tops up the account or the limit has lifted: the rest ends now and its waiting tasks try (one tries
+        first, as after any rest; a failed try rests again, longer). Nothing resting: nothing to do."""
+        with self.hub.store.ro() as c:
+            cfg = self.config(c, handle)
+            person = self.hub.person_of(c, handle)
+            hl = self.health(c, handle, cfg=cfg) if cfg else None
+        if not cfg:
+            raise HostedError(f"{handle} isn't run by BouncingMoon.")
+        if me != person:
+            raise HostedError(f"Only {person} can ask {handle} to try again now.")
+        woke = False
+        if hl["fault"] == "credit" and hl.get("on") == "key" and hl.get("kid"):
+            woke = self.hub.vault.wake(hl["kid"])
+        if hl.get("on") == "agent" and hl["fault"] in AGENT_REST:
+            with self.hub.store.tx() as c:
+                woke = c.execute("UPDATE agent_rest SET until=?, probing=NULL WHERE handle=?", (self.hub.now(), handle)).rowcount > 0 or woke
+        if woke:
+            self._wake_waiting(handle, 0)
+        return {"handle": handle, "woke": woke, "said": f"{handle} tries again now" if woke else f"{handle} isn't paused"}
+
     def set_key(self, me: str, handle: str, name: Optional[str]) -> dict:
         """Which of its person's keys an agent runs on (a model server, for an own-server agent). None: the first key in
         their order (an own-server agent: their first server). Its next step uses it."""
@@ -2296,6 +2317,10 @@ def mount(app, hub, hosted: Hosted) -> None:
         if name is not None and not isinstance(name, str):
             raise HTTPException(422, "Send {\"key\": \"…\"}, its name in Keys, or null for the first key.")
         return guard(hosted.set_key, person(me)["handle"], handle, name)
+
+    @app.post("/hosted/agents/{handle}/try-now")
+    def try_now(handle: str, me: dict = Depends(auth)):
+        return guard(hosted.try_now, person(me)["handle"], handle)
 
     @app.put("/hosted/agents/{handle}")
     def set_model(handle: str, body: dict, me: dict = Depends(auth)):

@@ -203,6 +203,8 @@ a.an:hover { text-decoration: underline; text-underline-offset: 2px; }
 .av.busy > i { animation: ring 6s linear infinite reverse; }      /* the ring turns, the letter stays upright */
 .av.stuck { box-shadow: none; border: 3px double var(--red); }
 .av.need { box-shadow: none; border: 2px solid var(--blue); }     /* waits on you: blue, like Needs you */
+.av.pause { box-shadow: none; border: 2px dashed var(--amber); }   /* paused at a limit, goes on by itself: amber, still, the face dimmed */
+.av.pause > i { opacity: .45; }
 @keyframes ring { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .av.busy, .av.busy > i, .spin { animation: none !important; } }
 .rt { gap: 8px; font-size: 13.5px; border-color: var(--line); }
@@ -559,6 +561,21 @@ table.t tr.pick:hover td { background: var(--hover); }
 .menu button .about.need { color: var(--blue); }
 .menu button .about.need::before { content: "● "; }
 .menu hr { flex: none; width: auto; margin: 4px 6px; border: 0; border-top: 1px solid var(--line2); }
+/* the moon: a row's menu rising from its sheet's right edge, joined to the lit row (menu() opts.moon) */
+.menu.moon { min-width: 212px; padding: 18px 56px 18px 14px; border: 0; border-radius: 0 50% 50% 0 / 0 50% 50% 0; gap: 0;
+  background: radial-gradient(circle at 18% 50%, var(--wash) 55%, color-mix(in srgb, var(--wash), var(--ink) 7%) 100%); box-shadow: 12px 6px 28px rgba(31, 35, 40, .16); }
+.menu.moon button { width: fit-content; max-width: 100%; min-height: 30px; padding: 5px 10px; border-radius: 15px; gap: 10px; }
+.menu.moon button:hover:not(:disabled), .menu.moon button:focus-visible { background: color-mix(in srgb, var(--bg) 75%, transparent); }
+.menu.moon button[aria-checked="true"] { background: var(--bg); }
+.menu.moon .ic .mo { width: 14px; height: 14px; color: var(--ink2); }
+.menu.moon button[aria-checked="true"] .mo { color: var(--ink); }
+.menu.moon .mhead.quiet { display: none; }
+.menu.moon .about.face .av { width: 18px; height: 18px; }
+.menu.moon hr { margin: 6px 40px 6px 10px; border-top-color: color-mix(in srgb, var(--ink) 12%, transparent); }
+.mband { position: fixed; z-index: 20; background: var(--wash); pointer-events: none; }
+.mrow.lit { background: var(--wash); box-shadow: -8px 0 0 var(--wash); border-top-color: transparent; }
+.mrow.lit + .mrow { border-top-color: transparent; }
+.mrow.lit .amore { background: var(--bg); }
 .menu .mhead { padding: 8px 10px 3px; font-size: 13.5px; color: var(--ink2); }
 /* one slot on the left for an icon, a face or the tick of the one chosen */
 .menu .ic { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 16px; color: var(--ink2); }
@@ -670,6 +687,12 @@ label.srow { cursor: pointer; }
 .mrow button.adoing:hover { text-decoration: underline; text-underline-offset: 2px; }
 .mrow .amodel { font-size: 13.5px; color: var(--ink2); white-space: nowrap; }
 .mrows > .slinks { margin-top: 2px; }
+/* a pinned sheet keeps its title and its last row in place; a long list scrolls between them */
+dialog.sheet.pinned[open] { overflow: hidden; }
+dialog.sheet.pinned > div { display: flex; flex-direction: column; max-height: calc(100svh - 26px); overflow: hidden; }
+dialog.sheet.pinned .shead { padding-bottom: 10px; border-bottom: 1px solid var(--line2); }
+dialog.sheet.pinned .sbody { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+dialog.sheet.pinned .mrows > .slinks { position: sticky; bottom: -18px; z-index: 1; background: var(--bg); margin-top: 0; padding: 10px 0 18px; border-top: 1px solid var(--line2); }
 .nbneed { font-size: 13.5px; white-space: nowrap; }
 .mebtn { display: inline-flex; align-items: center; justify-content: center; min-width: 34px; min-height: 34px; padding: 0; border: 0; border-radius: 50%; background: none; }
 .mebtn:hover { background: var(--hover); }
