@@ -212,7 +212,7 @@ def test_the_shell_is_the_approved_design():
     assert 'walk("Needs you", needsElsewhere().map(' in cmds and 'walk("Cell", cellCommands());' in cmds
     assert '(e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k"' in js
     # the rail keeps what's used all the time; Runs, Activity and Keys open in the same panel from their menus
-    assert 'const off = ["runs", "activity", "keys"].includes(ui.side);' in js and 'run: () => showSide("activity")' in js and '{ label: "Keys…", run: () => openKeys() }' in js
+    assert 'const off = ["runs", "activity"].includes(ui.side);' in js and 'run: () => showSide("activity")' in js and '{ label: "Keys…", run: () => openKeys() }' in js
     # the contents: each state a mark from the one set, with its word
     assert 'const TOC_MARK = { ok: ["check", "ok", "done"], fail: ["x", "no", "failed"], need: ["need", "need", "needs you"], work: ["work", "wk", "working"], wait: ["wait", "dim", "waiting"] };' in js
     assert 'role: "img", title: word || says, "aria-label": word || says' in js
@@ -301,7 +301,13 @@ def test_sign_in_and_adding_agents_are_kept():
     assert "const installLine = (code, kind) => `curl -fsSL ${ORIGIN}/install.sh | sh -s -- ${code} ${kind}`;" in js
     assert 'const ROLE_ORDER = ["lead", "researcher", "skeptic", "fact-checker", "statistician", "writer", "member"];' in js
     assert "api(\"POST\", `/labs/${enc(LAB)}/members`, { handle: p.handle, role: r })" in js    # the head changes a role, in the row's menu
-    assert 'if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js", { scope: "/" })' in js
+    assert 'navigator.serviceWorker.register("/sw.js", { scope: "/" })' in js
+    # a deploy reaches an open page: it checks for the new copy, and loads again when it takes over (not while you type)
+    assert 'addEventListener("controllerchange"' in js and "reg.update()" in js and 'document.querySelector("dialog.sheet[open]")' in js
+    assert "a.value.trim()" in js     # an empty focused box isn't typing: the composer is focused on every load
+    html = open(os.path.join(WEB, "app.html")).read()
+    assert "html:has(dialog:modal), html:has(dialog:modal) body, html:has(.reader), html:has(.reader) body { overflow: hidden;" in html   # nothing scrolls beneath a sheet
+    assert "html:has(.viewer.cmpv), html:has(.viewer.cmpv) body { overflow: hidden;" in html
 
 
 def test_adding_an_agent_labels_its_name_and_sends_server_addresses_to_keys():

@@ -675,7 +675,7 @@ def checks(x, only):
         try:
             assert count(pg, '[data-k="side-keys"]') == 0; x.open_menu(pg, "me")
             with x.req(pg, "GET", "/me/keys$"): x.item(pg, "Keys…").click()
-            pg.wait_for_selector(".klist"); assert count(pg, '[data-k="side-close"]') == 1 and count(pg, '[data-k="ok-under"]') == 0
+            pg.wait_for_selector(".klist"); assert x.title(pg) == "Keys" and count(pg, '[data-k="ok-under"]') == 0
             with x.req(pg, "POST", "/me/keys/claude/test"): pg.click('[data-k="key-test-claude"]')
             with x.req(pg, "DELETE", "/me/keys/claude"): pg.click('[data-k="key-remove-claude"]')
             pg.wait_for_selector('[data-k^="key-remove-yes"]'); assert "anyway" in text(pg, '[data-k^="key-remove-yes"]').lower()

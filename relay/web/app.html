@@ -134,6 +134,9 @@ label.check:has(input:disabled) { cursor: default; }
 .lbscrim { position: fixed; inset: 0; z-index: 39; background: rgba(31, 35, 40, .32); touch-action: none; }
 /* while the sheet is open the page under it stays still */
 html.lbopen, html.lbopen body { overflow: hidden; overscroll-behavior: none; }
+/* Anything that covers the page (a modal sheet, the report reader, the full-screen compare) holds the page still beneath it. */
+html:has(dialog:modal), html:has(dialog:modal) body, html:has(.reader), html:has(.reader) body { overflow: hidden; overscroll-behavior: none; }
+dialog.sheet, .reader, .menu, #cmdlist { overscroll-behavior: contain; }
 /* high contrast (forced colours): the highlighted row keeps a visible mark, in the system's own colours */
 @media (forced-colors: active) {
   .lbo.on { forced-color-adjust: none; background: Highlight; color: HighlightText; outline: 2px solid CanvasText; outline-offset: -2px; }
@@ -706,7 +709,7 @@ label.check { display: inline-flex; align-items: center; gap: 8px; }
 .arow:focus { outline: none; } .arow:focus-visible { box-shadow: inset 3px 0 0 var(--blue); }
 .arow.open { background: var(--code); }
 .amain { display: grid; grid-template-columns: minmax(0, 1fr) 190px auto; align-items: center; gap: 6px 16px; padding: 10px 8px; }
-.aacts { display: inline-flex; gap: 14px; justify-content: flex-end; }
+.aacts { display: inline-flex; gap: 2px; justify-content: flex-end; }
 .link.danger { color: var(--red); }
 .aedit { display: grid; gap: 12px; padding: 4px 8px 14px 36px; }
 .arow .confirm { margin: 0 8px 12px 36px; }
@@ -743,15 +746,28 @@ label.check { display: inline-flex; align-items: center; gap: 8px; }
 .krow .kmain { display: flex; gap: 9px; align-items: flex-start; min-width: 0; }
 .krow .grow { display: flex; flex-direction: column; min-width: 0; padding-left: 0; }
 .krow .kname b { font-weight: 500; }
-.krow .kname .dim { font-size: 12.5px; }
-.krow .kstate { font-size: 13px; margin-top: 2px; overflow-wrap: anywhere; }
+.krow .kname .dim { font-size: 13.5px; }
+.krow .kstate { font-size: 13.5px; margin-top: 2px; overflow-wrap: anywhere; }
 .krow .kstate.dim { color: var(--ink2); }
-.krow .kuse { font-size: 12.5px; }
+.krow .kuse { font-size: 13.5px; }
+.arow .akey { display: flex; width: fit-content; align-items: center; gap: 6px; padding: 0; margin-top: 3px; font-size: 13.5px; text-align: left; }
+.arow .akey.quiet { color: var(--ink2); text-decoration: none; } .arow .akey.quiet:hover { color: var(--ink); text-decoration: underline; }
+.arow .akey svg.i { width: 14px; height: 14px; }
+/* an icon button: the action's mark, its name on hover; a remove turns red only when pointed at */
+.ib { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--ink2); cursor: pointer; }
+.ib:hover { background: var(--line2); color: var(--ink); } .ib.danger:hover { color: var(--red); }
+.ib:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+.btn.small svg.i { margin-right: 4px; }
 .krow .kmodels { font-size: 13.5px; margin-top: 2px; overflow-wrap: anywhere; }
-.krow .kacts { display: flex; gap: 10px; align-items: flex-start; padding-top: 1px; white-space: nowrap; }
+.krow .kacts { display: flex; gap: 2px; align-items: flex-start; padding-top: 1px; white-space: nowrap; }
 .krow .kform, .krow .confirm { grid-column: 1 / -1; }
 .krow .kform { display: grid; gap: 8px; margin: 6px 0 2px 31px; }
 .krow .confirm { margin: 6px 0 2px 31px; }
+.krow .kform .row { align-items: center; }
+.krow .howto { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; }
+.krow .howto svg.i { width: 12px; height: 12px; fill: currentColor; stroke: none; }
+.krow .howvid { width: 100%; max-width: 860px; border-radius: 6px; background: #000; cursor: pointer; }
+.krow .howvid:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 /* an agent's model: Plan default, Let my agents choose, I'll pick (with its list) */
 label.opt { cursor: pointer; }
 label.opt input { flex: none; margin: 0; }
@@ -1130,6 +1146,8 @@ table.t.newteam td { vertical-align: middle; }
   .box.by pre { padding-right: 12px; padding-top: 32px; }
   .viewer { max-width: none; border-left: 0; border-top: 1px solid var(--line); position: static; height: auto; overflow: visible; }
   .viewer .vhead { top: 0; position: static; }
+  html:has(.viewer.cmpv), html:has(.viewer.cmpv) body { overflow: hidden; overscroll-behavior: none; }
+  .viewer.cmpv { overscroll-behavior: contain; }
   .viewer.cmpv { position: fixed; inset: 0; z-index: 30; display: block; max-width: none; height: 100vh; height: 100dvh; overflow-y: auto; border: 0; background: var(--bg); }   /* two runs compared: a full-screen sheet */
   .viewer.cmpv .vhead { position: sticky; top: 0; }
   .side.wide { flex-basis: auto; }
