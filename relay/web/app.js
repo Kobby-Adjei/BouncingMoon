@@ -1176,7 +1176,13 @@ async function openNotebook(id) {
   const seq = nbSeq;                          // still opening after a while: say it's on its way, so it doesn't look stuck
   const slow = setTimeout(() => { const el = app.querySelector(".notebook-load[role=status]"); if (el && seq === nbSeq && !NB) el.textContent = "Still opening. A big notebook takes a little longer the first time."; }, 8000);
   try { await refresh(true); } finally { clearTimeout(slow); }
-  if (LAB === id && NB && !ui.target && !ui.viewer) scrollTo({ top: 0, behavior: "instant" });
+  if (LAB === id && NB && !ui.target && !ui.viewer) requestAnimationFrame(() => {   // it opens where the work is, never at the top of a long notebook
+    if (LAB !== id) return;
+    ui.spot = workSpot();
+    const el = ui.spot && $("c-" + ui.spot.id);
+    if (el) el.scrollIntoView({ block: "center", behavior: "instant" }); else scrollTo({ top: 0, behavior: "instant" });
+    placeNow();
+  });
 }
 // the notebook's data files, for the Files list (the hub keeps them with the lab; a hub without them shows none)
 function loadFiles(id) {
@@ -1963,7 +1969,7 @@ function draw(opts) {
   for (const t of app.querySelectorAll("template")) if (t.real) t.replaceWith(t.real);     // stand-ins inside a part drawn anew
   { const v2 = $("viewer"), p2 = app.querySelector(".panel"); if (v2 && v2 !== vw) v2.scrollTop = keep.v; if (p2 && p2 !== pn) p2.scrollTop = keep.p; }
   pressing();
-  requestAnimationFrame(() => { if (follow) toEnd(); countNew(); placeNow(); needInSight(); measureAsk(); markQuotes(); });
+  requestAnimationFrame(() => { if (follow) toEnd(); countNew(); ui.spot = workSpot(); placeNow(); needInSight(); measureAsk(); markQuotes(); });
   for (const fn of liveSheets) try { fn(); } catch {}
   if (document.activeElement === act && act !== document.body) return;          // the focus never left: nothing to give back
   if (keepFind) { const f = $("find"); if (f) { f.focus(); f.setSelectionRange(...keepFind); } }
@@ -5118,10 +5124,27 @@ const smooth = () => matchMedia("(prefers-reduced-motion: reduce)").matches ? "a
 const atEnd = () => innerHeight + scrollY >= document.documentElement.scrollHeight - 64;
 const toEnd = () => scrollTo({ top: document.documentElement.scrollHeight, behavior: "auto" });
 function flashEl(el) { el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 4000); }
+// where the work is, in this order: a task of this step that stopped, the first thing that waits on you, the task working
+// now, else the newest cell. The notebook opens there and the Now button goes back there.
+function workSpot() {
+  if (!NB || !NB.cells.length) return null;
+  const at = (id) => (id && $("c-" + id) ? id : null), step = NB.lab ? NB.lab.step : null, here = (c) => c.step == null || c.step === step;
+  const tasks = NB.cells.filter((c) => c.kind === "task" && here(c));
+  const stuck = [...tasks].reverse().find((c) => c.status === "stuck" && at(c.id));
+  const busy = [...tasks].reverse().find((c) => c.status === "working" && at(c.id));
+  if (stuck && !busy) return { id: stuck.id, state: "stopped", word: "Stopped" };   // work that moved on past it is where you go
+  const pick = isPerson() ? barPick() : null, need = pick && pick.needs.find((x) => at(x.at));
+  if (need) return { id: need.at, state: "needs", word: "Needs you" };
+  if (busy) return { id: busy.id, state: "working", word: "Working" };
+  const last = [...NB.cells].reverse().find((c) => at(c.id));
+  return last ? { id: last.id, state: "", word: "Newest" } : null;
+}
 function jumpNow() {
   const first = incoming.unseen && incoming.first && $("c-" + incoming.first);
   incoming.unseen = 0; incoming.first = null;
+  const spot = !first && ui.spot && $("c-" + ui.spot.id);
   if (first) { first.scrollIntoView({ block: "start", behavior: smooth() }); first.setAttribute("tabindex", "-1"); first.focus({ preventScroll: true }); flashEl(first); }
+  else if (spot) { spot.scrollIntoView({ block: "center", behavior: smooth() }); spot.setAttribute("tabindex", "-1"); spot.focus({ preventScroll: true }); flashEl(spot); }
   else scrollTo({ top: document.documentElement.scrollHeight, behavior: smooth() });
   placeNow();
 }
@@ -5153,11 +5176,15 @@ function placeNow() {
   }
   const nb = $("nb");
   if (incoming.unseen && (atEnd() || (incoming.first && onScreen($("c-" + incoming.first))))) { incoming.unseen = 0; incoming.first = null; }
-  const show = !!nb && !!NB && incoming.unseen > 0 && !askState.open && !document.querySelector("dialog[open]") && !document.documentElement.classList.contains("kbopen");   // typing: the keyboard has the room
+  const spotEl = ui.spot && $("c-" + ui.spot.id), away = !incoming.unseen && !!spotEl && !onScreen(spotEl);   // the work is off screen: one tap back
+  const show = !!nb && !!NB && (incoming.unseen > 0 || away) && !askState.open && !document.querySelector("dialog[open]") && !document.documentElement.classList.contains("kbopen");   // typing: the keyboard has the room
   nowBtn.hidden = !show;
   if (!show) return;
-  if (nowBtn.textContent !== "New below") nowBtn.textContent = "New below";
-  nowBtn.setAttribute("aria-label", `${plural(incoming.unseen, "new cell")} below: go to ${incoming.unseen > 1 ? "them" : "it"} (G)`);
+  const word = incoming.unseen ? "New below" : ui.spot.word;
+  if (nowBtn.textContent !== word) nowBtn.textContent = word;
+  nowBtn.dataset.state = incoming.unseen ? "" : ui.spot.state;
+  nowBtn.setAttribute("aria-label", incoming.unseen ? `${plural(incoming.unseen, "new cell")} below: go to ${incoming.unseen > 1 ? "them" : "it"} (G)`
+    : `${ui.spot.word}: go ${spotEl.getBoundingClientRect().top < 0 ? "up" : "down"} to it (G)`);
   nowBtn.title = nowBtn.getAttribute("aria-label");
   // it never covers anything: in the Ask box's own bottom line when there is one, else floating, lifted clear of any button
   const foot = askNode && askNode.isConnected && askLab === LAB && onScreenRaw(askNode) ? askNode.querySelector(".askfoot") : null;
