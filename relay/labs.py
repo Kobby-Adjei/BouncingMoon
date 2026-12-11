@@ -503,7 +503,9 @@ class Labs:
                                         + ("their own model server." if p["provider"] == "own" else f"a {p['company']} key.")})
                 elif p and p["state"] == "key_problem":
                     out.append({"kind": "key", "who": m["handle"], "fix": "key",
-                                "text": f"{name(m['handle'])} can't work: {p['company']} didn't accept {p['person']}'s key."})
+                                "text": f"{name(m['handle'])} can't work: {p['person']}'s {p['company']} account is out of credit. "
+                                        "It tries again by itself." if p.get("fault") == "credit" else
+                                        f"{name(m['handle'])} can't work: {p['company']} didn't accept {p['person']}'s key."})
         # the step can't move on: the task that starts or wraps it up is stuck, and nothing else in it is open. One row, with
         # the agent to give it to: another here that works on its own
         coord = set()
@@ -515,7 +517,7 @@ class Labs:
             if last and last["status"] == "stuck" and not tk.open_in_step(c, r):
                 from .narrate import sentences
                 why = sentences(last["result"])
-                to = next((m["handle"] for m in agents if m["handle"] != last["owner"] and hosted and hosted.works_alone(c, m["handle"])), None)
+                to = hosted.fallback(c, last) if hosted else None     # the same choice the hub makes on its own
                 out.append({"kind": "step_stuck", "who": last["owner"], "task": last["id"], "fix": "reassign", "to": to,
                             "text": f"Step {r['step'] + 1} hasn't moved in {ago(hub.now() - (last['touched'] or hub.now()))}. "
                                     f"{name(last['owner'])} can't {'wrap it up' if last['purpose'] == 'wrapup' else 'start it'}"
@@ -1225,6 +1227,11 @@ class Labs:
             ap = getattr(self.hub, "autopilot", None)
             if turned_on and ap:                    # what already waits and fits goes now, once this is written
                 self.hub.store.after_commit(lambda: ap.settle(r["id"]))
+            now_r, tk, hook = self.row(c, r["id"]), getattr(self.hub, "tasks", None), getattr(self.hub, "on_step", None)
+            if turned_on and tk and hook and not ("waiting" in now_r.keys() and now_r["waiting"]) and not tk.open_in_step(c, now_r) \
+                    and not c.execute("SELECT 1 FROM lab_tasks WHERE lab=? AND kind='signoff' AND status IN ('waiting','working')",
+                                      (r["id"],)).fetchone():
+                hook(c, now_r)                      # a step sitting with nothing open: on autopilot it gets going again
             return self.out(c, self.row(c, r["id"]), me["handle"])
 
     def raise_limit(self, me: dict, lab_id: str, body: RaiseIn) -> dict:
@@ -1483,7 +1490,7 @@ class Labs:
                 own = lambda k: k if k in tcols else "NULL"
                 for t in c.execute(f"SELECT id, kind, {own('purpose')} AS purpose, {own('run')} AS run FROM lab_tasks WHERE lab=? AND owner=?"
                                    " AND status IN ('waiting','working','stuck') ORDER BY id", (r["id"], handle)).fetchall() if tasks else []:
-                    if t["kind"] == "signoff" or t["purpose"] or t["run"]:
+                    if t["kind"] == "signoff" or (t["purpose"] and t["purpose"] not in ("kickoff", "wrapup")) or t["run"]:
                         dropped.append(t["id"])            # made by BouncingMoon for one exact answer: taken back, as before
                         continue
                     try:
@@ -1496,7 +1503,11 @@ class Labs:
             if c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_machines'").fetchone():   # a person who leaves takes their compute
                 for m in c.execute("SELECT machine FROM lab_machines WHERE lab=? AND by=?", (r["id"], handle)).fetchall():
                     self.drop_machine(c, r, m["machine"])
+            coordinating = False
             if c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone():   # its open work here is taken back
+                coordinating = "purpose" in {k["name"] for k in c.execute("PRAGMA table_info(lab_tasks)")} and bool(c.execute(
+                    "SELECT 1 FROM lab_tasks WHERE lab=? AND owner=? AND step=? AND status IN ('waiting','working')"
+                    " AND purpose IN ('kickoff','wrapup')", (r["id"], handle, r["step"])).fetchone())
                 c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE lab=? AND owner=? AND status IN ('waiting','working')",
                           (hub.now(), r["id"], handle))
                 hy = getattr(hub, "hypotheses", None)
@@ -1510,6 +1521,9 @@ class Labs:
                 self.event(c, r, "member", said, by=me["handle"], ref=handle)
             else:
                 self.event(c, r, "member", f"{handle} left the lab.", by=me["handle"], ref=handle)
+            on_step = getattr(hub, "on_step", None)
+            if coordinating and on_step:               # it was starting or wrapping up the step: whoever coordinates now does
+                on_step(c, self.row(c, r["id"]))
             hub.lab_changed(c, r["thread"])
             out = self.out(c, self.row(c, r["id"]), me["handle"])
             if to:

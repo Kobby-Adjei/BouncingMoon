@@ -1,0 +1,118 @@
+"""What must always be true of a notebook's work, whoever changes what and when: agents swapped mid-task, members taken
+out, roles and models and keys changed, keys out of credit, tasks stopped. Each rule reads the database only and says
+what breaks it, so the same rules run after every step of the chaos tests (tests/test_chaos.py) and can be read against
+a live hub. A rule is never repaired here: a broken rule is a bug to fix where the state was written.
+
+Rules about what happens while work runs (no call from an agent that can't work, a closed task stops spending, the hub
+settles) need the simulated clock and model, so they live in the simulator (tests/sim.py).
+"""
+from __future__ import annotations
+
+from typing import Optional
+
+OPEN = ("waiting", "working")
+COORDINATING = ("kickoff", "wrapup")
+
+
+def _has(c, table: str, col: Optional[str] = None) -> bool:
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+        return False
+    return col is None or col in {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
+
+
+def one_coordinator(c) -> list:
+    """A step has at most one task that starts or wraps it up open at a time (two would hand the work out twice, or
+    both move the lab on)."""
+    if not _has(c, "lab_tasks", "purpose"):
+        return []
+    return [f"lab {r['lab']} step {r['step'] + 1}: {r['n']} open coordinating tasks ({r['ids']})" for r in c.execute(
+        "SELECT lab, step, COUNT(*) n, GROUP_CONCAT(id) ids FROM lab_tasks WHERE purpose IN ('kickoff','wrapup')"
+        " AND status IN ('waiting','working','stuck') GROUP BY lab, step HAVING n > 1")]
+
+
+def owners_are_here(c) -> list:
+    """Open work belongs to someone still in its notebook, and still on the hub."""
+    out = []
+    for r in c.execute("SELECT t.id, t.lab, t.owner, t.status FROM lab_tasks t WHERE t.status IN ('waiting','working')"
+                       " AND NOT EXISTS (SELECT 1 FROM lab_members m WHERE m.lab=t.lab AND m.handle=t.owner)"):
+        out.append(f"task {r['id']} is {r['status']} for {r['owner']}, who isn't in lab {r['lab']}")
+    for r in c.execute("SELECT t.id, t.owner FROM lab_tasks t WHERE t.status IN ('waiting','working')"
+                       " AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.handle=t.owner)"):
+        out.append(f"task {r['id']} is open for {r['owner']}, who no longer exists")
+    return out
+
+
+def moves_keep_everything(c) -> list:
+    """A task taken back and given on keeps what it was: its words, its kind, what it checks, its idea, its purpose
+    (starting or wrapping up a step), its lock and its fix rounds. The new owner gets a handover note when the old
+    one had begun. It never goes to the one it was taken from."""
+    if not _has(c, "lab_tasks", "moved_to"):
+        return []
+    out = []
+    cols = {r["name"] for r in c.execute("PRAGMA table_info(lab_tasks)")}
+    keep = [k for k in ("what", "kind", "checks", "hypothesis", "from_task") if k in cols]
+    notes = _has(c, "task_notes")
+    for a in c.execute("SELECT * FROM lab_tasks WHERE moved_to IS NOT NULL"):
+        b = c.execute("SELECT * FROM lab_tasks WHERE id=?", (a["moved_to"],)).fetchone()
+        if not b:
+            out.append(f"task {a['id']} moved to task {a['moved_to']}, which doesn't exist")
+            continue
+        if a["status"] != "dropped":
+            out.append(f"task {a['id']} moved on but is still {a['status']}")
+        for k in keep:
+            if a[k] != b[k]:
+                out.append(f"task {a['id']} → {b['id']} lost its {k}: {a[k]!r} became {b[k]!r}")
+        if "purpose" in cols and a["purpose"] in COORDINATING and b["purpose"] != a["purpose"]:
+            out.append(f"task {a['id']} → {b['id']} lost its purpose ({a['purpose']})")
+        if "full_off" in cols and a["full_off"] and not b["full_off"]:
+            out.append(f"task {a['id']} → {b['id']} lost its lock (full_off)")
+        if a["owner"] == b["owner"]:
+            out.append(f"task {a['id']} → {b['id']} went back to the same owner, {a['owner']}")
+        if "worklog" in cols and (a["worklog"] or "").strip() and notes:
+            said = " ".join(x["text"] for x in c.execute("SELECT text FROM task_notes WHERE task=? AND effect=?",
+                                                         (b["id"], f"handed over from task {a['id']}")))
+            last = a["worklog"].splitlines()[-1][:40]
+            if last not in said:
+                out.append(f"task {a['id']} → {b['id']}: what {a['owner']} had looked up didn't go with it")
+        if notes and a["started"] and not c.execute(
+                "SELECT 1 FROM task_notes WHERE task=? AND effect=?", (b["id"], f"handed over from task {a['id']}")).fetchone() \
+                and _said_anything(c, a):
+            out.append(f"task {a['id']} → {b['id']}: {b['owner']} got no handover of what {a['owner']} had done")
+    return out
+
+
+def _said_anything(c, a) -> bool:
+    """Whether the old owner had anything to hand over (what it was doing, progress, words so far, runs, notes)."""
+    keys = a.keys()
+    return any((a[k] or "").strip() for k in ("doing", "progress", "result", "worklog") if k in keys)
+
+
+def checks_are_independent(c) -> list:
+    """Nobody checks their own work."""
+    return [f"check {r['id']} of task {r['checks']} is owned by its author, {r['owner']}" for r in c.execute(
+        "SELECT k.id, k.checks, k.owner FROM lab_tasks k JOIN lab_tasks w ON w.id=k.checks"
+        " WHERE k.kind='check' AND k.status!='dropped' AND k.owner=w.owner")]
+
+
+def spend_within_budget(c, slack: float = 0.05) -> list:
+    """A lab never spends past its limit by more than one call's worth."""
+    if not _has(c, "labs", "budget"):
+        return []
+    from .modelcalls import lab_spent
+    out = []
+    for r in c.execute("SELECT id, budget FROM labs"):
+        spent = lab_spent(c, r["id"])
+        if spent > r["budget"] + slack:
+            out.append(f"lab {r['id']} spent ${spent:.2f} of ${r['budget']:.2f}")
+    return out
+
+
+ALL = (one_coordinator, owners_are_here, moves_keep_everything, checks_are_independent, spend_within_budget)
+
+
+def check(c) -> list:
+    """Every rule, every break: [] when all hold."""
+    out = []
+    for rule in ALL:
+        out += [f"{rule.__name__}: {x}" for x in rule(c)]
+    return out

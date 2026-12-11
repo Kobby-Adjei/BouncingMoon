@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS vault_keys(
   field TEXT, sealed BLOB NOT NULL, hint TEXT, ask TEXT NOT NULL, agents TEXT NOT NULL DEFAULT '[]',
   created REAL NOT NULL, updated REAL, last_used REAL, UNIQUE(owner, name));
 """
+REST_BASE, REST_CAP = 1800.0, 6 * 3600.0   # an account out of credit: its first rest, and the longest (vault.rest)
+KEEP = "fault='credit' AND marked IS NOT NULL"     # what a Keys test leaves marked: credit the runtime found (mark)
 AI_ONLY = "-relay-runtime-"          # an agent name no one can have: these keys are for BouncingMoon's runtime alone
 PER_KIND = 20                        # keys of one kind a person can keep (a soft bound, so a list stays readable)
 
@@ -91,7 +93,10 @@ class Vault:
                 c.execute("ALTER TABLE vault_keys ADD COLUMN problem TEXT")
             # many keys of one kind: added columns only (never a rebuild), so an older hub still reads every row
             for col, decl in (("kind", "TEXT"), ("label", "TEXT"), ("rank", "REAL"), ("fault", "TEXT"),
-                              ("rest_until", "REAL"), ("backup", "INTEGER NOT NULL DEFAULT 1")):
+                              ("rest_until", "REAL"), ("backup", "INTEGER NOT NULL DEFAULT 1"),
+                              ("rest_span", "REAL"),            # how long its last rest was: the next one doubles (rest)
+                              ("marked", "REAL"),               # when the runtime last marked it: a call begun before can't clear a newer mark
+                              ("probing", "REAL")):             # one task is trying it after its rest, until then (probe)
                 if col not in cols:
                     c.execute(f"ALTER TABLE vault_keys ADD COLUMN {col} {decl}")
             c.execute("UPDATE vault_keys SET kind=name WHERE kind IS NULL")          # a key saved before: its name is its kind
@@ -315,11 +320,46 @@ class Vault:
                 if not r:
                     return False
                 where, args = "id=?", (r["id"],)
-            if problem is None:
-                n = c.execute(f"UPDATE vault_keys SET checked=?, problem=NULL, fault=NULL, rest_until=NULL WHERE {where}", (self.now(), *args)).rowcount
+            if problem is None:                       # a Keys test lists models, which works with no credit left: an account the
+                now = self.now()                      # runtime found out of credit stays marked, and its next task tries it (probe)
+                n = c.execute(f"UPDATE vault_keys SET checked=?, problem=CASE WHEN {KEEP} THEN problem END, fault=CASE WHEN {KEEP} THEN fault END,"
+                              f" rest_until=CASE WHEN {KEEP} THEN ? END, rest_span=CASE WHEN {KEEP} THEN rest_span END WHERE {where}",
+                              (now, now, *args)).rowcount
             else:
                 n = c.execute(f"UPDATE vault_keys SET problem=?, fault=? WHERE {where}", (problem[:300], fault_of(problem), *args)).rowcount
         return n > 0
+
+    def rest(self, owner: str, kid: str, fault: str, problem: str) -> bool:
+        """A call on this very key failed in a way that is the account's, not one call's: `auth` (refused: down until a
+        Keys test passes or it's replaced) or `credit` (out of credit or quota: it rests, then one task tries it, and each
+        failed try doubles the rest, up to REST_CAP). False if the key was replaced or removed meanwhile."""
+        with self.store.tx() as c:
+            r = c.execute("SELECT * FROM vault_keys WHERE owner=? AND id=?", (owner, kid)).fetchone()
+            if not r:
+                return False
+            now = self.now()
+            if fault == "credit":
+                span = min(REST_CAP, (r["rest_span"] or REST_BASE / 2) * 2) if r["fault"] == "credit" else REST_BASE
+                c.execute("UPDATE vault_keys SET problem=?, fault='credit', rest_until=?, rest_span=?, marked=?, probing=NULL WHERE id=?",
+                          (problem[:300], now + span, span, now, kid))
+            else:
+                c.execute("UPDATE vault_keys SET problem=?, fault=?, rest_until=NULL, rest_span=NULL, marked=?, probing=NULL WHERE id=?",
+                          (problem[:300], fault, now, kid))
+        return True
+
+    def probe(self, kid: str, hold: float) -> bool:
+        """The key's rest is over: True for exactly one caller, who tries it; the key's other tasks wait for that try
+        (at most `hold` seconds: a try that never reports back doesn't hold them for good)."""
+        with self.store.tx() as c:
+            now = self.now()
+            return c.execute("UPDATE vault_keys SET probing=? WHERE id=? AND fault='credit' AND (rest_until IS NULL OR rest_until<=?)"
+                             " AND (probing IS NULL OR probing<=?)", (now + hold, kid, now, now)).rowcount == 1
+
+    def cleared(self, kid: str, since: float) -> bool:
+        """A call on this very key just worked: a mark set before that call began goes (one set while it ran stays)."""
+        with self.store.tx() as c:
+            return c.execute("UPDATE vault_keys SET problem=NULL, fault=NULL, rest_until=NULL, rest_span=NULL, probing=NULL, checked=?"
+                             " WHERE id=? AND problem IS NOT NULL AND COALESCE(marked, 0)<=?", (self.now(), kid, since)).rowcount > 0
 
     def remove(self, owner: str, name: str) -> bool:
         """Remove the owner's first key of kind `name` (one key, as before)."""
