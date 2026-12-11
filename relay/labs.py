@@ -620,7 +620,8 @@ class Labs:
                                 + ("work" if len(names) > 1 else "works") + " when someone opens "
                                 + ("their chat" if len(names) > 1 else "its chat") + ". Add an agent BouncingMoon runs and it starts right away."})
         cur = x["current"]
-        if tk and cur and not tk.open_in_step(c, r):
+        if tk and cur and not tk.open_in_step(c, r) and not c.execute(      # a stuck task has its own card: it isn't "no one"
+                "SELECT 1 FROM lab_tasks WHERE lab=? AND step=? AND status='stuck'", (r["id"], r["step"])).fetchone():
             last = max(r["updated"] or 0, c.execute("SELECT COALESCE(MAX(at), 0) FROM lab_events WHERE lab=?", (r["id"],)).fetchone()[0],
                        c.execute("SELECT COALESCE(MAX(touched), 0) FROM lab_tasks WHERE lab=?", (r["id"],)).fetchone()[0])
             if hub.now() - last > IDLE_AFTER and not cur["signoff"]:

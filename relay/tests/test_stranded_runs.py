@@ -95,3 +95,21 @@ def test_each_agent_keeps_one_pilot_waiting(lab):
     assert row(app, first["id"])["status"] == "stopped" and "newer pilot" in row(app, first["id"])["error"]
     assert row(app, again["id"])["status"] == "proposed" and row(app, mine["id"])["status"] == "proposed"   # another's stays
     assert any("“Pilot run” was replaced by claude's newer pilot, “Picture pilot, fresh copy”, before it ran." in e for e in events(app, x["id"]))
+
+
+def test_of_an_agents_stranded_pilots_only_the_newest_goes_to_the_cloud(lab):
+    c, app, kobby, x = lab
+    biglor(c, app, kobby, x)
+    ids = []
+    for i, title in enumerate(("Pilot one", "Pilot two", "Pilot three")):
+        e = propose(app, x, title=title, code=f"print({i})", runner="biglor")
+        with app.state.store.tx() as db:                           # as the live notebook had them: approved pilots, on biglor
+            db.execute("UPDATE experiments SET pilot=1, status='approved', approved_by='kobby', runner='biglor' WHERE id=?", (e["id"],))
+        ids.append(e["id"])
+    c.put(f"/labs/{x['id']}", headers=H(kobby), json={"autopilot": True})
+    off(app)
+    app.state.watchdog.sweep()
+    assert [row(app, i)["status"] for i in ids[:2]] == ["stopped", "stopped"]
+    assert row(app, ids[2])["runner"] == "cloud"
+    until(lambda: row(app, ids[2])["status"] == "done", 20)
+    assert [row(app, i)["started"] for i in ids[:2]] == [None, None]          # never started

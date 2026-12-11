@@ -1208,6 +1208,7 @@ class Experiments:
                              " AND started IS NULL AND runner IS NOT NULL AND runner!=?)", (CLOUD_RUNNER,)).fetchall():
             if "paused" in lab.keys() and lab["paused"]:
                 continue
+            self.one_pilot_each(c, lab)               # duplicates stop first: only the newest pilot may go to the cloud
             for r in self.stranded(c, lab):
                 models = "models" in r.keys() and bool(json.loads(r["models"] or "[]"))
                 why = auto.blocks(c, lab, {**dict(r), "runner": CLOUD_RUNNER}) if auto and ap.on(lab) else "autopilot is off."
@@ -1221,7 +1222,6 @@ class Experiments:
                     self.hub.labs.event_in(c, r["thread"], "run", f"“{r['title']}” calls AI models, which only the cloud runs, "
                                            f"so it waits for {lab['head']}'s OK again" + ("." if why == "autopilot is off." else f": {why}"), ref=r["id"])
                     self.hub.lab_changed(c, r["thread"])
-            self.one_pilot_each(c, lab)
 
     def lab_to_cloud(self, me: dict, lab_id: str) -> dict:
         """The head's one tap on "N approved runs wait for X, which isn't connected": each that the cloud can take goes there."""
