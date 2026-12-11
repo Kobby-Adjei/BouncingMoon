@@ -1085,7 +1085,7 @@ def test_phone_and_robustness_fixes_stay():
     assert '"Skip to the notebook"' in js and "opener.focus({ preventScroll: true })" in js and ".menu button:focus-visible { outline: 2px solid" in html
     assert "const dropClauses" in js and "bm_resume" in js and 'const plural = (n, one, many = one + "s")' in js
     assert '"Start the night"' in js and '"Worked overnight: "' in js and "You said not yet" in js
-    assert 'autocomplete: "new-password", "aria-label": own ? "Your server\'s key" : `Your ${k.name} key`' in js
+    assert 'autocomplete: "new-password", value: pre.key || "", "aria-label": own ? "Your server\'s key" : `Your ${g.name} key`' in js
     assert ".report table.t td:last-child { min-width: 12em;" in html
 
 
@@ -1115,7 +1115,7 @@ def test_first_time_and_setup_fixes_stay():
     assert "const closeBrief" in js and "const shown = sheet({ title: \"Agents\"" in js and "const done = " not in js.replace("const done = judged", "")
     assert '"Give its open work to the notebook\'s lead"' in js and '"data-k": "inline-key-save"' in js
     assert "function teamPicker(mine)" in js and '"data-k": "team-cost"' in js
-    assert "Add one AI key so agents can work" in js and "touchOnly() ? null : { label: \"Keyboard shortcuts\"" in js
+    assert 'placeholder: "Paste a key or server address"' in js and "touchOnly() ? null : { label: \"Keyboard shortcuts\"" in js
     assert "Turning it on also starts the" in js and "This browser won't let BouncingMoon send notifications." in js
 
 

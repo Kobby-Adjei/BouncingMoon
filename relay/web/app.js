@@ -5864,10 +5864,15 @@ let keysBox = null;
 const drawKeys = () => { if (keysBox && keysBox.isConnected) fill(keysBox, keysPanel()); };
 async function openKeys(id, add) {
   closeSheets();
-  ui.keyAt = id || null; ui.keyOpen = id && add ? { id, what: "add" } : null;
+  ui.keyAt = id || null; ui.keyOpen = null;
   keysBox = h("div", { class: "keys" });
   const shown = sheet({ title: "Keys", body: keysBox, yes: null, wide: true });
-  await loadKeys(); drawKeys();
+  // closed: nothing typed or pasted stays behind
+  shown.then(() => { ui.keyOpen = null; ui.keyAt = null; keysBox = null; });
+  await loadKeys();
+  const g = id && add ? groupOf(id) : null;
+  if (id && add) ui.keyOpen = g && g.keys.length ? { id, what: "replace", key: g.keys[0].key } : { id, what: "add" };
+  drawKeys();
   const r = id && keysBox.querySelector(`[data-key="${CSS.escape(id)}"]`);
   if (r) { r.scrollIntoView({ block: "nearest" }); const f = r.querySelector("input") || r; f.focus(); }
   return shown;
@@ -5940,7 +5945,7 @@ function keyForm(g, open) {
   }
   const modal = g.id === "modal", own = g.id === "own", fresh = open.what === "add";
   const name = fresh ? input({ placeholder: own ? "e.g. Qwen on my GPU" : `e.g. ${g.keys.length ? "Personal" : "Lab account"}`, maxlength: "60", "aria-label": "Name" }) : null;
-  const url = own ? input({ type: "url", inputmode: "url", value: pre.url || (x && x.host ? `https://${x.host}/v1` : ""), placeholder: "https://…/v1", "aria-label": "Your server's address", "data-k": "key-input" }) : null;
+  const url = own ? input({ type: "url", inputmode: "url", value: pre.url || "", placeholder: x && x.host ? `https://${x.host}/…` : "https://…/v1", "aria-label": "Your server's address", "data-k": "key-input" }) : null;
   const one = modal ? null : input({ type: "password", autocomplete: "new-password", value: pre.key || "", "aria-label": own ? "Your server's key" : `Your ${g.name} key`,
     placeholder: own ? "Only if it asks for one. Modal: wk-….ws-…" : g.where ? `From ${g.where}` : "Paste the key", ...(own ? {} : { "data-k": "key-input" }) });
   const tid = modal ? input({ value: pre.tid || "", placeholder: "ak-…", "aria-label": "Modal token ID", "data-k": "key-input" }) : null;
@@ -5981,7 +5986,8 @@ function keyRow(g, x, i) {
   const acts = [
     ib(IC.again, `Test ${title}`, { "data-k": `key-test-${tag}`, onclick: press(async () => {
       const r = await api("POST", `/me/keys/${enc(g.id)}/${enc(x.key)}/test`); await loadKeys(); drawKeys();
-      return r.status === "ok" ? `${title} works` : `${g.name} didn't take ${title}`; }) }),
+      const y = ((r && r.keys) || []).find((z) => z.key === x.key);
+      return y && y.state === "ok" ? `${title} works` : `${g.name} didn't take ${title}`; }) }),
     ib(IC.edit, `Replace ${title}`, { "data-k": `key-replace-${tag}`, onclick: () => go("replace") }),
     ib(IC.trash, `Remove ${title}`, { cls: "danger", "data-k": `key-remove-${tag}`, onclick: async () => {
       try { await api("DELETE", `/me/keys/${enc(g.id)}/${enc(x.key)}`); await loadKeys(); await loadAgents(); drawKeys(); focusKey(g.id); done(null, `${title} removed`); }
