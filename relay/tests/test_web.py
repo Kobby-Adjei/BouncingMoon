@@ -212,7 +212,7 @@ def test_the_shell_is_the_approved_design():
     assert 'walk("Needs you", needsElsewhere().map(' in cmds and 'walk("Cell", cellCommands());' in cmds
     assert '(e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k"' in js
     # the rail keeps what's used all the time; Runs, Activity and Keys open in the same panel from their menus
-    assert 'const off = ["runs", "activity", "keys"].includes(ui.side);' in js and 'run: () => showSide("activity")' in js and '{ label: "Keys…", run: () => openKeys() }' in js
+    assert 'const off = ["runs", "activity"].includes(ui.side);' in js and 'run: () => showSide("activity")' in js and '{ label: "Keys…", run: () => openKeys() }' in js
     # the contents: each state a mark from the one set, with its word
     assert 'const TOC_MARK = { ok: ["check", "ok", "done"], fail: ["x", "no", "failed"], need: ["need", "need", "needs you"], work: ["work", "wk", "working"], wait: ["wait", "dim", "waiting"] };' in js
     assert 'role: "img", title: word || says, "aria-label": word || says' in js
