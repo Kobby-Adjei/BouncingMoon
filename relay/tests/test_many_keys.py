@@ -263,3 +263,74 @@ def test_saving_a_token_kept_further_down_says_so(lab):
     c.post("/me/keys/claude/add", headers=H(kobby), json={"key": "sk-ant-second-key-0002"})
     r = c.post("/hosted/keys", headers=H(kobby), json={"provider": "claude", "key": "sk-ant-second-key-0002"})
     assert r.status_code == 400 and r.json()["detail"] == "You already have this as '…0002'."
+
+
+def test_each_agent_can_run_on_its_own_key_all_at_once(lab):
+    """Two Anthropic keys: one agent on each, both working. An agent given no key runs on the first; the person moves
+    an agent to another key, or back to the first, and its next task uses it. A key that isn't theirs is refused."""
+    c, app, kobby = lab
+    c.post("/hosted/keys", headers=H(kobby), json={"provider": "claude", "key": "sk-ant-first-key-0001"})
+    second = c.post("/me/keys/claude/add", headers=H(kobby), json={"key": "sk-ant-second-key-0002", "label": "Personal"}).json()["added"]
+    SCRIPT["claude"] = [{"text": "", "calls": [("f1", "finish_task", {"result": "done on my key"})]}]
+    SCRIPT["c2"] = [{"text": "", "calls": [("f1", "finish_task", {"result": "done on my key"})]}]
+    assert c.post("/hosted/agents", headers=H(kobby), json={"provider": "claude", "name": "claude"}).status_code == 200
+    a2 = c.post("/hosted/agents", headers=H(kobby), json={"provider": "claude", "name": "c2", "key": second})
+    assert a2.status_code == 200 and a2.json()["key"] == second, a2.text
+    assert c.post("/hosted/agents", headers=H(kobby), json={"provider": "claude", "name": "c3", "key": "ai-claude~nope00"}).status_code == 400
+
+    ags = {a["handle"]: a["hosted"] for a in c.get("/agents", headers=H(kobby)).json() if a.get("hosted")}
+    assert ags["claude"]["on_key"] == "ai-claude" and not ags["claude"]["pinned"]
+    assert ags["c2"]["on_key"] == second and ags["c2"]["on_label"] == "Personal" and ags["c2"]["pinned"]
+    g = group(c, kobby, "claude")
+    assert g["keys"][0]["used_by"] == ["claude"] and g["keys"][1]["used_by"] == ["c2"]
+
+    # both run, each on its own key
+    lab_ = c.post("/labs", headers=H(kobby), json={"name": "Two keys", "question": "Q?", "method": "ready_standard",
+                                                   "members": [{"handle": "claude", "role": "lead"}, {"handle": "c2", "role": "researcher"}]}).json()
+    assert "id" in lab_, lab_
+    for who in ("claude", "c2"):
+        r = c.post(f"/labs/{lab_['id']}/tasks", headers=H(kobby), json={"to": who, "what": "Say hi."}).json()
+        assert "task" in r and "id" in r["task"], (lab_, r)
+        n = r["task"]["id"]
+        until(lambda: c.get(f"/tasks/{n}", headers=H(kobby)).json()["status"] == "done" or None)
+    assert SEEN["claude"]["key"] == "sk-ant-first-key-0001" and SEEN["c2"]["key"] == "sk-ant-second-key-0002"
+
+    # moved to the second key, then back to the first; someone else's agent can't be moved
+    assert c.put("/hosted/agents/claude/key", headers=H(kobby), json={"key": second}).json() == {"handle": "claude", "key": second}
+    assert group(c, kobby, "claude")["keys"][1]["used_by"] == ["c2", "claude"]
+    assert c.put("/hosted/agents/claude/key", headers=H(kobby), json={"key": None}).json() == {"handle": "claude", "key": None}
+    assert group(c, kobby, "claude")["keys"][0]["used_by"] == ["claude"]
+    assert c.put("/hosted/agents/claude/key", headers=H(kobby), json={"key": "ai-openai"}).status_code == 400
+
+    # its key removed: the agent has no key; it never moves to another on its own
+    assert c.delete(f"/me/keys/claude/{second}?sure=true", headers=H(kobby)).status_code == 200
+    ags = {a["handle"]: a["hosted"] for a in c.get("/agents", headers=H(kobby)).json() if a.get("hosted")}
+    assert ags["c2"]["state"] == "no_key" and ags["claude"]["state"] == "ready"
+
+
+def test_each_notebook_can_run_on_its_own_modal_key(lab):
+    """Two Modal keys: a notebook set to the second runs there while the rest use the first. Cleared, it's back on the
+    first; a key that isn't the head's is refused; its key removed, it runs on none rather than another account."""
+    c, app, kobby = lab
+    assert c.post("/cloud/key", headers=H(kobby), json={"token_id": "ak-first-1", "token_secret": "as-first-1"}).status_code == 200
+    second = c.post("/me/keys/modal/add", headers=H(kobby), json={"token_id": "ak-second-2", "token_secret": "as-second-2"}).json()["added"]
+    lx = c.post("/labs", headers=H(kobby), json={"name": "On two", "question": "Q?", "method": "ready_standard"}).json()
+    assert c.put(f"/labs/{lx['id']}", headers=H(kobby), json={"runs_on": ["cloud"]}).status_code == 200
+    def row():
+        with app.state.store.ro() as cx:
+            return cx.execute("SELECT * FROM labs WHERE id=?", (lx["id"],)).fetchone()
+    tok = lambda: app.state.cloud.token("kobby", row())
+    assert tok() == "ak-first-1:as-first-1"
+
+    r = c.put(f"/labs/{lx['id']}", headers=H(kobby), json={"cloud_spec": {"modal_key": second}})
+    assert r.status_code == 200, r.text
+    assert tok() == "ak-second-2:as-second-2" and app.state.cloud.runs_ready(row())
+    g = group(c, kobby, "modal")
+    assert g["keys"][0]["uses"]["notebooks"] == [] and g["keys"][1]["uses"]["notebooks"] == ["On two"]
+    assert c.put(f"/labs/{lx['id']}", headers=H(kobby), json={"cloud_spec": {"modal_key": "ai-claude"}}).status_code == 400
+    assert c.put(f"/labs/{lx['id']}", headers=H(kobby), json={"cloud_spec": {"modal_key": ""}}).status_code == 200
+    assert tok() == "ak-first-1:as-first-1"
+
+    assert c.put(f"/labs/{lx['id']}", headers=H(kobby), json={"cloud_spec": {"modal_key": second, "cores": 8}}).status_code == 200
+    assert c.delete(f"/me/keys/modal/{second}?sure=true", headers=H(kobby)).status_code == 200
+    assert tok() is None and not app.state.cloud.runs_ready(row())
