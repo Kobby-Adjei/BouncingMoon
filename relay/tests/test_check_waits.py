@@ -201,3 +201,47 @@ def test_approve_on_finished_work_of_an_agent_taken_out_never_reopens_it_for_the
     assert c.delete(f"/labs/{lab['id']}/members/codex", headers=H(t["kobby"])).status_code == 200
     r = reply(c, t, n, "Approve")
     assert r.status_code == 400 and "codex isn't in this notebook any more" in r.text and status(app, n) == "done"
+
+
+# ---------------------------------------------------------------- nothing hidden in silence (the same notebook, part three)
+def test_a_newer_check_that_gives_its_verdict_takes_the_older_ones_with_it(hub):
+    """lab_3e70b9fe9b kept eight stuck re-checks of tasks 341 and 362, hidden because newer checks replaced them."""
+    app, c, t, lab = hub
+    work = task(c, t, lab, "codex", "Pilot clips.")
+    app.state.tasks.start("codex", work)
+    app.state.tasks.finish("codex", work, "Twelve clips, two silent.", [])
+    old = [task(c, t, lab, "gemini", "Check the pilot.", checks=work) for _ in range(2)]
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE lab_tasks SET status='stuck' WHERE id=?", (old[0],))
+    new = task(c, t, lab, "amabot", "Check the pilot again.", checks=work)
+    app.state.tasks.start("amabot", new)
+    app.state.tasks.finish("amabot", new, "The clips are as the pilot says.", [], verdict="fails")
+    assert [status(app, k) for k in old] == ["dropped", "dropped"] and status(app, new) == "done"
+
+
+def test_at_start_checks_a_newer_finished_check_replaced_are_taken_back(hub):
+    app, c, t, lab = hub
+    work = task(c, t, lab, "codex", "Pilot clips.")
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE lab_tasks SET status='done' WHERE id=?", (work,))
+    old, new = task(c, t, lab, "gemini", "Check the pilot.", checks=work), task(c, t, lab, "amabot", "Check again.", checks=work)
+    with app.state.store.tx() as cx:                                    # as an older release left them
+        cx.execute("UPDATE lab_tasks SET status='stuck' WHERE id=?", (old,))
+        cx.execute("UPDATE lab_tasks SET status='done', verdict='holds' WHERE id=?", (new,))
+    assert app.state.tasks.tidy() == [old] and status(app, new) == "done"
+
+
+def test_work_an_agent_the_hub_doesnt_run_hasnt_picked_up_shows_after_an_hour(hub):
+    """my-codex (Codex, out of usage until Dec 15) had four tasks waiting with no card at all."""
+    app, c, t, lab = hub
+    n = task(c, t, lab, "codex", "Run the caption test.")
+    cards = lambda: [p for p in c.get(f"/labs/{lab['id']}", headers=H(t["kobby"])).json()["problems"] if p.get("task") == n]
+    assert cards() == []                                                # just given: nothing to say yet
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE lab_tasks SET touched=touched-7300, created=created-7300 WHERE id=?", (n,))
+    got = cards()
+    assert len(got) == 1 and got[0]["kind"] == "quiet" and got[0]["text"] == "codex hasn't picked up “Run the caption test.” in 2 hours."
+    k = task(c, t, lab, "gemini", "Check the caption test.", checks=n)  # a check waiting for that work isn't late: it waits
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE lab_tasks SET touched=touched-7300, created=created-7300 WHERE id=?", (k,))
+    assert not [p for p in c.get(f"/labs/{lab['id']}", headers=H(t["kobby"])).json()["problems"] if p.get("task") == k]

@@ -569,16 +569,25 @@ class Labs:
                 if t["id"] in hidden:
                     continue
                 a = rows.get(t["owner"])                              # a helper with work, on a computer that isn't listening
-                if a and a["role"] == "agent" and not (a["hosted"] if "hosted" in a.keys() else None) and a["listener_app"] \
-                        and tk.reach(c, t["owner"])[0] == "asks":
+                connected = bool(a and a["role"] == "agent" and not (a["hosted"] if "hosted" in a.keys() else None))
+                if connected and a["listener_app"] and tk.reach(c, t["owner"])[0] == "asks":
                     listening = a["listener_seen"] and hub.now() - a["listener_seen"] < 150
                     if listening and providers.helper_blocked(a):          # it's on, but its app can't work: say what to fix
                         whose = "your" if me is not None and me == a["person"] else f"{a['person']}'s" if a["person"] else "its"
                         out.append({"kind": "asleep", "who": t["owner"], "task": t["id"], "fix": "sign_in", "app": a["listener_app"],
                                     "text": f"{name(t['owner'])} has “{gist(t['what'])}” waiting. " + providers.helper_trouble(a, whose)})
                         continue
-                    out.append({"kind": "asleep", "who": t["owner"], "task": t["id"], "fix": "start_helper", "app": a["listener_app"],
-                                "text": f"{name(t['owner'])} has “{gist(t['what'])}” waiting, but its computer isn't listening."})
+                    if not listening:
+                        out.append({"kind": "asleep", "who": t["owner"], "task": t["id"], "fix": "start_helper", "app": a["listener_app"],
+                                    "text": f"{name(t['owner'])} has “{gist(t['what'])}” waiting, but its computer isn't listening."})
+                        continue
+                # an agent the hub doesn't run hasn't picked its task up in a long while (its app is out of usage, or nobody
+                # opened its chat): the person sees it, and can give it to another agent or drop it
+                from .loop import waits
+                if connected and hub.now() - (t["touched"] or t["created"] or hub.now()) > WAITING_AFTER and not waits(c, t) \
+                        and not (getattr(hub, "talk", None) and hub.talk.blocked(c, t["id"])):
+                    out.append({"kind": "quiet", "who": t["owner"], "task": t["id"], "fix": "open_task",
+                                "text": f"{name(t['owner'])} hasn't picked up “{gist(t['what'])}” in {ago(hub.now() - (t['touched'] or t['created']))}."})
         # one agent stuck again and again: it may be going round the same block. Its stuck tasks are one row (each keeps
         # its own way out on its cell); a question it asks, or tasks waiting on the internet, stay their own rows
         many = {}
@@ -1904,6 +1913,7 @@ def is_blind(step: dict) -> bool:
     b = step.get("blind")
     return bool(b) if b is not None else step.get("name") == "Search alone"
 QUIET_AFTER = 1200           # the same as tasks.QUIET_AFTER: a working task with no sign of life this long went quiet
+WAITING_AFTER = 3600         # a task waiting this long for an agent the hub doesn't run: the person sees it
 
 
 REPEAT_AFTER = 3                                    # stuck tasks of one agent in a lab that read as one block
