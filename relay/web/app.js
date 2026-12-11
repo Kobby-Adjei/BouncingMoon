@@ -180,8 +180,24 @@ function offline(on, down) {
   n.classList.toggle("show", on);
   document.documentElement.classList.toggle("offcopy", on);
 }
-// BouncingMoon on this device: the app opens at once from a saved copy (sw.js)
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
+// BouncingMoon on this device: the app opens at once from a saved copy (sw.js). A deploy makes a new copy, but the page
+// open now still runs the old one: so it asks for the new one when you come back to the tab (and every half hour), and
+// when the new copy takes over it loads again by itself, at once unless you're typing or in a sheet, else when you leave
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js", { scope: "/" }).then((reg) => {
+    const check = () => reg.update().catch(() => {});
+    setInterval(check, 30 * 60 * 1000);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) check(); });
+  }).catch(() => {});
+  let had = !!navigator.serviceWorker.controller, stale = false;
+  const busy = () => { const a = document.activeElement;   // text being typed, or a sheet open: wait until the tab is hidden
+    const typing = a && (a.isContentEditable ? a.textContent.trim() : /^(INPUT|TEXTAREA)$/.test(a.tagName) && a.value.trim());
+    return !!typing || !!document.querySelector("dialog.sheet[open]"); };
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!had) { had = true; return; }               // its first worker on this device: the page is already the new one
+    if (document.hidden || !busy()) location.reload(); else stale = true; });
+  document.addEventListener("visibilitychange", () => { if (stale && document.hidden) location.reload(); });
+}
 function forgetKept() {                       // signing out: what was kept on this device goes too
   try { caches.keys().then((ks) => ks.filter((k) => k.startsWith("relay-data")).forEach((k) => caches.delete(k))); } catch {}
   // and the worker forgets too: a load still on its way when you sign out is never kept (sw.js counts sign-outs)
