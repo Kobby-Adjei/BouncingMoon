@@ -5890,7 +5890,6 @@ const groupOf = (id) => ((KEYS && KEYS.groups) || []).find((g) => g.id === id) |
 const keyTitle = (g, x) => x.label || (g.id === "own" ? x.host || "Model server" : `${g.name} key`);
 function keyState(x) {
   if (x.state === "ok") return ["Working", "ok"];
-  if (x.state === "untested") return ["Not checked yet", "dim"];
   if (x.state === "rest" && x.fault === "credit") return ["Out of credit", "no"];
   if (x.state === "rest") {
     const m = x.rest_until ? Math.max(1, Math.ceil((x.rest_until * 1000 - Date.now()) / 60000)) : 0;
@@ -6000,7 +5999,7 @@ function keyRow(g, x, i) {
       many ? { label: "Move down", off: i === g.keys.length - 1, run: () => move(i + 1) } : null]) })];
   const row = h("li", { class: "krow", "data-row": x.key, draggable: many ? "true" : null },
     h("span", { class: "kpos", "aria-hidden": "true" }, many ? [IC.grip(), String(i + 1)] : null),
-    h("span", { class: "klab" }, h("b", { text: title }), h("span", { class: "kid", text: g.id === "own" ? x.host || "" : x.last4 ? `…${x.last4}` : "" })),
+    h("span", { class: "klab" }, h("b", { text: title }), h("span", { class: "kid", text: g.id === "own" ? (x.label ? x.host || "" : "") : x.last4 ? `…${x.last4}` : "" })),
     h("span", { class: "kstate " + tone, title: x.problem || null }, h("i", { class: "dot" }), state),
     keyUse(g, x, i),
     h("span", { class: "kacts" }, ...acts),
