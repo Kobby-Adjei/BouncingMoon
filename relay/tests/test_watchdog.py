@@ -1,0 +1,202 @@
+"""The live watchdog (Dec 11): a day of a live notebook needed a person to step in again and again: work a connected
+agent never picked up, a question the work had already answered, checks that could never end. Each sweep now mends what
+the hub knows how to mend, and reports every rule that still breaks."""
+import pytest
+
+from relay import hosted as HO
+from relay import watchdog as WD
+from relay.tests.test_hosted import H, SCRIPT, SEEN, FakeChat, until, lab  # noqa: F401  (fixture)
+
+
+@pytest.fixture
+def hub(lab):
+    """kobby's notebook: glm and kimi run here, codex is a connected agent (its helper is on someone's computer)."""
+    c, app, kobby = lab
+    assert c.post("/hosted/keys", headers=H(kobby), json={"provider": "claude", "key": "sk-ant-the-key-0001"}).json()["saved"]
+    for name in ("glm", "kimi"):
+        assert c.post("/hosted/agents", headers=H(kobby), json={"provider": "claude", "name": name}).status_code == 200
+        SCRIPT[name] = []
+    c.post("/agents", headers=H(kobby), json={"handle": "codex"})
+    original = FakeChat.step
+
+    def step(self, on_text, stopping):
+        return HO.Turn("", [("f", "finish_task", {"result": f"Done by {self.me}.", "finding": "inconclusive"})], "tools", 100, 50)
+    FakeChat.step = step
+    yield c, app, kobby
+    FakeChat.step = original
+
+
+def notebook(c, kobby, autopilot):
+    labx = c.post("/labs", headers=H(kobby), json={"name": "Pictures", "question": "Does a wrong picture mislead?", "method": "ready_standard",
+                                                   "members": [{"handle": "glm", "role": "lead"}, {"handle": "kimi", "role": "researcher"},
+                                                               {"handle": "codex", "role": "researcher"}]}).json()
+    c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"autopilot": autopilot})
+    return labx
+
+
+def tasks(app, labx):
+    with app.state.store.ro() as cx:
+        return [dict(r) for r in cx.execute("SELECT * FROM lab_tasks WHERE lab=? ORDER BY id", (labx["id"],))]
+
+
+def give(c, kobby, labx, to, what):
+    r = c.post(f"/labs/{labx['id']}/tasks", headers=H(kobby), json={"to": to, "what": what})
+    assert r.status_code == 200, r.text
+    return r.json()["task"]["id"]
+
+
+def age(app, n, seconds):
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE lab_tasks SET created=created-?, touched=COALESCE(touched, created)-? WHERE id=?", (seconds, seconds, n))
+
+
+def quiet(app):
+    until(lambda: not app.state.hosted.running, 10)
+
+
+def test_on_autopilot_work_nobody_picks_up_goes_to_an_agent_that_runs_here_and_gets_done(hub):
+    c, app, kobby = hub
+    labx = notebook(c, kobby, autopilot=True)
+    quiet(app)
+    n = give(c, kobby, labx, "codex", "Prepare the picture data.")
+    assert app.state.watchdog.unpicked() == []                    # not an hour yet: it waits for codex
+    age(app, n, WD.PICKUP_AFTER + 60)
+    moved = app.state.watchdog.sweep()["handed"]
+    assert [x[0] for x in moved] == [n] and moved[0][2] in ("glm", "kimi")
+    done = until(lambda: next((t for t in tasks(app, labx) if t["what"] == "Prepare the picture data." and t["status"] == "done"), None), 10)
+    assert done["owner"] == moved[0][2]
+    with app.state.store.ro() as cx:
+        said = [r["text"] for r in cx.execute("SELECT text FROM lab_events WHERE lab=?", (labx["id"],))]
+    assert any(f"codex hadn't picked up task {n} in an hour, so it went to" in x for x in said)
+    assert app.state.watchdog.sweep()["handed"] == []             # once
+
+
+def test_with_autopilot_off_work_nobody_picks_up_stays_for_the_person(hub):
+    c, app, kobby = hub
+    labx = notebook(c, kobby, autopilot=False)
+    quiet(app)
+    n = give(c, kobby, labx, "codex", "Prepare the picture data.")
+    age(app, n, WD.PICKUP_AFTER + 60)
+    assert app.state.watchdog.sweep()["handed"] == []
+    assert next(t for t in tasks(app, labx) if t["id"] == n)["owner"] == "codex"
+    # its card says so, and offers it to another agent (labs.problems "quiet")
+    probs = c.get(f"/labs/{labx['id']}", headers=H(kobby)).json()["problems"]
+    assert any(p["kind"] == "quiet" and p["task"] == n for p in probs)
+
+
+def test_a_task_that_nothing_runs_is_started_again(hub):
+    c, app, kobby = hub
+    labx = notebook(c, kobby, autopilot=False)
+    quiet(app)
+    with app.state.store.tx() as cx:                              # left waiting by a restart: never queued in this process
+        now = app.state.hosted.hub.now()
+        n = cx.execute("INSERT INTO lab_tasks(lab,step,kind,owner,giver,what,status,created,touched,turn) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       (labx["id"], 0, "work", "kimi", "kobby", "Read the dataset card.", "waiting", now - WD.SILENT_AFTER - 60,
+                        now - WD.SILENT_AFTER - 60, 999)).lastrowid
+    assert app.state.watchdog.sweep()["restarted"] == [n]
+    until(lambda: next((t for t in tasks(app, labx) if t["id"] == n and t["status"] == "done"), None), 10)
+    assert app.state.watchdog.sweep()["restarted"] == []
+
+
+def test_a_paused_notebook_or_a_task_waiting_on_a_question_isnt_started(hub):
+    c, app, kobby = hub
+    labx = notebook(c, kobby, autopilot=False)
+    quiet(app)
+    with app.state.store.tx() as cx:
+        now = app.state.hosted.hub.now()
+        n = cx.execute("INSERT INTO lab_tasks(lab,step,kind,owner,giver,what,status,created,touched,turn) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       (labx["id"], 0, "work", "kimi", "kobby", "Read the card.", "working", now - 5000, now - 5000, 999)).lastrowid
+        cx.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,blocking) VALUES (?,?,?,?,?,?,1)", (n, labx["id"], "kimi", "ask", "Which card?", now - 5000))
+    assert app.state.watchdog.silent() == []
+
+
+def test_a_question_the_work_has_since_answered_is_closed_and_its_agent_carries_on(hub):
+    c, app, kobby = hub
+    labx = notebook(c, kobby, autopilot=False)
+    quiet(app)
+    h = c.post(f"/labs/{labx['id']}/hypotheses", headers=H(kobby), json={
+        "text": "A wrong caption lowers accuracy", "metric": "acc", "arm": "wrong", "baseline": "plain", "higher": False, "seeds": 5}).json()
+    with app.state.store.tx() as cx:
+        now = app.state.hosted.hub.now()
+        ask_on = cx.execute("INSERT INTO lab_tasks(lab,step,kind,owner,giver,what,status,created,touched,turn,hypothesis) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                            (labx["id"], 0, "work", "kimi", "kobby", "Run the caption test under the idea.", "working", now - 100, now - 100, 1, h["id"])).lastrowid
+        q = cx.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,blocking,options) VALUES (?,?,?,?,?,?,1,?)",
+                       (ask_on, labx["id"], "kimi", "ask", "Approve the rerun?", now - 90, '["Approve", "Do not rerun"]')).lastrowid
+    assert app.state.watchdog.stale_asks() == []                  # nothing has answered it yet
+    with app.state.store.tx() as cx:                              # then another task did that work on the same idea
+        cx.execute("INSERT INTO lab_tasks(lab,step,kind,owner,giver,what,status,created,touched,turn,hypothesis,finished,result) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   (labx["id"], 0, "work", "glm", "kobby", "Rerun it.", "done", now - 80, now - 10, 2, h["id"], now - 10, "Ran it: 95.0% vs 68.5%."))
+    assert app.state.watchdog.sweep()["closed"] == [(ask_on, q)]
+    with app.state.store.ro() as cx:
+        ans = cx.execute("SELECT * FROM task_notes WHERE answers=?", (q,)).fetchone()
+        assert ans["by"] == "relay" and "did this work on the same idea since you asked" in ans["text"]
+        assert cx.execute("SELECT closed FROM task_notes WHERE id=?", (q,)).fetchone()["closed"]
+    until(lambda: next((t for t in tasks(app, labx) if t["id"] == ask_on and t["status"] == "done"), None), 10)
+    assert app.state.watchdog.stale_asks() == []
+
+
+def test_a_rule_it_cant_mend_is_reported_once_and_marked_gone_when_mended(hub):
+    c, app, kobby = hub
+    labx = notebook(c, kobby, autopilot=False)
+    quiet(app)
+    with app.state.store.tx() as cx:                              # two open wrap-ups of one step: a broken rule
+        now = app.state.hosted.hub.now()
+        ids = [cx.execute("INSERT INTO lab_tasks(lab,step,kind,owner,giver,what,status,created,touched,turn,purpose,held) VALUES (?,?,?,?,?,?,?,?,?,?,?,1)",
+                          (labx["id"], 3, "work", "glm", "relay", "Wrap up.", "waiting", now, now, 9 + i, "wrapup")).lastrowid for i in range(2)]
+    found = app.state.watchdog.sweep()["found"]
+    assert any(x.startswith("one_coordinator:") for x in found)
+    app.state.watchdog.sweep()
+    seen = c.get("/watch", headers=H(kobby)).json()["findings"]
+    row = next(f for f in seen if f["text"].startswith("one_coordinator:"))
+    assert row["seen"] == 2 and row["gone"] is None
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE lab_tasks SET status='dropped' WHERE id=?", (ids[1],))
+    app.state.watchdog.sweep()
+    assert not any(f["text"].startswith("one_coordinator:") for f in c.get("/watch", headers=H(kobby)).json()["findings"])
+    assert any(f["gone"] for f in c.get("/watch?all=1", headers=H(kobby)).json()["findings"])
+    # the hub's owner only
+    other = c.post("/agents", headers=H(kobby), json={"handle": "ana", "role": "human"}).json().get("token")
+    if other:
+        assert c.get("/watch", headers=H(other)).status_code == 403
+
+
+def test_on_autopilot_a_step_left_with_nothing_open_starts_again_and_only_so_often(hub):
+    c, app, kobby = hub
+    labx = notebook(c, kobby, autopilot=True)
+    assert c.post(f"/labs/{labx['id']}/begin", headers=H(kobby)).status_code == 200
+    quiet(app)
+    with app.state.store.tx() as cx:                              # the head took back the step's only start: nothing open, nothing asked
+        cx.execute("UPDATE lab_tasks SET status='dropped' WHERE lab=? AND status IN ('waiting','working','stuck')", (labx["id"],))
+        cx.execute("UPDATE lab_tasks SET touched=touched-?, created=created-? WHERE lab=?", (WD.SILENT_AFTER + 60, WD.SILENT_AFTER + 60, labx["id"]))
+    with app.state.store.ro() as cx:
+        step = cx.execute("SELECT step FROM labs WHERE id=?", (labx["id"],)).fetchone()["step"]
+    resumed = app.state.watchdog.sweep()["resumed"]
+    assert [x[0] for x in resumed] == [labx["id"]]
+    with app.state.store.ro() as cx:
+        said = [r["text"] for r in cx.execute("SELECT text FROM lab_events WHERE lab=?", (labx["id"],))]
+    assert f"Nothing was open in step {step + 1}, so BouncingMoon started it again." in said
+    assert app.state.watchdog.stalled() == []                     # it just moved: not again
+    quiet(app)
+    for _ in range(WD.RESTARTS_MAX + 2):                          # keeps stalling: it stops starting it
+        with app.state.store.tx() as cx:
+            if cx.execute("SELECT step FROM labs WHERE id=?", (labx["id"],)).fetchone()["step"] != step:
+                break
+            cx.execute("UPDATE lab_tasks SET status='dropped' WHERE lab=? AND status IN ('waiting','working','stuck')", (labx["id"],))
+            cx.execute("UPDATE lab_tasks SET touched=touched-?, created=created-? WHERE lab=?", (WD.SILENT_AFTER + 60, WD.SILENT_AFTER + 60, labx["id"]))
+        app.state.watchdog.stalled()
+        quiet(app)
+    with app.state.store.ro() as cx:
+        starts = cx.execute("SELECT COUNT(*) FROM lab_tasks WHERE lab=? AND step=? AND purpose='kickoff'", (labx["id"], step)).fetchone()[0]
+    assert starts <= WD.RESTARTS_MAX + 1
+
+
+def test_with_autopilot_off_a_step_with_nothing_open_waits_for_the_person(hub):
+    c, app, kobby = hub
+    labx = notebook(c, kobby, autopilot=False)
+    assert c.post(f"/labs/{labx['id']}/begin", headers=H(kobby)).status_code == 200
+    quiet(app)
+    with app.state.store.tx() as cx:
+        assert cx.execute("SELECT COUNT(*) FROM lab_tasks WHERE lab=?", (labx["id"],)).fetchone()[0]
+        cx.execute("UPDATE lab_tasks SET status='dropped' WHERE lab=? AND status IN ('waiting','working','stuck')", (labx["id"],))
+        cx.execute("UPDATE lab_tasks SET touched=touched-?, created=created-? WHERE lab=?", (WD.SILENT_AFTER + 60, WD.SILENT_AFTER + 60, labx["id"]))
+    assert app.state.watchdog.stalled() == []

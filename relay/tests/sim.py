@@ -210,6 +210,7 @@ class Sim:
         for t in due:
             t.fn(*t.args)
         self.app.state.nights.tick()
+        self.app.state.watchdog.sweep()                # the live watchdog's sweep, on the simulated clock
         self.drain()
 
     def during(self, action: Callable) -> None:

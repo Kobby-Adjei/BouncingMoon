@@ -1099,6 +1099,15 @@ class Labs:
         its lead's first task waits for the head's Go (loop.py), unless a person started or moved the step just now."""
         if "waiting" in r.keys() and r["waiting"]:     # moved on by hand: it has started
             c.execute("UPDATE labs SET waiting=0 WHERE id=?", (r["id"],))
+        # starting or wrapping up another step is over once the lab is on this one: left open, it would be handed on with the
+        # rest (a lead taken out) and two would coordinate this step
+        tasks = getattr(self.hub, "tasks", None)
+        for t in c.execute("SELECT id FROM lab_tasks WHERE lab=? AND step!=? AND purpose IN ('kickoff','wrapup')"
+                           " AND status IN ('waiting','working','stuck')", (r["id"], r["step"])).fetchall():
+            c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (self.hub.now(), t["id"]))
+            if tasks:
+                tasks._ended(c, t["id"])
+            self.event(c, r, "task", f"Task {t['id']} coordinated a step the notebook has moved on from, so it was taken back.", ref=t["id"])
         hook = getattr(self.hub, "on_step", None)
         if hook:
             hook(c, r)
