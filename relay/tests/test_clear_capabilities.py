@@ -67,7 +67,7 @@ def test_a_cloud_lab_says_its_machine_minutes_and_rule_to_a_hosted_agent(lab):
     n = c.post(f"/labs/{labx['id']}/tasks", headers=H(kobby), json={"to": "claude", "what": "Plan a pilot."}).json()["task"]["id"]
     until(lambda: c.get(f"/tasks/{n}", headers=H(kobby)).json()["status"] == "done")
     card = card_of(SEEN["claude"]["system"])
-    assert "Compute: the cloud (Modal), a fresh machine for each run: 2 CPUs, 4 GB, no internet, up to 10 minutes per run_code call" in card
+    assert "Compute: the cloud (Modal), a fresh machine for each run: 2 cores, 4 GB, no internet, up to 10 minutes per run_code call" in card
     assert "a T4 GPU" in card and "GPU available now: a T4 in the cloud, for an approved run_experiment." in card
     assert "120 of 120 cloud minutes left" in card and "run_code in the cloud runs without asking" in card
     assert "Model keys the head saved in Keys, for bm.model calls from a run (name them in run_experiment's models): Anthropic (\"claude\")." in card

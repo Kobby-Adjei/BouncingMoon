@@ -50,6 +50,26 @@ KEYS = [
 BY_ID = {k["id"]: k for k in KEYS}
 
 
+def find(kid: str) -> Optional[dict]:
+    """A row by its id: one of KEYS, or one of a person's model servers (own, own-2 … own-8, each its own slot)."""
+    from . import ownmodel
+    if kid in BY_ID and kid != "own":
+        return BY_ID[kid]
+    name = ownmodel.slot_of(kid)
+    return {**BY_ID["own"], "id": ownmodel.row_id(name), "vault": name} if name else None
+
+
+def own_rows(states: dict) -> list:
+    """The model-server rows: each saved server, then one free slot to add another (none once all are used)."""
+    from . import ownmodel
+    have = [ownmodel.slot(n) for n in range(1, ownmodel.SLOTS + 1) if ownmodel.slot(n) in states]
+    out = [{**BY_ID["own"], "id": ownmodel.row_id(v), "vault": v} for v in have]
+    free = next((ownmodel.slot(n) for n in range(1, ownmodel.SLOTS + 1) if ownmodel.slot(n) not in states), None)
+    if free:
+        out.append({**BY_ID["own"], "id": ownmodel.row_id(free), "vault": free, "name": "Another model server" if have else BY_ID["own"]["name"]})
+    return out
+
+
 class KeysError(Exception):
     pass
 
@@ -87,7 +107,7 @@ def plural(n: int, word: str) -> str:
 
 def a_key(k: dict) -> str:
     """The key as a sentence names it: an Anthropic key; your own model server."""
-    if k["id"] == "own":
+    if k["provider"] == "own":
         return "your own model server"
     return f"{'an' if k['name'][0] in 'AEIOU' else 'a'} {k['name']} key"
 
@@ -107,8 +127,11 @@ class Keys:
             return {"agents": [], "notebooks": labs,
                     "words": f"{k['name']} clips in {plural(len(labs), 'notebook')}" if labs else "Nothing uses it yet"}
         if k["provider"]:
+            from .hosted import key_name
             for r in c.execute("SELECT handle, hosted FROM agents WHERE hosted IS NOT NULL ORDER BY handle"):
-                if json.loads(r["hosted"]).get("provider") == k["provider"] and self.hub.person_of(c, r["handle"]) == me:
+                cfg = json.loads(r["hosted"])
+                if cfg.get("provider") == k["provider"] and key_name(k["provider"], cfg) == k["vault"] \
+                        and self.hub.person_of(c, r["handle"]) == me:          # an own server: the agents on this one
                     agents.append(r["handle"])
             has_models = "models" in {x["name"] for x in c.execute("PRAGMA table_info(experiments)")}
             if has_models:
@@ -136,7 +159,7 @@ class Keys:
             from .hosted import PROVIDERS
             out["where"] = PROVIDERS[k["provider"]]["where"]
             if k.get("save"):                         # an own model server: saved with its address; Keys shows its host
-                out["save"], out["host"] = k["save"], ((s.get("hosts") or [None])[0] if s else None)
+                out["save"], out["host"], out["server"] = k["save"], ((s.get("hosts") or [None])[0] if s else None), k["id"]
         elif k.get("data") or k.get("cloud"):
             out["where"], out["save"] = k["where"], f"/me/keys/{k['id']}"
         else:
@@ -147,7 +170,7 @@ class Keys:
     def list(self, me: str) -> dict:
         states = self.hub.vault.states(me)
         with self.hub.store.ro() as c:
-            rows = [self.row(c, me, k, states) for k in KEYS]
+            rows = [self.row(c, me, x, states) for k in KEYS for x in (own_rows(states) if k["id"] == "own" else [k])]
             under = self.hub.chooser.ok_under(c, me)
         return {"keys": rows, "ok_under": under}
 
@@ -155,7 +178,7 @@ class Keys:
         return next(r for r in self.list(me)["keys"] if r["id"] == kid)
 
     def test(self, me: str, kid: str) -> dict:
-        k = BY_ID.get(kid)
+        k = find(kid)
         if not k:
             raise KeysError(f"No key called {kid}.")
         from .vault import scrub
@@ -200,7 +223,7 @@ class Keys:
         return self.one(me, kid)
 
     def remove(self, me: str, kid: str, sure: bool) -> dict:
-        k = BY_ID.get(kid)
+        k = find(kid)
         if not k:
             raise KeysError(f"No key called {kid}.")
         with self.hub.store.ro() as c:

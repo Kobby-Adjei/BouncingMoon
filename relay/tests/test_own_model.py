@@ -130,7 +130,7 @@ def test_a_public_server_lists_its_models_and_an_agent_takes_a_step_on_it(lab, s
     c, app, kobby = lab
     r = add_server(c, kobby, URL + "/")
     assert r.status_code == 200, r.text
-    assert r.json() == {"provider": "own", "saved": True, "host": "llm.example.org", "models": ["qwen3-32b", "llama-3.3-70b"]}
+    assert r.json() == {"provider": "own", "saved": True, "host": "llm.example.org", "server": "own", "models": ["qwen3-32b", "llama-3.3-70b"]}
     assert server.seen[-1]["host"] == "llm.example.org" and server.seen[-1]["path"] == "/v1/models"
     row = next(k for k in c.get("/me/keys", headers=H(kobby)).json()["keys"] if k["id"] == "own")
     assert row["status"] == "ok" and row["host"] == "llm.example.org" and row["last4"] is None and row["name"] == "Your own model server"

@@ -125,7 +125,7 @@ class Chooser:
         if "hosted" in a.keys() and a["hosted"]:
             cfg = json.loads(a["hosted"])
             return {"kind": "hosted", "provider": cfg["provider"], "mode": AUTO if cfg.get("model") == AUTO else "pick",
-                    "model": None if cfg.get("model") == AUTO else cfg.get("model")}
+                    "model": None if cfg.get("model") == AUTO else cfg.get("model"), "server": cfg.get("server")}
         app = self.helper_app(a)
         if not app:
             return None
@@ -170,7 +170,7 @@ class Chooser:
         if s["kind"] == "helper":
             rows = [{"id": m["id"], "label": m["label"], "sub": plan_words(self.price(m["like"])[0])} for m in HELPER_MODELS[s["app"]]]
             return {"kind": "helper", "app": s["app"], "models": rows, "default": rows[0]["id"] if rows else None, "other": True}
-        rows = self.hub.hosted.models(me, s["provider"])
+        rows = self.hub.hosted.models(me, s["provider"], s.get("server"))
         best = next((r["id"] for r in rows if r.get("recommended")), rows[0]["id"] if rows else None)
         return {"kind": "hosted", "provider": s["provider"], "models": rows, "default": best, "other": False}
 
@@ -239,7 +239,7 @@ class Chooser:
                 takes, label = set(m["inputs"]), m["short"]
                 pin, pout = r["in_out"]
             else:
-                rows = self.hub.hosted.models(person, s["provider"])
+                rows = self.hub.hosted.models(person, s["provider"], s.get("server"))
                 hit = next((x for x in rows if x["id"] == model), None)
                 if not hit:
                     raise ChooseError(f"{p.get('account') or 'Your ' + p['company'] + ' account'} doesn't list {model} for agents.")
@@ -275,7 +275,7 @@ class Chooser:
             if not pick:
                 raise ChooseError("OpenRouter lists no model that can work as an agent.")
             return pick, (f"it {need_words}" if needs and fit else "OpenRouter's recommended model for agent work")
-        rows = self.hub.hosted.models(person, s["provider"])
+        rows = self.hub.hosted.models(person, s["provider"], s.get("server"))
         if not rows:
             raise ChooseError("Your account lists no model for agents.")
         takes = INPUTS.get(s["provider"], {"text"})
@@ -677,7 +677,7 @@ class Chooser:
             return []
         from .keys import KEYS
         names = {r["name"] for r in c.execute("SELECT name FROM vault_keys WHERE owner=?", (person,))}
-        return [k["name"] for k in KEYS if k["vault"] in names]
+        return [k["name"] for k in KEYS if k["vault"] in names or k["id"] == "own" and any(n.startswith("ai-own") for n in names)]
 
 
 def mount(app, hub, chooser: Chooser) -> None:
