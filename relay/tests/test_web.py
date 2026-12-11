@@ -193,9 +193,9 @@ def test_the_shell_is_the_approved_design():
     assert '"aria-keyshortcuts": "Meta+K Control+K"' in bar and "runtimeButton(), budgetChip());" in bar
     for gone in ("autopilot", "pause", "nowbtn", "night", "paper"):
         assert gone not in bar.lower(), gone
-    # the machine opens Runtime; with none chosen it goes straight to where one is
+    # the machine opens where code runs, with its cloud's icon and name; with none chosen it goes straight there too
     rt = cut("function runtimeButton() {", "// The notebook's money.")
-    assert "onclick: (e) => menu(e.currentTarget, runtimeMenu())" in rt and 'onclick: runtimeSheet, title: isHead() ? "Choose where code runs"' in rt and "ICON.down" not in rt
+    assert '"aria-haspopup": "dialog", title: say, "aria-label": say, onclick: runtimeSheet }' in rt and "IC.cloud()" in rt and 'onclick: runtimeSheet, title: isHead() ? "Choose where code runs"' in rt and "ICON.down" not in rt
     # the menus: an explanation is never in the right column (it is a count, a price, a key, on or off), and no arrows
     menus = cut("// ------------------------------------------------------------------ the menus: only what does something", '// ------------------------------------------------------------------ "needs you"')
     assert set(re.findall(r'about: "([^"]*)"', menus)) <= {"", "?"}, set(re.findall(r'about: "([^"]*)"', menus))
