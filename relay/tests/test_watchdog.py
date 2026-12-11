@@ -223,3 +223,48 @@ def test_a_coordinator_of_a_step_the_notebook_left_is_taken_back_not_handed_on(h
     with app.state.store.tx() as cx:                              # and a stale start left open some other way: the sweep takes it back
         stale = add(0, "glm", "kickoff")
     assert stale in app.state.watchdog.sweep()["tidied"]
+
+
+# ---------------------------------------------------------------- stuck work done since another way
+def stick(app, n, ago):
+    """Task n stopped stuck `ago` seconds back."""
+    with app.state.store.tx() as cx:
+        now = __import__("time").time()
+        cx.execute("UPDATE lab_tasks SET status='stuck', result='Stuck: the clips are online.', finished=?, touched=? WHERE id=?",
+                   (now - ago, now - ago, n))
+
+
+def test_stuck_work_the_same_agent_has_since_done_is_taken_back_and_nothing_else_is(hub):
+    c, app, kobby = hub
+    labx = notebook(c, kobby, autopilot=False)
+    quiet(app)
+    first = give(c, kobby, labx, "kimi", "Fetch the twenty clips and count them.")
+    until(lambda: next(t for t in tasks(app, labx) if t["id"] == first)["status"] == "done", 10)
+    stick(app, first, 600)                                         # it got stuck ten minutes ago
+    other = give(c, kobby, labx, "kimi", "Draw the chart of the results.")
+    until(lambda: next(t for t in tasks(app, labx) if t["id"] == other)["status"] == "done", 10)
+    stick(app, other, 600)                                         # stuck too, and nothing since did its work
+    by_glm = give(c, kobby, labx, "glm", "Draw the chart of the results.")      # another agent's task doesn't count
+    again = give(c, kobby, labx, "kimi", "Fetch the twenty clips and count them.")
+    quiet(app)
+    until(lambda: all(t["status"] == "done" for t in tasks(app, labx) if t["id"] in (by_glm, again)), 10)
+    assert app.state.watchdog.sweep()["mooted"] == [first]
+    rows = {t["id"]: t for t in tasks(app, labx)}
+    assert rows[first]["status"] == "dropped" and rows[other]["status"] == "stuck"
+    with app.state.store.ro() as cx:
+        said = [r["text"] for r in cx.execute("SELECT text FROM lab_events WHERE ref=?", (first,))]
+    assert any(f"in task {again}" in s for s in said), said
+    assert app.state.watchdog.sweep()["mooted"] == []              # once
+
+
+def test_work_finished_before_the_task_got_stuck_doesnt_take_it_back(hub):
+    c, app, kobby = hub
+    labx = notebook(c, kobby, autopilot=False)
+    quiet(app)
+    first = give(c, kobby, labx, "kimi", "Fetch the twenty clips and count them.")
+    again = give(c, kobby, labx, "kimi", "Fetch the twenty clips and count them.")
+    quiet(app)
+    until(lambda: all(t["status"] == "done" for t in tasks(app, labx) if t["id"] in (first, again)), 10)
+    stick(app, first, -60)                                         # it got stuck after the later one finished
+    assert app.state.watchdog.sweep()["mooted"] == []
+    assert next(t for t in tasks(app, labx) if t["id"] == first)["status"] == "stuck"

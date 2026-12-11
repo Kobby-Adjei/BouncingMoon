@@ -1271,12 +1271,34 @@ class Experiments:
             self.hub.lab_changed(c, lab["thread"])
         return out
 
-    def cloud_restarted(self, c) -> list:
+    def cloud_resumable(self, c) -> list:
+        """At startup: the cloud runs still marked running whose machine was recorded (sandbox.Cloud.resume reaches it
+        again). Runs on a Hugging Face Job or a Lambda machine aren't: they end as lost."""
+        keep = []
+        for r in c.execute("SELECT id, spec FROM experiments WHERE status='running' AND runner=?", (CLOUD_RUNNER,)).fetchall():
+            try:
+                spec = json.loads(r["spec"] or "{}") if r["spec"] else {}
+            except ValueError:
+                spec = {}
+            if spec.get("box") and spec.get("provider") not in ("hf", "lambda"):
+                keep.append(r["id"])
+        return keep
+
+    def cloud_lost(self, eid: str) -> None:
+        """A run picked up after a restart whose machine couldn't be reached: ended as lost, as cloud_restarted ends one."""
+        with self.hub.store.tx() as c:
+            self.cloud_restarted(c, only=eid)
+
+    def cloud_restarted(self, c, keep=(), only: Optional[str] = None) -> list:
         """At startup: a cloud run still marked running lost its thread with the old process, so nothing would ever
         end it, Stop couldn't, and its minutes would count on the lab's cloud time forever. End each one, once, and
-        count its time only up to now (never past its own limit: the machine stops there). Returns their ids."""
+        count its time only up to now (never past its own limit: the machine stops there). Returns their ids. `keep`:
+        runs the new process picks up instead (cloud_resumable); `only`: just that run."""
         now, gone = self.hub.now(), []
-        for r in c.execute("SELECT * FROM experiments WHERE status='running' AND runner=?", (CLOUD_RUNNER,)).fetchall():
+        for r in c.execute("SELECT * FROM experiments WHERE status='running' AND runner=?" + (" AND id=?" if only else ""),
+                           (CLOUD_RUNNER,) + ((only,) if only else ())).fetchall():
+            if r["id"] in keep:
+                continue
             start = r["started"] or now
             finished = max(start, min(now, start + (r["minutes"] or 0) * 60))
             status = "stopped" if r["stop_requested"] else "failed"
@@ -1414,11 +1436,16 @@ class Experiments:
             r = c.execute("SELECT stop_requested FROM experiments WHERE id=?", (eid,)).fetchone()
         return bool(r and r["stop_requested"])
 
-    def cloud_log(self, eid: str, text: str) -> None:
+    def cloud_log(self, eid: str, text: str, sent: Optional[int] = None) -> None:
+        """`sent`: the bytes of the machine's own output now in the log, kept with it (sandbox.Pump), so a new hub
+        process picks the run's output up from exactly there."""
         with self.hub.store.tx() as c:
             r = self.row(c, eid)
             c.execute("UPDATE experiments SET log=?, last_beat=?, updated=? WHERE id=?",
                       (cut_log(r["log"] + text, CLOUD_LOG_MAX), self.hub.now(), self.hub.now(), eid))
+            if sent is not None:
+                spec = json.loads(r["spec"] or "{}") if r["spec"] else {}
+                c.execute("UPDATE experiments SET spec=? WHERE id=?", (json.dumps({**spec, "sent": int(sent)}), eid))
             thread = r["thread"]
         if text:
             try:                            # written already: a failed wake mustn't look like a failed write (it'd go in twice)
