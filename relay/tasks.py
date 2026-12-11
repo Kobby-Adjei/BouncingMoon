@@ -1119,6 +1119,9 @@ class Tasks:
         hook = getattr(self.hub, "on_finished", None)
         if hook and r["kind"] != "signoff":
             hook(c, r)
+        if r["status"] == "done":                     # checks that waited for this work to finish (loop.unfinished) start now
+            for k in c.execute("SELECT id, owner FROM lab_tasks WHERE checks=? AND kind='check' AND status='waiting'", (r["id"],)).fetchall():
+                self._woke(k["owner"], k["id"])
 
     def digests(self, files: list) -> list:
         """What a task's files say, for whoever checks it: each file's name and the start of its text."""

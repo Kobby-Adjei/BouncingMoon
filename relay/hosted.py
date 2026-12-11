@@ -1544,6 +1544,7 @@ class Hosted:
         chat = self.chat(cfg["provider"])(key, model, system, self.task_text(ctx), web=(bool(lab["web"]) if "web" in lab.keys() else True) and not ("papers_only" in lab.keys() and lab["papers_only"]))
         self._set(n, doing="Thinking", progress="")
         seen_calls: list = []
+        refused: list = []                             # why each finish_task was refused, in order
         began, began_ok = hub.now(), False
         tin = tout = searches = turns = 0
         cost = said = by_tokens = 0.0
@@ -1739,6 +1740,7 @@ class Hosted:
                         finished = True
                     except Exception as e:
                         outs.append((cid, str(e), True))
+                        refused.append(str(e)[:300])
                     continue
                 if name == "narrate":
                     try:
@@ -1799,6 +1801,9 @@ class Hosted:
             self._log_work(n, turn.calls, outs)          # what it looked at and found: a hand-off passes it on (tasks.handover)
             if waits:                                 # it asked and waits: it stops here, and the answer starts it again
                 break
+            if len(refused) >= REPEATS_MAX and len(set(refused[-REPEATS_MAX:])) == 1:   # finishing refused for the same
+                return self._stuck(n, f"Stopped: its finish was refused {REPEATS_MAX} times for the same reason. "  # reason: it
+                                      f"{refused[-1].splitlines()[0][:240]}")             # can't get further on its own
         if waits and not finished:
             cloud = getattr(hub, "cloud", None)
             if cloud:
