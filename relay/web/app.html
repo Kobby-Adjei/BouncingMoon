@@ -134,6 +134,9 @@ label.check:has(input:disabled) { cursor: default; }
 .lbscrim { position: fixed; inset: 0; z-index: 39; background: rgba(31, 35, 40, .32); touch-action: none; }
 /* while the sheet is open the page under it stays still */
 html.lbopen, html.lbopen body { overflow: hidden; overscroll-behavior: none; }
+/* Anything that covers the page (a modal sheet, the report reader, the full-screen compare) holds the page still beneath it. */
+html:has(dialog:modal), html:has(dialog:modal) body, html:has(.reader), html:has(.reader) body { overflow: hidden; overscroll-behavior: none; }
+dialog.sheet, .reader, .menu, #cmdlist { overscroll-behavior: contain; }
 /* high contrast (forced colours): the highlighted row keeps a visible mark, in the system's own colours */
 @media (forced-colors: active) {
   .lbo.on { forced-color-adjust: none; background: Highlight; color: HighlightText; outline: 2px solid CanvasText; outline-offset: -2px; }
@@ -1130,6 +1133,8 @@ table.t.newteam td { vertical-align: middle; }
   .box.by pre { padding-right: 12px; padding-top: 32px; }
   .viewer { max-width: none; border-left: 0; border-top: 1px solid var(--line); position: static; height: auto; overflow: visible; }
   .viewer .vhead { top: 0; position: static; }
+  html:has(.viewer.cmpv), html:has(.viewer.cmpv) body { overflow: hidden; overscroll-behavior: none; }
+  .viewer.cmpv { overscroll-behavior: contain; }
   .viewer.cmpv { position: fixed; inset: 0; z-index: 30; display: block; max-width: none; height: 100vh; height: 100dvh; overflow-y: auto; border: 0; background: var(--bg); }   /* two runs compared: a full-screen sheet */
   .viewer.cmpv .vhead { position: sticky; top: 0; }
   .side.wide { flex-basis: auto; }
