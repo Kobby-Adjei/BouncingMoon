@@ -1547,11 +1547,16 @@ class Labs:
                 tasks = getattr(hub, "tasks", None)
                 tcols = {k["name"] for k in c.execute("PRAGMA table_info(lab_tasks)")} if tasks else set()
                 own = lambda k: k if k in tcols else "NULL"
-                for t in c.execute(f"SELECT id, kind, {own('purpose')} AS purpose, {own('run')} AS run FROM lab_tasks WHERE lab=? AND owner=?"
+                for t in c.execute(f"SELECT id, kind, step, {own('purpose')} AS purpose, {own('run')} AS run FROM lab_tasks WHERE lab=? AND owner=?"
                                    " AND status IN ('waiting','working','stuck') ORDER BY id", (r["id"], handle)).fetchall() if tasks else []:
                     if t["kind"] == "signoff" or (t["purpose"] and t["purpose"] not in ("kickoff", "wrapup")) or t["run"]:
                         dropped.append(t["id"])            # made by BouncingMoon for one exact answer: taken back, as before
                         continue
+                    if t["purpose"] in ("kickoff", "wrapup") and (t["step"] != r["step"] or c.execute(
+                            "SELECT 1 FROM lab_tasks WHERE lab=? AND owner=? AND step=? AND purpose IN ('kickoff','wrapup')"
+                            " AND status IN ('waiting','working','stuck')", (r["id"], to, r["step"])).fetchone()):
+                        dropped.append(t["id"])            # coordinating a step the notebook has left, or one `to` already
+                        continue                           # coordinates: moved, two would coordinate the step
                     try:
                         moved.append(tasks.reassign_in(c, me["handle"], t["id"], to)["task"]["id"])
                     except Exception as e:                 # anything else stops the whole Take out: nothing is half-done

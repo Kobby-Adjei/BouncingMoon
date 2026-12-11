@@ -141,6 +141,7 @@ def test_a_rule_it_cant_mend_is_reported_once_and_marked_gone_when_mended(hub):
     quiet(app)
     with app.state.store.tx() as cx:                              # two open wrap-ups of one step: a broken rule
         now = app.state.hosted.hub.now()
+        cx.execute("UPDATE labs SET step=3 WHERE id=?", (labx["id"],))
         ids = [cx.execute("INSERT INTO lab_tasks(lab,step,kind,owner,giver,what,status,created,touched,turn,purpose,held) VALUES (?,?,?,?,?,?,?,?,?,?,?,1)",
                           (labx["id"], 3, "work", "glm", "relay", "Wrap up.", "waiting", now, now, 9 + i, "wrapup")).lastrowid for i in range(2)]
     found = app.state.watchdog.sweep()["found"]
@@ -200,3 +201,25 @@ def test_with_autopilot_off_a_step_with_nothing_open_waits_for_the_person(hub):
         cx.execute("UPDATE lab_tasks SET status='dropped' WHERE lab=? AND status IN ('waiting','working','stuck')", (labx["id"],))
         cx.execute("UPDATE lab_tasks SET touched=touched-?, created=created-? WHERE lab=?", (WD.SILENT_AFTER + 60, WD.SILENT_AFTER + 60, labx["id"]))
     assert app.state.watchdog.stalled() == []
+
+
+def test_a_coordinator_of_a_step_the_notebook_left_is_taken_back_not_handed_on(hub):
+    c, app, kobby = hub
+    labx = notebook(c, kobby, autopilot=False)
+    quiet(app)
+    with app.state.store.tx() as cx:                              # on step 3: kimi still holds step 2's start, glm runs step 3
+        now = app.state.hosted.hub.now()
+        cx.execute("UPDATE labs SET step=2 WHERE id=?", (labx["id"],))
+        add = lambda step, owner, purpose: cx.execute(
+            "INSERT INTO lab_tasks(lab,step,kind,owner,giver,what,status,created,touched,turn,purpose) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (labx["id"], step, "work", owner, "relay", "Coordinate.", "waiting", now, now, 900 + step, purpose)).lastrowid
+        old, cur, mine = add(1, "kimi", "kickoff"), add(2, "glm", "kickoff"), add(2, "kimi", "wrapup")
+    r = c.delete(f"/labs/{labx['id']}/members/kimi", headers=H(kobby), params={"to": "glm"})
+    assert r.status_code == 200, r.text
+    with app.state.store.ro() as cx:
+        open_ = [t for t in cx.execute("SELECT id, owner, step FROM lab_tasks WHERE lab=? AND purpose IN ('kickoff','wrapup')"
+                                       " AND status IN ('waiting','working','stuck')", (labx["id"],))]
+    assert [(t["owner"], t["step"]) for t in open_] == [("glm", 2)]  # one coordinator: kimi's two were taken back
+    with app.state.store.tx() as cx:                              # and a stale start left open some other way: the sweep takes it back
+        stale = add(0, "glm", "kickoff")
+    assert stale in app.state.watchdog.sweep()["tidied"]

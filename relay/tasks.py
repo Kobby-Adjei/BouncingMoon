@@ -1157,6 +1157,17 @@ class Tasks:
                                                     "verdict, or that task can't be checked (taken back, or itself a check).", ref=r["id"])
                 done += [r["id"]] + self._drop_checks_of(c, lab, r["id"])
                 self.hub.lab_changed(c, lab["thread"])
+            # starting or wrapping up a step the notebook has left is over: left open, a Take out or a fallback would hand it
+            # on into the step the notebook is on, and two would coordinate it
+            for r in c.execute("SELECT t.id, t.lab, t.step FROM lab_tasks t JOIN labs l ON l.id=t.lab WHERE t.purpose IN ('kickoff','wrapup')"
+                               " AND t.status IN ('waiting','working','stuck') AND t.step!=l.step ORDER BY t.id").fetchall():
+                lab = self.hub.labs.row(c, r["lab"])
+                c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (self.hub.now(), r["id"]))
+                self._ended(c, r["id"])
+                self.hub.labs.event(c, lab, "task", f"Task {r['id']} coordinated step {r['step'] + 1}, which the notebook has "
+                                                    "moved on from, so it was taken back.", ref=r["id"])
+                done.append(r["id"])
+                self.hub.lab_changed(c, lab["thread"])
             return done
 
     def _ended(self, c, n: int) -> None:
