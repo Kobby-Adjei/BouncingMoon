@@ -39,8 +39,17 @@ self.addEventListener("fetch", (e) => {
   const r = e.request, u = new URL(r.url);
   if (r.method !== "GET" || u.origin !== self.location.origin) return;
   if (r.mode === "navigate" && u.pathname === "/app" || SHELL_FILES.includes(u.pathname) && r.mode !== "navigate") {
-    // the app: from here at once; the copy is for this version of the hub, so it's never stale
-    e.respondWith(caches.open(SHELL).then(async (c) => (await c.match(u.pathname)) || fetch(r)));
+    // the app: the network first, so every load is the version deployed now. The kept copy (one whole version, put
+    // there when this worker installed, never mixed with a newer file) only offline, when the hub answers with an
+    // error (a restart), or when the network takes longer than 4 seconds
+    e.respondWith((async () => {
+      const kept = () => caches.open(SHELL).then((c) => c.match(u.pathname)).catch(() => undefined);
+      const net = fetch(r.mode === "navigate" ? r : new Request(r, { cache: "no-cache" }))
+        .then(async (res) => res.ok ? res : (await kept()) || res);
+      const late = new Promise((ok) => setTimeout(ok, 4000)).then(kept);
+      try { return await Promise.race([net, late.then((x) => x || net)]); }
+      catch (err) { const k = await kept(); if (k) return k; throw err; }
+    })());
     return;
   }
   const mine = KEEP.test(u.pathname + u.search) && r.headers.get("Authorization") && r.headers.get("X-Relay-Keep") === "1";

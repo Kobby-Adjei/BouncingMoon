@@ -999,6 +999,7 @@ function claim(remember) {
 
 // `was`: the sign-in that ended. The saved sign-in is cleared only if it is still that one: another tab may have saved a newer one.
 function signOut(message, was = KEY) {
+  KEYS = null;                                 // the next sign-in in this tab never sees these
   if (message && LAB) {                          // the session ended under them: remember where they were reading
     const at = [...app.querySelectorAll(".nb section.cell[data-cell]")].find((el) => el.getBoundingClientRect().bottom > 80);
     try { localStorage.setItem("bm_resume", JSON.stringify({ lab: LAB, cell: at ? at.dataset.cell : null })); } catch {}
@@ -1077,6 +1078,7 @@ async function enter() {                      // signed in: the notebook
   clearInterval(timer); timer = null;
   if (ME.role === "admin") return claim(store.remember());
   await loadAgents();
+  if (isPerson()) loadKeys();                  // ready before Keys opens: it opens at once, never on "Loading…"
   route();
   relinkPush(); watchNeeds(); listenForChanges();
 }
@@ -5853,7 +5855,8 @@ function drawSide() {
   if (old) old.replaceWith(sidebar());
 }
 async function loadKeys() {
-  try { KEYS = await api("GET", "/me/keys"); } catch (x) { KEYS = { keys: [], ok_under: null, err: x.message }; }
+  // a failed refresh keeps the keys it had (offline, a restart); with none yet, it says what went wrong
+  try { KEYS = await api("GET", "/me/keys"); } catch (x) { if (!KEYS || KEYS.err) KEYS = { keys: [], groups: [], ok_under: null, err: x.message }; }
   return KEYS;
 }
 const KEY_NAME = { claude: "Anthropic", openai: "OpenAI", gemini: "Google", grok: "xAI", openrouter: "OpenRouter", own: "model server" };
@@ -5869,10 +5872,11 @@ async function openKeys(id, add) {
   const shown = sheet({ title: "Keys", body: keysBox, yes: null, wide: true });
   // closed: nothing typed or pasted stays behind
   shown.then(() => { ui.keyOpen = null; ui.keyAt = null; keysBox = null; });
-  await loadKeys();
-  const g = id && add ? groupOf(id) : null;
-  if (id && add) ui.keyOpen = g && g.keys.length ? { id, what: "replace", key: g.keys[0].key } : { id, what: "add" };
-  drawKeys();
+  // the keys it already has, at once; the hub's answer redraws behind, unless a form is being filled in by then
+  const open = () => { const g = id && add ? groupOf(id) : null;
+    if (id && add) ui.keyOpen = g && g.keys.length ? { id, what: "replace", key: g.keys[0].key } : { id, what: "add" }; };
+  if (KEYS && !KEYS.err) { open(); drawKeys(); loadKeys().then(() => { const a = document.activeElement; if (keysBox && !ui.keyOpen && !(a && a.tagName === "INPUT" && keysBox.contains(a))) drawKeys(); }); }
+  else { await loadKeys(); open(); drawKeys(); }
   const r = id && keysBox.querySelector(`[data-key="${CSS.escape(id)}"]`);
   if (r) { r.scrollIntoView({ block: "nearest" }); const f = r.querySelector("input") || r; f.focus(); }
   return shown;
