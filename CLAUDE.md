@@ -85,6 +85,15 @@ Code: `relay/` (FastAPI and SQLite hub, vanilla JS app in `relay/web/`). Product
 
 ## Testing notes
 
+- **Passing duty between agents is held by rules, not by care.** `relay/rules.py` lists what must always be true (one
+  coordinator per step, open work belongs to a member, a hand-off keeps everything incl. the working log, nobody
+  checks their own work). `relay/tests/sim.py` runs a whole hub on a simulated clock with fake models, and
+  `relay/tests/test_chaos.py` (Hypothesis) plays random sequences of what people do (reassign mid-task, take out,
+  change roles, remove keys, run out of credit, pause) and checks every rule after every action, then that nothing is
+  left waiting in silence. Any change to tasks, hand-offs, roles, keys or coordination: run it deep first,
+  `CHAOS_EXAMPLES=500 python3 -m pytest relay/tests/test_chaos.py -q -p no:cacheprovider`. A new way people can change
+  a notebook gets a rule in the chaos test; a new invariant goes in rules.py with a planted case in test_rules.py.
+
 - Test hubs don't start the idle nightly-backup and daily-email loops (`relay/tests/conftest.py`). Hundreds of hubs
   otherwise hit the process's thread limit.
 - When a test races a hosted agent, give the task to a connected agent (`POST /agents`) instead. Nothing runs a

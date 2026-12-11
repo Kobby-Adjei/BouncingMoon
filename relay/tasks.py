@@ -231,6 +231,10 @@ class Tasks:
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN nudged TEXT")
             if "from_task" not in cols:                                          # the task its giver was doing when it handed this on
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN from_task INTEGER")
+            if "moved_to" not in cols:                                           # taken back and given on: the task it became (move)
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN moved_to INTEGER")
+            if "worklog" not in cols:                                            # its last lookups, one line each (hosted._log_work)
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN worklog TEXT")
             from .loop import ensure as loop_ensure                              # held for the head's OK; a paused notebook (loop.py)
             loop_ensure(c)
             # a person's own run is read in its cell: the hidden "read its output" tasks older hubs gave people are closed
@@ -834,8 +838,17 @@ class Tasks:
             lab = self.hub.labs.row(c, r["lab"])
             if me not in (lab["head"], r["giver"]):
                 raise TaskError("Only the lab's head or whoever gave the task can take it back.")
+            if r["kind"] == "signoff":                  # the step waits on it: it is passed or sent back, never just gone
+                raise TaskError("A sign-off is passed or sent back from the step, not taken back.")
+            open_ = r["status"] in ("waiting", "working", "stuck")
+            if r["status"] == "dropped":
+                raise TaskError(f"Task {n} was already taken back.")
+            if not open_ and r["purpose"] in COORDINATING:  # the step already used it
+                raise TaskError(f"Task {n} is {r['status']}: the step has already moved on from it.")
             c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (self.hub.now(), n))
             self._ended(c, n)
+            if open_:                                   # a finished task taken back retracts its result (a check's verdict)
+                self._finished(c, self.row(c, n))       # the step's last open task gone: its coordinator may wrap it up
             hy = getattr(self.hub, "hypotheses", None)
             if hy:
                 hy.on_finished(c, self.row(c, n))
@@ -918,10 +931,7 @@ class Tasks:
         to = to.strip().lstrip("@").lower()
         if to == r["owner"]:
             raise TaskError(f"Task {n} is already {to}'s. Send it back to retry it.")
-        out = self.move(c, me, r, to, lab)
-        if coord:
-            c.execute("UPDATE lab_tasks SET purpose=? WHERE id=?", (col("purpose"), out["task"]["id"]))
-        return out
+        return self.move(c, me, r, to, lab)
 
     def move(self, c, me: str, r, to: str, lab) -> dict:
         """Task r taken back and given to `to`, word for word, with a handover note (reassign_in, and an overnight run's
@@ -938,8 +948,11 @@ class Tasks:
         m = got["task"]["id"]
         if col("full_off"):                         # locked down stays locked down, whoever it goes to
             c.execute("UPDATE lab_tasks SET full_off=1 WHERE id=?", (m,))
+        if col("purpose") in COORDINATING:          # starting or wrapping up a step stays that, whoever holds it
+            c.execute("UPDATE lab_tasks SET purpose=? WHERE id=?", (col("purpose"), m))
         if col("from_task"):                        # a fix stays a fix: its rounds still count (fix_rounds)
             c.execute("UPDATE lab_tasks SET from_task=? WHERE id=?", (col("from_task"), m))
+        c.execute("UPDATE lab_tasks SET moved_to=? WHERE id=?", (m, n))    # the chain a hand-off leaves (rules.py checks it)
         self.taint(c, m, r["giver"])                # its words are still the first giver's, not the one handing it on
         self.handover(c, r, m, lab)
         if c.execute("SELECT 1 FROM sqlite_master WHERE name='task_notes'").fetchone():   # the providers that failed it go with it
@@ -968,6 +981,9 @@ class Tasks:
                 lines.append(f"{label}: {clip(col(k), 300)}")
         if (r["result"] or "").strip():
             lines.append(("Why it stopped: " if r["status"] == "stuck" else "Written so far: ") + clip(r["result"], 1200))
+        if (col("worklog") or "").strip():               # what it had looked at and found, so the next one doesn't start over
+            lines.append("What it looked at, and the start of what came back (open anything you rely on yourself):\n  "
+                         + "\n  ".join(col("worklog").splitlines())[-1800:])      # the newest lookups; the note stays under 4000
         if c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone() and \
                 "task" in {k["name"] for k in c.execute("PRAGMA table_info(experiments)")}:
             runs = [f"{x['id']} “{x['title']}” ({x['status']})" for x in

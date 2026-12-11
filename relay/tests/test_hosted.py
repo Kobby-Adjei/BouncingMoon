@@ -593,14 +593,14 @@ def test_a_provider_that_fails_hands_the_task_to_an_agent_on_another(lab):
     labx = c.post("/labs", headers=H(kobby), json={"name": "Order", "question": "Does short-first help?", "method": "ready_standard",
                                                    "members": [{"handle": "claude", "role": "lead"}, {"handle": "grok", "role": "researcher"},
                                                                {"handle": "gemini", "role": "fact-checker"}]}).json()
-    class Limited(Exception):
+    class Broke(Exception):
         pass
-    Limited.__name__ = "RateLimitError"
+    Broke.__name__ = "APIStatusError"
     down, original = {"claude"}, FakeChat.step
     SCRIPT["claude"] = []
     def step(self, on_text, stopping):
         if self.me in down:
-            raise Limited("Error code: 429 - rate limit")
+            raise Broke("Error code: 402 - Insufficient credits")
         return original(self, on_text, stopping)
     FakeChat.step = step
     task = lambda n: c.get(f"/tasks/{n}", headers=H(kobby)).json()
@@ -608,7 +608,7 @@ def test_a_provider_that_fails_hands_the_task_to_an_agent_on_another(lab):
         # autopilot off: it stops, says who can take it, and one tap gives it to them
         n = c.post(f"/labs/{labx['id']}/tasks", headers=H(kobby), json={"to": "claude", "what": "Find papers."}).json()["task"]["id"]
         t = until(lambda: (lambda x: x if x["status"] == "stuck" else None)(task(n)))
-        assert "out of credit or over its limit" in t["result"]
+        assert "out of credit" in t["result"]
         with app.state.store.ro() as cx:
             th = app.state.talk.thread(cx, n) if hasattr(app.state, "talk") else []
         card = narrate.stuck_card({**t, "kind": "task", "thread": th})
@@ -632,7 +632,7 @@ def test_a_provider_that_fails_hands_the_task_to_an_agent_on_another(lab):
             said = " ".join(r["text"] for r in cx.execute("SELECT text FROM lab_events WHERE lab=?", (labx["id"],)))
             notes = [r["effect"] for r in cx.execute("SELECT effect FROM task_notes WHERE task=?", (moved["id"],))]
             hosted = app.state.hosted
-            assert "fallback:claude:kobby" in notes
+            assert "fallback:claude:kobby:credit" in notes
             # never back round: the moved task, failing on its new provider too, has nobody left but the other one
             row = cx.execute("SELECT * FROM lab_tasks WHERE id=?", (moved["id"],)).fetchone()
             other = ({"grok", "gemini"} - {moved["owner"]}).pop()
@@ -646,6 +646,6 @@ def test_a_provider_that_fails_hands_the_task_to_an_agent_on_another(lab):
             pick = hosted.fallback(cx, type("R", (), {"keys": lambda s: fake.keys(), "__getitem__": lambda s, k: fake[k]})(),
                                    cfg_of(fake["owner"]), "kobby")
             assert pick not in (moved["owner"], fake["owner"])
-        assert f"Anthropic is out of credit or over its limit, so claude's task went to {moved['owner']} on" in said
+        assert f"Anthropic is out of credit, so claude's task went to {moved['owner']} on" in said
     finally:
         FakeChat.step = original

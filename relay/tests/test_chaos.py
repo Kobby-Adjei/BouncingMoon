@@ -1,0 +1,205 @@
+"""Chaos: random sequences of what people really do to a notebook while its agents work, with every rule checked after
+every action (relay/rules.py, and what the simulator watches while work runs). Hypothesis picks the sequences and,
+when a rule breaks, shrinks the failure to the shortest sequence that still breaks it.
+
+People here: give and check work, take a task back or give it to another agent (also in the middle of a run), stop it,
+take an agent out (with or without someone taking over), bring it back in another role, make another agent the lead,
+move an agent to another key, remove a key, let a key run out of credit or be refused or rate-limited, have a provider
+go down, pause and resume, switch autopilot, and let time pass. At the end everything is mended and time passes: every
+task must then be finished, or stopped with a reason a person can see. Nothing may wait in silence.
+
+CHAOS_EXAMPLES=2000 runs a deeper search (default 40 sequences in the suite).
+"""
+import os
+import shutil
+import tempfile
+from pathlib import Path
+
+import pytest
+
+hypothesis = pytest.importorskip("hypothesis")
+from hypothesis import HealthCheck, settings, strategies as st  # noqa: E402
+from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, rule  # noqa: E402
+
+from relay.tests.sim import FAULTS, H, Sim  # noqa: E402
+
+AGENTS = ("glm", "kimi", "grok")
+ROLES = ("lead", "researcher", "skeptic", "member")
+SECRETS = {"A": ("claude", "sk-ant-key-aaaa-0001"), "B": ("claude", "sk-ant-key-bbbb-0002"), "G": ("grok", "xai-key-gggg-0003")}
+HOME = {"glm": "A", "kimi": "B", "grok": "G"}
+WHAT = ("Find papers on where multimodal models break.", "Run the baseline.", "Read the dataset card.")
+
+
+class Notebook(RuleBasedStateMachine):
+    @initialize(autopilot=st.booleans())
+    def setup(self, autopilot):
+        self.mp, self.dir = pytest.MonkeyPatch(), tempfile.mkdtemp()
+        s = self.s = Sim(Path(self.dir), self.mp)
+        self.names = {k: s.key(p, secret) for k, (p, secret) in SECRETS.items()}
+        for a in AGENTS:
+            s.agent(a, SECRETS[HOME[a]][0], self.names[HOME[a]])
+        s.lab([{"handle": "glm", "role": "lead"}, {"handle": "kimi", "role": "researcher"}, {"handle": "grok", "role": "skeptic"}], autopilot)
+        s.drain()
+
+    def teardown(self):
+        if hasattr(self, "mp"):
+            self.mp.undo()
+            shutil.rmtree(self.dir, ignore_errors=True)
+
+    # ---------------------------------------------------------------- helpers
+    def api(self, method, path, **kw):
+        return getattr(self.s.c, method)(path, headers=H(self.s.tok), **kw)
+
+    def pick(self, i, statuses=("waiting", "working", "stuck")):
+        ts = [t for t in self.s.tasks() if t["status"] in statuses]
+        return ts[i % len(ts)]["id"] if ts else None
+
+    def lab(self):
+        return f"/labs/{self.s.labx['id']}"
+
+    def act(self, now, fn):
+        """Do it now, or during the next model call (a person acting while an agent is mid-task)."""
+        if now:
+            fn()
+        else:
+            self.s.during(fn)
+
+    # ---------------------------------------------------------------- what people do
+    @rule(who=st.sampled_from(AGENTS), what=st.sampled_from(WHAT))
+    def give(self, who, what):
+        self.api("post", f"{self.lab()}/tasks", json={"to": who, "what": what})
+
+    @rule(i=st.integers(0, 50), who=st.sampled_from(AGENTS))
+    def check(self, i, who):
+        n = self.pick(i, ("done",))
+        if n:
+            self.api("post", f"{self.lab()}/tasks", json={"to": who, "what": "Check this.", "checks": n})
+
+    @rule(i=st.integers(0, 50), to=st.sampled_from(AGENTS), now=st.booleans())
+    def give_to_another(self, i, to, now):
+        n = self.pick(i)
+        if n:
+            self.act(now, lambda: self.api("post", f"/tasks/{n}/reassign", json={"to": to}))
+
+    @rule(i=st.integers(0, 50), now=st.booleans())
+    def take_back(self, i, now):
+        n = self.pick(i)
+        if n:
+            self.act(now, lambda: self.api("post", f"/tasks/{n}/drop"))
+
+    @rule(i=st.integers(0, 50), now=st.booleans())
+    def stop(self, i, now):
+        n = self.pick(i)
+        if n:
+            self.act(now, lambda: self.api("post", f"/tasks/{n}/stop"))
+
+    @rule(who=st.sampled_from(AGENTS), to=st.sampled_from((None,) + AGENTS), now=st.booleans())
+    def take_out(self, who, to, now):
+        self.act(now, lambda: self.api("delete", f"{self.lab()}/members/{who}", params={"to": to} if to else {}))
+
+    @rule(who=st.sampled_from(AGENTS), role=st.sampled_from(ROLES), now=st.booleans())
+    def set_role(self, who, role, now):
+        self.act(now, lambda: self.api("post", f"{self.lab()}/members", json={"handle": who, "role": role}))
+
+    @rule(who=st.sampled_from(AGENTS), key=st.sampled_from(("A", "B")), now=st.booleans())
+    def move_to_key(self, who, key, now):
+        if who != "grok":
+            self.act(now, lambda: self.api("put", f"/hosted/agents/{who}/key", json={"key": self.names[key]}))
+
+    @rule(key=st.sampled_from(tuple(SECRETS)), now=st.booleans())
+    def remove_key(self, key, now):
+        def go():
+            p = SECRETS[key][0]
+            if self.api("delete", f"/me/keys/{p}/{self.names[key]}", params={"sure": True}).status_code == 200:
+                self.names[key] = None
+        self.act(now, go)
+
+    @rule(key=st.sampled_from(tuple(SECRETS)))
+    def save_key_again(self, key):
+        if self.names[key] is None:
+            p, secret = SECRETS[key]
+            self.names[key] = self.s.key(p, secret)
+            for a, k in HOME.items():
+                if k == key:
+                    self.api("put", f"/hosted/agents/{a}/key", json={"key": self.names[key]})
+
+    @rule(key=st.sampled_from(tuple(SECRETS)), fault=st.sampled_from((None,) + tuple(FAULTS)))
+    def provider(self, key, fault):
+        self.s.fault[SECRETS[key][1]] = fault
+
+    @rule()
+    def sign_off(self):
+        """The head passes a step that waits for their sign-off."""
+        with self.s.app.state.store.ro() as c:
+            lab = c.execute("SELECT step FROM labs WHERE id=?", (self.s.labx["id"],)).fetchone()
+        if any(t["kind"] == "signoff" and t["status"] == "waiting" for t in self.s.tasks()):
+            self.api("post", f"{self.lab()}/step", json={"to": lab["step"] + 2})
+
+    @rule(on=st.booleans())
+    def autopilot(self, on):
+        self.api("put", self.lab(), json={"autopilot": on})
+
+    @rule(paused=st.booleans())
+    def pause(self, paused):
+        self.api("put", f"{self.lab()}/paused", json={"paused": paused})
+
+    @rule(k=st.integers(1, 4))
+    def work(self, k):
+        for _ in range(k):
+            self.s.run_one()
+
+    @rule()
+    def work_until_quiet(self):
+        self.s.drain()
+
+    @rule(seconds=st.sampled_from((30, 400, 2400, 8 * 3600)))
+    def time_passes(self, seconds):
+        self.s.advance(seconds)
+
+    # ---------------------------------------------------------------- what must hold, always
+    @invariant()
+    def rules_hold(self):
+        if hasattr(self, "s"):
+            broken = self.s.violations()
+            assert not broken, "\n".join(broken)
+
+    @rule()
+    def everything_mended_then_nothing_waits(self):
+        """Keys back, providers well, notebook running on autopilot, a day passes: no task is left waiting in silence."""
+        s = self.s
+        s.mid.clear()
+        s.fault.clear()
+        for key in SECRETS:
+            self.save_key_again(key)
+        for a, k in HOME.items():
+            self.api("put", f"/hosted/agents/{a}/key", json={"key": self.names[k]})
+        self.api("put", f"{self.lab()}/paused", json={"paused": False})
+        self.api("put", self.lab(), json={"autopilot": True})
+        for _ in range(6):
+            s.advance(4 * 3600)
+            self.sign_off()
+        from relay.loop import waits
+        with s.app.state.store.ro() as c:
+            people = {r["handle"] for r in c.execute("SELECT handle FROM agents WHERE role='human'")}
+            silent = [t for t in s.tasks() if t["status"] in ("waiting", "working") and t["owner"] not in people
+                      and not waits(c, c.execute("SELECT * FROM lab_tasks WHERE id=?", (t["id"],)).fetchone())
+                      and c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (t["lab"], t["owner"])).fetchone()]
+        assert not silent, "left waiting: " + "; ".join(f"task {t['id']} {t['owner']} {t['status']} {t['doing']!r}" for t in silent)
+        # and the notebook isn't stalled: it is finished, has work open, or shows the person what to do (Needs you)
+        w = self.api("get", f"{self.lab()}/work").json()
+        problems = self.api("get", self.lab()).json().get("problems") or []
+        with s.app.state.store.ro() as c:
+            lab = c.execute("SELECT step, steps FROM labs WHERE id=?", (s.labx["id"],)).fetchone()
+        import json as _json
+        finished = lab["step"] >= len(_json.loads(lab["steps"])) - 1 and any(
+            t["status"] == "done" and t["step"] == lab["step"] for t in s.tasks())
+        open_ = [t for t in s.tasks() if t["status"] in ("waiting", "working")]
+        # on autopilot it recovers by itself: "nothing has happened in this step" is a stall it should have avoided
+        if self.api("get", self.lab()).json().get("autopilot"):
+            problems = [p for p in problems if p.get("kind") != "idle"]
+        assert finished or open_ or w.get("needs_you") or problems, f"step {lab['step'] + 1} stalled: nothing open, nothing asked of the person"
+
+
+Notebook.TestCase.settings = settings(max_examples=int(os.environ.get("CHAOS_EXAMPLES", "40")), stateful_step_count=30,
+                                      deadline=None, suppress_health_check=list(HealthCheck), derandomize=True)
+test_a_notebook_survives_what_people_do = Notebook.TestCase

@@ -149,6 +149,12 @@ TURNS_MAX = 32                 # model turns in one run of a task
 REPEATS_MAX = 3                # the same tool calls this many turns in a row: it's going in circles, so it stops
 WRAPUP_EASY = 3                # wrap-ups of one step a lead gets for any change; from then on it backs off
 WRAPUP_WAIT = 1800             # seconds the last wrap-up must be old before the next one, doubling each time
+# an agent that can't call its model for a while (health): a short rate limit waits on its own key; a provider that isn't
+# answering rests the agent and its work goes on elsewhere. Each failed try doubles the rest, up to the cap.
+AGENT_REST = {"rate": (120.0, 1800.0), "outage": (300.0, 3600.0)}
+PROBE_HOLD = 600.0             # seconds an agent's other tasks wait while one task tries a key whose rest is over
+LOOK_AGAIN = 300.0             # seconds at most before a task waiting on a rest is looked at again (no model call)
+HOPS_MAX = 2                   # times one task moves to another agent because a provider failed (fallback)
 
 
 def rates_of(model: str) -> dict:
@@ -255,6 +261,52 @@ def prefer(provider: str) -> Optional[str]:
     """The key an unpinned agent runs on when it is saved: an own-server agent made before servers were pinned stays on
     the server it always used (OWN_LEGACY), wherever that server now sits in the person's order."""
     return OWN_LEGACY if provider == "own" else None
+
+
+# Why a model call failed, from the provider's own words. Circuit-breaker pattern (pybreaker, LiteLLM's Router cooldowns),
+# kept in the hub's own SQLite so a rest survives a restart. The order matters: an account out of credit is often a 429
+# (OpenAI's insufficient_quota) or a 403 (xAI), and a free tier's rate-limit message mentions billing; LiteLLM maps
+# insufficient_quota to a rate limit, which retries a dead account all night.
+_CREDIT_SURE = re.compile(r"insufficient_quota|exceeded_current_quota|exceeded your current quota|credit balance|insufficient credits?"
+                          r"|insufficient (account )?balance|used all available credits|spending limit|payment required|\b402\b"
+                          r"|余额不足|\b1113\b")
+_RATE = re.compile(r"rate.?limit|too many requests|per min|per minute|tokens per|requests per|resource.?exhausted"
+                   r"|resource has been exhausted|try again in \d|\b1302\b|concurrency")
+_CREDIT = re.compile(r"credit|billing|balance|quota|payment|out of funds")
+_AUTH = re.compile(r"\b401\b|\b403\b|api.?key|x-api-key|unauthori[sz]ed|invalid.{0,20}key|permission")
+_OUTAGE = re.compile(r"overloaded|\b(500|502|503|504|520|522|524|529)\b|connection error|timed out|timeout|unavailable|bad gateway")
+
+
+def classify(name: str, text: str) -> Optional[str]:
+    """credit (the account is out of money or quota), rate (too many requests for now), auth (the key was refused),
+    outage (the provider isn't answering), or None (this one call's problem: the task stops and says why)."""
+    low = (text or "").lower()
+    if _CREDIT_SURE.search(low):
+        return "credit"
+    if name == "RateLimitError" or _RATE.search(low):
+        return "rate"
+    if _CREDIT.search(low):
+        return "credit"
+    if name in ("AuthenticationError", "PermissionDeniedError") or _AUTH.search(low):
+        return "auth"
+    if name in ("InternalServerError", "APIConnectionError", "APITimeoutError", "ServiceUnavailableError") or _OUTAGE.search(low):
+        return "outage"
+    if re.search(r"\b429\b", low):
+        return "rate"
+    return None
+
+
+def retry_after(e: Exception) -> Optional[float]:
+    """Seconds the provider asked us to wait (its Retry-After header, as LiteLLM's cooldown reads it first), or None."""
+    h = getattr(getattr(e, "response", None), "headers", None) or {}
+    try:
+        if h.get("retry-after-ms"):
+            return float(h["retry-after-ms"]) / 1000
+        if h.get("retry-after"):
+            return float(h["retry-after"])
+    except (TypeError, ValueError):
+        return None
+    return None
 
 
 class Turn:
@@ -724,6 +776,8 @@ DEMO_CHATS = {"claude": DemoChat, "openai": DemoChat, "gemini": DemoChat, "grok"
 
 # ---------------------------------------------------------------- running agents
 class Hosted:
+    timer = threading.Timer                    # what looks at a waiting task again later (a test's simulated clock swaps it)
+
     def __init__(self, hub, chats: Optional[dict] = None, start: bool = True):
         """hub: store, now, vault, tasks, labs, memory, files, experiments, lab_changed, person_of, SYSTEM."""
         self.hub = hub
@@ -749,6 +803,8 @@ class Hosted:
                 c.execute(f"ALTER TABLE labs ADD COLUMN budget REAL NOT NULL DEFAULT {BUDGET_DEFAULT}")
             if "web" not in lcols:                      # BouncingMoon-run agents may search the web (Claude, for now)
                 c.execute("ALTER TABLE labs ADD COLUMN web INTEGER NOT NULL DEFAULT 1")
+            c.execute("CREATE TABLE IF NOT EXISTS agent_rest(handle TEXT PRIMARY KEY, fault TEXT NOT NULL, why TEXT,"
+                      " until REAL NOT NULL, span REAL NOT NULL, marked REAL NOT NULL, probing REAL)")   # health: the agent's own rest
             c.execute("CREATE TABLE IF NOT EXISTS lab_step_notes(lab TEXT NOT NULL, step INTEGER NOT NULL, summary TEXT NOT NULL,"
                       " by TEXT NOT NULL, updated REAL NOT NULL, PRIMARY KEY(lab, step))")
             again = [r["id"] for r in c.execute(
@@ -770,7 +826,8 @@ class Hosted:
         kind = key_kind(cfg["provider"]) if p else None
         k = Vault.meta(c, person, kind, pinned(cfg["provider"], cfg), prefer(cfg["provider"])) if kind else None
         mine = viewer is None or viewer == person
-        state = "no_key" if not k else "key_problem" if k["problem"] else "ready"
+        hl = self.health(c, r["handle"], cfg=cfg, key=k)
+        state = "no_key" if not k else "key_problem" if hl["state"] == "down" and hl.get("on") == "key" else "ready"
         from .providers import company_of
         return {**{k_: cfg[k_] for k_ in ("provider", "model", "label")}, "company": p.get("company"), "state": state,
                 "key": (kind or "").replace("ai-", "", 1),                  # its group in Keys
@@ -779,7 +836,121 @@ class Hosted:
                 "pinned": bool(pinned(cfg["provider"], cfg)) if mine else None,
                 "host": (json.loads(k["hosts"] or "[]") or [None])[0] if k and mine and cfg["provider"] == "own" else None,
                 "maker": company_of(cfg["provider"], cfg.get("model")),     # the company whose model it runs
-                "problem": k["problem"] if state == "key_problem" else None, "person": person}
+                "problem": k["problem"] if state == "key_problem" else None, "person": person,
+                "fault": hl.get("fault"), "until": hl.get("until"), "health": hl["state"]}
+
+    # ------------------------------------------------------------ health: can this agent call its model now (one authority)
+    def health(self, c, h: str, cfg: Optional[dict] = None, key=None) -> dict:
+        """{state: ready | resting | down, fault, why, until, on (key or agent), kid, probe}. Everyone who asks whether an
+        agent can work now (works_alone, the coordinator, fallback, a night's workers, the run gate) reads this.
+        - A helper (Claude Code, Codex): ready while its computer listens, else down (asleep).
+        - Its key: none, or refused (auth): down. Out of credit: down until its rest is over, then ready, and its next
+          task tries it (probe: the vault lets exactly one through).
+        - Its own rest (agent_rest): a rate limit is `resting` (its tasks wait on it); a provider not answering is down
+          until the rest is over."""
+        cfg = cfg if cfg is not None else self.config(c, h)
+        if not cfg:
+            wakes = self.hub.tasks.reach(c, h)[0] == "wakes"
+            return {"state": "ready" if wakes else "down", "fault": None if wakes else "asleep", "why": None, "until": None,
+                    "on": "agent", "probe": False}
+        from .vault import Vault, fault_of
+        now = self.hub.now()
+        person = self.hub.person_of(c, h)
+        k = key if key is not None else Vault.meta(c, person, key_kind(cfg["provider"]), pinned(cfg["provider"], cfg), prefer(cfg["provider"]))
+        if not k:
+            return {"state": "down", "fault": "no_key", "why": None, "until": None, "on": "key", "kid": None}
+        out = {"state": "ready", "fault": None, "why": None, "until": None, "on": None, "kid": k["id"], "probe": False, "marked": False}
+        if k["problem"]:
+            fault = k["fault"] or fault_of(k["problem"])
+            out["marked"] = True
+            if fault == "credit" and "marked" in k.keys() and k["marked"] is not None:
+                if k["rest_until"] and k["rest_until"] > now:
+                    return {**out, "state": "down", "fault": "credit", "why": k["problem"], "until": k["rest_until"], "on": "key"}
+                if "probing" in k.keys() and k["probing"] and k["probing"] > now:     # another task is trying it now
+                    return {**out, "state": "resting", "fault": "credit", "why": k["problem"], "until": k["probing"], "on": "key"}
+                out["probe"] = "key"                  # its rest is over: the next task tries it
+            else:
+                return {**out, "state": "down", "fault": fault, "why": k["problem"], "until": None, "on": "key"}
+        rest = c.execute("SELECT * FROM agent_rest WHERE handle=?", (h,)).fetchone() if c.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='agent_rest'").fetchone() else None
+        if rest:
+            out["marked"] = True
+            if rest["probing"] and rest["probing"] > now:          # one of its tasks is trying again now
+                return {**out, "state": "resting", "fault": rest["fault"], "why": rest["why"], "until": rest["probing"], "on": "agent"}
+            if rest["until"] > now:                  # a rate limit that has lasted its longest rest counts as down: its work goes elsewhere
+                short = rest["fault"] == "rate" and rest["span"] < AGENT_REST["rate"][1]
+                return {**out, "state": "resting" if short else "down", "fault": rest["fault"], "why": rest["why"],
+                        "until": rest["until"], "on": "agent"}
+            out["probe"] = out["probe"] or "agent"
+        return out
+
+    def _rest_agent(self, h: str, fault: str, why: str, asked: Optional[float] = None) -> float:
+        """The agent rests (a rate limit, a provider not answering): until when. The provider's own Retry-After when it
+        gave one, else each rest in a row doubles, up to the cap."""
+        base, cap = AGENT_REST[fault]
+        with self.hub.store.tx() as c:
+            now = self.hub.now()
+            was = c.execute("SELECT * FROM agent_rest WHERE handle=?", (h,)).fetchone()
+            span = min(cap, was["span"] * 2) if was and was["fault"] == fault else base
+            if asked and asked > 0:
+                span = min(cap, max(5.0, asked))
+            c.execute("INSERT INTO agent_rest(handle,fault,why,until,span,marked) VALUES (?,?,?,?,?,?) ON CONFLICT(handle) DO UPDATE SET"
+                      " fault=excluded.fault, why=excluded.why, until=excluded.until, span=excluded.span, marked=excluded.marked, probing=NULL",
+                      (h, fault, (why or "")[:300], now + span, span, now))
+        return now + span
+
+    def _probe_agent(self, h: str) -> bool:
+        """The agent's rest is over: True for exactly one of its tasks, which tries; the others wait for it."""
+        with self.hub.store.tx() as c:
+            now = self.hub.now()
+            return c.execute("UPDATE agent_rest SET probing=? WHERE handle=? AND until<=? AND (probing IS NULL OR probing<=?)",
+                             (now + PROBE_HOLD, h, now, now)).rowcount == 1
+
+    LOG_KEEP, LOG_LINE = 12, 240                  # a task's working log: its last lookups, each one line
+
+    def _log_work(self, n: int, calls, outs) -> None:
+        """One line per lookup this turn (the tool, what it was asked, the start of what came back), the last LOG_KEEP
+        kept on the task. Whoever it's handed to reads them in the handover, instead of starting from nothing."""
+        got = {cid: (text, bad) for cid, text, bad in outs}
+        lines = []
+        for cid, name, args in calls:
+            if name in ("finish_task", "narrate", "say"):
+                continue
+            ask = "; ".join(f"{k}={str(v)[:60]}" for k, v in (args or {}).items() if k not in ("code", "content", "files", "say"))
+            text, bad = got.get(cid, ("", False))
+            back = " ".join(str(text if isinstance(text, str) else "").split())[:self.LOG_LINE]
+            lines.append(f"{name}({ask[:120]}) {'failed: ' if bad else '→ '}{back}")
+        if not lines:
+            return
+        with self.hub.store.tx() as c:
+            r = c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
+            if r is None:
+                return
+            kept = ((r["worklog"] or "").splitlines() + lines)[-self.LOG_KEEP:]
+            c.execute("UPDATE lab_tasks SET worklog=? WHERE id=?", ("\n".join(kept), n))
+            m = r["moved_to"] if "moved_to" in r.keys() else None
+            if m:                                     # handed over while this turn ran: what it found still goes with it
+                c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect) VALUES (?,?,?,?,?,?,?)",
+                          (m, r["lab"], r["owner"], "note", (f"{r['owner']} also found, just before the handover:\n  "
+                                                            + "\n  ".join(lines))[:4000], self.hub.now(), f"handed over from task {n}"))
+                self.hub.tasks.taint(c, m, r["owner"])
+
+    def _wake_waiting(self, h: str, but: int) -> None:
+        """Look again now at the agent's other waiting tasks (its try just ended, either way). No model call: the gate decides."""
+        with self.hub.store.ro() as c:
+            ids = [r["id"] for r in c.execute("SELECT id FROM lab_tasks WHERE owner=? AND status='waiting' AND id!=?", (h, but))]
+        for w in ids:
+            self.enqueue(w)
+
+    def _later(self, n: int, until: Optional[float], doing: str) -> None:
+        """The task waits while its agent rests, and is looked at again when the rest ends, or within LOOK_AGAIN if
+        sooner (a key replaced, autopilot switched on, another agent joined: it goes on without anyone stepping in). A
+        look costs no model call: the gate in run() decides. A restart queues waiting work anyway."""
+        self._set(n, doing=doing)
+        wait = min(LOOK_AGAIN, max(1.0, (until or 0) - self.hub.now() + 1.0)) if until else LOOK_AGAIN
+        t = self.timer(wait, self.enqueue, (n,))
+        t.daemon = True
+        t.start()
 
     def _problem(self, person: str, provider: str, text: str, kid: Optional[str] = None, cfg: Optional[dict] = None) -> None:
         """The company refused the person's key (that very key, `kid`): Keys says so, and every agent on it shows it."""
@@ -1021,7 +1192,7 @@ class Hosted:
     def step_crew(self, c, lab, cur: dict) -> list:
         """Who a step goes to: the members whose role fits it, among those who work on their own; everyone, if none fit."""
         rows = [(r["handle"], r["role"]) for r in c.execute("SELECT handle, role FROM lab_members WHERE lab=? ORDER BY joined, rowid", (lab["id"],))
-                if self.config(c, r["handle"]) or self.works_alone(c, r["handle"])]      # run here, or a helper listening
+                if self.works_alone(c, r["handle"])]      # run here and able to call its model, or a helper listening
         fit = step_roles(cur)
         return [(h, role) for h, role in rows if role in fit] or rows
 
@@ -1111,25 +1282,51 @@ class Hosted:
             if r:
                 self.hub.lab_changed(c, self.hub.labs.row(c, r["lab"])["thread"])
 
-    def _down(self, n: int, provider: str, person: str, what: str, why: str) -> None:
-        """Its model provider failed (no key, a key it refused, no credit, or not answering): the task goes to another of
-        the notebook's agents on a working provider (fallback). On autopilot or overnight it goes now; else it stops, and
-        its card names who can take it (one tap). Each failure is a note of its own kind on the task (the hub's, never an
-        agent's words): what the card reads, and what keeps the task from coming back to a provider that failed it."""
+    @staticmethod
+    def _why(fault: Optional[str], p: dict, person: str, me: str, msg: str = "") -> tuple:
+        """(what happened, in a line of the notebook's history; why the task stopped, for the person) for a fault."""
+        src = p.get("fix") or p["where"].split(" ")[0]
+        co = p["company"]
+        if fault == "no_key":
+            return "has no key in Keys", f"{person} has no {co} key in Keys any more, so {me} can't run."
+        if fault == "credit":
+            return ("is out of credit", f"{co} says {person}'s account is out of credit, so {me} can't run. Top it up at {src}; "
+                    f"{me} tries again by itself.")
+        if fault == "outage":
+            return "isn't answering", f"{co}'s API isn't answering{' (' + msg[:120] + ')' if msg else ''}, so {me} couldn't run. It tries again by itself."
+        if fault == "rate":
+            return "asked it to slow down", f"{co} asked {me} to slow down. It tries again by itself."
+        return "didn't accept the key", f"{co} didn't accept {person}'s key, so {me} couldn't run. Replace it in Keys, then run this again."
+
+    def _down(self, n: int, provider: str, person: str, what: str, why: str, until: Optional[float] = None,
+              fault: Optional[str] = None) -> None:
+        """Its agent can't call its model (no key, a key refused, no credit, a provider not answering): the task goes to
+        another of the notebook's agents that can (fallback). On autopilot or overnight it goes now; else it stops, and
+        its card names who can take it (one tap). With nobody to take it, a rest that ends by itself (`until`: credit, an
+        outage) keeps it waiting, and it goes again then; a refused key stops it for its person. Each hand-off is a note
+        of its own kind on the task (the hub's words, never an agent's): what the card reads, and how many times it moved."""
         hub = self.hub
         company = PROVIDERS.get(provider, {}).get("company") or provider
         from . import autopilot
         from .tasks import TaskError
         m = to = None
+        wait = False
         with hub.store.tx() as c:
             t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
             if t and t["status"] in ("waiting", "working") and not t["stop_requested"]:
                 now = hub.now()
-                c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect) VALUES (?,?,?,?,?,?,?)",
-                          (n, t["lab"], hub.SYSTEM, "fallback", f"{company} {what} for {t['owner']}.", now, f"fallback:{provider}:{person}"))
-                to = self.fallback(c, t, provider, person)
-                lab = hub.labs.row(c, t["lab"]) if to else None
-                if to and (autopilot.on(lab) or t["purpose"] == "night"):
+                to = self.fallback(c, t, provider, person, fault)
+                lab = hub.labs.row(c, t["lab"])
+                alone = autopilot.on(lab) or t["purpose"] == "night"       # nobody to ask: it carries on by itself
+                moving = to and alone
+                if not to and until and alone:        # nobody else can: it waits for the rest to end (no note: not a move);
+                                                      # with autopilot off it stops and says why: the person decides
+                    wait = True
+                else:
+                    c.execute("INSERT INTO task_notes(task,lab,by,kind,text,at,effect) VALUES (?,?,?,?,?,?,?)",
+                              (n, t["lab"], hub.SYSTEM, "fallback", f"{company} {what} for {t['owner']}.", now,
+                               f"fallback:{provider}:{person}:{fault or ''}"))
+                if moving:
                     c.execute("SAVEPOINT fallback")
                     try:
                         m = hub.tasks.move(c, hub.SYSTEM, t, to, lab)["task"]["id"]
@@ -1149,15 +1346,23 @@ class Hosted:
                               (n, t["lab"], hub.SYSTEM, "fallback", f"{to} can take it on another provider.", now, f"handto:{to}"))
         if m:
             return self._set(n, doing=None)
+        if wait:
+            return self._later(n, until, why)
         self._stuck(n, why)
 
-    def fallback(self, c, t, provider: str, person: str) -> Optional[str]:
-        """Who takes task t when its model provider failed: another agent BouncingMoon runs in the notebook, ready now, on
-        a provider and key that hasn't failed this task (so it never comes back round), with the fewest open tasks. A
-        check goes only to another company's agent than the work's author, so the rival gate still means what it says.
-        None for a task made for one exact answer, a run's follow-up, or a blind step (the handover would show the work)."""
+    def fallback(self, c, t, provider: Optional[str] = None, person: Optional[str] = None, fault: Optional[str] = None) -> Optional[str]:
+        """Who takes task t when its agent can't call its model: another agent BouncingMoon runs in the notebook that can
+        call its own now (health), with the fewest open tasks.
+        - A check goes only to another company's agent than the work's author, and never to one already checking it.
+        - A provider that isn't answering isn't tried again for this task (every agent on it waits the same outage);
+          an own server is judged on its own.
+        - A task moves at most HOPS_MAX times; then it waits for its person.
+        None for a task made for one exact answer or a run's follow-up. Starting or wrapping up a step (coordinating) can
+        go to anyone, blind step or not: it holds no one's work."""
         col = lambda k: t[k] if k in t.keys() else None
-        if t["kind"] not in ("work", "check") or col("run") or col("purpose") not in (None, "night"):
+        from .tasks import COORDINATING
+        coord = col("purpose") in COORDINATING
+        if t["kind"] not in ("work", "check") or col("run") or (col("purpose") not in (None, "night") and not coord):
             return None
         if c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone() and c.execute(
                 "SELECT 1 FROM experiments WHERE task=? AND status IN ('proposed','approved','running')", (t["id"],)).fetchone():
@@ -1166,13 +1371,19 @@ class Hosted:
         from .labs import is_blind
         from .providers import known_company
         steps = json.loads(lab["steps"] or "[]")
-        if 0 <= lab["step"] < len(steps) and is_blind(steps[lab["step"]]):
+        if not coord and 0 <= lab["step"] < len(steps) and is_blind(steps[lab["step"]]):
             return None
-        down = {(provider, person)}
+        gone = set()                                 # providers that weren't answering for this task
+        hops = 0
         for x in c.execute("SELECT effect FROM task_notes WHERE task=? AND effect LIKE 'fallback:%'", (t["id"],)):
-            parts = x["effect"].split(":", 2)
-            if len(parts) == 3:
-                down.add((parts[1], parts[2]))
+            hops += 1
+            parts = x["effect"].split(":")
+            if len(parts) >= 4 and parts[3] == "outage" and parts[1] != "own":
+                gone.add(parts[1])
+        if hops >= HOPS_MAX:
+            return None
+        if fault == "outage" and provider and provider != "own":
+            gone.add(provider)
         makers, theirs = set(), None
         if t["kind"] == "check":
             work = c.execute("SELECT * FROM lab_tasks WHERE id=?", (t["checks"],)).fetchone() if t["checks"] else None
@@ -1186,9 +1397,8 @@ class Hosted:
             h = m["handle"]
             if h == t["owner"] or h in makers:
                 continue
-            a = c.execute("SELECT * FROM agents WHERE handle=?", (h,)).fetchone()
-            cfg = json.loads(a["hosted"]) if a and "hosted" in a.keys() and a["hosted"] else None
-            if not cfg or (cfg.get("provider"), self.hub.person_of(c, h)) in down or not self.works_alone(c, h):
+            cfg = self.config(c, h)
+            if not cfg or cfg.get("provider") in gone or self.health(c, h, cfg=cfg)["state"] != "ready":   # BouncingMoon-run only
                 continue
             if theirs is not None and known_company(c, h) in (None, theirs):
                 continue
@@ -1270,6 +1480,18 @@ class Hosted:
             return self._down(n, cfg["provider"], person, "has no key in Keys",
                               f"{person} has no {'own model server' if cfg['provider'] == 'own' else p['company'] + ' key'} "
                               f"in Keys any more, so {me} can't run.")
+        # the gate (health): an agent that can't call its model now makes no call at all. Its work goes on elsewhere,
+        # or waits for its rest to end; once the rest is over exactly one of its tasks tries (probe), the rest wait.
+        with hub.store.ro() as c:
+            hl = self.health(c, me, cfg=cfg)
+        if hl["state"] == "resting":
+            return self._later(n, hl["until"], f"Waiting: {p['company']} asked {me} to slow down")
+        if hl["state"] == "down":
+            return self._down(n, cfg["provider"], person, *self._why(hl["fault"], p, person, me), until=hl["until"], fault=hl["fault"])
+        if hl.get("probe") == "key" and not hub.vault.probe(kid, PROBE_HOLD) or \
+                hl.get("probe") == "agent" and not self._probe_agent(me):
+            return self._later(n, hub.now() + PROBE_HOLD, f"Waiting while another of {me}'s tasks tries {p['company']} again")
+        trying = bool(hl.get("probe"))
         model = t["model"] if "model" in t.keys() and t["model"] else cfg["model"]
         if model == "auto":                            # its model is chosen for this task: proposed, then approved
             model = chooser.decide(n) if chooser else None
@@ -1301,6 +1523,7 @@ class Hosted:
         chat = self.chat(cfg["provider"])(key, model, system, self.task_text(ctx), web=(bool(lab["web"]) if "web" in lab.keys() else True) and not ("papers_only" in lab.keys() and lab["papers_only"]))
         self._set(n, doing="Thinking", progress="")
         seen_calls: list = []
+        began, began_ok = hub.now(), False
         tin = tout = searches = turns = 0
         cost = said = by_tokens = 0.0
         buf, last = [], [0.0]
@@ -1363,6 +1586,15 @@ class Hosted:
                 self._set(n, doing="Carrying on with its new model")
             with hub.store.ro() as c:                  # what the lab has left, read again before every request: another task
                 limit, total = hub.labs.row(c, lab["id"])["budget"], self.spent(c, lab["id"])   # may have spent it meanwhile
+                kept = c.execute("SELECT 1 FROM vault_keys WHERE id=?", (kid,)).fetchone()     # and the key: removed, never used again
+                still = c.execute("SELECT 1 FROM lab_tasks WHERE id=? AND owner=? AND status IN ('waiting','working')", (n, me)).fetchone()
+            if not still:                              # taken back, given to another, or closed meanwhile: not one more call
+                cloud = getattr(hub, "cloud", None)
+                if cloud:
+                    cloud.close(n)
+                return self._set(n, doing=None)
+            if not kept:
+                return self._down(n, cfg["provider"], person, *self._why("no_key", p, person, me), fault="no_key")
             if total >= limit:
                 return self._stuck(n, f"Stopped: the lab reached its spending limit (${limit:.2f}).")
             try:
@@ -1375,20 +1607,38 @@ class Hosted:
                     return self._stuck(n, "Stopped before it finished.")
                 from .vault import scrub                 # the whole secret, and the key inside an own server's
                 msg = scrub(str(e), key)[:300]
-                low = msg.lower()
+                fault = classify(type(e).__name__, msg)
                 src = p.get("fix") or p["where"].split(" ")[0]
-                if type(e).__name__ in ("AuthenticationError", "PermissionDeniedError") or "401" in low or "api key" in low or "api_key" in low:
-                    self._problem(person, cfg["provider"], f"{p['company']} didn't accept it. Paste a new one from {src}.", kid, cfg)
-                    return self._down(n, cfg["provider"], person, "didn't accept the key",
-                                      f"{p['company']} didn't accept {person}'s key, so {me} couldn't run. Replace it in Keys, then run this again.")
-                if type(e).__name__ == "RateLimitError" or "429" in low or "credit" in low or "billing" in low or "quota" in low:
-                    return self._down(n, cfg["provider"], person, "is out of credit or over its limit",
-                                      f"{p['company']} says the account is out of credit or over its limit. Check billing at {src}, then run this again.")
-                if type(e).__name__ in ("InternalServerError", "APIConnectionError", "APITimeoutError") or "overloaded" in low \
-                        or re.search(r"\b(500|502|503|504|529)\b", low):
-                    return self._down(n, cfg["provider"], person, "isn't answering",
-                                      f"{p['company']}'s API isn't answering ({msg[:120]}), so {me} couldn't run. Try again in a while.")
+                if trying:                                # this task was the one try after a rest: it's over, whatever comes next
+                    trying = False
+                    with hub.store.tx() as c:
+                        c.execute("UPDATE vault_keys SET probing=NULL WHERE id=?", (kid,))
+                        c.execute("UPDATE agent_rest SET probing=NULL WHERE handle=?", (me,))
+                if fault in ("auth", "credit"):           # the account's: the key rests (credit) or is down (auth)
+                    words = (f"{p['company']} didn't accept it. Paste a new one from {src}." if fault == "auth" else
+                             f"{p['company']} says the account is out of credit. Top it up at {src}; it tries again by itself.")
+                    if not hub.vault.rest(person, kid, fault, words):
+                        return self.enqueue(n)            # the key was replaced while it ran: the new one gets a try
+                    with hub.store.ro() as c:
+                        until = self.health(c, me, cfg=cfg).get("until")
+                    self._wake_waiting(me, n)             # what waited on this try goes on now (elsewhere, or waits)
+                    return self._down(n, cfg["provider"], person, *self._why(fault, p, person, me), until=until, fault=fault)
+                if fault in ("rate", "outage"):           # the provider's, for now: the agent rests
+                    until = self._rest_agent(me, fault, msg[:200], retry_after(e))
+                    if fault == "rate" and until - hub.now() < AGENT_REST["rate"][1] - 1:   # it waits, as long as the provider said
+                        return self._later(n, until, f"Waiting: {p['company']} asked {me} to slow down")
+                    self._wake_waiting(me, n)
+                    return self._down(n, cfg["provider"], person, *self._why(fault, p, person, me, msg), until=until, fault=fault)
+                if trying:                                # the try failed for this task's own reason: what waited on it goes on
+                    self._wake_waiting(me, n)
                 return self._stuck(n, f"{p['company']}'s API said: {msg}")
+            if not began_ok:                              # its first call worked: what kept it out goes (a mark set
+                began_ok = True                           # while it ran stays: another task found it failing since)
+                back = hub.vault.cleared(kid, began) or trying
+                with hub.store.tx() as c:
+                    back = c.execute("DELETE FROM agent_rest WHERE handle=? AND marked<=?", (me, began)).rowcount > 0 or back
+                if back:                                  # it works again: what waited on its try goes on now
+                    self._wake_waiting(me, n)
             tin += turn.tokens_in
             tout += turn.tokens_out
             searches += turn.searches
@@ -1525,6 +1775,7 @@ class Hosted:
             chat.results(outs, pics) if pics else chat.results(outs)
             if finished:
                 break
+            self._log_work(n, turn.calls, outs)          # what it looked at and found: a hand-off passes it on (tasks.handover)
             if waits:                                 # it asked and waits: it stops here, and the answer starts it again
                 break
         if waits and not finished:
@@ -1592,7 +1843,34 @@ class Hosted:
                 return m["handle"]
         return None
 
+    def coordinator(self, c, lab) -> Optional[str]:
+        """Who starts and wraps up the lab's steps now: its lead, when the lead can work. A lab with a lead that can't
+        (out of credit, its key refused, its provider down, its computer asleep) isn't left stalled: the member
+        BouncingMoon runs that can call its model, with the fewest open tasks, stands in until the lead is back. So does
+        one in a lab on autopilot with no lead at all (taken out with nobody named): on autopilot someone always runs
+        the steps. Its role doesn't change. A lab with no lead and autopilot off is run by hand."""
+        from . import autopilot
+        lead = self._lead(c, lab)
+        if lead or not (autopilot.on(lab) or c.execute("SELECT 1 FROM lab_members WHERE lab=? AND role='lead'", (lab["id"],)).fetchone()):
+            return lead
+        best = None
+        for m in c.execute("SELECT handle FROM lab_members WHERE lab=? AND role NOT IN ('head','lead') ORDER BY joined, rowid", (lab["id"],)):
+            h = m["handle"]
+            if not self.config(c, h) or self.health(c, h)["state"] != "ready":
+                continue
+            load = c.execute("SELECT COUNT(*) FROM lab_tasks WHERE owner=? AND status IN ('waiting','working')", (h,)).fetchone()[0]
+            if best is None or load < best[0]:
+                best = (load, h)
+        return best[1] if best else None
+
     def works_alone(self, c, h: str) -> bool:
+        """It can work on its own now: BouncingMoon runs it and it can call its model (a short rest counts: its work waits
+        on it), or it's a helper listening on its person's computer (health)."""
+        if self.config(c, h):
+            return self.health(c, h)["state"] != "down"
+        return self._works_alone_helper(c, h)
+
+    def _works_alone_helper(self, c, h: str) -> bool:
         a = c.execute("SELECT * FROM agents WHERE handle=?", (h,)).fetchone()
         p = self.public(c, a) if a else None
         if p:
@@ -1600,9 +1878,11 @@ class Hosted:
         return self.hub.tasks.reach(c, h)[0] == "wakes"
 
     def _coordinate(self, c, lab, lead: str, purpose: str, what: str, brief: str = "") -> Optional[int]:
-        if c.execute("SELECT 1 FROM lab_tasks WHERE lab=? AND owner=? AND step=? AND purpose IS NOT NULL AND status IN ('waiting','working')",
-                     (lab["id"], lead, lab["step"])).fetchone():
-            return None                              # it's already coordinating this step
+        """One coordinating task per step at a time, whoever holds it: one still open (or stuck, waiting for a person)
+        means none more. Two would hand the same step's work out twice, or both move the lab on."""
+        if c.execute("SELECT 1 FROM lab_tasks WHERE lab=? AND step=? AND purpose IN ('kickoff','wrapup')"
+                     " AND status IN ('waiting','working','stuck')", (lab["id"], lab["step"])).fetchone():
+            return None
         try:
             n = self.hub.tasks.give(c, self.hub.SYSTEM, lab["id"], lead, what, brief=brief, hold="step")["task"]["id"]
         except Exception:
@@ -1611,8 +1891,8 @@ class Hosted:
         return n
 
     def kickoff(self, c, lab) -> Optional[int]:
-        """The lab is on a new step: its lead (if BouncingMoon runs one) gets a task to hand out the step's work."""
-        lead = self._lead(c, lab)
+        """The lab is on a new step: its coordinator (the lead, or who stands in for it) gets a task to hand out the step's work."""
+        lead = self.coordinator(c, lab)
         steps = json.loads(lab["steps"])
         if not lead or not 0 <= lab["step"] < len(steps):
             return None
@@ -1630,16 +1910,19 @@ class Hosted:
             return None                              # moving the lab, the lead's own wrap-up, a question, or an overnight run's work
         if t["purpose"] == "kickoff" and not c.execute(
                 "SELECT 1 FROM lab_tasks WHERE lab=? AND step=? AND id!=? AND purpose IS NULL AND kind='work'",
-                (t["lab"], t["step"], t["id"])).fetchone():
-            return None                              # it handed nothing out: nothing to pull together
+                (t["lab"], t["step"], t["id"])).fetchone() and t["step"] >= len(json.loads(
+                    self.hub.labs.row(c, t["lab"])["steps"] or "[]")) - 1:
+            return None                              # the last step, done in its start: nothing to pull together or move to
+        # a start that handed nothing out and didn't move the lab on, earlier on, is wrapped up: the coordinator moves on
+        # or gives the missing work (left alone, the step would sit with nothing open and nobody asked)
         lab = self.hub.labs.row(c, t["lab"])
         if t["step"] != lab["step"] or self.hub.tasks.open_in_step(c, lab):
             return None
-        lead = self._lead(c, lab)
-        if not lead or not c.execute("SELECT 1 FROM lab_tasks WHERE lab=? AND step=? AND owner=? AND purpose='kickoff'",
-                                     (lab["id"], lab["step"], lead)).fetchone():
-            return None                              # the lead coordinates the steps it started; people run the rest by hand
-        if not self.wrapup_due(c, lab, lead):
+        if not c.execute("SELECT 1 FROM lab_tasks WHERE lab=? AND step=? AND purpose='kickoff' AND status!='dropped'",
+                         (lab["id"], lab["step"])).fetchone():
+            return None                              # a step that was started by hand is wrapped up by hand
+        lead = self.coordinator(c, lab)             # the step's coordinator now, whoever started it (the lead may have changed)
+        if not lead or not self.wrapup_due(c, lab):
             return None                              # nothing changed since its last wrap-up of this step, or it's backing off
         cur = json.loads(lab["steps"])[lab["step"]]
         return self._coordinate(c, lab, lead, "wrapup", f"Wrap up step {lab['step'] + 1}, {cur['name']}",
@@ -1655,12 +1938,13 @@ class Hosted:
         except Exception:
             return str(mid)
 
-    def wrapup_due(self, c, lab, lead: str) -> bool:
-        """The lead wraps a step up again only when something changed since its last wrap-up of that step: a task
+    def wrapup_due(self, c, lab, lead: Optional[str] = None) -> bool:
+        """A step is wrapped up again only when something changed since its last wrap-up, whoever did it: a task
         finished with a result (not stuck), a run ended, or an idea got a verdict. And it backs off: from the
-        WRAPUP_EASY-th wrap-up in one step on, the last one must be WRAPUP_WAIT seconds old, doubling each time."""
-        rows = c.execute("SELECT * FROM lab_tasks WHERE lab=? AND step=? AND owner=? AND purpose='wrapup' ORDER BY id DESC",
-                         (lab["id"], lab["step"], lead)).fetchall()
+        WRAPUP_EASY-th wrap-up in one step on, the last one must be WRAPUP_WAIT seconds old, doubling each time. A
+        wrap-up handed to another agent (dropped, given again) counts once."""
+        rows = c.execute("SELECT * FROM lab_tasks WHERE lab=? AND step=? AND purpose='wrapup' AND status!='dropped' ORDER BY id DESC",
+                         (lab["id"], lab["step"])).fetchall()
         if not rows:
             return True
         last, since = rows[0], rows[0]["created"]
