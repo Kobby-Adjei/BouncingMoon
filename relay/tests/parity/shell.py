@@ -667,22 +667,22 @@ def checks(x, only):
         def keys(route):
             if route.request.method != "GET": return route.fallback()
             r = route.fetch(); d = r.json()
-            for k in d["keys"]:
-                if k["id"] == "claude": k.update(status="ok", last4="abcd")
+            for g in d["groups"]:
+                if g["id"] == "claude": g["keys"] = [{"key": "ai-claude", "label": None, "last4": "abcd", "state": "ok", "fault": None, "rest_until": None, "used_by": [], "uses": {"agents": [], "notebooks": []}}]
             route.fulfill(response=r, body=json.dumps(d))
         x.fresh(pg); pg.route(re.compile(r"/me/keys$"), keys)
-        x.stub(pg, "POST", "/me/keys/claude/test", {"status": "ok"}); x.stub(pg, "DELETE", "/me/keys/claude", {"detail": "This stops 1 agent", "stops": ["an agent"]}, 409); x.stub(pg, "POST", "/hosted/keys", {"saved": True})
+        x.stub(pg, "POST", "/me/keys/claude/ai-claude/test", {"status": "ok"}); x.stub(pg, "DELETE", "/me/keys/claude/ai-claude", {"detail": "This stops 1 agent", "stops": ["an agent"]}, 409); x.stub(pg, "POST", "/me/keys/openai/add", {"added": "ai-openai"})
         try:
             assert count(pg, '[data-k="side-keys"]') == 0; x.open_menu(pg, "me")
             with x.req(pg, "GET", "/me/keys$"): x.item(pg, "Keys…").click()
-            pg.wait_for_selector(".klist"); assert x.title(pg) == "Keys" and count(pg, '[data-k="ok-under"]') == 0
-            with x.req(pg, "POST", "/me/keys/claude/test"): pg.click('[data-k="key-test-claude"]')
-            with x.req(pg, "DELETE", "/me/keys/claude"): pg.click('[data-k="key-remove-claude"]')
+            pg.wait_for_selector(".kbox"); assert x.title(pg) == "Keys" and count(pg, '[data-k="ok-under"]') == 0
+            with x.req(pg, "POST", "/me/keys/claude/ai-claude/test"): pg.click('[data-k="key-test-claude-1"]')
+            with x.req(pg, "DELETE", "/me/keys/claude/ai-claude"): pg.click('[data-k="key-remove-claude-1"]')
             pg.wait_for_selector('[data-k^="key-remove-yes"]'); assert "anyway" in text(pg, '[data-k^="key-remove-yes"]').lower()
             pg.click('[data-k="key-add-openai"]'); pg.fill('[data-k="key-input"]', "sk-parity")
-            with x.req(pg, "POST", "/hosted/keys") as r: pg.click('[data-k="key-save"]')
-            assert r.value.post_data_json == {"provider": "openai", "key": "sk-parity"}
-            x.fresh(pg); x.cmdk(pg, "Keys"); pg.wait_for_selector(".klist")
+            with x.req(pg, "POST", "/me/keys/openai/add") as r: pg.click('[data-k="key-save"]')
+            assert r.value.post_data_json == {"key": "sk-parity"}
+            x.fresh(pg); x.cmdk(pg, "Keys"); pg.wait_for_selector(".kbox")
         finally:
             pg.unroute_all(behavior="wait")
 

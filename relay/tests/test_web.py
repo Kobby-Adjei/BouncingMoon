@@ -295,8 +295,9 @@ def test_sign_in_and_adding_agents_are_kept():
         assert kept in js, kept
     # an agent on a model key, or Claude Code or Codex through the one-line helper; each takes a role in the notebook
     # a person's keys are saved in Keys (checked with the company first); Add agent asks for none, it uses them
-    assert 'await api("POST", "/hosted/keys", { provider: k.id, key: one.value.trim() })' in js and 'api("POST", "/hosted/agents"' in js
-    assert 'api("POST", "/cloud/key", { token_id: tid.value.trim(), token_secret: sec.value.trim() })' in js
+    # many keys per company: each added, replaced, tested, reordered and removed by its own name
+    assert 'await api("POST", `/me/keys/${enc(g.id)}/add`, b)' in js and 'await api("PUT", `/me/keys/${enc(g.id)}/${enc(x.key)}`, b)' in js and 'api("POST", "/hosted/agents"' in js
+    assert 'return { token_id: tid.value.trim(), token_secret: sec.value.trim(), ...label }' in js and 'api("PUT", `/me/keys/${enc(g.id)}/order`, { keys: names })' in js
     assert 'api("POST", "/helpers/invite", { name, app: kind.value })' in js
     assert "const installLine = (code, kind) => `curl -fsSL ${ORIGIN}/install.sh | sh -s -- ${code} ${kind}`;" in js
     assert 'const ROLE_ORDER = ["lead", "researcher", "skeptic", "fact-checker", "statistician", "writer", "member"];' in js
@@ -1084,7 +1085,7 @@ def test_phone_and_robustness_fixes_stay():
     assert '"Skip to the notebook"' in js and "opener.focus({ preventScroll: true })" in js and ".menu button:focus-visible { outline: 2px solid" in html
     assert "const dropClauses" in js and "bm_resume" in js and 'const plural = (n, one, many = one + "s")' in js
     assert '"Start the night"' in js and '"Worked overnight: "' in js and "You said not yet" in js
-    assert 'autocomplete: "new-password", "aria-label": own ? "Your server\'s key" : `Your ${k.name} key`' in js
+    assert 'autocomplete: "new-password", value: pre.key || "", "aria-label": own ? "Your server\'s key" : `Your ${g.name} key`' in js
     assert ".report table.t td:last-child { min-width: 12em;" in html
 
 
@@ -1114,7 +1115,7 @@ def test_first_time_and_setup_fixes_stay():
     assert "const closeBrief" in js and "const shown = sheet({ title: \"Agents\"" in js and "const done = " not in js.replace("const done = judged", "")
     assert '"Give its open work to the notebook\'s lead"' in js and '"data-k": "inline-key-save"' in js
     assert "function teamPicker(mine)" in js and '"data-k": "team-cost"' in js
-    assert "Add one AI key so agents can work" in js and "touchOnly() ? null : { label: \"Keyboard shortcuts\"" in js
+    assert 'placeholder: "Paste a key or server address"' in js and "touchOnly() ? null : { label: \"Keyboard shortcuts\"" in js
     assert "Turning it on also starts the" in js and "This browser won't let BouncingMoon send notifications." in js
 
 

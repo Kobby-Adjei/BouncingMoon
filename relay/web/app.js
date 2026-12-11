@@ -71,7 +71,8 @@ const IC = {
   edit: p16("M10.6 2.8l2.6 2.6-7.6 7.6-3.2.6.6-3.2z", "M9.2 4.2l2.6 2.6"),
   key: () => i16(s("circle", { cx: "5.4", cy: "10.6", r: "2.7" }), s("path", { d: "M7.3 8.7l6-6M11.3 4.7l1.8 1.8M9.6 6.4l1.5 1.5" })),
   trash: p16("M2.8 4.4h10.4", "M6.2 4.4V2.8h3.6v1.6", "M4.2 4.4l.7 8.8h6.2l.7-8.8"),
-  again: p16("M13 8a5 5 0 1 1-1.46-3.54", "M13.2 2.6v2.8h-2.8"),                                  // try it again: test a key
+  again: p16("M13 8a5 5 0 1 1-1.46-3.54", "M13.2 2.6v2.8h-2.8"),
+  grip: () => i16(...[[6, 4], [10, 4], [6, 8], [10, 8], [6, 12], [10, 12]].map(([cx, cy]) => s("circle", { cx, cy, r: ".9", fill: "currentColor", stroke: "none" }))),                                  // try it again: test a key
   pin: p16("M9.6 2.2l4.2 4.2-1.9.6-2.6 2.6.2 2.6-1.3 1.3L2.5 7.8l1.3-1.3 2.6.2L9 4.1z", "M5.3 10.7L2.2 13.8"),
   // the four checks an idea must pass, each its own mark: a quoted source, code that ran, the data's files, another's eye
   quote: p16("M3.4 11V8.2a3.6 3.6 0 0 1 2.9-3.5M9.7 11V8.2a3.6 3.6 0 0 1 2.9-3.5M3.4 8.4h2.7V11H3.4zM9.7 8.4h2.7V11H9.7z"),
@@ -5863,10 +5864,15 @@ let keysBox = null;
 const drawKeys = () => { if (keysBox && keysBox.isConnected) fill(keysBox, keysPanel()); };
 async function openKeys(id, add) {
   closeSheets();
-  ui.keyAt = id || null; ui.keyOpen = id && add ? { id, what: "add" } : null;
+  ui.keyAt = id || null; ui.keyOpen = null;
   keysBox = h("div", { class: "keys" });
   const shown = sheet({ title: "Keys", body: keysBox, yes: null, wide: true });
-  await loadKeys(); drawKeys();
+  // closed: nothing typed or pasted stays behind
+  shown.then(() => { ui.keyOpen = null; ui.keyAt = null; keysBox = null; });
+  await loadKeys();
+  const g = id && add ? groupOf(id) : null;
+  if (id && add) ui.keyOpen = g && g.keys.length ? { id, what: "replace", key: g.keys[0].key } : { id, what: "add" };
+  drawKeys();
   const r = id && keysBox.querySelector(`[data-key="${CSS.escape(id)}"]`);
   if (r) { r.scrollIntoView({ block: "nearest" }); const f = r.querySelector("input") || r; f.focus(); }
   return shown;
@@ -5876,75 +5882,158 @@ function keyMark(k) {
   return logo ? h("span", { class: "av logo sm", "aria-hidden": "true" }, h("i", { style: `--logo:url("/logos/${logo}.svg")` }))
     : h("span", { class: "av sm", "aria-hidden": "true" }, h("i", { text: k.name[0] }));
 }
-function keyState(k) {
-  if (k.status === "none") return [k.hub_pays ? "Not added · this hub's own Modal account is used meanwhile" : "Not added", "dim"];
-  if (k.status === "bad") return [`Didn't work${k.host ? ` · ${k.host}` : ""}: ${k.problem}`, "no"];
-  return [`Saved${k.host ? ` · ${k.host}` : k.last4 ? ` · ends ${k.last4}` : ""}${k.checked ? ` · checked ${day(k.checked)}` : ""}`, "ok"];
-}
-function keyRow(k) {
-  const open = ui.keyOpen && ui.keyOpen.id === k.id ? ui.keyOpen.what : null;
-  const [state, tone] = keyState(k);
-  const reload = async (said) => { await loadKeys(); ui.keyOpen = null; await loadAgents(); if (NB) await refresh(true); drawKeys(); if (said) done(null, said); };
-  const act = (icon, label, run, k_, cls) => ib(icon, `${label} the ${k.name} key`, { cls, "data-k": `key-${k_}-${k.id}`, onclick: run });
-  const acts = k.status === "none" ? [h("button", { class: "btn small", type: "button", "data-k": `key-add-${k.id}`, "aria-label": `Add a ${k.name} key`,
-      onclick: () => { ui.keyOpen = { id: k.id, what: "add" }; drawKeys(); focusKey(k.id); } }, IC.plus(), "Add")]
-    : [act(IC.edit, "Replace", () => { ui.keyOpen = { id: k.id, what: "add" }; drawKeys(); focusKey(k.id); }, "replace"),
-      act(IC.again, "Test", press(async () => { const r = await api("POST", `/me/keys/${enc(k.id)}/test`); await loadKeys(); drawKeys(); return r.status === "ok" ? `${k.name} took the key` : `${k.name} didn't take it`; }), "test"),
-      act(IC.trash, "Remove", async () => {
-        try { await api("DELETE", `/me/keys/${enc(k.id)}`); await reload(`${k.name} key removed`); }
-        catch (x) { if (x.status === 409 && x.data) { ui.keyOpen = { id: k.id, what: "remove", stops: x.data.stops }; drawKeys(); focusKey(k.id, "[data-k^=key-remove-yes]"); } else toast(x.message); } }, "remove", "danger")];
-  let form = null;
-  if (open === "add") {
-    const err = h("p", { class: "err", role: "alert" });
-    const modal = k.id === "modal", own = k.id === "own";     // own: a server's address, and its key when it needs one
-    const url = own ? input({ type: "url", inputmode: "url", placeholder: "https://my-box.example.com/v1", "aria-label": "Your server's address", "data-k": "key-input" }) : null;
-    const one = modal ? null : input({ type: "password", autocomplete: "new-password", "aria-label": own ? "Your server's key" : `Your ${k.name} key`,
-      placeholder: own ? "Only if it asks for one. Modal: wk-….ws-…" : "Paste the key", ...(own ? {} : { "data-k": "key-input" }) });     // never filled from saved passwords
-    const tid = modal ? input({ placeholder: "ak-…", "aria-label": "Modal token ID", "data-k": "key-input" }) : null;
-    const sec = modal ? input({ type: "password", autocomplete: "new-password", placeholder: "as-…", "aria-label": "Modal token secret" }) : null;
-    const save = h("button", { class: "btn primary small", type: "submit", "data-k": "key-save" }, "Save");
-    form = h("form", { class: "kform", onsubmit: async (e) => {
-      e.preventDefault(); err.textContent = ""; save.disabled = true; save.textContent = "Checking…";
-      try {
-        if (modal) { if (!tid.value.trim() || !sec.value.trim()) throw new Error("Paste both parts of the token."); await api("POST", "/cloud/key", { token_id: tid.value.trim(), token_secret: sec.value.trim() }); }
-        else if (own) {
-          if (!url.value.trim()) throw new Error("Paste your server's address.");
-          // a Modal key is its proxy token's ID and secret joined by a dot: wk-….ws-…
-          let key = one.value.trim().replace(/^(wk-\S+?)[\s.:]+(ws-\S+)$/, "$1.$2");
-          if (/^ws-/.test(key)) throw new Error("That's only the token secret. Modal wants the token ID first, a dot, then the secret: wk-….ws-…");
-          if (/^wk-[^.\s]+$/.test(key)) throw new Error("That's only the token ID. Add a dot and the secret after it: wk-….ws-…");
-          one.value = key;
-          const r = await api("POST", k.save, { url: url.value.trim(), key });
-          ui.ownModels = r.models;
-          return await reload(`Saved. ${r.host} lists ${r.models.length} model${r.models.length === 1 ? "" : "s"}.`);
-        }
-        else if (k.save) { if (!one.value.trim()) throw new Error(`Paste your ${k.name} key.`); await api("POST", k.save, { key: one.value.trim() }); }
-        else { if (!one.value.trim()) throw new Error(`Paste your ${k.name} key.`); await api("POST", "/hosted/keys", { provider: k.id, key: one.value.trim() }); }
-        await reload(`Saved. ${k.name} took it.`);
-      } catch (x) { err.textContent = x.message; save.disabled = false; save.textContent = "Save"; }
-    }, onkeydown: (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); ui.keyOpen = null; drawKeys(); focusKey(k.id); } } },
-      modal ? [field("Token ID", tid), field("Token secret", sec)] : own ? [field("Address", url), field("Key", one)] : one,
-      h("p", { class: "hint", text: own ? "A public https address: vLLM, Ollama or LM Studio behind a tunnel, llama.cpp, Groq, Together, Fireworks. Checked now by listing its models, then kept sealed."
-        : `From ${k.where}. Checked with ${k.name} now, then kept sealed: never shown again, never in a log.` }),
-      h("div", { class: "row" }, save, h("button", { class: "btn small", type: "button", onclick: () => { ui.keyOpen = null; drawKeys(); focusKey(k.id); } }, "Cancel"),
-        own ? howTo() : null), err);
-  } else if (open === "remove") {
-    const yes = h("button", { class: "btn small danger", type: "button", "data-k": "key-remove-yes", onclick: press(async () => {
-      await api("DELETE", `/me/keys/${enc(k.id)}?sure=true`); await reload(); return `${k.name} key removed`; }) }, "Remove anyway");
-    form = h("div", { class: "confirm", role: "alert" }, h("span", null, h("b", { text: "This stops: " }), ui.keyOpen.stops.join(" ")),
-      yes, h("button", { class: "btn small", type: "button", onclick: () => { ui.keyOpen = null; drawKeys(); focusKey(k.id); } }, "Keep it"));
+// Keys holds many keys per company, tried in the order shown; a key that stops working asks before the next is used.
+// ui.keyOpen: { id: the company, what: add | replace | rename | remove, key: one key's name, prefill, stops }
+const KEY_SECTIONS = [["ai", "AI models"], ["servers", "Model servers"], ["cloud", "Cloud machines"], ["data", "Data"]];
+const KEY_SHORT = { claude: "Claude", openai: "GPT", gemini: "Gemini", grok: "Grok", freesound: "sound clips" };
+const groupOf = (id) => ((KEYS && KEYS.groups) || []).find((g) => g.id === id) || null;
+const keyTitle = (g, x) => x.label || (g.id === "own" ? x.host || "Model server" : `${g.name} key`);
+function keyState(x) {
+  if (x.state === "ok") return ["Working", "ok"];
+  if (x.state === "untested") return ["Not checked yet", "dim"];
+  if (x.state === "rest" && x.fault === "credit") return ["Out of credit", "no"];
+  if (x.state === "rest") {
+    const m = x.rest_until ? Math.max(1, Math.ceil((x.rest_until * 1000 - Date.now()) / 60000)) : 0;
+    return [m ? `Resting, back in ${m} min` : "Resting", "rest"];
   }
-  return h("li", { class: "krow" + (ui.keyAt === k.id ? " at" : ""), "data-key": k.id, tabindex: "-1" },
-    h("div", { class: "kmain" }, keyMark(k),
-      // a key not added and not needed is one quiet line (its name, what it's for, where it comes from); the rest say more
-      k.status === "none" && !(k.uses.agents || []).length
-        ? h("span", { class: "grow" }, h("span", { class: "kname" }, h("b", { text: k.name }), h("span", { class: "dim", text: ` · ${k.about}${k.where ? ` · from ${k.where}` : ""}` })))
-        : h("span", { class: "grow" }, h("span", { class: "kname" }, h("b", { text: k.name }), h("span", { class: "dim", text: ` · ${k.about}` })),
-          h("span", { class: "kstate " + tone, text: state }), h("span", { class: "dim kuse", text: k.uses.words }),
-          // just saved: what the server lists, so the person sees it answered
-          k.id === "own" && k.status === "ok" && ui.ownModels && ui.ownModels.length
-            ? h("span", { class: "kmodels", "data-k": "own-models", text: `Lists ${ui.ownModels.slice(0, 6).join(", ")}${ui.ownModels.length > 6 ? ` and ${ui.ownModels.length - 6} more` : ""}` }) : null)),
-    h("div", { class: "kacts" }, ...acts), form);
+  return [x.fault === "credit" ? "Out of credit" : "Not accepted", "no"];
+}
+// what uses it, in names: the agents pinned to it or using it first; else its place in line
+function keyUse(g, x, i) {
+  const a = x.used_by || [];
+  if (a.length) return h("span", { class: "kuse" }, h("b", { text: a.slice(0, 2).join(", ") }), a.length > 2 ? ` +${a.length - 2}` : "");
+  if (i > 0) return h("span", { class: "kuse dim", text: i === 1 ? "Next in line" : "In line" });
+  return h("span", { class: "kuse dim", text: (x.uses && x.uses.notebooks && x.uses.notebooks.length) ? `${x.uses.notebooks.length} notebook${x.uses.notebooks.length === 1 ? "" : "s"}` : "" });
+}
+// the paste box: a key or an address goes under its company, its form open with what was pasted
+const KEY_SHAPES = [[/^https?:\/\//i, "own", "url"], [/^sk-ant-/, "claude"], [/^sk-or-/, "openrouter"], [/^xai-/, "grok"], [/^AIza/, "gemini"],
+  [/^sk-/, "openai"], [/^hf_/, "huggingface"], [/^ak-/, "modal", "tid"], [/^wk-/, "own", "key"]];
+function keyPaste() {
+  const err = h("p", { class: "err", role: "alert" });
+  const box = input({ type: "password", autocomplete: "new-password", placeholder: "Paste a key or server address", "aria-label": "Paste a key or server address", "data-k": "key-paste" });
+  const place = () => {
+    const v = box.value.trim(); err.textContent = "";
+    if (!v) return;
+    const hit = KEY_SHAPES.find(([re]) => re.test(v));
+    if (!hit || !groupOf(hit[1])) { err.textContent = "Couldn't tell whose key that is. Use Add beside its company."; return; }
+    box.value = "";
+    ui.keyOpen = { id: hit[1], what: "add", prefill: { [hit[2] || "key"]: v } }; ui.keyAt = hit[1];
+    drawKeys(); focusKey(hit[1]);
+  };
+  box.addEventListener("paste", () => setTimeout(place, 0));
+  return h("form", { class: "kpaste", onsubmit: (e) => { e.preventDefault(); place(); } }, h("span", { class: "kpi", "aria-hidden": "true" }, IC.key()), box, err);
+}
+function keyForm(g, open) {
+  const x = open.key ? g.keys.find((y) => y.key === open.key) : null, pre = open.prefill || {};
+  const close = () => { ui.keyOpen = null; drawKeys(); focusKey(g.id); };
+  const err = h("p", { class: "err", role: "alert" });
+  const esc = (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } };
+  const reload = async (said) => { await loadKeys(); ui.keyOpen = null; await loadAgents(); if (NB) await refresh(true); drawKeys(); focusKey(g.id); if (said) done(null, said); };
+  if (open.what === "rename") {
+    const name = input({ value: x.label || "", placeholder: keyTitle(g, x), maxlength: "60", "aria-label": "Name", "data-k": "key-input" });
+    return h("form", { class: "kform one", onkeydown: esc, onsubmit: async (e) => {
+      e.preventDefault();
+      try { await api("PATCH", `/me/keys/${enc(g.id)}/${enc(x.key)}`, { label: name.value.trim() }); await reload("Renamed"); }
+      catch (z) { err.textContent = z.message; } } },
+      name, h("button", { class: "btn primary small", type: "submit", "data-k": "key-save" }, "Save"), h("button", { class: "btn small", type: "button", onclick: close }, "Cancel"), err);
+  }
+  if (open.what === "remove") {
+    const yes = h("button", { class: "btn small danger", type: "button", "data-k": "key-remove-yes", onclick: press(async () => {
+      await api("DELETE", `/me/keys/${enc(g.id)}/${enc(x.key)}?sure=true`); await reload(); return `${keyTitle(g, x)} removed`; }) }, "Remove anyway");
+    return h("div", { class: "confirm", role: "alert", onkeydown: esc }, h("span", null, h("b", { text: "This stops: " }), (open.stops || []).join(" ")),
+      yes, h("button", { class: "btn small", type: "button", onclick: close }, "Keep it"));
+  }
+  const modal = g.id === "modal", own = g.id === "own", fresh = open.what === "add";
+  const name = fresh ? input({ placeholder: own ? "e.g. Qwen on my GPU" : `e.g. ${g.keys.length ? "Personal" : "Lab account"}`, maxlength: "60", "aria-label": "Name" }) : null;
+  const url = own ? input({ type: "url", inputmode: "url", value: pre.url || "", placeholder: x && x.host ? `https://${x.host}/…` : "https://…/v1", "aria-label": "Your server's address", "data-k": "key-input" }) : null;
+  const one = modal ? null : input({ type: "password", autocomplete: "new-password", value: pre.key || "", "aria-label": own ? "Your server's key" : `Your ${g.name} key`,
+    placeholder: own ? "Only if it asks for one. Modal: wk-….ws-…" : g.where ? `From ${g.where}` : "Paste the key", ...(own ? {} : { "data-k": "key-input" }) });
+  const tid = modal ? input({ value: pre.tid || "", placeholder: "ak-…", "aria-label": "Modal token ID", "data-k": "key-input" }) : null;
+  const sec = modal ? input({ type: "password", autocomplete: "new-password", placeholder: "as-…", "aria-label": "Modal token secret" }) : null;
+  const save = h("button", { class: "btn primary small", type: "submit", "data-k": "key-save" }, fresh ? "Check and save" : "Check and replace");
+  const body = () => {
+    const label = name && name.value.trim() ? { label: name.value.trim() } : {};
+    if (modal) { if (!tid.value.trim() || !sec.value.trim()) throw new Error("Paste both parts of the token."); return { token_id: tid.value.trim(), token_secret: sec.value.trim(), ...label }; }
+    if (own) {
+      if (!url.value.trim()) throw new Error("Paste your server's address.");
+      // a Modal key is its proxy token's ID and secret joined by a dot: wk-….ws-…
+      const key = one.value.trim().replace(/^(wk-\S+?)[\s.:]+(ws-\S+)$/, "$1.$2");
+      if (/^ws-/.test(key)) throw new Error("That's only the token secret. Modal wants the token ID first, a dot, then the secret: wk-….ws-…");
+      if (/^wk-[^.\s]+$/.test(key)) throw new Error("That's only the token ID. Add a dot and the secret after it: wk-….ws-…");
+      one.value = key; return { url: url.value.trim(), key, ...label };
+    }
+    if (!one.value.trim()) throw new Error(`Paste your ${g.name} key.`);
+    return { key: one.value.trim(), ...label };
+  };
+  const form = h("form", { class: "kform" + (own ? " three" : ""), onkeydown: esc, onsubmit: async (e) => {
+    e.preventDefault(); err.textContent = ""; save.disabled = true; const was = save.textContent; save.textContent = "Checking…";
+    try {
+      const b = body();
+      if (fresh) await api("POST", `/me/keys/${enc(g.id)}/add`, b); else await api("PUT", `/me/keys/${enc(g.id)}/${enc(x.key)}`, b);
+      await reload(fresh ? `Saved. ${g.name} took it.` : "Replaced");
+    } catch (z) { err.textContent = z.message; save.disabled = false; save.textContent = was; }
+  } },
+    h("div", { class: "kfields" }, name ? field("Name", name) : null, ...(modal ? [field("Token ID", tid), field("Token secret", sec)] : own ? [field("Address", url), field("Key", one)] : [field("Key", one)])),
+    h("div", { class: "row" }, save, h("button", { class: "btn small", type: "button", onclick: close }, "Cancel"), own ? howTo() : null), err);
+  return form;
+}
+function keyRow(g, x, i) {
+  const many = g.keys.length > 1, title = keyTitle(g, x), [state, tone] = keyState(x);
+  const open = ui.keyOpen && ui.keyOpen.id === g.id && ui.keyOpen.key === x.key ? ui.keyOpen : null;
+  const go = (what) => { ui.keyOpen = { id: g.id, what, key: x.key }; drawKeys(); focusKey(g.id, `[data-row="${CSS.escape(x.key)}"] input`); };
+  const move = (to) => { const names = g.keys.map((y) => y.key); names.splice(i, 1); names.splice(to, 0, x.key); return keyOrder(g, names); };
+  const tag = `${g.id}-${i + 1}`;
+  const acts = [
+    ib(IC.again, `Test ${title}`, { "data-k": `key-test-${tag}`, onclick: press(async () => {
+      const r = await api("POST", `/me/keys/${enc(g.id)}/${enc(x.key)}/test`); await loadKeys(); drawKeys();
+      const y = ((r && r.keys) || []).find((z) => z.key === x.key);
+      return y && y.state === "ok" ? `${title} works` : `${g.name} didn't take ${title}`; }) }),
+    ib(IC.edit, `Replace ${title}`, { "data-k": `key-replace-${tag}`, onclick: () => go("replace") }),
+    ib(IC.trash, `Remove ${title}`, { cls: "danger", "data-k": `key-remove-${tag}`, onclick: async () => {
+      try { await api("DELETE", `/me/keys/${enc(g.id)}/${enc(x.key)}`); await loadKeys(); await loadAgents(); drawKeys(); focusKey(g.id); done(null, `${title} removed`); }
+      catch (z) { if (z.status === 409 && z.data) { ui.keyOpen = { id: g.id, what: "remove", key: x.key, stops: z.data.stops }; drawKeys(); focusKey(g.id, "[data-k=key-remove-yes]"); } else toast(z.message); } } }),
+    ib(IC.more, `More for ${title}`, { "data-k": `key-more-${tag}`, onclick: (e) => menu(e.currentTarget, [
+      { label: "Rename", run: () => go("rename") },
+      many ? "-" : null,
+      many ? { label: "Use first", off: i === 0, run: () => move(0) } : null,
+      many ? { label: "Move up", off: i === 0, run: () => move(i - 1) } : null,
+      many ? { label: "Move down", off: i === g.keys.length - 1, run: () => move(i + 1) } : null]) })];
+  const row = h("li", { class: "krow", "data-row": x.key, draggable: many ? "true" : null },
+    h("span", { class: "kpos", "aria-hidden": "true" }, many ? [IC.grip(), String(i + 1)] : null),
+    h("span", { class: "klab" }, h("b", { text: title }), h("span", { class: "kid", text: g.id === "own" ? x.host || "" : x.last4 ? `…${x.last4}` : "" })),
+    h("span", { class: "kstate " + tone, title: x.problem || null }, h("i", { class: "dot" }), state),
+    keyUse(g, x, i),
+    h("span", { class: "kacts" }, ...acts),
+    open ? keyForm(g, open) : null);
+  if (many) {      // drag by the row to change the order; the ⋯ menu does the same from the keyboard
+    row.addEventListener("dragstart", (e) => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", x.key); row.classList.add("lift"); });
+    row.addEventListener("dragend", () => row.classList.remove("lift"));
+    row.addEventListener("dragover", (e) => { e.preventDefault(); row.classList.add("over"); });
+    row.addEventListener("dragleave", () => row.classList.remove("over"));
+    row.addEventListener("drop", (e) => {
+      e.preventDefault(); row.classList.remove("over");
+      const from = e.dataTransfer.getData("text/plain"); if (!from || from === x.key || !g.keys.some((y) => y.key === from)) return;
+      const names = g.keys.map((y) => y.key).filter((n) => n !== from); names.splice(names.indexOf(x.key) + (g.keys.findIndex((y) => y.key === from) < i ? 1 : 0), 0, from);
+      keyOrder(g, names);
+    });
+  }
+  return row;
+}
+async function keyOrder(g, names) {
+  try { await api("PUT", `/me/keys/${enc(g.id)}/order`, { keys: names }); await loadKeys(); await loadAgents(); drawKeys(); focusKey(g.id); done(null, "Order saved"); }
+  catch (z) { toast(z.message); }
+}
+function keyGroup(g) {
+  const add = () => { ui.keyOpen = { id: g.id, what: "add" }; ui.keyAt = g.id; drawKeys(); focusKey(g.id); };
+  const adding = ui.keyOpen && ui.keyOpen.id === g.id && ui.keyOpen.what === "add" && !ui.keyOpen.key;
+  const addBtn = h("button", { class: "link kadd", type: "button", "data-k": `key-add-${g.id}`, "aria-label": `Add a ${g.name} key`, onclick: add },
+    IC.plus(), g.id === "own" ? "Add server" : g.keys.length ? "Add another" : "Add");
+  const short = KEY_SHORT[g.id] || (g.id === "modal" && !g.keys.length && g.hub_pays ? "this hub's own account for now" : "");
+  return h("section", { class: "kgrp" + (ui.keyAt === g.id ? " at" : ""), "data-key": g.id, tabindex: "-1" },
+    g.id === "own" ? h("div", { class: "khead" }, h("h3", { text: "Model servers" }), h("span", { class: "grow" }), addBtn)
+      : h("div", { class: "khead" }, keyMark(g), h("span", { class: "kname" }, h("b", { text: g.name }), short ? h("span", { class: "dim", text: ` · ${short}` }) : null), h("span", { class: "grow" }), addBtn),
+    g.keys.length ? h("ul", { class: "klist" }, ...g.keys.map((x, i) => keyRow(g, x, i))) : null,
+    adding ? keyForm(g, ui.keyOpen) : null);
 }
 // a model server on Modal: a 46-second video of where its Address and Key come from, played in place under the form
 function howTo() {
@@ -5966,15 +6055,17 @@ function howTo() {
   } }, IC.play(), "On Modal? Watch how · 46 s");
   return btn;
 }
-function focusKey(id, sel) { requestAnimationFrame(() => { const r = keysBox && keysBox.querySelector(`[data-key="${CSS.escape(id)}"]`); if (!r) return; const f = (sel && r.querySelector(sel)) || r.querySelector("form input") || r; f.focus(); }); }
+function focusKey(id, sel) { requestAnimationFrame(() => { const r = keysBox && keysBox.querySelector(`[data-key="${CSS.escape(id)}"]`); if (!r) return; const f = (sel && r.querySelector(sel)) || [...r.querySelectorAll("form input")].find((i) => !i.value) || r.querySelector("form input") || r; f.focus(); }); }
 function keysPanel() {
   if (!KEYS) return h("p", { class: "hint", text: "Loading…" });
   if (!isPerson()) return h("p", { class: "hint", text: "Keys belong to people. An agent never sees one." });
-  return h("div", null,
-    h("p", { class: "hint", text: KEYS.keys.some((k) => k.status !== "none") ? "Your own keys, for you alone. Your agents use them through BouncingMoon and never see them."
-      : "Add one AI key so agents can work: any company below. Modal is only for running code in the cloud. Your keys are for you alone; agents never see them." }),
-    KEYS.err ? h("p", { class: "err", text: KEYS.err }) : null,
-    h("ul", { class: "klist" }, ...KEYS.keys.map(keyRow)));
+  const groups = KEYS.groups || [];
+  return h("div", { class: "kbox" }, keyPaste(), KEYS.err ? h("p", { class: "err", text: KEYS.err }) : null,
+    ...KEY_SECTIONS.map(([sec, title]) => {
+      const gs = groups.filter((g) => g.section === sec);
+      if (!gs.length) return null;
+      return h("div", { class: "ksec" }, sec === "servers" ? null : h("h3", { text: title }), ...gs.map(keyGroup));
+    }));
 }
 
 // ------------------------------------------------------------------ an agent's model: one way to choose it, everywhere

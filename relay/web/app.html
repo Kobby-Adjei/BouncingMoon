@@ -740,16 +740,36 @@ label.check { display: inline-flex; align-items: center; gap: 8px; }
 .toolbar .btn { min-height: 30px; }
 .toolbar .tool { font-size: 15px; }
 /* Keys: one row per company, its state and what uses it, the actions on the right; a form or a warning opens under it */
-.klist { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line2); }
-.krow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; padding: 10px 2px; border-bottom: 1px solid var(--line2); }
-.krow:focus { outline: none; } .krow:focus-visible, .krow.at { box-shadow: inset 3px 0 0 var(--blue); }
-.krow .kmain { display: flex; gap: 9px; align-items: flex-start; min-width: 0; }
-.krow .grow { display: flex; flex-direction: column; min-width: 0; padding-left: 0; }
-.krow .kname b { font-weight: 500; }
-.krow .kname .dim { font-size: 13.5px; }
-.krow .kstate { font-size: 13.5px; margin-top: 2px; overflow-wrap: anywhere; }
-.krow .kstate.dim { color: var(--ink2); }
-.krow .kuse { font-size: 13.5px; }
+/* Keys: groups of keys per company, no boxes or rules; space between companies, colour only for a key's state */
+.kbox { display: grid; gap: 0; }
+.kpaste { position: relative; }
+.kpaste .kpi { position: absolute; left: 12px; top: 11px; color: var(--ink2); pointer-events: none; }
+.kpaste .field { padding-left: 36px; height: 40px; }
+.kpaste .err:empty { display: none; }
+.ksec > h3, .kgrp .khead h3 { font: 400 18px/1.3 var(--serif); margin: 26px 0 0; }
+.kgrp { padding: 6px 0 2px; }
+.kgrp:focus { outline: none; } .kgrp.at > .khead .kname b { color: var(--blue); }
+.khead { display: flex; align-items: center; gap: 10px; min-height: 40px; }
+.khead .kname b { font-weight: 500; } .khead .kname .dim { font-size: 13.5px; }
+.khead .av { box-shadow: none; background: none; } .khead .av.logo i { width: 80%; height: 80%; }
+.khead:has(h3) { margin-top: 22px; } .kgrp .khead h3 { margin: 0; }
+dialog.sheet.wide:has(.keys) { width: min(1180px, calc(100vw - 24px)); }
+.kadd { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; font-size: 15px; white-space: nowrap; }
+.kadd:hover { text-decoration: underline; }
+.klist { margin: 0 0 4px 32px; padding: 0; list-style: none; }
+.krow { display: grid; grid-template-columns: 34px minmax(160px, 1.2fr) minmax(150px, 1fr) minmax(120px, 1.1fr) auto; align-items: center; gap: 2px 14px; padding: 6px 0; border-radius: 6px; }
+.krow.lift { opacity: .5; } .krow.over { background: var(--hover, var(--line2)); }
+.krow[draggable="true"] .kpos { cursor: grab; }
+.krow .kpos { display: inline-flex; align-items: center; gap: 4px; color: var(--ink2); font: 13.5px var(--mono); }
+.krow .klab { display: flex; flex-direction: column; min-width: 0; }
+.krow .klab b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.krow .kid { font: 13.5px var(--mono); color: var(--ink2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.krow .kstate { display: inline-flex; align-items: center; gap: 7px; font-size: 15px; }
+.krow .kstate .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: currentColor; }
+.krow .kstate.ok { color: var(--green); } .krow .kstate.no { color: var(--red); } .krow .kstate.dim { color: var(--ink2); }
+.krow .kstate.rest { color: var(--amber); } .krow .kstate.rest .dot { background: none; border: 2px dashed currentColor; width: 10px; height: 10px; }
+.krow .kuse { font-size: 13.5px; color: var(--ink2); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.krow .kuse b { color: var(--ink); font-weight: 400; } .krow .kuse.dim b { color: inherit; }
 .arow .akey { display: flex; width: fit-content; align-items: center; gap: 6px; padding: 0; margin-top: 3px; font-size: 13.5px; text-align: left; }
 .arow .akey.quiet { color: var(--ink2); text-decoration: none; } .arow .akey.quiet:hover { color: var(--ink); text-decoration: underline; }
 .arow .akey svg.i { width: 14px; height: 14px; }
@@ -758,16 +778,21 @@ label.check { display: inline-flex; align-items: center; gap: 8px; }
 .ib:hover { background: var(--line2); color: var(--ink); } .ib.danger:hover { color: var(--red); }
 .ib:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
 .btn.small svg.i { margin-right: 4px; }
-.krow .kmodels { font-size: 13.5px; margin-top: 2px; overflow-wrap: anywhere; }
-.krow .kacts { display: flex; gap: 2px; align-items: flex-start; padding-top: 1px; white-space: nowrap; }
-.krow .kform, .krow .confirm { grid-column: 1 / -1; }
-.krow .kform { display: grid; gap: 8px; margin: 6px 0 2px 31px; }
-.krow .confirm { margin: 6px 0 2px 31px; }
-.krow .kform .row { align-items: center; }
-.krow .howto { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; }
-.krow .howto svg.i { width: 12px; height: 12px; fill: currentColor; stroke: none; }
-.krow .howvid { width: 100%; max-width: 860px; border-radius: 6px; background: #000; cursor: pointer; }
-.krow .howvid:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.krow .kacts { display: flex; gap: 2px; white-space: nowrap; }
+.krow > .kform, .krow > .confirm { grid-column: 2 / -1; }
+.kform { display: grid; gap: 10px; margin: 6px 0 12px; }
+.kgrp > .kform { margin-left: 32px; }
+.kform .kfields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 10px 14px; }
+.kform.three .kfields { grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) minmax(0, 1.6fr); }
+.kform.one { display: flex; gap: 8px; align-items: center; } .kform.one .field { max-width: 320px; }
+.kform .row { align-items: center; }
+.kform .err:empty { display: none; }
+.krow > .confirm { margin: 6px 0 8px; border: 0; padding: 0; }
+.kform .howto { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; text-decoration: none; }
+.kform .howto:hover { text-decoration: underline; }
+.kform .howto svg.i { width: 12px; height: 12px; fill: currentColor; stroke: none; }
+.kform .howvid { width: 100%; max-width: 860px; border-radius: 6px; background: #000; cursor: pointer; }
+.kform .howvid:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 /* an agent's model: Plan default, Let my agents choose, I'll pick (with its list) */
 label.opt { cursor: pointer; }
 label.opt input { flex: none; margin: 0; }
@@ -1218,7 +1243,10 @@ table.t.newteam td { vertical-align: middle; }
   .talk { margin-left: 0; }
   .tbtns { margin-left: 0; }
   .mrow { grid-template-columns: 26px minmax(0, 1fr) 44px; } .mrow .amodel { grid-column: 2; grid-row: 2; }
-  .krow .kform, .krow .confirm { margin-left: 0; }
+  .klist, .kgrp > .kform { margin-left: 0; }
+  .krow { grid-template-columns: 26px minmax(0, 1fr) auto; } .krow .kstate { grid-column: 2; } .krow .kuse { grid-column: 2; }
+  .krow .kacts { grid-column: 3; grid-row: 1; } .krow > .kform, .krow > .confirm { grid-column: 1 / -1; }
+  .kform .kfields, .kform.three .kfields { grid-template-columns: minmax(0, 1fr); }
   /* two runs' code on a phone: long lines wrap inside the screen, the line numbers narrower */
   .diff { min-width: 0; }
   .dl { grid-template-columns: 2.4em 2.4em minmax(0, 1fr); }
