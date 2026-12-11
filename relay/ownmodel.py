@@ -70,7 +70,7 @@ def _resolve(host, port):
 
 def clean_url(raw) -> tuple:
     """(base url, host) of an address a person gave, or OwnError saying why it can't be used. https only, a public host,
-    nothing that could carry a credential (user:pass@, ?query, #fragment)."""
+    nothing that could carry a credential (user:pass@, ?query, #fragment). A bare address gets /v1."""
     url = str(raw or "").strip()
     if not url:
         raise OwnError("Paste your server's address, like https://my-box.example.com/v1.")
@@ -95,7 +95,9 @@ def clean_url(raw) -> tuple:
     netloc = f"[{host}]" if ":" in host else host
     if port and port != 443:
         netloc += f":{port}"
-    path = (u.path or "").rstrip("/")
+    # an address with no path is the server's root: OpenAI-compatible servers (Modal, vLLM, Ollama, LM Studio) answer
+    # under /v1, so that is added, as people often paste the bare address
+    path = (u.path or "").rstrip("/") or "/v1"
     return f"https://{netloc}{path}", host
 
 

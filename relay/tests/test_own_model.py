@@ -175,6 +175,16 @@ def test_a_public_server_lists_its_models_and_an_agent_takes_a_step_on_it(lab, s
     assert next(k for k in c.get("/me/keys", headers=H(kobby)).json()["keys"] if k["id"] == "own")["status"] == "none"
 
 
+def test_a_bare_address_gets_v1(lab, server):
+    """People paste the address Modal shows, without /v1: it is added, and the models are listed from there."""
+    c, app, kobby = lab
+    r = add_server(c, kobby, "https://llm.example.org")
+    assert r.status_code == 200, r.text
+    assert server.seen[-1]["path"] == "/v1/models" and r.json()["models"] == ["qwen3-32b", "llama-3.3-70b"]
+    assert OM.clean_url("https://llm.example.org/")[0] == "https://llm.example.org/v1"
+    assert OM.clean_url("https://llm.example.org/openai/v1")[0] == "https://llm.example.org/openai/v1"     # a path is kept as given
+
+
 def test_the_key_never_comes_back(lab, server):
     c, app, kobby = lab
     bad = add_server(c, kobby, URL, "wrong-key-0000-1111")
