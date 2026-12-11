@@ -999,6 +999,7 @@ function claim(remember) {
 
 // `was`: the sign-in that ended. The saved sign-in is cleared only if it is still that one: another tab may have saved a newer one.
 function signOut(message, was = KEY) {
+  KEYS = null;                                 // the next sign-in in this tab never sees these
   if (message && LAB) {                          // the session ended under them: remember where they were reading
     const at = [...app.querySelectorAll(".nb section.cell[data-cell]")].find((el) => el.getBoundingClientRect().bottom > 80);
     try { localStorage.setItem("bm_resume", JSON.stringify({ lab: LAB, cell: at ? at.dataset.cell : null })); } catch {}
@@ -5854,7 +5855,8 @@ function drawSide() {
   if (old) old.replaceWith(sidebar());
 }
 async function loadKeys() {
-  try { KEYS = await api("GET", "/me/keys"); } catch (x) { KEYS = { keys: [], ok_under: null, err: x.message }; }
+  // a failed refresh keeps the keys it had (offline, a restart); with none yet, it says what went wrong
+  try { KEYS = await api("GET", "/me/keys"); } catch (x) { if (!KEYS || KEYS.err) KEYS = { keys: [], groups: [], ok_under: null, err: x.message }; }
   return KEYS;
 }
 const KEY_NAME = { claude: "Anthropic", openai: "OpenAI", gemini: "Google", grok: "xAI", openrouter: "OpenRouter", own: "model server" };
