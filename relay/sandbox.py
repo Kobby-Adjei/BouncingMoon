@@ -78,7 +78,7 @@ def spec_of(lab=None) -> dict:
     hf_gpu = pick.get("hf_gpu") if pick.get("hf_gpu") in hf and hf[pick["hf_gpu"]]["gpu"] else hfjobs.GPU_DEFAULT
     # where approved runs go: Modal, or the head's Hugging Face account (cells an agent runs itself are always Modal's)
     return {"cpus": cores, "memory_gb": SIZES[cores], "gpu": gpu, "provider": "hf" if pick.get("provider") == "hf" else "modal",
-            "hf_cpu": hf_cpu, "hf_gpu": hf_gpu}
+            "hf_cpu": hf_cpu, "hf_gpu": hf_gpu, "modal_key": pick.get("modal_key") if isinstance(pick.get("modal_key"), str) else None}
 
 
 def per_second(gpu: bool = False, spec: Optional[dict] = None) -> float:
@@ -385,10 +385,18 @@ class Cloud:
     def has_key(self, person: str) -> bool:
         return bool(self.token(person))
 
-    def token(self, person: str) -> Optional[str]:
+    def token(self, person: str, lab=None) -> Optional[str]:
         """The person's own Modal token, else the hub's (RELAY_MODAL_TOKEN, "id:secret"): an owner who sets it pays
-        for every lab's cloud time, so nobody they invite needs a Modal account to run a pandas script."""
+        for every lab's cloud time, so nobody they invite needs a Modal account to run a pandas script. A notebook whose
+        head picked one of their Modal keys runs on that one; if it was removed, on none (never another account)."""
+        pick = spec_of(lab)["modal_key"] if lab is not None else None
+        if pick:
+            return self.hub.vault.held_for(person, KEY_NAME, pick)[0]
         return self.hub.vault.ai_key(person, KEY_NAME) or (os.environ.get("RELAY_MODAL_TOKEN") or "").strip() or None
+
+    def key_names(self, person: str) -> list:
+        """The names of the person's Modal keys, in their order (a notebook may be set to one)."""
+        return [x["key"] for x in self.hub.vault.pool(person, KEY_NAME)]
 
     def hf_token(self, person: str) -> Optional[str]:
         """The person's own Hugging Face token: Jobs bill their account. The hub never pays for these."""
@@ -400,7 +408,9 @@ class Cloud:
     def runs_ready(self, lab, models: bool = False) -> bool:
         """The notebook's cloud can take an approved run: Hugging Face's token, or Modal's (a run that calls models is
         always Modal's)."""
-        return self.can_run(lab["head"], "hf" if spec_of(lab)["provider"] == "hf" and not models else "modal")
+        if spec_of(lab)["provider"] == "hf" and not models:
+            return self.can_run(lab["head"], "hf")
+        return bool(self.token(lab["head"], lab)) if spec_of(lab)["modal_key"] else self.can_run(lab["head"], "modal")
 
     def own_token(self, person: str) -> Optional[str]:
         """The person's own Modal token only: the cloud a member offers a notebook bills that member, never the hub."""
@@ -619,7 +629,7 @@ class Cloud:
         except Exception as e:                         # Modal's own words (a file it couldn't copy or clear, say) lose the key
             from .vault import scrub
             try:
-                token = self.token(lab["head"])
+                token = self.token(lab["head"], lab)
             except Exception:
                 token = None
             raise RuntimeError(scrub(str(e), token)[:500]) from None
@@ -638,7 +648,7 @@ class Cloud:
             raise SandboxError(f"{lab['head']} stopped everything in this notebook: nothing new runs. Stop here; you're woken when they say Go.")
         if not runs_code(lab):
             raise SandboxError(f"{lab['head']} asks to approve each run in this lab. Propose it with run_experiment instead.")
-        token = self.token(lab["head"])
+        token = self.token(lab["head"], lab)
         if not token and spec_of(lab)["provider"] == "hf":
             raise SandboxError("This notebook's cloud is Hugging Face, which runs approved runs only. Propose it with run_experiment instead.")
         if not token:
@@ -852,7 +862,7 @@ class Cloud:
                                                                     " ORDER BY id", (r["task"], run_id))
                      if json.loads(x["manifest"] or "{}").get("box") == m["box"]]          # only what ran in the same sandbox
             rid = c.execute("INSERT INTO code_reruns(run,by,status,created) VALUES (?,?,?,?)", (run_id, me["handle"], "running", hub.now())).lastrowid
-        token = self.token(lab["head"])
+        token = self.token(lab["head"], lab)
         if not token:
             with hub.store.tx() as c:
                 c.execute("UPDATE code_reruns SET status='failed', stderr=?, seconds=0, finished=? WHERE id=?",
@@ -1005,7 +1015,7 @@ class Cloud:
         # one approved to run sealed (autopilot, overnight) stays sealed: never a Job, whatever the notebook picked since
         sealed = bool("sealed_only" in x.keys() and x["sealed_only"])
         hf = size["provider"] == "hf" and not payer and not models and not sealed
-        token = self.hf_token(lab["head"]) if hf else self.own_token(payer) if payer else self.token(lab["head"])
+        token = self.hf_token(lab["head"]) if hf else self.own_token(payer) if payer else self.token(lab["head"], lab)
         if not token:
             return ex.cloud_finish(eid, None, f"{lab['head']} has no Hugging Face token in Keys, so the cloud couldn't run it." if hf
                                    else f"Runs that call models run on Modal, and {lab['head']} has no Modal key in Keys." if models and size["provider"] == "hf"

@@ -293,6 +293,7 @@ class CloudSpecIn(BaseModel):
     provider: Optional[str] = Field(default=None, max_length=8)          # where approved runs go: modal or hf (hfjobs.py)
     hf_cpu: Optional[str] = Field(default=None, max_length=24)           # hfjobs.FLAVORS: the machine a run gets there
     hf_gpu: Optional[str] = Field(default=None, max_length=24)           # and the one a GPU run gets
+    modal_key: Optional[str] = Field(default=None, max_length=64)        # which of the head's Modal keys runs it ("": the first)
 
 
 class LabEdit(BaseModel):
@@ -1114,6 +1115,10 @@ class Labs:
                 provider = b.provider if b.provider is not None else was["provider"]
                 hf_cpu = b.hf_cpu if b.hf_cpu is not None else was["hf_cpu"]
                 hf_gpu = b.hf_gpu if b.hf_gpu is not None else was["hf_gpu"]
+                mk = (b.modal_key or None) if b.modal_key is not None else was["modal_key"]
+                if b.modal_key and (me["handle"] != r["head"]
+                                                    or not getattr(self.hub, "cloud", None) or b.modal_key not in self.hub.cloud.key_names(r["head"])):
+                    raise LabError("That isn't one of your Modal keys in Keys.")
                 if cores not in SIZES:
                     raise LabError("Pick a size: " + ", ".join(f"{k} cores" for k in SIZES) + ".")
                 if gpu not in GPUS:
@@ -1127,14 +1132,17 @@ class Labs:
                 cloud = getattr(self.hub, "cloud", None)
                 if provider == "hf" and was["provider"] != "hf" and not (cloud and cloud.can_run(me["handle"], "hf")):
                     raise LabError("Add your Hugging Face token in Keys first: Jobs run on your own Hugging Face account.")
-                now_ = {"cores": cores, "gpu": gpu, "provider": provider, "hf_cpu": hf_cpu, "hf_gpu": hf_gpu}
-                if now_ != {"cores": was["cpus"], "gpu": was["gpu"], "provider": was["provider"], "hf_cpu": was["hf_cpu"], "hf_gpu": was["hf_gpu"]}:
+                now_ = {"cores": cores, "gpu": gpu, "provider": provider, "hf_cpu": hf_cpu, "hf_gpu": hf_gpu, **({"modal_key": mk} if mk else {})}
+                if now_ != {"cores": was["cpus"], "gpu": was["gpu"], "provider": was["provider"], "hf_cpu": was["hf_cpu"], "hf_gpu": was["hf_gpu"],
+                            **({"modal_key": was["modal_key"]} if was["modal_key"] else {})}:
                     sets.append("cloud_spec=?"); args.append(json.dumps(now_))
                     an = lambda g: f"{'an' if g[0] in 'AEHLR' else 'a'} {g}"
                     if provider == "hf":
                         f, g = FLAVORS[hf_cpu], FLAVORS[hf_gpu]
                         said = (f"Approved runs now go to Hugging Face Jobs: {f['label']} ({f['cpus']} CPUs, {f['memory_gb']} GB); "
                                 f"a GPU run gets {an(g['gpu'])} ({g['label']}). Jobs always have the internet.")
+                    elif mk != was["modal_key"] and (cores, gpu) == (was["cpus"], was["gpu"]):
+                        said = "Cloud runs now use another of the head's Modal keys." if mk else "Cloud runs now use the head's first Modal key."
                     else:
                         said = f"The cloud machine is now {cores} cores and {SIZES[cores]} GB on Modal; a GPU run gets {an(gpu)}."
                     self.event_in(c, r["thread"], "lab", said, by=me["handle"])

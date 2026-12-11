@@ -233,6 +233,8 @@ class HostedIn(BaseModel):
     name: str = Field(min_length=1, max_length=32)
     model: Optional[str] = Field(default=None, max_length=160)
     server: Optional[str] = Field(default=None, max_length=64)     # own: which model server (its key's name in Keys); else unused
+    key: Optional[str] = Field(default=None, max_length=64)        # any other company: one of the person's keys for it (its name
+                                                                   # in Keys); none: the first key in their order
 
 
 def key_kind(provider: str) -> str:
@@ -241,8 +243,9 @@ def key_kind(provider: str) -> str:
 
 
 def pinned(provider: str, cfg: Optional[dict] = None) -> Optional[str]:
-    """The one key an agent is pinned to (an own-server agent's server), or None: it runs on its person's first key."""
-    return (cfg or {}).get("server") or None if provider == "own" else None
+    """The one key an agent is pinned to (an own-server agent's server; any other agent's chosen key), or None: it runs
+    on its person's first key. A pinned key that is removed leaves the agent with no key: it never moves to another."""
+    return ((cfg or {}).get("server") if provider == "own" else (cfg or {}).get("key")) or None
 
 
 OWN_LEGACY = "ai-own"          # the one server a person could keep before there were many: its key keeps this name
@@ -772,6 +775,8 @@ class Hosted:
         return {**{k_: cfg[k_] for k_ in ("provider", "model", "label")}, "company": p.get("company"), "state": state,
                 "key": (kind or "").replace("ai-", "", 1),                  # its group in Keys
                 "server": k["name"] if k and mine and cfg["provider"] == "own" else None,      # the very key it runs on
+                "on_key": k["name"] if k and mine else None, "on_label": k["label"] if k and mine else None,
+                "pinned": bool(pinned(cfg["provider"], cfg)) if mine else None,
                 "host": (json.loads(k["hosts"] or "[]") or [None])[0] if k and mine and cfg["provider"] == "own" else None,
                 "maker": company_of(cfg["provider"], cfg.get("model")),     # the company whose model it runs
                 "problem": k["problem"] if state == "key_problem" else None, "person": person}
@@ -779,6 +784,30 @@ class Hosted:
     def _problem(self, person: str, provider: str, text: str, kid: Optional[str] = None, cfg: Optional[dict] = None) -> None:
         """The company refused the person's key (that very key, `kid`): Keys says so, and every agent on it shows it."""
         self.hub.vault.mark(person, key_kind(provider), text, kid, named=pinned(provider, cfg), prefer=prefer(provider))
+
+    def set_key(self, me: str, handle: str, name: Optional[str]) -> dict:
+        """Which of its person's keys an agent runs on (a model server, for an own-server agent). None: the first key in
+        their order (an own-server agent: their first server). Its next step uses it."""
+        with self.hub.store.ro() as c:
+            cfg = self.config(c, handle)
+            person = self.hub.person_of(c, handle)
+        if not cfg:
+            raise HostedError(f"{handle} isn't run by BouncingMoon.")
+        if me != person:
+            raise HostedError(f"Only {person} can change which key {handle} uses.")
+        p = PROVIDERS[cfg["provider"]]
+        if name not in (None, "") and name not in [k["key"] for k in self.hub.vault.pool(me, p["key"])]:
+            raise HostedError(f"That isn't one of your {p['company']} keys in Keys." if cfg["provider"] != "own"
+                              else "That isn't one of your model servers in Keys.")
+        field = "server" if cfg["provider"] == "own" else "key"
+        with self.hub.store.tx() as c:
+            cfg = self.config(c, handle)
+            if name in (None, ""):
+                cfg.pop(field, None)
+            else:
+                cfg[field] = name
+            c.execute("UPDATE agents SET hosted=? WHERE handle=?", (json.dumps(cfg), handle))
+        return {"handle": handle, field: name or None}
 
     def set_model(self, me: dict, handle: str, model: str) -> dict:
         """Switch an agent BouncingMoon runs to another model of the same company. Its next task uses it."""
@@ -907,11 +936,15 @@ class Hosted:
                 raise HostedError("Pick which of your model servers it runs on: "
                                   + ", ".join(s["label"] for s in have) + ".")
             server = self.own_server(me["handle"], body.server)
-        if not (self.hub.vault.named_key(me["handle"], server) if server else self.hub.vault.ai_key(me["handle"], p["key"])):
+        elif body.key not in (None, ""):                    # one of this company's keys, by its name in Keys
+            if body.key not in [k["key"] for k in self.hub.vault.pool(me["handle"], p["key"])]:
+                raise HostedError(f"That isn't one of your {p['company']} keys in Keys.")
+        pin = server or (body.key if body.provider != "own" and body.key else None)
+        if not (self.hub.vault.named_key(me["handle"], pin) if pin else self.hub.vault.ai_key(me["handle"], p["key"])):
             raise HostedError(f"{p['missing']}: BouncingMoon calls it there." if p.get("missing") else
                               f"Add your {p['company']} key in Keys first: BouncingMoon calls {p['label']} with it.")
         model = (body.model or p["default"] or "").strip()
-        extra = {"server": server} if server else {}
+        extra = {"server": server} if server else {"key": body.key} if body.provider != "own" and body.key else {}
         if model == "auto":                                 # "Let my agents choose": each task's model is proposed and approved
             return self._insert(me, handle, body.provider, "auto", self.auto_label(body.provider), extra)
         if body.provider == "openrouter":
@@ -1972,6 +2005,13 @@ def mount(app, hub, hosted: Hosted) -> None:
     def run_step(lab_id: str, body: dict, me: dict = Depends(auth)):
         step = (body or {}).get("step")
         return guard(hosted.run_step, me, lab_id, str((body or {}).get("what") or ""), int(step) if isinstance(step, int) else None)
+
+    @app.put("/hosted/agents/{handle}/key")
+    def set_key(handle: str, body: dict, me: dict = Depends(auth)):
+        name = (body or {}).get("key") if isinstance(body, dict) else None
+        if name is not None and not isinstance(name, str):
+            raise HTTPException(422, "Send {\"key\": \"…\"}, its name in Keys, or null for the first key.")
+        return guard(hosted.set_key, person(me)["handle"], handle, name)
 
     @app.put("/hosted/agents/{handle}")
     def set_model(handle: str, body: dict, me: dict = Depends(auth)):
