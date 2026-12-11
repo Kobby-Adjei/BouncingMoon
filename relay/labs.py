@@ -517,7 +517,7 @@ class Labs:
                 why = sentences(last["result"])
                 to = next((m["handle"] for m in agents if m["handle"] != last["owner"] and hosted and hosted.works_alone(c, m["handle"])), None)
                 out.append({"kind": "step_stuck", "who": last["owner"], "task": last["id"], "fix": "reassign", "to": to,
-                            "text": f"Step {r['step'] + 1}, {x['current']['name']}, hasn't moved for {ago(hub.now() - (last['touched'] or hub.now()))}. "
+                            "text": f"Step {r['step'] + 1} hasn't moved in {ago(hub.now() - (last['touched'] or hub.now()))}. "
                                     f"{name(last['owner'])} can't {'wrap it up' if last['purpose'] == 'wrapup' else 'start it'}"
                                     + (f": {why}" if why else ".")})
         if tk:
@@ -539,7 +539,7 @@ class Labs:
                             else f"{name(t['owner'])} stopped on “{gist(t['what'])}”" + (f": {why}" if why else ".") if card.get("action") == "carry"
                             else f"{name(t['owner'])} is stuck on “{gist(t['what'])}”" + (f": {why}" if why else "."))
                     out.append({"kind": "stuck", "who": t["owner"], "task": t["id"], "fix": "open_task", "cause": cause, "text": text,
-                                "_why": f"“{gist(t['what'])}”" + (f": {why}" if why else "")})
+                                "_why": why or f"“{gist(t['what'])}”"})
                 elif hub.now() - (t["touched"] or 0) > QUIET_AFTER and not (getattr(hub, "talk", None) and hub.talk.blocked(c, t["id"])):
                     out.append({"kind": "quiet", "who": t["owner"], "task": t["id"], "fix": "open_task",
                                 "text": f"{name(t['owner'])} went quiet on “{gist(t['what'])}”: nothing from it in {ago(hub.now() - t['touched'])}."})
@@ -568,7 +568,7 @@ class Labs:
                 at = out.index(ps[0])
                 out[:] = [p for p in out if not any(p is q for q in ps)]
                 out.insert(at, {"kind": "repeat", "who": h, "task": ps[-1]["task"], "tasks": [p["task"] for p in ps], "fix": "open_task",
-                                "text": f"{name(h)} is stuck on {len(ps)} tasks here, so it may be going round in circles. The latest: {ps[-1]['_why']}"})
+                                "text": f"{name(h)} got stuck {len(ps)} times. Latest: {ps[-1]['_why']}"})
         for p in out:
             p.pop("_why", None)
         lo = getattr(hub, "listener_out", None)
@@ -1872,7 +1872,7 @@ REPEAT_AFTER = 3                                    # stuck tasks of one agent i
 def ago(seconds: float) -> str:
     m = int(seconds // 60)
     if m < 60:
-        return f"{max(m, 1)} minute" + ("s" if m != 1 else "")
+        return f"{max(m, 1)} minute" + ("s" if m > 1 else "")
     h = m // 60
     if h < 48:
         return f"{h} hour" + ("s" if h != 1 else "")

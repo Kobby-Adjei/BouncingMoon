@@ -5251,7 +5251,7 @@ function nextSteps() {
       alt: can ? [{ label: "See the test", k: "see", run: () => jump(did) }] : null });
   }
   // what waits for you comes first, a limit before anything it stopped (a task stuck at the limit is the same thing)
-  const rank = { hub_address: 0, budget: 0, cloud_limit: 0, approval: 1, join: 1, offer: 1, key: 2, asleep: 3, helper_old: 3, stuck: 4, quiet: 4, machine: 5 };
+  const rank = { hub_address: 0, budget: 0, cloud_limit: 0, approval: 1, join: 1, offer: 1, key: 2, step_stuck: 2, asleep: 3, helper_old: 3, stuck: 4, repeat: 4, quiet: 4, machine: 5 };
   const limited = lab.problems.some((p) => p.kind === "budget" || p.kind === "cloud_limit");
   const probs = lab.problems.filter((p) => p.kind in rank && !(limited && (p.kind === "stuck") && /limit|cloud time|AI budget/i.test(p.text)))
     .sort((a, b) => rank[a.kind] - rank[b.kind]);
@@ -5339,7 +5339,7 @@ function nextSteps() {
   return out.map((x, i) => [x, i]).sort((a, b) => first(a[0]) - first(b[0]) || a[1] - b[1]).map(([x]) => x);
 }
 // what blocks on you (a run or a question waiting, a limit, a key, stuck work) comes before what would only help
-const NEEDS_YOU = new Set(["stopped", "hub-address", "budget", "cloud_limit", "key", "fetch", "held", "approve", "lock-run", "model", "question", "proposal", "join", "offer", "note", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"]);
+const NEEDS_YOU = new Set(["stopped", "hub-address", "budget", "cloud_limit", "key", "fetch", "held", "approve", "lock-run", "model", "question", "proposal", "join", "offer", "note", "signoff", "step-stuck", "stuck", "repeat", "quiet", "asleep", "helper-old", "machine"]);
 // A decision as a row: its words, one main button, the rest behind ⋯, and for a stuck task the faces to give it to.
 // The main button is the one marked first among its choices, else its own action. "Go to it" is the row's words.
 function rowOf(x) {
@@ -5358,7 +5358,7 @@ function rowOf(x) {
 function barPick() {
   if (!NB || !isPerson()) return null;
   const all = nextSteps();
-  const order = ["stopped", "hub-address", "budget", "cloud_limit", "fetch", "key", "question", "held", "model", "proposal", "approve", "lock-run", "join", "offer", "note", "signoff", "stuck", "quiet", "asleep", "helper-old", "machine"];
+  const order = ["stopped", "hub-address", "budget", "cloud_limit", "fetch", "key", "question", "held", "model", "proposal", "approve", "lock-run", "join", "offer", "note", "signoff", "step-stuck", "stuck", "repeat", "quiet", "asleep", "helper-old", "machine"];
   const needs = all.filter((x) => NEEDS_YOU.has(x.k)).map((x, i) => [x, i]).sort((a, b) => order.indexOf(a[0].k) - order.indexOf(b[0].k) || a[1] - b[1]).map(([x]) => rowOf(x));
   return { all, needs, ideas: all.filter((x) => !NEEDS_YOU.has(x.k)) };
 }

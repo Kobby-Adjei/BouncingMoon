@@ -32,7 +32,7 @@ def test_a_step_whose_wrap_up_is_stuck_says_so_and_goes_to_another_agent(lab):
     ps = probs(c, kobby, lx["id"])
     row = next(p for p in ps if p["kind"] == "step_stuck")
     assert row["task"] == n and row["who"] == "glm" and row["to"] == "kimi" and row["fix"] == "reassign"
-    assert row["text"].startswith("Step 1, Plan, hasn't moved for") and "glm can't wrap it up: Your model server says" in row["text"]
+    assert row["text"].startswith("Step 1 hasn't moved in ") and "glm can't wrap it up: Your model server says" in row["text"]
     assert not any(p["kind"] == "stuck" and p.get("task") == n for p in ps)          # said once, as the step's row
 
     r = c.post(f"/tasks/{n}/reassign", headers=H(kobby), json={"to": "kimi"})
@@ -52,7 +52,7 @@ def test_an_agent_stuck_again_and_again_is_one_row(lab):
     ps = probs(c, kobby, lx["id"])
     rep = [p for p in ps if p["kind"] == "repeat"]
     assert len(rep) == 1 and rep[0]["who"] == "kimi" and rep[0]["tasks"] == ids and rep[0]["task"] == ids[-1]
-    assert rep[0]["text"].startswith("kimi is stuck on 4 tasks here") and "“Check task 3”: The lab will not record" in rep[0]["text"]
+    assert rep[0]["text"] == "kimi got stuck 4 times. Latest: The lab will not record this verdict while the original task is unfinished."
     assert not any(p["kind"] == "stuck" and p["who"] == "kimi" for p in ps)
     assert all("_why" not in p for p in ps)
     # two are not a pattern
