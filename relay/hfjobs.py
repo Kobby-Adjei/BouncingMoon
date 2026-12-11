@@ -246,6 +246,28 @@ sys.exit(code)
 '''
 
 
+def unpack(blob) -> list:
+    """out/ as a machine sent it back (a .tar.gz): [(name, bytes)], within the cloud's limits (Jobs and Lambda alike)."""
+    from .sandbox import FILES_MAX, OUT_MAX
+    if not blob:
+        return []
+    files, seen, total = [], 0, 0
+    try:                                          # a stream, member by member: never more than one file in memory,
+        with tarfile.open(fileobj=io.BytesIO(blob), mode="r|gz") as t:      # and it stops at the limits
+            for m in t:
+                seen += 1
+                total += max(0, m.size)
+                if seen > FILES_MAX * 2 or total > FILES_MAX * OUT_MAX or len(files) >= FILES_MAX:
+                    break
+                name = os.path.basename(m.name)
+                if m.isfile() and name and name == m.name and 0 < m.size <= OUT_MAX:
+                    f = t.extractfile(m)
+                    files.append((name, f.read(OUT_MAX + 1)[:OUT_MAX]))
+    except (tarfile.TarError, OSError, EOFError, ValueError):
+        return files
+    return files
+
+
 class HFBox:
     """One Hugging Face Job for one approved run, in the shape sandbox.ModalBox has: files go into a folder here, the
     code runs as a Job, out/ comes back. `api`: Jobs (a test passes its own); `hub_url`: where the Job reaches the hub."""
@@ -378,25 +400,8 @@ class HFBox:
                 "streamed": bool(out)}
 
     def outputs(self) -> list:
-        from .sandbox import FILES_MAX, OUT_MAX
         h = self.handoff.get(self.tok) if self.tok else None
-        if not h or not h.get("out"):
-            return []
-        files, seen, total = [], 0, 0
-        try:                                          # a stream, member by member: never more than one file in memory,
-            with tarfile.open(fileobj=io.BytesIO(h["out"]), mode="r|gz") as t:      # and it stops at the limits
-                for m in t:
-                    seen += 1
-                    total += max(0, m.size)
-                    if seen > FILES_MAX * 2 or total > FILES_MAX * OUT_MAX or len(files) >= FILES_MAX:
-                        break
-                    name = os.path.basename(m.name)
-                    if m.isfile() and name and name == m.name and 0 < m.size <= OUT_MAX:
-                        f = t.extractfile(m)
-                        files.append((name, f.read(OUT_MAX + 1)[:OUT_MAX]))
-        except (tarfile.TarError, OSError, EOFError, ValueError):
-            return files
-        return files
+        return unpack(h.get("out") if h else None)
 
     def close(self) -> None:
         import shutil
@@ -415,17 +420,23 @@ class HFBox:
             pass
 
 
-def mount(app, handoff: Handoff = HANDOFF) -> None:
+def mount(app, handoff: Handoff = HANDOFF, prefix: str = "/cloud/hf") -> None:
     """The two addresses a Job uses: its bundle, and its out/ files back. The run's random token, in a header (never in
-    the path, which access logs keep), is the only key, and it works only while its run does."""
-    @app.get("/cloud/hf/bundle")
+    the path, which access logs keep), is the only key, and it works only while its run does. `prefix`: a Lambda Labs
+    machine uses the same two under /cloud/lambda (lambdacloud.py); its bundle may not be packed yet (409: ask again)."""
+    @app.get(f"{prefix}/bundle")
     def bundle(request: Request):
         h = handoff.get(request.headers.get("x-bm-run", ""))
-        if not h or not os.path.exists(h["bundle"]):
+        if not h:
+            raise HTTPException(404, "No such run.")
+        h["seen"] = h.get("seen") or time.time()     # the machine reached the hub: it booted
+        if not h["bundle"]:
+            raise HTTPException(409, "Not packed yet: ask again in a moment.")
+        if not os.path.exists(h["bundle"]):
             raise HTTPException(404, "No such run.")
         return FileResponse(h["bundle"], media_type="application/x-tar")
 
-    @app.post("/cloud/hf/out")
+    @app.post(f"{prefix}/out")
     async def sent(request: Request):
         tok = request.headers.get("x-bm-run", "")
         if not handoff.get(tok):

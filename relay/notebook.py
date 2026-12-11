@@ -290,6 +290,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                               "stop_requested": e["stop_requested"], "replaces": e.get("replaces"), "from_run": e.get("from_run"),
                               "held": held_by_autopilot(c, lab["id"], e["id"]) if e["status"] == "proposed" else None,
                               "check": bool(t and t["kind"] == "check"),
+                              **({"machine": e["machine"]} if e.get("machine") else {}),     # its Lambda machine, or Modal instead
                               **({k: e[k] for k in ("filename", "preset", "requirements", "inputs", "outputs",
                                                    "started", "finished")} if whole_output else {}),
                               **({"models": e["model_labels"], "model_cap": e["model_cap"], "model_ids": e["model_ids"], "model_calls": calls_summary(c, e["id"])}

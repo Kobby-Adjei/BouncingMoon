@@ -197,6 +197,25 @@ FINISHED = ("done", "failed", "stopped", "timed_out", "declined")
 STAGE_MAX, STAGE_FILE_MAX, STAGE_FILES = 200 * 2**20, 50 * 2**20, 40     # a lab's files in one run (as in sandbox.py)
 
 
+
+MACHINE_KEYS = ("provider", "label", "gpu", "per_hour", "ready", "ended", "machine_seconds", "cost", "fallback", "tried", "why")
+
+
+def machine_of(r, seconds) -> Optional[dict]:
+    """Where a run from a Lambda notebook went, for its line in the notebook: the Lambda machine (GPU, price an hour,
+    ready, minutes on and cost once ended), or Modal when no GPU was needed or Lambda was sold out. Never a key or id."""
+    spec = json.loads(r["spec"]) if "spec" in r.keys() and r["spec"] else None
+    if not spec or not (spec.get("provider") == "lambda" or spec.get("fallback") or spec.get("why")):
+        return None
+    m = {k: spec[k] for k in MACHINE_KEYS if spec.get(k) is not None}
+    if m.get("provider") != "lambda":             # it ran on Modal instead: Modal's list price for the time it took
+        m["provider"] = "modal"
+        if r["finished"] and seconds:
+            from .sandbox import per_second
+            m["cost"] = round(seconds * per_second(bool(spec.get("gpu")), spec), 2)
+    return m
+
+
 class ExperimentError(Exception):
     pass
 
@@ -465,6 +484,9 @@ class Experiments:
              "lab_files": self.in_lab(r["thread"], r["runner"], r["cloud_by"] if "cloud_by" in r.keys() else None),
              "cloud_by": r["cloud_by"] if "cloud_by" in r.keys() else None,
              "pilot": bool(r["pilot"]) if "pilot" in r.keys() else False}
+        m = machine_of(r, d["seconds"])
+        if m:
+            d["machine"] = m
         if d["models"]:
             from .modelcalls import label
             d["model_words"] = models_words(d["models"], d["model_cap"], ids=d["model_ids"])
