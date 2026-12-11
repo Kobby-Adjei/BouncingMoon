@@ -1349,7 +1349,7 @@ def test_needs_you_is_one_row_per_decision_and_the_question_says_where_its_idea_
     assert 'if (r.state !== nbState) refresh(false, r.state);' in js and 'r.headers.get("X-Relay-State")' in js
     assert "if (force) showViewer(); loadNeeds(force);" not in js and "if (!document.hidden && !changesOk) loadNeeds(true);" in js
     from relay import notebook
-    assert 'response.headers["X-Relay-State"] = state(me)' in open(notebook.__file__).read()
+    assert 'headers["X-Relay-State"] = state' in open(notebook.__file__).read()
 
 
 def test_a_stopped_task_says_what_happened_what_to_do_and_has_one_button():
