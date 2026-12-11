@@ -654,9 +654,10 @@ def lineage_view(shown: list, ideas: list, labels: dict, tasks: dict, seeds: dic
 
 
 class Reads:
-    """Notebook reads, built once and shared. A read is kept under the reader's live state (hub.live_state, which moves
-    whenever anything in a lab of theirs changes), so a read after a change is always built again; and for at most TTL
-    seconds, so what depends on the clock (how long a task has been quiet) stays near now. While one read is being built,
+    """Notebook reads, built once and shared. A read is kept under the reader's live state (hub.live_state) and the
+    database's own change count (SQLite's data_version, which moves on every write by anyone), so a read after any write
+    is always built again; and for at most TTL seconds, so what depends on the clock (how long a task has been quiet)
+    stays near now. While one read is being built,
     others asking for the same one wait for it rather than building it again: on a big notebook a build takes seconds,
     and the app, its other tabs and the reads a change wakes would otherwise each pay for it, all at once."""
     TTL = 10.0
@@ -668,6 +669,15 @@ class Reads:
         self.lock = threading.Lock()
         self.done: "OrderedDict" = OrderedDict()         # key -> (built at, value)
         self.going: dict = {}                            # key -> [Event, value, error]: a build under way
+        self.watch = None                                # a connection of its own, only ever asked what changed
+
+    def version(self, db_path: str) -> int:
+        """SQLite's count of writes committed by any other connection: a new number means the database changed."""
+        import sqlite3
+        with self.lock:
+            if self.watch is None:
+                self.watch = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None)
+            return self.watch.execute("PRAGMA data_version").fetchone()[0]
 
     def get(self, key, make):
         import threading
@@ -763,7 +773,7 @@ def mount(app, auth) -> None:
             timing["gzip"] = (time.perf_counter() - t) * 1000
             return body, packed, ", ".join(f"{k};dur={v:.0f}" for k, v in timing.items())
         try:
-            key = (lab_id, me["handle"], me.get("role"), bool(hidden), bool(full), state)
+            key = (lab_id, me["handle"], me.get("role"), bool(hidden), bool(full), state, reads.version(app.state.store.db_path))
             body, packed, took = reads.get(key, make) if state else make()
         except Exception as e:
             if type(e).__name__ == "LabError":

@@ -124,3 +124,15 @@ def test_the_notebook_reads_no_source_text(board, monkeypatch):
     with app.state.store.ro() as cx:
         assert real(cx, n)[0]["context"]["match"] == "word word"
         assert real(cx, n, context=False)[0]["context"] is None
+
+
+def test_any_write_builds_it_again_even_one_that_wakes_nobody(board, monkeypatch):
+    c, app, kobby, labx = board
+    calls = counting(monkeypatch)
+    url = f"/labs/{labx['id']}/notebook"
+    a = c.get(url, headers=H(kobby))
+    with app.state.store.tx() as cx:                    # a write with no lab_changed: the live state doesn't move
+        cx.execute("UPDATE labs SET budget=42 WHERE id=?", (labx["id"],))
+    b = c.get(url, headers=H(kobby))
+    assert a.headers["X-Relay-State"] == b.headers["X-Relay-State"] and len(calls) == 2
+    assert b.json()["lab"]["budget"] == 42
