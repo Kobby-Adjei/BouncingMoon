@@ -999,6 +999,10 @@ class Cloud:
             out["picks"] = [by.get(t) or {"id": t, "label": lambdacloud.label_of(t), "per_hour": None, "available": False, "gone": True}
                             for t in picks]
             out["first_free"] = next((p for p in out["picks"] if p.get("available")), None)
+            # a run with no GPU: Modal runs it, or with no Modal key the cheapest pick (what its approval says)
+            cheap = sorted((p for p in out["picks"] if p.get("available") and p.get("per_hour") is not None), key=lambda p: p["per_hour"])
+            out["cpu_runs"] = "modal" if self.token(lab["head"], lab) else "cheapest"
+            out["cheapest"] = cheap[0] if cheap else None
         return out
 
     def lab_left(self, c, lab) -> float:
@@ -1062,6 +1066,13 @@ class Cloud:
         hf = size["provider"] == "hf" and not payer and not models and not sealed
         # a Lambda notebook: a GPU machine on the head's Lambda account, sealed in Docker; one that calls models stays on Modal
         lam, lam_key = size["provider"] == "lambda" and not payer and not models, None
+        # a run with no GPU needs no GPU machine: Modal runs it; with no Modal key, the cheapest GPU the head allowed does
+        note, cheapest = {}, False                   # note: where it went instead, and why (the run's line says it)
+        if lam and x["preset"] != "pytorch-gpu":
+            if self.token(lab["head"], lab):
+                lam, note = False, {"fallback": "no_gpu"}
+            else:
+                cheapest = True
         if lam:
             token, lam_key = self.lambda_token(lab["head"])
         else:
@@ -1094,12 +1105,24 @@ class Cloud:
                     raise SandboxError("This hub can't let a run call models.")
                 grant = mc.grant(eid)
                 calls = {"env": grant["env"], "hosts": None if network else [grant["host"]]}
+            if note.get("fallback") == "no_gpu":
+                ex.cloud_log(eid, "No GPU needed: ran on Modal.\n")
             if lam:
                 from .modelcalls import proxy_base
+                order = tuple(size["lambda_gpus"])
+                if cheapest:                          # no GPU needed and no Modal key: the cheapest allowed, by Lambda's price now
+                    try:
+                        price = {t["id"]: t["per_hour"] for t in lambdacloud.types_of(token)}
+                    except lambdacloud.LambdaError:
+                        price = {}
+                    order = tuple(sorted(order, key=lambda t: price.get(t, float("inf"))))
                 try:
                     box = self.LambdaBox(token, network=network, seconds=x["minutes"] * 60, packages=extra, gpu=gpu,
-                                         types=tuple(size["lambda_gpus"]), hub_url=self.hf_hub_url or proxy_base(),
+                                         types=order, hub_url=self.hf_hub_url or proxy_base(),
                                          watch=self.lambda_watch, owner=lab["head"], key=lam_key, experiment=eid)
+                    if cheapest:
+                        note = {"why": "no_modal"}
+                        ex.cloud_log(eid, f"No GPU needed, and no Modal key: ran on the cheapest GPU you allowed ({box.t['label']}).\n")
                 except lambdacloud.SoldOut as e:      # every GPU the head allowed is taken: Modal runs it, and the run says so
                     modal = self.token(lab["head"], lab)
                     tried = ", ".join(e.tried)
@@ -1107,7 +1130,7 @@ class Cloud:
                         return ex.cloud_finish(eid, None, f"GPUs sold out on Lambda ({tried}), and {lab['head']} has no Modal key "
                                                           "to run it on instead. Run it again later.", [])
                     ex.cloud_log(eid, f"GPUs sold out on Lambda ({tried}): ran on Modal.\n")
-                    lam, token = False, modal
+                    lam, token, note = False, modal, {"fallback": "sold_out", "tried": list(e.tried)}
                     gpu = (lambdacloud.modal_gpu(e.tried[0]) if e.tried else None) or gpu if gpu else None
                 except lambdacloud.Refused as e:      # the key itself: Keys shows it, as with any key a provider refused
                     from .vault import scrub
@@ -1116,8 +1139,10 @@ class Cloud:
                     raise SandboxError(why) from None
             if lam:
                 t = box.t
-                ex.set_spec(eid, {"provider": "lambda", "instance_type": t["id"], "label": t["label"], "gpu": t["gpu"], "gpus": t["gpus"],
-                                  "cpus": t["vcpus"], "memory_gb": t["memory_gb"], "per_hour": t["per_hour"]})
+                lam_spec = {"provider": "lambda", "instance_type": t["id"], "label": t["label"], "gpu": t["gpu"], "gpus": t["gpus"],
+                            "cpus": t["vcpus"], "memory_gb": t["memory_gb"], "per_hour": t["per_hour"], "ready": False, **note}
+                ex.set_spec(eid, lam_spec)
+                box.on_ready = lambda: ex.set_spec(eid, {**lam_spec, "ready": True})     # the code runs now: the app says so
                 ex.cloud_log(eid, f"Lambda Labs: {t['label']}, ${t['per_hour']:.2f} an hour (Lambda's price now), "
                              + ("with internet" if network else "no internet") + (f". Installs: {', '.join(extra)}" if extra else "") + ".\n")
             elif hf:
@@ -1135,7 +1160,7 @@ class Cloud:
             else:
                 box = self.Box(token, network=network, seconds=x["minutes"] * 60, packages=extra, gpu=gpu, cpus=size["cpus"],
                                memory_gb=size["memory_gb"], **calls)
-                ex.set_spec(eid, {"cpus": size["cpus"], "memory_gb": size["memory_gb"], "gpu": gpu})
+                ex.set_spec(eid, {"cpus": size["cpus"], "memory_gb": size["memory_gb"], "gpu": gpu, **note})
             if models:
                 from .modelcalls import HELPER, cap_of, label
                 box.tool("bm.py", HELPER)
@@ -1217,8 +1242,7 @@ class Cloud:
             if lam:                                   # the machine is ended: what it was on for, and what that cost on Lambda
                 box.end()
                 t, secs = box.t, box.machine_seconds()
-                ex.set_spec(eid, {"provider": "lambda", "instance_type": t["id"], "label": t["label"], "gpu": t["gpu"], "gpus": t["gpus"],
-                                  "cpus": t["vcpus"], "memory_gb": t["memory_gb"], "per_hour": t["per_hour"],
+                ex.set_spec(eid, {**lam_spec, "ready": bool(box.ready), "ended": True,
                                   "machine_seconds": round(secs, 1), "cost": box.cost()})
                 ex.cloud_log(eid, f"\nThe Lambda machine ({t['label']}) was on for {max(1, round(secs / 60))} min at ${t['per_hour']:.2f} "
                                   f"an hour: about ${box.cost():.2f} on your Lambda bill. It's ended.\n")

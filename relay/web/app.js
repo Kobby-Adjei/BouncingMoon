@@ -1397,7 +1397,7 @@ function runtimeButton() {
   if (!m) return h("button", { class: "btn rt" + (isHead() ? " call" : ""), type: "button", "data-k": "rt", onclick: runtimeSheet, title: isHead() ? "Choose where code runs" : `${lab.head} hasn't chosen a machine` }, "Choose computer");
   const all = lab.runs_on && lab.runs_on.length ? lab.runs_on : [m], live = (x) => x.cloud ? x.ready : x.online;
   const up = all.some(live);
-  const one = (x) => `${x.cloud ? (x.provider === "Hugging Face" ? "Cloud: Hugging Face Jobs, with internet" : "Cloud machine: sealed, no internet") : x.handle}, ${live(x) ? (x.busy ? "running" : "connected") : x.cloud ? (x.provider === "Hugging Face" ? "its Hugging Face token is missing" : "its Modal key is missing") : "not connected"}`;
+  const one = (x) => `${x.cloud ? (x.provider === "Hugging Face" ? "Cloud: Hugging Face Jobs, with internet" : x.provider === "Lambda Labs" ? "Cloud: a Lambda GPU machine for each run, no internet" : "Cloud machine: sealed, no internet") : x.handle}, ${live(x) ? (x.busy ? "running" : "connected") : x.cloud ? (x.provider === "Hugging Face" ? "its Hugging Face token is missing" : x.provider === "Lambda Labs" ? "its Lambda Labs key is missing" : "its Modal key is missing") : "not connected"}`;
   const say = (all.length > 1 ? `${all.length} machines, runs go to whichever is free: ` : "") + all.map(one).join("; ") + "."
     + (all.some((x) => x.cloud) && lab.cloud_limit ? ` ${Math.round((lab.cloud_seconds || 0) / 60)} of ${lab.cloud_limit} cloud minutes used.` : "");
   return h("button", { class: "btn rt", type: "button", "data-k": "rt", "aria-haspopup": "dialog", title: say, "aria-label": say, onclick: runtimeSheet },
@@ -3184,6 +3184,48 @@ function hfRun(c) {
   if (c.models || !(lab.cloud_spec && lab.cloud_spec.provider === "hf") || !ms.some((m) => m.cloud) || (c.runner && c.runner !== "cloud")) return null;
   return ms.length === 1 || c.runner === "cloud" ? "on Hugging Face, with internet" : "may go to Hugging Face, with internet";
 }
+// a Lambda notebook: before the OK, the GPU a run gets and Lambda's price now (the hub reads it for the head, kept a minute)
+let LAMQ = { lab: null, at: 0, q: null, busy: false };
+function lamNow() {
+  const id = NB.lab.id;
+  if (!isHead()) return null;
+  if ((LAMQ.lab !== id || Date.now() - LAMQ.at > 60000) && !LAMQ.busy) {
+    LAMQ.busy = true;
+    api("GET", `/cloud/lambda?lab=${enc(id)}`).then((q) => { LAMQ = { lab: id, at: Date.now(), q, busy: false }; if (LAB === id) draw(); })
+      .catch(() => { LAMQ = { lab: id, at: Date.now(), q: null, busy: false }; });
+  }
+  return LAMQ.lab === id ? LAMQ.q : null;
+}
+const lamRun = (c) => { const lab = NB.lab;
+  return !c.models && lab.cloud_spec && lab.cloud_spec.provider === "lambda" && (lab.runs_on || []).some((m) => m.cloud) && !(c.runner && c.runner !== "cloud"); };
+function lamAsk(c) {
+  const q = lamNow();
+  if (!c.gpu) return q && q.cpu_runs === "cheapest" && q.cheapest ? h("span", { "data-k": "lam-ask-" + c.id, text: `No GPU needed, no Modal key: ${gpuName(q.cheapest)} on Lambda · ${money(q.cheapest.per_hour)} an hour` })
+    : q ? h("span", { "data-k": "lam-ask-" + c.id, text: "No GPU needed: runs on Modal" }) : null;
+  if (!q) return h("span", { text: "needs a GPU, on Lambda" });
+  return q.first_free ? h("span", { "data-k": "lam-ask-" + c.id, text: `${gpuName(q.first_free)} on Lambda · ${money(q.first_free.per_hour)} an hour` })
+    : h("span", { class: "warn", "data-k": "lam-ask-" + c.id, text: "GPUs sold out on Lambda: it would run on Modal" });
+}
+// where a run from a Lambda notebook is, or went: its machine starting (amber, live), running, ended with its minutes and
+// cost; or Modal, when it needed no GPU or Lambda was sold out
+function lamLines(c, going) {
+  const m = c.machine;
+  if (!m) return null;
+  const mins = (s) => `${Math.max(1, Math.round((s || 0) / 60))} min`, k = { "data-k": "lam-run-" + c.id };
+  if (m.provider === "lambda") {
+    const name = gpuName(m), why = m.why === "no_modal" ? h("span", { text: "No GPU needed, no Modal key: the cheapest GPU" }) : null;
+    if (going && !m.ready) return { live: `Starting a GPU machine on Lambda · ${name} · usually 2 to 5 minutes`,
+      line: h("div", { class: "checks", ...k }, h("span", { text: `${name} on Lambda · ${money(m.per_hour)} an hour` }), why) };
+    if (going) return { line: h("div", { class: "checks", ...k }, h("span", { class: "wk", text: "● Running on Lambda" }),
+      h("span", { text: `${name} · ${money(m.per_hour)} an hour · on for ${mins(c.seconds)}` }), why) };
+    return { line: h("div", { class: "checks", ...k }, c.status === "done" ? h("span", { class: "ok", text: "✓ Done on Lambda" }) : h("span", { text: "On Lambda" }),
+      h("span", { text: [name, `on for ${mins(m.machine_seconds != null ? m.machine_seconds : c.seconds)}`, m.cost != null ? money(m.cost) : null, m.ended ? "machine ended" : null].filter(Boolean).join(" · ") }), why) };
+  }
+  const where = going ? "running on Modal" : "ran on Modal", gpu = m.gpu ? String(m.gpu).replace(/-.*$/, "") : null;
+  return { line: h("div", { class: "checks", ...k }, m.fallback === "sold_out" ? h("span", { class: "warn", text: `GPUs sold out on Lambda: ${where}` })
+      : h("span", { text: `No GPU needed: ${where}` }),
+    going ? null : h("span", { text: [gpu ? `${/^[AEHL]/.test(gpu) ? "an" : "a"} ${gpu} on Modal` : null, mins(c.seconds), m.cost != null ? `about ${money(m.cost)}` : null].filter(Boolean).join(" · ") })) };
+}
 function experimentCell(c, n) {
   const lab = NB.lab, waiting = c.status === "proposed", going = c.status === "approved" || c.status === "running";
   const mine = isPerson() && (isHead() || c.runner && AGENTS[c.runner] && AGENTS[c.runner].person === ME.handle);
@@ -3195,7 +3237,7 @@ function experimentCell(c, n) {
   const facts = waiting ? h("div", { class: "checks", "data-lift": "" },
     h("span", { text: mine ? "Waits for your OK" : `Waits for ${c.runner && AGENTS[c.runner] ? AGENTS[c.runner].person : lab.head}'s OK` }),
     c.held ? h("span", { class: "need", "data-k": "held-" + c.id, text: `Autopilot left this for you: ${c.held}` }) : null,
-    h("span", { text: `up to ${c.minutes} min` }), h("span", { class: c.network || hfRun(c) ? "warn" : "", text: c.network ? "needs the internet" : c.models ? "reaches only the hub" : hfRun(c) ? hfRun(c) : "no internet" }), c.gpu ? h("span", { text: "needs a GPU" }) : null,
+    h("span", { text: `up to ${c.minutes} min` }), h("span", { class: c.network || hfRun(c) ? "warn" : "", text: c.network ? "needs the internet" : c.models ? "reaches only the hub" : hfRun(c) ? hfRun(c) : "no internet" }), lamRun(c) ? lamAsk(c) : c.gpu ? h("span", { text: "needs a GPU" }) : null,
     mine ? h("button", { class: "btn small primary", type: "button", "data-k": "approve-" + c.id, onclick: press(async () => { await api("POST", `/experiments/${enc(c.id)}/approve`, {}); return "Approved"; }) }, approveWords(c, "Approve and run")) : null,
     mine && isHead() && taken().length ? h("button", { class: "link", type: "button", "data-k": "approve-on-" + c.id, "aria-haspopup": "menu", "aria-expanded": "false",
       title: "Approve it, and run it on compute someone in this notebook offered (their account pays)",
@@ -3210,18 +3252,18 @@ function experimentCell(c, n) {
     text: `${waiting ? "This run calls" : "Calls"} ${ids ? listWords(ids) : `${listWords(c.models)}, picking models as it runs,`} with ${waiting ? (mine ? "your" : `${lab.head}'s`) : `${c.approved_by || lab.head}'s`} key${c.models.length > 1 ? "s" : ""}, up to $${Number(c.model_cap != null ? c.model_cap : 2).toFixed(2)}` }),
     c.model_calls ? h("span", { text: c.model_calls.words }) : null,
 ) : null;
-  const o = splitRun(c.log), ended = !waiting && !going, first = ended && o.res.length;
+  const o = splitRun(c.log), ended = !waiting && !going, first = ended && o.res.length, lam = waiting ? null : lamLines(c, going);
   const draftFor = NB.cells.find((d) => d.kind === "draft" && d.run && d.run.id === c.id);
   const lockNote = draftFor && waiting ? h("div", { class: "checks", "data-lift": "" }, h("span", { class: "need", text: "It tests no idea yet: lock the drafted test and it runs with it, so its numbers count." }),
     h("button", { class: "link", type: "button", "data-k": "goto-draft-" + c.id, onclick: () => jump(draftFor.id) }, "See the drafted test")) : null;
   return cell(c.id, { run, n, mark },
     first ? h("div", { class: "box by" }, h("pre", null, ...head.filter(Boolean)), byline(c.by)) : null,
     c.pilot && !draftFor ? h("div", { class: "checks" }, pilotMark(c)) : null, lockNote,
-    first ? resultsBox(o.res, c.id) : null, keys, facts,
+    first ? resultsBox(o.res, c.id) : null, keys, facts, lam ? lam.line : null,
     ...headLine(o.head, c.id) || [],
     ...codeBox(c.code, first ? undefined : c.by, c.id, first ? null : head, first ? 6 : 40),
-    going && (c.stop_requested || ui.stopping && ui.stopping.has(c.id) || !c.log.trim()) ? h("div", { class: "live", role: "status", "data-k": "live-" + c.id }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }),
-      h("span", { text: c.stop_requested || ui.stopping && ui.stopping.has(c.id) ? "Stopping…" : c.status === "approved" ? "Waiting for the machine…" : "Running…" })) : null,
+    going && (c.stop_requested || ui.stopping && ui.stopping.has(c.id) || !c.log.trim() || lam && lam.live) ? h("div", { class: "live", role: "status", "data-k": "live-" + c.id }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }),
+      h("span", { text: c.stop_requested || ui.stopping && ui.stopping.has(c.id) ? "Stopping…" : lam && lam.live ? lam.live : c.status === "approved" ? "Waiting for the machine…" : "Running…" })) : null,
     ...(() => {                                  // its output; a failure as one error block
       if (going || c.status === "done" || waiting) return [...output(first ? o.other : o.rest, c.id), c.error && !going && !waiting ? h("pre", { class: "out wrap errtext", text: c.error }) : null];
       const e = errorBlock(first ? o.other : o.rest, c.error, c.id);
@@ -5344,7 +5386,7 @@ function nextSteps() {
     else if (p.kind === "repeat") { const task = p.task;
       add(p.text, "Go to the latest", () => jump(`t${task}`), "repeat"); Object.assign(out[out.length - 1], { at: `t${task}`, mark: true }); }
     else if (p.kind === "hub_address") out.push({ why: p.text, label: null, run: null, k: "hub-address" });   // fixed in the hub's settings, not here
-    else if (p.kind === "machine") p.fix === "modal_key" || p.fix === "hf_key" ? add(p.text, "Add it in Keys", () => openKeys(p.fix === "hf_key" ? "huggingface" : "modal", true), "machine") : add(p.text, "Connect", runtimeSheet, "machine");
+    else if (p.kind === "machine") p.fix === "modal_key" || p.fix === "hf_key" || p.fix === "lambda_key" ? add(p.text, "Add it in Keys", () => openKeys({ hf_key: "huggingface", lambda_key: "lambda" }[p.fix] || "modal", true), "machine") : add(p.text, "Connect", runtimeSheet, "machine");
   }
   // nothing is moving in this step: the one thing the old notice bar said that nothing else here does
   for (const p of lab.problems) if (p.kind === "idle") add(p.text, p.fix === "run_step" ? "Run this step" : "Ask an agent", p.fix === "run_step" ? () => runStep(id) : () => askAgent(), "idle");
@@ -5963,7 +6005,7 @@ function keyMark(k) {
 // Keys holds many keys per company, tried in the order shown; a key that stops working asks before the next is used.
 // ui.keyOpen: { id: the company, what: add | replace | rename | remove, key: one key's name, prefill, stops }
 const KEY_SECTIONS = [["ai", "AI models"], ["servers", "Model servers"], ["cloud", "Cloud machines"], ["data", "Data"]];
-const KEY_SHORT = { claude: "Claude", openai: "GPT", gemini: "Gemini", grok: "Grok", freesound: "sound clips" };
+const KEY_SHORT = { claude: "Claude", openai: "GPT", gemini: "Gemini", grok: "Grok", freesound: "sound clips", lambda: "GPU machines for runs" };
 const groupOf = (id) => ((KEYS && KEYS.groups) || []).find((g) => g.id === id) || null;
 const keyTitle = (g, x) => x.label || (g.id === "own" ? x.host || "Model server" : `${g.name} key`);
 function keyState(x) {
@@ -5987,7 +6029,7 @@ function keyUse(g, x, i) {
 }
 // the paste box: a key or an address goes under its company, its form open with what was pasted
 const KEY_SHAPES = [[/^https?:\/\//i, "own", "url"], [/^sk-ant-/, "claude"], [/^sk-or-/, "openrouter"], [/^xai-/, "grok"], [/^AIza/, "gemini"],
-  [/^sk-/, "openai"], [/^hf_/, "huggingface"], [/^ak-/, "modal", "tid"], [/^wk-/, "own", "key"]];
+  [/^sk-/, "openai"], [/^hf_/, "huggingface"], [/^ak-/, "modal", "tid"], [/^wk-/, "own", "key"], [/^secret_/, "lambda"]];
 function keyPaste() {
   const err = h("p", { class: "err", role: "alert" });
   const box = input({ type: "password", autocomplete: "new-password", placeholder: "Paste a key or server address", "aria-label": "Paste a key or server address", "data-k": "key-paste" });
@@ -6224,11 +6266,19 @@ async function runSwitchSheet(c) {
 }
 
 // ------------------------------------------------------------------ the machine: where code runs, and the limits
+// a Lambda GPU in a few words: "1× A100" from Lambda's own label ("1× A100 (40 GB SXM4)") or its type name
+const gpuName = (t) => typeof t === "string" ? t.replace(/^gpu_(\d+)x_([a-z0-9]+).*$/, (_, n, g) => `${n}× ${g.toUpperCase()}`) : (t.label || t.id || "").replace(/\s*\(.*$/, "");
+const gpuMemory = (t) => { const m = (t.gpu || t.label || "").match(/\((\d+) GB/); return m ? `${m[1]} GB` : ""; };
+const ordinal = (n) => ["first", "second", "third", "fourth", "fifth", "sixth"][n - 1] || `number ${n}`;
 async function runtimeSheet() {
   if (!NB) return;
   const lab = NB.lab, head = isHead();
   let mine = [], cloud = { has_key: false, spec: { cpus: 2, memory_gb: 4 }, call_minutes: 10, task_minutes: 20 };
   try { [mine, cloud] = await Promise.all([api("GET", "/runner/machines").catch(() => []), api("GET", "/cloud")]); } catch {}
+  // Lambda's GPUs for this key, with its prices now and what is sold out (the head's own key, read by the hub)
+  let lamq = null, lamErr = "";
+  const loadLam = async () => { if (!head || !cloud.has_lambda_key) return; try { lamq = await api("GET", `/cloud/lambda?lab=${enc(lab.id)}`); lamErr = ""; } catch (x) { lamq = null; lamErr = x.message || "Couldn't read Lambda's GPUs."; } };
+  await loadLam();
   const body = h("div", { class: "stack" });
   const set = async (patch, said) => { await api("PUT", `/labs/${enc(lab.id)}`, patch); if (LAB !== lab.id) return; await refresh(true); paint(); if (said) done(null, said); };
   const facts = (mm) => [mm.gpus && mm.gpus.length ? mm.gpus.join(", ") : mm.reported ? "no GPU" : null, mm.memory_gb ? `${mm.memory_gb} GB` : null, mm.cpus ? `${mm.cpus} CPUs` : null, mm.os].filter(Boolean).join(" · ");
@@ -6288,7 +6338,10 @@ async function runtimeSheet() {
       h("div", null, h("button", { class: "btn primary", type: "button", "data-k": "modal-to-keys", onclick: () => openKeys("modal", true) }, "Add your Modal key in Keys")))
       : adding === "hf" ? h("div", { class: "stack tight", style: "padding:10px 12px" },
       h("p", { class: "hint", text: "Runs go to Hugging Face Jobs on your account, billed by the minute from its credits. Add a token with Jobs access in Keys, then pick Hugging Face here." }),
-      h("div", null, h("button", { class: "btn primary", type: "button", "data-k": "hf-to-keys", onclick: () => openKeys("huggingface", true) }, "Add your Hugging Face token in Keys"))) : null;
+      h("div", null, h("button", { class: "btn primary", type: "button", "data-k": "hf-to-keys", onclick: () => openKeys("huggingface", true) }, "Add your Hugging Face token in Keys")))
+      : adding === "lambda" ? h("div", { class: "stack tight", style: "padding:10px 12px" },
+      h("p", { class: "hint", text: "Each approved run gets its own GPU machine on your Lambda Labs account, ended when the run ends. Add an API key from cloud.lambda.ai in Keys, then pick Lambda Labs here." }),
+      h("div", null, h("button", { class: "btn primary", type: "button", "data-k": "lambda-to-keys", onclick: () => openKeys("lambda", true) }, "Add your Lambda Labs key in Keys"))) : null;
     const name = input({ value: machineName, maxlength: "32", "data-k": "machine-name" });
     slug(name);
     const err = h("p", { id: `${name.id}-error`, class: "err", role: "alert" });
@@ -6351,11 +6404,12 @@ async function runtimeSheet() {
         h("div", null, h("button", { class: "btn primary", type: "button", "data-k": "machine-command-get", onclick: get }, "Get the command"))]) : null;
     ownBox = () => own;
     const cs = now.cloud_spec || { cpus: 2, memory_gb: 4, gpu: "T4", provider: "modal" }, sizes = cloud.sizes || [], gpus = cloud.gpus || [];
-    const hfo = cloud.hf || { cpus: [], gpus: [] }, onHF = cs.provider === "hf", inCloud = ids.includes("cloud");
+    const hfo = cloud.hf || { cpus: [], gpus: [] }, prov = cs.provider || "modal", onHF = prov === "hf", inCloud = ids.includes("cloud");
+    const val = (p) => prov === p ? "cloud" : "cloud-" + p, on_ = (p) => inCloud && prov === p;
     const hfCpu = hfo.cpus.find((f) => f.id === cs.hf_cpu), hfGpu = hfo.gpus.find((f) => f.id === cs.hf_gpu);
     // one cloud a notebook: ticking the other one moves its runs there (in one save, so it's never on neither)
     const pickCloud = async (provider, name) => {
-      if (inCloud && (onHF ? "hf" : "modal") === provider) return toggle("cloud", name);
+      if (on_(provider)) return toggle("cloud", name);
       return set({ cloud_spec: { provider }, ...(inCloud ? {} : { runs_on: [...ids, "cloud"] }) },
         inCloud ? `Approved runs now go to ${name}` : ids.length ? `${name} added: runs go to whichever is free` : `Code in this notebook now runs on ${name}`); };
     const sizeOf = sizes.find((z) => z.cores === cs.cpus), gpuOf = gpus.find((g) => g.id === cs.gpu);
@@ -6400,6 +6454,37 @@ async function runtimeSheet() {
             h("tbody", null, ...gpus.map(row)))),
         gpuOf && sizeOf ? h("p", { class: "hint", text: `A GPU run here costs about ${money(gpuOf.per_hour + sizeOf.per_hour)} an hour. All cloud work stops at ${now.cloud_limit} minutes.` }) : null);
     };
+    // Lambda Labs: the GPUs a run may get, ticked in order (the number is its place), with Lambda's own prices now
+    const lamOrder = cs.lambda_gpus && cs.lambda_gpus.length ? cs.lambda_gpus : ["gpu_1x_a10"];
+    const lamDetail = () => {
+      const order = lamq && lamq.picks ? lamq.picks.map((p) => p.id) : lamOrder;
+      const tick = async (t, on) => {
+        const next = on ? order.filter((x) => x !== t.id) : [...order, t.id];
+        if (!next.length) { offerErr.textContent = "Keep at least one GPU ticked."; return; }
+        offerErr.textContent = "";
+        try { await set({ cloud_spec: { lambda_gpus: next } }, on ? `${gpuName(t)} is out` : `${gpuName(t)} added, ${ordinal(next.length)} in line`); await loadLam(); paint(); }
+        catch (x) { offerErr.textContent = x.message || "That didn't work."; }
+      };
+      const row = (t) => { const i = order.indexOf(t.id), on = i >= 0;
+        return h("tr", { class: (on ? "on" : "") + (t.available ? "" : " off") },
+          h("td", null, h("button", { class: "lamck", type: "button", role: "checkbox", "aria-checked": String(on), disabled: !head, "data-k": "lam-gpu-" + t.id,
+            "aria-label": `${gpuName(t)}${on ? `, ${ordinal(i + 1)} in line` : ""}${t.available ? "" : ", sold out"}`, onclick: () => tick(t, on) },
+            h("span", { class: "bx", "aria-hidden": "true", text: on ? String(i + 1) : "" }), gpuName(t))),
+          h("td", { class: "num", text: gpuMemory(t) }), h("td", { class: "num", text: money(t.per_hour) }),
+          h("td", { class: "lamsold", text: t.available ? "" : "Sold out" })); };
+      const types = (lamq && lamq.types) || [];
+      return h("div", { class: "rtdetail stack", "data-k": "lam-detail" },
+        h("h3", { class: "rtname" }, IC.cloud(), "Lambda Labs"),
+        h("p", { class: "hint", text: "Each run gets its own GPU machine on your Lambda account. It starts in 2 to 5 minutes and ends with the run, so you pay only while it runs." }),
+        types.length ? h("div", { role: "group", "aria-label": "GPUs a run may get, in order" }, h("h4", { class: "shh", text: "GPUs a run may get, in order" }),
+          h("table", { class: "gpus lam" }, h("thead", null, h("tr", null, h("th", { text: "GPU" }), h("th", { class: "num", text: "Memory" }),
+            h("th", { class: "num", text: "An hour" }), h("th", null, h("span", { class: "vh", text: "Free now" })))),
+            h("tbody", null, ...types.map(row))))
+          : h("p", { class: "hint", "data-k": "lam-list", text: lamErr || (head ? "Reading Lambda's GPUs…" : `GPUs a run may get, in order: ${lamOrder.map(gpuName).join(", then ")}.`) }),
+        h("p", { class: "hint", text: "A run gets the first ticked GPU that's free. If all are sold out, it runs on Modal and says so. "
+          + (cloud.has_key ? "A run that needs no GPU runs on Modal. " : "With no Modal key, a run that needs no GPU gets the cheapest ticked GPU. ")
+          + "Prices are Lambda's, read just now." }));
+    };
     const limit = (label, value, key, hint) => { const el = input({ value: String(value), inputmode: "decimal", style: "width:8em", disabled: !head });
       el.addEventListener("change", () => { const v = Number(String(el.value).replace(/[$,\s]/g, "")); if (!(v >= 0)) return toast("Type a number."); set({ [key]: key === "cloud_limit" ? Math.round(v) : v }, "Limit saved").catch((x) => toast(x.message)); });
       return field(label, el, hint); };
@@ -6409,11 +6494,14 @@ async function runtimeSheet() {
       h("div", { class: "rtcols" }, h("div", { class: "stack tight" },
         h("div", { class: "rtgroup" }, IC.cloud(), "Clouds"),
         h("div", { class: "opts", role: "group", "aria-label": "Clouds" },
-          opt(onHF ? "cloud-modal" : "cloud", "Modal", cloud.has_key || (inCloud && !onHF) ? spec : "Add a Modal key to get started. A free account at modal.com.",
-            async () => { if (cloud.has_key || (inCloud && !onHF)) await pickCloud("modal", "Modal"); else { adding = adding === "cloud" ? null : "cloud"; paint(); } }, IC.cloud, inCloud && !onHF),
-          opt(onHF ? "cloud" : "cloud-hf", "Hugging Face", cloud.has_hf_key || (inCloud && onHF) ? `${hfCpu ? hfCpu.label : "CPU"} · ${hfGpu ? hfGpu.label : "a GPU"} for GPU runs · internet on`
+          opt(val("modal"), "Modal", cloud.has_key || on_("modal") ? spec : "Add a Modal key to get started. A free account at modal.com.",
+            async () => { if (cloud.has_key || on_("modal")) await pickCloud("modal", "Modal"); else { adding = adding === "cloud" ? null : "cloud"; paint(); } }, IC.cloud, on_("modal")),
+          opt(val("hf"), "Hugging Face", cloud.has_hf_key || on_("hf") ? `${hfCpu ? hfCpu.label : "CPU"} · ${hfGpu ? hfGpu.label : "a GPU"} for GPU runs · internet on`
             : "Add a Hugging Face token to get started. Jobs use your account's credits.",
-            async () => { if (cloud.has_hf_key || (inCloud && onHF)) await pickCloud("hf", "Hugging Face"); else { adding = adding === "hf" ? null : "hf"; paint(); } }, IC.cloud, inCloud && onHF),
+            async () => { if (cloud.has_hf_key || on_("hf")) await pickCloud("hf", "Hugging Face"); else { adding = adding === "hf" ? null : "hf"; paint(); } }, IC.cloud, on_("hf")),
+          opt(val("lambda"), "Lambda Labs", cloud.has_lambda_key || on_("lambda") ? `${(lamq && lamq.picks ? lamq.picks : lamOrder).slice(0, 2).map(gpuName).join(", then ")} · a machine for each run · no internet`
+            : "Add a Lambda key to get started. GPU machines on your account.",
+            async () => { if (cloud.has_lambda_key || on_("lambda")) { await pickCloud("lambda", "Lambda Labs"); await loadLam(); paint(); } else { adding = adding === "lambda" ? null : "lambda"; paint(); } }, IC.cloud, on_("lambda")),
           tokenForm),
         h("div", { class: "rtgroup" }, IC.computer(), "Your computers"),
         h("div", { class: "opts", role: "group", "aria-label": "Your computers" },
@@ -6421,7 +6509,7 @@ async function runtimeSheet() {
           head ? h("button", { class: "opt", type: "button", "aria-expanded": String(adding === "own"), onclick: () => { adding = adding === "own" ? null : "own"; paint(); } }, h("span", { class: "rtic", "aria-hidden": "true" }, IC.plus()), h("span", { class: "grow" }, h("span", { text: "Connect a computer" }), h("span", { class: "about", text: "You get one command to run on it." }))) : null,
           head ? own : null,
           null)),
-        inCloud ? (onHF ? hfDetail() : cloudDetail()) : cloud.has_key ? cloudDetail() : cloud.has_hf_key ? hfDetail() : null),
+        inCloud ? (onHF ? hfDetail() : prov === "lambda" ? lamDetail() : cloudDetail()) : cloud.has_key ? cloudDetail() : cloud.has_hf_key ? hfDetail() : cloud.has_lambda_key ? lamDetail() : null),
       pairedName ? h("p", { class: "ok", role: "status", tabindex: "-1", "data-k": "machine-connected",
         text: `${pairedName} is connected. ${head ? "Select it above to use it in this notebook." : "You can now offer it to this notebook."}` }) : null,
       ...offersPart(now),

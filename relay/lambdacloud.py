@@ -51,7 +51,8 @@ WATCH_EVERY = 60.0                    # the watchdog's round
 CACHE_SECONDS = 60                    # instance types and prices, per key
 DEFAULT_TYPES = ("gpu_1x_a10",)
 TYPES_MAX = 6
-TYPE_RE = re.compile(r"^gpu_[0-9]{1,2}x_[a-z0-9_]{1,40}$")
+# the GPUs offered: one each of A10, A6000, A100 and H100 (Lambda's variants of them too, such as _sxm4 or _pcie)
+TYPE_RE = re.compile(r"^gpu_1x_(a10|a6000|a100|h100)(_[a-z0-9_]{1,30})?$")
 ALIVE = ("booting", "active", "unhealthy")
 START_MARK = "[bm] running"
 LOG_MAX = 4 * 2**20                   # log text a machine may send for one run
@@ -178,7 +179,7 @@ def types_of(token: str, fresh: bool = False) -> list:
     for tid, v in raw.items():
         t = (v or {}).get("instance_type") or {}
         spec = t.get("specs") or {}
-        if not spec.get("gpus") or t.get("architecture", "x86_64") != "x86_64":
+        if not spec.get("gpus") or t.get("architecture", "x86_64") != "x86_64" or not TYPE_RE.match(tid):
             continue
         out.append({"id": tid, "label": label_of(tid, t.get("description")), "gpu": t.get("gpu_description") or "", "gpus": spec.get("gpus"),
                     "vcpus": spec.get("vcpus"), "memory_gb": spec.get("memory_gib"), "storage_gb": spec.get("storage_gib"),
@@ -460,6 +461,8 @@ class LambdaBox:
         self.iid: Optional[str] = None
         self.t: Optional[dict] = None
         self.gone = False
+        self.ready = False                        # the code is running on the machine (setup is over)
+        self.on_ready = None                      # called once then: the run's record says so
         self.unsure = False                       # a launch whose answer never came: the watchdog looks for its machine
         self.launched_at = self.ended_at = None
         self.row = watch.begin(owner, key, experiment, self.seconds + SETUP_SECONDS + BOOT_SECONDS)
@@ -575,8 +578,13 @@ class LambdaBox:
                 for line in text.splitlines(keepends=True):
                     if not started:               # setup: only its own [bm] lines are shown
                         if line.strip() == START_MARK:
-                            started = True
+                            started = self.ready = True
                             say("The machine is ready: the code is running.\n")
+                            if self.on_ready:
+                                try:
+                                    self.on_ready()
+                                except Exception:
+                                    pass
                         elif line.startswith("[bm]"):
                             say(line)
                         continue

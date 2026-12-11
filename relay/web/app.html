@@ -650,6 +650,14 @@ table.gpus .num { text-align: right; } table.gpus tr.on td { background: var(--w
 .rad { display: inline-flex; align-items: center; gap: 10px; border: 0; background: none; padding: 2px 0; color: var(--ink); font: inherit; min-height: 32px; }
 .rad .dot { width: 15px; height: 15px; border: 1.5px solid var(--edge); border-radius: 50%; flex: none; }
 .rad[aria-checked="true"] .dot { border: 4.5px solid var(--blue); }
+/* Lambda's GPUs: a tick box that carries the GPU's place in line (1, 2, ...), and "Sold out" in grey with the word */
+.lamck { display: inline-flex; align-items: center; gap: 10px; border: 0; background: none; padding: 2px 0; color: var(--ink); font: inherit; min-height: 32px; white-space: nowrap; cursor: pointer; }
+.lamck:disabled { cursor: default; }
+.lamck .bx { display: inline-grid; place-items: center; flex: none; width: 20px; height: 20px; border: 1.5px solid var(--edge); border-radius: 4px; font-size: 13.5px; font-weight: 600; line-height: 1; }
+.lamck[aria-checked="true"] .bx { border-color: var(--ink); background: var(--ink); color: var(--bg); }
+table.gpus th { white-space: nowrap; } table.gpus tr.off td { color: var(--ink2); }
+table.gpus td.lamsold { white-space: nowrap; width: 6em; color: var(--ink2); font-size: 13.5px; }
+.checks .wk { color: var(--amber); }
 .optrow { display: flex; align-items: center; gap: 8px; } .optrow > .opt { flex: 1; } .optrow > .link { flex: none; margin-right: 12px; font-size: 13.5px; }
 .opt > .box { display: inline-grid; place-items: center; flex: none; width: 18px; height: 18px; border: 1.5px solid var(--edge); border-radius: 4px; color: var(--ink); }
 .opt[aria-checked="true"] > .box { border-color: var(--ink); }

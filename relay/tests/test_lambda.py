@@ -322,6 +322,51 @@ def test_a_sold_out_gpu_tries_the_next_then_modal_says_so(lam):
         spec = json.loads(cx.execute("SELECT spec FROM experiments WHERE id=?", (e["id"],)).fetchone()["spec"])
     assert spec["gpu"] == "A100-40GB"                                              # the nearest Modal GPU to the first pick
     assert all(r["ended"] for r in rows(app))
+    m = e["machine"]                                                               # what the run's line in the notebook says
+    assert m["provider"] == "modal" and m["fallback"] == "sold_out" and m["tried"] == ["1× A100 (40 GB SXM4)", "1× H100 (80 GB PCIe)"]
+    assert m["cost"] is not None and KEY not in json.dumps(e)
+
+
+def test_only_one_a10_a6000_a100_or_h100_is_offered_and_a10_is_the_default(lam):
+    c, app, kobby, labx = lam
+    lab = pick_lambda(c, kobby, labx)
+    q = c.get(f"/cloud/lambda?lab={labx['id']}", headers=H(kobby)).json()
+    assert [t["id"] for t in q["types"]] == ["gpu_1x_a10", "gpu_1x_a6000", "gpu_1x_a100_sxm4", "gpu_1x_h100_pcie"]   # cheapest first
+    assert [p["id"] for p in q["picks"]] == ["gpu_1x_a10"] and q["first_free"]["per_hour"] == 0.75
+    for tid in ("gpu_8x_h100_sxm5", "gpu_1x_gh200", "gpu_1x_b200_sxm6", "gpu_2x_a100"):     # not offered: refused, not stored
+        r = c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"cloud_spec": {"lambda_gpus": [tid]}})
+        assert r.status_code in (400, 422), (tid, r.text)
+    assert lambdacloud.TYPE_RE.match("gpu_1x_a100") and lambdacloud.TYPE_RE.match("gpu_1x_h100_sxm5")
+    assert not lambdacloud.TYPE_RE.match("gpu_1x_a1000") and not lambdacloud.TYPE_RE.match("gpu_8x_a10")
+    from relay.sandbox import spec_of
+    assert spec_of({"cloud_spec": json.dumps({"provider": "lambda", "lambda_gpus": ["gpu_8x_h100_sxm5"]})})["lambda_gpus"] == ["gpu_1x_a10"]
+
+
+def test_a_run_with_no_gpu_goes_to_modal_or_with_no_modal_key_to_the_cheapest_gpu(lam):
+    c, app, kobby, labx = lam
+    pick_lambda(c, kobby, labx, ["gpu_1x_h100_pcie", "gpu_1x_a100_sxm4", "gpu_1x_a10"])
+    q = c.get(f"/cloud/lambda?lab={labx['id']}", headers=H(kobby)).json()
+    assert q["cpu_runs"] == "cheapest" and q["cheapest"]["id"] == "gpu_1x_a10"
+    # no Modal key: the cheapest GPU the head allowed, by Lambda's price now, not the first pick, and the run says so
+    e = run(c, kobby, labx, "print('plain python')")
+    assert e["status"] == "done", e
+    assert FakeLambda.launches[-1]["instance_type_name"] == "gpu_1x_a10"
+    assert "No GPU needed, and no Modal key: ran on the cheapest GPU you allowed (1× A10 (24 GB PCIe))." in e["log"]
+    m = e["machine"]
+    assert m["provider"] == "lambda" and m["why"] == "no_modal" and m["ready"] and m["ended"] and m["per_hour"] == 0.75
+    assert m["machine_seconds"] > 0 and m["cost"] is not None and "label" in m
+    # with a Modal key: no GPU machine at all, Modal runs it, and the run says so
+    c.post("/cloud/key", headers=H(kobby), json={"token_id": "ak-1", "token_secret": "as-2"})
+    assert c.get(f"/cloud/lambda?lab={labx['id']}", headers=H(kobby)).json()["cpu_runs"] == "modal"
+    n = len(FakeLambda.launches)
+    e = run(c, kobby, labx, "print('on modal')")
+    assert e["status"] == "done", e
+    assert "No GPU needed: ran on Modal." in e["log"] and "on modal" in e["log"] and len(FakeLambda.launches) == n
+    assert e["machine"]["provider"] == "modal" and e["machine"]["fallback"] == "no_gpu" and e["machine"]["cost"] is not None
+    # a GPU run still gets its Lambda machine, the first pick
+    e = run(c, kobby, labx, "print('on the gpu')", preset="pytorch-gpu")
+    assert e["status"] == "done" and FakeLambda.launches[-1]["instance_type_name"] == "gpu_1x_h100_pcie"
+    assert e["machine"]["provider"] == "lambda" and "fallback" not in e["machine"] and "why" not in e["machine"]
 
 
 def test_a_failing_run_a_stopped_one_and_a_refused_key_all_end_the_machine(lam):
