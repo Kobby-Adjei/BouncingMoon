@@ -793,6 +793,7 @@ class Experiments:
                     raise ExperimentError(str(e)) from None
             if body.pilot:
                 c.execute("UPDATE experiments SET pilot=1 WHERE id=?", (eid,))
+                self.one_pilot_each(c, lab, keep=eid)
             olds = [] if body.replaces or parent or again_of else earlier_versions(c, self.row(c, eid))
             if olds:                                  # v8 proposed while v6 and v7 still wait: v8 takes their place
                 old_title = self._replaces(c, me, lab, olds[-1]["id"], eid)
@@ -1117,6 +1118,7 @@ class Experiments:
         """A running experiment whose machine went quiet has failed: say so, once. An approved one still waiting on one of
         its lab's computers that has been off for a while moves to another of the lab's machines that can run it now."""
         self.move_waiting(c)
+        self.rescue(c)
         cutoff = self.hub.now() - LOST_AFTER
         for r in c.execute("SELECT * FROM experiments WHERE status='running' AND last_beat<? AND runner!=?", (cutoff, CLOUD_RUNNER)).fetchall():
             now = self.hub.now()
@@ -1148,6 +1150,126 @@ class Experiments:
             self.hub.labs.event_in(c, r["thread"], "run", f"Moved “{r['title']}” from {r['runner']}, which isn't connected, to "
                                    f"{'the cloud' if to == CLOUD_RUNNER else to}.", ref=r["id"])
             self.hub.lab_changed(c, r["thread"])
+
+    def stranded(self, c, lab) -> list:
+        """Approved runs of this notebook that nothing will start: waiting on one of its computers that has been off for
+        MOVE_AFTER, or calling models on a machine that isn't the cloud (only the cloud has the keys)."""
+        now = self.hub.now()
+        out = []
+        for r in c.execute("SELECT * FROM experiments WHERE thread=? AND status='approved' AND started IS NULL AND runner IS NOT NULL"
+                           " AND runner!=? ORDER BY created, rowid", (lab["thread"], CLOUD_RUNNER)).fetchall():
+            if not ("models" in r.keys() and json.loads(r["models"] or "[]")):
+                m = self.machine(c, r["runner"])
+                if m and (m["online"] or (m["last_seen"] and now - m["last_seen"] < MOVE_AFTER)):
+                    continue
+            out.append(r)
+        return out
+
+    def cloud_why_not(self, c, lab, r) -> Optional[str]:
+        """Why the notebook's cloud can't take this run now, or None when it can."""
+        from .labs import machines_of
+        cloud = getattr(self.hub, "cloud", None)
+        models = json.loads(r["models"] or "[]") if "models" in r.keys() and r["models"] else []
+        if CLOUD_RUNNER not in machines_of(lab):
+            return "the cloud isn't one of the notebook's machines"
+        if not (cloud and cloud.runs_ready(lab, bool(models))):
+            return ("it calls AI models, which run only on Modal, and there's no Modal key in Keys" if models
+                    else "the notebook's cloud has no key in Keys")
+        held = c.execute("SELECT COALESCE(SUM(minutes), 0) FROM experiments WHERE thread=? AND runner=? AND status='approved'",
+                         (lab["thread"], CLOUD_RUNNER)).fetchone()[0]
+        if cloud.lab_left(c, lab) - held * 60 < (r["minutes"] or 0) * 60:
+            return "it could run past the notebook's cloud minutes"
+        if models:
+            try:
+                self.models_ready(c, lab, models)
+            except ExperimentError as e:
+                return str(e).rstrip(".")
+        return None
+
+    def to_cloud(self, c, lab, r, why: str) -> None:
+        """Send an approved run that hasn't started to the notebook's cloud, and start it there after the commit."""
+        now = self.hub.now()
+        c.execute("UPDATE experiments SET runner=?, updated=? WHERE id=? AND status='approved' AND started IS NULL", (CLOUD_RUNNER, now, r["id"]))
+        self.hub.labs.event_in(c, r["thread"], "run", f"Moved “{r['title']}” from {r['runner']} to the cloud{why}.", ref=r["id"])
+        self.hub.lab_changed(c, r["thread"])
+        hook = getattr(self.hub, "on_cloud_run", None)
+        if hook:
+            self.hub.store.after_commit(lambda eid=r["id"]: hook(eid))
+
+    def rescue(self, c) -> None:
+        """Runs nothing will start (stranded): on autopilot the cloud takes them when autopilot's own rules let it start
+        them there. Otherwise a run that calls models, which only the cloud runs, goes back to wait for the head's OK, and the
+        rest wait for their machine while the notebook says so, with one tap to send them to the cloud (labs.problems)."""
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='labs'").fetchone():
+            return
+        from . import autopilot as ap
+        auto = getattr(self.hub, "autopilot", None)
+        for lab in c.execute("SELECT * FROM labs WHERE thread IN (SELECT thread FROM experiments WHERE status='approved'"
+                             " AND started IS NULL AND runner IS NOT NULL AND runner!=?)", (CLOUD_RUNNER,)).fetchall():
+            if "paused" in lab.keys() and lab["paused"]:
+                continue
+            self.one_pilot_each(c, lab)               # duplicates stop first: only the newest pilot may go to the cloud
+            for r in self.stranded(c, lab):
+                models = "models" in r.keys() and bool(json.loads(r["models"] or "[]"))
+                why = auto.blocks(c, lab, {**dict(r), "runner": CLOUD_RUNNER}) if auto and ap.on(lab) else "autopilot is off."
+                if not why:
+                    self.to_cloud(c, lab, r, ", on autopilot: only the cloud runs model calls" if models else
+                                  f", on autopilot: {r['runner']} isn't connected")
+                elif models:
+                    now = self.hub.now()
+                    c.execute("UPDATE experiments SET status='proposed', runner=NULL, approved_by=NULL, decided=NULL, updated=?"
+                              " WHERE id=? AND status='approved' AND started IS NULL", (now, r["id"]))
+                    self.hub.labs.event_in(c, r["thread"], "run", f"“{r['title']}” calls AI models, which only the cloud runs, "
+                                           f"so it waits for {lab['head']}'s OK again" + ("." if why == "autopilot is off." else f": {why}"), ref=r["id"])
+                    self.hub.lab_changed(c, r["thread"])
+
+    def lab_to_cloud(self, me: dict, lab_id: str) -> dict:
+        """The head's one tap on "N approved runs wait for X, which isn't connected": each that the cloud can take goes there."""
+        hub = self.hub
+        with hub.store.tx() as c:
+            try:
+                lab = hub.labs.find(c, me["handle"], lab_id)
+            except Exception:
+                raise ExperimentError(f"No notebook {lab_id} that you're in.") from None
+            if lab["head"] != me["handle"]:
+                raise ExperimentError(f"Only {lab['head']}, who runs this notebook, sends its runs to the cloud.")
+            moved, left = [], []
+            for r in self.stranded(c, lab):
+                why = self.cloud_why_not(c, lab, r)
+                if why:
+                    left.append(f"“{r['title']}”: {why}.")
+                    continue
+                self.to_cloud(c, lab, r, f": {me['handle']} sent it")
+                moved.append(r["id"])
+            n = len(moved)
+            said = (f"{n} run{'' if n == 1 else 's'} went to the cloud" if n else
+                    f"The cloud can't take {left[0]}" if left else "Nothing is waiting now")
+            return {"moved": moved, "left": left, "said": said}
+
+    def one_pilot_each(self, c, lab, keep: Optional[str] = None) -> list:
+        """Each agent has one pilot waiting to run in a notebook: its newest (or `keep`) stands for the older ones that
+        haven't started, which stop. An agent that can't see its pilot run would otherwise propose it again and again."""
+        out = []
+        rows = c.execute("SELECT * FROM experiments WHERE thread=? AND pilot=1 AND status IN ('proposed','approved') AND started IS NULL"
+                         " ORDER BY created, rowid", (lab["thread"],)).fetchall()
+        by = {}
+        for r in rows:
+            by.setdefault(r["proposed_by"], []).append(r)
+        now = self.hub.now()
+        for who, rs in by.items():
+            if len(rs) < 2:
+                continue
+            new = next((r for r in rs if r["id"] == keep), rs[-1])
+            for o in rs:
+                if o["id"] == new["id"]:
+                    continue
+                c.execute("UPDATE experiments SET status='stopped', error=?, finished=?, updated=? WHERE id=? AND started IS NULL",
+                          (f"Replaced by a newer pilot ({new['id']}) before it ran.", now, now, o["id"]))
+                self.hub.labs.event_in(c, lab["thread"], "run", f"“{o['title']}” was replaced by {who}'s newer pilot, “{new['title']}”, "
+                                       "before it ran.", ref=o["id"])
+                out.append(o["id"])
+            self.hub.lab_changed(c, lab["thread"])
+        return out
 
     def cloud_restarted(self, c) -> list:
         """At startup: a cloud run still marked running lost its thread with the old process, so nothing would ever
@@ -1434,6 +1556,10 @@ def mount(app, hub, ex: Experiments) -> None:
     @app.post("/experiments/{eid}/again")
     def again(eid: str, me: dict = Depends(auth)):
         return guard(ex.again, me, eid)
+
+    @app.post("/labs/{lab_id}/runs/to-cloud")
+    def runs_to_cloud(lab_id: str, me: dict = Depends(auth)):
+        return guard(ex.lab_to_cloud, me, lab_id)
 
     @app.post("/experiments/{eid}/decline")
     def decline(eid: str, me: dict = Depends(auth)):

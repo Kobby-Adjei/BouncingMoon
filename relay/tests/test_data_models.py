@@ -17,6 +17,7 @@ import socket
 import ssl
 import threading
 import time
+import urllib.parse
 
 import pytest
 
@@ -39,8 +40,8 @@ SHA = "a" * 40
 
 # ---------------------------------------------------------------- the sources, served from this machine
 class Status:
-    def __init__(self, code):
-        self.code = code
+    def __init__(self, code, retry_after=None):
+        self.code, self.retry_after = code, retry_after
 
 
 class Redirect:
@@ -117,6 +118,8 @@ class Net:
                 try:
                     if v is None or isinstance(v, Status):
                         self.send_response(v.code if v else 404)
+                        if v is not None and v.retry_after is not None:
+                            self.send_header("Retry-After", str(v.retry_after))
                         self.send_header("Content-Length", "0")
                         self.end_headers()
                     elif isinstance(v, Redirect):
@@ -764,6 +767,54 @@ def test_openverse_and_commons_files_come_only_from_their_hosts_and_match_their_
         assert not cx.execute("SELECT 1 FROM fetch_cache WHERE key LIKE 'openverse:%'").fetchone()   # no checksum: not shared
     with pytest.raises(Exception, match="Nothing came in. .*its sha1 differs"):
         app.state.hosted.call("claude", row(labx), "fetch_dataset", {"source": "wikimedia", "id": "File:Water tap.wav"}, n)
+
+
+def commons_batch(net, n, busy_every):
+    """n Commons pictures, where every `busy_every`-th request answers 429 Too Many Requests (Retry-After: 1)."""
+    seen = {"n": 0}
+    pics = {i: b"\x89PNG" + bytes([i]) * 64 for i in range(n)}
+
+    def busy(v):
+        def answer(call):
+            seen["n"] += 1
+            return Status(429, retry_after=1) if seen["n"] % busy_every == 0 else v(call) if callable(v) else v
+        return answer
+    def info(call):
+        i = int(re.search(r"Pic_(\d+)", urllib.parse.unquote(call["url"])).group(1))
+        return {"query": {"pages": {"1": {"title": f"File:Pic {i}.png", "imageinfo": [{
+            "url": f"https://upload.wikimedia.org/wikipedia/commons/a/ab/Pic_{i}.png", "size": len(pics[i]),
+            "sha1": hashlib.sha1(pics[i]).hexdigest(), "descriptionurl": f"https://commons.wikimedia.org/wiki/File:Pic_{i}.png",
+            "extmetadata": {"LicenseShortName": {"value": "CC BY 4.0"}, "Artist": {"value": "A. Photographer"}}}]}}}}
+    net.routes = {"https://commons.wikimedia.org/w/api.php?*": busy(info)}
+    for i in range(n):
+        net.routes[f"https://upload.wikimedia.org/wikipedia/commons/a/ab/Pic_{i}.png"] = busy(pics[i])
+    return "|".join(f"File:Pic_{i}.png" for i in range(n))
+
+
+def test_a_batch_from_commons_waits_out_too_many_requests_and_brings_every_file(board, net, monkeypatch):
+    """Live (Dec 11): Commons answered 429 to an agent fetching 40 pictures, so it fetched one at a time with sleeps in
+    run_code and ran out of steps. The hub now waits as long as the site asks, within PATIENCE_SECONDS a call."""
+    c, app, kobby, labx = board
+    waited = []
+    monkeypatch.setattr(R, "SLEEP", lambda s: waited.append(s), raising=False)
+    ids = commons_batch(net, 20, busy_every=3)
+    n = give(app, labx["id"], "claude", "Get the pictures.")
+    said = app.state.hosted.call("claude", row(labx), "fetch_dataset", {"source": "wikimedia", "id": ids}, n)
+    brought = len(re.findall(r"^- commons-Pic-\d+\.png", said, re.M))
+    print(f"\nMETRIC brought={brought}/20 waited={sum(waited)}s")
+    assert brought == 20 and "Not brought in" not in said
+    assert waited and all(w == 1 for w in waited) and sum(waited) <= R.PATIENCE_SECONDS
+
+
+def test_a_site_that_stays_busy_is_given_up_on_within_the_calls_patience(board, net, monkeypatch):
+    c, app, kobby, labx = board
+    waited = []
+    monkeypatch.setattr(R, "SLEEP", lambda s: waited.append(s), raising=False)
+    ids = commons_batch(net, 4, busy_every=1)                       # every answer is 429
+    n = give(app, labx["id"], "claude", "Get the pictures.")
+    with pytest.raises(Exception, match="Nothing came in. .*429"):
+        app.state.hosted.call("claude", row(labx), "fetch_dataset", {"source": "wikimedia", "id": ids}, n)
+    assert sum(waited) <= R.PATIENCE_SECONDS
 
 
 # ---------------------------------------------------------------- Keys: a Freesound key

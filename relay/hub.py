@@ -2295,7 +2295,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     choose_mod.mount(app, SimpleNamespace(auth=auth), chooser)
     from . import watchdog as watchdog_mod         # every few minutes: work that stopped moving is mended or reported
     watchdog = watchdog_mod.Watchdog(SimpleNamespace(store=store, now=_now, SYSTEM=SYSTEM, labs=labs, tasks=tasks, hosted=hosted,
-                                                     talk=talk, lab_changed=lab_changed))
+                                                     talk=talk, lab_changed=lab_changed, experiments=experiments))
     app.state.watchdog = watchdog
 
     @app.get("/watch")
@@ -2462,7 +2462,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     from . import autopilot as autopilot_mod          # the head's one switch: agents go ahead without asking, inside the caps
     autopilot = autopilot_mod.Autopilot(SimpleNamespace(store=store, now=_now, labs=labs, experiments=experiments, cloud=cloud,
                                                         person_of=person_of, lab_changed=lab_changed, chooser=chooser))
-    app.state.autopilot = labs.hub.autopilot = tasks.hub.autopilot = autopilot
+    app.state.autopilot = labs.hub.autopilot = tasks.hub.autopilot = experiments.hub.autopilot = autopilot
 
     def on_proposed(eid: str) -> None:               # tonight's lease first (its own work), then the notebook's autopilot
         nights.on_proposed(eid)

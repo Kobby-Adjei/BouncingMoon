@@ -620,7 +620,8 @@ class Labs:
                                 + ("work" if len(names) > 1 else "works") + " when someone opens "
                                 + ("their chat" if len(names) > 1 else "its chat") + ". Add an agent BouncingMoon runs and it starts right away."})
         cur = x["current"]
-        if tk and cur and not tk.open_in_step(c, r):
+        if tk and cur and not tk.open_in_step(c, r) and not c.execute(      # a stuck task has its own card: it isn't "no one"
+                "SELECT 1 FROM lab_tasks WHERE lab=? AND step=? AND status='stuck'", (r["id"], r["step"])).fetchone():
             last = max(r["updated"] or 0, c.execute("SELECT COALESCE(MAX(at), 0) FROM lab_events WHERE lab=?", (r["id"],)).fetchone()[0],
                        c.execute("SELECT COALESCE(MAX(touched), 0) FROM lab_tasks WHERE lab=?", (r["id"],)).fetchone()[0])
             if hub.now() - last > IDLE_AFTER and not cur["signoff"]:
@@ -660,6 +661,15 @@ class Labs:
         elif down and not down.get("cloud") and not down.get("online"):
             out.append({"kind": "machine", "who": None, "fix": "machine",
                         "text": f"{down['handle']}, the lab's computer, isn't connected. Runs wait until it is."})
+        ex_ = getattr(hub, "experiments", None)
+        if ex_ and not down:                              # another machine is ready, but these wait for one that isn't
+            stuck_runs = ex_.stranded(c, r)
+            if stuck_runs:
+                n, on = len(stuck_runs), sorted({e["runner"] for e in stuck_runs})
+                out.append({"kind": "machine", "who": None, "fix": "to_cloud" if "cloud" in machines_of(r) else "machine",
+                            "runs": [e["id"] for e in stuck_runs],
+                            "text": f"{n} approved run{'s' if n > 1 else ''} wait{'' if n > 1 else 's'} for {' and '.join(on)}, "
+                                    f"which {'isn' if len(on) == 1 else 'aren'}'t connected."})
         if x.get("budget") and x["spent"] >= x["budget"]:
             out.append({"kind": "budget", "who": None, "fix": "budget",
                         "text": f"${x['spent']:.2f} of ${x['budget']:.2f} spent: the lab reached its limit. Agents BouncingMoon runs stop until it's raised."})

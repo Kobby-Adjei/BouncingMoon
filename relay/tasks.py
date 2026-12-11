@@ -1159,8 +1159,10 @@ class Tasks:
                 self.hub.lab_changed(c, lab["thread"])
             # starting or wrapping up a step the notebook has left is over: left open, a Take out or a fallback would hand it
             # on into the step the notebook is on, and two would coordinate it
-            for r in c.execute("SELECT t.id, t.lab, t.step FROM lab_tasks t JOIN labs l ON l.id=t.lab WHERE t.purpose IN ('kickoff','wrapup')"
-                               " AND t.status IN ('waiting','working','stuck') AND t.step!=l.step ORDER BY t.id").fetchall():
+            stale = c.execute("SELECT t.id, t.lab, t.step FROM lab_tasks t JOIN labs l ON l.id=t.lab WHERE t.purpose IN ('kickoff','wrapup')"
+                              " AND t.status IN ('waiting','working','stuck') AND t.step!=l.step ORDER BY t.id").fetchall() if "purpose" in {
+                k["name"] for k in c.execute("PRAGMA table_info(lab_tasks)")} else []      # at start, before hosted.py adds the column
+            for r in stale:
                 lab = self.hub.labs.row(c, r["lab"])
                 c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (self.hub.now(), r["id"]))
                 self._ended(c, r["id"])

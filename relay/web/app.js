@@ -5386,6 +5386,8 @@ function nextSteps() {
     else if (p.kind === "repeat") { const task = p.task;
       add(p.text, "Go to the latest", () => jump(`t${task}`), "repeat"); Object.assign(out[out.length - 1], { at: `t${task}`, mark: true }); }
     else if (p.kind === "hub_address") out.push({ why: p.text, label: null, run: null, k: "hub-address" });   // fixed in the hub's settings, not here
+    else if (p.kind === "machine" && p.fix === "to_cloud" && isHead() && can) { add(p.text, "Run in the cloud", here(id, press(async () => (await api("POST", `/labs/${enc(id)}/runs/to-cloud`)).said)), "machine");
+      out[out.length - 1].alt = [{ label: "Connect", k: "connect", run: runtimeSheet }]; }
     else if (p.kind === "machine") p.fix === "modal_key" || p.fix === "hf_key" || p.fix === "lambda_key" ? add(p.text, "Add it in Keys", () => openKeys({ hf_key: "huggingface", lambda_key: "lambda" }[p.fix] || "modal", true), "machine") : add(p.text, "Connect", runtimeSheet, "machine");
   }
   // nothing is moving in this step: the one thing the old notice bar said that nothing else here does

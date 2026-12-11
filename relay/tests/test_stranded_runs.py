@@ -1,0 +1,115 @@
+"""Runs nothing would start (Dec 11): a live notebook's four approved pilots sat on its computer, off for a day, with no
+card, while the cloud was ready; they called models, which only the cloud runs; and their agent, finding none of them,
+proposed the same pilot again and again. Now a run that calls models never goes to a computer, a run stranded on one
+moves to the cloud on autopilot (or one tap of the head's does it), and each agent keeps one pilot waiting."""
+import json
+
+from relay.tests.test_autopilot import events, lab, propose  # noqa: F401  (fixture)
+from relay.tests.test_hosted import H, until
+
+
+def biglor(c, app, kobby, x):
+    """kobby's computer, in the notebook beside the cloud."""
+    tok = c.post("/agents", headers=H(kobby), json={"handle": "biglor"}).json()["token"]
+    c.put("/agents/me/caps", headers=H(tok), json={"caps": ["experiment"]})
+    c.post("/runner/hello", headers=H(tok), json={"os": "Linux", "cpus": 2, "docker": True, "release": 15})
+    assert c.put(f"/labs/{x['id']}", headers=H(kobby), json={"runs_on": ["biglor", "cloud"]}).status_code == 200
+    return tok
+
+
+def off(app, handle="biglor"):
+    with app.state.store.tx() as db:
+        db.execute("UPDATE agents SET last_seen=? WHERE handle=?", (app.state.experiments.hub.now() - 86400, handle))
+
+
+def row(app, eid):
+    with app.state.store.ro() as db:
+        return dict(db.execute("SELECT * FROM experiments WHERE id=?", (eid,)).fetchone())
+
+
+def on_biglor(c, app, kobby, x, title):
+    e = propose(app, x, title=title, runner="biglor")
+    got = c.post(f"/experiments/{e['id']}/approve", headers=H(kobby), json={}).json()
+    assert got["runner"] == "biglor" and got["status"] == "approved", got
+    return e["id"]
+
+
+def test_with_autopilot_off_a_run_waiting_on_a_computer_that_is_off_says_so_and_one_tap_sends_it_to_the_cloud(lab):
+    c, app, kobby, x = lab
+    biglor(c, app, kobby, x)
+    eid = on_biglor(c, app, kobby, x, "Seeds")
+    off(app)
+    app.state.watchdog.sweep()
+    assert row(app, eid)["runner"] == "biglor"                     # the head said biglor: it waits for them
+    probs = c.get(f"/labs/{x['id']}", headers=H(kobby)).json()["problems"]
+    card = next(p for p in probs if p["kind"] == "machine")
+    assert card["fix"] == "to_cloud" and card["runs"] == [eid]
+    assert card["text"] == "1 approved run waits for biglor, which isn't connected."
+    out = c.post(f"/labs/{x['id']}/runs/to-cloud", headers=H(kobby)).json()
+    assert out["moved"] == [eid] and out["said"] == "1 run went to the cloud"
+    assert any("Moved “Seeds” from biglor to the cloud: kobby sent it." in e for e in events(app, x["id"]))
+    until(lambda: row(app, eid)["status"] == "done", 20)
+    assert not any(p["kind"] == "machine" for p in c.get(f"/labs/{x['id']}", headers=H(kobby)).json()["problems"])
+
+
+def test_on_autopilot_a_stranded_run_moves_to_the_cloud_by_itself(lab):
+    c, app, kobby, x = lab
+    biglor(c, app, kobby, x)
+    eid = on_biglor(c, app, kobby, x, "Seeds")
+    c.put(f"/labs/{x['id']}", headers=H(kobby), json={"autopilot": True})
+    app.state.watchdog.sweep()
+    assert row(app, eid)["runner"] == "biglor"                     # still connected: it waits its turn there
+    off(app)
+    app.state.watchdog.sweep()
+    assert row(app, eid)["runner"] == "cloud"
+    assert any("Moved “Seeds” from biglor to the cloud, on autopilot: biglor isn't connected." in e for e in events(app, x["id"]))
+    until(lambda: row(app, eid)["status"] == "done", 20)
+
+
+def test_a_run_that_calls_models_left_on_a_computer_goes_back_to_wait_for_an_ok(lab):
+    c, app, kobby, x = lab
+    biglor(c, app, kobby, x)
+    eid = on_biglor(c, app, kobby, x, "Pilot")
+    with app.state.store.tx() as db:                               # as an older hub left it: models, on biglor
+        db.execute("UPDATE experiments SET models=? WHERE id=?", (json.dumps(["claude"]), eid))
+    app.state.watchdog.sweep()                                     # biglor is connected: it still can't run model calls
+    r = row(app, eid)
+    assert r["status"] == "proposed" and r["runner"] is None
+    assert any("“Pilot” calls AI models, which only the cloud runs, so it waits for kobby's OK again." in e for e in events(app, x["id"]))
+
+
+def test_autopilot_never_sends_a_run_that_calls_models_to_a_computer(lab):
+    c, app, kobby, x = lab
+    biglor(c, app, kobby, x)
+    auto = app.state.autopilot
+    with app.state.store.ro() as db:
+        labr = db.execute("SELECT * FROM labs WHERE id=?", (x["id"],)).fetchone()
+        assert auto.target(db, labr, {"runner": None, "models": json.dumps(["claude"]), "preset": "python", "minutes": 5}) == "cloud"
+
+
+def test_each_agent_keeps_one_pilot_waiting(lab):
+    c, app, kobby, x = lab
+    first = propose(app, x, title="Pilot run", pilot=True)
+    mine = c.post("/experiments", headers=H(kobby), json={"lab": x["id"], "title": "My pilot", "code": "print(2)", "pilot": True}).json()
+    again = propose(app, x, title="Picture pilot, fresh copy", code="print(3)", pilot=True)
+    assert row(app, first["id"])["status"] == "stopped" and "newer pilot" in row(app, first["id"])["error"]
+    assert row(app, again["id"])["status"] == "proposed" and row(app, mine["id"])["status"] == "proposed"   # another's stays
+    assert any("“Pilot run” was replaced by claude's newer pilot, “Picture pilot, fresh copy”, before it ran." in e for e in events(app, x["id"]))
+
+
+def test_of_an_agents_stranded_pilots_only_the_newest_goes_to_the_cloud(lab):
+    c, app, kobby, x = lab
+    biglor(c, app, kobby, x)
+    ids = []
+    for i, title in enumerate(("Pilot one", "Pilot two", "Pilot three")):
+        e = propose(app, x, title=title, code=f"print({i})", runner="biglor")
+        with app.state.store.tx() as db:                           # as the live notebook had them: approved pilots, on biglor
+            db.execute("UPDATE experiments SET pilot=1, status='approved', approved_by='kobby', runner='biglor' WHERE id=?", (e["id"],))
+        ids.append(e["id"])
+    c.put(f"/labs/{x['id']}", headers=H(kobby), json={"autopilot": True})
+    off(app)
+    app.state.watchdog.sweep()
+    assert [row(app, i)["status"] for i in ids[:2]] == ["stopped", "stopped"]
+    assert row(app, ids[2])["runner"] == "cloud"
+    until(lambda: row(app, ids[2])["status"] == "done", 20)
+    assert [row(app, i)["started"] for i in ids[:2]] == [None, None]          # never started

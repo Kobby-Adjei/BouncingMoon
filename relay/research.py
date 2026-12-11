@@ -52,6 +52,9 @@ MEDIA_SOURCES = ("freesound", "openverse", "wikimedia")
 FREESOUND_VAULT = "data-freesound"   # the head's Freesound key, in Keys (keys.py)
 DOWNLOAD_GRACE, DOWNLOAD_RATE = 60, 2 ** 20   # one file's download: a minute, plus a second per MB of its cap, in all
 FETCH_SECONDS = 120                  # one page or API answer read into memory, in all
+PATIENCE_SECONDS = 60                # a media fetch waits this long in all for a site that says "too many requests" (429, 503)
+BUSY_WAIT_MAX = 30                   # one wait, whatever Retry-After says
+SLEEP = time.sleep
 CACHE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS fetch_cache(
   key TEXT PRIMARY KEY, sha256 TEXT NOT NULL, size INTEGER NOT NULL, mime TEXT, url TEXT, at REAL NOT NULL,
@@ -70,7 +73,7 @@ TOOLS = [
                                                  "kind": {"type": "string", "enum": list(DS.KINDS), "description": "any (default: datasets, models and audio), dataset, model, audio or image"},
                                                  "limit": {"type": "integer", "description": f"Results per source, 1 to {DS.SEARCH_MAX} (default 5)"}},
                 "required": ["query"], "additionalProperties": False}},
-    {"name": "fetch_dataset", "description": "Bring public data into the lab's files, so runs read it from data/<name> (runs have no internet). Find it first with search_data. Sources: huggingface (id like stanfordnlp/imdb), zenodo (record number), openml (dataset id), url (a direct file link), freesound (sound ids, comma-separated, up to 20; needs the head's Freesound key), openverse (ids from search_data, comma-separated) or wikimedia (Commons file names like File:Water tap.ogg, separated by |). `file` picks one file of a dataset. Each file keeps its source and licence (media: author, tags and page too); a file over 50 MB is refused.",
+    {"name": "fetch_dataset", "description": "Bring public data into the lab's files, so runs read it from data/<name> (runs have no internet). Find it first with search_data. Sources: huggingface (id like stanfordnlp/imdb), zenodo (record number), openml (dataset id), url (a direct file link), freesound (sound ids, comma-separated, up to 20; needs the head's Freesound key), openverse (ids from search_data, comma-separated) or wikimedia (Commons file names like File:Water tap.ogg, separated by |). Up to 20 at once in one call: bring a batch together, never one at a time; a site that says it's busy is waited out for you. `file` picks one file of a dataset. Each file keeps its source and licence (media: author, tags and page too); a file over 50 MB is refused.",
      "schema": {"type": "object", "properties": {"source": {"type": "string", "enum": list(DATASET_SOURCES + MEDIA_SOURCES)},
                                                  "id": {"type": "string"}, "file": {"type": "string"}},
                 "required": ["source", "id"], "additionalProperties": False}},
@@ -630,15 +633,32 @@ class Research:
             if not key:
                 raise ResearchError("Freesound needs a key: the lab's head adds one in Keys (Freesound). Meanwhile many Freesound "
                                     "clips are on Openverse too: search_data kind audio, then fetch_dataset source openverse.")
-        items, failed = [], []
+        items, failed, waited = [], [], [0.0]
+
+        def patient(fn):
+            """A site that answers 429 or 503 is asked again after the wait it names (or 2, 4, 8 s), until the call has
+            waited PATIENCE_SECONDS: one busy moment no longer drops half a batch."""
+            backoff = 2.0
+            while True:
+                try:
+                    return fn()
+                except L.FetchError as e:
+                    if e.code not in (429, 503):
+                        raise
+                    wait = min(e.retry_after or backoff, BUSY_WAIT_MAX)
+                    if waited[0] + wait > PATIENCE_SECONDS:
+                        raise
+                    SLEEP(wait)
+                    waited[0] += wait
+                    backoff = min(backoff * 2, BUSY_WAIT_MAX)
         for i in ids:
             try:
                 if source == "freesound":
-                    items.append(DS.freesound_item(i, self.fetch, key))
+                    items.append(patient(lambda: DS.freesound_item(i, self.fetch, key)))
                 elif source == "openverse":
-                    items.append(DS.openverse_item(i, self.fetch))
+                    items.append(patient(lambda: DS.openverse_item(i, self.fetch)))
                 else:
-                    items.append(DS.wikimedia_item(i, self.fetch))
+                    items.append(patient(lambda: DS.wikimedia_item(i, self.fetch)))
             except (DS.SourceError, L.FetchError, ValueError) as e:
                 from .vault import scrub
                 failed.append(f"{DS.clean(i, 60)}: {DS.clean(scrub(str(e), key), 160)}")
@@ -651,7 +671,7 @@ class Research:
                 failed.append(f"{it['name']}: the rest would be over {DATASET_TOTAL // 2 ** 20} MB together")
                 continue
             try:
-                b = self._bring(me, it, min(DATASET_MAX, DATASET_TOTAL - total))
+                b = patient(lambda: self._bring(me, it, min(DATASET_MAX, DATASET_TOTAL - total)))
             except (ResearchError, L.FetchError) as e:
                 failed.append(f"{it['name']}: {DS.clean(str(e), 160)}")
                 continue
