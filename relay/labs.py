@@ -1559,7 +1559,7 @@ class Labs:
                 own = lambda k: k if k in tcols else "NULL"
                 for t in c.execute(f"SELECT id, kind, step, {own('purpose')} AS purpose, {own('run')} AS run FROM lab_tasks WHERE lab=? AND owner=?"
                                    " AND status IN ('waiting','working','stuck') ORDER BY id", (r["id"], handle)).fetchall() if tasks else []:
-                    if t["kind"] == "signoff" or (t["purpose"] and t["purpose"] not in ("kickoff", "wrapup")) or t["run"]:
+                    if t["kind"] == "signoff" or (t["purpose"] and t["purpose"] not in ("kickoff", "wrapup", "report")) or t["run"]:
                         dropped.append(t["id"])            # made by BouncingMoon for one exact answer: taken back, as before
                         continue
                     if t["purpose"] in ("kickoff", "wrapup") and (t["step"] != r["step"] or c.execute(

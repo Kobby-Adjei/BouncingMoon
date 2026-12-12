@@ -105,7 +105,10 @@ def test_a_lead_moves_the_lab_and_stops_for_the_heads_sign_off(hub):
     # the head signs off: the lab moves to Publish and the lead starts on it
     assert c.post(f"/labs/{lid}/step", headers=H(kobby), json={"to": 2}).json()["step"] == 2
     until(lambda: any(t["status"] == "done" and "Published" in (t["result"] or "") for t in work()["tasks"]))
+    # the last step over, the lead writes the notebook's final report, once (hosted.report)
+    until(lambda: any(t["status"] == "done" and t["what"] == HO.REPORT_WHAT for t in work()["tasks"]))
     w = work()
+    assert sum(1 for t in w["tasks"] if t["what"] == HO.REPORT_WHAT) == 1
     assert not any(t["status"] in ("waiting", "working") for t in w["tasks"])          # it settles: no loop of wrap-ups
     assert sum(1 for me, u, s in SEEN["runs"] if "Everyone has finished" in u) == 1    # one wrap-up, for the step with delegated work
     # a question the head gives one agent gets its answer, and the lab settles again (at most one more wrap-up)

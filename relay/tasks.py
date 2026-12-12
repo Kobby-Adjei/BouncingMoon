@@ -81,6 +81,7 @@ CHORES = {"kickoff": "hands out the step's work", "wrapup": "pulls the step toge
 
 
 COORDINATING = ("kickoff", "wrapup")              # the hub's own tasks that start and wrap up a step (hosted.py)
+MOVABLE = COORDINATING + ("report",)              # and the notebook's final report: any agent can do them, so they can go to another
 
 class _Refused(Exception):
     """A finish whose claims didn't hold up: rolled back, then recorded."""
@@ -944,7 +945,7 @@ class Tasks:
         if r["status"] == "stuck":
             self._waits_on_run(c, r)
         col = lambda k: r[k] if k in r.keys() else None
-        coord = col("purpose") in COORDINATING       # starting or wrapping up a step: any agent can, so it can go to another
+        coord = col("purpose") in MOVABLE            # starting or wrapping up a step, or the report: any agent can, so it can go to another
         if r["kind"] == "signoff" or (col("purpose") and not coord) or col("run"):
             raise TaskError("This task was made by BouncingMoon for one exact answer. Take it back instead.")
         to = to.strip().lstrip("@").lower()
@@ -967,7 +968,7 @@ class Tasks:
         m = got["task"]["id"]
         if col("full_off"):                         # locked down stays locked down, whoever it goes to
             c.execute("UPDATE lab_tasks SET full_off=1 WHERE id=?", (m,))
-        if col("purpose") in COORDINATING:          # starting or wrapping up a step stays that, whoever holds it
+        if col("purpose") in MOVABLE:               # starting or wrapping up a step, or the final report, stays that, whoever holds it
             c.execute("UPDATE lab_tasks SET purpose=? WHERE id=?", (col("purpose"), m))
         if col("from_task"):                        # a fix stays a fix: its rounds still count (fix_rounds)
             c.execute("UPDATE lab_tasks SET from_task=? WHERE id=?", (col("from_task"), m))
