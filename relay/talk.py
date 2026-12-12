@@ -418,8 +418,7 @@ class Talk:
             waiting = [t for t in want if t["held"] == "handoff" and t["status"] in ("waiting", "working")]
             if not waiting:
                 gone = all(t["status"] == "dropped" for t in want)
-                return {"task": n, "did": "approved", "ok": [], "said": "Nothing it handed on waits for your OK any more." if gone
-                        else "Already approved."}
+                return self._settled(n, lab, me, text, "Nothing it handed on waits for your OK any more." if gone else "Already approved.")
             if lab["paused"] if "paused" in lab.keys() else False:
                 raise TalkError("Everything is stopped: Resume first, then Approve.")
             from .loop import LoopError
@@ -433,14 +432,14 @@ class Talk:
                     if "head" in str(e):
                         raise TalkError(str(e)) from None
             if not oked:                              # OK'd by another press meanwhile
-                return {"task": n, "did": "approved", "ok": [], "said": "Already approved."}
+                return self._settled(n, lab, me, text, "Already approved.")
             names = sorted({t["owner"] for t in waiting if t["id"] in oked})
             with hub.store.tx() as c:
                 self._note(c, n, lab["id"], me, text, effect=f"OK'd what it handed on: {', '.join(f'task {k}' for k in oked)}")
                 hub.lab_changed(c, lab["thread"])
             return {"task": n, "did": "approved", "ok": oked, "said": f"OK'd: {' and '.join(names)} can start now."}
         if ok:
-            return {"task": n, "did": "approved", "ok": [], "said": "Already approved."}
+            return self._settled(n, lab, me, text, "Already approved.")
         if not x:
             return None
         try:
@@ -451,6 +450,14 @@ class Talk:
             self._note(c, n, lab["id"], me, text, effect=f"approved “{x['title']}”")
             hub.lab_changed(c, lab["thread"])
         return {"task": n, "did": "approved", "run": x["id"], "said": f"Approved “{x['title']}”: it runs now."}
+
+    def _settled(self, n: int, lab, me: str, text: str, said: str) -> dict:
+        """An Approve with nothing left to approve still answers the ask: kept on the task, so the app stops asking
+        (notebook.py: an ask with a reply since the task finished is answered)."""
+        with self.hub.store.tx() as c:
+            self._note(c, n, lab["id"], me, text, effect="already approved")
+            self.hub.lab_changed(c, lab["thread"])
+        return {"task": n, "did": "approved", "ok": [], "said": said}
 
     def _reroute(self, c, me: str, r, lab, text: str) -> Optional[dict]:
         """An instruction replied on a task that can't act on it (a check, or a task made for one exact answer) goes to
