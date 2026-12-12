@@ -998,13 +998,17 @@ class Cloud:
         dc = getattr(self.hub, "datachecks", None)
         if dc and ids:                                 # made by this task's code, from the data files its cells read
             try:
-                with self.hub.store.tx() as c:
+                # what its cells read is worked out before the write, not inside it: in a lab with hundreds of files and
+                # dozens of cells it takes a while, and the database's write lock is everyone's (Dec 12: held 205 s here).
+                # The last cell's files are every cell's: a cell's run_files takes in the task's earlier cells too.
+                with self.hub.store.ro() as c:
                     t = c.execute("SELECT lab FROM lab_tasks WHERE id=?", (task,)).fetchone()
-                    runs = [f"code_run:{x['id']}" for x in c.execute("SELECT id FROM code_runs WHERE task=? ORDER BY id", (task,))]
-                    if t and runs:
-                        read = list(dict.fromkeys(f for ref in runs for f in dc.run_files(c, t["lab"], ref)))
+                    last = c.execute("SELECT MAX(id) n FROM code_runs WHERE task=?", (task,)).fetchone()["n"]
+                    read = dc.run_files(c, t["lab"], f"code_run:{last}") if t and last else None
+                if read is not None:
+                    with self.hub.store.tx() as c:
                         for mid in ids:
-                            dc.made(c, t["lab"], mid, me, runs[-1], read)
+                            dc.made(c, t["lab"], mid, me, f"code_run:{last}", read)
             except Exception as e:
                 print(f"[relay] couldn't record where task {task}'s files came from: {e}", flush=True)
         return ids
