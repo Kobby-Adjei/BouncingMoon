@@ -191,6 +191,26 @@ def test_on_autopilot_a_step_left_with_nothing_open_starts_again_and_only_so_oft
     assert starts <= WD.RESTARTS_MAX + 1
 
 
+def test_a_task_stuck_in_an_earlier_step_doesnt_keep_a_stalled_step_from_starting_again(hub):
+    c, app, kobby = hub
+    labx = notebook(c, kobby, autopilot=True)
+    assert c.post(f"/labs/{labx['id']}/begin", headers=H(kobby)).status_code == 200
+    quiet(app)
+    with app.state.store.tx() as cx:                              # step 2's work is all done; a step-1 task was left stuck
+        cx.execute("UPDATE lab_tasks SET status='done', finished=created WHERE lab=? AND status IN ('waiting','working','stuck')", (labx["id"],))
+        cx.execute("UPDATE lab_tasks SET step=1 WHERE lab=?", (labx["id"],))
+        cx.execute("UPDATE labs SET step=1 WHERE id=?", (labx["id"],))
+        now = app.state.hosted.hub.now()
+        cx.execute("INSERT INTO lab_tasks(lab,step,kind,owner,giver,what,status,created,touched,turn) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                   (labx["id"], 0, "work", "glm", "kimi", "Finish the pilot check.", "stuck", now, now, 99))
+        cx.execute("UPDATE lab_tasks SET touched=touched-?, created=created-? WHERE lab=?", (WD.SILENT_AFTER + 60, WD.SILENT_AFTER + 60, labx["id"]))
+    resumed = app.state.watchdog.stalled()
+    assert [x[0] for x in resumed] == [labx["id"]]
+    with app.state.store.ro() as cx:
+        said = [r["text"] for r in cx.execute("SELECT text FROM lab_events WHERE lab=?", (labx["id"],))]
+    assert "Nothing was open in step 2, so BouncingMoon started it again." in said
+
+
 def test_with_autopilot_off_a_step_with_nothing_open_waits_for_the_person(hub):
     c, app, kobby = hub
     labx = notebook(c, kobby, autopilot=False)
