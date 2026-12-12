@@ -1005,10 +1005,11 @@ class Cloud:
                     t = c.execute("SELECT lab FROM lab_tasks WHERE id=?", (task,)).fetchone()
                     last = c.execute("SELECT MAX(id) n FROM code_runs WHERE task=?", (task,)).fetchone()["n"]
                     read = dc.run_files(c, t["lab"], f"code_run:{last}") if t and last else None
+                    recs = dc.sources_of(c, t["lab"], read) if read is not None else None   # the same for every file: once, here
                 if read is not None:
-                    with self.hub.store.tx() as c:
+                    with self.hub.store.tx() as c:      # (Dec 12: worked out per file inside the write, it held it 165 s)
                         for mid in ids:
-                            dc.made(c, t["lab"], mid, me, f"code_run:{last}", read)
+                            dc.made(c, t["lab"], mid, me, f"code_run:{last}", read, recs=recs)
             except Exception as e:
                 print(f"[relay] couldn't record where task {task}'s files came from: {e}", flush=True)
         return ids
