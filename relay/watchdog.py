@@ -139,7 +139,8 @@ class Watchdog:
 
     def stalled(self) -> list:
         """A notebook on autopilot whose step has nothing open, nothing waiting for its person, and hasn't moved in
-        SILENT_AFTER, though it isn't finished (its coordinator was taken back, say): its coordinator starts the step again
+        SILENT_AFTER, though it isn't finished (its coordinator was taken back, or its wrap-up was backing off when the last
+        task ended, so nothing asked for one again): its coordinator starts the step again
         (hosted.kickoff). With autopilot off the person decides: the notebook shows them what to do (labs.problems)."""
         hub = self.hub
         hosted = getattr(hub, "hosted", None)
@@ -157,10 +158,11 @@ class Watchdog:
                 steps = json.loads(lab["steps"] or "[]")
                 if not 0 <= lab["step"] < len(steps):
                     continue
-                last = c.execute("SELECT MAX(COALESCE(touched, created)) t, COUNT(*) n, SUM(status IN ('waiting','working','stuck')) open_,"
-                                 " SUM(step=? AND status='done') done FROM lab_tasks WHERE lab=?", (lab["step"], lab["id"])).fetchone()
+                last = c.execute("SELECT MAX(COALESCE(touched, created)) t, COUNT(*) n, SUM(step=? AND status IN ('waiting','working','stuck')) open_,"
+                                 " SUM(step=? AND status='done') done FROM lab_tasks WHERE lab=?", (lab["step"], lab["step"], lab["id"])).fetchone()
                 if not last["n"] or last["open_"] or now - (last["t"] or now) < SILENT_AFTER:
-                    continue                              # never started, work open, or something happened just now
+                    continue                              # never started, work open in this step, or something happened just now
+                    # (a task left stuck in a step the notebook has moved on from doesn't hold this one up)
                 if lab["step"] >= len(steps) - 1 and last["done"]:
                     continue                              # finished
                 if c.execute("SELECT COUNT(*) FROM lab_tasks WHERE lab=? AND step=? AND purpose='kickoff'",
