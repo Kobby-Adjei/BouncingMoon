@@ -490,3 +490,37 @@ def test_a_tasks_output_files_record_every_cells_reads_worked_out_once_outside_t
         src = dc.source(cx, ids[0])
         last = cx.execute("SELECT MAX(id) n FROM code_runs WHERE task=?", (n,)).fetchone()["n"]
     assert src["run"] == f"code_run:{last}" and sorted(json.loads(src["made_from"])) == sorted(clips)
+
+
+def test_many_output_files_look_up_their_reads_recordings_once_and_never_inside_the_write(board):
+    """Dec 12: with the reads worked out outside the write, collect still worked out each read file's recording once
+    per output file, inside it: 165 s holding the database. Now once per read file, before the write."""
+    import threading
+    c, app, kobby, labx = board
+    _cloud(c, kobby, labx)
+    names = ["1-100032-A-0.wav", "1-110389-A-0.wav", "1-115545-A-0.wav"]
+    clips = _clips(app, labx, names)
+    n = give(app, labx["id"], "claude", "Measure the clips.")
+    cloud, dc, store = app.state.cloud, app.state.datachecks, app.state.store
+    for name in names:
+        cloud.run_code("claude", _row(app, labx), n, f"print(len(open('data/{name}', 'rb').read()))")
+    cloud.run_code("claude", _row(app, labx), n,
+                   "import os\nd = '/work/out' if os.path.isdir('/work/out') else 'out'\nos.makedirs(d, exist_ok=True)\n"
+                   "for i in range(6):\n    open(os.path.join(d, f'part{i}.csv'), 'w').write('clip,bytes\\n')\n")
+    inside, looked, real = [], [], dc.recording
+
+    def spy(cx, lab_id, mid, depth=0, seen=None):
+        inside.append(threading.get_ident() in store.holding)
+        if depth == 0:
+            looked.append(mid)
+        return real(cx, lab_id, mid, depth, seen)
+    dc.recording = spy
+    try:
+        ids = cloud.collect("claude", n)
+    finally:
+        dc.recording = real
+    assert len(ids) == 6 and not any(inside)                      # nothing worked out while the write was open
+    assert sorted(looked) == sorted(clips)                        # each clip once, not once per output file
+    with store.ro() as cx:
+        recs = {dc.source(cx, m)["recording"] for m in ids}
+    assert len(recs) == 1                                         # every output file records the same thing

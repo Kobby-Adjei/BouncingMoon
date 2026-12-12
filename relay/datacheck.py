@@ -514,27 +514,40 @@ class DataChecks:
         return {r["file"] for r in c.execute("SELECT s.file FROM file_sources s JOIN lab_files f ON f.file=s.file AND f.lab=? "
                                              "WHERE s.source='huggingface-model'", (lab_id,))}
 
-    def made(self, c, lab_id: str, mid: str, by: str, run: Optional[str], made_from: list, what: str = "run") -> None:
-        """A file a run (or a data check) wrote: which run, and the files it read. Clips cut from one recording keep it."""
-        recs = sorted({x for f in made_from for x in [self.recording(c, lab_id, f)] if x})
+    def made(self, c, lab_id: str, mid: str, by: str, run: Optional[str], made_from: list, what: str = "run",
+             recs: Optional[list] = None) -> None:
+        """A file a run (or a data check) wrote: which run, and the files it read. Clips cut from one recording keep it.
+        recs: the recordings of made_from (sources_of), worked out before the write when many files share them."""
+        recs = self.sources_of(c, lab_id, made_from) if recs is None else recs
         c.execute("INSERT OR REPLACE INTO file_sources(file,lab,source,dataset,record,url,license,original,label,recording,run,made_from,by,at)"
                   " VALUES (?,?,?,NULL,NULL,NULL,NULL,NULL,NULL,?,?,?,?,?)",
                   (mid, lab_id, what, recs[0] if len(recs) == 1 else None, run, json.dumps(list(made_from)[:40]), by, self.hub.now()))
 
+    def sources_of(self, c, lab_id: str, made_from: list) -> list:
+        """The source recordings these files are, or were cut from, each worked out once."""
+        seen = {}
+        return sorted({x for f in made_from for x in [self.recording(c, lab_id, f, seen=seen)] if x})
+
     def source(self, c, mid: str):
         return c.execute("SELECT * FROM file_sources WHERE file=?", (mid,)).fetchone()
 
-    def recording(self, c, lab_id: str, mid: str, depth: int = 0) -> Optional[str]:
-        """The source recording a file is (or was cut from): a dataset's own recording id, else the file itself."""
+    def recording(self, c, lab_id: str, mid: str, depth: int = 0, seen: Optional[dict] = None) -> Optional[str]:
+        """The source recording a file is (or was cut from): a dataset's own recording id, else the file itself.
+        seen: what's already worked out in this pass (a file several others were cut from is looked up once)."""
+        if seen is not None and (mid, depth) in seen:
+            return seen[(mid, depth)]
         s = self.source(c, mid)
+        out = f"file:{mid}"
         if s and s["recording"]:
-            return s["recording"]
-        if s and s["made_from"] and depth < 4:
-            recs = {self.recording(c, lab_id, f, depth + 1) for f in json.loads(s["made_from"] or "[]")}
+            out = s["recording"]
+        elif s and s["made_from"] and depth < 4:
+            recs = {self.recording(c, lab_id, f, depth + 1, seen) for f in json.loads(s["made_from"] or "[]")}
             recs.discard(None)
             if len(recs) == 1:
-                return recs.pop()
-        return f"file:{mid}"
+                out = recs.pop()
+        if seen is not None:
+            seen[(mid, depth)] = out
+        return out
 
     def label_lab(self, c, lab_id: str) -> int:
         """Labels from a dataset's own metadata table in the lab (ESC-50's esc50.csv, FSD50K's dev.csv…), for its clips."""
