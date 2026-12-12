@@ -149,6 +149,14 @@ TURNS_MAX = 32                 # model turns in one run of a task
 REPEATS_MAX = 3                # the same tool calls this many turns in a row: it's going in circles, so it stops
 WRAPUP_EASY = 3                # wrap-ups of one step a lead gets for any change; from then on it backs off
 WRAPUP_WAIT = 1800             # seconds the last wrap-up must be old before the next one, doubling each time
+REPORT_WHAT = "Write the notebook's final report"
+REPORT_BRIEF = ("The notebook's last step is done. Write its final report for someone who wasn't there, covering the whole "
+    "research from the plan to the last step: the question; what each step tried and why; every result with its numbers "
+    "and its source or run; what held up under checks and what didn't (ideas that failed or are still open too); and "
+    "what's open or next. Dense but clear: plain words, short sentences, tables for numbers. Read the lab first (your "
+    "briefing, search_lab, lab_files, and hypothesis for each idea). Propose its tables and charts to the head with "
+    "ask_person, Approve first. Then finish with both complete files in finish_task.files: report.md and a standalone "
+    "report.html.")
 # an agent that can't call its model for a while (health): a short rate limit waits on its own key; a provider that isn't
 # answering rests the agent and its work goes on elsewhere. Each failed try doubles the rest, up to the cap.
 AGENT_REST = {"rate": (120.0, 1800.0), "outage": (300.0, 3600.0)}
@@ -1454,8 +1462,8 @@ class Hosted:
         None for a task made for one exact answer or a run's follow-up. Starting or wrapping up a step (coordinating) can
         go to anyone, blind step or not: it holds no one's work."""
         col = lambda k: t[k] if k in t.keys() else None
-        from .tasks import COORDINATING
-        coord = col("purpose") in COORDINATING
+        from .tasks import MOVABLE
+        coord = col("purpose") in MOVABLE
         if t["kind"] not in ("work", "check") or col("run") or (col("purpose") not in (None, "night") and not coord):
             return None
         if c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone() and c.execute(
@@ -2037,6 +2045,33 @@ class Hosted:
             "what held up under checks, what's still open. If the step's work is done, call next_step and finish with that summary. "
             "If something is missing, give the task that fills the gap instead. (Calling next_step from a lab app: pass this task's number.)"
             + (" " + PLAN_SHAPE if cur.get("signoff") else ""))
+
+    def report(self, c, t) -> Optional[int]:
+        """The notebook's last step is over (its wrap-up, or a start that handed nothing out, finished with nothing left
+        open): its coordinator writes the final report, once. A notebook that already has one (a report.md or the like,
+        Labs.REPORT_RX), or a report task not taken back, gets none."""
+        if t["status"] != "done" or t["purpose"] not in ("kickoff", "wrapup"):
+            return None
+        lab = self.hub.labs.row(c, t["lab"])
+        if not lab or t["step"] != lab["step"] or lab["step"] < len(json.loads(lab["steps"] or "[]")) - 1:
+            return None
+        if self.hub.tasks.open_in_step(c, lab) or c.execute(
+                "SELECT 1 FROM lab_tasks WHERE lab=? AND purpose='report' AND status!='dropped'", (lab["id"],)).fetchone():
+            return None
+        names = c.execute("SELECT m.name FROM lab_files f JOIN media m ON m.id=f.file WHERE f.lab=? AND m.revoked IS NULL",
+                          (lab["id"],)).fetchall()
+        if any(self.hub.labs.REPORT_RX.match(x["name"] or "") for x in names):
+            return None
+        lead = self.coordinator(c, lab)
+        if not lead:
+            return None
+        try:
+            n = self.hub.tasks.give(c, self.hub.SYSTEM, lab["id"], lead, REPORT_WHAT, brief=REPORT_BRIEF, hold="step")["task"]["id"]
+        except Exception:
+            return None
+        c.execute("UPDATE lab_tasks SET purpose='report' WHERE id=?", (n,))
+        self.hub.labs.event(c, lab, "task", f"The last step is done, so {lead} writes the notebook's final report (task {n}).", ref=n)
+        return n
 
     def _named(self, mid) -> str:
         mid = mid if isinstance(mid, str) else (mid or {}).get("id", "")

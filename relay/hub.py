@@ -2461,9 +2461,9 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     hosted.hub.show = show
     show_mod.mount(app, SimpleNamespace(auth=auth), show)
 
-    def finished(c, r):                           # a task is over: a drafted test is read, then the lead may wrap the step up
-        ideas.on_finished(c, r)
-        return hosted.wrapup(c, r)
+    def finished(c, r):                           # a task is over: a drafted test is read, then the lead may wrap the step up,
+        ideas.on_finished(c, r)                   # or, the last step over, write the notebook's final report
+        return hosted.wrapup(c, r) or hosted.report(c, r)
     tasks.hub.on_finished = finished
     labs.hub.on_step = hosted.kickoff             # a new step: its lead hands out the work
     from . import sandbox as sandbox_mod

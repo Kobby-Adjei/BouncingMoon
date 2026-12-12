@@ -2595,7 +2595,7 @@ function reportCell() {
     reportTitles.set(f.id, null);
     fileText(f).then((t) => { const m = t.match(/^#\s+(.+)$/m); reportTitles.set(f.id, m ? m[1].trim() : null); draw(); }).catch(() => {});
   }
-  const lead = leadOf();
+  const lead = leadOf(), writing = !f && NB.cells.find((k) => k.kind === "task" && k.purpose === "report" && ["waiting", "working", "stuck"].includes(k.status));
   const kids = f ? [h("p", { class: "rpkick", text: "Report" }), h("h2", { class: "rptitle", text: reportTitles.get(f.id) || NB.lab.question || NB.lab.name }),
     h("p", { class: "dim", text: `${f.from ? nm(f.from) + " · " : ""}${ago(f.time)}` }),
     h("div", { class: "row" }, h("button", { class: "btn primary", type: "button", "data-k": "report-read", onclick: () => openReport(f) }, "Read"),
@@ -2603,10 +2603,11 @@ function reportCell() {
       h("button", { class: "btn", type: "button", "data-k": "report-md", onclick: (e) => downloadFile(f, e.currentTarget) }, "Download"),
       html ? h("button", { class: "btn", type: "button", "data-k": "report-html", onclick: (e) => downloadFile(html, e.currentTarget) }, "Download HTML") : null,
       isPerson() ? h("button", { class: "link", type: "button", "data-k": "report-feedback", onclick: () => feedbackSheet("report", "How did this notebook go?") }, "How did it go?") : null)]
+    : writing ? [h("p", { class: "rpkick", text: "Report" }), h("p", { class: "dim", text: `${nm(writing.by)} is writing the final report.` })]
     : [h("p", { class: "rpkick", text: "Report" }), h("p", { class: "dim", text: "This is the last step, and there's no report yet." }),
       lead && isHead() ? h("div", { class: "row" }, h("button", { class: "btn primary", type: "button", "data-k": "report-ask", onclick: (e) => {
         const b = e.currentTarget; b.disabled = true;
-        api("POST", `/labs/${enc(LAB)}/tasks`, { to: lead, what: "Use the Research artifacts skill to write the final report as report.md and standalone report.html, for someone who wasn't there: what we asked, what we found (each claim with its source or run), what held up under checks and what didn't, and what's next. First propose its tables and charts to me with ask_person, Approve first, then attach both complete files with finish_task.files." })
+        api("POST", `/labs/${enc(LAB)}/tasks`, { to: lead, what: "Write the final report as report.md and standalone report.html, for someone who wasn't there: what we asked, what we found (each claim with its source or run), what held up under checks and what didn't, and what's next. First propose its tables and charts to me with ask_person, Approve first, then attach both complete files with finish_task.files." })
           .then(() => { done(b, "Asked"); refresh(true); }).catch((x) => { toast(x.message); b.disabled = false; });
       } }, `Ask ${nm(lead)} to write it`)) : null];
   return h("section", { class: "cell rpcell", id: "c-report", "data-k": "report" }, h("div", { class: "gut" }), h("div", { class: "cbody" }, ...kids));
@@ -4349,7 +4350,7 @@ function taskFix(c) {
 }
 
 // the hub's own tasks that start and wrap up a step: any agent can do them, so they can be given to another (tasks.COORDINATING)
-const COORD = ["kickoff", "wrapup"];
+const COORD = ["kickoff", "wrapup", "report"];
 // the other agents in this notebook as faces: one tap gives them this task, with where it got to (POST /tasks/{n}/reassign)
 const givers = (c, instruction = "") => { const lab = LAB, task = c.task;
   if (!["waiting", "working", "stuck"].includes(c.status) || c.kind === "signoff") return [];
