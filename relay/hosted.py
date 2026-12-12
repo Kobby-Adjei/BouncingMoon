@@ -153,6 +153,7 @@ WRAPUP_WAIT = 1800             # seconds the last wrap-up must be old before the
 # answering rests the agent and its work goes on elsewhere. Each failed try doubles the rest, up to the cap.
 AGENT_REST = {"rate": (120.0, 1800.0), "outage": (300.0, 3600.0)}
 PROBE_HOLD = 600.0             # seconds an agent's other tasks wait while one task tries a key whose rest is over
+BUSY_AGAIN = 20.0              # seconds before a turn cut short by the hub's own busy database goes on
 LOOK_AGAIN = 300.0             # seconds at most before a task waiting on a rest is looked at again (no model call)
 CARRY_MAX = 2                  # runs a task that got somewhere carries on by itself after using all its steps
 HOPS_MAX = 2                   # times one task moves to another agent because a provider failed (fallback)
@@ -1726,6 +1727,11 @@ class Hosted:
                         return self._later(n, until, f"Waiting: {p['company']} asked {me} to slow down")
                     self._wake_waiting(me, n)
                     return self._down(n, cfg["provider"], person, *self._why(fault, p, person, me, msg), until=until, fault=fault)
+                from .hub import is_locked
+                if is_locked(e):                          # the hub's own database, not the company's API: it goes on soon
+                    if trying:
+                        self._wake_waiting(me, n)
+                    return self._later(n, hub.now() + BUSY_AGAIN, "Waiting: BouncingMoon was busy for a moment, so it goes on shortly")
                 if trying:                                # the try failed for this task's own reason: what waited on it goes on
                     self._wake_waiting(me, n)
                 return self._stuck(n, f"{p['company']}'s API said: {msg}")
