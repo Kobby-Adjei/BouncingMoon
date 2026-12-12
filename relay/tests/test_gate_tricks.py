@@ -457,3 +457,36 @@ def test_second_cloud_cell_keeps_first_cells_data_provenance(board):
     assert x["gates"]["data"]["why"] == "unchecked" and x["status"] != "survived"
 
 
+
+
+def test_a_tasks_output_files_record_every_cells_reads_worked_out_once_outside_the_write_lock(board):
+    """Dec 12: collect worked out a finishing task's reads once per cell, each over every earlier cell, inside a write:
+    205 s holding the database in a lab with hundreds of files. Now once, before the write, with the same result."""
+    import json
+    import threading
+    c, app, kobby, labx = board
+    _cloud(c, kobby, labx)
+    names = ["1-100032-A-0.wav", "1-110389-A-0.wav", "1-115545-A-0.wav"]
+    clips = _clips(app, labx, names)
+    n = give(app, labx["id"], "claude", "Measure the clips.")
+    cloud, dc, store = app.state.cloud, app.state.datachecks, app.state.store
+    for name in names:                                    # one cell per clip, in the task's one machine
+        cloud.run_code("claude", _row(app, labx), n, f"print(len(open('data/{name}', 'rb').read()))")
+    cloud.run_code("claude", _row(app, labx), n,
+                   "import os\nd = '/work/out' if os.path.isdir('/work/out') else 'out'\nos.makedirs(d, exist_ok=True)\n"
+                   "open(os.path.join(d, 'sizes.csv'), 'w').write('clip,bytes\\n')\n")
+    calls, real = [], dc.run_files
+
+    def spy(cx, lab_id, ref):
+        calls.append(threading.get_ident() in store.holding)   # True: a write was open on this thread
+        return real(cx, lab_id, ref)
+    dc.run_files = spy
+    try:
+        ids = cloud.collect("claude", n)
+    finally:
+        dc.run_files = real
+    assert len(ids) == 1 and calls == [False]
+    with store.ro() as cx:
+        src = dc.source(cx, ids[0])
+        last = cx.execute("SELECT MAX(id) n FROM code_runs WHERE task=?", (n,)).fetchone()["n"]
+    assert src["run"] == f"code_run:{last}" and sorted(json.loads(src["made_from"])) == sorted(clips)

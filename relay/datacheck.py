@@ -779,7 +779,7 @@ class DataChecks:
         for name, mid in files.items():
             if mid in made or mid in out:
                 continue
-            if lists or re.search(r"(?<![\w.-])" + re.escape(name) + r"(?![\w-])", code or ""):
+            if lists or (name in (code or "") and re.search(r"(?<![\w.-])" + re.escape(name) + r"(?![\w-])", code)):
                 out.append(mid)
         return out
 
