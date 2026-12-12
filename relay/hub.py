@@ -23,6 +23,7 @@ import os
 import re
 import secrets
 import sqlite3
+import sys
 import tempfile
 import threading
 import time
@@ -172,6 +173,7 @@ def name_key(v) -> str:
 BUSY_SECONDS = 30          # how long one statement waits for another writer before "database is locked"
 LOCK_TRIES = 4             # a patient writer's BEGINs in all (Store.patient), with LOCK_PAUSE, then twice it, between
 LOCK_PAUSE = 1.0
+LONG_TX = 5.0              # seconds: a write that keeps the lock longer is logged with the code that opened it
 
 
 def is_locked(e: BaseException) -> bool:
@@ -193,6 +195,8 @@ class Store:
         self.on_write: list = []                # also told after every write
         self.on_news = None                     # the app's live updates: told whose view just changed
         self.local = threading.local()          # news made inside a transaction waits for its commit
+        self.holding: dict = {}                 # thread -> (since, where) for each write open now: a busy BEGIN names it
+        self.long_tx = LONG_TX
         c = self._connect()
         try:
             c.executescript(SCHEMA)
@@ -264,32 +268,60 @@ class Store:
         finally:
             self.local.tries = was
 
-    def _begin(self, c) -> None:
-        tries = max(1, getattr(self.local, "tries", 1)) if self.local.depth == 1 else 1   # inside another: no waiting on itself
+    @staticmethod
+    def _where() -> str:
+        """The code that opened this write: the nearest few of the hub's own frames above the store."""
+        out, f = [], sys._getframe(2)
+        while f is not None and len(out) < 3:
+            code = f.f_code
+            if "/relay/" in code.co_filename and code.co_name not in ("tx", "_begin", "_where", "patient"):
+                out.append(f"{os.path.basename(code.co_filename)}:{f.f_lineno} {code.co_name}")
+            f = f.f_back
+        return " < ".join(out) or "?"
+
+    def holders(self) -> str:
+        """The writes open now, longest first: who a busy BEGIN is waiting on."""
+        now = time.monotonic()
+        held = sorted(list(self.holding.values()), key=lambda h: h[0])
+        return "; ".join(f"{where} for {now - since:.1f}s" for since, where in held) or "nothing in this process"
+
+    def _begin(self, c, quick: bool = False) -> None:
+        tries = 1 if quick or self.local.depth != 1 else max(1, getattr(self.local, "tries", 1))   # inside another: no waiting on itself
         for i in range(tries):
             try:
                 c.execute("BEGIN IMMEDIATE")
                 return
             except sqlite3.OperationalError as e:
-                if i == tries - 1 or not is_locked(e):
+                if not is_locked(e):
                     raise
-                log.warning("database busy: trying again (%d of %d)", i + 2, tries)
+                if quick:
+                    raise
+                if i == tries - 1:
+                    log.warning("database busy: gave up; it's held by %s", self.holders())
+                    raise
+                log.warning("database busy: trying again (%d of %d); it's held by %s", i + 2, tries, self.holders())
                 time.sleep(LOCK_PAUSE * 2 ** i)
 
     @contextmanager
-    def tx(self):
+    def tx(self, wait: Optional[float] = None):
         """Write transaction. BEGIN IMMEDIATE serialises writers, so a job can only
-        ever be claimed once even with many nodes polling at the same moment."""
+        ever be claimed once even with many nodes polling at the same moment. `wait`: seconds to wait for a busy
+        database instead of the usual BUSY_SECONDS, tried once, for a write that can be skipped (a last-seen time)."""
         c = self._connect()
+        if wait is not None:
+            c.execute(f"PRAGMA busy_timeout={int(wait * 1000)}")
         self.local.depth = getattr(self.local, "depth", 0) + 1
+        me, outer = threading.get_ident(), self.local.depth == 1
         try:
             try:
-                self._begin(c)
+                self._begin(c, quick=wait is not None)
             except BaseException:
                 if self.local.depth == 1:      # no transaction began, so there's nothing to roll back: the error says why
                     self.local.pending = set()
                     self.local.after = []
                 raise
+            if outer:
+                self.holding[me] = (time.monotonic(), self._where())
             try:
                 yield c
                 c.execute("COMMIT")
@@ -306,6 +338,9 @@ class Store:
         finally:
             c.close()
             self.local.depth -= 1
+            h = self.holding.pop(me, None) if outer else None
+            if h and time.monotonic() - h[0] > self.long_tx:
+                log.warning("a write held the database for %.1fs: %s", time.monotonic() - h[0], h[1])
         if not self.local.depth and getattr(self.local, "pending", None):
             hs, self.local.pending = self.local.pending, set()
             if self.on_news:
@@ -547,6 +582,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
 
     # ---------------------------------------------------------------- auth
     SEEN_EVERY = 15                              # seconds: "Active now" needs no finer than this
+    SEEN_WAIT = 0.25                             # seconds a sign-in waits to write its last-seen time, then skips it
 
     def auth(authorization: str = Header(default="")) -> dict:
         tok = authorization.removeprefix("Bearer ").strip()
@@ -579,11 +615,15 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         stale = now - (r["last_seen"] or 0) >= SEEN_EVERY
         sess_stale = bool(sess) and now - (sess["last_used"] or 0) >= SEEN_EVERY
         if stale or sess_stale:
-            with store.tx() as c:
-                if stale:
-                    c.execute("UPDATE agents SET last_seen=? WHERE handle=?", (now, r["handle"]))
-                if sess_stale:
-                    c.execute("UPDATE sessions SET last_used=? WHERE token_hash=?", (now, th))
+            try:                                      # a last-seen time can wait: a busy database never fails sign-in
+                with store.tx(wait=SEEN_WAIT) as c:
+                    if stale:
+                        c.execute("UPDATE agents SET last_seen=? WHERE handle=?", (now, r["handle"]))
+                    if sess_stale:
+                        c.execute("UPDATE sessions SET last_used=? WHERE token_hash=?", (now, th))
+            except sqlite3.OperationalError as e:
+                if not is_locked(e):
+                    raise
         return {"handle": r["handle"], "role": r["role"], "caps": _loads(r["caps"], []),
                 "owner": bool(r["owner"]), "cred": th}
 

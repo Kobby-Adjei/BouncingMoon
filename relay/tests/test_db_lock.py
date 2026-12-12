@@ -215,3 +215,73 @@ def test_a_failed_wake_after_the_log_is_written_does_not_write_it_twice(holding)
     e = _run(c, kobby, labx, "Wake fails")
     assert e["status"] == "done", e.get("error")
     assert (e.get("log") or "").count("hello once") == 1, e.get("log")
+
+
+# ---------------------------------------------------------------- Dec 12: who holds the lock, and what a busy lock may fail
+def test_a_busy_begin_names_the_write_holding_the_database_and_a_long_write_is_logged(store, caplog):
+    store.long_tx = 0.1
+    held = threading.Event()
+
+    def slow_writer():
+        with store.tx() as c:
+            c.execute("INSERT INTO t VALUES (1)")
+            held.set()
+            time.sleep(0.8)
+    th = threading.Thread(target=slow_writer)
+    th.start()
+    assert held.wait(5)
+    with caplog.at_level("WARNING", logger="relay"):
+        with pytest.raises(sqlite3.OperationalError):
+            with store.patient(tries=2):
+                with store.tx():
+                    pass
+        th.join()
+    said = caplog.text
+    assert "it's held by test_db_lock.py:" in said and "slow_writer for" in said
+    assert "a write held the database for" in said and "slow_writer" in said.split("a write held the database for")[1]
+    assert store.holding == {}
+
+
+def test_signing_in_never_waits_on_a_busy_database_for_its_last_seen_time(holding):
+    c, app, kobby = holding
+    app.state.store.busy = 3.0
+    with app.state.store.tx() as cx:                       # long enough ago that this request would write it
+        cx.execute("UPDATE agents SET last_seen=0 WHERE handle='kobby'")
+    hold_lock(app.state.store.db_path, 2.0)
+    t0 = time.monotonic()
+    assert c.get("/labs", headers=H(kobby)).status_code == 200
+    assert time.monotonic() - t0 < 1.5
+
+
+class LockedChat(FakeChat):
+    """A model turn cut short by the hub's own database (its live progress write found it locked)."""
+    cuts = 1                                               # turns cut short in all (each new run replays the script)
+
+    def step(self, on_text, stopping):
+        if LockedChat.cuts:
+            LockedChat.cuts -= 1
+            raise sqlite3.OperationalError("database is locked")
+        return super().step(on_text, stopping)
+
+
+def test_a_hosted_turn_cut_short_by_the_hubs_busy_database_goes_on_and_blames_no_company(tmp_path, monkeypatch):
+    SCRIPT.clear()
+    monkeypatch.setattr(HO, "BUSY_AGAIN", 0.3)
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False,
+                     hosted_chats={"claude": LockedChat, "openai": FakeChat, "gemini": FakeChat, "grok": FakeChat},
+                     cloud_box=SB.LocalBox)
+    c = TestClient(app)
+    kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
+    labx = setup(c, kobby)
+    LockedChat.cuts = 1
+    SCRIPT["claude"] = [{"text": "Done after the wait."}]
+    n = give(c, kobby, labx)["task"]["id"]
+    seen = set()
+
+    def over():
+        x = c.get(f"/tasks/{n}", headers=H(kobby)).json()
+        seen.add(x["status"])
+        return x if x["status"] in ("done", "stuck") else None
+    t = until(over, seconds=15)
+    assert t["status"] == "done" and "Done after the wait." in t["result"]
+    assert "stuck" not in seen and "API said" not in (t["result"] or "")

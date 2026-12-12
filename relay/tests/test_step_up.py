@@ -573,9 +573,9 @@ def test_a_code_to_a_mailbox_that_stopped_being_theirs_confirms_nothing(rs):
     calls = {"n": 0}
 
     @contextlib.contextmanager
-    def swapping():
+    def swapping(**kw):
         calls["n"] += 1
-        with real() as cx:
+        with real(**kw) as cx:
             if calls["n"] == 2:
                 cx.execute("UPDATE people_emails SET email='other@example.com' WHERE handle='kobby'")
             yield cx
@@ -627,8 +627,8 @@ def first_tx_does(c, sql, args=()):
     real, done = c.app.state.store.tx, {"n": 0}
 
     @contextlib.contextmanager
-    def tx():
-        with real() as cx:
+    def tx(**kw):
+        with real(**kw) as cx:
             if not done["n"]:
                 done["n"] = 1
                 cx.execute(sql, args)
