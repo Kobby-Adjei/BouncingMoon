@@ -2048,19 +2048,30 @@ class Hosted:
 
     def report(self, c, t) -> Optional[int]:
         """The notebook's last step is over (its wrap-up, or a start that handed nothing out, finished with nothing left
-        open): its coordinator writes the final report, once. A notebook that already has one (a report.md or the like,
-        Labs.REPORT_RX), or a report task not taken back, gets none."""
+        open): its coordinator writes the final report, once (report_due)."""
         if t["status"] != "done" or t["purpose"] not in ("kickoff", "wrapup"):
             return None
         lab = self.hub.labs.row(c, t["lab"])
-        if not lab or t["step"] != lab["step"] or lab["step"] < len(json.loads(lab["steps"] or "[]")) - 1:
+        if not lab or t["step"] != lab["step"]:
             return None
-        if self.hub.tasks.open_in_step(c, lab) or c.execute(
-                "SELECT 1 FROM lab_tasks WHERE lab=? AND purpose='report' AND status!='dropped'", (lab["id"],)).fetchone():
-            return None
-        names = c.execute("SELECT m.name FROM lab_files f JOIN media m ON m.id=f.file WHERE f.lab=? AND m.revoked IS NULL",
-                          (lab["id"],)).fetchall()
-        if any(self.hub.labs.REPORT_RX.match(x["name"] or "") for x in names):
+        return self.write_report(c, lab)
+
+    def report_due(self, c, lab) -> bool:
+        """The notebook is on its last step with nothing open in it, and has no final report: none written since it
+        reached that step (an earlier step's report.md is that step's write-up, not the notebook's), and no report task
+        not taken back."""
+        if not 0 <= lab["step"] == len(json.loads(lab["steps"] or "[]")) - 1 or self.hub.tasks.open_in_step(c, lab):
+            return False
+        if c.execute("SELECT 1 FROM lab_tasks WHERE lab=? AND purpose='report' AND status!='dropped'", (lab["id"],)).fetchone():
+            return False
+        since = c.execute("SELECT MIN(created) t FROM lab_tasks WHERE lab=? AND step=?", (lab["id"], lab["step"])).fetchone()["t"]
+        names = c.execute("SELECT m.name FROM lab_files f JOIN media m ON m.id=f.file WHERE f.lab=? AND m.revoked IS NULL AND f.at>=?",
+                          (lab["id"], since or 0)).fetchall()
+        return not any(self.hub.labs.REPORT_RX.match(x["name"] or "") for x in names)
+
+    def write_report(self, c, lab) -> Optional[int]:
+        """Its coordinator gets the task to write the notebook's final report, when one is due."""
+        if not self.report_due(c, lab):
             return None
         lead = self.coordinator(c, lab)
         if not lead:

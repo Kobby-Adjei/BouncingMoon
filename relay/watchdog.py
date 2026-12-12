@@ -30,6 +30,7 @@ log = logging.getLogger("relay")
 EVERY = 300                  # seconds between sweeps
 PICKUP_AFTER = 3600          # an agent the hub doesn't run hasn't started its task in this long: it goes on (autopilot)
 RESTARTS_MAX = 2                                  # starts of one step after its first, before a person must look
+REPORT_WITHIN = 86400       # a notebook finished longer ago than this isn't given a report task by the sweep (old ones cost nothing)
 SILENT_AFTER = 900           # an open task of an agent the hub runs, ready, not running and untouched this long
 
 SCHEMA = ("CREATE TABLE IF NOT EXISTS watch_findings(text TEXT PRIMARY KEY, first REAL NOT NULL, last REAL NOT NULL,"
@@ -65,6 +66,7 @@ class Watchdog:
                 ex.sweep(c)
         out = {"tidied": tasks.tidy() if tasks and hasattr(tasks, "tidy") else [],
                "handed": self.unpicked(), "restarted": self.silent(), "closed": self.stale_asks(), "resumed": self.stalled(),
+               "reported": self.unreported(),
                "mooted": tasks.moot() if tasks and hasattr(tasks, "moot") else []}
         out["found"] = self.report()
         return out
@@ -174,6 +176,33 @@ class Watchdog:
                     hub.lab_changed(c, lab["thread"])
                     started.append((lab["id"], n))
         return started
+
+    def unreported(self) -> list:
+        """A notebook on autopilot that finished its last step with no final report (its wrap-up was backing off, or it
+        ended before the hub wrote reports by itself), quiet for SILENT_AFTER: its coordinator writes it (hosted.report).
+        Only a notebook active in the last REPORT_WITHIN and not archived: one long finished never spends on it unasked."""
+        hub = self.hub
+        hosted = getattr(hub, "hosted", None)
+        if not hosted:
+            return []
+        from . import autopilot
+        from .loop import paused
+        asked = []
+        with hub.store.tx() as c:
+            now = hub.now()
+            for lab in c.execute("SELECT * FROM labs").fetchall():
+                if not autopilot.on(lab) or paused(lab) or ("waiting" in lab.keys() and lab["waiting"]) or \
+                        ("archived" in lab.keys() and lab["archived"]):
+                    continue
+                last = c.execute("SELECT MAX(COALESCE(touched, created)) t, SUM(status='done') done FROM lab_tasks WHERE lab=? AND step=?",
+                                 (lab["id"], lab["step"])).fetchone()
+                if not last["done"] or not SILENT_AFTER <= now - (last["t"] or now) <= REPORT_WITHIN:
+                    continue                              # nothing done in the step yet, something happened just now, or long finished
+                n = hosted.write_report(c, lab)
+                if n:
+                    hub.lab_changed(c, lab["thread"])
+                    asked.append((lab["id"], n))
+        return asked
 
     def stale_asks(self) -> list:
         """A question that the work has since answered is closed with the hub's answer, and its agent carries on."""

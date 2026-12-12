@@ -1559,6 +1559,8 @@ const ui = { data: [
   { id: "new-md", name: "report.md", task: 2, time: 3 },
   { id: "new-html", name: "report.html", task: 2, time: 3 },
 ] }, KEY = "k", enc = encodeURIComponent, fetched = [];
+const NB = { lab: { steps: [{ name: "Pilot" }, { name: "Go deeper" }], step: 1 },
+             cells: [{ kind: "task", task: 1, step: 0 }, { kind: "task", task: 2, step: 1 }] };
 const fetch = (u) => { fetched.push(u); return new Promise(() => {}); };
 """ + js[a:b] + js[c:d] + r"""
 const figs = mdNodes("![Error by model](chart.png)\n\n![x](other.png)\n\n![y](https://evil.example/c.png)");
@@ -1571,6 +1573,7 @@ const nodes = mdNodes(md);
 console.log(JSON.stringify({
   match: names.filter((n) => REPORT_RX.test(n)),
   report: [reportFile()?.id, reportHtmlFile(reportFile())?.id],
+  earlier: (() => { const all = ui.data; ui.data = all.filter((f) => f.task !== 2); const r = reportFile(); ui.data = all; return r; })(),
   tags: nodes.map((n) => n.tag),
   links: nodes[1].kids.filter((k) => k.tag === "a").map((k) => k.props.href),
   para: flat(nodes[1]),
@@ -1584,6 +1587,7 @@ console.log(JSON.stringify({
     r = got
     assert r["match"] == ["report.md", "Final_Report.md", "paper.md", "write-up v2.md"]
     assert r["report"] == ["new-md", "new-html"]
+    assert r["earlier"] is None                                   # an earlier step's report.md isn't the notebook's report
     assert r["tags"] == ["h1", "p", "h2", "ul", "ol", "blockquote", "table", "pre"]
     assert r["links"] == ["https://x.org/r"]                      # a javascript: link stays text
     assert "<script>alert(1)</script>" in r["para"] and "[bad](javascript:alert(1))" in r["para"]

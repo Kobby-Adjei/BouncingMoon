@@ -2574,7 +2574,9 @@ function editBrief() {
 // At the end of the notebook: its title, who wrote it and when, Read, PDF and Download. At the last step with none yet, the
 // head can ask the lead for it in one tap.
 const REPORT_RX = /^(final[-_ ]?)?(report|paper|write-?up)[^/]*\.md$/i;
-const reportFile = () => (ui.data || []).filter((f) => REPORT_RX.test(f.name || "")).sort((a, b) => (b.time || 0) - (a.time || 0))[0] || null;
+// the notebook's report: one written in its last step (an earlier step's report.md is that step's write-up)
+const reportFile = () => { const last = ((NB && NB.lab.steps) || []).length - 1, step = (t) => ((NB.cells || []).find((k) => k.kind === "task" && k.task === t) || {}).step;
+  return (ui.data || []).filter((f) => REPORT_RX.test(f.name || "") && (!f.task || step(f.task) === last)).sort((a, b) => (b.time || 0) - (a.time || 0))[0] || null; };
 const reportHtmlFile = (f) => {
   if (!f || f.task == null) return null;
   const name = (f.name || "").replace(/\.md$/i, ".html").toLowerCase();
