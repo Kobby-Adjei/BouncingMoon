@@ -114,6 +114,25 @@ def test_approve_oks_exactly_what_that_task_handed_on_and_never_reopens_it(hub):
     assert c.get("/tasks/mine", params={"after": cursor, "wait": 0}, headers=H(cc)).json()["tasks"] == []
 
 
+def test_approve_on_work_already_okd_elsewhere_answers_the_ask_so_it_stops_coming_back(hub):
+    """Dec 12: the head pressed Approve on one finished task 16 times. What it handed on had been OK'd on its own cell,
+    so each press said "Already approved." and kept nothing: the ask came back on every refresh."""
+    c, app, kobby = hub
+    cc, cx = helper(c, kobby, "cc", "claude-code"), helper(c, kobby, "cx", "codex")
+    lab = lab_of(c, kobby, [{"handle": "cc", "role": "lead"}, {"handle": "cx", "role": "researcher"}])
+    n = read_task(app, lab, "ex_full")
+    mcp(c, cc, "start_task", {"task": n})
+    _, h, _ = mcp(c, cc, "give_task", {"lab": lab["id"], "to": "cx", "what": "Rerun Gemini only.", "task": n})
+    mcp(c, cc, "finish_task", {"task": n, "result": "Gemini hears taps.\n\nNeeds from you: approve the paid Gemini run."})
+    assert c.post(f"/tasks/{h['id']}/ok", headers=H(kobby), json={}).status_code == 200          # OK'd on the hand-off's own cell
+    ask = cell_of(c, kobby, lab, n)["closing_ask"]
+    assert ask and ask["handoffs"] == []                                                # the words still ask
+    r = c.post(f"/tasks/{n}/reply", headers=H(kobby), json={"text": "Approve"}).json()
+    assert r["did"] == "approved" and r["ok"] == [] and r["said"] == "Already approved."
+    assert not cell_of(c, kobby, lab, n).get("closing_ask")                             # answered: it doesn't come back
+    assert c.get(f"/tasks/{n}", headers=H(kobby)).json()["status"] == "done"
+
+
 def test_approve_while_everything_is_stopped_says_resume_first_and_reopens_nothing(hub):
     c, app, kobby = hub
     cc, cx = helper(c, kobby, "cc", "claude-code"), helper(c, kobby, "cx", "codex")
