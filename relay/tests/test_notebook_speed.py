@@ -1,5 +1,6 @@
 """A big notebook opens in one build, shared: reads under the same live state share it, a change builds it again, readers
-asking at once wait for one build, and it goes packed with gzip. Source texts stay out of the read."""
+asking at once wait for one build, writes during a build queue one more build (never one per ask), and it goes packed
+with gzip. Source texts stay out of the read."""
 import gzip
 import threading
 import time
@@ -50,14 +51,14 @@ def test_readers_asking_at_once_wait_for_one_build():
         go.wait(5)
         return "the read"
     got = []
-    ts = [threading.Thread(target=lambda: got.append(reads.get(("lab", "kobby"), make))) for _ in range(6)]
+    ts = [threading.Thread(target=lambda: got.append(reads.get(("lab", "kobby"), lambda: "s1", make))) for _ in range(6)]
     for t in ts:
         t.start()
     time.sleep(0.2)
     go.set()
     for t in ts:
         t.join(5)
-    assert built == [1] and got == ["the read"] * 6
+    assert built == [1] and got == [("s1", "the read")] * 6
     # a build that fails fails for everyone waiting on it, and isn't kept
     boom, waiting = threading.Event(), []
 
@@ -67,7 +68,7 @@ def test_readers_asking_at_once_wait_for_one_build():
 
     def wait_bad():
         try:
-            reads.get(("lab", "gone"), bad)
+            reads.get(("lab", "gone"), lambda: "s1", bad)
         except ValueError as e:
             waiting.append(str(e))
     ts = [threading.Thread(target=wait_bad) for _ in range(3)]
@@ -77,14 +78,94 @@ def test_readers_asking_at_once_wait_for_one_build():
     boom.set()
     for t in ts:
         t.join(5)
-    assert waiting == ["no such lab"] * 3 and ("lab", "gone") not in reads.done
+    assert waiting == ["no such lab"] * 3 and reads.lanes[("lab", "gone")]["last"] is None
+
+
+def test_writes_during_a_slow_build_queue_one_more_build_not_one_each():
+    """The Dec 2026 pile-up: a build takes longer than the gap between an agent's writes, and every wake, tab and retry
+    started its own build. Now a lane runs one build; every reader who asks under a newer state while it runs waits
+    for one next build, stamped when it starts, so each gets a read at least as new as what it asked under."""
+    reads, lock = NB.Reads(), threading.Lock()
+    state = {"v": 0}
+    running, most, built, gates = [0], [0], [], [threading.Event(), threading.Event()]
+
+    def stamp():
+        return ("live", state["v"])
+
+    def make():
+        with lock:
+            running[0] += 1
+            most[0] = max(most[0], running[0])
+            n = len(built)
+            built.append(stamp())
+        gates[min(n, 1)].wait(5)
+        with lock:
+            running[0] -= 1
+        return f"read {n}"
+    got = {}
+
+    def ask(i):
+        got[i] = reads.get(("lab", "kobby"), stamp, make)
+    first = threading.Thread(target=ask, args=(0,))
+    first.start()
+    time.sleep(0.1)
+    ts = []
+    for i in range(1, 9):                                # an agent writes, a wake and a tab ask, again and again
+        state["v"] = i
+        ts.append(threading.Thread(target=ask, args=(i,)))
+        ts[-1].start()
+        time.sleep(0.02)
+    time.sleep(0.2)
+    assert len(built) == 1                               # nothing else started while the first build runs
+    gates[0].set()
+    gates[1].set()
+    for t in [first, *ts]:
+        t.join(5)
+    assert len(built) == 2 and most[0] == 1
+    assert got[0] == (("live", 0), "read 0")
+    assert all(got[i] == (("live", 8), "read 1") for i in range(1, 9))
+    # nothing new since: the kept read is served without a build
+    assert reads.get(("lab", "kobby"), stamp, make) == (("live", 8), "read 1") and len(built) == 2
+    # another person's read is a lane of its own
+    gates[1].set()
+    assert reads.get(("lab", "amara"), stamp, make)[1] == "read 2" and len(built) == 3
+
+
+def test_a_failed_build_still_lets_the_queued_one_run():
+    reads, go, built = NB.Reads(), threading.Event(), []
+    state = {"v": 0}
+
+    def make():
+        built.append(state["v"])
+        if len(built) == 1:
+            go.wait(5)
+            raise RuntimeError("the database was busy")
+        return "fresh"
+    out = {}
+
+    def ask(i):
+        try:
+            out[i] = reads.get("lane", lambda: state["v"], make)
+        except RuntimeError as e:
+            out[i] = str(e)
+    a = threading.Thread(target=ask, args=(0,))
+    a.start()
+    time.sleep(0.1)
+    state["v"] = 1
+    b = threading.Thread(target=ask, args=(1,))
+    b.start()
+    time.sleep(0.1)
+    go.set()
+    a.join(5)
+    b.join(5)
+    assert out == {0: "the database was busy", 1: (1, "fresh")} and built == [0, 1]
 
 
 def test_kept_reads_are_few():
     reads = NB.Reads()
     for i in range(NB.Reads.KEEP + 5):
-        reads.get(i, lambda: i)
-    assert len(reads.done) == NB.Reads.KEEP and 0 not in reads.done
+        reads.get(i, lambda: "s", lambda: i)
+    assert len(reads.lanes) == NB.Reads.KEEP and 0 not in reads.lanes
 
 
 def test_the_read_goes_packed_and_unpacks_to_the_same_notebook(board):
@@ -136,3 +217,32 @@ def test_any_write_builds_it_again_even_one_that_wakes_nobody(board, monkeypatch
     b = c.get(url, headers=H(kobby))
     assert a.headers["X-Relay-State"] == b.headers["X-Relay-State"] and len(calls) == 2
     assert b.json()["lab"]["budget"] == 42
+
+
+def test_a_read_finds_each_tasks_files_by_index_and_opens_no_connection_per_run(board, monkeypatch):
+    """What made a 2,000-cell notebook's read take 25 s: each run opened the database again (only to say whether it has
+    the lab's files, which the notebook doesn't show), and each task's files were found by reading all the lab's files."""
+    c, app, kobby, labx = board
+    with app.state.store.ro() as cx:
+        plan = " ".join(r[3] for r in cx.execute("EXPLAIN QUERY PLAN SELECT file FROM lab_files WHERE lab=? AND task=? ORDER BY id",
+                                                 (labx["id"], 1)))
+    assert "lab_files_by_task" in plan
+    with app.state.store.tx() as db:
+        for i in range(5):
+            db.execute("INSERT INTO experiments(id,thread,proposed_by,title,why,filename,code,preset,requirements,inputs,minutes,runner,"
+                       "status,created,updated,approved_by,log) VALUES (?,?,'claude','t','','main.py','print(1)','data','[]','[]',5,"
+                       "'cloud','done',?,?,'kobby','')", (f"ex_{i:010d}", labx["thread"], i, i))
+    opened = []
+    real = type(app.state.store).ro
+
+    def ro(self):
+        opened.append(1)
+        return real(self)
+    monkeypatch.setattr(type(app.state.store), "ro", ro)
+    r = c.get(f"/labs/{labx['id']}/notebook", headers=H(kobby))
+    assert r.status_code == 200 and sum(x["kind"] == "experiment" for x in r.json()["cells"]) == 5
+    assert len(opened) < 5
+    # a run read on its own still says whether it has the lab's files
+    with app.state.store.ro() as cx:
+        row = cx.execute("SELECT * FROM experiments WHERE id='ex_0000000000'").fetchone()
+    assert "lab_files" in app.state.experiments.out(row) and "lab_files" not in app.state.experiments.out(row, files=False)

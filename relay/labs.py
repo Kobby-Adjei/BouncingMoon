@@ -60,6 +60,8 @@ CREATE TABLE IF NOT EXISTS lab_files(
   task INTEGER, run TEXT);
 CREATE INDEX IF NOT EXISTS lab_files_by_lab ON lab_files(lab, at);
 CREATE INDEX IF NOT EXISTS lab_files_by_file ON lab_files(file);
+-- a task's files: a notebook read asks for each task's (a big notebook has hundreds of tasks and thousands of files)
+CREATE INDEX IF NOT EXISTS lab_files_by_task ON lab_files(lab, task);
 """
 
 # What each role is for: told to the agent when it reads its lab, so the role shapes how it works.
