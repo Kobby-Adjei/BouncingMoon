@@ -797,8 +797,10 @@ class ModelCalls:
                                "it to call models.")
         missing = [p for p in providers if not self.hub.vault.ai_key(head, PROVIDERS[p]["key"])]
         if missing:
+            router = "openrouter" not in missing and self.hub.vault.ai_key(head, PROVIDERS["openrouter"]["key"])
             raise Refused(403, f"Add your {', '.join(PROVIDERS[p]['company'] for p in missing)} key in Keys first: this run calls it "
-                               "with your key.")
+                               "with your key." + (" Or use the OpenRouter key you have: ⋯ → Test another model, and give the "
+                                                   "model's OpenRouter id (openai/gpt-4o-mini for gpt-4o-mini)." if router else ""))
 
     # ------------------------------------------------------------ a run's token
     def grant(self, eid: str) -> dict:

@@ -679,3 +679,49 @@ def test_a_key_replaced_during_its_test_is_not_marked_bad(lab):
     finally:
         FakeChat.check_key = original
     assert r["status"] == "ok" and r["last4"] == "9999"
+
+
+def test_a_run_for_a_company_whose_key_the_head_lacks_goes_through_their_openrouter_key(cloud_lab, monkeypatch):
+    """Dec 2026: an agent proposed a run calling gpt-4o-mini directly; the head had only an OpenRouter key, and met
+    "Add your OpenAI key in Keys first" at Approve. Now the agent is told the OpenRouter line at once; the head's
+    Approve says how to use the key they have; and switching to the OpenRouter id moves the call there."""
+    from relay import openrouter as OR
+    from relay.tests.test_openrouter import entry, models_doc
+    c, app, kobby, x = cloud_lab
+    doc = models_doc()
+    doc["data"].append(entry("openai/gpt-4o-mini", "OpenAI: GPT-4o mini", "0.00000015", "0.0000006"))
+    OR.CATALOG.reset()
+    monkeypatch.setattr(OR, "http_get", lambda url, hdrs, timeout=20: (200, json.dumps(doc).encode()))
+    code = 'import bm\nr = bm.model("openai", "gpt-4o-mini", [{"role": "user", "content": ["hi"]}])\nprint(r["text"])\n'
+    # no OpenRouter key either: proposed as written, and Approve asks for the OpenAI key alone
+    e = c.post("/experiments", headers=H(kobby), json={"lab": x["id"], "title": "Read", "code": code})
+    assert e.status_code == 200, e.text
+    e = e.json()
+    no = c.post(f"/experiments/{e['id']}/approve", headers=H(kobby), json={})
+    assert no.status_code == 400 and "Add your OpenAI key" in no.text and "OpenRouter" not in no.text
+    # with an OpenRouter key: Approve names the way out
+    c.post("/hosted/keys", headers=H(kobby), json={"provider": "openrouter", "key": "sk-or-v1-x-0001"})
+    no = c.post(f"/experiments/{e['id']}/approve", headers=H(kobby), json={})
+    assert no.status_code == 400 and "Test another model" in no.json()["detail"] and "openai/gpt-4o-mini" in no.json()["detail"]
+    # a new proposal like it is refused with the line to call it through OpenRouter
+    r = c.post("/experiments", headers=H(kobby), json={"lab": x["id"], "title": "Read", "code": code})
+    assert r.status_code == 400 and 'bm.model("openrouter", "openai/gpt-4o-mini")' in r.json()["detail"]
+    # a company the head has a key for is untouched (gemini)
+    assert c.post("/experiments", headers=H(kobby), json={"lab": x["id"], "title": "Hear", "code": CODE}).status_code == 200
+    # Test another model: the OpenRouter id, and the call goes to OpenRouter with it
+    v = c.post(f"/experiments/{e['id']}/switch", headers=H(kobby), json={"to": {"gpt-4o-mini": "openai/gpt-4o-mini"}})
+    assert v.status_code == 200, v.text
+    v = v.json()
+    assert 'bm.model("openrouter", "openai/gpt-4o-mini"' in v["code"] and '"openai"' not in v["code"]
+    assert v["model_ids"] == ["openai/gpt-4o-mini"] and v["models"] == ["openrouter"]
+    OR.CATALOG.reset()
+
+
+def test_switching_to_another_company_rewrites_the_company_only_where_it_is_a_plain_string():
+    from relay.experiments import ExperimentError, rewrite_models
+    code = 'import bm\na = bm.model("openai", "gpt-4o-mini", m)\nb = bm.model(\'gemini\', "gemini-3-flash-preview", m)\n'
+    out = rewrite_models(code, {"gpt-4o-mini": "openai/gpt-4o-mini"})
+    assert out == code.replace('bm.model("openai", "gpt-4o-mini"', 'bm.model("openrouter", "openai/gpt-4o-mini"')
+    assert rewrite_models(code, {"gemini-3-flash-preview": "gemini-3.1-pro-preview"}).count("'gemini'") == 1   # same company: left alone
+    with pytest.raises(ExperimentError, match="plain string"):
+        rewrite_models('import bm\np = "openai"\nbm.model(p + "", "gpt-4o-mini", m)\n', {"gpt-4o-mini": "openai/gpt-4o-mini"})
