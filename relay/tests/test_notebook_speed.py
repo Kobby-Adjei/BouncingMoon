@@ -2,6 +2,7 @@
 asking at once wait for one build, writes during a build queue one more build (never one per ask), and it goes packed
 with gzip. Source texts stay out of the read."""
 import gzip
+import json
 import threading
 import time
 
@@ -268,3 +269,59 @@ def test_listing_a_labs_runs_holds_no_write_while_it_builds_the_list(board, monk
     assert r.status_code == 200 and [x["id"] for x in r.json()] == [f"ex_{i:010d}" for i in range(5)]
     assert depths == [0] * 5
     assert all("code" not in x and "lab_files" not in x for x in r.json())
+
+
+def test_opening_one_run_holds_no_write_while_it_reads_the_run(board, monkeypatch):
+    """Opening one run (GET /experiments/{id}, and an agent's experiment_status with its task) read the run, its long log
+    and its model calls inside the write lock: on Dec 13 a 1,020-call run held it for 15 s and every request waited. Now
+    only the sweep and the evidence row are written; the evidence is kept only while the task is still open."""
+    from relay import modelcalls as MC
+    c, app, kobby, labx = board
+    cc = c.post("/agents", headers=H(kobby), json={"handle": "cc"}).json()["token"]
+    c.post(f"/labs/{labx['id']}/members", headers=H(kobby), json={"handle": "cc", "role": "skeptic"})
+    n = give(app, labx["id"], "cc", "Check the run")
+    store, ex = app.state.store, app.state.experiments
+    with store.tx() as db:
+        db.execute("INSERT INTO experiments(id,thread,proposed_by,title,why,filename,code,preset,requirements,inputs,minutes,runner,"
+                   "status,created,updated,approved_by,log,models,model_ids) VALUES ('ex_big0000001',?,'kobby','Live test','',"
+                   "'main.py','print(1)','data','[]','[]',30,'cloud','done',1,1,'kobby',?,'[\"openrouter\"]','[\"qwen/q\"]')",
+                   (labx["thread"], "METRIC name=open_correct value=100 seed=1 arm=neutral group=rec1\n" * 2000))
+        for i in range(50):
+            db.execute("INSERT INTO model_calls(experiment,lab,provider,model,path,sent,status,cost,created) VALUES "
+                       "('ex_big0000001',?,'openrouter','qwen/q','chat/completions',1,200,0.0001,?)", (labx["id"], i))
+    depths, real_out, real_summary = [], type(ex).out, MC.summary
+
+    def out(self, r, *a, **k):
+        depths.append(("out", getattr(store.local, "depth", 0)))
+        return real_out(self, r, *a, **k)
+
+    def summary(cx, eid):
+        depths.append(("calls", getattr(store.local, "depth", 0)))
+        return real_summary(cx, eid)
+    monkeypatch.setattr(type(ex), "out", out)
+    monkeypatch.setattr(MC, "summary", summary)
+    r = c.get("/experiments/ex_big0000001", headers=H(kobby))
+    assert r.status_code == 200 and r.json()["model_calls"]["calls"] == 50
+    assert depths == [("out", 0), ("calls", 0)]
+
+    def mcp(args):
+        return c.post("/mcp", headers=H(cc), json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                                   "params": {"name": "experiment_status", "arguments": args}}).json()
+    depths.clear()
+    got = mcp({"id": "ex_big0000001", "task": n})
+    assert "Evidence ev_" in json.dumps(got) and depths == [("calls", 0)]
+    # the check's verdict lands while the run is being read: the run is not kept in a finished task
+    with store.ro() as db:
+        kept = db.execute("SELECT COUNT(*) FROM evidence WHERE task=?", (n,)).fetchone()[0]
+
+    def closes(cx, eid):
+        with store.tx() as w:
+            w.execute("UPDATE lab_tasks SET status='done' WHERE id=?", (n,))
+        return real_summary(cx, eid)
+    monkeypatch.setattr(MC, "summary", closes)
+    with store.tx() as db:                       # new words, so it would be new evidence
+        db.execute("UPDATE experiments SET log=log || 'one more line' WHERE id='ex_big0000001'")
+    got = mcp({"id": "ex_big0000001", "task": n})
+    assert "isn't an open task of yours" in json.dumps(got)
+    with store.ro() as db:
+        assert db.execute("SELECT COUNT(*) FROM evidence WHERE task=?", (n,)).fetchone()[0] == kept

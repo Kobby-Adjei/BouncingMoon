@@ -581,8 +581,11 @@ class Experiments:
         return bool(labs) and labs.run_hidden(c, r["thread"], r["task"] if "task" in r.keys() else None, me["handle"], task)
 
     def get(self, me: dict, eid: str) -> dict:
+        """One run, in full. Only the sweep writes; the run is read outside the write lock: a run with a long log and
+        hundreds of model calls once held it for seconds on every look, and every agent's request waited behind it."""
         with self.hub.store.tx() as c:
             self.sweep(c)
+        with self.hub.store.ro() as c:
             r = self.row(c, eid)
             if not self.may_see(c, me, r):
                 raise ExperimentError(f"No experiment {eid}.")

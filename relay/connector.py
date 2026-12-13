@@ -1121,9 +1121,10 @@ def mount(app, hub) -> None:
                    " A pilot: its numbers count toward no idea." if x.get("pilot") else "")), x
 
     def open_run_for(me, task: int, rid: str):
-        """Open a finished run inside one of your open lab tasks: kept as evidence there, so a check of it can hold. The task
-        is found open and the run kept in one transaction: a check can't gain a run after its verdict."""
-        with hub.store.tx() as c:
+        """Open a finished run inside one of your open lab tasks: kept as evidence there, so a check of it can hold. The run
+        is read and its words built outside the write lock (a run with a long log once held it for 15 s); the task is
+        found open again and the run kept in one transaction: a check can't gain a run after its verdict."""
+        with hub.store.ro() as c:
             t = c.execute("SELECT * FROM lab_tasks WHERE id=? AND owner=? AND status IN ('waiting','working')", (task, me)).fetchone()
             if not t:
                 raise ToolError(f"Task {task} isn't an open task of yours.")
@@ -1151,7 +1152,13 @@ def mount(app, hub) -> None:
                         + "." + (f"\nModel calls: {calls['words']}" if calls else "") + (f"\nIts error: {x['error']}" if x["error"] else "")
                         + f"\nIts output (the end):\n{(x['log'] or '')[-6000:] or '(it printed nothing)'}"
                         + (f"\nFiles it made (read_file to read them): {files_named(outs)}" if outs else ""))
-            ev = hub.provenance.record(c, lab["id"], task, me, "run", rid, text, title=title) if (text or "").strip() else None
+        ev = None
+        if (text or "").strip():
+            with hub.store.tx() as c:
+                if not c.execute("SELECT 1 FROM lab_tasks WHERE id=? AND owner=? AND status IN ('waiting','working')",
+                                 (task, me)).fetchone():
+                    raise ToolError(f"Task {task} isn't an open task of yours.")
+                ev = hub.provenance.record(c, lab["id"], task, me, "run", rid, text, title=title)
         said = (f"Evidence {ev} (opened in task {task}, to cite in claims of kind run).\n" if ev else "") + said
         # the same words in the structured part: some apps show an agent only that part of a tool's result
         return said, {"evidence": ev, "id": rid, "text": said}
