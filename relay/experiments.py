@@ -290,6 +290,16 @@ LITERAL_CALL = re.compile(r"""\bbm\.model\(\s*["']([a-z]+)["']\s*,\s*["']([^"'\s
 ANY_CALL = re.compile(r"\bbm\.model\(")
 
 
+# OpenRouter's maker prefix for each company the hub calls directly: its copy of gpt-4o-mini is openai/gpt-4o-mini
+OR_MAKER = {"openai": "openai", "gemini": "google", "claude": "anthropic", "grok": "x-ai"}
+
+
+def openrouter_copy(provider: str, model: str) -> Optional[str]:
+    """The OpenRouter id of a model a run calls directly (Claude's ids are spelt a little differently there, so the
+    agent checks it against bm.models("openrouter"))."""
+    return f"{OR_MAKER[provider]}/{model}" if provider in OR_MAKER and model and "/" not in model else None
+
+
 def provider_of_id(model: str) -> Optional[str]:
     """The provider a model id belongs to: maker/model is OpenRouter's; else the company its name starts with."""
     from .modelcalls import FAMILY
@@ -334,6 +344,20 @@ def rewrite_models(code: str, to: dict, filename: str = "main.py") -> str:
                 raise ExperimentError(f"The call to {arg.value} isn't a plain string: edit it to call the new model.")
             edits.append((a, b, src[0] + to[arg.value] + src[0]))
             seen.add(arg.value)
+            # a model of another company (gpt-4o-mini to OpenRouter's openai/gpt-4o-mini): the call goes there too
+            who = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "provider"), None)
+            goes = provider_of_id(to[arg.value])
+            plain = isinstance(who, ast.Constant) and isinstance(who.value, str)
+            if goes and not plain:
+                raise ExperimentError(f"The call to {arg.value} doesn't name its company as a plain string: edit it to call the new model.")
+            if goes and who.value.lower() != goes:
+                if who.lineno != who.end_lineno:
+                    raise ExperimentError(f"The call to {arg.value} spans lines: edit it to call the new model.")
+                a2, b2 = offset(who.lineno, who.col_offset), offset(who.end_lineno, who.end_col_offset)
+                src2 = code[a2:b2]
+                if len(src2) < 2 or src2[0] not in "\"'" or src2[-1] != src2[0] or src2[1:-1] != who.value:
+                    raise ExperimentError(f"The call to {arg.value} doesn't name its company as a plain string: edit it to call the new model.")
+                edits.append((a2, b2, src2[0] + goes + src2[0]))
     missing = [m for m in to if m not in seen]
     if missing:
         raise ExperimentError(f"No bm.model call names {', '.join(missing)} in its own words, so the hub can't switch it: edit the code.")
@@ -745,6 +769,7 @@ class Experiments:
             models, model_ids = self.model_ids_of(body, models, cloud_ok, lab["head"])
             if body.model_cap is not None and not models:
                 raise ExperimentError("model_cap is for a run that calls models: name them in models, or call bm.model in the code.")
+            self.through_openrouter(c, lab["head"], models, model_ids, body.code)
             if models and not cloud_ok:
                 raise ExperimentError("Model calls run only in the lab's cloud machine, where the hub keeps the keys out of the "
                                       "machine. " + ("Leave runner out: it goes to the cloud." if CLOUD_RUNNER in pool else
@@ -952,8 +977,32 @@ class Experiments:
             lab=lab["id"] if lab else None, title=r["title"], code=code, why=why.strip()[:1000], filename=r["filename"],
             preset=r["preset"], requirements=json.loads(r["requirements"]), inputs=json.loads(r["inputs"]), minutes=r["minutes"],
             network=bool(r["network"]), replaces=eid, model_ids=new_ids, model_cap=r["model_cap"],
-            models=[p for p in json.loads(r["models"] or "[]") if p in {provider_of_id(m) for m in new_ids}],
+            models=list(dict.fromkeys([p for p in json.loads(r["models"] or "[]") if p in {provider_of_id(m) for m in new_ids}]
+                                      + [p for p in (provider_of_id(m) for m in new_ids) if p])),
             hypothesis=linked[0] if linked else None))
+
+    def through_openrouter(self, c, head: str, models: list, ids, code: str) -> None:
+        """A run that calls a company whose key the lab's head hasn't saved, when the head has an OpenRouter key: it
+        could never be approved as written, and OpenRouter carries the same model. Refused now, with the line to call
+        it there, so the agent proposes it again at once instead of the head meeting "Add your key" at Approve."""
+        from .modelcalls import PROVIDERS
+        mc = getattr(self.hub, "modelcalls", None)          # the keys: the vault, which the model-call door holds
+        vault = getattr(getattr(mc, "hub", None), "vault", None)
+        if not vault or not models:
+            return
+        held = lambda p: vault.meta(c, head, PROVIDERS[p]["key"]) is not None
+        missing = [p for p in models if p in OR_MAKER and p in PROVIDERS and not held(p)]
+        if not missing or "openrouter" not in PROVIDERS or not held("openrouter"):
+            return
+        calls = [(p.lower(), m) for p, m in LITERAL_CALL.findall(code) if p.lower() in missing]
+        calls += [(provider_of_id(m), m) for m in (ids or []) if provider_of_id(m) in missing]
+        lines = [f'bm.model("openrouter", "{openrouter_copy(p, m)}")' for p, m in dict.fromkeys(calls) if openrouter_copy(p, m)]
+        companies = " or ".join(PROVIDERS[p]["company"] for p in missing)
+        raise ExperimentError(
+            f"The lab's head has no {companies} key, so this run could never be approved as written, but they have an "
+            "OpenRouter key, which carries the same models. Call it through OpenRouter: "
+            + ("; ".join(lines) if lines else f'bm.model("openrouter", "{OR_MAKER[missing[0]]}/<model>")')
+            + ', with that id in model_ids (check the exact id with bm.models("openrouter")).')
 
     def models_ready(self, c, lab, models: list) -> None:
         """Before a run that calls models is approved: the head has each key, the hub can be reached, money is left."""
