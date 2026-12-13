@@ -198,7 +198,7 @@ def earlier_versions(c, r) -> list:
 def twin_paid_run(c, proposer: str, thread: int, task: Optional[int], code: str, inputs: list, models: list,
                   model_ids: Optional[list], not_id: Optional[str] = None):
     """The proposer's run in this lab that calls the same models and is approved or running, for the same task or with
-    the same code and inputs: a second one would pay again for the same answer. In Dec 2026 an agent started a second
+    the same code and inputs, or mostly the same input files: a second one would pay again for the same answer. In Dec 2026 an agent started a second
     live 1,020-call run of one test while the first still ran; the second was cut off after 138 paid calls. Only an
     agent's runs: a person who starts the same run twice means to."""
     if not models:
@@ -212,10 +212,20 @@ def twin_paid_run(c, proposer: str, thread: int, task: Optional[int], code: str,
         theirs = sorted(json.loads(o["model_ids"] or "null") or json.loads(o["models"] or "[]"))
         if theirs != want:
             continue
-        if (task is not None and o["task"] == task) or (
-                o["code"] == code and sorted(json.loads(o["inputs"] or "[]")) == sorted(inputs)):
+        theirs_in = set(json.loads(o["inputs"] or "[]"))
+        if (task is not None and o["task"] == task) or (o["code"] == code and theirs_in == set(inputs)) or \
+                shares_most_inputs(theirs_in, set(inputs)):
             return o
     return None
+
+
+def shares_most_inputs(a: set, b: set) -> bool:
+    """Two runs that read mostly the same lab files: at least half of the smaller run's inputs are the other's too. On
+    Dec 13 an agent started a second paid rerun of the same 120 calls under another task, through another launcher: 3
+    of its 5 input files were the first run's. A run that only shares a guide file with another doesn't count."""
+    if not a or not b:
+        return False
+    return 2 * len(a & b) >= min(len(a), len(b))
 
 
 def twin_of(c, r):
@@ -227,8 +237,8 @@ def twin_of(c, r):
 def twin_words(o, at_approve: bool = False) -> str:
     whose = f"{o['proposed_by']}'s run" if at_approve else "Your run"
     then = "approve this one" if at_approve else f"propose this again (stop_experiment {o['id']})"
-    return (f"{whose} “{o['title']}” ({o['id']}) is still {o['status']} with the same models"
-            f"{' for the same task' if o['task'] is not None else ''}: a second one would pay again for the same answer. "
+    return (f"{whose} “{o['title']}” ({o['id']}) is still {o['status']} with the same models for the same work"
+            f"{' (task ' + str(o['task']) + ')' if o['task'] is not None else ''}: a second one would pay again for the same answer. "
             f"Wait for it to finish, or stop it first and {then}.")
 
 

@@ -81,3 +81,22 @@ def test_approve_and_autopilot_refuse_the_second_of_two_waiting_twins(lab, monke
     with app.state.store.ro() as db:
         r = db.execute("SELECT * FROM experiments WHERE id=?", (b["id"],)).fetchone()
         assert "pay twice" not in (app.state.autopilot.blocks(db, lab_r, r) or "")
+
+
+def test_a_second_launcher_on_mostly_the_same_files_under_another_task_is_a_twin(lab, monkeypatch):
+    """Dec 13, MiMo: the same agent proposed a second paid rerun of the same 120 calls under another task, through another
+    launcher, reading 3 of the first run's 5 files. Sharing most input files is the same work; sharing a guide is not."""
+    c, app, kobby, x, n = setup(lab, monkeypatch)
+    other = c.post(f"/labs/{x['id']}/tasks", headers=H(kobby), json={"to": "cc", "what": "Older rerun task"}).json()["task"]["id"]
+    ids = []
+    for name in ("script.py", "jobs.csv", "guide.csv", "lock.json", "approval.json", "pack.json", "notes.md"):
+        art = c.post("/artifacts", params={"name": name, "mime": "text/plain"}, content=name.encode(), headers=H(kobby)).json()["id"]
+        ids.append(c.post(f"/labs/{x['id']}/files", headers=H(kobby), json={"artifact": art}).json()["id"])
+    script, jobs, guide, lock, approval, pack, notes = ids
+    first = propose(app, x, title="MiMo 120 missing calls: live rerun", task=n, inputs=[script, jobs, guide, lock, approval])
+    set_status(app, first["id"], "running")
+    why = refused(app, x, title="MiMo: paid rerun of the 120 missing calls", task=other, code=GEMINI + "# another launcher\n",
+                  inputs=[script, jobs, guide, pack, notes])
+    assert why and first["id"] in why and f"(task {n})" in why
+    # a different test that only reads the same guide goes ahead
+    assert propose(app, x, title="Another test", task=other, code=GEMINI + "# different\n", inputs=[guide, pack, notes])["id"]
