@@ -1573,16 +1573,20 @@ class Experiments:
             hub.lab_changed(c, r["thread"])
 
     def in_thread(self, me: dict, thread: int) -> list:
+        """A lab's runs, listed. Only the sweep writes; the list is read outside the write lock, and without each run's
+        lab_files (one more connection per run): listing a lab of hundreds of runs inside the write once held the
+        database for over a minute, and every agent's task poll failed meanwhile."""
         with self.hub.store.tx() as c:
             self.sweep(c)
+        with self.hub.store.ro() as c:
             if not self.hub.can_see(c, me["handle"], thread):
                 return []
             labs = getattr(self.hub, "labs", None)
             lab = labs.of_thread(c, thread) if labs and c.execute("SELECT 1 FROM sqlite_master WHERE name='labs'").fetchone() else None
             from .labs import step_of
             hidden = labs.blind_hidden(c, step_of(lab), me["handle"])["runs"] if lab and me["handle"] != lab["head"] else set()
-            return [self.out(r, full=False) for r in c.execute(
-                "SELECT * FROM experiments WHERE thread=? ORDER BY created", (thread,)) if r["id"] not in hidden]
+            rows = [r for r in c.execute("SELECT * FROM experiments WHERE thread=? ORDER BY created", (thread,)) if r["id"] not in hidden]
+        return [self.out(r, full=False, files=False) for r in rows]
 
 
 def mount(app, hub, ex: Experiments) -> None:

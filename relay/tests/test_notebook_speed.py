@@ -246,3 +246,25 @@ def test_a_read_finds_each_tasks_files_by_index_and_opens_no_connection_per_run(
     with app.state.store.ro() as cx:
         row = cx.execute("SELECT * FROM experiments WHERE id='ex_0000000000'").fetchone()
     assert "lab_files" in app.state.experiments.out(row) and "lab_files" not in app.state.experiments.out(row, files=False)
+
+
+def test_listing_a_labs_runs_holds_no_write_while_it_builds_the_list(board, monkeypatch):
+    """Listing a lab's runs (GET /experiments, MCP experiment_status with lab) built every run's entry inside the write
+    lock: on a lab of hundreds of runs it held the database for over a minute and every agent's task poll failed."""
+    c, app, kobby, labx = board
+    with app.state.store.tx() as db:
+        for i in range(5):
+            db.execute("INSERT INTO experiments(id,thread,proposed_by,title,why,filename,code,preset,requirements,inputs,minutes,runner,"
+                       "status,created,updated,approved_by,log) VALUES (?,?,'claude','t','','main.py','print(1)','data','[]','[]',5,"
+                       "'cloud','done',?,?,'kobby','')", (f"ex_{i:010d}", labx["thread"], i, i))
+    ex, store = app.state.experiments, app.state.store
+    depths, real = [], type(ex).out
+
+    def out(self, r, *a, **k):
+        depths.append(getattr(store.local, "depth", 0))
+        return real(self, r, *a, **k)
+    monkeypatch.setattr(type(ex), "out", out)
+    r = c.get(f"/experiments?lab={labx['id']}", headers=H(kobby))
+    assert r.status_code == 200 and [x["id"] for x in r.json()] == [f"ex_{i:010d}" for i in range(5)]
+    assert depths == [0] * 5
+    assert all("code" not in x and "lab_files" not in x for x in r.json())
