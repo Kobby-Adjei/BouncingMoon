@@ -17,6 +17,7 @@ through 2025-11-25); a client that offers a newer version is answered with the n
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 import threading
@@ -466,7 +467,8 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {
             "id": {"type": "string", "description": "The experiment id, ex_…, or a code run, code_run:N"},
             "lab": {"type": "string", "description": "A lab's id (lab_…), to list its experiments"},
-            "task": {"type": "integer", "description": "Your open task in the lab (a check, say): the run is opened as evidence there"}},
+            "task": {"type": "integer", "description": "Your open task in the lab (a check, say): the run is opened as evidence there"},
+            "code": {"type": "boolean", "description": "With id: also return the run's exact submitted code and its sha256, to check it byte for byte"}},
             "additionalProperties": False},
     },
     {
@@ -1163,17 +1165,34 @@ def mount(app, hub) -> None:
         # the same words in the structured part: some apps show an agent only that part of a tool's result
         return said, {"evidence": ev, "id": rid, "text": said}
 
+    def with_code(said: str, data: dict, x: dict) -> tuple:
+        """A run's exact submitted code, asked for by an agent checking it: the code is otherwise left out (it is long),
+        and an agent asked to check a run's fingerprint once had no way to read the bytes it was fingerprinted from."""
+        code = x.get("code") or ""
+        sha = hashlib.sha256(code.encode("utf-8")).hexdigest()
+        said += (f"\nIts code, exactly as submitted ({x.get('filename') or 'main.py'}, {len(code.encode('utf-8')):,} bytes, "
+                 f"sha256 {sha}):\n{code}")
+        return said, {**data, "code": code, "code_sha256": sha, "text": said}
+
     def tool_experiment_status(me, args):
         who = {"handle": me, "role": "agent"}
+        want = bool(args.get("code"))
         if args.get("task") is not None and args.get("id"):
-            return open_run_for(me, int(args["task"]), str(args["id"]))
+            said, data = open_run_for(me, int(args["task"]), str(args["id"]))
+            if want and not str(args["id"]).startswith("code_run:"):    # a code run's code is in its words already
+                try:
+                    said, data = with_code(said, data, hub.experiments.get(who, str(args["id"])))
+                except ExperimentError as e:
+                    raise ToolError(str(e))
+            return said, data
         if str(args.get("id") or "").startswith("code_run:"):
             raise ToolError("A code run is opened inside a task: pass task, the open task you're checking it in.")
         try:
             if args.get("id"):
                 x = hub.experiments.get(who, str(args["id"]))
                 said = ex_said(x)
-                return said, {**{k: v for k, v in x.items() if k != "code"}, "text": said}
+                data = {**{k: v for k, v in x.items() if k != "code"}, "text": said}
+                return with_code(said, data, x) if want else (said, data)
             if args.get("lab") not in (None, "") or args.get("thread") is not None:
                 try:
                     lab = hub.labs.get(me, str(args["lab"]) if args.get("lab") not in (None, "") else int(args["thread"]))
