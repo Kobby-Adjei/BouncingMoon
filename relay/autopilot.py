@@ -80,6 +80,11 @@ class Autopilot:
             return "a person proposed it."
         if "paused" in lab.keys() and lab["paused"]:
             return "the notebook is paused."
+        from .experiments import twin_of
+        twin = twin_of(c, x)
+        if twin:
+            return (f"its twin “{twin['title']}” ({twin['id']}) is still {twin['status']} with the same models for the same "
+                    "work, and a second would pay twice.")
         t = c.execute("SELECT purpose FROM lab_tasks WHERE id=?", (x["task"],)).fetchone() if "task" in x.keys() and x["task"] else None
         if t and t["purpose"] == "night":
             return "it's tonight's work, and tonight's limits decide it."

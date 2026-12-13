@@ -193,6 +193,45 @@ def earlier_versions(c, r) -> list:
                                  "AND (created < ? OR (created = ? AND rowid < (SELECT rowid FROM experiments WHERE id=?))) "
                                  "ORDER BY created, rowid", (r["thread"], r["proposed_by"], r["id"], r["created"], r["created"], r["id"]))
             if version_key(c, o) == key]
+
+
+def twin_paid_run(c, proposer: str, thread: int, task: Optional[int], code: str, inputs: list, models: list,
+                  model_ids: Optional[list], not_id: Optional[str] = None):
+    """The proposer's run in this lab that calls the same models and is approved or running, for the same task or with
+    the same code and inputs: a second one would pay again for the same answer. In Dec 2026 an agent started a second
+    live 1,020-call run of one test while the first still ran; the second was cut off after 138 paid calls. Only an
+    agent's runs: a person who starts the same run twice means to."""
+    if not models:
+        return None
+    who = c.execute("SELECT role FROM agents WHERE handle=?", (proposer,)).fetchone()
+    if not who or who["role"] == "human":
+        return None
+    want = sorted(model_ids or models)
+    for o in c.execute("SELECT * FROM experiments WHERE thread=? AND proposed_by=? AND status IN ('approved','running') "
+                       "AND id IS NOT ? ORDER BY created", (thread, proposer, not_id)):
+        theirs = sorted(json.loads(o["model_ids"] or "null") or json.loads(o["models"] or "[]"))
+        if theirs != want:
+            continue
+        if (task is not None and o["task"] == task) or (
+                o["code"] == code and sorted(json.loads(o["inputs"] or "[]")) == sorted(inputs)):
+            return o
+    return None
+
+
+def twin_of(c, r):
+    """twin_paid_run for a run already proposed (approving it, by hand or on autopilot)."""
+    return twin_paid_run(c, r["proposed_by"], r["thread"], r["task"], r["code"], json.loads(r["inputs"] or "[]"),
+                         json.loads(r["models"] or "[]"), json.loads(r["model_ids"] or "null"), not_id=r["id"])
+
+
+def twin_words(o, at_approve: bool = False) -> str:
+    whose = f"{o['proposed_by']}'s run" if at_approve else "Your run"
+    then = "approve this one" if at_approve else f"propose this again (stop_experiment {o['id']})"
+    return (f"{whose} “{o['title']}” ({o['id']}) is still {o['status']} with the same models"
+            f"{' for the same task' if o['task'] is not None else ''}: a second one would pay again for the same answer. "
+            f"Wait for it to finish, or stop it first and {then}.")
+
+
 FINISHED = ("done", "failed", "stopped", "timed_out", "declined")
 STAGE_MAX, STAGE_FILE_MAX, STAGE_FILES = 200 * 2**20, 50 * 2**20, 40     # a lab's files in one run (as in sandbox.py)
 
@@ -773,6 +812,12 @@ class Experiments:
             if body.model_cap is not None and not models:
                 raise ExperimentError("model_cap is for a run that calls models: name them in models, or call bm.model in the code.")
             self.through_openrouter(c, lab["head"], models, model_ids, body.code)
+            mine = body.task if body.task is not None and c.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone() and c.execute(
+                "SELECT 1 FROM lab_tasks WHERE id=? AND owner=?", (body.task, me)).fetchone() else None
+            twin = twin_paid_run(c, me, thread, mine, body.code, body.inputs, models, model_ids)
+            if twin:
+                raise ExperimentError(twin_words(twin))
             if models and not cloud_ok:
                 raise ExperimentError("Model calls run only in the lab's cloud machine, where the hub keeps the keys out of the "
                                       "machine. " + ("Leave runner out: it goes to the cloud." if CLOUD_RUNNER in pool else
@@ -1031,6 +1076,9 @@ class Experiments:
                 raise ExperimentError(f"No experiment {eid}.")
             if r["status"] != "proposed":
                 raise ExperimentError(f"This experiment is {r['status']}, not waiting for approval.")
+            twin = twin_of(c, r)
+            if twin:
+                raise ExperimentError(twin_words(twin, at_approve=True))
             lab_ = c.execute("SELECT * FROM labs WHERE thread=?", (r["thread"],)).fetchone()
             if lab_ is not None and "paused" in lab_.keys() and lab_["paused"]:
                 raise ExperimentError("Everything is stopped in this notebook: nothing new starts. Resume it first.")
