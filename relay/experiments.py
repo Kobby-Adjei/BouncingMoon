@@ -464,7 +464,9 @@ class Experiments:
             raise ExperimentError(f"No experiment {eid}.")
         return r
 
-    def out(self, r, full: bool = True) -> dict:
+    def out(self, r, full: bool = True, files: bool = True) -> dict:
+        """files: whether the run has its lab's files (lab_files), which opens the database again: a notebook read,
+        which shows hundreds of runs and doesn't say it, leaves it out."""
         p = PRESETS.get(r["preset"], {})
         d = {"id": r["id"], "thread": r["thread"], "title": r["title"], "why": r["why"],
              "proposed_by": r["proposed_by"], "filename": r["filename"], "preset": r["preset"],
@@ -481,9 +483,10 @@ class Experiments:
              "models": json.loads(r["models"] or "[]") if "models" in r.keys() else [],
              "model_cap": r["model_cap"] if "model_cap" in r.keys() else None,
              "model_ids": json.loads(r["model_ids"]) if "model_ids" in r.keys() and r["model_ids"] else None,
-             "lab_files": self.in_lab(r["thread"], r["runner"], r["cloud_by"] if "cloud_by" in r.keys() else None),
              "cloud_by": r["cloud_by"] if "cloud_by" in r.keys() else None,
              "pilot": bool(r["pilot"]) if "pilot" in r.keys() else False}
+        if files:
+            d["lab_files"] = self.in_lab(r["thread"], r["runner"], d["cloud_by"])
         m = machine_of(r, d["seconds"])
         if m:
             d["machine"] = m

@@ -103,10 +103,14 @@ def test_a_number_points_at_the_run_that_printed_it(lab):
     labx = setup(c, kobby)
     c.post("/cloud/key", headers=H(kobby), json={"token_id": "ak-1", "token_secret": "as-2"})
     c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"runtime": "cloud"})
-    n = c.post(f"/labs/{labx['id']}/tasks", headers=H(kobby), json={"to": "claude", "what": "Compute."}).json()["task"]["id"]
+    # a connected agent: nothing runs it but this test (a hosted one raced it: its failed turn ended the task, and the
+    # sweep closed the task's machine under the run, which then found no cell.py and exited with code 2)
+    c.post("/agents", headers=H(kobby), json={"handle": "cc"})
+    c.post(f"/labs/{labx['id']}/members", headers=H(kobby), json={"handle": "cc", "role": "researcher"})
+    n = c.post(f"/labs/{labx['id']}/tasks", headers=H(kobby), json={"to": "cc", "what": "Compute."}).json()["task"]["id"]
     with app.state.store.ro() as cx:
         lab_row = cx.execute("SELECT * FROM labs WHERE id=?", (labx["id"],)).fetchone()
-    out = app.state.hosted.call("claude", lab_row, "run_code", {"code": "print('mean', 41.2)"}, n)
+    out = app.state.hosted.call("cc", lab_row, "run_code", {"code": "print('mean', 41.2)"}, n)
     eid = ev_of(out)
     prov = app.state.provenance
     with app.state.store.tx() as cx:

@@ -276,7 +276,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                     "SELECT h.run, h.hypothesis FROM hypothesis_runs h JOIN experiments x ON x.id=h.run WHERE x.thread=? AND h.task IS NULL",
                     (r["thread"],))}
             for x in c.execute("SELECT * FROM experiments WHERE thread=? ORDER BY created", (r["thread"],)):
-                e = hub.experiments.out(x, full=True)
+                e = hub.experiments.out(x, full=True, files=False)
                 if e["task"] in hidden:
                     continue
                 t = by_id.get(e["task"]) if e["task"] else None
@@ -654,62 +654,104 @@ def lineage_view(shown: list, ideas: list, labels: dict, tasks: dict, seeds: dic
     return {"tree": ideas_top + top + loose, "nights": nights}
 
 
+class _Flight:
+    """One build of a read: readers wait on `done`. `stamp` is what it was built under, taken as it starts (None until)."""
+    __slots__ = ("done", "stamp", "value", "error")
+
+    def __init__(self):
+        import threading
+        self.done = threading.Event()
+        self.stamp = None
+        self.value = None
+        self.error = None
+
+
 class Reads:
-    """Notebook reads, built once and shared. A read is kept under the reader's live state (hub.live_state) and the
-    database's own change count (SQLite's data_version, which moves on every write by anyone), so a read after any write
-    is always built again; and for at most TTL seconds, so what depends on the clock (how long a task has been quiet)
-    stays near now. While one read is being built,
-    others asking for the same one wait for it rather than building it again: on a big notebook a build takes seconds,
-    and the app, its other tabs and the reads a change wakes would otherwise each pay for it, all at once."""
+    """Notebook reads, built once and shared, and never more than one at a time for the same reader and way of reading
+    (a lane: lab, person, hidden, full). A read is stamped with the reader's live state (hub.live_state) and the
+    database's change count (SQLite's data_version, which moves on every write by anyone), taken as its build starts:
+    a kept read is served only while both still match, and for at most TTL seconds, so what depends on the clock (how
+    long a task has been quiet) stays near now.
+
+    While a build is under way, a reader asking under the same stamp waits for it. A reader asking under a newer one
+    waits for the next build, which starts when this one ends and is stamped then, so it is at least as new as everyone
+    waiting on it. However many tabs, wakes and retries ask, a lane has at most one build running and one waiting.
+    On a big notebook a build takes seconds while its agents write every few: building one per ask piled up builds
+    that slowed each other until none finished (Dec 2026, a 2,000-cell notebook that wouldn't open)."""
     TTL = 10.0
-    KEEP = 24                                            # reads kept: a few megabytes each
+    KEEP = 24                                            # lanes kept: a read of a few megabytes each
 
     def __init__(self):
         import threading
         from collections import OrderedDict
         self.lock = threading.Lock()
-        self.done: "OrderedDict" = OrderedDict()         # key -> (built at, value)
-        self.going: dict = {}                            # key -> [Event, value, error]: a build under way
+        self.lanes: "OrderedDict" = OrderedDict()        # lane -> {"last": (built at, stamp, value) | None, "going", "next"}
         self.watch = None                                # a connection of its own, only ever asked what changed
+        self.watch_lock = threading.Lock()
 
     def version(self, db_path: str) -> int:
         """SQLite's count of writes committed by any other connection: a new number means the database changed."""
         import sqlite3
-        with self.lock:
+        with self.watch_lock:
             if self.watch is None:
                 self.watch = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None)
             return self.watch.execute("PRAGMA data_version").fetchone()[0]
 
-    def get(self, key, make):
-        import threading
+    def _trim(self):
+        idle = [k for k, ln in self.lanes.items() if ln["going"] is None and ln["next"] is None]
+        for k in idle[:max(0, len(self.lanes) - self.KEEP)]:
+            del self.lanes[k]
+
+    def get(self, lane, stamp, make):
+        """The read for `lane` as of now: (stamp it was built under, value). `stamp()` says what a read built now
+        would be stamped; `make()` builds one."""
         with self.lock:
-            hit = self.done.get(key)
-            if hit and time.monotonic() - hit[0] < self.TTL:
-                self.done.move_to_end(key)
-                return hit[1]
-            flight = self.going.get(key)
-            mine = flight is None
-            if mine:
-                flight = self.going[key] = [threading.Event(), None, None]
-        if not mine:
-            flight[0].wait()
-            if flight[2] is not None:
-                raise flight[2]
-            return flight[1]
+            ln = self.lanes.get(lane)
+            if ln is None:
+                ln = self.lanes[lane] = {"last": None, "going": None, "next": None}
+                self._trim()
+            self.lanes.move_to_end(lane)
+            now = stamp()
+            last = ln["last"]
+            if last and last[1] == now and time.monotonic() - last[0] < self.TTL:
+                return last[1], last[2]
+            going, waiting, mine, after = ln["going"], ln["next"], None, None
+            if going is None and waiting is None:
+                going = mine = ln["going"] = _Flight()
+                mine.stamp = now
+            elif going is None:
+                going = waiting                          # the next build, about to start: it will be newer
+            elif going.stamp is None or going.stamp == now:
+                pass                                     # not started yet (so it will be newer), or built under this stamp
+            elif waiting is not None:
+                going = waiting
+            else:
+                after, going = going, _Flight()
+                mine = ln["next"] = going
+        if after is not None:                            # the next build: it starts when the one under way ends
+            after.done.wait()
+            with self.lock:
+                ln["going"], ln["next"] = mine, None
+                mine.stamp = stamp()
+        if mine is not None:
+            self._build(ln, mine, make)
+        going.done.wait()
+        if going.error is not None:
+            raise going.error
+        return going.stamp, going.value
+
+    def _build(self, ln, flight, make):
         try:
-            flight[1] = make()
-            return flight[1]
+            flight.value = make()
         except BaseException as e:
-            flight[2] = e
-            raise
+            flight.error = e
         finally:
             with self.lock:
-                self.going.pop(key, None)
-                if flight[2] is None:
-                    self.done[key] = (time.monotonic(), flight[1])
-                    while len(self.done) > self.KEEP:
-                        self.done.popitem(last=False)
-            flight[0].set()
+                if ln["going"] is flight:
+                    ln["going"] = None
+                if flight.error is None:
+                    ln["last"] = (time.monotonic(), flight.stamp, flight.value)
+            flight.done.set()
 
 
 def encode(nb: dict) -> bytes:
@@ -761,8 +803,8 @@ def mount(app, auth) -> None:
     def notebook(lab_id: str, request: Request, hidden: int = 0, full: int = 0, me: dict = Depends(auth)):
         if me["role"] == "admin":
             raise HTTPException(403, "use your own key")
-        # the state this read is at least as new as, taken before reading: the app skips the read a /changes wake would
-        # otherwise cause when the wake is for a state it has already seen (its own tap's)
+        # the state this read is at least as new as, taken as its build starts: the app skips the read a /changes wake
+        # would otherwise cause when the wake is for a state it has already seen (its own tap's)
         live = getattr(app.state, "live_state", None)
         state = live(me) if live else None
 
@@ -774,8 +816,12 @@ def mount(app, auth) -> None:
             timing["gzip"] = (time.perf_counter() - t) * 1000
             return body, packed, ", ".join(f"{k};dur={v:.0f}" for k, v in timing.items())
         try:
-            key = (lab_id, me["handle"], me.get("role"), bool(hidden), bool(full), state, reads.version(app.state.store.db_path))
-            body, packed, took = reads.get(key, make) if state else make()
+            if state:
+                lane = (lab_id, me["handle"], me.get("role"), bool(hidden), bool(full))
+                db = app.state.store.db_path
+                (state, _), (body, packed, took) = reads.get(lane, lambda: (live(me), reads.version(db)), make)
+            else:
+                body, packed, took = make()
         except Exception as e:
             if type(e).__name__ == "LabError":
                 raise HTTPException(400, str(e)) from None
