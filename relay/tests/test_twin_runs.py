@@ -1,7 +1,8 @@
 """A paid run is not started twice. In Dec 2026 an agent proposed a second live 1,020-call run of one test while the
 first was still running, autopilot approved both, and the second was cut off after 138 paid calls. Now a run that calls
 the same models as one of the proposer's runs still approved or running, for the same task or with the same code and
-inputs, is refused when it's proposed, at Approve and by autopilot, with what to do instead."""
+inputs, is refused when it's proposed, at Approve and by autopilot, with what to do instead. A person's own runs
+are theirs to repeat."""
 from relay.experiments import ExperimentIn
 from relay.tests.test_autopilot import lab  # noqa: F401  (fixture)
 from relay.tests.test_hosted import H
@@ -54,6 +55,10 @@ def test_a_second_paid_run_of_the_same_task_is_refused_while_the_first_runs(lab,
     c.post("/agents", headers=H(kobby), json={"handle": "rival"})
     c.post(f"/labs/{x['id']}/members", headers=H(kobby), json={"handle": "rival", "role": "skeptic"})
     assert propose(app, x, who="rival", title="Rerun to check", code=GEMINI)["id"]
+    # a person who starts the same paid run twice means to
+    kobby_first = propose(app, x, who="kobby", title="Mine")
+    set_status(app, kobby_first["id"], "running")
+    assert propose(app, x, who="kobby", title="Mine again")["id"]
     # once the first has finished (or was stopped), the next one may go
     set_status(app, first["id"], "failed")
     assert propose(app, x, title="Live test: 85 recordings, retry", task=n)["id"]

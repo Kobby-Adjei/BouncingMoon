@@ -199,8 +199,12 @@ def twin_paid_run(c, proposer: str, thread: int, task: Optional[int], code: str,
                   model_ids: Optional[list], not_id: Optional[str] = None):
     """The proposer's run in this lab that calls the same models and is approved or running, for the same task or with
     the same code and inputs: a second one would pay again for the same answer. In Dec 2026 an agent started a second
-    live 1,020-call run of one test while the first still ran; the second was cut off after 138 paid calls."""
+    live 1,020-call run of one test while the first still ran; the second was cut off after 138 paid calls. Only an
+    agent's runs: a person who starts the same run twice means to."""
     if not models:
+        return None
+    who = c.execute("SELECT role FROM agents WHERE handle=?", (proposer,)).fetchone()
+    if not who or who["role"] == "human":
         return None
     want = sorted(model_ids or models)
     for o in c.execute("SELECT * FROM experiments WHERE thread=? AND proposed_by=? AND status IN ('approved','running') "
