@@ -210,13 +210,17 @@ function forgetKept() {                       // signing out: what was kept on t
 
 const isOwner = () => ME && (ME.owner || ME.role === "admin");
 const slug = (input) => input.addEventListener("input", () => { const v = input.value.toLowerCase().replace(/\s+/g, "-"); if (v !== input.value) input.value = v; });
-const hhmm = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-const hhmmss = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+// each way of writing a time, made once: a toLocale…String call with options builds its formatter afresh every time, and a
+// notebook draws hundreds of times (it was seconds of a big notebook's draw)
+const fmt = (() => { const kept = new Map(); return (locale, o) => { const k = JSON.stringify([locale, o]);
+  if (!kept.has(k)) kept.set(k, new Intl.DateTimeFormat(locale, o)); return kept.get(k); }; })();
+const hhmm = (t) => fmt([], { hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(t * 1000));
+const hhmmss = (t) => fmt([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }).format(new Date(t * 1000));
 function day(t) {
   const d = new Date(t * 1000), now = new Date();
-  return d.toDateString() === now.toDateString() ? hhmm(t) : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return d.toDateString() === now.toDateString() ? hhmm(t) : fmt(undefined, { month: "short", day: "numeric" }).format(d);
 }
-const stamp = (t) => { const d = new Date(t * 1000); return d.toLocaleString(undefined, { year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }); };
+const stamp = (t) => { const d = new Date(t * 1000); return fmt(undefined, { year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(d); };
 const dur = (sec) => sec == null ? "" : sec < 60 ? `${Math.round(sec)}s` : sec < 3600 ? `${Math.round(sec / 60)}m` : `${(sec / 3600).toFixed(sec < 36000 ? 1 : 0)}h`;
 const money = (v) => `$${v < 10 ? v.toFixed(2) : Math.round(v)}`;
 function num(v, digits = 4) {                 // a measured number, at the precision a results table uses
@@ -1086,6 +1090,113 @@ let nbState = "", askedFor = null, nbSeq = 0;         // the hub's state the las
 const ui = { side: matchMedia("(max-width: 760px)").matches ? null : "toc", viewer: null, drafts: [], open: new Set(), said: {}, find: "", editing: null, ver: {},
   sending: new Map() };      // what was pressed and is on its way to the hub: by data-k, and "row:" + a Needs you row's uid (press)
 const idea = (id) => NB && NB.ideas.find((x) => x.id === id);
+// ---- a big notebook's older cells come lean (relay/notebook.py lean()): without their long text, with a fingerprint of
+// it. What each cell seen whole said is kept here by that fingerprint, and a lean cell is filled from it only when the
+// fingerprints agree; else it is asked for whole before it is drawn. So no cell is ever drawn with old or missing text.
+const LEAN_F = ["code", "stdout", "stderr", "log", "result", "what", "claims", "report", "words", "narration"];
+const WHOLE = new Map();       // cell id -> { fp, f: its long text, v: each version's, by id }
+const leanPart = (x) => { const o = {}; for (const k of LEAN_F) if (k in x) o[k] = x[k]; return o; };
+function keepWhole(x) {
+  if (!x || !x.fp) return;
+  const v = {}; for (const y of x.versions || []) v[y.id] = leanPart(y);
+  WHOLE.set(x.id, { fp: x.fp, f: leanPart(x), v });
+}
+function fillLean(nb) {                        // a read in: keep what came whole, fill what came lean where it can
+  nb.cells.forEach((c, i) => {
+    if (c.fp) return keepWhole(c);
+    const k = c.lean && WHOLE.get(c.id);
+    if (!k || k.fp !== c.lean) return;
+    const x = { ...c, ...k.f, fp: c.lean }; delete x.lean;
+    if (c.versions) x.versions = c.versions.map((y) => ({ ...y, ...(k.v[y.id] || {}) }));
+    nb.cells[i] = x;
+  });
+}
+let wholeAsk = null;                           // cells being asked for whole: id -> the promise
+const wholeTried = new Map();                  // lean cells a draw asked for, by fingerprint: asked once each, never in a loop
+async function fetchWhole(ids) {               // lean cells, whole, from the notebook read the hub keeps
+  const lab = LAB, seq = nbSeq, want = ids.filter((id) => !(wholeAsk && wholeAsk.has(id)));
+  wholeAsk = wholeAsk || new Map();
+  const waits = ids.filter((id) => wholeAsk.has(id)).map((id) => wholeAsk.get(id));
+  for (let k = 0; k < want.length; k += 200) {
+    const part = want.slice(k, k + 200);
+    const p = api("GET", `/labs/${enc(lab)}/notebook/cells?ids=${part.map(encodeURIComponent).join(",")}` + (ui.showHidden ? "&hidden=1" : ""))
+      .then((got) => {
+        if (lab !== LAB || seq !== nbSeq || !NB) return;
+        const at = new Map(NB.cells.map((c, i) => [c.id, i]));
+        for (const w of got.cells || []) { keepWhole(w); const i = at.get(w.id); if (i != null && NB.cells[i].lean) NB.cells[i] = w; }
+      }).finally(() => { for (const id of part) wholeAsk.delete(id); });
+    for (const id of part) wholeAsk.set(id, p);
+    waits.push(p);
+  }
+  try { await Promise.all(waits); return true; } catch { return false; }
+}
+// ---- the window: a big notebook draws its newest cells first, and earlier work above "Show earlier work" on a press.
+// Anything that goes to a cell (a link, Find, Needs you, a notification) widens it to reach that cell.
+const WIN = 120, WIN_MORE = 200;               // cells drawn at first; more each press
+function winStart() {
+  const cs = NB.cells;
+  if (ui.winLab !== LAB) { ui.winLab = LAB; ui.winFrom = cs.length > WIN ? cs[cs.length - WIN].id : null; ui.winAt = null; }
+  if (ui.winFrom == null) return 0;
+  let i = cs.findIndex((c) => c.id === ui.winFrom);
+  if (i < 0) { i = Math.max(0, Math.min(ui.winAt ?? 0, cs.length - 1)); ui.winFrom = cs[i] ? cs[i].id : null; }   // that cell went: the same place
+  ui.winAt = i;
+  return i;
+}
+const cellAt = (id) => NB ? NB.cells.findIndex((c) => c.id === id || (c.versions || []).some((v) => v.id === id || v.ref === id) || c.ref === id) : -1;
+// where a cell is drawn: its own place, or the line it is folded under (a batch of data checks, the lead's housekeeping),
+// the first of those in the window when one is
+function drawnAt(id, from) {
+  const i = cellAt(id); if (i < 0) return -1;
+  const c = NB.cells[i], g = dcGroups().find((x) => x.includes(c)) || (choresBy()[c.step || 0] || []).includes(c) && choresBy()[c.step || 0];
+  if (!g) return i;
+  const idx = g.map((k) => NB.cells.indexOf(k));
+  return idx.find((j) => j >= from) ?? idx[0];
+}
+// is this cell above the window, and would it be drawn once the window reaches it (not folded)?
+function earlier(id) {
+  if (!NB) return false;
+  const from = winStart(), i = cellAt(id);
+  if (i < 0 || i >= from) return false;
+  const c = NB.cells[i], g = dcGroups().find((x) => x.includes(c)), ch = (choresBy()[c.step || 0] || []).includes(c);
+  return !(g && !ui.open.has(dcKey(g))) && !(ch && !ui.open.has("chores-" + (c.step || 0)));
+}
+const leanIn = (a, b) => NB.cells.slice(a, b).filter((c) => c.lean).map((c) => c.id);
+// widen the window to reach a cell (with every cell from there on whole), and draw: true when it widened
+async function reveal(id) {
+  if (!NB) return false;
+  const from = winStart(), at = drawnAt(id, from);
+  if (at < 0 || at >= from) return false;
+  const to = Math.max(0, at - 2), lab = LAB;
+  await fetchWhole(leanIn(to, from));
+  if (LAB !== lab || !NB || !NB.cells[to]) return false;
+  ui.winFrom = NB.cells[to].id; ui.winAt = to;
+  draw();
+  return true;
+}
+// the line above the drawn cells: earlier work, on a press (the page stays where it is: what was on screen stays put)
+function earlierLine(from) {
+  const more = async (all) => {
+    const btn = app.querySelector('[data-k="show-earlier"]'), top = btn && btn.closest("section");
+    const anchor = top && top.nextElementSibling, y = anchor ? anchor.getBoundingClientRect().top : 0;
+    const to = all ? 0 : Math.max(0, from - WIN_MORE), lab = LAB;
+    if (btn) { btn.disabled = true; btn.querySelector(".ew").textContent = "Opening earlier work…"; }
+    const ok = await fetchWhole(leanIn(to, from));
+    if (LAB !== lab || !NB) return;
+    if (!ok) { if (btn) { btn.disabled = false; btn.querySelector(".ew").textContent = "Couldn't open it. Show earlier work"; } return; }
+    ui.winFrom = NB.cells[to] ? NB.cells[to].id : null; ui.winAt = to;
+    draw();
+    if (anchor && anchor.isConnected) scrollBy(0, anchor.getBoundingClientRect().top - y);
+  };
+  const n = from;
+  return h("section", { class: "cell chores earlier", id: "c-earlier", "data-cell": "earlier" }, h("div", { class: "gut" }),
+    h("div", { class: "cbody" }, h("div", { class: "earlrow" },
+      h("button", { class: "choreline", type: "button", "data-k": "show-earlier", onclick: () => more(false) },
+        h("span", { class: "ew", text: "Show earlier work" }), h("span", { class: "dim", text: `${n.toLocaleString()} cell${n === 1 ? "" : "s"} before these` })),
+      n > WIN_MORE ? h("button", { class: "link", type: "button", "data-k": "show-all", onclick: () => more(true) }, "Show all") : null)));
+}
+// a cell whose long text is on its way (it changed since it was last seen whole): a quiet line in its place, for a moment
+const leanCell = (c, n) => h("section", { class: "cell", id: "c-" + c.id, tabindex: "-1", "data-cell": c.id },
+  h("div", { class: "gut" }, n != null ? h("span", { text: `[${n}]` }) : null), h("div", { class: "cbody" }, h("p", { class: "hint", role: "status", text: "Opening…" })));
 // an idea or a task by its own words, never "H1" or "task 123": its first few words
 const gist = (text, n = 6) => { const w = String(text || "").replace(/\s+/g, " ").trim().split(" "); return w.slice(0, n).join(" ").replace(/[.,;:!?]+$/, "") + (w.length > n ? "…" : ""); };
 const iname = (x) => gist(x.text);
@@ -1168,7 +1279,7 @@ async function route() {
 }
 async function openNotebook(id) {
   stopLive();
-  nbSeq++; LAB = id; NB = null; lastJson = ""; nbState = ""; askedFor = null; again = false; ui.drafts = []; ui.said = {}; ui.editing = null; ui.editBrief = null; ui.reply = null; ui.find = ""; ui.data = []; ui.showHidden = false; ui.confirm = null; ui.sel = null; ui.ver = {};
+  nbSeq++; LAB = id; NB = null; lastJson = ""; WHOLE.clear(); wholeTried.clear(); wholeAsk = null; ui.winLab = null; nbState = ""; askedFor = null; again = false; ui.drafts = []; ui.said = {}; ui.editing = null; ui.editBrief = null; ui.reply = null; ui.find = ""; ui.data = []; ui.showHidden = false; ui.confirm = null; ui.sel = null; ui.ver = {};
   ui.activityPerson = "";
   restoreDrafts(); restoreNoteEdit();
   loadFiles(id);
@@ -1179,9 +1290,11 @@ async function openNotebook(id) {
   if (LAB === id && NB && !ui.target && !ui.viewer) requestAnimationFrame(() => {   // it opens where the work is, never at the top of a long notebook
     if (LAB !== id) return;
     ui.spot = workSpot();
-    const el = ui.spot && $("c-" + ui.spot.id);
-    if (el) el.scrollIntoView({ block: "center", behavior: "instant" }); else scrollTo({ top: 0, behavior: "instant" });
-    placeNow();
+    const land_ = () => { const el = ui.spot && $("c-" + ui.spot.id);
+      if (el) el.scrollIntoView({ block: "center", behavior: "instant" }); else scrollTo({ top: 0, behavior: "instant" });
+      placeNow(); };
+    if (ui.spot && !$("c-" + ui.spot.id) && earlier(ui.spot.id)) reveal(ui.spot.id).then(() => { if (LAB === id) requestAnimationFrame(land_); });   // the work is further back
+    else land_();
   });
 }
 // the notebook's data files, for the Files list (the hub keeps them with the lab; a hub without them shows none)
@@ -1198,6 +1311,7 @@ async function refresh(force, woke) {
     if (id !== LAB || seq !== nbSeq) return;
     if (!got?.lab) throw new Error("BouncingMoon didn't send the notebook. Try again in a moment.");
     const json = JSON.stringify(got);
+    fillLean(got);
     if (force || json !== lastJson) { if (json !== lastJson) lastChange = Date.now(); NB = got; lastJson = json; store.last(id); draw(force ? undefined : { live: true }); if (force) showViewer();
       if (ui.side === "files" || atLastStep()) loadFiles(id); if (ui.side === "activity" && ui.acts) { ui.acts.lab = null; } }      // something changed: Files and Activity again
     else if (pendingDraw) draw({ live: true });
@@ -1447,8 +1561,8 @@ function costDetail(w) {
   return [w.where === "own" ? w.machine : w.where === "gpu" ? "T4" : null, dur(w.seconds), w.running ? "still running" : null].filter(Boolean).join(" · ");
 }
 const kilo = (n) => !n ? "0" : n < 1000 ? String(n) : n < 1e6 ? `${(n / 1000).toFixed(n < 10000 ? 1 : 0)}k` : `${(n / 1e6).toFixed(1)}M`;
-const dayOf = (t) => { const d = new Date(t * 1000), now = new Date(); return d.toDateString() === now.toDateString() ? `Today, ${d.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`
-  : d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" }); };
+const dayOf = (t) => { const d = new Date(t * 1000), now = new Date(); return d.toDateString() === now.toDateString() ? `Today, ${fmt(undefined, { month: "short", day: "numeric" }).format(d)}`
+  : fmt(undefined, { weekday: "short", month: "short", day: "numeric", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" }).format(d); };
 function costsCsv(rows) {
   const q = (v) => { let t = v == null ? "" : String(v); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;      // never a formula in a spreadsheet
     return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
@@ -1525,7 +1639,8 @@ function toolbar() {
     h("button", { class: "tool cmdk", type: "button", "data-k": "cmdk", "aria-haspopup": "dialog", "aria-keyshortcuts": "Meta+K Control+K", "aria-label": "Commands", title: "Commands (⌘ or Ctrl + K)", onclick: openCmd }, "⌘K"),
     runtimeButton(), budgetChip());
 }
-const jump = (id) => { const ch = NB && !$("c-" + id) && NB.cells.find((c) => c.id === id && c.chore);
+const jump = (id) => { if (NB && !$("c-" + id) && drawnAt(id, winStart()) >= 0 && drawnAt(id, winStart()) < winStart()) return reveal(id).then((ok) => { if (ok) jump(id); });   // earlier work: the window widens to it
+  const ch = NB && !$("c-" + id) && NB.cells.find((c) => c.id === id && c.chore);
   if (ch) { ui.open.add("chores-" + (ch.step || 0)); draw(); }
   const dg = NB && !$("c-" + id) && dcGroups().find((g) => g.some((k) => k.id === id));      // a check folded in its batch
   if (dg) { ui.open.add(dcKey(dg)); draw(); }
@@ -1835,6 +1950,11 @@ function findPanel() {
   function show() {
     const q = ui.find.trim().toLowerCase();
     if (q.length < 2) return fill(out, h("span", { class: "hint", text: "Type two letters or more." }));
+    const lean = NB ? NB.cells.filter((c) => c.lean).map((c) => c.id) : [];
+    if (lean.length) {                          // earlier work came without its long text: all of it first, once
+      if (!finding) { const lab = LAB; finding = fetchWhole(lean).then((ok) => { finding = null; if (LAB === lab && out.isConnected && ok) show(); else if (!ok) fill(out, h("span", { class: "hint", text: "Couldn't look through the earlier work. Try again in a moment." })); }); }
+      return fill(out, h("span", { class: "hint", role: "status", text: "Looking through earlier work…" }));
+    }
     // each hit: what kind of cell, then the words around the match, starting on a word, with the match marked
     const title = NB ? { id: "title", kind: "Notebook question", text: [...new Set([NB.lab.question, NB.lab.name])].filter(Boolean).join(" · ") } : null;
     const hits = (title ? [title, ...NB.cells] : []).map((c) => { const t = text(c).replace(/\s+/g, " "), i = t.toLowerCase().indexOf(q); if (i < 0) return null;
@@ -1846,12 +1966,11 @@ function findPanel() {
       ...(hits.length ? hits.slice(0, 40).map(([c, pre, hit, post], i) => h("a", { class: "hit" + (i === ui.findAt ? " on" : ""), href: "#c-" + c.id, onclick: (e) => { e.preventDefault(); ui.findAt = i; goHit(); } },
       h("span", { class: "dim", text: NAME[c.kind] || c.kind }), pre, h("mark", { text: hit }), post)) : [h("span", { class: "hint", text: "No match in the notebook title, question, or visible cells." })]));
   }
-  let found = [];
+  let found = [], finding = null;
   // to a hit, and the words themselves marked inside its cell
   function goHit() {
     const hit = found[ui.findAt]; if (!hit) return;
-    jump(hit[0].id); show();
-    requestAnimationFrame(() => markIn($("c-" + hit[0].id), ui.find.trim()));
+    Promise.resolve(jump(hit[0].id)).then(() => { show(); requestAnimationFrame(() => markIn($("c-" + hit[0].id), ui.find.trim())); });
   }
   box.addEventListener("input", () => { ui.find = box.value; ui.findAt = -1; show(); });
   box.addEventListener("keydown", (e) => {          // Enter: the next hit; Shift+Enter: the one before
@@ -1901,9 +2020,11 @@ function draw(opts) {
   const cells = [], placed = new Set(), chores = choresBy(), lined = new Set(), lead = leadOf();
   const groups = new Map();
   for (const g of dcGroups()) for (const k of g) groups.set(k.id, g);
+  const from = winStart(), lean = [];         // cells above `from` wait under "Show earlier work"
   const put = (c, num, raw) => {
     const v = inView(c), x = c.idea && idea(c.idea);
     let el;
+    if (c.lean) { lean.push(c.id); el = leanCell(c, num); cells.push(el); return el; }       // its text is on its way
     try { el = decorate(v, (RENDER[v.kind] || (() => null))(v, num), c); if (el && !raw && narrates(v)) el = narrated(v, el, v.by !== lead); }
     catch (e) { el = brokenCell(v.id, num, e); }
     if (!el) return null;
@@ -1917,14 +2038,28 @@ function draw(opts) {
   const steps = NB.lab.steps || [];
   let shownStep = -1, stepWait = null;
   const flushStep = () => { if (!stepWait || cells.length <= stepWait.at) return; cells.splice(stepWait.at, 0, stepLine(stepWait.st)); shownStep = stepWait.st; stepWait = null; };
-  for (const c of NB.cells) {
+  const grouped = new Set();
+  for (let i = 0; i < NB.cells.length; i++) {
+    const c = NB.cells[i];
+    if (i < from) {                             // above the window: counted as drawn, not built
+      const st = Math.min(Math.max(0, c.step || 0), Math.max(0, steps.length - 1));
+      if (st > shownStep) shownStep = st;
+      const g = groups.get(c.id);
+      if (g) { if (g[0] === c) ++n; continue; }
+      const mine = chores[c.step || 0];
+      if (mine && mine.includes(c)) continue;
+      if (!["signoff", "discussion", "note", "draft"].includes(c.kind)) ++n;
+      continue;
+    }
     flushStep();
     const st = Math.min(Math.max(0, c.step || 0), Math.max(0, steps.length - 1));
     if (steps.length > 1 && st > shownStep && !(stepWait && stepWait.st === st)) stepWait = { at: cells.length, st };
     const g = groups.get(c.id);
     if (g) {                                    // a batch of data checks: one line where it began; opened, each check under it
-      if (g[0] !== c) continue;
-      cells.push(dcGroupCell(g, ++n, c.by !== lead));
+      if (grouped.has(g)) continue;             // (or where the window starts, when it began above it: unnumbered there)
+      grouped.add(g);
+      if (g.some((k) => k.lean)) { lean.push(...g.filter((k) => k.lean).map((k) => k.id)); cells.push(leanCell({ id: "dc-" + g[0].id }, g[0] === c ? ++n : null)); continue; }
+      cells.push(dcGroupCell(g, g[0] === c ? ++n : null, c.by !== lead));
       if (ui.open.has(dcKey(g))) for (const k of g) { const el = put(k, null, true); if (el) el.classList.add("inwork"); }
       continue;
     }
@@ -1956,7 +2091,10 @@ function draw(opts) {
     h("h2", { text: "Only its papers" }), h("div", { class: "nrow" }, h("span", { class: "ntext", text: "The agents read only this notebook's own papers, and search nothing else." }),
       isHead() ? h("span", { class: "nacts" }, h("button", { class: "btn small", type: "button", "data-k": "papers-open", onclick: async (e) => { const b = e.currentTarget; b.disabled = true;
         try { await api("PUT", `/labs/${enc(LAB)}`, { papers_only: false }); await refresh(true); done(null, "Other sources open"); } catch (x) { b.disabled = false; b.after(h("span", { class: "err", role: "alert", text: " " + x.message })); } } }, "Let them read other sources")) : null)))) : null;
-  const kids = [archived, waiting, papersOnly, stand(drawn("title", titleCell)), stand(drawn("brief", briefCell)), drawn("next", () => needsBar(pick)), hiddenNote(), ...cells, reportCell()];
+  const ask_ = lean.filter((id) => { const c = NB.cells.find((k) => k.id === id); return c && wholeTried.get(id) !== c.lean && wholeTried.set(id, c.lean); });
+  if (ask_.length) { const lab = LAB; fetchWhole(ask_).then((ok) => { if (ok && LAB === lab && NB) draw({ live: true }); }); }    // once per fingerprint
+  const kids = [archived, waiting, papersOnly, stand(drawn("title", titleCell)), stand(drawn("brief", briefCell)), drawn("next", () => needsBar(pick)), hiddenNote(),
+    from > 0 ? earlierLine(from) : null, ...cells, reportCell()];
   if (!NB.cells.length && !ui.drafts.length) kids.push(emptyCell());
   kids.push(...ui.drafts.filter((d) => !placed.has(d)).map((d) => stand(d.node)), stand(drawn("ask", askBar)));
   const vw = $("viewer"), pn = app.querySelector(".panel");          // panes that scroll on their own keep their place across a redraw
@@ -5131,7 +5269,7 @@ function flashEl(el) { el.classList.remove("flash"); void el.offsetWidth; el.cla
 // now, else the newest cell. The notebook opens there and the Now button goes back there.
 function workSpot() {
   if (!NB || !NB.cells.length) return null;
-  const at = (id) => (id && $("c-" + id) ? id : null), step = NB.lab ? NB.lab.step : null, here = (c) => c.step == null || c.step === step;
+  const at = (id) => (id && ($("c-" + id) || earlier(id)) ? id : null), step = NB.lab ? NB.lab.step : null, here = (c) => c.step == null || c.step === step;
   const tasks = NB.cells.filter((c) => c.kind === "task" && here(c));
   const stuck = [...tasks].reverse().find((c) => c.status === "stuck" && at(c.id));
   const busy = [...tasks].reverse().find((c) => c.status === "working" && at(c.id));
@@ -5146,6 +5284,7 @@ function jumpNow() {
   const first = incoming.unseen && incoming.first && $("c-" + incoming.first);
   incoming.unseen = 0; incoming.first = null;
   const spot = !first && ui.spot && $("c-" + ui.spot.id);
+  if (!first && ui.spot && !spot && earlier(ui.spot.id)) { jump(ui.spot.id); return; }      // the work is in earlier work: there
   if (first) { first.scrollIntoView({ block: "start", behavior: smooth() }); first.setAttribute("tabindex", "-1"); first.focus({ preventScroll: true }); flashEl(first); }
   else if (spot) { spot.scrollIntoView({ block: "center", behavior: smooth() }); spot.setAttribute("tabindex", "-1"); spot.focus({ preventScroll: true }); flashEl(spot); }
   else scrollTo({ top: document.documentElement.scrollHeight, behavior: smooth() });
@@ -5179,7 +5318,7 @@ function placeNow() {
   }
   const nb = $("nb");
   if (incoming.unseen && (atEnd() || (incoming.first && onScreen($("c-" + incoming.first))))) { incoming.unseen = 0; incoming.first = null; }
-  const spotEl = ui.spot && $("c-" + ui.spot.id), away = !incoming.unseen && !!spotEl && !onScreen(spotEl);   // the work is off screen: one tap back
+  const spotEl = ui.spot && $("c-" + ui.spot.id), away = !incoming.unseen && !!ui.spot && (spotEl ? !onScreen(spotEl) : earlier(ui.spot.id));   // the work is off screen: one tap back
   const show = !!nb && !!NB && (incoming.unseen > 0 || away) && !askState.open && !document.querySelector("dialog[open]") && !document.documentElement.classList.contains("kbopen");   // typing: the keyboard has the room
   nowBtn.hidden = !show;
   if (!show) return;
@@ -5187,7 +5326,7 @@ function placeNow() {
   if (nowBtn.textContent !== word) nowBtn.textContent = word;
   nowBtn.dataset.state = incoming.unseen ? "" : ui.spot.state;
   nowBtn.setAttribute("aria-label", incoming.unseen ? `${plural(incoming.unseen, "new cell")} below: go to ${incoming.unseen > 1 ? "them" : "it"} (G)`
-    : `${ui.spot.word}: go ${spotEl.getBoundingClientRect().top < 0 ? "up" : "down"} to it (G)`);
+    : `${ui.spot.word}: go ${!spotEl || spotEl.getBoundingClientRect().top < 0 ? "up" : "down"} to it (G)`);
   nowBtn.title = nowBtn.getAttribute("aria-label");
   // it never covers anything: in the Ask box's own bottom line when there is one, else floating, lifted clear of any button
   const foot = askNode && askNode.isConnected && askLab === LAB && onScreenRaw(askNode) ? askNode.querySelector(".askfoot") : null;
@@ -6985,7 +7124,7 @@ function exportCells(nb) {
 // what is exported: the notebook as it's shown now, with each code cell's whole code (the view cuts long code short)
 async function exported() {
   const lab = LAB, drafts = ui.drafts.filter((d) => d.lab === lab), shown = NB;
-  const cut = shown.cells.some((k) => [k, ...(k.versions || [])].some((v) => v.code_clipped));
+  const cut = shown.cells.some((k) => k.lean || [k, ...(k.versions || [])].some((v) => v.code_clipped));     // the view's text is cut or lean
   const nb = cut ? await api("GET", `/labs/${enc(lab)}/notebook?full=1` + (ui.showHidden ? "&hidden=1" : "")) : shown;
   return { cells: exportCells({ ...nb, drafts }), name: fileName(nb.lab), lab: nb.lab.id };
 }
@@ -7384,6 +7523,7 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("mess
 function goTarget() {
   const t = ui.target;
   if (!t || !NB) return;
+  if (t.cell && !$("c-" + t.cell) && drawnAt(t.cell, winStart()) >= 0 && drawnAt(t.cell, winStart()) < winStart()) { reveal(t.cell).then((ok) => { if (ok) goTarget(); }); return; }
   ui.target = null;
   history.replaceState(null, "", `/app#n/${enc(LAB)}`);
   requestAnimationFrame(() => {

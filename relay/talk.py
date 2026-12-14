@@ -175,7 +175,10 @@ class Talk:
 
     def thread(self, c, n: int) -> list:
         """Everything said on a task, oldest first, as the notebook shows it under the cell."""
-        rows = c.execute("SELECT * FROM task_notes WHERE task=? ORDER BY id", (n,)).fetchall()
+        return self._thread(c.execute("SELECT * FROM task_notes WHERE task=? ORDER BY id", (n,)).fetchall())
+
+    @staticmethod
+    def _thread(rows) -> list:
         asked = {r["id"]: r for r in rows if r["kind"] == "ask"}
         out = []
         for r in rows:
@@ -196,7 +199,11 @@ class Talk:
     def threads(self, c, lab_id: str) -> dict:
         """Every task's thread in a lab, by task number (only tasks with something said on them)."""
         ids = [r["task"] for r in c.execute("SELECT DISTINCT task FROM task_notes WHERE lab=?", (lab_id,))]
-        return {n: self.thread(c, n) for n in ids}
+        rows = {}
+        for r in c.execute("SELECT n.* FROM task_notes n WHERE n.task IN (SELECT DISTINCT task FROM task_notes WHERE lab=?) "
+                           "ORDER BY n.task, n.id", (lab_id,)):
+            rows.setdefault(r["task"], []).append(r)
+        return {n: self._thread(rows.get(n, [])) for n in ids}
 
     def lines(self, c, n: int, owner: str) -> list:
         """A task's thread as its agent reads it in my_tasks, start_task and its briefing."""

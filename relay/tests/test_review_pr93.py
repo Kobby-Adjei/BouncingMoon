@@ -242,11 +242,14 @@ const self = { location: { origin: "https://hub.example" }, addEventListener: (t
 const ctx = vm.createContext({ self, caches, fetch: (r) => net(r), crypto: globalThis.crypto, TextEncoder, URL, Request, Response,
   Headers, Uint8Array, Date, console, Promise, setTimeout });
 vm.runInContext(src, ctx);
+// the answer, once the worker's own work for it is done too (a copy is kept beside the answer, with waitUntil: a real
+// worker stays up for it, and the checks below look at the cache after it)
 function get(path, tok) {
   const req = new Request("https://hub.example" + path, { headers: { Authorization: "Bearer " + tok, "X-Relay-Keep": "1" } });
   let p = null;
-  listeners.fetch({ request: req, respondWith: (x) => { p = x; } });
-  return p;
+  const after = [];
+  listeners.fetch({ request: req, respondWith: (x) => { p = x; }, waitUntil: (x) => { after.push(x); } });
+  return p && p.then(async (res) => { await Promise.all(after); return res; });
 }
 // the hub says with every kept read when its session ends (X-Relay-Session-Expires); a copy that doesn't say is never shown
 const ok = (b) => new Response(b, { status: 200, headers: { "X-Relay-Session-Expires": String(Math.floor(Date.now() / 1000) + 86400) } });

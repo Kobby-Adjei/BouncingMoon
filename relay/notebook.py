@@ -32,6 +32,7 @@ arithmetic (hypotheses.welch, hypotheses.t_upper), so the plot and the table can
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import math
 import statistics
@@ -46,6 +47,11 @@ WEAK_MAX = 8                 # sentences a paper's cell shows: the flagged ones 
 TEXT_MAX = 12_000            # of one result, one output, one piece of code
 OPEN = ("waiting", "working")
 ZIP_MIN = 1400               # bytes of a read worth packing with gzip
+LEAN_KEEP = 150              # the newest cells a list read sends whole; older settled ones go lean (lean())
+LEAN = ("code", "stdout", "stderr", "log", "result", "what", "claims", "report", "words", "narration")   # what a lean cell leaves out
+HEAD = 120                   # characters of a lean cell's code, log, result and ask kept: their first line
+SETTLED = {"run": None, "datacheck": None, "experiment": ("done", "failed", "timed_out", "stopped", "declined"), "task": ("done",),
+           "check": ("done",)}
 
 
 def _clip(s: Optional[str], n: int = TEXT_MAX) -> str:
@@ -142,7 +148,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         if isinstance(lab.get("runtime"), dict):
             for k in ("last_seen", "arch", "docker", "queued"):
                 lab["runtime"].pop(k, None)
-        has = lambda t: bool(c.execute("SELECT 1 FROM sqlite_master WHERE name=?", (t,)).fetchone())
+        tables = {t["name"] for t in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        has = tables.__contains__
         from .providers import describe, known_company
         agents = {a["handle"]: a for a in c.execute("SELECT * FROM agents")}
         boss = next((a["handle"] for a in agents.values() if "owner" in a.keys() and a["owner"]), None)
@@ -178,6 +185,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         col = lambda t, k: t[k] if k in t.keys() else None
         idea_of = lambda t: col(t, "hypothesis") or (col(by_id[t["checks"]], "hypothesis") if t["checks"] in by_id else None)
         asks = {}                                        # idea -> open prior-work searches; paper -> open source questions
+        pre = tk.prefetch(c, r["id"]) if hasattr(tk, "prefetch") else None      # every task's files, checks and runs, at once
+        claimed = prov.of_lab(c, r["id"]) if prov and has("claims") else {}       # every task's claims, at once
         for t in rows:
             if t["status"] in OPEN and t["owner"] in people:
                 people[t["owner"]]["working"] = people[t["owner"]]["working"] or t["status"] == "working"
@@ -202,7 +211,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                 continue
             if col(t, "run") and people.get(t["owner"], {}).get("person"):
                 continue                                 # "read your run's output", given to a person: the output is right there in its cell
-            o = tk.out(c, t)
+            o = tk.out(c, t, pre) if pre else tk.out(c, t)
             base = {"id": f"t{t['id']}", "task": t["id"], "time": t["created"], "by": t["owner"], "giver": t["giver"], "what": _clip(t["what"], 4000),
                     "status": t["status"], "result": (t["result"] or "") if whole_output else _clip(t["result"]),
                     "started": t["started"], "finished": t["finished"],
@@ -221,21 +230,19 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                               "of_by": by_id[t["checks"]]["owner"] if t["checks"] in by_id else None})
                 continue
             claims = []
-            if prov and has("claims"):
-                for x in prov.of_task(c, t["id"], context=False):
-                    ev = x["evidence"]
-                    bad = c.execute("SELECT retracted FROM evidence WHERE id=?", (ev["id"],)).fetchone() if ev else None
-                    claims.append({"text": x["text"], "kind": x["kind"], "status": x["status"], "status_words": x["status_words"],
-                                   "quote": x["quote"], "checks": [{"by": k["by"], "verdict": k["verdict"]} for k in x["checks"]],
-                                   "source": {"title": ev["title"], "url": ev["url"], "ref": ev["ref"], "kind": ev["kind"],
-                                              "abstract_only": ev["abstract_only"], "retracted": bool(bad and bad["retracted"])} if ev else None})
+            for x in claimed.get(t["id"], ()):
+                ev = x["evidence"]
+                claims.append({"text": x["text"], "kind": x["kind"], "status": x["status"], "status_words": x["status_words"],
+                               "quote": x["quote"], "checks": [{"by": k["by"], "verdict": k["verdict"]} for k in x["checks"]],
+                               "source": {"title": ev["title"], "url": ev["url"], "ref": ev["ref"], "kind": ev["kind"],
+                                          "abstract_only": ev["abstract_only"], "retracted": ev["retracted"]} if ev else None})
             if t["status"] == "done" and not public:   # it ended asking to go ahead in words: the app draws Approve / Not yet
                 from .talk import closing_ask, proposes_run
                 ask = closing_ask(t["result"] or "")
                 after = t["finished"] or 0
                 answered = any(x["at"] >= after for x in said_on.get(t["id"], []))
-                ran_since = has("experiments") and c.execute("SELECT 1 FROM experiments WHERE task=? AND created>=?", (t["id"], after)).fetchone()
-                if ask and not base["shows"] and not answered and not ran_since:
+                ran_since = lambda: has("experiments") and c.execute("SELECT 1 FROM experiments WHERE task=? AND created>=?", (t["id"], after)).fetchone()
+                if ask and not base["shows"] and not answered and not ran_since():
                     from .talk import Talk                 # what its Approve OKs: the hand-offs it gave that wait for the head
                     handoffs = [h["id"] for h in Talk.handed_on(c, t["id"])]
                     base["closing_ask"] = {"text": ask, "run": proposes_run(t["result"] or ""), "options": ["Approve", "Not yet"],
@@ -245,14 +252,20 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
 
         tick("tasks")
         # runs counted toward an idea, whatever linked them (a task testing it, a claim citing them, locked with it)
-        ran_for = {u["run"]: u["hypothesis"] for u in c.execute("SELECT run, hypothesis FROM hypothesis_runs")} if has("hypothesis_runs") else {}
+        ran_for = {u["run"]: u["hypothesis"] for u in c.execute(
+            "SELECT u.run, u.hypothesis FROM hypotheses h JOIN hypothesis_runs u ON u.hypothesis=h.id WHERE h.lab=? ORDER BY u.rowid",
+            (r["id"],))} if has("hypothesis_runs") and has("hypotheses") else {}
         measures = lambda text: "METRIC " in (text or "")
         # ---- code an agent ran in the lab's cloud machine: the code, and the output the hub itself saw
         if has("code_runs"):
+            again = {}                                   # each run's latest run-again, in one read
+            for k in c.execute("SELECT run, status, same, exit_code, seconds, by FROM code_reruns WHERE run IN "
+                               "(SELECT id FROM code_runs WHERE lab=?) ORDER BY run, id", (r["id"],)):
+                again[k["run"]] = {n: k[n] for n in ("status", "same", "exit_code", "seconds", "by")}
             for x in c.execute("SELECT * FROM code_runs WHERE lab=? ORDER BY id", (r["id"],)):
                 if x["task"] in hidden:
                     continue
-                last = c.execute("SELECT status, same, exit_code, seconds, by FROM code_reruns WHERE run=? ORDER BY id DESC LIMIT 1", (x["id"],)).fetchone()
+                last = again.get(x["id"])
                 t = by_id.get(x["task"])
                 counts = (idea_of(t) if t else None) or ran_for.get(f"code_run:{x['id']}")
                 manifest = json.loads(x["manifest"] or "{}") if "manifest" in x.keys() else {}
@@ -581,7 +594,8 @@ def lineage_view(shown: list, ideas: list, labels: dict, tasks: dict, seeds: dic
             if v.get("task") is not None and v["task"] not in tasks:
                 v["task"] = None                         # a task this reader doesn't see (or a person's "read your run")
             if v.get("task") is not None:                # the task by whose it is and what it asked, not by its number
-                v["task_by"], v["task_what"] = tasks[v["task"]]["owner"], tasks[v["task"]]["what"]
+                # its first words are what is said ("Kobby's task “Find papers on…”"): a run doesn't carry the whole ask
+                v["task_by"], v["task_what"] = tasks[v["task"]]["owner"], (tasks[v["task"]]["what"] or "")[:HEAD]
             if v["checks"]:
                 mine, theirs = seeds.get(v["ref"]) or set(), set().union(*[seeds.get(r) or set() for r in v["checks"]])
                 v["check_seeds"] = (None if not mine or not theirs else "on new seeds" if not mine & theirs
@@ -754,6 +768,80 @@ class Reads:
             flight.done.set()
 
 
+# ---------------------------------------------------------------- lean reads: a big notebook's older cells without their long text
+# A 3,000-cell notebook was 18 MB of JSON (Dec 14), most of it code and output of runs nobody had open. A list read sends
+# the newest LEAN_KEEP cells whole and every older cell that has settled (a run that ran, a task that is done) lean: the
+# same cell without its long text (LEAN), marked `lean` with a fingerprint of what it left out. A settled cell in the
+# whole part carries the same fingerprint as `fp`. The app keeps the long text of each cell it has seen whole, by that
+# fingerprint, and fills a lean cell from it only when the fingerprints agree; else it asks for the cell whole
+# (GET /labs/{id}/notebook/cells) before drawing it. So a lean cell is never drawn with old text. Everything else in a
+# lean cell (its state, its checks, its words) comes fresh with every read.
+def settled(x: dict) -> bool:
+    """Has this cell (and every version under it) stopped changing its long text? A run that ran has; a run waiting,
+    queued or running hasn't, nor a task still open or stuck."""
+    def one(v):
+        if v["kind"] not in SETTLED:
+            return False
+        ok = SETTLED[v["kind"]]
+        return ok is None or v.get("status") in ok
+    return one(x) and all(one(v) for v in x.get("versions") or ())
+
+
+def fingerprint(x: dict) -> str:
+    """What a lean cell leaves out, for it and each version under it, in 16 hex digits."""
+    part = lambda v: [v.get("id"), *[v.get(k) for k in LEAN]]
+    raw = json.dumps([part(x), *[part(v) for v in x.get("versions") or ()]], ensure_ascii=False, separators=(",", ":"), default=str)
+    return hashlib.blake2b(raw.encode("utf-8", "surrogatepass"), digest_size=8).hexdigest()
+
+
+def _strip(v: dict) -> dict:
+    v = dict(v)
+    for k in LEAN:
+        if k not in v:
+            continue
+        if k == "claims":
+            v[k] = []
+        elif k == "report":
+            v[k] = {}
+        elif k == "narration" and isinstance(v[k], dict):  # its state stays; the lines it says go
+            v[k] = {**v[k], "intent": "", "outcome": "", "next": None}
+        elif k == "words" and isinstance(v[k], str):      # a data check's first line, and what it says to watch out for
+            lines = v[k].split("\n")
+            v[k] = "\n".join([lines[0][:HEAD]] + [ln for ln in lines[1:] if ln.startswith("Watch out")])
+        elif k in ("code", "log", "result", "what") and isinstance(v[k], str):
+            first = next((ln for ln in v[k].split("\n", 8) if ln.strip()), "")
+            v[k] = first[:HEAD]                          # the first line: a title in a menu, the contents' one line
+        else:
+            v[k] = ""
+    return v
+
+
+def lean(nb: dict, keep: int = LEAN_KEEP) -> dict:
+    """The read with every settled cell older than the newest `keep` cells lean, and `fp` on the settled ones kept whole.
+    The read itself is left as it is (it is kept whole for GET /labs/{id}/notebook/cells)."""
+    cells, out = nb["cells"], []
+    cut, n = max(0, len(cells) - keep), 0
+    for i, x in enumerate(cells):
+        if not settled(x):
+            out.append(x)
+        elif i >= cut:
+            out.append({**x, "fp": fingerprint(x)})
+        else:
+            y = _strip(x)
+            y["lean"] = fingerprint(x)
+            if x.get("versions"):
+                y["versions"] = [_strip(v) for v in x["versions"]]
+            out.append(y)
+            n += 1
+    return {**nb, "cells": out, "lean": n}
+
+
+def whole_cells(nb: dict, ids) -> list:
+    """The cells asked for, whole, each with its fingerprint (as lean() would give it)."""
+    want = set(ids)
+    return [{**x, "fp": fingerprint(x)} for x in nb["cells"] if x["id"] in want]
+
+
 def encode(nb: dict) -> bytes:
     """The read as JSON, as FastAPI would send it."""
     try:
@@ -799,8 +887,9 @@ def mount(app, auth) -> None:
 
     reads = app.state.notebook_reads = Reads()
 
-    @app.get("/labs/{lab_id}/notebook")
-    def notebook(lab_id: str, request: Request, hidden: int = 0, full: int = 0, me: dict = Depends(auth)):
+    def read(lab_id: str, me: dict, hidden: int, full: int):
+        """(state, (body, packed, timing, the whole read)): kept and shared per lane (Reads). The list read is lean (lean());
+        ?full=1, for editing and exporting, sends every cell whole with its whole code."""
         if me["role"] == "admin":
             raise HTTPException(403, "use your own key")
         # the state this read is at least as new as, taken as its build starts: the app skips the read a /changes wake
@@ -810,25 +899,47 @@ def mount(app, auth) -> None:
 
         def make():
             timing: dict = {}
-            body = encode(build(parts(app), me, lab_id, show_hidden=bool(hidden), full=bool(full), timing=timing))
+            nb = build(parts(app), me, lab_id, show_hidden=bool(hidden), full=bool(full), timing=timing)
+            t = time.perf_counter()
+            shown = nb if full else lean(nb)
+            timing["lean"] = (time.perf_counter() - t) * 1000
+            t = time.perf_counter()
+            body = encode(shown)
+            timing["encode"] = (time.perf_counter() - t) * 1000
             t = time.perf_counter()
             packed = gzip.compress(body, 5) if len(body) > ZIP_MIN else None
             timing["gzip"] = (time.perf_counter() - t) * 1000
-            return body, packed, ", ".join(f"{k};dur={v:.0f}" for k, v in timing.items())
+            # the whole read stays kept beside a lean one, for its cells (about 26 MB for 3,000 cells; the whole JSON was 18)
+            return body, packed, ", ".join(f"{k};dur={v:.0f}" for k, v in timing.items()), None if full else nb
         try:
             if state:
                 lane = (lab_id, me["handle"], me.get("role"), bool(hidden), bool(full))
                 db = app.state.store.db_path
-                (state, _), (body, packed, took) = reads.get(lane, lambda: (live(me), reads.version(db)), make)
+                (state, _), value = reads.get(lane, lambda: (live(me), reads.version(db)), make)
             else:
-                body, packed, took = make()
+                value = make()
         except Exception as e:
             if type(e).__name__ == "LabError":
                 raise HTTPException(400, str(e)) from None
             raise
-        headers = {"Server-Timing": took, "Vary": "Accept-Encoding"}
-        if state:
-            headers["X-Relay-State"] = state
+        return state, value
+
+    def send(request: Request, body: bytes, packed: Optional[bytes], headers: dict) -> Response:
+        headers = {**headers, "Vary": "Accept-Encoding"}
         if packed is not None and "gzip" in (request.headers.get("accept-encoding") or ""):
             return Response(packed, media_type="application/json", headers={**headers, "Content-Encoding": "gzip"})
         return Response(body, media_type="application/json", headers=headers)
+
+    @app.get("/labs/{lab_id}/notebook")
+    def notebook(lab_id: str, request: Request, hidden: int = 0, full: int = 0, me: dict = Depends(auth)):
+        state, (body, packed, took, _) = read(lab_id, me, hidden, full)
+        return send(request, body, packed, {"Server-Timing": took, **({"X-Relay-State": state} if state else {})})
+
+    @app.get("/labs/{lab_id}/notebook/cells")
+    def notebook_cells(lab_id: str, request: Request, ids: str = "", hidden: int = 0, me: dict = Depends(auth)):
+        """Cells of the list read, whole, each with its fingerprint: what a lean cell left out, for drawing it. From the
+        same kept read as the list (so a cell is as new as the notebook the app has, or newer). ids: comma-separated."""
+        want = [i for i in ids.split(",") if i][:1000]
+        state, (_, _, _, nb) = read(lab_id, me, hidden, 0)
+        body = encode({"cells": whole_cells(nb, want)})
+        return send(request, body, gzip.compress(body, 5) if len(body) > ZIP_MIN else None, {})

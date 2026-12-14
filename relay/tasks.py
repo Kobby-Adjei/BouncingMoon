@@ -272,18 +272,51 @@ class Tasks:
                     "carry on with your own work.") if person else f"{h} reads BouncingMoon only when its person asks it."
         return f"{h} is a person: they'll see it in BouncingMoon."
 
-    def out(self, c, r) -> dict:
-        how, person = self.reach(c, r["owner"])
-        seen = bool(r["seen"]) or r["status"] != "waiting"
-        files = [f["file"] for f in c.execute("SELECT file FROM lab_files WHERE lab=? AND task=? ORDER BY id", (r["lab"], r["id"]))]
-        checked = [{"id": x["id"], "owner": x["owner"], "status": x["status"], "verdict": x["verdict"]} for x in
-                   c.execute("SELECT id, owner, status, verdict FROM lab_tasks WHERE checks=? AND status!='dropped' ORDER BY id", (r["id"],))]
-        runs = []
+    def prefetch(self, c, lab_id: str) -> dict:
+        """What out() reads per task, for every task of a lab in a few reads: a notebook shows hundreds of tasks, and
+        asking for each one's files, checks and runs on its own was most of the notebook's build (Dec 2026)."""
+        files, checked, runs = {}, {}, {}
+        for f in c.execute("SELECT task, file FROM lab_files WHERE lab=? AND task IS NOT NULL ORDER BY id", (lab_id,)):
+            files.setdefault(f["task"], []).append(f["file"])
+        for x in c.execute("SELECT k.id, k.owner, k.status, k.verdict, k.checks FROM lab_tasks t JOIN lab_tasks k ON k.checks=t.id "
+                           "WHERE t.lab=? AND k.status!='dropped' ORDER BY k.id", (lab_id,)):
+            checked.setdefault(x["checks"], []).append({"id": x["id"], "owner": x["owner"], "status": x["status"], "verdict": x["verdict"]})
         try:
-            runs = [{"id": x["id"], "title": x["title"], "status": x["status"]} for x in
-                    c.execute("SELECT id, title, status FROM experiments WHERE task=? ORDER BY created", (r["id"],))]
+            for x in c.execute("SELECT x.task, x.id, x.title, x.status FROM lab_tasks t JOIN experiments x ON x.task=t.id "
+                               "WHERE t.lab=? ORDER BY x.task, x.created", (lab_id,)):
+                runs.setdefault(x["task"], []).append({"id": x["id"], "title": x["title"], "status": x["status"]})
         except Exception:
             pass
+        reach, settings = {}, {}
+
+        def reach_of(h):
+            if h not in reach:
+                reach[h] = self.reach(c, h)
+            return reach[h]
+
+        def setting_of(h):
+            chooser = getattr(self.hub, "chooser", None)
+            if h not in settings:
+                settings[h] = chooser.setting(c, h) if chooser else None
+            return settings[h]
+        return {"files": files, "checked": checked, "runs": runs, "reach": reach_of, "setting": setting_of}
+
+    def out(self, c, r, pre: Optional[dict] = None) -> dict:
+        """A task as the app and agents read it. pre: prefetch() of its lab, when reading many."""
+        how, person = pre["reach"](r["owner"]) if pre else self.reach(c, r["owner"])
+        seen = bool(r["seen"]) or r["status"] != "waiting"
+        if pre:
+            files, checked, runs = pre["files"].get(r["id"], []), pre["checked"].get(r["id"], []), pre["runs"].get(r["id"], [])
+        else:
+            files = [f["file"] for f in c.execute("SELECT file FROM lab_files WHERE lab=? AND task=? ORDER BY id", (r["lab"], r["id"]))]
+            checked = [{"id": x["id"], "owner": x["owner"], "status": x["status"], "verdict": x["verdict"]} for x in
+                       c.execute("SELECT id, owner, status, verdict FROM lab_tasks WHERE checks=? AND status!='dropped' ORDER BY id", (r["id"],))]
+            runs = []
+            try:
+                runs = [{"id": x["id"], "title": x["title"], "status": x["status"]} for x in
+                        c.execute("SELECT id, title, status FROM experiments WHERE task=? ORDER BY created", (r["id"],))]
+            except Exception:
+                pass
         talk = getattr(self.hub, "talk", None)
         asking = talk.blocked(c, r["id"]) if talk and r["status"] in OPEN else None
         quiet = r["status"] == "working" and not asking and self.hub.now() - (r["touched"] or 0) > QUIET_AFTER
@@ -296,16 +329,16 @@ class Tasks:
                 "files": files, "note": r["note"], "created": r["created"], "started": r["started"],
                 "finished": r["finished"], "touched": r["touched"], "reach": how, "reach_person": person, "seen": seen,
                 "checked_by": checked, **{k: r[k] for k in ("progress", "doing", "tokens_in", "tokens_out", "cost", "held") if k in r.keys()},
-                **self.model_out(c, r)}
+                **self.model_out(c, r, pre)}
 
-    def model_out(self, c, r) -> dict:
+    def model_out(self, c, r, pre: Optional[dict] = None) -> dict:
         """The model the task runs on (None: its agent's app default), how it was chosen, and every switch."""
         chooser = getattr(self.hub, "chooser", None)
         if not chooser:
             return {}
         pick = chooser.pick_of(r) or {}
-        s = chooser.setting(c, r["owner"])
-        model = chooser.model_of(c, r)
+        s = pre["setting"](r["owner"]) if pre else chooser.setting(c, r["owner"])
+        model = chooser.model_of(c, r, s)
         own = r["model"] if "model" in r.keys() else None
         # on the agent's usual model (its plan's default, or the one model it is set to), not chosen or switched for this
         # task: the cell doesn't say so every time

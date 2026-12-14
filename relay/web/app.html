@@ -867,6 +867,12 @@ button.ntext:hover { text-decoration: underline; text-underline-offset: 2px; }
 .choreline { display: inline-flex; align-items: baseline; gap: 8px; padding: 2px 0 2px 12px; border: 0; background: none; color: var(--ink2); font-size: 13px; text-align: left; }
 .choreline:hover { color: var(--ink); }
 .choreline .chev { font-size: 14px; }
+/* earlier work, above the cells a big notebook draws first: one plain line across the column, a rule under it */
+.cell.earlier .earlrow { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; padding-bottom: 10px; border-bottom: 1px dashed var(--line); }
+.cell.earlier .choreline { padding-left: 0; font-size: 13.5px; color: var(--ink); }
+.cell.earlier .choreline .dim { color: var(--ink2); }
+.cell.earlier .choreline[disabled] { color: var(--ink2); }
+.cell.earlier .link { font-size: 13.5px; }
 .cell.inchore, .cell.inwork { margin-left: 18px; padding-left: 0; border-left: 2px solid var(--line2); }
 /* three voices: your words with an ink rule, the finding in 18px serif, what it did as a 13.5px grey line */
 .cell.said { margin-top: 22px; }

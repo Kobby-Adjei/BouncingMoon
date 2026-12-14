@@ -756,13 +756,18 @@ class DataChecks:
     def cells(self, c, lab_id: str, hidden_tasks: set) -> list:
         """The notebook's data-check cells: the latest check of each file, with its picture."""
         out, seen = [], set()
+        media = {m["id"]: m for m in c.execute("SELECT m.id, m.name, m.created_by FROM media m WHERE m.id IN "
+                                               "(SELECT file FROM data_checks WHERE lab=?)", (lab_id,))}
+        rows = {}                                        # each file's first row in the lab (_lab_row), in one read
+        for f in c.execute("SELECT file, run, task FROM lab_files WHERE lab=? ORDER BY id", (lab_id,)):
+            rows.setdefault(f["file"], (f["run"], f["task"]))
         for r in c.execute("SELECT * FROM data_checks WHERE lab=? ORDER BY id DESC", (lab_id,)):
             if r["file"] in seen or (r["task"] in hidden_tasks):
                 continue
             seen.add(r["file"])
-            m = c.execute("SELECT name, created_by FROM media WHERE id=?", (r["file"],)).fetchone()
+            m = media.get(r["file"])
             name = (m["name"] if m else None) or r["file"]
-            run, task = self._lab_row(c, lab_id, r["file"])
+            run, task = rows.get(r["file"], (None, None))
             o = self.origin(c, lab_id, r["file"], name, m["created_by"] if m else None, run, task)
             rep = json.loads(r["report"] or "{}")
             out.append({"kind": "datacheck", "id": f"d{r['id']}", "time": r["at"], "by": r["by"], "task": r["task"], "file": r["file"],
