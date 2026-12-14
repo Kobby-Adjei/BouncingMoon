@@ -7253,7 +7253,7 @@ function readingSheet(o) {
   const recBox = h("div", { class: "irec" + (rec.blue ? " blue" : ""), "data-k": "import-recommend" },
     h("p", { class: rec.blue ? "need ilab" : "ilab", text: rec.blue ? "Needs you" : "Recommended" }), h("h3", { class: "ih2", text: rec.title }),
     h("p", { text: rec.says }), rec.action === "claim" ? tests : null,
-    h("div", { class: "row" }, h("button", { class: "btn primary", type: "button", "data-k": "import-yes", onclick: make(rec.action === "claim" ? "claim" : "none") },
+    h("div", { class: "row" }, h("button", { class: "btn primary", type: "button", "data-k": "import-yes", onclick: make(["claim", "fit"].includes(rec.action) ? rec.action : "none") },
       rec.yes, rec.minutes ? h("span", { class: "bq", text: ` · ${rec.minutes} min` }) : null),
       rec.alt ? h("button", { class: "btn", type: "button", "data-k": "import-only", onclick: make("none") }, rec.alt) : null,
       rec.all ? h("button", { class: "btn", type: "button", "data-k": "import-all", onclick: make("all") }, `Rerun all ${rec.all.n}`, h("span", { class: "bq", text: ` · ${rec.all.minutes} min` })) : null));
@@ -7271,7 +7271,9 @@ function readingSheet(o) {
     return h("div", { class: "ibar" }, h("span", { text: label }), h("span", { class: "itrack" }, h("span", { class: "ifill" + (left != null && mins > left ? " short" : ""), style: `width:${Math.min(100, 100 * mins / most)}%` }),
       left != null ? h("span", { class: "iline", style: `left:${Math.min(100, 100 * left / most)}%` }) : null), h("span", { class: "mono", text: `${mins} min` })); };
   const time = runs.all ? h("div", { class: "iside" }, h("h3", { class: "ih3", text: "Cloud time" }),
-    runs.claim ? bar(`The ${runs.claim === 1 ? "run" : runs.claim} the claim needs`, runs.claim_minutes) : null, bar(`All ${runs.all} runs`, runs.all_minutes),
+    runs.claim ? bar(`The ${runs.claim === 1 ? "run" : runs.claim} the claim needs`, runs.claim_minutes) : null,
+    !runs.claim && runs.rests ? bar(`The claim's ${runs.rests === 1 ? "run" : runs.rests + " runs"}`, (o.plan || []).reduce((m, x) => m + x.minutes, 0)) : null,
+    bar(`All ${runs.all} runs`, runs.all_minutes),
     h("p", { class: "hint", text: left != null ? `The line is the notebook's ${left} min left${cloud.limit ? ` of ${cloud.limit}` : ""}.${runs.gpu ? ` ${plural(runs.gpu, "run")} need a GPU and aren't counted.` : ""}` : cloud.why || "" })) : null;
   const lic = o.licence ? h("span", null, "Licence ", h("b", { text: o.licence.name }), h("span", { class: "dim", text: ` · ${o.licence.from}` }))
     : h("span", { class: "need", "data-k": "import-nolicence" }, "● No licence found: it imports privately, visible only to you. Share stays off until you set one.");
@@ -7331,7 +7333,7 @@ function hereWord(here) {
   return h("span", { class: "no", text: `✕ ${(here.status || "failed").replace("_", " ")}` });
 }
 const moved = (here) => here && here.verdict === "different" && here.diffs && here.diffs.length ? h("p", { class: "imoved" },
-  h("span", { class: "no", text: "Moved: " }), here.diffs.slice(0, 6).map((d) => `${d.name} ${d.arm || ""} seed ${d.seed ?? "–"}: ${d.was ?? "none"} → ${d.now ?? "none"}`).join(" · "),
+  h("span", { class: "no", text: "Moved: " }), here.diffs.slice(0, 6).map((d) => `${[d.name, d.arm, d.seed != null ? `seed ${d.seed}` : null].filter(Boolean).join(" ")}: ${d.was ?? "none"} → ${d.now ?? "none"}`).join(" · "),
   here.diffs.length > 6 ? ` · and ${here.diffs.length - 6} more` : "") : null;
 function importedCell(c) {
   const rows = c.rows || [], member = isPerson() && NB.me.member, arms = [c.arm, c.baseline].filter((a) => a && rows.some((r) => r.means && a in r.means));
@@ -7341,7 +7343,7 @@ function importedCell(c) {
   const btn = member && !c.gpu ? h("button", { class: "btn small", type: "button", "data-k": "rerun-" + c.id, onclick: again(null) }, "↻ Run it again here") : null;
   const top = h("div", { class: "checks ihd" }, all ? h("span", { class: "ok" }, "✓ ", h("b", { text: "Ran again here: the same output" })) : h("span", null, IMPORTED(), " ", h("b", { text: "Imported" })),
     h("span", { class: "dim", text: `${c.author ? c.author + " · " : ""}${c.source}${c.commit ? " @ " + c.commit.slice(0, 7) : ""}` }),
-    h("span", { class: counts ? "ok" : "dim", text: counts ? "Counts toward the claim" : "Counts toward no verdict yet" }),
+    h("span", { class: counts ? "ok" : "dim", text: counts ? "Counts toward the claim" : c.no_metric ? "Its output has no METRIC lines, so it counts toward no verdict" : "Counts toward no verdict yet" }),
     c.gpu ? h("span", { class: "need", text: "Needs a GPU: reruns here run on CPUs for now" }) : null, c.network ? h("span", { class: "dim", text: "reaches the internet" }) : null,
     h("span", { class: "end" }, btn));
   const box = h("div", { class: "box" + (all ? "" : " dashed") }, h("pre", null, ...python(folded(c.code, "code-" + c.id, 12)[0])));
@@ -7350,7 +7352,7 @@ function importedCell(c) {
   const table = rows.length ? h("div", { class: "tablewrap" }, h("table", { class: "t irows" },
     h("thead", null, h("tr", null, h("th", { scope: "col", text: "Run" }), h("th", { scope: "col", class: "num", text: "Took there" }),
       ...arms.map((a) => h("th", { scope: "col", class: "num", text: a })), h("th", { scope: "col", text: "Here" }), h("th", { scope: "col" }, h("span", { class: "vh", text: "More" })))),
-    h("tbody", null, ...rows.flatMap((r) => [h("tr", null, h("td", { class: "id" }, r.label, r.claim ? h("span", { class: "dim", text: " · claim" }) : null),
+    h("tbody", null, ...rows.flatMap((r) => [h("tr", null, h("td", { class: "id" }, r.label, r.claim || r.rests ? h("span", { class: "dim", text: " · claim" }) : null),
       h("td", { class: "num", text: r.seconds ? dur(r.seconds) : "–" }),
       ...arms.map((a) => h("td", { class: "num", text: r.means && a in r.means ? Number(r.means[a]).toPrecision(3) : "–" })),
       h("td", null, hereWord(r.here)),

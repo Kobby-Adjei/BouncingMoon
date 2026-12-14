@@ -414,3 +414,122 @@ def test_only_people_import(lab):
     c, app, kobby = lab
     with pytest.raises(IM.ImportFailed):
         app.state.imports.read_zip({"handle": "bot", "role": "agent"}, "/nonexistent.zip", "x.zip")
+
+
+# ------------------------------------------------------------ outputs without METRIC lines
+
+TRAIN = ("import json, sys, time\n"
+         "seed = int(sys.argv[1])\n"
+         "t = time.time()\n"
+         "print(f\"{time.strftime('%Y-%m-%d %H:%M:%S')} start pid {12345 + seed}\")\n"
+         "print(f'  50%|#####     | 5/10 [00:0{seed}<00:01, 9.{seed}it/s]')\n"
+         "r = round(0.8 + seed / 100, 4)\n"
+         "print(f'seed {seed}: avg reward: {r}')\n"
+         "print(json.dumps({'seed': seed, 'reward': r, 'seconds': round(time.time() - t, 3)}))\n")
+
+
+def plain(seed: int, reward: float, when="2025-03-01 09:00:00", pid=999, took=12.5) -> str:
+    return (f"{when} start pid {pid}\n  50%|#####     | 5/10 [00:07<00:07, 0.7it/s]\nseed {seed}: avg reward: {reward}\n"
+            + json.dumps({"seed": seed, "reward": reward, "seconds": took}) + "\n")
+
+
+def no_metric_project(readme_extra="") -> dict:
+    return {"README.md": "# Rewards\n\n**Claim under test.** The agent learns." + readme_extra + "\n\n## Verdict: verified\n",
+            "LICENSE": "MIT License\n\nPermission is hereby granted, free of charge, to any person\n",
+            "code/train.py": TRAIN,
+            "code/run_all.sh": "for s in 1 2; do python code/train.py $s > logs/run_$s.log; done\n",
+            "logs/run_1.log": plain(1, 0.81),
+            "logs/run_2.log": plain(2, 0.79)}          # the code prints 0.82 for seed 2
+
+
+def test_outputs_without_metric_are_compared_number_by_number_and_noise_is_left_out():
+    was = plain(1, 0.81)
+    again = plain(1, 0.81, when="2026-12-14 23:59:01", pid=4242, took=0.01).replace("[00:07<00:07, 0.7it/s]", "[00:01<00:01, 9.9it/s]")
+    assert IM.compare(was, again)["verdict"] == "same"                                    # clock, pid, progress, seconds
+    assert IM.compare_numbers(was, again, raw=True)["verdict"] == "different"             # what a plain number diff says
+    assert IM.compare(was, again + "UserWarning: line 77\n")["verdict"] == "same"         # new numbers here don't count against it
+    moved = IM.compare(was, plain(1, 0.83))
+    assert moved["verdict"] == "different" and moved["by"] == "numbers"
+    assert [(d["name"], d["was"], d["now"]) for d in moved["diffs"]] == [("seed 1: avg reward", 0.81, 0.83), ("reward", 0.81, 0.83)]
+    j = IM.compare(json.dumps({"tau": {"share": 0.884, "runs": 50, "seconds": 3.0}}), json.dumps({"tau": {"share": 0.881, "runs": 50, "seconds": 9.0}}))
+    assert [(d["name"], d["was"], d["now"]) for d in j["diffs"]] == [("tau.share", 0.884, 0.881)]
+    t = "judge  mae  rho\nours  63.35  0.95\nbase  70.1  0.91\n"
+    assert [d["name"] for d in IM.compare(t, t.replace("0.91", "0.90"))["diffs"]] == ["base rho"]       # a table: row and column
+    assert IM.compare("done: all good\n", "done: all good\n")["verdict"] == "same"        # no numbers: its words
+    assert IM.compare("", "anything")["verdict"] == "nothing"
+
+
+def test_the_claims_runs_are_the_ones_whose_output_holds_the_readmes_numbers():
+    readme = "# R\n\n**Claim.** It reaches 0.884 blue share.\n\n| Arm | Share | Last |\n|---|---|---|\n| Ours | 0.884 | 0.050 |\n"
+    stated = IM.stated_numbers(readme, IM.claim_of(readme))
+    assert (0.884, 3) in stated and (0.05, 3) in stated
+    scripts = {"a.py": {"gpu": False, "runs": [{"log": json.dumps({"share": 0.8839588, "last": 0.05047}), "seconds": 60}]},
+               "b.py": {"gpu": False, "runs": [{"log": "share 0.884\n", "seconds": 60}, {"log": None}]},
+               "c.py": {"gpu": False, "runs": [{"log": "METRIC name=share value=0.884 seed=0 arm=x\nlast 0.050\n"}]}}
+    assert IM.rests_on(scripts, stated) == {"a.py": [0]}          # two of its numbers; b holds one; c has METRIC lines
+    assert IM.plan_of(scripts, {"a.py": [0]}) == [{"path": "a.py", "row": 0, "minutes": 1, "claim": True}]
+    every = IM.plan_of(scripts, {})                                # none found: every run with a saved output
+    assert [(x["path"], x["row"], x["claim"]) for x in every] == [("a.py", 0, False), ("b.py", 0, False), ("c.py", 0, False)]
+
+
+def test_the_recommendation_reruns_what_fits_from_real_minutes():
+    plan = [{"path": "a.py", "row": i, "minutes": m, "claim": False} for i, m in enumerate((20, 30, 5))]
+    o = {"claim": {"text": "x"}, "plan": plan, "cloud": {"ok": True, "left": 300}}
+    r = IM.recommend(o)
+    assert r["action"] == "fit" and r["minutes"] == 55 and r["yes"] == "Import and rerun them" and r["alt"] == "Import only"
+    assert "count toward no verdict" in r["says"]
+    part = IM.recommend({**o, "cloud": {"ok": True, "left": 26}})
+    assert part["action"] == "fit" and part["title"] == "Rerun the 2 that fit" and part["minutes"] == 25
+    assert "need about 55 cloud minutes and the notebook has 26 left" in part["says"]
+    none = IM.recommend({**o, "cloud": {"ok": True, "left": 4}})
+    assert none["action"] == "none" and none["blue"] and none["yes"] == "Import only" and "about 5 cloud minutes" in none["says"]
+    assert IM.recommend({**o, "plan": []})["action"] == "none"
+
+
+def test_reruns_of_outputs_without_metric_show_what_moved_and_count_toward_nothing(lab):
+    c, app, kobby = lab
+    cloud_on(c, kobby)
+    o = read(c, kobby, zip_of(no_metric_project())).json()
+    assert o["recommend"]["action"] == "fit" and len(o["plan"]) == 2, o["recommend"]
+    made = c.post(f"/imports/{o['id']}/make", headers=H(kobby), json={"rerun": "fit"}).json()
+    assert len(made["reruns"]) == 2 and not made.get("hypothesis"), made
+    cells = finish(c, kobby, made["lab"], 2)
+    cell = next(x for x in cells if x["kind"] == "imported" and x["path"] == "code/train.py")
+    assert cell["no_metric"]
+    same, differs = cell["rows"][0]["here"], cell["rows"][1]["here"]
+    assert same["verdict"] == "same" and differs["verdict"] == "different"
+    assert [(d["name"], d["was"], d["now"]) for d in differs["diffs"]] == [("seed 2: avg reward", 0.79, 0.82), ("reward", 0.79, 0.82)]
+    assert not same["counted"] and not differs["counted"]
+    with app.state.store.ro() as db:
+        assert db.execute("SELECT COUNT(*) FROM hypothesis_runs").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM hypotheses WHERE lab=?", (made["lab"],)).fetchone()[0] == 0
+
+
+def test_the_readmes_numbers_pick_the_run_to_rerun(lab):
+    c, app, kobby = lab
+    cloud_on(c, kobby)
+    o = read(c, kobby, zip_of(no_metric_project(" Seed 1 reaches 0.81 average reward, and the table agrees.\n\n| Seed | Reward |\n|---|---|\n| 1 | 0.810 |"))).json()
+    assert [(x["path"], x["row"], x["claim"]) for x in o["plan"]] == [("code/train.py", 0, True)]
+    assert o["recommend"]["title"] == "Rerun the run the claim rests on" and o["runs"]["rests"] == 1
+
+
+def test_a_claim_run_without_metric_lines_never_counts(lab):
+    """Only a METRIC comparison can count. If a claim row's imported output had no METRIC lines, its matching rerun
+    counts toward nothing (numbers read from text are never turned into METRIC)."""
+    c, app, kobby = lab
+    cloud_on(c, kobby)
+    o = read(c, kobby, zip_of(project())).json()
+    made = c.post(f"/imports/{o['id']}/make", headers=H(kobby), json={"rerun": "claim"}).json()
+    finish(c, kobby, made["lab"], 2)
+    hid = made["hypothesis"]
+    with app.state.store.tx() as db:
+        s = db.execute("SELECT id, runs FROM imported_scripts WHERE import=? AND path='code/run.py'", (o["id"],)).fetchone()
+        runs = json.loads(s["runs"])
+        for x in runs:
+            x["log"] = "\n".join(l.replace("METRIC name=error value=", "error ") for l in x["log"].split("\n"))
+        db.execute("UPDATE imported_scripts SET runs=? WHERE id=?", (json.dumps(runs), s["id"]))
+        db.execute("DELETE FROM hypothesis_runs WHERE hypothesis=?", (hid,))
+        db.execute("UPDATE import_reruns SET counted=0")
+        app.state.imports._count(db, o["id"])
+        assert db.execute("SELECT COUNT(*) FROM hypothesis_runs WHERE hypothesis=?", (hid,)).fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM import_reruns WHERE counted=1").fetchone()[0] == 0
