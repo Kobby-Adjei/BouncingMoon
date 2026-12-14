@@ -337,5 +337,8 @@ def test_open_checks_follow_work_that_is_handed_on():
         state.rules_hold()
         state.work(k=4)
         state.rules_hold()
+        with state.s.app.state.store.ro() as c:                # check 10 followed task 2 to task 11, and was told so
+            k = c.execute("SELECT checks, note FROM lab_tasks WHERE id=10").fetchone()
+        assert k["checks"] == 11 and "task 2 went to grok as task 11. Check task 11." in (k["note"] or ""), dict(k)
     finally:
         state.teardown()

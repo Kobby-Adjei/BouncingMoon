@@ -1179,7 +1179,8 @@ class Tasks:
                 self.hub.labs.event(c, lab, "task", f"Task {k['id']} taken back: the work it checked went to {owner}, who did it.", ref=k["id"])
                 self._drop_checks_of(c, lab, k["id"])
             else:
-                c.execute("UPDATE lab_tasks SET checks=? WHERE id=?", (m, k["id"]))
+                c.execute("UPDATE lab_tasks SET checks=?, note=? WHERE id=?",   # its words may still name task n: the note says where
+                          (m, f"The work it checks moved: task {n} went to {owner} as task {m}. Check task {m}.", k["id"]))
                 self.hub.labs.event(c, lab, "task", f"Task {k['id']} checks task {m} now, where task {n}'s work went.", ref=k["id"])
 
     def _drop_checks_of(self, c, lab, n: int) -> list:
