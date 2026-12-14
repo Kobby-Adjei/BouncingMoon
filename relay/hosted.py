@@ -1463,7 +1463,8 @@ class Hosted:
         None for a task made for one exact answer or a run's follow-up. Starting or wrapping up a step (coordinating) can
         go to anyone, blind step or not: it holds no one's work.
         - `helpers`: when no agent BouncingMoon runs can, a connected agent whose helper listens now can (a notebook of
-          connected agents only, whose task nobody picked up: watchdog.unpicked)."""
+          connected agents only, whose task nobody picked up: watchdog.unpicked), when it runs on the usage of the
+          notebook's head or of the silent agent's own person, never a teammate's."""
         col = lambda k: t[k] if k in t.keys() else None
         from .tasks import MOVABLE
         coord = col("purpose") in MOVABLE
@@ -1501,6 +1502,7 @@ class Hosted:
             makers = {work["owner"]} | {x["owner"] for x in c.execute(
                 "SELECT owner FROM lab_tasks WHERE checks=? AND kind='check' AND id!=? AND status IN ('waiting','working','done')", (work["id"], t["id"]))}
         best = None
+        payers = {lab["head"], self.hub.person_of(c, t["owner"])} - {None}
         for m in c.execute("SELECT handle FROM lab_members WHERE lab=? AND role!='head' ORDER BY joined, rowid", (lab["id"],)):
             h = m["handle"]
             if h == t["owner"] or h in makers or h in tired:
@@ -1509,8 +1511,10 @@ class Hosted:
             if cfg:
                 if cfg.get("provider") in gone or self.health(c, h, cfg=cfg)["state"] != "ready":
                     continue
-            elif not (helpers and self._works_alone_helper(c, h)):   # BouncingMoon-run, or (helpers) one listening now
-                continue
+            elif not (helpers and self.hub.person_of(c, h) in payers and self._works_alone_helper(c, h)):
+                continue                                 # BouncingMoon-run, or (helpers) one listening now on the usage of
+                                                         # the notebook's head or of the silent agent's own person: never a
+                                                         # teammate's, unasked
             if theirs is not None and known_company(c, h) in (None, theirs):
                 continue
             load = c.execute("SELECT COUNT(*) FROM lab_tasks WHERE owner=? AND status IN ('waiting','working')", (h,)).fetchone()[0]

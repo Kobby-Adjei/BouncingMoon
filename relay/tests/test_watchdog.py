@@ -310,3 +310,26 @@ def test_in_a_notebook_of_connected_agents_only_unpicked_work_goes_to_one_listen
     assert moved and moved[0][2] == "claude-code"
     t = next(t for t in tasks(app, labx) if t["id"] == moved[0][1])
     assert t["owner"] == "claude-code" and t["what"] == "Prepare the picture data." and t["status"] == "waiting"
+
+
+def test_unpicked_work_never_wakes_a_teammates_own_helper(hub):
+    """Codex on #215: the hand-on could wake a teammate's helper and spend their own app's usage, unasked. Only a helper
+    of the notebook's head, or of the silent agent's own person, takes the work over."""
+    c, app, kobby = hub
+    inv = c.post("/invites", headers=H(kobby), json={"handle": "ama", "role": "human"}).json()
+    ama = c.post("/invites/claim", json={"code": inv["code"]}).json()["token"]
+    tok = c.post("/agents", headers=H(kobby), json={"handle": "ama-code"}).json()["token"]
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE agents SET person='ama' WHERE handle='ama-code'")              # ama connected it: her app, her usage
+    labx = c.post("/labs", headers=H(kobby), json={"name": "Night", "question": "Does a wrong picture mislead?",
+                                                   "members": [{"handle": "codex", "role": "researcher"}]}).json()
+    for who in ("ama", "ama-code"):
+        r = c.post(f"/labs/{labx['id']}/members", headers=H(kobby), json={"handle": who, "role": "researcher"})
+        assert r.status_code == 200, r.text
+    c.put(f"/labs/{labx['id']}", headers=H(kobby), json={"autopilot": True})
+    assert c.put("/agents/me/listener", headers=H(tok), json={"app": "claude-code", "release": 14, "health": {"ok": True}}).status_code == 200
+    quiet(app)
+    n = give(c, kobby, labx, "codex", "Prepare the picture data.")
+    age(app, n, WD.PICKUP_AFTER + 60)
+    assert [x for x in app.state.watchdog.sweep()["handed"] if x[0] == n] == []      # ama's helper, ama's usage: not taken
+    assert next(t for t in tasks(app, labx) if t["id"] == n)["owner"] == "codex"
