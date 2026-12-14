@@ -103,6 +103,9 @@ def options() -> dict:
             "hf": hfjobs.options()}
 LAB_MINUTES = 300                  # a lab's cloud time, all tasks and runs together, until its head changes it
 DATA_DIR = "/work/data"            # the lab's files, in every run: data/<name>
+# A run's manifest names its sandbox ("box") when Run again can replay it: the same test as bool(manifest.get("box")).
+HAS_BOX = ("(CASE WHEN json_valid({m}) AND json_type({m}, '$.box') = 'text' AND json_extract({m}, '$.box') <> '' "
+           "THEN 1 ELSE 0 END)")
 STAGE_MAX, STAGE_FILE_MAX, STAGE_FILES = 200 * 2**20, 50 * 2**20, 500      # a run's own inputs go in first
 MODELS_STAGE_MAX = 3 * 2**30       # models (fetch_model) one run gets in data/models/, all together
 
@@ -113,6 +116,7 @@ CREATE TABLE IF NOT EXISTS code_runs(
   created REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS code_runs_by_task ON code_runs(task, id);
 CREATE INDEX IF NOT EXISTS code_runs_by_lab ON code_runs(lab, id);
+CREATE TABLE IF NOT EXISTS code_run_boxes(run INTEGER PRIMARY KEY);   -- runs Run again can replay (see HAS_BOX)
 CREATE TABLE IF NOT EXISTS code_reruns(
   id INTEGER PRIMARY KEY AUTOINCREMENT, run INTEGER NOT NULL, by TEXT NOT NULL, status TEXT NOT NULL,
   stdout TEXT NOT NULL DEFAULT '', stderr TEXT NOT NULL DEFAULT '', exit_code INTEGER, same INTEGER, seconds REAL,
@@ -554,6 +558,7 @@ class Cloud:
         self.reserved: dict = {}           # lab -> seconds held by cells running now, so two can't spend the same minutes
         self.lock = threading.Lock()
         with hub.store.tx() as c:
+            first_boxes = not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='code_run_boxes'").fetchone()
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
@@ -565,6 +570,18 @@ class Cloud:
                 c.execute("ALTER TABLE code_runs ADD COLUMN manifest TEXT")   # exact inputs (by content) and packages
             if "stdout_sha256" not in {r["name"] for r in c.execute("PRAGMA table_info(code_runs)")}:
                 c.execute("ALTER TABLE code_runs ADD COLUMN stdout_sha256 TEXT")   # of the whole output the gates read (receipt.py)
+            # The runs Run again can replay, kept apart from code_runs: a run's manifest lists every file and package its
+            # sandbox held (tens of KB each), and the notebook needs only this one fact for every run on every read
+            # (notebook.py). Triggers keep it right whoever writes a run; filled once from the manifests when first made.
+            if first_boxes:
+                c.execute(f"INSERT OR IGNORE INTO code_run_boxes(run) SELECT id FROM code_runs WHERE {HAS_BOX.format(m='manifest')}")
+            c.execute(f"CREATE TRIGGER IF NOT EXISTS code_run_boxes_insert AFTER INSERT ON code_runs WHEN {HAS_BOX.format(m='NEW.manifest')} "
+                      "BEGIN INSERT OR IGNORE INTO code_run_boxes(run) VALUES (NEW.id); END")
+            c.execute("CREATE TRIGGER IF NOT EXISTS code_run_boxes_update AFTER UPDATE OF manifest ON code_runs BEGIN "
+                      f"DELETE FROM code_run_boxes WHERE run = NEW.id AND NOT {HAS_BOX.format(m='NEW.manifest')}; "
+                      f"INSERT OR IGNORE INTO code_run_boxes(run) SELECT NEW.id WHERE {HAS_BOX.format(m='NEW.manifest')}; END")
+            c.execute("CREATE TRIGGER IF NOT EXISTS code_run_boxes_delete AFTER DELETE ON code_runs "
+                      "BEGIN DELETE FROM code_run_boxes WHERE run = OLD.id; END")
 
     # ------------------------------------------------------------ the key
     def has_key(self, person: str) -> bool:

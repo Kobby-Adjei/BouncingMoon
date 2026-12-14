@@ -59,7 +59,7 @@ def stdout_of(rnd, size, k):
     return head + text_of(rnd, max(0, size - len(head) - len(metrics))) + "\n" + metrics
 
 
-def seed(data_dir, runs, other_runs, tasks_n, checks_n, experiments_n, datachecks_n, ideas_n):
+def seed(data_dir, runs, other_runs, tasks_n, checks_n, experiments_n, datachecks_n, ideas_n, box_files=0, box_packages=1):
     """The hub's tables, made by the hub itself; then the rows, straight into SQLite (fast, and exactly the shape)."""
     from fastapi.testclient import TestClient
 
@@ -104,12 +104,16 @@ def seed(data_dir, runs, other_runs, tasks_n, checks_n, experiments_n, datacheck
                                                             text_of(rnd, 150, 150), 0, 150, 1.0, "verified", at))
         # ---- code runs: this lab's, then other labs' (a scan of every lab's runs shows up here)
         refs = []
+        # what a run's sandbox held, as sandbox.py stores it with every run: its staged data files and pinned packages
+        manifest = json.dumps({"box": "b1", "packages": [f"package{k}==1.{k}.0" for k in range(box_packages)],
+                               "files": [{"media": f"m_{k:08x}", "name": f"clip-{k:05d}-A-14.wav", "sha256": f"{k:064x}"}
+                                         for k in range(box_files)]})
         for i in range(runs):
             at = t0 + i * 17
             cur = db.execute("INSERT INTO code_runs(task,lab,by,code,stdout,stderr,exit_code,seconds,created,manifest) VALUES (?,?,?,?,?,?,?,?,?,?)",
                              (rnd.choice(tasks), lab["id"], rnd.choice(("claude", "codex")), code_of(rnd, rnd.randint(1500, 4500)),
                               stdout_of(rnd, rnd.randint(1500, 3500), i), "" if i % 9 else "Traceback (most recent call last):\nValueError: bad",
-                              0 if i % 9 else 1, 12.5, at, json.dumps({"box": "b1", "packages": ["numpy==2.1"], "files": []})))
+                              0 if i % 9 else 1, 12.5, at, manifest))
             refs.append(f"code_run:{cur.lastrowid}")
             if i % 40 == 0:
                 db.execute("INSERT INTO code_reruns(run,by,status,stdout,exit_code,same,seconds,created,finished) VALUES (?,?,?,?,?,?,?,?,?)",
@@ -307,6 +311,8 @@ def main():
     ap.add_argument("--datachecks", type=int, default=569)
     ap.add_argument("--ideas", type=int, default=48)
     ap.add_argument("--scale", type=float, default=1.0, help="every count above times this (0.33 for about 1,000 cells, 3.2 for 10,000)")
+    ap.add_argument("--box-files", type=int, default=0, help="data files listed in each run's sandbox manifest (sandbox.py stages up to 500)")
+    ap.add_argument("--box-packages", type=int, default=1, help="pinned packages listed in each run's manifest (up to 400)")
     ap.add_argument("--reads", type=int, default=3)
     ap.add_argument("--browser", action="store_true", help="also open the page in Chrome (needs playwright and Chrome)")
     ap.add_argument("--loads", type=int, default=3)
@@ -325,7 +331,8 @@ def main():
             print(f"reusing the hub seeded in {data}")
         else:
             t = time.perf_counter()
-            key, lab = seed(data, a.runs, a.other_runs, a.tasks, a.checks, a.experiments, a.datachecks, a.ideas)
+            key, lab = seed(data, a.runs, a.other_runs, a.tasks, a.checks, a.experiments, a.datachecks, a.ideas,
+                            a.box_files, a.box_packages)
             with open(meta, "w") as f:
                 json.dump([key, lab], f)
             print(f"seeded in {time.perf_counter() - t:.1f} s: {a.runs} runs here and {a.other_runs} in other labs, "

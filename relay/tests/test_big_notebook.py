@@ -197,3 +197,56 @@ def test_the_app_fills_lean_cells_only_by_fingerprint_and_widens_its_window_to_r
     find = js[js.index("function findPanel()"):js.index("// the matching words inside a cell")]
     assert "fetchWhole(lean)" in find and "Promise.resolve(jump(" in find
     assert "k.lean ||" in js[js.index("async function exported()"):js.index("async function downloadIpynb()")]
+
+
+def test_a_normal_read_never_reads_the_runs_manifests(big, monkeypatch):
+    """A run's manifest lists every file and package its sandbox held (tens of KB each): reading 1,817 of them was most
+    of a 3.5 s build on the hub (Dec 14). A list read takes can_rerun from its own column; only the export reads them."""
+    c, app, key, lab, me = big
+    seen, real = [], Store._connect
+
+    def connect(self):
+        cx = real(self)
+        cx.set_trace_callback(seen.append)
+        return cx
+    monkeypatch.setattr(Store, "_connect", connect)
+    nb = NB.build(NB.parts(app), me, lab)
+    runs_read = [q for q in seen if re.search(r"\bFROM code_runs\b", q) and re.match(r"\s*SELECT\b", q, re.I)]
+    assert runs_read and not any(re.search(r"\bmanifest\b|SELECT \*", q) for q in runs_read), runs_read
+    assert any(x["kind"] == "run" and x["can_rerun"] for x in nb["cells"])
+    seen.clear()
+    whole = NB.build(NB.parts(app), me, lab, full=True, whole_output=True)
+    monkeypatch.setattr(Store, "_connect", real)
+    assert any(re.search(r"\bmanifest\b", q) for q in seen if re.search(r"\bFROM code_runs\b", q))
+    assert any(x["kind"] == "run" and "packages" in x for x in whole["cells"])
+
+
+def test_can_rerun_follows_the_manifest_whoever_writes_the_run(big):
+    c, app, key, lab, me = big
+    boxed = lambda db, i: bool(db.execute("SELECT 1 FROM code_run_boxes WHERE run=?", (i,)).fetchone())
+    with app.state.store.tx() as db:
+        add = lambda m: db.execute("INSERT INTO code_runs(task, lab, by, code, seconds, created, manifest) VALUES (1, ?, 'kobby', "
+                                   "'print(1)', 1, 1, ?)", (lab, m)).lastrowid
+        ids = {m: add(m) for m in ('{"box": "b1", "files": []}', '{"box": ""}', '{}', "not json", None)}
+        assert {m: boxed(db, i) for m, i in ids.items()} == {'{"box": "b1", "files": []}': True, '{"box": ""}': False, '{}': False,
+                                                              "not json": False, None: False}
+        db.execute("UPDATE code_runs SET manifest='{\"box\": \"b2\"}' WHERE id=?", (ids["{}"],))
+        db.execute("UPDATE code_runs SET manifest='{}' WHERE id=?", (ids['{"box": "b1", "files": []}'],))
+        assert boxed(db, ids["{}"]) and not boxed(db, ids['{"box": "b1", "files": []}'])
+        db.execute("DELETE FROM code_runs WHERE id IN (%s)" % ",".join(str(i) for i in ids.values()))
+        assert not boxed(db, ids["{}"])
+
+
+def test_a_hub_from_before_fills_the_rerunnable_runs_once_from_their_manifests(tmp_path):
+    d = str(tmp_path)
+    app = create_app(data_dir=d, admin_token="x" * 40, file_threads=False, hosted_workers=False)
+    with app.state.store.tx() as db:
+        for m in ({"box": "b1"}, {}, {"box": "b2", "packages": ["numpy==2.1"]}):
+            db.execute("INSERT INTO code_runs(task, lab, by, code, seconds, created, manifest) VALUES (1, 'lab_x', 'kobby', 'print(1)', 1, 1, ?)",
+                       (json.dumps(m),))
+        for t in ("insert", "update", "delete"):
+            db.execute(f"DROP TRIGGER code_run_boxes_{t}")
+        db.execute("DROP TABLE code_run_boxes")                    # as a hub from before this change has it
+    app2 = create_app(data_dir=d, admin_token="x" * 40, file_threads=False, hosted_workers=False)
+    with app2.state.store.ro() as db:
+        assert [r[0] for r in db.execute("SELECT run FROM code_run_boxes ORDER BY run")] == [1, 3]

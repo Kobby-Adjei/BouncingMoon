@@ -262,19 +262,23 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
             for k in c.execute("SELECT run, status, same, exit_code, seconds, by FROM code_reruns WHERE run IN "
                                "(SELECT id FROM code_runs WHERE lab=?) ORDER BY run, id", (r["id"],)):
                 again[k["run"]] = {n: k[n] for n in ("status", "same", "exit_code", "seconds", "by")}
-            for x in c.execute("SELECT * FROM code_runs WHERE lab=? ORDER BY id", (r["id"],)):
+            # never the manifests on a normal read: each lists its sandbox's files and packages, and only the export
+            # (whole_output) shows them; the runs Run again can replay are kept apart for this (code_run_boxes, sandbox.py)
+            cols = "r.id, r.task, r.by, r.code, r.stdout, r.stderr, r.exit_code, r.seconds, r.created" + (", r.manifest" if whole_output else "")
+            boxes = ("b.run IS NOT NULL", "LEFT JOIN code_run_boxes b ON b.run = r.id") if has("code_run_boxes") else ("0", "")
+            for x in c.execute(f"SELECT {cols}, {boxes[0]} AS can_rerun FROM code_runs r {boxes[1]} WHERE r.lab=? ORDER BY r.id", (r["id"],)):
                 if x["task"] in hidden:
                     continue
                 last = again.get(x["id"])
                 t = by_id.get(x["task"])
                 counts = (idea_of(t) if t else None) or ran_for.get(f"code_run:{x['id']}")
-                manifest = json.loads(x["manifest"] or "{}") if "manifest" in x.keys() else {}
+                manifest = json.loads(x["manifest"] or "{}") if whole_output else {}
                 cells.append({"kind": "run", "id": f"r{x['id']}", "run": x["id"], "ref": f"code_run:{x['id']}", "time": x["created"], "by": x["by"],
                               "task": x["task"], "idea": counts, "check": bool(t and t["kind"] == "check"),
                               "pilot": bool(not counts and measures(x["stdout"]) and not (t and t["kind"] == "check")),
                               **code_of(x["code"]), "stdout": output(x["stdout"]), "stderr": output(x["stderr"], 3000),
                               "exit_code": x["exit_code"], "seconds": x["seconds"], "rerun": dict(last) if last else None,
-                              "can_rerun": bool(manifest.get("box")),
+                              "can_rerun": bool(x["can_rerun"]),
                               **({"packages": manifest.get("packages", []),
                                   "inputs": [{k: f.get(k) for k in ("name", "sha256")} for f in manifest.get("files", [])
                                              if isinstance(f, dict)]} if whole_output else {})})
