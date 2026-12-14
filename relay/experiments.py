@@ -265,6 +265,11 @@ def machine_of(r, seconds) -> Optional[dict]:
     return m
 
 
+def short_words(short: int, minutes, head: str) -> str:
+    return (f"The notebook has {short} cloud minute{'' if short == 1 else 's'} left and this asks for {minutes}: "
+            f"it can't start until {head} raises the limit.")
+
+
 class ExperimentError(Exception):
     pass
 
@@ -902,8 +907,7 @@ class Experiments:
                        " A pilot: its numbers don't count toward any idea." if body.pilot else ""))
             short = self.cloud_short(c, lab, self.row(c, eid))
             if short is not None:                     # told now, not first when its approver taps Approve
-                text += (f" The notebook has {short} cloud minute{'' if short == 1 else 's'} left and this asks for {body.minutes}: "
-                         f"it can't start until {lab['head']} raises the limit. Ask for {short} or fewer to run sooner.")
+                text += " " + short_words(short, body.minutes, lab["head"]) + f" Ask for {short} or fewer to run sooner."
             hub.labs.event(c, lab, "run", text + (f" (for {approver} to approve)" if approver and approver != me else ""), by=me, ref=eid)
             hub.lab_changed(c, thread)
             out = self.out(self.row(c, eid))
@@ -1111,6 +1115,9 @@ class Experiments:
                 raise ExperimentError(f"Only {lab_['head']}, who runs this lab, sends a run to one of its machines.")
             if not runner and lab_ is not None and self.lab_pool(c, r["thread"]):
                 runner = self.place(c, lab_, r)        # the free one among the lab's machines
+                short = None if runner else self.cloud_short(c, lab_, r)
+                if short is not None:
+                    raise ExperimentError(short_words(short, r["minutes"], lab_["head"]))
                 if not runner:
                     raise ExperimentError("None of this lab's machines can take this run" + (": a run that calls models needs the cloud."
                                           if "models" in r.keys() and json.loads(r["models"] or "[]") else
@@ -1125,6 +1132,9 @@ class Experiments:
                 models = json.loads(r["models"] or "[]") if "models" in r.keys() else []
                 if models:
                     self.models_ready(c, head, models)
+                short = self.cloud_short(c, head, {**dict(r), "runner": CLOUD_RUNNER})
+                if short is not None:                  # approved, it would only fail at its start: it waits for the raise
+                    raise ExperimentError(short_words(short, r["minutes"], head["head"]))
                 now = hub.now()
                 c.execute("UPDATE experiments SET status='approved', runner=?, approved_by=?, decided=?, updated=? WHERE id=?",
                           (CLOUD_RUNNER, me["handle"], now, now, eid))
@@ -1367,15 +1377,16 @@ class Experiments:
             return {"moved": moved, "left": left, "said": said}
 
     def cloud_short(self, c, lab, r) -> Optional[int]:
-        """Minutes of cloud time the lab has left, when this waiting run can only go to the cloud (it names the cloud,
-        calls models, or the cloud is the lab's only machine) and asks for more than that, counting runs already
-        approved there. None when it fits or can go elsewhere. Said when it's proposed, not first at approval."""
+        """Minutes of cloud time the lab has left, when this waiting run can only go to the cloud (it names the cloud, or
+        none of the lab's other machines can take it: it calls models, needs a GPU they lack, or there are none) and asks
+        for more than that, counting runs already approved there. None when it fits or can go elsewhere. Said when it's
+        proposed, and Approve refuses it, so it stays in Needs you until the limit is raised."""
         from .labs import machines_of
         cloud = getattr(self.hub, "cloud", None)
-        pool = machines_of(lab)
-        models = "models" in r.keys() and bool(json.loads(r["models"] or "[]"))
-        if not cloud or CLOUD_RUNNER not in pool or not (r["runner"] == CLOUD_RUNNER or models or (not r["runner"] and pool == [CLOUD_RUNNER])):
+        if not cloud or CLOUD_RUNNER not in machines_of(lab) or (r["runner"] and r["runner"] != CLOUD_RUNNER):
             return None
+        if not r["runner"] and self.place(c, lab, r, skip=(CLOUD_RUNNER,)):
+            return None                                   # another of the lab's machines can take it (a GPU run needs a GPU there)
         held = c.execute("SELECT COALESCE(SUM(minutes), 0) FROM experiments WHERE thread=? AND runner=? AND status='approved'",
                          (lab["thread"], CLOUD_RUNNER)).fetchone()[0]
         left = cloud.lab_left(c, lab) - held * 60
