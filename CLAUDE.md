@@ -65,7 +65,7 @@ Code: `relay/` (FastAPI and SQLite hub, vanilla JS app in `relay/web/`). Product
   - media and bus features;
   - the unbuilt environments in `relay/PLATFORM.md`.
 - **Open follow-ups:**
-  - nights with only connected agents depend on their wake-up helpers, and nothing reassigns a task nobody picks up;
+  - nights with only connected agents depend on their wake-up helpers: unpicked work goes to one listening now, and waits when none is;
   - packages aren't hash-pinned;
   - reruns aren't tied to the exact image.
 
