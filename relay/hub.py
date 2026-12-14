@@ -193,6 +193,7 @@ class Store:
         self.changed = threading.Condition()   # notified after every write: a helper waiting for a task hears at once
         self.writes = 0                         # counts them, so a write between a look and a wait isn't missed
         self.on_write: list = []                # also told after every write
+        self.before_commit: list = []           # f(c), in every write just before it commits: rules no path may skip
         self.on_news = None                     # the app's live updates: told whose view just changed
         self.local = threading.local()          # news made inside a transaction waits for its commit
         self.holding: dict = {}                 # thread -> (since, where) for each write open now: a busy BEGIN names it
@@ -324,6 +325,15 @@ class Store:
                 self.holding[me] = (time.monotonic(), self._where())
             try:
                 yield c
+                for f in self.before_commit:
+                    c.execute("SAVEPOINT before_commit")
+                    try:
+                        f(c)
+                        c.execute("RELEASE before_commit")
+                    except Exception:          # the write itself still stands; the rule mends at the next one
+                        c.execute("ROLLBACK TO before_commit")
+                        c.execute("RELEASE before_commit")
+                        log.exception("before commit: %s", getattr(f, "__name__", f))
                 c.execute("COMMIT")
             except BaseException:
                 if c.in_transaction:

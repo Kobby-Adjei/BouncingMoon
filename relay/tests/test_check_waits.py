@@ -142,13 +142,16 @@ def test_at_start_checks_that_can_never_end_are_taken_back(hub):
     first = task(c, t, lab, "gemini", "Check the screening.", checks=work)
     gone = task(c, t, lab, "codex", "Approve")
     late = [task(c, t, lab, "gemini", "Check the caption test.", checks=gone)]
-    with app.state.store.tx() as cx:                                    # written by an older release, past today's rules
+    hooks, app.state.store.before_commit = app.state.store.before_commit, []    # written by an older release, past today's
+    with app.state.store.tx() as cx:                                            # rules (which now take such checks back as they write)
         cx.execute("UPDATE lab_tasks SET status='stuck' WHERE id=?", (first,))
         cx.execute("UPDATE lab_tasks SET status='dropped' WHERE id=?", (gone,))
         cx.execute("UPDATE lab_tasks SET status='stuck' WHERE id=?", (late[0],))
         for _ in range(3):
             late.append(cx.execute("INSERT INTO lab_tasks(lab,step,kind,owner,giver,what,checks,status,created,touched,turn) "
                                    "VALUES (?,0,'check','amabot','kobby','Close the stuck check.',?,'stuck',0,0,0)", (lab["id"], first)).lastrowid)
+        cx.execute("DELETE FROM dropped_work")
+    app.state.store.before_commit = hooks
     from relay import rules
     with app.state.store.ro() as cx:
         assert len(rules.checks_can_end(cx)) == 4

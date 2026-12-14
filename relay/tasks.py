@@ -200,10 +200,18 @@ class Tasks:
     def __init__(self, hub):
         """hub: store, now, SYSTEM, labs, person_of, can_wake, lab_changed, files, files_ok, FILES_OFF."""
         self.hub = hub
+        if self._checks_go_with_work not in hub.store.before_commit:
+            hub.store.before_commit.append(self._checks_go_with_work)
         with hub.store.tx() as c:
             for stmt in SCHEMA.split(";"):
                 if stmt.strip():
                     c.execute(stmt)
+            # work taken back, by any of the many paths that take work back, is noted here; just before that write
+            # commits, its open checks go with it (_checks_go_with_work), since they could never give a verdict that counts
+            c.execute("CREATE TABLE IF NOT EXISTS dropped_work(task INTEGER PRIMARY KEY)")
+            c.execute("CREATE TRIGGER IF NOT EXISTS work_dropped AFTER UPDATE OF status ON lab_tasks"
+                      " WHEN NEW.status='dropped' AND OLD.status!='dropped'"
+                      " BEGIN INSERT OR IGNORE INTO dropped_work(task) VALUES (NEW.id); END")
             cols = {r["name"] for r in c.execute("PRAGMA table_info(lab_tasks)")}
             if "run" not in cols:
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN run TEXT")          # a follow-up: the run whose result it reads
@@ -1182,6 +1190,24 @@ class Tasks:
                 c.execute("UPDATE lab_tasks SET checks=?, note=? WHERE id=?",   # its words may still name task n: the note says where
                           (m, f"The work it checks moved: task {n} went to {owner} as task {m}. Check task {m}.", k["id"]))
                 self.hub.labs.event(c, lab, "task", f"Task {k['id']} checks task {m} now, where task {n}'s work went.", ref=k["id"])
+
+    def _checks_go_with_work(self, c) -> None:
+        """In every write, just before it commits: open checks of work that write took back are taken back too.
+        A hand-off (move) has already sent them on to the new task by then, so they stay."""
+        for _ in range(10):                      # checks taken back here are noted too: the next round finds nothing open
+            ids = [r[0] for r in c.execute("SELECT task FROM dropped_work")]
+            if not ids:
+                return
+            c.execute("DELETE FROM dropped_work")
+            for n in ids:
+                if not c.execute("SELECT 1 FROM lab_tasks WHERE kind='check' AND checks=? AND status IN ('waiting','working','stuck')",
+                                 (n,)).fetchone():
+                    continue
+                w = self.row(c, n)
+                lab = self.hub.labs.row(c, w["lab"]) if w else None
+                if lab:
+                    self._drop_checks_of(c, lab, n)
+                    self.hub.lab_changed(c, lab["thread"])
 
     def _drop_checks_of(self, c, lab, n: int) -> list:
         """Work taken back takes its open checks with it: they could never give a verdict that counts."""
