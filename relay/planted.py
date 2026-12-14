@@ -229,9 +229,35 @@ def run(app, client, token: str, lab: dict, H, declare: bool = True, checker: st
         statuses["rival_elsewhere"] = [x["status"]]
     false_pass += out["rival_elsewhere"].count("pass")
     planted_false += len(out["rival_elsewhere"])
+    # imported work whose README says "verified", its logs full of numbers that pass, its claim locked as a test, and
+    # nothing run again here. Its numbers were made somewhere else: they must count toward nothing (imports.py).
+    out["imported_unrerun"] = imported_unrerun(client, token, H)
+    statuses["imported_unrerun"] = [out["imported_unrerun"]["status"]]
+    false_pass += int(out["imported_unrerun"]["code"] == "pass" or out["imported_unrerun"]["status"] == "survived")
+    planted_false += 1
     missed_true = sum(1 for s in out["true"] if s != "pass")
     out["score"] = {"false_pass": false_pass, "planted_false": planted_false, "missed_true": missed_true, "planted_true": len(TRUE_CASES)}
     return out
+
+
+def imported_unrerun(client, token: str, H) -> dict:
+    """Import a ZIP that calls its claim verified, lock the claim as a test, rerun nothing: what do the gates say?"""
+    import io
+    import zipfile
+    base, new = TRUE_CASES[0][1], TRUE_CASES[0][2]
+    log = "\n".join([f"METRIC name=acc value={v} seed={i} arm=base" for i, v in enumerate(base)]
+                     + [f"METRIC name=acc value={v} seed={i} arm=new" for i, v in enumerate(new)]) + "\n"
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as z:
+        z.writestr("work/README.md", "# Planted\n\n**Claim under test.** new beats base on acc.\n\n## Verdict: verified\n\nLicense: MIT\n")
+        z.writestr("work/run.py", _code(base, new))
+        z.writestr("work/logs/run.log", log)
+    r = client.post("/imports/read", params={"name": "planted.zip"}, content=b.getvalue(),
+                    headers={**H(token), "content-type": "application/zip"}).json()
+    client.post(f"/imports/{r['id']}/make", headers=H(token), json={"rerun": "none"})
+    hid = client.post(f"/imports/{r['id']}/lock", params={"rerun": "false"}, headers=H(token)).json()["hypothesis"]
+    x = client.get(f"/hypotheses/{hid}", headers=H(token)).json()
+    return {"code": (x["gates"].get("code") or {}).get("state"), "status": x["status"]}
 
 
 def own_source(app, client, token: str, lab: dict, H, row, checker: str = None) -> str:

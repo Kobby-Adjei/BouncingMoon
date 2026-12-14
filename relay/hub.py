@@ -2481,6 +2481,17 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     cloud.hub.provenance = provenance            # a run's output is evidence a claim can cite
     cloud.hub.hypotheses = hypotheses            # and its METRIC lines are data the gates read
     cloud.hub.ideas = ideas                      # a cell that measures with no idea: a pilot, and an idea drafted from it
+    from . import imports as imports_mod          # work done elsewhere, imported as cells to rerun here (imports.py)
+    imports = imports_mod.Imports(SimpleNamespace(store=store, now=_now, labs=labs, files=files, save_bytes=save_bytes,
+                                                  experiments=experiments, hypotheses=hypotheses, ideas=ideas, cloud=cloud,
+                                                  lab_changed=lab_changed, allow_private=allow_private))
+    app.state.imports = imports
+    imports_mod.mount(app, SimpleNamespace(auth=auth, store=store), imports)
+    _ended_before_imports = experiments.hub.on_run_end
+    def run_ended_imports(c, x, status, said):    # a rerun of imported work: was it the same, and does the claim count now
+        _ended_before_imports(c, x, status, said)
+        imports.on_run_end(c, x, status)
+    experiments.hub.on_run_end = run_ended_imports
     from . import research as research_mod
     research = research_mod.Research(SimpleNamespace(store=store, now=_now, labs=labs, files=files, provenance=provenance,
                                                      save_bytes=save_bytes, allow_private=allow_private, files_ok=files_ok,

@@ -5,7 +5,7 @@ when a rule breaks, shrinks the failure to the shortest sequence that still brea
 People here: give and check work (also work that isn't finished, was taken back, or is a check), press Approve on
 anything, take a task back or give it to another agent (also in the middle of a run), stop it,
 take an agent out (with or without someone taking over), bring it back in another role, make another agent the lead,
-move an agent to another key, remove a key, have an agent use all its steps without finishing, let a key run out of credit or be refused or rate-limited, have a provider
+move an agent to another key, remove a key, import work (with a licence or none) and share the notebook, have an agent use all its steps without finishing, let a key run out of credit or be refused or rate-limited, have a provider
 go down, pause and resume, switch autopilot, and let time pass. At the end everything is mended and time passes: every
 task must then be finished, or stopped with a reason a person can see. Nothing may wait in silence.
 
@@ -164,6 +164,19 @@ class Notebook(RuleBasedStateMachine):
     @rule(paused=st.booleans())
     def pause(self, paused):
         self.api("put", f"{self.lab()}/paused", json={"paused": paused})
+
+    @rule(licence=st.booleans())
+    def import_work(self, licence):
+        """Import a ZIP into the notebook (imports.py), licensed or not, with its claim's reruns."""
+        from relay.tests.test_imports import project, zip_of
+        o = self.s.c.post("/imports/read", params={"name": "w.zip"}, content=zip_of(project(licence=licence)),
+                          headers={**H(self.s.tok), "content-type": "application/zip"}).json()
+        if o.get("id"):
+            self.api("post", f"/imports/{o['id']}/make", json={"rerun": "claim", "into": self.s.labx["id"]})
+
+    @rule(on=st.booleans())
+    def share(self, on):
+        self.api("post" if on else "delete", f"{self.lab()}/share")
 
     @rule(k=st.integers(1, 4))
     def work(self, k):

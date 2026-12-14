@@ -123,8 +123,41 @@ def spend_within_budget(c, slack: float = 0.05) -> list:
     return out
 
 
+def unlicensed_stays_private(c) -> list:
+    """Imported work with no licence is seen by whoever imported it alone: its notebook has no read-only link, no report
+    link, and no other person in it (imports.py)."""
+    if not _has(c, "imports"):
+        return []
+    out = []
+    for r in c.execute("SELECT DISTINCT i.lab, l.share FROM imports i JOIN labs l ON l.id=i.lab WHERE i.status='made' AND i.licence IS NULL"):
+        if r["share"]:
+            out.append(f"lab {r['lab']} holds unlicensed imported work and has a read-only link")
+        if _has(c, "report_shares") and c.execute("SELECT 1 FROM report_shares WHERE lab=?", (r["lab"],)).fetchone():
+            out.append(f"lab {r['lab']} holds unlicensed imported work and has a report link")
+        for m in c.execute("SELECT m.handle FROM lab_members m JOIN agents a ON a.handle=m.handle JOIN imports i ON i.lab=m.lab"
+                           " WHERE m.lab=? AND a.role='human' AND m.handle!=i.by AND i.licence IS NULL", (r["lab"],)):
+            out.append(f"lab {r['lab']} holds unlicensed imported work and {m['handle']} is in it")
+    return out
+
+
+def imported_numbers_need_a_same_rerun(c) -> list:
+    """Imported numbers count toward an idea only through reruns here: every counted rerun came out the same as the
+    imported run, was made after the test was locked, and none of the claim's reruns ever differed."""
+    if not _has(c, "import_reruns"):
+        return []
+    out = []
+    for r in c.execute("SELECT x.run, x.verdict, x.script, i.id imp FROM import_reruns x JOIN imported_scripts s ON s.id=x.script"
+                       " JOIN imports i ON i.id=s.import WHERE x.counted=1"):
+        if r["verdict"] != "same":
+            out.append(f"rerun {r['run']} counts but came out {r['verdict']}")
+        if c.execute("SELECT 1 FROM import_reruns x JOIN imported_scripts s ON s.id=x.script WHERE s.import=? AND x.verdict='different'",
+                     (r["imp"],)).fetchone():
+            out.append(f"rerun {r['run']} counts though a rerun of the same import differed")
+    return out
+
+
 ALL = (one_coordinator, owners_are_here, moves_keep_everything, checks_are_independent, checks_can_end, approvals_make_no_work,
-       spend_within_budget)
+       spend_within_budget, unlicensed_stays_private, imported_numbers_need_a_same_rerun)
 
 
 def check(c) -> list:

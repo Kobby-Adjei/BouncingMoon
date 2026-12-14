@@ -89,7 +89,7 @@ def test_stops_are_counted_by_reason(board):
                            "one_recording": ["inconclusive"],
                            "unchecked_run": ["testing"], "unchecked_replication": ["testing"], "runner_checks_itself": ["testing"],
                            "failed_run_check": ["inconclusive"],
-                           "rival_elsewhere": ["testing"]}, r["status"]       # a rival checked the wrong task: still open
+                           "rival_elsewhere": ["testing"], "imported_unrerun": ["untested"]}, r["status"]   # a rival checked the wrong task: still open
     rec = c.get(f"/labs/{labx['id']}/record", headers=H(kobby)).json()
     k = rec["caught"]
     assert k["settled"] == 10 and k["stopped"] == 7 and k["stopped_by"] == {"wrong_way": 3, "noise": 2, "check_failed": 1, "ungrouped": 1} and k["judged"] == 12

@@ -555,7 +555,7 @@ def test_notebook_basics():
     assert 'h("pre", { class: "lnums", "aria-hidden": "true" })' in js and 'e.key === "Tab"' in js and "submit(e.shiftKey && !e.ctrlKey && !e.metaKey)" in js
     assert "const SHORTCUTS = [" in js and 'k === "a" || k === "b"' in js and 'e.key === "?"' in js
     # File: copy, archive, delete; .ipynb and Markdown out, .ipynb in, proof files; Help: how it works and the shortcuts
-    for fn in ("function downloadIpynb()", "function downloadMarkdown()", "function importIpynb()", "function downloadProofs()", "function runAll()",
+    for fn in ("function downloadIpynb()", "function downloadMarkdown()", "function importSheet(into)", "function downloadProofs()", "function runAll()",
                "function howSheet()", "function shortcutsSheet()", "function savePlot(c, kind)", "function copyNotebook()"):
         assert fn in js, fn
     assert 'nbformat: 4' in js and 'output_type: "stream"' in js

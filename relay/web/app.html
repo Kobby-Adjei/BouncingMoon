@@ -1340,6 +1340,55 @@ table.t.newteam td { vertical-align: middle; }
 .fbtext { white-space: pre-wrap; min-width: 320px; }
 .fbwho { white-space: nowrap; }
 tr.fbnew td { font-weight: 600; }
+/* Import work (imports.py): one sheet to give it, one to read it, then imported cells with a dashed box until they run here */
+.igrid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 28px; }
+@media (max-width: 760px) { .igrid, .icols { grid-template-columns: 1fr !important; } }
+.idrop { display: grid; justify-items: center; gap: 6px; padding: 40px 16px; border: 1px dashed var(--edge); border-radius: 4px; text-align: center; cursor: pointer; color: var(--ink2); }
+.idrop.over, .idrop:hover { border-color: var(--blue); background: var(--wash); }
+.idrop-t { font-size: 16px; color: var(--ink); }
+.ior { display: flex; align-items: center; gap: 10px; margin: 16px 0 8px; font-size: 13.5px; color: var(--ink2); }
+.ior::before, .ior::after { content: ""; flex: 1; border-top: 1px solid var(--line2); }
+.field.mono { font-family: var(--mono); font-size: 13.5px; width: 100%; }
+.ih3 { font: 400 18px/1.3 var(--serif); margin: 0 0 8px; }
+.ih2 { font: 400 24px/1.25 var(--serif); margin: 2px 0 4px; }
+.isets { display: grid; align-content: start; }
+.iset { display: grid; grid-template-columns: 22px minmax(7em, auto) 1fr; justify-items: start; align-items: center; gap: 8px; min-height: 46px; border-bottom: 1px solid var(--line2); font-size: 15px; }
+.iset > svg { color: var(--ink2); }
+.iset > :last-child { justify-self: end; text-align: right; } .iset .pick { min-width: 220px; text-align: left; }
+.ihead { display: grid; gap: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--line2); }
+.isetrow { gap: 8px 22px; font-size: 15px; }
+.irec { margin: 16px 0; padding: 4px 0 4px 18px; border-left: 3px solid var(--blue); display: grid; gap: 6px; }
+.ilab { font-size: 13.5px; font-weight: 600; color: var(--blue); }
+.btn .bq { font-weight: 400; opacity: .85; }
+.itest { font-size: 15px; }
+.icols { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 32px; padding-top: 12px; border-top: 1px solid var(--line2); }
+.icols > div { min-width: 0; }
+.ifound { table-layout: fixed; }
+.ifound th:nth-child(1) { width: 42%; } .ifound th:nth-child(2) { width: 24%; }
+.ifound td.id { white-space: normal; overflow-wrap: anywhere; }
+.ifound .igrp th { padding-top: 16px; border-bottom: 1px solid var(--line2); font-weight: 600; }
+.iside + .iside { margin-top: 22px; }
+.ilist { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.ilist li { display: grid; gap: 2px; font-size: 14px; overflow-wrap: anywhere; }
+.iquote { margin: 0 0 6px; font: 400 18px/1.4 var(--serif); }
+.ibar { display: grid; grid-template-columns: 11em 1fr 4.5em; align-items: center; gap: 10px; font-size: 14px; margin-bottom: 8px; }
+.ibar .mono { text-align: right; }
+.itrack { position: relative; height: 8px; background: var(--line2); border-radius: 2px; }
+.ifill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--ink2); border-radius: 2px; }
+.ifill.short { background: repeating-linear-gradient(45deg, var(--ink2) 0 3px, transparent 3px 6px); }
+.iline { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--ink); }
+.cell.imp .iline1 { font-size: 15px; }
+.cell.imp .iclaim { margin: 10px 0 2px; font: 400 18px/1.4 var(--serif); }
+.cell.imp .needs { margin: 12px 0 4px; display: grid; gap: 6px; justify-items: start; }
+.cell.imp > .cbody > p + p { margin-top: 4px; }
+.box.dashed { background: transparent; border: 1px dashed var(--edge); }
+.ihd { padding-left: 0; padding-bottom: 8px; padding-right: 44px; }
+.ihd svg.i, .imp svg.i, .irows svg.i { display: inline-block; width: 13px; height: 13px; vertical-align: -2px; }
+.ipath { margin: 4px 0 6px; }
+.irows td, .irows th { white-space: nowrap; }
+.irows tr.imv td { border-top: 0; padding-top: 0; white-space: normal; }
+.imoved { font-size: 13.5px; font-family: var(--mono); overflow-wrap: anywhere; }
+.nosaved { padding: 6px 12px; border-left: 1px dashed var(--edge); font-family: var(--mono); font-size: 13.5px; }
 </style>
 </head>
 <body>

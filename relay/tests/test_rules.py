@@ -90,3 +90,27 @@ def test_a_key_removed_mid_run_is_never_called_again(sim):
     assert sim.broken == []
     moved = next(t for t in sim.tasks() if t["id"] == n)        # it stopped on that key and went on with glm
     assert moved["status"] == "dropped" and next(t for t in sim.tasks() if t["id"] == moved["moved_to"])["owner"] == "glm"
+
+
+def _imported(sim, licence=False):
+    """Imported work in the notebook (a ZIP, read and made into it), with or without a licence."""
+    from relay.tests.test_imports import project, zip_of
+    o = sim.c.post("/imports/read", params={"name": "w.zip"}, content=zip_of(project(licence=licence)),
+                   headers={**H(sim.tok), "content-type": "application/zip"}).json()
+    sim.c.post(f"/imports/{o['id']}/make", headers=H(sim.tok), json={"rerun": "none", "into": sim.labx["id"]})
+    return o["id"]
+
+
+def test_unlicensed_imported_work_with_a_link_is_caught(sim):
+    _imported(sim)
+    assert broken(sim) == []
+    plant(sim, "UPDATE labs SET share='s_planted' WHERE id=?", sim.labx["id"])
+    assert any(x.startswith("unlicensed_stays_private") for x in broken(sim))
+
+
+def test_an_imported_rerun_that_counts_without_matching_is_caught(sim):
+    iid = _imported(sim, licence=True)
+    with sim.app.state.store.ro() as c:
+        sid = c.execute("SELECT id FROM imported_scripts WHERE import=?", (iid,)).fetchone()["id"]
+    plant(sim, "INSERT INTO import_reruns(run,script,row,by,created,verdict,counted) VALUES ('ex_planted',?,0,'x',0,'different',1)", sid)
+    assert any(x.startswith("imported_numbers_need_a_same_rerun") for x in broken(sim))
