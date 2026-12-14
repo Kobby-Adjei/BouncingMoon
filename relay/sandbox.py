@@ -195,7 +195,7 @@ class ImageGone(SandboxError):
 
 
 GONE_WORDS = ("The machine image it first ran on is gone: the cloud keeps images for a limited time. It can run again on a "
-              "rebuilt machine, with the same package versions, and their files are still checked.")
+              "rebuilt machine, which installs the same package versions and checks their files where the first run recorded them.")
 
 
 def put_path(box, rel: str, path: str) -> None:
@@ -243,22 +243,25 @@ class ModalBox:
         self.env = dict(env or {})
         app = modal.App.lookup("relay-sandboxes", create_if_missing=True, client=self.client)
         # Modal caches each image by its packages, so a run with the same extras starts as fast as the plain one
-        if image_id:
+        if image_id:                              # Modal's own "no such object": any other error is just a failure
             try:
                 image = modal.Image.from_id(image_id, client=self.client)
-            except Exception as e:
-                if "notfound" in type(e).__name__.lower() or "not found" in str(e).lower():
-                    raise ImageGone(GONE_WORDS) from None
-                raise
+            except modal.exception.NotFoundError:
+                raise ImageGone(GONE_WORDS) from None
         else:
             image = modal.Image.debian_slim(python_version="3.12").apt_install(*SYSTEM_PACKAGES).pip_install(*PACKAGES, *packages)
         self.image = image
         net = ({"block_network": False} if network else {"block_network": False, "outbound_domain_allowlist": list(hosts)}
                if hosts else {"block_network": True})
-        self.sb = modal.Sandbox.create(app=app, image=image, timeout=seconds + 120, workdir="/work", cpu=cpus or SPEC["cpus"],
-                                       memory=(memory_gb or SPEC["memory_gb"]) * 1024, client=self.client, **net,
-                                       **({"gpu": gpu} if gpu else {}))
-        self.sb.filesystem.make_directory("/work/out")
+        try:                                      # an image looked up by id may only be found missing here, when it's used
+            self.sb = modal.Sandbox.create(app=app, image=image, timeout=seconds + 120, workdir="/work", cpu=cpus or SPEC["cpus"],
+                                           memory=(memory_gb or SPEC["memory_gb"]) * 1024, client=self.client, **net,
+                                           **({"gpu": gpu} if gpu else {}))
+            self.sb.filesystem.make_directory("/work/out")
+        except modal.exception.NotFoundError:
+            if image_id:
+                raise ImageGone(GONE_WORDS) from None
+            raise
 
     def tool(self, name: str, text: str) -> None:
         """A helper module beside the code (bm.py), importable from it."""
@@ -669,6 +672,7 @@ class Cloud:
                 # which machine Run again had: 'same' (the first run's very image), 'rebuilt' (from the recipe, the same
                 # package versions), 'gone' (the first image is gone, so it didn't run: the person can choose rebuilt)
                 c.execute("ALTER TABLE code_reruns ADD COLUMN machine TEXT")
+                c.execute("UPDATE code_reruns SET machine='rebuilt'")   # before this, every Run again built its machine anew
             # The runs Run again can replay, kept apart from code_runs: a run's manifest lists every file and package its
             # sandbox held (tens of KB each), and the notebook needs only this one fact for every run on every read
             # (notebook.py). Triggers keep it right whoever writes a run; filled once from the manifests when first made.

@@ -63,3 +63,14 @@ def test_a_run_from_before_images_were_kept_reruns_on_a_rebuilt_machine(lab):
     c.post(f"/code-runs/{run['id']}/rerun", headers=H(kobby))
     x = finished(c, kobby, n)
     assert x["status"] == "done" and x["same"] == 1 and x["machine"] == "rebuilt"
+
+
+def test_only_the_head_can_run_it_again_on_a_rebuilt_machine(lab, monkeypatch):
+    """A rebuild runs on the head's cloud account and the lab's minutes: a member can't start one."""
+    c, app, kobby = lab
+    labx, n, run = one_run(c, app, kobby)
+    ama = c.post("/agents", headers=H(kobby), json={"handle": "ama", "role": "human"}).json()
+    c.post(f"/labs/{labx['id']}/members", headers=H(kobby), json={"handle": "ama", "role": "member"})
+    key = ama.get("key") or ama.get("token")
+    r = c.post(f"/code-runs/{run['id']}/rerun?rebuild=true", headers={"Authorization": f"Bearer {key}"})
+    assert r.status_code == 400 and "Only the lab's head" in r.json()["detail"], r.text

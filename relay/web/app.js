@@ -3323,7 +3323,7 @@ function runCell(c, n) {
     c.pilot ? h("div", { class: "checks" }, pilotMark(c)) : null, done_ ? resultsBox(o.res, c.id) : null,
     ...codeBox(c.code, c.by, c.id, fromLine(c), done_ ? 6 : 40), ...output(done_ ? o.other : o.rest, c.id),
     ...(failed ? [errorBlock(c.stderr, null, c.id + "e").block] : !c.stdout.trim() ? output(c.stderr, c.id + "e", "errtext") : []),
-    gone ? h("div", { class: "checks" }, h("span", null, m("close"), " its machine image is gone, so it didn't run again. A rebuilt machine has the same package versions, and their files are checked")) :
+    gone ? h("div", { class: "checks" }, h("span", null, m("close"), " its machine image is gone, so it didn't run again. A rebuilt machine installs the same package versions, and checks their files where the first run recorded them")) :
     rr && rr.status !== "running" ? h("div", { class: "checks" }, h("span", null, m(rr.same ? "pass" : "fail"), rr.same ? ` ran again${on}: the same output` : rr.status === "failed" ? ` ran again${on}: it failed` : ` ran again${on}: the output differs`)) : null);
 }
 const listWords = (xs) => xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
