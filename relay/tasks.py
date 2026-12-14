@@ -1012,6 +1012,7 @@ class Tasks:
         if col("from_task"):                        # a fix stays a fix: its rounds still count (fix_rounds)
             c.execute("UPDATE lab_tasks SET from_task=? WHERE id=?", (col("from_task"), m))
         c.execute("UPDATE lab_tasks SET moved_to=? WHERE id=?", (m, n))    # the chain a hand-off leaves (rules.py checks it)
+        self._checks_follow(c, lab, n, m, got["task"]["owner"])
         self.taint(c, m, r["giver"])                # its words are still the first giver's, not the one handing it on
         self.handover(c, r, m, lab)
         if c.execute("SELECT 1 FROM sqlite_master WHERE name='task_notes'").fetchone():   # the providers that failed it go with it
@@ -1166,6 +1167,20 @@ class Tasks:
     def open_in_step(self, c, lab) -> list:
         return c.execute("SELECT * FROM lab_tasks WHERE lab=? AND step=? AND kind!='signoff' AND status IN ('waiting','working') ORDER BY id",
                          (lab["id"], lab["step"])).fetchall()
+
+    def _checks_follow(self, c, lab, n: int, m: int, owner: str) -> None:
+        """Work handed on takes its open checks with it: they check task m now, where task n's work went. A check by the
+        new owner would be its own work's, so it is taken back instead."""
+        for k in c.execute("SELECT id, owner FROM lab_tasks WHERE kind='check' AND checks=? AND status IN ('waiting','working','stuck')",
+                           (n,)).fetchall():
+            if k["owner"] == owner:
+                c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (self.hub.now(), k["id"]))
+                self._ended(c, k["id"])
+                self.hub.labs.event(c, lab, "task", f"Task {k['id']} taken back: the work it checked went to {owner}, who did it.", ref=k["id"])
+                self._drop_checks_of(c, lab, k["id"])
+            else:
+                c.execute("UPDATE lab_tasks SET checks=? WHERE id=?", (m, k["id"]))
+                self.hub.labs.event(c, lab, "task", f"Task {k['id']} checks task {m} now, where task {n}'s work went.", ref=k["id"])
 
     def _drop_checks_of(self, c, lab, n: int) -> list:
         """Work taken back takes its open checks with it: they could never give a verdict that counts."""
