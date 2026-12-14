@@ -239,3 +239,45 @@ class Notebook(RuleBasedStateMachine):
 Notebook.TestCase.settings = settings(max_examples=int(os.environ.get("CHAOS_EXAMPLES", "40")), stateful_step_count=30,
                                       deadline=None, suppress_health_check=list(HealthCheck), derandomize=True)
 test_a_notebook_survives_what_people_do = Notebook.TestCase
+
+
+
+def test_an_old_steps_coordinator_isnt_reopened_or_handed_on():
+    """Found by the deep chaos run (Dec 14): Approve on a done kickoff of step 5 reopened it while the notebook was on
+    step 8, and handing it to another agent then stamped the copy step 8, beside that step's own open wrap-up: two
+    coordinators for one step. A step that's over has nothing to coordinate; a handed-on coordinator keeps its step."""
+    s = Notebook()
+    steps = [
+ ("setup", dict(autopilot=False)),
+ ("check", dict(i=47, who='glm')),
+ ("everything_mended_then_nothing_waits", {}), ("everything_mended_then_nothing_waits", {}),
+ ("everything_mended_then_nothing_waits", {}), ("everything_mended_then_nothing_waits", {}),
+ ("move_to_key", dict(key='A', now=False, who='glm')),
+ ("set_role", dict(now=False, role='lead', who='glm')),
+ ("save_key_again", dict(key='B')),
+ ("provider", dict(fault='auth', key='B')),
+ ("set_role", dict(now=False, role='lead', who='glm')),
+ ("move_to_key", dict(key='B', now=True, who='glm')),
+ ("everything_mended_then_nothing_waits", {}), ("everything_mended_then_nothing_waits", {}),
+ ("sign_off", {}),
+ ("everything_mended_then_nothing_waits", {}), ("everything_mended_then_nothing_waits", {}),
+ ("everything_mended_then_nothing_waits", {}),
+ ("save_key_again", dict(key='B')),
+ ("set_role", dict(now=False, role='member', who='kimi')),
+ ("work_until_quiet", {}),
+ ("autopilot", dict(on=False)),
+ ("approve", dict(i=23, now=False)),
+ ("give", dict(what='Run the baseline.', who='kimi')),
+ ("work", dict(k=1)),
+ ("set_role", dict(now=False, role='lead', who='glm')),
+ ("sign_off", {}),
+ ("set_role", dict(now=True, role='member', who='kimi')),
+ ("sign_off", {}),
+ ("give_to_another", dict(i=33, now=True, to='grok')),
+]
+    try:
+        for name, kw in steps:
+            getattr(s, name)(**kw)
+            s.rules_hold()
+    finally:
+        s.teardown()

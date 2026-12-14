@@ -834,6 +834,9 @@ class Tasks:
             raise TaskError(f"Task {n} was taken back: there's nothing to send back.")
         if r["owner"] != lab["head"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], r["owner"])).fetchone():
             raise TaskError(f"{r['owner']} isn't in this notebook any more: give the task to someone who is.")
+        if r["purpose"] in COORDINATING and r["step"] != lab["step"]:   # a step that's over has nothing left to start or wrap up
+            raise TaskError(f"Task {n} coordinated step {r['step'] + 1}, and the notebook is on step {lab['step'] + 1} now: "
+                            "there's nothing left to coordinate there.")
         if r["purpose"] in COORDINATING:              # one coordinator per step: a newer one open means the step moved on
             m = c.execute("SELECT id FROM lab_tasks WHERE lab=? AND step=? AND purpose IN ('kickoff','wrapup') AND id!=? "
                           "AND status IN ('waiting','working','stuck') ORDER BY id DESC LIMIT 1", (r["lab"], r["step"], n)).fetchone()
@@ -981,6 +984,9 @@ class Tasks:
         coord = col("purpose") in MOVABLE            # starting or wrapping up a step, or the report: any agent can, so it can go to another
         if r["kind"] == "signoff" or (col("purpose") and not coord) or col("run"):
             raise TaskError("This task was made by BouncingMoon for one exact answer. Take it back instead.")
+        if col("purpose") in COORDINATING and r["step"] != lab["step"]:
+            raise TaskError(f"Task {n} coordinates step {r['step'] + 1}, and the notebook is on step {lab['step'] + 1} now: "
+                            "take it back instead.")
         to = to.strip().lstrip("@").lower()
         if to == r["owner"]:
             raise TaskError(f"Task {n} is already {to}'s. Send it back to retry it.")
@@ -1001,8 +1007,8 @@ class Tasks:
         m = got["task"]["id"]
         if col("full_off"):                         # locked down stays locked down, whoever it goes to
             c.execute("UPDATE lab_tasks SET full_off=1 WHERE id=?", (m,))
-        if col("purpose") in MOVABLE:               # starting or wrapping up a step, or the final report, stays that, whoever holds it
-            c.execute("UPDATE lab_tasks SET purpose=? WHERE id=?", (col("purpose"), m))
+        if col("purpose") in MOVABLE:               # starting or wrapping up a step, or the final report, stays that, whoever holds it,
+            c.execute("UPDATE lab_tasks SET purpose=?, step=? WHERE id=?", (col("purpose"), r["step"], m))   # for the same step
         if col("from_task"):                        # a fix stays a fix: its rounds still count (fix_rounds)
             c.execute("UPDATE lab_tasks SET from_task=? WHERE id=?", (col("from_task"), m))
         c.execute("UPDATE lab_tasks SET moved_to=? WHERE id=?", (m, n))    # the chain a hand-off leaves (rules.py checks it)
