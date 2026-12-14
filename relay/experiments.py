@@ -900,10 +900,16 @@ class Experiments:
                     + (f" {body.why}" if body.why else "") + " Waiting for approval."
                     + (" Its numbers count once its idea is locked: the hub drafted the test from the run." if drafted else
                        " A pilot: its numbers don't count toward any idea." if body.pilot else ""))
+            short = self.cloud_short(c, lab, self.row(c, eid))
+            if short is not None:                     # told now, not first when its approver taps Approve
+                text += (f" The notebook has {short} cloud minute{'' if short == 1 else 's'} left and this asks for {body.minutes}: "
+                         f"it can't start until {lab['head']} raises the limit. Ask for {short} or fewer to run sooner.")
             hub.labs.event(c, lab, "run", text + (f" (for {approver} to approve)" if approver and approver != me else ""), by=me, ref=eid)
             hub.lab_changed(c, thread)
             out = self.out(self.row(c, eid))
             out["idea_draft"] = drafted
+            if short is not None:
+                out["cloud_minutes_left"] = short
         hook = getattr(hub, "on_proposed", None)      # an overnight run may approve it under its lease (campaigns.py)
         if hook:
             try:
@@ -911,7 +917,8 @@ class Experiments:
             except Exception:
                 pass
             with hub.store.ro() as c:
-                out = {**self.out(self.row(c, eid)), "idea_draft": drafted}
+                out = {**self.out(self.row(c, eid)), "idea_draft": drafted,
+                       **({"cloud_minutes_left": short} if short is not None else {})}
         return out
 
     def _replaces(self, c, me: str, lab, ref: str, eid: str) -> str:
@@ -1359,17 +1366,33 @@ class Experiments:
                     f"The cloud can't take {left[0]}" if left else "Nothing is waiting now")
             return {"moved": moved, "left": left, "said": said}
 
+    def cloud_short(self, c, lab, r) -> Optional[int]:
+        """Minutes of cloud time the lab has left, when this waiting run can only go to the cloud (it names the cloud,
+        calls models, or the cloud is the lab's only machine) and asks for more than that, counting runs already
+        approved there. None when it fits or can go elsewhere. Said when it's proposed, not first at approval."""
+        from .labs import machines_of
+        cloud = getattr(self.hub, "cloud", None)
+        pool = machines_of(lab)
+        models = "models" in r.keys() and bool(json.loads(r["models"] or "[]"))
+        if not cloud or CLOUD_RUNNER not in pool or not (r["runner"] == CLOUD_RUNNER or models or (not r["runner"] and pool == [CLOUD_RUNNER])):
+            return None
+        held = c.execute("SELECT COALESCE(SUM(minutes), 0) FROM experiments WHERE thread=? AND runner=? AND status='approved'",
+                         (lab["thread"], CLOUD_RUNNER)).fetchone()[0]
+        left = cloud.lab_left(c, lab) - held * 60
+        return max(0, int(left // 60)) if left < (r["minutes"] or 0) * 60 else None
+
     def one_pilot_each(self, c, lab, keep: Optional[str] = None) -> list:
-        """Each agent has one pilot waiting to run in a notebook: its newest (or `keep`) stands for the older ones that
-        haven't started, which stop. An agent that can't see its pilot run would otherwise propose it again and again."""
+        """Each agent has one pilot waiting to run per task in a notebook: its newest (or `keep`) stands for the older ones
+        of that task that haven't started, which stop. An agent that can't see its pilot run would otherwise propose it
+        again and again. A pilot for another task is another experiment's: it stays."""
         out = []
         rows = c.execute("SELECT * FROM experiments WHERE thread=? AND pilot=1 AND status IN ('proposed','approved') AND started IS NULL"
                          " ORDER BY created, rowid", (lab["thread"],)).fetchall()
         by = {}
         for r in rows:
-            by.setdefault(r["proposed_by"], []).append(r)
+            by.setdefault((r["proposed_by"], r["task"] if "task" in r.keys() else None), []).append(r)
         now = self.hub.now()
-        for who, rs in by.items():
+        for (who, _task), rs in by.items():
             if len(rs) < 2:
                 continue
             new = next((r for r in rs if r["id"] == keep), rs[-1])

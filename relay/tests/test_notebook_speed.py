@@ -169,6 +169,17 @@ def test_kept_reads_are_few():
     assert len(reads.lanes) == NB.Reads.KEEP and 0 not in reads.lanes
 
 
+def test_a_kept_read_past_its_time_is_let_go(monkeypatch):
+    """A read past TTL is never served again, so nothing holds it: a big notebook's read is megabytes per lane."""
+    reads, clock = NB.Reads(), [100.0]
+    monkeypatch.setattr(NB.time, "monotonic", lambda: clock[0])
+    reads.get("a", lambda: "s", lambda: "big")
+    assert reads.lanes["a"]["last"] is not None
+    clock[0] += NB.Reads.TTL + 1
+    reads.get("b", lambda: "s", lambda: "other")
+    assert reads.lanes["a"]["last"] is None and reads.lanes["b"]["last"] is not None
+
+
 def test_the_read_goes_packed_and_unpacks_to_the_same_notebook(board):
     c, app, kobby, labx = board
     give(app, labx["id"], "claude", "Read the paper. " * 200)
