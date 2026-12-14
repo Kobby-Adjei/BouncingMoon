@@ -67,7 +67,7 @@ Code: `relay/` (FastAPI and SQLite hub, vanilla JS app in `relay/web/`). Product
 - **Open follow-ups:**
   - nights with only connected agents depend on their wake-up helpers: unpicked work goes to one listening now, and waits when none is;
   - packages: cloud cells record each package's installed files (RECORD hashes), Run again refuses other files and receipts pin them; runs on people's own machines and HF/Lambda jobs record versions only;
-  - reruns aren't tied to the exact image.
+  - reruns: cloud cells rerun on the first run's exact image; when the cloud no longer has it, nothing runs and the person can choose a rebuilt machine (labelled so).
 
 ## Design and words (`relay/web/`)
 
