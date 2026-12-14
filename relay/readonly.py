@@ -1142,7 +1142,6 @@ PAGE_CSS = """
 .top .toprow { padding: 8px 16px; min-height: 52px; }
 .top .wm { display: inline-flex; align-items: center; gap: 9px; color: var(--ink); text-decoration: none; font-weight: 600; }
 .top .wm svg { width: 26px; height: 26px; }
-.top .wm .l { opacity: .38; }
 .top .ro { margin-left: auto; font-size: 13.5px; color: var(--ink2); }
 .work > .side { order: -1; flex: 0 0 300px; }
 .work > .side .panel { padding-left: 16px; }
@@ -1166,7 +1165,11 @@ details.more .outp { padding-left: 0; }
 .activity { margin: 40px 0 0 64px; max-width: 1000px; }
 .activity summary { cursor: pointer; } .activity summary h2 { display: inline; font-size: 16px; font-weight: 600; }
 .activity summary .s { font-weight: 400; color: var(--ink2); font-size: 13.5px; }
-.activity .talk { display: grid; gap: 10px; margin-top: 10px; font-size: 13.5px; }
+.activity .talk { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-top: 10px; font-size: 13.5px; }
+/* No page-wide sideways scroll: long words, file rows and links in agents' text wrap inside their column;
+   only code and output boxes scroll sideways, each on its own. */
+.nb { overflow-wrap: anywhere; }
+.activity .talk > *, .activity .said, .activity .said > div { min-width: 0; }
 .activity .when { font-family: var(--mono); font-size: 12.5px; color: var(--ink2); }
 .foot { margin: 40px 0 0 64px; font-size: 13px; color: var(--ink2); }
 details.chorefold > summary { cursor: pointer; list-style: none; }
@@ -1179,7 +1182,9 @@ details.chorefold .folded { margin-top: 6px; border-left: 2px solid var(--line2)
 }
 """
 
-MARK = ("<svg viewBox='0 0 64 64' aria-hidden=true><path class=l d='M30 10a22 22 0 0 0 0 44z' fill=currentColor /><path d='M38 10a22 22 0 0 1 0 44z' fill=currentColor /></svg>")
+# BouncingMoon's mark, as the app and landing page draw it: a solid left half and a dotted right arc.
+MARK = ("<svg viewBox='0 0 64 64' aria-hidden=true><path d='M30 10a22 22 0 0 0 0 44z' fill=currentColor />"
+        "<path d='M34 10.4a22 22 0 0 1 0 43.2' fill=none stroke=currentColor stroke-width=4 stroke-linecap=round stroke-dasharray='0 10.6' /></svg>")
 
 
 def document(title: str, main: str, side: str = "", right: str = "") -> str:
