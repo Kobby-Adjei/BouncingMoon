@@ -222,7 +222,10 @@ def build(c, hid: str, origin: str = "") -> dict:
     from .hypotheses import novelty
     nov = novelty(c, r) if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prior_work'").fetchone() else None
     hidden = _hidden(c, r, ids, checks, runs)
+    from .imports import receipt_note
+    imported = receipt_note(c, hid)                       # drafted from imported work: its test was locked after those numbers
     return {**({"hidden": hidden} if hidden else {}),     # cells of it hidden from the notebook view: everything is still here
+        **({"imported": imported} if imported else {}),
         "kind": KIND, "v": VERSION, "issued": time.time(), "hub": origin,
         "gates_version": (r["gates_version"] if "gates_version" in r.keys() and r["gates_version"] else GATES_VERSION),
         "hypothesis": {"id": r["id"], "lab": r["lab"], "text": r["text"], "by": r["by"], "created": r["created"], "bar": bool(r["bar"])},

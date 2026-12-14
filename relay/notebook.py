@@ -319,6 +319,11 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         if dc and has("data_checks"):
             cells += dc.cells(c, r["id"], hidden)
         tick("datachecks")
+        # ---- imported work: one cell per script, its imported runs as rows, and each rerun here folded into it
+        im = getattr(hub, "imports", None)
+        if im:
+            im.cells(c, r["id"], cells)
+        tick("imports")
         # ---- ideas: the claim, its test and when it was locked, the checks, novelty
         if hy and has("hypotheses"):
             for n, x in enumerate(c.execute("SELECT * FROM hypotheses WHERE lab=? ORDER BY created, rowid", (r["id"],)).fetchall(), 1):
@@ -866,7 +871,7 @@ def parts(app):
     from types import SimpleNamespace
     s = app.state
     return SimpleNamespace(store=s.store, labs=s.labs, tasks=s.tasks, drafts=getattr(s, "ideas", None), **{k: getattr(s, k, None) for k in (
-        "hypotheses", "provenance", "experiments", "nights", "papers", "cells", "talk", "show", "datachecks", "narration", "fetchok")})
+        "hypotheses", "provenance", "experiments", "nights", "papers", "cells", "talk", "show", "datachecks", "narration", "fetchok", "imports")})
 
 
 def mount(app, auth) -> None:

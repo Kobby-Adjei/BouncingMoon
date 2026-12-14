@@ -110,6 +110,9 @@ class Sharing:
             r = labs.find(c, me["handle"], lab_id)
             if r["head"] != me["handle"]:
                 raise ShareError(f"Only the lab's head ({r['head']}) can share its report.")
+            from .imports import SHARE_OFF, unlicensed
+            if unlicensed(c, r["id"]):
+                raise ShareError(SHARE_OFF)
             if not self._current_report_pair(c, r["id"], markdown, html_id):
                 raise ShareError("Attach the current report.md and its matching report.html before sharing.")
             old = c.execute("SELECT token, markdown, html FROM report_shares WHERE lab=?", (r["id"],)).fetchone()
@@ -250,6 +253,9 @@ class Sharing:
             r = labs.find(c, me["handle"], lab_id)
             if r["head"] != me["handle"]:
                 raise ShareError(f"Only the lab's head ({r['head']}) can share it.")
+            from .imports import SHARE_OFF, unlicensed
+            if on and unlicensed(c, r["id"]):              # imported work with no licence stays visible only to its owner
+                raise ShareError(SHARE_OFF)
             token = r["share"] or ""
             if on and not token:
                 token = "s_" + secrets.token_urlsafe(24)

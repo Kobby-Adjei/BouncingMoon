@@ -917,6 +917,9 @@ def mount(app, hub, supabase: Optional[Supabase], resend: Optional[Resend] = Non
             hub.require_recent_auth(me, request, c)      # an invite can make an account: a stale or borrowed sign-in can't
             if "archived" in lab.keys() and lab["archived"]:
                 raise HTTPException(409, "This notebook is archived. Bring it back first, then invite.")
+            from .imports import SHARE_OFF, unlicensed    # imported work with no licence: only its owner sees it
+            if unlicensed(c, lab["id"]):
+                raise HTTPException(409, SHARE_OFF)
             if c.execute("SELECT COUNT(*) FROM lab_invites WHERE by=? AND created>?", (me["handle"], now - 86400)).fetchone()[0] >= INVITES_PER_DAY:
                 raise HTTPException(429, f"That's {INVITES_PER_DAY} invites today. Try again tomorrow.")
             if c.execute("SELECT 1 FROM lab_invites WHERE lab=? AND email=? AND created>? AND revoked IS NULL", (lab["id"], email, now - 600)).fetchone():

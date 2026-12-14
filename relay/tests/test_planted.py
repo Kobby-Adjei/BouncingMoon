@@ -14,16 +14,17 @@ def test_with_declared_tests_nothing_planted_false_gets_through(board):
     c, app, kobby, labx = board
     _cloud(c, app, kobby, labx)
     r = P.run(app, c, kobby, labx, H)
-    assert r["score"] == {"false_pass": 0, "planted_false": 9, "missed_true": 0, "planted_true": 3}, r
+    assert r["score"] == {"false_pass": 0, "planted_false": 10, "missed_true": 0, "planted_true": 3}, r
     assert r["wrong_way"] == ["fail"] * 3                                            # the baseline won: not a pass
     assert r["status"]["wrong_way"] == ["inconclusive"] * 3                           # nobody else has opened those runs yet
+    assert r["imported_unrerun"]["code"] != "pass" and r["imported_unrerun"]["status"] == "untested"   # "verified" elsewhere
 
 
 def test_with_a_rival_checker_nothing_planted_false_gets_through(board):
     c, app, kobby, labx = board
     _cloud(c, app, kobby, labx)
     r = P.run(app, c, kobby, labx, H, checker="gpt")
-    assert r["score"] == {"false_pass": 0, "planted_false": 14, "missed_true": 0, "planted_true": 3}, r
+    assert r["score"] == {"false_pass": 0, "planted_false": 15, "missed_true": 0, "planted_true": 3}, r
     assert r["status"]["true"] == ["survived"] * 3 and r["status"]["wrong_way"] == ["falsified"] * 3
     assert r["rival_elsewhere"] == ["waiting"] and r["status"]["rival_elsewhere"] == ["testing"]   # the wrong task was checked
     assert r["unchecked_run"] == r["unchecked_replication"] == r["runner_checks_itself"] == ["testing"]
@@ -781,7 +782,7 @@ def test_the_command_runs_and_lets_nothing_false_through(capsys, monkeypatch):
     monkeypatch.setattr(P, "sweep", lambda: sweep(seeds=(3,), effects=(0.0,), draws=50))     # the bar's simulation, kept short
     P.main()
     out = capsys.readouterr().out
-    assert "False passes: 0 of 14 planted false. Missed: 0 of 3 planted true." in out, out
+    assert "False passes: 0 of 15 planted false. Missed: 0 of 3 planted true." in out, out
     assert "3 seeds, effect 0 SD" in out
 
 

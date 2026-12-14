@@ -392,13 +392,14 @@ def checks(x, only):
             with pg.expect_download() as d: x.item(pg, "Download the proof files").click()
         assert d.value.suggested_filename.endswith(".json")
 
-    @on("F9 Upload a .ipynb")
+    @on("F9 Import work")
     def _():
         x.fresh(pg); x.open_menu(pg, "File")
         nb = json.dumps({"cells": [{"cell_type": "markdown", "source": "# From a notebook\nIt came in as text."}], "nbformat": 4, "nbformat_minor": 5, "metadata": {}})
-        with pg.expect_file_chooser() as fc: x.item(pg, "Upload a .ipynb…").click()
-        with x.req(pg, "POST", f"/labs/{L}/notes") as r: fc.value.set_files({"name": "in.ipynb", "mimeType": "application/json", "buffer": nb.encode()})
-        assert "From a notebook" in r.value.post_data_json["text"]
+        x.item(pg, "Import work…").click()
+        assert x.title(pg) == "Import work"
+        pg.locator('[data-k="import-file"]').set_input_files({"name": "in.ipynb", "mimeType": "application/json", "buffer": nb.encode()})
+        with x.req(pg, "POST", "/imports/read"): pg.get_by_role("button", name="Read it").click()
 
     @on("F12 AC2 Notifications is yours, in the me menu")
     def _():

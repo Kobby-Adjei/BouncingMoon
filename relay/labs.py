@@ -1345,6 +1345,10 @@ class Labs:
             if not c.execute("SELECT 1 FROM agents WHERE handle=?", (body.handle,)).fetchone():
                 raise LabError(f"No one called {body.handle} on this hub.")
             known = c.execute("SELECT role FROM lab_members WHERE lab=? AND handle=?", (r["id"], body.handle)).fetchone()
+            from .imports import SHARE_OFF, unlicensed     # imported work with no licence: only its owner sees it
+            if not known and unlicensed(c, r["id"]) and c.execute("SELECT 1 FROM agents WHERE handle=? AND role='human'",
+                                                                  (body.handle,)).fetchone():
+                raise LabError(SHARE_OFF)
             if r["head"] != me["handle"]:
                 # a person in the notebook brings their own agents to work in it; the head still picks the lead
                 own = c.execute("SELECT 1 FROM agents WHERE handle=? AND role='agent'", (body.handle,)).fetchone() \

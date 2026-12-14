@@ -1786,7 +1786,8 @@ function tocPanel() {
   for (const c of NB.cells) {
     const x = c.idea && idea(c.idea), ask = openAsks(c).find((q) => q.to === ME.handle);
     if (ask) { put(c, anchor(c.id, "l1 ask", `${nm(c.by)} asks you: ${short(ask.text, 40)}`, tmark("need"))); continue; }
-    if (c.chore || c.kind === "check" || c.kind === "novelty" || c.kind === "verdict" || c.kind === "draft") continue;
+    if (c.chore || c.kind === "check" || c.kind === "novelty" || c.kind === "verdict" || c.kind === "draft" || c.imported) continue;
+    if (c.kind === "imported") { put(c, anchor(c.id, "l1", c.path.split("/").pop(), null, (c.rows || []).length > 1 ? String(c.rows.length) : null)); continue; }
     if (c.kind === "paper") put(c, anchor(c.id, "l1", c.title || `arXiv ${c.arxiv}`));
     else if (c.kind === "idea" && x) put(c, anchor(c.id, "l1", iname(x), standing(x)));
     else if (c.kind === "run" || c.kind === "experiment") { const r = runs[c.id]; if (!r) continue;
@@ -3374,6 +3375,7 @@ function lamLines(c, going) {
     going ? null : h("span", { text: [gpu ? `${/^[AEHL]/.test(gpu) ? "an" : "a"} ${gpu} on Modal` : null, mins(c.seconds), m.cost != null ? `about ${money(m.cost)}` : null].filter(Boolean).join(" · ") })) };
 }
 function experimentCell(c, n) {
+  if (c.imported) return null;                 // a rerun of imported work: drawn inside its imported cell
   const lab = NB.lab, waiting = c.status === "proposed", going = c.status === "approved" || c.status === "running";
   const mine = isPerson() && (isHead() || c.runner && AGENTS[c.runner] && AGENTS[c.runner].person === ME.handle);
   const run = waiting && mine ? runBtn("Approve and run", press(() => api("POST", `/experiments/${enc(c.id)}/approve`, {})), "go", "run-" + c.id)
@@ -3720,7 +3722,8 @@ function savedText() {
   const local = ui.drafts.some((d) => KEPT.has(d.kind) && d.data && (d.data.code || d.data.text || "").trim()) || !!ui.editNote;
   return `Saved ${day(NB.lab.updated)}` + (local ? " · unrun cells kept on this device" : "");
 }
-const RENDER = { task: taskCell, check: checkCell, idea: ideaCell, draft: draftIdeaCell, run: runCell, experiment: experimentCell, discussion: discussionCell, note: noteCell, datacheck: datacheckCell };
+const RENDER = { task: taskCell, check: checkCell, idea: ideaCell, draft: draftIdeaCell, run: runCell, experiment: experimentCell,
+  discussion: discussionCell, note: noteCell, datacheck: datacheckCell, import: importCell, imported: importedCell };   // a rerun of imported work is drawn in its imported cell
 
 // ------------------------------------------------------------------ plots: drawn from the numbers the hub counted
 function ticks(lo, hi, want = 6) {
@@ -6782,6 +6785,7 @@ async function openSheet() {
   return sheet({ title: "Notebooks", wide: true, yes: null, no: "Close", body: [h("div", { class: "row" }, h("div", { class: "grow" }, q),
       all.some((l) => l.archived) ? h("label", { class: "check hint", for: arch.id }, arch, "Show archived") : null), list,
     h("div", { class: "row" }, isPerson() ? h("button", { class: "btn primary", type: "button", onclick: () => { closeSheets(); go("new"); } }, "New notebook") : null,
+      isPerson() ? h("button", { class: "btn", type: "button", "data-k": "open-import", onclick: () => { closeSheets(); importSheet(null); } }, "Import…") : null,
       h("button", { class: "btn", type: "button", "data-k": "open-reports", onclick: () => { closeSheets(); reportsSheet(null); } }, "Reports"))] });
 }
 // Reports: every report in every notebook you're in, newest first, in one table to search and sort. From a notebook it
@@ -7183,35 +7187,187 @@ async function downloadProofs() {
     catch { toast(`Couldn't make ${x.label}.json. Try again in a moment.`); }
   }
 }
-function importIpynb() {
-  const lab = LAB;
-  const pick = h("input", { type: "file", accept: ".ipynb,application/x-ipynb+json,application/json", style: "display:none" });
-  pick.addEventListener("change", async () => {
-    const file = pick.files && pick.files[0]; pick.remove();
-    if (!file) return;
-    let nb;
-    try { nb = JSON.parse(await file.text()); if (!Array.isArray(nb.cells)) throw new Error(); }
-    catch { return toast("That isn't a Jupyter notebook (.ipynb)."); }
-    const src = (c) => Array.isArray(c.source) ? c.source.join("") : String(c.source || "");
-    const md = nb.cells.filter((c) => c.cell_type === "markdown" && src(c).trim()).slice(0, 200), code = nb.cells.filter((c) => c.cell_type === "code" && src(c).trim()).slice(0, 100);
-    if (!lab || LAB !== lab) return;
-    let came = 0;
-    try { for (const c of md) { await api("POST", `/labs/${enc(lab)}/notes`, { text: src(c).slice(0, 20000) }); came++; } }
-    catch (x) { toast(`${came} of ${md.length} text cells came in, then: ${x.message}`); }
-    if (LAB !== lab) {                              // another notebook was opened meanwhile: its code waits in the one it came for
-      const kept = keptDrafts(lab).concat(code.map((c) => ({ kind: "code", code: src(c), title: "", mins: "10", idea: "", replaces: null, of: null })));
-      try { localStorage.setItem(draftKey(lab), JSON.stringify(kept)); } catch {}
-      return toast(`From ${file.name}: ${came} text cell${came === 1 ? "" : "s"} and ${code.length} code cell${code.length === 1 ? "" : "s"} went to the notebook you imported into.`);
-    }
-    for (const c of code) { const d = { kind: "code", uid: ++draftUid, lab }; d.node = DRAFT.code(d, { code: src(c) }); ui.drafts.push(d); }
-    const before = new Set((NB ? NB.cells : []).map((c) => c.id));
-    incoming.lab = null;                            // your own import isn't "new": it's counted as seen, and you're taken to it
-    keepDrafts(); await refresh(true);
-    const firstNew = NB && NB.cells.find((c) => !before.has(c.id));
-    if (firstNew) jump(firstNew.id); else if (ui.drafts.length) { const d = ui.drafts[ui.drafts.length - code.length]; if (d && d.node) d.node.scrollIntoView({ block: "start" }); }
-    toast(`From ${file.name}: ${came} text cell${came === 1 ? "" : "s"}, and ${code.length} code cell${code.length === 1 ? "" : "s"} to run (kept on this device until you run them).`);
+// ------------------------------------------------------------------ import work done elsewhere (imports.py)
+// A Hugging Face Space, a GitHub repo, a ZIP or one .ipynb becomes a notebook: one sheet to give it, one to read what
+// came in, then cells that can run again here. Keys are always taken out first; nothing in it runs until you say.
+const IMPORTED = () => i16(s("path", { d: "M2 8h8M7 5l3 3-3 3" }), s("path", { d: "M10 2.5h3.5v11H10" }));     // came in: an arrow into a box
+async function sendZip(file, into) {
+  const q = new URLSearchParams({ name: file.name.slice(0, 120) }); if (into) q.set("into", into);
+  let r;
+  try { r = await fetch(`/imports/read?${q}`, { method: "POST", headers: { Authorization: "Bearer " + KEY, "Content-Type": "application/zip" }, body: file }); }
+  catch { throw new Error("Can't reach BouncingMoon, so that wasn't sent. Try again in a moment."); }
+  let data = null; try { data = await r.json(); } catch {}
+  if (!r.ok) { const e = new Error(data && typeof data.detail === "string" ? data.detail : r.status === 413 ? "That file is too big to import. Drop the folder that matters." : "That didn't work. Try again."); e.status = r.status; e.data = data; throw e; }
+  return data;
+}
+function importSheet(into) {
+  const lab = into && NB && LAB === into ? NB.lab : null;
+  const link = input({ placeholder: "https://huggingface.co/spaces/… or https://github.com/…", "aria-label": "A link to a Hugging Face Space or a GitHub repo", "data-k": "import-link", class: "field mono" });
+  const pick = h("input", { type: "file", accept: ".zip,.ipynb,application/zip", style: "display:none", "data-k": "import-file" });
+  const chosen = h("p", { class: "hint", "data-k": "import-chosen" });
+  const blue = h("p", { class: "need", role: "status", "data-k": "import-private" });
+  let file = null;
+  const take = (f) => { if (!f) return; if (!/\.(zip|ipynb)$/i.test(f.name)) { chosen.textContent = "Drop a .zip or a .ipynb."; return; } file = f; link.value = ""; chosen.textContent = `${f.name} · ${size(f.size)}`; };
+  pick.addEventListener("change", () => take(pick.files && pick.files[0]));
+  link.addEventListener("input", () => { if (link.value.trim()) { file = null; chosen.textContent = ""; } blue.textContent = ""; });
+  const drop = h("div", { class: "idrop", tabindex: "0", role: "button", "data-k": "import-drop", "aria-label": "Drop a ZIP or a .ipynb, or choose one",
+    onclick: () => pick.click(), onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick.click(); } },
+    ondragover: (e) => { e.preventDefault(); e.currentTarget.classList.add("over"); }, ondragleave: (e) => e.currentTarget.classList.remove("over"),
+    ondrop: (e) => { e.preventDefault(); e.currentTarget.classList.remove("over"); take(e.dataTransfer.files && e.dataTransfer.files[0]); } },
+    ICON.files(), h("p", { class: "idrop-t", text: "Drop a ZIP or a .ipynb" }), h("p", { class: "mono dim", text: "code/ · logs/ · results/ · README.md" }),
+    h("span", { class: "link", text: "Choose a file" }));
+  const into_ = select([["new", "A new notebook"], ...(lab ? [[lab.id, lab.name]] : [])], lab ? lab.id : "new", { "aria-label": "Into", "data-k": "import-into" });
+  const row = (icon, label, value) => h("div", { class: "iset" }, icon || h("span"), h("span", { text: label }), value);
+  const settings = h("div", { class: "isets" }, h("h3", { class: "ih3", text: "Settings" }),
+    row(ICON.files(), "Into", into_),
+    row(null, "Who sees it", h("span", { class: "dim", text: "Only you, until it has a licence" })),
+    row(ICON.lock(), "Keys and tokens", h("span", { text: "Always taken out" })),
+    row(null, "Largest file", h("span", { class: "mono", text: "50 MB" })));
+  return sheet({ title: "Import work", wide: true, yes: "Read it", busy: "Reading…",
+    body: h("div", { class: "igrid" }, h("div", null, drop, pick, chosen, h("p", { class: "ior", text: "or a link" }), link, blue), settings),
+    run: async () => {
+      blue.textContent = "";
+      const where = into_.value === "new" ? null : into_.value;
+      let o;
+      try { o = file ? await sendZip(file, where) : link.value.trim() ? await api("POST", "/imports/read", { url: link.value.trim(), into: where }) : null; }
+      catch (x) { const d = x.data && x.data.detail;
+        if (d && d.private) { blue.textContent = d.message; const e = new Error(""); throw e; }
+        throw x; }
+      if (!o) { throw new Error("Drop a ZIP, or paste a link."); }
+      return o;
+    } }).then((o) => { if (o && o.id) readingSheet(o); });
+}
+const size = (n) => n < 1024 ? `${n} bytes` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+// Reading it: what came in and what each thing becomes, what was left out or taken out, and one recommended tap
+function readingSheet(o) {
+  const src = o.source || {}, rec = o.recommend || {}, into = o.into || "new";
+  const make = (rerun) => press(async () => {
+    const x = await api("POST", `/imports/${enc(o.id)}/make`, { rerun, into });
+    closeSheets(); go(`n/${x.lab}`);
+    if (x.error) toast(x.error);
+    return x.reruns && x.reruns.length ? `Imported. ${plural(x.reruns.length, "rerun")} started` : "Imported";
   });
-  document.body.append(pick); pick.click();
+  const t = o.test, f = t && t.fields;
+  const tests = f ? h("p", { class: "itest" }, h("span", { class: "dim", text: "The test it locks, drafted from the README: " }), t.sentence,
+    t.guessed && t.guessed.length ? h("span", { class: "dim", text: ` The ${listWords(t.guessed)} ${t.guessed.length === 1 ? "is a guess" : "are guesses"}: change ${t.guessed.length === 1 ? "it" : "them"} in the drafted test before locking.` }) : null) : null;
+  const recBox = h("div", { class: "irec" + (rec.blue ? " blue" : ""), "data-k": "import-recommend" },
+    h("p", { class: rec.blue ? "need ilab" : "ilab", text: rec.blue ? "Needs you" : "Recommended" }), h("h3", { class: "ih2", text: rec.title }),
+    h("p", { text: rec.says }), rec.action === "claim" ? tests : null,
+    h("div", { class: "row" }, h("button", { class: "btn primary", type: "button", "data-k": "import-yes", onclick: make(rec.action === "claim" ? "claim" : "none") },
+      rec.yes, rec.minutes ? h("span", { class: "bq", text: ` · ${rec.minutes} min` }) : null),
+      rec.alt ? h("button", { class: "btn", type: "button", "data-k": "import-only", onclick: make("none") }, rec.alt) : null,
+      rec.all ? h("button", { class: "btn", type: "button", "data-k": "import-all", onclick: make("all") }, `Rerun all ${rec.all.n}`, h("span", { class: "bq", text: ` · ${rec.all.minutes} min` })) : null));
+  const found = h("div", { class: "tablewrap" }, h("table", { class: "t ifound" }, h("thead", null, h("tr", null, ...["Found", "Becomes", "Detail"].map((x) => h("th", { scope: "col", text: x })))),
+    ...(o.found || []).map((g) => h("tbody", null, h("tr", { class: "igrp" }, h("th", { scope: "rowgroup", colspan: "3" }, g.group, h("span", { class: "dim", text: ` ${g.rows.length + (g.more || 0)}` }))),
+      ...g.rows.slice(0, 40).map((r) => h("tr", null, h("td", { class: "id", text: r.path }), h("td", { text: r.becomes }), h("td", { class: r.bold ? "" : "dim" }, r.bold ? h("b", { text: r.detail }) : r.detail,
+        r.claim ? h("span", { class: "need", text: ` · the claim rests on ${r.claim === 1 ? "1 run" : r.claim + " runs"}` }) : null))),
+      g.rows.length > 40 || g.more ? h("tr", null, h("td", { colspan: "3", class: "dim", text: `and ${g.rows.length - Math.min(40, g.rows.length) + (g.more || 0)} more` })) : null))));
+  const side = (title, items) => items.length ? h("div", { class: "iside" }, h("h3", { class: "ih3" }, title, h("span", { class: "dim", text: ` ${items.length}` })), h("ul", { class: "ilist" }, ...items)) : null;
+  const unplaced = (o.unplaced || []).map((u) => h("li", null, h("span", { class: "mono", text: u.path }), h("span", { class: "dim", text: u.why })));
+  const taken = [...(o.taken_out || []).map((x) => h("li", null, h("span", { class: "mono", text: `${x.file}, line ${x.line}` }), h("span", { class: "dim", text: `${x.kind}. Not stored anywhere in the notebook.` }))),
+    ...(o.refused || []).map((x) => h("li", null, h("span", { class: "mono", text: x.file }), h("span", { class: "dim", text: x.why })))];
+  const runs = o.runs || {}, cloud = o.cloud || {}, left = cloud.ok ? cloud.left : null;
+  const bar = (label, mins) => { const most = Math.max(mins, left || 0, 1);
+    return h("div", { class: "ibar" }, h("span", { text: label }), h("span", { class: "itrack" }, h("span", { class: "ifill" + (left != null && mins > left ? " short" : ""), style: `width:${Math.min(100, 100 * mins / most)}%` }),
+      left != null ? h("span", { class: "iline", style: `left:${Math.min(100, 100 * left / most)}%` }) : null), h("span", { class: "mono", text: `${mins} min` })); };
+  const time = runs.all ? h("div", { class: "iside" }, h("h3", { class: "ih3", text: "Cloud time" }),
+    runs.claim ? bar(`The ${runs.claim === 1 ? "run" : runs.claim} the claim needs`, runs.claim_minutes) : null, bar(`All ${runs.all} runs`, runs.all_minutes),
+    h("p", { class: "hint", text: left != null ? `The line is the notebook's ${left} min left${cloud.limit ? ` of ${cloud.limit}` : ""}.${runs.gpu ? ` ${plural(runs.gpu, "run")} need a GPU and aren't counted.` : ""}` : cloud.why || "" })) : null;
+  const lic = o.licence ? h("span", null, "Licence ", h("b", { text: o.licence.name }), h("span", { class: "dim", text: ` · ${o.licence.from}` }))
+    : h("span", { class: "need", "data-k": "import-nolicence" }, "● No licence found: it imports privately, visible only to you. Share stays off until you set one.");
+  const head = h("div", { class: "ihead" }, h("p", { class: "mono dim", text: [src.label, src.commit ? `commit ${src.commit.slice(0, 7)}` : null, "read just now", "nothing is made yet"].filter(Boolean).join(" · ") }),
+    h("div", { class: "row isetrow" }, h("span", null, "Into ", h("b", { text: into === "new" ? "a new notebook" : o.into_name || "this notebook" })), lic,
+      h("span", null, ICON.lock(), " Keys and tokens always taken out"), h("span", { class: "mono dim", style: "margin-left:auto", text: `${plural((o.found || []).reduce((n, g) => n + g.rows.length + (g.more || 0), 0), "file")} · ${size(o.bytes || 0)}` })));
+  const claim = o.claim ? h("div", { class: "iside" }, h("h3", { class: "ih3", text: "The README's claim" }), h("blockquote", { class: "iquote", text: `“${o.claim.text}”` }),
+    h("p", { class: "hint", text: `README.md, line ${o.claim.line}.${o.claim.word ? ` It calls it “${o.claim.word.word}”.` : ""} The hub hasn't checked it.` })) : null;
+  return sheet({ title: "Import work", full: true, pinned: true, yes: null, no: "Cancel",
+    body: [head, recBox, h("div", { class: "icols" }, h("div", null, h("h3", { class: "ih3", text: "What it found" }), found),
+      h("div", null, claim, side("Couldn't place", unplaced), side("Taken out", taken), time))] });
+}
+const LICENCE_NOTE = "Only you see this notebook: the imported work has no licence. Share stays off until it has one.";
+function licenceSheet(c) {
+  const pick = select((c.licences || ["MIT", "Apache-2.0", "BSD-3-Clause", "CC-BY-4.0"]).map((x) => [x, x]), "MIT", { "aria-label": "Licence", "data-k": "licence-pick" });
+  return sheet({ title: "Set its licence", yes: "Set the licence", body: [h("p", { text: "Pick the licence its author gave it. With one, you can share this notebook and add people." }), field("Licence", pick)],
+    run: () => api("PUT", `/imports/${enc(c.id)}/licence`, { licence: pick.value }) });
+}
+// The import itself: where it came from, its licence, the README's claim as a drafted test, and one step to rerun it
+function importCell(c) {
+  const src = c.source || {}, head = isHead(), n = c.claim_runs || 0;
+  const line = h("p", { class: "iline1" }, h("b", { text: "Imported" }), ` from ${src.label}`, src.commit ? h("span", { class: "mono", text: ` @ ${src.commit.slice(0, 7)}` }) : null,
+    h("span", { class: "dim", text: ` · ${stamp(c.time)} · ${plural(c.scripts || 0, "script")}` }));
+  const lic = c.licence ? h("p", { class: "dim", text: `Licence: ${c.licence.name} (${c.licence.from})` })
+    : h("div", { class: "needs", "data-k": "import-licence-" + c.id }, h("p", { class: "need", text: "● " + LICENCE_NOTE }),
+      head ? h("button", { class: "btn small", type: "button", "data-k": "set-licence-" + c.id, onclick: () => licenceSheet(c) }, "Set its licence") : null);
+  const claim = c.claim ? [h("p", { class: "iclaim" }, `“${c.claim.text}”`),
+    h("p", { class: "dim", text: `${src.owner || "Its author"}'s README, line ${c.claim.line}${c.claim.word ? `, calls it “${c.claim.word.word}”` : ""}. The hub hasn't checked it.` })] : [];
+  const going = c.test_id ? h("div", { class: "checks" }, n ? h("span", { text: `The claim rests on ${plural(n, "run")}:` }) : null,
+    c.same ? h("span", { class: "ok" }, "✓ ", `${c.same} the same here`) : null, c.differ ? h("span", { class: "no" }, "✕ ", `${c.differ} differ`) : null,
+    c.waiting ? h("span", { class: "wk" }, "● ", `${c.waiting} running`) : null, cellLink(c.test_id, "See the test")) : null;
+  const guess = !!(c.test && (c.test.guessed || []).includes("metric")), started = c.same || c.differ || c.waiting;
+  const lockRun = (label) => h("button", { class: "btn primary small", type: "button", "data-k": "import-lockrun-" + c.id,
+    onclick: press(async () => { const x = await api("POST", `/imports/${enc(c.id)}/lock`); return x.reruns.length ? `${plural(x.reruns.length, "rerun")} started` : "Locked"; }) },
+    label, c.claim_minutes ? h("span", { class: "bq", text: ` · ${c.claim_minutes} min` }) : null);
+  const ask = !head || !n ? null : !c.test_id && c.draft ? h("div", { class: "needs", "data-k": "import-lock-" + c.id }, h("p", { class: "need ilab", text: "Needs you" }),
+    h("p", { text: guess ? "The runs print more than one metric that fits the README's claim. Pick one in the drafted test, then lock it."
+      : `The README's claim is drafted as a test. Lock it, and the ${n === 1 ? "run" : n + " runs"} it rests on run again here.` }),
+    c.test && c.test.sentence ? h("p", { class: "dim", text: c.test.sentence }) : null,
+    h("div", { class: "row" }, guess ? null : lockRun(`Lock and rerun ${n === 1 ? "it" : "the " + n}`),
+      h("button", { class: guess ? "btn primary small" : "link", type: "button", onclick: () => jump(c.draft) }, guess ? "Open the drafted test" : "Change the test first")))
+    : c.test_id && !started ? h("div", { class: "needs", "data-k": "import-rerun-" + c.id }, h("p", { class: "need ilab", text: "Needs you" }),
+      h("p", { text: `The test is locked. Rerun the ${n === 1 ? "run" : n + " runs"} it rests on, so they can count.` }), h("div", { class: "row" }, lockRun(`Rerun ${n === 1 ? "it" : "the " + n}`))) : null;
+  const out = [...(c.taken_out || []).map((x) => `${x.kind} in ${x.file}, line ${x.line}`), ...(c.refused || []).map((x) => `${x.file}, refused whole`)];
+  const taken = out.length ? h("p", { class: "dim" }, `Taken out before anything was kept: ${out.slice(0, 4).join("; ")}${out.length > 4 ? `; and ${out.length - 4} more` : ""}.`) : null;
+  const left = (c.unplaced || []).length ? h("p", { class: "dim", text: `Left out: ${c.unplaced.slice(0, 4).map((u) => u.path).join(", ")}${c.unplaced.length > 4 ? ` and ${c.unplaced.length - 4} more` : ""}.` }) : null;
+  return cell(c.id, { cls: "gap imp", mark: h("span", { class: "mk dim", title: "Imported" }, IMPORTED(), h("span", { class: "vh", text: " Imported" })) },
+    line, lic, ...claim, ask, going, taken, left);
+}
+// One imported script: its code in a dashed box, its imported runs as rows, and what each run did here
+function hereWord(here) {
+  if (!here) return h("span", { class: "dim" }, IMPORTED(), " Imported");
+  if (["proposed", "approved", "running"].includes(here.status)) return h("span", { class: "wk" }, "● ", here.status === "proposed" ? "Waits for an OK" : "Running");
+  if (here.verdict === "same") return h("span", { class: "ok" }, "✓ Same here", here.counted ? h("span", { class: "dim", text: " · counts" }) : null);
+  if (here.verdict === "different") return h("span", { class: "no" }, "✕ Differs");
+  if (here.verdict === "nothing") return h("span", { class: "dim", text: "Ran here · nothing to compare" });
+  return h("span", { class: "no", text: `✕ ${(here.status || "failed").replace("_", " ")}` });
+}
+const moved = (here) => here && here.verdict === "different" && here.diffs && here.diffs.length ? h("p", { class: "imoved" },
+  h("span", { class: "no", text: "Moved: " }), here.diffs.slice(0, 6).map((d) => `${d.name} ${d.arm || ""} seed ${d.seed ?? "–"}: ${d.was ?? "none"} → ${d.now ?? "none"}`).join(" · "),
+  here.diffs.length > 6 ? ` · and ${here.diffs.length - 6} more` : "") : null;
+function importedCell(c) {
+  const rows = c.rows || [], member = isPerson() && NB.me.member, arms = [c.arm, c.baseline].filter((a) => a && rows.some((r) => r.means && a in r.means));
+  const all = rows.length ? rows.every((r) => r.here && r.here.verdict === "same") : !!(c.here && c.here.status === "done");
+  const counts = rows.some((r) => r.here && r.here.counted);
+  const again = (row) => press(async () => { const x = await api("POST", `/imports/${enc(c.import)}/rerun`, { script: c.id, row }); return x.reruns.some((r) => r.already) ? "Already running" : "Started"; });
+  const btn = member && !c.gpu ? h("button", { class: "btn small", type: "button", "data-k": "rerun-" + c.id, onclick: again(null) }, "↻ Run it again here") : null;
+  const top = h("div", { class: "checks ihd" }, all ? h("span", { class: "ok" }, "✓ ", h("b", { text: "Ran again here: the same output" })) : h("span", null, IMPORTED(), " ", h("b", { text: "Imported" })),
+    h("span", { class: "dim", text: `${c.author ? c.author + " · " : ""}${c.source}${c.commit ? " @ " + c.commit.slice(0, 7) : ""}` }),
+    h("span", { class: counts ? "ok" : "dim", text: counts ? "Counts toward the claim" : "Counts toward no verdict yet" }),
+    c.gpu ? h("span", { class: "need", text: "Needs a GPU: reruns here run on CPUs for now" }) : null, c.network ? h("span", { class: "dim", text: "reaches the internet" }) : null,
+    h("span", { class: "end" }, btn));
+  const box = h("div", { class: "box" + (all ? "" : " dashed") }, h("pre", null, ...python(folded(c.code, "code-" + c.id, 12)[0])));
+  const more = folded(c.code, "code-" + c.id, 12)[1];
+  const path = h("p", { class: "ipath mono dim", text: `${c.path} · ${plural(c.lines || 0, "line")}` });
+  const table = rows.length ? h("div", { class: "tablewrap" }, h("table", { class: "t irows" },
+    h("thead", null, h("tr", null, h("th", { scope: "col", text: "Run" }), h("th", { scope: "col", class: "num", text: "Took there" }),
+      ...arms.map((a) => h("th", { scope: "col", class: "num", text: a })), h("th", { scope: "col", text: "Here" }), h("th", { scope: "col" }, h("span", { class: "vh", text: "More" })))),
+    h("tbody", null, ...rows.flatMap((r) => [h("tr", null, h("td", { class: "id" }, r.label, r.claim ? h("span", { class: "dim", text: " · claim" }) : null),
+      h("td", { class: "num", text: r.seconds ? dur(r.seconds) : "–" }),
+      ...arms.map((a) => h("td", { class: "num", text: r.means && a in r.means ? Number(r.means[a]).toPrecision(3) : "–" })),
+      h("td", null, hereWord(r.here)),
+      h("td", { class: "num" }, h("button", { class: "ib", type: "button", title: "More", "aria-label": `More for ${r.label}`, "aria-haspopup": "menu", "data-k": `row-${c.id}-${r.n}`,
+        onclick: (e) => menu(e.currentTarget, [member && !c.gpu ? { label: "Run it again here", run: again(r.n) } : null,
+          r.log ? { label: "Its imported output", run: () => sheet({ title: `${c.path} · ${r.label}`, wide: true, yes: null, no: "Close", body: h("pre", { class: "out", text: r.log }) }) } : null,
+          r.here && NB.cells.some((k) => k.id === r.here.run) ? { label: "Its output here", run: () => outHere(r.here.run) } : null].filter(Boolean)) }, "⋯")))].concat(
+      r.here && r.here.verdict === "different" ? [h("tr", { class: "imv" }, h("td", { colspan: String(arms.length + 4) }, moved(r.here)))] : []))))) : null;
+  const caption = rows.length && arms.length ? h("p", { class: "hint", text: `Mean ${c.metric} over each run's seeds, as the imported output printed it.` }) : null;
+  const whole = !rows.length ? (c.here ? h("div", null, h("p", null, hereWord(c.here)), c.here.log ? h("pre", { class: "out", text: c.here.log }) : null)
+    : h("p", { class: "dim nosaved", text: "No saved output. Its first output comes when it runs here." })) : null;
+  return cell(c.id, { cls: "imported" + (all ? " same" : ""), mark: all ? tick(null) : h("span", { class: "mk dim", title: "Imported" }, IMPORTED(), h("span", { class: "vh", text: " Imported" })) },
+    top, box, more, path, table, caption, whole);
+}
+function outHere(run) {
+  const x = NB.cells.find((k) => k.id === run);
+  return sheet({ title: x ? x.title : "Ran here", wide: true, yes: null, no: "Close", body: h("pre", { class: "out", text: x ? x.log || x.error || "(no output yet)" : "" }) });
 }
 async function runAll() {
   const lab = LAB, mine = ui.drafts.filter((d) => d.kind === "code" && d.submit && d.data && d.data.code.trim() && d.lab === lab);
@@ -7272,7 +7428,7 @@ function fileMenu() {
     member ? { label: downloadingNotebookZip ? "Preparing notebook ZIP…" : "Download notebook as ZIP",
       icon: "down", off: downloadingNotebookZip, run: downloadNotebookZip } : null,
     NB ? { label: "Download as .ipynb", icon: "down", run: downloadIpynb } : null, NB ? { label: "Download as Markdown", icon: "down", run: downloadMarkdown } : null,
-    NB ? { label: "Download the proof files", icon: "down", run: downloadProofs } : null, member ? { label: "Upload a .ipynb…", title: "As text and code cells", run: importIpynb } : null, "-",
+    NB ? { label: "Download the proof files", icon: "down", run: downloadProofs } : null, member ? { label: "Import work…", title: "A Hugging Face Space, a GitHub repo, a ZIP or a .ipynb, as cells to run again here", run: () => importSheet(LAB) } : null, "-",
     NB && (head || NB.lab.shared) ? { label: "Share…", icon: "share", about: NB.lab.shared ? "link on" : "", run: shareSheet } : null,
     NB ? { label: "Activity", icon: "clock", check: ui.side === "activity" ? true : undefined, title: "Everything that happened", run: () => showSide("activity") } : null, "-",
     head ? (NB.lab.archived ? { label: "Restore from archive", run: () => archiveNotebook(false) } : { label: "Archive", title: "Keeps everything; nothing new starts", run: () => archiveNotebook(true) }) : null,
