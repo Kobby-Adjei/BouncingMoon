@@ -67,8 +67,7 @@ Code: `relay/` (FastAPI and SQLite hub, vanilla JS app in `relay/web/`). Product
 - **Open follow-ups:**
   - nights with only connected agents depend on their wake-up helpers, and nothing reassigns a task nobody picks up;
   - packages aren't hash-pinned;
-  - reruns aren't tied to the exact image;
-  - early METRIC lines are lost when an experiment's log is truncated.
+  - reruns aren't tied to the exact image.
 
 ## Design and words (`relay/web/`)
 

@@ -150,3 +150,40 @@ def test_a_passing_receipt_lists_only_the_relied_on_checks(board):
     assert r["status"] == "survived"
     assert [x["task"] for x in r["checks"]] == [k_hold], r["checks"]
     assert RC.verify(r, c.get("/v1/receipt-key").json()["key"]) == []
+
+
+def test_a_long_cell_output_keeps_its_metric_lines_and_its_receipt_checks_offline(board, monkeypatch):
+    """Dec 14: a code cell's output was stored as its last 50,000 characters, while the gate counted the whole output and
+    the receipt pinned the whole output's hash. METRIC lines printed early were gone from the stored output, so nobody
+    could check the receipt from what the hub keeps. Now it's cut as a run's log is (its end, and every METRIC line):
+    the gate counts that text and the receipt pins it."""
+    from relay import experiments as EX, sandbox as SB
+    monkeypatch.setattr(SB, "STDOUT_MAX", 3000)
+    code = P._code
+    monkeypatch.setattr(P, "_code", lambda *a: code(*a) + "\nprint('a long training log line ' * 400)")   # METRIC lines, then a long tail
+    c, app, kobby, labx = board
+    won, lost = _survivor(c, app, kobby, labx)                    # the same verdicts as with the whole output
+    r = c.get(f"/hypotheses/{won['id']}/receipt", headers=H(kobby)).json()
+    key = c.get("/v1/receipt-key").json()["key"]
+    outs = {}
+    with app.state.store.ro() as cx:
+        for x in r["runs"]:
+            outs[x["id"]] = cx.execute("SELECT stdout FROM code_runs WHERE id=?", (int(x["id"].split(":")[1]),)).fetchone()["stdout"]
+    assert any(o.startswith(EX.CUT_HEAD) for o in outs.values()), "no output was cut: the test proves nothing"
+    assert all(len(o) <= 3000 and "METRIC name=acc" in o for o in outs.values())
+    assert RC.verify(r, key, outputs=outs) == []                  # the counted numbers rebuild from what the hub stored
+    assert all(x["stdout_whole"] is False for x in r["runs"] if outs[x["id"]].startswith(EX.CUT_HEAD))   # hashed as stored
+
+
+def test_a_cell_whose_metric_lines_overflow_the_cut_keeps_every_one_the_gate_reads():
+    """Codex on #214: past the cut's METRIC room the block is full and only it counts, which could change a verdict.
+    Such an output is kept at a run log's size instead, whose block holds every METRIC line the gate reads."""
+    from relay import sandbox as SB
+    from relay.hypotheses import parse_metrics
+    lines = [f"METRIC name=acc value={i / 1000:.3f} seed={i} arm=new note=padding-for-a-wide-line-{'x' * 20}" for i in range(1500)]
+    text = "\n".join(lines) + "\n" + "a long training log line\n" * 4000
+    assert len(text) > SB.STDOUT_MAX and sum(map(len, lines)) > SB.STDOUT_MAX // 2
+    kept = SB.kept_output(text)
+    assert parse_metrics(kept) == parse_metrics(text) and len(parse_metrics(kept)) == 1500
+    short = "METRIC name=acc value=1 seed=0 arm=new\ndone\n"
+    assert SB.kept_output(short) == short                        # within the limit: kept exactly as printed
