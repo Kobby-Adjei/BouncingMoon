@@ -818,10 +818,11 @@ def launcher(path: str, code: str, args: list, files: dict) -> str:
 
 
 def compare(imported_log: str, here_log: str) -> dict:
-    """Did the run here print exactly the numbers the imported run did? Read from both outputs' METRIC lines."""
+    """Did the run here print exactly the numbers the imported run did? Read from both outputs' METRIC lines, or, when the
+    imported output has none, from the numbers in it (compare_numbers)."""
     a, b = table(imported_log), table(here_log)
     if not a:
-        return {"verdict": "nothing", "diffs": []}
+        return compare_numbers(imported_log, here_log)
     diffs = []
     for k in sorted(set(a) | set(b), key=str):
         x, y = a.get(k), b.get(k)
@@ -831,6 +832,157 @@ def compare(imported_log: str, here_log: str) -> dict:
             "moved": len(diffs)}
 
 
+# ------------------------------------------------------------ outputs without METRIC lines: their numbers, by where they sit
+# A rerun of a run whose saved output has no METRIC lines is compared by the numbers in it: each number keyed by its line
+# (the line with its numbers taken out) and its place on the line, or by its path in a JSON output. What changes from one
+# run to the next on its own is left out: progress bars (tqdm), clock times and dates, durations and timings, process ids,
+# ports, memory addresses and hashes, version numbers, and digits inside names (blue_share_steps_45000). Numbers the
+# rerun prints that the imported output didn't (a new warning) don't count against it. None of this is METRIC: these
+# numbers count toward no verdict.
+NUM = re.compile(r"(?<![\w.])[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?(?![\w.])")
+NOISE_TEXT = [re.compile(x) for x in (
+    r"\d{4}-\d{2}-\d{2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?",   # dates, timestamps
+    r"\b\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?\b",                                                 # clock times, 00:15<02:20
+    r"\b0x[0-9a-fA-F]+\b", r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",   # addresses, uuids
+    r"\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,}\b",                                          # hashes, commits
+    r"\bv?\d+(?:\.\d+){2,}\b",                                                                     # versions, addresses
+    r"[-+]?\d+(?:\.\d+)?\s*(?:ms|µs|us|ns|s|sec|secs|seconds?|mins?|minutes?|h|hrs?|hours?)\b(?!\s*[=:])",  # durations
+    r"[-+]?\d+(?:\.\d+)?\s*(?:it/s|s/it|steps/s|samples/s|tok/s|tokens/s)",                          # rates
+)]
+NOISE_WORD = re.compile(r"(?:^|[\s_.\-\"'{,(\[])(?P<w>time|times|timestamp|took|elapsed|duration|runtime|wall|walltime|seconds?|secs?|"
+                        r"ms|minutes?|mins?|hours?|pid|ppid|port|date|eta|speed|throughput|mem|memory|rss|gpu_mem|uptime|"
+                        r"started|finished|start_time|end_time|created|updated)[\s\"':=]*$", re.I)
+MACHINE = {"pid", "ppid", "port", "speed", "throughput", "mem", "memory", "rss", "gpu_mem"}
+
+
+def aside_of(label: str) -> Optional[str]:
+    """A bare number under a timing or machine label (time: 0.81, "seconds": 166.2, pid 4242) is kept but set apart:
+    "timing" or "machine". It may be noise, or a result (a survival time), so a move is shown, never hidden."""
+    m = NOISE_WORD.search(label)
+    return None if not m else "machine" if m.group("w").lower() in MACHINE else "timing"
+PROGRESS = re.compile(r"\d+%\|.*\||\|[█▏▎▍▌▋▊▉ #=>-]{3,}\||\b\d+/\d+\s*\[\d|it/s\]|s/it\]|^\s*(?:epoch|step|batch)?\s*\d+/\d+\s*$", re.I)
+
+
+def _flat(v, path: str, out: list) -> None:
+    if isinstance(v, dict):
+        for k, x in v.items():
+            _flat(x, f"{path}.{k}" if path else str(k), out)
+    elif isinstance(v, list):
+        for i, x in enumerate(v):
+            _flat(x, f"{path}[{i}]", out)
+    elif isinstance(v, (int, float)) and not isinstance(v, bool):
+        out.append((path, path, float(v), aside_of(path.rsplit(".", 1)[-1].split("[")[0])))
+
+
+def numbers_of(log: str, raw: bool = False) -> list:
+    """[(key, name, value, aside)]: the numbers an output printed, in order, each with where it sits (see above), and
+    "timing" or "machine" for one set apart (aside_of). `raw`: every number on every line, noise and all (what a plain
+    number diff would compare; kept to measure the noise rules)."""
+    text = (log or "")[:4 * 2 ** 20]
+    out = []
+    if not raw:
+        try:                                              # an output that is one JSON document
+            _flat(json.loads(text), "", out)
+            return out
+        except Exception:                                 # not JSON, or JSON too deep to walk: read as text
+            out = []
+    seen, header = {}, None
+    for line in re.split(r"[\r\n]+", text):
+        if not line.strip() or line.lstrip().startswith("METRIC"):
+            continue
+        cols, numeric = header, bool(NUM.search(line))   # a line of words is a table's header for the rows under it
+        names = line.split()
+        header = (cols if numeric and cols and len(names) == len(cols) else None if numeric
+                  else names if len(names) >= 2 and all(re.fullmatch(r"[A-Za-z_][\w.%/()-]{0,40}", w) for w in names) else None)
+        if not raw:
+            if PROGRESS.search(line):
+                continue
+            st = line.strip()
+            if st.startswith(("{", "[")):
+                k0 = len(out)
+                try:                                      # a JSON line
+                    _flat(json.loads(st), "", out)
+                    n = seen["{json}"] = seen.get("{json}", 0) + 1
+                    out[k0:] = [(f"{k}#{n}", name, v, a) for k, name, v, a in out[k0:]]
+                    continue
+                except Exception:
+                    del out[k0:]
+            for rx in NOISE_TEXT:
+                line = rx.sub(" ~ ", line)
+        hits = list(NUM.finditer(line))
+        if not hits:
+            continue
+        shape = NUM.sub("#", line).strip()
+        n = seen[shape] = seen.get(shape, 0) + 1
+        words = line.split()
+        for j, m in enumerate(hits):
+            before = line[:m.start()]
+            name = " ".join(before.replace("~", " ").split()).rstrip(" :=,;([{") or f"number {j + 1} of “{shape[:40]}”"
+            if cols and len(cols) == len(words):          # a row of a table under its header: the row's name and the column's
+                name = f"{words[0]} {cols[len(before.split())]}" if len(before.split()) < len(cols) else name
+            try:
+                out.append((f"{shape}|{j}|{n}", name[-80:], float(m.group(0)), None if raw else aside_of(before)))
+            except ValueError:
+                continue
+    return out
+
+
+def compare_numbers(imported_log: str, here_log: str, raw: bool = False) -> dict:
+    """The same comparison as compare's, for outputs without METRIC lines: every number the imported output printed,
+    against the number in the same place here."""
+    a = numbers_of(imported_log, raw)
+    if not a:                                             # no numbers at all: its words, line by line
+        lines = lambda t: [" ".join(l.split()) for l in re.split(r"[\r\n]+", t or "") if l.strip() and not PROGRESS.search(l)]
+        was, now = lines(imported_log), lines(here_log)
+        if not was:
+            return {"verdict": "nothing", "diffs": [], "by": "numbers"}
+        k = next((i for i, l in enumerate(was) if i >= len(now) or now[i] != l), None)
+        return ({"verdict": "same", "diffs": [], "n": 0, "moved": 0, "by": "text"} if k is None else
+                {"verdict": "different", "diffs": [{"name": f"line {k + 1}", "seed": None, "arm": None, "was": was[k][:200],
+                                                    "now": now[k][:200] if k < len(now) else None}], "n": 0, "moved": 1, "by": "text"})
+    b = {k: v for k, _, v, _ in numbers_of(here_log, raw)}
+    moved = [{"name": name, "seed": None, "arm": None, "was": v, "now": b.get(k), **({"aside": side} if side else {})}
+             for k, name, v, side in a if b.get(k) != v]
+    diffs = [d for d in moved if "aside" not in d]
+    aside = [d for d in moved if "aside" in d]            # timing or machine numbers that moved: shown, set apart
+    verdict = "different" if diffs else "apart" if aside else "same"
+    return {"verdict": verdict, "diffs": (diffs[:40] + aside[:10]), "n": len(a), "moved": len(diffs), "aside": len(aside), "by": "numbers"}
+
+
+def stated_numbers(readme: Optional[str], claim: Optional[dict]) -> list:
+    """The results a README states: numbers with decimals in its claim and in its tables (0.878, −0.789), with their
+    precision. Settings (50 runs, step 50,000) have none, so they aren't taken for results."""
+    if not readme:
+        return []
+    text = (claim or {}).get("text") or ""
+    text += "\n" + "\n".join(l for l in readme.split("\n") if l.lstrip().startswith("|"))
+    out = []
+    for m in re.finditer(r"(?<![\w.])([-−–]?)(\d+)\.(\d+)(?![\w.])", text):
+        v = float(f"{'-' if m.group(1) else ''}{m.group(2)}.{m.group(3)}")
+        if (v, len(m.group(3))) not in out:
+            out.append((v, len(m.group(3))))
+    return out
+
+
+def rests_on(scripts: dict, stated: list) -> dict:
+    """{script path: [row]}: the runs whose saved output holds at least two of the README's stated results (one, when it
+    states one), as printed or rounded to the README's precision. Read from outputs without METRIC lines."""
+    if not stated:
+        return {}
+    need = min(2, len(stated))
+    out = {}
+    for path, s in scripts.items():
+        for i, x in enumerate(s["runs"]):
+            log = x.get("log") or ""
+            if not log or table(log):
+                continue
+            vals = {v for _, _, v, _ in numbers_of(log)}
+            hit = sum(1 for v, d in stated if any(round(y, d) == v for y in vals))
+            if hit >= need:
+                out.setdefault(path, []).append(i)
+    return out
+
+
 class ReadIn(BaseModel):
     url: str = Field(min_length=3, max_length=500)
     into: Optional[str] = Field(default=None, max_length=40)
@@ -838,7 +990,7 @@ class ReadIn(BaseModel):
 
 class MakeIn(BaseModel):
     into: str = Field(default="new", max_length=40)
-    rerun: str = Field(default="none", pattern=r"^(claim|all|none)$")
+    rerun: str = Field(default="none", pattern=r"^(claim|all|fit|none)$")
 
 
 class RerunIn(BaseModel):
@@ -1036,6 +1188,7 @@ class Imports:
         scripts = r["scripts"]
         found_scripts, outputs, data = [], [], []
         claim_rows = claim_rows_of(scripts, fields)
+        rests = {} if claim_rows else rests_on(scripts, stated_numbers(r["readme"], r["claim"]))
         for path, s in scripts.items():
             runs = s["runs"]
             took = [x["seconds"] for x in runs if x.get("seconds")]
@@ -1048,7 +1201,7 @@ class Imports:
                 detail.append("needs a GPU")
             if s["network"]:
                 detail.append("reaches the internet")
-            n_claim = len(claim_rows.get(path, []))
+            n_claim = len(claim_rows.get(path, [])) or len(rests.get(path, []))
             found_scripts.append({"path": path, "becomes": f"Code cell, {len(runs)} run{'s' if len(runs) != 1 else ''}" if runs else "Code cell",
                                   "detail": " · ".join(detail) if detail else "No saved output", "bold": not runs,
                                   "claim": n_claim})
@@ -1079,6 +1232,7 @@ class Imports:
         claim_list = [(p, i) for p, rows in claim_rows.items() for i in rows if not scripts[p]["gpu"]]
         claim_min = sum(est(scripts[p]["runs"][i]) for p, i in claim_list)
         all_min = sum(est(x) for _, _, x in runs_all)
+        plan = plan_of(scripts, rests)
         claim = r["claim"]
         return {"source": {**src, "commit": got.get("commit"), "owner": got.get("owner") or src.get("owner"),
                            "yours": (got.get("owner") or src.get("owner")) == who or src["kind"] == "zip"},
@@ -1088,7 +1242,8 @@ class Imports:
                                       {"group": "Data files", "rows": data[:200], "more": max(0, len(data) - 200)}) if g["rows"]],
                 "unplaced": unplaced, "taken_out": taken, "refused": refused, "requirements": r["requirements"],
                 "runs": {"claim": len(claim_list), "claim_minutes": claim_min, "all": len(runs_all), "all_minutes": all_min,
-                         "gpu": sum(1 for s in scripts.values() if s["gpu"])},
+                         "gpu": sum(1 for s in scripts.values() if s["gpu"]), "rests": sum(len(v) for v in rests.values())},
+                "plan": plan,
                 "scripts": len(scripts)}
 
     def _tidy(self, c) -> None:
@@ -1221,9 +1376,11 @@ class Imports:
                 did = self._draft(c, who, lab, claim, fields, (reading.get("test") or {}).get("guessed") or [], src)
                 c.execute("UPDATE imports SET draft=? WHERE id=?", (did, iid))
             claim_rows = claim_rows_of(r_tree["scripts"], fields)
+            rests = {} if claim_rows else rests_on(r_tree["scripts"], stated_numbers(r_tree["readme"], r_tree["claim"]))
             for k, (path, s) in enumerate(r_tree["scripts"].items()):
                 runs = [{"label": x["label"][:120], "args": x["args"][:40], "log": (x.get("log") or "")[:400_000], "from": x.get("from"),
-                         "seconds": x.get("seconds"), "claim": i in claim_rows.get(path, [])} for i, x in enumerate(s["runs"])]
+                         "seconds": x.get("seconds"), "claim": i in claim_rows.get(path, []), "rests": i in rests.get(path, [])}
+                        for i, x in enumerate(s["runs"])]
                 info = {"kind": s["kind"], "gpu": s["gpu"], "network": s["network"], "author": src.get("owner"), "file": mids.get(path),
                         "lines": s["code"].count("\n") + 1, "requirements": r_tree["requirements"]}
                 c.execute("INSERT INTO imported_scripts(id,import,lab,path,code,runs,info,at) VALUES (?,?,?,?,?,?,?,?)",
@@ -1232,7 +1389,17 @@ class Imports:
             self.hub.lab_changed(c, lab["thread"])
         shutil.rmtree(dest, ignore_errors=True)
         out = {"import": iid, "lab": lab_id, "draft": did, "reruns": []}
-        if body.rerun != "none":
+        if body.rerun == "fit":                           # outputs without METRIC lines: rerun what fits, to compare
+            with self.hub.store.ro() as c:
+                left = self.cloud_now(c, who, self.hub.labs.row(c, lab_id))
+                sids = {x["path"]: x["id"] for x in c.execute("SELECT id, path FROM imported_scripts WHERE import=?", (iid,))}
+            chosen, _ = fits(reading.get("plan") or [], left.get("left") or 0) if left.get("ok") else ([], 0)
+            for x in chosen:
+                try:
+                    out["reruns"].append(self._rerun(me, sids[x["path"]], x["row"]))
+                except (ImportFailed, KeyError) as e:
+                    out.setdefault("error", str(e))
+        elif body.rerun != "none":
             try:
                 out.update(self.lock(me, iid, every=body.rerun == "all"))
             except ImportFailed as e:
@@ -1376,11 +1543,17 @@ class Imports:
         if status != "done":
             v = {"verdict": "failed", "diffs": []}
         else:
-            v = compare(before or "", x["log"] or "")
+            try:
+                v = compare(before or "", x["log"] or "")
+            except Exception as e:                        # a comparison that breaks never stops the rerun being recorded
+                print(f"[relay] couldn't compare rerun {x['id']}: {e!r}", flush=True)
+                v = {"verdict": "nothing", "diffs": []}
         c.execute("UPDATE import_reruns SET verdict=?, diffs=? WHERE run=?", (v["verdict"], json.dumps(v.get("diffs") or []), x["id"]))
         lab = self.hub.labs.row(c, s["lab"])
         words = {"same": "the same numbers, exactly", "different": f"{v.get('moved', 0)} number{'s' if v.get('moved') != 1 else ''} moved",
-                 "nothing": "it ran (the imported run saved no METRIC lines to compare)", "failed": f"it {status.replace('_', ' ')}"}[v["verdict"]]
+                 "apart": f"the same, apart from {v.get('aside', 0)} timing or machine number{'s' if v.get('aside') != 1 else ''}",
+                 "nothing": "it ran, with nothing in the imported output to compare it with",
+                 "failed": f"it {status.replace('_', ' ')}"}.get(v["verdict"], "it ran")
         self.hub.labs.event(c, lab, "run", f"Ran {s['path']} again here: {words}.", ref=x["id"])
         self._count(c, s["import"])
 
@@ -1398,6 +1571,8 @@ class Imports:
             for i, x in enumerate(json.loads(s["runs"])):
                 if not x.get("claim"):
                     continue
+                if not table(x.get("log") or ""):         # only a METRIC comparison can count: numbers read from text never do
+                    return
                 need += 1
                 last = c.execute("SELECT x.* FROM import_reruns x JOIN experiments e ON e.id=x.run WHERE x.script=? AND x.row=? "
                                  "AND x.verdict IS NOT NULL AND e.created>=? ORDER BY x.created DESC LIMIT 1",    # made after the lock
@@ -1484,7 +1659,7 @@ class Imports:
                         elif last and last["status"] in ("proposed", "approved", "running"):
                             waiting += 1
                     rows.append({"n": i, "label": x["label"], "args": x["args"], "seconds": x.get("seconds"), "from": x.get("from"),
-                                 "claim": bool(x.get("claim")), "log": (x.get("log") or "")[-3000:], "means": means(x.get("log"), metric),
+                                 "claim": bool(x.get("claim")), "rests": bool(x.get("rests")), "log": (x.get("log") or "")[-3000:], "means": means(x.get("log"), metric),
                                  "metrics": sum(len(v) for v in table(x.get("log") or "").values()), "here": here})
                 whole = reruns.get((s["id"], -1), [])
                 for y in whole:
@@ -1495,6 +1670,7 @@ class Imports:
                               "file": info.get("file"), "gpu": info.get("gpu"), "network": info.get("network"),
                               "source": imp["source"], "commit": imp["commit_"], "metric": metric, "arm": fields.get("arm"),
                               "baseline": fields.get("baseline"), "rows": rows, "imported_at": imp["made"],
+                              "no_metric": bool(rows) and not any(r["metrics"] for r in rows),
                               "here": ({"run": lw["run"], "status": lw["status"], "seconds": lw["seconds"], "error": lw["error"],
                                         "log": (lw["log"] or "")[-3000:]} if lw else None)})
             cloud = self.cloud_now(c, imp["by"], self.hub.labs.row(c, lab_id))
@@ -1534,15 +1710,32 @@ def claim_rows_of(scripts: dict, fields: Optional[dict]) -> dict:
     return out
 
 
+def plan_of(scripts: dict, rests: dict) -> list:
+    """The runs to rerun when the claim has no METRIC lines to rest on: the runs whose output holds the README's stated
+    results (rests_on), else every run with a saved output; in the order they ran. GPU runs wait for a GPU."""
+    est = lambda x: max(1, math.ceil((x.get("seconds") or MINUTES_DEFAULT * 60) / 60))
+    rows = [(p, i, x) for p, s in scripts.items() if not s["gpu"] for i, x in enumerate(s["runs"])
+            if (i in rests.get(p, []) if rests else bool(x.get("log")))]
+    return [{"path": p, "row": i, "minutes": est(x), "claim": bool(rests)} for p, i, x in rows]
+
+
+def fits(plan: list, left: int) -> tuple:
+    """(runs, minutes): the plan's runs that fit in the cloud minutes left, taken in its order (a run too long is
+    skipped, the next one may fit)."""
+    out, used = [], 0
+    for x in plan:
+        if used + x["minutes"] <= left:
+            out.append(x)
+            used += x["minutes"]
+    return out, used
+
+
 def recommend(o: dict) -> dict:
     """The one recommended tap on the Reading sheet, from real numbers, and the small way out."""
     runs, cloud = o.get("runs") or {}, o.get("cloud") or {}
     n, mins = runs.get("claim") or 0, runs.get("claim_minutes") or 0
     if not o.get("test") or not n:
-        why = ("The imported logs print no METRIC lines for the claim, so there's nothing yet to rerun and compare."
-               if o.get("claim") else "The README makes no claim the hub can test.")
-        return {"action": "none", "title": "Import it", "says": why + " Each script can run here from its cell.", "yes": "Import",
-                "alt": None}
+        return recommend_fit(o)
     if "metric" in ((o.get("test") or {}).get("guessed") or []):
         return {"action": "none", "title": "Import it, then pick the test's metric", "blue": True,
                 "says": "The runs print more than one metric that fits the README's claim. Pick one in the drafted test, then "
@@ -1560,6 +1753,39 @@ def recommend(o: dict) -> dict:
             "says": f"About {mins} cloud minutes of the notebook's {left}. The README's claim is locked as the test first, so these reruns can count.",
             "yes": f"Import and rerun the {n}" if n > 1 else "Import and rerun it", "minutes": mins, "alt": "Import only",
             "all": ({"n": runs.get("all"), "minutes": runs.get("all_minutes")} if extra > 0 and (runs.get("all_minutes") or 0) <= left else None)}
+
+
+def recommend_fit(o: dict) -> dict:
+    """No METRIC lines to test the claim with: rerun the runs it rests on (else every run with a saved output) to see
+    whether their numbers come out the same here. They count toward no verdict."""
+    plan, cloud = o.get("plan") or [], o.get("cloud") or {}
+    if not plan:
+        why = "The README makes no claim the hub can test." if not o.get("claim") else "The hub couldn't match a saved output to any of its runs, so there's nothing to compare yet."
+        return {"action": "none", "title": "Import it", "says": why + " Each script can run here from its cell.", "yes": "Import", "alt": None}
+    if not cloud.get("ok"):
+        return {"action": "none", "title": "Import it, then add a machine", "says": cloud.get("why") or "", "yes": "Import only", "alt": None,
+                "blue": True}
+    left, total, n = cloud.get("left") or 0, sum(x["minutes"] for x in plan), len(plan)
+    claim = plan[0]["claim"]
+    what = (("the run the claim rests on" if n == 1 else f"the {n} runs the claim rests on") if claim
+            else ("the run with a saved output" if n == 1 else f"the {n} runs with a saved output"))
+    no_metric = lambda k: ("Its output has no METRIC lines, so the rerun is compared with it number by number. It counts toward no verdict."
+                           if k == 1 else "Their output has no METRIC lines, so each rerun is compared with its saved output number by "
+                                          "number. They count toward no verdict.")
+    if total <= left:
+        return {"action": "fit", "title": f"Rerun {what}", "minutes": total, "alt": "Import only",
+                "says": f"About {total} cloud minutes of the notebook's {left}. {no_metric(n)}",
+                "yes": "Import and rerun it" if n == 1 else "Import and rerun them"}
+    got, used = fits(plan, left)
+    if not got:
+        return {"action": "none", "title": "Import it: the reruns need more cloud time", "blue": True, "yes": "Import only", "alt": None,
+                "says": (f"It needs about {total} cloud minutes" if n == 1 else f"The shortest of {what} needs about {min(x['minutes'] for x in plan)} cloud minutes")
+                        + f" and the notebook has {left} left."}
+    k = len(got)
+    return {"action": "fit", "title": f"Rerun the {k} that fit" if k > 1 else "Rerun the one that fits", "minutes": used, "alt": "Import only",
+            "says": f"All of {what} need about {total} cloud minutes and the notebook has {left} left. These {k} take {used}, "
+                    + f"in the order they ran. {no_metric(k)}",
+            "yes": f"Import and rerun {k}" if k > 1 else "Import and rerun it"}
 
 
 def unlicensed(c, lab_id: str) -> bool:

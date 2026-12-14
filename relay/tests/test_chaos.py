@@ -165,14 +165,16 @@ class Notebook(RuleBasedStateMachine):
     def pause(self, paused):
         self.api("put", f"{self.lab()}/paused", json={"paused": paused})
 
-    @rule(licence=st.booleans())
-    def import_work(self, licence):
-        """Import a ZIP into the notebook (imports.py), licensed or not, with its claim's reruns."""
-        from relay.tests.test_imports import project, zip_of
-        o = self.s.c.post("/imports/read", params={"name": "w.zip"}, content=zip_of(project(licence=licence)),
+    @rule(licence=st.booleans(), metric=st.booleans())
+    def import_work(self, licence, metric):
+        """Import a ZIP into the notebook (imports.py), licensed or not, with its claim's reruns: by METRIC lines, or
+        compared number by number when its outputs have none (the reruns that fit)."""
+        from relay.tests.test_imports import no_metric_project, project, zip_of
+        files = project(licence=licence) if metric else {k: v for k, v in no_metric_project().items() if licence or k != "LICENSE"}
+        o = self.s.c.post("/imports/read", params={"name": "w.zip"}, content=zip_of(files),
                           headers={**H(self.s.tok), "content-type": "application/zip"}).json()
         if o.get("id"):
-            self.api("post", f"/imports/{o['id']}/make", json={"rerun": "claim", "into": self.s.labx["id"]})
+            self.api("post", f"/imports/{o['id']}/make", json={"rerun": "claim" if metric else "fit", "into": self.s.labx["id"]})
 
     @rule(on=st.booleans())
     def share(self, on):
