@@ -716,9 +716,15 @@ class Reads:
             return self.watch.execute("PRAGMA data_version").fetchone()[0]
 
     def _trim(self):
+        """At most KEEP lanes, and none holds a read past TTL: it can't be served again, and a big notebook's read is
+        megabytes (the notebook, its JSON and its gzip)."""
         idle = [k for k, ln in self.lanes.items() if ln["going"] is None and ln["next"] is None]
         for k in idle[:max(0, len(self.lanes) - self.KEEP)]:
             del self.lanes[k]
+        old = time.monotonic() - self.TTL
+        for ln in self.lanes.values():
+            if ln["last"] and ln["last"][0] <= old:
+                ln["last"] = None
 
     def get(self, lane, stamp, make):
         """The read for `lane` as of now: (stamp it was built under, value). `stamp()` says what a read built now
@@ -727,7 +733,7 @@ class Reads:
             ln = self.lanes.get(lane)
             if ln is None:
                 ln = self.lanes[lane] = {"last": None, "going": None, "next": None}
-                self._trim()
+            self._trim()
             self.lanes.move_to_end(lane)
             now = stamp()
             last = ln["last"]

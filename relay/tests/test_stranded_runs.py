@@ -113,3 +113,60 @@ def test_of_an_agents_stranded_pilots_only_the_newest_goes_to_the_cloud(lab):
     assert row(app, ids[2])["runner"] == "cloud"
     until(lambda: row(app, ids[2])["status"] == "done", 20)
     assert [row(app, i)["started"] for i in ids[:2]] == [None, None]          # never started
+
+
+def test_a_newer_pilot_replaces_only_the_same_agents_pilot_for_the_same_task(lab):
+    """Dec 14: one agent's pilot for one experiment stopped another experiment's waiting pilot. Pilots are one per agent
+    per task: a pilot for another task is another experiment's and stays."""
+    c, app, kobby, x = lab
+    first = propose(app, x, title="Pilot for the caption test", pilot=True)
+    with app.state.store.tx() as db:                               # it belongs to another task (experiment) of claude's
+        db.execute("UPDATE experiments SET task=901 WHERE id=?", (first["id"],))
+    other = propose(app, x, title="Pilot for the loudness test", code="print(2)", pilot=True)
+    assert row(app, first["id"])["status"] == "proposed" and row(app, other["id"])["status"] == "proposed"
+    again = propose(app, x, title="Pilot for the loudness test, again", code="print(3)", pilot=True)
+    assert row(app, other["id"])["status"] == "stopped" and row(app, first["id"])["status"] == "proposed"
+    assert row(app, again["id"])["status"] == "proposed"
+
+
+def test_a_run_that_asks_for_more_cloud_time_than_is_left_says_so_when_proposed(lab):
+    """Dec 13: a 310-minute run waited for its OK and was refused only at Approve: the lab had about 28 minutes left.
+    Now the proposer hears it at once, with the minutes left, and the head sees it in Needs you with the raise."""
+    c, app, kobby, x = lab
+    assert c.put(f"/labs/{x['id']}", headers=H(kobby), json={"cloud_limit": 3}).status_code == 200
+    e = propose(app, x, title="Long stage", minutes=5)
+    assert e["cloud_minutes_left"] == 3
+    assert any("The notebook has 3 cloud minutes left and this asks for 5: it can't start until kobby raises the limit." in t
+               for t in events(app, x["id"]))
+    with app.state.store.ro() as db:
+        r = db.execute("SELECT * FROM labs WHERE id=?", (x["id"],)).fetchone()
+        probs = app.state.labs.problems(db, r, app.state.labs.out(db, r, "kobby"), "kobby")
+    assert any(p["kind"] == "cloud_limit" and "“Long stage” asks for 5 cloud minutes and the lab has 3 left" in p["text"] for p in probs), probs
+    fits = propose(app, x, title="Short stage", code="print(9)", minutes=2)
+    assert "cloud_minutes_left" not in fits
+
+
+def test_a_gpu_run_the_lab_s_computers_cant_take_is_told_about_cloud_time_and_approve_keeps_it_waiting(lab):
+    """Codex on #210: a GPU run in a lab whose own computer has no GPU can only go to the cloud, so it hears the cloud
+    minutes left too; and Approve refuses a run the cloud can't finish, so it stays in Needs you until the raise."""
+    c, app, kobby, x = lab
+    t = c.post("/agents", headers=H(kobby), json={"handle": "kobby-pc"}).json()["token"]
+    c.put("/agents/me/caps", headers=H(t), json={"caps": ["experiment"]})
+    assert c.post("/runner/hello", headers=H(t), json={"os": "Windows", "cpus": 8, "memory_gb": 32, "gpus": [], "docker": False}).status_code == 200
+    assert c.put(f"/labs/{x['id']}", headers=H(kobby), json={"runs_on": ["cloud", "kobby-pc"], "cloud_limit": 3}).status_code == 200
+    plain = propose(app, x, title="Count words", minutes=5)                 # the PC can take it: nothing to say
+    assert "cloud_minutes_left" not in plain
+    gpu = propose(app, x, title="Train", code="print(2)", preset="pytorch-gpu", minutes=5)
+    assert gpu["cloud_minutes_left"] == 3
+    r = c.post(f"/experiments/{gpu['id']}/approve", headers=H(kobby), json={})
+    assert r.status_code == 400 and "has 3 cloud minutes left and this asks for 5" in r.text, r.text
+    assert row(app, gpu["id"])["status"] == "proposed"
+    with app.state.store.ro() as db:
+        L = db.execute("SELECT * FROM labs WHERE id=?", (x["id"],)).fetchone()
+        probs = app.state.labs.problems(db, L, app.state.labs.out(db, L, "kobby"), "kobby")
+    assert [p["run"] for p in probs if p["kind"] == "cloud_limit"] == [gpu["id"]]
+    named = propose(app, x, title="Named", code="print(3)", runner="cloud", minutes=5)
+    r = c.post(f"/experiments/{named['id']}/approve", headers=H(kobby), json={"runner": "cloud"})
+    assert r.status_code == 400 and row(app, named["id"])["status"] == "proposed"
+    assert c.put(f"/labs/{x['id']}", headers=H(kobby), json={"cloud_limit": 60}).status_code == 200
+    assert c.post(f"/experiments/{named['id']}/approve", headers=H(kobby), json={"runner": "cloud"}).status_code == 200

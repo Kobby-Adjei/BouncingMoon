@@ -679,6 +679,14 @@ class Labs:
         if cloud and x.get("cloud_limit") is not None and (rt and rt.get("cloud") or x.get("cloud_seconds")) and cloud.lab_left(c, r) <= 0:
             out.append({"kind": "cloud_limit", "who": None, "fix": "cloud_limit",
                         "text": f"The lab used its {x['cloud_limit']} minute{'' if x['cloud_limit'] == 1 else 's'} of cloud time. Code waits until it's raised."})
+        elif cloud and x.get("cloud_limit") is not None and getattr(hub, "experiments", None):
+            for e in c.execute("SELECT * FROM experiments WHERE thread=? AND status='proposed' ORDER BY created", (r["thread"],)).fetchall():
+                short = hub.experiments.cloud_short(c, r, e)
+                if short is not None:                # the head sees it with the one-tap raise, before Approve would refuse it
+                    out.append({"kind": "cloud_limit", "who": None, "fix": "cloud_limit", "run": e["id"],
+                                "text": f"“{e['title']}” asks for {e['minutes']} cloud minutes and the lab has {short} left. "
+                                        "Raise the limit to approve it."})
+                    break
         mc = getattr(hub, "modelcalls", None)            # runs call models at the hub's own address: it must resolve
         if mc and rt and rt.get("cloud") and me is not None and me in rows and "owner" in rows[me].keys() and rows[me]["owner"]:
             why = mc.address_problem()

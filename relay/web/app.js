@@ -1123,7 +1123,7 @@ async function fetchWhole(ids) {               // lean cells, whole, from the no
       .then((got) => {
         if (lab !== LAB || seq !== nbSeq || !NB) return;
         const at = new Map(NB.cells.map((c, i) => [c.id, i]));
-        for (const w of got.cells || []) { keepWhole(w); const i = at.get(w.id); if (i != null && NB.cells[i].lean) NB.cells[i] = w; }
+        for (const w of got.cells || []) { keepWhole(w); const i = at.get(w.id); if (i != null && NB.cells[i].lean && NB.cells[i].lean === w.fp) NB.cells[i] = w; }   // a newer cell waits for the list it belongs to
       }).finally(() => { for (const id of part) wholeAsk.delete(id); });
     for (const id of part) wholeAsk.set(id, p);
     waits.push(p);
