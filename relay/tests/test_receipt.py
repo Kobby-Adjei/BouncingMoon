@@ -150,3 +150,25 @@ def test_a_passing_receipt_lists_only_the_relied_on_checks(board):
     assert r["status"] == "survived"
     assert [x["task"] for x in r["checks"]] == [k_hold], r["checks"]
     assert RC.verify(r, c.get("/v1/receipt-key").json()["key"]) == []
+
+
+def test_a_long_cell_output_keeps_its_metric_lines_and_its_receipt_checks_offline(board, monkeypatch):
+    """Dec 14: a code cell's output was stored as its last 50,000 characters, while the gate counted the whole output and
+    the receipt pinned the whole output's hash. METRIC lines printed early were gone from the stored output, so nobody
+    could check the receipt from what the hub keeps. Now it's cut as a run's log is (its end, and every METRIC line):
+    the gate counts that text and the receipt pins it."""
+    from relay import experiments as EX, sandbox as SB
+    monkeypatch.setattr(SB, "STDOUT_MAX", 3000)
+    code = P._code
+    monkeypatch.setattr(P, "_code", lambda *a: code(*a) + "\nprint('a long training log line ' * 400)")   # METRIC lines, then a long tail
+    c, app, kobby, labx = board
+    won, lost = _survivor(c, app, kobby, labx)                    # the same verdicts as with the whole output
+    r = c.get(f"/hypotheses/{won['id']}/receipt", headers=H(kobby)).json()
+    key = c.get("/v1/receipt-key").json()["key"]
+    outs = {}
+    with app.state.store.ro() as cx:
+        for x in r["runs"]:
+            outs[x["id"]] = cx.execute("SELECT stdout FROM code_runs WHERE id=?", (int(x["id"].split(":")[1]),)).fetchone()["stdout"]
+    assert any(o.startswith(EX.CUT_HEAD) for o in outs.values()), "no output was cut: the test proves nothing"
+    assert all(len(o) <= 3000 and "METRIC name=acc" in o for o in outs.values())
+    assert RC.verify(r, key, outputs=outs) == []                  # the counted numbers rebuild from what the hub stored

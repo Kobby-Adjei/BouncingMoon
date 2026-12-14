@@ -44,6 +44,7 @@ START_TRIES, START_PAUSE = 3, 5.0     # a cloud run whose start hit a locked dat
 TASK_SECONDS = 1200                # cloud time for one task
 RERUN_SECONDS = TASK_SECONDS + 120  # the most a Run again's machine lives (Box: its seconds + 120)
 OUT_MAX, FILES_MAX = 20 * 2**20, 12
+STDOUT_MAX = 50_000            # characters of a code cell's output kept: its end and its METRIC lines (experiments.cut_log)
 OUTPUT_CHARS = 12_000              # what an agent reads back from one call
 LOG_EVERY = 1.0                    # a cloud run's live output is written to its log at most this often (seconds)
 PACKAGES = ("numpy", "pandas", "scipy", "matplotlib", "seaborn", "scikit-learn", "statsmodels",
@@ -956,10 +957,12 @@ class Cloud:
         if not kept:
             self.close(task)
             raise SandboxError(f"Task {task} was taken back (or you left the lab) while the cell ran, so its result wasn't kept.")
-        with hub.store.tx() as c:
+        from .experiments import cut_log
+        out = cut_log(r["stdout"] or "", STDOUT_MAX)   # its end, and every METRIC line of the part cut (as a run's log is)
+        with hub.store.tx() as c:                     # what's stored is what the gate counts and the receipt pins: one text
             cur = c.execute("INSERT INTO code_runs(task,lab,by,code,stdout,stderr,exit_code,seconds,created,manifest,stdout_sha256) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                            (task, lab["id"], me, code, r["stdout"][-50_000:], r["stderr"][-20_000:], r["exit_code"], took, hub.now(),
-                             json.dumps(self.manifests.get(task) or {}), hashlib.sha256((r["stdout"] or "").encode()).hexdigest()))
+                            (task, lab["id"], me, code, out, r["stderr"][-20_000:], r["exit_code"], took, hub.now(),
+                             json.dumps(self.manifests.get(task) or {}), hashlib.sha256(out.encode()).hexdigest()))
             prov = getattr(hub, "provenance", None)
             ev = prov.record(c, lab["id"], task, me, "run", f"code_run:{cur.lastrowid}", (r["stdout"] or "") + "\n" + (r["stderr"] or ""),
                              title=f"Code run {cur.lastrowid}") if prov else None
@@ -967,13 +970,13 @@ class Cloud:
             lineage.record(c, lab, task, me, f"code_run:{cur.lastrowid}", list(named), hub.now())
             hy = getattr(hub, "hypotheses", None)
             if hy and r["exit_code"] == 0:
-                hy.record_metrics(c, lab["id"], task, f"code_run:{cur.lastrowid}", r["stdout"] or "")
+                hy.record_metrics(c, lab["id"], task, f"code_run:{cur.lastrowid}", out)
             drafted = None
             ideas = getattr(hub, "ideas", None)
             t_hy = c.execute("SELECT hypothesis FROM lab_tasks WHERE id=?", (task,)).fetchone()
             if ideas and r["exit_code"] == 0 and "METRIC" in (r["stdout"] or "") and not (t_hy and t_hy["hypothesis"]):
                 drafted = ideas.for_run(c, me, c.execute("SELECT * FROM labs WHERE id=?", (lab["id"],)).fetchone(),
-                                        f"code_run:{cur.lastrowid}", code, output=r["stdout"] or "")
+                                        f"code_run:{cur.lastrowid}", code, output=out)
             hub.lab_changed(c, lab["thread"])
         try:
             names = [n for n, _ in box.outputs()]
@@ -1125,7 +1128,9 @@ class Cloud:
                                        f"{result['stderr'] or 'the cloud machine stopped'}")
                 if i < len(cells) - 1 and result["exit_code"] != first_exit:
                     diverged = True                   # a different path to the same last cell is not the same run
-            same = (not diverged and (result["stdout"] or "").strip() == (r["stdout"] or "").strip()
+            from .experiments import cut_log
+            new, kept = (result["stdout"] or ""), (r["stdout"] or "").strip()    # the first run's output as stored: cut the same way
+            same = (not diverged and kept in (cut_log(new, STDOUT_MAX).strip(), new[-50_000:].strip())   # (or as before cut_log)
                     and result["exit_code"] == r["exit_code"])
             status = "done"
         except Exception as e:
@@ -1136,8 +1141,9 @@ class Cloud:
             if box:
                 box.close()
         with hub.store.tx() as c:
+            from .experiments import cut_log       # (bound here too: a rerun that failed early never reached the one above)
             c.execute("UPDATE code_reruns SET status=?, stdout=?, stderr=?, exit_code=?, same=?, seconds=?, finished=? WHERE id=?",
-                      (status, (result["stdout"] or "")[-50_000:], (result["stderr"] or "")[-20_000:], result["exit_code"],
+                      (status, cut_log(result["stdout"] or "", STDOUT_MAX), (result["stderr"] or "")[-20_000:], result["exit_code"],
                        None if same is None else int(same), round(time.monotonic() - started, 1), hub.now(), rid))
             lab = c.execute("SELECT thread FROM labs WHERE id=?", (r["lab"],)).fetchone()
             if lab:
