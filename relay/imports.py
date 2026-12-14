@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS import_reruns(
 FILE_MAX = 50 * 2 ** 20           # one file
 TOTAL_MAX = 200 * 2 ** 20         # everything one import keeps
 FILES_MAX = 2000                  # entries in one ZIP or repo
+DIRECTORY_MAX = FILES_MAX * 1024   # a ZIP's list of entries, in bytes, read before it is opened
 UPLOAD_MAX = 300 * 2 ** 20        # a ZIP as sent (or a GitHub archive as fetched)
 READING_KEEP = 86400              # a reading never made into a notebook is forgotten after a day
 CODE_MAX = 150_000                # one script's code (a rerun carries it whole: experiments.CODE_MAX is 200,000)
@@ -209,6 +210,12 @@ def _write(dest: str, rel: str, chunks, cap: int) -> int:
 def extract_zip(path: str, dest: str, notes: dict) -> None:
     """A ZIP's files into `dest`, safely (see clean_rel and _write). What was left out, and why, goes in notes["unplaced"]."""
     try:
+        with open(path, "rb") as f:
+            end = zipfile._EndRecData(f)  # the stdlib's own reader of the end record (ZIP64 too), before any list is built
+        if end is None:
+            raise zipfile.BadZipFile
+        if end[zipfile._ECD_ENTRIES_TOTAL] > FILES_MAX or end[zipfile._ECD_SIZE] > DIRECTORY_MAX:
+            raise ImportFailed(f"It has more than the {FILES_MAX:,} files an import takes. Drop the folder that matters.")
         z = zipfile.ZipFile(path)
     except (zipfile.BadZipFile, OSError):
         raise ImportFailed("That isn't a ZIP file BouncingMoon can open.") from None
@@ -1140,6 +1147,16 @@ class Imports:
         return self.reading(r["by"], iid) if r["by"] == who else {"id": iid, "licence": name}
 
     # ------------------------------------------------------------ making it
+    @staticmethod
+    def _only_mine(c, lab_id: str, who: str) -> None:
+        """Work with no licence goes only where only its importer sees it: no other person in the notebook, Share off."""
+        others = c.execute("SELECT COUNT(*) FROM lab_members m JOIN agents a ON a.handle=m.handle WHERE m.lab=? AND a.role='human'"
+                           " AND m.handle!=?", (lab_id, who)).fetchone()[0]
+        lab = c.execute("SELECT * FROM labs WHERE id=?", (lab_id,)).fetchone()
+        if others or (lab and "share" in lab.keys() and lab["share"]):
+            raise ImportFailed("This work has no licence, so it can only go where only you can see it. Import it as a new "
+                               "notebook, or set its licence first.")
+
     def make(self, me: dict, iid: str, body: MakeIn) -> dict:
         from .labs import LabEdit, LabIn
         who = self._person(me)
@@ -1153,11 +1170,7 @@ class Imports:
             reading = json.loads(r["reading"])
             into = self._into(c, who, body.into)
             if into is not None and not r["licence"]:
-                others = c.execute("SELECT COUNT(*) FROM lab_members m JOIN agents a ON a.handle=m.handle WHERE m.lab=? AND a.role='human'"
-                                   " AND m.handle!=?", (into["id"], who)).fetchone()[0]
-                if others or into["share"]:
-                    raise ImportFailed("This work has no licence, so it can only go where only you can see it. Import it as a new "
-                                       "notebook, or set its licence first.")
+                self._only_mine(c, into["id"], who)            # said early, before any file is saved; checked again below
         dest = os.path.join(self.root, iid)
         if not os.path.isdir(dest):
             raise ImportFailed("That reading is gone: read it again.")
@@ -1191,9 +1204,15 @@ class Imports:
         fields = (reading.get("test") or {}).get("fields")
         did = None
         with self.hub.store.tx() as c:
+            # in the same write as 'made': nobody can be added to the notebook, or Share turned on, between the check and it
+            cur = self.row(c, iid)
+            if cur["status"] != "read":
+                raise ImportFailed("That reading was already made into a notebook.")
+            if not cur["licence"]:
+                self._only_mine(c, lab_id, who)
+            c.execute("UPDATE imports SET status='made', lab=?, made=? WHERE id=?", (lab_id, now, iid))
             lab = self.hub.labs.row(c, lab_id)
             self.hub.labs.attach(c, lab_id, who, list(mids.values()))
-            c.execute("UPDATE imports SET status='made', lab=?, made=? WHERE id=?", (lab_id, now, iid))
             src = reading["source"]
             self.hub.labs.event(c, lab, "import", f"{who} imported {src['label']}" + (f" at {src['commit'][:7]}" if src.get("commit") else "")
                                 + f": {len(r_tree['scripts'])} script{'s' if len(r_tree['scripts']) != 1 else ''}, {len(files)} files. "
@@ -1387,7 +1406,10 @@ class Imports:
                     bad = True
                 if last and last["verdict"] == "same":
                     got.append(last["run"])
-        if bad or not need or len(got) < need:
+        if bad:                                   # all or nothing over time: a differing rerun takes back any that counted
+            self._uncount(c, r, hid)
+            return
+        if not need or len(got) < need:
             return
         lab = self.hub.labs.row(c, r["lab"])
         hy = self.hub.hypotheses
@@ -1404,6 +1426,21 @@ class Imports:
         self.hub.labs.event(c, lab, "run", f"Every run the imported claim rests on ran again here with the same numbers: "
                             f"{len(got)} rerun{'s' if len(got) != 1 else ''} count toward its test now. The test was locked after the "
                             "imported numbers were known, and the receipt says so.", ref=hid)
+
+    def _uncount(self, c, r, hid: str) -> None:
+        """A rerun of the claim came out different: the reruns that already counted stop counting, and the verdict is worked
+        out again without them."""
+        runs = [x["run"] for x in c.execute("SELECT x.run FROM import_reruns x JOIN imported_scripts s ON s.id=x.script "
+                                            "WHERE s.import=? AND x.counted=1", (r["id"],)).fetchall()]
+        if not runs:
+            return
+        for run in runs:
+            c.execute("DELETE FROM hypothesis_runs WHERE hypothesis=? AND run=? AND task IS NULL", (hid, run))
+            c.execute("UPDATE import_reruns SET counted=0 WHERE run=?", (run,))
+        self.hub.hypotheses.safe_evaluate(c, hid)
+        lab = self.hub.labs.row(c, r["lab"])
+        self.hub.labs.event(c, lab, "run", f"A rerun of the imported claim came out different, so the {len(runs)} rerun"
+                            f"{'s' if len(runs) != 1 else ''} that matched count toward nothing now.", ref=hid)
 
     # ------------------------------------------------------------ the notebook's cells
     def cells(self, c, lab_id: str, cells: list) -> None:

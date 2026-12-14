@@ -149,6 +149,23 @@ def test_a_file_over_the_limit_is_left_out_and_said(tmp_path, monkeypatch):
     assert os.listdir(dest) == ["small.csv"] and "limit" in notes["unplaced"][0]["why"]
 
 
+def test_a_zip_with_too_many_entries_is_refused_before_its_list_is_built(tmp_path, monkeypatch):
+    """The end record's count, and its list's size, are read first: millions of tiny entries never become a list."""
+    zp = tmp_path / "w.zip"
+    zp.write_bytes(zip_of({f"f{i}.txt": "x" for i in range(30)}, root=""))
+    opened = []
+    real = zipfile.ZipFile
+    monkeypatch.setattr(zipfile, "ZipFile", lambda *a, **k: opened.append(a) or real(*a, **k))
+    monkeypatch.setattr(IM, "FILES_MAX", 10)
+    with pytest.raises(IM.ImportFailed, match="more than the 10 files"):
+        IM.extract_zip(str(zp), str(tmp_path), {"unplaced": []})
+    monkeypatch.setattr(IM, "FILES_MAX", 2000)
+    monkeypatch.setattr(IM, "DIRECTORY_MAX", 200)                   # the count can lie; the list's size in bytes can't
+    with pytest.raises(IM.ImportFailed, match="more than the"):
+        IM.extract_zip(str(zp), str(tmp_path), {"unplaced": []})
+    assert opened == []                                             # refused before zipfile read a single entry
+
+
 def test_nothing_runs_on_import(lab):
     c, app, kobby = lab
     cloud_on(c, kobby)
@@ -184,6 +201,30 @@ def test_unlicensed_work_cannot_go_into_a_notebook_others_see(lab):
     o = read(c, kobby, zip_of(project(licence=False))).json()
     r = c.post(f"/imports/{o['id']}/make", headers=H(kobby), json={"rerun": "none", "into": mine["id"]})
     assert r.status_code == 400 and "no licence" in r.text
+
+
+def test_nobody_can_be_added_between_the_licence_check_and_the_import(lab, monkeypatch):
+    """The check that no one else sees the notebook and the write that makes the import happen in one transaction."""
+    from relay.labs import MemberIn
+    c, app, kobby = lab
+    mine = c.post("/labs", headers=H(kobby), json={"name": "Mine", "question": "Q?"}).json()
+    person(c, kobby, "ama")
+    with app.state.store.ro() as db:
+        head = db.execute("SELECT head FROM labs WHERE id=?", (mine["id"],)).fetchone()["head"]
+    files = app.state.imports.hub.files
+    real, added = files.from_artifact, []
+
+    def save_and_meanwhile_add_ama(*a, **k):                        # runs after the early check, before 'made'
+        if not added:
+            added.append(app.state.labs.add_member({"handle": head}, mine["id"], MemberIn(handle="ama", role="researcher")))
+        return real(*a, **k)
+    monkeypatch.setattr(files, "from_artifact", save_and_meanwhile_add_ama)
+    o = read(c, kobby, zip_of(project(licence=False))).json()
+    r = c.post(f"/imports/{o['id']}/make", headers=H(kobby), json={"rerun": "none", "into": mine["id"]})
+    assert added and r.status_code == 400 and "no licence" in r.text
+    with app.state.store.ro() as db:
+        assert db.execute("SELECT status FROM imports WHERE id=?", (o["id"],)).fetchone()["status"] == "read"
+        assert not IM.unlicensed(db, mine["id"])
 
 
 def test_a_licence_file_is_read_and_the_work_can_be_shared(lab):
@@ -274,6 +315,30 @@ def test_a_rerun_that_differs_counts_toward_nothing_and_shows_what_moved(lab):
     assert len(moved) == 3 and all(d["arm"] == "Ours" for d in moved)               # only the numbers that moved
     with app.state.store.ro() as db:
         assert db.execute("SELECT COUNT(*) FROM hypothesis_runs WHERE hypothesis=?", (made["hypothesis"],)).fetchone()[0] == 0
+
+
+def test_a_later_rerun_that_differs_takes_back_the_ones_that_counted(lab):
+    """All or nothing over time: the claim's reruns counted, then another rerun of it came out different."""
+    c, app, kobby = lab
+    cloud_on(c, kobby)
+    o = read(c, kobby, zip_of(project())).json()
+    made = c.post(f"/imports/{o['id']}/make", headers=H(kobby), json={"rerun": "claim"}).json()
+    finish(c, kobby, made["lab"], 2)
+    hid = made["hypothesis"]
+    with app.state.store.ro() as db:
+        assert db.execute("SELECT COUNT(*) FROM hypothesis_runs WHERE hypothesis=?", (hid,)).fetchone()[0] == 2
+        sid = db.execute("SELECT id FROM imported_scripts WHERE import=? AND path='code/run.py'", (o["id"],)).fetchone()["id"]
+    with app.state.store.tx() as db:                                 # a third rerun of the first run: different this time
+        db.execute("INSERT INTO import_reruns(run, script, row, by, created, verdict, diffs) VALUES ('later', ?, 0, 'kobby', ?, "
+                   "'different', '[]')", (sid, app.state.imports.hub.now()))
+        app.state.imports._count(db, o["id"])
+    with app.state.store.ro() as db:
+        assert db.execute("SELECT COUNT(*) FROM hypothesis_runs WHERE hypothesis=?", (hid,)).fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM import_reruns WHERE counted=1").fetchone()[0] == 0
+        h = db.execute("SELECT status FROM hypotheses WHERE id=?", (hid,)).fetchone()
+        said = [x["text"] for x in db.execute("SELECT text FROM lab_events WHERE lab=?", (made["lab"],))]
+    assert h["status"] not in ("survived", "falsified")
+    assert any("the 2 reruns that matched count toward nothing now" in t for t in said)      # the notebook's activity says so
 
 
 def test_imported_numbers_alone_never_count(lab):
