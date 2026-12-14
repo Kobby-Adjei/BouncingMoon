@@ -44,6 +44,22 @@ def test_the_same_version_with_other_files_is_told_apart_and_the_installers_own_
     assert a[1]["demo-pkg==1.0"] == b[1]["demo-pkg==1.0"]                   # REQUESTED, INSTALLER, RECORD don't count
     assert a[1]["demo-pkg==1.0"] != c[1]["demo-pkg==1.0"]
     assert SB.env_differs(a[1], c[1]) == ["demo-pkg==1.0"] and SB.env_differs(a[1], b[1]) == []
+    assert SB.env_differs(a[1], {**a[1], "extra==2.0": "x"}) == ["extra==2.0"]       # a package there only now counts too
+
+
+def test_a_second_copy_further_down_the_path_is_hashed_but_not_pinned(tmp_path):
+    first, second = fake_site(str(tmp_path / "a"), "aaa", True), fake_site(str(tmp_path / "b"), "bbb", True)
+    p = subprocess.run([sys.executable, "-I", "-c", f"import sys; sys.path[:0] = [{first!r}, {second!r}]\n" + SB.FREEZE],
+                       capture_output=True, text=True, timeout=60)
+    packages, hashes = SB.read_frozen(p.stdout)
+    assert packages.count("demo-pkg==1.0") == 1 and {"demo-pkg==1.0", "demo-pkg==1.0 (shadowed)"} <= set(hashes)
+    assert hashes["demo-pkg==1.0"] != hashes["demo-pkg==1.0 (shadowed)"]
+
+
+def test_a_machine_with_many_packages_keeps_every_pin_and_hash():
+    many = {"packages": [f"p{i}==1" for i in range(900)], "hashes": {f"p{i}==1": "h" for i in range(900)}}
+    packages, hashes = SB.read_frozen(json.dumps(many))
+    assert len(packages) == 900 and len(hashes) == 900
 
 
 def test_a_machine_recorded_before_hashes_reads_as_versions_only():

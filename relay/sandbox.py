@@ -146,16 +146,20 @@ seen, packages, hashes = set(), [], {}
 for d in metadata.distributions():
     name = d.metadata["Name"]
     key = re.sub(r"[-_.]+", "-", name or "").lower()
-    if not name or key in seen or key in SKIP:
+    if not name or key in SKIP:
         continue
+    shadowed = key in seen                     # another copy earlier on the path: imports find that one, but its files count
     seen.add(key)
-    if d.read_text("direct_url.json") is None:
+    if not shadowed and d.read_text("direct_url.json") is None:
         packages.append(f"{name}=={d.version}")
     rows = sorted(f"{r[0]}:{r[1]}" for r in csv.reader((d.read_text("RECORD") or "").splitlines()) if len(r) > 1 and r[1]
                   and not (r[0].rsplit("/", 2)[-2:-1] and r[0].rsplit("/", 2)[-2].endswith(".dist-info")
                            and r[0].rsplit("/", 1)[-1] in OWN))
     if rows:
-        hashes[f"{name}=={d.version}"] = hashlib.sha256("\\n".join(rows).encode()).hexdigest()
+        label = f"{name}=={d.version}" + (" (shadowed)" if shadowed else "")
+        while label in hashes:
+            label += "+"
+        hashes[label] = hashlib.sha256("\\n".join(rows).encode()).hexdigest()
 print(json.dumps({"packages": sorted(packages, key=str.lower), "hashes": hashes}, sort_keys=True))
 """
 
@@ -164,14 +168,14 @@ def read_frozen(stdout: str) -> tuple:
     """(packages, hashes) from what FREEZE printed; a machine that printed plain `pip freeze` lines has no hashes."""
     try:
         x = json.loads(stdout or "")
-        return list(x.get("packages") or [])[:400], dict(x.get("hashes") or {})
+        return list(x.get("packages") or []), dict(x.get("hashes") or {})   # whole: a cut list would make Run again refuse
     except (ValueError, AttributeError):
         return [l for l in (stdout or "").splitlines() if "==" in l][:400], {}
 
 
 def env_differs(first: dict, now: dict) -> list:
-    """The packages whose installed files aren't the ones the first run had (a version missing counts too)."""
-    return sorted(k for k, v in first.items() if now.get(k) != v)
+    """The packages whose installed files aren't the ones the first run had: changed, missing, or there only now."""
+    return sorted({k for k, v in first.items() if now.get(k) != v} | (set(now) - set(first)))
 
 
 class SandboxError(Exception):
