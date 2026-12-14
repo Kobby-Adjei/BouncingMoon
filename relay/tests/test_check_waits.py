@@ -298,3 +298,29 @@ def test_the_leads_three_lines_are_never_cut_mid_word(hub):
         assert cx.execute("SELECT say FROM narration WHERE lab=? AND ref='where'", (lab["id"],)).fetchone()["say"] == where
     with pytest.raises(ValueError, match="Say it in under 400"):
         app.state.narration.narrate("codex", n, None, where=where + " " + "More detail. " * 10)
+
+
+def test_work_taken_back_by_a_plain_write_takes_its_checks_in_that_same_write(hub):
+    """Any path that takes work back (here a bare UPDATE, as nine paths do) takes its open checks with it before the
+    write commits, so nobody can read the notebook in between with a check that can never end."""
+    app, c, t, lab = hub
+    work = task(c, t, lab, "codex", "Screening rerun.")
+    check = task(c, t, lab, "gemini", "Check the screening.", checks=work)
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE lab_tasks SET status='dropped' WHERE id=?", (work,))
+    assert status(app, check) == "dropped"
+    from relay import rules
+    with app.state.store.ro() as cx:
+        assert rules.checks_can_end(cx) == [] and cx.execute("SELECT COUNT(*) FROM dropped_work").fetchone()[0] == 0
+
+
+def test_checks_go_with_their_work_even_when_telling_the_notebook_fails(hub, monkeypatch):
+    app, c, t, lab = hub
+    work = task(c, t, lab, "codex", "Screening rerun.")
+    check = task(c, t, lab, "gemini", "Check the screening.", checks=work)
+    def boom(*a, **k):
+        raise RuntimeError("notice failed")
+    monkeypatch.setattr(app.state.tasks, "_ended", boom)
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE lab_tasks SET status='dropped' WHERE id=?", (work,))
+    assert status(app, work) == "dropped" and status(app, check) == "dropped"

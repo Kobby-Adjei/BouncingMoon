@@ -1200,14 +1200,22 @@ class Tasks:
                 return
             c.execute("DELETE FROM dropped_work")
             for n in ids:
-                if not c.execute("SELECT 1 FROM lab_tasks WHERE kind='check' AND checks=? AND status IN ('waiting','working','stuck')",
-                                 (n,)).fetchone():
+                ks = [k["id"] for k in c.execute("SELECT id FROM lab_tasks WHERE kind='check' AND checks=?"
+                                                 " AND status IN ('waiting','working','stuck')", (n,))]
+                if not ks:
                     continue
-                w = self.row(c, n)
-                lab = self.hub.labs.row(c, w["lab"]) if w else None
-                if lab:
-                    self._drop_checks_of(c, lab, n)
+                now = self.hub.now()
+                for k in ks:                     # the rule itself: plain writes that fail only with the write they're in
+                    c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (now, k))
+                try:                             # what follows only tells people: it never keeps a check open
+                    w = self.row(c, n)
+                    lab = self.hub.labs.row(c, w["lab"])
+                    for k in ks:
+                        self._ended(c, k)
+                        self.hub.labs.event(c, lab, "task", f"Task {k} taken back with task {n}, the work it checked.", ref=k)
                     self.hub.lab_changed(c, lab["thread"])
+                except Exception:
+                    logging.getLogger("relay.tasks").exception("checks of task %s were taken back, but telling the notebook failed", n)
 
     def _drop_checks_of(self, c, lab, n: int) -> list:
         """Work taken back takes its open checks with it: they could never give a verdict that counts."""

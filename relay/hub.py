@@ -325,15 +325,8 @@ class Store:
                 self.holding[me] = (time.monotonic(), self._where())
             try:
                 yield c
-                for f in self.before_commit:
-                    c.execute("SAVEPOINT before_commit")
-                    try:
-                        f(c)
-                        c.execute("RELEASE before_commit")
-                    except Exception:          # the write itself still stands; the rule mends at the next one
-                        c.execute("ROLLBACK TO before_commit")
-                        c.execute("RELEASE before_commit")
-                        log.exception("before commit: %s", getattr(f, "__name__", f))
+                for f in self.before_commit:   # a rule that can't be kept rolls the whole write back: never half of it
+                    f(c)
                 c.execute("COMMIT")
             except BaseException:
                 if c.in_transaction:
