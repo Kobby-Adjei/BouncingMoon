@@ -135,7 +135,43 @@ CREATE TABLE IF NOT EXISTS code_reruns(
   created REAL NOT NULL, finished REAL);
 CREATE INDEX IF NOT EXISTS code_reruns_by_run ON code_reruns(run, id);
 """
-FREEZE = "import subprocess, sys\nprint(subprocess.run([sys.executable, '-m', 'pip', 'freeze'], capture_output=True, text=True).stdout)"
+# What a machine has installed: every package's version (as `pip freeze` lists them, for Run again to install), and a
+# hash of the files pip put in for each (the sha256 lines of its RECORD, PEP 376), so Run again can tell when the same
+# version came with different files: another build, a re-uploaded wheel, another platform. The files the installer
+# writes itself (INSTALLER, REQUESTED, direct_url.json, RECORD) and those without a hash (bytecode) are left out.
+FREEZE = """import csv, hashlib, json, re
+from importlib import metadata
+SKIP, OWN = {"pip", "setuptools", "wheel", "distribute"}, {"INSTALLER", "REQUESTED", "direct_url.json", "RECORD"}
+seen, packages, hashes = set(), [], {}
+for d in metadata.distributions():
+    name = d.metadata["Name"]
+    key = re.sub(r"[-_.]+", "-", name or "").lower()
+    if not name or key in seen or key in SKIP:
+        continue
+    seen.add(key)
+    if d.read_text("direct_url.json") is None:
+        packages.append(f"{name}=={d.version}")
+    rows = sorted(f"{r[0]}:{r[1]}" for r in csv.reader((d.read_text("RECORD") or "").splitlines()) if len(r) > 1 and r[1]
+                  and not (r[0].rsplit("/", 2)[-2:-1] and r[0].rsplit("/", 2)[-2].endswith(".dist-info")
+                           and r[0].rsplit("/", 1)[-1] in OWN))
+    if rows:
+        hashes[f"{name}=={d.version}"] = hashlib.sha256("\\n".join(rows).encode()).hexdigest()
+print(json.dumps({"packages": sorted(packages, key=str.lower), "hashes": hashes}, sort_keys=True))
+"""
+
+
+def read_frozen(stdout: str) -> tuple:
+    """(packages, hashes) from what FREEZE printed; a machine that printed plain `pip freeze` lines has no hashes."""
+    try:
+        x = json.loads(stdout or "")
+        return list(x.get("packages") or [])[:400], dict(x.get("hashes") or {})
+    except (ValueError, AttributeError):
+        return [l for l in (stdout or "").splitlines() if "==" in l][:400], {}
+
+
+def env_differs(first: dict, now: dict) -> list:
+    """The packages whose installed files aren't the ones the first run had (a version missing counts too)."""
+    return sorted(k for k, v in first.items() if now.get(k) != v)
 
 
 class SandboxError(Exception):
@@ -407,12 +443,13 @@ class LocalBox:
 
     def run(self, code: str, seconds: int, stop=None, out=None) -> dict:
         if code == FREEZE and not stop and not out:   # every new machine records its packages: here it is this interpreter,
-            with LocalBox._freezing:                  # which never installs any, and a real `pip freeze` takes seconds
+            with LocalBox._freezing:                  # which never installs any, and reading every RECORD takes seconds
                 if LocalBox._frozen is None:
-                    from importlib import metadata
-                    names = sorted({f"{d.metadata['Name']}=={d.version}" for d in metadata.distributions() if d.metadata["Name"]},
-                                   key=str.lower)
-                    LocalBox._frozen = {"stdout": "\n".join(names) + "\n", "stderr": "", "exit_code": 0}
+                    import contextlib, io
+                    buf = io.StringIO()
+                    with contextlib.redirect_stdout(buf):
+                        exec(FREEZE, {})
+                    LocalBox._frozen = {"stdout": buf.getvalue(), "stderr": "", "exit_code": 0}
                 return dict(LocalBox._frozen)
         return self._run(code, seconds, stop, out)
 
@@ -934,7 +971,8 @@ class Cloud:
                 with self.lock:
                     self.open[task] = box
                     self.manifests[task] = {**state, "box": uuid.uuid4().hex[:12], "files": staged, "asked": list(packages), "spec": size,   # which sandbox: Run again replays only its cells
-                                            "packages": [l for l in (frozen.get("stdout") or "").splitlines() if "==" in l][:400],
+                                            "packages": read_frozen(frozen.get("stdout") or "")[0],
+                                            "hashes": read_frozen(frozen.get("stdout") or "")[1],
                                             "cells": 0}
             else:                                    # a later cell that names a model the box lacks (or has at another commit, or in part)
                 with self.lock:
@@ -1109,6 +1147,11 @@ class Cloud:
             pinned = tuple(m.get("packages") or ())        # every version it had, its dependencies included
             size = m.get("spec") or {}                     # the same machine it had
             box = self.Box(token, network=False, packages=pinned, cpus=size.get("cpus"), memory_gb=size.get("memory_gb"))
+            if m.get("hashes"):                      # the same versions, but are they the same files? Checked before anything runs
+                differ = env_differs(m["hashes"], read_frozen(box.run(FREEZE, 120).get("stdout") or "")[1])
+                if differ:
+                    raise SandboxError(f"{len(differ)} package{'s' if len(differ) != 1 else ''} didn't install the same files as the first "
+                                       f"run ({', '.join(differ[:3])}{', …' if len(differ) > 3 else ''}), so it can't be run again exactly.")
             files, removed = m.get("files") or [], m.get("removed") or []
             for f in files:                          # every file it read is checked by content before anything runs
                 path = hub.files.blob(hub.files.row(f["media"])["artifact"])

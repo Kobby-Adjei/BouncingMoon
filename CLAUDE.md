@@ -66,7 +66,7 @@ Code: `relay/` (FastAPI and SQLite hub, vanilla JS app in `relay/web/`). Product
   - the unbuilt environments in `relay/PLATFORM.md`.
 - **Open follow-ups:**
   - nights with only connected agents depend on their wake-up helpers: unpicked work goes to one listening now, and waits when none is;
-  - packages aren't hash-pinned;
+  - packages: cloud cells record each package's installed files (RECORD hashes), Run again refuses other files and receipts pin them; runs on people's own machines and HF/Lambda jobs record versions only;
   - reruns aren't tied to the exact image.
 
 ## Design and words (`relay/web/`)
