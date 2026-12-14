@@ -5,7 +5,8 @@ against the live database, so a new way of getting stuck is seen the day it happ
 What it mends, each through the part of the hub that owns it, with a note saying what it did:
 - checks that can never end, or that a newer check replaced (tasks.tidy);
 - work an agent the hub doesn't run hasn't picked up in PICKUP_AFTER: on autopilot (or overnight) it goes to an agent
-  BouncingMoon runs that can do it (hosted.fallback, the same choice as when a key fails); with autopilot off it stays,
+  BouncingMoon runs that can do it (hosted.fallback, the same choice as when a key fails), or in a notebook of connected
+  agents only, to another one whose helper listens now; with autopilot off it stays,
   and its card already offers it to another agent in one tap;
 - a task of an agent BouncingMoon runs that is open, ready to run, and hasn't moved in SILENT_AFTER while nothing runs
   it (a restart, a lost wake): it is started again, and hosted.run's own gates decide (paused, held, budget, keys);
@@ -75,7 +76,8 @@ class Watchdog:
         return c.execute("SELECT * FROM lab_tasks WHERE status IN ('waiting','working') AND " + kind_sql, args).fetchall()
 
     def unpicked(self) -> list:
-        """Work a connected agent hasn't started in PICKUP_AFTER goes, on autopilot, to an agent BouncingMoon runs."""
+        """Work a connected agent hasn't started in PICKUP_AFTER goes, on autopilot, to an agent BouncingMoon runs, or
+        when the notebook has none that can, to another connected agent whose helper listens now."""
         hub = self.hub
         hosted, tasks = getattr(hub, "hosted", None), hub.tasks
         if not hosted:
@@ -95,7 +97,7 @@ class Watchdog:
                 lab = hub.labs.row(c, t["lab"])
                 if not (autopilot.on(lab) or ("purpose" in t.keys() and t["purpose"] == "night")):
                     continue                              # the person decides: the quiet card offers it on in one tap
-                to = hosted.fallback(c, t)
+                to = hosted.fallback(c, t, helpers=True)   # one BouncingMoon runs, else a connected one listening now
                 if not to:
                     continue
                 c.execute("SAVEPOINT pickup")

@@ -1452,7 +1452,8 @@ class Hosted:
             return self._set(n, doing=None)
         self._stuck(n, why)
 
-    def fallback(self, c, t, provider: Optional[str] = None, person: Optional[str] = None, fault: Optional[str] = None) -> Optional[str]:
+    def fallback(self, c, t, provider: Optional[str] = None, person: Optional[str] = None, fault: Optional[str] = None,
+                 helpers: bool = False) -> Optional[str]:
         """Who takes task t when its agent can't call its model: another agent BouncingMoon runs in the notebook that can
         call its own now (health), with the fewest open tasks.
         - A check goes only to another company's agent than the work's author, and never to one already checking it.
@@ -1460,7 +1461,9 @@ class Hosted:
           an own server is judged on its own.
         - A task moves at most HOPS_MAX times; then it waits for its person.
         None for a task made for one exact answer or a run's follow-up. Starting or wrapping up a step (coordinating) can
-        go to anyone, blind step or not: it holds no one's work."""
+        go to anyone, blind step or not: it holds no one's work.
+        - `helpers`: when no agent BouncingMoon runs can, a connected agent whose helper listens now can (a notebook of
+          connected agents only, whose task nobody picked up: watchdog.unpicked)."""
         col = lambda k: t[k] if k in t.keys() else None
         from .tasks import MOVABLE
         coord = col("purpose") in MOVABLE
@@ -1503,13 +1506,17 @@ class Hosted:
             if h == t["owner"] or h in makers or h in tired:
                 continue
             cfg = self.config(c, h)
-            if not cfg or cfg.get("provider") in gone or self.health(c, h, cfg=cfg)["state"] != "ready":   # BouncingMoon-run only
+            if cfg:
+                if cfg.get("provider") in gone or self.health(c, h, cfg=cfg)["state"] != "ready":
+                    continue
+            elif not (helpers and self._works_alone_helper(c, h)):   # BouncingMoon-run, or (helpers) one listening now
                 continue
             if theirs is not None and known_company(c, h) in (None, theirs):
                 continue
             load = c.execute("SELECT COUNT(*) FROM lab_tasks WHERE owner=? AND status IN ('waiting','working')", (h,)).fetchone()[0]
-            if best is None or load < best[0]:
-                best = (load, h)
+            rank = (0 if cfg else 1, load)                   # one BouncingMoon runs first: it starts at once
+            if best is None or rank < best[0]:
+                best = (rank, h)
         return best[1] if best else None
 
     def _stuck(self, n: int, why: str) -> None:
