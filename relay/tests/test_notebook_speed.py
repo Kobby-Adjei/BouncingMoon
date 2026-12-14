@@ -184,13 +184,18 @@ def test_the_read_goes_packed_and_unpacks_to_the_same_notebook(board):
 
 def test_the_notebook_reads_no_source_text(board, monkeypatch):
     c, app, kobby, labx = board
-    seen = []
-    real = app.state.provenance.of_task
+    seen, asked = [], []
+    real, real_lab = app.state.provenance.of_task, app.state.provenance.of_lab
 
     def of_task(cx, task, context=True):
         seen.append(context)
         return real(cx, task, context=context)
+
+    def of_lab(cx, lab_id):
+        asked.append(lab_id)
+        return real_lab(cx, lab_id)
     monkeypatch.setattr(app.state.provenance, "of_task", of_task)
+    monkeypatch.setattr(app.state.provenance, "of_lab", of_lab)
     n = give(app, labx["id"], "claude", "Read the paper.")
     app.state.tasks.finish("claude", n, "Read it.", [])
     with app.state.store.tx() as cx:
@@ -201,7 +206,11 @@ def test_the_notebook_reads_no_source_text(board, monkeypatch):
                                                     "word word", 0, 9, 1.0, "verified", 1.0))
     nb = c.get(f"/labs/{labx['id']}/notebook", headers=H(kobby)).json()
     cell = next(x for x in nb["cells"] if x.get("task") == n)
-    assert cell["claims"] and cell["claims"][0]["source"]["title"] == "A paper" and seen and not any(seen)
+    # every task's claims in one read of the lab (provenance.of_lab), which takes no source text
+    assert cell["claims"] and cell["claims"][0]["source"]["title"] == "A paper" and asked == [labx["id"]] and not seen
+    with app.state.store.ro() as cx:
+        assert real_lab(cx, labx["id"])[n][0]["context"] is None
+        assert real_lab(cx, labx["id"])[n] == [{**x, "evidence": {**x["evidence"], "retracted": False}} for x in real(cx, n, context=False)]
     # elsewhere the words around a quote are still there
     with app.state.store.ro() as cx:
         assert real(cx, n)[0]["context"]["match"] == "word word"

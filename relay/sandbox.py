@@ -112,10 +112,12 @@ CREATE TABLE IF NOT EXISTS code_runs(
   stdout TEXT NOT NULL DEFAULT '', stderr TEXT NOT NULL DEFAULT '', exit_code INTEGER, seconds REAL NOT NULL DEFAULT 0,
   created REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS code_runs_by_task ON code_runs(task, id);
+CREATE INDEX IF NOT EXISTS code_runs_by_lab ON code_runs(lab, id);
 CREATE TABLE IF NOT EXISTS code_reruns(
   id INTEGER PRIMARY KEY AUTOINCREMENT, run INTEGER NOT NULL, by TEXT NOT NULL, status TEXT NOT NULL,
   stdout TEXT NOT NULL DEFAULT '', stderr TEXT NOT NULL DEFAULT '', exit_code INTEGER, same INTEGER, seconds REAL,
   created REAL NOT NULL, finished REAL);
+CREATE INDEX IF NOT EXISTS code_reruns_by_run ON code_reruns(run, id);
 """
 FREEZE = "import subprocess, sys\nprint(subprocess.run([sys.executable, '-m', 'pip', 'freeze'], capture_output=True, text=True).stdout)"
 

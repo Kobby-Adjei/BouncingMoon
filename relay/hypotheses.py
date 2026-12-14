@@ -778,6 +778,8 @@ class Hypotheses:
                     c.execute(f"ALTER TABLE lab_tasks ADD COLUMN {col} {kind}")
             # every run a linked task ever cited stays the hypothesis's, even if the claim citing it is later replaced
             c.execute("CREATE INDEX IF NOT EXISTS lab_tasks_by_checks ON lab_tasks(checks)")    # checks of a task, quickly
+            c.execute("CREATE INDEX IF NOT EXISTS lab_tasks_by_hypothesis ON lab_tasks(hypothesis)")   # an idea's tasks (out)
+            c.execute("CREATE INDEX IF NOT EXISTS metrics_by_lab ON metrics(lab, run)")      # a notebook's numbers, and a verdict's runs
             c.execute("CREATE TABLE IF NOT EXISTS hypothesis_runs(hypothesis TEXT NOT NULL, run TEXT NOT NULL, task INTEGER, "
                       "created REAL NOT NULL, PRIMARY KEY(hypothesis, run, task))")
             # verdicts worked out under older rules are worked out again, once, under these (quietly: no new posts)

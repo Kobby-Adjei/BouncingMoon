@@ -294,11 +294,15 @@ class Chooser:
         s = self.setting(c, t["owner"])
         return bool(s and s["mode"] == AUTO)
 
-    def model_of(self, c, t) -> Optional[str]:
-        """The model a task runs on: its own, else its agent's fixed one; None for a helper's plan default."""
+    _UNSET = object()
+
+    def model_of(self, c, t, s=_UNSET) -> Optional[str]:
+        """The model a task runs on: its own, else its agent's fixed one; None for a helper's plan default. s: the
+        agent's setting, when the caller already has it."""
         if "model" in t.keys() and t["model"]:
             return t["model"]
-        s = self.setting(c, t["owner"])
+        if s is Chooser._UNSET:
+            s = self.setting(c, t["owner"])
         return s["model"] if s and s["mode"] == "pick" else None
 
     def pick_of(self, t) -> Optional[dict]:

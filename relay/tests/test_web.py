@@ -657,7 +657,9 @@ def test_now_says_what_each_agent_is_doing_and_the_next_step_is_one_button():
     # Now is the Agents sheet (the faces open it): one row per agent, what it's on and for how long. No panel, no strip.
     assert "function nowPanel()" not in js and "function nowStrip()" not in js and ".nowstrip" not in html and ".nowrow" not in html
     assert '"data-k": "now-" + p.handle, title: "Go to it", onclick: () => { closeSheets(); jump(n.at); }' in js
-    assert 'const kids = [archived, waiting, papersOnly, stand(drawn("title", titleCell)), stand(drawn("brief", briefCell)), drawn("next", () => needsBar(pick)), hiddenNote(), ...cells, reportCell()];' in js and '"Nothing needs you"' in js
+    # a big notebook draws its newest cells, with a line above them for the earlier work (relay/tests/test_big_notebook.py)
+    assert ('const kids = [archived, waiting, papersOnly, stand(drawn("title", titleCell)), stand(drawn("brief", briefCell)), drawn("next", () => needsBar(pick)), hiddenNote(),\n'
+            '    from > 0 ? earlierLine(from) : null, ...cells, reportCell()];') in js and '"Nothing needs you"' in js
     for step in ('"Add an idea"', '"Lock its test"', '"Test it"', '"Get a second opinion"', '"Search prior work"', '"Run overnight"', '"Write it up"'):
         assert step in js, step
     # ideas and tasks by their own words: no "H1" or task numbers in headers and the contents
@@ -1289,7 +1291,8 @@ def test_the_notebook_opens_where_the_work_is_and_one_button_goes_back_there():
     assert 'c.status === "stuck"' in spot and "if (stuck && !busy)" in spot and "here(c)" in spot and "pick.needs.find((x) => at(x.at))" in spot
     assert "ui.spot = workSpot(); placeNow();" in js                     # recomputed on every draw, not on every scroll
     now = js[js.index("function placeNow()"):js.index("function coversSomething(el)")]
-    assert "away = !incoming.unseen && !!spotEl && !onScreen(spotEl);" in now and "(incoming.unseen > 0 || away)" in now
+    # off screen: scrolled away, or above the cells drawn (a big notebook draws its newest; the button widens to it)
+    assert "away = !incoming.unseen && !!ui.spot && (spotEl ? !onScreen(spotEl) : earlier(ui.spot.id));" in now and "(incoming.unseen > 0 || away)" in now
     assert "nowBtn.dataset.state = incoming.unseen ? \"\" : ui.spot.state;" in now
     jump = js[js.index("function jumpNow()"):js.index("function showSent(cid)")]
     assert 'spot.scrollIntoView({ block: "center", behavior: smooth() })' in jump and "flashEl(spot)" in jump
@@ -1370,7 +1373,7 @@ def test_needs_you_is_one_row_per_decision_and_the_question_says_where_its_idea_
     assert 'if (r.state !== nbState) refresh(false, r.state);' in js and 'r.headers.get("X-Relay-State")' in js
     assert "if (force) showViewer(); loadNeeds(force);" not in js and "if (!document.hidden && !changesOk) loadNeeds(true);" in js
     from relay import notebook
-    assert 'headers["X-Relay-State"] = state' in open(notebook.__file__).read()
+    assert '{"X-Relay-State": state} if state else {}' in open(notebook.__file__).read()
 
 
 def test_a_stopped_task_says_what_happened_what_to_do_and_has_one_button():
@@ -1517,7 +1520,7 @@ console.log(JSON.stringify([a.main.k, b.main.k]));
     assert keys == ["next-approve-ex_1", "next-approve-ex_2"]
 
     # Medium 4: openNotebook bumps nbSeq & clears nbState, api() scopes X-Relay-State to the active notebook
-    assert 'nbSeq++; LAB = id; NB = null; lastJson = ""; nbState = ""; askedFor = null;' in js
+    assert 'nbSeq++; LAB = id; NB = null; lastJson = ""; WHOLE.clear(); wholeTried.clear(); wholeAsk = null; ui.winLab = null; nbState = ""; askedFor = null;' in js
     assert 'seq === nbSeq && LAB && path.split("?")[0] === `/labs/${enc(LAB)}/notebook`' in js
 
     # Low 1: Agents sheet redraws live via onDraw/liveSheets

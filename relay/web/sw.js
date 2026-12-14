@@ -61,7 +61,9 @@ self.addEventListener("fetch", (e) => {
       const box = DATA + "-" + (open ? "open" : who.slice(0, 16)), key = u.pathname + u.search;
       try {
         const res = await fetch(r);
-        if (res.ok && at === purges) await keep(box, key, res.clone(), who, at);
+        // kept beside, not before: the page gets the answer as it streams in, not once a copy is written (a big notebook
+        // waited for the whole body and the cache write first)
+        if (res.ok && at === purges) e.waitUntil(keep(box, key, res.clone(), who, at).catch(() => {}));
         return res;
       } catch (err) {
         const c = await caches.open(box), kept = await c.match(key);

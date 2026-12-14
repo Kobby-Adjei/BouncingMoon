@@ -528,6 +528,11 @@ def attach(cells: list, said: dict, lab: Optional[dict] = None) -> None:
                 code.append(v)
     code.sort(key=lambda v: v.get("time") or 0)
     tasks = {x["task"]: x for x in cells if x["kind"] in ("task", "check")}
+    near = {}                                     # what may come after a run: by the run it replaces or varies, and by task
+    for i, w in enumerate(code):
+        for key in (("ref", w.get("replaces")), ("ref", w.get("from_run")), ("task", w.get("task"))):
+            if key[1] is not None:
+                near.setdefault(key, []).append(i)
     for x in cells:
         for v in [x, *(x.get("versions") or [])]:
             ref = ref_of(v)
@@ -546,7 +551,7 @@ def attach(cells: list, said: dict, lab: Optional[dict] = None) -> None:
             n = {"intent": given_i or intent_of(v), "intent_given": bool(given_i), "outcome": out or fallback(v),
                  "outcome_given": bool(out), "state": st, "progress": progress(v), "next": None}
             if st == "fail" and v["kind"] in ("run", "experiment"):
-                n["next"] = next_after(v, code, said, tasks)
+                n["next"] = next_after(v, code, said, tasks, near)
             card = run_card(v) or approved_card(v, stuck_card(v, lab))
             if card:                              # stopped: what happened, what to do (its own words stay under Show work)
                 n.update(state=card["state"], outcome=card["what"], outcome_given=False, next=card["todo"], stuck=card)
@@ -581,10 +586,15 @@ def attach_live(cells: list, said: dict, parents: dict) -> None:
         x.setdefault("live", None)
 
 
-def next_after(v: dict, code: list, said: dict, tasks: dict) -> Optional[str]:
+def next_after(v: dict, code: list, said: dict, tasks: dict, near: Optional[dict] = None) -> Optional[str]:
     """What happens after a failed run, when something is queued: a newer version or a later run of the same task (its
-    own words when it gave them), or the task's agent still on it."""
-    later = [w for w in code if w is not v and (w.get("time") or 0) >= (v.get("time") or 0)
+    own words when it gave them), or the task's agent still on it. near: attach's index of `code` (by the run each
+    replaces or varies, and by task), so a notebook with thousands of runs doesn't read all of them for each failure."""
+    if near is None:
+        idx = range(len(code))
+    else:
+        idx = sorted(set(near.get(("ref", v["ref"]), [])) | set(near.get(("task", v.get("task")), []) if v.get("task") is not None else ()))
+    later = [w for w in (code[i] for i in idx) if w is not v and (w.get("time") or 0) >= (v.get("time") or 0)
              and (w.get("replaces") == v["ref"] or w.get("from_run") == v["ref"] or (v.get("task") is not None and w.get("task") == v.get("task")))]
     if later:
         w = later[0]

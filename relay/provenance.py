@@ -434,12 +434,37 @@ class Provenance:
                        "after": " ".join(t[cl["end"]:cl["end"] + CONTEXT].split())}
             checks = [{"by": k["by"], "verdict": k["verdict"], "task": k["task"], "evidence": k["evidence"]}
                       for k in c.execute("SELECT * FROM claim_checks WHERE claim=? ORDER BY created", (cl["id"],))]
-            out.append({"id": cl["id"], "text": cl["text"], "kind": cl["kind"], "status": cl["status"],
-                        "status_words": STATUS_WORDS.get(cl["status"], cl["status"]), "quote": cl["quote"], "score": cl["score"],
-                        "evidence": {"id": ev["id"], "kind": ev["kind"], "ref": ev["ref"], "title": ev["title"], "url": ev["url"],
-                                     "opened": ev["created"], "abstract_only": bool(ev["abstract_only"]),
-                                     "original": bool(ev["original"])} if ev else None,
-                        "context": ctx, "checks": checks})
+            out.append(self._claim(cl, ev, ctx, checks))
+        return out
+
+    @staticmethod
+    def _claim(cl, ev, ctx, checks) -> dict:
+        return {"id": cl["id"], "text": cl["text"], "kind": cl["kind"], "status": cl["status"],
+                "status_words": STATUS_WORDS.get(cl["status"], cl["status"]), "quote": cl["quote"], "score": cl["score"],
+                "evidence": {"id": ev["id"], "kind": ev["kind"], "ref": ev["ref"], "title": ev["title"], "url": ev["url"],
+                             "opened": ev["created"], "abstract_only": bool(ev["abstract_only"]),
+                             "original": bool(ev["original"])} if ev else None,
+                "context": ctx, "checks": checks}
+
+    def of_lab(self, c, lab_id: str) -> dict:
+        """Every claim of a lab's tasks, by task, as of_task gives them without context (and each source's `retracted`
+        beside its evidence): in three reads, not three per claim. The notebook shows every task's claims at once."""
+        under = "SELECT id FROM lab_tasks WHERE lab=?"
+        checks = {}
+        for k in c.execute(f"SELECT k.claim, k.by, k.verdict, k.task, k.evidence FROM claim_checks k JOIN claims cl ON cl.id=k.claim "
+                           f"WHERE cl.task IN ({under}) ORDER BY k.claim, k.created", (lab_id,)):
+            checks.setdefault(k["claim"], []).append({"by": k["by"], "verdict": k["verdict"], "task": k["task"], "evidence": k["evidence"]})
+        evs = {}
+        for e in c.execute(f"SELECT DISTINCT e.id, e.kind, e.ref, e.title, e.url, e.abstract_only, e.created, e.original, e.retracted "
+                           f"FROM claims cl JOIN evidence e ON e.id=cl.evidence WHERE cl.task IN ({under})", (lab_id,)):
+            evs[e["id"]] = e
+        out = {}
+        for cl in c.execute(f"SELECT * FROM claims WHERE task IN ({under}) ORDER BY task, rowid", (lab_id,)):
+            ev = evs.get(cl["evidence"]) if cl["evidence"] else None
+            x = self._claim(cl, ev, None, checks.get(cl["id"], []))
+            if ev:
+                x["evidence"]["retracted"] = bool(ev["retracted"])
+            out.setdefault(cl["task"], []).append(x)
         return out
 
 
