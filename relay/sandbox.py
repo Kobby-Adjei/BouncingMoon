@@ -45,6 +45,17 @@ TASK_SECONDS = 1200                # cloud time for one task
 RERUN_SECONDS = TASK_SECONDS + 120  # the most a Run again's machine lives (Box: its seconds + 120)
 OUT_MAX, FILES_MAX = 20 * 2**20, 12
 STDOUT_MAX = 50_000            # characters of a code cell's output kept: its end and its METRIC lines (experiments.cut_log)
+
+
+def kept_output(text: str) -> str:
+    """A cell's output as the hub keeps it, counts it and pins it in a receipt: within STDOUT_MAX as it is, else cut as a
+    run's log is. When its METRIC lines don't fit the cut's block, it's cut at a run log's size instead, whose block holds
+    as many METRIC lines as the gate reads from a whole output, so the cut never changes a verdict."""
+    from .experiments import LOG_MAX, cut_log
+    from .hypotheses import cut_block
+    out = cut_log(text or "", STDOUT_MAX)
+    b = cut_block(out) if out is not text else None
+    return cut_log(text, LOG_MAX) if b and b[1] else out
 OUTPUT_CHARS = 12_000              # what an agent reads back from one call
 LOG_EVERY = 1.0                    # a cloud run's live output is written to its log at most this often (seconds)
 PACKAGES = ("numpy", "pandas", "scipy", "matplotlib", "seaborn", "scikit-learn", "statsmodels",
@@ -957,8 +968,7 @@ class Cloud:
         if not kept:
             self.close(task)
             raise SandboxError(f"Task {task} was taken back (or you left the lab) while the cell ran, so its result wasn't kept.")
-        from .experiments import cut_log
-        out = cut_log(r["stdout"] or "", STDOUT_MAX)   # its end, and every METRIC line of the part cut (as a run's log is)
+        out = kept_output(r["stdout"] or "")       # its end, and every METRIC line of the part cut (as a run's log is)
         with hub.store.tx() as c:                     # what's stored is what the gate counts and the receipt pins: one text
             cur = c.execute("INSERT INTO code_runs(task,lab,by,code,stdout,stderr,exit_code,seconds,created,manifest,stdout_sha256) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                             (task, lab["id"], me, code, out, r["stderr"][-20_000:], r["exit_code"], took, hub.now(),
@@ -1128,10 +1138,13 @@ class Cloud:
                                        f"{result['stderr'] or 'the cloud machine stopped'}")
                 if i < len(cells) - 1 and result["exit_code"] != first_exit:
                     diverged = True                   # a different path to the same last cell is not the same run
-            from .experiments import cut_log
-            new, kept = (result["stdout"] or ""), (r["stdout"] or "").strip()    # the first run's output as stored: cut the same way
-            same = (not diverged and kept in (cut_log(new, STDOUT_MAX).strip(), new[-50_000:].strip())   # (or as before cut_log)
-                    and result["exit_code"] == r["exit_code"])
+            new, stored = result["stdout"] or "", r["stdout"] or ""
+            whole = r["stdout_sha256"] if "stdout_sha256" in r.keys() else None
+            if whole and hashlib.sha256(stored.encode()).hexdigest() != whole:
+                same_out = hashlib.sha256(new.encode()).hexdigest() == whole    # kept before kept_output: its tail, and the
+            else:                                                               # whole output's hash, which says it all
+                same_out = kept_output(new).strip() == stored.strip()           # kept as the rerun's is: compare those
+            same = not diverged and result["exit_code"] == r["exit_code"] and same_out
             status = "done"
         except Exception as e:
             from .vault import scrub
@@ -1141,9 +1154,8 @@ class Cloud:
             if box:
                 box.close()
         with hub.store.tx() as c:
-            from .experiments import cut_log       # (bound here too: a rerun that failed early never reached the one above)
             c.execute("UPDATE code_reruns SET status=?, stdout=?, stderr=?, exit_code=?, same=?, seconds=?, finished=? WHERE id=?",
-                      (status, cut_log(result["stdout"] or "", STDOUT_MAX), (result["stderr"] or "")[-20_000:], result["exit_code"],
+                      (status, kept_output(result["stdout"] or ""), (result["stderr"] or "")[-20_000:], result["exit_code"],
                        None if same is None else int(same), round(time.monotonic() - started, 1), hub.now(), rid))
             lab = c.execute("SELECT thread FROM labs WHERE id=?", (r["lab"],)).fetchone()
             if lab:

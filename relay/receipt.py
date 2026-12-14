@@ -102,6 +102,7 @@ class Signer:
 
 # ------------------------------------------------------------ building one, from the hub's record
 def _run(c, ref: str) -> Optional[dict]:
+    from .hypotheses import CUT_HEAD
     if ref.startswith("code_run:") and ref.split(":", 1)[1].isdigit():
         x = c.execute("SELECT * FROM code_runs WHERE id=?", (int(ref.split(":", 1)[1]),)).fetchone()
         if not x:
@@ -110,7 +111,8 @@ def _run(c, ref: str) -> Optional[dict]:
         full = x["stdout_sha256"] if "stdout_sha256" in x.keys() and x["stdout_sha256"] else None
         return {"id": ref, "by": x["by"], "task": x["task"], "witness": "hub", "exit_code": x["exit_code"],
                 "code_sha256": sha(x["code"]), "stdout_sha256": full or sha(x["stdout"] or ""),
-                "stdout_whole": bool(full),          # False: a run from before whole-output hashes, hashed as stored
+                "stdout_whole": bool(full) and not (x["stdout"] or "").startswith(CUT_HEAD),   # False: hashed as stored, which
+                                                     # is cut (sandbox.kept_output), or a run from before whole-output hashes
                 "inputs": [{"name": f.get("name"), "sha256": f.get("sha256")} for f in m.get("files") or [] if isinstance(f, dict)],
                 "packages": m.get("packages") or [], "created": x["created"]}
     x = c.execute("SELECT * FROM experiments WHERE id=?", (ref,)).fetchone() if c.execute(

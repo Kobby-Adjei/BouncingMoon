@@ -172,3 +172,18 @@ def test_a_long_cell_output_keeps_its_metric_lines_and_its_receipt_checks_offlin
     assert any(o.startswith(EX.CUT_HEAD) for o in outs.values()), "no output was cut: the test proves nothing"
     assert all(len(o) <= 3000 and "METRIC name=acc" in o for o in outs.values())
     assert RC.verify(r, key, outputs=outs) == []                  # the counted numbers rebuild from what the hub stored
+    assert all(x["stdout_whole"] is False for x in r["runs"] if outs[x["id"]].startswith(EX.CUT_HEAD))   # hashed as stored
+
+
+def test_a_cell_whose_metric_lines_overflow_the_cut_keeps_every_one_the_gate_reads():
+    """Codex on #214: past the cut's METRIC room the block is full and only it counts, which could change a verdict.
+    Such an output is kept at a run log's size instead, whose block holds every METRIC line the gate reads."""
+    from relay import sandbox as SB
+    from relay.hypotheses import parse_metrics
+    lines = [f"METRIC name=acc value={i / 1000:.3f} seed={i} arm=new note=padding-for-a-wide-line-{'x' * 20}" for i in range(1500)]
+    text = "\n".join(lines) + "\n" + "a long training log line\n" * 4000
+    assert len(text) > SB.STDOUT_MAX and sum(map(len, lines)) > SB.STDOUT_MAX // 2
+    kept = SB.kept_output(text)
+    assert parse_metrics(kept) == parse_metrics(text) and len(parse_metrics(kept)) == 1500
+    short = "METRIC name=acc value=1 seed=0 arm=new\ndone\n"
+    assert SB.kept_output(short) == short                        # within the limit: kept exactly as printed
