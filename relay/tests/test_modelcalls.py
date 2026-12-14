@@ -704,6 +704,7 @@ def test_fix5_prices_lost_replies_and_no_retries_of_a_call_that_may_have_been_ma
             bm.post("gemini", FLASH, gem_body(), retries=2)
         assert len(sent) == 1 and len(t.p.calls) == n + 1                     # made once, never again
     sent.clear()
+    assert MC.INFLIGHT_MAX >= 12                                               # an audio run with 4 open calls made ~25 a minute
     with mc.lock:
         mc.open[eid] = MC.INFLIGHT_MAX                                         # the hub is busy: nothing was sent, so again
     with pytest.raises(bm.ModelError) as e:
