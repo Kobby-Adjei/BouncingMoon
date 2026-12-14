@@ -116,6 +116,7 @@ def _run(c, ref: str) -> Optional[dict]:
                 "inputs": [{"name": f.get("name"), "sha256": f.get("sha256")} for f in m.get("files") or [] if isinstance(f, dict)],
                 "packages": m.get("packages") or [], **({"packages_sha256": sha(json.dumps(m["hashes"], sort_keys=True))}
                                                          if m.get("hashes") else {}),   # the installed files of every package
+                **({"image": m["image"]} if m.get("image") else {}),                          # the machine image it ran on
                 "created": x["created"]}
     x = c.execute("SELECT * FROM experiments WHERE id=?", (ref,)).fetchone() if c.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='experiments'").fetchone() else None
