@@ -124,3 +124,75 @@ def test_reports_lists_every_notebooks_reports_newest_first_with_title_page_and_
     assert rows[0]["title"] is None and rows[0]["html"] is None and rows[0]["shared"] is False and rows[0]["question"] == "Does it hold at 7B?"
     stranger = c.post("/agents", headers=H(kobby), json={"handle": "outsider"}).json()["token"]
     assert c.get("/reports", headers=H(stranger)).json() == []
+
+
+def _counted_draws(app, monkeypatch):
+    """Turn the shared page's kept drawing on (tests run without it) and count each fresh drawing."""
+    sharing = app.state.sharing
+    sharing.cache = True
+    clock = {"t": 1_000_000.0}
+    monkeypatch.setattr(sharing.hub, "now", lambda: clock["t"])
+    drawn = []
+    real = sharing.snapshot
+    monkeypatch.setattr(sharing, "snapshot", lambda token: drawn.append(token) or real(token))
+    return sharing, clock, drawn
+
+
+def test_a_shared_page_is_served_from_its_kept_drawing_and_redrawn_behind_readers(lab, monkeypatch):
+    c, app, kobby = lab
+    lid = setup(c, kobby)["id"]
+    sharing, clock, drawn = _counted_draws(app, monkeypatch)
+    c.post(f"/labs/{lid}/notes", headers=H(kobby), json={"text": "First note, for readers."})
+    token = c.post(f"/labs/{lid}/share", headers=H(kobby)).json()["url"].rsplit("/l/", 1)[1]
+    until(lambda: token in sharing.views and not sharing.drawing)        # drawn when the link is turned on, before any reader
+    n = len(drawn)
+    first = c.get(f"/l/{token}").text
+    assert "First note, for readers." in first and len(drawn) == n         # the first reader didn't wait for a drawing
+    assert c.get(f"/l/{token}.json").json()["lab"]["question"] == "Does short-first help?" and len(drawn) == n
+
+    c.post(f"/labs/{lid}/notes", headers=H(kobby), json={"text": "A later note."})
+    assert "A later note." not in c.get(f"/l/{token}").text                # still fresh: the kept drawing
+    clock["t"] += 301
+    assert "A later note." not in c.get(f"/l/{token}").text                # old: served at once, redrawn behind it
+    until(lambda: not sharing.drawing and len(drawn) == n + 1)
+    assert "A later note." in c.get(f"/l/{token}").text and len(drawn) == n + 1
+
+
+def test_hiding_a_cell_or_turning_the_link_off_never_reads_an_old_drawing(lab, monkeypatch):
+    c, app, kobby = lab
+    lid = setup(c, kobby)["id"]
+    sharing, clock, drawn = _counted_draws(app, monkeypatch)
+    nid = c.post(f"/labs/{lid}/notes", headers=H(kobby), json={"text": "A private aside."}).json()["id"]
+    token = c.post(f"/labs/{lid}/share", headers=H(kobby)).json()["url"].rsplit("/l/", 1)[1]
+    assert "A private aside." in c.get(f"/l/{token}").text
+    assert c.post(f"/labs/{lid}/hidden", headers=H(kobby), json={"cell": nid}).status_code == 200
+    assert "A private aside." not in c.get(f"/l/{token}").text            # drawn again at once, not served from the kept one
+    assert "A private aside." not in c.get(f"/l/{token}.json").text
+    c.delete(f"/labs/{lid}/share", headers=H(kobby))
+    assert c.get(f"/l/{token}").status_code == 404 and c.get(f"/l/{token}.json").status_code == 404
+    assert token not in sharing.views
+
+
+def test_a_shared_notebook_links_the_report_it_published(lab, monkeypatch):
+    c, app, kobby = lab
+    lid = setup(c, kobby)["id"]
+    sharing, clock, drawn = _counted_draws(app, monkeypatch)
+    ids = []
+    for name, text in (("paper.md", "# Reading is believing\n\nA wrong caption misleads audio models."),
+                       ("paper.html", "<!doctype html><h1>Reading is believing</h1>")):
+        f = app.state.files.from_text("kobby", name, text)
+        with app.state.store.tx() as cx:
+            app.state.labs.attach(cx, lid, "kobby", [f["id"]], task=None)
+        ids.append(f["id"])
+    while app.state.files.run_once():
+        pass
+    token = c.post(f"/labs/{lid}/share", headers=H(kobby)).json()["url"].rsplit("/l/", 1)[1]
+    assert "Published from this notebook" not in c.get(f"/l/{token}").text
+    report = c.post(f"/labs/{lid}/report-share", headers=H(kobby), json={"markdown": ids[0], "html": ids[1]}).json()["url"]
+    rtoken = report.rsplit("/r/", 1)[1]
+    page = c.get(f"/l/{token}").text                                       # a new report link is never read from the kept drawing
+    assert f"<a href='/r/{rtoken}'>Reading is believing</a>" in page and "Published from this notebook" in page
+    assert c.get(f"/l/{token}.json").json()["report"] == f"/r/{rtoken}"
+    assert "Reading is believing" in c.get(f"/r/{rtoken}").text
+    c.delete(f"/labs/{lid}/report-share", headers=H(kobby))
+    assert "Published from this notebook" not in c.get(f"/l/{token}").text

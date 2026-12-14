@@ -7,14 +7,20 @@ It's served as a plain page (no script, not indexed by search engines) and as JS
 page is the notebook itself, read-only: the app's cells, drawn on the hub by readonly.py with the app's own stylesheet.
 Turning the link off and on again makes a new one; the old one stops working, and so does every file link the page gave
 out (each is bound to the share that issued it: files.link's scope).
+A big notebook takes the better part of a minute to draw, so each link keeps its last drawing (Sharing.view): a reader
+gets it at once, and an older one is drawn again behind it. Turning the link off, hiding a cell, or changing the shared
+report is never served from an old drawing.
 """
 from __future__ import annotations
 
 import hashlib
 import html
+import logging
+import os
 import re
 import secrets
-from typing import Optional
+import threading
+from typing import Callable, Optional
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -24,6 +30,10 @@ REPORT_TOKEN_RE = re.compile(r"^rs_[A-Za-z0-9_-]{20,40}$")
 REPORT_FILE_RE = re.compile(r"^(final[-_ ]?)?(report|paper|write-?up)[^/]*\.md$", re.I)
 EVENTS_MAX = 300
 LOG_LINES = 14
+VIEW_FRESH = 300.0             # seconds a shared page's drawing is served as it is
+VIEW_KEEP = 86400.0            # an older drawing is still served while a new one is drawn behind it, up to this age
+VIEWS_MAX = 8                  # drawings kept at once (one per shared link; the oldest goes first)
+log = logging.getLogger("relay.share")
 
 HEADERS = {
     "Content-Security-Policy": ("default-src 'none'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
@@ -48,6 +58,10 @@ def esc(x) -> str:
 
 class Sharing:
     def __init__(self, hub):
+        self.views: dict = {}                   # token -> {"at", "stamp", "view"}: each link's last drawing
+        self.drawing: set = set()               # tokens being drawn behind a reader
+        self.views_lock = threading.Lock()
+        self.cache = os.environ.get("RELAY_SHARE_CACHE", "1") != "0"
         """hub: store, now, labs, experiments, files."""
         self.hub = hub
         with hub.store.tx() as c:
@@ -135,6 +149,99 @@ class Sharing:
         with self.hub.store.ro() as c:
             r = c.execute("SELECT lab, markdown, html FROM report_shares WHERE token=?", (token,)).fetchone()
             return dict(r) if r and self._current_report_pair(c, r["lab"], r["markdown"], r["html"]) else None
+
+    def report_token_of(self, c, lab_id: str) -> Optional[str]:
+        """The lab's shared report link token, while it still shows the lab's current report; else None."""
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='report_shares'").fetchone():
+            return None
+        r = c.execute("SELECT token, markdown, html FROM report_shares WHERE lab=?", (lab_id,)).fetchone()
+        return r["token"] if r and self._current_report_pair(c, lab_id, r["markdown"], r["html"]) else None
+
+    def report_title(self, c, lab_id: str) -> Optional[str]:
+        """The shared report's first heading, or its file name."""
+        r = c.execute("SELECT m.name, m.artifact FROM report_shares s JOIN media m ON m.id=s.markdown WHERE s.lab=?", (lab_id,)).fetchone()
+        if not r:
+            return None
+        text = ""
+        try:
+            path = self.hub.files.blob(r["artifact"]) if r["artifact"] else None
+            if path:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    text = f.read(4096)
+        except OSError:
+            pass
+        m = re.search(r"^#\s+(.+)$", text, re.M)
+        return (m.group(1).strip() if m else r["name"].rsplit(".", 1)[0])[:200]
+
+    # ------------------------------------------------------------ a link's drawing, kept
+    def stamp(self, lab_id: str) -> tuple:
+        """What must never be served from an old drawing: the cells hidden from view and the report link it shows."""
+        with self.hub.store.ro() as c:
+            hid = frozenset(h["cell"] for h in c.execute("SELECT cell FROM lab_hidden WHERE lab=?", (lab_id,))) \
+                if c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_hidden'").fetchone() else frozenset()
+            return (hid, self.report_token_of(c, lab_id))
+
+    def view(self, token: str, draw: Callable[[str], dict]) -> dict:
+        """The link's drawing ({"json", "html"}): the kept one when it still holds, else drawn now. A kept one older than
+        VIEW_FRESH is served while a new one is drawn behind it."""
+        lab = self.lab_of(token)
+        if not lab:
+            with self.views_lock:
+                self.views.pop(token, None)
+            raise ShareError("This link was turned off, or never existed.")
+        if not self.cache:
+            return draw(token)
+        st, now = self.stamp(lab["id"]), self.hub.now()
+        with self.views_lock:
+            kept, busy = self.views.get(token), token in self.drawing
+        if not kept and busy:                                 # being drawn already (just shared, or just restarted): wait for it
+            import time
+            end = time.monotonic() + 120
+            while time.monotonic() < end:
+                time.sleep(0.25)
+                with self.views_lock:
+                    kept, busy = self.views.get(token), token in self.drawing
+                if kept or not busy:
+                    break
+        if kept and kept["stamp"] == st and now - kept["at"] < VIEW_KEEP:
+            if now - kept["at"] >= VIEW_FRESH:
+                self.redraw(token, draw)
+            return kept["view"]
+        return self._draw(token, draw, lab["id"])
+
+    def _draw(self, token: str, draw: Callable[[str], dict], lab_id: str) -> dict:
+        st, at = self.stamp(lab_id), self.hub.now()           # taken first: a change while drawing makes the next read draw again
+        v = draw(token)
+        with self.views_lock:
+            self.views[token] = {"at": at, "stamp": st, "view": v}
+            for old in sorted(self.views, key=lambda k: self.views[k]["at"])[:max(0, len(self.views) - VIEWS_MAX)]:
+                self.views.pop(old, None)
+        return v
+
+    def redraw(self, token: str, draw: Callable[[str], dict]) -> None:
+        """Draw the link again behind its readers (one drawing at a time per link)."""
+        if not self.cache:
+            return
+        with self.views_lock:
+            if token in self.drawing:
+                return
+            self.drawing.add(token)
+
+        def go():
+            try:
+                lab = self.lab_of(token)
+                if lab:
+                    self._draw(token, draw, lab["id"])
+            except Exception as e:                            # the kept drawing stays; the next reader tries again
+                log.warning("shared page %s… not redrawn: %s", token[:6], e)
+            finally:
+                with self.views_lock:
+                    self.drawing.discard(token)
+        threading.Thread(target=go, daemon=True, name="share-draw").start()
+
+    def shared_tokens(self) -> list:
+        with self.hub.store.ro() as c:
+            return [r["share"] for r in c.execute("SELECT share FROM labs WHERE share!=''")]
 
     # ------------------------------------------------------------ on and off
     def turn(self, me: dict, lab_id: str, on: bool) -> dict:
@@ -333,6 +440,8 @@ def mount(app, hub, sharing: Sharing) -> None:
     @app.post("/labs/{lab_id}/share")
     def share_on(lab_id: str, request: Request, me: dict = Depends(auth)):
         x = guard(sharing.turn, who(me), lab_id, True)
+        if x["token"]:
+            sharing.redraw(x["token"], draw)                  # the first reader shouldn't wait for it
         return {"lab": x["lab"], "url": link(request, x["token"])}
 
     @app.delete("/labs/{lab_id}/share")
@@ -394,16 +503,21 @@ def mount(app, hub, sharing: Sharing) -> None:
     @app.get("/l/{token}.json")
     def shared_json(token: str):
         try:
-            return JSONResponse(sharing.snapshot(token), headers={k: v for k, v in HEADERS.items() if k != "Content-Security-Policy"})
+            return JSONResponse(sharing.view(token, draw)["json"], headers={k: v for k, v in HEADERS.items() if k != "Content-Security-Policy"})
         except ShareError as e:
             raise HTTPException(404, str(e)) from None
 
     @app.get("/l/{token}", response_class=HTMLResponse)
     def shared_page(token: str):
         try:
-            s = sharing.snapshot(token)
+            v = sharing.view(token, draw)
         except ShareError as e:
             return gone(str(e))
+        return HTMLResponse(v["html"], headers=HEADERS)
+
+    def draw(token: str) -> dict:
+        """The link's page and its JSON, drawn from the lab as it is now (ShareError when the link is gone)."""
+        s = sharing.snapshot(token)
         head = s["lab"]["head"]
         rt = s.get("runtime") or {}
         where = ("Code runs on fresh cloud machines (Modal)" + (": agents may run small analyses there without asking, and bigger "
@@ -415,14 +529,30 @@ def mount(app, hub, sharing: Sharing) -> None:
         from . import notebook as notebook_mod, readonly
         lab = sharing.lab_of(token)
         if not lab:
-            return gone("This link was turned off, or never existed.")
+            raise ShareError("This link was turned off, or never existed.")
+        with hub.store.ro() as c:
+            rtoken = sharing.report_token_of(c, lab["id"])
+            rtitle = sharing.report_title(c, lab["id"]) if rtoken else None
+        if rtoken:
+            about = (f"<b>Published from this notebook:</b> <a href='/r/{esc(rtoken)}'>{esc(rtitle or 'the report')}</a>. " + about)
         nb = notebook_mod.build(notebook_mod.parts(app), {"handle": lab["head"], "role": "human"}, lab["id"], public=True)
         try:                                      # an agent's m_… names a file the page already lists: its name, and its link
             nb["files"] = {f["id"]: {"name": f["name"], "page": sharing.hub.files.link(f["id"], scope=scope_of(token)) + "/original"}
                            for f in sharing.hub.labs.files(lab["head"], lab["id"])["files"]}
         except Exception:
             nb["files"] = {}
-        return HTMLResponse(readonly.page(nb, s, about), headers=HEADERS)
+        return {"json": s | {"report": f"/r/{rtoken}" if rtoken else None}, "html": readonly.page(nb, s, about)}
+
+    if sharing.cache and os.environ.get("RELAY_SHARE_WARM", "1") != "0":
+        def warm():                                           # after a restart, every shared link drawn before its first reader
+            try:
+                for t in sharing.shared_tokens():
+                    sharing.redraw(t, draw)
+            except Exception as e:
+                log.warning("shared pages not drawn at start: %s", e)
+        timer = threading.Timer(5.0, warm)
+        timer.daemon = True
+        timer.start()
 
 
 
