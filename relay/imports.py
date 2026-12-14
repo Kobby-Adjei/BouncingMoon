@@ -849,9 +849,17 @@ NOISE_TEXT = [re.compile(x) for x in (
     r"[-+]?\d+(?:\.\d+)?\s*(?:ms|µs|us|ns|s|sec|secs|seconds?|mins?|minutes?|h|hrs?|hours?)\b(?!\s*[=:])",  # durations
     r"[-+]?\d+(?:\.\d+)?\s*(?:it/s|s/it|steps/s|samples/s|tok/s|tokens/s)",                          # rates
 )]
-NOISE_WORD = re.compile(r"(?:^|[\s_.\-\"'{,(\[])(?:time|times|timestamp|took|elapsed|duration|runtime|wall|walltime|seconds?|secs?|"
-                        r"ms|minutes?|mins?|hours?|pid|ppid|port|date|eta|rate|speed|throughput|mem|memory|rss|gpu_mem|uptime|"
+NOISE_WORD = re.compile(r"(?:^|[\s_.\-\"'{,(\[])(?P<w>time|times|timestamp|took|elapsed|duration|runtime|wall|walltime|seconds?|secs?|"
+                        r"ms|minutes?|mins?|hours?|pid|ppid|port|date|eta|speed|throughput|mem|memory|rss|gpu_mem|uptime|"
                         r"started|finished|start_time|end_time|created|updated)[\s\"':=]*$", re.I)
+MACHINE = {"pid", "ppid", "port", "speed", "throughput", "mem", "memory", "rss", "gpu_mem"}
+
+
+def aside_of(label: str) -> Optional[str]:
+    """A bare number under a timing or machine label (time: 0.81, "seconds": 166.2, pid 4242) is kept but set apart:
+    "timing" or "machine". It may be noise, or a result (a survival time), so a move is shown, never hidden."""
+    m = NOISE_WORD.search(label)
+    return None if not m else "machine" if m.group("w").lower() in MACHINE else "timing"
 PROGRESS = re.compile(r"\d+%\|.*\||\|[█▏▎▍▌▋▊▉ #=>-]{3,}\||\b\d+/\d+\s*\[\d|it/s\]|s/it\]|^\s*(?:epoch|step|batch)?\s*\d+/\d+\s*$", re.I)
 
 
@@ -863,40 +871,42 @@ def _flat(v, path: str, out: list) -> None:
         for i, x in enumerate(v):
             _flat(x, f"{path}[{i}]", out)
     elif isinstance(v, (int, float)) and not isinstance(v, bool):
-        if not NOISE_WORD.search(path.rsplit(".", 1)[-1].split("[")[0]):
-            out.append((path, path, float(v)))
+        out.append((path, path, float(v), aside_of(path.rsplit(".", 1)[-1].split("[")[0])))
 
 
 def numbers_of(log: str, raw: bool = False) -> list:
-    """[(key, name, value)]: the numbers an output printed, in order, each with where it sits (see above). `raw`: every
-    number on every line, noise and all (what a plain number diff would compare; kept to measure the noise rules)."""
+    """[(key, name, value, aside)]: the numbers an output printed, in order, each with where it sits (see above), and
+    "timing" or "machine" for one set apart (aside_of). `raw`: every number on every line, noise and all (what a plain
+    number diff would compare; kept to measure the noise rules)."""
     text = (log or "")[:4 * 2 ** 20]
     out = []
     if not raw:
         try:                                              # an output that is one JSON document
             _flat(json.loads(text), "", out)
             return out
-        except ValueError:
-            pass
+        except Exception:                                 # not JSON, or JSON too deep to walk: read as text
+            out = []
     seen, header = {}, None
     for line in re.split(r"[\r\n]+", text):
         if not line.strip() or line.lstrip().startswith("METRIC"):
             continue
         cols, numeric = header, bool(NUM.search(line))   # a line of words is a table's header for the rows under it
-        header = cols if numeric and cols and len(line.split()) == len(cols) else None if numeric else line.split()
+        names = line.split()
+        header = (cols if numeric and cols and len(names) == len(cols) else None if numeric
+                  else names if len(names) >= 2 and all(re.fullmatch(r"[A-Za-z_][\w.%/()-]{0,40}", w) for w in names) else None)
         if not raw:
             if PROGRESS.search(line):
                 continue
             st = line.strip()
             if st.startswith(("{", "[")):
+                k0 = len(out)
                 try:                                      # a JSON line
-                    k0 = len(out)
                     _flat(json.loads(st), "", out)
                     n = seen["{json}"] = seen.get("{json}", 0) + 1
-                    out[k0:] = [(f"{k}#{n}", name, v) for k, name, v in out[k0:]]
+                    out[k0:] = [(f"{k}#{n}", name, v, a) for k, name, v, a in out[k0:]]
                     continue
-                except ValueError:
-                    pass
+                except Exception:
+                    del out[k0:]
             for rx in NOISE_TEXT:
                 line = rx.sub(" ~ ", line)
         hits = list(NUM.finditer(line))
@@ -907,13 +917,11 @@ def numbers_of(log: str, raw: bool = False) -> list:
         words = line.split()
         for j, m in enumerate(hits):
             before = line[:m.start()]
-            if not raw and NOISE_WORD.search(before):
-                continue
             name = " ".join(before.replace("~", " ").split()).rstrip(" :=,;([{") or f"number {j + 1} of “{shape[:40]}”"
             if cols and len(cols) == len(words):          # a row of a table under its header: the row's name and the column's
                 name = f"{words[0]} {cols[len(before.split())]}" if len(before.split()) < len(cols) else name
             try:
-                out.append((f"{shape}|{j}|{n}", name[-80:], float(m.group(0))))
+                out.append((f"{shape}|{j}|{n}", name[-80:], float(m.group(0)), None if raw else aside_of(before)))
             except ValueError:
                 continue
     return out
@@ -932,9 +940,13 @@ def compare_numbers(imported_log: str, here_log: str, raw: bool = False) -> dict
         return ({"verdict": "same", "diffs": [], "n": 0, "moved": 0, "by": "text"} if k is None else
                 {"verdict": "different", "diffs": [{"name": f"line {k + 1}", "seed": None, "arm": None, "was": was[k][:200],
                                                     "now": now[k][:200] if k < len(now) else None}], "n": 0, "moved": 1, "by": "text"})
-    b = {k: v for k, _, v in numbers_of(here_log, raw)}
-    diffs = [{"name": name, "seed": None, "arm": None, "was": v, "now": b.get(k)} for k, name, v in a if b.get(k) != v]
-    return {"verdict": "same" if not diffs else "different", "diffs": diffs[:40], "n": len(a), "moved": len(diffs), "by": "numbers"}
+    b = {k: v for k, _, v, _ in numbers_of(here_log, raw)}
+    moved = [{"name": name, "seed": None, "arm": None, "was": v, "now": b.get(k), **({"aside": side} if side else {})}
+             for k, name, v, side in a if b.get(k) != v]
+    diffs = [d for d in moved if "aside" not in d]
+    aside = [d for d in moved if "aside" in d]            # timing or machine numbers that moved: shown, set apart
+    verdict = "different" if diffs else "apart" if aside else "same"
+    return {"verdict": verdict, "diffs": (diffs[:40] + aside[:10]), "n": len(a), "moved": len(diffs), "aside": len(aside), "by": "numbers"}
 
 
 def stated_numbers(readme: Optional[str], claim: Optional[dict]) -> list:
@@ -964,7 +976,7 @@ def rests_on(scripts: dict, stated: list) -> dict:
             log = x.get("log") or ""
             if not log or table(log):
                 continue
-            vals = {v for _, _, v in numbers_of(log)}
+            vals = {v for _, _, v, _ in numbers_of(log)}
             hit = sum(1 for v, d in stated if any(round(y, d) == v for y in vals))
             if hit >= need:
                 out.setdefault(path, []).append(i)
@@ -1531,11 +1543,17 @@ class Imports:
         if status != "done":
             v = {"verdict": "failed", "diffs": []}
         else:
-            v = compare(before or "", x["log"] or "")
+            try:
+                v = compare(before or "", x["log"] or "")
+            except Exception as e:                        # a comparison that breaks never stops the rerun being recorded
+                print(f"[relay] couldn't compare rerun {x['id']}: {e!r}", flush=True)
+                v = {"verdict": "nothing", "diffs": []}
         c.execute("UPDATE import_reruns SET verdict=?, diffs=? WHERE run=?", (v["verdict"], json.dumps(v.get("diffs") or []), x["id"]))
         lab = self.hub.labs.row(c, s["lab"])
         words = {"same": "the same numbers, exactly", "different": f"{v.get('moved', 0)} number{'s' if v.get('moved') != 1 else ''} moved",
-                 "nothing": "it ran (the imported run saved no METRIC lines to compare)", "failed": f"it {status.replace('_', ' ')}"}[v["verdict"]]
+                 "apart": f"the same, apart from {v.get('aside', 0)} timing or machine number{'s' if v.get('aside') != 1 else ''}",
+                 "nothing": "it ran, with nothing in the imported output to compare it with",
+                 "failed": f"it {status.replace('_', ' ')}"}.get(v["verdict"], "it ran")
         self.hub.labs.event(c, lab, "run", f"Ran {s['path']} again here: {words}.", ref=x["id"])
         self._count(c, s["import"])
 

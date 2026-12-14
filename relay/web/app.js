@@ -7329,12 +7329,19 @@ function hereWord(here) {
   if (["proposed", "approved", "running"].includes(here.status)) return h("span", { class: "wk" }, "● ", here.status === "proposed" ? "Waits for an OK" : "Running");
   if (here.verdict === "same") return h("span", { class: "ok" }, "✓ Same here", here.counted ? h("span", { class: "dim", text: " · counts" }) : null);
   if (here.verdict === "different") return h("span", { class: "no" }, "✕ Differs");
+  if (here.verdict === "apart") return h("span", null, h("span", { class: "ok", text: "✓ Same here" }), h("span", { class: "dim", text: `, apart from ${asideWords(here.diffs)}` }));
   if (here.verdict === "nothing") return h("span", { class: "dim", text: "Ran here · nothing to compare" });
   return h("span", { class: "no", text: `✕ ${(here.status || "failed").replace("_", " ")}` });
 }
-const moved = (here) => here && here.verdict === "different" && here.diffs && here.diffs.length ? h("p", { class: "imoved" },
-  h("span", { class: "no", text: "Moved: " }), here.diffs.slice(0, 6).map((d) => `${[d.name, d.arm, d.seed != null ? `seed ${d.seed}` : null].filter(Boolean).join(" ")}: ${d.was ?? "none"} → ${d.now ?? "none"}`).join(" · "),
-  here.diffs.length > 6 ? ` · and ${here.diffs.length - 6} more` : "") : null;
+// timing or machine numbers that moved (time: 0.81, pid 4242) are set apart: shown, never hidden, and never "differs"
+const asideWords = (diffs) => { const a = (diffs || []).filter((d) => d.aside), k = new Set(a.map((d) => d.aside));
+  return `${a.length} ${k.size > 1 ? "timing or machine" : [...k][0] || "timing"} number${a.length === 1 ? "" : "s"}`; };
+const moveText = (ds) => ds.slice(0, 6).map((d) => `${[d.name, d.arm, d.seed != null ? `seed ${d.seed}` : null].filter(Boolean).join(" ")}: ${d.was ?? "none"} → ${d.now ?? "none"}`).join(" · ")
+  + (ds.length > 6 ? ` · and ${ds.length - 6} more` : "");
+const moved = (here) => { if (!here || !["different", "apart"].includes(here.verdict) || !here.diffs || !here.diffs.length) return null;
+  const main = here.diffs.filter((d) => !d.aside), side = here.diffs.filter((d) => d.aside);
+  return h("p", { class: "imoved" }, main.length ? [h("span", { class: "no", text: "Moved: " }), moveText(main)] : null,
+    side.length ? h("span", { class: "dim", text: `${main.length ? " · " : ""}Apart from ${asideWords(side)}: ${moveText(side)}` }) : null); };
 function importedCell(c) {
   const rows = c.rows || [], member = isPerson() && NB.me.member, arms = [c.arm, c.baseline].filter((a) => a && rows.some((r) => r.means && a in r.means));
   const all = rows.length ? rows.every((r) => r.here && r.here.verdict === "same") : !!(c.here && c.here.status === "done");
@@ -7360,7 +7367,7 @@ function importedCell(c) {
         onclick: (e) => menu(e.currentTarget, [member && !c.gpu ? { label: "Run it again here", run: again(r.n) } : null,
           r.log ? { label: "Its imported output", run: () => sheet({ title: `${c.path} · ${r.label}`, wide: true, yes: null, no: "Close", body: h("pre", { class: "out", text: r.log }) }) } : null,
           r.here && NB.cells.some((k) => k.id === r.here.run) ? { label: "Its output here", run: () => outHere(r.here.run) } : null].filter(Boolean)) }, "⋯")))].concat(
-      r.here && r.here.verdict === "different" ? [h("tr", { class: "imv" }, h("td", { colspan: String(arms.length + 4) }, moved(r.here)))] : []))))) : null;
+      r.here && ["different", "apart"].includes(r.here.verdict) ? [h("tr", { class: "imv" }, h("td", { colspan: String(arms.length + 4) }, moved(r.here)))] : []))))) : null;
   const caption = rows.length && arms.length ? h("p", { class: "hint", text: `Mean ${c.metric} over each run's seeds, as the imported output printed it.` }) : null;
   const whole = !rows.length ? (c.here ? h("div", null, h("p", null, hereWord(c.here)), c.here.log ? h("pre", { class: "out", text: c.here.log }) : null)
     : h("p", { class: "dim nosaved", text: "No saved output. Its first output comes when it runs here." })) : null;

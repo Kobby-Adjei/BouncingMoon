@@ -445,14 +445,18 @@ def no_metric_project(readme_extra="") -> dict:
 def test_outputs_without_metric_are_compared_number_by_number_and_noise_is_left_out():
     was = plain(1, 0.81)
     again = plain(1, 0.81, when="2026-12-14 23:59:01", pid=4242, took=0.01).replace("[00:07<00:07, 0.7it/s]", "[00:01<00:01, 9.9it/s]")
-    assert IM.compare(was, again)["verdict"] == "same"                                    # clock, pid, progress, seconds
-    assert IM.compare_numbers(was, again, raw=True)["verdict"] == "different"             # what a plain number diff says
-    assert IM.compare(was, again + "UserWarning: line 77\n")["verdict"] == "same"         # new numbers here don't count against it
+    quiet = plain(1, 0.81, when="2026-12-14 23:59:01", took=12.5).replace("[00:07<00:07, 0.7it/s]", "[00:01<00:01, 9.9it/s]")
+    assert IM.compare(was, quiet)["verdict"] == "same"                                    # clock, date, progress bar
+    assert IM.compare_numbers(was, quiet, raw=True)["verdict"] == "different"             # what a plain number diff says
+    apart = IM.compare(was, again)                                                        # its pid and seconds moved too
+    assert apart["verdict"] == "apart" and apart["moved"] == 0 and apart["aside"] == 2
+    assert [(d["name"], d["was"], d["now"], d["aside"]) for d in apart["diffs"]] == [("start pid", 999, 4242, "machine"), ("seconds", 12.5, 0.01, "timing")]
+    assert IM.compare(was, quiet + "UserWarning: line 77\n")["verdict"] == "same"         # new numbers here don't count against it
     moved = IM.compare(was, plain(1, 0.83))
     assert moved["verdict"] == "different" and moved["by"] == "numbers"
     assert [(d["name"], d["was"], d["now"]) for d in moved["diffs"]] == [("seed 1: avg reward", 0.81, 0.83), ("reward", 0.81, 0.83)]
     j = IM.compare(json.dumps({"tau": {"share": 0.884, "runs": 50, "seconds": 3.0}}), json.dumps({"tau": {"share": 0.881, "runs": 50, "seconds": 9.0}}))
-    assert [(d["name"], d["was"], d["now"]) for d in j["diffs"]] == [("tau.share", 0.884, 0.881)]
+    assert [(d["name"], d["was"], d["now"], d.get("aside")) for d in j["diffs"]] == [("tau.share", 0.884, 0.881, None), ("tau.seconds", 3.0, 9.0, "timing")]
     t = "judge  mae  rho\nours  63.35  0.95\nbase  70.1  0.91\n"
     assert [d["name"] for d in IM.compare(t, t.replace("0.91", "0.90"))["diffs"]] == ["base rho"]       # a table: row and column
     assert IM.compare("done: all good\n", "done: all good\n")["verdict"] == "same"        # no numbers: its words
@@ -497,8 +501,9 @@ def test_reruns_of_outputs_without_metric_show_what_moved_and_count_toward_nothi
     cell = next(x for x in cells if x["kind"] == "imported" and x["path"] == "code/train.py")
     assert cell["no_metric"]
     same, differs = cell["rows"][0]["here"], cell["rows"][1]["here"]
-    assert same["verdict"] == "same" and differs["verdict"] == "different"
-    assert [(d["name"], d["was"], d["now"]) for d in differs["diffs"]] == [("seed 2: avg reward", 0.79, 0.82), ("reward", 0.79, 0.82)]
+    assert same["verdict"] == "apart" and differs["verdict"] == "different"     # its pid and seconds moved: set apart, shown
+    assert {d["name"] for d in same["diffs"]} == {"start pid", "seconds"} and all(d["aside"] for d in same["diffs"])
+    assert [(d["name"], d["was"], d["now"]) for d in differs["diffs"] if not d.get("aside")] == [("seed 2: avg reward", 0.79, 0.82), ("reward", 0.79, 0.82)]
     assert not same["counted"] and not differs["counted"]
     with app.state.store.ro() as db:
         assert db.execute("SELECT COUNT(*) FROM hypothesis_runs").fetchone()[0] == 0
@@ -533,3 +538,29 @@ def test_a_claim_run_without_metric_lines_never_counts(lab):
         app.state.imports._count(db, o["id"])
         assert db.execute("SELECT COUNT(*) FROM hypothesis_runs WHERE hypothesis=?", (hid,)).fetchone()[0] == 0
         assert db.execute("SELECT COUNT(*) FROM import_reruns WHERE counted=1").fetchone()[0] == 0
+
+
+def test_a_number_under_a_timing_label_that_moved_is_shown_never_hidden():
+    """A survival time is a result: a moved number under a timing label is set apart and shown, never called the same."""
+    r = IM.compare("survival time: 0.81\nloss 0.2\n", "survival time: 0.62\nloss 0.2\n")
+    assert r["verdict"] == "apart" and [(d["name"], d["was"], d["now"], d["aside"]) for d in r["diffs"]] == [("survival time", 0.81, 0.62, "timing")]
+    assert IM.compare("survival time: 0.81\n", "survival time: 0.81\n")["verdict"] == "same"
+    assert IM.compare("took 3.2s\nloss 0.2\n", "took 9.9s\nloss 0.2\n")["verdict"] == "same"      # a value with a unit is clock noise
+    assert IM.compare("error rate: 0.12\n", "error rate: 0.15\n")["verdict"] == "different"         # a rate is a result
+
+
+def test_a_comparison_that_breaks_never_stops_the_rerun_being_recorded(lab, monkeypatch):
+    deep = "[" * 200_000 + "]" * 200_000                          # deeper than json can walk
+    assert IM.compare(deep, deep)["verdict"] == "same" and IM.compare(deep + "\nloss 0.2", deep + "\nloss 0.3")["verdict"] == "different"
+    assert IM.numbers_of('{"a": 0.5}\n' + '{"b": ' + deep + "}\nloss 0.2\n")[-1][1:3] == ("loss", 0.2)
+    c, app, kobby = lab
+    cloud_on(c, kobby)
+
+    def broken(*a):
+        raise RecursionError("too deep")
+    monkeypatch.setattr(IM, "compare", broken)
+    o = read(c, kobby, zip_of(no_metric_project())).json()
+    made = c.post(f"/imports/{o['id']}/make", headers=H(kobby), json={"rerun": "fit"}).json()
+    cells = finish(c, kobby, made["lab"], 2)
+    rows = next(x for x in cells if x["kind"] == "imported")["rows"]
+    assert [r["here"]["status"] for r in rows] == ["done", "done"] and [r["here"]["verdict"] for r in rows] == ["nothing", "nothing"]
