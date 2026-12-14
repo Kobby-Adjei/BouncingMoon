@@ -239,3 +239,160 @@ class Notebook(RuleBasedStateMachine):
 Notebook.TestCase.settings = settings(max_examples=int(os.environ.get("CHAOS_EXAMPLES", "40")), stateful_step_count=30,
                                       deadline=None, suppress_health_check=list(HealthCheck), derandomize=True)
 test_a_notebook_survives_what_people_do = Notebook.TestCase
+
+
+
+def test_an_old_steps_coordinator_isnt_reopened_or_handed_on():
+    """Found by the deep chaos run (Dec 14): Approve on a done kickoff of step 5 reopened it while the notebook was on
+    step 8, and handing it to another agent then stamped the copy step 8, beside that step's own open wrap-up: two
+    coordinators for one step. A step that's over has nothing to coordinate; a handed-on coordinator keeps its step."""
+    s = Notebook()
+    steps = [
+ ("setup", dict(autopilot=False)),
+ ("check", dict(i=47, who='glm')),
+ ("everything_mended_then_nothing_waits", {}), ("everything_mended_then_nothing_waits", {}),
+ ("everything_mended_then_nothing_waits", {}), ("everything_mended_then_nothing_waits", {}),
+ ("move_to_key", dict(key='A', now=False, who='glm')),
+ ("set_role", dict(now=False, role='lead', who='glm')),
+ ("save_key_again", dict(key='B')),
+ ("provider", dict(fault='auth', key='B')),
+ ("set_role", dict(now=False, role='lead', who='glm')),
+ ("move_to_key", dict(key='B', now=True, who='glm')),
+ ("everything_mended_then_nothing_waits", {}), ("everything_mended_then_nothing_waits", {}),
+ ("sign_off", {}),
+ ("everything_mended_then_nothing_waits", {}), ("everything_mended_then_nothing_waits", {}),
+ ("everything_mended_then_nothing_waits", {}),
+ ("save_key_again", dict(key='B')),
+ ("set_role", dict(now=False, role='member', who='kimi')),
+ ("work_until_quiet", {}),
+ ("autopilot", dict(on=False)),
+ ("approve", dict(i=23, now=False)),
+ ("give", dict(what='Run the baseline.', who='kimi')),
+ ("work", dict(k=1)),
+ ("set_role", dict(now=False, role='lead', who='glm')),
+ ("sign_off", {}),
+ ("set_role", dict(now=True, role='member', who='kimi')),
+ ("sign_off", {}),
+ ("give_to_another", dict(i=33, now=True, to='grok')),
+]
+    try:
+        for name, kw in steps:
+            getattr(s, name)(**kw)
+            s.rules_hold()
+    finally:
+        s.teardown()
+
+
+
+def test_open_checks_follow_work_that_is_handed_on():
+    """Found by the deep chaos run (Dec 14): glm left the notebook and its task 2 went to grok as task 11, but check 10
+    of task 2 stayed on the dropped task and could never end. Open checks follow the work; one by the new owner goes."""
+    state = Notebook()
+    try:
+        state.setup(autopilot=True)
+        state.rules_hold()
+        state.autopilot(on=False)
+        state.rules_hold()
+        state.work_until_quiet()
+        state.rules_hold()
+        state.remove_key(key='A', now=True)
+        state.rules_hold()
+        state.check(i=24, who='kimi')
+        state.rules_hold()
+        state.approve(i=45, now=False)
+        state.rules_hold()
+        state.check_anything(i=19, who='glm')
+        state.rules_hold()
+        state.give(what='Find papers on where multimodal models break.', who='grok')
+        state.rules_hold()
+        state.check(i=20, who='kimi')
+        state.rules_hold()
+        state.runs_out_of_steps(slow=True, who='kimi')
+        state.rules_hold()
+        state.give(what='Run the baseline.', who='glm')
+        state.rules_hold()
+        state.approve(i=10, now=True)
+        state.rules_hold()
+        state.check_anything(i=40, who='kimi')
+        state.rules_hold()
+        state.check(i=2, who='grok')
+        state.rules_hold()
+        state.give(what='Read the dataset card.', who='glm')
+        state.rules_hold()
+        state.take_back(i=2, now=True)
+        state.rules_hold()
+        state.check(i=3, who='kimi')
+        state.rules_hold()
+        state.provider(fault=None, key='B')
+        state.rules_hold()
+        state.take_out(now=False, to='grok', who='glm')
+        state.rules_hold()
+        state.approve(i=6, now=False)
+        state.rules_hold()
+        state.save_key_again(key='G')
+        state.rules_hold()
+        state.take_back(i=50, now=True)
+        state.rules_hold()
+        state.give_to_another(i=1, now=True, to='kimi')
+        state.rules_hold()
+        state.work(k=4)
+        state.rules_hold()
+        with state.s.app.state.store.ro() as c:                # check 10 followed task 2 to task 11, and was told so
+            k = c.execute("SELECT checks, note FROM lab_tasks WHERE id=10").fetchone()
+        assert k["checks"] == 11 and "task 2 went to grok as task 11. Check task 11." in (k["note"] or ""), dict(k)
+    finally:
+        state.teardown()
+
+
+
+def test_a_member_who_leaves_takes_the_checks_of_its_dropped_work():
+    """Found by the deep chaos run (Dec 14): glm was taken out with no one to take its place, so its open tasks were
+    dropped, but checks of those tasks stayed open and could never end. They go with the work."""
+    state = Notebook()
+    try:
+        state.setup(autopilot=False)
+        state.rules_hold()
+        state.autopilot(on=False)
+        state.rules_hold()
+        state.runs_out_of_steps(slow=False, who='kimi')
+        state.rules_hold()
+        state.give(what='Read the dataset card.', who='glm')
+        state.rules_hold()
+        state.share(on=True)
+        state.rules_hold()
+        state.give(what='Find papers on where multimodal models break.', who='glm')
+        state.rules_hold()
+        state.share(on=False)
+        state.rules_hold()
+        state.check_anything(i=3, who='grok')
+        state.rules_hold()
+        state.autopilot(on=False)
+        state.rules_hold()
+        state.autopilot(on=False)
+        state.rules_hold()
+        state.take_out(now=True, to='kimi', who='kimi')
+        state.rules_hold()
+        state.autopilot(on=False)
+        state.rules_hold()
+        state.give(what='Find papers on where multimodal models break.', who='grok')
+        state.rules_hold()
+        state.check_anything(i=26, who='grok')
+        state.rules_hold()
+        state.share(on=False)
+        state.rules_hold()
+        state.share(on=False)
+        state.rules_hold()
+        state.share(on=True)
+        state.rules_hold()
+        state.share(on=False)
+        state.rules_hold()
+        state.autopilot(on=True)
+        state.rules_hold()
+        state.autopilot(on=False)
+        state.rules_hold()
+        state.share(on=True)
+        state.rules_hold()
+        state.take_out(now=True, to=None, who='glm')
+        state.rules_hold()
+    finally:
+        state.teardown()

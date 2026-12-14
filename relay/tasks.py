@@ -834,6 +834,9 @@ class Tasks:
             raise TaskError(f"Task {n} was taken back: there's nothing to send back.")
         if r["owner"] != lab["head"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], r["owner"])).fetchone():
             raise TaskError(f"{r['owner']} isn't in this notebook any more: give the task to someone who is.")
+        if r["purpose"] in COORDINATING and r["step"] != lab["step"]:   # a step that's over has nothing left to start or wrap up
+            raise TaskError(f"Task {n} coordinated step {r['step'] + 1}, and the notebook is on step {lab['step'] + 1} now: "
+                            "there's nothing left to coordinate there.")
         if r["purpose"] in COORDINATING:              # one coordinator per step: a newer one open means the step moved on
             m = c.execute("SELECT id FROM lab_tasks WHERE lab=? AND step=? AND purpose IN ('kickoff','wrapup') AND id!=? "
                           "AND status IN ('waiting','working','stuck') ORDER BY id DESC LIMIT 1", (r["lab"], r["step"], n)).fetchone()
@@ -981,6 +984,9 @@ class Tasks:
         coord = col("purpose") in MOVABLE            # starting or wrapping up a step, or the report: any agent can, so it can go to another
         if r["kind"] == "signoff" or (col("purpose") and not coord) or col("run"):
             raise TaskError("This task was made by BouncingMoon for one exact answer. Take it back instead.")
+        if col("purpose") in COORDINATING and r["step"] != lab["step"]:
+            raise TaskError(f"Task {n} coordinates step {r['step'] + 1}, and the notebook is on step {lab['step'] + 1} now: "
+                            "take it back instead.")
         to = to.strip().lstrip("@").lower()
         if to == r["owner"]:
             raise TaskError(f"Task {n} is already {to}'s. Send it back to retry it.")
@@ -1001,11 +1007,12 @@ class Tasks:
         m = got["task"]["id"]
         if col("full_off"):                         # locked down stays locked down, whoever it goes to
             c.execute("UPDATE lab_tasks SET full_off=1 WHERE id=?", (m,))
-        if col("purpose") in MOVABLE:               # starting or wrapping up a step, or the final report, stays that, whoever holds it
-            c.execute("UPDATE lab_tasks SET purpose=? WHERE id=?", (col("purpose"), m))
+        if col("purpose") in MOVABLE:               # starting or wrapping up a step, or the final report, stays that, whoever holds it,
+            c.execute("UPDATE lab_tasks SET purpose=?, step=? WHERE id=?", (col("purpose"), r["step"], m))   # for the same step
         if col("from_task"):                        # a fix stays a fix: its rounds still count (fix_rounds)
             c.execute("UPDATE lab_tasks SET from_task=? WHERE id=?", (col("from_task"), m))
         c.execute("UPDATE lab_tasks SET moved_to=? WHERE id=?", (m, n))    # the chain a hand-off leaves (rules.py checks it)
+        self._checks_follow(c, lab, n, m, got["task"]["owner"])
         self.taint(c, m, r["giver"])                # its words are still the first giver's, not the one handing it on
         self.handover(c, r, m, lab)
         if c.execute("SELECT 1 FROM sqlite_master WHERE name='task_notes'").fetchone():   # the providers that failed it go with it
@@ -1160,6 +1167,21 @@ class Tasks:
     def open_in_step(self, c, lab) -> list:
         return c.execute("SELECT * FROM lab_tasks WHERE lab=? AND step=? AND kind!='signoff' AND status IN ('waiting','working') ORDER BY id",
                          (lab["id"], lab["step"])).fetchall()
+
+    def _checks_follow(self, c, lab, n: int, m: int, owner: str) -> None:
+        """Work handed on takes its open checks with it: they check task m now, where task n's work went. A check by the
+        new owner would be its own work's, so it is taken back instead."""
+        for k in c.execute("SELECT id, owner FROM lab_tasks WHERE kind='check' AND checks=? AND status IN ('waiting','working','stuck')",
+                           (n,)).fetchall():
+            if k["owner"] == owner:
+                c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE id=?", (self.hub.now(), k["id"]))
+                self._ended(c, k["id"])
+                self.hub.labs.event(c, lab, "task", f"Task {k['id']} taken back: the work it checked went to {owner}, who did it.", ref=k["id"])
+                self._drop_checks_of(c, lab, k["id"])
+            else:
+                c.execute("UPDATE lab_tasks SET checks=?, note=? WHERE id=?",   # its words may still name task n: the note says where
+                          (m, f"The work it checks moved: task {n} went to {owner} as task {m}. Check task {m}.", k["id"]))
+                self.hub.labs.event(c, lab, "task", f"Task {k['id']} checks task {m} now, where task {n}'s work went.", ref=k["id"])
 
     def _drop_checks_of(self, c, lab, n: int) -> list:
         """Work taken back takes its open checks with it: they could never give a verdict that counts."""
