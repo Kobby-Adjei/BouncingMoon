@@ -1596,8 +1596,13 @@ class Labs:
                 coordinating = "purpose" in {k["name"] for k in c.execute("PRAGMA table_info(lab_tasks)")} and bool(c.execute(
                     "SELECT 1 FROM lab_tasks WHERE lab=? AND owner=? AND step=? AND status IN ('waiting','working')"
                     " AND purpose IN ('kickoff','wrapup')", (r["id"], handle, r["step"])).fetchone())
+                left = [t["id"] for t in c.execute("SELECT id FROM lab_tasks WHERE lab=? AND owner=? AND status IN ('waiting','working')",
+                                                    (r["id"], handle)).fetchall()]
                 c.execute("UPDATE lab_tasks SET status='dropped', touched=? WHERE lab=? AND owner=? AND status IN ('waiting','working')",
                           (hub.now(), r["id"], handle))
+                tasks = getattr(hub, "tasks", None)
+                for n in left if tasks else []:        # its work taken back takes that work's open checks with it
+                    tasks._drop_checks_of(c, r, n)
                 hy = getattr(hub, "hypotheses", None)
                 if hy:
                     hy.refresh_lab(c, r["id"])
