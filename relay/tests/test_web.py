@@ -1645,3 +1645,36 @@ def test_the_needs_bar_moves_on_and_radios_are_drawn_plainly():
     js, html = app_files()
     assert "if (ok && at >= 0) nextNeed(row, at);" in js
     assert 'input[type="radio"]::before' in html and ".sinceline .rule" in html
+
+
+def test_an_idea_that_didnt_hold_folds_with_its_work_once_nothing_of_it_is_going():
+    """Failed, wrong way, not settled or withdrawn: its idea, tasks, runs and verdict fold into one line. An idea still
+    testing, or one whose work is still going or waits on you, stays open; cells folded their own way (chores, a batch of
+    data checks) stay there; View turns folding off."""
+    js, _ = app_files()
+    got = _node("let NB, ME = { handle: 'kobby' }, ui = { held: new Set() };\n"
+                "const store = {}; const localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } };\n"
+                "const IDEAS = { a: { status: 'falsified' }, b: { status: 'testing' }, c: { status: 'inconclusive' }, d: { status: 'falsified' }, e: { status: 'withdrawn' } };\n"
+                "const idea = (id) => IDEAS[id];\n"
+                "const standing = (x) => x.status === 'falsified' ? ['Failed', 'no'] : x.status === 'inconclusive' ? ['Not settled', 'dim'] : ['Testing', 'dim'];\n"
+                "let CHORES = {}; const dcGroups = () => [], choresBy = () => CHORES, openAsks = (c) => c.thread || [];\n"
+                + _cut(js, "const FOLD_KEY", "function detours") + r"""
+NB = { cells: [
+  { id: "a1", kind: "idea", idea: "a" }, { id: "a2", kind: "experiment", idea: "a", status: "done" }, { id: "a3", kind: "verdict", idea: "a" },
+  { id: "a4", kind: "note", idea: "a" },
+  { id: "b1", kind: "idea", idea: "b" },
+  { id: "c1", kind: "idea", idea: "c" }, { id: "c2", kind: "task", idea: "c", status: "done", thread: [{ kind: "ask", to: "kobby" }] },
+  { id: "d1", kind: "idea", idea: "d" }, { id: "d2", kind: "experiment", idea: "d", status: "running" },
+  { id: "e1", kind: "idea", idea: "e" }, { id: "e2", kind: "task", idea: "e", status: "done", chore: true },
+] };
+CHORES = { 0: [NB.cells[10]] };
+const out = {};
+const ids = () => [...detours().keys()].sort();
+out.on = ids();
+ui.held.add("e1"); out.held = ids(); ui.held.clear();
+store.bm_fold_detours = "off"; out.off = ids();
+console.log(JSON.stringify(out));
+""")
+    assert got["on"] == ["a1", "a2", "a3", "e1"]          # b testing, c asks you, d still running, notes and chores apart
+    assert got["held"] == ["a1", "a2", "a3"] and got["off"] == []
+    assert "if (dt) { ui.open.add(dt.key); draw(); }" in js and "Fold ideas that didn't hold" in js
