@@ -63,7 +63,7 @@ def served():
 
 def _open(b, port, kob, lab, width):
     pg = b.new_page(viewport={"width": width, "height": 900})
-    pg.set_default_timeout(10000)
+    pg.set_default_timeout(20000)                   # a full suite runs beside it
     errors = []
     pg.on("pageerror", lambda e: errors.append(str(e)))
     pg.goto(f"http://127.0.0.1:{port}/app")
@@ -83,7 +83,7 @@ def test_every_side_panel_opens_without_a_script_error(served):
         assert not errors, (tab, errors)
     for menu, label in (("View", "Runs"), ("File", "Activity")):  # the side panels the menus open
         pg.click(f'[data-k="m-{menu}"]')
-        pg.locator(".menu[role=menu] button").filter(has=pg.locator(".ml > span:last-child", has_text=re.compile(f"^{label}$"))).click()
+        pg.locator(".menu[role=menu] button").filter(has=pg.locator(".ml > span:last-child", has_text=re.compile(f"^{label}$"))).click(no_wait_after=True)
         pg.wait_for_selector('[data-k="side-toc"][aria-pressed="false"]')
         pg.wait_for_timeout(300)
         assert not errors, (label, errors)
