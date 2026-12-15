@@ -397,6 +397,12 @@ table.t.cmpt td, table.t.cmpt th { padding-top: 3px; padding-bottom: 3px; }
 .gut { flex: 0 0 64px; display: flex; flex-direction: column; align-items: center; gap: 3px; padding-top: 5px; font: 13.5px/1.3 var(--mono); color: var(--ink2); }
 .gut .mk { display: inline-flex; align-items: center; gap: 3px; min-height: 18px; white-space: nowrap; }
 .gut .mk svg.i, .smk svg.i, .runbtn svg.i { width: 13px; height: 13px; }
+.gut .nm { display: inline-flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 1px; max-width: 100%; }
+.gut .nm .mk { min-height: 0; margin-top: -4px; }
+.gut .nm .mk > span:not(.vh) { display: none; }
+.gut .nm .mk svg.i { width: 11px; height: 11px; stroke-width: 2.4; }
+.gut .nm.wk > span:first-child, .gut .nm.paused > span:first-child { color: var(--ink2); }
+.gut .nm.no > span:first-child { text-decoration: underline wavy var(--red) 1px; text-underline-offset: 4px; }
 .mk.wk, .smk.wk { color: var(--amber); }
 .mk.need, .smk.need { color: var(--blue); }
 .runbtn { display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 1.5px solid var(--ink2); border-radius: 50%; background: var(--bg); color: var(--ink); }
