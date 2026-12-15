@@ -2069,7 +2069,8 @@ function draw(opts) {
     shownStep = stepWait.st; stepWait = null; };
   const grouped = new Set();
   const dets = detours();
-  const traced = ui.trace && ui.trace.lab === LAB && idea(ui.trace.idea) ? traceSet(ui.trace.idea) : null;
+  if (ui.trace && (ui.trace.lab !== LAB || !idea(ui.trace.idea))) ui.trace = null;     // its idea went: the trace ends, it doesn't come back later
+  const traced = ui.trace ? traceSet(ui.trace.idea) : null;
   const mark = (el, has) => { if (traced && el && el.classList) el.classList.add(has ? "traced" : "faded"); return el; };
   const fresh = newSince(), firstNew = fresh.length ? NB.cells.indexOf(fresh[0]) : -1;
   let sinceDone = firstNew < 0;
@@ -2100,7 +2101,7 @@ function draw(opts) {
     if (g) {                                    // a batch of data checks: one line where it began; opened, each check under it
       if (grouped.has(g)) continue;             // (or where the window starts, when it began above it: unnumbered there)
       grouped.add(g); rowAt.set(g, cells.length);
-      if (g.some((k) => k.lean)) { lean.push(...g.filter((k) => k.lean).map((k) => k.id)); cells.push(leanCell({ id: "dc-" + g[0].id }, g[0] === c ? ++n : null)); continue; }
+      if (g.some((k) => k.lean)) { lean.push(...g.filter((k) => k.lean).map((k) => k.id)); cells.push(mark(leanCell({ id: "dc-" + g[0].id }, g[0] === c ? ++n : null), traced && g.some((k) => traced.has(k.id)))); continue; }
       cells.push(mark(dcGroupCell(g, g[0] === c ? ++n : null, c.by !== lead), traced && g.some((k) => traced.has(k.id))));
       if (ui.open.has(dcKey(g))) for (const k of g) { const el = put(k, null, true); if (el) el.classList.add("inwork"); }
       continue;
