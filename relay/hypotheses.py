@@ -969,6 +969,8 @@ class Hypotheses:
         if not ("metric" in r.keys() and r["metric"]):
             raise HypothesisError(f"{hid} has no locked test, so no run can count toward it. Lock its test first.")
         c.execute("INSERT OR IGNORE INTO hypothesis_runs(hypothesis, run, task, created) VALUES (?,?,NULL,?)", (hid, run, self.hub.now()))
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='idea_drafts'").fetchone():   # a draft the hub made from it is moot now
+            c.execute("UPDATE idea_drafts SET status='dropped', updated=? WHERE run=? AND status IN ('drafting','ready')", (self.hub.now(), run))
         if r["status"] == "untested":
             c.execute("UPDATE hypotheses SET status='testing', updated=? WHERE id=?", (self.hub.now(), hid))
             from . import record

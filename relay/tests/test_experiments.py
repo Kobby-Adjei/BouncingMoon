@@ -99,7 +99,8 @@ def test_stop_decline_and_a_machine_that_goes_quiet(lab):
 
     b = propose(c, t, thread)
     assert c.post(f"/experiments/{b['id']}/decline", headers=H(t["kobby"])).json()["status"] == "declined"
-    assert c.post(f"/experiments/{b['id']}/approve", headers=H(t["kobby"]), json={}).status_code == 400
+    again = c.post(f"/experiments/{b['id']}/approve", headers=H(t["kobby"]), json={}).json()       # nothing starts
+    assert again["status"] == "declined" and again["said"] == "Nothing to approve: it declined."
 
     d = propose(c, t, thread)
     c.post(f"/experiments/{d['id']}/approve", headers=H(t["kobby"]), json={})

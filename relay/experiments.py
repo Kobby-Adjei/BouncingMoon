@@ -1226,6 +1226,21 @@ class Experiments:
             raise ExperimentError(f"The lab spent its ${lab['budget']:.2f} limit, so this run couldn't call any model. Raise the limit first.")
 
     # ------------------------------------------------------------ deciding
+    def approve_press(self, me: dict, eid: str, runner: Optional[str]) -> dict:
+        """A person's Approve. A run past waiting (another press, autopilot or its task approved it first, or it ended)
+        answers with what became of it, so its card clears instead of refusing the same press again."""
+        try:
+            return self.approve(me, eid, runner)
+        except ExperimentError:
+            with self.hub.store.ro() as c:
+                r = c.execute("SELECT * FROM experiments WHERE id=?", (eid,)).fetchone()
+                if me["role"] != "human" or not r or r["status"] == "proposed" or not self.may_decide(c, me, r):
+                    raise
+            st = r["status"]
+            said = {"approved": "Already approved: it runs next.", "running": "Already approved: it's running.",
+                    "done": "Already ran."}.get(st, f"Nothing to approve: it {st.replace('_', ' ')}.")
+            return {**self.get(me, eid), "already": True, "said": said}
+
     def approve(self, me: dict, eid: str, runner: Optional[str]) -> dict:
         if me["role"] != "human":
             raise ExperimentError("Only a person can approve an experiment.")
@@ -1865,7 +1880,7 @@ def mount(app, hub, ex: Experiments) -> None:
 
     @app.post("/experiments/{eid}/approve")
     def approve(eid: str, body: ApproveIn, me: dict = Depends(auth)):
-        return guard(ex.approve, me, eid, body.runner)
+        return guard(ex.approve_press, me, eid, body.runner)
 
     @app.post("/experiments/{eid}/again")
     def again(eid: str, me: dict = Depends(auth)):
