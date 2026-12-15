@@ -381,7 +381,16 @@ class Talk:
                     raise TalkError("Only the lab's head or whoever gave the task can send it back.")
                 retry = status == "stuck"
                 go = go_ahead(text) and proposes_run(r["result"] or "")      # "go ahead" to a run it proposed: submit it
-                tasks.back_in(c, me, n, f"{text} — {SUBMIT}" if go else text, retry=retry)
+                try:
+                    tasks.back_in(c, me, n, f"{text} — {SUBMIT}" if go else text, retry=retry)
+                except Exception as e:
+                    if type(e).__name__ != "TaskError" or not go_ahead(text) or status != "done":
+                        raise
+                    # an Approve on a finished task whose moment has passed (its step moved on, its run is already
+                    # under way): kept on the task as answered, so the app stops asking, and said plainly
+                    self._note(c, n, lab["id"], me, text, effect="nothing left to approve")
+                    hub.lab_changed(c, lab["thread"])
+                    return {"task": n, "did": "settled", "said": f"Nothing left to approve here. {e}"}
                 self._note(c, n, lab["id"], me, text, effect=GO_EFFECT if go else "try again" if retry else "sent back")
                 hub.lab_changed(c, lab["thread"])
                 return {"task": n, "did": "go" if go else "retry" if retry else "sent_back",

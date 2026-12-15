@@ -81,6 +81,19 @@ CHORES = {"kickoff": "hands out the step's work", "wrapup": "pulls the step toge
 
 
 COORDINATING = ("kickoff", "wrapup")              # the hub's own tasks that start and wrap up a step (hosted.py)
+
+
+def step_moved_on(c, r, step: int) -> Optional[str]:
+    """Why a task that started or wrapped up a step has nothing left to do (the notebook is on another step, or a newer
+    coordinator of its step is open), or None. Sending it back is refused for this, and its closing Approve isn't shown."""
+    if r["purpose"] not in COORDINATING:
+        return None
+    if r["step"] != step:                         # a step that's over has nothing left to start or wrap up
+        return (f"Task {r['id']} coordinated step {r['step'] + 1}, and the notebook is on step {step + 1} now: "
+                "there's nothing left to coordinate there.")
+    m = c.execute("SELECT id FROM lab_tasks WHERE lab=? AND step=? AND purpose IN ('kickoff','wrapup') AND id!=? "
+                  "AND status IN ('waiting','working','stuck') ORDER BY id DESC LIMIT 1", (r["lab"], r["step"], r["id"])).fetchone()
+    return f"The step has already moved on from task {r['id']}: reply on task {m['id']} instead." if m else None
 MOVABLE = COORDINATING + ("report",)              # and the notebook's final report: any agent can do them, so they can go to another
 
 class _Refused(Exception):
@@ -842,14 +855,9 @@ class Tasks:
             raise TaskError(f"Task {n} was taken back: there's nothing to send back.")
         if r["owner"] != lab["head"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], r["owner"])).fetchone():
             raise TaskError(f"{r['owner']} isn't in this notebook any more: give the task to someone who is.")
-        if r["purpose"] in COORDINATING and r["step"] != lab["step"]:   # a step that's over has nothing left to start or wrap up
-            raise TaskError(f"Task {n} coordinated step {r['step'] + 1}, and the notebook is on step {lab['step'] + 1} now: "
-                            "there's nothing left to coordinate there.")
-        if r["purpose"] in COORDINATING:              # one coordinator per step: a newer one open means the step moved on
-            m = c.execute("SELECT id FROM lab_tasks WHERE lab=? AND step=? AND purpose IN ('kickoff','wrapup') AND id!=? "
-                          "AND status IN ('waiting','working','stuck') ORDER BY id DESC LIMIT 1", (r["lab"], r["step"], n)).fetchone()
-            if m:
-                raise TaskError(f"The step has already moved on from task {n}: reply on task {m['id']} instead.")
+        past = step_moved_on(c, r, lab["step"])
+        if past:
+            raise TaskError(past)
         gone = self.withdrawn_idea(c, r)
         if gone:
             raise TaskError(f"Task {n} works on {gone}, which was withdrawn: it takes no new work. Propose the idea again to work on it.")

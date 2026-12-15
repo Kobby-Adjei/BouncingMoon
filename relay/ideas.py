@@ -502,6 +502,8 @@ class Ideas:
         """Lock it: the idea goes on the board with its test, through hypotheses.propose and all of its rules. A draft the
         hub made for a run waiting for its OK: the run is linked to the idea and approved with it, as one approval."""
         out = self._lock(me, did, untested)
+        if out["hypothesis"].get("already"):
+            out["said"] = "Already saved as an idea: this draft was a copy, so it's put away."
         run = out["draft"].get("run") or {}
         if with_run and not untested and run.get("status") == "proposed":
             ex = getattr(self.hub, "experiments", None)
@@ -526,7 +528,14 @@ class Ideas:
             try:
                 x = self.hub.hypotheses.propose(c, me, lab["id"], r["text"], None, bool(r["bar"]), test, refines=r["refines"])
             except HypothesisError as e:
-                raise DraftError(str(e)) from None
+                m = re.match(r"That's (hy_[0-9a-f]+) already", str(e))
+                same = m and c.execute("SELECT * FROM hypotheses WHERE id=? AND lab=? AND status IN ('untested','testing')",
+                                       (m.group(1), lab["id"])).fetchone()
+                if not same:                          # a decided idea says so, and the draft stays for the person to drop
+                    raise DraftError(str(e)) from None
+                # the idea is on the board already, still open (its agent locked it): the draft is that idea, and its
+                # run counts toward it, instead of a refusal pressed again and again
+                x = {**self.hub.hypotheses.out(c, same), "already": True}
             self._drop_task(c, r)
             c.execute("UPDATE idea_drafts SET status='locked', hypothesis=?, updated=? WHERE id=?", (x["id"], self.hub.now(), did))
             run = r["run"] if "run" in r.keys() else None
@@ -556,6 +565,9 @@ class Ideas:
         f = from_code(code, output)
         if not f.get("metric"):
             return None
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='hypothesis_runs'").fetchone() and \
+                c.execute("SELECT 1 FROM hypothesis_runs WHERE run=?", (run,)).fetchone():
+            return None                               # it counts toward an idea already: a second draft would be a copy
         q = " ".join(str(lab["question"] or "").split()) if "question" in lab.keys() else ""
         fields = {"metric": f["metric"], "arm": f.get("arm") or "new", "baseline": f.get("baseline") or "current",
                   "higher": f.get("higher") if f.get("higher") in (True, False) else f["metric"] not in LOWER,

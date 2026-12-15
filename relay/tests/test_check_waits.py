@@ -190,7 +190,7 @@ def test_approve_on_a_finished_kickoff_never_opens_a_second_coordinator(tmp_path
     s.drain()
     kick = next(t for t in s.tasks() if t.get("purpose") == "kickoff" or t["what"].startswith("Coordinate"))
     r = s.c.post(f"/tasks/{kick['id']}/reply", headers=SH(s.tok), json={"text": "Approve"})
-    assert r.status_code == 400 and "The step has already moved on from task" in r.text
+    assert r.status_code == 200 and r.json()["did"] == "settled" and "The step has already moved on from task" in r.json()["said"]
     with s.app.state.store.ro() as cx:
         assert rules.one_coordinator(cx) == []
 
@@ -203,7 +203,8 @@ def test_approve_on_finished_work_of_an_agent_taken_out_never_reopens_it_for_the
     app.state.tasks.finish("codex", n, "Two papers found.", [])
     assert c.delete(f"/labs/{lab['id']}/members/codex", headers=H(t["kobby"])).status_code == 200
     r = reply(c, t, n, "Approve")
-    assert r.status_code == 400 and "codex isn't in this notebook any more" in r.text and status(app, n) == "done"
+    assert r.status_code == 200 and r.json()["did"] == "settled" and "codex isn't in this notebook any more" in r.json()["said"]
+    assert status(app, n) == "done"
 
 
 # ---------------------------------------------------------------- nothing hidden in silence (the same notebook, part three)

@@ -3452,7 +3452,7 @@ function draftIdeaCell(c) {
   const waitsRun = c.run && c.run.status === "proposed";
   const lock = may && !drafting ? h("button", { class: weak ? "link" : "btn primary", type: "button", "data-k": "lockit-" + id, disabled: !testComplete(c.fields) || null,
     onclick: here(lab, press(async () => { const x = await api("POST", `/idea-drafts/${enc(id)}/lock`, {});
-      return x.run_error ? `Locked. The run still waits: ${x.run_error}` : waitsRun ? "Locked, and the run starts with it" : "Locked. Numbers from before now can't count toward it."; })) },
+      return x.said || (x.run_error ? `Locked. The run still waits: ${x.run_error}` : waitsRun ? "Locked, and the run starts with it" : "Locked. Numbers from before now can't count toward it."); })) },
     weak ? (waitsRun ? "Lock it as it is, and run" : "Lock it as it is") : waitsRun ? "Lock it and run" : "Lock it") : null;
   const lead = agentsIn().find((p) => p.role === "lead" && selfRunning(p) && p.handle !== ME.handle);
   const GUESS_WORDS = { metric: "the metric", arm: "the new way", baseline: "the current way" };
@@ -3608,7 +3608,7 @@ function experimentCell(c, n) {
     h("span", { text: mine ? "Waits for your OK" : `Waits for ${c.runner && AGENTS[c.runner] ? AGENTS[c.runner].person : lab.head}'s OK` }),
     c.held ? h("span", { class: "need", "data-k": "held-" + c.id, text: `Autopilot left this for you: ${c.held}` }) : null,
     h("span", { text: `up to ${c.minutes} min` }), h("span", { class: c.network || hfRun(c) ? "warn" : "", text: c.network ? "needs the internet" : c.models ? "reaches only the hub" : hfRun(c) ? hfRun(c) : "no internet" }), lamRun(c) ? lamAsk(c) : c.gpu ? h("span", { text: "needs a GPU" }) : null,
-    mine ? h("button", { class: "btn small primary", type: "button", "data-k": "approve-" + c.id, onclick: press(async () => { await api("POST", `/experiments/${enc(c.id)}/approve`, {}); return "Approved"; }) }, approveWords(c, "Approve and run")) : null,
+    mine ? h("button", { class: "btn small primary", type: "button", "data-k": "approve-" + c.id, onclick: press(async () => { const x = await api("POST", `/experiments/${enc(c.id)}/approve`, {}); return x.said || "Approved"; }) }, approveWords(c, "Approve and run")) : null,
     mine && isHead() && taken().length ? h("button", { class: "link", type: "button", "data-k": "approve-on-" + c.id, "aria-haspopup": "menu", "aria-expanded": "false",
       title: "Approve it, and run it on compute someone in this notebook offered (their account pays)",
       onclick: (e) => menu(e.currentTarget, [{ head: "Approve and run on" }, ...taken().map((o) => ({ label: o.name, about: `${nm(o.by)}'s account`,
@@ -4756,7 +4756,7 @@ function limitAct(text) {
   const f = kind && limitFix(kind);
   return f && f.label ? { label: f.label, run: f.run } : null;
 }
-const approve = (lab, id) => here(lab, press(async () => { await api("POST", `/experiments/${enc(id)}/approve`, {}); return "Approved: it runs next"; }));
+const approve = (lab, id) => here(lab, press(async () => { const x = await api("POST", `/experiments/${enc(id)}/approve`, {}); return x.said || "Approved: it runs next"; }));
 function reviewRun(lab, id, run, offer) {
   const title = run?.title || "this run";
   const cap = run?.models?.length ? money(Number(run.model_cap ?? 2)) : null;
@@ -4773,7 +4773,7 @@ function reviewRun(lab, id, run, offer) {
     } });
 }
 // approve this one, then let the rest go ahead on their own (what already waits and fits goes too)
-const approveAuto = (lab, id) => here(lab, press(async () => { await api("POST", `/experiments/${enc(id)}/approve`, {}); await setAutopilot(lab, true); return "Approved, autopilot on"; }));
+const approveAuto = (lab, id) => here(lab, press(async () => { const x = await api("POST", `/experiments/${enc(id)}/approve`, {}); await setAutopilot(lab, true); return x.said || "Approved, autopilot on"; }));
 const autoOffer = () => isHead() && NB && !NB.lab.autopilot;
 const AUTO_WORDS = "Approve, and let later runs and models start without asking";      // autopilot: a change of policy, said as one
 function startHelperSheet(handle, app, old) {
@@ -5826,7 +5826,7 @@ function nextSteps() {
     out.push({ why: `${nm(proposer)}'s run ${d.run.title === "code run" ? "" : `“${short(d.run.title, 60)}” `}measures the question but tests no idea. ` + (waits ? "Lock the drafted test and it runs with it, so its numbers count." : "Lock the drafted test, then run it again so its numbers count."),
       label: can ? ((d.guessed || []).length ? "Check its test" : waits ? "Lock the idea and run" : "Lock the idea for this run") : null, k: "lock-run", at: did,
       run: (d.guessed || []).length ? () => { ui.open.add("details-" + did); jump(did); }       // the hub guessed part of it: checked before it's locked
-        : here(id, press(async () => { const x = await api("POST", `/idea-drafts/${enc(did)}/lock`, {}); return x.run_error ? `Locked. The run still waits: ${x.run_error}` : "Locked"; })),
+        : here(id, press(async () => { const x = await api("POST", `/idea-drafts/${enc(did)}/lock`, {}); return x.said || (x.run_error ? `Locked. The run still waits: ${x.run_error}` : "Locked"); })),
       alt: can ? [{ label: "See the test", k: "see", run: () => jump(did) }] : null });
   }
   // what waits for you comes first, a limit before anything it stopped (a task stuck at the limit is the same thing)
