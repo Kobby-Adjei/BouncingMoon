@@ -386,7 +386,7 @@ TOOLS = [
          "requirements": {"type": "array", "items": {"type": "string"}, "description": "Extra pip packages, like transformers==4.46"},
          "inputs": {"type": "array", "items": {"type": "string"}, "description": "Lab file ids (m_…) the code reads; the lab's files are there anyway"},
          "filename": {"type": "string", "description": "main.py (default), or a name ending in .py or .ipynb"},
-         "network": {"type": "boolean", "description": "It needs the internet (to download a public dataset). Say why in `why`."},
+         "network": {"type": "boolean", "description": "It needs the internet (to download a public dataset). Say why in `why`. Not for a Hugging Face model: fetch_model brings it in once and the run loads it from data/models/ with no internet, so it starts without waiting for anyone."},
          "models": {"type": "array", "items": {"type": "string", "enum": ["gemini", "openai", "claude", "grok", "openrouter"]}, "maxItems": 5,
                     "description": "AI providers the code calls through the hub with import bm (only in a lab on the cloud)"},
          "model_cap": {"type": "number", "description": "Dollars its model calls may spend in all (at least 0.01, at most 100; left out, 2)"},
