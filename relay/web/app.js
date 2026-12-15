@@ -3166,7 +3166,7 @@ function quoteBlock(c, k) {
   const src = k.kind === "run" ? h("span", null, "from ", k.source && k.source.ref && NB.labels && NB.labels[k.source.ref] ? runLink(k.source.ref, NB.labels[k.source.ref]) : "a run's output")
     : sourceLink(k.source);
   const btn = found && k.id && c.task != null ? h("button", { class: "link", type: "button", "data-k": key, "aria-expanded": String(open),
-    onclick: () => quoteContext(c.task, key, k.id) }, open ? "Fold it" : "Where it says this") : null;
+    onclick: () => quoteContext(c.task, key, k.id) }, open ? "Fold" : "In source") : null;
   return h("blockquote", null, found ? h("mark", { text: k.quote }) : h("span", { text: k.quote }),
     h("span", { class: "src" }, src, found ? null : h("span", { class: "no", text: " · words not found in it" }), btn ? " · " : null, btn),
     open ? excerpt(c.task, k) : null);
@@ -3189,7 +3189,7 @@ function excerpt(task, k) {
   if (got instanceof Error) return h("div", { class: "excerpt", role: "alert" }, h("span", { class: "err", text: got.message || "That didn't open." }));
   const x = got.get(k.id), cx = x && x.context, ev = x && x.evidence;
   if (!cx || !cx.match) return h("div", { class: "excerpt", text: "The hub kept no text around these words." });
-  const opened = ev && ev.opened ? `The hub opened ${k.kind === "run" ? "this output" : ev.abstract_only ? "its abstract" : "it"} ${stamp(ev.opened)}, and found these words there.` : null;
+  const opened = ev && ev.opened ? `${ev.abstract_only ? "Abstract, opened" : "Opened"} ${stamp(ev.opened)}` : null;
   return h("div", { class: "excerpt", role: "status", "aria-live": "polite", "data-k": "excerpt-" + k.id },
     h("p", null, cx.before ? `${cx.cut_before ? "…" : ""}${cx.before}${/[\s([“"'‘-]$/.test(cx.before) ? "" : " "}` : "", h("mark", { text: cx.match }),
       cx.after ? `${/^[\s.,;:!?)\]”"'’-]/.test(cx.after) ? "" : " "}${cx.after}${cx.cut_after ? "…" : ""}` : ""),

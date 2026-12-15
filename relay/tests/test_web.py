@@ -1684,6 +1684,6 @@ console.log(JSON.stringify(out));
 
 def test_a_quote_opens_where_it_says_it():
     js, html = app_files()
-    assert "api(\"GET\", `/tasks/${task}/claims`)" in js and "Where it says this" in js
+    assert "api(\"GET\", `/tasks/${task}/claims`)" in js and '"In source"' in js
     assert "(k.kind === \"source\" || k.kind === \"run\") && k.quote" in js          # quotes from a run's output show too
     assert ".excerpt mark" in html
