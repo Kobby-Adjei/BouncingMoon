@@ -473,7 +473,8 @@ def test_run_again_puts_each_model_in_where_it_first_went_and_checks_its_bytes(b
     real = S.LocalBox.run
     def spy(self, code, seconds, **kw):
         out = real(self, code, seconds, **kw)
-        cells_seen.append((code.splitlines()[-1], os.path.exists(os.path.join(self.dir, "data", "models"))))
+        if code != S.FREEZE:                       # the package check Run again makes before any cell
+            cells_seen.append((code.splitlines()[-1], os.path.exists(os.path.join(self.dir, "data", "models"))))
         return out
     S.LocalBox.run = spy
     try:
