@@ -1491,7 +1491,7 @@ function faces() {
   // each person's agents sit right after their face (two Codex agents read as yours and Gabriel's), yours first
   const whose = (p) => { const o = AGENTS[p.handle] && AGENTS[p.handle].person; return folk.some((f) => f.handle === o) ? o : null; };
   const face = ([p, s]) => { const a = avatar(p.handle, ringOf(s)); a.title = `${nm(p.handle)}, ${STATE_WORDS[s]}`; a.dataset.face = p.handle; return a; };
-  return h("button", { class: "faces", type: "button", "data-k": "people", "aria-haspopup": "dialog", "aria-label": said.filter(Boolean).join(". "), onclick: agentsSheet },
+  return h("button", { class: "faces", type: "button", "data-k": "people", "aria-haspopup": "dialog", "aria-label": said.filter(Boolean).join(". "), onclick: (e) => openAgentPulse(e.currentTarget) },
     ...st.filter(([p]) => !whose(p)).slice(0, 7).map(face),
     ...folk.slice(0, 4).flatMap((f) => { const a = avatar(f.handle, ""); a.classList.add("pface"); a.title = nm(f.handle); a.dataset.face = f.handle;
       return [a, ...st.filter(([p]) => whose(p) === f.handle).slice(0, 4).map(face)]; }));
@@ -5782,6 +5782,73 @@ function nowOf(p) {
   // not started yet: the time since it was given isn't time spent working on it, so none is shown
   if (waiting) return { state: selfRunning(p) ? "work" : "wait", doing: `Next: ${tname(waiting)}`, at: waiting.id };
   return { state: "idle", doing: "Nothing to do now", at: null };
+}
+function openAgentPulse(btn) {
+  if (openMenu) { const same = openMenu.btn === btn; openMenu.close(); if (same) return; }
+  if (!NB) return;
+  const ags = agentsIn(), can = isPerson() && NB.me.member;
+  if (!ags.length) return agentsSheet();
+  let steer = null;
+  const list = h("div", { class: "pulse-rows" });
+  const box = h("div", { class: "pulse-pop", role: "dialog", "aria-label": "Live agents", "data-k": "agent-pulse" },
+    h("div", { class: "pulse-head" }, h("b", { text: "Agents" }), h("span", { class: "dim pulse-sum" })),
+    list,
+    h("div", { class: "pulse-foot" },
+      h("span", { class: "dim", text: "Notebook stays open behind" }),
+      h("button", { class: "link", type: "button", "data-k": "pulse-manage", onclick: () => { close(); agentsSheet(); } }, "Manage team…")));
+  function paint() {
+    const cur = agentsIn(), states = cur.map((p) => [p, nowOf(p)]);
+    const wk = states.filter(([, n]) => n.state === "work").length;
+    const wt = states.filter(([, n]) => n.state === "wait").length;
+    const sk = states.filter(([, n]) => n.state === "stuck").length;
+    const parts = [wk ? `${wk} working` : "", wt ? `${wt} waiting` : "", sk ? `${sk} stuck` : ""].filter(Boolean);
+    const sum = box.querySelector(".pulse-sum");
+    if (sum) sum.textContent = parts.length ? parts.join(", ") : "All idle";
+    fill(list, states.map(([p, n]) => {
+      const av = avatar(p.handle, ringOf(n.state));
+      const elapsed = n.since && n.since > 15 ? ` · ${mins(n.since)}` : "";
+      const row = h("div", { class: "pulse-row" },
+        h("div", { class: "pulse-top" }, av,
+          h("div", { class: "pulse-info" },
+            h("div", { class: "pulse-name" }, h("b", { text: nm(p.handle) }), p.role ? h("span", { class: "dim", text: p.role }) : null),
+            h("div", { class: `pulse-doing ${n.state === "wait" ? "need" : n.state === "stuck" ? "no" : ""}`, text: `${n.doing}${elapsed}`, title: n.doing })),
+          h("div", { class: "pulse-acts" },
+            can ? h("button", { class: "btn small", type: "button", "data-k": "pulse-tell-" + p.handle,
+              onclick: () => { steer = steer === p.handle ? null : p.handle; paint(); const inp = box.querySelector(`[data-k="pulse-in-${CSS.escape(p.handle)}"]`); if (inp) inp.focus(); } }, "Tell") : null,
+            n.at ? h("button", { class: "btn small", type: "button", "data-k": "pulse-jump-" + p.handle, onclick: () => jump(n.at) }, "Jump") : null)));
+      if (can && steer === p.handle) {
+        const inp = h("input", { class: "field", type: "text", placeholder: `Tell ${nm(p.handle)}…`, "data-k": "pulse-in-" + p.handle, maxlength: "1000" });
+        const form = h("form", { class: "pulse-steer", onsubmit: async (e) => {
+          e.preventDefault(); const txt = inp.value.trim(); if (!txt) return;
+          inp.disabled = true;
+          try {
+            const active = NB.cells.find((c) => (c.kind === "task" || c.kind === "check") && c.by === p.handle && ["waiting", "working"].includes(c.status));
+            if (active) await api("POST", `/tasks/${active.task}/reply`, { text: txt });
+            else await api("POST", `/labs/${enc(LAB)}/tasks`, { to: p.handle, what: txt });
+            steer = null; await refresh(true); toast(`Sent to ${nm(p.handle)}`); paint();
+          } catch (x) { inp.disabled = false; toast(x.message || "Couldn't send it."); }
+        } }, inp, h("button", { class: "btn small primary", type: "submit" }, "Send"));
+        row.append(form);
+      }
+      return row;
+    }));
+  }
+  function keys(e) { if (e.key === "Escape") { e.preventDefault(); close(); } }
+  function away(e) { if (!box.contains(e.target) && !btn.contains(e.target)) close(); }
+  function close() {
+    if (openMenu !== me) return;
+    openMenu = null; box.remove(); btn.setAttribute("aria-expanded", "false");
+    document.removeEventListener("keydown", keys, true); document.removeEventListener("pointerdown", away, true);
+  }
+  const me = { btn, close };
+  openMenu = me;
+  btn.setAttribute("aria-expanded", "true");
+  document.body.append(box);
+  const r = btn.getBoundingClientRect();
+  box.style.top = `${Math.min(window.innerHeight - 120, r.bottom + 6)}px`;
+  box.style.right = `${Math.max(12, window.innerWidth - r.right)}px`;
+  paint();
+  document.addEventListener("keydown", keys, true); document.addEventListener("pointerdown", away, true);
 }
 // ------------------------------------------------------------------ the next step: the one thing that moves this notebook most, worked out from it
 // a task waiting for the head's OK: a step's first task ("Next: …", Go) or a hand-off between agents (OK, Not now)

@@ -1504,6 +1504,24 @@ tr.fbnew td { font-weight: 600; }
 .runtel .t-grow { flex: 1 1 0; }
 .runtel .t-track { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--line2); overflow: hidden; border-radius: 0 0 5px 5px; }
 .runtel .t-fill { height: 100%; background: var(--amber); transition: width .4s ease; }
+/* Non-blocking Live Agent Pulse popover anchored under the top-right faces */
+.pulse-pop { position: fixed; z-index: 36; width: min(390px, calc(100vw - 24px)); max-height: min(72vh, 520px);
+  display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--edge); border-radius: 8px; box-shadow: var(--shadow); overflow: hidden; }
+.pulse-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line2); font-size: 13.5px; }
+.pulse-rows { overflow-y: auto; overscroll-behavior: contain; }
+.pulse-row { display: flex; flex-direction: column; gap: 6px; padding: 9px 14px; border-bottom: 1px solid var(--line2); }
+.pulse-row:last-child { border-bottom: 0; }
+.pulse-top { display: flex; align-items: center; gap: 10px; }
+.pulse-info { flex: 1 1 auto; min-width: 0; }
+.pulse-name { display: flex; align-items: baseline; gap: 6px; font-size: 13.5px; }
+.pulse-name .dim { font-size: 12.5px; }
+.pulse-doing { font-size: 13px; color: var(--ink2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pulse-doing.need { color: var(--blue-ink); font-weight: 500; }
+.pulse-doing.no { color: var(--red); font-weight: 500; }
+.pulse-acts { flex: none; display: inline-flex; gap: 4px; }
+.pulse-steer { display: flex; gap: 6px; padding-left: 36px; }
+.pulse-steer .field { min-height: 30px; padding: 4px 8px; font-size: 13.5px; }
+.pulse-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 14px; border-top: 1px solid var(--line2); background: var(--code); font-size: 13px; }
 
 /* Loading: the mark bounces. The half moon falls, squashes on the floor and springs back up; its six dots wax in on the
    way up, so at the top the moon is whole, and wane on the way down; the floor's shadow tightens as it rises and a ripple
