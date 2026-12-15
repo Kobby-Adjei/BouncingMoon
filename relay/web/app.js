@@ -8040,7 +8040,7 @@ function blank() {
   const PAPERISH = /^(?:(?:https?:\/\/)?(?:www\.|export\.)?arxiv\.org\/(?:abs|pdf|html)\/\S+|(?:arxiv:\s*)?\d{4}\.\d{4,5}(?:v\d+)?|(?:(?:https?:\/\/)?(?:dx\.)?doi\.org\/|doi:\s*)?10\.48550\/arxiv\.\S+)$/i;
   const paperErr = h("p", { id: `${paper.id}-error`, class: "err", role: "alert", "data-k": "paper-err" });
   const emailErr = h("p", { id: `${people.id}-error`, class: "err", role: "alert" });
-  const setupHint = h("span", { id: `${q.id}-hint`, class: "hint" });
+  const setupHint = h("span", { id: `${q.id}-hint`, class: "hint", role: "status" });
   let submitting = false;
   paper.setAttribute("aria-describedby", paperErr.id); people.setAttribute("aria-describedby", emailErr.id); q.setAttribute("aria-describedby", setupHint.id);
   const listValues = (value) => value.trim().split(/[\s,;]+/).filter(Boolean);
@@ -8068,7 +8068,7 @@ function blank() {
     const given = q.value.trim(), paps = paperValues(), pap = paps.length > 0, emails = listValues(people.value);
     submitting = true; btn.disabled = startBtn.disabled = laterBtn.disabled = true; err.textContent = paperErr.textContent = ""; mark.textContent = "[*]"; mark.className = "spin";
     const pressed = now ? startBtn : laterBtn, was = pressed.textContent;
-    const busy = (t) => { pressed.textContent = t; pressed.setAttribute("aria-busy", "true"); };
+    const busy = (t) => { pressed.textContent = setupHint.textContent = t; pressed.setAttribute("aria-busy", "true"); };     // said aloud too
     busy(now ? "Starting…" : "Making it…");
     const undo = () => { submitting = false; pressed.textContent = was; pressed.removeAttribute("aria-busy"); validate(false); mark.textContent = "[ ]"; mark.className = ""; };
     let lab = null;
