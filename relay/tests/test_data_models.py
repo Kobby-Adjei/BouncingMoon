@@ -906,6 +906,21 @@ def test_a_run_that_asks_for_the_internet_only_for_a_model_gets_the_model_and_ru
     other = propose(load + 'import requests\nrequests.get("https://example.org/x.csv")\n')
     fake = propose('from transformers import pipeline\np = pipeline("text-generation", model="data/x")\nprint("acme/notamodel")\n')
     assert other["network"] is True and fake["network"] is True
-    assert hub_models('AutoModel.from_pretrained("EleutherAI/pythia-160m")\nopen("data/lambada.jsonl")\n') == ["EleutherAI/pythia-160m"]
+    # the lab has another commit of a model the run pins: left as it asked, nothing replaced
+    net.routes["https://huggingface.co/api/models/acme/tiny-clap/revision/v0?blobs=true"] = {"sha": "c" * 40, "siblings": []}
+    pinned = propose('from transformers import AutoModel\nm = AutoModel.from_pretrained("acme/tiny-clap", revision="v0")\n')
+    assert pinned["network"] is True
+    with app.state.store.ro() as cx:
+        assert app.state.datachecks.models(cx, labx["id"])["acme/tiny-clap"]["commit"] == SHA
+    # only names a loader uses, each with the revision of its own call
+    m = 'MODEL = "EleutherAI/pythia-160m"  # pinned\nAutoModel.from_pretrained(MODEL, revision="step143000")\nopen("data/lambada.jsonl")\n'
+    assert hub_models(m) == [("EleutherAI/pythia-160m", "step143000")]
+    assert hub_models('AutoModel.from_pretrained(pick())\nprint("google/bert-tiny")\ncfg(revision="old")\n') == []
+    assert hub_models('AutoModel.from_pretrained("a/b")\nload_config("x", revision="old")\n') == [("a/b", None)]
+    assert hub_models('pipeline("fill-mask", model="a/b")\nAutoTokenizer.from_pretrained("a/b", revision="v2")\n') == []   # two revisions
     assert hub_models('from datasets import load_dataset\nload_dataset("x/y")\nAutoModel.from_pretrained("a/b")') == []
     assert hub_models('print("acme/tiny-clap")') == []                                 # loads nothing by name
+    with app.state.store.ro() as cx:                                                   # a run that loads the lab's copy goes to the cloud only
+        lab = cx.execute("SELECT * FROM labs WHERE id=?", (labx["id"],)).fetchone()
+        assert ex.loads_lab_model(cx, lab, {"code": 'from_pretrained("data/models/acme--tiny-clap")'})
+        assert not ex.loads_lab_model(cx, lab, {"code": "# models go in data/models/<id>\n"})
