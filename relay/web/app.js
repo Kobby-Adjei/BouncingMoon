@@ -1900,8 +1900,12 @@ function fileTypeIcon(name) {
 }
 function openFileViewer(f) {
   ui.viewer = { kind: "file", id: f.id, file: f };
-  showViewer(true);
+  showViewer(true).then(() => { const pane = $("viewer"); if (pane && matchMedia("(max-width: 760px)").matches) pane.scrollIntoView({ block: "start" }); });
 }
+let taskCells = { of: null, ids: new Set() };       // the notebook's task cells, worked out once per read (fileItem)
+const hasTaskCell = (task) => { if (!NB || task == null) return false;
+  if (taskCells.of !== NB.cells) taskCells = { of: NB.cells, ids: new Set(NB.cells.filter((c) => c.kind === "task").map((c) => c.id)) };
+  return taskCells.ids.has(`t${task}`); };
 function filesPanel() {
   const kids = [];
   const cells = NB ? NB.cells : [];
@@ -1939,7 +1943,8 @@ function filesPanel() {
       "aria-current": ui.viewer && ui.viewer.kind === "proof" && ui.viewer.id === x.id ? "true" : null, title: "Its signed proof file" },
       h("span", { class: "fico", "aria-hidden": "true" }, fileTypeIcon("proof.json")),
       h("span", { class: "fname-s", text: `${x.label}.json` }),
-      tone === "ok" || tone === "no" ? h("span", { class: `fdot ${tone}`, "aria-hidden": "true" }) : null);
+      tone === "ok" || tone === "no" ? [h("span", { class: `fdot ${tone}`, "aria-hidden": "true", title: tone === "ok" ? "Holds" : "Didn't hold" }),
+        h("span", { class: "vh", text: tone === "ok" ? ", holds" : ", didn't hold" })] : null);
   }));
   if (!kids.length) kids.push(h("p", { class: "files-empty hint", text: q ? `No files match “${ui.fileFilter}”.` : "Agents can read files you add here, such as a paper or a CSV of measurements. Drop a file here to add it." }));
   const up = NB && NB.me.member ? h("button", { class: "btn small up", type: "button", "data-k": "upload", title: "Upload a file (or drag & drop)", onclick: (e) => uploadFile(e.currentTarget) }, "+ Upload") : null;
@@ -1947,21 +1952,23 @@ function filesPanel() {
     h("input", { type: "search", class: "field", id: "files-filter", "data-k": "files-filter", placeholder: "Filter files…", value: ui.fileFilter || "",
       "aria-label": "Filter files", oninput: (e) => { ui.fileFilter = e.target.value; draw(); const el = $("files-filter"); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } } })) : null;
   return h("div", { class: "files-wrap",
-    ondragover: (e) => { if (NB && NB.me.member) { e.preventDefault(); e.currentTarget.classList.add("dropping"); } },
+    ondragover: (e) => { if (NB && NB.me.member && carriesFiles(e)) { e.preventDefault(); e.currentTarget.classList.add("dropping"); } },
     ondragleave: (e) => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.classList.remove("dropping"); },
-    ondrop: (e) => { e.preventDefault(); e.currentTarget.classList.remove("dropping"); if (NB && NB.me.member && e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) uploadFileObj(e.dataTransfer.files[0], up); } },
+    ondrop: async (e) => { e.currentTarget.classList.remove("dropping"); if (!(NB && NB.me.member && carriesFiles(e))) return;
+      e.preventDefault(); for (const file of Array.from(e.dataTransfer.files)) await uploadFileObj(file, up); } },
     h("div", { class: "fhead" }, h("h2", null, "Files", allData.length ? h("span", { class: "dim", text: ` ${allData.length}` }) : null), up),
     search,
     h("div", { class: "files" }, ...kids),
     h("div", { class: "fdrop-veil", "aria-hidden": "true", text: "Drop to add to notebook" }));
 }
+const carriesFiles = (e) => !!(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files"));
 const sizeWord = (n) => !n ? "" : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`;
 // one file in the Files panel: single-line row with file-type icon, click-to-preview in right Viewer, hover actions
 function fileItem(f) {
   const audio = AUDIO_RX.test(f.name || ""), image = IMAGE_RX.test(f.name || ""), key = "play-" + f.id, open = ui.open.has(key);
   const active = !!(ui.viewer && ui.viewer.kind === "file" && ui.viewer.id === f.id);
   const meta = [sizeWord(f.size), f.origin || `from ${f.from}`, f.checked ? "checked" : null, f.versions > 1 ? `version ${f.version}` : null].filter(Boolean).join(" · ");
-  const hasCell = f.task && NB && NB.cells.some((c) => c.id === `t${f.task}`);
+  const hasCell = hasTaskCell(f.task);
   return h("div", { class: "fitem" + (active ? " active" : "") },
     h("div", { class: "frow" },
       h("span", { class: "fico", "aria-hidden": "true" }, fileTypeIcon(f.name)),
@@ -4250,7 +4257,7 @@ function fileBody(d, f) {
   else if (d.kind === "csv" && d.rows.length > 1) {
     const [cols, ...rows] = d.rows;
     body = h("div", { class: "vbody vfile-pad" }, tableKit("file-" + f.id, name, cols, rows, (v) => h("td", { class: typeof v === "number" ? "n" : "", text: v == null ? "" : String(v) })));
-  } else if (d.kind === "md") body = h("div", { class: "vbody vfile-pad vmd" }, ...md(d.text));
+  } else if (d.kind === "md") body = h("div", { class: "vbody vfile-pad vmd" }, ...mdNodes(d.text, ui.data || []));
   else if (d.kind === "json") {
     let pretty = d.text; try { pretty = JSON.stringify(JSON.parse(d.text), null, 2); } catch {}
     body = h("div", { class: "vbody" }, h("div", { class: "lines" }, h("pre", { class: "wrap" }, ...jsonView(pretty.slice(0, 60000)))));
