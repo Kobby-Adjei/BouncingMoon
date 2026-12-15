@@ -25,8 +25,10 @@ def served():
     app = create_app(data_dir=tempfile.mkdtemp(), admin_token=ADMIN, file_threads=True)            # its files are read, as on the hub, so they open
     c = TestClient(app)
     kob = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
-    c.post("/agents", headers=H(kob), json={"handle": "my-codex"})
+    codex = c.post("/agents", headers=H(kob), json={"handle": "my-codex"}).json()["token"]
     lab = c.post("/labs", headers=H(kob), json={"name": "Panels", "question": "Do the panels open?", "members": [{"handle": "my-codex", "role": "lead"}]}).json()["id"]
+    t = c.post(f"/labs/{lab}/tasks", headers=H(kob), json={"to": "my-codex", "what": "Check the counts"}).json()["task"]["id"]
+    assert c.post(f"/tasks/{t}/start", headers=H(codex)).status_code == 200      # an agent at work: what it's doing, and for how long, is drawn
     for name, text in (("notes.md", "# Notes\n\nLayer 9 **hurt least**."), ("scores.csv", "layer,score\n9,31\n"), ("plan.txt", "Plan it.")):
         assert c.post(f"/labs/{lab}/files", headers=H(kob), json={"name": name, "text": text}).status_code == 200
     for _ in range(100):
@@ -61,7 +63,7 @@ def served():
 
 def _open(b, port, kob, lab, width):
     pg = b.new_page(viewport={"width": width, "height": 900})
-    pg.set_default_timeout(10000)
+    pg.set_default_timeout(20000)                   # a full suite runs beside it
     errors = []
     pg.on("pageerror", lambda e: errors.append(str(e)))
     pg.goto(f"http://127.0.0.1:{port}/app")
@@ -81,7 +83,7 @@ def test_every_side_panel_opens_without_a_script_error(served):
         assert not errors, (tab, errors)
     for menu, label in (("View", "Runs"), ("File", "Activity")):  # the side panels the menus open
         pg.click(f'[data-k="m-{menu}"]')
-        pg.locator(".menu[role=menu] button").filter(has=pg.locator(".ml > span:last-child", has_text=re.compile(f"^{label}$"))).click()
+        pg.locator(".menu[role=menu] button").filter(has=pg.locator(".ml > span:last-child", has_text=re.compile(f"^{label}$"))).click(no_wait_after=True)
         pg.wait_for_selector('[data-k="side-toc"][aria-pressed="false"]')
         pg.wait_for_timeout(300)
         assert not errors, (label, errors)
@@ -108,6 +110,10 @@ def test_every_menu_and_sheet_opens_without_a_script_error(served):
         assert not errors, (m, errors)
     pg.click('[data-k="people"]')                             # the faces: who's doing what, Tell opens a line to one agent
     pg.wait_for_selector('[data-k="agent-pulse"]')
+    pg.wait_for_timeout(300)
+    assert not errors, errors
+    box = pg.locator('[data-k="agent-pulse"]').bounding_box()                # on the screen, not drawn below it
+    assert box and 0 <= box["y"] and box["y"] + box["height"] <= 900 and box["height"] > 100, box
     pg.click('[data-k="pulse-tell-my-codex"]')
     pg.wait_for_selector('[data-k="pulse-in-my-codex"]')
     pg.keyboard.press("Escape")

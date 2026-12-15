@@ -5806,7 +5806,7 @@ function openAgentPulse(btn) {
     if (sum) sum.textContent = parts.length ? parts.join(", ") : "All idle";
     fill(list, states.map(([p, n]) => {
       const av = avatar(p.handle, ringOf(n.state));
-      const elapsed = n.since && n.since > 15 ? ` · ${mins(n.since)}` : "";
+      const elapsed = n.since && n.since > 15 ? ` · ${dur(n.since)}` : "";
       const row = h("div", { class: "pulse-row" },
         h("div", { class: "pulse-top" }, av,
           h(n.at ? "button" : "div", { class: "pulse-info", ...(n.at ? { type: "button", "data-k": "pulse-jump-" + p.handle, title: "Go to it in the notebook", onclick: () => { close(); jump(n.at); } } : {}) },
