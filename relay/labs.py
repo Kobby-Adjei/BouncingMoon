@@ -1950,9 +1950,10 @@ class Labs:
         if left:
             lines.append("- Budget: " + "; ".join(left) + ".")
         if autopilot_on(r):
-            lines.append("- Autopilot is on: submit runs; they start without approval within the caps (the budget, the cloud minutes, "
+            lines.append("- Autopilot is on: for work you were given, submit runs; they start without approval within the caps (the budget, the cloud minutes, "
                          f"each run's model cap), and your task's model is approved too. A run on a GPU, one that needs the internet, "
-                         f"one over {LONG_MINUTES} minutes or one past a cap still waits for the head.")
+                         f"one over {LONG_MINUTES} minutes or one past a cap still waits for the head. When the person only asked or wondered, "
+                         "answer first and offer the run with an Approve button.")
         else:
             lines.append("- Approval: " + ("run_code in the cloud runs without asking; " if has_cloud(r) and rule else
                                            "run_code waits for the head's OK; " if has_cloud(r) else "")

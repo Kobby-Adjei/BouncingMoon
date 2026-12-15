@@ -45,3 +45,23 @@ def test_a_persons_words_reach_the_agent_as_theirs_and_work_handed_on_stays_work
     assert PERSON_SAID not in hosted.task_text({"task": {"id": m, "giver": "myclaude", "what": "Recount"}, "from_person": False})
     # the push to submit is for work it was given, and a person's wondering gets an answer first
     assert "for work you were given" in WORK_RULE and "answer first" in WORK_RULE
+
+
+def test_my_tasks_shows_a_persons_words_as_theirs_and_a_go_ahead_stays_an_order():
+    app = create_app(data_dir=tempfile.mkdtemp(), admin_token=ADMIN, file_threads=False)
+    c = TestClient(app)
+    kob = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
+    codex = c.post("/agents", headers=H(kob), json={"handle": "my-codex"}).json()["token"]
+    lab = c.post("/labs", headers=H(kob), json={"name": "Words", "question": "Q?", "members": [{"handle": "my-codex", "role": "lead"}]}).json()["id"]
+    asked = "have we tried a bigger model?"
+    n = c.post(f"/labs/{lab}/tasks", headers=H(kob), json={"to": "my-codex", "what": asked}).json()["task"]["id"]
+    listed = tool(c, codex, "my_tasks", {})                          # what a woken agent reads first
+    assert f"Task {n} from kobby: in their own words, “{asked}”" in listed and PERSON_SAID in listed
+    # a go-ahead the hub turns into its own order (talk._reroute) is a yes already: no "wait for their press" on it
+    from relay.talk import SUBMIT
+    with app.state.store.tx() as cx:
+        m = app.state.tasks.give(cx, "kobby", lab, "my-codex", SUBMIT)["task"]["id"]
+    with app.state.store.ro() as cx:
+        assert not said_by_person(cx, cx.execute("SELECT * FROM lab_tasks WHERE id=?", (m,)).fetchone())
+    listed = tool(c, codex, "my_tasks", {})
+    assert f"Task {m} from kobby: {SUBMIT}" in listed

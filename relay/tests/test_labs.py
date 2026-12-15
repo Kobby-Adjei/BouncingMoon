@@ -352,7 +352,7 @@ def test_tasks_say_whose_turn_it_is_and_hand_work_on(hub):
     n = given["task"]["id"]
     assert "Task" in given["said"] and given["task"]["status"] == "waiting"
     said = tool(c, t["claude"], "my_tasks", {})["content"][0]["text"]
-    assert said.startswith(f"Your tasks in lab {lab['id']}") and f"Task {n} from kobby: Find papers" in said
+    assert said.startswith(f"Your tasks in lab {lab['id']}") and f"Task {n} from kobby: in their own words, “Find papers" in said
     assert f"Task {n} from kobby" in tool(c, t["claude"], "lab", {"lab": lab["id"]})["content"][0]["text"]
     assert "The lab is waiting on: claude" in tool(c, t["grok"], "lab", {"lab": lab["id"]})["content"][0]["text"]
     # only the owner works on it
