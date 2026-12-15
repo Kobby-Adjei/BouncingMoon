@@ -106,6 +106,13 @@ def test_every_menu_and_sheet_opens_without_a_script_error(served):
         pg.keyboard.press("Escape")
         pg.wait_for_selector(".menu[role=menu]", state="detached")
         assert not errors, (m, errors)
+    pg.click('[data-k="people"]')                             # the faces: who's doing what, Tell opens a line to one agent
+    pg.wait_for_selector('[data-k="agent-pulse"]')
+    pg.click('[data-k="pulse-tell-my-codex"]')
+    pg.wait_for_selector('[data-k="pulse-in-my-codex"]')
+    pg.keyboard.press("Escape")
+    pg.wait_for_selector('[data-k="agent-pulse"]', state="detached")
+    assert not errors, errors
     pg.keyboard.press("Control+k")                            # the command palette: open, search, close
     pg.wait_for_selector("#cmdq")
     for q in ("notes", "run", "idea", "step", "share", ""):

@@ -1512,16 +1512,18 @@ tr.fbnew td { font-weight: 600; }
 .pulse-row { display: flex; flex-direction: column; gap: 6px; padding: 9px 14px; border-bottom: 1px solid var(--line2); }
 .pulse-row:last-child { border-bottom: 0; }
 .pulse-top { display: flex; align-items: center; gap: 10px; }
-.pulse-info { flex: 1 1 auto; min-width: 0; }
+.pulse-info { flex: 1 1 auto; min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; }
+button.pulse-info { border-radius: 4px; cursor: pointer; }
+button.pulse-info:hover { background: var(--hover); }
 .pulse-name { display: flex; align-items: baseline; gap: 6px; font-size: 13.5px; }
-.pulse-name .dim { font-size: 12.5px; }
-.pulse-doing { font-size: 13px; color: var(--ink2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pulse-name .dim { font-size: 13.5px; }
+.pulse-doing { font-size: 13.5px; color: var(--ink2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pulse-doing.need { color: var(--blue-ink); font-weight: 500; }
 .pulse-doing.no { color: var(--red); font-weight: 500; }
 .pulse-acts { flex: none; display: inline-flex; gap: 4px; }
 .pulse-steer { display: flex; gap: 6px; padding-left: 36px; }
 .pulse-steer .field { min-height: 30px; padding: 4px 8px; font-size: 13.5px; }
-.pulse-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 14px; border-top: 1px solid var(--line2); background: var(--code); font-size: 13px; }
+.pulse-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 14px; border-top: 1px solid var(--line2); background: var(--code); font-size: 13.5px; }
 
 /* Loading: the mark bounces. The half moon falls, squashes on the floor and springs back up; its six dots wax in on the
    way up, so at the top the moon is whole, and wane on the way down; the floor's shadow tightens as it rises and a ripple

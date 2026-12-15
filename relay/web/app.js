@@ -5794,14 +5794,14 @@ function openAgentPulse(btn) {
     h("div", { class: "pulse-head" }, h("b", { text: "Agents" }), h("span", { class: "dim pulse-sum" })),
     list,
     h("div", { class: "pulse-foot" },
-      h("span", { class: "dim", text: "Notebook stays open behind" }),
+      h("span"),
       h("button", { class: "link", type: "button", "data-k": "pulse-manage", onclick: () => { close(); agentsSheet(); } }, "Manage team…")));
   function paint() {
     const cur = agentsIn(), states = cur.map((p) => [p, nowOf(p)]);
     const wk = states.filter(([, n]) => n.state === "work").length;
     const wt = states.filter(([, n]) => n.state === "wait").length;
-    const sk = states.filter(([, n]) => n.state === "stuck").length;
-    const parts = [wk ? `${wk} working` : "", wt ? `${wt} waiting` : "", sk ? `${sk} stuck` : ""].filter(Boolean);
+    const sk = states.filter(([, n]) => n.state === "stuck").length, ps = states.filter(([, n]) => n.state === "pause").length;
+    const parts = [wk ? `${wk} working` : "", wt ? `${wt} waiting` : "", sk ? `${sk} stuck` : "", ps ? `${ps} paused` : ""].filter(Boolean);
     const sum = box.querySelector(".pulse-sum");
     if (sum) sum.textContent = parts.length ? parts.join(", ") : "All idle";
     fill(list, states.map(([p, n]) => {
@@ -5809,13 +5809,12 @@ function openAgentPulse(btn) {
       const elapsed = n.since && n.since > 15 ? ` · ${mins(n.since)}` : "";
       const row = h("div", { class: "pulse-row" },
         h("div", { class: "pulse-top" }, av,
-          h("div", { class: "pulse-info" },
+          h(n.at ? "button" : "div", { class: "pulse-info", ...(n.at ? { type: "button", "data-k": "pulse-jump-" + p.handle, title: "Go to it in the notebook", onclick: () => { close(); jump(n.at); } } : {}) },
             h("div", { class: "pulse-name" }, h("b", { text: nm(p.handle) }), p.role ? h("span", { class: "dim", text: p.role }) : null),
             h("div", { class: `pulse-doing ${n.state === "wait" ? "need" : n.state === "stuck" ? "no" : ""}`, text: `${n.doing}${elapsed}`, title: n.doing })),
-          h("div", { class: "pulse-acts" },
-            can ? h("button", { class: "btn small", type: "button", "data-k": "pulse-tell-" + p.handle,
-              onclick: () => { steer = steer === p.handle ? null : p.handle; paint(); const inp = box.querySelector(`[data-k="pulse-in-${CSS.escape(p.handle)}"]`); if (inp) inp.focus(); } }, "Tell") : null,
-            n.at ? h("button", { class: "btn small", type: "button", "data-k": "pulse-jump-" + p.handle, onclick: () => jump(n.at) }, "Jump") : null)));
+          can ? h("div", { class: "pulse-acts" },
+            h("button", { class: "btn small", type: "button", "data-k": "pulse-tell-" + p.handle, "aria-expanded": String(steer === p.handle),
+              onclick: () => { steer = steer === p.handle ? null : p.handle; paint(); const inp = box.querySelector(`[data-k="pulse-in-${CSS.escape(p.handle)}"]`); if (inp) inp.focus(); } }, "Tell")) : null));
       if (can && steer === p.handle) {
         const inp = h("input", { class: "field", type: "text", placeholder: `Tell ${nm(p.handle)}…`, "data-k": "pulse-in-" + p.handle, maxlength: "1000" });
         const form = h("form", { class: "pulse-steer", onsubmit: async (e) => {
@@ -5833,21 +5832,33 @@ function openAgentPulse(btn) {
       return row;
     }));
   }
-  function keys(e) { if (e.key === "Escape") { e.preventDefault(); close(); } }
+  function keys(e) {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(true); }
+    else if (e.key === "Tab") {                     // Tab stays inside it while it's open
+      const f = [...box.querySelectorAll("button:not([disabled]), input:not([disabled])")];
+      if (!f.length) return;
+      const i = f.indexOf(document.activeElement);
+      if (e.shiftKey && i <= 0) { e.preventDefault(); f[f.length - 1].focus(); }
+      else if (!e.shiftKey && (i < 0 || i === f.length - 1)) { e.preventDefault(); f[0].focus(); }
+    }
+  }
   function away(e) { if (!box.contains(e.target) && !btn.contains(e.target)) close(); }
-  function close() {
+  function close(back) {
     if (openMenu !== me) return;
-    openMenu = null; box.remove(); btn.setAttribute("aria-expanded", "false");
+    openMenu = null; box.remove(); btn.setAttribute("aria-expanded", "false"); retryDraw();
     document.removeEventListener("keydown", keys, true); document.removeEventListener("pointerdown", away, true);
+    if (back && btn.isConnected) btn.focus({ preventScroll: true });
   }
   const me = { btn, close };
   openMenu = me;
   btn.setAttribute("aria-expanded", "true");
   document.body.append(box);
   const r = btn.getBoundingClientRect();
-  box.style.top = `${Math.min(window.innerHeight - 120, r.bottom + 6)}px`;
   box.style.right = `${Math.max(12, window.innerWidth - r.right)}px`;
   paint();
+  const tall = box.offsetHeight, below = window.innerHeight - r.bottom - 14, above = r.top - 14;     // open where it fits: below, else above, else as high as it goes
+  box.style.top = `${tall <= below || below >= above ? Math.max(8, Math.min(r.bottom + 6, window.innerHeight - tall - 8)) : Math.max(8, r.top - 6 - tall)}px`;
+  const first = box.querySelector(".pulse-rows button"); if (first) first.focus({ preventScroll: true });
   document.addEventListener("keydown", keys, true); document.addEventListener("pointerdown", away, true);
 }
 // ------------------------------------------------------------------ the next step: the one thing that moves this notebook most, worked out from it
