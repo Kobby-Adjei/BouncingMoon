@@ -7405,7 +7405,8 @@ function openCmd() {
       if (c.kind === "run" || c.kind === "experiment") {
         const title = c.title && c.title !== "Code cell" ? ` · ${short(c.title, 36)}` : "";
         const st = c.status === "running" || c.status === "approved" ? "wk" : c.status === "failed" || c.status === "timed_out" ? "no" : c.status === "done" || c.kind === "run" ? "ok" : null;
-        nbItems.push({ group: "Runs", label: `${c.label || c.id}${title}`, where: `Run ${nm(c.by)} ${c.status || ""}`, about: nm(c.by), dot: st,
+        const said = st === "wk" ? (c.status === "approved" ? "Runs next" : "Running") : st === "no" ? (c.status === "timed_out" ? "Timed out" : "Failed") : st === "ok" ? "Done" : "";
+        nbItems.push({ group: "Runs", label: `${c.label || c.id}${title}`, where: `Run ${nm(c.by)} ${c.status || ""}`, about: [said, nm(c.by)].filter(Boolean).join(" · "), dot: st,
           peek: `Jumps to ${c.label || "run"} by ${nm(c.by)}`, icon: "play", run: () => jumpRun(c.ref || c.id) });
       }
     }
@@ -7422,7 +7423,7 @@ function openCmd() {
   const q = h("input", { id: "cmdq", type: "text", role: "combobox", placeholder: NB ? "Jump to a file, run, idea, step, or command…" : "Search commands", "aria-label": "Search commands", "aria-controls": "cmdlist", "aria-expanded": "true", "aria-autocomplete": "list", autocomplete: "off", spellcheck: "false" });
   const chips = SCOPES.length > 1 ? h("div", { class: "cmdchips", role: "tablist", "aria-label": "Filter by category" }) : null;
   const list = h("div", { id: "cmdlist", role: "listbox", "aria-label": "Commands" });
-  const peek = h("div", { class: "cmdfoot" }, h("span", { class: "cmdpeek", "data-k": "cmd-peek" }), h("span", { class: "cmdkeys", text: "↑↓ move · ↵ open" }));
+  const peek = h("div", { class: "cmdfoot" }, h("span", { class: "cmdpeek", "data-k": "cmd-peek" }), h("span", { class: "cmdkeys", text: NB ? "↑↓ move · Tab filter · ↵ open" : "↑↓ move · ↵ open" }));
   const box = h("div", { class: "menu slot cmdbar", role: "dialog", "aria-label": "Commands" },
     h("div", { class: "cmdq" }, h("span", { class: "ic", "aria-hidden": "true" }, IC.search()), q), chips, list, peek);
   let hits = [], at = 0, opts = [];
@@ -7434,7 +7435,7 @@ function openCmd() {
   };
   const paintChips = () => {
     if (!chips) return;
-    fill(chips, SCOPES.map((s) => h("button", { type: "button", role: "tab", "aria-selected": String(s === scope), class: s === scope ? "on" : null, "data-k": "cmd-scope-" + s.toLowerCase(),
+    fill(chips, SCOPES.map((s) => h("button", { type: "button", role: "tab", "aria-selected": String(s === scope), class: s === scope ? "on" : null, "data-k": "cmd-scope-" + s.toLowerCase(), tabindex: "-1",
       onclick: () => { scope = s; paintChips(); paint(); q.focus(); } }, s)));
   };
   const paint = () => {
@@ -7444,7 +7445,8 @@ function openCmd() {
     hits = pool.filter((c) => `${c.label} ${c.where} ${c.group}`.toLowerCase().includes(w))
       .map((c, i) => [rank(c), i, c])
       .sort((a, b) => Number(a[2].danger) - Number(b[2].danger) || (w ? a[0] - b[0] : 0) || a[1] - b[1])
-      .map((x) => x[2]).slice(0, 80);
+      .map((x) => x[2]);
+    let kept = 0; hits = hits.filter((c) => c.group === "Actions" || ++kept <= 60);     // a long notebook never pushes the commands out
     at = 0; opts = [];
     if (!hits.length) { fill(list, h("p", { class: "dim cmdnone", role: "status", text: "Nothing matches that." })); mark(); return; }
     const nodes = []; let lastG = null;
@@ -7465,7 +7467,7 @@ function openCmd() {
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
     else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); if (hits.length) { at = (at + (e.key === "ArrowDown" ? 1 : -1) + hits.length) % hits.length; mark(); } }
     else if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); if (hits[at]) run(hits[at]); }
-    else if (e.key === "Tab") { e.preventDefault(); }
+    else if (e.key === "Tab") { e.preventDefault(); if (chips) { scope = SCOPES[(SCOPES.indexOf(scope) + (e.shiftKey ? -1 : 1) + SCOPES.length) % SCOPES.length]; paintChips(); paint(); } }
   }
   function away(e) { if (!box.contains(e.target) && !btn.contains(e.target)) close(); }
   function close(ran) {
