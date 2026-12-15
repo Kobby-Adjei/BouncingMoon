@@ -161,8 +161,14 @@ def test_every_menu_and_sheet_opens_without_a_script_error(served):
     pg.wait_for_timeout(500)
     pg.goto(f"http://127.0.0.1:{port}/app#n/{lab}")           # and the Notebooks sheet, from the File menu
     pg.wait_for_selector('[data-k="m-File"]')
-    pg.click('[data-k="m-File"]')
-    pg.locator(".menu[role=menu] button").filter(has=pg.locator(".ml > span:last-child", has_text=re.compile("^Open…$"))).click()
+    for _ in range(4):                                         # a live redraw under load can take the menu away mid-click
+        if not pg.locator(".menu[role=menu]").count():
+            pg.click('[data-k="m-File"]')
+        try:
+            pg.locator(".menu[role=menu] button").filter(has=pg.locator(".ml > span:last-child", has_text=re.compile("^Open…$"))).click(no_wait_after=True, timeout=5000)
+            break
+        except Exception:
+            pg.keyboard.press("Escape")
     pg.wait_for_selector('[data-k="notebooks-desk"] .desk-row')
     pg.keyboard.press("Escape")
     assert not errors, errors
