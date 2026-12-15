@@ -216,3 +216,25 @@ def test_the_notebook_can_show_a_quote_in_its_source(lab, monkeypatch):
     cx = full["context"]
     assert cx["match"] == "within the seed spread of 1.4" and cx["before"] and full["evidence"]["opened"] == q["source"]["opened"]
     assert cx["after"].startswith(".") and cx["cut_after"] is False         # the page ends there: nothing left out after it
+
+
+def test_a_checks_own_quotes_show_with_its_verdict(lab, monkeypatch):
+    c, app, kobby = lab
+    web(monkeypatch)
+    labx = setup(c, kobby)
+    assert c.post("/hosted/keys", headers=H(kobby), json={"provider": "openai", "key": "sk-openai-test-123"}).json()["saved"]
+    c.post("/hosted/agents", headers=H(kobby), json={"provider": "openai", "name": "gpt"})
+    c.post(f"/labs/{labx['id']}/members", headers=H(kobby), json={"handle": "gpt", "role": "fact-checker"})
+    lid, lab_row = labx["id"], {"id": labx["id"], "thread": labx["thread"], "head": "kobby"}
+    hosted, tasks = app.state.hosted, app.state.tasks
+    with app.state.store.tx() as cx:
+        n = tasks.give(cx, "kobby", lid, "claude", "Find it.")["task"]["id"]
+    eid = ev_of(hosted.call("claude", lab_row, "fetch_url", {"url": "https://doi.org/10.1000/len.2024"}, n))
+    tasks.finish("claude", n, "No gain at 3B.", [], claims=[{"text": "No gain at 3B", "evidence": eid, "quote": "the gain was 0.3 points"}])
+    with app.state.store.tx() as cx:
+        k = tasks.give(cx, "kobby", lid, "gpt", "Check it.", checks=n)["task"]["id"]
+    eid2 = ev_of(hosted.call("gpt", lab_row, "fetch_url", {"url": "https://doi.org/10.1000/len.2024"}, k))
+    tasks.finish("gpt", k, "It holds: the spread is wider than the gain.", [], "holds",
+                 claims=[{"text": "Inside the noise", "evidence": eid2, "quote": "within the seed spread of 1.4"}])
+    cell = next(x for x in c.get(f"/labs/{lid}/notebook", headers=H(kobby)).json()["cells"] if x.get("kind") == "check")
+    assert [q["quote"] for q in cell["claims"]] == ["within the seed spread of 1.4"] and cell["claims"][0]["id"]

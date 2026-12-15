@@ -225,10 +225,6 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                     "hold": o.get("held") if t["status"] in OPEN else None,       # waits for the head's OK (loop.py)
                     "on_run": hub.tasks.on_run(c, t) if t["status"] == "stuck" else None,    # stuck only on its own run
                     "stuck_ask": json.loads(t["stuck_ask"]) if t["status"] == "stuck" and col(t, "stuck_ask") and not public else None}
-            if t["kind"] == "check":
-                cells.append({**base, "kind": "check", "of": t["checks"], "verdict": t["verdict"],
-                              "of_by": by_id[t["checks"]]["owner"] if t["checks"] in by_id else None})
-                continue
             claims = []
             for x in claimed.get(t["id"], ()):
                 ev = x["evidence"]
@@ -236,6 +232,10 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                                "quote": x["quote"], "checks": [{"by": k["by"], "verdict": k["verdict"]} for k in x["checks"]],
                                "source": {"title": ev["title"], "url": ev["url"], "ref": ev["ref"], "kind": ev["kind"],
                                           "abstract_only": ev["abstract_only"], "retracted": ev["retracted"], "opened": ev["opened"]} if ev else None})
+            if t["kind"] == "check":                   # a check's own quotes (what it opened to judge the work) show with its verdict
+                cells.append({**base, "kind": "check", "of": t["checks"], "verdict": t["verdict"], "claims": claims,
+                              "of_by": by_id[t["checks"]]["owner"] if t["checks"] in by_id else None})
+                continue
             if t["status"] == "done" and not public:   # it ended asking to go ahead in words: the app draws Approve / Not yet
                 from .talk import closing_ask, proposes_run
                 ask = closing_ask(t["result"] or "")
