@@ -484,8 +484,9 @@ class Labs:
         autopilot the hub starts a quiet step again itself, up to watchdog.RESTARTS_MAX times: once it has, the person is
         the only way on, so they're told as soon as the watchdog would have acted, not an hour later."""
         from . import autopilot
+        from .loop import paused
         from .watchdog import EVERY, RESTARTS_MAX, SILENT_AFTER
-        if autopilot.on(r) and c.execute("SELECT COUNT(*) FROM lab_tasks WHERE lab=? AND step=? AND purpose='kickoff'",
+        if autopilot.on(r) and not paused(r) and c.execute("SELECT COUNT(*) FROM lab_tasks WHERE lab=? AND step=? AND purpose='kickoff'",
                                          (r["id"], r["step"])).fetchone()[0] > RESTARTS_MAX:
             return SILENT_AFTER + EVERY
         return IDLE_AFTER

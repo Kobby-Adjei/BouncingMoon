@@ -424,6 +424,12 @@ def test_a_result_that_comes_in_while_the_wrap_up_backs_off_is_wrapped_up_and_a_
     assert app.state.watchdog.stalled() == [] and len(tasks(app, labx)) == before   # nothing new: no wrap-up, no restart past the cap
     probs = c.get(f"/labs/{labx['id']}", headers=H(kobby)).json()["problems"]
     assert [p["fix"] for p in probs if p["kind"] == "idle"] == ["run_step"]          # shown now, not an hour from now
+    with app.state.store.tx() as cx:                               # a result from a step the notebook left doesn't count here
+        old = cx.execute("INSERT INTO lab_tasks(lab,step,kind,owner,giver,what,status,created,touched,finished,turn) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                         (labx["id"], 0, "work", "codex", "relay", "Late plan work.", "done", now - back, now - back, now - back + 5, 801)).lastrowid
+        cx.execute("UPDATE lab_tasks SET finished=? WHERE id=?", (now - 10, old))
+        cx.execute("UPDATE lab_tasks SET touched=?, created=? WHERE id=?", (now - back, now - back, old))
+    assert app.state.watchdog.stalled() == []
     with app.state.store.tx() as cx:                               # a step the hub still restarts itself waits the hour as before
         cx.execute("DELETE FROM lab_tasks WHERE lab=? AND purpose='kickoff' AND id NOT IN (SELECT MIN(id) FROM lab_tasks WHERE lab=? AND purpose='kickoff')",
                    (labx["id"], labx["id"]))

@@ -2131,10 +2131,16 @@ class Hosted:
         if not rows:
             return True
         last, since = rows[0], rows[0]["created"]
+        # wait=False (wrapup_late, past the backoff): only this step's own new results, so a late one from a step the
+        # notebook left can't spend a wrap-up here
+        here = "" if wait else " AND step=?"
         changed = c.execute("SELECT 1 FROM lab_tasks WHERE lab=? AND id!=? AND status='done' AND finished>?"
-                            " AND (purpose IS NULL OR purpose!='wrapup')", (lab["id"], last["id"], since)).fetchone()
+                            " AND (purpose IS NULL OR purpose!='wrapup')" + here,
+                            (lab["id"], last["id"], since) + (() if wait else (lab["step"],))).fetchone()
         if not changed and c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
-            changed = c.execute("SELECT 1 FROM experiments WHERE thread=? AND finished>?", (lab["thread"], since)).fetchone()
+            changed = c.execute("SELECT 1 FROM experiments WHERE thread=? AND finished>?" + ("" if wait else
+                                " AND task IN (SELECT id FROM lab_tasks WHERE lab=? AND step=?)"),
+                                (lab["thread"], since) + (() if wait else (lab["id"], lab["step"]))).fetchone()
         if not changed and c.execute("SELECT 1 FROM sqlite_master WHERE name='hypotheses'").fetchone():
             changed = c.execute("SELECT 1 FROM hypotheses WHERE lab=? AND updated>? AND status NOT IN ('untested','testing')",
                                 (lab["id"], since)).fetchone()
