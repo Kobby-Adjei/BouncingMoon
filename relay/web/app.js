@@ -2139,8 +2139,8 @@ function draw(opts) {
   patch(app, next, true, []);
   for (const t of app.querySelectorAll("template")) if (t.real) t.replaceWith(t.real);     // stand-ins inside a part drawn anew
   { const v2 = $("viewer"), p2 = app.querySelector(".panel"); if (v2 && v2 !== vw) v2.scrollTop = keep.v; if (p2 && p2 !== pn) p2.scrollTop = keep.p; }
-  pressing();
   keepSeen();
+  pressing();
   requestAnimationFrame(() => { if (follow) toEnd(); countNew(); ui.spot = workSpot(); placeNow(); needInSight(); measureAsk(); markQuotes(); });
   for (const fn of liveSheets) try { fn(); } catch {}
   if (document.activeElement === act && act !== document.body) return;          // the focus never left: nothing to give back
