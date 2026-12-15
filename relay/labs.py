@@ -479,6 +479,18 @@ class Labs:
             return f" It calls {', '.join(ids)}, up to ${e['model_cap'] if e['model_cap'] is not None else 2:.2f}."
         return ""
 
+    def idle_after(self, c, r) -> float:
+        """How long a step with nothing open sits before the person is shown it isn't moving (with Run this step). On
+        autopilot the hub starts a quiet step again itself, up to watchdog.RESTARTS_MAX times: once it has, the person is
+        the only way on, so they're told as soon as the watchdog would have acted, not an hour later."""
+        from . import autopilot
+        from .loop import paused
+        from .watchdog import EVERY, RESTARTS_MAX, SILENT_AFTER
+        if autopilot.on(r) and not paused(r) and c.execute("SELECT COUNT(*) FROM lab_tasks WHERE lab=? AND step=? AND purpose='kickoff'",
+                                         (r["id"], r["step"])).fetchone()[0] > RESTARTS_MAX:
+            return SILENT_AFTER + EVERY
+        return IDLE_AFTER
+
     def problems(self, c, r, x, me: Optional[str] = None) -> list:
         """What is keeping the lab from moving, in plain words: the app shows it on the lab with the one button that fixes
         it, agents read it in their briefing. Each is {kind, who, text, fix}; fix names that one thing (key, add_agent,
@@ -627,7 +639,7 @@ class Labs:
                 "SELECT 1 FROM lab_tasks WHERE lab=? AND step=? AND status='stuck'", (r["id"], r["step"])).fetchone():
             last = max(r["updated"] or 0, c.execute("SELECT COALESCE(MAX(at), 0) FROM lab_events WHERE lab=?", (r["id"],)).fetchone()[0],
                        c.execute("SELECT COALESCE(MAX(touched), 0) FROM lab_tasks WHERE lab=?", (r["id"],)).fetchone()[0])
-            if hub.now() - last > IDLE_AFTER and not cur["signoff"]:
+            if hub.now() - last > self.idle_after(c, r) and not cur["signoff"]:
                 runs = any(m["runs"] or m.get("listening") for m in agents)
                 out.append({"kind": "idle", "who": None, "fix": "run_step" if runs else "give_task",
                             "text": f"Nothing has happened in {cur['name']} for {ago(hub.now() - last)}. No one has a task in it."})
