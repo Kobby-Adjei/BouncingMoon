@@ -5760,6 +5760,11 @@ function nextSteps() {
     else if (p.kind === "hub_address") out.push({ why: p.text, label: null, run: null, k: "hub-address" });   // fixed in the hub's settings, not here
     else if (p.kind === "machine" && p.fix === "to_cloud" && isHead() && can) { add(p.text, "Run in the cloud", here(id, press(async () => (await api("POST", `/labs/${enc(id)}/runs/to-cloud`)).said)), "machine");
       out[out.length - 1].alt = [{ label: "Connect", k: "connect", run: runtimeSheet }]; }
+    else if (p.kind === "machine" && p.fix === "choose") {      // no computer yet: the one that's ready, one tap; or choose
+      const use = isHead() && can ? p.use || [] : [], words = use.map((m) => m === "cloud" ? "the cloud" : m).join(" + ");
+      if (use.length) { add(p.text, `Use ${words}`, here(id, press(async () => { await api("PUT", `/labs/${enc(id)}`, { runs_on: use }); return `Runs go to ${words}`; })), "machine");
+        out[out.length - 1].alt = [{ label: "Choose…", k: "choose-pc", run: runtimeSheet }]; }
+      else add(p.text, isHead() ? "Choose computer" : null, isHead() ? runtimeSheet : null, "machine"); }
     else if (p.kind === "machine") p.fix === "modal_key" || p.fix === "hf_key" || p.fix === "lambda_key" ? add(p.text, "Add it in Keys", () => openKeys({ hf_key: "huggingface", lambda_key: "lambda" }[p.fix] || "modal", true), "machine") : add(p.text, "Connect", runtimeSheet, "machine");
   }
   // nothing is moving in this step: the one thing the old notice bar said that nothing else here does
@@ -8062,7 +8067,10 @@ function blank() {
     if (!validate(paper) || !validate(people)) return;
     const given = q.value.trim(), paps = paperValues(), pap = paps.length > 0, emails = listValues(people.value);
     submitting = true; btn.disabled = startBtn.disabled = laterBtn.disabled = true; err.textContent = paperErr.textContent = ""; mark.textContent = "[*]"; mark.className = "spin";
-    const undo = () => { submitting = false; validate(false); mark.textContent = "[ ]"; mark.className = ""; };
+    const pressed = now ? startBtn : laterBtn, was = pressed.textContent;
+    const busy = (t) => { pressed.textContent = t; pressed.setAttribute("aria-busy", "true"); };
+    busy(now ? "Starting…" : "Making it…");
+    const undo = () => { submitting = false; pressed.textContent = was; pressed.removeAttribute("aria-busy"); validate(false); mark.textContent = "[ ]"; mark.className = ""; };
     let lab = null;
     const warn = [];
     try {
@@ -8074,15 +8082,15 @@ function blank() {
         ...(how.value ? { method: how.value } : {}) });
       if (pap) {
         const opened = [], bad = [];
-        for (const one of paps) {
-          try { opened.push(await api("POST", `/labs/${enc(lab.id)}/papers`, { arxiv: one })); } catch (x) { bad.push(`${one}: ${x.message}`); }
-        }
+        busy(paps.length > 1 ? `Opening ${paps.length} papers…` : "Opening the paper…");
+        const got = await Promise.allSettled(paps.map((one) => api("POST", `/labs/${enc(lab.id)}/papers`, { arxiv: one })));     // together, in the order given
+        got.forEach((g, i) => g.status === "fulfilled" ? opened.push(g.value) : bad.push(`${paps[i]}: ${g.reason.message}`));
         if (!opened.length) {                   // none opened: no notebook without them; the form stays, the error under the field
           try { await api("DELETE", `/labs/${enc(lab.id)}`); } catch {}
           paperErr.textContent = bad.join(" "); paper.focus(); undo(); return;
         }
         if (bad.length) warn.push(`Couldn't open ${bad.join("; ")}.`);
-        for (const p of opened) { try { await api("POST", `/papers/${enc(p.id)}/dig`); } catch {} }
+        await Promise.allSettled(opened.map((p) => api("POST", `/papers/${enc(p.id)}/dig`)));
         const p = opened[0];
         if (given.length < 3 && opened.length === 1 && p.title) { try { await api("PUT", `/labs/${enc(lab.id)}`, { ...(naming.value.trim() ? {} : { name: short(p.title, 72) }), question: `What does “${p.title}” claim, and does it hold?` }); } catch {} }
         if (now) { try { await api("POST", `/labs/${enc(lab.id)}/begin`); } catch {} }
