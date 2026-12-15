@@ -1434,6 +1434,19 @@ function pressing() {
 }
 
 // ------------------------------------------------------------------ the frame: file name and menus, who's here, the machine
+function mobileDock() {
+  if (!NB) return null;
+  const lab = NB.lab, steps = (lab.steps || []).length, files = (ui.data || []).length;
+  const pick = (id) => () => { ui.side = ui.side === id ? null : id; if (id === "files" && ui.side === "files" && LAB) loadFiles(LAB); draw(); };
+  const btn = (id, label, iconFn, cnt) => h("button", { type: "button", "data-k": "ph-" + id, "aria-pressed": String(ui.side === id), class: ui.side === id ? "on" : null, onclick: pick(id) },
+    iconFn(), h("span", { text: label }), cnt ? h("span", { class: "phcnt", text: cnt }) : null);
+  return [
+    ui.side ? h("div", { class: "phscrim", "aria-hidden": "true", onclick: () => { ui.side = null; draw(); } }) : null,
+    h("nav", { class: "phdock", "aria-label": "Notebook navigation", "data-k": "phone-dock" },
+      btn("toc", "Steps", ICON.toc, steps ? `${(lab.step || 0) + 1}/${steps}` : ""),
+      btn("files", "Files", ICON.files, files ? String(files) : ""),
+      btn("find", "Search", ICON.find, ""))];
+}
 function shell(main, viewer) {
   const lab = NB && NB.lab;
   titled(lab ? `${lab.name} · BouncingMoon` : "BouncingMoon");
@@ -1441,8 +1454,8 @@ function shell(main, viewer) {
     const c = app.querySelector(".nb section.cell[data-cell]") || $("nb"); if (c) { c.setAttribute("tabindex", "-1"); c.focus(); } } }, "Skip to the notebook"),
     NB && isPerson() && NB.me.member ? h("a", { class: "skip skip-ask", href: "#ask-text", "data-k": "skip-ask", onclick: (e) => { e.preventDefault(); askAgent(); } }, "Skip to the Ask box") : null,
     topRow(), toolbar(), pushAsk());
-  const side = sidebar();
-  const out = h("div", { class: "frame" }, top, h("div", { class: "work" }, side, h("main", { class: "nb", id: "nb" }, main), viewer || null));
+  const side = sidebar(), dock = mobileDock();
+  const out = h("div", { class: "frame" }, top, h("div", { class: "work" }, side, h("main", { class: "nb", id: "nb" }, main), viewer || null), ...(dock || []));
   requestAnimationFrame(() => { const t = app.querySelector("header.top"); if (t) document.documentElement.style.setProperty("--top", t.offsetHeight + "px");
     measureAsk(); });     // toasts and the jump button sit above the Ask box
   return out;
