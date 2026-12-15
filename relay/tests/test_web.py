@@ -1608,3 +1608,40 @@ console.log(JSON.stringify({
     assert "...cells, reportCell()]" in js and 'ui.side === "files" || atLastStep()' in js
     assert '"data-k": "report-html"' in js and "Download HTML" in js
     assert "@media print" in html and "body:has(> .reader) > :not(.reader)" in html   # no report open: the page prints
+
+
+def _cut(js, start, end_fn):
+    a = js.index(start)
+    return js[a:js.index("\n}\n", js.index(end_fn)) + 3]
+
+
+def test_new_since_you_last_looked_counts_only_others_work_after_what_you_had_seen():
+    """The line counts cells others added after the newest cell you had in view; your own don't count, nor anything in
+    another notebook, nor anything for an agent's view. What you have seen is kept only while the page is in view."""
+    js, _ = app_files()
+    got = _node("let LAB = 'lab_a', NB, ME = { handle: 'kobby' }, ui = {}, person = true; const isPerson = () => person;\n"
+                "const store = {}; const localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } };\n"
+                "const document = { hidden: false };\n"
+                + _cut(js, "const seenKey", "function newSince") + r"""
+NB = { cells: [{ id: "a", by: "claude", time: 100 }, { id: "b", by: "kobby", time: 200 }] };
+const out = {};
+sinceFrom(LAB); out.first = ui.since; keepSeen(); out.kept = store.bm_seen_lab_a;
+NB.cells.push({ id: "c", by: "kobby", time: 300 }, { id: "d", by: "claude", time: 400 }, { id: "e", by: "codex", time: 500 }, { id: "f", by: null, time: 600 });
+sinceFrom(LAB); out.fresh = newSince().map((c) => c.id);
+document.hidden = true; keepSeen(); out.hiddenKept = store.bm_seen_lab_a;
+document.hidden = false; keepSeen(); out.shownKept = store.bm_seen_lab_a;
+out.still = newSince().map((c) => c.id);              // fixed for the visit, whatever was kept meanwhile
+LAB = "lab_b"; out.other = newSince().length;
+LAB = "lab_a"; person = false; out.agent = newSince().length;
+console.log(JSON.stringify(out));
+""")
+    assert got["first"] is None and got["kept"] == "200"
+    assert got["fresh"] == ["d", "e"]
+    assert got["hiddenKept"] == "200" and got["shownKept"] == "600"
+    assert got["still"] == ["d", "e"] and got["other"] == 0 and got["agent"] == 0
+
+
+def test_the_needs_bar_moves_on_and_radios_are_drawn_plainly():
+    js, html = app_files()
+    assert "if (ok && at >= 0) nextNeed(row, at);" in js
+    assert 'input[type="radio"]::before' in html and ".sinceline .rule" in html

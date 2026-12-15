@@ -1255,6 +1255,9 @@ function go(hash, replace) {
   if (replace) route();
 }
 addEventListener("hashchange", () => { if (ME) route(); });
+let hiddenAt = 0;
+document.addEventListener("visibilitychange", () => { if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (LAB && hiddenAt && Date.now() - hiddenAt > 10 * 60000) sinceFrom(LAB); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden && ME && LAB) refresh(); else if (!document.hidden && ME) pickerLive(); });
 addEventListener("online", () => { if (ME && LAB) refresh(); });
 addEventListener("offline", () => { changesOk = false; if (ME) offline(true, false); });
@@ -1288,7 +1291,7 @@ async function openNotebook(id) {
   stopLive();
   nbSeq++; LAB = id; NB = null; lastJson = ""; WHOLE.clear(); wholeTried.clear(); wholeAsk = null; ui.winLab = null; nbState = ""; askedFor = null; again = false; ui.drafts = []; ui.said = {}; ui.editing = null; ui.editBrief = null; ui.reply = null; ui.find = ""; ui.data = []; ui.showHidden = false; ui.confirm = null; ui.sel = null; ui.ver = {};
   ui.activityPerson = "";
-  restoreDrafts(); restoreNoteEdit();
+  restoreDrafts(); restoreNoteEdit(); sinceFrom(id);
   loadFiles(id);
   fill(app, shell(ICON.load("Opening notebook…", "boot notebook-load")));
   const seq = nbSeq;                          // still opening after a while: say it's on its way, so it doesn't look stuck
@@ -1389,6 +1392,7 @@ const press = (fn) => async (e) => {
   if (k) ui.sending.set(k, true);
   if (rk) ui.sending.set(rk, (b.textContent || "").trim());
   pressing();
+  const bar = row && row.closest(".needs"), at = bar ? [...bar.querySelectorAll(".nrow")].indexOf(row) : -1;
   let said = null, ok = false;
   try { said = await fn(); ok = true; await refresh(true); }
   catch (x) { toast(x.message || "That didn't work."); }
@@ -1398,8 +1402,18 @@ const press = (fn) => async (e) => {
     if (b) b.disabled = false;
     if (NB) draw();                            // as the hub has it now: answered, or back as it was when it failed
     if (ok) done(b, typeof said === "string" ? said : "Done");
+    if (ok && at >= 0) nextNeed(row, at);
   }
 };
+// a decision answered in Needs you: the focus goes on to the one that took its place, so the next is one Enter away
+function nextNeed(row, at) {
+  if (row.isConnected && row.dataset.uid && document.querySelector(`#c-next .nrow[data-uid="${CSS.escape(row.dataset.uid)}"]`)) return;
+  const a = document.activeElement;
+  if (a && a !== document.body && !a.closest("#c-next")) return;           // you went on elsewhere: leave the focus there
+  const rows = [...document.querySelectorAll("#c-next .nrow")].filter((r) => !r.closest("details:not([open])"));
+  const to = rows[Math.min(at, rows.length - 1)];
+  if (to) to.focus({ preventScroll: true });
+}
 // what is on its way to the hub, pressed again after every redraw
 function pressing() {
   for (const [k, v] of ui.sending) {
@@ -2047,6 +2061,8 @@ function draw(opts) {
   let shownStep = -1, stepWait = null;
   const flushStep = () => { if (!stepWait || cells.length <= stepWait.at) return; cells.splice(stepWait.at, 0, stepLine(stepWait.st)); shownStep = stepWait.st; stepWait = null; };
   const grouped = new Set();
+  const fresh = newSince(), firstNew = fresh.length ? NB.cells.indexOf(fresh[0]) : -1;
+  let sinceDone = firstNew < 0;
   for (let i = 0; i < NB.cells.length; i++) {
     const c = NB.cells[i];
     if (i < from) {                             // above the window: counted as drawn, not built
@@ -2062,6 +2078,7 @@ function draw(opts) {
     flushStep();
     const st = Math.min(Math.max(0, c.step || 0), Math.max(0, steps.length - 1));
     if (steps.length > 1 && st > shownStep && !(stepWait && stepWait.st === st)) stepWait = { at: cells.length, st };
+    if (!sinceDone && i >= firstNew) { cells.push(sinceLine(fresh)); sinceDone = true; }
     const g = groups.get(c.id);
     if (g) {                                    // a batch of data checks: one line where it began; opened, each check under it
       if (grouped.has(g)) continue;             // (or where the window starts, when it began above it: unnumbered there)
@@ -2115,6 +2132,7 @@ function draw(opts) {
   for (const t of app.querySelectorAll("template")) if (t.real) t.replaceWith(t.real);     // stand-ins inside a part drawn anew
   { const v2 = $("viewer"), p2 = app.querySelector(".panel"); if (v2 && v2 !== vw) v2.scrollTop = keep.v; if (p2 && p2 !== pn) p2.scrollTop = keep.p; }
   pressing();
+  keepSeen();
   requestAnimationFrame(() => { if (follow) toEnd(); countNew(); ui.spot = workSpot(); placeNow(); needInSight(); measureAsk(); markQuotes(); });
   for (const fn of liveSheets) try { fn(); } catch {}
   if (document.activeElement === act && act !== document.body) return;          // the focus never left: nothing to give back
@@ -2138,6 +2156,31 @@ function choreLine(step, cs) {
       busy ? h("span", { class: "spin", "aria-hidden": "true", text: "●" }) : null, h("span", { text: words }), h("span", { class: "chev", "aria-hidden": "true", text: open ? "⌃" : "›" }))));
 }
 // where the notebook moved on to a step: its name, a thin rule across the page (the plan opens from it)
+// ---- new since you last looked: one dotted line above the first cell others added while you were away (back to the
+// notebook, or to its tab after ten minutes), with how many and the verdicts among them. It stays for the visit; Mark read
+// takes it away. Kept on this computer: the newest cell you had in view.
+const seenKey = (lab) => "bm_seen_" + lab;
+const seenAt = (lab) => { try { return Number(localStorage.getItem(seenKey(lab))) || null; } catch { return null; } };
+function sinceFrom(lab) { const at = seenAt(lab); ui.since = at ? { lab, at } : null; }
+function keepSeen() {
+  if (!NB || !LAB || document.hidden || !NB.cells.length) return;
+  let t = 0; for (const c of NB.cells) if ((c.time || 0) > t) t = c.time;
+  if (t > (seenAt(LAB) || 0)) try { localStorage.setItem(seenKey(LAB), String(t)); } catch {}
+}
+function newSince() {
+  const at = ui.since && ui.since.lab === LAB ? ui.since.at : null;
+  return at && isPerson() ? NB.cells.filter((c) => (c.time || 0) > at && c.by && c.by !== ME.handle) : [];
+}
+function sinceLine(fresh) {
+  const at = ui.since.at, held = new Set(), not = new Set();
+  for (const c of fresh) { const x = c.kind === "verdict" && idea(c.idea); if (!x) continue; const tone = standing(x)[1]; if (tone === "ok") held.add(x.id); else if (tone === "no") not.add(x.id); }
+  const when = new Date(at * 1000).toDateString() === new Date().toDateString() ? hhmm(at) : stamp(at);
+  return h("div", { class: "sinceline", id: "since-line", role: "note", "data-k": "since-line" }, h("div", { class: "gut" }),
+    h("div", { class: "cbody" }, h("span", { text: `${fresh.length} new since you last looked, at ${when}` }),
+      held.size ? h("span", null, m("pass"), ` ${held.size} held up`) : null, not.size ? h("span", null, m("fail"), ` ${not.size} didn't hold`) : null,
+      h("span", { class: "rule", "aria-hidden": "true" }),
+      h("button", { class: "link", type: "button", "data-k": "since-read", onclick: () => { ui.since = null; draw(); } }, "Mark read")));
+}
 function stepLine(i) {
   const st = NB.lab.steps[i] || {}, now = i === NB.lab.step;
   return h("div", { class: "stepline" + (now ? " atstep" : ""), id: "step-" + i, "data-step": String(i) }, h("div", { class: "gut" }),

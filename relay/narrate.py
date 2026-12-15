@@ -447,6 +447,9 @@ def state_of(x: dict) -> str:
     return "plain"
 
 
+QUIET = 120                    # seconds without output before a running run says it is quiet
+
+
 def progress(x: dict) -> Optional[str]:
     """A run going now, in real numbers only: "Pilot running · 1 min · 3 model calls · $0.04 of $2.00"."""
     if x["kind"] != "experiment" or x.get("status") not in ("approved", "running"):
@@ -456,6 +459,8 @@ def progress(x: dict) -> Optional[str]:
     bits = [("Pilot running" if x.get("pilot") else "Running")]
     if x.get("seconds") is not None:
         bits.append(duration(x["seconds"]) + (f" of {x['minutes']} min" if x.get("minutes") else ""))
+    if (x.get("quiet") or 0) >= QUIET:            # nothing printed for a while: it may work without printing, or be stuck
+        bits.append(f"quiet for {duration(x['quiet'])}")
     mc = x.get("model_calls")
     if mc:
         bits.append(f"{mc['calls']} model call{'s' if mc['calls'] != 1 else ''}" + (f" · ${mc['cost']:.2f} of ${float(x['model_cap'] if x.get('model_cap') is not None else 2):.2f}" if x.get("models") else ""))

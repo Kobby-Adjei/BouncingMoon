@@ -98,6 +98,9 @@ def test_lines_worked_out_from_the_record():
     live = {"kind": "experiment", "status": "running", "pilot": True, "seconds": 61, "minutes": 10, "models": ["gemini"], "model_cap": 2,
             "model_calls": {"calls": 3, "cost": 0.04}}
     assert narrate.progress(live) == "Pilot running · 1 min of 10 min · 3 model calls · $0.04 of $2.00"
+    # silent for two minutes or more: it says so, in the same line
+    assert narrate.progress({**live, "quiet": 119}) == "Pilot running · 1 min of 10 min · 3 model calls · $0.04 of $2.00"
+    assert narrate.progress({**live, "seconds": 400, "quiet": 190}) == "Pilot running · 7 min of 10 min · quiet for 3 min · 3 model calls · $0.04 of $2.00"
     assert narrate.line("  ## **Found** it\n now ") == "Found it now" and len(narrate.line("w " * 400)) <= narrate.SAY_MAX
 
 

@@ -104,6 +104,17 @@ input[type="checkbox"]:checked::before { visibility: visible; }
 input[type="checkbox"]:hover:not(:disabled):not(:checked) { border-color: var(--ink); }
 input[type="checkbox"]:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 input[type="checkbox"]:disabled { opacity: .55; cursor: default; }
+/* a choice of one, the same way: an open ring, and a dot of ink in it when chosen */
+input[type="radio"] { -webkit-appearance: none; appearance: none; flex: none; display: inline-grid; place-content: center; width: 16px; height: 16px; margin: 0;
+  border: 1.5px solid var(--ink2); border-radius: 50%; background: var(--bg); cursor: pointer; vertical-align: -3px; }
+input[type="radio"]::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--btn); transform: scale(0); transition: transform .12s ease-out; }
+input[type="radio"]:checked { border-color: var(--btn); }
+input[type="radio"]:checked::before { transform: scale(1); }
+input[type="radio"]:hover:not(:disabled):not(:checked) { border-color: var(--ink); }
+input[type="radio"]:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+input[type="radio"]:disabled { opacity: .55; cursor: default; }
+@media (prefers-reduced-motion: reduce) { input[type="radio"]::before { transition: none; } }
+@media (forced-colors: active) { input[type="radio"]::before { background: CanvasText; } }
 label.check:has(input:disabled) { cursor: default; }
 /* a drop-down (app.js select): a field that shows the choice and a chevron, and its list. What floats, in order: the page,
    the shade under a phone's list (39), a word at the bottom (40, lifted above a phone's list), an open list (42) */
@@ -350,6 +361,11 @@ table.t.cmpt td, table.t.cmpt th { padding-top: 3px; padding-bottom: 3px; }
 .steplink { padding: 2px 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 .steplink:hover { color: var(--ink); text-decoration: underline; }
 .stepline.atstep .stepname { color: var(--ink); font-weight: 600; }
+/* new since you last looked: a dotted rule (grey: it asks nothing of you) above the first cell that came in meanwhile */
+.sinceline { display: flex; margin: 26px 0 4px; scroll-margin-top: calc(var(--top, 86px) + 14px); }
+.sinceline .cbody { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; font-size: 13.5px; color: var(--ink2); }
+.sinceline .rule { flex: 1 1 40px; height: 2px; background: radial-gradient(circle, var(--mute) 1px, transparent 1.2px) left center / 7px 2px repeat-x; }
+.sinceline .link { font-size: 13.5px; }
 .cell.gap { margin-top: 26px; }
 .cell:first-child { margin-top: 0; }
 .gut { flex: 0 0 64px; display: flex; flex-direction: column; align-items: center; gap: 3px; padding-top: 5px; font: 13.5px/1.3 var(--mono); color: var(--ink2); }
