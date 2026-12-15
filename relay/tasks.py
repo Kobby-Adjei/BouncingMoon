@@ -1281,15 +1281,19 @@ class Tasks:
                              " AND n.status='done' AND n.finished>COALESCE(s.finished, s.touched)"
                              f" WHERE s.kind='work' AND s.status='stuck' AND s.step=l.step AND ({' OR '.join(same)})"
                              " ORDER BY s.id, n.finished").fetchall()
-            # stuck waiting for its own run's OK, and that run has since been decided (approved, run, or declined): its
-            # result comes back as its own task (run_ended), so this one waits on nothing now
+            # stuck on its own run (proposed before it stopped), and every run of its own is over in a way that sends the
+            # result back as its own task (run_ended: done, failed, timed out, declined; a stopped run sends none): this
+            # one waits on nothing now
             ex_cols = {k["name"] for k in c.execute("PRAGMA table_info(experiments)")} if c.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone() else set()
             if "task" in ex_cols:
+                over = "('done','failed','timed_out','declined')"
                 rows += c.execute("SELECT s.id, s.lab, s.owner, NULL later, MIN(x.id) run FROM lab_tasks s JOIN labs l ON l.id=s.lab"
-                                  " JOIN experiments x ON x.task=s.id AND x.proposed_by=s.owner"
+                                  " JOIN experiments x ON x.task=s.id AND x.proposed_by=s.owner AND x.created<=COALESCE(s.finished, s.touched)"
+                                  f" AND x.status IN {over}"
                                   " WHERE s.kind='work' AND s.status='stuck' AND s.step=l.step"
-                                  " AND NOT EXISTS (SELECT 1 FROM experiments y WHERE y.task=s.id AND y.status='proposed')"
+                                  " AND NOT EXISTS (SELECT 1 FROM experiments y WHERE y.task=s.id AND y.proposed_by=s.owner"
+                                  f" AND y.status NOT IN {over})"
                                   " GROUP BY s.id ORDER BY s.id").fetchall()
             done = []
             for r in rows:
@@ -1302,7 +1306,7 @@ class Tasks:
                 self._drop_checks_of(c, lab, r["id"])
                 self.hub.labs.event(c, lab, "task", f"Task {r['id']} taken back: {r['owner']} did that work since, in task "
                                                     f"{r['later']}, so nothing more is needed from it." if r["later"] else
-                                    f"Task {r['id']} taken back: the run it waited on was decided, and its result comes back as its "
+                                    f"Task {r['id']} taken back: the run it waited on is over, and its result came back as its "
                                     "own task, so nothing more is needed from it.", ref=r["id"])
                 self._finished(c, self.row(c, r["id"]))     # the step's last open task gone: its lead may wrap it up
                 self.hub.lab_changed(c, lab["thread"])
