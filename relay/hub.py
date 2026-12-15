@@ -2500,7 +2500,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                                      save_bytes=save_bytes, allow_private=allow_private, files_ok=files_ok,
                                                      lab_changed=lab_changed, vault=vault))
     app.state.research = research
-    hosted.hub.research = research
+    hosted.hub.research = experiments.hub.research = research   # a run that wants the internet only for a model gets the model
     research.hub.datachecks = cloud.hub.datachecks = datachecks
     research.hub.hypotheses = hypotheses          # a retraction it finds works the lab's verdicts out again
     from . import papers as papers_mod                # open a paper: its citing sentences, checked (papers.py)
