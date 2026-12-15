@@ -63,7 +63,7 @@ const ICON = {
 const i16 = (...kids) => s("svg", { class: "i", viewBox: "0 0 16 16", width: "15", height: "15", "aria-hidden": "true", focusable: "false", ...line }, ...kids);
 const p16 = (...ds) => () => i16(...ds.map((d) => s("path", { d })));
 const IC = {
-  check: p16("M3 8.6l3.2 3.1L13 4.6"), x: p16("M4 4l8 8M12 4l-8 8"), play: p16("M5 3.2v9.6L12.6 8z"), plus: p16("M8 3v10M3 8h10"), dash: p16("M4 8h8"),
+  check: p16("M3 8.6l3.2 3.1L13 4.6"), x: p16("M4 4l8 8M12 4l-8 8"), nextDown: p16("M8 2.5v10.5M3.8 8.8L8 13l4.2-4.2"), play: p16("M5 3.2v9.6L12.6 8z"), plus: p16("M8 3v10M3 8h10"), dash: p16("M4 8h8"),
   stop: () => i16(s("rect", { x: "3.8", y: "3.8", width: "8.4", height: "8.4", rx: "1.2" })),
   down: p16("M8 2.5v8.2M4.4 7.3L8 10.9l3.6-3.6M3 13.5h10"),                       // into a tray: a download
   reply: p16("M6.5 3.8L2.8 7.5l3.7 3.7", "M2.8 7.5h6.7a3.7 3.7 0 0 1 3.7 3.7v1.3"),
@@ -1292,7 +1292,7 @@ async function openNotebook(id) {
   stopLive();
   nbSeq++; LAB = id; NB = null; lastJson = ""; WHOLE.clear(); wholeTried.clear(); wholeAsk = null; ui.winLab = null; nbState = ""; askedFor = null; again = false; ui.drafts = []; ui.said = {}; ui.editing = null; ui.editBrief = null; ui.reply = null; ui.find = ""; ui.data = []; ui.showHidden = false; ui.confirm = null; ui.sel = null; ui.ver = {};
   ui.activityPerson = "";
-  restoreDrafts(); restoreNoteEdit(); sinceFrom(id);
+  restoreDrafts(); restoreNoteEdit(); sinceFrom(id); ui.trace = null;
   loadFiles(id);
   fill(app, shell(ICON.load("Opening notebook…", "boot notebook-load")));
   const seq = nbSeq;                          // still opening after a while: say it's on its way, so it doesn't look stuck
@@ -2049,10 +2049,11 @@ function draw(opts) {
   const put = (c, num, raw) => {
     const v = inView(c), x = c.idea && idea(c.idea);
     let el;
-    if (c.lean) { lean.push(c.id); el = leanCell(c, num); cells.push(el); return el; }       // its text is on its way
+    if (c.lean) { lean.push(c.id); el = mark(leanCell(c, num), traced && traced.has(c.id)); cells.push(el); return el; }       // its text is on its way
     try { el = decorate(v, (RENDER[v.kind] || (() => null))(v, num), c); if (el && !raw && narrates(v)) el = narrated(v, el, v.by !== lead); }
     catch (e) { el = brokenCell(v.id, num, e); }
     if (!el) return null;
+    mark(el, traced && traced.has(c.id));
     el.setAttribute("data-h", hash(JSON.stringify([c, x || null, namesIn(c, x)]) + look));
     cells.push(el);
     return el;
@@ -2068,6 +2069,8 @@ function draw(opts) {
     shownStep = stepWait.st; stepWait = null; };
   const grouped = new Set();
   const dets = detours();
+  const traced = ui.trace && ui.trace.lab === LAB && idea(ui.trace.idea) ? traceSet(ui.trace.idea) : null;
+  const mark = (el, has) => { if (traced && el && el.classList) el.classList.add(has ? "traced" : "faded"); return el; };
   const fresh = newSince(), firstNew = fresh.length ? NB.cells.indexOf(fresh[0]) : -1;
   let sinceDone = firstNew < 0;
   for (let i = 0; i < NB.cells.length; i++) {
@@ -2098,14 +2101,14 @@ function draw(opts) {
       if (grouped.has(g)) continue;             // (or where the window starts, when it began above it: unnumbered there)
       grouped.add(g); rowAt.set(g, cells.length);
       if (g.some((k) => k.lean)) { lean.push(...g.filter((k) => k.lean).map((k) => k.id)); cells.push(leanCell({ id: "dc-" + g[0].id }, g[0] === c ? ++n : null)); continue; }
-      cells.push(dcGroupCell(g, g[0] === c ? ++n : null, c.by !== lead));
+      cells.push(mark(dcGroupCell(g, g[0] === c ? ++n : null, c.by !== lead), traced && g.some((k) => traced.has(k.id))));
       if (ui.open.has(dcKey(g))) for (const k of g) { const el = put(k, null, true); if (el) el.classList.add("inwork"); }
       continue;
     }
     const dt = dets.get(c.id);
     if (dt) {                                   // an idea that didn't hold, with its work: one line where it began; open, each cell
       const num = ++n;                          // where it happened, numbered as it always is (folded, open or not folded at all)
-      if (!rowAt.has(dt.key)) { rowAt.set(dt.key, cells.length); cells.push(detourLine(dt)); }
+      if (!rowAt.has(dt.key)) { rowAt.set(dt.key, cells.length); cells.push(mark(detourLine(dt), traced && dt.cells.some((k) => traced.has(k.id)))); }
       if (!ui.open.has(dt.key)) continue;
       const el = put(c, num); if (el) el.classList.add("indetour");
       continue;
@@ -2114,7 +2117,7 @@ function draw(opts) {
     if (mine && mine.includes(c)) {             // one line where the step's first chore came in; open, the chores under it
       if (lined.has(c.step || 0)) continue;
       lined.add(c.step || 0); rowAt.set("chores-" + (c.step || 0), cells.length);
-      cells.push(choreLine(c.step || 0, mine));
+      cells.push(mark(choreLine(c.step || 0, mine), traced && mine.some((k) => traced.has(k.id))));
       if (ui.open.has("chores-" + (c.step || 0))) for (const k of mine) { const el = put(k, null); if (el) el.classList.add("inchore"); }
       continue;
     }
@@ -2141,7 +2144,7 @@ function draw(opts) {
   const ask_ = lean.filter((id) => { const c = NB.cells.find((k) => k.id === id); return c && wholeTried.get(id) !== c.lean && wholeTried.set(id, c.lean); });
   if (ask_.length) { const lab = LAB; fetchWhole(ask_).then((ok) => { if (ok && LAB === lab && NB) draw({ live: true }); }); }    // once per fingerprint
   const kids = [archived, waiting, papersOnly, stand(drawn("title", titleCell)), stand(drawn("brief", briefCell)), drawn("next", () => needsBar(pick)), hiddenNote(),
-    from > 0 ? earlierLine(from) : null, ...cells, reportCell()];
+    traced ? traceBar(traced) : null, from > 0 ? earlierLine(from) : null, ...cells, reportCell()];
   if (!NB.cells.length && !ui.drafts.length) kids.push(emptyCell());
   kids.push(...ui.drafts.filter((d) => !placed.has(d)).map((d) => stand(d.node)), stand(drawn("ask", askBar)));
   const vw = $("viewer"), pn = app.querySelector(".panel");          // panes that scroll on their own keep their place across a redraw
@@ -2192,11 +2195,10 @@ function detourLine(g) {
   const cost = g.cells.reduce((sum, c) => sum + (Number(c.cost) || 0) + (Number(c.machine && c.machine.cost) || 0), 0);
   return h("section", { class: "cell detour", id: "c-" + g.key, "data-cell": g.key }, h("div", { class: "gut" }),
     h("div", { class: "cbody" }, h("button", { class: "detourline", type: "button", "data-k": g.key, "aria-expanded": String(open),
-      title: open ? "Fold it again" : "Everything it did is kept here: open it to see", onclick: () => { open ? ui.open.delete(g.key) : ui.open.add(g.key); draw(); } },
-      h("span", { text: "Detour" }), h("span", null, h("b", { text: g.x.label }), ` “${iname(g.x)}”`),
-      h("span", { class: "dword" }, g.tone === "no" ? m("fail") : null, ` ${g.word}`),
-      h("span", { text: [runs ? plural(runs, "run") : null, plural(g.cells.length, "cell"), cost >= 0.01 ? money(cost) : null].filter(Boolean).join(" · ") }),
-      h("span", { class: "chev", "aria-hidden": "true", text: open ? "⌃" : "›" }))));
+      title: [g.word, runs ? plural(runs, "run") : null, plural(g.cells.length, "cell"), cost >= 0.01 ? money(cost) : null].filter(Boolean).join(" · "),
+      onclick: () => { open ? ui.open.delete(g.key) : ui.open.add(g.key); draw(); } },
+      m(g.tone === "no" ? "fail" : "close"), h("b", { text: g.x.label }), h("span", { class: "gist", text: iname(g.x) }),
+      h("span", { class: "vh", text: `, ${g.word}` }), h("span", { class: "chev", "aria-hidden": "true", text: open ? "⌃" : "›" }))));
 }
 // the lead's own housekeeping, by step: folded unless one of them asks you something (that stays in view)
 function choresBy() {
@@ -3596,7 +3598,56 @@ addEventListener("pagehide", () => {               // leaving with a delete stil
 
 // ---- what each cell lets you do: only what the hub allows this person, on that cell (the referee principle: change what
 // isn't evidence yet, never rewrite evidence; evidence can only be hidden from the view)
+// ---- trace: an idea's work, lit up. Asked for (Trace its work, in an idea's or verdict's ⋯), never on hover: its idea,
+// the ideas it led to, their tasks, runs, variants, checks, verdicts and the notes on them keep their ink and a rule in
+// the gutter; the rest fades (back on hover or focus). A line at the top says what is traced: Next, Clear (or Esc).
+function traceSet(hid) {
+  const set = new Set(), mine = new Set([hid]);
+  const walk = (n, inside) => {
+    const here = inside || (n.kind === "idea" && n.idea === hid);
+    if (here) { if (n.cell) set.add(n.cell); for (const v of n.versions || []) if (v.cell) set.add(v.cell); if (n.kind === "idea") mine.add(n.idea); }
+    for (const k of n.children || []) walk(k, here);
+  };
+  for (const n of (NB.runs ? NB.runs.tree : [])) walk(n, false);
+  for (const c of NB.cells) if (c.idea && mine.has(c.idea)) set.add(c.id);
+  for (let x = idea(hid), seen = new Set([hid]); x && x.from && !seen.has(x.from); x = idea(x.from)) {     // what it came from: that idea and its verdict
+    seen.add(x.from); for (const c of NB.cells) if (c.idea === x.from && (c.kind === "idea" || c.kind === "verdict")) set.add(c.id);
+  }
+  const tasks = new Set(NB.cells.filter((c) => set.has(c.id) && c.task != null && c.kind === "task").map((c) => c.task));
+  for (const c of NB.cells) if ((c.kind === "check" && tasks.has(c.of)) || (c.kind === "note" && set.has(c.about))) set.add(c.id);
+  return set;
+}
+function startTrace(hid) {
+  ui.trace = { lab: LAB, idea: hid };
+  const dt = detours().get(hid);                 // a detour opens, to show what it did
+  if (dt) ui.open.add(dt.key);
+  draw();
+  requestAnimationFrame(() => traceNext(true));
+}
+function traceNext(first) {
+  const all = [...document.querySelectorAll(".cell.traced")];
+  const to = first ? all[0] : all.find((el) => el.getBoundingClientRect().top > innerHeight * 0.4) || all[0];
+  if (to) to.scrollIntoView({ block: "center", behavior: smooth() });
+}
+const clearTrace = () => { ui.trace = null; draw(); };
+function traceBar(set) {
+  const x = idea(ui.trace.idea);
+  return h("div", { class: "tracebar", role: "status", "data-k": "trace-bar" }, h("div", { class: "gut" }),
+    h("div", { class: "cbody" }, h("b", { text: x ? x.label : "Idea" }), x ? h("span", { class: "gist", text: iname(x) }) : null,
+      h("span", { class: "grow" }),
+      ib(IC.nextDown, "Next", { "data-k": "trace-next", onclick: () => traceNext(false) }),
+      ib(IC.x, "Clear (Esc)", { "data-k": "trace-clear", "aria-keyshortcuts": "Escape", onclick: clearTrace })));
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !ui.trace || e.defaultPrevented || document.querySelector("dialog[open]")) return;
+  if (e.target.closest && e.target.closest("input, textarea, [contenteditable], .menu")) return;
+  clearTrace();
+});
 function cellActions(c) {
+  const tr = (c.kind === "idea" || c.kind === "verdict") && c.idea && idea(c.idea) ? [{ key: "trace", label: "Trace", run: () => startTrace(c.idea) }] : [];
+  return [...tr, ...cellActs(c)];
+}
+function cellActs(c) {
   if (!isPerson() || !NB.me.member) return c.kind === "run" || c.kind === "experiment" ? [...copyActs(c), ...compareAct(c)] : [];
   const head = isHead(), mine = !!c.mine, acts = [];
   const add = (key, label, icon, run, extra) => acts.push({ key, label, icon, run, ...extra });

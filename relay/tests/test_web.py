@@ -659,7 +659,7 @@ def test_now_says_what_each_agent_is_doing_and_the_next_step_is_one_button():
     assert '"data-k": "now-" + p.handle, title: "Go to it", onclick: () => { closeSheets(); jump(n.at); }' in js
     # a big notebook draws its newest cells, with a line above them for the earlier work (relay/tests/test_big_notebook.py)
     assert ('const kids = [archived, waiting, papersOnly, stand(drawn("title", titleCell)), stand(drawn("brief", briefCell)), drawn("next", () => needsBar(pick)), hiddenNote(),\n'
-            '    from > 0 ? earlierLine(from) : null, ...cells, reportCell()];') in js and '"Nothing needs you"' in js
+            '    traced ? traceBar(traced) : null, from > 0 ? earlierLine(from) : null, ...cells, reportCell()];') in js and '"Nothing needs you"' in js
     for step in ('"Add an idea"', '"Lock its test"', '"Test it"', '"Get a second opinion"', '"Search prior work"', '"Run overnight"', '"Write it up"'):
         assert step in js, step
     # ideas and tasks by their own words: no "H1" or task numbers in headers and the contents
@@ -1680,3 +1680,27 @@ console.log(JSON.stringify(out));
     assert got["held"] == ["a1", "a2", "a3"] and got["off"] == []
     assert got["draft"] == ["e1"] and got["version"] == ["e1"]        # a cell being written under stays open
     assert "if (dt) { ui.open.add(dt.key); draw(); }" in js and "Fold ideas that didn't hold" in js
+
+
+def test_trace_lights_an_ideas_work_and_the_ideas_it_led_to_never_its_neighbours():
+    """Its idea, tasks, runs and their variants, checks of its tasks, the ideas built on it with their work, notes on any
+    of them; of the idea it came from, only that idea and its verdict. Asked for from a ⋯ menu, never on hover."""
+    js, html = app_files()
+    a = js.index("function traceSet(hid)")
+    got = _node("let NB; const IDEAS = { h1: { from: 'h0' }, h0: {}, h2: { from: 'h1' }, h9: {} }; const idea = (id) => IDEAS[id];\n"
+                + js[a:js.index("\n}\n", a) + 3] + r"""
+NB = { runs: { tree: [
+  { kind: "idea", idea: "h1", cell: "h1", children: [
+    { kind: "task", task: 4, cell: "t4", children: [{ kind: "run", cell: "ex_a", versions: [{ cell: "ex_a1" }], children: [{ kind: "run", cell: "ex_v", children: [] }] }] },
+    { kind: "idea", idea: "h2", cell: "h2", children: [] }] },
+  { kind: "idea", idea: "h9", cell: "h9", children: [{ kind: "run", cell: "ex_z", children: [] }] }] },
+  cells: [
+    { id: "h0", kind: "idea", idea: "h0" }, { id: "t0", kind: "task", task: 1, idea: "h0" }, { id: "v_h0", kind: "verdict", idea: "h0" },
+    { id: "h1", kind: "idea", idea: "h1" }, { id: "t4", kind: "task", task: 4, idea: "h1" }, { id: "k5", kind: "check", of: 4 },
+    { id: "v_h1", kind: "verdict", idea: "h1" }, { id: "n1", kind: "note", about: "ex_v" },
+    { id: "h2", kind: "idea", idea: "h2" }, { id: "t6", kind: "task", task: 6, idea: "h2" },
+    { id: "h9", kind: "idea", idea: "h9" }, { id: "ex_z", kind: "experiment", idea: "h9" }, { id: "n2", kind: "note", about: "ex_z" }] };
+console.log(JSON.stringify([...traceSet("h1")].sort()));
+""")
+    assert got == sorted(["h1", "t4", "ex_a", "ex_a1", "ex_v", "h2", "v_h1", "t6", "k5", "n1", "h0", "v_h0"])
+    assert 'label: "Trace", run' in js and "mouseover" not in js[a:a + 4000] and ".cell.faded:hover" in html
