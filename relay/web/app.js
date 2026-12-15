@@ -1437,11 +1437,16 @@ function pressing() {
 function mobileDock() {
   if (!NB) return null;
   const lab = NB.lab, steps = (lab.steps || []).length, files = (ui.data || []).length;
-  const pick = (id) => () => { ui.side = ui.side === id ? null : id; if (id === "files" && ui.side === "files" && LAB) loadFiles(LAB); draw(); };
+  const settle = (id) => requestAnimationFrame(() => {      // focus goes into the sheet it opened, and back to its button when it shuts
+    const p = ui.side && app.querySelector(".side:not(.shut) .panel"), f = ui.side === "find" && $("find");
+    if (f) f.focus();
+    else if (p) { p.setAttribute("tabindex", "-1"); p.focus({ preventScroll: true }); }
+    else { const b = app.querySelector(`[data-k="ph-${id}"]`); if (b) b.focus({ preventScroll: true }); } });
+  const pick = (id) => () => { ui.side = ui.side === id ? null : id; if (id === "files" && ui.side === "files" && LAB) loadFiles(LAB); draw(); settle(id); };
   const btn = (id, label, iconFn, cnt) => h("button", { type: "button", "data-k": "ph-" + id, "aria-pressed": String(ui.side === id), class: ui.side === id ? "on" : null, onclick: pick(id) },
     iconFn(), h("span", { text: label }), cnt ? h("span", { class: "phcnt", text: cnt }) : null);
   return [
-    ui.side ? h("div", { class: "phscrim", "aria-hidden": "true", onclick: () => { ui.side = null; draw(); } }) : null,
+    ui.side ? h("div", { class: "phscrim", "aria-hidden": "true", onclick: () => { const was = ui.side; ui.side = null; draw(); settle(was); } }) : null,
     h("nav", { class: "phdock", "aria-label": "Notebook navigation", "data-k": "phone-dock" },
       btn("toc", "Steps", ICON.toc, steps ? `${(lab.step || 0) + 1}/${steps}` : ""),
       btn("files", "Files", ICON.files, files ? String(files) : ""),

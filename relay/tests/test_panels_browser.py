@@ -132,7 +132,12 @@ def test_every_menu_and_sheet_opens_without_a_script_error(served):
     pg.wait_for_timeout(500)
     assert not errors, errors
     pg.close()
-    pg, errors = _open(b, port, kob, lab, 390)                # a phone: the notebook and its one menu
+    pg, errors = _open(b, port, kob, lab, 390)                # a phone: the dock opens each panel as a sheet, then its one menu
+    pg.wait_for_selector('[data-k="phone-dock"]')
+    for d in ("ph-toc", "ph-files", "ph-find", "ph-find"):
+        pg.click(f'[data-k="{d}"]')
+        pg.wait_for_timeout(200)
+        assert not errors, (d, errors)
     pg.wait_for_selector('[data-k="phone-menu"]')
     pg.click('[data-k="phone-menu"]')
     pg.wait_for_selector(".menu[role=menu]")
