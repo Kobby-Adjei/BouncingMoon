@@ -1389,11 +1389,60 @@ tr.fbnew td { font-weight: 600; }
 .irows tr.imv td { border-top: 0; padding-top: 0; white-space: normal; }
 .imoved { font-size: 13.5px; font-family: var(--mono); overflow-wrap: anywhere; }
 .nosaved { padding: 6px 12px; border-left: 1px dashed var(--edge); font-family: var(--mono); font-size: 13.5px; }
+
+/* Loading: the mark bounces. The half moon falls, squashes on the floor and springs back up; its six dots wax in on the
+   way up, so at the top the moon is whole, and wane on the way down; the floor's shadow tightens as it rises and a ripple
+   runs out at each landing. Only transform and opacity move, each part on its own compositor layer: no layout, no paint,
+   no script per frame. It fades in after a quarter second, so a fast load never flashes it; a hidden tab stops it; with
+   reduced motion the moon stays still and only its dots breathe. */
+.boot { display: grid; justify-items: center; align-content: center; gap: 18px; min-height: 62vh; }
+.boot.notebook-load { justify-items: center; margin: 0; min-height: 56vh; }
+.bm-load { --s: 56px; --t: 1.6s; position: relative; width: var(--s); height: calc(var(--s) * 1.3); color: var(--ink); animation: bm-in .4s ease-out .25s both; }
+.bm-moon, .bm-floor, .bm-floor::after, .bm-moon i { position: absolute; animation-duration: var(--t); animation-iteration-count: infinite; }
+.bm-moon { left: 0; top: calc(var(--s) * .41); width: var(--s); height: var(--s); transform-origin: 50% 84%; animation-name: bm-bounce; }
+.bm-moon svg { display: block; width: 100%; height: 100%; fill: currentColor; }
+.bm-moon i { width: 6.25%; height: 6.25%; margin: -3.125% 0 0 -3.125%; border-radius: 50%; background: currentColor; opacity: .18; transform: translate(var(--dx), var(--dy)) scale(.48); animation-name: bm-dot; }
+/* wave rises from bottom to top with the bounce: dot 6 (nearest the floor) fires first on launch, dot 1 completes the mark at the apex */
+.bm-moon i:nth-of-type(1) { left: 53.13%; top: 16.25%; --dx: -1px; --dy: 3px; animation-delay: .25s; }
+.bm-moon i:nth-of-type(2) { left: 68.02%; top: 23.13%; --dx: -2px; --dy: 2.5px; animation-delay: .2s; }
+.bm-moon i:nth-of-type(3) { left: 78.03%; top: 36.11%; --dx: -3px; --dy: 1px; animation-delay: .15s; }
+.bm-moon i:nth-of-type(4) { left: 80.89%; top: 52.25%; --dx: -3px; --dy: 0px; animation-delay: .1s; }
+.bm-moon i:nth-of-type(5) { left: 75.95%; top: 67.89%; --dx: -2.5px; --dy: -1.5px; animation-delay: .05s; }
+.bm-moon i:nth-of-type(6) { left: 64.27%; top: 79.48%; --dx: -1.5px; --dy: -2.5px; animation-delay: 0s; }
+.bm-floor { left: 14%; right: 14%; bottom: 0; height: calc(var(--s) * .1); border-radius: 50%; background: currentColor; opacity: .16; animation-name: bm-shadow; }
+.bm-floor::after { content: ""; inset: -2px -10%; border: 1.5px solid currentColor; border-radius: 50%; opacity: 0; animation-name: bm-ripple; animation-timing-function: cubic-bezier(.2, .7, .3, 1); }
+.bm-say { margin: 0; font-size: 13.5px; color: var(--ink2); animation: bm-in .4s ease-out .25s both; }
+@keyframes bm-in { from { opacity: 0; } }
+/* gravity: slow at the top, fast at the floor; squash on landing, slight lean on takeoff, upright at the apex */
+@keyframes bm-bounce {
+  0%   { transform: translateY(0) scale(1.14, .86) rotate(0deg); animation-timing-function: cubic-bezier(.25, .8, .4, 1); }
+  10%  { transform: translateY(-6%) scale(.92, 1.08) rotate(-3.5deg); animation-timing-function: cubic-bezier(.25, .8, .4, 1); }
+  50%  { transform: translateY(-44%) scale(1) rotate(0deg); animation-timing-function: cubic-bezier(.6, 0, .75, .2); }
+  88%  { transform: translateY(-4%) scale(.95, 1.05) rotate(2.5deg); animation-timing-function: cubic-bezier(.3, 0, .6, 1); }
+  100% { transform: translateY(0) scale(1.14, .86) rotate(0deg); }
+}
+@keyframes bm-shadow {
+  0%, 100% { transform: scaleX(1.14); opacity: .22; animation-timing-function: cubic-bezier(.25, .8, .4, 1); }
+  50%      { transform: scaleX(.48); opacity: .07; animation-timing-function: cubic-bezier(.6, 0, .75, .2); }
+}
+@keyframes bm-ripple { 0% { transform: scale(.65); opacity: .38; } 34%, 100% { transform: scale(1.85); opacity: 0; } }
+@keyframes bm-dot {
+  0%, 6%   { transform: translate(var(--dx), var(--dy)) scale(.48); opacity: .16; animation-timing-function: cubic-bezier(.2, .9, .3, 1); }
+  30%      { transform: translate(0, 0) scale(1.15); opacity: 1; animation-timing-function: ease-out; }
+  42%, 58% { transform: translate(0, 0) scale(1); opacity: 1; animation-timing-function: cubic-bezier(.5, 0, .8, .4); }
+  84%      { transform: translate(calc(var(--dx) * .5), calc(var(--dy) * .5 - 2px)) scale(.65); opacity: .35; }
+  96%, 100%{ transform: translate(var(--dx), var(--dy)) scale(.48); opacity: .16; }
+}
+@keyframes bm-breathe { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .bm-moon, .bm-floor, .bm-floor::after { animation: none; }
+  .bm-moon i { transform: none; animation-name: bm-breathe; animation-duration: 2.4s; }
+}
 </style>
 </head>
 <body>
 <div class="offnote" id="offnote" role="status" aria-live="polite"></div>
-<div id="app"></div>
+<div id="app"><div class="boot" role="status"><div class="bm-load" aria-hidden="true"><span class="bm-floor"></span><span class="bm-moon"><svg viewBox="0 0 64 64"><path d="M30 10a22 22 0 0 0 0 44z"/></svg><i></i><i></i><i></i><i></i><i></i><i></i></span></div><span class="vh">Loading…</span></div></div>
 <script src="/static/app.js"></script>
 </body>
 </html>
