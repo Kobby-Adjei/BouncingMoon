@@ -110,7 +110,8 @@ def test_agents_are_told_in_their_card(lab):
     card = lambda: _card(app, x)
     assert "Autopilot is on" not in card() and "every run_experiment waits for the head's OK" in card()
     c.put(f"/labs/{x['id']}", headers=H(kobby), json={"autopilot": True})
-    assert "Autopilot is on: submit runs; they start without approval within the caps" in card()
+    assert "Autopilot is on: for work you were given, submit runs; they start without approval within the caps" in card()
+    assert "When the person only asked or wondered, answer first" in card()
     assert f"over {LONG_MINUTES} minutes" in card()
 
 
