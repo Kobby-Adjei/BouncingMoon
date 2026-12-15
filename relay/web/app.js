@@ -3613,6 +3613,43 @@ function lamLines(c, going) {
       : h("span", { text: `No GPU needed: ${where}` }),
     going ? null : h("span", { text: [gpu ? `${/^[AEHL]/.test(gpu) ? "an" : "a"} ${gpu} on Modal` : null, mins(c.seconds), m.cost != null ? `about ${money(m.cost)}` : null].filter(Boolean).join(" · ") })) };
 }
+const fmtMMSS = (sec) => { const s = Math.max(0, Math.floor(sec)); return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; };
+function runTelemetry(c, lam) {
+  const stopping = !!(c.stop_requested || ui.stopping && ui.stopping.has(c.id));
+  const where = c.runner === "cloud" ? (c.gpu ? "Cloud GPU" : "Cloud") : (c.runner || "machine");
+  const label = stopping ? "Stopping…" : lam && lam.live ? lam.live : c.status === "approved" ? `Queued · ${where}` : `Running · ${where}`;
+  const startTs = c.status === "running" && c.started ? c.started : 0;      // waiting for an OK or a machine doesn't count
+  const limitSec = Math.max(60, (c.minutes || 10) * 60);
+  const elapsed = startTs ? Math.max(0, Date.now() / 1000 - startTs) : 0;
+  const pct = startTs ? Math.min(96, Math.round((elapsed / limitSec) * 100)) : 0;
+  const quietSec = c.status === "running" && c.quiet != null ? c.quiet : 0;     // seconds since its last output, from the hub
+  const quiet = !stopping && quietSec >= 120;
+  const seeds = new Set();
+  for (const m of String(c.log || "").matchAll(/\bMETRIC\b[^\n]*\bseed=([^\s]+)/g)) seeds.add(m[1]);
+  const x = c.idea && idea(c.idea), wantSeeds = x && x.test && x.test.seeds ? x.test.seeds : null;
+  const seedText = seeds.size ? (wantSeeds ? `Seed ${seeds.size}/${wantSeeds}` : `${seeds.size} seed${seeds.size === 1 ? "" : "s"}`) : null;
+  const spent = c.models && c.models.length && c.model_calls && c.model_calls.cost != null
+    ? `$${Number(c.model_calls.cost).toFixed(2)} / $${Number(c.model_cap != null ? c.model_cap : 2).toFixed(2)}` : null;
+  return h("div", { class: "live runtel" + (quiet ? " quiet" : ""), "data-k": "live-" + c.id,
+      "data-start": startTs ? String(startTs) : null, "data-limit": String(limitSec) },
+    h("span", { class: "t-state", role: "status" }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }), label),      // the clock ticks outside it
+    startTs ? h("span", { class: "t-meta t-clock", text: `${fmtMMSS(elapsed)} / ${fmtMMSS(limitSec)}` }) : h("span", { class: "t-meta", text: `up to ${c.minutes} min` }),
+    seedText ? h("span", { class: "t-meta", text: seedText }) : null,
+    spent ? h("span", { class: "t-meta", text: spent }) : null,
+    quiet ? h("span", { class: "t-quiet", text: `No output for ${Math.floor(quietSec / 60)}m` }) : null,
+    h("span", { class: "t-grow" }),
+    startTs ? h("div", { class: "t-track", "aria-hidden": "true" }, h("div", { class: "t-fill", style: `width:${pct}%` })) : null);
+}
+setInterval(() => {
+  if (document.hidden) return;
+  for (const el of document.querySelectorAll(".runtel[data-start]")) {
+    const start = Number(el.dataset.start), limit = Number(el.dataset.limit) || 600;
+    if (!start) continue;
+    const sec = Math.max(0, Date.now() / 1000 - start);
+    const clk = el.querySelector(".t-clock"); if (clk) clk.textContent = `${fmtMMSS(sec)} / ${fmtMMSS(limit)}`;
+    const fill = el.querySelector(".t-fill"); if (fill) fill.style.width = `${Math.min(96, Math.round((sec / limit) * 100))}%`;
+  }
+}, 1000);
 function experimentCell(c, n) {
   if (c.imported) return null;                 // a rerun of imported work: drawn inside its imported cell
   const lab = NB.lab, waiting = c.status === "proposed", going = c.status === "approved" || c.status === "running";
@@ -3650,8 +3687,7 @@ function experimentCell(c, n) {
     first ? resultsBox(o.res, c.id) : null, keys, facts, lam ? lam.line : null,
     ...headLine(o.head, c.id) || [],
     ...codeBox(c.code, first ? undefined : c.by, c.id, first ? null : head, first ? 6 : 40),
-    going && (c.stop_requested || ui.stopping && ui.stopping.has(c.id) || !c.log.trim() || lam && lam.live) ? h("div", { class: "live", role: "status", "data-k": "live-" + c.id }, h("span", { class: "spin", "aria-hidden": "true", text: "●" }),
-      h("span", { text: c.stop_requested || ui.stopping && ui.stopping.has(c.id) ? "Stopping…" : lam && lam.live ? lam.live : c.status === "approved" ? "Waiting for the machine…" : "Running…" })) : null,
+    going ? runTelemetry(c, lam) : null,
     ...(() => {                                  // its output; a failure as one error block
       if (going || c.status === "done" || waiting) return [...output(first ? o.other : o.rest, c.id), c.error && !going && !waiting ? h("pre", { class: "out wrap errtext", text: c.error }) : null];
       const e = errorBlock(first ? o.other : o.rest, c.error, c.id);

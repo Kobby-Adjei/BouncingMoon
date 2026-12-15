@@ -1495,6 +1495,15 @@ tr.fbnew td { font-weight: 600; }
     border: 0; border-top: 1px solid var(--edge); border-radius: 16px 16px 0 0; background: var(--bg); box-shadow: var(--shadow);
     padding: 14px 16px 16px; overflow-y: auto; overscroll-behavior: contain; }
 }
+/* Live run telemetry strip: elapsed/cap clock, seed progress, spend, quiet detection, 2px hairline progress */
+.runtel { position: relative; flex-wrap: wrap; gap: 6px 14px; margin-top: 6px; padding: 7px 12px 9px;
+  border: 1px solid var(--line2); border-radius: 5px; background: var(--bg); font-variant-numeric: tabular-nums; }
+.runtel .t-state { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; color: var(--ink); }
+.runtel .t-meta { font-family: var(--mono); font-size: 13.5px; color: var(--ink2); }
+.runtel .t-quiet { font-size: 13.5px; font-weight: 500; color: var(--ink); }      /* quiet is not failed: words, no red */
+.runtel .t-grow { flex: 1 1 0; }
+.runtel .t-track { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--line2); overflow: hidden; border-radius: 0 0 5px 5px; }
+.runtel .t-fill { height: 100%; background: var(--amber); transition: width .4s ease; }
 
 /* Loading: the mark bounces. The half moon falls, squashes on the floor and springs back up; its six dots wax in on the
    way up, so at the top the moon is whole, and wane on the way down; the floor's shadow tightens as it rises and a ripple
