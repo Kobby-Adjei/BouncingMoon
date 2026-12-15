@@ -340,6 +340,67 @@ def clock(seconds: float) -> str:
 
 
 # a model call the code names in its own words: bm.model("gemini", "gemini-3-flash-preview", ...)
+# A run that asks for the internet only to download Hugging Face models (hub_models): the hub brings them into the lab
+# instead, so the run needs no internet and starts on autopilot. Anything else it might reach keeps it as it asked.
+HF_LOAD = re.compile(r"\b(from_pretrained|snapshot_download|hf_hub_download|pipeline)\s*\(")
+HF_ID = re.compile(r"^[A-Za-z0-9][\w.-]{0,95}/[A-Za-z0-9][\w.-]{0,95}$")
+STR = r"""["']([^"'\n]{1,200})["']"""
+ASSIGN = re.compile(r"^\s*([A-Za-z_]\w*)\s*=\s*" + STR + r"\s*(?:#.*)?$", re.M)
+NOT_A_MODEL = re.compile(r"\.(?:json|jsonl|csv|tsv|parquet|arrow|txt|py|ipynb|pt|pth|bin|safetensors|h5|onnx|wav|mp3|flac|png|jpe?g|"
+                         r"npy|npz|pkl|gz|zip|tar|md|ya?ml)$", re.I)
+LOCAL_DIRS = {"data", "out", "outputs", "models", "results", "tmp", "checkpoints", "logs"}
+OTHER_NET = re.compile(r"https?://(?!(?:www\.)?huggingface\.co/)|\bload_dataset\s*\(|\brequests\b|\burllib\b|\burlopen\b|"
+                       r"\bhttpx\b|\baiohttp\b|\bsocket\b|\bwget\b|\bcurl\b|git\s+clone|pip\s+install|\bgdown\b|\bkaggle\b|"
+                       r"subprocess|os\.system", re.I)
+HUB_MODELS_MAX = 3            # models one proposal may have the hub check and bring in; more, and it goes in as it asked
+
+
+def call_args(code: str, start: int) -> str:
+    """The text inside a call's parentheses, from just after its "(" (nested ones kept), at most 600 characters."""
+    depth, i = 1, start
+    while i < len(code) and i - start < 600:
+        ch = code[i]
+        depth += ch == "("
+        depth -= ch == ")"
+        if not depth:
+            return code[start:i]
+        i += 1
+    return code[start:i]
+
+
+def hub_models(code: str) -> list:
+    """The (Hugging Face model id, revision or None) pairs a run's code loads by name, when that is the only internet it
+    could need: [] when it loads none by a name the hub can read (a literal, or a name set once to one), when one model is
+    asked at two revisions, or when it might reach anything else (another site, a dataset, a package, a shell)."""
+    if not code or OTHER_NET.search(code):
+        return []
+    names: dict = {}
+    for m in ASSIGN.finditer(code):                   # MODEL = "org/name": set once only, or the hub can't say which
+        names[m.group(1)] = None if m.group(1) in names else m.group(2)
+
+    def value(arg: str):
+        arg = arg.strip()
+        lit = re.fullmatch(STR, arg)
+        return lit.group(1) if lit else names.get(arg) if re.fullmatch(r"[A-Za-z_]\w*", arg) else None
+
+    out: dict = {}
+    for m in HF_LOAD.finditer(code):
+        inner = call_args(code, m.end())
+        first = re.match(r"\s*([^,()]+?)\s*(?:,|$)", inner)
+        kw = dict(re.findall(r"\b(repo_id|model|pretrained_model_name_or_path|revision)\s*=\s*([^,()]+)", inner))
+        repo = value(kw.get("model") or "") if m.group(1) == "pipeline" else \
+            value(kw.get("repo_id") or kw.get("pretrained_model_name_or_path") or (first.group(1) if first and "=" not in first.group(1) else ""))
+        if not repo or not HF_ID.match(repo) or ".." in repo or "--" in repo or NOT_A_MODEL.search(repo) \
+                or repo.split("/")[0].lower() in LOCAL_DIRS:
+            continue
+        rev = value(kw["revision"]) if "revision" in kw else None
+        if "revision" in kw and not (rev and re.fullmatch(r"[\w.-]{1,100}", rev)):
+            return []                                   # a revision the hub can't read: it can't know which copy to bring
+        if out.setdefault(repo, rev) != rev:
+            return []
+    return list(out.items())
+
+
 LITERAL_CALL = re.compile(r"""\bbm\.model\(\s*["']([a-z]+)["']\s*,\s*["']([^"'\s]{1,160})["']""")
 ANY_CALL = re.compile(r"\bbm\.model\(")
 
@@ -728,12 +789,13 @@ class Experiments:
         return machines_of(r) if r else []
 
     def place(self, c, lab, r, skip: tuple = (), now_only: bool = False, sealed: bool = False) -> Optional[str]:
-        """Where a run that names no machine goes, among its lab's machines: one that calls models only in the cloud (the
-        hub keeps the keys there), a GPU run only where there is a GPU (the cloud has one); of the rest, a connected
+        """Where a run that names no machine goes, among its lab's machines: one that calls models, or loads one of the
+        lab's (data/models/), only in the cloud (the hub keeps the keys there, and copies models in there), a GPU run only where there is a GPU (the cloud has one); of the rest, a connected
         computer with nothing to do, then the cloud, then the connected computer with the shortest queue, and last one
         that isn't connected (the run waits for it). None: none of the lab's machines can take it."""
         from .labs import machines_of
         models = "models" in r.keys() and bool(json.loads(r["models"] or "[]"))
+        lab_model = self.loads_lab_model(c, lab, r)
         gpu = bool(PRESETS.get(r["preset"], {}).get("gpu"))
         cloud = getattr(self.hub, "cloud", None)
         best = None
@@ -745,7 +807,7 @@ class Experiments:
                     continue
                 rank = (1, 0)
             else:
-                if models or self.hub.person_of(c, h) != lab["head"]:
+                if models or lab_model or self.hub.person_of(c, h) != lab["head"]:
                     continue
                 m = self.machine(c, h)
                 if not m or (gpu and not m["gpus"]) or (sealed and not self.runner_sealed(c, h)):
@@ -757,6 +819,15 @@ class Experiments:
             if best is None or (rank, i) < best[0]:
                 best = ((rank, i), h)
         return best[1] if best else None
+
+    def loads_lab_model(self, c, lab, r) -> bool:
+        """The run's code names one of the lab's models (fetch_model) by its folder: only the cloud copies those in."""
+        dc = getattr(self.hub, "datachecks", None)
+        code = (r["code"] or "") if "code" in r.keys() else ""
+        if not dc or "data/models/" not in code:
+            return False
+        from .datasources import model_folder
+        return any(f"data/models/{model_folder(repo)}" in code for repo in dc.models(c, lab["id"]))
 
     def is_runner(self, c, h: str) -> bool:
         r = c.execute("SELECT role, caps FROM agents WHERE handle=?", (h,)).fetchone()
@@ -785,6 +856,8 @@ class Experiments:
             raise ExperimentError(f"Not a package name: {bad[0][:60]}. List packages like pandas or numpy==2.1.")
         models = self.models_of(body)
         self.fetch_listing(body)                       # any network first: the transaction below holds the hub's writes
+        if body.network and again_of is None and not body.replaces:
+            self.models_instead(me, body)
         if body.replaces and body.from_run:
             raise ExperimentError("A run is a new version of one run (replaces) or a variant of one (from_run), not both.")
         hub = self.hub
@@ -1007,6 +1080,67 @@ class Experiments:
             if p not in out:
                 out.append(p)
         return out, (ids if (declared or exact) else None) or None
+
+    def models_instead(self, me: str, body: ExperimentIn) -> None:
+        """A run that asks for the internet only to download Hugging Face models, in a lab that runs in the cloud: the
+        hub brings each model into the lab (fetch_model), where every cloud run gets it in data/models/<id with / as -->/
+        with no internet, and refuses the run as written with the line to load them from there. A run with the internet
+        always waits for the head; one without starts on autopilot. Left as it asked when anything else might need the
+        internet, when it names another machine, or when a model can't come in (gated, over the cap, not found)."""
+        asked = hub_models(body.code if not body.filename.endswith(".ipynb") else self.cells_code(body.code))
+        research, dc = getattr(self.hub, "research", None), getattr(self.hub, "datachecks", None)
+        if not asked or len(asked) > HUB_MODELS_MAX or not research or not dc or (body.runner and body.runner != CLOUD_RUNNER):
+            return
+        with self.hub.store.ro() as c:
+            lab = (c.execute("SELECT * FROM labs WHERE id=?", (body.lab,)).fetchone() if body.lab else
+                   c.execute("SELECT * FROM labs WHERE thread=?", (body.thread,)).fetchone() if body.thread is not None else None)
+            if not lab or not self.hub.can_see(c, me, lab["thread"]) or CLOUD_RUNNER not in self.lab_pool(c, lab["thread"]):
+                return
+            have = dc.models(c, lab["id"])
+            task = body.task if body.task is not None and c.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone() and c.execute(
+                "SELECT 1 FROM lab_tasks WHERE id=? AND owner=? AND lab=?", (body.task, me, lab["id"])).fetchone() else None
+        from . import datasources as DS
+        want = []
+        for repo, rev in asked:                         # each at the commit the run would load; a quoted "a/b" that isn't a model is skipped
+            try:
+                sha = DS.model_info(repo, rev or "main", research.fetch)["sha"]
+            except Exception:
+                continue
+            if repo in have and have[repo]["commit"] != sha:
+                return                                  # the lab has another commit of it: the copy in runs isn't the one asked for
+            want.append((repo, rev, sha))
+        if not want:
+            return
+        for repo, rev, sha in want:
+            if repo in have:
+                continue
+            try:
+                research.call(me, dict(lab), task, "fetch_model", {"id": repo, **({"revision": rev} if rev else {})})
+            except Exception:                           # gated, over the cap, the source down: the run keeps its internet
+                return
+        with self.hub.store.ro() as c:
+            have = dc.models(c, lab["id"])
+        if not all(have.get(r, {}).get("commit") == sha for r, _, sha in want):
+            return
+        from .datasources import model_folder
+        raise ExperimentError(
+            f"This run asks for the internet only to download {', '.join(r for r, _, _ in want)}. The hub brought "
+            + ("it" if len(want) == 1 else "them") + " into the lab instead ("
+            + "; ".join(f"{r} at commit {sha[:12]}" for r, _, sha in want)
+            + "), so the run needs no internet. Load from the lab's copy, e.g. "
+            + ", ".join(f'from_pretrained("data/models/{model_folder(r)}")' for r, _, _ in want)
+            + (" (leave revision out: the copy is that commit)" if any(rev for _, rev, _ in want) else "")
+            + ", then propose it again with network left out. A run with no internet starts on its own under autopilot; "
+              "one with the internet always waits for the head's OK.")
+
+    @staticmethod
+    def cells_code(nb: str) -> str:
+        try:
+            return "\n\n".join("".join(c["source"]) if isinstance(c["source"], list) else c["source"]
+                                for c in json.loads(nb)["cells"] if c.get("cell_type") == "code")
+        except Exception:
+            return nb
 
     @staticmethod
     def fetch_listing(body: ExperimentIn) -> None:
