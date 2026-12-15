@@ -483,8 +483,15 @@ def fallback(x: dict) -> Optional[str]:
             return "Waits for your OK to start"
         return line(x.get("doing")) if x.get("doing") == "Paused" else "Waiting to start"
     if k == "run":
+        rr = x.get("rerun") or {}
+        if rr.get("status") == "failed" and rr.get("machine") == "gone":    # folded, the cell still says why its button changed
+            return "Its machine image is gone: it can run again on a rebuilt machine"
         if x.get("exit_code") == 0:
-            return f"Done in {duration(x.get('seconds'))}" if x.get("seconds") is not None else "Done"
+            done = f"Done in {duration(x.get('seconds'))}" if x.get("seconds") is not None else "Done"
+            if rr.get("status") == "done":
+                on = " on a rebuilt machine" if rr.get("machine") == "rebuilt" else ""
+                return done + f" · ran again{on}: " + ("the same output" if rr.get("same") else "the output differs")
+            return done
         return line("Failed: " + (cause(x.get("stderr") or "", None) or cause(x.get("stdout") or "") or f"exit code {x.get('exit_code')}"))
     if k == "experiment":
         if st == "proposed":
