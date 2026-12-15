@@ -1537,14 +1537,14 @@ button.pulse-info:hover { background: var(--hover); }
 .desk-row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; width: 100%; padding: 11px 6px;
   border: 0; border-bottom: 1px solid var(--line2); background: transparent; text-align: left; }
 .desk-row:hover { background: var(--hover); }
-.desk-row.cur .desk-title { color: var(--blue-ink); }
+.desk-row.cur { background: var(--hover); }
 .desk-left { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .desk-title { font-size: 15px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .desk-q { font-size: 13.5px; color: var(--ink2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.desk-right { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: 13px; white-space: nowrap; }
+.desk-right { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: 13.5px; white-space: nowrap; }
 .desk-st { font-weight: 500; }
 .desk-st.dim { font-weight: 400; color: var(--ink2); }
-.desk-time { font-size: 12.5px; color: var(--ink2); font-variant-numeric: tabular-nums; }
+.desk-time { font-size: 13.5px; color: var(--ink2); font-variant-numeric: tabular-nums; }
 @media (max-width: 560px) {
   .desk-row { flex-direction: column; gap: 4px; }
   .desk-right { flex-direction: row; align-items: baseline; gap: 10px; }

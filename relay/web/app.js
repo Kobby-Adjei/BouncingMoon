@@ -7245,20 +7245,20 @@ async function openSheet() {
   const archCount = all.filter((l) => l.archived).length;
   let showArch = false;
   const q = input({ type: "search", placeholder: "Filter notebooks…", "aria-label": "Filter notebooks" });
-  const tabs = archCount ? h("div", { class: "desk-tabs", role: "tablist" }) : null;
+  const tabs = archCount ? h("div", { class: "desk-tabs", role: "group", "aria-label": "Which notebooks" }) : null;
   const list = h("div", { class: "desk-list", "data-k": "notebooks-desk" });
   const paintTabs = () => {
     if (!tabs) return;
     fill(tabs, [
-      h("button", { type: "button", role: "tab", "aria-selected": String(!showArch), class: !showArch ? "on" : null,
-        onclick: () => { showArch = false; paintTabs(); paint(); } }, `Active (${LABS.length})`),
-      h("button", { type: "button", role: "tab", "aria-selected": String(showArch), class: showArch ? "on" : null,
-        onclick: () => { showArch = true; paintTabs(); paint(); } }, `Archived (${archCount})`)]);
+      h("button", { type: "button", "aria-pressed": String(!showArch), class: !showArch ? "on" : null, "data-k": "desk-active",
+        onclick: (e) => { showArch = false; paintTabs(); paint(); tabs.querySelector('[data-k="desk-active"]').focus(); } }, `Active (${LABS.length})`),
+      h("button", { type: "button", "aria-pressed": String(showArch), class: showArch ? "on" : null, "data-k": "desk-archived",
+        onclick: (e) => { showArch = true; paintTabs(); paint(); tabs.querySelector('[data-k="desk-archived"]').focus(); } }, `Archived (${archCount})`)]);
   };
   const stateOf = (l, nNeed) => {
     if (l.archived) return ["Archived", "dim"];
     if (nNeed) return [`Needs you · ${nNeed}`, "need"];
-    if (l.autopilot_mode === "hands_off") return [`● Hands-off${l.current ? " · " + l.current.name : ""}`, "no"];
+    if (l.autopilot) return [`Autopilot${l.current ? " · " + l.current.name : ""}`, ""];      // running by itself: said, not coloured
     if (l.paused) return ["Paused", "dim"];
     if (l.waiting) return ["Not started", "dim"];
     const step = l.steps && l.steps.length ? `Step ${(l.step || 0) + 1} of ${l.steps.length}` : "";
