@@ -259,9 +259,9 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
         # ---- code an agent ran in the lab's cloud machine: the code, and the output the hub itself saw
         if has("code_runs"):
             again = {}                                   # each run's latest run-again, in one read
-            for k in c.execute("SELECT run, status, same, exit_code, seconds, by FROM code_reruns WHERE run IN "
+            for k in c.execute("SELECT run, status, same, exit_code, seconds, by, machine FROM code_reruns WHERE run IN "
                                "(SELECT id FROM code_runs WHERE lab=?) ORDER BY run, id", (r["id"],)):
-                again[k["run"]] = {n: k[n] for n in ("status", "same", "exit_code", "seconds", "by")}
+                again[k["run"]] = {n: k[n] for n in ("status", "same", "exit_code", "seconds", "by", "machine")}
             # never the manifests on a normal read: each lists its sandbox's files and packages, and only the export
             # (whole_output) shows them; the runs Run again can replay are kept apart for this (code_run_boxes, sandbox.py)
             cols = "r.id, r.task, r.by, r.code, r.stdout, r.stderr, r.exit_code, r.seconds, r.created" + (", r.manifest" if whole_output else "")

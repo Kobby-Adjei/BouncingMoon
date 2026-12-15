@@ -164,6 +164,14 @@ print(json.dumps({"packages": sorted(packages, key=str.lower), "hashes": hashes}
 """
 
 
+def image_of(box) -> Optional[str]:
+    """The exact image a new machine was made from (a stand-in machine in a test may not say)."""
+    try:
+        return box.image_ref() if hasattr(box, "image_ref") else None
+    except Exception:
+        return None
+
+
 def read_frozen(stdout: str) -> tuple:
     """(packages, hashes) from what FREEZE printed; a machine that printed plain `pip freeze` lines has no hashes."""
     try:
@@ -180,6 +188,14 @@ def env_differs(first: dict, now: dict) -> list:
 
 class SandboxError(Exception):
     pass
+
+
+class ImageGone(SandboxError):
+    """The machine image a run first ran on can't be had any more (Modal keeps built images for a limited time)."""
+
+
+GONE_WORDS = ("The machine image it first ran on is gone: the cloud keeps images for a limited time. It can run again on a "
+              "rebuilt machine, which installs the same package versions and checks their files where the first run recorded them.")
 
 
 def put_path(box, rel: str, path: str) -> None:
@@ -217,7 +233,9 @@ class ModalBox:
     `hosts`: the only domains it may reach (a run that calls models reaches the hub alone: Modal's outbound domain
     allowlist). `env`: variables for the run's code only (the run's model token and the hub's proxy address)."""
     def __init__(self, token: str, network: bool = False, seconds: int = TASK_SECONDS, packages: tuple = (), gpu: Optional[str] = None,
-                 env: Optional[dict] = None, hosts: Optional[list] = None, cpus: Optional[int] = None, memory_gb: Optional[int] = None):
+                 env: Optional[dict] = None, hosts: Optional[list] = None, cpus: Optional[int] = None, memory_gb: Optional[int] = None,
+                 image_id: Optional[str] = None):
+        """image_id: the exact image an earlier run had (Run again), instead of building one from the recipe."""
         import modal
         tid, secret = token.split(":", 1)
         self.token = token                        # only to take it out of Modal's error words (scrub)
@@ -225,13 +243,25 @@ class ModalBox:
         self.env = dict(env or {})
         app = modal.App.lookup("relay-sandboxes", create_if_missing=True, client=self.client)
         # Modal caches each image by its packages, so a run with the same extras starts as fast as the plain one
-        image = modal.Image.debian_slim(python_version="3.12").apt_install(*SYSTEM_PACKAGES).pip_install(*PACKAGES, *packages)
+        if image_id:                              # Modal's own "no such object": any other error is just a failure
+            try:
+                image = modal.Image.from_id(image_id, client=self.client)
+            except modal.exception.NotFoundError:
+                raise ImageGone(GONE_WORDS) from None
+        else:
+            image = modal.Image.debian_slim(python_version="3.12").apt_install(*SYSTEM_PACKAGES).pip_install(*PACKAGES, *packages)
+        self.image = image
         net = ({"block_network": False} if network else {"block_network": False, "outbound_domain_allowlist": list(hosts)}
                if hosts else {"block_network": True})
-        self.sb = modal.Sandbox.create(app=app, image=image, timeout=seconds + 120, workdir="/work", cpu=cpus or SPEC["cpus"],
-                                       memory=(memory_gb or SPEC["memory_gb"]) * 1024, client=self.client, **net,
-                                       **({"gpu": gpu} if gpu else {}))
-        self.sb.filesystem.make_directory("/work/out")
+        try:                                      # an image looked up by id may only be found missing here, when it's used
+            self.sb = modal.Sandbox.create(app=app, image=image, timeout=seconds + 120, workdir="/work", cpu=cpus or SPEC["cpus"],
+                                           memory=(memory_gb or SPEC["memory_gb"]) * 1024, client=self.client, **net,
+                                           **({"gpu": gpu} if gpu else {}))
+            self.sb.filesystem.make_directory("/work/out")
+        except modal.exception.NotFoundError:
+            if image_id:
+                raise ImageGone(GONE_WORDS) from None
+            raise
 
     def tool(self, name: str, text: str) -> None:
         """A helper module beside the code (bm.py), importable from it."""
@@ -268,6 +298,13 @@ class ModalBox:
 
     def box_id(self) -> str:
         return self.sb.object_id
+
+    def image_ref(self) -> Optional[str]:
+        """The exact image this machine was made from, for Run again (None if the cloud didn't say)."""
+        try:
+            return getattr(self, "image", None) and self.image.object_id
+        except Exception:
+            return None
 
     def start(self, code: str, seconds: int) -> None:
         """The run's code, started on its own inside the machine: what it prints and how it exits go to files there, so
@@ -419,12 +456,20 @@ class LocalBox:
     """For tests and screen tours only (RELAY_DEMO_MODELS=1): runs the code here, in a temporary folder."""
     _frozen: Optional[dict] = None                # this interpreter's `pip freeze`: it never installs, so one look is enough
     _freezing = threading.Lock()
+    GONE: set = set()                             # images a test says the cloud no longer has
+    IMAGE = f"local-py{sys.version_info.major}.{sys.version_info.minor}"
     def __init__(self, token: str, network: bool = False, seconds: int = TASK_SECONDS, packages: tuple = (), gpu: Optional[str] = None,
-                 env: Optional[dict] = None, hosts: Optional[list] = None, cpus: Optional[int] = None, memory_gb: Optional[int] = None):
+                 env: Optional[dict] = None, hosts: Optional[list] = None, cpus: Optional[int] = None, memory_gb: Optional[int] = None,
+                 image_id: Optional[str] = None):
+        if image_id and image_id in LocalBox.GONE:
+            raise ImageGone(GONE_WORDS)
         self.dir = tempfile.mkdtemp(prefix="relay-box-")
         self.packages, self.gpu, self.network = tuple(packages), gpu, network
         self.env, self.hosts = dict(env or {}), list(hosts) if hosts is not None else None
         os.makedirs(os.path.join(self.dir, "out"), exist_ok=True)
+
+    def image_ref(self) -> str:
+        return LocalBox.IMAGE
 
     def tool(self, name: str, text: str) -> None:
         with open(os.path.join(self.dir, name), "w") as f:
@@ -623,6 +668,11 @@ class Cloud:
                 c.execute("ALTER TABLE code_runs ADD COLUMN manifest TEXT")   # exact inputs (by content) and packages
             if "stdout_sha256" not in {r["name"] for r in c.execute("PRAGMA table_info(code_runs)")}:
                 c.execute("ALTER TABLE code_runs ADD COLUMN stdout_sha256 TEXT")   # of the whole output the gates read (receipt.py)
+            if "machine" not in {r["name"] for r in c.execute("PRAGMA table_info(code_reruns)")}:
+                # which machine Run again had: 'same' (the first run's very image), 'rebuilt' (from the recipe, the same
+                # package versions), 'gone' (the first image is gone, so it didn't run: the person can choose rebuilt)
+                c.execute("ALTER TABLE code_reruns ADD COLUMN machine TEXT")
+                c.execute("UPDATE code_reruns SET machine='rebuilt'")   # before this, every Run again built its machine anew
             # The runs Run again can replay, kept apart from code_runs: a run's manifest lists every file and package its
             # sandbox held (tens of KB each), and the notebook needs only this one fact for every run on every read
             # (notebook.py). Triggers keep it right whoever writes a run; filled once from the manifests when first made.
@@ -977,6 +1027,7 @@ class Cloud:
                     self.manifests[task] = {**state, "box": uuid.uuid4().hex[:12], "files": staged, "asked": list(packages), "spec": size,   # which sandbox: Run again replays only its cells
                                             "packages": read_frozen(frozen.get("stdout") or "")[0],
                                             "hashes": read_frozen(frozen.get("stdout") or "")[1],
+                                            "image": image_of(fresh),
                                             "cells": 0}
             else:                                    # a later cell that names a model the box lacks (or has at another commit, or in part)
                 with self.lock:
@@ -1105,12 +1156,12 @@ class Cloud:
                 x["inputs"] = m.get("files") or []
                 x["packages"] = len(m.get("packages") or [])
                 last = c.execute("SELECT * FROM code_reruns WHERE run=? ORDER BY id DESC LIMIT 1", (r["id"],)).fetchone()
-                x["rerun"] = {k: last[k] for k in ("id", "status", "same", "exit_code", "stdout", "stderr", "seconds", "by")} if last else None
+                x["rerun"] = {k: last[k] for k in ("id", "status", "same", "exit_code", "stdout", "stderr", "seconds", "by", "machine")} if last else None
                 out.append(x)
             return out
 
     # ------------------------------------------------------------ Run again: the same code, the same files, the same packages
-    def rerun(self, me: dict, run_id: int) -> dict:
+    def rerun(self, me: dict, run_id: int, rebuild: bool = False) -> dict:
         """A person in the lab runs a recorded run again exactly as it was: every earlier call of its task replayed in
         order (files written in /work carry over), the very file versions it read (by content, even if the lab has
         newer ones), and the package versions it had. Then whether the output came out the same."""
@@ -1141,16 +1192,23 @@ class Cloud:
                 c.execute("UPDATE code_reruns SET status='failed', stderr=?, seconds=0, finished=? WHERE id=?",
                           ("No Modal key in Keys.", hub.now(), rid))     # it never ran: no cloud time
             raise SandboxError(f"{lab['head']} has no Modal key in Keys, so the cloud can't run it again.")
-        threading.Thread(target=self._rerun, args=(rid, r, cells, m, token), daemon=True, name="relay-rerun").start()
+        threading.Thread(target=self._rerun, args=(rid, r, cells, m, token, rebuild), daemon=True, name="relay-rerun").start()
         return {"rerun": rid, "status": "running"}
 
-    def _rerun(self, rid: int, r, cells: list, m: dict, token: str) -> None:
+    def _rerun(self, rid: int, r, cells: list, m: dict, token: str, rebuild: bool = False) -> None:
         hub, box, started = self.hub, None, time.monotonic()
         result = {"stdout": "", "stderr": "", "exit_code": None}
+        image = None if rebuild else m.get("image")
+        machine = "same" if image else "rebuilt"
         try:
             pinned = tuple(m.get("packages") or ())        # every version it had, its dependencies included
             size = m.get("spec") or {}                     # the same machine it had
-            box = self.Box(token, network=False, packages=pinned, cpus=size.get("cpus"), memory_gb=size.get("memory_gb"))
+            try:                                           # the very image it ran on, else one built from the recipe
+                box = self.Box(token, network=False, packages=pinned, cpus=size.get("cpus"), memory_gb=size.get("memory_gb"),
+                               **({"image_id": image} if image else {}))
+            except ImageGone:
+                machine = "gone"                           # nothing ran: the person chooses a rebuilt machine, or not
+                raise
             if m.get("hashes"):                      # the same versions, but are they the same files? Checked before anything runs
                 differ = env_differs(m["hashes"], read_frozen(box.run(FREEZE, 120).get("stdout") or "")[1])
                 if differ:
@@ -1201,9 +1259,10 @@ class Cloud:
             if box:
                 box.close()
         with hub.store.tx() as c:
-            c.execute("UPDATE code_reruns SET status=?, stdout=?, stderr=?, exit_code=?, same=?, seconds=?, finished=? WHERE id=?",
+            c.execute("UPDATE code_reruns SET status=?, stdout=?, stderr=?, exit_code=?, same=?, seconds=?, finished=?, machine=? WHERE id=?",
                       (status, kept_output(result["stdout"] or ""), (result["stderr"] or "")[-20_000:], result["exit_code"],
-                       None if same is None else int(same), round(time.monotonic() - started, 1), hub.now(), rid))
+                       None if same is None else int(same), 0 if machine == "gone" else round(time.monotonic() - started, 1),
+                       hub.now(), machine, rid))
             lab = c.execute("SELECT thread FROM labs WHERE id=?", (r["lab"],)).fetchone()
             if lab:
                 hub.lab_changed(c, lab["thread"])
@@ -1648,9 +1707,9 @@ def mount(app, hub, cloud: Cloud) -> None:
         return guard(cloud.lambda_options, me["handle"], row)
 
     @app.post("/code-runs/{run_id}/rerun")
-    def rerun(run_id: int, me: dict = Depends(auth)):
+    def rerun(run_id: int, rebuild: bool = False, me: dict = Depends(auth)):
         try:
-            return cloud.rerun(me, run_id)
+            return cloud.rerun(me, run_id, rebuild)
         except SandboxError as e:
             raise HTTPException(400, str(e)) from None
         except Exception as e:

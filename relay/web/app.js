@@ -3321,14 +3321,17 @@ function resultsBox(res, key) { return res.length ? h("pre", { class: "out res",
 // ---- code that ran in the notebook's machine, and exactly what it printed
 function runCell(c, n) {
   const failed = c.exit_code !== 0;
-  const rr = c.rerun;
-  const again = isHead() && c.can_rerun && !(rr && rr.status === "running") ? runBtn("Run it again, exactly as it was", press(async () => { await api("POST", `/code-runs/${c.run}/rerun`); return "Running it again"; }), null, "run-" + c.id) : null;
+  const rr = c.rerun, gone = !!(rr && rr.status === "failed" && rr.machine === "gone");   // its first image is gone: rebuilt is the way on
+  const again = isHead() && c.can_rerun && !(rr && rr.status === "running") ? runBtn(gone ? "Run it again on a rebuilt machine" : "Run it again, exactly as it was",
+    press(async () => { await api("POST", `/code-runs/${c.run}/rerun${gone ? "?rebuild=true" : ""}`); return "Running it again"; }), null, "run-" + c.id) : null;
+  const on = rr && rr.machine === "rebuilt" ? " on a rebuilt machine" : "";
   const o = splitRun(c.stdout), done_ = !failed && o.res.length;
   return cell(c.id, { run: again, n, mark: rr && rr.status === "running" ? star() : failed ? cross(`exit code ${c.exit_code}`) : tick(c.seconds) },
     c.pilot ? h("div", { class: "checks" }, pilotMark(c)) : null, done_ ? resultsBox(o.res, c.id) : null,
     ...codeBox(c.code, c.by, c.id, fromLine(c), done_ ? 6 : 40), ...output(done_ ? o.other : o.rest, c.id),
     ...(failed ? [errorBlock(c.stderr, null, c.id + "e").block] : !c.stdout.trim() ? output(c.stderr, c.id + "e", "errtext") : []),
-    rr && rr.status !== "running" ? h("div", { class: "checks" }, h("span", null, m(rr.same ? "pass" : "fail"), rr.same ? " ran again: the same output" : rr.status === "failed" ? " ran again: it failed" : " ran again: the output differs")) : null);
+    gone ? h("div", { class: "checks" }, h("span", null, m("close"), " its machine image is gone, so it didn't run again. A rebuilt machine installs the same package versions, and checks their files where the first run recorded them")) :
+    rr && rr.status !== "running" ? h("div", { class: "checks" }, h("span", null, m(rr.same ? "pass" : "fail"), rr.same ? ` ran again${on}: the same output` : rr.status === "failed" ? ` ran again${on}: it failed` : ` ran again${on}: the output differs`)) : null);
 }
 const listWords = (xs) => xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
 // ---- code that waits for an OK, then runs on the notebook's machine
