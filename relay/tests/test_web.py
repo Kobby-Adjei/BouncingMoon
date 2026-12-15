@@ -1680,3 +1680,10 @@ console.log(JSON.stringify(out));
     assert got["held"] == ["a1", "a2", "a3"] and got["off"] == []
     assert got["draft"] == ["e1"] and got["version"] == ["e1"]        # a cell being written under stays open
     assert "if (dt) { ui.open.add(dt.key); draw(); }" in js and "Fold ideas that didn't hold" in js
+
+
+def test_a_quote_opens_where_it_says_it():
+    js, html = app_files()
+    assert "api(\"GET\", `/tasks/${task}/claims`)" in js and '"In source"' in js
+    assert "(k.kind === \"source\" || k.kind === \"run\") && k.quote" in js          # quotes from a run's output show too
+    assert ".excerpt mark" in html

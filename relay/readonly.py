@@ -561,12 +561,12 @@ class Page:
         mark = self.tick(c["seconds"]) if c["status"] == "done" else self.cross("stuck") if c["status"] == "stuck" else self.star() if c["status"] == "working" else ""
         what = (f"{self.kw('test:')} {esc(self.iname(x))}\n" if x else "") + self.tidy(c["what"])
         quotes = "".join(
-            "<blockquote>" + (f"<mark>{esc(k['quote'])}</mark>" if k["status"] in ("verified", "abstract") else f"<span>{esc(k['quote'])}</span>")
+            "<blockquote>" + (f"<mark>{esc(k['quote'])}</mark>" if k["status"] in ("verified", "abstract", "run") else f"<span>{esc(k['quote'])}</span>")
             + f"<span class=src>{self.source(k.get('source'))}"
-            + ("" if k["status"] in ("verified", "abstract") else "<span class=no> · words not found in it</span>")
+            + ("" if k["status"] in ("verified", "abstract", "run") else "<span class=no> · words not found in it</span>")
             + "".join(f" · {esc(self.nm(q['by']))} opened it too: {esc({'holds': 'holds', 'partly': 'partly holds', 'fails': 'doesn’t hold'}.get(q['verdict'], q['verdict'] or ''))}"
                       for q in k.get("checks") or [])
-            + "</span></blockquote>" for k in c["claims"] if k["kind"] == "source" and k.get("quote"))
+            + "</span></blockquote>" for k in c["claims"] if k["kind"] in ("source", "run") and k.get("quote"))
         checks = []
         if c["status"] == "done":
             src = [k for k in c["claims"] if k["kind"] == "source"]
