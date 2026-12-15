@@ -377,3 +377,60 @@ def test_unpicked_work_never_wakes_a_teammates_own_helper(hub):
     age(app, n, WD.PICKUP_AFTER + 60)
     assert [x for x in app.state.watchdog.sweep()["handed"] if x[0] == n] == []      # ama's helper, ama's usage: not taken
     assert next(t for t in tasks(app, labx) if t["id"] == n)["owner"] == "codex"
+
+
+def test_a_result_that_comes_in_while_the_wrap_up_backs_off_is_wrapped_up_and_a_step_given_up_on_shows_at_once(hub):
+    """Dec 15, a live notebook of connected agents: its lead had wrapped the step up four times, so wrap-ups were backing
+    off, and the step had been started again past the cap. A run's result came back and was read; nothing asked the lead
+    to pull it together, the watchdog wouldn't start the step again, and the person saw nothing for an hour. Now the
+    quiet step is wrapped up (only when there is something new, so it can't loop), and once the hub has given up on it
+    the person is shown it at once, with Run this step."""
+    c, app, kobby = hub
+    labx = notebook(c, kobby, autopilot=True)
+    assert c.post(f"/labs/{labx['id']}/begin", headers=H(kobby)).status_code == 200
+    quiet(app)
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE lab_tasks SET status='done', finished=created WHERE lab=? AND status IN ('waiting','working','stuck')", (labx["id"],))
+        cx.execute("UPDATE labs SET step=1 WHERE id=?", (labx["id"],))     # Search alone: no sign-off, its agents move it on
+        step = 1
+        now = app.state.hosted.hub.now()
+        add = lambda purpose, at, owner="glm": cx.execute(
+            "INSERT INTO lab_tasks(lab,step,kind,owner,giver,what,status,created,touched,finished,turn,purpose) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (labx["id"], step, "work", owner, "relay", "Step work.", "done", at, at, at, 800, purpose)).lastrowid
+        for i in range(3):                                         # started again past the cap
+            add("kickoff", now - 9000 + i)
+        for i in range(4):                                         # wrapped up four times: the next one waits an hour
+            add("wrapup", now - 3000 + i)
+        result = add(None, now - 1000, "codex")                    # then a run's result came back and was read
+        cx.execute("UPDATE lab_tasks SET touched=MIN(COALESCE(touched, created), ?), created=MIN(created, ?) WHERE lab=?",
+                   (now - 1000, now - 1000, labx["id"]))
+        lab = cx.execute("SELECT * FROM labs WHERE id=?", (labx["id"],)).fetchone()
+        assert not app.state.hosted.wrapup_due(cx, lab)            # backing off: its end asked for nothing
+    out = app.state.watchdog.sweep()
+    with app.state.store.ro() as cx:
+        late = cx.execute("SELECT * FROM lab_tasks WHERE lab=? AND id>? AND purpose='wrapup'", (labx["id"], result)).fetchall()
+        said = [r["text"] for r in cx.execute("SELECT text FROM lab_events WHERE lab=?", (labx["id"],))]
+    assert [t["owner"] for t in late] == ["glm"] and (labx["id"], late[0]["id"]) in out["resumed"]
+    assert any("nobody was asked to pull step" in x for x in said)
+    quiet(app)
+    with app.state.store.tx() as cx:                               # its lead pulled it together; then nothing new, for a while
+        cx.execute("UPDATE lab_tasks SET status='done', finished=COALESCE(finished, ?) WHERE lab=?", (now, labx["id"]))
+        back = WD.SILENT_AFTER + WD.EVERY + 60
+        cx.execute("UPDATE lab_tasks SET touched=COALESCE(touched, created)-?, created=created-?, finished=finished-? WHERE lab=?",
+                   (back, back, back, labx["id"]))
+        cx.execute("UPDATE lab_events SET at=at-? WHERE lab=?", (back, labx["id"]))
+        cx.execute("UPDATE labs SET updated=updated-? WHERE id=?", (back, labx["id"]))
+    before = len(tasks(app, labx))
+    assert app.state.watchdog.stalled() == [] and len(tasks(app, labx)) == before   # nothing new: no wrap-up, no restart past the cap
+    probs = c.get(f"/labs/{labx['id']}", headers=H(kobby)).json()["problems"]
+    assert [p["fix"] for p in probs if p["kind"] == "idle"] == ["run_step"]          # shown now, not an hour from now
+    with app.state.store.tx() as cx:                               # a result from a step the notebook left doesn't count here
+        old = cx.execute("INSERT INTO lab_tasks(lab,step,kind,owner,giver,what,status,created,touched,finished,turn) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                         (labx["id"], 0, "work", "codex", "relay", "Late plan work.", "done", now - back, now - back, now - back + 5, 801)).lastrowid
+        cx.execute("UPDATE lab_tasks SET finished=? WHERE id=?", (now - 10, old))
+        cx.execute("UPDATE lab_tasks SET touched=?, created=? WHERE id=?", (now - back, now - back, old))
+    assert app.state.watchdog.stalled() == []
+    with app.state.store.tx() as cx:                               # a step the hub still restarts itself waits the hour as before
+        cx.execute("DELETE FROM lab_tasks WHERE lab=? AND purpose='kickoff' AND id NOT IN (SELECT MIN(id) FROM lab_tasks WHERE lab=? AND purpose='kickoff')",
+                   (labx["id"], labx["id"]))
+    assert not [p for p in c.get(f"/labs/{labx['id']}", headers=H(kobby)).json()["problems"] if p["kind"] == "idle"]

@@ -172,7 +172,15 @@ class Watchdog:
                     continue                              # finished
                 if c.execute("SELECT COUNT(*) FROM lab_tasks WHERE lab=? AND step=? AND purpose='kickoff'",
                              (lab["id"], lab["step"])).fetchone()[0] > RESTARTS_MAX:
-                    continue                              # started again already and stalled again: report() shows it
+                    # started again already and stalled again: only a new result moves it on (a wrap-up its end didn't
+                    # ask for, as wrap-ups were backing off); with none, the person is shown it (labs.idle_after)
+                    n = hosted.wrapup_late(c, lab)
+                    if n:
+                        hub.labs.event(c, lab, "task", f"A result came in, but nobody was asked to pull step {lab['step'] + 1} "
+                                                       "together, so BouncingMoon asked its lead.", ref=n)
+                        hub.lab_changed(c, lab["thread"])
+                        started.append((lab["id"], n))
+                    continue
                 n = hosted.kickoff(c, lab)
                 if n:
                     hub.labs.event(c, lab, "task", f"Nothing was open in step {lab['step'] + 1}, so BouncingMoon started it again.", ref=n)
