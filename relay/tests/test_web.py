@@ -233,7 +233,13 @@ def test_every_kind_of_cell_is_drawn():
         assert f'"kind": "{kind}"' in src, kind                              # the hub sends it
         assert f"{kind}: {kind}Cell" in js, kind                              # and the notebook draws it
     # a cell is its run button and count, what ran with who wrote it, then what came out
-    assert 'h("div", { class: "gut" }, run, n != null ? h("span", { text: `[${n}]` }) : null, mark)' in js
+    assert 'h("div", { class: "gut" }, run, gutNum(n, mark))' in js
+    # its state sits raised beside the number, like an exponent: the number takes the state's colour, the mark keeps the word
+    assert 'return tone ? h("span", { class: "nm " + tone, title: mark.title }, num, mark) : [num, mark];' in js
+    html = open(os.path.join(WEB, "app.html")).read()
+    assert 'next[0].querySelector("#nb").dataset.digits = String(n).length;' in js and '.nb[data-digits="3"] .gut { flex-basis: 56px; }' in html   # [123] keeps its mark raised on a phone
+    assert ".gut .nm .mk > span:not(.vh) { display: none; }" in html                  # the time is in the hover and the screen reader
+    assert ".gut .nm.no > span:first-child { text-decoration: underline wavy var(--red) 1px;" in html   # a failed number is marked by more than its colour
     assert "function byline(" not in js and "const byline = (handle) =>" in js and '"Hub, no model"' in js
     # a cell being written runs with its button, or Ctrl+Enter and Shift+Enter as in any notebook
     assert 'e.key === "Enter" && (e.ctrlKey || e.metaKey || (e.shiftKey && e.target.tagName === "TEXTAREA"))' in js

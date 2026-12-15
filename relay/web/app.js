@@ -2088,7 +2088,7 @@ let pendingDraw = false, retryTimer = null;
 // the notebook never stays on "Loading…" for one bad cell, and everything else in it is drawn as usual.
 function brokenCell(id, n, e) {
   try { console.error("BouncingMoon couldn't draw", id, e); } catch {}
-  return h("section", { class: "cell broken", id: "c-" + id, tabindex: "-1", "data-cell": id, "data-k": "broken-" + id }, h("div", { class: "gut" }, n != null ? h("span", { text: `[${n}]` }) : null, cross("couldn't be drawn")),
+  return h("section", { class: "cell broken", id: "c-" + id, tabindex: "-1", "data-cell": id, "data-k": "broken-" + id }, h("div", { class: "gut" }, gutNum(n, cross("couldn't be drawn"))),
     h("div", { class: "cbody" }, h("p", { class: "outcome s-fail", role: "alert" }, h("b", { class: "sword", text: "This part couldn't be drawn. " }),
       h("span", { text: `${e && e.message ? e.message : "Something in it wasn't as expected"}. Nothing in the record changed, and the rest of the notebook is as it was.` }))));
 }
@@ -2212,6 +2212,7 @@ function draw(opts) {
   const vw = $("viewer"), pn = app.querySelector(".panel");          // panes that scroll on their own keep their place across a redraw
   const keep = { v: vw && vw.dataset.key === (viewed && viewed.key) ? vw.scrollTop : 0, p: pn ? pn.scrollTop : 0 };
   const next = [shell(kids, viewerPane())], doomed = [];
+  next[0].querySelector("#nb").dataset.digits = String(n).length;     // a phone's gutter widens for [123] and its raised mark, alike for every cell
   patch(app, next, false, doomed);
   if (live && inUse(doomed)) { pendingDraw = true; return; }     // the reader is using what would go: later
   pendingDraw = false;
@@ -2358,7 +2359,7 @@ document.addEventListener("focusout", retryDraw);
 function cell(id, { cls = "", run = null, n = null, mark = null }, ...body) {
   const notes = NB ? NB.cells.filter((k) => k.kind === "note" && k.about === id) : [];     // people's notes on it: one press goes there
   return h("section", { class: "cell " + cls, id: "c-" + id, tabindex: "-1", "data-cell": id },
-    h("div", { class: "gut" }, run, n != null ? h("span", { text: `[${n}]` }) : null, mark),
+    h("div", { class: "gut" }, run, gutNum(n, mark)),
     h("div", { class: "cbody" }, ...body, notes.length ? h("p", { class: "noteson", "data-k": "notes-on-" + id }, ...notes.flatMap((k, i) => [i ? " · " : "",
       h("a", { href: "#c-" + k.id, class: k.to === ME.handle && !k.seen ? "forme" : "", onclick: (e) => { e.preventDefault(); jump(k.id); } },
         `Note from ${who(k.by).you ? "you" : nm(k.by)}${k.to ? ` for ${k.to === ME.handle ? "you" : nm(k.to)}` : ""}`)])) : null));
@@ -2423,6 +2424,14 @@ const tick = (sec) => gmark("ok", "check", sec == null ? "done" : `done in ${dur
 const cross = (word) => gmark("no", "x", word);
 const star = (sec) => gmark("wk", "work", "running", sec == null ? null : dur(sec));
 const queued = () => gmark("dim", "wait", "Approved, waiting for the machine");
+// a cell's number with its state mark raised beside it, like an exponent: [44]✓. The number takes the state's colour and the mark keeps the word;
+// a mark that is a word (an idea's standing) keeps its own line
+function gutNum(n, mark) {
+  if (n == null) return mark;
+  const num = h("span", { text: `[${n}]` });
+  const tone = mark instanceof Element && mark.classList.contains("mk") && mark.querySelector("svg") ? [...mark.classList].find((c) => c !== "mk") : null;
+  return tone ? h("span", { class: "nm " + tone, title: mark.title }, num, mark) : [num, mark];
+}
 const m = (state) => state === "pass" ? h("span", { class: "m ok", text: "✓" }) : state === "fail" ? h("span", { class: "m no", text: "✕" })
   : state === "close" ? h("span", { class: "m warn", text: "~" }) : state === "n/a" ? h("span", { class: "m", text: "–" }) : h("span", { class: "m", text: "…" });
 const STATE_WORD = { pass: "yes", fail: "no", waiting: "not yet", "n/a": "doesn't apply", close: "partly" };
@@ -3156,7 +3165,7 @@ function dcGroupCell(g, n, side) {
   const narration = { intent: said ? said.narration.intent : `Checking ${g.length} files`, state: g.some((k) => k.narration.state === "fail") ? "fail" : "ok", next: null,
     outcome: given ? given.narration.outcome : bad.length ? `${g.length - bad.length} of ${g.length} look fine; ${listWords(bad.slice(0, 4).map(fname))}${bad.length > 4 ? ` and ${bad.length - 4} more` : ""} to look at` : `All ${g.length} look fine` };
   return h("section", { class: `cell said ${side ? "by-other" : "by-lead"} s-${narration.state}`, id: "c-" + id, tabindex: "-1", "data-cell": id },
-    h("div", { class: "gut" }, n != null ? h("span", { text: `[${n}]` }) : null, tick()),
+    h("div", { class: "gut" }, gutNum(n, tick())),
     h("div", { class: "cbody" }, sayBlock({ ...first, narration }, side),
       given && bad.length ? h("p", { class: "nextline", text: `To look at: ${listWords(bad.slice(0, 6).map(fname))}${bad.length > 6 ? ` and ${bad.length - 6} more` : ""}` }) : null,
       h("div", { class: "workrow" }, h("button", { class: "link quiet showwork", type: "button", "data-k": key, "aria-expanded": String(open),
