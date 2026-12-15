@@ -4156,30 +4156,17 @@ function ideaChecks(x, prefix) {              // the checks, each a mark and two
   return out;
 }
 const proofLink = (x) => h("a", { class: "mono", href: `#n/${enc(LAB)}/proof/${enc(x.id)}`, "data-k": "proof-" + x.id, title: "Its signed proof file: anyone can check it without trusting this hub", text: `proof/${x.label}.json` });
-function verdictSummary(x, word, tone) {
+function verdictSummary(x, word, tone) {       // the verdict in one plain sentence; the numbers behind it are in the stats below
   const t = x.gates && x.gates.code && x.gates.code.test, st = x.stats;
   if (!t || !st || !st.arms || !st.arms[t.arm] || !st.arms[t.baseline]) return null;
-  const A = st.arms[t.arm], B = st.arms[t.baseline], a = A.mean, b = B.mean;
-  if (a == null || b == null || !isFinite(a) || !isFinite(b)) return null;
-  const pct = a >= 0 && a <= 1 && b >= 0 && b <= 1 && Math.max(a, b) > 0.05;
-  const fmt = (v) => pct ? `${(v * 100).toFixed(1)}%` : (Math.abs(v) >= 100 ? v.toFixed(1) : v.toFixed(3).replace(/\.?0+$/, ""));
-  const diff = a - b, dir = diff > 0 ? "higher" : diff < 0 ? "lower" : "the same";
-  const dStr = diff === 0 ? "" : ` (${diff > 0 ? "+" : "−"}${fmt(Math.abs(diff))} ${dir}`;
-  const nRuns = Math.min(A.n || 0, B.n || 0);
-  const p = st.welch && st.welch.p != null ? st.welch.p : null;
-  const tail = [nRuns ? `across ${nRuns} run${nRuns === 1 ? "" : "s"}` : "", p != null ? `p = ${p < 0.001 ? "< 0.001" : p.toFixed(3)}` : ""].filter(Boolean).join(", ");
-  const sentence = `${t.arm} scored ${fmt(a)} ${x.test && x.test.metric ? x.test.metric : ""} vs ${fmt(b)} for ${t.baseline}${dStr ? dStr + (tail ? ", " + tail : "") + ")" : tail ? " (" + tail + ")" : ""}.`.replace(/\s+/g, " ");
-  const top = pct ? 1 : Math.max(Math.abs(a), Math.abs(b), 1e-9);
-  const wA = Math.max(4, Math.min(100, Math.round((Math.abs(a) / top) * 100)));
-  const wB = Math.max(4, Math.min(100, Math.round((Math.abs(b) / top) * 100)));
-  const barCls = tone === "ok" ? "win" : tone === "no" ? "lose" : "test";
-  return h("div", { class: "vplain", "data-k": "vplain-" + x.id },
-    h("p", { class: "vplain-s" }, h("span", { class: `vplain-tag ${tone}`, text: `${word}. ` }), sentence),
-    h("div", { class: "vbars" },
-      h("div", { class: `vbrow ${barCls}` }, h("span", { class: "vblbl", text: t.arm, title: t.arm }),
-        h("span", { class: "vbtrack" }, h("span", { class: "vbfill", style: `width:${wA}%` })), h("span", { class: "vbval", text: fmt(a) })),
-      h("div", { class: "vbrow" }, h("span", { class: "vblbl", text: t.baseline, title: t.baseline }),
-        h("span", { class: "vbtrack" }, h("span", { class: "vbfill", style: `width:${wB}%` })), h("span", { class: "vbval", text: fmt(b) }))));
+  const A = st.arms[t.arm], B = st.arms[t.baseline];
+  if (A.mean == null || B.mean == null || !isFinite(A.mean) || !isFinite(B.mean)) return null;
+  const metric = x.test && x.test.metric ? ` ${x.test.metric}` : "", n = Math.min(A.n || 0, B.n || 0);
+  const p = t.wrong_way ? t.p_loss : t.p_win;
+  const tail = [st.diff != null ? `${signed(st.diff)}, ${t.higher ? "higher" : "lower"} is better` : "", n ? `over ${n} seed${n === 1 ? "" : "s"} each` : "",
+    p != null ? `p = ${pval(p)}, bar ${t.alpha}` : ""].filter(Boolean).join("; ");
+  return h("p", { class: "vplain", "data-k": "vplain-" + x.id }, h("span", { class: `vplain-tag ${tone}`, text: `${word}. ` }),
+    `${t.arm} scored ${num(A.mean)}${metric} against ${num(B.mean)} for ${t.baseline}${tail ? ` (${tail})` : ""}.`);
 }
 function verdictCell(c, n) {
   const x = idea(c.idea);

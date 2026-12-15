@@ -1525,23 +1525,8 @@ button.pulse-info:hover { background: var(--hover); }
 .pulse-steer .field { min-height: 30px; padding: 4px 8px; font-size: 13.5px; }
 .pulse-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 14px; border-top: 1px solid var(--line2); background: var(--code); font-size: 13.5px; }
 /* Plain-English verdict summary and two-line arm comparison bars */
-.vplain { margin: 10px 0 6px; }
-.vplain-s { font-size: 15px; line-height: 1.5; margin: 0 0 10px; color: var(--ink); }
+.vplain { margin: 10px 0 6px; font-size: 15px; line-height: 1.5; color: var(--ink); }
 .vplain-tag { font-weight: 600; }
-.vplain-tag.ok { color: var(--green); }
-.vplain-tag.no { color: var(--red); }
-.vplain-tag.wait, .vplain-tag.wk { color: var(--amber); }
-.vbars { display: grid; gap: 7px; max-width: 460px; margin-bottom: 6px; }
-.vbrow { display: grid; grid-template-columns: 120px 1fr 56px; align-items: center; gap: 10px; font-size: 13.5px; }
-.vblbl { color: var(--ink2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.vbrow.win .vblbl { color: var(--ink); font-weight: 500; }
-.vbtrack { height: 6px; border-radius: 3px; background: var(--code); overflow: hidden; }
-.vbfill { display: block; height: 100%; border-radius: 3px; background: var(--ink2); opacity: .45; }
-.vbrow.win .vbfill { background: var(--green); opacity: 1; }
-.vbrow.lose .vbfill { background: var(--red); opacity: .85; }
-.vbrow.test .vbfill { background: var(--amber); opacity: .9; }
-.vbval { font-family: var(--mono); font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; color: var(--ink2); }
-.vbrow.win .vbval { color: var(--ink); font-weight: 600; }
 
 /* Loading: the mark bounces. The half moon falls, squashes on the floor and springs back up; its six dots wax in on the
    way up, so at the top the moon is whole, and wane on the way down; the floor's shadow tightens as it rises and a ripple
