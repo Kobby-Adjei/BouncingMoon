@@ -735,13 +735,27 @@ class Labs:
             ids_ = [by_name[k]["row"]["media"] for k in keep]
             for i in range(0, len(ids_), 500):
                 part = ids_[i:i + 500]
-                for m in c.execute("SELECT id, kind, name, size, status, COALESCE(version, 1) AS version,"
-                                   " json_extract(digest, '$.width') AS width, json_extract(digest, '$.height') AS height,"
-                                   " json_extract(digest, '$.doc') AS doc, json_extract(digest, '$.pages') AS pages,"
-                                   " json_extract(digest, '$.words') AS words,"
-                                   " COALESCE(length(json_extract(digest, '$.text')), 0) > 0 AS read"
+                # json_extract with several paths gives one small JSON array, read back with json.loads: the same types
+                # as decoding the whole digest (true stays True, an object a dict), without reading its text
+                for m in c.execute("SELECT id, kind, name, size, status, CASE WHEN version THEN version ELSE 1 END AS version,"
+                                   " json_valid(digest) AS ok,"
+                                   " CASE WHEN json_valid(digest) THEN json_extract(digest, '$.width', '$.height', '$.doc', '$.pages', '$.words') END AS few,"
+                                   " CASE WHEN json_valid(digest) THEN CASE json_type(digest, '$.text')"
+                                   "   WHEN 'text' THEN length(json_extract(digest, '$.text')) > 0 WHEN 'true' THEN 1"
+                                   "   WHEN 'integer' THEN json_extract(digest, '$.text') != 0 WHEN 'real' THEN json_extract(digest, '$.text') != 0"
+                                   "   WHEN 'array' THEN json_array_length(digest, '$.text') > 0"
+                                   "   WHEN 'object' THEN json_extract(digest, '$.text') != '{}' ELSE 0 END END AS read"
                                    f" FROM media WHERE id IN ({','.join('?' * len(part))})", part):
-                    meta[m["id"]] = m
+                    x = dict(m)
+                    if x["ok"]:
+                        x.update(zip(("width", "height", "doc", "pages", "words"), json.loads(x["few"])))
+                    else:                          # what SQLite won't read (NaN, say) is read as before; unreadable, left out
+                        try:
+                            d = json.loads(c.execute("SELECT digest FROM media WHERE id=?", (x["id"],)).fetchone()[0] or "{}")
+                        except ValueError:
+                            continue
+                        x.update({k: d.get(k) for k in ("width", "height", "doc", "pages", "words")}, read=bool(d.get("text")))
+                    meta[x["id"]] = x
         out = []
         for key in keep:
             row, m = by_name[key]["row"], meta.get(by_name[key]["row"]["media"])
