@@ -7381,28 +7381,93 @@ function commands() {
 function openCmd() {
   if (openMenu) { const was = openMenu.cmd; openMenu.close(); if (was) return; }
   if (!ME || document.querySelector("dialog[open]")) return;
-  const all = commands(), back = document.activeElement, btn = app.querySelector('[data-k="cmdk"]') || document.body;
-  const q = h("input", { id: "cmdq", type: "text", role: "combobox", placeholder: "Search commands", "aria-label": "Search commands", "aria-controls": "cmdlist", "aria-expanded": "true", "aria-autocomplete": "list", autocomplete: "off", spellcheck: "false" });
+  const actions = commands().map((c) => ({ ...c, group: "Actions", peek: c.where ? `${c.where}${c.about ? " · " + c.about : ""}` : c.about || "" }));
+  const nbItems = [];
+  if (NB) {
+    for (const f of (ui.data || [])) {
+      const name = f.friendly || f.name || "File";
+      const meta = [sizeWord(f.size), f.origin || `from ${nm(f.from)}`].filter(Boolean).join(" · ");
+      nbItems.push({ group: "Files", label: name, where: `Files ${f.name || ""} ${f.origin || ""}`, about: sizeWord(f.size) || f.origin_kind || "",
+        peek: `${meta} — opens Files`, icon: "folder",
+        run: () => { if (typeof openFileViewer === "function") openFileViewer(f); else { ui.side = "files"; draw(); const b = app.querySelector(`[data-k="file-${CSS.escape(f.id)}"]`); if (b) b.focus(); } } });
+    }
+    for (const x of (NB.ideas || [])) {
+      if (x.status !== "untested" || x.test) {
+        const [word, tone] = standing(x);
+        nbItems.push({ group: "Files", label: `${x.label}.json`, where: `Proof ${x.text || ""}`, about: word, dot: tone,
+          peek: `Signed proof · ${gist(x.text, 8)}`, icon: "folder", run: () => go(`n/${enc(LAB)}/proof/${enc(x.id)}`) });
+      }
+      const [word, tone] = standing(x);
+      nbItems.push({ group: "Ideas", label: gist(x.text, 10), where: `Idea ${x.label || ""} ${word}`, about: word, dot: tone,
+        peek: `Jumps to ${x.label || "idea"} · ${word}`, run: () => jump(x.id) });
+    }
+    for (const c of (NB.cells || [])) {
+      if (c.kind === "run" || c.kind === "experiment") {
+        const title = c.title && c.title !== "Code cell" ? ` · ${short(c.title, 36)}` : "";
+        const st = c.status === "running" || c.status === "approved" ? "wk" : c.status === "failed" || c.status === "timed_out" ? "no" : c.status === "done" || c.kind === "run" ? "ok" : null;
+        const said = st === "wk" ? (c.status === "approved" ? "Runs next" : "Running") : st === "no" ? (c.status === "timed_out" ? "Timed out" : "Failed") : st === "ok" ? "Done" : "";
+        nbItems.push({ group: "Runs", label: `${c.label || c.id}${title}`, where: `Run ${nm(c.by)} ${c.status || ""}`, about: [said, nm(c.by)].filter(Boolean).join(" · "), dot: st,
+          peek: `Jumps to ${c.label || "run"} by ${nm(c.by)}`, icon: "play", run: () => jumpRun(c.ref || c.id) });
+      }
+    }
+    (NB.lab.steps || []).forEach((s, i) => {
+      const cur = i === NB.lab.step;
+      nbItems.push({ group: "Steps", label: `Step ${i + 1} · ${s.name}`, where: `Step ${s.about || ""}`, about: cur ? "Current" : s.signoff ? "Sign-off" : "", dot: cur ? "wk" : null,
+        peek: s.about ? short(s.about, 68) : `Jumps to step ${i + 1}`, run: () => { const el = $("step-" + i); if (el) land(el.id); else stepsSheet(); } });
+    });
+  }
+  const all = [...nbItems, ...actions];
+  const SCOPES = NB ? ["All", "Files", "Runs", "Ideas", "Steps", "Actions"] : ["All"];
+  let scope = "All";
+  const back = document.activeElement, btn = app.querySelector('[data-k="cmdk"]') || document.body;
+  const q = h("input", { id: "cmdq", type: "text", role: "combobox", placeholder: NB ? "Jump to a file, run, idea, step, or command…" : "Search commands", "aria-label": "Search commands", "aria-controls": "cmdlist", "aria-expanded": "true", "aria-autocomplete": "list", autocomplete: "off", spellcheck: "false" });
+  const chips = SCOPES.length > 1 ? h("div", { class: "cmdchips", role: "tablist", "aria-label": "Filter by category" }) : null;
   const list = h("div", { id: "cmdlist", role: "listbox", "aria-label": "Commands" });
+  const peek = h("div", { class: "cmdfoot" }, h("span", { class: "cmdpeek", "data-k": "cmd-peek" }), h("span", { class: "cmdkeys", text: NB ? "↑↓ move · Tab filter · ↵ open" : "↑↓ move · ↵ open" }));
   const box = h("div", { class: "menu slot cmdbar", role: "dialog", "aria-label": "Commands" },
-    h("div", { class: "cmdq" }, h("span", { class: "ic", "aria-hidden": "true" }, IC.search()), q), list);
-  let hits = [], at = 0;
-  const mark = () => { [...list.children].forEach((b, i) => { b.classList.toggle("on", i === at); b.setAttribute("aria-selected", String(i === at)); });
-    if (hits.length) { q.setAttribute("aria-activedescendant", "cmd-" + at); list.children[at].scrollIntoView({ block: "nearest" }); } else q.removeAttribute("aria-activedescendant"); };
-  const paint = () => { const w = q.value.trim().toLowerCase();
-    // the command whose name was typed comes first, then a name that starts with it, then one with a word that does, then the rest (its menu's name counts)
+    h("div", { class: "cmdq" }, h("span", { class: "ic", "aria-hidden": "true" }, IC.search()), q), chips, list, peek);
+  let hits = [], at = 0, opts = [];
+  const mark = () => {
+    opts.forEach((b, i) => { b.classList.toggle("on", i === at); b.setAttribute("aria-selected", String(i === at)); });
+    const p = peek.querySelector(".cmdpeek");
+    if (p) p.textContent = hits[at] ? (hits[at].peek || hits[at].where || "") : "Type to search across the notebook";
+    if (hits.length && opts[at]) { q.setAttribute("aria-activedescendant", "cmd-" + at); opts[at].scrollIntoView({ block: "nearest" }); } else q.removeAttribute("aria-activedescendant");
+  };
+  const paintChips = () => {
+    if (!chips) return;
+    fill(chips, SCOPES.map((s) => h("button", { type: "button", role: "tab", "aria-selected": String(s === scope), class: s === scope ? "on" : null, "data-k": "cmd-scope-" + s.toLowerCase(), tabindex: "-1",
+      onclick: () => { scope = s; paintChips(); paint(); q.focus(); } }, s)));
+  };
+  const paint = () => {
+    const w = q.value.trim().toLowerCase();
     const rank = (c) => { const l = c.label.toLowerCase(); return !w ? 0 : l.replace(/…$/, "") === w ? -1 : l.startsWith(w) ? 0 : l.split(/\s+/).some((x) => x.startsWith(w)) ? 1 : 2; };
-    hits = all.filter((c) => `${c.label} ${c.where}`.toLowerCase().includes(w)).map((c, i) => [rank(c), i, c]).sort((a, b) => Number(a[2].danger) - Number(b[2].danger) || a[0] - b[0] || a[1] - b[1]).map((x) => x[2]); at = 0;
-    fill(list, hits.length ? hits.map((c, i) => h("button", { class: c.danger ? "dangeritem" : null, type: "button", role: "option", id: "cmd-" + i, tabindex: "-1", onclick: () => run(c) },
-      h("span", { class: "ml" }, h("span", { class: "ic", "aria-hidden": "true" }, c.icon ? IC[c.icon]() : null), h("span", { class: "cmd-label", text: c.label, title: c.label })),
-      c.about ? h("span", { class: "about" + (c.need ? " need" : ""), text: c.about, title: c.about }) : null)) : h("p", { class: "dim cmdnone", role: "status", text: "No command has that word." }));
-    mark(); };
+    const pool = scope === "All" ? all : all.filter((c) => c.group === scope);
+    hits = pool.filter((c) => `${c.label} ${c.where} ${c.group}`.toLowerCase().includes(w))
+      .map((c, i) => [rank(c), i, c])
+      .sort((a, b) => Number(a[2].danger) - Number(b[2].danger) || (w ? a[0] - b[0] : 0) || a[1] - b[1])
+      .map((x) => x[2]);
+    let kept = 0; hits = hits.filter((c) => c.group === "Actions" || ++kept <= 60);     // a long notebook never pushes the commands out
+    at = 0; opts = [];
+    if (!hits.length) { fill(list, h("p", { class: "dim cmdnone", role: "status", text: "Nothing matches that." })); mark(); return; }
+    const nodes = []; let lastG = null;
+    hits.forEach((c, i) => {
+      if (scope === "All" && !w && c.group !== lastG) { lastG = c.group; nodes.push(h("div", { class: "cmdgrp", text: c.group })); }
+      const b = h("button", { class: c.danger ? "dangeritem" : null, type: "button", role: "option", id: "cmd-" + i, tabindex: "-1",
+        onmouseenter: () => { at = i; mark(); }, onclick: () => run(c) },
+        h("span", { class: "ml" }, h("span", { class: "ic", "aria-hidden": "true" }, c.icon && IC[c.icon] ? IC[c.icon]() : null), h("span", { class: "cmd-label", text: c.label, title: c.label })),
+        c.dot || c.about ? h("span", { class: "about" + (c.need ? " need" : ""), title: c.about || null },
+          c.dot ? h("span", { class: `cmddot ${c.dot}`, "aria-hidden": "true" }) : null, c.about ? ` ${c.about}` : null) : null);
+      opts.push(b); nodes.push(b);
+    });
+    fill(list, nodes);
+    mark();
+  };
   const run = (c) => { close(true); c.run(); };
   function keys(e) {
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
     else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); if (hits.length) { at = (at + (e.key === "ArrowDown" ? 1 : -1) + hits.length) % hits.length; mark(); } }
     else if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); if (hits[at]) run(hits[at]); }
-    else if (e.key === "Tab") { e.preventDefault(); }
+    else if (e.key === "Tab") { e.preventDefault(); if (chips) { scope = SCOPES[(SCOPES.indexOf(scope) + (e.shiftKey ? -1 : 1) + SCOPES.length) % SCOPES.length]; paintChips(); paint(); } }
   }
   function away(e) { if (!box.contains(e.target) && !btn.contains(e.target)) close(); }
   function close(ran) {
@@ -7415,7 +7480,7 @@ function openCmd() {
   openMenu = me;
   if (btn !== document.body) btn.setAttribute("aria-expanded", "true");
   document.body.append(box);
-  q.addEventListener("input", paint); paint();
+  q.addEventListener("input", paint); paintChips(); paint();
   document.addEventListener("keydown", keys, true); document.addEventListener("pointerdown", away, true);
   q.focus();
 }

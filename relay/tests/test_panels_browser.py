@@ -1,5 +1,5 @@
-"""Every side panel opens, and a file opens in the viewer, without a script error, in Chrome, against a hub served here. A panel that throws (a helper
-that was never defined) leaves its tab dead while every check on the script's text passes: this one presses each tab."""
+"""Every side panel, menu and sheet opens, and a file opens in the viewer, without a script error, in Chrome, against a hub served here. A panel that
+throws (a helper that was never defined) leaves its tab dead while every check on the script's text passes: these press each one."""
 import re
 import socket
 import tempfile
@@ -17,9 +17,11 @@ from relay.hub import create_app
 
 ADMIN = "x-admin"
 H = lambda t: {"Authorization": f"Bearer {t}"}
+MENUS = ("File", "Edit", "View", "Insert", "Runtime", "Agents", "Help")
 
 
-def test_every_side_panel_opens_without_a_script_error():
+@pytest.fixture(scope="module")
+def served():
     app = create_app(data_dir=tempfile.mkdtemp(), admin_token=ADMIN, file_threads=True)            # its files are read, as on the hub, so they open
     c = TestClient(app)
     kob = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
@@ -50,36 +52,91 @@ def test_every_side_panel_opens_without_a_script_error():
                 if "is not found" not in str(e):        # only a machine without Chrome skips; any other launch failure fails
                     raise
                 pytest.skip(f"no Chrome: {e}")
-            for w in (1440,):                           # the rail; a phone opens the same panels from its menu
-                pg = b.new_page(viewport={"width": w, "height": 900})
-                pg.set_default_timeout(10000)
-                errors = []
-                pg.on("pageerror", lambda e: errors.append(str(e)))
-                pg.goto(f"http://127.0.0.1:{port}/app")
-                pg.evaluate("k => localStorage.setItem('relay_key', k)", kob)
-                pg.goto(f"http://127.0.0.1:{port}/app#n/{lab}")
-                pg.reload(wait_until="load")
-                pg.wait_for_selector('[data-k="side-files"]')
-                for tab in ("side-files", "side-find", "side-toc", "side-files"):
-                    pg.click(f'[data-k="{tab}"]')
-                    pg.wait_for_selector(f'[data-k="{tab}"][aria-pressed="true"]')
-                    assert not errors, (tab, w, errors)
-                for menu, label in (("View", "Runs"), ("File", "Activity")):  # the side panels the menus open
-                    pg.click(f'[data-k="m-{menu}"]')
-                    pg.locator(".menu[role=menu] button").filter(has=pg.locator(".ml > span:last-child", has_text=re.compile(f"^{label}$"))).click()
-                    pg.wait_for_selector('[data-k="side-toc"][aria-pressed="false"]')
-                    pg.wait_for_timeout(300)
-                    assert not errors, (label, w, errors)
-                pg.wait_for_selector(".panel h2 >> text=Activity")
-                pg.click('[data-k="side-files"]')
-                pg.click(".fitem button.f >> text=notes.md")              # a file opens in the viewer, drawn: markdown, then a table
-                pg.wait_for_selector("#viewer strong >> text=hurt least")
-                pg.fill("#files-filter", "sc")
-                pg.click(".fitem button.f >> text=scores.csv")
-                pg.wait_for_selector("#viewer td >> text=31")
-                assert not errors, (w, errors)
-                pg.close()
+            yield b, port, kob, lab
             b.close()
     finally:
         server.should_exit = True
         thread.join(10)
+
+
+def _open(b, port, kob, lab, width):
+    pg = b.new_page(viewport={"width": width, "height": 900})
+    pg.set_default_timeout(10000)
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.goto(f"http://127.0.0.1:{port}/app")
+    pg.evaluate("k => localStorage.setItem('relay_key', k)", kob)
+    pg.goto(f"http://127.0.0.1:{port}/app#n/{lab}")
+    pg.reload(wait_until="load")
+    return pg, errors
+
+
+def test_every_side_panel_opens_without_a_script_error(served):
+    b, port, kob, lab = served
+    pg, errors = _open(b, port, kob, lab, 1440)          # the rail; a phone opens the same panels from its menu
+    pg.wait_for_selector('[data-k="side-files"]')
+    for tab in ("side-files", "side-find", "side-toc", "side-files"):
+        pg.click(f'[data-k="{tab}"]')
+        pg.wait_for_selector(f'[data-k="{tab}"][aria-pressed="true"]')
+        assert not errors, (tab, errors)
+    for menu, label in (("View", "Runs"), ("File", "Activity")):  # the side panels the menus open
+        pg.click(f'[data-k="m-{menu}"]')
+        pg.locator(".menu[role=menu] button").filter(has=pg.locator(".ml > span:last-child", has_text=re.compile(f"^{label}$"))).click()
+        pg.wait_for_selector('[data-k="side-toc"][aria-pressed="false"]')
+        pg.wait_for_timeout(300)
+        assert not errors, (label, errors)
+    pg.wait_for_selector(".panel h2 >> text=Activity")
+    pg.click('[data-k="side-files"]')
+    pg.click(".fitem button.f >> text=notes.md")              # a file opens in the viewer, drawn: markdown, then a table
+    pg.wait_for_selector("#viewer strong >> text=hurt least")
+    pg.fill("#files-filter", "sc")
+    pg.click(".fitem button.f >> text=scores.csv")
+    pg.wait_for_selector("#viewer td >> text=31")
+    assert not errors, errors
+    pg.close()
+
+
+def test_every_menu_and_sheet_opens_without_a_script_error(served):
+    b, port, kob, lab = served
+    pg, errors = _open(b, port, kob, lab, 1440)
+    pg.wait_for_selector('[data-k="m-File"]')
+    for m in MENUS:                                           # each menu bar menu opens and closes
+        pg.click(f'[data-k="m-{m}"]')
+        pg.wait_for_selector(".menu[role=menu]")
+        pg.keyboard.press("Escape")
+        pg.wait_for_selector(".menu[role=menu]", state="detached")
+        assert not errors, (m, errors)
+    pg.keyboard.press("Control+k")                            # the command palette: open, search, close
+    pg.wait_for_selector("#cmdq")
+    for q in ("notes", "run", "idea", "step", "share", ""):
+        pg.fill("#cmdq", q)
+        pg.wait_for_timeout(150)
+        assert not errors, (q, errors)
+    pg.keyboard.press("Tab")                                  # Tab steps through its filters: Files, then Runs
+    pg.wait_for_selector('[data-k="cmd-scope-files"][aria-selected="true"]')
+    pg.wait_for_selector("#cmdlist >> text=notes.md")
+    pg.keyboard.press("Tab")
+    pg.wait_for_selector('[data-k="cmd-scope-runs"][aria-selected="true"]')
+    assert not errors, errors
+    pg.keyboard.press("Escape")
+    pg.wait_for_selector("#cmdq", state="detached")
+    pg.locator("body").focus()
+    pg.keyboard.press("?")                                    # the shortcuts sheet
+    pg.wait_for_selector("dialog[open]")
+    pg.keyboard.press("Escape")
+    pg.wait_for_selector("dialog[open]", state="detached")
+    assert not errors, errors
+    pg.goto(f"http://127.0.0.1:{port}/app#new")               # a new notebook
+    pg.wait_for_timeout(500)
+    pg.goto(f"http://127.0.0.1:{port}/app")                   # the notebooks list
+    pg.wait_for_timeout(500)
+    assert not errors, errors
+    pg.close()
+    pg, errors = _open(b, port, kob, lab, 390)                # a phone: the notebook and its one menu
+    pg.wait_for_selector('[data-k="phone-menu"]')
+    pg.click('[data-k="phone-menu"]')
+    pg.wait_for_selector(".menu[role=menu]")
+    pg.keyboard.press("Escape")
+    pg.wait_for_timeout(300)
+    assert not errors, errors
+    pg.close()
