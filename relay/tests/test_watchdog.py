@@ -211,6 +211,50 @@ def test_a_task_stuck_in_an_earlier_step_doesnt_keep_a_stalled_step_from_startin
     assert "Nothing was open in step 2, so BouncingMoon started it again." in said
 
 
+def test_a_task_stuck_waiting_for_its_runs_ok_goes_once_the_run_is_decided_and_the_step_starts_again(hub):
+    """Dec 15, a live notebook of connected agents: an agent's task stopped as stuck, asking for its run's OK. The OK
+    came, the run ran and its result came back as its own task, but the stuck task stayed, and a step with work open is
+    never started again: the night sat still. Its run decided, the stuck task goes, and the quiet step starts again."""
+    c, app, kobby = hub
+    labx = notebook(c, kobby, autopilot=True)
+    assert c.post(f"/labs/{labx['id']}/begin", headers=H(kobby)).status_code == 200
+    quiet(app)
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE lab_tasks SET status='done', finished=created WHERE lab=? AND status IN ('waiting','working','stuck')", (labx["id"],))
+        step = cx.execute("SELECT step, thread FROM labs WHERE id=?", (labx["id"],)).fetchone()
+        now = app.state.hosted.hub.now()
+        cur = cx.execute("INSERT INTO lab_tasks(lab,step,kind,owner,giver,what,status,created,touched,turn) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                         (labx["id"], step["step"], "work", "codex", "glm", "Run the pilot on the small model.", "stuck", now, now, 99))
+        stuck = cur.lastrowid
+        def run(rid, status):
+            cx.execute("INSERT INTO experiments(id,thread,proposed_by,title,filename,code,preset,minutes,status,created,updated,task)"
+                       " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (rid, step["thread"], "codex", "Pilot", "run.py", "print(1)", "python", 10, status, now, now, stuck))
+        run("ex_wait", "proposed")
+    assert stuck not in app.state.tasks.moot()                     # its run still waits for the OK: it stays
+    for status in ("approved", "running", "stopped"):              # approved but not over, or over with no result task: it stays
+        with app.state.store.tx() as cx:
+            cx.execute("UPDATE experiments SET status=? WHERE id='ex_wait'", (status,))
+        assert stuck not in app.state.tasks.moot()
+    with app.state.store.tx() as cx:                               # a run proposed after it stopped isn't what it waits on
+        run("ex_later", "done"); cx.execute("UPDATE experiments SET created=? WHERE id='ex_later'", (now + 5,))
+        cx.execute("UPDATE experiments SET status='proposed' WHERE id='ex_wait'")
+    assert stuck not in app.state.tasks.moot()
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE experiments SET status='failed', finished=? WHERE id='ex_wait'", (now,))     # its run is over
+        back = WD.SILENT_AFTER + 60                                # and all of it a while ago
+        cx.execute("UPDATE lab_tasks SET touched=touched-?, created=created-? WHERE lab=?", (back, back, labx["id"]))
+        cx.execute("UPDATE experiments SET created=created-?, finished=finished-? WHERE task=?", (back, back, stuck))
+    out = app.state.watchdog.sweep()
+    assert stuck in out["mooted"]
+    with app.state.store.ro() as cx:                               # the step moves again: its lead wraps it up or starts it again
+        moving = cx.execute("SELECT purpose FROM lab_tasks WHERE lab=? AND step=? AND id>? AND purpose IN ('wrapup','kickoff')",
+                            (labx["id"], step["step"], stuck)).fetchall()
+    assert moving
+    with app.state.store.ro() as cx:
+        said = [r["text"] for r in cx.execute("SELECT text FROM lab_events WHERE lab=?", (labx["id"],))]
+    assert any(f"Task {stuck} taken back: the run it waited on is over" in x for x in said)
+
+
 def test_with_autopilot_off_a_step_with_nothing_open_waits_for_the_person(hub):
     c, app, kobby = hub
     labx = notebook(c, kobby, autopilot=False)

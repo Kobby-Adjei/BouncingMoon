@@ -65,10 +65,11 @@ class Watchdog:
         if ex:                                    # runs whose machine went quiet, or that nothing will start (experiments.rescue)
             with self.hub.store.tx() as c:
                 ex.sweep(c)
-        out = {"tidied": tasks.tidy() if tasks and hasattr(tasks, "tidy") else [],
+        tidied = tasks.tidy() if tasks and hasattr(tasks, "tidy") else []
+        mooted = tasks.moot() if tasks and hasattr(tasks, "moot") else []     # before stalled: a dead stuck task holds a step up
+        out = {"tidied": tidied,
                "handed": self.unpicked(), "restarted": self.silent(), "closed": self.stale_asks(), "resumed": self.stalled(),
-               "reported": self.unreported(),
-               "mooted": tasks.moot() if tasks and hasattr(tasks, "moot") else []}
+               "reported": self.unreported(), "mooted": mooted}
         out["found"] = self.report()
         return out
 
