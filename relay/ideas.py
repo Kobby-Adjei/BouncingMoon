@@ -531,6 +531,9 @@ class Ideas:
                 m = re.match(r"That's (hy_[0-9a-f]+) already", str(e))
                 same = m and c.execute("SELECT * FROM hypotheses WHERE id=? AND lab=? AND status IN ('untested','testing')",
                                        (m.group(1), lab["id"])).fetchone()
+                if same and test and (not same["metric"] or (same["metric"], same["arm"], same["baseline"], bool(same["higher"]))
+                                      != (test["metric"], test["arm"], test["baseline"], bool(test["higher"]))):
+                    same = None                       # the same words with another test: not a copy, the person decides
                 if not same:                          # a decided idea says so, and the draft stays for the person to drop
                     raise DraftError(str(e)) from None
                 # the idea is on the board already, still open (its agent locked it): the draft is that idea, and its

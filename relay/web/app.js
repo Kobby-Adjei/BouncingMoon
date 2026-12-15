@@ -4773,7 +4773,8 @@ function reviewRun(lab, id, run, offer) {
     } });
 }
 // approve this one, then let the rest go ahead on their own (what already waits and fits goes too)
-const approveAuto = (lab, id) => here(lab, press(async () => { const x = await api("POST", `/experiments/${enc(id)}/approve`, {}); await setAutopilot(lab, true); return x.said || "Approved, autopilot on"; }));
+const approveAuto = (lab, id) => here(lab, press(async () => { const x = await api("POST", `/experiments/${enc(id)}/approve`, {}); if (x.already) return x.said;
+  await setAutopilot(lab, true); return "Approved, autopilot on"; }));
 const autoOffer = () => isHead() && NB && !NB.lab.autopilot;
 const AUTO_WORDS = "Approve, and let later runs and models start without asking";      // autopilot: a change of policy, said as one
 function startHelperSheet(handle, app, old) {

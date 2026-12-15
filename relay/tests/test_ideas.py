@@ -101,9 +101,12 @@ def test_with_a_chat_app_lead_the_hub_drafts_and_lock_it_proposes_the_idea(chatl
     assert c.post(f"/idea-drafts/{d['id']}/lock", headers=H(kobby), json={}).status_code == 400     # once
     # the same idea again, still open on the board: the draft is that idea, put away, not a refusal pressed again and again
     d2 = c.post(f"/labs/{lab['id']}/idea-drafts", headers=H(kobby), json={"text": "Label smoothing beats plain training on accuracy"}).json()
-    r = c.post(f"/idea-drafts/{d2['id']}/lock", headers=H(kobby), json={})
+    r = c.post(f"/idea-drafts/{d2['id']}/lock", headers=H(kobby), json={})       # its own test (accuracy) isn't the saved one (ECE)
+    assert r.status_code == 400 and "already" in r.json()["detail"]
+    c.put(f"/idea-drafts/{d2['id']}", headers=H(kobby), json={"metric": "ece", "higher": False})
+    r = c.post(f"/idea-drafts/{d2['id']}/lock", headers=H(kobby), json={})       # the same test too: a copy
     assert r.status_code == 200 and r.json()["hypothesis"]["id"] == hy["id"] and r.json()["said"].startswith("Already saved as an idea")
-    assert not [x for x in nb(c, kobby, lab)["cells"] if x["kind"] == "draft"] and len(nb(c, kobby, lab)["ideas"]) == 1
+    assert [x["id"] for x in nb(c, kobby, lab)["cells"] if x["kind"] == "draft"] == [] and len(nb(c, kobby, lab)["ideas"]) == 1
     # one decided already: the rules answer, unchanged, and the draft stays for the person to drop
     with app.state.store.tx() as cx:
         cx.execute("UPDATE hypotheses SET status='falsified' WHERE id=?", (hy["id"],))

@@ -384,8 +384,9 @@ class Talk:
                 try:
                     tasks.back_in(c, me, n, f"{text} — {SUBMIT}" if go else text, retry=retry)
                 except Exception as e:
-                    if type(e).__name__ != "TaskError" or not go_ahead(text) or status != "done":
-                        raise
+                    w = tasks.on_run(c, r)
+                    if type(e).__name__ != "TaskError" or not go_ahead(text) or status != "done" or (w and not w["next"]):
+                        raise                         # a task still waiting on its live run keeps saying what to do
                     # an Approve on a finished task whose moment has passed (its step moved on, its run is already
                     # under way): kept on the task as answered, so the app stops asking, and said plainly
                     self._note(c, n, lab["id"], me, text, effect="nothing left to approve")
