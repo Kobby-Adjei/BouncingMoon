@@ -869,3 +869,58 @@ def test_every_agent_gets_the_tools_and_is_told_to_search_first():
     assert "search_data" in connector.INSTRUCTIONS and "search_data" in REACH_LINE and "search_data" in CHORE_RULE
     fd = next(t for t in hosted.TOOLS if t["name"] == "fetch_dataset")
     assert "Find it first with search_data" in fd["description"] and "freesound" in fd["schema"]["properties"]["source"]["enum"]
+
+
+def test_a_run_that_asks_for_the_internet_only_for_a_model_gets_the_model_and_runs_without_it(board, net):
+    """The internet only to download a Hugging Face model: the hub brings it into the lab and says to load it from there, so
+    the run needs no internet and starts on autopilot (a run with the internet always waits for the head). Anything else
+    it might reach, or a quoted "a/b" that isn't a model, and the run goes in as it asked."""
+    from relay.experiments import ExperimentError, ExperimentIn, hub_models
+    c, app, kobby, labx = board
+    net.routes = {**model_routes(rev="step1"), "https://huggingface.co/api/models/acme/notamodel/revision/main?blobs=true": Status(404)}
+    cloud(c, kobby, labx)
+    n = give(app, labx["id"], "claude", "Test the model.")
+    ex = app.state.experiments
+
+    def propose(code, network=True):
+        return ex.propose("claude", ExperimentIn(lab=labx["id"], title="Try it", code=code, task=n, network=network, preset="python",
+                                                 requirements=["transformers"], minutes=5))
+
+    load = 'from transformers import AutoModel\nm = AutoModel.from_pretrained("acme/tiny-clap", revision="step1")\nprint("ok")\n'
+    with pytest.raises(ExperimentError) as e:
+        propose(load)
+    said = str(e.value)
+    assert said.startswith("This run asks for the internet only to download acme/tiny-clap. The hub brought it into the lab")
+    assert f"acme/tiny-clap at commit {SHA[:12]}" in said and 'from_pretrained("data/models/acme--tiny-clap")' in said
+    assert "leave revision out" in said and "network left out" in said
+    with app.state.store.ro() as cx:
+        assert set(app.state.datachecks.models(cx, labx["id"])) == {"acme/tiny-clap"}
+        assert not cx.execute("SELECT 1 FROM experiments").fetchone()                  # nothing waits for an OK it doesn't need
+    assert len(net.hits("revision/step1")) == 2                                        # checked, then fetched at the asked revision
+    with pytest.raises(ExperimentError):                                               # asked again as written: no second download
+        propose(load)
+    assert len(net.hits("model.safetensors")) == 1
+    ok = propose('from transformers import AutoModel\nm = AutoModel.from_pretrained("data/models/acme--tiny-clap")\n', network=False)
+    assert ok["network"] is False and ok["status"] == "proposed"
+    # it might reach something else, or names no real model: it goes in with the internet it asked for, nothing fetched
+    other = propose(load + 'import requests\nrequests.get("https://example.org/x.csv")\n')
+    fake = propose('from transformers import pipeline\np = pipeline("text-generation", model="data/x")\nprint("acme/notamodel")\n')
+    assert other["network"] is True and fake["network"] is True
+    # the lab has another commit of a model the run pins: left as it asked, nothing replaced
+    net.routes["https://huggingface.co/api/models/acme/tiny-clap/revision/v0?blobs=true"] = {"sha": "c" * 40, "siblings": []}
+    pinned = propose('from transformers import AutoModel\nm = AutoModel.from_pretrained("acme/tiny-clap", revision="v0")\n')
+    assert pinned["network"] is True
+    with app.state.store.ro() as cx:
+        assert app.state.datachecks.models(cx, labx["id"])["acme/tiny-clap"]["commit"] == SHA
+    # only names a loader uses, each with the revision of its own call
+    m = 'MODEL = "EleutherAI/pythia-160m"  # pinned\nAutoModel.from_pretrained(MODEL, revision="step143000")\nopen("data/lambada.jsonl")\n'
+    assert hub_models(m) == [("EleutherAI/pythia-160m", "step143000")]
+    assert hub_models('AutoModel.from_pretrained(pick())\nprint("google/bert-tiny")\ncfg(revision="old")\n') == []
+    assert hub_models('AutoModel.from_pretrained("a/b")\nload_config("x", revision="old")\n') == [("a/b", None)]
+    assert hub_models('pipeline("fill-mask", model="a/b")\nAutoTokenizer.from_pretrained("a/b", revision="v2")\n') == []   # two revisions
+    assert hub_models('from datasets import load_dataset\nload_dataset("x/y")\nAutoModel.from_pretrained("a/b")') == []
+    assert hub_models('print("acme/tiny-clap")') == []                                 # loads nothing by name
+    with app.state.store.ro() as cx:                                                   # a run that loads the lab's copy goes to the cloud only
+        lab = cx.execute("SELECT * FROM labs WHERE id=?", (labx["id"],)).fetchone()
+        assert ex.loads_lab_model(cx, lab, {"code": 'from_pretrained("data/models/acme--tiny-clap")'})
+        assert not ex.loads_lab_model(cx, lab, {"code": "# models go in data/models/<id>\n"})
