@@ -304,7 +304,7 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                               "seconds": e["seconds"], "runner": e["runner"], "error": e["error"], "exit_code": e["exit_code"],
                               "approved_by": e["approved_by"], "network": e["network"], "gpu": e["gpu"],
                               "task": e["task"], "idea": counts,
-                              "stop_requested": e["stop_requested"], "replaces": e.get("replaces"), "from_run": e.get("from_run"),
+                              "stop_requested": e["stop_requested"], "replaces": e.get("replaces"), "from_run": e.get("from_run"), "quiet": e.get("quiet"),
                               "held": held_by_autopilot(c, lab["id"], e["id"]) if e["status"] == "proposed" else None,
                               "check": bool(t and t["kind"] == "check"),
                               **({"machine": e["machine"]} if e.get("machine") else {}),     # its Lambda machine, or Modal instead

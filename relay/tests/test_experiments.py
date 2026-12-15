@@ -225,3 +225,21 @@ def test_a_member_offers_their_own_cloud_and_runs_sent_there_bill_them(lab, monk
     c.delete(f"/labs/{thread}/machines/cloud:ama", headers=H(t["ama"]))                # she takes her cloud back first
     assert ex.cloud_start(x["id"], "ama") is False                                     # so nothing starts on her account
     assert c.get(f"/experiments/{x['id']}", headers=H(t["kobby"])).json()["status"] == "proposed"
+
+
+def test_a_running_run_says_how_long_it_has_been_quiet(lab):
+    """The notebook gets, for a running run, the seconds since its last output (or its start), so a silent run can say
+    so; a run that isn't running has none."""
+    c, app, t, thread = lab
+    x = propose(c, t, thread)
+    c.post(f"/experiments/{x['id']}/approve", headers=H(t["kobby"]), json={})
+    c.post("/runner/claim", headers=H(t["gpu"]))
+    cell = lambda: next(k for k in c.get(f"/labs/{thread}/notebook", headers=H(t["kobby"])).json()["cells"] if k.get("id") == x["id"])
+    assert 0 <= cell()["quiet"] <= 5                                        # it just started
+    with app.state.store.tx() as db:
+        db.execute("UPDATE experiments SET last_beat=last_beat-300 WHERE id=?", (x["id"],))
+    assert 299 <= cell()["quiet"] <= 305
+    c.post(f"/runner/{x['id']}/log", headers=H(t["gpu"]), json={"text": "seed 1 done\n"})
+    assert cell()["quiet"] <= 5                                             # it printed: quiet starts again
+    c.post(f"/runner/{x['id']}/finish", headers=H(t["gpu"]), json={"exit_code": 0, "outputs": []})
+    assert cell()["quiet"] is None

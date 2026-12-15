@@ -562,7 +562,9 @@ class Experiments:
              "model_cap": r["model_cap"] if "model_cap" in r.keys() else None,
              "model_ids": json.loads(r["model_ids"]) if "model_ids" in r.keys() and r["model_ids"] else None,
              "cloud_by": r["cloud_by"] if "cloud_by" in r.keys() else None,
-             "pilot": bool(r["pilot"]) if "pilot" in r.keys() else False}
+             "pilot": bool(r["pilot"]) if "pilot" in r.keys() else False,
+             # a running run: seconds since its last output (or its start), so a run that went silent can say so
+             "quiet": round(self.hub.now() - r["last_beat"]) if r["status"] == "running" and r["last_beat"] else None}
         if files:
             d["lab_files"] = self.in_lab(r["thread"], r["runner"], d["cloud_by"])
         m = machine_of(r, d["seconds"])
