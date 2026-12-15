@@ -515,3 +515,37 @@ def test_a_person_in_a_notebook_brings_their_own_agents_to_work_and_the_head_kee
     assert add("kofi", "kofi-bot", "researcher").status_code in (400, 404)         # not in the notebook
     assert c.delete(f"/labs/{lab['id']}/members/grok", headers=H(t["ama"])).status_code == 400
     assert c.delete(f"/labs/{lab['id']}/members/ama-bot", headers=H(t["ama"])).status_code == 200   # she takes hers out
+
+
+def test_the_files_list_reads_every_version_in_one_go_and_never_a_files_whole_digest(tmp_path, monkeypatch):
+    """Dec 14: a big notebook's file list took 35 s on production: a database connection, and the whole digest (all the
+    text read from a document) decoded, for every version of every file. Now: one read, the few fields it shows."""
+    import json
+    from relay.tests.test_hosted import ADMIN, FakeChat, H, setup
+    from fastapi.testclient import TestClient
+    from relay.hub import create_app
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False, hosted_chats={"claude": FakeChat})
+    c = TestClient(app)
+    kobby = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
+    labx = setup(c, kobby)
+    with app.state.store.tx() as cx:
+        for k, (name, dig) in enumerate([("a.pdf", {"doc": "pdf", "pages": 2, "words": 9, "text": "x " * 9}),
+                                         ("a.pdf", {"doc": "pdf", "pages": 3, "words": 12, "text": "y " * 12}),
+                                         ("p.png", {"width": 640, "height": 480}), ("e.txt", {"doc": "text", "text": ""}),
+                                         ("odd.bin", {"width": True, "doc": {"f": "x"}, "text": 0}), ("arr.png", {"width": 3, "text": [1]}),
+                                         ("bad.bin", None)], 1):
+            mid = f"m_{k:016x}"
+            cx.execute("INSERT INTO media(id,kind,name,size,created_by,created,status,digest,version) VALUES (?,?,?,?,?,?,?,?,?)",
+                       (mid, "doc", name, 10 * k, "kobby", k, "ready", "{" if dig is None else json.dumps(dig), 2 if k == 2 else 0 if k == 3 else None))
+            cx.execute("INSERT INTO lab_files(lab,file,by,at) VALUES (?,?,?,?)", (labx["id"], mid, "claude", k))
+    def whole(*a, **k):
+        raise AssertionError("the list read a file's whole record")
+    monkeypatch.setattr(app.state.files, "get", whole)
+    files = {f["name"]: f for f in c.get(f"/labs/{labx['id']}/files", headers=H(kobby)).json()["files"]}
+    assert files["a.pdf"]["id"] == f"m_{2:016x}" and files["a.pdf"]["versions"] == 2 and files["a.pdf"]["version"] == 2
+    assert (files["a.pdf"]["pages"], files["a.pdf"]["words"], files["a.pdf"]["read"], files["a.pdf"]["doc"]) == (3, 12, True, "pdf")
+    assert (files["p.png"]["width"], files["p.png"]["height"], files["p.png"]["read"], files["p.png"]["version"]) == (640, 480, False, 1)
+    assert files["e.txt"]["read"] is False and "text" not in files["a.pdf"]
+    assert files["odd.bin"]["width"] is True and files["odd.bin"]["doc"] == {"f": "x"} and files["odd.bin"]["read"] is False   # as json.loads reads them
+    assert files["arr.png"]["read"] is True and files["arr.png"]["width"] == 3
+    assert "bad.bin" not in files and files["p.png"]["version"] == 1                    # an unreadable digest is left out, as before
