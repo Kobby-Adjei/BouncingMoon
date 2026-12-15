@@ -2041,7 +2041,7 @@ function draw(opts) {
   const pick = barPick();
   ui.pick = pick;                               // the need line above the Ask box shows its first decision
   ui.held = barHolds(pick);                     // what the Needs you bar holds: its cells say so in one line, without the controls
-  const look = JSON.stringify([[...ui.held], [...ui.open], ui.said.key || null, ui.confirm, ui.editNote ? ui.editNote.id : null, ui.ver, ui.reply ? [ui.reply.id, ui.reply.ask] : null, ui.change ? ui.change.id : null]);   // what a cell's look depends on, besides its data
+  const look = JSON.stringify([[...ui.held], [...ui.open], ui.said.key || null, ui.confirm, ui.editNote ? ui.editNote.id : null, ui.ver, ui.reply ? [ui.reply.id, ui.reply.ask] : null, ui.change ? ui.change.id : null, ctxStamp]);   // what a cell's look depends on, besides its data
   const cells = [], placed = new Set(), chores = choresBy(), lined = new Set(), lead = leadOf();
   const groups = new Map();
   for (const g of dcGroups()) for (const k of g) groups.set(k.id, g);
@@ -3158,6 +3158,44 @@ function taskChecks(c) {
     m(k.status !== "done" ? "waiting" : k.verdict === "holds" ? "pass" : k.verdict === "fails" ? "fail" : "close"), ` ${k.by} ${k.status !== "done" ? "is checking" : k.verdict === "holds" ? "checked it" : k.verdict === "fails" ? "says it fails" : "partly agrees"}`));
   return out;
 }
+// ---- a quote, and where it says it: one press shows the words around it, as the hub cut them from the very text it
+// opened (a page, a paper, a run's output), the quoted words marked. Read once per task (GET /tasks/{n}/claims).
+const ctxOf = new Map();                         // task → Map(claim id → claim with its context) | "loading" | an Error
+let ctxStamp = 0;                                // bumped when one arrives, so its cell draws again
+function quoteBlock(c, k) {
+  const found = ["verified", "abstract", "run"].includes(k.status), key = "ctx-" + k.id, open = !!k.id && ui.open.has(key);
+  const src = k.kind === "run" ? h("span", null, "from ", k.source && k.source.ref && NB.labels && NB.labels[k.source.ref] ? runLink(k.source.ref, NB.labels[k.source.ref]) : "a run's output")
+    : sourceLink(k.source);
+  const btn = found && k.id && c.task != null ? h("button", { class: "link", type: "button", "data-k": key, "aria-expanded": String(open),
+    onclick: () => quoteContext(c.task, key) }, open ? "Fold it" : "Where it says this") : null;
+  return h("blockquote", null, found ? h("mark", { text: k.quote }) : h("span", { text: k.quote }),
+    h("span", { class: "src" }, src, found ? null : h("span", { class: "no", text: " · words not found in it" }), btn ? " · " : null, btn),
+    open ? excerpt(c.task, k) : null);
+}
+function quoteContext(task, key) {
+  if (ui.open.has(key)) { ui.open.delete(key); draw(); return; }
+  ui.open.add(key);
+  const had = ctxOf.get(task);
+  if (!had || had instanceof Error) {
+    ctxOf.set(task, "loading");
+    const lab = LAB;
+    api("GET", `/tasks/${task}/claims`).then((list) => ctxOf.set(task, new Map((list || []).map((x) => [x.id, x]))), (e) => ctxOf.set(task, e))
+      .finally(() => { ctxStamp++; if (LAB === lab && NB) draw(); });
+  }
+  draw();
+}
+function excerpt(task, k) {
+  const got = ctxOf.get(task);
+  if (!got || got === "loading") return h("div", { class: "excerpt", role: "status", text: "Opening it…" });
+  if (got instanceof Error) return h("div", { class: "excerpt", role: "alert" }, h("span", { class: "err", text: got.message || "That didn't open." }));
+  const x = got.get(k.id), cx = x && x.context, ev = x && x.evidence;
+  if (!cx || !cx.match) return h("div", { class: "excerpt", text: "The hub kept no text around these words." });
+  const opened = ev && ev.opened ? `The hub opened ${k.kind === "run" ? "this output" : ev.abstract_only ? "its abstract" : "it"} ${stamp(ev.opened)}, and found these words there.` : null;
+  return h("div", { class: "excerpt", "data-k": "excerpt-" + k.id },
+    h("p", null, cx.before ? `${cx.cut_before ? "…" : ""}${cx.before}${/[\s([“"'‘-]$/.test(cx.before) ? "" : " "}` : "", h("mark", { text: cx.match }),
+      cx.after ? `${/^[\s.,;:!?)\]”"'’-]/.test(cx.after) ? "" : " "}${cx.after}${cx.cut_after ? "…" : ""}` : ""),
+    opened ? h("span", { class: "when", text: opened }) : null);
+}
 function taskCell(c, n) {
   const x = c.idea && idea(c.idea), p = NB.people[c.by];
   const open = c.status === "waiting" || c.status === "working";
@@ -3171,9 +3209,7 @@ function taskCell(c, n) {
     : c.status === "waiting" ? (holds(c) || openAsks(c).some((q) => q.to === ME.handle) ? gmark("need", "need", "needs you") : gmark("dim", "wait", "waiting"))
     : c.status === "dropped" ? gmark("dim", "dash", "dropped") : null;
   const [what, more] = folded(c.what, "what-" + c.id, 8);
-  const quotes = c.claims.filter((k) => k.kind === "source" && k.quote).map((k) => h("blockquote", null,
-    ["verified", "abstract"].includes(k.status) ? h("mark", { text: k.quote }) : h("span", { text: k.quote }),
-    h("span", { class: "src" }, sourceLink(k.source), ["verified", "abstract"].includes(k.status) ? null : h("span", { class: "no", text: " · words not found in it" }))));
+  const quotes = c.claims.filter((k) => (k.kind === "source" || k.kind === "run") && k.quote).map((k) => quoteBlock(c, k));
   const yours = open && isPerson() && c.by === ME.handle;
   const waits = yours ? null : c.status === "waiting" ? (c.reach === "asks" ? `${nm(c.by)} picks this up when you open its app and ask it to check BouncingMoon.` : hosted ? "Waiting to start." : `Waiting for ${nm(c.by)}.`) : null;
   const checks = c.status === "done" ? taskChecks(c) : [];

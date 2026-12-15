@@ -194,3 +194,25 @@ def test_run_again_uses_the_exact_files_and_says_if_the_output_changed(lab):
     assert c.post(f"/code-runs/{runs[1]['id']}/rerun", headers=H(kobby)).json()["status"] == "running"
     again = until(lambda: (lambda x: x if x and x["status"] != "running" else None)(c.get(f"/tasks/{n}/code", headers=H(kobby)).json()[1]["rerun"]), 30)
     assert again["status"] == "done" and again["same"] == 1 and again["stdout"].strip() == "mean 41.0"
+
+
+def test_the_notebook_can_show_a_quote_in_its_source(lab, monkeypatch):
+    """Each quote in the notebook carries its claim id and when the hub opened the source; the task's claims give the
+    words around it, cut from the very text the hub opened, so the app shows where it says it in one press."""
+    c, app, kobby = lab
+    web(monkeypatch)
+    labx = setup(c, kobby)
+    codex = c.post("/agents", headers=H(kobby), json={"handle": "codex"}).json()["token"]
+    c.post(f"/labs/{labx['id']}/members", headers=H(kobby), json={"handle": "codex", "role": "researcher"})
+    n = c.post(f"/labs/{labx['id']}/tasks", headers=H(kobby), json={"to": "codex", "what": "Find it."}).json()["task"]["id"]
+    call = lambda name, args: c.post("/mcp", headers=H(codex), json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                                                    "params": {"name": name, "arguments": args}}).json()["result"]
+    eid = ev_of(call("fetch_url", {"url": "https://doi.org/10.1000/len.2024", "task": n})["content"][0]["text"])
+    assert not call("finish_task", {"task": n, "result": "No gain.", "claims": [{"text": "No gain", "evidence": eid, "quote": "within the seed spread of 1.4"}]}).get("isError")
+    cell = next(k for k in c.get(f"/labs/{labx['id']}/notebook", headers=H(kobby)).json()["cells"] if k.get("id") == f"t{n}")
+    q = cell["claims"][0]
+    assert q["id"] and q["source"]["opened"] > 0
+    full = {x["id"]: x for x in c.get(f"/tasks/{n}/claims", headers=H(kobby)).json()}[q["id"]]
+    cx = full["context"]
+    assert cx["match"] == "within the seed spread of 1.4" and cx["before"] and full["evidence"]["opened"] == q["source"]["opened"]
+    assert cx["after"].startswith(".") and cx["cut_after"] is False         # the page ends there: nothing left out after it

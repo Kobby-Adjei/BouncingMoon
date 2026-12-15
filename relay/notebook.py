@@ -232,10 +232,10 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
             claims = []
             for x in claimed.get(t["id"], ()):
                 ev = x["evidence"]
-                claims.append({"text": x["text"], "kind": x["kind"], "status": x["status"], "status_words": x["status_words"],
+                claims.append({"id": x["id"], "text": x["text"], "kind": x["kind"], "status": x["status"], "status_words": x["status_words"],
                                "quote": x["quote"], "checks": [{"by": k["by"], "verdict": k["verdict"]} for k in x["checks"]],
                                "source": {"title": ev["title"], "url": ev["url"], "ref": ev["ref"], "kind": ev["kind"],
-                                          "abstract_only": ev["abstract_only"], "retracted": ev["retracted"]} if ev else None})
+                                          "abstract_only": ev["abstract_only"], "retracted": ev["retracted"], "opened": ev["opened"]} if ev else None})
             if t["status"] == "done" and not public:   # it ended asking to go ahead in words: the app draws Approve / Not yet
                 from .talk import closing_ask, proposes_run
                 ask = closing_ask(t["result"] or "")

@@ -431,7 +431,8 @@ class Provenance:
                 t = ev["text"]
                 ctx = {"before": " ".join(t[max(0, cl["start"] - CONTEXT):cl["start"]].split()),
                        "match": " ".join(t[cl["start"]:cl["end"]].split()),
-                       "after": " ".join(t[cl["end"]:cl["end"] + CONTEXT].split())}
+                       "after": " ".join(t[cl["end"]:cl["end"] + CONTEXT].split()),
+                       "cut_before": cl["start"] > CONTEXT, "cut_after": cl["end"] + CONTEXT < len(t)}
             checks = [{"by": k["by"], "verdict": k["verdict"], "task": k["task"], "evidence": k["evidence"]}
                       for k in c.execute("SELECT * FROM claim_checks WHERE claim=? ORDER BY created", (cl["id"],))]
             out.append(self._claim(cl, ev, ctx, checks))
