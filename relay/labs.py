@@ -12,6 +12,7 @@ hub from before, it is the number of the conversation the lab once had.
 from __future__ import annotations
 
 import json
+import os
 import re
 import uuid
 from pathlib import Path
@@ -663,6 +664,16 @@ class Labs:
         elif down and not down.get("cloud") and not down.get("online"):
             out.append({"kind": "machine", "who": None, "fix": "machine",
                         "text": f"{down['handle']}, the lab's computer, isn't connected. Runs wait until it is."})
+        elif not rt and not x.get("archived") and any(re.search(r"\b(run|experiment|test)", f"{s_.get('name')} {s_.get('about')}", re.I)
+                                                      for s_ in x.get("steps") or []):
+            # no computer chosen in a notebook whose method runs code: said from the start, before a run waits on it
+            use = self.machine_hint(c, r) if me == r["head"] else []      # only the head picks: only the head is offered one
+            from .sandbox import spec_of
+            acct = {"hf": "Hugging Face", "lambda": "Lambda"}.get(spec_of(r)["provider"], "Modal")
+            out.append({"kind": "machine", "who": None, "fix": "choose", "use": use,
+                        "text": "No computer is chosen, so runs will wait." + (
+                            f" {' and '.join(f'the cloud (your {acct} account)' if m == 'cloud' else m for m in use)} "
+                            f"{'is' if len(use) == 1 else 'are'} ready." if use else "")})
         ex_ = getattr(hub, "experiments", None)
         if ex_ and not down:                              # another machine is ready, but these wait for one that isn't
             stuck_runs = ex_.stranded(c, r)
@@ -900,6 +911,29 @@ class Labs:
                 return ref in notes or e["at"] >= entered        # still there and held back, or removed during this step
             return e["kind"] == "hide" and ref in cells
         return unseen
+
+    def machine_hint(self, c, r) -> list:
+        """Where a notebook with no computer could run now, for one tap: what the head's last notebook ran on, if it's
+        ready; else one of their computers that's connected; else their cloud, if a key for it is in Keys. Never chosen
+        for them: the cloud bills their own account."""
+        head, ex, cloud = r["head"], getattr(self.hub, "experiments", None), getattr(self.hub, "cloud", None)
+        from .sandbox import spec_of
+
+        def ready(m):                                   # on this connection: a notebook read opens none per notebook
+            if m == "cloud":
+                prov = spec_of(r)["provider"]
+                kind = {"hf": "cloud-hf", "lambda": "cloud-lambda"}.get(prov, "cloud-modal")
+                try:
+                    has = c.execute("SELECT 1 FROM vault_keys WHERE owner=? AND kind=? LIMIT 1", (head, kind)).fetchone()
+                except Exception:
+                    has = None
+                return bool(cloud and (has or (prov not in ("hf", "lambda") and (os.environ.get("RELAY_MODAL_TOKEN") or "").strip())))
+            mm = ex.machine(c, m) if ex else None
+            return bool(mm and mm["online"] and self.hub.person_of(c, m) == head)
+        last = c.execute("SELECT * FROM labs WHERE head=? AND id!=? AND COALESCE(runtime, '')!='' ORDER BY updated DESC LIMIT 1",
+                         (head, r["id"])).fetchone()
+        use = [m for m in (machines_of(last) if last else []) if ready(m)]
+        return use or [m for m in (ex.runners_of(c, head) if ex else []) if ready(m)][:1] or (["cloud"] if ready("cloud") else [])
 
     def machine_out(self, c, r, handle: str) -> Optional[dict]:
         return (self.hub.cloud.machine(r) if handle == "cloud" and getattr(self.hub, "cloud", None)

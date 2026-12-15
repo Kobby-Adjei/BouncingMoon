@@ -213,6 +213,26 @@ def test_a_lab_runs_on_a_machine_its_head_chose(hub):
 
 
 
+def test_a_notebook_with_no_computer_says_so_from_the_start_with_the_one_that_is_ready(hub):
+    """A notebook whose method runs code and has no computer says so at once, not when a run is already waiting. It
+    names a computer of the head's that's connected, for one tap; it never picks one for them."""
+    c, t = hub
+    lab = new_lab(c, t)
+    p = [x for x in c.get(f"/labs/{lab['id']}", headers=H(t["kobby"])).json()["problems"] if x["kind"] == "machine"]
+    assert [(x["fix"], x["use"]) for x in p] == [("choose", [])] and p[0]["text"] == "No computer is chosen, so runs will wait."
+    box = c.post("/agents", headers=H(t["kobby"]), json={"handle": "kobby-box"}).json()["token"]
+    c.put("/agents/me/caps", headers=H(box), json={"caps": ["experiment"]})
+    c.post("/runner/hello", headers=H(box), json={"os": "Linux", "cpus": 4, "release": 9})
+    p = [x for x in c.get(f"/labs/{lab['id']}", headers=H(t["kobby"])).json()["problems"] if x["kind"] == "machine"]
+    assert p[0]["use"] == ["kobby-box"] and "kobby-box is ready" in p[0]["text"]
+    assert c.get(f"/labs/{lab['id']}", headers=H(t["kobby"])).json()["runtime"] is None           # named, not chosen
+    c.put(f"/labs/{lab['id']}", headers=H(t["kobby"]), json={"runs_on": ["kobby-box"]})
+    assert not [x for x in c.get(f"/labs/{lab['id']}", headers=H(t["kobby"])).json()["problems"] if x["fix"] == "choose"]
+    # the next notebook offers what the last one ran on, while it's connected
+    other = new_lab(c, t)
+    assert [x["use"] for x in c.get(f"/labs/{other['id']}", headers=H(t["kobby"])).json()["problems"] if x.get("fix") == "choose"] == [["kobby-box"]]
+
+
 def test_a_lab_runs_on_several_machines_and_each_run_goes_to_a_free_one(hub):
     """A notebook may run on several of its head's machines. A run that names none goes to whichever is free when it's
     approved: an idle connected computer first, then the shortest queue. A run waiting on a computer that went off
@@ -396,7 +416,7 @@ def test_the_lab_says_what_is_holding_it_up(tmp_path):
                                                   "members": [{"handle": "claude", "role": "lead"},
                                                               {"handle": "muse", "role": "skeptic"}]}).json()
     kinds = [p["kind"] for p in lab["problems"]]
-    assert kinds == ["nobody_runs"]                               # fresh: not idle yet, but nobody works by itself
+    assert kinds == ["nobody_runs", "machine"]                    # fresh: not idle yet, but nobody works by itself (and no computer)
     assert lab["problems"][0]["text"].startswith("No one here works on their own. claude and muse only work when someone opens their chat.")
     assert lab["problems"][0]["fix"] == "add_agent"
     moved = c.post(f"/labs/{lab['id']}/step", headers=H(kobby), json={"to": 1})
