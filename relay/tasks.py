@@ -650,6 +650,9 @@ class Tasks:
             now = self.hub.now()
             c.execute("UPDATE lab_tasks SET status='working', started=COALESCE(started, ?), seen=COALESCE(seen, ?), touched=? WHERE id=?",
                       (now, now, now, n))
+            from . import providers
+            if providers.clear_not_answering(c, me, now):    # it started a task, so its app answers: not dead after all
+                self.hub.store.news(self.hub.person_of(c, me))
             lab = self.hub.labs.row(c, r["lab"])
             self.hub.lab_changed(c, lab["thread"])
             ctx = {"task": self.out(c, self.row(c, n)), "lab": {"id": lab["id"], "name": lab["name"], "question": lab["question"]}}

@@ -221,6 +221,8 @@ class Store:
             for col in ("listener_ok INTEGER", "listener_why TEXT"):
                 if col.split()[0] not in agent_cols:  # does the app the helper wakes work (release 14 on; NULL: not said)
                     c.execute(f"ALTER TABLE agents ADD COLUMN {col}")
+            if "listener_cleared" not in agent_cols:  # when the hub set a "not answering" aside: the agent answered since
+                c.execute("ALTER TABLE agents ADD COLUMN listener_cleared REAL")
             if "full_cc" not in agent_cols:          # Full Claude Code: its person turned it on (off unless they did)
                 c.execute("ALTER TABLE agents ADD COLUMN full_cc INTEGER NOT NULL DEFAULT 0")
             if "listener_full" not in agent_cols:    # ...and its helper's computer allows it (release 15 on; NULL: not said)
@@ -1779,15 +1781,15 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         now = _now()
         woke = min(body.woke, now) if body.woke else None
         with store.tx() as c:
-            was = c.execute("SELECT listener_seen, listener_ok, listener_why FROM agents WHERE handle=?", (me["handle"],)).fetchone()
+            was = c.execute("SELECT listener_seen, listener_ok, listener_why, listener_cleared FROM agents WHERE handle=?", (me["handle"],)).fetchone()
             c.execute("UPDATE agents SET listener_app=?, listener_seen=?,"
                       " listener_woke=COALESCE(?, listener_woke), listener_machine=COALESCE(?, listener_machine),"
                       " listener_release=COALESCE(?, listener_release) WHERE handle=?",
                       (body.app, now, woke, providers.machine_name(body.machine), body.release, me["handle"]))
             if body.full is not None:
                 c.execute("UPDATE agents SET listener_full=? WHERE handle=?", (int(body.full), me["handle"]))
-            if body.health is not None:          # kept until the helper says again (its task long-poll doesn't)
-                c.execute("UPDATE agents SET listener_ok=?, listener_why=? WHERE handle=?",
+            if body.health is not None and not providers.stale_health(was, body.health.ok, body.health.reason, now):
+                c.execute("UPDATE agents SET listener_ok=?, listener_why=?, listener_cleared=NULL WHERE handle=?",   # kept until the helper says again
                           (int(body.health.ok), None if body.health.ok else (body.health.reason or "unknown"), me["handle"]))
             now_ = c.execute("SELECT listener_ok, listener_why FROM agents WHERE handle=?", (me["handle"],)).fetchone()
             back = not (was and was["listener_seen"] and now - was["listener_seen"] < 150)
@@ -2294,6 +2296,31 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                             can_wake=can_wake, lab_changed=lab_changed, files=files,
                                             files_ok=files_ok, FILES_OFF=FILES_OFF))
     app.state.tasks = tasks
+
+    @app.post("/agents/{handle}/try-again")
+    def helper_try_again(handle: str, me: dict = Depends(auth)):
+        """Its helper said Claude Code or Codex wasn't answering (it rechecks only every half hour). Its person says try
+        again: the hub sets that aside and gives its waiting tasks a new turn, so the helper wakes the app for them now.
+        If the app still doesn't answer, the helper says so again after that wake."""
+        with store.tx() as c:
+            r = c.execute("SELECT * FROM agents WHERE handle=?", (handle,)).fetchone()
+            if not r or r["role"] != "agent":
+                raise HTTPException(404, f"no agent @{handle}")
+            if not (me["role"] == "admin" or person_of(c, handle) == me["handle"]):
+                raise HTTPException(403, "only the agent's person can do this")
+            if not providers.clear_not_answering(c, handle, _now()):
+                raise HTTPException(409, f"{r['display_name'] or handle} isn't marked as not answering any more.")
+            labs_ = set()
+            for t in c.execute("SELECT id, lab FROM lab_tasks WHERE owner=? AND status='waiting' AND held IS NULL", (handle,)).fetchall():
+                c.execute("UPDATE lab_tasks SET turn=? WHERE id=?", (tasks._turn(c), t["id"]))
+                labs_.add(t["lab"])
+            for lab_id in labs_:
+                lr = c.execute("SELECT thread FROM labs WHERE id=?", (lab_id,)).fetchone()
+                if lr:
+                    lab_changed(c, lr["thread"])
+            store.news(me["handle"])
+            name = r["display_name"] or handle
+            return {"said": f"{name} is waking for its tasks again." if labs_ else f"{name} is back on. It wakes for its next task."}
     labs.hub.tasks = tasks                       # moving on closes the sign-off a lab was waiting for
     experiments.hub.on_run_end = tasks.run_ended  # a run that ends goes back to whoever proposed it, as a task
     tasks_mod.mount(app, SimpleNamespace(auth=auth, store=store), tasks)
