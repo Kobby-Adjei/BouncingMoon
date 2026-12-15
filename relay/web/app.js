@@ -2212,6 +2212,7 @@ function draw(opts) {
   const vw = $("viewer"), pn = app.querySelector(".panel");          // panes that scroll on their own keep their place across a redraw
   const keep = { v: vw && vw.dataset.key === (viewed && viewed.key) ? vw.scrollTop : 0, p: pn ? pn.scrollTop : 0 };
   const next = [shell(kids, viewerPane())], doomed = [];
+  next[0].querySelector("#nb").dataset.digits = String(n).length;     // a phone's gutter widens for [123] and its raised mark, alike for every cell
   patch(app, next, false, doomed);
   if (live && inUse(doomed)) { pendingDraw = true; return; }     // the reader is using what would go: later
   pendingDraw = false;

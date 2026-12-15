@@ -237,6 +237,7 @@ def test_every_kind_of_cell_is_drawn():
     # its state sits raised beside the number, like an exponent: the number takes the state's colour, the mark keeps the word
     assert 'return tone ? h("span", { class: "nm " + tone, title: mark.title }, num, mark) : [num, mark];' in js
     html = open(os.path.join(WEB, "app.html")).read()
+    assert 'next[0].querySelector("#nb").dataset.digits = String(n).length;' in js and '.nb[data-digits="3"] .gut { flex-basis: 56px; }' in html   # [123] keeps its mark raised on a phone
     assert ".gut .nm .mk > span:not(.vh) { display: none; }" in html                  # the time is in the hover and the screen reader
     assert ".gut .nm.no > span:first-child { text-decoration: underline wavy var(--red) 1px;" in html   # a failed number is marked by more than its colour
     assert "function byline(" not in js and "const byline = (handle) =>" in js and '"Hub, no model"' in js

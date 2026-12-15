@@ -130,7 +130,7 @@ def checks(x, only):
         assert count(pg, '#c-t1 .gut .mk.ok svg.i') == 1
         assert count(pg, '#c-ex_fail1 .gut .mk.no svg.i') == 1
         assert count(pg, '#c-t6 .gut .mk.wk svg.i') == 1
-        assert re.match(r"^\[\d+\]$", text(pg, "#c-t1 .gut span"))
+        assert re.match(r"^\[\d+\]$", text(pg, "#c-t1 .gut .nm > span:first-child"))
         for cid in (s["note"], "s_num", "d_num"):
             assert "[" not in text(pg, f"#c-{cid} .gut"), cid
 
