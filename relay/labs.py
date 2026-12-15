@@ -703,42 +703,55 @@ class Labs:
         name, its latest version first, with how many versions there are. With `ids`: exactly those files, older
         versions too (a task or a run shows the very file it made). With `at`: as they were then (a report shows the
         chart it was written with, not one a later run saved under the same name). With all_versions: one entry per file ID."""
+        from .files import ID_RE
         with self.hub.store.ro() as c:
             r = self.find(c, me, ref)
-            rows = c.execute("SELECT file AS media, by AS sender, at AS time, task, run FROM lab_files WHERE lab=?"
-                             " ORDER BY at DESC, id DESC", (r["id"],)).fetchall()
+            # one read for the list: never a file's digest (it holds all the text read from it), and never a connection
+            # per file (a big lab has thousands of versions: Dec 14, 35 s on production)
+            rows = c.execute("SELECT f.file AS media, f.by AS sender, f.at AS time, f.task, f.run, m.name, m.revoked FROM lab_files f"
+                             " JOIN media m ON m.id=f.file WHERE f.lab=? ORDER BY f.at DESC, f.id DESC", (r["id"],)).fetchall()
             if me != r["head"]:                            # a blind step: the others' files wait until it ends
                 hidden = self.blind_hidden(c, step_of(r), me)["files"]
                 rows = [x for x in rows if x["media"] not in hidden]
             lab = {"id": r["id"], "name": r["name"], "thread": r["thread"]}
-        if at is not None:
-            rows = [x for x in rows if x["time"] <= at]
-        by_name, out = {}, []
-        for row in rows:
-            try:
-                m = self.hub.files.get(row["media"])
-            except Exception:
+            if at is not None:
+                rows = [x for x in rows if x["time"] <= at]
+            by_name, keep = {}, []
+            for row in rows:
+                mid = row["media"]
+                if not ID_RE.match(mid or "") or row["revoked"]:
+                    continue
+                if ids is not None and mid not in ids:
+                    continue
+                distinct = ids is not None or all_versions
+                key = mid if distinct else (row["name"] or mid).lower()
+                if key in by_name:
+                    if not distinct:
+                        by_name[key]["versions"] += 1
+                    continue
+                by_name[key] = {"row": row, "versions": 1}
+                keep.append(key)
+            meta = {}                                      # the few fields the list shows, read inside the database
+            ids_ = [by_name[k]["row"]["media"] for k in keep]
+            for i in range(0, len(ids_), 500):
+                part = ids_[i:i + 500]
+                for m in c.execute("SELECT id, kind, name, size, status, COALESCE(version, 1) AS version,"
+                                   " json_extract(digest, '$.width') AS width, json_extract(digest, '$.height') AS height,"
+                                   " json_extract(digest, '$.doc') AS doc, json_extract(digest, '$.pages') AS pages,"
+                                   " json_extract(digest, '$.words') AS words,"
+                                   " COALESCE(length(json_extract(digest, '$.text')), 0) > 0 AS read"
+                                   f" FROM media WHERE id IN ({','.join('?' * len(part))})", part):
+                    meta[m["id"]] = m
+        out = []
+        for key in keep:
+            row, m = by_name[key]["row"], meta.get(by_name[key]["row"]["media"])
+            if m is None:
                 continue
-            if m["revoked"]:
-                continue
-            if ids is not None and m["id"] not in ids:
-                continue
-            distinct = ids is not None or all_versions
-            key = m["id"] if distinct else (m["name"] or m["id"]).lower()
-            if key in by_name:
-                if not distinct:
-                    by_name[key]["versions"] += 1
-                continue
-            try:
-                card = self.hub.files.brief(m["id"])               # what it is, how big, whether its text was read
-            except Exception:
-                card = {}
-            item = {**card, "id": m["id"], "name": m["name"] or m["id"], "kind": m["kind"] or "file", "size": m["size"],
-                    "status": m["status"], "from": row["sender"], "time": row["time"], "task": row["task"], "run": row["run"],
-                    "version": m["version"], "versions": 1,
-                    "words": m["digest"].get("words"), "pages": m["digest"].get("pages")}
-            by_name[key] = item
-            out.append(item)
+            out.append({"id": m["id"], "kind": m["kind"] or "file", "name": m["name"] or m["id"], "status": m["status"],
+                        "size": m["size"], "width": m["width"], "height": m["height"], "doc": m["doc"], "pages": m["pages"],
+                        "words": m["words"], "read": bool(m["read"]), "version": m["version"],
+                        "from": row["sender"], "time": row["time"], "task": row["task"], "run": row["run"],
+                        "versions": by_name[key]["versions"]})
         dc = getattr(self.hub, "datachecks", None)
         if dc and out:                                     # where each came from, and whether it was checked
             with self.hub.store.ro() as c:
