@@ -2050,6 +2050,9 @@ class Hosted:
         lead = self.coordinator(c, lab)             # the step's coordinator now, whoever started it (the lead may have changed)
         if not lead or not self.wrapup_due(c, lab):
             return None                              # nothing changed since its last wrap-up of this step, or it's backing off
+        return self.wrapup_task(c, lab, lead)
+
+    def wrapup_task(self, c, lab, lead: str) -> Optional[int]:
         cur = json.loads(lab["steps"])[lab["step"]]
         return self._coordinate(c, lab, lead, "wrapup", f"Wrap up step {lab['step'] + 1}, {cur['name']}",
             f"Everyone has finished their tasks in step {lab['step'] + 1}, {cur['name']}. Pull the findings together: what was found, "
@@ -2102,7 +2105,23 @@ class Hosted:
         except Exception:
             return str(mid)
 
-    def wrapup_due(self, c, lab, lead: Optional[str] = None) -> bool:
+    def wrapup_late(self, c, lab) -> Optional[int]:
+        """A quiet step (watchdog.stalled) whose last result came in while its wrap-up was backing off: nothing asked for a
+        wrap-up again, so its coordinator gets one now. Only when something changed since the last wrap-up, so it can't
+        loop: each one needs a new result. A step never wrapped up, or started by hand, is left to the usual start."""
+        if self.hub.tasks.open_in_step(c, lab):
+            return None
+        if not c.execute("SELECT 1 FROM lab_tasks WHERE lab=? AND step=? AND purpose='kickoff' AND status!='dropped'",
+                         (lab["id"], lab["step"])).fetchone() or not c.execute(
+                "SELECT 1 FROM lab_tasks WHERE lab=? AND step=? AND purpose='wrapup' AND status!='dropped'",
+                (lab["id"], lab["step"])).fetchone():
+            return None
+        lead = self.coordinator(c, lab)
+        if not lead or not self.wrapup_due(c, lab, wait=False):
+            return None
+        return self.wrapup_task(c, lab, lead)
+
+    def wrapup_due(self, c, lab, lead: Optional[str] = None, wait: bool = True) -> bool:
         """A step is wrapped up again only when something changed since its last wrap-up, whoever did it: a task
         finished with a result (not stuck), a run ended, or an idea got a verdict. And it backs off: from the
         WRAPUP_EASY-th wrap-up in one step on, the last one must be WRAPUP_WAIT seconds old, doubling each time. A
@@ -2121,9 +2140,9 @@ class Hosted:
                                 (lab["id"], since)).fetchone()
         if not changed:
             return False
-        if len(rows) >= WRAPUP_EASY:
-            wait = WRAPUP_WAIT * 2 ** (len(rows) - WRAPUP_EASY)
-            if self.hub.now() - (last["finished"] or since) < wait:
+        if wait and len(rows) >= WRAPUP_EASY:
+            gap = WRAPUP_WAIT * 2 ** (len(rows) - WRAPUP_EASY)
+            if self.hub.now() - (last["finished"] or since) < gap:
                 return False
         return True
 
