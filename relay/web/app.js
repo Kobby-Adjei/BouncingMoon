@@ -1257,7 +1257,7 @@ function go(hash, replace) {
 addEventListener("hashchange", () => { if (ME) route(); });
 let hiddenAt = 0;
 document.addEventListener("visibilitychange", () => { if (document.hidden) { hiddenAt = Date.now(); return; }
-  if (LAB && hiddenAt && Date.now() - hiddenAt > 10 * 60000) sinceFrom(LAB); });
+  if (LAB && hiddenAt && Date.now() - hiddenAt > 10 * 60000 && !(ui.since && ui.since.lab === LAB)) sinceFrom(LAB); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden && ME && LAB) refresh(); else if (!document.hidden && ME) pickerLive(); });
 addEventListener("online", () => { if (ME && LAB) refresh(); });
 addEventListener("offline", () => { changesOk = false; if (ME) offline(true, false); });
@@ -2059,7 +2059,10 @@ function draw(opts) {
   // and a divider goes in only once something of its step is drawn after it.
   const steps = NB.lab.steps || [];
   let shownStep = -1, stepWait = null;
-  const flushStep = () => { if (!stepWait || cells.length <= stepWait.at) return; cells.splice(stepWait.at, 0, stepLine(stepWait.st)); shownStep = stepWait.st; stepWait = null; };
+  const rowAt = new Map();                      // where each folded row went in `cells` (the new-since line can go above one)
+  const flushStep = () => { if (!stepWait || cells.length <= stepWait.at) return; cells.splice(stepWait.at, 0, stepLine(stepWait.st));
+    for (const [k, v] of rowAt) if (v >= stepWait.at) rowAt.set(k, v + 1);
+    shownStep = stepWait.st; stepWait = null; };
   const grouped = new Set();
   const fresh = newSince(), firstNew = fresh.length ? NB.cells.indexOf(fresh[0]) : -1;
   let sinceDone = firstNew < 0;
@@ -2078,11 +2081,16 @@ function draw(opts) {
     flushStep();
     const st = Math.min(Math.max(0, c.step || 0), Math.max(0, steps.length - 1));
     if (steps.length > 1 && st > shownStep && !(stepWait && stepWait.st === st)) stepWait = { at: cells.length, st };
-    if (!sinceDone && i >= firstNew) { cells.push(sinceLine(fresh)); sinceDone = true; }
-    const g = groups.get(c.id);
+    const g = groups.get(c.id), mine_ = chores[c.step || 0], inChores = mine_ && mine_.includes(c);
+    if (!sinceDone && i >= firstNew) {
+      const at = g && grouped.has(g) ? rowAt.get(g) : inChores && lined.has(c.step || 0) ? rowAt.get("chores-" + (c.step || 0)) : cells.length;
+      cells.splice(at, 0, sinceLine(fresh)); sinceDone = true;
+      if (stepWait && stepWait.at >= at) stepWait.at++;
+      for (const [k, v] of rowAt) if (v >= at) rowAt.set(k, v + 1);
+    }
     if (g) {                                    // a batch of data checks: one line where it began; opened, each check under it
       if (grouped.has(g)) continue;             // (or where the window starts, when it began above it: unnumbered there)
-      grouped.add(g);
+      grouped.add(g); rowAt.set(g, cells.length);
       if (g.some((k) => k.lean)) { lean.push(...g.filter((k) => k.lean).map((k) => k.id)); cells.push(leanCell({ id: "dc-" + g[0].id }, g[0] === c ? ++n : null)); continue; }
       cells.push(dcGroupCell(g, g[0] === c ? ++n : null, c.by !== lead));
       if (ui.open.has(dcKey(g))) for (const k of g) { const el = put(k, null, true); if (el) el.classList.add("inwork"); }
@@ -2091,7 +2099,7 @@ function draw(opts) {
     const mine = chores[c.step || 0];
     if (mine && mine.includes(c)) {             // one line where the step's first chore came in; open, the chores under it
       if (lined.has(c.step || 0)) continue;
-      lined.add(c.step || 0);
+      lined.add(c.step || 0); rowAt.set("chores-" + (c.step || 0), cells.length);
       cells.push(choreLine(c.step || 0, mine));
       if (ui.open.has("chores-" + (c.step || 0))) for (const k of mine) { const el = put(k, null); if (el) el.classList.add("inchore"); }
       continue;
