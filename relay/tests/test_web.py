@@ -1652,7 +1652,7 @@ def test_an_idea_that_didnt_hold_folds_with_its_work_once_nothing_of_it_is_going
     testing, or one whose work is still going or waits on you, stays open; cells folded their own way (chores, a batch of
     data checks) stay there; View turns folding off."""
     js, _ = app_files()
-    got = _node("let NB, ME = { handle: 'kobby' }, ui = { held: new Set() };\n"
+    got = _node("let NB, ME = { handle: 'kobby' }, ui = { held: new Set(), drafts: [] }; const baseOf = (id) => NB.cells.find((k) => k.id === id);\n"
                 "const store = {}; const localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } };\n"
                 "const IDEAS = { a: { status: 'falsified' }, b: { status: 'testing' }, c: { status: 'inconclusive' }, d: { status: 'falsified' }, e: { status: 'withdrawn' } };\n"
                 "const idea = (id) => IDEAS[id];\n"
@@ -1672,9 +1672,11 @@ const out = {};
 const ids = () => [...detours().keys()].sort();
 out.on = ids();
 ui.held.add("e1"); out.held = ids(); ui.held.clear();
+ui.drafts = [{ after: "a2" }]; out.draft = ids(); ui.drafts = [{ data: { replaces: "a2" } }]; out.version = ids(); ui.drafts = [];
 store.bm_fold_detours = "off"; out.off = ids();
 console.log(JSON.stringify(out));
 """)
     assert got["on"] == ["a1", "a2", "a3", "e1"]          # b testing, c asks you, d still running, notes and chores apart
     assert got["held"] == ["a1", "a2", "a3"] and got["off"] == []
+    assert got["draft"] == ["e1"] and got["version"] == ["e1"]        # a cell being written under stays open
     assert "if (dt) { ui.open.add(dt.key); draw(); }" in js and "Fold ideas that didn't hold" in js

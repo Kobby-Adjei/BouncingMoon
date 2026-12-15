@@ -1154,7 +1154,7 @@ const cellAt = (id) => NB ? NB.cells.findIndex((c) => c.id === id || (c.versions
 // the first of those in the window when one is
 function drawnAt(id, from) {
   const i = cellAt(id); if (i < 0) return -1;
-  const c = NB.cells[i], g = dcGroups().find((x) => x.includes(c)) || (choresBy()[c.step || 0] || []).includes(c) && choresBy()[c.step || 0] || (detours().get(c.id) || {}).cells;
+  const c = NB.cells[i], g = dcGroups().find((x) => x.includes(c)) || (choresBy()[c.step || 0] || []).includes(c) && choresBy()[c.step || 0] || ((dt) => dt && !ui.open.has(dt.key) && dt.cells)(detours().get(c.id));
   if (!g) return i;
   const idx = g.map((k) => NB.cells.indexOf(k));
   return idx.find((j) => j >= from) ?? idx[0];
@@ -2079,7 +2079,6 @@ function draw(opts) {
       if (g) { if (g[0] === c) ++n; continue; }
       const mine = chores[c.step || 0];
       if (mine && mine.includes(c)) continue;
-      if (dets.has(c.id)) continue;
       if (!["signoff", "discussion", "note", "draft"].includes(c.kind)) ++n;
       continue;
     }
@@ -2090,7 +2089,7 @@ function draw(opts) {
     if (!sinceDone && i >= firstNew) {
       const dt = dets.get(c.id);
       const at = g && grouped.has(g) ? rowAt.get(g) : inChores && lined.has(c.step || 0) ? rowAt.get("chores-" + (c.step || 0))
-        : dt && rowAt.has(dt.key) ? rowAt.get(dt.key) : cells.length;
+        : dt && rowAt.has(dt.key) && !ui.open.has(dt.key) ? rowAt.get(dt.key) : cells.length;
       cells.splice(at, 0, sinceLine(fresh)); sinceDone = true;
       if (stepWait && stepWait.at >= at) stepWait.at++;
       for (const [k, v] of rowAt) if (v >= at) rowAt.set(k, v + 1);
@@ -2104,10 +2103,11 @@ function draw(opts) {
       continue;
     }
     const dt = dets.get(c.id);
-    if (dt) {                                   // an idea that didn't hold, with its work: one line where it began; open, all of it under it
-      if (rowAt.has(dt.key)) continue;
-      rowAt.set(dt.key, cells.length); cells.push(detourLine(dt));
-      if (ui.open.has(dt.key)) for (const k of dt.cells) { const el = put(k, null); if (el) el.classList.add("indetour"); }
+    if (dt) {                                   // an idea that didn't hold, with its work: one line where it began; open, each cell
+      const num = ++n;                          // where it happened, numbered as it always is (folded, open or not folded at all)
+      if (!rowAt.has(dt.key)) { rowAt.set(dt.key, cells.length); cells.push(detourLine(dt)); }
+      if (!ui.open.has(dt.key)) continue;
+      const el = put(c, num); if (el) el.classList.add("indetour");
       continue;
     }
     const mine = chores[c.step || 0];
@@ -2179,6 +2179,9 @@ function detours() {
     const [word, tone] = standing(x);
     if (tone !== "no" && x.status !== "inconclusive" && x.status !== "withdrawn") continue;
     if (cs.some(stillGoing) || cs.some((c) => ui.held && ui.held.has(c.id) || openAsks(c).some((q) => q.to === ME.handle))) continue;
+    const ids = new Set(cs.map((c) => c.id));                // something written or focused under one of its cells: open
+    if (ui.drafts.some((d) => ids.has(d.after) || (d.data && d.data.replaces && ids.has((baseOf(d.data.replaces) || {}).id)))) continue;
+    if (cs.some((c) => typeof document !== "undefined" && document.activeElement && document.activeElement.closest && document.activeElement.closest(`[data-cell="${c.id}"]`))) continue;
     const g = { x, word, tone, cells: cs, key: "detour-" + id };
     for (const c of cs) out.set(c.id, g);
   }
