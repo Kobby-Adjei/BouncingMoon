@@ -889,6 +889,14 @@ button.ntext:hover { text-decoration: underline; text-underline-offset: 2px; }
 .cell.earlier .choreline .dim { color: var(--ink2); }
 .cell.earlier .choreline[disabled] { color: var(--ink2); }
 .cell.earlier .link { font-size: 13.5px; }
+/* a detour: an idea that didn't hold, folded with its work into one line; a dashed rule, open or folded, says it went nowhere */
+.cell.detour { margin-top: 8px; }
+.detourline { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 2px 0 2px 12px; border: 0; border-left: 2px dashed var(--edge);
+  background: none; color: var(--ink2); font-size: 13.5px; text-align: left; }
+.detourline:hover { color: var(--ink); }
+.detourline b { color: var(--ink); font-weight: 600; }
+.detourline .chev { font-size: 14px; }
+.cell.indetour { margin-left: 18px; padding-left: 0; border-left: 2px dashed var(--line); }
 .cell.inchore, .cell.inwork { margin-left: 18px; padding-left: 0; border-left: 2px solid var(--line2); }
 /* three voices: your words with an ink rule, the finding in 18px serif, what it did as a 13.5px grey line */
 .cell.said { margin-top: 22px; }

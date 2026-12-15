@@ -1154,7 +1154,7 @@ const cellAt = (id) => NB ? NB.cells.findIndex((c) => c.id === id || (c.versions
 // the first of those in the window when one is
 function drawnAt(id, from) {
   const i = cellAt(id); if (i < 0) return -1;
-  const c = NB.cells[i], g = dcGroups().find((x) => x.includes(c)) || (choresBy()[c.step || 0] || []).includes(c) && choresBy()[c.step || 0];
+  const c = NB.cells[i], g = dcGroups().find((x) => x.includes(c)) || (choresBy()[c.step || 0] || []).includes(c) && choresBy()[c.step || 0] || ((dt) => dt && !ui.open.has(dt.key) && dt.cells)(detours().get(c.id));
   if (!g) return i;
   const idx = g.map((k) => NB.cells.indexOf(k));
   return idx.find((j) => j >= from) ?? idx[0];
@@ -1165,7 +1165,8 @@ function earlier(id) {
   const from = winStart(), i = cellAt(id);
   if (i < 0 || i >= from) return false;
   const c = NB.cells[i], g = dcGroups().find((x) => x.includes(c)), ch = (choresBy()[c.step || 0] || []).includes(c);
-  return !(g && !ui.open.has(dcKey(g))) && !(ch && !ui.open.has("chores-" + (c.step || 0)));
+  const dt = detours().get(c.id);
+  return !(g && !ui.open.has(dcKey(g))) && !(ch && !ui.open.has("chores-" + (c.step || 0))) && !(dt && !ui.open.has(dt.key));
 }
 const leanIn = (a, b) => NB.cells.slice(a, b).filter((c) => c.lean).map((c) => c.id);
 // widen the window to reach a cell (with every cell from there on whole), and draw: true when it widened
@@ -1665,6 +1666,8 @@ const jump = (id) => { if (NB && !$("c-" + id) && drawnAt(id, winStart()) >= 0 &
   if (ch) { ui.open.add("chores-" + (ch.step || 0)); draw(); }
   const dg = NB && !$("c-" + id) && dcGroups().find((g) => g.some((k) => k.id === id));      // a check folded in its batch
   if (dg) { ui.open.add(dcKey(dg)); draw(); }
+  const dt = NB && !$("c-" + id) && detours().get(id);                    // a cell folded in a detour
+  if (dt) { ui.open.add(dt.key); draw(); }
   const b = !$("c-" + id) && baseOf(id), el = $("c-" + id) || (b && $("c-" + inView(b).id));
   if (el) land(el.id); };
 // Where a link lands: the part of the cell that matters (what it needs from you, its question's answers, why it
@@ -2064,6 +2067,7 @@ function draw(opts) {
     for (const [k, v] of rowAt) if (v >= stepWait.at) rowAt.set(k, v + 1);
     shownStep = stepWait.st; stepWait = null; };
   const grouped = new Set();
+  const dets = detours();
   const fresh = newSince(), firstNew = fresh.length ? NB.cells.indexOf(fresh[0]) : -1;
   let sinceDone = firstNew < 0;
   for (let i = 0; i < NB.cells.length; i++) {
@@ -2083,7 +2087,9 @@ function draw(opts) {
     if (steps.length > 1 && st > shownStep && !(stepWait && stepWait.st === st)) stepWait = { at: cells.length, st };
     const g = groups.get(c.id), mine_ = chores[c.step || 0], inChores = mine_ && mine_.includes(c);
     if (!sinceDone && i >= firstNew) {
-      const at = g && grouped.has(g) ? rowAt.get(g) : inChores && lined.has(c.step || 0) ? rowAt.get("chores-" + (c.step || 0)) : cells.length;
+      const dt = dets.get(c.id);
+      const at = g && grouped.has(g) ? rowAt.get(g) : inChores && lined.has(c.step || 0) ? rowAt.get("chores-" + (c.step || 0))
+        : dt && rowAt.has(dt.key) && !ui.open.has(dt.key) ? rowAt.get(dt.key) : cells.length;
       cells.splice(at, 0, sinceLine(fresh)); sinceDone = true;
       if (stepWait && stepWait.at >= at) stepWait.at++;
       for (const [k, v] of rowAt) if (v >= at) rowAt.set(k, v + 1);
@@ -2094,6 +2100,14 @@ function draw(opts) {
       if (g.some((k) => k.lean)) { lean.push(...g.filter((k) => k.lean).map((k) => k.id)); cells.push(leanCell({ id: "dc-" + g[0].id }, g[0] === c ? ++n : null)); continue; }
       cells.push(dcGroupCell(g, g[0] === c ? ++n : null, c.by !== lead));
       if (ui.open.has(dcKey(g))) for (const k of g) { const el = put(k, null, true); if (el) el.classList.add("inwork"); }
+      continue;
+    }
+    const dt = dets.get(c.id);
+    if (dt) {                                   // an idea that didn't hold, with its work: one line where it began; open, each cell
+      const num = ++n;                          // where it happened, numbered as it always is (folded, open or not folded at all)
+      if (!rowAt.has(dt.key)) { rowAt.set(dt.key, cells.length); cells.push(detourLine(dt)); }
+      if (!ui.open.has(dt.key)) continue;
+      const el = put(c, num); if (el) el.classList.add("indetour");
       continue;
     }
     const mine = chores[c.step || 0];
@@ -2146,6 +2160,43 @@ function draw(opts) {
   if (document.activeElement === act && act !== document.body) return;          // the focus never left: nothing to give back
   if (keepFind) { const f = $("find"); if (f) { f.focus(); f.setSelectionRange(...keepFind); } }
   else if (k) { const el = app.querySelector(`[data-k="${CSS.escape(k)}"]`); if (el && !el.disabled) el.focus({ preventScroll: true }); }
+}
+// ---- detours: an idea that didn't hold (it failed, went the wrong way, wasn't settled, or was withdrawn) folds with its
+// work into one line where it began, once nothing of it is going or waits on you. Nothing is deleted: the line opens to
+// all of it. View › Fold ideas that didn't hold turns this off, on this computer.
+const FOLD_KEY = "bm_fold_detours";
+const foldDetours = () => { try { return localStorage.getItem(FOLD_KEY) !== "off"; } catch { return true; } };
+const DETOUR_KINDS = new Set(["idea", "task", "check", "run", "experiment", "verdict", "novelty"]);
+const stillGoing = (c) => ["waiting", "working", "stuck", "proposed", "approved", "running"].includes(c.status) || !!(c.rerun && c.rerun.status === "running") || (Array.isArray(c.pending) ? c.pending.length > 0 : !!c.pending);
+function detours() {
+  const out = new Map();
+  if (!NB || !foldDetours()) return out;
+  const apart = new Set([...dcGroups().flat(), ...Object.values(choresBy()).flat()]);     // already folded their own way
+  const by = new Map();
+  for (const c of NB.cells) if (c.idea && DETOUR_KINDS.has(c.kind) && !apart.has(c)) { if (!by.has(c.idea)) by.set(c.idea, []); by.get(c.idea).push(c); }
+  for (const [id, cs] of by) {
+    const x = idea(id); if (!x) continue;
+    const [word, tone] = standing(x);
+    if (tone !== "no" && x.status !== "inconclusive" && x.status !== "withdrawn") continue;
+    if (cs.some(stillGoing) || cs.some((c) => ui.held && ui.held.has(c.id) || openAsks(c).some((q) => q.to === ME.handle))) continue;
+    const ids = new Set(cs.map((c) => c.id));                // something written or focused under one of its cells: open
+    if (ui.drafts.some((d) => ids.has(d.after) || (d.data && d.data.replaces && ids.has((baseOf(d.data.replaces) || {}).id)))) continue;
+    if (cs.some((c) => typeof document !== "undefined" && document.activeElement && document.activeElement.closest && document.activeElement.closest(`[data-cell="${c.id}"]`))) continue;
+    const g = { x, word, tone, cells: cs, key: "detour-" + id };
+    for (const c of cs) out.set(c.id, g);
+  }
+  return out;
+}
+function detourLine(g) {
+  const open = ui.open.has(g.key), runs = g.cells.filter((c) => c.kind === "run" || c.kind === "experiment").length;
+  const cost = g.cells.reduce((sum, c) => sum + (Number(c.cost) || 0) + (Number(c.machine && c.machine.cost) || 0), 0);
+  return h("section", { class: "cell detour", id: "c-" + g.key, "data-cell": g.key }, h("div", { class: "gut" }),
+    h("div", { class: "cbody" }, h("button", { class: "detourline", type: "button", "data-k": g.key, "aria-expanded": String(open),
+      title: open ? "Fold it again" : "Everything it did is kept here: open it to see", onclick: () => { open ? ui.open.delete(g.key) : ui.open.add(g.key); draw(); } },
+      h("span", { text: "Detour" }), h("span", null, h("b", { text: g.x.label }), ` “${iname(g.x)}”`),
+      h("span", { class: "dword" }, g.tone === "no" ? m("fail") : null, ` ${g.word}`),
+      h("span", { text: [runs ? plural(runs, "run") : null, plural(g.cells.length, "cell"), cost >= 0.01 ? money(cost) : null].filter(Boolean).join(" · ") }),
+      h("span", { class: "chev", "aria-hidden": "true", text: open ? "⌃" : "›" }))));
 }
 // the lead's own housekeeping, by step: folded unless one of them asks you something (that stays in view)
 function choresBy() {
@@ -7515,7 +7566,8 @@ function viewMenu() {
   const keys = NB ? NB.cells.flatMap((c) => [`code-${c.id}`, `out-${c.id}`, `res-${c.id}`, `what-${c.id}`]) : [];
   const th = theme(), pick = (v, label) => ({ label, cmd: `Theme: ${label.toLowerCase()}`, check: th === v, run: () => { theme(v); if (NB) draw(); } });
   return [side("toc", "Table of contents"), side("files", "Files", "folder"), side("find", "Search", "search"), side("runs", "Runs"), "-",
-    { label: "Show all code and output", icon: "code", off: !NB, run: () => { keys.forEach((k) => ui.open.add(k)); draw(); } }, { label: "Fold long code and output", off: !NB, run: () => { keys.forEach((k) => ui.open.delete(k)); draw(); } }, "-",
+    { label: "Show all code and output", icon: "code", off: !NB, run: () => { keys.forEach((k) => ui.open.add(k)); draw(); } }, { label: "Fold long code and output", off: !NB, run: () => { keys.forEach((k) => ui.open.delete(k)); draw(); } },
+    { label: "Fold ideas that didn't hold", check: foldDetours(), off: !NB, run: () => { try { localStorage.setItem(FOLD_KEY, foldDetours() ? "off" : "on"); } catch {} draw(); } }, "-",
     { head: "Theme" }, pick("system", "System"), pick("light", "Light"), pick("dark", "Dark")];
 }
 const insertMenu = () => [insert("Code cell", "code", "A"), insert("Text cell", "text", "T"), insert("Idea", "idea"), insert("Paper", "paper")];
