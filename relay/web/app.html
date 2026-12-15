@@ -907,6 +907,11 @@ button.ntext:hover { text-decoration: underline; text-underline-offset: 2px; }
 .tracebar .cbody { display: flex; align-items: center; gap: 4px 10px; min-width: 0; font-size: 13.5px; color: var(--ink2); }
 .tracebar b { color: var(--ink); font-weight: 600; }
 .tracebar .grow { flex: 1 1 auto; }
+/* a quote in its source: the words around it, the quoted ones marked, under the quote */
+.excerpt { margin: 8px 0 2px; padding: 6px 0 6px 12px; border-left: 2px solid var(--line); max-width: 80ch; font-size: 15px; line-height: 1.55; color: var(--ink2); font-style: normal; }
+.excerpt p { margin: 0; }
+.excerpt mark { background: var(--hl); color: var(--ink); }
+.excerpt .when { display: block; margin-top: 6px; font-size: 13.5px; }
 .cell.inchore, .cell.inwork { margin-left: 18px; padding-left: 0; border-left: 2px solid var(--line2); }
 /* three voices: your words with an ink rule, the finding in 18px serif, what it did as a 13.5px grey line */
 .cell.said { margin-top: 22px; }

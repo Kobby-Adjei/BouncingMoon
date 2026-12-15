@@ -1704,3 +1704,10 @@ console.log(JSON.stringify([...traceSet("h1")].sort()));
 """)
     assert got == sorted(["h1", "t4", "ex_a", "ex_a1", "ex_v", "h2", "v_h1", "t6", "k5", "n1", "h0", "v_h0"])
     assert 'label: "Trace", run' in js and "mouseover" not in js[a:a + 4000] and ".cell.faded:hover" in html
+
+
+def test_a_quote_opens_where_it_says_it():
+    js, html = app_files()
+    assert "api(\"GET\", `/tasks/${task}/claims`)" in js and '"In source"' in js
+    assert "(k.kind === \"source\" || k.kind === \"run\") && k.quote" in js          # quotes from a run's output show too
+    assert ".excerpt mark" in html
