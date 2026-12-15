@@ -287,3 +287,17 @@ def test_a_note_for_a_person_points_at_words_in_a_cell_and_waits_in_their_needs_
     shared = notebook_mod.build(notebook_mod.parts(app), {"handle": "kobby", "role": "human"}, lid, public=True)
     assert n["id"] not in [k["id"] for k in shared["cells"]]
     assert "left ama a note" not in c.get(f"/labs/{lid}", headers=H(zed)).text
+
+
+def test_a_runs_cell_says_when_it_started_so_its_clock_skips_the_wait(board):
+    """The live strip counts from the run's start: a run that waited for its OK or a machine hasn't been running that long."""
+    c, app, kobby, labx = board
+    lid = labx["id"]
+    cloud(c, app, kobby, labx)
+    x = c.post("/experiments", headers=H(kobby), json={"thread": labx["thread"], "title": "Count", "code": "print(1 + 2)", "minutes": 2}).json()
+    cell = next(y for y in nb(c, kobby, lid)["cells"] if y["id"] == x["id"])
+    assert "started" in cell and cell["started"] is None             # proposed: no clock yet
+    c.post(f"/experiments/{x['id']}/approve", headers=H(kobby), json={})
+    until(lambda: c.get(f"/experiments/{x['id']}", headers=H(kobby)).json()["status"] == "done", 20)
+    cell = next(y for y in nb(c, kobby, lid)["cells"] if y["id"] == x["id"])
+    assert cell["started"] and cell["started"] >= cell["time"]
