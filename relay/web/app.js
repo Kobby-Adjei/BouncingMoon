@@ -1891,12 +1891,12 @@ function runsPanel() {
 const CSV_RX = /\.(?:csv|tsv)$/i, MD_RX = /\.(?:md|markdown)$/i, JSON_RX = /\.json$/i, TEXT_RX = /\.(?:txt|log|py|js|ts|html|css|yml|yaml|toml|sh|r|tex|bib|xml)$/i;
 function fileTypeIcon(name) {
   const n = String(name || "");
-  if (CSV_RX.test(n)) return icon(s("rect", { x: 2, y: 2.5, width: 12, height: 11, rx: 1.5 }), s("path", { d: "M2 6h12M6 6v7.5M10 6v7.5" }));
-  if (IMAGE_RX.test(n)) return icon(s("rect", { x: 2, y: 2.5, width: 12, height: 11, rx: 1.5 }), s("circle", { cx: 5.8, cy: 6, r: 1 }), s("path", { d: "m2.5 11.5 3.3-3 2.5 2.2 2.2-2 3 2.8" }));
-  if (AUDIO_RX.test(n)) return icon(s("path", { d: "M2.5 8v0M5 5.5v5M7.5 3v10M10 5v6M12.5 7v2", "stroke-linecap": "round" }));
-  if (JSON_RX.test(n)) return icon(s("path", { d: "M8 2 13 4v4c0 3-2 5.2-5 6-3-.8-5-3-5-6V4l5-2Z" }), s("path", { d: "m6 8.2 1.4 1.4L10.3 6.5" }));
-  if (/\.log$/i.test(n)) return icon(s("rect", { x: 2, y: 2.5, width: 12, height: 11, rx: 1.5 }), s("path", { d: "m5 6 2 2-2 2M8.5 10h2.5" }));
-  return icon(s("path", { d: "M4 2h5.5L13 5.5V14H4V2Z" }), s("path", { d: "M9.5 2v3.5H13M6 8h5M6 10.5h3.5" }));
+  if (CSV_RX.test(n)) return i16(s("rect", { x: 2, y: 2.5, width: 12, height: 11, rx: 1.5 }), s("path", { d: "M2 6h12M6 6v7.5M10 6v7.5" }));
+  if (IMAGE_RX.test(n)) return i16(s("rect", { x: 2, y: 2.5, width: 12, height: 11, rx: 1.5 }), s("circle", { cx: 5.8, cy: 6, r: 1 }), s("path", { d: "m2.5 11.5 3.3-3 2.5 2.2 2.2-2 3 2.8" }));
+  if (AUDIO_RX.test(n)) return i16(s("path", { d: "M2.5 8v0M5 5.5v5M7.5 3v10M10 5v6M12.5 7v2", "stroke-linecap": "round" }));
+  if (JSON_RX.test(n)) return i16(s("path", { d: "M8 2 13 4v4c0 3-2 5.2-5 6-3-.8-5-3-5-6V4l5-2Z" }), s("path", { d: "m6 8.2 1.4 1.4L10.3 6.5" }));
+  if (/\.log$/i.test(n)) return i16(s("rect", { x: 2, y: 2.5, width: 12, height: 11, rx: 1.5 }), s("path", { d: "m5 6 2 2-2 2M8.5 10h2.5" }));
+  return i16(s("path", { d: "M4 2h5.5L13 5.5V14H4V2Z" }), s("path", { d: "M9.5 2v3.5H13M6 8h5M6 10.5h3.5" }));
 }
 function openFileViewer(f) {
   ui.viewer = { kind: "file", id: f.id, file: f };
