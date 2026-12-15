@@ -1094,7 +1094,7 @@ let LABS = [];            // the notebooks this person is in
 let LAB = null;           // the open notebook's id; null on a blank one
 let lastJson = "", liveTimer = null, loading = null, again = false, lastChange = 0;   // loading: the open attempt a read is in flight for
 let nbState = "", askedFor = null, nbSeq = 0;         // the hub's state the last notebook read saw (X-Relay-State); the state a queued read was asked for
-const ui = { side: matchMedia("(max-width: 760px)").matches ? null : "toc", viewer: null, drafts: [], open: new Set(), said: {}, find: "", editing: null, ver: {},
+const ui = { side: matchMedia("(max-width: 760px)").matches ? null : "toc", viewer: null, drafts: [], open: new Set(), said: {}, find: "", fileFilter: "", editing: null, ver: {},
   sending: new Map() };      // what was pressed and is on its way to the hub: by data-k, and "row:" + a Needs you row's uid (press)
 const idea = (id) => NB && NB.ideas.find((x) => x.id === id);
 // ---- a big notebook's older cells come lean (relay/notebook.py lean()): without their long text, with a fingerprint of
@@ -1290,7 +1290,7 @@ async function route() {
 }
 async function openNotebook(id) {
   stopLive();
-  nbSeq++; LAB = id; NB = null; lastJson = ""; WHOLE.clear(); wholeTried.clear(); wholeAsk = null; ui.winLab = null; nbState = ""; askedFor = null; again = false; ui.drafts = []; ui.said = {}; ui.editing = null; ui.editBrief = null; ui.reply = null; ui.find = ""; ui.data = []; ui.showHidden = false; ui.confirm = null; ui.sel = null; ui.ver = {};
+  nbSeq++; LAB = id; NB = null; lastJson = ""; WHOLE.clear(); wholeTried.clear(); wholeAsk = null; ui.winLab = null; nbState = ""; askedFor = null; again = false; ui.drafts = []; ui.said = {}; ui.editing = null; ui.editBrief = null; ui.reply = null; ui.find = ""; ui.fileFilter = ""; ui.data = []; ui.showHidden = false; ui.confirm = null; ui.sel = null; ui.ver = {};
   ui.activityPerson = "";
   restoreDrafts(); restoreNoteEdit(); sinceFrom(id); ui.trace = null;
   loadFiles(id);
@@ -1888,42 +1888,93 @@ function runsPanel() {
   return h("div", null, h("h2", { text: "Runs" }), rows.length ? bar : null,
     h("div", { class: "rtree mono", role: "list" }, ...(rows.length ? rows : [h("span", { class: "hint", text: "No code has run yet." })])));
 }
+const CSV_RX = /\.(?:csv|tsv)$/i, MD_RX = /\.(?:md|markdown)$/i, JSON_RX = /\.json$/i, TEXT_RX = /\.(?:txt|log|py|js|ts|html|css|yml|yaml|toml|sh|r|tex|bib|xml)$/i;
+function fileTypeIcon(name) {
+  const n = String(name || "");
+  if (CSV_RX.test(n)) return icon(s("rect", { x: 2, y: 2.5, width: 12, height: 11, rx: 1.5 }), s("path", { d: "M2 6h12M6 6v7.5M10 6v7.5" }));
+  if (IMAGE_RX.test(n)) return icon(s("rect", { x: 2, y: 2.5, width: 12, height: 11, rx: 1.5 }), s("circle", { cx: 5.8, cy: 6, r: 1 }), s("path", { d: "m2.5 11.5 3.3-3 2.5 2.2 2.2-2 3 2.8" }));
+  if (AUDIO_RX.test(n)) return icon(s("path", { d: "M2.5 8v0M5 5.5v5M7.5 3v10M10 5v6M12.5 7v2", "stroke-linecap": "round" }));
+  if (JSON_RX.test(n)) return icon(s("path", { d: "M8 2 13 4v4c0 3-2 5.2-5 6-3-.8-5-3-5-6V4l5-2Z" }), s("path", { d: "m6 8.2 1.4 1.4L10.3 6.5" }));
+  if (/\.log$/i.test(n)) return icon(s("rect", { x: 2, y: 2.5, width: 12, height: 11, rx: 1.5 }), s("path", { d: "m5 6 2 2-2 2M8.5 10h2.5" }));
+  return icon(s("path", { d: "M4 2h5.5L13 5.5V14H4V2Z" }), s("path", { d: "M9.5 2v3.5H13M6 8h5M6 10.5h3.5" }));
+}
+function openFileViewer(f) {
+  ui.viewer = { kind: "file", id: f.id, file: f };
+  showViewer(true);
+}
 function filesPanel() {
   const kids = [];
   const cells = NB ? NB.cells : [];
-  const dir = (name, items) => { if (items.length) kids.push(h("span", { class: "dir", text: `▾ ${name}/` }), ...items); };
-  const to = (id, label) => h("a", { href: "#c-" + id, onclick: (e) => { e.preventDefault(); jump(id); } }, label);
+  const q = (ui.fileFilter || "").trim().toLowerCase();
+  const match = (s) => !q || String(s || "").toLowerCase().includes(q);
+  const dir = (name, items, openByDefault = true) => {
+    if (!items.length) return;
+    const fk = "fdir-" + name;
+    const isOpen = q ? true : ui.open.has(fk) ? !openByDefault : openByDefault;
+    const det = h("details", { class: "fdir", open: isOpen ? "" : null },
+      h("summary", null, h("span", { class: "fchev", "aria-hidden": "true", text: "▸" }),
+        h("span", { text: name }), h("span", { class: "fcnt", text: String(items.length) })),
+      ...items);
+    det.addEventListener("toggle", () => { if (!q) { if (det.open === openByDefault) ui.open.delete(fk); else ui.open.add(fk); } });
+    kids.push(det);
+  };
+  const to = (id, label, icoName) => h("a", { class: "frow flink", href: "#c-" + id, onclick: (e) => { e.preventDefault(); jump(id); } },
+    h("span", { class: "fico", "aria-hidden": "true" }, fileTypeIcon(icoName || label)),
+    h("span", { class: "fname-s", text: label }));
   // the notebook's files by where they came from: fetched from a public source, made by runs (and data checks), uploaded
-  const data = ui.data || [];
+  const allData = ui.data || [];
+  const data = q ? allData.filter((f) => match(`${f.friendly || ""} ${f.name || ""} ${f.origin || ""} ${f.from || ""}`)) : allData;
   const group = (f) => f.origin_kind === "fetched" ? "fetched" : f.origin_kind === "run" || f.origin_kind === "check" ? "made by runs" : "uploaded";
   const reportTasks = new Set(data.filter((f) => REPORT_RX.test(f.name || "") && f.task != null).map((f) => String(f.task)));
   const reports = data.filter((f) => reportTasks.has(String(f.task)));
   const reportIds = new Set(reports.map((f) => f.id));
   dir("reports", reports.map(fileItem));
-  dir("papers", cells.filter((c) => c.kind === "paper").map((c) => to(c.id, `${c.arxiv}`)));
+  dir("papers", cells.filter((c) => c.kind === "paper" && match(c.arxiv)).map((c) => to(c.id, `${c.arxiv}`, "paper.pdf")));
   for (const g of ["fetched", "made by runs", "uploaded"])
     dir(g, data.filter((f) => !reportIds.has(f.id) && group(f) === g).map(fileItem));
-  dir("runs", cells.filter((c) => c.kind === "run" || c.kind === "experiment" && c.log).map((c) => to(c.id, `${c.kind === "run" ? c.run : c.id.replace(/^ex_/, "")}_${c.by}.log`)));
-  dir("proof", (NB ? NB.ideas : []).filter((x) => x.status !== "untested" || x.test).map((x) => h("a", { href: `#n/${enc(LAB)}/proof/${enc(x.id)}`,
-    "aria-current": ui.viewer && ui.viewer.kind === "proof" && ui.viewer.id === x.id ? "true" : null, title: "Its signed proof file", text: `${x.label}.json` })));
-  if (!kids.length) kids.push(h("p", { class: "files-empty hint", text: "Agents can read files you add here, such as a paper or a CSV of measurements." }));
-  const up = NB && NB.me.member ? h("button", { class: "link up", type: "button", "data-k": "upload", onclick: (e) => uploadFile(e.currentTarget) }, "Upload a file") : null;
-  return h("div", null, h("h2", { text: "Files" }), up, h("div", { class: "files" }, ...kids));
+  dir("runs", cells.filter((c) => (c.kind === "run" || c.kind === "experiment" && c.log) && match(`${c.kind === "run" ? c.run : c.id}_${c.by}`)).map((c) => to(c.id, `${c.kind === "run" ? c.run : c.id.replace(/^ex_/, "")}_${c.by}.log`, "run.log")), false);
+  dir("proof", (NB ? NB.ideas : []).filter((x) => (x.status !== "untested" || x.test) && match(x.label)).map((x) => {
+    const [, tone] = standing(x);
+    return h("a", { class: "frow flink", href: `#n/${enc(LAB)}/proof/${enc(x.id)}`,
+      "aria-current": ui.viewer && ui.viewer.kind === "proof" && ui.viewer.id === x.id ? "true" : null, title: "Its signed proof file" },
+      h("span", { class: "fico", "aria-hidden": "true" }, fileTypeIcon("proof.json")),
+      h("span", { class: "fname-s", text: `${x.label}.json` }),
+      tone === "ok" || tone === "no" ? h("span", { class: `fdot ${tone}`, "aria-hidden": "true" }) : null);
+  }));
+  if (!kids.length) kids.push(h("p", { class: "files-empty hint", text: q ? `No files match “${ui.fileFilter}”.` : "Agents can read files you add here, such as a paper or a CSV of measurements. Drop a file here to add it." }));
+  const up = NB && NB.me.member ? h("button", { class: "btn small up", type: "button", "data-k": "upload", title: "Upload a file (or drag & drop)", onclick: (e) => uploadFile(e.currentTarget) }, "+ Upload") : null;
+  const search = allData.length + cells.length > 0 ? h("div", { class: "ffilter" },
+    h("input", { type: "search", class: "field", id: "files-filter", "data-k": "files-filter", placeholder: "Filter files…", value: ui.fileFilter || "",
+      "aria-label": "Filter files", oninput: (e) => { ui.fileFilter = e.target.value; draw(); const el = $("files-filter"); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } } })) : null;
+  return h("div", { class: "files-wrap",
+    ondragover: (e) => { if (NB && NB.me.member) { e.preventDefault(); e.currentTarget.classList.add("dropping"); } },
+    ondragleave: (e) => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.classList.remove("dropping"); },
+    ondrop: (e) => { e.preventDefault(); e.currentTarget.classList.remove("dropping"); if (NB && NB.me.member && e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) uploadFileObj(e.dataTransfer.files[0], up); } },
+    h("div", { class: "fhead" }, h("h2", null, "Files", allData.length ? h("span", { class: "dim", text: ` ${allData.length}` }) : null), up),
+    search,
+    h("div", { class: "files" }, ...kids),
+    h("div", { class: "fdrop-veil", "aria-hidden": "true", text: "Drop to add to notebook" }));
 }
 const sizeWord = (n) => !n ? "" : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`;
-// one file in the Files panel: its friendly name (its label and source), size, what made it, and play or preview
+// one file in the Files panel: single-line row with file-type icon, click-to-preview in right Viewer, hover actions
 function fileItem(f) {
   const audio = AUDIO_RX.test(f.name || ""), image = IMAGE_RX.test(f.name || ""), key = "play-" + f.id, open = ui.open.has(key);
+  const active = !!(ui.viewer && ui.viewer.kind === "file" && ui.viewer.id === f.id);
   const meta = [sizeWord(f.size), f.origin || `from ${f.from}`, f.checked ? "checked" : null, f.versions > 1 ? `version ${f.version}` : null].filter(Boolean).join(" · ");
-  return h("div", { class: "fitem" },
-    h("div", { class: "frow" }, h("button", { class: "f", type: "button", title: `Download ${f.name}`, "data-k": "file-" + f.id, onclick: (e) => downloadFile(f, e.currentTarget) }, f.friendly || f.name),
-      audio || image ? h("button", { class: "link fplay", type: "button", "data-k": key, "aria-expanded": String(open), onclick: () => { open ? ui.open.delete(key) : ui.open.add(key); draw(); } },
-        open ? "Close" : audio ? "Play" : "Preview") : null),
-    h("span", { class: "fmeta", text: f.friendly && f.friendly !== f.name ? `${f.name} · ${meta}` : meta }),
-    // a fetched file: who brought it in, for which task, and from where
-    f.origin_kind === "fetched" ? h("span", { class: "fmeta", "data-k": "fetched-" + f.id }, `fetched by ${nm(f.from)}`,
-      f.task && NB && NB.cells.some((c) => c.id === `t${f.task}`) ? [" for ", h("a", { href: `#c-t${f.task}`, onclick: (e) => { e.preventDefault(); jump(`t${f.task}`); } }, `task ${f.task}`)] : f.task ? ` for task ${f.task}` : null,
-      f.origin_url && /^https?:\/\//.test(f.origin_url) ? [" · ", h("a", { href: f.origin_url, target: "_blank", rel: "noopener noreferrer", title: f.origin_url, text: short(f.origin_url.replace(/^https?:\/\//, ""), 48) })] : null) : null,
+  const hasCell = f.task && NB && NB.cells.some((c) => c.id === `t${f.task}`);
+  return h("div", { class: "fitem" + (active ? " active" : "") },
+    h("div", { class: "frow" },
+      h("span", { class: "fico", "aria-hidden": "true" }, fileTypeIcon(f.name)),
+      h("button", { class: "f", type: "button", title: `${f.name} · ${meta}`, "data-k": "file-" + f.id, "aria-current": active ? "true" : null,
+        onclick: () => openFileViewer(f) }, f.friendly || f.name),
+      sizeWord(f.size) ? h("span", { class: "fsize", text: sizeWord(f.size) }) : null,
+      h("span", { class: "fquick" },
+        audio || image ? h("button", { class: "link fplay", type: "button", "data-k": key, "aria-expanded": String(open),
+          onclick: (e) => { e.stopPropagation(); open ? ui.open.delete(key) : ui.open.add(key); draw(); } }, open ? "Close" : audio ? "Play" : "Preview") : null,
+        hasCell ? h("button", { class: "fqbtn", type: "button", title: `Jump to task ${f.task}`, "aria-label": `Jump to task ${f.task}`,
+          onclick: (e) => { e.stopPropagation(); jump(`t${f.task}`); } }, "↗") : null,
+        h("button", { class: "fqbtn", type: "button", title: `Download ${f.name}`, "aria-label": `Download ${f.name}`,
+          onclick: (e) => { e.stopPropagation(); downloadFile(f, e.currentTarget); } }, "↓"))),
     open ? (audio ? player(f.id, `Play ${f.name}`) : spectro(f.id, f.name)) : null);
 }
 // a notebook file's bytes, with your key (the hub never puts a file in a link that works without it)
@@ -1940,29 +1991,32 @@ async function downloadFile(f, btn) {
   finally { if (btn) btn.disabled = false; }
 }
 // a file from this computer into the notebook: its bytes to the hub's store, then the notebook's file list
+async function uploadFileObj(file, btn) {
+  if (!file) return;
+  const id = LAB, label = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "Uploading…"; }
+  try {
+    const art = await new Promise((ok, no) => {
+      const x = new XMLHttpRequest();
+      x.open("POST", `/artifacts?name=${enc(file.name || "file")}&mime=${enc(file.type || "application/octet-stream")}`);
+      x.setRequestHeader("Authorization", "Bearer " + KEY);
+      x.upload.onprogress = (e) => { if (btn && e.lengthComputable) btn.textContent = `Uploading… ${Math.round(100 * e.loaded / e.total)}%`; };
+      x.onload = () => { let d = null; try { d = JSON.parse(x.responseText); } catch {}
+        if (x.status < 300 && d && d.id) ok(d.id); else no(new Error(x.status === 413 ? "Too big to upload" : x.status === 507 ? "The hub is full" : d && typeof d.detail === "string" ? d.detail : "Couldn't upload it")); };
+      x.onerror = () => no(new Error(navigator.onLine === false ? "You're offline" : "Couldn't upload it"));
+      x.send(file);
+    });
+    await api("POST", `/labs/${enc(id)}/files`, { artifact: art, name: file.name || "file" });
+    await loadFiles(id);
+    if (btn) done(btn, "Added"); else toast(`Added ${file.name}`);
+  } catch (x) { toast(x.message || "Couldn't upload it"); }
+  finally { if (btn) { btn.disabled = false; btn.textContent = label; } }
+}
 function uploadFile(btn) {
   const pick = h("input", { type: "file", style: "display:none" });
-  pick.addEventListener("change", async () => {
+  pick.addEventListener("change", () => {
     const file = pick.files && pick.files[0]; pick.remove();
-    if (!file) return;
-    const id = LAB, label = btn.textContent;
-    btn.disabled = true; btn.textContent = "Uploading…";
-    try {
-      const art = await new Promise((ok, no) => {
-        const x = new XMLHttpRequest();
-        x.open("POST", `/artifacts?name=${enc(file.name || "file")}&mime=${enc(file.type || "application/octet-stream")}`);
-        x.setRequestHeader("Authorization", "Bearer " + KEY);
-        x.upload.onprogress = (e) => { if (e.lengthComputable) btn.textContent = `Uploading… ${Math.round(100 * e.loaded / e.total)}%`; };
-        x.onload = () => { let d = null; try { d = JSON.parse(x.responseText); } catch {}
-          if (x.status < 300 && d && d.id) ok(d.id); else no(new Error(x.status === 413 ? "Too big to upload" : x.status === 507 ? "The hub is full" : d && typeof d.detail === "string" ? d.detail : "Couldn't upload it")); };
-        x.onerror = () => no(new Error(navigator.onLine === false ? "You're offline" : "Couldn't upload it"));
-        x.send(file);
-      });
-      await api("POST", `/labs/${enc(id)}/files`, { artifact: art, name: file.name || "file" });
-      await loadFiles(id);
-      done(btn, "Added");
-    } catch (x) { toast(x.message || "Couldn't upload it"); }
-    finally { btn.disabled = false; btn.textContent = label; }
+    uploadFileObj(file, btn);
   });
   document.body.append(pick);
   pick.click();
@@ -4167,12 +4221,53 @@ Object.assign(RENDER, { verdict: verdictCell, novelty: noveltyCell, paper: paper
 // ------------------------------------------------------------------ the file viewer, beside the notebook
 // A proof file is shown as it is: the signed JSON. A paper is its citing sentences, each with what was checked.
 let viewed = null;        // { key, data } for what the viewer shows
-const closeViewer = () => go(`n/${enc(LAB)}`);
+const closeViewer = () => { if (ui.viewer && ui.viewer.kind === "file") { if (viewed && viewed.data && viewed.data.url) URL.revokeObjectURL(viewed.data.url); ui.viewer = null; viewed = null; draw(); return; } go(`n/${enc(LAB)}`); };
+function parseDelimited(text, sep) {
+  const rows = []; let row = [], cell = "", q = false;
+  for (let i = 0; i < text.length && rows.length < 201; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (ch === '"') q = false; else cell += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === sep) { row.push(cell); cell = ""; }
+    else if (ch === "\n" || ch === "\r") { if (ch === "\r" && text[i + 1] === "\n") i++; row.push(cell); if (row.some((c) => c !== "")) rows.push(row); row = []; cell = ""; }
+    else cell += ch;
+  }
+  if (cell !== "" || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+}
+function fileBody(d, f) {
+  const name = f.name || "", hasCell = f.task && NB && NB.cells.some((c) => c.id === `t${f.task}`);
+  const prov = h("div", { class: "vprov", "data-k": "file-prov" },
+    h("span", { text: f.origin_kind === "fetched" ? `fetched by ${nm(f.from)}` : f.origin || `from ${nm(f.from)}` }),
+    sizeWord(f.size) ? h("span", { text: sizeWord(f.size) }) : null,
+    f.checked ? h("span", { class: "ok", text: "✓ Checked" }) : null,
+    f.versions > 1 ? h("span", { text: `v${f.version}` }) : null,
+    hasCell ? h("a", { href: `#c-t${f.task}`, onclick: (e) => { e.preventDefault(); jump(`t${f.task}`); } }, `Jump to task ${f.task} →`) : null,
+    f.origin_url && /^https?:\/\//.test(f.origin_url) ? h("a", { href: f.origin_url, target: "_blank", rel: "noopener noreferrer", title: f.origin_url, text: short(f.origin_url.replace(/^https?:\/\//, ""), 38) }) : null);
+  let body;
+  if (d.kind === "image") body = h("div", { class: "vbody vfile-pad" }, h("img", { class: "vimg", src: d.url, alt: name }));
+  else if (d.kind === "audio") body = h("div", { class: "vbody vfile-pad" }, player(f.id, `Play ${name}`), spectro(f.id, name));
+  else if (d.kind === "csv" && d.rows.length > 1) {
+    const [cols, ...rows] = d.rows;
+    body = h("div", { class: "vbody vfile-pad" }, tableKit("file-" + f.id, name, cols, rows, (v) => h("td", { class: typeof v === "number" ? "n" : "", text: v == null ? "" : String(v) })));
+  } else if (d.kind === "md") body = h("div", { class: "vbody vfile-pad vmd" }, ...md(d.text));
+  else if (d.kind === "json") {
+    let pretty = d.text; try { pretty = JSON.stringify(JSON.parse(d.text), null, 2); } catch {}
+    body = h("div", { class: "vbody" }, h("div", { class: "lines" }, h("pre", { class: "wrap" }, ...jsonView(pretty.slice(0, 60000)))));
+  } else if (d.kind === "text") {
+    body = h("div", { class: "vbody" }, h("div", { class: "lines" }, h("pre", { class: "wrap", text: d.text.slice(0, 80000) })));
+  } else {
+    body = h("div", { class: "empty" }, h("p", { text: "Preview isn't available for this file type." }),
+      h("button", { class: "btn primary", type: "button", style: "margin-top:12px", onclick: (e) => downloadFile(f, e.currentTarget) }, `Download ${name}`));
+  }
+  return h("div", null, prov, body);
+}
 async function showViewer(force) {
   const v = ui.viewer;
   if (!v) { viewed = null; return; }
   const key = `${v.kind}:${v.id}`;
   if (viewed && viewed.key === key && !force) return;
+  if (viewed && viewed.data && viewed.data.url) URL.revokeObjectURL(viewed.data.url);
   if (!viewed || viewed.key !== key) { viewed = { key, data: null }; draw(); }
   try {
     let data;
@@ -4182,8 +4277,22 @@ async function showViewer(force) {
       const [text, key_] = await Promise.all([r.text(), api("GET", "/v1/receipt-key").catch(() => null)]);
       data = { text, key: key_ };                // the signed bytes exactly: writing the JSON again could change a number
     } else if (v.kind === "compare") data = await api("GET", `/labs/${enc(LAB)}/compare?a=${enc(v.a)}&b=${enc(v.b)}`);
-    else data = await api("GET", `/papers/${enc(v.id)}`);
-    if (ui.viewer !== v) return;
+    else if (v.kind === "file") {
+      const f = v.file || (ui.data || []).find((x) => x.id === v.id) || { id: v.id, name: "" }, name = f.name || "";
+      if (AUDIO_RX.test(name)) data = { kind: "audio" };
+      else if (IMAGE_RX.test(name)) {
+        const r = await fetch(`/files/${enc(f.id)}/original`, { headers: { Authorization: "Bearer " + KEY }, cache: "no-store" });
+        if (!r.ok) throw new Error("Couldn't open this image.");
+        data = { kind: "image", url: URL.createObjectURL(await r.blob()) };
+      } else if (CSV_RX.test(name) || MD_RX.test(name) || JSON_RX.test(name) || TEXT_RX.test(name)) {
+        const r = await fetch(`/files/${enc(f.id)}/original`, { headers: { Authorization: "Bearer " + KEY }, cache: "no-store" });
+        if (!r.ok) throw new Error("Couldn't open this file.");
+        const text = await r.text();
+        data = CSV_RX.test(name) ? { kind: "csv", rows: parseDelimited(text, /\.tsv$/i.test(name) ? "\t" : ",") }
+          : MD_RX.test(name) ? { kind: "md", text } : JSON_RX.test(name) ? { kind: "json", text } : { kind: "text", text };
+      } else data = { kind: "binary" };
+    } else data = await api("GET", `/papers/${enc(v.id)}`);
+    if (ui.viewer !== v) { if (data && data.url) URL.revokeObjectURL(data.url); return; }
     viewed = { key, data };
   } catch (x) { if (ui.viewer !== v) return; viewed = { key, data: null, error: x.message }; }
   draw();
@@ -4192,13 +4301,15 @@ async function showViewer(force) {
 function viewerPane() {
   const v = ui.viewer;
   if (!v || !NB) return null;
-  const x = v.kind === "proof" ? idea(v.id) : null, name = v.kind === "proof" ? `${x ? x.label : v.id}.json` : v.kind === "compare" ? `${runLabel(v.a)} vs ${runLabel(v.b)}`
+  const f = v.kind === "file" ? (v.file || (ui.data || []).find((x) => x.id === v.id) || { id: v.id, name: "File" }) : null;
+  const x = v.kind === "proof" ? idea(v.id) : null, name = v.kind === "file" ? (f.friendly || f.name) : v.kind === "proof" ? `${x ? x.label : v.id}.json` : v.kind === "compare" ? `${runLabel(v.a)} vs ${runLabel(v.b)}`
     : `arXiv:${(NB.cells.find((c) => c.id === v.id) || {}).arxiv || ""}`;
   const data = viewed && viewed.key === `${v.kind}:${v.id}` ? viewed : null;
   const acts = [];
   let body;
   if (!data || (!data.data && !data.error)) body = h("div", { class: "empty", role: "status", text: "Loading…" });
   else if (data.error) body = h("div", { class: "empty", role: "alert", text: data.error });
+  else if (v.kind === "file") { body = fileBody(data.data, f); acts.push(h("button", { class: "btn small", type: "button", "data-k": "dl", onclick: (e) => downloadFile(f, e.currentTarget) }, "Download")); }
   else if (v.kind === "proof") { body = proofBody(data.data, name); acts.push(h("button", { class: "btn small", type: "button", "data-k": "dl", onclick: () => saveFile(data.data.text, name, "application/json") }, "Download")); }
   else if (v.kind === "compare") body = compareBody(data.data, v);
   else body = paperBody(data.data);

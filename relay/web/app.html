@@ -269,22 +269,48 @@ a.an:hover { text-decoration: underline; text-underline-offset: 2px; }
 .toc a.hit { display: block; white-space: normal; line-height: 1.45; padding: 5px 6px 5px 0; }
 .toc a.hit .dim { display: block; font-size: 12.5px; }
 .toc a.hit mark { padding: 0 1px; }
-.files { display: flex; flex-direction: column; font-family: var(--mono); font-size: 13.5px; }
-.files .dir { padding: 2px 0; }
-.files a, .files span.f { padding: 2px 0 2px 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.files a { text-decoration: none; }
-.files a:hover { text-decoration: underline; }
-.files span.f { color: var(--ink2); }
-.files button.f { text-align: left; border: 0; background: none; font: inherit; color: var(--blue); padding: 2px 0 2px 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
-.files button.f:hover { text-decoration: underline; }
-.files .up { align-self: flex-start; margin: 0 0 6px; font-family: var(--font, inherit); font-size: 13px; }
-.files a[aria-current="true"] { background: var(--wash); border-radius: 4px; font-weight: 500; }
-.files .fitem { display: flex; flex-direction: column; gap: 1px; padding: 3px 0 5px 16px; }
-.files .fitem .frow { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
-.files .fitem button.f { padding: 0; flex: 1 1 auto; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-.files .fplay { flex: none; font-family: var(--font, inherit); font-size: 13.5px; }
-.files .fmeta { font-family: var(--font, inherit); font-size: 13.5px; line-height: 1.35; color: var(--ink2); overflow-wrap: anywhere; }
+.files-wrap { position: relative; display: flex; flex-direction: column; gap: 8px; min-height: 180px; }
+.fhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.fhead h2 { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--ink); }
+.ffilter .field { min-height: 30px; padding: 4px 8px; font-size: 13px; background: var(--code); border-color: var(--line); }
+.ffilter .field:focus { background: var(--bg); border-color: var(--blue); }
+.files { display: flex; flex-direction: column; font-size: 13.5px; }
+.fdir { margin-bottom: 4px; }
+.fdir > summary { list-style: none; display: flex; align-items: center; gap: 5px; padding: 4px 4px; border-radius: 4px; cursor: pointer;
+  font-size: 12.5px; font-weight: 600; color: var(--ink2); user-select: none; }
+.fdir > summary::-webkit-details-marker { display: none; }
+.fdir > summary:hover { background: var(--hover); color: var(--ink); }
+.fdir > summary .fchev { display: inline-block; width: 10px; transition: transform .12s ease; }
+.fdir[open] > summary .fchev { transform: rotate(90deg); }
+.fdir > summary .fcnt { margin-left: auto; font-weight: 400; font-size: 12px; opacity: .75; }
+.files .fitem { display: flex; flex-direction: column; gap: 2px; padding: 1px 0; }
+.files .frow { display: flex; align-items: center; gap: 7px; padding: 4px 6px 4px 12px; border-radius: 4px; position: relative; min-width: 0; text-decoration: none; color: var(--ink); }
+.files .frow:hover { background: var(--hover); }
+.files .fitem.active > .frow, .files a[aria-current="true"] { background: var(--wash); color: var(--blue-ink); font-weight: 500; }
+.files .fico { flex: none; display: inline-flex; color: var(--ink2); }
+.files .fico svg { width: 14px; height: 14px; }
+.files .fitem.active .fico { color: var(--blue); }
+.files .fitem button.f, .files .fname-s { flex: 1 1 auto; min-width: 0; text-align: left; border: 0; background: none; font: inherit; color: inherit; padding: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.files .fsize { flex: none; font-size: 12px; color: var(--ink2); font-variant-numeric: tabular-nums; }
+.files .fdot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+.files .fdot.ok { background: var(--green); }
+.files .fdot.no { background: var(--red); }
+.files .fquick { display: none; position: absolute; right: 4px; top: 50%; transform: translateY(-50%); align-items: center; gap: 3px; background: var(--hover); padding-left: 6px; border-radius: 4px; }
+.files .fitem.active .fquick { background: var(--wash); }
+.files .frow:hover .fsize, .files .frow:focus-within .fsize { opacity: 0; }
+.files .frow:hover .fquick, .files .frow:focus-within .fquick { display: inline-flex; }
+.files .fqbtn { width: 22px; height: 22px; border: 0; border-radius: 3px; background: transparent; color: var(--ink2); display: inline-flex; align-items: center; justify-content: center; font-size: 13px; }
+.files .fqbtn:hover { background: var(--bg); color: var(--ink); }
+.files .fplay { flex: none; font-family: var(--sans); font-size: 12.5px; }
 .files .fitem .player, .files .fitem .spectro { margin-top: 4px; width: 100%; }
+.fdrop-veil { display: none; position: absolute; inset: 0; z-index: 6; border: 1.5px dashed var(--blue); border-radius: 6px;
+  background: var(--wash); opacity: .95; place-items: center; text-align: center; padding: 14px; color: var(--blue-ink); font-weight: 500; pointer-events: none; }
+.files-wrap.dropping .fdrop-veil { display: grid; }
+.vprov { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 14px; border-bottom: 1px solid var(--line2); background: var(--code); font-size: 13px; color: var(--ink2); }
+.vfile-pad { padding: 14px 16px 24px; }
+.vimg { display: block; max-width: 100%; height: auto; border: 1px solid var(--line2); border-radius: 4px; }
+.vmd { font: 400 15px/1.6 var(--serif); }
 .player { height: 32px; max-width: 360px; }
 .spectro { display: block; width: 100%; max-width: 480px; height: auto; aspect-ratio: 240 / 128; border: 1px solid var(--line2); border-radius: 3px; background: #FFFFFF; image-rendering: auto; }
 .dcfig { flex: 0 1 480px; min-width: 240px; margin: 0; }
