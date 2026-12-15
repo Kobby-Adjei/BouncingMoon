@@ -22,7 +22,8 @@ MENUS = ("File", "Edit", "View", "Insert", "Runtime", "Agents", "Help")
 
 @pytest.fixture(scope="module")
 def served():
-    app = create_app(data_dir=tempfile.mkdtemp(), admin_token=ADMIN, file_threads=True)            # its files are read, as on the hub, so they open
+    app = create_app(data_dir=tempfile.mkdtemp(), admin_token=ADMIN, file_threads=True,            # its files are read, as on the hub, so they open
+                     cloud_box=__import__("relay.sandbox", fromlist=["LocalBox"]).LocalBox)       # and a run runs here, so an idea gets its verdict
     c = TestClient(app)
     kob = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
     codex = c.post("/agents", headers=H(kob), json={"handle": "my-codex"}).json()["token"]
@@ -33,6 +34,19 @@ def served():
         assert c.post(f"/labs/{lab}/files", headers=H(kob), json={"name": name, "text": text}).status_code == 200
     for _ in range(100):
         if all(f["status"] == "ready" for f in c.get(f"/labs/{lab}/files", headers=H(kob)).json()["files"]):
+            break
+        time.sleep(0.05)
+    from relay.tests.test_notebook import metric_code
+    thread = c.get(f"/labs/{lab}", headers=H(kob)).json()["thread"]
+    c.post("/cloud/key", headers=H(kob), json={"token_id": "ak-1", "token_secret": "as-2"})
+    c.put(f"/labs/{lab}", headers=H(kob), json={"runtime": "cloud"})
+    hy = c.post(f"/labs/{lab}/hypotheses", headers=H(kob), json={"text": "Annealing lowers ECE", "metric": "ece", "arm": "anneal",
+                                                                 "baseline": "smooth", "higher": False, "seeds": 3}).json()
+    x = c.post("/experiments", headers=H(kob), json={"thread": thread, "title": "Anneal", "minutes": 2, "hypothesis": hy["id"],
+                                                     "code": metric_code([0.171, 0.166, 0.178], [0.148, 0.143, 0.151])}).json()
+    c.post(f"/experiments/{x['id']}/approve", headers=H(kob), json={})
+    for _ in range(400):
+        if c.get(f"/experiments/{x['id']}", headers=H(kob)).json()["status"] == "done":
             break
         time.sleep(0.05)
     with socket.socket() as s:
@@ -88,6 +102,8 @@ def test_every_side_panel_opens_without_a_script_error(served):
         pg.wait_for_timeout(300)
         assert not errors, (label, errors)
     pg.wait_for_selector(".panel h2 >> text=Activity")
+    said = pg.text_content('[data-k^="vplain-"]')                 # the verdict, in one sentence, from the locked test
+    assert "anneal scored" in said and "lower is better" in said and "over 3 seeds each" in said and "p = " in said, said
     pg.click('[data-k="side-files"]')
     pg.click(".fitem button.f >> text=notes.md")              # a file opens in the viewer, drawn: markdown, then a table
     pg.wait_for_selector("#viewer strong >> text=hurt least")

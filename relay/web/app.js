@@ -4156,6 +4156,18 @@ function ideaChecks(x, prefix) {              // the checks, each a mark and two
   return out;
 }
 const proofLink = (x) => h("a", { class: "mono", href: `#n/${enc(LAB)}/proof/${enc(x.id)}`, "data-k": "proof-" + x.id, title: "Its signed proof file: anyone can check it without trusting this hub", text: `proof/${x.label}.json` });
+function verdictSummary(x, word, tone) {       // the verdict in one plain sentence; the numbers behind it are in the stats below
+  const t = x.gates && x.gates.code && x.gates.code.test, st = x.stats;
+  if (!t || !st || !st.arms || !st.arms[t.arm] || !st.arms[t.baseline]) return null;
+  const A = st.arms[t.arm], B = st.arms[t.baseline];
+  if (A.mean == null || B.mean == null || !isFinite(A.mean) || !isFinite(B.mean)) return null;
+  const metric = x.test && x.test.metric ? ` ${x.test.metric}` : "", n = Math.min(A.n || 0, B.n || 0);
+  const p = t.wrong_way ? t.p_loss : t.p_win;
+  const tail = [st.diff != null ? `${signed(st.diff)}, ${t.higher ? "higher" : "lower"} is better` : "", n ? `over ${n} seed${n === 1 ? "" : "s"} each` : "",
+    p != null ? `p = ${pval(p)}, bar ${t.alpha}` : ""].filter(Boolean).join("; ");
+  return h("p", { class: "vplain", "data-k": "vplain-" + x.id }, h("span", { class: `vplain-tag ${tone}`, text: `${word}. ` }),
+    `${t.arm} scored ${num(A.mean)}${metric} against ${num(B.mean)} for ${t.baseline}${tail ? ` (${tail})` : ""}.`);
+}
 function verdictCell(c, n) {
   const x = idea(c.idea);
   if (!x) return null;
@@ -4174,6 +4186,7 @@ function verdictCell(c, n) {
   const g = x.gates || {}, rv = g.rival;
   return cell(c.id, { n, mark: tick() },
     h("div", { class: "box by" }, h("pre", { class: "one", title: x.text }, kw("verdict:"), ` ${iname(x)}`, h("span", { class: "c", text: `   # ${x.label}` })), byline(null)),
+    verdictSummary(x, word, tone),
     plot, countedLine(x),
     h("div", { class: "checks ruled" }, ...ideaChecks(x, c.id + "-"), h("span", { class: "standing " + tone, text: word }), h("span", { class: "end" }, overrule, proofLink(x))),
     rv && rv.state === "pass" && rv.notice ? h("p", { class: "hint", "data-k": "second-notice-" + x.id, text: rv.notice }) : null,
