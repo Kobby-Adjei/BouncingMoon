@@ -1781,7 +1781,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         now = _now()
         woke = min(body.woke, now) if body.woke else None
         with store.tx() as c:
-            was = c.execute("SELECT listener_seen, listener_ok, listener_why, listener_cleared FROM agents WHERE handle=?", (me["handle"],)).fetchone()
+            was = c.execute("SELECT listener_seen, listener_ok, listener_why, listener_cleared, listener_woke FROM agents WHERE handle=?", (me["handle"],)).fetchone()
             c.execute("UPDATE agents SET listener_app=?, listener_seen=?,"
                       " listener_woke=COALESCE(?, listener_woke), listener_machine=COALESCE(?, listener_machine),"
                       " listener_release=COALESCE(?, listener_release) WHERE handle=?",
@@ -2306,7 +2306,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             r = c.execute("SELECT * FROM agents WHERE handle=?", (handle,)).fetchone()
             if not r or r["role"] != "agent":
                 raise HTTPException(404, f"no agent @{handle}")
-            if not (me["role"] == "admin" or person_of(c, handle) == me["handle"]):
+            if person_of(c, handle) != me["handle"]:
                 raise HTTPException(403, "only the agent's person can do this")
             if not providers.clear_not_answering(c, handle, _now()):
                 raise HTTPException(409, f"{r['display_name'] or handle} isn't marked as not answering any more.")

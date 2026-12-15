@@ -336,3 +336,20 @@ def test_signed_out_isnt_set_aside_and_every_stuck_helper_row_can_hand_the_work_
     row = js[js.index('p.kind === "asleep" && p.fix === "sign_in"'):js.index('else if (p.kind === "asleep") {')]
     assert 'p.why === "not_answering" && p.mine && can' in row and '"Try again"' in row and "/try-again" in row
     assert "theirs(p);" in row                                             # give it to another agent, or drop it
+
+
+def test_a_woken_app_that_starts_nothing_is_not_answering_after_all(hub, monkeypatch):
+    app, c, kobby, _ = hub
+    tok, lab = helper_lab(c, kobby, NOT_ANSWERING)
+    c.post(f"/labs/{lab['id']}/tasks", headers=H(kobby), json={"to": "cx", "what": "Find the two benchmarks"})
+    assert c.post("/agents/cx/try-again", headers=H(kobby)).status_code == 200
+    assert c.post("/agents/cx/try-again", headers=H(ADMIN)).status_code == 403       # its person only
+    import time
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "claude-code", "woke": time.time(), "health": NOT_ANSWERING})
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "claude-code", "health": NOT_ANSWERING})
+    assert seen(c, kobby, "cx")["listener"]["health"]["ok"]                 # mid-wake: the old check, repeated
+    from relay import providers
+    monkeypatch.setattr(providers, "WOKEN_GRACE", -1)                      # the wake is long past, and no task started
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "claude-code", "health": NOT_ANSWERING})
+    assert seen(c, kobby, "cx")["listener"]["health"] == NOT_ANSWERING
+    assert any(p["kind"] == "asleep" for p in c.get(f"/labs/{lab['id']}", headers=H(kobby)).json()["problems"])

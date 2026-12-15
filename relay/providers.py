@@ -152,11 +152,20 @@ def clear_not_answering(c, handle: str, now: float) -> bool:
                      " AND listener_why='not_answering'", (now, handle)).rowcount > 0
 
 
+WOKEN_GRACE = 180       # a woken app that answers starts its task well within this
+
+
 def stale_health(was, ok: bool, reason, now: float) -> bool:
     """The helper says "not answering" again, but only from what it found before the hub set that aside: it repeats
-    its last check with every report until it checks again (after a wake, or each half hour), so the repeat is old news."""
-    cleared = was["listener_cleared"] if was is not None and "listener_cleared" in was.keys() else None
-    return bool(not ok and reason == "not_answering" and cleared and now - cleared < CLEARED_FOR)
+    its last check with every report until it checks again (after a wake, or each half hour), so the repeat is old news.
+    Not once the helper has woken the app since, and the app hasn't started a task in WOKEN_GRACE: then it's dead after
+    all, and the report counts. (An app that answers starts its task, which sets it aside again, after the wake.)"""
+    keys = was.keys() if was is not None else ()
+    cleared = was["listener_cleared"] if "listener_cleared" in keys else None
+    if not (not ok and reason == "not_answering" and cleared and now - cleared < CLEARED_FOR):
+        return False
+    woke = was["listener_woke"] if "listener_woke" in keys else None
+    return not (woke and woke > cleared and now - woke > WOKEN_GRACE)
 
 
 def helper_trouble(r, whose: str) -> str:
