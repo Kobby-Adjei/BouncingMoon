@@ -143,9 +143,10 @@ WRITING = ("How to write for the person (every result, summary, plan, question a
            "\"Next:\" (what happens next) or \"Needs from you:\" (what only the person can decide). If the person says it's "
            "unclear, say it again shorter and plainer, never longer.")
 # How agents spend their time: measure, don't read forever (in every briefing, after the capability card)
-WORK_RULE = ("Working rule: read at most about 5 sources, then propose a small pilot run. Prefer measuring over reading. "
-             "Proposing a run means SUBMITTING it with run_experiment (fetch its data first with fetch_dataset): that is what "
-             "shows the person the Approve button. Never end with \"I'd propose…\" for a run you could submit now.")
+WORK_RULE = ("Working rule, for work you were given: read at most about 5 sources, then propose a small pilot run. Prefer measuring "
+             "over reading. Proposing a run means SUBMITTING it with run_experiment (fetch its data first with fetch_dataset): that "
+             "is what shows the person the Approve button. Never end with \"I'd propose…\" for a run you could submit now. When the "
+             "person only asked or wondered, answer first and offer the run with an Approve button instead.")
 # How agents meet a question they can't settle alone: decide, propose, and let the person press one button
 DECIDE_RULE = ("Decide and propose: when something is unclear, choose a sensible default and propose it as ONE concrete plan "
                "with an Approve button (ask_person with options, or show with a choices block). Don't stop as stuck to ask an "
