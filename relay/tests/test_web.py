@@ -1142,8 +1142,9 @@ def test_narration_comes_first_and_the_work_folds_under_it():
     # the plan card went: the contents carry the steps and the current step's work; Catch me up is in Agents
     assert "function planCard()" not in js and '{ label: "Catch me up"' in js and '{ to: lead, what: "Catch me up" }' in js and '"you are here"' not in js
     assert ".workbody {" in html and ".plancell {" not in html and ".prow {" not in html
-    # no new looping animation: working reuses the blink that was there
-    assert html.count("@keyframes") == 4 and "@keyframes blink" in html
+    # working cells reuse blink; the only added keyframes are the compositor-only boot/notebook loader (bm-*)
+    assert html.count("@keyframes") == 10 and "@keyframes blink" in html and "@keyframes bm-bounce" in html
+    assert "ICON.load(" in js and 'class="bm-load"' in html
 
 
 def test_what_waits_on_you_is_pinned_at_the_top_even_after_a_long_code_cell():

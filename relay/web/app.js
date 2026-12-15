@@ -43,6 +43,13 @@ const ICON = {
   mark: (px = 30) => s("svg", { viewBox: "0 0 64 64", width: px, height: px, "aria-hidden": "true", class: "mark" },
     s("path", { d: "M30 10a22 22 0 0 0 0 44z", fill: "currentColor" }),
     s("path", { d: "M34 10.4a22 22 0 0 1 0 43.2", fill: "none", stroke: "currentColor", "stroke-width": px < 24 ? "6" : "4", "stroke-linecap": "round", "stroke-dasharray": px < 24 ? "0 17.5" : "0 10.6", "stroke-dashoffset": px < 24 ? "-3.5" : null })),
+  load: (say, cls = "boot") => h("div", { class: cls, role: "status" },
+    h("div", { class: "bm-load", "aria-hidden": "true" },
+      h("span", { class: "bm-floor" }),
+      h("span", { class: "bm-moon" },
+        s("svg", { viewBox: "0 0 64 64" }, s("path", { d: "M30 10a22 22 0 0 0 0 44z" })),
+        h("i"), h("i"), h("i"), h("i"), h("i"), h("i"))),
+    say ? h("p", { class: "bm-say", text: say }) : h("span", { class: "vh", text: "Loading…" })),
   down: () => pic(9, 6, s("path", { d: "M1 1l3.5 3.5L8 1", ...line, "stroke-width": "1.4" })),
   toc: () => pic(16, 14, s("path", { d: "M1 2h14M1 7h14M1 12h9", ...line, "stroke-width": "1.6" })),
   files: () => pic(16, 14, s("path", { d: "M1 2.5h5l1.5 2H15v8H1z", ...line })),
@@ -1283,9 +1290,9 @@ async function openNotebook(id) {
   ui.activityPerson = "";
   restoreDrafts(); restoreNoteEdit();
   loadFiles(id);
-  fill(app, shell(h("div", { class: "empty notebook-load", role: "status", text: "Opening notebook…" })));
+  fill(app, shell(ICON.load("Opening notebook…", "boot notebook-load")));
   const seq = nbSeq;                          // still opening after a while: say it's on its way, so it doesn't look stuck
-  const slow = setTimeout(() => { const el = app.querySelector(".notebook-load[role=status]"); if (el && seq === nbSeq && !NB) el.textContent = "Still opening. A big notebook takes a little longer the first time."; }, 8000);
+  const slow = setTimeout(() => { const el = app.querySelector(".notebook-load .bm-say"); if (el && seq === nbSeq && !NB) el.textContent = "Still opening. A big notebook takes a little longer the first time."; }, 8000);
   try { await refresh(true); } finally { clearTimeout(slow); }
   if (LAB === id && NB && !ui.target && !ui.viewer) requestAnimationFrame(() => {   // it opens where the work is, never at the top of a long notebook
     if (LAB !== id) return;
