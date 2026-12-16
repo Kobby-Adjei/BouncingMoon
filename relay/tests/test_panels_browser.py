@@ -172,6 +172,21 @@ def test_every_menu_and_sheet_opens_without_a_script_error(served):
     pg.wait_for_selector('[data-k="notebooks-desk"] .desk-row')
     pg.keyboard.press("Escape")
     assert not errors, errors
+    pg.wait_for_selector("dialog[open]", state="detached")
+    for _ in range(4):                                         # File > Start a subnotebook…: it opens the new notebook
+        if not pg.locator(".menu[role=menu]").count():
+            pg.click('[data-k="m-File"]')
+        try:
+            pg.locator(".menu[role=menu] button").filter(has=pg.locator(".ml > span:last-child", has_text=re.compile("^Start a subnotebook…$"))).click(no_wait_after=True, timeout=5000)
+            break
+        except Exception:
+            pg.keyboard.press("Escape")
+    pg.wait_for_selector('[data-k="sub-question"]')
+    pg.fill('[data-k="sub-question"]', "Does the edit make it a better agent?")
+    pg.click('dialog[open] button[type="submit"]', no_wait_after=True)
+    pg.wait_for_selector('[data-k="parent-crumb"]')
+    assert lab not in pg.url, pg.url
+    assert not errors, errors
     pg.close()
     pg, errors = _open(b, port, kob, lab, 390)                # a phone: the dock opens each panel as a sheet, then its one menu
     pg.wait_for_selector('[data-k="phone-dock"]')
