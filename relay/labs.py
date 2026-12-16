@@ -143,9 +143,10 @@ WRITING = ("How to write for the person (every result, summary, plan, question a
            "\"Next:\" (what happens next) or \"Needs from you:\" (what only the person can decide). If the person says it's "
            "unclear, say it again shorter and plainer, never longer.")
 # How agents spend their time: measure, don't read forever (in every briefing, after the capability card)
-WORK_RULE = ("Working rule: read at most about 5 sources, then propose a small pilot run. Prefer measuring over reading. "
-             "Proposing a run means SUBMITTING it with run_experiment (fetch its data first with fetch_dataset): that is what "
-             "shows the person the Approve button. Never end with \"I'd propose…\" for a run you could submit now.")
+WORK_RULE = ("Working rule, for work you were given: read at most about 5 sources, then propose a small pilot run. Prefer measuring "
+             "over reading. Proposing a run means SUBMITTING it with run_experiment (fetch its data first with fetch_dataset): that "
+             "is what shows the person the Approve button. Never end with \"I'd propose…\" for a run you could submit now. When the "
+             "person only asked or wondered, answer first and offer the run with an Approve button instead.")
 # How agents meet a question they can't settle alone: decide, propose, and let the person press one button
 DECIDE_RULE = ("Decide and propose: when something is unclear, choose a sensible default and propose it as ONE concrete plan "
                "with an Approve button (ask_person with options, or show with a choices block). Don't stop as stuck to ask an "
@@ -1949,9 +1950,10 @@ class Labs:
         if left:
             lines.append("- Budget: " + "; ".join(left) + ".")
         if autopilot_on(r):
-            lines.append("- Autopilot is on: submit runs; they start without approval within the caps (the budget, the cloud minutes, "
+            lines.append("- Autopilot is on: for work you were given, submit runs; they start without approval within the caps (the budget, the cloud minutes, "
                          f"each run's model cap), and your task's model is approved too. A run on a GPU, one that needs the internet, "
-                         f"one over {LONG_MINUTES} minutes or one past a cap still waits for the head.")
+                         f"one over {LONG_MINUTES} minutes or one past a cap still waits for the head. When the person only asked or wondered, "
+                         "answer first and offer the run with an Approve button.")
         else:
             lines.append("- Approval: " + ("run_code in the cloud runs without asking; " if has_cloud(r) and rule else
                                            "run_code waits for the head's OK; " if has_cloud(r) else "")

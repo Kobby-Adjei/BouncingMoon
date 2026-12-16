@@ -38,6 +38,28 @@ CREATE INDEX IF NOT EXISTS lab_tasks_by_owner ON lab_tasks(owner, status);
 CREATE INDEX IF NOT EXISTS lab_tasks_by_msg ON lab_tasks(msg);
 """
 OPEN = ("waiting", "working")
+# a person's own words to an agent: what they mean is the agent's to read, not the hub's to guess. A question, a passing
+# thought or an order all arrive the same way; the agent tells them apart and answers with the tools it has (a reply,
+# ask_person, show). Before this, every message read as an order and the lab rules said to submit, so "what about Qwen?"
+# came back as two runs.
+PERSON_SAID = ("They wrote this to you themselves. Read what they mean before you act. A question or a passing thought "
+               "(\"what about…\", \"have we…\", \"could we…\") gets an answer first, in plain words, from what the lab already "
+               "knows. If work would help, offer it as one proposal with an Approve button (ask_person with options, or show "
+               "with choices) and wait for their press: don't submit runs, hand on tasks or move the step for it until they say "
+               "yes. If they asked you to do something, or said yes to something you offered, do it.")
+
+
+def said_by_person(c, r) -> bool:
+    """A task that is a person's own words to the agent: a plain ask from a person, not a step's coordination, a check, a
+    run's follow-up or the test of an idea (those are work by their nature)."""
+    k = r.keys()
+    if r["kind"] != "work" or r["checks"] or ("purpose" in k and r["purpose"]) or ("run" in k and r["run"]) or ("hypothesis" in k and r["hypothesis"]):
+        return False
+    from .talk import SUBMIT
+    if (r["what"] or "").startswith(SUBMIT[:60]):    # a go-ahead the hub turned into its order (talk._reroute): already a yes
+        return False
+    g = c.execute("SELECT role FROM agents WHERE handle=?", (r["giver"],)).fetchone()
+    return bool(g and g["role"] == "human")
 OPEN_MAX = 40                 # open tasks in one lab
 QUIET_AFTER = 1200            # seconds a task can say "working" without a sign of life before it "went quiet"
 FIX_ROUNDS = 2                # a failed check's fix, then its check failing again: this many rounds, then the person decides
@@ -655,6 +677,7 @@ class Tasks:
             ctx = {"task": self.out(c, self.row(c, n)), "lab": {"id": lab["id"], "name": lab["name"], "question": lab["question"]}}
             steps = json.loads(lab["steps"])
             ctx["step"] = steps[r["step"]] if 0 <= r["step"] < len(steps) else None
+            ctx["from_person"] = said_by_person(c, r)
             ctx["rules"] = json.loads(lab["rules"])
             from .labs import brief_of
             ctx["brief"] = brief_of(lab)
@@ -1370,7 +1393,7 @@ class Tasks:
         by_lab: dict = {}
         for r in rows:
             by_lab.setdefault(r["lab"], []).append(r)
-        out = []
+        out, personal = [], False
         talk = getattr(self.hub, "talk", None)
         from .labs import brief_of
         for lid, rs in by_lab.items():
@@ -1390,13 +1413,18 @@ class Tasks:
                 if held:                           # held for the head's OK (loop.py), its model, a withdrawn idea: not to start yet
                     out.append(f"- Task {r['id']} from {r['giver']}, not yet: {held}")
                     continue
-                out.append(f"- Task {r['id']} from {r['giver']}{' (working)' if r['status'] == 'working' else ''}: {what}" + (f" {extra}" if extra else "")
+                own = said_by_person(c, r)
+                personal = personal or own
+                out.append(f"- Task {r['id']} from {r['giver']}{' (working)' if r['status'] == 'working' else ''}: "
+                           + (f"in their own words, “{what}”" if own else what) + (f" {extra}" if extra else "")
                            + (f" ({r['note']})" if r["note"] and r["status"] == "waiting" else ""))
                 if talk:
                     said = talk.lines(c, r["id"], me)
                     out += [f"    {x}" for x in said]
                     if shown is not None:
                         shown += talk.ids(c, r["id"])
+        if personal:                               # a person's own words: theirs to mean, the agent's to read
+            out.append("A task in their own words: " + PERSON_SAID)
         out.append("Do one: start_task, do the work, then finish_task with the result (a check needs a verdict). "
                    "If something is unclear, propose a default with an Approve button (ask_person or show) instead of "
                    "stopping. Finish with stuck only for a real blocker, naming the one action that unblocks it.")

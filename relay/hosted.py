@@ -2412,7 +2412,11 @@ class Hosted:
 
     def task_text(self, ctx: dict) -> str:
         t = ctx["task"]
-        lines = [f"Your task (task {t['id']}, from {t['giver']}): {t['what']}" + (f"\n{t['brief']}" if t.get("brief") else "")]
+        if ctx.get("from_person"):                   # the person's own words: theirs to mean, the agent's to read (tasks.PERSON_SAID)
+            from .tasks import PERSON_SAID
+            lines = [f"Task {t['id']}. {t['giver']} wrote to you: “{t['what']}”\n{PERSON_SAID}" + (f"\n{t['brief']}" if t.get("brief") else "")]
+        else:
+            lines = [f"Your task (task {t['id']}, from {t['giver']}): {t['what']}" + (f"\n{t['brief']}" if t.get("brief") else "")]
         if t.get("run"):                               # a follow-up: the run's own output, so the agent reads the real numbers
             with self.hub.store.ro() as c:
                 x = c.execute("SELECT * FROM experiments WHERE id=?", (t["run"],)).fetchone()

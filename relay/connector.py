@@ -794,7 +794,12 @@ def mount(app, hub) -> None:
         except (TaskError, LabError, TypeError, ValueError) as e:
             raise ToolError(str(e) if not isinstance(e, (TypeError, ValueError)) else "task: the task number.")
         t = x["task"]
-        lines = [f"Task {t['id']} from {t['giver']} in lab {x['lab']['id']} ({x['lab']['name']}): {t['what']}" + (f"\n{t['brief']}" if t.get("brief") else "")]
+        if x.get("from_person"):                     # the person's own words: theirs to mean, the agent's to read (tasks.PERSON_SAID)
+            from .tasks import PERSON_SAID
+            lines = [f"Task {t['id']} in lab {x['lab']['id']} ({x['lab']['name']}). {t['giver']} wrote to you: “{t['what']}”\n{PERSON_SAID}"
+                     + (f"\n{t['brief']}" if t.get("brief") else "")]
+        else:
+            lines = [f"Task {t['id']} from {t['giver']} in lab {x['lab']['id']} ({x['lab']['name']}): {t['what']}" + (f"\n{t['brief']}" if t.get("brief") else "")]
         if x["lab"]["question"]:
             lines.append(f"The lab's question: {x['lab']['question']}")
         if x.get("step"):
