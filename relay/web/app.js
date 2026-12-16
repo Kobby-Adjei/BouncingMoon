@@ -1510,7 +1510,7 @@ async function startSubnotebookSheet(fromIdea) {
       if (!q) { err.textContent = "Write a question for this subnotebook."; qIn.focus(); throw new Error("Write a question for this subnotebook."); }
       created = await api("POST", `/labs/${enc(LAB)}/subnotebooks`, { question: q, ...(chosen ? { from_idea: chosen.id } : {}) });
     } });
-  if (ok && created && created.id) { await loadLabs(); go(`n/${enc(created.id)}`); }
+  if (ok && created && created.id) { go(`n/${enc(created.id)}`); done(null, `Started ${created.name || "the subnotebook"}`); }
 }
 const MENUS = () => [["File", fileMenu], ["Edit", editMenu], ["View", viewMenu], ["Insert", insertMenu], ["Runtime", runtimeMenu], ["Agents", agentsMenu], ["Help", helpMenu]];
 function topRow() {
