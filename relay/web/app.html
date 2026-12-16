@@ -1527,6 +1527,28 @@ button.pulse-info:hover { background: var(--hover); }
 /* Plain-English verdict summary and two-line arm comparison bars */
 .vplain { margin: 10px 0 6px; font-size: 15px; line-height: 1.5; color: var(--ink); }
 .vplain-tag { font-weight: 600; }
+/* All Notebooks Desk: pure paper hairline rows with live state */
+.desk-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.desk-tabs { display: inline-flex; gap: 4px; flex: none; }
+.desk-tabs button { border: 0; background: none; padding: 4px 8px; border-radius: 4px; font-size: 13.5px; color: var(--ink2); }
+.desk-tabs button:hover { background: var(--hover); color: var(--ink); }
+.desk-tabs button.on { color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
+.desk-list { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.desk-row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; width: 100%; padding: 11px 6px;
+  border: 0; border-bottom: 1px solid var(--line2); background: transparent; text-align: left; }
+.desk-row:hover { background: var(--hover); }
+.desk-row.cur { background: var(--hover); }
+.desk-left { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.desk-title { font-size: 15px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.desk-q { font-size: 13.5px; color: var(--ink2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.desk-right { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: 13.5px; white-space: nowrap; }
+.desk-st { font-weight: 500; }
+.desk-st.dim { font-weight: 400; color: var(--ink2); }
+.desk-time { font-size: 13.5px; color: var(--ink2); font-variant-numeric: tabular-nums; }
+@media (max-width: 560px) {
+  .desk-row { flex-direction: column; gap: 4px; }
+  .desk-right { flex-direction: row; align-items: baseline; gap: 10px; }
+}
 
 /* Loading: the mark bounces. The half moon falls, squashes on the floor and springs back up; its six dots wax in on the
    way up, so at the top the moon is whole, and wane on the way down; the floor's shadow tightens as it rises and a ripple

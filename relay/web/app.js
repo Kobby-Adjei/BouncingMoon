@@ -7242,26 +7242,52 @@ async function openSheet() {
   let all;
   try { [all] = await Promise.all([api("GET", "/labs?archived=1"), loadNeeds(true)]); } catch (x) { return toast(x.message); }
   LABS = all.filter((l) => !l.archived);
-  const q = input({ type: "search", placeholder: "Search your notebooks", "aria-label": "Search your notebooks" });
-  const arch = h("input", { type: "checkbox", id: `f${++uid}` });
-  const list = h("div", { class: "tablewrap" });
+  const archCount = all.filter((l) => l.archived).length;
+  let showArch = false;
+  const q = input({ type: "search", placeholder: "Filter notebooks…", "aria-label": "Filter notebooks" });
+  const tabs = archCount ? h("div", { class: "desk-tabs", role: "group", "aria-label": "Which notebooks" }) : null;
+  const list = h("div", { class: "desk-list", "data-k": "notebooks-desk" });
+  const paintTabs = () => {
+    if (!tabs) return;
+    fill(tabs, [
+      h("button", { type: "button", "aria-pressed": String(!showArch), class: !showArch ? "on" : null, "data-k": "desk-active",
+        onclick: (e) => { showArch = false; paintTabs(); paint(); tabs.querySelector('[data-k="desk-active"]').focus(); } }, `Active (${LABS.length})`),
+      h("button", { type: "button", "aria-pressed": String(showArch), class: showArch ? "on" : null, "data-k": "desk-archived",
+        onclick: (e) => { showArch = true; paintTabs(); paint(); tabs.querySelector('[data-k="desk-archived"]').focus(); } }, `Archived (${archCount})`)]);
+  };
+  const stateOf = (l, nNeed) => {
+    if (l.archived) return ["Archived", "dim"];
+    if (nNeed) return [`Needs you · ${nNeed}`, "need"];
+    if (l.autopilot) return [`Autopilot${l.current ? " · " + l.current.name : ""}`, ""];      // running by itself: said, not coloured
+    if (l.paused) return ["Paused", "dim"];
+    if (l.waiting) return ["Not started", "dim"];
+    const step = l.steps && l.steps.length ? `Step ${(l.step || 0) + 1} of ${l.steps.length}` : "";
+    return [[step, l.current && l.current.name].filter(Boolean).join(" · ") || "Active", "dim"];
+  };
   const paint = () => {
     const need = NEEDS.by_lab || {};
-    const w = q.value.trim().toLowerCase(), shown = all.filter((l) => (arch.checked || !l.archived) && (!w || `${l.name} ${l.question} ${l.head}`.toLowerCase().includes(w)))
-      .sort((a, b) => !!need[b.id] - !!need[a.id]);
-    if (!shown.length) return fill(list, h("p", { class: "dim", text: all.length ? "No notebook matches." : "No notebooks yet. Start one with New notebook." }));
-    fill(list, h("table", { class: "t opent" }, h("thead", null, h("tr", null, ...["Name", "Question", "Started by", "Last change"].map((t, i) => h("th", { scope: "col", class: i === 3 ? "num" : null, text: t })))),
-      h("tbody", null, ...shown.map((l) => { const open = () => { closeSheets(); go(`n/${l.id}`); };
-        return h("tr", { class: "openrow" + (l.archived ? " dim" : ""), onclick: open }, h("td", null, h("button", { class: "link", type: "button", style: "text-align:left", "aria-current": l.id === LAB ? "true" : null, onclick: (e) => { e.stopPropagation(); open(); } }, l.name + (l.archived ? " (archived)" : "")),
-            need[l.id] ? h("span", { class: "need nbneed", "data-k": "needs-" + l.id, title: `${need[l.id]} ${need[l.id] === 1 ? "thing needs" : "things need"} you here`, text: ` ● ${need[l.id]}` }, h("span", { class: "vh", text: " need you" })) : null),
-          h("td", { class: "dim notebook-picker-question" }, l.question !== l.name ? h("span", { title: l.question, text: l.question }) : null,
-            h("span", { class: "notebook-picker-state", text: l.archived ? "Archived" : l.paused ? "Paused" : l.waiting ? "Not started" : l.current?.name || "" })),
-          h("td", { class: "dim", text: l.head === ME.handle ? "you" : l.head }), h("td", { class: "num dim", text: day(l.updated) })); }))));
+    const w = q.value.trim().toLowerCase();
+    const shown = all.filter((l) => !!l.archived === showArch && (!w || `${l.name} ${l.question} ${l.head}`.toLowerCase().includes(w)))
+      .sort((a, b) => (need[b.id] ? 1 : 0) - (need[a.id] ? 1 : 0) || (b.updated || 0) - (a.updated || 0));
+    if (!shown.length) return fill(list, h("p", { class: "dim", style: "padding:14px 4px", text: all.length ? "No notebook matches." : "No notebooks yet. Start one with New notebook." }));
+    fill(list, shown.map((l) => {
+      const open = () => { closeSheets(); go(`n/${l.id}`); };
+      const [stText, stTone] = stateOf(l, need[l.id]);
+      const by = l.head && l.head !== ME.handle ? ` · ${nm(l.head)}` : "";
+      return h("button", { type: "button", class: "desk-row" + (l.id === LAB ? " cur" : "") + (l.archived ? " dim" : ""),
+          "aria-current": l.id === LAB ? "true" : null, onclick: open },
+        h("span", { class: "desk-left" },
+          h("span", { class: "desk-title", text: l.name }),
+          l.question && l.question !== l.name ? h("span", { class: "desk-q", title: l.question, text: l.question }) : null),
+        h("span", { class: "desk-right" },
+          h("span", { class: `desk-st ${stTone}`, "data-k": need[l.id] ? "needs-" + l.id : null, text: stText }),
+          h("span", { class: "desk-time", text: `${day(l.updated)}${by}` })));
+    }));
   };
-  q.addEventListener("input", paint); arch.addEventListener("change", paint); paint();
-  q.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); closeSheets(); } });     // Esc closes, as anywhere in a sheet
-  return sheet({ title: "Notebooks", wide: true, yes: null, no: "Close", body: [h("div", { class: "row" }, h("div", { class: "grow" }, q),
-      all.some((l) => l.archived) ? h("label", { class: "check hint", for: arch.id }, arch, "Show archived") : null), list,
+  q.addEventListener("input", paint); paintTabs(); paint();
+  q.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); closeSheets(); } });
+  return sheet({ title: "Notebooks", wide: true, yes: null, no: "Close", body: [
+    h("div", { class: "desk-tools" }, h("div", { class: "grow" }, q), tabs), list,
     h("div", { class: "row" }, isPerson() ? h("button", { class: "btn primary", type: "button", onclick: () => { closeSheets(); go("new"); } }, "New notebook") : null,
       isPerson() ? h("button", { class: "btn", type: "button", "data-k": "open-import", onclick: () => { closeSheets(); importSheet(null); } }, "Import…") : null,
       h("button", { class: "btn", type: "button", "data-k": "open-reports", onclick: () => { closeSheets(); reportsSheet(null); } }, "Reports"))] });
