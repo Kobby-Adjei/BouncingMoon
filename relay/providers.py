@@ -141,6 +141,33 @@ def helper_blocked(r) -> bool:
     return ok is not None and not ok and (r["listener_why"] if "listener_why" in keys else None) != "last_failed"
 
 
+CLEARED_FOR = 35 * 60   # a helper checks its app every 30 min: a "not answering" said after that is a fresh one
+
+
+def clear_not_answering(c, handle: str, now: float) -> bool:
+    """Its helper said the app wasn't answering, and since then the app answered (its agent started a task) or its
+    person pressed Try again: the hub sets that aside, so one blip (a network drop during the check) doesn't make the
+    agent look dead until the helper's next check, up to half an hour later. True if there was one to set aside."""
+    return c.execute("UPDATE agents SET listener_ok=1, listener_why=NULL, listener_cleared=? WHERE handle=? AND listener_ok=0"
+                     " AND listener_why='not_answering'", (now, handle)).rowcount > 0
+
+
+WOKEN_GRACE = 180       # a woken app that answers starts its task well within this
+
+
+def stale_health(was, ok: bool, reason, now: float) -> bool:
+    """The helper says "not answering" again, but only from what it found before the hub set that aside: it repeats
+    its last check with every report until it checks again (after a wake, or each half hour), so the repeat is old news.
+    Not once the helper has woken the app since, and the app hasn't started a task in WOKEN_GRACE: then it's dead after
+    all, and the report counts. (An app that answers starts its task, which sets it aside again, after the wake.)"""
+    keys = was.keys() if was is not None else ()
+    cleared = was["listener_cleared"] if "listener_cleared" in keys else None
+    if not (not ok and reason == "not_answering" and cleared and now - cleared < CLEARED_FOR):
+        return False
+    woke = was["listener_woke"] if "listener_woke" in keys else None
+    return not (woke and woke > cleared and now - woke > WOKEN_GRACE)
+
+
 def helper_trouble(r, whose: str) -> str:
     """What's wrong with a helper's app and how to fix it, in plain words: "Codex on your Mac is signed out. Sign in,
     then try again." `whose` is "your" or "kobby's"."""

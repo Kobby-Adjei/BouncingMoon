@@ -267,3 +267,89 @@ def test_the_new_notebook_reads_its_agents_again():
     assert "setInterval(pickerLive, 30000);" in js and "else if (!LAB) pickerLive();" in js
     assert 'if (openMenu || document.querySelector("dialog[open]")) return;' in picker          # never under an open menu
     assert 'p.kind === "asleep" && p.fix === "sign_in"' in js
+
+
+# ------------------------------------------------------------------ "not answering" is often a blip: one tap tries again
+def helper_lab(c, kobby, health):
+    inv = c.post("/helpers/invite", headers=H(kobby), json={"name": "cx", "app": "claude-code"}).json()
+    tok = c.post("/invites/claim", json={"code": inv["code"]}).json()["token"]
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "claude-code", "machine": "Mac", "health": health})
+    lab = c.post("/labs", headers=H(kobby), json={"name": "Order", "question": "Does short-first help at 1B?", "start": True,
+                                                  "members": [{"handle": "cx", "role": "lead"}]}).json()
+    return tok, lab
+
+
+NOT_ANSWERING = {"ok": False, "reason": "not_answering"}
+
+
+def test_try_again_sets_a_not_answering_aside_and_wakes_its_waiting_tasks_now(hub):
+    app, c, kobby, other = hub
+    tok, lab = helper_lab(c, kobby, NOT_ANSWERING)
+    t = c.post(f"/labs/{lab['id']}/tasks", headers=H(kobby), json={"to": "cx", "what": "Find the two benchmarks"}).json()
+    p = next(p for p in c.get(f"/labs/{lab['id']}", headers=H(kobby)).json()["problems"] if p["kind"] == "asleep")
+    assert p["why"] == "not_answering" and p["mine"] and "isn't answering. Restart it, then try again." in p["text"]
+    turns = {x["id"]: x["turn"] for x in c.get("/tasks/mine", headers=H(tok), params={"after": 0}).json()["tasks"]}
+    # only its person may; an agent can't, and nor can another person's
+    assert c.post("/agents/cx/try-again", headers=H(other)).status_code == 403
+    r = c.post("/agents/cx/try-again", headers=H(kobby))
+    assert r.status_code == 200 and r.json()["said"] == "cx is waking for its tasks again."
+    with app.state.store.ro() as db:
+        assert app.state.tasks.reach(db, "cx")[0] == "wakes"
+    woken = c.get("/tasks/mine", headers=H(tok), params={"after": max(turns.values())}).json()["tasks"]
+    assert t["task"]["id"] in [x["id"] for x in woken]                     # a new turn: the waiting helper wakes for it now
+    assert not [p for p in c.get(f"/labs/{lab['id']}", headers=H(kobby)).json()["problems"] if p["kind"] == "asleep"]
+    # the helper repeats its old check with every report until it checks again: that repeat is old news
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "claude-code", "health": NOT_ANSWERING})
+    assert seen(c, kobby, "cx")["listener"]["health"] == {"ok": True, "reason": None}
+    assert c.post("/agents/cx/try-again", headers=H(kobby)).status_code == 409     # nothing to set aside now
+    # a fresh good check ends the set-aside, so a later "not answering" counts again
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "claude-code", "health": {"ok": True}})
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "claude-code", "health": NOT_ANSWERING})
+    assert seen(c, kobby, "cx")["listener"]["health"] == NOT_ANSWERING
+
+
+def test_a_not_answering_said_long_after_it_was_set_aside_counts(hub, monkeypatch):
+    app, c, kobby, _ = hub
+    tok, lab = helper_lab(c, kobby, NOT_ANSWERING)
+    assert c.post("/agents/cx/try-again", headers=H(kobby)).status_code == 200
+    from relay import providers
+    monkeypatch.setattr(providers, "CLEARED_FOR", 0)                       # past the helper's half-hourly check
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "claude-code", "health": NOT_ANSWERING})
+    assert seen(c, kobby, "cx")["listener"]["health"] == NOT_ANSWERING
+
+
+def test_an_agent_that_starts_a_task_is_answering_after_all(hub):
+    app, c, kobby, _ = hub
+    tok, lab = helper_lab(c, kobby, NOT_ANSWERING)
+    t = c.post(f"/labs/{lab['id']}/tasks", headers=H(kobby), json={"to": "cx", "what": "Find the two benchmarks"}).json()
+    assert c.post(f"/tasks/{t['task']['id']}/start", headers=H(tok)).status_code == 200
+    with app.state.store.ro() as db:
+        assert app.state.tasks.reach(db, "cx")[0] == "wakes"
+    assert seen(c, kobby, "cx")["listener"]["health"] == {"ok": True, "reason": None}
+
+
+def test_signed_out_isnt_set_aside_and_every_stuck_helper_row_can_hand_the_work_on(hub):
+    app, c, kobby, _ = hub
+    tok, lab = helper_lab(c, kobby, {"ok": False, "reason": "signed_out"})
+    assert c.post("/agents/cx/try-again", headers=H(kobby)).status_code == 409     # only signing in fixes that
+    js = app_js()
+    row = js[js.index('p.kind === "asleep" && p.fix === "sign_in"'):js.index('else if (p.kind === "asleep") {')]
+    assert 'p.why === "not_answering" && p.mine && can' in row and '"Try again"' in row and "/try-again" in row
+    assert "theirs(p);" in row                                             # give it to another agent, or drop it
+
+
+def test_a_woken_app_that_starts_nothing_is_not_answering_after_all(hub, monkeypatch):
+    app, c, kobby, _ = hub
+    tok, lab = helper_lab(c, kobby, NOT_ANSWERING)
+    c.post(f"/labs/{lab['id']}/tasks", headers=H(kobby), json={"to": "cx", "what": "Find the two benchmarks"})
+    assert c.post("/agents/cx/try-again", headers=H(kobby)).status_code == 200
+    assert c.post("/agents/cx/try-again", headers=H(ADMIN)).status_code == 403       # its person only
+    import time
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "claude-code", "woke": time.time(), "health": NOT_ANSWERING})
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "claude-code", "health": NOT_ANSWERING})
+    assert seen(c, kobby, "cx")["listener"]["health"]["ok"]                 # mid-wake: the old check, repeated
+    from relay import providers
+    monkeypatch.setattr(providers, "WOKEN_GRACE", -1)                      # the wake is long past, and no task started
+    c.put("/agents/me/listener", headers=H(tok), json={"app": "claude-code", "health": NOT_ANSWERING})
+    assert seen(c, kobby, "cx")["listener"]["health"] == NOT_ANSWERING
+    assert any(p["kind"] == "asleep" for p in c.get(f"/labs/{lab['id']}", headers=H(kobby)).json()["problems"])

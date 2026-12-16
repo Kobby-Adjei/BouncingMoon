@@ -6010,7 +6010,11 @@ function nextSteps() {
         out.push({ why: (plain === p.text || !c ? plain : `${nm(c.by)} · ${plain}`) + (x && x.note ? ` ${x.note}` : ""), k: "stuck", at: `t${task}`, mark: !card || card.state === "fail", ...(x && can ? x : {}) }); } }
     else if (p.kind === "quiet") { const task = p.task, c = NB.cells.find((k) => k.id === `t${task}`);      // gone quiet: give it to another, or drop it
       out.push({ why: p.text, k: "quiet", at: `t${task}`, ...(c && can && (isHead() || c.giver === ME.handle) ? { faces: givers(c), alt: [mayReply(c) ? { label: `Reply to ${nm(c.by)}`, k: "reply", run: () => openReply(c, null) } : null, { label: "Drop it", k: "drop", run: dropTask(c) }] } : {}) }); }
-    else if (p.kind === "asleep" && p.fix === "sign_in") out.push({ why: p.text, label: null, run: null, k: "asleep" });     // fixed in that app
+    else if (p.kind === "asleep" && p.fix === "sign_in") { const who_ = p.who;      // signed out or missing: fixed in that app
+      if (p.why === "not_answering" && p.mine && can)                                // not answering: often a blip, so one tap tries again
+        add(p.text, "Try again", press(async () => (await api("POST", `/agents/${enc(who_)}/try-again`)).said), "asleep");
+      else out.push({ why: p.text, label: null, run: null, k: "asleep" });
+      theirs(p); }
     else if (p.kind === "asleep") { const agent = p.who, app_ = p.app; add(p.text, "How to start it", () => startHelperSheet(agent, app_), "asleep"); theirs(p); }
     else if (p.kind === "helper_old") { const agent = p.who, app_ = p.app; add(p.text, "How to restart it", () => startHelperSheet(agent, app_, true), "helper-old"); }
     else if (p.kind === "key" && p.fault === "credit" && p.until) { const kid = AGENTS[p.who] && AGENTS[p.who].hosted && AGENTS[p.who].hosted.key, who_ = p.who, mine = p.person === ME.handle;
