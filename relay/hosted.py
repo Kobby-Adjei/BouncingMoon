@@ -334,7 +334,8 @@ class Turn:
 # ---------------------------------------------------------------- the tools a BouncingMoon-run agent gets
 TOOLS = [
     {"name": "search_lab", "description": "Search everything the lab has said, read and run. Returns exact quotes with where they came from. Use it before researching something the lab may already know.",
-     "schema": {"type": "object", "properties": {"query": {"type": "string", "description": "What you want to know, in plain words"}},
+     "schema": {"type": "object", "properties": {"query": {"type": "string", "description": "What you want to know, in plain words"},
+                                                 "in": {"type": "string", "description": 'Optional: "parent" to search the parent notebook, or "parent:2" to go one more level up'}},
                 "required": ["query"], "additionalProperties": False}},
     {"name": "lab_files", "description": "List the lab's files (documents, data, run outputs) with their ids.",
      "schema": {"type": "object", "properties": {}, "additionalProperties": False}},
@@ -2179,7 +2180,9 @@ class Hosted:
         if name == "search_lab":
             from .memory import said
             labd = hub.labs.get(me, lab["id"])
-            found = hub.labs.hide_blind(hub.memory.search(labd, str(args["query"])[:300]), labd, me)
+            found = hub.labs.search_in(me, lab["id"], str(args["query"])[:300], args.get("in"))
+            if found.get("message"):
+                return found["message"]
             return said(found, labd, open_doc="read_file")
         if name == "lab_files":
             x = hub.labs.files(me, lab["id"])

@@ -105,7 +105,8 @@ TOOLS = [
                        "something the lab may already know, and cite the quotes by their source.",
         "inputSchema": {"type": "object", "properties": {
             "lab": {"type": "string", "description": "The lab's id (lab_…) or its number"},
-            "query": {"type": "string", "description": "What you want to know, in plain words"}},
+            "query": {"type": "string", "description": "What you want to know, in plain words"},
+            "in": {"type": "string", "description": 'Optional: "parent" to search the parent notebook, or "parent:2" to go one more level up'}},
             "required": ["lab", "query"], "additionalProperties": False},
     },
     {
@@ -689,14 +690,17 @@ def mount(app, hub) -> None:
 
     def tool_search_lab(me, args):
         from .memory import said
-        try:
-            lab = hub.labs.get(me, str(args.get("lab", "")))
-        except LabError as e:
-            raise ToolError(str(e))
         q = " ".join(str(args.get("query") or "").split())[:300]
         if not q:
             raise ToolError("query: what you want to know, in plain words.")
-        found = hub.labs.hide_blind(hub.memory.search(lab, q), lab, me)
+        scope = args.get("in")
+        try:
+            found = hub.labs.search_in(me, str(args.get("lab", "")), q, scope)
+            lab = hub.labs.get(me, str(args.get("lab", "")))
+        except LabError as e:
+            raise ToolError(str(e))
+        if found.get("message"):
+            return found["message"], found
         return said(found, lab), found
 
     def tool_lab_files(me, args):

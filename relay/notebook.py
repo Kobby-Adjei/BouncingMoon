@@ -231,7 +231,8 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                 claims.append({"id": x["id"], "text": x["text"], "kind": x["kind"], "status": x["status"], "status_words": x["status_words"],
                                "quote": x["quote"], "checks": [{"by": k["by"], "verdict": k["verdict"]} for k in x["checks"]],
                                "source": {"title": ev["title"], "url": ev["url"], "ref": ev["ref"], "kind": ev["kind"],
-                                          "abstract_only": ev["abstract_only"], "retracted": ev["retracted"], "opened": ev["opened"]} if ev else None})
+                                          "abstract_only": ev["abstract_only"], "retracted": ev["retracted"], "opened": ev["opened"],
+                                          "from_lab": ev.get("from_lab"), "from_lab_name": ev.get("from_lab_name")} if ev else None})
             if t["kind"] == "check":                   # a check's own quotes (what it opened to judge the work) show with its verdict
                 cells.append({**base, "kind": "check", "of": t["checks"], "verdict": t["verdict"], "claims": claims,
                               "of_by": by_id[t["checks"]]["owner"] if t["checks"] in by_id else None})

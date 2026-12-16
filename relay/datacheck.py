@@ -854,12 +854,34 @@ class DataChecks:
         if not files:
             return None
         names = {f: (r["name"] if r else f) for f in files for r in [c.execute("SELECT name, created_by FROM media WHERE id=?", (f,)).fetchone()]}
-        unchecked = [f for f in files if not c.execute("SELECT 1 FROM data_checks WHERE lab=? AND file=? AND kind!='error'", (lab_id, f)).fetchone()]
-        unknown = []
+        fcols = {r["name"] for r in c.execute("PRAGMA table_info(lab_files)")}
+        def parent_checked(f):
+            if "from_lab" not in fcols:
+                return None
+            lf = c.execute("SELECT from_lab FROM lab_files WHERE lab=? AND file=? AND from_lab IS NOT NULL ORDER BY id LIMIT 1", (lab_id, f)).fetchone()
+            if not lf or not lf["from_lab"]:
+                return None
+            m = c.execute("SELECT artifact FROM media WHERE id=?", (f,)).fetchone()
+            art = m["artifact"] if m else None
+            if not art:
+                return None
+            ok = c.execute("SELECT 1 FROM data_checks d JOIN media pm ON pm.id=d.file WHERE d.lab=? AND d.kind!='error' AND pm.artifact=? LIMIT 1",
+                           (lf["from_lab"], art)).fetchone()
+            return lf["from_lab"] if ok else None
+        unchecked, unknown = [], []
         for f in files:
+            p_lab = None
+            if not c.execute("SELECT 1 FROM data_checks WHERE lab=? AND file=? AND kind!='error'", (lab_id, f)).fetchone():
+                p_lab = parent_checked(f)
+                if not p_lab:
+                    unchecked.append(f)
             m = c.execute("SELECT created_by FROM media WHERE id=?", (f,)).fetchone()
             run, task = self._lab_row(c, lab_id, f)
-            if not self.origin(c, lab_id, f, names[f], m["created_by"] if m else None, run, task)["known"]:
+            src_ok = self.origin(c, lab_id, f, names[f], m["created_by"] if m else None, run, task)["known"]
+            if not src_ok and p_lab:
+                pr, pt = self._lab_row(c, p_lab, f)
+                src_ok = self.origin(c, p_lab, f, names[f], m["created_by"] if m else None, pr, pt)["known"]
+            if not src_ok:
                 unknown.append(f)
         recs = {self.recording(c, lab_id, f) for f in files if is_audio(names[f])}
         audio = [f for f in files if is_audio(names[f])]

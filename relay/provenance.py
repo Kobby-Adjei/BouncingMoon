@@ -281,6 +281,11 @@ class Provenance:
                 continue
             quote = " ".join(str(x.get("quote") or "").split())
             ev = c.execute("SELECT * FROM evidence WHERE id=? AND lab=?", (ev_id, lab)).fetchone() if ev_id else None
+            if not ev and ev_id:
+                ancs = self._ancestors(c, lab)
+                if ancs:
+                    ph = ",".join("?" * len(ancs))
+                    ev = c.execute(f"SELECT * FROM evidence WHERE id=? AND lab IN ({ph})", (ev_id, *ancs)).fetchone()
             if not ev:
                 problems.append(f"Claim {i}: {ev_id or 'no evidence id'} isn't evidence in this lab. Cite the ev_… id a tool gave "
                                 "you when you opened the source (fetch_url, search_papers, read_file, run_code, experiment_status).")
@@ -325,6 +330,23 @@ class Provenance:
             quotes = sum(1 for x in problems if "the quote isn't in" in x or ": close to " in x)
             offered = sum(1 for x in raw if isinstance(x, dict) and (x.get("evidence") or str(x.get("kind") or "") in ("source", "run")))
             raise ClaimError("Not finished: some claims don't hold up against their evidence.\n" + "\n".join(problems), quotes, offered)
+        return out
+
+    def _ancestors(self, c, lab_id: str, max_depth: int = 4) -> list:
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='labs'").fetchone():
+            return []
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(labs)")}
+        if "parent" not in cols:
+            return []
+        out, seen, cur = [], {lab_id}, lab_id
+        for _ in range(max_depth):
+            row = c.execute("SELECT parent FROM labs WHERE id=?", (cur,)).fetchone()
+            pid = row["parent"] if row and row["parent"] else None
+            if not pid or pid in seen:
+                break
+            out.append(pid)
+            seen.add(pid)
+            cur = pid
         return out
 
     def run_failed(self, c, ref: str) -> Optional[str]:
@@ -456,15 +478,23 @@ class Provenance:
                            f"WHERE cl.task IN ({under}) ORDER BY k.claim, k.created", (lab_id,)):
             checks.setdefault(k["claim"], []).append({"by": k["by"], "verdict": k["verdict"], "task": k["task"], "evidence": k["evidence"]})
         evs = {}
-        for e in c.execute(f"SELECT DISTINCT e.id, e.kind, e.ref, e.title, e.url, e.abstract_only, e.created, e.original, e.retracted "
+        for e in c.execute(f"SELECT DISTINCT e.id, e.lab, e.kind, e.ref, e.title, e.url, e.abstract_only, e.created, e.original, e.retracted "
                            f"FROM claims cl JOIN evidence e ON e.id=cl.evidence WHERE cl.task IN ({under})", (lab_id,)):
             evs[e["id"]] = e
+        lab_names = {}
+        has_labs = bool(c.execute("SELECT 1 FROM sqlite_master WHERE name='labs'").fetchone())
         out = {}
         for cl in c.execute(f"SELECT * FROM claims WHERE task IN ({under}) ORDER BY task, rowid", (lab_id,)):
             ev = evs.get(cl["evidence"]) if cl["evidence"] else None
             x = self._claim(cl, ev, None, checks.get(cl["id"], []))
             if ev:
                 x["evidence"]["retracted"] = bool(ev["retracted"])
+                if ev["lab"] and ev["lab"] != lab_id:
+                    if ev["lab"] not in lab_names and has_labs:
+                        lr = c.execute("SELECT name FROM labs WHERE id=?", (ev["lab"],)).fetchone()
+                        lab_names[ev["lab"]] = lr["name"] if lr else None
+                    x["evidence"]["from_lab"] = ev["lab"]
+                    x["evidence"]["from_lab_name"] = lab_names.get(ev["lab"])
             out.setdefault(cl["task"], []).append(x)
         return out
 
