@@ -1465,15 +1465,65 @@ function shell(main, viewer) {
     measureAsk(); });     // toasts and the jump button sit above the Ask box
   return out;
 }
+function branchIcon() {
+  return s("svg", { class: "sub-ic", viewBox: "0 0 16 16", "aria-hidden": "true" },
+    s("path", { d: "M4.5 2.5v6a3 3 0 0 0 3 3H13" }), s("polyline", { points: "10.5,9 13,11.5 10.5,14" }));
+}
+function subnotebookLines(ideaId) {
+  const subs = (NB && NB.lab && NB.lab.subnotebooks || []).filter((x) => x.from_idea === ideaId);
+  if (!subs.length) return null;
+  return h("div", { class: "sub-lines" }, ...subs.map((x) => h("a", { class: "sub-line", href: `#n/${enc(x.id)}`, "data-k": "sub-" + x.id,
+    onclick: (e) => { e.preventDefault(); go(`n/${enc(x.id)}`); } },
+    branchIcon(), h("span", { class: "sub-q" }, h("b", { text: "Subnotebook: " }), x.question || x.name),
+    h("span", { class: "sub-st mono " + (x.tone || "dim"), text: x.status || "Working" }))));
+}
+async function startSubnotebookSheet(fromIdea) {
+  if (!NB) return;
+  const ideas = (NB.ideas || []).filter((x) => x.status !== "withdrawn");
+  let chosen = fromIdea || ideas.find((x) => x.status === "survived") || ideas[0] || null;
+  const verdictsCount = ideas.filter((x) => ["survived", "falsified", "inconclusive"].includes(x.status)).length;
+  const qIn = area({ rows: "2", maxlength: "600", "data-k": "sub-question", placeholder: "What question should this subnotebook answer?" });
+  if (chosen) qIn.value = chosen.text || "";
+  const fromBox = h("div", { class: "sub-from" });
+  const paintFrom = () => {
+    if (!chosen) { fill(fromBox, h("p", { class: "hint", text: `Branches cleanly from ${NB.lab.name}.` })); return; }
+    const [stWord, stTone] = standing(chosen);
+    const nums = chosen.stats && chosen.stats.diff != null ? `${signed(chosen.stats.diff)}${chosen.test && chosen.test.metric ? ` ${chosen.test.metric}` : ""}` : "";
+    const pick = ideas.length > 1 ? select(ideas.map((x) => [x.id, `${x.label}: ${short(iname(x), 46)}`]), chosen.id, { "aria-label": "Finding to continue", "data-k": "sub-idea" }) : null;
+    if (pick) pick.addEventListener("change", () => { chosen = ideas.find((x) => x.id === pick.value) || chosen; if (!qIn.dataset.edited) qIn.value = chosen.text || ""; paintFrom(); });
+    fill(fromBox,
+      h("div", { class: "sub-fk mono" }, h("span", { text: `Continues ${chosen.label} from ${NB.lab.name}` }), pick),
+      h("div", { class: "sub-ft", text: chosen.text }),
+      h("div", { class: "sub-fs mono" }, h("b", { class: stTone, text: stWord }), nums ? ` · ${nums}` : ""));
+  };
+  qIn.addEventListener("input", () => { qIn.dataset.edited = "1"; });
+  paintFrom();
+  const members = Object.values(NB.people || {}).map((p) => h("span", { class: "sub-mem", text: `${nm(p.handle)} (${ROLE[p.role] || p.role})` }));
+  const err = h("p", { class: "err", role: "alert" });
+  let created = null;
+  const ok = await sheet({ title: "Start a subnotebook", yes: "Start subnotebook", busy: "Starting…", wide: true,
+    body: [fromBox, field("Question for this subnotebook", qIn),
+      members.length ? h("div", { class: "sub-mems" }, h("b", { text: "Agents: " }), ...members) : null,
+      h("p", { class: "hint", text: `It brings ${Math.min(5, verdictsCount)} verdict${verdictsCount === 1 ? "" : "s"} as short lines; agents search the rest.` }), err],
+    run: async () => {
+      const q = qIn.value.trim();
+      if (!q) { err.textContent = "Write a question for this subnotebook."; qIn.focus(); throw new Error("Write a question for this subnotebook."); }
+      created = await api("POST", `/labs/${enc(LAB)}/subnotebooks`, { question: q, ...(chosen ? { from_idea: chosen.id } : {}) });
+    } });
+  if (ok && created && created.id) { await loadLabs(); go(`n/${enc(created.id)}`); }
+}
 const MENUS = () => [["File", fileMenu], ["Edit", editMenu], ["View", viewMenu], ["Insert", insertMenu], ["Runtime", runtimeMenu], ["Agents", agentsMenu], ["Help", helpMenu]];
 function topRow() {
-  const lab = NB && NB.lab, name = lab ? lab.name : "Untitled", saved = lab ? savedText() : null;
+  const lab = NB && NB.lab, name = lab ? lab.name : "Untitled", saved = lab ? savedText() : null, par = lab && lab.parent;
   const bar = h("nav", { class: "menubar", "aria-label": "Menus" }, ...MENUS().map(([label, items]) =>
     h("button", { type: "button", "data-k": "m-" + label, "aria-haspopup": "menu", "aria-expanded": "false", onclick: (e) => menu(e.currentTarget, items()) }, label)));
+  const crumb = par ? h("span", { class: "sub-crumb", "data-k": "parent-crumb" }, branchIcon(), "Subnotebook of ",
+    par.deleted ? h("span", { class: "dim", text: `${par.name} (deleted)` })
+      : h("a", { href: `#n/${enc(par.id)}`, onclick: (e) => { e.preventDefault(); go(`n/${enc(par.id)}`); }, text: par.name })) : null;
   // the logo carries nothing but itself: no count, no dot. What needs you elsewhere is in File › Open… and ⌘K
   return h("div", { class: "toprow" },
     h("button", { class: "logo", type: "button", "data-k": "logo", "aria-label": "BouncingMoon, all notebooks", title: "All notebooks", onclick: openSheet }, ICON.mark(30)),
-    h("div", { class: "titlebox" }, h("span", { class: "fname", text: name, title: [name, saved].filter(Boolean).join(" · ") }),
+    h("div", { class: "titlebox" }, h("span", { class: "fname", text: name, title: [name, saved].filter(Boolean).join(" · ") }), crumb,
       // on a phone the name is a button: it opens what the narrow top has no room for (Agents, Help, the commands, you)
       h("button", { class: "fname-ph", type: "button", "data-k": "phone-menu", "aria-haspopup": "menu", "aria-expanded": "false", title: [name, saved].filter(Boolean).join(" · "), onclick: (e) => menu(e.currentTarget, phoneMenu()) },
         h("span", { text: name }), h("span", { class: "caret", "aria-hidden": "true", text: "▾" })), bar),
@@ -2943,7 +2993,10 @@ function reportCell() {
       h("button", { class: "btn", type: "button", "data-k": "report-pdf", onclick: () => openReport(f, true) }, "PDF"),
       h("button", { class: "btn", type: "button", "data-k": "report-md", onclick: (e) => downloadFile(f, e.currentTarget) }, "Download"),
       html ? h("button", { class: "btn", type: "button", "data-k": "report-html", onclick: (e) => downloadFile(html, e.currentTarget) }, "Download HTML") : null,
-      isPerson() ? h("button", { class: "link", type: "button", "data-k": "report-feedback", onclick: () => feedbackSheet("report", "How did this notebook go?") }, "How did it go?") : null)]
+      isPerson() ? h("button", { class: "link", type: "button", "data-k": "report-feedback", onclick: () => feedbackSheet("report", "How did this notebook go?") }, "How did it go?") : null),
+    isPerson() && NB.me.member ? h("div", { class: "sub-rpfoot" },
+      h("span", { class: "dim", text: "Branch the next question cleanly without cluttering this notebook." }),
+      h("button", { class: "btn small", type: "button", "data-k": "report-subnotebook", onclick: () => startSubnotebookSheet(null) }, branchIcon(), " Start a subnotebook…")) : null]
     : writing ? [h("p", { class: "rpkick", text: "Report" }), h("p", { class: "dim", text: `${nm(writing.by)} is writing the final report.` })]
     : [h("p", { class: "rpkick", text: "Report" }), h("p", { class: "dim", text: "This is the last step, and there's no report yet." }),
       lead && isHead() ? h("div", { class: "row" }, h("button", { class: "btn primary", type: "button", "data-k": "report-ask", onclick: (e) => {
@@ -3258,8 +3311,10 @@ function quoteBlock(c, k) {
     : sourceLink(k.source);
   const btn = found && k.id && c.task != null ? h("button", { class: "link", type: "button", "data-k": key, "aria-expanded": String(open),
     onclick: () => quoteContext(c.task, key, k.id) }, open ? "Fold" : "In source") : null;
+  const fromPar = k.source && k.source.from_lab ? h("a", { class: "sub-cite", href: `#n/${enc(k.source.from_lab)}`,
+    onclick: (e) => { e.preventDefault(); go(`n/${enc(k.source.from_lab)}`); }, text: `from ${k.source.from_lab_name || "parent"} ↗` }) : null;
   return h("blockquote", null, found ? h("mark", { text: k.quote }) : h("span", { text: k.quote }),
-    h("span", { class: "src" }, src, found ? null : h("span", { class: "no", text: " · words not found in it" }), btn ? " · " : null, btn),
+    h("span", { class: "src" }, src, fromPar ? [" · ", fromPar] : null, found ? null : h("span", { class: "no", text: " · words not found in it" }), btn ? " · " : null, btn),
     open ? excerpt(c.task, k) : null);
 }
 function quoteContext(task, key, id) {
@@ -3403,7 +3458,7 @@ function ideaCell(c, n) {
   return cell(c.id, { cls: "gap", run, n, mark: h("span", { class: "mk " + standing(x)[1], text: x.label }) },
     cmdBox(x.by, kw("idea"), x.bar ? " --key" : "", "\n", x.text, x.from && idea(x.from) ? ["\n", kw("refines:"), " ", cellLink(x.from, idea(x.from).label), ` ${iname(idea(x.from))}`] : null,
       x.why ? ["\n", h("span", { class: "c", text: `# ${x.why}` })] : null, spec),
-    lockLine, noTest);
+    lockLine, noTest, subnotebookLines(x.id));
 }
 
 // ---- an idea whose test is being drafted: one sentence to approve, made from the fields alone (ideas.sentence on the hub)
@@ -3847,6 +3902,9 @@ function cellActs(c) {
     if (may && open && x.status === "untested" && !x.tasks.length && !searched) add("edit", "Edit", null, () => editIdea(x));
     if (may && open) add("withdraw", "Withdraw", null, press(async () => { await api("POST", `/hypotheses/${enc(x.id)}/withdraw`); return `“${iname(x)}” withdrawn. It stays in the record.`; }),
       { ask: `Withdraw “${iname(x)}”? It leaves play and stays in the record.`, yes: "Withdraw" });
+    if (live) add("subnotebook", "Start a subnotebook…", null, () => startSubnotebookSheet(x), { rule: true });
+  } else if (c.kind === "verdict" && x) {
+    if (x.status !== "withdrawn") add("subnotebook", "Start a subnotebook…", null, () => startSubnotebookSheet(x));
   } else if (c.kind === "draft") {
     if (c.by === ME.handle || head) add("delete", "Delete", null, press(async () => { await api("DELETE", `/idea-drafts/${enc(c.id)}`); return "Deleted. Nothing was locked."; }), { ask: "Delete this idea? Nothing was locked yet.", yes: "Delete" });
   } else if ((c.kind === "task" || c.kind === "check") && c.status === "waiting" && (c.giver === ME.handle || head)) {
@@ -4187,7 +4245,7 @@ function verdictCell(c, n) {
   return cell(c.id, { n, mark: tick() },
     h("div", { class: "box by" }, h("pre", { class: "one", title: x.text }, kw("verdict:"), ` ${iname(x)}`, h("span", { class: "c", text: `   # ${x.label}` })), byline(null)),
     verdictSummary(x, word, tone),
-    plot, countedLine(x),
+    plot, countedLine(x), subnotebookLines(x.id),
     h("div", { class: "checks ruled" }, ...ideaChecks(x, c.id + "-"), h("span", { class: "standing " + tone, text: word }), h("span", { class: "end" }, overrule, proofLink(x))),
     rv && rv.state === "pass" && rv.notice ? h("p", { class: "hint", "data-k": "second-notice-" + x.id, text: rv.notice }) : null,
     saidLine(c.id + "-"));
@@ -8006,6 +8064,9 @@ function fileMenu() {
     { label: "Open…", about: n ? String(n) : "", need: !!n, title: n ? `${plural(n, "decision")} across your notebooks` : null, run: openSheet },
     { label: "Reports…", cmd: "Reports: every notebook's", run: () => reportsSheet(NB ? LAB : null) },
     head ? { label: "Rename", cmd: "Rename, or edit the question", run: editTitle } : null,
+    member ? { label: "Start a subnotebook…", title: "Continue one finding in a clean subnotebook without copying cells or runs.", run: () => startSubnotebookSheet(null) } : null,
+    NB && (NB.lab.subnotebooks || []).length ? { label: "Subnotebooks", about: String(NB.lab.subnotebooks.length),
+      sub: () => NB.lab.subnotebooks.map((s) => ({ label: short(s.question || s.name, 46), about: s.status, run: () => go(`n/${enc(s.id)}`) })) } : null,
     member ? { label: "Make a copy…", title: "The question, the plan, the people and your text and unrun code. No evidence comes along.", run: copyNotebook } : null, "-",
     member ? { label: downloadingNotebookZip ? "Preparing notebook ZIP…" : "Download notebook as ZIP",
       icon: "down", off: downloadingNotebookZip, run: downloadNotebookZip } : null,

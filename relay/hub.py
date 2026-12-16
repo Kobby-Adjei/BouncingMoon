@@ -2581,16 +2581,16 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                             notebook=lambda: notebook_mod.parts(app)))
     app.state.cells = cells
     labs.hub.cells = cells
+    labs.hub.memory = memory
     cells_mod.mount(app, auth, cells)
 
     @app.get("/labs/{lab_id}/search")
-    def search_lab(lab_id: str, q: str = Query(..., min_length=1, max_length=300), me: dict = Depends(auth)):
+    def search_lab(lab_id: str, q: str = Query(..., min_length=1, max_length=300),
+                   scope: Optional[str] = Query(default=None, alias="in"), me: dict = Depends(auth)):
         try:
-            lab = labs.get(me["handle"], lab_id)
+            return labs.search_in(me["handle"], lab_id, q, scope)
         except labs_mod.LabError as e:
             raise HTTPException(400, str(e)) from None
-        found = memory.search(lab, q)            # a blind step: the others' work in it stays out, as in search_lab (the head sees all)
-        return found if me["handle"] == lab["head"] else labs.hide_blind(found, lab, me["handle"])
 
     # ---------------------------------------------------------------- the connector: every lab tool, over MCP
     from . import connector

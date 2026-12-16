@@ -340,6 +340,7 @@ class FileIn(BaseModel):
     artifact: Optional[str] = Field(default=None, max_length=64)
     name: Optional[str] = Field(default=None, max_length=120)
     text: Optional[str] = Field(default=None, max_length=2 * 2**20)
+    from_lab: Optional[str] = Field(default=None, max_length=40)
 
 
 class MoveIn(BaseModel):
@@ -352,6 +353,12 @@ class ArchiveIn(BaseModel):
 
 class CopyIn(BaseModel):
     name: Optional[str] = Field(default=None, max_length=80)
+
+
+class SubnotebookIn(BaseModel):
+    question: str = Field(min_length=1, max_length=600)
+    name: Optional[str] = Field(default=None, max_length=80)
+    from_idea: Optional[str] = Field(default=None, max_length=40)
 
 
 class Labs:
@@ -378,6 +385,12 @@ class Labs:
                 c.execute("ALTER TABLE labs ADD COLUMN waiting INTEGER NOT NULL DEFAULT 0")
             if "papers_only" not in cols:             # agents read only the notebook's own papers until its head opens it
                 c.execute("ALTER TABLE labs ADD COLUMN papers_only INTEGER NOT NULL DEFAULT 0")
+            for col in ("parent", "from_idea", "brief_parent"):
+                if col not in cols:
+                    c.execute(f"ALTER TABLE labs ADD COLUMN {col} TEXT")
+            fcols = {r["name"] for r in c.execute("PRAGMA table_info(lab_files)")}
+            if "from_lab" not in fcols:
+                c.execute("ALTER TABLE lab_files ADD COLUMN from_lab TEXT")
             self._from_before(c)
 
     def _from_before(self, c) -> None:
@@ -458,10 +471,122 @@ class Labs:
                 "current": steps[r["step"]] if 0 <= r["step"] < len(steps) else None,
                 "rules": json.loads(r["rules"]), "members": members, "created": r["created"], "updated": r["updated"],
                 "machines": self.machines_out(c, r),
-                "archived": r["archived"] if "archived" in r.keys() else None}
+                "archived": r["archived"] if "archived" in r.keys() else None,
+                "parent": self._parent_out(c, r),
+                "from_idea": r["from_idea"] if "from_idea" in r.keys() else None,
+                "brief_parent": r["brief_parent"] if "brief_parent" in r.keys() and self._may_open_parent(c, r, me) else None,
+                "subnotebooks": self.subnotebooks_of(c, r["id"], me)}
         x["standin"] = self._standin(c, r)
         x["problems"] = self.problems(c, r, x, me)
         return x
+
+    def ancestors(self, c, lab_id: str, max_depth: int = 4) -> list:
+        """Parent lab ids walking up labs.parent, nearest first (cycle-safe)."""
+        out, seen, cur = [], {lab_id}, lab_id
+        for _ in range(max_depth):
+            row = c.execute("SELECT parent FROM labs WHERE id=?", (cur,)).fetchone()
+            pid = row["parent"] if row and "parent" in row.keys() and row["parent"] else None
+            if not pid or pid in seen:
+                break
+            out.append(pid)
+            seen.add(pid)
+            cur = pid
+        return out
+
+    def _parent_out(self, c, r) -> Optional[dict]:
+        pid = r["parent"] if "parent" in r.keys() else None
+        if not pid:
+            return None
+        p = c.execute("SELECT id, name, archived FROM labs WHERE id=?", (pid,)).fetchone()
+        if not p:
+            return {"id": pid, "name": "Deleted notebook", "deleted": True}
+        return {"id": p["id"], "name": p["name"], "archived": p["archived"] is not None, "deleted": False}
+
+    def _subnotebook_status(self, c, r) -> tuple:
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='hypotheses'").fetchone():
+            return "Working", "dim"
+        rows = c.execute("SELECT status FROM hypotheses WHERE lab=? AND status!='withdrawn'", (r["id"],)).fetchall()
+        statuses = [x["status"] for x in rows]
+        if "survived" in statuses:
+            return "Held", "ok"
+        if statuses and all(s == "falsified" for s in statuses):
+            return "Didn't hold", "no"
+        return "Working", "dim"
+
+    def subnotebooks_of(self, c, lab_id: str, me: Optional[str] = None) -> list:
+        out = []
+        for s in c.execute("SELECT * FROM labs WHERE parent=? ORDER BY created, rowid", (lab_id,)).fetchall():
+            if me and me != s["head"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (s["id"], me)).fetchone():
+                continue
+            status, tone = self._subnotebook_status(c, s)
+            out.append({"id": s["id"], "name": s["name"], "question": s["question"],
+                        "from_idea": s["from_idea"] if "from_idea" in s.keys() else None,
+                        "status": status, "tone": tone})
+        return out
+
+    def _parent_snapshot(self, c, parent_row) -> str:
+        from datetime import datetime, timezone
+        date_str = datetime.fromtimestamp(self.hub.now(), timezone.utc).strftime("%Y-%m-%d")
+        verdicts = []
+        hyps = getattr(self.hub, "hypotheses", None)
+        if hyps and c.execute("SELECT 1 FROM sqlite_master WHERE name='hypotheses'").fetchone():
+            for h_ in c.execute("SELECT * FROM hypotheses WHERE lab=? AND status IN ('survived','falsified','inconclusive') ORDER BY updated DESC, rowid DESC LIMIT 5",
+                                (parent_row["id"],)).fetchall():
+                label = " ".join((h_["text"] or "").split())[:60]
+                st = "held" if h_["status"] == "survived" else "didn't hold" if h_["status"] == "falsified" else "inconclusive"
+                verdicts.append(f"{label}: {st}")
+        if verdicts:
+            return (f"This notebook is a subnotebook of {parent_row['name']} ({date_str}), which settled: "
+                    + ". ".join(verdicts) + '. Search it with search_lab(in: "parent").')
+        return (f"This notebook is a subnotebook of {parent_row['name']} ({date_str}). "
+                'Search it with search_lab(in: "parent").')
+
+    def _may_open_parent(self, c, r, me: Optional[str]) -> bool:
+        """The parent's verdicts are the parent's: only its head and members see them, here as there."""
+        pid = r["parent"] if "parent" in r.keys() else None
+        if not pid or not me:
+            return False
+        return bool(c.execute("SELECT 1 FROM labs WHERE id=? AND head=? UNION SELECT 1 FROM lab_members WHERE lab=? AND handle=?",
+                              (pid, me, pid, me)).fetchone())
+
+    def parent_briefing(self, c, r, me: Optional[str] = None) -> str:
+        pid = r["parent"] if "parent" in r.keys() else None
+        if not pid:
+            return ""
+        p = c.execute("SELECT id, name, head FROM labs WHERE id=?", (pid,)).fetchone()
+        if p and not self._may_open_parent(c, r, me):        # no viewer said: nothing of the parent's verdicts either
+            return f"This notebook is a subnotebook of {p['name']}. You aren't a member of the parent notebook, so you can't open or search it."
+        snap = r["brief_parent"] if "brief_parent" in r.keys() else None
+        return (snap or "").strip()
+
+    def search_in(self, me: str, lab_id: str, q: str, scope: Optional[str] = None) -> dict:
+        """Search this lab, or walk up `in: "parent"` / `"parent:2"` obeying membership; an archived parent stays searchable, a deleted one says so."""
+        sc = (scope or "").strip().lower()
+        if not sc or sc == "this":
+            lab = self.get(me, lab_id)
+            found = self.hub.memory.search(lab, q)
+            return found if me == lab["head"] else self.hide_blind(found, lab, me)
+        m = re.match(r"^parent(?::(\d+))?$", sc)
+        if not m:
+            raise LabError('in must be "parent" or "parent:N" (e.g. "parent:2").')
+        depth = max(1, min(4, int(m.group(1) or 1)))
+        with self.hub.store.ro() as c:
+            cur = self.find(c, me, lab_id)
+            target_id = None
+            for _ in range(depth):
+                pid = cur["parent"] if "parent" in cur.keys() else None
+                if not pid:
+                    raise LabError("This notebook has no parent at that depth.")
+                target_id = pid
+                nxt = c.execute("SELECT * FROM labs WHERE id=?", (pid,)).fetchone()
+                if not nxt:
+                    return {"question": q, "results": [], "searched": 0, "candidates": 0, "deleted": True, "message": "the parent was deleted"}
+                cur = nxt
+            if me != cur["head"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (target_id, me)).fetchone():
+                return {"question": q, "results": [], "searched": 0, "candidates": 0, "denied": True, "message": "You aren't a member of the parent notebook."}
+            target = self.out(c, cur, me)
+        found = self.hub.memory.search(target, q)
+        return found if me == target["head"] else self.hide_blind(found, target, me)
 
     def _standin(self, c, r) -> Optional[dict]:
         """Who runs the steps in the lead's place while the lead can't work (hosted.coordinator): {handle, for}, else None."""
@@ -810,7 +935,8 @@ class Labs:
         return c.execute("SELECT m.* FROM lab_files f JOIN media m ON m.id=f.file WHERE f.lab=? AND f.file=? LIMIT 1",
                          (lab_id, mid)).fetchone()
 
-    def attach(self, c, lab_id: str, by: str, files: list, task: Optional[int] = None, run: Optional[str] = None) -> None:
+    def attach(self, c, lab_id: str, by: str, files: list, task: Optional[int] = None, run: Optional[str] = None,
+               from_lab: Optional[str] = None) -> None:
         """These stored files are the lab's now. A document added again under a name the lab already has is the next
         version of it, never a replacement."""
         import os
@@ -821,7 +947,8 @@ class Labs:
             if not r:
                 raise LabError(f"No file {mid}.")
             known = c.execute("SELECT 1 FROM lab_files WHERE lab=? AND file=?", (lab_id, mid)).fetchone()
-            c.execute("INSERT INTO lab_files(lab,file,by,at,task,run) VALUES (?,?,?,?,?,?)", (lab_id, mid, by, now, task, run))
+            c.execute("INSERT INTO lab_files(lab,file,by,at,task,run,from_lab) VALUES (?,?,?,?,?,?,?)",
+                      (lab_id, mid, by, now, task, run, from_lab))
             if known or r["version"] or os.path.splitext(r["name"] or "")[1].lower() not in VERSIONED:
                 continue
             before = c.execute("SELECT m.id, COALESCE(m.version, 1) AS v FROM lab_files f JOIN media m ON m.id=f.file"
@@ -854,7 +981,14 @@ class Labs:
         except Exception as e:
             raise LabError(str(e)) from None
         with hub.store.tx() as c:
-            self.attach(c, r["id"], me["handle"], [m["id"]])
+            if body.from_lab:                              # the data check trusts it: only an ancestor you may open, holding this file
+                if body.from_lab not in self.ancestors(c, r["id"]) or not self._may_open_parent(
+                        c, {"parent": body.from_lab}, me["handle"]):
+                    raise LabError("from_lab: only a parent notebook of this one that you're in.")
+                if not c.execute("SELECT 1 FROM lab_files f JOIN media pm ON pm.id=f.file JOIN media m ON m.id=?"
+                                 " WHERE f.lab=? AND pm.artifact=m.artifact LIMIT 1", (m["id"], body.from_lab)).fetchone():
+                    raise LabError("from_lab: that notebook has no file with the same content.")
+            self.attach(c, r["id"], me["handle"], [m["id"]], from_lab=body.from_lab)
             self.event(c, r, "file", f"{me['handle']} added {m['name'] or 'a file'}.", by=me["handle"], ref=m["id"])
             hub.lab_changed(c, r["thread"])
         return self.files(me["handle"], r["id"], {m["id"]})["files"][0]
@@ -1096,6 +1230,37 @@ class Labs:
                         c.execute("INSERT INTO lab_hidden(lab,cell,by,at) VALUES (?,?,?,?)", (new, nid, hid["by"], hid["at"]))
             self.event(c, new, "lab", f"{me['handle']} made this notebook as a copy of {r['name']} ({r['id']}): its question, plan, "
                        "members and the text cells its maker could see. None of its evidence was copied.", by=me["handle"])
+            return self.out(c, self.row(c, new), me["handle"])
+
+    def subnotebook(self, me: dict, lab_id: str, body: SubnotebookIn) -> dict:
+        """A clean subnotebook that continues one finding of a parent notebook: copies members & method, starts at Plan
+        (step 0), copies NO text cells, runs, notes, report or evidence, and stores a dated <=5-line parent snapshot."""
+        if me["role"] != "human":
+            raise LabError("A person starts a subnotebook.")
+        with self.hub.store.tx() as c:
+            r = self.find(c, me["handle"], lab_id)
+            if me["handle"] != r["head"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (r["id"], me["handle"])).fetchone():
+                raise LabError("You're not a member of this notebook.")
+            q = " ".join(body.question.split())[:600]
+            if not q:
+                raise LabError("Say what question this subnotebook asks.")
+            title = (" ".join((body.name or "").split()) or q)[:80]
+            from_idea = body.from_idea
+            if from_idea and c.execute("SELECT 1 FROM sqlite_master WHERE name='hypotheses'").fetchone():
+                if not c.execute("SELECT 1 FROM hypotheses WHERE id=? AND lab=?", (from_idea, r["id"])).fetchone():
+                    from_idea = None
+            new, now = "lab_" + uuid.uuid4().hex[:10], self.hub.now()
+            snap = self._parent_snapshot(c, r)
+            c.execute("INSERT INTO labs(id,name,question,thread,head,method_name,steps,rules,step,created,updated,stance,would_change,brief,parent,from_idea,brief_parent)"
+                      " VALUES (?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?)",
+                      (new, title, q, self._number(c), me["handle"], r["method_name"], r["steps"], r["rules"],
+                       now, now, "", "", None, r["id"], from_idea, snap))
+            c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?)", (new, me["handle"], "head", now))
+            for m in c.execute("SELECT handle, role FROM lab_members WHERE lab=? AND handle!=? ORDER BY joined, rowid", (r["id"], me["handle"])).fetchall():
+                c.execute("INSERT INTO lab_members(lab,handle,role,joined) VALUES (?,?,?,?)", (new, m["handle"], "member" if m["role"] == "head" else m["role"], now))
+            self.event(c, new, "lab", f"{me['handle']} started this subnotebook of {r['name']} ({r['id']}).", by=me["handle"], ref=r["id"])
+            self.event(c, r, "lab", f"{me['handle']} started subnotebook “{title}”.", by=me["handle"], ref=new)
+            self.hub.lab_changed(c, r["thread"])
             return self.out(c, self.row(c, new), me["handle"])
 
     # ------------------------------------------------------------ methods
@@ -1856,7 +2021,7 @@ class Labs:
                  "text": m["text"] if len(m["text"] or "") <= 4000 else m["text"][:4000] + "…"}
                 for m in reversed(rows) if m["id"] not in hide and (m["text"] or "").strip()]
 
-    def capabilities(self, c, r, x: Optional[dict] = None) -> str:
+    def capabilities(self, c, r, x: Optional[dict] = None, me: Optional[str] = None) -> str:
         """What you can do here: a short card, from the lab's real state, so an agent measures instead of only searching.
         The compute (the cloud machine, and each computer the head connected, with its GPUs), the presets and whether a
         GPU is really there, the model keys the head saved (their names only, never a secret), where fetch_dataset reads
@@ -1865,7 +2030,8 @@ class Labs:
         x = x or self.out(c, r)
         from .sandbox import CALL_SECONDS, TASK_SECONDS, spec_of
         size = spec_of(r)
-        lines, gpus = ["What you can do here:"], []
+        pb = self.parent_briefing(c, r, me)
+        lines, gpus = ([pb, "What you can do here:"] if pb else ["What you can do here:"]), []
         cloud = getattr(hub, "cloud", None)
         from .autopilot import LONG_MINUTES, on as autopilot_on, runs_code
         rule = runs_code(r)
@@ -2011,7 +2177,7 @@ class Labs:
                                     else machine_line(x["runtime"]) if x["runtime"] else
                                     "no machine chosen yet. Experiments wait until the head approves them on one."))
         with self.hub.store.ro() as c:
-            lines.append(self.capabilities(c, self.row(c, x["id"]), x))
+            lines.append(self.capabilities(c, self.row(c, x["id"]), x, me))
         chooser = getattr(self.hub, "chooser", None)
         if chooser:                                   # who works on a model chosen per task, and how to name it
             with self.hub.store.ro() as c:
@@ -2151,6 +2317,10 @@ def mount(app, hub, labs: Labs) -> None:
     @app.post("/labs/{lab_id}/duplicate")
     def duplicate(lab_id: str, body: CopyIn, me: dict = Depends(auth)):
         return guard(labs.duplicate, who(me), lab_id, body.name)
+
+    @app.post("/labs/{lab_id}/subnotebooks")
+    def subnotebook(lab_id: str, body: SubnotebookIn, me: dict = Depends(auth)):
+        return guard(labs.subnotebook, who(me), lab_id, body)
 
     @app.post("/labs/{lab_id}/members")
     def add(lab_id: str, body: MemberIn, me: dict = Depends(auth)):
