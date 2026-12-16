@@ -861,6 +861,15 @@ class DataChecks:
             lf = c.execute("SELECT from_lab FROM lab_files WHERE lab=? AND file=? AND from_lab IS NOT NULL ORDER BY id LIMIT 1", (lab_id, f)).fetchone()
             if not lf or not lf["from_lab"]:
                 return None
+            up, cur = set(), lab_id                         # only a real parent (or further up) of this notebook counts
+            for _ in range(4):
+                row = c.execute("SELECT parent FROM labs WHERE id=?", (cur,)).fetchone()
+                cur = row["parent"] if row and "parent" in row.keys() and row["parent"] else None
+                if not cur or cur in up:
+                    break
+                up.add(cur)
+            if lf["from_lab"] not in up:
+                return None
             m = c.execute("SELECT artifact FROM media WHERE id=?", (f,)).fetchone()
             art = m["artifact"] if m else None
             if not art:

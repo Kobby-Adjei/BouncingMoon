@@ -754,7 +754,7 @@ class Tasks:
             if prov and not stuck:                     # every claim checked against what was opened, before anything is saved
                 from .provenance import ClaimError
                 try:
-                    backed = prov.check_claims(c, lab["id"], claims)
+                    backed = prov.check_claims(c, lab["id"], claims, me)
                     if r["kind"] == "check" and r["checks"]:
                         prov.check_verdict(c, n, r["checks"], me, verdict)
                 except ClaimError as e:

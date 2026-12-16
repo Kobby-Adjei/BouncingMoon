@@ -255,7 +255,7 @@ class Provenance:
             return self.record(c, lab, task, by, kind, ref, text, **kw)
 
     # ------------------------------------------------------------ claims, checked as a task finishes
-    def check_claims(self, c, lab: str, raw) -> list:
+    def check_claims(self, c, lab: str, raw, by: Optional[str] = None) -> list:
         """The claims a finishing task makes, each verified against its evidence. Raises ClaimError listing every
         claim that doesn't hold up, so the agent can fix them all at once."""
         if raw in (None, ""):
@@ -282,7 +282,9 @@ class Provenance:
             quote = " ".join(str(x.get("quote") or "").split())
             ev = c.execute("SELECT * FROM evidence WHERE id=? AND lab=?", (ev_id, lab)).fetchone() if ev_id else None
             if not ev and ev_id:
-                ancs = self._ancestors(c, lab)
+                ancs = [a for a in self._ancestors(c, lab) if by and c.execute(       # only notebooks the claimant may open
+                    "SELECT 1 FROM labs WHERE id=? AND head=? UNION SELECT 1 FROM lab_members WHERE lab=? AND handle=?",
+                    (a, by, a, by)).fetchone()]
                 if ancs:
                     ph = ",".join("?" * len(ancs))
                     ev = c.execute(f"SELECT * FROM evidence WHERE id=? AND lab IN ({ph})", (ev_id, *ancs)).fetchone()

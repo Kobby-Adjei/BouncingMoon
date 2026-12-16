@@ -473,7 +473,7 @@ class Labs:
                 "archived": r["archived"] if "archived" in r.keys() else None,
                 "parent": self._parent_out(c, r),
                 "from_idea": r["from_idea"] if "from_idea" in r.keys() else None,
-                "brief_parent": r["brief_parent"] if "brief_parent" in r.keys() else None,
+                "brief_parent": r["brief_parent"] if "brief_parent" in r.keys() and self._may_open_parent(c, r, me) else None,
                 "subnotebooks": self.subnotebooks_of(c, r["id"], me)}
         x["standin"] = self._standin(c, r)
         x["problems"] = self.problems(c, r, x, me)
@@ -540,18 +540,26 @@ class Labs:
         return (f"This notebook is a subnotebook of {parent_row['name']} ({date_str}). "
                 'Search it with search_lab(in: "parent").')
 
+    def _may_open_parent(self, c, r, me: Optional[str]) -> bool:
+        """The parent's verdicts are the parent's: only its head and members see them, here as there."""
+        pid = r["parent"] if "parent" in r.keys() else None
+        if not pid or not me:
+            return False
+        return bool(c.execute("SELECT 1 FROM labs WHERE id=? AND head=? UNION SELECT 1 FROM lab_members WHERE lab=? AND handle=?",
+                              (pid, me, pid, me)).fetchone())
+
     def parent_briefing(self, c, r, me: Optional[str] = None) -> str:
         pid = r["parent"] if "parent" in r.keys() else None
         if not pid:
             return ""
         p = c.execute("SELECT id, name, head FROM labs WHERE id=?", (pid,)).fetchone()
-        if me and p and me != p["head"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (pid, me)).fetchone():
+        if p and not self._may_open_parent(c, r, me):        # no viewer said: nothing of the parent's verdicts either
             return f"This notebook is a subnotebook of {p['name']}. You aren't a member of the parent notebook, so you can't open or search it."
         snap = r["brief_parent"] if "brief_parent" in r.keys() else None
         return (snap or "").strip()
 
     def search_in(self, me: str, lab_id: str, q: str, scope: Optional[str] = None) -> dict:
-        """Search this lab, or walk up `in: "parent"` / `"parent:2"` obeying membership and archived/deleted rules."""
+        """Search this lab, or walk up `in: "parent"` / `"parent:2"` obeying membership; an archived parent stays searchable, a deleted one says so."""
         sc = (scope or "").strip().lower()
         if not sc or sc == "this":
             lab = self.get(me, lab_id)
@@ -971,6 +979,13 @@ class Labs:
         except Exception as e:
             raise LabError(str(e)) from None
         with hub.store.tx() as c:
+            if body.from_lab:                              # the data check trusts it: only an ancestor you may open, holding this file
+                if body.from_lab not in self.ancestors(c, r["id"]) or not self._may_open_parent(
+                        c, {"parent": body.from_lab}, me["handle"]):
+                    raise LabError("from_lab: only a parent notebook of this one that you're in.")
+                if not c.execute("SELECT 1 FROM lab_files f JOIN media pm ON pm.id=f.file JOIN media m ON m.id=?"
+                                 " WHERE f.lab=? AND pm.artifact=m.artifact LIMIT 1", (m["id"], body.from_lab)).fetchone():
+                    raise LabError("from_lab: that notebook has no file with the same content.")
             self.attach(c, r["id"], me["handle"], [m["id"]], from_lab=body.from_lab)
             self.event(c, r, "file", f"{me['handle']} added {m['name'] or 'a file'}.", by=me["handle"], ref=m["id"])
             hub.lab_changed(c, r["thread"])
@@ -2159,7 +2174,7 @@ class Labs:
                                     else machine_line(x["runtime"]) if x["runtime"] else
                                     "no machine chosen yet. Experiments wait until the head approves them on one."))
         with self.hub.store.ro() as c:
-            lines.append(self.capabilities(c, self.row(c, x["id"]), x))
+            lines.append(self.capabilities(c, self.row(c, x["id"]), x, me))
         chooser = getattr(self.hub, "chooser", None)
         if chooser:                                   # who works on a model chosen per task, and how to name it
             with self.hub.store.ro() as c:

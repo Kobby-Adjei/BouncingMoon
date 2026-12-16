@@ -203,3 +203,52 @@ def test_subnotebook_ui_hooks_present():
     assert 'label: "Subnotebooks"' in js
     assert "report-subnotebook" in js
     assert ".sub-crumb {" in html and ".sub-lines {" in html
+
+
+
+# ------------------------------------------------------------------ review fixes: the parent stays the parent's
+def test_a_child_only_member_sees_no_parent_verdicts_and_cant_cite_its_evidence(env):
+    c, app, kobby, claude, outsider, parent = env
+    with app.state.store.tx() as conn:
+        ev_id = app.state.provenance.record(conn, parent["id"], None, "claude", "run", "code_run:98",
+                                            "METRIC acc arm=qwen_edit seed=1 value=67.4", title="Qwen edit run")
+        conn.execute("INSERT INTO code_runs(id,task,lab,by,code,stdout,exit_code,seconds,created) VALUES (98,0,?,?,?,?,0,1.0,1.0)",
+                     (parent["id"], "claude", "print(67.4)", "METRIC acc arm=qwen_edit seed=1 value=67.4"))
+        conn.execute("UPDATE labs SET brief_parent=NULL WHERE id=?", (parent["id"],))
+    sub = c.post(f"/labs/{parent['id']}/subnotebooks", headers=H(kobby), json={"question": "Verify tool calls"}).json()
+    with app.state.store.tx() as conn:                   # a snapshot with a verdict line in it
+        conn.execute("UPDATE labs SET brief_parent=? WHERE id=?", ("This notebook is a subnotebook of Surgical weights, which settled: Qwen: held.", sub["id"]))
+    c.post(f"/labs/{sub['id']}/members", headers=H(kobby), json={"handle": "outsider", "role": "researcher"})
+    assert c.get(f"/labs/{sub['id']}", headers=H(kobby)).json()["brief_parent"]
+    assert c.get(f"/labs/{sub['id']}", headers=H(outsider)).json()["brief_parent"] is None
+    card = app.state.labs.briefing("outsider", sub["id"])
+    assert "settled" not in card and "can't open or search it" in card
+    assert "settled" in app.state.labs.briefing("claude", sub["id"])
+    claim = [{"text": "Parent edit run reached 67.4.", "kind": "run", "evidence": ev_id, "quote": "METRIC acc arm=qwen_edit seed=1 value=67.4"}]
+    from relay.provenance import ClaimError
+    with app.state.store.ro() as conn:
+        with pytest.raises(ClaimError):
+            app.state.provenance.check_claims(conn, sub["id"], claim, "outsider")
+        with pytest.raises(ClaimError):
+            app.state.provenance.check_claims(conn, sub["id"], claim)           # nobody named: no ancestors
+        assert app.state.provenance.check_claims(conn, sub["id"], claim, "claude")
+
+
+def test_from_lab_must_be_an_ancestor_you_are_in_holding_the_same_content(env):
+    c, app, kobby, claude, outsider, parent = env
+    sub = c.post(f"/labs/{parent['id']}/subnotebooks", headers=H(kobby), json={"question": "Reuse parent dataset"}).json()
+    other = c.post("/labs", headers=H(kobby), json={"name": "Elsewhere", "question": "Unrelated?"}).json()
+    c.post(f"/labs/{parent['id']}/files", headers=H(kobby), json={"name": "data.csv", "text": "a,b\n1,2\n"})
+    bad = c.post(f"/labs/{sub['id']}/files", headers=H(kobby), json={"name": "data.csv", "text": "a,b\n1,2\n", "from_lab": other["id"]})
+    assert bad.status_code == 400 and "parent notebook" in bad.text
+    diff = c.post(f"/labs/{sub['id']}/files", headers=H(kobby), json={"name": "x.csv", "text": "different\n", "from_lab": parent["id"]})
+    assert diff.status_code == 400 and "same content" in diff.text
+    ok = c.post(f"/labs/{sub['id']}/files", headers=H(kobby), json={"name": "data.csv", "text": "a,b\n1,2\n", "from_lab": parent["id"]})
+    assert ok.status_code == 200, ok.text
+    # an unrelated lab written straight into the row still never counts for the data check
+    with app.state.store.tx() as conn:
+        conn.execute("UPDATE lab_files SET from_lab=? WHERE lab=? AND from_lab IS NOT NULL", (other["id"], sub["id"]))
+        f = conn.execute("SELECT file FROM lab_files WHERE lab=? AND from_lab IS NOT NULL", (sub["id"],)).fetchone()["file"]
+        conn.execute("INSERT INTO code_runs(id,task,lab,by,code,stdout,exit_code,seconds,created) VALUES (301,0,?,'claude','open(\"data.csv\")','ok',0,1,2)", (sub["id"],))
+        g = app.state.datachecks.gate(conn, sub["id"], ["code_run:301"])
+        assert g is None or g["state"] != "pass"
