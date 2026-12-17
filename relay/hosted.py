@@ -1640,6 +1640,10 @@ class Hosted:
                 now_t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
                 if waits(c, now_t) or now_t and now_t["status"] == "waiting" and hub.tasks.run_going(c, now_t):
                     return
+                ended = bool(isinstance(e, TaskError) and now_t and now_t["owner"] == me and now_t["status"] == "waiting"
+                             and not hub.tasks.not_now(c, now_t))
+            if ended:                                 # its run ended since the refusal: it runs now (queued again)
+                return self.enqueue(n)
             if isinstance(e, TaskError):              # the hub's own words (they hold no key): why it can't start
                 return self._stuck(n, str(e))
             raise
