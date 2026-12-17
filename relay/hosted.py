@@ -1580,6 +1580,9 @@ class Hosted:
             from .loop import waits
             if waits(c, t):                           # held for the head's OK, or the notebook is paused: not started, not charged
                 return
+            going = hub.tasks.run_going(c, t) if t["status"] == "waiting" else None
+        if going:                                     # it reads a run still to come: the run's end wakes it (tasks)
+            return self._set(n, doing=f"Waiting for run {going['id']} to end")
         if not cfg:                                   # a helper's task whose model is chosen per task: choose it, then it wakes
             if choosing:
                 chooser.decide(n)
@@ -1630,11 +1633,19 @@ class Hosted:
         base_in, base_out, base_cost = (was["tokens_in"] or 0), (was["tokens_out"] or 0), float(was["cost"] or 0)
         try:
             ctx = hub.tasks.start(me, n)
-        except Exception as e:                         # held or paused since the check above: it waits, it isn't stuck
+        except Exception as e:                         # held, paused or waiting on a run since the check above: it waits
             from .loop import waits
+            from .tasks import TaskError
             with hub.store.ro() as c:
-                if waits(c, c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()):
+                now_t = c.execute("SELECT * FROM lab_tasks WHERE id=?", (n,)).fetchone()
+                if waits(c, now_t) or now_t and now_t["status"] == "waiting" and hub.tasks.run_going(c, now_t):
                     return
+                ended = bool(isinstance(e, TaskError) and now_t and now_t["owner"] == me and now_t["status"] == "waiting"
+                             and not hub.tasks.not_now(c, now_t))
+            if ended:                                 # its run ended since the refusal: it runs now (queued again)
+                return self.enqueue(n)
+            if isinstance(e, TaskError):              # the hub's own words (they hold no key): why it can't start
+                return self._stuck(n, str(e))
             raise
         system = self.system_prompt(me, lab, cfg)
         chat = self.chat(cfg["provider"])(key, model, system, self.task_text(ctx), web=(bool(lab["web"]) if "web" in lab.keys() else True) and not ("papers_only" in lab.keys() and lab["papers_only"]))
