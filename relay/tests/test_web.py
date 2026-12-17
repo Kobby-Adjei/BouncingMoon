@@ -1350,7 +1350,7 @@ def test_needs_you_is_one_row_per_decision_and_the_question_says_where_its_idea_
     bar = cut("function needsBar(pick) {", "// for ⌘K: this notebook's decisions")
     assert 'if (e.key === "Enter") { e.preventDefault(); const b = row.querySelector(".nacts > .btn:not(:disabled)") || row.querySelector(".ntext"); if (b) b.click(); }' in bar
     assert '"data-k": `next-more-${i}`, "aria-haspopup": "menu"' in bar and "menu(e.currentTarget, x.more.map(" in bar and "seeAll" not in js
-    assert 'const needs = pick.needs, count = needCount(LAB);' in bar and 'text: String(count)' in bar
+    assert 'const count = needCount(LAB);' in bar and 'let needs = pick.needs;' in bar and 'text: String(count)' in bar
     assert 'class: "need-group"' in bar and 'grouped.size, "run"' in bar
     assert ".needs.clear { border-left-color: var(--line); }" in html and ".needs.clear h2 { color: var(--ink2); font-weight: 400; }" in html
     # the suggestions the bar no longer shows are commands; so is each decision's main button

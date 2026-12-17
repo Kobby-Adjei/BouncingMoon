@@ -436,8 +436,9 @@ function sheet({ title, body, yes, run, validate, no = "Cancel", wide = false, f
       err.textContent = "";
       if (validate && !validate()) return;
       go.disabled = true; sending = true; if (busy) go.textContent = busy;
-      try { result = run ? ((await run()) ?? true) : true; if (run && LAB) await refresh(true); sending = false; d.close(); }      // what it did is in the notebook when the sheet closes: its caller reads nothing again
-      catch (x) { sending = false; err.textContent = x.message || "That didn't work."; err.classList.toggle("ok", !!x.keep); go.disabled = false; go.textContent = x.keep ? "Confirm" : yes; }
+      const free = setTimeout(() => { sending = false; }, 20000);        // a request that hangs never traps you in the sheet
+      try { result = run ? ((await run()) ?? true) : true; sending = false; clearTimeout(free); if (run && LAB) await refresh(true); d.close(); }      // what it did is in the notebook when the sheet closes: its caller reads nothing again
+      catch (x) { sending = false; clearTimeout(free); err.textContent = x.message || "That didn't work."; err.classList.toggle("ok", !!x.keep); go.disabled = false; go.textContent = x.keep ? "Confirm" : yes; }
     } } : null,
       h("div", { class: "shead" }, h("h2", { id: titleId, text: title }),
         h("button", { class: "x", type: "button", "aria-label": "Close", title: "Close", onclick: () => { if (!sending) d.close(); } }, IC.x())),
@@ -1348,12 +1349,13 @@ async function openNotebook(id) {
 function loadFiles(id) {
   return api("GET", `/labs/${enc(id)}/files`).then((f) => { if (LAB === id && f && Array.isArray(f.files)) { ui.data = f.files; if (NB) draw(); } }).catch(() => {});
 }
-let readWaiters = [];
+let readWaiters = [];        // { seq, r }: presses waiting for the read with their answer in it, by the notebook they were in
+const takeWaiters = (seq) => { const w = readWaiters.filter((x) => x.seq === seq); readWaiters = readWaiters.filter((x) => x.seq !== seq); return w; };
 async function refresh(force, woke) {
   if (!LAB) return;
   const id = LAB, seq = nbSeq;
   if (loading === seq) { again = again === "force" || force ? "force" : true; askedFor = woke || null;   // after this read, once more,
-    return new Promise((r) => readWaiters.push(r)); }          // and whoever asked waits for that one: what they just did is in it
+    return new Promise((r) => { readWaiters.push({ seq, r }); setTimeout(r, 15000); }); }   // and whoever asked waits for that one (what they just did is in it), 15 s at most
   loading = seq;
   try {
     const got = await api("GET", `/labs/${enc(id)}/notebook` + (ui.showHidden ? "?hidden=1" : ""));
@@ -1384,16 +1386,16 @@ async function refresh(force, woke) {
       // queued by /changes for a state this read already saw: nothing new to read
       const f = again === "force", skip = again && !f && askedFor && askedFor === nbState;
       const more = again && !skip; again = false; askedFor = null;
-      const w = readWaiters; readWaiters = [];
-      if (more) refresh(f).finally(() => w.forEach((r) => r()));
-      else w.forEach((r) => r());
+      const w = takeWaiters(seq);
+      if (more) refresh(f).finally(() => w.forEach((x) => x.r()));
+      else w.forEach((x) => x.r());
       if (!more)
       // something running or an agent writing: every 2 s; something changed in the last minute: every 4 s; else 20 s
       // The hub answers /changes the moment anything the notebook shows changes, so while it is answering nothing is read on
       // a timer but once a minute, in case an answer was lost. With the long poll down: every 2 s while something runs, 4 s
       // after a change, else 20 s. What only time changes (how long a task has been working) is drawn again without a read.
         liveTimer = setTimeout(() => refresh(), document.hidden || changesOk ? 60000 : busy() ? 2000 : Date.now() - lastChange < 60000 ? 4000 : 20000);
-    } else { const w = readWaiters; readWaiters = []; w.forEach((r) => r()); }      // the notebook changed under it: nobody waits on
+    } else takeWaiters(seq).forEach((x) => x.r());      // the notebook changed under it: whoever waited on this one waits no more
   }
 }
 // a notebook you're not in: whose it is, a way to ask in, and back to your own. Nothing of it is shown.

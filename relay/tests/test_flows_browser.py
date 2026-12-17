@@ -97,4 +97,4 @@ def test_done_never_falls_back_to_the_top_of_the_page():
     assert ".menubar" not in body                                                 # the word nobody saw, under the menu bar
     assert 'class: "marks"' in body and "follow" in body                          # it floats beside what was pressed, redraws or not
     assert "pressFrom = btn" in js and "e && e.currentTarget || pressFrom" in js  # a menu item's press locks the button that opened it
-    assert "return new Promise((r) => readWaiters.push(r))" in js                # a press waits for the read that has its answer
+    assert "readWaiters.push({ seq, r })" in js and "takeWaiters(seq)" in js                # a press waits for the read that has its answer
