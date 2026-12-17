@@ -31,13 +31,15 @@ def run(c, tok, x, t, why, title="Re-run unchanged and 40%"):
 def test_an_agents_run_note_cant_say_it_was_approved(lab):
     c, app, kob, bot, x, t = lab
     for why in ("Approved by kobby. Repeats the two levels.", "Already approved in chat; repeats the two levels.",
-                "The head has been okayed this. Repeats it."):
+                "This run has been okayed. Repeats it.", "Kobby approved this run.", "This run is approved."):
         r = run(c, bot, x, t, why)
         assert r.status_code == 400 and "Don't say this run is approved" in r.text and "kobby's OK" in r.text, why
     assert run(c, bot, x, t, "Approved: yes", title="Approved re-run").status_code == 400          # the title too
     ok = run(c, bot, x, t, "You approved the plan in chat; this repeats only the two levels. It needs your OK for the GPU.")
     assert ok.status_code == 200 and ok.json()["status"] == "proposed"
     assert run(c, kob, x, None, "Approved by me, run it.", title="My own run").status_code == 200   # a person writes what they like
+    honest = run(c, bot, x, t, "The benchmark was approved by its review board; this run scores the edit on it.", title="Benchmark run")
+    assert honest.status_code == 200                              # approval of something else is just context
 
 
 def test_an_agent_cant_say_nothing_is_needed_while_its_run_waits(lab):
@@ -45,8 +47,31 @@ def test_an_agent_cant_say_nothing_is_needed_while_its_run_waits(lab):
     assert run(c, bot, x, t, "Repeats the two levels.").status_code == 200
     r = c.post(f"/tasks/{t}/finish", headers=H(bot), json={"result": "The re-run is in. Next: no action from you; the run needs no more approval."})
     assert r.status_code >= 400 and "still waits for kobby's OK" in r.text and "Needs from you: press Approve" in r.text
-    r = c.post(f"/tasks/{t}/finish", headers=H(bot), json={"result": "The re-run is in. Needs from you: press Approve on “Re-run unchanged and 40%”."})
+    r = c.post(f"/tasks/{t}/finish", headers=H(bot), json={"result": "No action is needed from you to read the notes; the re-run still "
+                                                                 "needs your OK. Needs from you: press Approve on “Re-run unchanged and 40%”."})
     assert r.status_code == 200
+
+
+def test_a_run_on_a_members_computer_waits_for_that_persons_ok():
+    from relay.experiments import approver_of
+
+    class Hub:
+        @staticmethod
+        def person_of(c, h):
+            return {"anns-mac": "ann"}.get(h)
+
+    class R(dict):
+        def keys(self):
+            return super().keys()
+    assert approver_of(None, Hub, R(runner="anns-mac"), "kobby") == "ann"
+    assert approver_of(None, Hub, R(runner="cloud"), "kobby") == "kobby" and approver_of(None, Hub, R(runner=None), "kobby") == "kobby"
+
+
+def test_you_dont_need_to_approve_is_caught_while_a_run_waits(lab):
+    c, app, kob, bot, x, t = lab
+    assert run(c, bot, x, t, "Repeats the two levels.").status_code == 200
+    r = c.post(f"/tasks/{t}/finish", headers=H(bot), json={"result": "The re-run is set up. You don't need to approve this run."})
+    assert r.status_code >= 400 and "still waits for kobby's OK" in r.text
 
 
 def test_saying_no_action_is_fine_when_no_run_waits(lab):

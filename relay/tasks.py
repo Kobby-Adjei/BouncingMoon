@@ -202,8 +202,10 @@ REPEAT_SAID = ("Before you finish: this result mostly repeats your last one here
 # a result that tells the person nothing is needed from them while a run of the task still waits for their OK: they read
 # "no action from you" and the notebook waits on them without their knowing
 NO_ACTION = re.compile(r"\b(?:needs?|requires?) no (?:more |further |extra )?(?:approval|ok)\b|\bno (?:more |further )?approval "
-                       r"(?:is )?(?:needed|required)\b|\b(?:already|has been|have been|is now) approved\b|\bapproved by\b"
+                       r"(?:is )?(?:needed|required)\b|\balready (?:been )?approved\b|\b(?:this|the|it)(?: (?:re-?)?run)?\s+"
+                       r"(?:is|was|has been|is now) (?:already )?approved\b|\b(?:you )?(?:don't|do not|won't) need to approve\b"
                        r"|\bno action (?:is )?(?:needed |required )?(?:from|by) you\b|\bnothing (?:is )?needed from you\b", re.I)
+SAYS_WAITS = re.compile(r"press(?:es)? approve|needs? your (?:ok|approval)|waits? (?:for|on) your (?:ok|approval)", re.I)
 
 
 def waiting_says(title: str, who: str) -> str:
@@ -853,11 +855,13 @@ class Tasks:
                 return None
             done = set(json.loads(r["nudged"] or "[]")) if "nudged" in r.keys() and r["nudged"] else set()
             said = None
-            waiting = c.execute("SELECT e.title, l.head FROM experiments e JOIN labs l ON l.id=? WHERE e.task=? AND e.status='proposed' "
+            waiting = c.execute("SELECT e.*, l.head FROM experiments e JOIN labs l ON l.id=? WHERE e.task=? AND e.status='proposed' "
                                 "ORDER BY e.created DESC LIMIT 1", (r["lab"], n)).fetchone() if "waits" not in done and \
-                NO_ACTION.search(result) and c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone() else None
+                NO_ACTION.search(result) and not SAYS_WAITS.search(result) and \
+                c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone() else None
             if waiting:
-                said, done = waiting_says(waiting["title"], waiting["head"]), done | {"waits"}
+                from .experiments import approver_of
+                said, done = waiting_says(waiting["title"], approver_of(c, self.hub, waiting, waiting["head"])), done | {"waits"}
             elif "chore" not in done and r["kind"] == "work" and chore_ask(result):
                 said, done = CHORE_SAID, done | {"chore"}
             elif "repeat" not in done:

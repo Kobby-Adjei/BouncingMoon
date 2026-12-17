@@ -57,8 +57,21 @@ def ended(hub, c, row, status: str, said: str) -> None:
 
 # a run's note or title that says it was approved: at proposal nothing has approved it, and the person reads it next to the
 # Approve button ("Approved by kobby. … Waiting for approval."), so it reads as done when it waits for them
-SAYS_APPROVED = re.compile(r"(?:^|[.;:!]\s+)approved\b|\bapproved (?:by|from)\b|\b(?:already|has been|have been|is now|was) "
-                           r"(?:approved|ok(?:ay)?ed|signed off)\b", re.I)
+SAYS_APPROVED = re.compile(
+    r"(?:^|[.;:!]\s+)approved\b"                                                   # "Approved by kobby." / "Approved: …"
+    r"|\balready (?:been )?(?:approved|ok(?:ay)?ed|signed off)\b"
+    r"|\b(?:this|the|it)(?: (?:re-?)?run| experiment)?\s+(?:is|was|has been|is now|got)\s+(?:already\s+)?"
+    r"(?:approved|ok(?:ay)?ed|signed off)\b"
+    r"|\bapproved (?:this|it|the (?:re-?)?run|the experiment)\b", re.I)
+
+
+def approver_of(c, hub, r, head: str) -> Optional[str]:
+    """Who presses Approve on a proposed run: the person whose computer it goes to, else the lab's head (its own machines
+    and the cloud are the head's), as propose works it out."""
+    runner = r["runner"] if "runner" in r.keys() else None
+    if runner and runner != CLOUD_RUNNER:
+        return hub.person_of(c, runner) or head
+    return head
 
 
 CUT_METRICS = 2000            # METRIC lines kept from the cut part: as many as parse_metrics reads
