@@ -273,6 +273,9 @@ def stuck_card(x: dict, lab: Optional[dict] = None) -> Optional[dict]:
         return {"state": "fail", "what": f"Stopped: {m.group(1)} steps without finishing.", "todo": "Try again with a hint, or split the task.", "action": "reply", "alt": "retry"}
     if re.search(r"declined this task", res):
         return {"state": "fail", "what": line(first_line(res)), "todo": "Reword it, or give it to another agent.", "action": "reply", "alt": None}
+    if res.startswith("BouncingMoon hit an error running this"):    # the hub's own failure (hosted.py), not the agent's report
+        return {"state": "fail", "what": "Failed: BouncingMoon hit an error running this.", "todo": "Try again. If it fails again, give it to another agent.",
+                "action": "retry", "alt": "give", "prompt": "The last agent hit an error on this. Pick up from its notes and finish it."}
     if re.search(r"couldn't run|couldn't switch models|API said", res):
         return {"state": "fail", "what": line("Failed: " + (first_line(res) or "it couldn't run")), "todo": "Try again; if it keeps happening, tell the notebook's head.",
                 "action": "retry", "alt": None}

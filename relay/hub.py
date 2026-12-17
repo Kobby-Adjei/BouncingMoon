@@ -2080,7 +2080,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                                ("prefs", "handle"), ("marks", "handle"), ("push_actions", "handle"),
                                ("needs_seen", "handle"), ("needs_pushed", "handle"), ("vault_calls", "owner"), ("vault_keys", "owner"),
                                ("email_codes", "handle"), ("email_change_asks", "handle"), ("handoffs", "handle"),
-                               ("teams", "person"), ("agents", "handle")):
+                               ("teams", "person"), ("person_keys", "handle"), ("agents", "handle")):
                 if table in have:
                     c.execute(f"DELETE FROM {table} WHERE {col} IN ({q})", hs)
             for table in ("oauth_tokens", "oauth_codes"):
@@ -2690,6 +2690,10 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
     on_lab_change.append(needs.dirty)
     pusher.badge_for = lambda h: len(needs.open_for(h))       # the number on the app's icon
     needs_mod.mount(app, SimpleNamespace(auth=auth, store=store, pusher=pusher), needs)
+
+    # ---------------------------------------------------------------- a person's own Claude, on their notebooks (person_mcp.py)
+    from . import person_mcp
+    person_mcp.mount(app, SimpleNamespace(store=store, now=_now, auth=auth, require_recent_auth=require_recent_auth, origin=origin))
 
     # ---------------------------------------------------------------- the daily email: what waits for a person
     DIGEST_GAP = 24 * 3600 - 1800                # once a day at most (the loop runs every half hour)

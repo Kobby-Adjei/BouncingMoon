@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import uuid
 from pathlib import Path
 from typing import Optional
@@ -23,6 +24,11 @@ from pydantic import BaseModel, Field
 
 from . import providers
 from .keys import KEYS
+
+# A person acting through their own Claude (person_mcp.py): `person` is set on the thread doing the act, and each activity
+# line written by them meanwhile ends in VIA_WORDS, so the notebook's history says how it was done.
+VIA = threading.local()
+VIA_WORDS = " (via Claude)"
 
 ARTIFACTS_SKILL = Path(__file__).with_name("skills") / "artifacts" / "SKILL.md"
 ARTIFACTS = ARTIFACTS_SKILL.read_text(encoding="utf-8").split("---", 2)[2].strip()
@@ -999,8 +1005,11 @@ class Labs:
         """One line in the lab's activity: what happened, who did it (None: the hub itself), and what it is about
         (a task's number, a run's id). `lab` is the lab's row or its id."""
         lab_id = lab if isinstance(lab, str) else lab["id"]
+        text = " ".join(str(text).split())[:4000]
+        if by is not None and getattr(VIA, "person", None) == by:
+            text = text[:4000 - len(VIA_WORDS)] + VIA_WORDS
         c.execute("INSERT INTO lab_events(lab,at,by,kind,text,ref) VALUES (?,?,?,?,?,?)",
-                  (lab_id, self.hub.now(), by, kind, " ".join(str(text).split())[:4000], None if ref is None else str(ref)))
+                  (lab_id, self.hub.now(), by, kind, text, None if ref is None else str(ref)))
 
     def event_in(self, c, number: int, kind: str, text: str, by: Optional[str] = None, ref=None) -> None:
         """The same, for a lab known by its number (a run is filed under it)."""

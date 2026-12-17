@@ -1,0 +1,266 @@
+"""A person's own Claude on their notebooks (person_mcp.py): a key shown once and kept only as a hash, read or act, revoked
+at will; it reads what waits on whom and acts through the web buttons' own routes, as that person and nobody else, and
+each act is in the notebook's history as theirs, via Claude. The key opens /mcp/person and nothing else."""
+import hashlib
+
+import pytest
+from fastapi.testclient import TestClient
+
+from relay.hub import create_app
+
+ADMIN = "pm-admin"
+H = lambda t: {"Authorization": f"Bearer {t}"}
+
+
+@pytest.fixture
+def hub(tmp_path):
+    app = create_app(data_dir=str(tmp_path), admin_token=ADMIN, file_threads=False, hosted_workers=False, needs_threads=False)
+    c = TestClient(app)
+    kob = c.post("/owner", headers=H(ADMIN), json={"handle": "kobby"}).json()["token"]
+    lead = c.post("/agents", headers=H(kob), json={"handle": "lead-bot"}).json()["token"]
+    check = c.post("/agents", headers=H(kob), json={"handle": "check-bot"}).json()["token"]
+    box = c.post("/agents", headers=H(kob), json={"handle": "kobby-box"}).json()["token"]      # kobby's computer: runs go there
+    c.put("/agents/me/caps", headers=H(box), json={"caps": ["experiment"]})
+    c.post("/runner/hello", headers=H(box), json={"os": "Linux", "cpus": 4, "gpus": ["NVIDIA A100"], "release": 9})
+    people = {}
+    for p in ("ann", "bea"):
+        inv = c.post("/invites", headers=H(kob), json={"handle": p, "role": "human"}).json()
+        people[p] = c.post("/invites/claim", json={"code": inv["code"]}).json()["token"]
+    x = c.post("/labs", headers=H(kob), json={"name": "Weights", "question": "Which layer?",
+                                             "members": [{"handle": "lead-bot", "role": "lead"}, {"handle": "check-bot", "role": "skeptic"}]}).json()
+    c.put(f"/labs/{x['id']}", headers=H(kob), json={"runtime": "kobby-box"})
+    assert c.post(f"/labs/{x['id']}/members", headers=H(kob), json={"handle": "ann", "role": "member"}).status_code == 200
+    # a GPU run waiting for kobby's Approve, and a task stuck on the hub's own error: lab_875cf53698 on Dec 17
+    t1 = c.post(f"/labs/{x['id']}/tasks", headers=H(kob), json={"to": "lead-bot", "what": "Re-run the coding test on a GPU"}).json()["task"]["id"]
+    c.post(f"/tasks/{t1}/start", headers=H(lead))
+    run = c.post("/experiments", headers=H(lead), json={"lab": x["id"], "title": "GPU rerun", "minutes": 5, "code": "print(1)",
+                                                         "why": "It needs the GPU for the larger model.", "task": t1}).json()
+    assert run["status"] == "proposed" and run["runner"] == "kobby-box"
+    t2 = c.post(f"/labs/{x['id']}/tasks", headers=H(kob), json={"to": "check-bot", "what": "Check the numbers"}).json()["task"]["id"]
+    c.post(f"/tasks/{t2}/start", headers=H(check))
+    c.post(f"/tasks/{t2}/finish", headers=H(check), json={"stuck": True, "result": "BouncingMoon hit an error running this. Try again; "
+                                                                                    "if it happens again, give it to another agent."})
+    return c, app, {"kobby": kob, "lead": lead, **people}, x, run["id"], t1, t2
+
+
+def key(c, tok, scope="act"):
+    r = c.post("/me/claude-keys", headers=H(tok), json={"scope": scope})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def rpc(c, k, method, params=None):
+    return c.post("/mcp/person", headers=H(k), json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}})
+
+
+def call(c, k, name, args=None):
+    r = rpc(c, k, "tools/call", {"name": name, "arguments": args or {}})
+    assert r.status_code == 200, r.text
+    res = r.json()["result"]
+    return res, res["content"][0]["text"]
+
+
+def events(c, kob, x):
+    return c.get(f"/labs/{x['id']}/events", headers=H(kob)).json()["events"]
+
+
+def status_of(app, eid):
+    with app.state.store.ro() as cx:
+        return cx.execute("SELECT status FROM experiments WHERE id=?", (eid,)).fetchone()["status"]
+
+
+def test_a_key_is_shown_once_kept_only_as_its_hash_and_revoked_for_good(hub):
+    c, app, t, x, eid, t1, t2 = hub
+    made = key(c, t["kobby"], "read")
+    assert made["key"].startswith("rly_pk_") and made["scope"] == "read" and made["url"].endswith("/mcp/person")
+    listed = c.get("/me/claude-keys", headers=H(t["kobby"])).json()["keys"]
+    assert [k["id"] for k in listed] == [made["id"]] and all("key" not in k and "token_hash" not in k for k in listed)
+    with app.state.store.ro() as cx:
+        row = dict(cx.execute("SELECT * FROM person_keys WHERE id=?", (made["id"],)).fetchone())
+    assert row["token_hash"] == hashlib.sha256(made["key"].encode()).hexdigest()
+    assert made["key"] not in repr(row)                                        # the key itself is kept nowhere
+    assert rpc(c, made["key"], "tools/list").status_code == 200
+    assert c.delete(f"/me/claude-keys/{made['id']}", headers=H(t["ann"])).status_code == 404    # not hers to revoke
+    assert c.delete(f"/me/claude-keys/{made['id']}", headers=H(t["kobby"])).status_code == 200
+    r = rpc(c, made["key"], "tools/list")
+    assert r.status_code == 401 and "doesn't work any more" in r.json()["detail"]
+    assert c.get("/me/claude-keys", headers=H(t["kobby"])).json()["keys"] == []
+    # only a person makes one: not an agent, not the admin token
+    assert c.post("/me/claude-keys", headers=H(t["lead"]), json={"scope": "read"}).status_code == 403
+    assert c.post("/me/claude-keys", headers=H(ADMIN), json={"scope": "read"}).status_code == 403
+    assert c.post("/me/claude-keys", headers=H(t["kobby"]), json={"scope": "admin"}).status_code == 422
+
+
+def test_the_key_opens_only_its_own_endpoint(hub):
+    c, app, t, x, eid, t1, t2 = hub
+    k = key(c, t["kobby"])["key"]
+    for method, path in (("GET", "/labs"), ("GET", f"/labs/{x['id']}"), ("POST", f"/experiments/{eid}/approve"),
+                         ("GET", "/me/claude-keys"), ("POST", "/me/claude-keys"), ("GET", "/backup/status"), ("GET", "/tasks/mine")):
+        assert c.request(method, path, headers=H(k), json={}).status_code == 401, path
+    assert c.post("/mcp", headers=H(k), json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).status_code == 401
+    # and the endpoint takes nothing but a person's key: not an agent's key, a session's or the admin token
+    for other in (t["lead"], t["kobby"], ADMIN, "rly_pk_made-up"):
+        assert rpc(c, other, "tools/list").status_code == 401
+    assert status_of(app, eid) == "proposed"
+
+
+def test_tools_differ_by_scope_and_a_read_key_cant_act(hub):
+    c, app, t, x, eid, t1, t2 = hub
+    read, act = key(c, t["kobby"], "read")["key"], key(c, t["kobby"], "act")["key"]
+    init = rpc(c, read, "initialize", {"protocolVersion": "2025-06-18", "clientInfo": {"name": "claude-code"}}).json()["result"]
+    assert init["protocolVersion"] == "2025-06-18" and "needs_me" in init["instructions"]
+    names = lambda k: {tl["name"]: tl for tl in rpc(c, k, "tools/list").json()["result"]["tools"]}
+    r, a = names(read), names(act)
+    assert set(r) == {"needs_me", "my_notebooks", "notebook_status", "task", "run", "agents"}
+    assert set(a) - set(r) == {"approve_run", "decline_run", "retry_task", "give_task_to", "drop_task", "go_ahead", "answer",
+                               "sign_off", "pause_notebook", "resume_notebook"}
+    assert all(tl["annotations"]["readOnlyHint"] for tl in r.values())
+    assert all(a[n]["annotations"]["destructiveHint"] and not a[n]["annotations"]["readOnlyHint"] for n in set(a) - set(r))
+    res, text = call(c, read, "approve_run", {"run": eid})
+    assert res["isError"] and "can only read" in text
+    res, text = call(c, read, "drop_task", {"task": t2})
+    assert res["isError"]
+    assert status_of(app, eid) == "proposed"
+    with app.state.store.ro() as cx:
+        assert cx.execute("SELECT status FROM lab_tasks WHERE id=?", (t2,)).fetchone()["status"] == "stuck"
+
+
+def test_the_reads_say_what_the_notebook_waits_on_and_why_work_is_stuck(hub):
+    c, app, t, x, eid, t1, t2 = hub
+    k = key(c, t["kobby"], "read")["key"]
+    _, needs = call(c, k, "needs_me")
+    assert "“GPU rerun” waits for your OK" in needs and f"(run {eid})" in needs and "check-bot is stuck on “Check the numbers”" in needs
+    res, mine = call(c, k, "my_notebooks")
+    assert f"Weights ({x['id']})" in mine and "waiting on you (2)" in mine
+    assert res["structuredContent"]["notebooks"][0]["id"] == x["id"]
+    res, text = call(c, k, "notebook_status", {"lab": "Weights"})             # by name, as a person says it
+    assert "Waiting on you:" in text and f"“GPU rerun” waits for your OK [run {eid}] → approve_run or decline_run" in text
+    assert (f"lead-bot, task {t1} “Re-run the coding test on a GPU”: working (it reads BouncingMoon only when you ask it); "
+            f"its run “GPU rerun” ({eid}) waits for your OK") in text
+    assert f"Task {t2} by check-bot “Check the numbers”: Failed: BouncingMoon hit an error running this." in text
+    assert "What to do: Try again. If it fails again, give it to another agent." in text
+    assert res["structuredContent"]["waiting_on"][0]["owner"] == "lead-bot"
+    _, task = call(c, k, "task", {"task": t2})
+    assert "check-bot · stuck" in task and "Why it stopped: Failed: BouncingMoon hit an error running this." in task
+    _, run = call(c, k, "run", {"run": eid})
+    assert "GPU rerun" in run and "waits for your OK" in run and "It needs the GPU" in run
+    res, ags = call(c, k, "agents")
+    assert "lead-bot" in ags and "works only when you open its chat" in ags
+    assert {a["handle"] for a in res["structuredContent"]["agents"]} >= {"lead-bot", "check-bot"}
+
+
+def test_a_person_cant_see_or_act_on_a_notebook_they_arent_in(hub):
+    c, app, t, x, eid, t1, t2 = hub
+    k = key(c, t["bea"])["key"]
+    _, mine = call(c, k, "my_notebooks")
+    assert "not in any notebook" in mine and "Weights" not in mine
+    assert call(c, k, "needs_me")[1] == "Nothing waits on you right now."
+    for name, args in (("notebook_status", {"lab": x["id"]}), ("notebook_status", {"lab": "Weights"}), ("task", {"task": t2}),
+                       ("run", {"run": eid}), ("approve_run", {"run": eid}), ("decline_run", {"run": eid}),
+                       ("drop_task", {"task": t2}), ("retry_task", {"task": t2}), ("pause_notebook", {"lab": x["id"]}),
+                       ("answer", {"task": t2, "answer": "Yes"}), ("give_task_to", {"task": t2, "to": "lead-bot"})):
+        res, text = call(c, k, name, args)
+        assert res["isError"], (name, text)
+        assert "Check the numbers" not in text and "GPU rerun" not in text and "Which layer" not in text, (name, text)
+    assert status_of(app, eid) == "proposed" and not any("bea" in (e["by"] or "") for e in events(c, t["kobby"], x))
+
+
+def test_approve_run_is_only_for_the_runs_approver_and_is_recorded_via_claude(hub):
+    c, app, t, x, eid, t1, t2 = hub
+    ann = key(c, t["ann"])["key"]                       # a member, not who approves a run on kobby's computer
+    res, text = call(c, ann, "approve_run", {"run": eid})
+    assert res["isError"] and status_of(app, eid) == "proposed"
+    k = key(c, t["kobby"])["key"]
+    res, text = call(c, k, "approve_run", {"run": eid})
+    assert not res["isError"], text
+    assert status_of(app, eid) == "approved"
+    line = [e for e in events(c, t["kobby"], x) if e["kind"] == "run" and e["ref"] == eid][-1]
+    assert line["by"] == "kobby" and line["text"].startswith("kobby approved “GPU rerun”") and line["text"].endswith("(via Claude)")
+
+
+def test_each_act_calls_the_web_buttons_route_and_is_recorded_as_the_person_via_claude(hub):
+    c, app, t, x, eid, t1, t2 = hub
+    k = key(c, t["kobby"])["key"]
+
+    def since(n):
+        return [e for e in events(c, t["kobby"], x)[n:] if e["by"] == "kobby"]
+
+    n = len(events(c, t["kobby"], x))
+    res, text = call(c, k, "retry_task", {"task": t2, "note": "Use the cached numbers."})
+    assert not res["isError"], text
+    with app.state.store.ro() as cx:
+        assert cx.execute("SELECT status FROM lab_tasks WHERE id=?", (t2,)).fetchone()["status"] in ("waiting", "working")
+    assert since(n) and all(e["text"].endswith("(via Claude)") for e in since(n))
+    res, text = call(c, k, "retry_task", {"task": t2})                    # not stuck any more: nothing to try again
+    assert res["isError"] and "isn't stuck" in text
+
+    n = len(events(c, t["kobby"], x))
+    res, text = call(c, k, "decline_run", {"run": eid})
+    assert not res["isError"] and status_of(app, eid) == "declined"
+    assert any(e["text"] == "kobby declined “GPU rerun”. (via Claude)" for e in since(n))
+
+    for name, on in (("pause_notebook", True), ("resume_notebook", False)):
+        n = len(events(c, t["kobby"], x))
+        res, text = call(c, k, name, {"lab": x["id"]})
+        assert not res["isError"], text
+        assert c.get(f"/labs/{x['id']}", headers=H(t["kobby"])).json()["paused"] is on
+        assert since(n) and since(n)[-1]["text"].endswith("(via Claude)")
+
+    n = len(events(c, t["kobby"], x))
+    res, text = call(c, k, "give_task_to", {"task": t2, "to": "lead-bot"})
+    assert not res["isError"], text
+    assert any("given to lead-bot" in e["text"] and e["text"].endswith("(via Claude)") for e in since(n))
+
+    n = len(events(c, t["kobby"], x))
+    res, text = call(c, k, "drop_task", {"task": t1})
+    assert not res["isError"], text
+    assert any(e["text"].startswith(f"Task {t1} taken back") and e["text"].endswith("(via Claude)") for e in since(n))
+    # what the person does in the app itself carries no such mark
+    t3 = c.post(f"/labs/{x['id']}/tasks", headers=H(t["kobby"]), json={"to": "check-bot", "what": "Look again"}).json()["task"]["id"]
+    assert not events(c, t["kobby"], x)[-1]["text"].endswith("(via Claude)")
+    # another person's act in the same notebook keeps its own words: the mark is only on the acting person's lines
+    assert c.post(f"/tasks/{t3}/drop", headers=H(t["kobby"])).status_code == 200
+    assert not events(c, t["kobby"], x)[-1]["text"].endswith("(via Claude)")
+
+
+def test_answer_sign_off_and_go_ahead_press_the_same_buttons(hub):
+    c, app, t, x, eid, t1, t2 = hub
+    k = key(c, t["kobby"])["key"]
+    # an agent's question with options: the answer goes back as kobby's, to that question
+    got = c.post("/mcp", headers=H(t["lead"]), json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "ask_person", "arguments": {"task": t1, "question": "Which model size?", "options": ["Small", "Large"]}}}).json()
+    assert not got["result"]["isError"], got
+    _, text = call(c, k, "task", {"task": t1})
+    assert "Which model size?" in text
+    res, text = call(c, k, "answer", {"task": t1, "answer": "large"})
+    assert not res["isError"], text
+    with app.state.store.ro() as cx:
+        q = cx.execute("SELECT * FROM task_notes WHERE task=? AND kind='ask'", (t1,)).fetchone()
+        assert q["closed"] is not None
+    assert any(e["by"] == "kobby" and "Large" in e["text"] and e["text"].endswith("(via Claude)") for e in events(c, t["kobby"], x))
+    # nothing waits for a sign-off yet: said plainly
+    res, text = call(c, k, "sign_off", {"lab": x["id"]})
+    assert res["isError"] and "Nothing in Weights waits for your sign-off." == text
+    # the lead finishes the plan step: a sign-off for the head; signing it off moves the notebook on
+    with app.state.store.tx() as cx:
+        app.state.tasks.give(cx, "relay", x["id"], "kobby", "Sign off Plan. lead-bot's summary: test the layer.", kind="signoff")
+    res, text = call(c, k, "sign_off", {"lab": x["id"]})
+    assert not res["isError"], text
+    assert c.get(f"/labs/{x['id']}", headers=H(t["kobby"])).json()["step"] == 1
+    assert any(e["kind"] == "step" and e["text"].endswith("(via Claude)") for e in events(c, t["kobby"], x))
+    # go_ahead on a task that isn't held answers as the Go button does
+    res, text = call(c, k, "go_ahead", {"task": t1})
+    assert "isn't waiting for an OK" in text or res["isError"]
+    # only the head says what goes ahead
+    ann = key(c, t["ann"])["key"]
+    res, text = call(c, ann, "pause_notebook", {"lab": x["id"]})
+    assert res["isError"] and "head" in text
+
+
+def test_a_person_deleted_takes_their_keys_with_them(hub):
+    c, app, t, x, eid, t1, t2 = hub
+    k = key(c, t["bea"])["key"]
+    assert c.post("/me/delete", headers=H(t["bea"]), json={"confirm": "bea"}).status_code == 200
+    with app.state.store.ro() as cx:
+        assert cx.execute("SELECT COUNT(*) FROM person_keys WHERE handle='bea'").fetchone()[0] == 0
+    assert rpc(c, k, "tools/list").status_code == 401
