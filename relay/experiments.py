@@ -1387,6 +1387,8 @@ class Experiments:
             if r["status"] in ("proposed", "approved"):       # not started: it never will
                 c.execute("UPDATE experiments SET status='stopped', finished=?, updated=? WHERE id=?", (now, now, eid))
                 hub.labs.event_in(c, r["thread"], "run", f"{me['handle']} stopped “{r['title']}” before it started.", by=me["handle"], ref=eid)
+                if getattr(hub, "tasks", None):
+                    hub.tasks.release_readers(c, eid)      # a task waiting to read it goes now (it says the run never ran)
             elif r["status"] == "running":
                 c.execute("UPDATE experiments SET stop_requested=1, updated=? WHERE id=?", (now, eid))
             else:
@@ -1565,6 +1567,8 @@ class Experiments:
                           (f"Replaced by a newer pilot ({new['id']}) before it ran.", now, now, o["id"]))
                 self.hub.labs.event_in(c, lab["thread"], "run", f"“{o['title']}” was replaced by {who}'s newer pilot, “{new['title']}”, "
                                        "before it ran.", ref=o["id"])
+                if getattr(self.hub, "tasks", None):       # a task waiting to read it doesn't wait for a run that won't come
+                    self.hub.tasks.release_readers(c, o["id"])
                 out.append(o["id"])
             self.hub.lab_changed(c, lab["thread"])
         return out

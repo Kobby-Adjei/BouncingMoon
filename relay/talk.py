@@ -42,6 +42,9 @@ ASKS_OPEN_MAX = 3          # questions one task may have waiting at once
 OPEN = ("waiting", "working")
 
 
+# a question that asks the person for an id the hub already has ("paste the run id", "which ex_…")
+ASKS_FOR_ID = re.compile(r"\b(paste|give|send|share|provide|need|which)\b[^?.]{0,40}\b(run|experiment)[ -]?ids?\b|\b(run|experiment)[ -]?ids?\b[^?.]{0,30}\b(didn't come|missing|isn't there)|starts with ex_|\bex_(…|\.\.\.)", re.I)
+
 class TalkError(Exception):
     pass
 
@@ -551,6 +554,11 @@ class Talk:
             lab = hub.labs.row(c, r["lab"])
             if me != lab["head"] and not c.execute("SELECT 1 FROM lab_members WHERE lab=? AND handle=?", (lab["id"], me)).fetchone():
                 raise TalkError("You're not a member of this lab any more.")
+            if ASKS_FOR_ID.search(question) and not proposal:    # the hub knows the lab's runs: an id is never the person's chore
+                runs = hub.tasks.lab_runs(c, lab, me)
+                raise TalkError("Don't ask a person for a run id: the lab's runs are here, newest first. "
+                                + ("; ".join(f"{x['id']} “{x['title']}” ({x['status']}, by {x['by']})" for x in runs) or "There are none yet.")
+                                + " Open one with experiment_status.")
             opens = self.asks_open(c, n)
             night = blocking and not proposal and bool(c.execute("SELECT 1 FROM sqlite_master WHERE name='campaigns'").fetchone()) and bool(
                 c.execute("SELECT 1 FROM campaigns WHERE lab=? AND status='running'", (lab["id"],)).fetchone())

@@ -2358,6 +2358,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             return {"said": f"{name} is waking for its tasks again." if labs_ else f"{name} is back on. It wakes for its next task."}
     labs.hub.tasks = tasks                       # moving on closes the sign-off a lab was waiting for
     experiments.hub.on_run_end = tasks.run_ended  # a run that ends goes back to whoever proposed it, as a task
+    experiments.hub.tasks = tasks                 # a run stopped before it started lets the task waiting to read it go
     tasks_mod.mount(app, SimpleNamespace(auth=auth, store=store), tasks)
     try:                                          # checks that can never end, left by an older release, are taken back
         tasks.tidy()
