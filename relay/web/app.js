@@ -3190,7 +3190,7 @@ function sayMark(st) {
 // what a step waits for, in words: the question it asked (and whom), the run it proposed
 function needWords(c, held) {
   const q = openAsks(c).slice(-1)[0];
-  if (c.closing_ask && !q) return ["Needs you", `${nm(c.by)} proposes: ${c.closing_ask.text.replace(/^Needs from you:\s*/i, "")}`];
+  if (c.closing_ask && !q) return ["Needs you", `${nm(c.by)} ${(c.closing_ask.choices || []).length ? "asks you to choose" : "proposes"}: ${c.closing_ask.text.replace(/^Needs from you:\s*/i, "")}`];
   if (q && held && q.to === ME.handle) return ["Needs you", `${nm(c.by)} asks you: “${q.text}”`];    // the question stays here; its buttons are above
   if (q) return q.to === ME.handle ? ["Needs you", q.blocking ? "your answer, below. It waits for it." : "your answer, below. It carries on meanwhile."] : ["Waiting", `on ${nm(q.to)}'s answer.`];
   return ["Needs you", c.narration.outcome || ""];
@@ -3427,6 +3427,8 @@ function markNotYet(lab, task) {
   draw();
 }
 // Approve under a finished task: the hand-offs it stands for, by id, so it OKs exactly those (talk.py)
+// a pick among the options a finished task ended with: the option's own words go back to its agent
+const choiceBody = (o) => ({ text: `Go with option ${o.n}: ${o.text}.` });
 const approveBody = (a) => (a && a.handoffs && a.handoffs.length ? { text: "Approve", ok: a.handoffs } : { text: "Approve" });
 function closingAsk(c) {
   const a = c.closing_ask;
@@ -3437,6 +3439,13 @@ function closingAsk(c) {
       h("button", { class: "link", type: "button", "data-k": "notyet-undo-" + c.id, onclick: () => { const s_ = notYet(); s_.delete(key); try { localStorage.setItem(NOTYET, JSON.stringify([...s_])); } catch {} draw(); } }, "Show the question again"));
   }
   const lab = LAB, task = c.task;
+  if ((a.choices || []).length) {                        // "choose one: (1) … (2) …": a button for each option
+    return h("div", { class: "topts askclose", "aria-label": short(a.text, 160), "data-lift": "" },
+      h("span", { class: "tbtns" },
+        ...a.choices.map((o, i) => h("button", { class: "btn small" + (i ? "" : " primary"), type: "button", title: o.text, "data-k": `close-pick-${o.n}-${c.id}`,
+          onclick: here(lab, press(async () => { const x = await api("POST", `/tasks/${task}/reply`, choiceBody(o)); return { text: x.said || `Sent: ${o.label}`, whole: true }; })) }, o.label)),
+        h("button", { class: "btn small", type: "button", "data-k": "close-no-" + c.id, onclick: () => markNotYet(lab, task) }, "Not yet")));
+  }
   return h("div", { class: "topts askclose", "aria-label": short(a.text, 160), "data-lift": "" },
     h("span", { class: "tbtns" },
       h("button", { class: "btn small primary", type: "button", "data-k": "close-yes-" + c.id, onclick: here(lab, press(async () => { const x = await api("POST", `/tasks/${task}/reply`, approveBody(a)); return { text: x.said || "Approved", whole: true }; })) }, "Approve"),
@@ -6065,7 +6074,16 @@ function nextSteps() {
   if (!NB.lab.paused) for (const c of NB.cells.filter(holds)) out.push(holdItem(c, id, can));
   // an agent's result that ends asking to go ahead: its one obvious action, Approve, here as on its cell
   for (const c of NB.cells) if (c.kind === "task" && c.closing_ask && closingAsk(c) && !notYet().has(`${LAB}:${c.task}`)) {
-    const task = c.task, cid = c.id;
+    const task = c.task, cid = c.id, picks = c.closing_ask.choices || [];
+    if (picks.length) {                                  // a choice: the agent's first option leads, the others beside it
+      const pick = (o) => here(id, press(async () => { const x = await api("POST", `/tasks/${task}/reply`, choiceBody(o)); return x.said || `Sent: ${o.label}`; }));
+      const or = picks.map((o, i) => (i ? o.label[0].toLowerCase() + o.label.slice(1) : o.label)).join(picks.length > 2 ? ", " : " or ").replace(/, ([^,]*)$/, ", or $1");
+      out.push({ why: `${nm(c.by)} asks you to choose: ${or}.`, label: can ? picks[0].label : null, k: "proposal", at: cid,
+        run: pick(picks[0]),
+        shown: can ? picks.slice(1).map((o) => ({ label: o.label, k: `pick${o.n}`, run: pick(o) })) : [],      // every option in view
+        alt: can ? [{ label: "Not yet", k: "notyet", run: () => markNotYet(id, task) }, { label: "See it", k: "see", run: () => jump(cid) }] : null });
+      continue;
+    }
     out.push({ why: `${nm(c.by)} proposes: “${short(c.closing_ask.text.replace(/^Needs from you:\s*/i, ""), 120)}”`, label: can ? "Approve" : null, k: "proposal", at: cid,
       run: here(id, press(async () => { const x = await api("POST", `/tasks/${task}/reply`, approveBody(c.closing_ask)); return x.said || "Approved"; })),
       alt: can ? [{ label: "Not yet", k: "notyet", run: () => markNotYet(id, task) }, { label: "See it", k: "see", run: () => jump(cid) }] : null });
