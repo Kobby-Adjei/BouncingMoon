@@ -271,12 +271,16 @@ function toast(text, act) {
 // after a redraw), else beside its cell, else beside the last thing you pressed; in a sheet, inside the sheet. It floats
 // in a layer of its own, so the notebook redrawing every few seconds can't take it away, and it follows its button as the
 // page scrolls. With nowhere in sight to put it, it is said at the bottom of the screen, never at the top where nobody looks.
-const doneWord = (text) => { const t = String(text || "Done").split(/: |\. /)[0].replace(/[.!]$/, ""), w = t.split(" ");
+const doneWord = (text) => { const t = String(text || "Done").split(/\. /)[0].replace(/[.!]$/, ""), w = t.split(" ");
   return w.length > 5 ? w.slice(0, 5).join(" ") + "…" : t; };
 let lastHit = null, markLayer = null;        // lastHit: what you pressed last, and when
 const hitOf = (t) => t && t.closest ? t.closest("button, a, [role=menuitem], input, select, textarea, summary") || t : null;
 addEventListener("pointerdown", (e) => { lastHit = { el: hitOf(e.target), at: Date.now() }; }, true);
 addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") lastHit = { el: hitOf(e.target), at: Date.now() }; }, true);
+addEventListener("keydown", (e) => {          // Escape shuts a phone panel, as it shuts a sheet (a sheet or a menu first)
+  if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]") || openMenu) return;
+  const scrim = document.querySelector(".phscrim"); if (scrim) { e.preventDefault(); scrim.click(); }
+});
 const seen = (r) => r.width + r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
 function done(where, text, whole) {          // whole: the hub's own sentence, said in full (where a reply went, and why)
   const el = where && where.nodeType === 1 ? where : null;
@@ -425,21 +429,22 @@ function sheet({ title, body, yes, run, validate, no = "Cancel", wide = false, f
     const go = yes ? h("button", { class: "btn primary" + (danger ? " danger" : ""), type: "submit" }, yes) : null;
     const titleId = `sheet-title-${++uid}`;
     const d = h("dialog", { class: "sheet" + (full ? " full" : wide ? " wide" : "") + (pinned ? " pinned" : ""), "aria-labelledby": titleId });
-    let result = null;
+    let result = null, sending = false;        // sending: Escape, ✕ and Cancel wait (closing then would look like a cancel, and isn't)
     const content = h(go ? "form" : "div", go ? { method: "dialog", onsubmit: async (e) => {
       e.preventDefault();
       if (go.disabled) return;
       err.textContent = "";
       if (validate && !validate()) return;
-      go.disabled = true; if (busy) go.textContent = busy;
-      try { result = run ? ((await run()) ?? true) : true; if (run && LAB) await refresh(true); d.close(); }      // what it did is in the notebook when the sheet closes: its caller reads nothing again
-      catch (x) { err.textContent = x.message || "That didn't work."; err.classList.toggle("ok", !!x.keep); go.disabled = false; go.textContent = x.keep ? "Confirm" : yes; }
+      go.disabled = true; sending = true; if (busy) go.textContent = busy;
+      try { result = run ? ((await run()) ?? true) : true; if (run && LAB) await refresh(true); sending = false; d.close(); }      // what it did is in the notebook when the sheet closes: its caller reads nothing again
+      catch (x) { sending = false; err.textContent = x.message || "That didn't work."; err.classList.toggle("ok", !!x.keep); go.disabled = false; go.textContent = x.keep ? "Confirm" : yes; }
     } } : null,
       h("div", { class: "shead" }, h("h2", { id: titleId, text: title }),
-        h("button", { class: "x", type: "button", "aria-label": "Close", title: "Close", onclick: () => d.close() }, IC.x())),
+        h("button", { class: "x", type: "button", "aria-label": "Close", title: "Close", onclick: () => { if (!sending) d.close(); } }, IC.x())),
       h("div", { class: "sbody" }, body, err),
-      yes ? h("div", { class: "sacts" }, no ? h("button", { class: "btn", type: "button", onclick: () => d.close() }, no) : null, go) : null);
+      yes ? h("div", { class: "sacts" }, no ? h("button", { class: "btn", type: "button", onclick: () => { if (!sending) d.close(); } }, no) : null, go) : null);
     d.append(content);
+    d.addEventListener("cancel", (e) => { if (sending) e.preventDefault(); });
     const opener = document.activeElement;           // focus goes back where it came from when the sheet closes
     if (onDraw) liveSheets.add(onDraw);
     d.addEventListener("close", () => { if (onDraw) liveSheets.delete(onDraw); if (toastEl && d.contains(toastEl)) document.body.append(toastEl); d.remove(); done(result);
@@ -1428,6 +1433,7 @@ const press = (fn) => async (e) => {
   if (b) b.disabled = true;
   if (k) ui.sending.set(k, true);
   if (rk) ui.sending.set(rk, (b.textContent || "").trim());
+  const was = b ? [...b.childNodes] : null;
   pressing();
   const bar = row && row.closest(".needs"), at = bar ? [...bar.querySelectorAll(".nrow")].indexOf(row) : -1;
   let said = null, ok = false;
@@ -1436,7 +1442,7 @@ const press = (fn) => async (e) => {
   finally {
     if (k) ui.sending.delete(k);
     if (rk) ui.sending.delete(rk);
-    if (b) b.disabled = false;
+    if (b) { b.disabled = false; if (b.classList.contains("pressing")) { b.classList.remove("pressing"); b.removeAttribute("aria-busy"); b.replaceChildren(...was); } }
     if (NB) draw();                            // as the hub has it now: answered, or back as it was when it failed
     if (ok) done(b, typeof said === "string" ? said : said && said.text || "Done", !!(said && said.whole));     // { text, whole }: the hub's own sentence
     if (ok && at >= 0) nextNeed(row, at);
@@ -5667,6 +5673,7 @@ function briefLines(say) {
 function liveLines(box) {
   if (!NB || !box) return;
   if (openMenu && openMenu.btn && box.contains(openMenu.btn)) return;      // a menu open from a line: it stays as it is
+  if ([...box.querySelectorAll("[data-dock-need]")].some((b) => ui.sending.has(b.dataset.k))) return;   // its answer is on its way: the button you pressed stays, pressed
   const pick = ui.pick, x = pick && pick.needs[0], c0 = x && x.at ? NB.cells.find((k) => k.id === x.at) : null;
   const rows = [], goal = goalSay(x);
   const w = NB.where && NB.where.say ? NB.where : null;
@@ -6224,9 +6231,21 @@ function focusNeed(row) {
 // Needs you: a blue rule on the left, one row per decision. A row is its words (they go to the cell), one main button,
 // the other agents' faces where the task can be given away, and ⋯ for the rest. Enter on a row presses its button, the
 // arrows move between rows. With nothing waiting it is one grey line.
+const holdKey = (x) => x.uid || `${x.k}:${x.at || ""}:${(x.ids || []).join(",")}`;
+let needHold = null;          // the order of Needs you while the pointer is on it: a new ask never slides a row under your finger
+addEventListener("pointerover", (e) => {
+  const bar = e.target && e.target.closest ? e.target.closest("#c-next") : null;
+  if (bar) { needHold = needHold && Date.now() - needHold.at < 10000 ? { ...needHold, at: Date.now() } : { keys: [...bar.querySelectorAll(".nrow")].map((r) => r.dataset.hold), at: Date.now() }; }
+  else if (needHold) { needHold = null; if (NB) draw({ live: true }); }
+}, true);
 function needsBar(pick) {
   if (!pick) return null;
-  const needs = pick.needs, count = needCount(LAB);
+  const count = needCount(LAB);
+  let needs = pick.needs;
+  if (needHold && Date.now() - needHold.at < 10000) {        // the pointer is on the list: what's there keeps its place, what's new goes under it
+    const pos = new Map(needHold.keys.map((k, i) => [k, i])), at = (x) => pos.has(holdKey(x)) ? pos.get(holdKey(x)) : 1e6;
+    needs = [...needs].sort((a, b) => at(a) - at(b));
+  }
   const keys = (e) => { const row = e.currentTarget; if (e.target !== row) return;
     if (e.key === "Enter") { e.preventDefault(); const b = row.querySelector(".nacts > .btn:not(:disabled)") || row.querySelector(".ntext"); if (b) b.click(); }
     else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault();
@@ -6240,7 +6259,7 @@ function needsBar(pick) {
     const m = x.main, icon = m && m.icon;
     let mk = m && m.k;
     if (mk) { if (seenK.has(mk)) mk = `${mk}-${i}`; seenK.add(mk); }
-    return h("div", { class: "nrow", "data-need": x.k, "data-at": x.at || null, "data-uid": x.uid ? `${x.k}-${x.uid}` : null, "data-tasks": x.relief ? (x.relief.tasks || []).join(" ") : null, tabindex: "0", "aria-keyshortcuts": m ? "Enter" : null, onkeydown: keys },
+    return h("div", { class: "nrow", "data-hold": holdKey(x), "data-need": x.k, "data-at": x.at || null, "data-uid": x.uid ? `${x.k}-${x.uid}` : null, "data-tasks": x.relief ? (x.relief.tasks || []).join(" ") : null, tabindex: "0", "aria-keyshortcuts": m ? "Enter" : null, onkeydown: keys },
       x.at ? h("button", { class: "ntext", type: "button", "data-k": i ? `next-open-${i}` : "next-open", title: "Go to it", tabindex: "-1", onclick: () => jump(x.at) }, ...words) : h("span", { class: "ntext" }, ...words),
       m || x.faces.length || x.more.length ? h("span", { class: "nacts" },
         m ? h("button", { class: "btn small" + (icon ? " ibtn" : "") + (i === 0 ? " primary" : ""), type: "button", "data-k": mk, title: icon ? m.label : null, "aria-label": icon ? m.label : null, onclick: m.run },
