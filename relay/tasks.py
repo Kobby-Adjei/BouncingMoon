@@ -120,7 +120,7 @@ def step_moved_on(c, r, step: int) -> Optional[str]:
     return f"The step has already moved on from task {r['id']}: reply on task {m['id']} instead." if m else None
 MOVABLE = COORDINATING + ("report",)              # and the notebook's final report: any agent can do them, so they can go to another
 
-RUN_ABOUT = re.compile(r"\b(runs?|results?|outputs?|logs?|experiments?|ex_[0-9a-f]+)\b", re.I)    # a task that may need the lab's runs
+RUN_ABOUT = re.compile(r"\b(runs|results?|outputs?|logs?|experiments?|ex_[0-9a-f]+)\b", re.I)    # a task that may need the lab's runs
 RUN_WORDS = re.compile(r"\b(read|reads|look at|go through|open|say what)\b[^.]{0,50}\b(results?|outputs?|logs?|run)\b", re.I)   # reading a run, not "run the tests"
 
 
@@ -479,7 +479,7 @@ class Tasks:
         if target and owner == target["owner"]:
             raise TaskError("Nobody checks their own task: give the check to someone else.")
         if owner == me and kind != "signoff" and me != lab["head"]:
-            later = [run] if run else self.handed_runs(c, lab, what)      # your own next step that has to wait for a run: allowed
+            later = [run] if run else self.handed_runs(c, lab, what, me)      # your own next step that has to wait for a run: allowed
             if not any(c.execute("SELECT 1 FROM experiments WHERE id=? AND status IN ('approved','running')", (rid,)).fetchone() for rid in later):
                 raise TaskError("Give tasks to others. For your own work, just do it. (A step of your own that must wait for a run "
                                 "can be handed to yourself: name the run, ex_…, and it starts when the run ends.)")
@@ -495,7 +495,7 @@ class Tasks:
         if from_task is not None:
             c.execute("UPDATE lab_tasks SET from_task=? WHERE id=?", (int(from_task), n))
         if not run and kind == "work" and me != self.hub.SYSTEM:
-            waits = self.handed_runs(c, lab, what)       # the runs it is about, even when the words left their ids out
+            waits = self.handed_runs(c, lab, what, owner)       # the runs it is about, even when the words left their ids out
             for rid in waits:
                 c.execute("INSERT OR IGNORE INTO task_waits(task, run) VALUES (?,?)", (n, rid))
             run = waits[0] if waits else None
@@ -681,31 +681,42 @@ class Tasks:
                         "BouncingMoon wakes you on its model next.")
         return None
 
-    @staticmethod
-    def lab_runs(c, lab: dict, limit: int = 5) -> list:
-        """The lab's latest runs, newest first: what an agent reads to find a run by its title, never by asking a person."""
+    def hidden_runs(self, c, lab: dict, who: Optional[str]) -> set:
+        """Runs `who` may not see yet: another member's run in a blind step waits until the step ends (as in the notebook)."""
+        labs = getattr(self.hub, "labs", None)
+        if not who or not labs or who == lab["head"] or not hasattr(labs, "blind_hidden"):
+            return set()
+        from .labs import step_of
+        return set(labs.blind_hidden(c, step_of(lab), who)["runs"])
+
+    def lab_runs(self, c, lab: dict, who: Optional[str] = None, limit: int = 5) -> list:
+        """The lab's latest runs `who` may see, newest first: what an agent reads to find a run by its title, never by
+        asking a person."""
         if not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
             return []
+        hidden = self.hidden_runs(c, lab, who)
         return [{"id": x["id"], "title": x["title"], "status": x["status"], "by": x["proposed_by"]}
-                for x in c.execute("SELECT id, title, status, proposed_by FROM experiments WHERE thread=? ORDER BY created DESC, rowid DESC LIMIT ?",
-                                   (lab["thread"], limit))]
+                for x in c.execute("SELECT id, title, status, proposed_by FROM experiments WHERE thread=? ORDER BY created DESC, rowid DESC",
+                                   (lab["thread"],)) if x["id"] not in hidden][:limit]
 
-    @staticmethod
-    def handed_runs(c, lab: dict, what: str) -> list:
+    def handed_runs(self, c, lab: dict, what: str, who: Optional[str] = None) -> list:
         """The runs a hand-off is about: the ex_ ids its words name (in this lab), else, when the words are about reading
         results, every run in the lab going now. A hand-off that leaves the ids out still carries them, and waits for all."""
         if not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
             return []
         named = [rid for rid in dict.fromkeys(re.findall(r"\bex_[0-9a-f]{6,}\b", what or ""))
                  if c.execute("SELECT 1 FROM experiments WHERE id=? AND thread=?", (rid, lab["thread"])).fetchone()]
+        hidden = self.hidden_runs(c, lab, who)
+        named = [rid for rid in named if rid not in hidden]
         if named or not RUN_WORDS.search(what or ""):
             return named
         return [x["id"] for x in c.execute("SELECT id FROM experiments WHERE thread=? AND status IN ('approved','running') ORDER BY created",
-                                           (lab["thread"],))]
+                                           (lab["thread"],)) if x["id"] not in hidden]
 
     @staticmethod
     def run_going(c, r) -> Optional[dict]:
-        """A run this task reads that is still going (approved or running): the task waits until every one has ended."""
+        """A run this task reads that is still to come (waiting for its OK, approved or running): the task waits until
+        every one has ended. A run sent back for another OK still counts; a declined one has ended."""
         if not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
             return None
         ids = {x["run"] for x in c.execute("SELECT run FROM task_waits WHERE task=?", (r["id"],))}
@@ -713,7 +724,7 @@ class Tasks:
             ids.add(r["run"])
         for rid in sorted(ids):
             x = c.execute("SELECT id, title, status FROM experiments WHERE id=?", (rid,)).fetchone()
-            if x and x["status"] in ("approved", "running"):
+            if x and x["status"] in ("proposed", "approved", "running"):
                 return dict(x)
         return None
 
@@ -753,7 +764,7 @@ class Tasks:
             ctx["from_person"] = said_by_person(c, r)
             about_run = ("run" in r.keys() and r["run"]) or RUN_ABOUT.search(f"{r['what']} {r['brief'] or ''}")
             if about_run:                                 # a task about a run: the lab's runs by title (5 lines), never an id from a person
-                ctx["runs"] = self.lab_runs(c, lab)
+                ctx["runs"] = self.lab_runs(c, lab, r["owner"])
             if "run" in r.keys() and r["run"]:
                 x = c.execute("SELECT id, title, status, proposed_by FROM experiments WHERE id=?", (r["run"],)).fetchone()
                 ctx["run"] = {"id": x["id"], "title": x["title"], "status": x["status"], "by": x["proposed_by"]} if x else {"id": r["run"]}
@@ -782,7 +793,7 @@ class Tasks:
         if stuck and ASKS_FOR_ID.search(f"{ask or ''} {result or ''}"):       # stuck for an id the hub has: here it is, not a chore for a person
             with self.hub.store.ro() as c:
                 t = self._mine(c, me, n)                  # your own open task, or it says no (and shows nothing of the lab)
-                runs = self.lab_runs(c, self.hub.labs.row(c, t["lab"]))
+                runs = self.lab_runs(c, self.hub.labs.row(c, t["lab"]), me)
             if runs:
                 raise TaskError("Not stuck: don't ask a person for a run id. The lab's runs, newest first: "
                                 + "; ".join(f"{x['id']} “{x['title']}” ({x['status']}, by {x['by']})" for x in runs)

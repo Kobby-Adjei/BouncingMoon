@@ -1567,6 +1567,8 @@ class Experiments:
                           (f"Replaced by a newer pilot ({new['id']}) before it ran.", now, now, o["id"]))
                 self.hub.labs.event_in(c, lab["thread"], "run", f"“{o['title']}” was replaced by {who}'s newer pilot, “{new['title']}”, "
                                        "before it ran.", ref=o["id"])
+                if getattr(self.hub, "tasks", None):       # a task waiting to read it doesn't wait for a run that won't come
+                    self.hub.tasks.release_readers(c, o["id"])
                 out.append(o["id"])
             self.hub.lab_changed(c, lab["thread"])
         return out

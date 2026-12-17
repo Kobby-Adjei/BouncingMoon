@@ -134,3 +134,25 @@ def test_an_agent_can_hand_itself_a_step_that_waits_for_a_run(lab):
     with pytest.raises(TaskError):                             # with nothing to wait for, it just does it
         with app.state.store.tx() as db:
             app.state.tasks.give(db, "lead-bot", x["id"], "lead-bot", "Write the summary.")
+
+
+def test_runs_sent_back_for_an_ok_or_replaced_still_settle_their_reader(lab):
+    c, app, kob, lead, res, x, e, t = lab
+    with app.state.store.tx() as db:
+        n = app.state.tasks.give(db, "lead-bot", x["id"], "reader-bot", "Read the layer-pick results.")["task"]["id"]
+        db.execute("UPDATE experiments SET status='proposed', started=NULL WHERE id=?", (e["id"],))   # sent back for another OK
+    assert c.post(f"/tasks/{n}/start", headers=H(res)).status_code >= 400            # still to come: it waits
+    with app.state.store.tx() as db:                                                  # declined: over, the reader goes
+        db.execute("UPDATE experiments SET status='declined' WHERE id=?", (e["id"],))
+        app.state.tasks.release_readers(db, e["id"])
+    assert c.post(f"/tasks/{n}/start", headers=H(res)).status_code == 200
+
+
+def test_plain_questions_about_run_ids_and_running_tests_are_left_alone():
+    from relay.talk import ASKS_FOR_ID
+    from relay.tasks import RUN_ABOUT
+    assert not ASKS_FOR_ID.search("What is a run ID?")
+    assert not ASKS_FOR_ID.search("Tell me what the run ID means")
+    assert ASKS_FOR_ID.search("Please paste the run id of the coding test")
+    assert not RUN_ABOUT.search("Run the full test suite and write a summary")
+    assert RUN_ABOUT.search("Read the results and say what they show")
