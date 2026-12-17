@@ -1443,6 +1443,12 @@ def mount(app, hub) -> None:
                             where_ = kept["lab"] if kept else None
                         no = outside_refusal(c, where_, name, args)
                     if no:
+                        from .papers import mark_refused
+                        try:
+                            task_r = int(args.get("task"))
+                        except (TypeError, ValueError):
+                            task_r = None
+                        mark_refused(hub.store, where_, me, task_r)
                         raise ToolError(no)
                 scoped = True                          # refused by the wake's scope: no sign of life for any task
                 if say and name in NARRATE.SAY_TOOLS and getattr(hub, "narration", None):

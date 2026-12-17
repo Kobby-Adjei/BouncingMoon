@@ -99,6 +99,29 @@ def ax_base(a: Optional[str]) -> Optional[str]:
 OUTSIDE_TOOLS = ("search_papers", "prior_work", "fetch_url", "read_arxiv_source")
 
 
+def mark_refused(store, lab_id: Optional[str], owner: str, task: Optional[int] = None) -> None:
+    """An outside-sources refusal, kept on the agent's open task in that notebook: a stuck task answered while the rule
+    still holds would only get stuck the same way (talk.reply asks for the switch instead)."""
+    if not lab_id:
+        return
+    try:
+        with store.tx(wait=0.25) as c:
+            if task is not None:
+                c.execute("UPDATE lab_tasks SET blocked_by='papers_only' WHERE id=? AND lab=? AND owner=?", (int(task), lab_id, owner))
+            else:
+                c.execute("UPDATE lab_tasks SET blocked_by='papers_only' WHERE lab=? AND owner=? AND status='working'", (lab_id, owner))
+    except Exception:
+        pass                                      # a note for later: never fails the refusal itself
+
+
+def still_blocked(c, r) -> Optional[str]:
+    """The rule a stuck task hit, if it still holds: what reopening would run into again. None when it's gone."""
+    if "blocked_by" not in r.keys() or r["blocked_by"] != "papers_only":
+        return None
+    lab = c.execute("SELECT papers_only FROM labs WHERE id=?", (r["lab"],)).fetchone()
+    return "papers_only" if lab and lab["papers_only"] else None
+
+
 def outside_refusal(c, lab_id: Optional[str], name: str, args: dict) -> Optional[str]:
     """A notebook set to its own papers only (labs.papers_only): agents read those papers and nothing else from outside
     until its head opens it. The refusal for a call that would go further, else None."""

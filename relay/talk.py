@@ -383,6 +383,26 @@ class Talk:
                 if not boss:
                     raise TalkError("Only the lab's head or whoever gave the task can send it back.")
                 retry = status == "stuck"
+                opened = False
+                if retry:                                    # the rule it hit still holds: reopening only gets it stuck again
+                    from .papers import still_blocked
+                    if still_blocked(c, r):
+                        low = (text or "").lower()
+                        yes = go_ahead(text) or (re.search(r"\b(approved?|allow(ed)?|open)\b", low)
+                                                 and not re.search(r"\b(no|not|don't|dont|keep)\b", low))
+                        if me != lab["head"]:
+                            raise TalkError(f"Task {n} is stuck because this notebook reads only its own papers. Only "
+                                            f"{lab['head']} (the head) can open outside sources.")
+                        if not yes:                          # kept to its papers: the note stays, the task stays stuck
+                            self._note(c, n, lab["id"], me, text, effect="kept stuck")
+                            hub.lab_changed(c, lab["thread"])
+                            return {"task": n, "did": "kept", "said": f"Task {n} stays stuck: this notebook reads only its own "
+                                    "papers, so trying again would stop the same way. Reply “go ahead” to open outside "
+                                    "sources, or open them in the notebook's settings."}
+                        c.execute("UPDATE labs SET papers_only=0 WHERE id=?", (lab["id"],))
+                        hub.labs.event(c, lab, "lab", f"{me} let the agents read other sources (answering task {n}).", by=me, ref=n)
+                        opened = True
+                    c.execute("UPDATE lab_tasks SET blocked_by=NULL WHERE id=?", (n,))
                 go = go_ahead(text) and proposes_run(r["result"] or "")      # "go ahead" to a run it proposed: submit it
                 try:
                     tasks.back_in(c, me, n, f"{text} — {SUBMIT}" if go else text, retry=retry)
@@ -399,7 +419,8 @@ class Talk:
                 hub.lab_changed(c, lab["thread"])
                 return {"task": n, "did": "go" if go else "retry" if retry else "sent_back",
                         "said": f"{owner} submits the run it proposed." if go else
-                                f"{owner} tries again with your note." if retry else f"Sent back to {owner} with your note."}
+                                ("Outside sources are open now. " if opened else "") + f"{owner} tries again with your note." if retry
+                                else f"Sent back to {owner} with your note."}
             raise TalkError(f"Task {n} was taken back: there's nothing to reply to.")
 
     @staticmethod

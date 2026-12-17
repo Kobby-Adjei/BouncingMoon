@@ -298,6 +298,8 @@ class Tasks:
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN moved_to INTEGER")
             if "worklog" not in cols:                                            # its last lookups, one line each (hosted._log_work)
                 c.execute("ALTER TABLE lab_tasks ADD COLUMN worklog TEXT")
+            if "blocked_by" not in cols:                                         # the hub rule that last refused it (papers.BLOCKS)
+                c.execute("ALTER TABLE lab_tasks ADD COLUMN blocked_by TEXT")
             from .loop import ensure as loop_ensure                              # held for the head's OK; a paused notebook (loop.py)
             loop_ensure(c)
             # a person's own run is read in its cell: the hidden "read its output" tasks older hubs gave people are closed
