@@ -1176,7 +1176,9 @@ def scrub_bytes(data: bytes, key: Optional[str]) -> bytes:
 def mount(app, mc: ModelCalls) -> None:
 
     def no(e: Refused) -> JSONResponse:
-        return JSONResponse({"error": {"message": e.why, "by": "BouncingMoon", "retry": e.retry}}, status_code=e.status)
+        # the header says the hub itself refused (a provider's reply never has it): only then may bm send again
+        return JSONResponse({"error": {"message": e.why, "by": "BouncingMoon", "retry": e.retry}}, status_code=e.status,
+                            headers={"X-BM-Refused": "1"})
 
     @app.get(PROXY + "/{eid}/openrouter/models")
     async def openrouter_models(eid: str, request: Request):
@@ -1261,13 +1263,49 @@ v1/messages, v1beta/models/<model>:generateContent or (openrouter) api/v1/chat/c
 Before each call the hub sets aside its most it could cost (its size and its max output tokens: max_tokens, 1024 by
 default here, 4096 when a raw body names none), so ask for fewer output tokens to use the last of the cap. A call that
 reached the provider is never sent again by this module: only one the hub turned away before sending is retried.
+Calls are paced here to the hub's limits for one run (__INFLIGHT__ open at once, __RATE__ a second), so threads can send
+as many as they like: the extra ones wait their turn instead of being refused.
 """
 import base64
 import json
 import os
+import random
+import threading
 import time
 import urllib.error
 import urllib.request
+
+INFLIGHT, RATE, BURST = __INFLIGHT__, __RATE__ * 0.9, __BURST__ // 2    # the hub's limits, with room for the network
+_open = threading.BoundedSemaphore(INFLIGHT)
+_lock = threading.Lock()
+_bucket = [float(BURST), time.monotonic()]
+
+
+def _fresh():
+    """A forked process starts with its own, empty pacing (a copy of a lock held mid-call would never be let go)."""
+    global _open, _lock
+    _open, _lock = threading.BoundedSemaphore(INFLIGHT), threading.Lock()
+    _bucket[:] = [float(BURST), time.monotonic()]
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_fresh)
+
+
+def _turn(until):
+    """Wait until one more request fits the run's rate. False when that would be past `until`."""
+    while True:
+        with _lock:
+            now = time.monotonic()
+            _bucket[0] = min(float(BURST), _bucket[0] + (now - _bucket[1]) * RATE)
+            _bucket[1] = now
+            if _bucket[0] >= 1:
+                _bucket[0] -= 1
+                return True
+            wait = (1 - _bucket[0]) / RATE
+        if time.monotonic() + wait > until:
+            return False
+        time.sleep(wait)
 
 PATHS = {"openai": "v1/chat/completions", "grok": "v1/chat/completions", "claude": "v1/messages",
          "gemini": "v1beta/models/{model}:generateContent", "openrouter": "api/v1/chat/completions"}
@@ -1363,18 +1401,29 @@ def text_of(provider, reply):
 def post(provider, path, body, timeout=300, retries=2):
     """POST the provider's own request to an allowed path, through the hub. Returns the provider's reply (a dict).
     Retried only when the hub says nothing reached the provider (it was busy or turned the request away at its door):
-    a model call isn't idempotent, so one that may have been made is never made again here."""
+    a model call isn't idempotent, so one that may have been made is never made again here. Busy refusals (another
+    process of this run sending too) are waited out, for up to about two minutes, past `retries`."""
     url, token = os.environ.get("BM_MODEL_URL"), os.environ.get("BM_MODEL_TOKEN")
     if not url or not token:
         raise ModelError(0, "This run wasn't approved to call models (no BM_MODEL_URL). Propose it with models.")
     data = json.dumps(body).encode()
-    for attempt in range(retries + 1):
+    attempt, busy = 0, 0
+    while True:
         req = urllib.request.Request(f"{url}/{provider}/{path}", data=data, method="POST",
                                      headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+        until = time.monotonic() + timeout           # the caller's timeout covers its wait for a turn too
+        if not _open.acquire(timeout=timeout):
+            raise ModelError(0, f"Waited {timeout}s for a turn: this run already has {INFLIGHT} model calls open.")
+        try:                                         # its turn is given back before any wait to send again
+            if not _turn(until):
+                raise ModelError(0, f"Waited {timeout}s for a turn: this run sends at most __RATE__ calls a second.")
+            with urllib.request.urlopen(req, timeout=max(1.0, until - time.monotonic())) as r:
                 return json.loads(r.read())
-        except urllib.error.HTTPError as e:
+        except urllib.error.HTTPError as err_:
+            e = err_
+        finally:
+            _open.release()
+        if True:
             raw = e.read()
             err = {}
             try:
@@ -1382,9 +1431,15 @@ def post(provider, path, body, timeout=300, retries=2):
                 msg = (err.get("message") if isinstance(err, dict) else None) or raw[:300].decode("utf-8", "replace")
             except Exception:
                 msg = raw[:300].decode("utf-8", "replace")
-            again = isinstance(err, dict) and err.get("by") == "BouncingMoon" and err.get("retry") is True
+            again = (e.headers is not None and e.headers.get("X-BM-Refused") == "1"
+                     and isinstance(err, dict) and err.get("retry") is True)
+            if again and e.code == 429 and busy < 24:     # busy or too fast: nothing was sent, so wait and send again
+                busy += 1
+                time.sleep(min(8.0, 0.5 * 2 ** min(busy, 4)) * (0.5 + random.random()))
+                continue
             if again and attempt < retries:
-                time.sleep(2 ** attempt * 2)
+                attempt += 1
+                time.sleep(2 ** attempt)
                 continue
             raise ModelError(e.code, msg) from None
 
@@ -1419,3 +1474,5 @@ def model(provider, model, messages, system=None, max_tokens=None, temperature=N
     return {"text": text_of(provider, reply), "raw": reply,
             "usage": reply.get("usageMetadata") if provider == "gemini" else reply.get("usage")}
 '''
+HELPER = (HELPER.replace("__INFLIGHT__", str(INFLIGHT_MAX)).replace("__RATE__", repr(float(RATE)))
+          .replace("__BURST__", str(BURST)))

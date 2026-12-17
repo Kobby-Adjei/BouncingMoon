@@ -364,7 +364,7 @@ def test_bm_helper_calls_through_the_proxy(hub, monkeypatch):
     def urlopen(req, timeout=None):                       # the machine's HTTPS request, handed to the hub's app
         r = t.c.post(req.full_url.replace("https://hub.test", ""), headers=dict(req.headers), content=req.data)
         if r.status_code >= 400:
-            raise urllib.error.HTTPError(req.full_url, r.status_code, "no", {}, io.BytesIO(r.content))
+            raise urllib.error.HTTPError(req.full_url, r.status_code, "no", r.headers, io.BytesIO(r.content))
         return Reply(r)
 
     monkeypatch.setattr(bm.urllib.request, "urlopen", urlopen)
@@ -691,7 +691,7 @@ def test_fix5_prices_lost_replies_and_no_retries_of_a_call_that_may_have_been_ma
         sent.append(1)
         r = t.c.post(req.full_url.replace("https://hub.test", ""), headers=dict(req.headers), content=req.data)
         if r.status_code >= 400:
-            raise urllib.error.HTTPError(req.full_url, r.status_code, "no", {}, io.BytesIO(r.content))
+            raise urllib.error.HTTPError(req.full_url, r.status_code, "no", r.headers, io.BytesIO(r.content))
         return types.SimpleNamespace(read=lambda: r.content, __enter__=None)
 
     monkeypatch.setattr(bm.urllib.request, "urlopen", urlopen)
@@ -709,7 +709,7 @@ def test_fix5_prices_lost_replies_and_no_retries_of_a_call_that_may_have_been_ma
         mc.open[eid] = MC.INFLIGHT_MAX                                         # the hub is busy: nothing was sent, so again
     with pytest.raises(bm.ModelError) as e:
         bm.post("gemini", FLASH, gem_body(), retries=2)
-    assert e.value.status == 429 and len(sent) == 3
+    assert e.value.status == 429 and len(sent) == 24 + 3                     # busy waited out (~2 min), then 2 tries more
     with mc.lock:
         mc.open.pop(eid, None)
     end(t, eid, box)
