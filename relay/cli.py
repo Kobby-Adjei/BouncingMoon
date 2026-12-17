@@ -612,7 +612,8 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
 # Code "usage limit reached|<time>" or "limit reached · resets 3pm"): waking it again before then only fails again, and the
 # same tasks go out over and over. The helper waits until the limit resets, and tells the hub (health "limited") so the
 # person sees it once and can give the work to another agent
-LIMIT_SAID = re.compile(r"usage limit|hit your (?:\w+ )?limit|\b(?:\d+-hour|weekly|session) limit reached|limit reached\|\d{10}",
+LIMIT_SAID = re.compile(r"usage limit|hit your (?:\w+ )?limit|\b(?:\d+-hour|weekly|session) limit reached|limit reached\|\d{10}"
+                        r"|limit reached\W{1,4}resets\b",
                         re.I)        # a plan's limit only: a tool's or a site's "rate limit" is an ordinary failure
 LIMIT_WAIT = 3600        # seconds to wait when it says no time
 LIMIT_MAX = 24 * 3600    # never longer than this, whatever it says
@@ -677,11 +678,10 @@ def send_log(hub, eid: str, text: str, log, at: int = 0) -> tuple:
     backlog too big to keep keeps its end and every METRIC line, which the hub counts.
     Returns (the hub's last answer, what is still unsent, where the next part starts)."""
     said: dict = {}
-    if len(text) > LOG_BACKLOG:
-        cut = text[:len(text) - LOG_BACKLOG // 2]
-        keep = "".join(m.group(0) + "\n" for m in re.finditer(r"^[^\S\n]*METRIC\s.+$", cut, re.M))[:LOG_BACKLOG // 2]
-        text = "[relay runner] earlier lines cut while the hub couldn't be reached; their METRIC lines follow\n" + keep + \
-            text[len(text) - LOG_BACKLOG // 2:]
+    if len(text) > LOG_BACKLOG:                  # the first part stays as it was: it may have reached the hub already
+        head, mid, end = text[:LOG_PART], text[LOG_PART:len(text) - LOG_BACKLOG // 2], text[len(text) - LOG_BACKLOG // 2:]
+        keep = "".join(m.group(0) + "\n" for m in re.finditer(r"^[^\S\n]*METRIC\s.+$", mid, re.M))[:LOG_BACKLOG // 4]
+        text = head + "[relay runner] lines cut while the hub couldn't be reached; their METRIC lines follow\n" + keep + end
     for _ in range(LOG_PARTS):
         part = text[:LOG_PART]
         if len(text) > LOG_PART and "\n" in part:

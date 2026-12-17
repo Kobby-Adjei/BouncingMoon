@@ -465,6 +465,7 @@ def test_the_time_a_usage_limit_resets_is_read_from_what_the_app_said():
     assert cli.limit_until("You've hit your usage limit. Try again at Dec 18th, 2026 9:00 AM.", now) == now + 19 * 3600
     assert cli.limit_until("Claude AI usage limit reached|%d" % (now + 600), now) == now + 600
     assert cli.limit_until("5-hour limit reached · resets 1pm (America/New_York)", now) == now + 23 * 3600
+    assert cli.limit_until("Claude usage: limit reached · resets 3pm", now) == now + 3600
     assert cli.limit_until("You've hit your limit", now) == now + cli.LIMIT_WAIT
     assert cli.limit_until("usage limit. try again in 9 days", now) == now + cli.LIMIT_MAX
     assert cli.limit_until("usage limit said long ago\n" + "x" * cli.LIMIT_TAIL, now) is None   # only the end counts
@@ -526,6 +527,12 @@ def test_a_long_burst_of_run_output_reaches_the_hub_whole_and_in_order():
     big = "z" * (cli.LOG_PART * (cli.LOG_PARTS + 2))
     said, left, at = cli.send_log(h, "ex_1", big, lambda m: None, at)
     assert len(left) == cli.LOG_PART * 2                         # at most LOG_PARTS in one go: Stop is looked at between
+    h.down = True                                                # a backlog cut twice keeps its first part as it was
+    huge = "first part\n" * (cli.LOG_PART // 11) + ("METRIC name=acc value=9 seed=9 arm=a\n" + "w" * 4000 + "\n") * 6000
+    _, left1, _ = cli.send_log(h, "ex_1", huge, lambda m: None, at)
+    _, left2, _ = cli.send_log(h, "ex_1", left1 + huge, lambda m: None, at)
+    assert left1[:cli.LOG_PART] == left2[:cli.LOG_PART] == huge[:cli.LOG_PART] and len(left2) <= cli.LOG_BACKLOG
+    assert "METRIC name=acc value=9" in left2[cli.LOG_PART:]
 
 
 def test_a_log_part_sent_again_after_a_lost_answer_is_added_once(tmp_path):
