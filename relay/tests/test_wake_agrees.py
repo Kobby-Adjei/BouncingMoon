@@ -26,9 +26,8 @@ def agree(c, tok, model="default"):
     my_tasks lists as not yet, and start_task refuses."""
     text, data, _ = mcp(c, tok, "my_tasks", model=model)
     listed = [t["id"] for t in data.get("tasks", [])]
-    lines = [re.match(r"- Task (\d+) from [\w-]+(, not yet)?", l) for l in text.split("\n")]
-    to_do = [int(m.group(1)) for m in lines if m and not m.group(2)]
-    not_yet = [int(m.group(1)) for m in lines if m and m.group(2)]
+    to_do = [int(m.group(1)) for m in re.finditer(r"^- Task (\d+) from ", text, re.M)]
+    not_yet = [int(n) for m in re.finditer(r"tasks? ([\d, ]+) can't start yet", text) for n in m.group(1).split(", ")]
     assert sorted(woken(c, tok)) == sorted(listed) == sorted(to_do), (woken(c, tok), listed, to_do, text)
     for n in not_yet:
         assert mcp(c, tok, "start_task", {"task": n}, model=model)[2], f"task {n} is not yet, but start_task took it"
@@ -161,3 +160,18 @@ def test_approve_with_nothing_handed_on_still_goes_back_to_the_agent(hub):
     mcp(c, cc, "finish_task", {"task": m, "result": "Voxtral failed most calls.\n\nNeeds from you: approve retrying Voxtral with fewer calls."})
     assert cell_of(c, kobby, lab, m)["closing_ask"]["handoffs"] == []
     assert c.post(f"/tasks/{m}/reply", headers=H(kobby), json={"text": "Approve"}).json()["did"] == "sent_back"
+
+
+def test_a_paused_notebooks_tasks_are_one_line_and_no_brief(hub):
+    """An agent woken for work elsewhere reported the same paused task every wake (81 wakes): a lab with nothing to start
+    is one line in my_tasks, without its brief, and the agent is told not to mention it."""
+    c, app, kobby = hub
+    tok = helper(c, kobby, "cc", "claude-code")
+    paused_lab = lab_of(c, kobby, [{"handle": "cc", "role": "lead"}])
+    c.put(f"/labs/{paused_lab['id']}", headers=H(kobby), json={"brief": "BRIEF-OF-THE-PAUSED-LAB"})
+    n = c.post(f"/labs/{paused_lab['id']}/tasks", headers=H(kobby), json={"to": "cc", "what": "Count the taps."}).json()["task"]["id"]
+    assert c.put(f"/labs/{paused_lab['id']}/paused", headers=H(kobby), json={"paused": True}).status_code == 200
+    text, data, _ = mcp(c, tok, "my_tasks")
+    assert f"task {n} can't start yet. Leave it and don't mention it" in text
+    assert "BRIEF-OF-THE-PAUSED-LAB" not in text and f"Task {n} from" not in text
+    assert data.get("tasks", []) == []

@@ -1494,6 +1494,15 @@ class Tasks:
         return out
 
     # ------------------------------------------------------------ what each side sees
+    @staticmethod
+    def _later_line(ids: list) -> str:
+        """Tasks that can't start yet, folded into one line: an agent woken each time otherwise reports them every
+        wake (81 wakes for one paused task). Each one's reason is still in start_task's refusal."""
+        n = len(ids)
+        return (f"{'task' if n == 1 else 'tasks'} {', '.join(str(i) for i in sorted(ids))} can't start yet. Leave "
+                f"{'it' if n == 1 else 'them'} and don't mention {'it' if n == 1 else 'them'}: BouncingMoon wakes you "
+                f"when {'it' if n == 1 else 'one'} can start.")
+
     def for_agent(self, c, me: str, lab_id: Optional[str] = None, brief: bool = True, shown: Optional[list] = None,
                   model: Optional[str] = None, mode: Optional[str] = None, mode_lab: Optional[str] = None) -> str:
         """The caller's open tasks, as an agent reads them from my_tasks or in the lab briefing: each with what people
@@ -1511,6 +1520,11 @@ class Tasks:
         from .labs import brief_of
         for lid, rs in by_lab.items():
             lab = self.hub.labs.row(c, lid)
+            waits = {r["id"]: self.not_now(c, r, model) for r in rs}    # in_mode already left out the other mode's tasks
+            later = [n for n, why in waits.items() if why]
+            if len(later) == len(rs):              # nothing here to start (a paused notebook, the head's OK): one line, no brief
+                out.append(f"Lab {lid} ({lab['name']}): {self._later_line(later)}")
+                continue
             out.append(f"Your tasks in lab {lid} ({lab['name']}):")
             if brief and brief_of(lab).strip():
                 out.append(f"The brief for agents, from {lab['head']} (the head). Follow it:\n{brief_of(lab).strip()}")
@@ -1522,9 +1536,7 @@ class Tasks:
                     t = self.row(c, r["checks"])
                     what += f" (a check of task {t['id']} by {t['owner']}: {t['summary'] or first_line(t['result'] or '') or 'no result yet'})"
                 extra = r["brief"] if "brief" in r.keys() and r["brief"] else ""
-                held = self.not_now(c, r, model)       # in_mode already left out the other mode's tasks
-                if held:                           # held for the head's OK (loop.py), its model, a withdrawn idea: not to start yet
-                    out.append(f"- Task {r['id']} from {r['giver']}, not yet: {held}")
+                if waits[r["id"]]:                 # held for the head's OK (loop.py), its model, a withdrawn idea: folded below
                     continue
                 own = said_by_person(c, r)
                 personal = personal or own
@@ -1536,6 +1548,8 @@ class Tasks:
                     out += [f"    {x}" for x in said]
                     if shown is not None:
                         shown += talk.ids(c, r["id"])
+            if later:
+                out.append("- " + self._later_line(later))
         if personal:                               # a person's own words: theirs to mean, the agent's to read
             out.append("A task in their own words: " + PERSON_SAID)
         out.append("Do one: start_task, do the work, then finish_task with the result (a check needs a verdict). "
