@@ -121,42 +121,53 @@ def closing_ask(result: str) -> Optional[str]:
     return " ".join(m.group(1).split())[:300] if m else None
 
 
-# the options a closing ask offers: "(1) … (2) …", "1) … 2) …", "1. … 2. …", or "either … or …"
+# the options a closing ask offers: "(1) … (2) …", "1) … 2) …", "1. … 2. …", or "either … or …", after words that ask to choose
 NUMBERED = re.compile(r"(?:^|\s)\(?([1-4])[.)]\s+")
-EITHER = re.compile(r"\beither\s+(.+?),?\s+or\s+(.+?)[.?!]?$", re.I)
-PICKED = re.compile(r"\b(?:recommended|my pick|my default|default)\b", re.I)
+CHOOSE = re.compile(r"\b(?:choose|pick|which|options?|one of|decide|select|either)\b", re.I)
+EITHER = re.compile(r"\beither\s+([^.?!]+?),?\s+or\s+([^.?!]+)", re.I)
+PICKED = re.compile(r"\((?:recommended|my pick|my default|default)\)|\bmy pick\b", re.I)
 
 
 def ask_choices(ask: Optional[str]) -> list:
-    """The 2 to 4 options a closing ask lists, each {label, text}, the agent's pick first; [] when it asks a plain yes or no.
-    Each becomes a button: its label short, its text what goes back to the agent."""
+    """The 2 to 4 options a closing ask lists, each {label, text, n}, the agent's marked pick first; [] when it asks a plain
+    yes or no, or numbers steps rather than offering a choice. Each becomes a button: its label short, its text what goes
+    back to the agent."""
     t = " ".join((ask or "").split())
     marks = list(NUMBERED.finditer(t))
     opts = []
     if len(marks) >= 2 and [int(m.group(1)) for m in marks] == list(range(1, len(marks) + 1)):
-        for i, m in enumerate(marks):
-            end = marks[i + 1].start() if i + 1 < len(marks) else len(t)
-            opts.append(t[m.end():end].strip(" ;,"))
+        if CHOOSE.search(t[:marks[0].start()]):          # "approve it after 1. checking … 2. verifying …" is steps, not a choice
+            for i, m in enumerate(marks):
+                end = marks[i + 1].start() if i + 1 < len(marks) else len(t)
+                opts.append(t[m.end():end].strip(" ;,"))
+            opts[-1] = re.split(r"(?<=[.?!])\s", opts[-1], maxsplit=1)[0]     # a sentence after the last option isn't part of it
     else:
         m = EITHER.search(t)
         if m:
             opts = [m.group(1), m.group(2)]
-    opts = [o.rstrip(" .;,") for o in opts if len(o.split()) >= 2]
+    opts = [o.strip().rstrip(" .;,") for o in opts if len(o.split()) >= 2]
     if not 2 <= len(opts) <= 4:
         return []
-    out = [{"label": choice_label(o), "text": o, "n": i + 1} for i, o in enumerate(opts)]
+    labels = [choice_label(o) for o in opts]
+    if len(set(x.lower() for x in labels)) < len(labels):     # "Run the test: 5 repeats" / "…: 10 repeats": the words that differ
+        labels = [choice_label(o, whole=True) for o in opts]
+        if len(set(x.lower() for x in labels)) < len(labels):
+            labels = [f"Option {i + 1}: {x}" for i, x in enumerate(labels)]
+    out = [{"label": labels[i], "text": o, "n": i + 1} for i, o in enumerate(opts)]
     picked = [x for x in out if PICKED.search(x["text"])]
-    return picked[:1] + [x for x in out if x not in picked[:1]]
+    return picked[:1] + [x for x in out if x not in picked[:1]] if len(picked) == 1 else out
 
 
-def choice_label(o: str) -> str:
-    """A button's words: the option up to its first colon, comma or bracket, at most about 48 characters."""
-    head = re.split(r"[:,(—–]|\s-\s", o, maxsplit=1)[0].strip()
+def choice_label(o: str, whole: bool = False) -> str:
+    """A button's words: the option up to its first colon, comma or bracket (or all of it), at most about 48 characters."""
+    o = PICKED.sub("", o).strip(" ,;:")
+    head = o if whole else re.split(r"[:,(—–]|\s-\s", o, maxsplit=1)[0].strip()
     head = head if len(head.split()) >= 2 else o
     head = head[:1].upper() + head[1:]
-    if len(head) <= 48:
+    n = 64 if whole else 48
+    if len(head) <= n:
         return head
-    cut = head[:48].rsplit(" ", 1)[0]
+    cut = head[:n].rsplit(" ", 1)[0]
     return cut.rstrip(" ,;:") + "…"
 
 

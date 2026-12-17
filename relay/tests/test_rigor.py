@@ -304,12 +304,21 @@ def test_a_closing_choice_gets_a_button_per_option_and_the_pick_goes_back_to_the
     # a plain ask, a size with a decimal point and a lone number stay Approve / Not yet
     from relay.talk import ask_choices
     for plain in ("Needs from you: approve the run.", "Needs from you: approve the 1.5 GB download. 2 runs wait.",
-                  "Needs from you: approve step (1) of the plan."):
+                  "Needs from you: approve step (1) of the plan.",
+                  "Needs from you: approve the report after 1. checking citations and 2. verifying totals."):
         assert ask_choices(plain) == [], plain
     either = ask_choices("Needs from you: either rerun it on the GPU, or close the notebook.")
     assert [x["label"] for x in either] == ["Rerun it on the GPU", "Close the notebook"]
     mine = ask_choices("Pick: 1) test Qwen on a second task, 2) the final report (my pick), 3) the cross-discipline idea.")
     assert mine[0]["n"] == 2 and mine[0]["label"] == "The final report"
+    plain_word = ask_choices("Choose one: (1) use the default thresholds, (2) tune the thresholds on practice clips.")
+    assert [x["n"] for x in plain_word] == [1, 2]                      # "default" in passing isn't the agent's pick
+    same = ask_choices("Choose one: (1) Run the test: 5 repeats. (2) Run the test: 10 repeats.")
+    assert [x["label"] for x in same] == ["Run the test: 5 repeats", "Run the test: 10 repeats"]
+    tail = ask_choices("Needs from you: either rerun the test, or update the report. Which should I do?")
+    assert [x["text"] for x in tail] == ["rerun the test", "update the report"]
+    last = ask_choices("Choose one: (1) rerun it on the GPU (2) close the notebook. I'll wait for your pick.")
+    assert last[1]["text"] == "close the notebook"
 
 
 def test_a_reply_on_a_check_goes_to_an_agent_that_can_act(hub):
