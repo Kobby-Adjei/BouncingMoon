@@ -108,8 +108,10 @@ def mark_refused(store, lab_id: Optional[str], owner: str, task: Optional[int] =
         with store.tx(wait=0.25) as c:
             if task is not None:
                 c.execute("UPDATE lab_tasks SET blocked_by='papers_only' WHERE id=? AND lab=? AND owner=?", (int(task), lab_id, owner))
-            else:
-                c.execute("UPDATE lab_tasks SET blocked_by='papers_only' WHERE lab=? AND owner=? AND status='working'", (lab_id, owner))
+            else:                                 # no task named: only when one task of theirs there is under way
+                rows = c.execute("SELECT id FROM lab_tasks WHERE lab=? AND owner=? AND status='working'", (lab_id, owner)).fetchall()
+                if len(rows) == 1:
+                    c.execute("UPDATE lab_tasks SET blocked_by='papers_only' WHERE id=?", (rows[0]["id"],))
     except Exception:
         pass                                      # a note for later: never fails the refusal itself
 

@@ -48,3 +48,26 @@ def test_once_the_head_opened_sources_in_settings_any_answer_reopens_it(hub):
     tok, lab, n = stuck_on_papers(c, app, kobby)
     c.put(f"/labs/{lab['id']}", headers=H(kobby), json={"papers_only": False})
     assert c.post(f"/tasks/{n}/reply", headers=H(kobby), json={"text": "Try now."}).status_code == 200
+
+
+def test_only_a_whole_yes_opens_sources(hub):
+    from relay.talk import OPEN_SOURCES, go_ahead
+    yes = lambda t: go_ahead(t) or bool(OPEN_SOURCES.fullmatch(t.strip().lower()))
+    for t in ("Open outside sources", "Approve", "go ahead", "Yes, open them"):
+        assert yes(t), t
+    for t in ("Open question: should we keep the restriction?", "I approve keeping papers closed", "Don't open them",
+              "Keep to its papers"):
+        assert not yes(t), t
+
+
+def test_a_giver_who_isnt_the_head_leaves_a_note_and_it_stays_stuck(hub):
+    c, app, kobby = hub
+    tok, lab, n = stuck_on_papers(c, app, kobby)
+    with app.state.store.tx() as db:
+        db.execute("UPDATE lab_tasks SET giver='ama' WHERE id=?", (n,))
+    inv = c.post("/invites", headers=H(kobby), json={"handle": "ama", "role": "human"}).json()
+    ama = c.post("/invites/claim", json={"code": inv["code"]}).json()["token"]
+    c.post(f"/labs/{lab['id']}/members", headers=H(kobby), json={"handle": "ama", "role": "member"})
+    r = c.post(f"/tasks/{n}/reply", headers=H(ama), json={"text": "Go ahead"})
+    assert r.status_code == 200 and r.json()["did"] == "kept" and "Only kobby" in r.json()["said"], r.text
+    assert c.get(f"/labs/{lab['id']}", headers=H(kobby)).json()["papers_only"] is True

@@ -45,6 +45,9 @@ OPEN = ("waiting", "working")
 # a question that asks the person for an id the hub already has ("paste the run id", "which ex_…")
 ASKS_FOR_ID = re.compile(r"\b(paste|give|send|share|provide|need|which)\b[^?.]{0,40}\b(run|experiment)[ -]?ids?\b|\b(run|experiment)[ -]?ids?\b[^?.]{0,30}\b(didn't come|missing|isn't there)|starts with ex_|\bex_(…|\.\.\.)", re.I)
 
+# the head's answer to a task stuck on "own papers only" that opens other sources: a short, whole yes, never a phrase in a sentence
+OPEN_SOURCES = re.compile(r"(yes,? )?(open|allow|approve)( (it|them|outside sources|other sources|sources|the sources))?[.!]?")
+
 class TalkError(Exception):
     pass
 
@@ -387,18 +390,14 @@ class Talk:
                 if retry:                                    # the rule it hit still holds: reopening only gets it stuck again
                     from .papers import still_blocked
                     if still_blocked(c, r):
-                        low = (text or "").lower()
-                        yes = go_ahead(text) or (re.search(r"\b(approved?|allow(ed)?|open)\b", low)
-                                                 and not re.search(r"\b(no|not|don't|dont|keep)\b", low))
-                        if me != lab["head"]:
-                            raise TalkError(f"Task {n} is stuck because this notebook reads only its own papers. Only "
-                                            f"{lab['head']} (the head) can open outside sources.")
-                        if not yes:                          # kept to its papers: the note stays, the task stays stuck
+                        yes = go_ahead(text) or bool(OPEN_SOURCES.fullmatch((text or "").strip().lower()))
+                        if me != lab["head"] or not yes:     # kept to its papers: the note stays, the task stays stuck
                             self._note(c, n, lab["id"], me, text, effect="kept stuck")
                             hub.lab_changed(c, lab["thread"])
                             return {"task": n, "did": "kept", "said": f"Task {n} stays stuck: this notebook reads only its own "
-                                    "papers, so trying again would stop the same way. Reply “go ahead” to open outside "
-                                    "sources, or open them in the notebook's settings."}
+                                    "papers, so trying again would stop the same way. " + (
+                                        "Reply “go ahead” to open outside sources, or open them in the notebook's settings."
+                                        if me == lab["head"] else f"Only {lab['head']} (the head) can open outside sources.")}
                         c.execute("UPDATE labs SET papers_only=0 WHERE id=?", (lab["id"],))
                         hub.labs.event(c, lab, "lab", f"{me} let the agents read other sources (answering task {n}).", by=me, ref=n)
                         opened = True
