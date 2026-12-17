@@ -150,20 +150,28 @@ class Memory:
     def refresh(self, lab: dict) -> None:
         """Add what the lab produced since the last time: newly finished tasks, newly read files, finished experiments."""
         hub, lid, thread = self.hub, lab["id"], lab["thread"]
-        with hub.store.tx() as c:
+        # each item is indexed in a write of its own, so a lab's first search never holds every other write for seconds
+        with hub.store.ro() as c:
             done = {(r["kind"], r["ref"]) for r in c.execute("SELECT kind, ref FROM lab_memory_done WHERE lab=?", (lid,))}
             has_tasks = c.execute("SELECT 1 FROM sqlite_master WHERE name='lab_tasks'").fetchone()
-            for t in c.execute("SELECT id, owner, what, result, finished FROM lab_tasks WHERE lab=? AND status IN ('done','stuck')"
-                               " AND result IS NOT NULL ORDER BY id", (lid,)).fetchall() if has_tasks else []:
-                mark = f"{t['id']}@{t['finished']}"          # a task sent back and finished again: its new result replaces the old
-                if ("task", mark) in done or not (t["result"] or "").strip():
-                    continue
-                c.execute("DELETE FROM lab_memory WHERE lab=? AND kind='task' AND ref=?", (lid, str(t["id"])))
-                self._add(c, lid, "task", str(t["id"]), t["result"], " ".join((t["what"] or "").split())[:120], t["owner"],
-                          t["finished"], done=mark)
+            tasks = c.execute("SELECT id, owner, what, result, finished FROM lab_tasks WHERE lab=? AND status IN ('done','stuck')"
+                              " AND result IS NOT NULL ORDER BY id", (lid,)).fetchall() if has_tasks else []
             files = c.execute("SELECT file, by, MIN(at) AS at FROM lab_files WHERE lab=? GROUP BY file", (lid,)).fetchall()
-            exps = c.execute("SELECT * FROM experiments WHERE thread=? AND status IN ('done','failed','stopped','timed_out')",
+            exps = c.execute("SELECT id FROM experiments WHERE thread=? AND status IN ('done','failed','stopped','timed_out')",
                              (thread,)).fetchall()
+
+        def fresh(c, kind, ref) -> bool:                  # another search may have indexed it meanwhile
+            return not c.execute("SELECT 1 FROM lab_memory_done WHERE lab=? AND kind=? AND ref=?", (lid, kind, ref)).fetchone()
+
+        for t in tasks:
+            mark = f"{t['id']}@{t['finished']}"          # a task sent back and finished again: its new result replaces the old
+            if ("task", mark) in done or not (t["result"] or "").strip():
+                continue
+            with hub.store.tx() as c:
+                if fresh(c, "task", mark):
+                    c.execute("DELETE FROM lab_memory WHERE lab=? AND kind='task' AND ref=?", (lid, str(t["id"])))
+                    self._add(c, lid, "task", str(t["id"]), t["result"], " ".join((t["what"] or "").split())[:120], t["owner"],
+                              t["finished"], done=mark)
         for f in files:
             if ("document", f["file"]) in done:
                 continue
@@ -175,15 +183,20 @@ class Memory:
                 continue                                  # read later, once the hub has read it
             text = hub.files.doc_text(f["file"]) if m["kind"] == "document" and not m["revoked"] else ""
             with hub.store.tx() as c:
+                if not fresh(c, "document", f["file"]):
+                    continue
                 if text:
                     self._add(c, lid, "document", f["file"], text, m["name"] or f["file"], m["from"], f["at"])
                 else:
                     c.execute("INSERT OR IGNORE INTO lab_memory_done(lab,kind,ref) VALUES (?,?,?)", (lid, "document", f["file"]))
-        with hub.store.tx() as c:
-            for x in exps:
-                if ("experiment", x["id"]) in done:
+        said = {"done": "finished", "failed": "failed", "stopped": "was stopped", "timed_out": "hit its time limit"}
+        for e in exps:
+            if ("experiment", e["id"]) in done:
+                continue
+            with hub.store.tx() as c:
+                x = c.execute("SELECT * FROM experiments WHERE id=?", (e["id"],)).fetchone()
+                if not x or not fresh(c, "experiment", x["id"]):
                     continue
-                said = {"done": "finished", "failed": "failed", "stopped": "was stopped", "timed_out": "hit its time limit"}
                 head = (f"Experiment {x['id']}: {x['title']}. {x['why'] or ''} It {said[x['status']]}"
                         + (f" with exit code {x['exit_code']}" if x["exit_code"] is not None else "") + ".\n\n")
                 log = x["log"][-20_000:]
