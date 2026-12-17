@@ -182,6 +182,34 @@ def is_locked(e: BaseException) -> bool:
 
 
 class Store:
+    def drain(self) -> None:
+        """The process is stopping: every helper waiting on /tasks/mine is answered now (no new task) instead of being
+        cut off when the server gives up on open requests, which it reports as a 500 or a dropped connection."""
+        self.draining.set()
+        with self.changed:
+            self.changed.notify_all()
+
+    def drain_on_stop(self):
+        """Hear SIGTERM/SIGINT before the server stops waiting on open requests (a deploy sends SIGTERM), then pass the
+        signal on. Returns a function that puts the old handlers back."""
+        import signal
+        if threading.current_thread() is not threading.main_thread():
+            return lambda: None
+        old = {}
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            prev = signal.getsignal(sig)
+            if not callable(prev):
+                continue
+            def stop(n, frame, prev=prev):
+                self.drain()
+                prev(n, frame)
+            old[sig] = prev
+            signal.signal(sig, stop)
+        def undo():
+            for sig, prev in old.items():
+                signal.signal(sig, prev)
+        return undo
+
     def __init__(self, data_dir: str):
         self.dir = data_dir
         self.blobs = os.path.join(data_dir, "blobs")
@@ -192,6 +220,7 @@ class Store:
         self.busy = BUSY_SECONDS
         self.changed = threading.Condition()   # notified after every write: a helper waiting for a task hears at once
         self.writes = 0                         # counts them, so a write between a look and a wait isn't missed
+        self.draining = threading.Event()       # set when the process is told to stop: long polls answer now
         self.on_write: list = []                # also told after every write
         self.before_commit: list = []           # f(c), in every write just before it commits: rules no path may skip
         self.on_news = None                     # the app's live updates: told whose view just changed
@@ -578,7 +607,13 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         import anyio.to_thread
         anyio.to_thread.current_default_thread_limiter().total_tokens = int(
             os.environ.get("RELAY_THREADS", 200))
-        yield
+        store.draining.clear()                   # an app started again (tests reopen one) listens again
+        undo = store.drain_on_stop()
+        try:
+            yield
+        finally:
+            store.drain()
+            undo()
 
     from . import __version__
     app = FastAPI(title="BouncingMoon", version=__version__, lifespan=lifespan)

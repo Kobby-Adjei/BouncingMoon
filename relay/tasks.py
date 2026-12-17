@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sqlite3
 import time
 from typing import Optional
 
@@ -1452,10 +1453,10 @@ class Tasks:
                 rows = [r for r in self.open_of(c, me) if (after is None or r["turn"] > after) and not self.not_now(c, r, model, mode, lab)]
                 out = [{**self.out(c, r), "full": self.full_ok(c, r)} for r in sorted(rows, key=lambda r: (r["turn"], r["id"]))]
                 turns = {r["id"]: r["turn"] for r in rows}
-            if out or time.monotonic() >= deadline:
-                break
+            if out or store.draining.is_set() or time.monotonic() >= deadline:
+                break                         # (a stopping hub answers now: the helper asks the next one)
             with store.changed:               # sleep until something is written (or 2 s pass), not a fixed tick
-                store.changed.wait_for(lambda: store.writes != seen_writes, timeout=max(0.05, min(2.0, deadline - time.monotonic())))
+                store.changed.wait_for(lambda: store.writes != seen_writes or store.draining.is_set(), timeout=max(0.05, min(2.0, deadline - time.monotonic())))
         for t in out:
             t["turn"] = turns[t["id"]]
         unseen = [t["id"] for t in out if not t["seen"]]
@@ -1609,9 +1610,14 @@ def mount(app, hub, tasks: Tasks) -> None:
         `wait` (seconds to hold the request until a newer task is waiting): it only watches, so nothing is marked seen,
         and each call tells the hub it is still listening."""
         h = who(me)["handle"]
-        if after is not None:
-            with hub.store.tx() as c:
-                c.execute("UPDATE agents SET listener_seen=? WHERE handle=? AND listener_seen IS NOT NULL", (tasks.hub.now(), h))
+        if after is not None and not hub.store.draining.is_set():
+            try:                              # "still listening" can wait: a busy database never fails the poll
+                with hub.store.tx(wait=0.25) as c:
+                    c.execute("UPDATE agents SET listener_seen=? WHERE handle=? AND listener_seen IS NOT NULL", (tasks.hub.now(), h))
+            except sqlite3.OperationalError as e:
+                from .hub import is_locked
+                if not is_locked(e):
+                    raise
         return tasks.mine(h, after, wait if after is not None else 0)
 
     @app.get("/tasks/{n}")
