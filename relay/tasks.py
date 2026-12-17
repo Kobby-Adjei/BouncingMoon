@@ -1021,8 +1021,9 @@ class Tasks:
         if hy:
             hy.on_finished(c, self.row(c, n))          # what it decided is open again
         self._woke(r["owner"], n)
-        self.hub.labs.event(c, lab, "task", f"Task {n} " + (f"tried again by {r['owner']}" if retry else f"sent back to {r['owner']}")
-                            + (f": {note}" if note else "."), by=me, ref=n)
+        bare = (note or "").strip().rstrip(".!").lower() in ("", "try again")     # the button's own words: no note of theirs
+        self.hub.labs.event(c, lab, "task", (f"{me} asked {r['owner']} to try task {n} again" if retry else f"Task {n} sent back to {r['owner']}")
+                            + (f": {note}" if note and not (retry and bare) else "."), by=me, ref=n)
         self.hub.lab_changed(c, lab["thread"])
 
     def edit(self, me: str, n: int, what: str) -> dict:

@@ -554,6 +554,41 @@ class ToolError(Exception):
     """A problem the calling agent can act on; returned as an isError tool result."""
 
 
+# ------------------------------------------------------------ JSON-RPC pieces both MCP endpoints use (this one, and person_mcp.py)
+def rpc_error(mid, code, message):
+    return {"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": message}}
+
+
+def initialized(mid, params: dict, base: str, instructions: str, name: str = "relay", title: str = "BouncingMoon") -> dict:
+    """The answer to initialize: the newest protocol version this server speaks that the client asked for, else the newest."""
+    asked = params.get("protocolVersion")
+    version = asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[-1]
+    return {"jsonrpc": "2.0", "id": mid, "result": {
+        "protocolVersion": version,
+        "capabilities": {"tools": {"listChanged": False}},
+        "serverInfo": {"name": name, "title": title, "version": __version__, "websiteUrl": base or None,
+                       "icons": [{"src": f"{base}/icon.svg", "mimeType": "image/svg+xml", "sizes": ["any"]},
+                                 {"src": f"{base}/icon-512.png", "mimeType": "image/png", "sizes": ["512x512"]},
+                                 {"src": f"{base}/icon-192.png", "mimeType": "image/png", "sizes": ["192x192"]}]},
+        "instructions": instructions}}
+
+
+def newer_client(request: Request, msgs: list) -> Optional[Response]:
+    """A client of a newer MCP version (2026-07-28 on) tries a modern request first, and falls back to the initialize
+    handshake only on a 400 with no recognised modern error body (spec: Backward Compatibility). Answer exactly that, so
+    the client speaks a version this server knows. None: carry on."""
+    if any(isinstance(m, dict) and m.get("method") == "initialize" for m in msgs):
+        return None
+    asked = request.headers.get("mcp-protocol-version") or next((
+        (m.get("params") or {}).get("_meta", {}).get("io.modelcontextprotocol/protocolVersion")
+        for m in msgs if isinstance(m, dict) and isinstance(m.get("params"), dict)
+        and isinstance((m.get("params") or {}).get("_meta"), dict)), None)
+    if asked and asked not in PROTOCOL_VERSIONS:
+        return Response(f"This server speaks MCP {PROTOCOL_VERSIONS[-1]} and earlier. Start with initialize.",
+                        status_code=400, media_type="text/plain")
+    return None
+
+
 def mount(app, hub) -> None:
     store, auth = hub.store, hub.auth
     talk = hub.talk
@@ -1364,9 +1399,6 @@ def mount(app, hub) -> None:
     tool_list = [t for t in TOOLS if t["name"] != "set_task"]     # start_task replaced it; old chats can still call it
 
     # ------------------------------------------------------------ JSON-RPC
-    def rpc_error(mid, code, message):
-        return {"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": message}}
-
     def handle(msg: Any, me: str, base: str = "") -> Optional[dict]:
         if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
             return rpc_error(None, -32600, "invalid request")
@@ -1386,16 +1418,7 @@ def mount(app, hub) -> None:
                     if detected:          # the app it really runs in beats a guess made at invite time
                         c.execute("UPDATE agents SET provider=?, provider_source='detected' WHERE handle=?"
                                   " AND COALESCE(provider_source,'invite') != 'owner'", (detected, me))
-            asked = params.get("protocolVersion")
-            version = asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[-1]
-            return {"jsonrpc": "2.0", "id": mid, "result": {
-                "protocolVersion": version,
-                "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "relay", "title": "BouncingMoon", "version": __version__, "websiteUrl": base or None,
-                               "icons": [{"src": f"{base}/icon.svg", "mimeType": "image/svg+xml", "sizes": ["any"]},
-                                         {"src": f"{base}/icon-512.png", "mimeType": "image/png", "sizes": ["512x512"]},
-                                         {"src": f"{base}/icon-192.png", "mimeType": "image/png", "sizes": ["192x192"]}]},
-                "instructions": INSTRUCTIONS}}
+            return initialized(mid, params, base, INSTRUCTIONS)
         if method == "ping":
             return {"jsonrpc": "2.0", "id": mid, "result": {}}
         if method == "tools/list":
@@ -1518,18 +1541,9 @@ def mount(app, hub) -> None:
             body = json.loads(await request.body() or b"null")
         except ValueError:
             return JSONResponse(rpc_error(None, -32700, "parse error"), status_code=400)
-        msgs = body if isinstance(body, list) else [body]
-        # A client of a newer MCP version (2026-07-28 on) tries a modern request first, and falls back to the
-        # initialize handshake only on a 400 with no recognised modern error body (spec: Backward Compatibility).
-        # Answer exactly that, so the client speaks a version this server knows.
-        if not any(isinstance(m, dict) and m.get("method") == "initialize" for m in msgs):
-            asked = request.headers.get("mcp-protocol-version") or next((
-                (m.get("params") or {}).get("_meta", {}).get("io.modelcontextprotocol/protocolVersion")
-                for m in msgs if isinstance(m, dict) and isinstance(m.get("params"), dict)
-                and isinstance((m.get("params") or {}).get("_meta"), dict)), None)
-            if asked and asked not in PROTOCOL_VERSIONS:
-                return Response(f"This server speaks MCP {PROTOCOL_VERSIONS[-1]} and earlier. Start with initialize.",
-                                status_code=400, media_type="text/plain")
+        refused = newer_client(request, body if isinstance(body, list) else [body])
+        if refused is not None:
+            return refused
         from starlette.concurrency import run_in_threadpool   # a tool may take a while (a cloud run); keep the event loop free
         model = (request.headers.get("x-relay-model") or "").strip() or None      # the model its helper woke it on
         if model is not None and model != "default" and not re.match(r"^[A-Za-z0-9][A-Za-z0-9._:/\-]{0,79}$", model):

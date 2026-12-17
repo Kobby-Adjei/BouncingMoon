@@ -76,7 +76,7 @@ def test_only_the_machines_person_can_approve(lab):
     r = c.post(f"/experiments/{x['id']}/approve", headers=H(t["ama"]), json={"runner": "gpu-box"})
     assert r.status_code == 400 and "isn't yours" in r.json()["detail"]
     r = c.post(f"/experiments/{x['id']}/approve", headers=H(t["ama"]), json={})
-    assert r.status_code == 400 and "no BouncingMoon runner" in r.json()["detail"]
+    assert r.status_code == 400 and "No computer of yours is set up" in r.json()["detail"]
 
 
 def test_a_runner_must_be_a_runner(lab):

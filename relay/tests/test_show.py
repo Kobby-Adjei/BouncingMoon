@@ -133,7 +133,7 @@ def test_an_approve_button_approves_only_on_the_heads_press_under_the_usual_rule
     r = c.post(f"/shows/{sid}/choose", headers=H(t["codex"]), json={"option": 0})     # an agent can't press it
     assert r.status_code == 400 and "person" in r.json()["detail"]
     r = c.post(f"/shows/{sid}/choose", headers=H(t["kobby"]), json={"option": 0})       # the usual rules: no machine yet
-    assert r.status_code == 400 and "runner" in r.json()["detail"]
+    assert r.status_code == 400 and "No computer of yours" in r.json()["detail"]
     assert cell(c, t, lab, n)["shows"][0]["open"]                                     # nothing was answered either
     from relay import sandbox
     app.state.cloud.Box = sandbox.LocalBox

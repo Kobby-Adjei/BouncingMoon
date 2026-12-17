@@ -7515,6 +7515,7 @@ function accountItems() {
   const p = isPerson();
   return [{ head: ME.handle + (ME.owner ? " · runs this hub" : "") },
     p ? { label: "Notifications…", run: notifySheet } : null, p ? { label: "Keys…", run: () => openKeys() } : null,
+    p ? { label: "Connect your Claude…", run: claudeSheet } : null,
     p ? { label: "Your email…", run: emailSheet } : null, p ? { label: "Passkeys…", run: passkeysSheet } : null,
     p ? { label: "Invite a person…", icon: "plus", run: invitePerson } : null,
     p ? { label: "Send feedback…", run: () => feedbackSheet("me") } : null,
@@ -7583,6 +7584,35 @@ async function passkeysSheet() {
   return sheet({ title: "Passkeys", yes: null, no: "Close",
     body: [h("p", { class: "hint", text: list.length ? "Each device you sign in with Face ID, a fingerprint or a PIN. Remove one you no longer have." : failed ? "" : "No passkey yet." }), rows, said,
       CAN_PASSKEY ? h("div", null, h("button", { class: "btn", type: "button", "data-k": "passkey-add", onclick: () => { closeSheets(); addPasskey(); } }, "Add a passkey on this device")) : null] });
+}
+// your own Claude on your notebooks (relay/person_mcp.py): a key shown once, read only unless you choose more, revoked here
+const SCOPE_WORDS = { read: "Read only", act: "Read and act" };
+async function claudeSheet() {
+  let list = [], failed = null; try { list = (await api("GET", "/me/claude-keys")).keys; } catch (x) { failed = x.message; }
+  const said = h("p", { class: "err", role: "alert", text: failed || "" });
+  const rows = h("ul", { class: "plist" }, ...list.map((k) => h("li", { class: "row" }, h("span", { class: "grow" }, h("b", { text: SCOPE_WORDS[k.scope] || k.scope }),
+    h("span", { class: "dim", text: ` · made ${stamp(k.created)} · ${k.last_used ? `last used ${stamp(k.last_used)}` : "not used yet"}` })),
+    h("button", { class: "link danger", type: "button", "data-k": "claude-key-del-" + k.id, onclick: async (e) => { const b = e.currentTarget; b.disabled = true;
+      try { await api("DELETE", `/me/claude-keys/${enc(k.id)}`); b.closest("li").remove(); done(null, "Revoked"); } catch (x) { said.textContent = x.message; b.disabled = false; } } }, "Revoke"))));
+  const name = `ck${++uid}`;
+  const opt = (v, about) => h("label", { class: "opt" }, h("input", { type: "radio", name, value: v, checked: v === "read", "data-k": "claude-scope-" + v }),
+    h("span", { class: "grow" }, h("span", { text: SCOPE_WORDS[v] }), h("span", { class: "about", text: about })));
+  const scope = h("div", { class: "opts", role: "radiogroup", "aria-label": "What Claude may do" },
+    opt("read", "It sees what waits on you, stuck work, runs and results, as you do."),
+    opt("act", "It can also approve runs, answer agents, retry or hand on tasks. Claude asks you before each one."));
+  let made = null;
+  await sheet({ title: "Connect your Claude", yes: "Make a key", busy: "Making it…",
+    body: [h("p", { class: "hint", text: "Ask your own Claude about your notebooks. What it does shows in the notebook as yours, via Claude." }),
+      list.length ? rows : null, said, scope],
+    run: async () => { made = await api("POST", "/me/claude-keys", { scope: (scope.querySelector("input:checked") || {}).value || "read" }); } });
+  if (!made) return;
+  const url = made.url || `${location.origin}/mcp/person`;
+  return sheet({ title: "Your key for Claude", yes: null, no: "Done", body: [
+    h("p", { text: "Copy it now. It isn't shown again, and you can revoke it here any time." }),
+    h("p", { class: "lab", text: "Claude Code" }),
+    copyBlock(`claude mcp add --transport http bouncingmoon-me ${url} --header "Authorization: Bearer ${made.key}"`),
+    h("p", { class: "lab", text: "Other apps use this address and send the key as Authorization: Bearer" }),
+    copyBlock(url, "Copy the address"), copyBlock(made.key, "Copy the key")] });
 }
 function helpSheet() {
   const row = (mark, name, says) => h("tr", null, h("td", { class: "ok", text: mark }), h("td", null, h("b", { style: "font-weight:600", text: name })), h("td", { class: "dim", text: says }));
