@@ -1592,23 +1592,44 @@ class Experiments:
         approved again, to start afresh, instead of being lost. Returns [(id, the half-made machine's id or None, who
         pays)] so the caller ends those machines. After `tries` restarts in setup it ends as lost, as before."""
         out = []
-        for r in c.execute("SELECT * FROM experiments WHERE status='running' AND runner=? AND stop_requested=0", (CLOUD_RUNNER,)).fetchall():
+        for r in c.execute("SELECT * FROM experiments WHERE status='running' AND runner=?", (CLOUD_RUNNER,)).fetchall():
             try:
                 spec = json.loads(r["spec"] or "{}") if r["spec"] else {}
             except ValueError:
                 spec = {}
-            if not spec.get("setup") or spec.get("box") or int(spec.get("restarts") or 0) >= tries:
-                continue                              # its code started (resume, or lost as before), or tried enough
+            if not spec.get("setup") or spec.get("box"):
+                continue                              # its code started: reached again (resume), or lost as before
+            cloud_by = r["cloud_by"] if "cloud_by" in r.keys() else None
+            if r["stop_requested"] or int(spec.get("restarts") or 0) >= tries:
+                out.append((r["id"], spec.get("setup_box"), cloud_by, False))   # ended below (cloud_restarted); its machine too
+                continue
             now = self.hub.now()
+            spent = float(spec.get("spent") or 0) + max(0.0, now - (r["started"] or now))   # setup time still counts
             c.execute("UPDATE experiments SET status='approved', started=NULL, spec=?, updated=? WHERE id=? AND status='running'",
-                      (json.dumps({"restarts": int(spec.get("restarts") or 0) + 1}), now, r["id"]))
+                      (json.dumps({"restarts": int(spec.get("restarts") or 0) + 1, "spent": round(spent, 1)}), now, r["id"]))
             c.execute("UPDATE experiments SET log=COALESCE(log,'') || ? WHERE id=?",
                       ("\n[The hub restarted while this run's machine was being set up, before its code started. It starts again.]\n", r["id"]))
             self.hub.labs.event_in(c, r["thread"], "run", f"“{r['title']}” was being set up when the hub restarted. Its code "
                                    "hadn't started, so it starts again.", ref=r["id"])
             self.hub.lab_changed(c, r["thread"])
-            out.append((r["id"], spec.get("setup_box"), r["cloud_by"] if "cloud_by" in r.keys() else None))
+            out.append((r["id"], spec.get("setup_box"), cloud_by, True))
         return out
+
+    def code_may_start(self, eid: str, attempt: str, spec: dict) -> str:
+        """The one gate before a cloud run's code starts: out of setup, atomically, only while this try still owns the run.
+        "ok"; "stopped" (Stop was pressed during setup); "gone" (a restart started it afresh, or it ended)."""
+        with self.hub.store.tx() as c:
+            r = c.execute("SELECT status, stop_requested, spec FROM experiments WHERE id=?", (eid,)).fetchone()
+            try:
+                mine = r and r["status"] == "running" and (json.loads(r["spec"] or "{}") or {}).get("attempt") == attempt
+            except ValueError:
+                mine = False
+            if not mine:
+                return "gone"
+            if r["stop_requested"]:
+                return "stopped"
+            c.execute("UPDATE experiments SET spec=? WHERE id=?", (json.dumps(spec), eid))
+        return "ok"
 
     def cloud_lost(self, eid: str) -> None:
         """A run picked up after a restart whose machine couldn't be reached: ended as lost, as cloud_restarted ends one."""
