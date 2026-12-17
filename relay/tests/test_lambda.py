@@ -3,6 +3,7 @@ its own machine, ended when the run ends. The machine here is the real user_data
 computer against the hub over HTTP, with a stand-in for docker that records how it was called. Only Lambda's API is a
 fake: no test reaches Lambda, and no real machine starts."""
 import json
+import time
 import os
 import signal
 import socket
@@ -480,3 +481,93 @@ def test_the_boot_script_seals_the_code_and_carries_no_key():
     assert len(ud) < 8000                                 # cloud user data is often capped at 16 KB
     assert lambdacloud.label_of("gpu_1x_a100_sxm4") == "1× A100 SXM4" and lambdacloud.modal_gpu("H100 (80 GB PCIe)") == "H100"
     assert lambdacloud.modal_gpu("A100 (80 GB SXM4)") == "A100-80GB" and lambdacloud.modal_gpu("Something new") is None
+
+
+def test_a_machine_running_when_the_hub_restarts_is_reached_again_and_its_files_come_back(lam, monkeypatch):
+    """The old hub process launched the machine and recorded it, then went away (a deploy): its memory, the run's
+    hand-off and log with it, is gone. At startup the new one reaches the machine again (the watchdog leaves it on),
+    the machine fetches its files from the volume and sends out/ back, and the machine is ended after."""
+    c, app, kobby, labx = lam
+    pick_lambda(c, kobby, labx)
+    cloud, watch = app.state.cloud, app.state.cloud.lambda_watch
+    hub = app.state.experiments.hub
+    real_hook = hub.on_cloud_run
+    hub.on_cloud_run = lambda eid: None                          # the old process: set up by hand below
+    code = ("import os, time\nprint('one', flush=True)\ntime.sleep(4)\nprint('two', flush=True)\n"
+            "os.makedirs('out', exist_ok=True)\nopen('out/r.txt', 'w').write('kept')\n")
+    x = c.post("/experiments", headers=H(kobby), json={"thread": labx["thread"], "title": "Across a deploy", "minutes": 2,
+                                                       "code": code, "preset": "pytorch-gpu"}).json()
+    assert c.post(f"/experiments/{x['id']}/approve", headers=H(kobby), json={}).status_code == 200
+    key = cloud.lambda_token("kobby")[1]
+    box = cloud.LambdaBox(KEY, seconds=120, gpu="A10", hub_url=cloud.hf_hub_url, watch=watch, owner="kobby", key=key,
+                          experiment=x["id"], workdir=cloud.hf_dir())
+    box.handoff.packed(box.tok, box._pack(code))
+    rec = box.record()
+    assert rec["dir"].startswith(cloud.hf_dir())                # on the volume, not /tmp
+    spec = {"provider": "lambda", "instance_type": box.t["id"], "label": box.t["label"], "per_hour": box.t["per_hour"],
+            "ready": False, **rec}
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE experiments SET status='running', runner='cloud', started=?, spec=? WHERE id=?",
+                   (time.time(), json.dumps(spec), x["id"]))
+    lambdacloud.HANDOFF.runs.clear()                            # the old process's memory
+    watch.live.clear()
+    monkeypatch.setattr(lambdacloud, "WATCH_EVERY", 0.2)
+    hub.on_cloud_run = real_hook
+    cloud.restarted()
+    e = until(lambda: (lambda e: e if e["status"] not in ("approved", "running") else None)(
+        c.get(f"/experiments/{x['id']}", headers=H(kobby)).json()), 60)
+    assert e["status"] == "done", (e["error"], e["log"])
+    assert "reached the machine again" in e["log"] and "two" in e["log"] and "on your Lambda bill" in e["log"]
+    assert len(e["outputs"]) == 1
+    m = FakeLambda.machines[box.iid]
+    assert m["status"] == "terminated"                           # ended by its run, after it finished
+    r = next(r for r in rows(app) if r["id"] == box.row)
+    assert r["ended"] and r["why"] == "Ended by its run."
+    assert not watch.live and not os.path.exists(rec["dir"])
+
+
+def test_a_restart_before_the_runs_files_are_packed_starts_it_again_on_a_new_machine(lam, monkeypatch):
+    c, app, kobby, labx = lam
+    pick_lambda(c, kobby, labx)
+    cloud, watch = app.state.cloud, app.state.cloud.lambda_watch
+    hub = app.state.experiments.hub
+    hub.on_cloud_run = lambda eid: None
+    x = c.post("/experiments", headers=H(kobby), json={"thread": labx["thread"], "title": "Cut in setup", "minutes": 2,
+                                                       "code": "print(1)", "preset": "pytorch-gpu"}).json()
+    assert c.post(f"/experiments/{x['id']}/approve", headers=H(kobby), json={}).status_code == 200
+    box = cloud.LambdaBox(KEY, seconds=120, gpu="A10", hub_url=cloud.hf_hub_url, watch=watch, owner="kobby",
+                          key=cloud.lambda_token("kobby")[1], experiment=x["id"], workdir=cloud.hf_dir())
+    spec = {"provider": "lambda", "label": box.t["label"], "per_hour": box.t["per_hour"], "ready": False, "setup": True,
+            **box.record()}
+    with app.state.store.tx() as cx:
+        cx.execute("UPDATE experiments SET status='running', runner='cloud', started=?, spec=? WHERE id=?",
+                   (time.time() - 60, json.dumps(spec), x["id"]))
+    lambdacloud.HANDOFF.runs.clear()
+    watch.live.clear()
+    started = []
+    monkeypatch.setattr(type(cloud), "run_experiment", lambda self, eid: started.append(eid))
+    monkeypatch.setattr(lambdacloud, "WATCH_EVERY", 0.2)
+    cloud.restarted()
+    assert started == [x["id"]]                                  # started afresh
+    with app.state.store.ro() as cx:
+        row = cx.execute("SELECT status, spec FROM experiments WHERE id=?", (x["id"],)).fetchone()
+    assert row["status"] == "approved" and json.loads(row["spec"])["spent"] >= 59      # its setup time still counts
+    until(lambda: FakeLambda.machines[box.iid]["status"] == "terminated", 10)           # the half-set-up machine is ended
+
+
+def test_an_answer_that_reached_the_old_process_is_collected_even_if_its_machine_was_ended(lam):
+    c, app, kobby, labx = lam
+    pick_lambda(c, kobby, labx)
+    cloud, watch = app.state.cloud, app.state.cloud.lambda_watch
+    box = cloud.LambdaBox(KEY, seconds=120, gpu="A10", hub_url=cloud.hf_hub_url, watch=watch, owner="kobby",
+                          key=cloud.lambda_token("kobby")[1], experiment="x", workdir=cloud.hf_dir())
+    rec = box.record()
+    h = box.handoff.take(box.tok)
+    h["out"], h["exit"] = b"", 0
+    lambdacloud.Handoff.kept(h)
+    box.end()                                                    # ended, as the old process did just before it went away
+    lambdacloud.HANDOFF.runs.clear()
+    again = lambdacloud.LambdaBox.attach(KEY, rec, watch, 120)
+    r = again.follow(60)
+    assert r["exit_code"] == 0 and again.gone
+    again.close()
