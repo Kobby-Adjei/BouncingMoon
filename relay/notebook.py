@@ -247,8 +247,11 @@ def build(hub, me: dict, lab_id: str, show_hidden: bool = False, full: bool = Fa
                 if ask and not base["shows"] and not answered and not ran_since() and not step_moved_on(c, t, lab["step"]):
                     from .talk import Talk                 # what its Approve OKs: the hand-offs it gave that wait for the head
                     handoffs = [h["id"] for h in Talk.handed_on(c, t["id"])]
-                    base["closing_ask"] = {"text": ask, "run": proposes_run(t["result"] or ""), "options": ["Approve", "Not yet"],
-                                           "handoffs": handoffs}
+                    from .talk import ask_choices
+                    choices = ask_choices(ask)           # "choose one: (1) … (2) …": a button for each, not Approve
+                    base["closing_ask"] = {"text": ask, "run": proposes_run(t["result"] or ""), "handoffs": handoffs,
+                                           "options": [x["label"] for x in choices] + ["Not yet"] if choices else ["Approve", "Not yet"],
+                                           "choices": choices}
             cells.append({**base, "kind": "task", "finding": col(t, "finding"), "claims": claims,
                           "checks": [{"task": k["id"], "by": k["owner"], "status": k["status"], "verdict": k["verdict"]} for k in o["checked_by"]]})
 

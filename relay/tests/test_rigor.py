@@ -284,6 +284,43 @@ def test_the_closing_ask_buttons_send_approve(hub):
     assert reply(c, t, n, "Approve").json()["did"] == "go"
 
 
+def test_a_closing_choice_gets_a_button_per_option_and_the_pick_goes_back_to_the_agent(hub):
+    # Surgical weights, Dec 17: "Needs from you: choose one. (1) … (2) …" showed only Approve / Not yet, which picks nothing
+    app, c, t, lab = hub
+    n = c.post(f"/labs/{lab['id']}/tasks", headers=H(t["kobby"]), json={"to": "codex", "what": "Wrap up."}).json()["task"]["id"]
+    app.state.tasks.start("codex", n)
+    app.state.tasks.finish("codex", n, "Only one trick held.\n\nNeeds from you: choose one. (1) Run the borrowed-layer test on "
+                           "Pythia: one layer from the 410-million model into the 160-million one, with 3+ repeats. (2) Update the "
+                           "final report and close the notebook.", [])
+    ask = cell(c, t, lab, n)["closing_ask"]
+    assert [x["label"] for x in ask["choices"]] == ["Run the borrowed-layer test on Pythia", "Update the final report and close the notebook"]
+    assert ask["options"] == ["Run the borrowed-layer test on Pythia", "Update the final report and close the notebook", "Not yet"]
+    r = reply(c, t, n, f"Go with option 1: {ask['choices'][0]['text']}.").json()      # what the app's button sends
+    assert r["did"] == "sent_back"
+    with app.state.store.ro() as cx:
+        row = cx.execute("SELECT status, note FROM lab_tasks WHERE id=?", (n,)).fetchone()
+    assert row["status"] == "waiting" and "Go with option 1: Run the borrowed-layer test on Pythia" in row["note"]
+    assert "closing_ask" not in cell(c, t, lab, n)
+    # a plain ask, a size with a decimal point and a lone number stay Approve / Not yet
+    from relay.talk import ask_choices
+    for plain in ("Needs from you: approve the run.", "Needs from you: approve the 1.5 GB download. 2 runs wait.",
+                  "Needs from you: approve step (1) of the plan.",
+                  "Needs from you: approve the report after 1. checking citations and 2. verifying totals."):
+        assert ask_choices(plain) == [], plain
+    either = ask_choices("Needs from you: either rerun it on the GPU, or close the notebook.")
+    assert [x["label"] for x in either] == ["Rerun it on the GPU", "Close the notebook"]
+    mine = ask_choices("Pick: 1) test Qwen on a second task, 2) the final report (my pick), 3) the cross-discipline idea.")
+    assert mine[0]["n"] == 2 and mine[0]["label"] == "The final report"
+    plain_word = ask_choices("Choose one: (1) use the default thresholds, (2) tune the thresholds on practice clips.")
+    assert [x["n"] for x in plain_word] == [1, 2]                      # "default" in passing isn't the agent's pick
+    same = ask_choices("Choose one: (1) Run the test: 5 repeats. (2) Run the test: 10 repeats.")
+    assert [x["label"] for x in same] == ["Run the test: 5 repeats", "Run the test: 10 repeats"]
+    tail = ask_choices("Needs from you: either rerun the test, or update the report. Which should I do?")
+    assert [x["text"] for x in tail] == ["rerun the test", "update the report"]
+    last = ask_choices("Choose one: (1) rerun it on the GPU (2) close the notebook. I'll wait for your pick.")
+    assert last[1]["text"] == "close the notebook"
+
+
 def test_a_reply_on_a_check_goes_to_an_agent_that_can_act(hub):
     app, c, t, lab = hub
     n = c.post(f"/labs/{lab['id']}/tasks", headers=H(t["kobby"]), json={"to": "codex", "what": "Plan the tap test."}).json()["task"]["id"]
