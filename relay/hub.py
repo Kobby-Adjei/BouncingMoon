@@ -188,6 +188,11 @@ class Store:
         self.draining.set()
         with self.changed:
             self.changed.notify_all()
+        for f in self.on_drain:
+            try:
+                f()
+            except Exception:
+                pass
 
     def drain_on_stop(self):
         """Hear SIGTERM/SIGINT before the server stops waiting on open requests (a deploy sends SIGTERM), then pass the
@@ -221,6 +226,7 @@ class Store:
         self.changed = threading.Condition()   # notified after every write: a helper waiting for a task hears at once
         self.writes = 0                         # counts them, so a write between a look and a wait isn't missed
         self.draining = threading.Event()       # set when the process is told to stop: long polls answer now
+        self.on_drain: list = []                # also told then (the web app's /changes waiters)
         self.on_write: list = []                # also told after every write
         self.before_commit: list = []           # f(c), in every write just before it commits: rules no path may skip
         self.on_news = None                     # the app's live updates: told whose view just changed
@@ -1862,6 +1868,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
                 except RuntimeError:             # that loop has closed
                     live_waiters.get(h, set()).discard((loop, ev))
     store.on_news = live_wake
+    store.on_drain.append(lambda: live_wake({"*"}))   # a stopping hub answers every open app's wait now
 
     boot = secrets.token_hex(4)                  # a restart is a change too: every open app looks again once
 
@@ -1886,7 +1893,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
             try:
                 state = live_state(me)
                 left = deadline - time.monotonic()
-                if state != since or left <= 0:
+                if state != since or left <= 0 or store.draining.is_set():
                     return {"state": state}
                 try:
                     await asyncio.wait_for(woke.wait(), timeout=left)

@@ -31,7 +31,7 @@ kob = c.post("/owner", headers={"Authorization": "Bearer x-admin"}, json={"handl
 tok = c.post("/agents", headers={"Authorization": "Bearer " + kob}, json={"handle": "my-codex"}).json()["token"]
 with socket.socket() as s:
     s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
-print("READY " + json.dumps({"port": port, "token": tok}), flush=True)
+print("READY " + json.dumps({"port": port, "token": tok, "person": kob}), flush=True)
 uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning", timeout_graceful_shutdown=10)
 """
 
@@ -67,13 +67,31 @@ def test_a_waiting_poll_is_answered_when_the_hub_is_told_to_stop():
             except Exception as e:
                 got.update(error=repr(e), took=time.monotonic() - t0)
 
-        t = threading.Thread(target=poll)
+        state = json.loads(urllib.request.urlopen(urllib.request.Request(base + "/changes", headers=H(info["person"])),
+                                                  timeout=5).read())["state"]
+        app = {}
+
+        def watch():                                     # the web app's own wait for news
+            req = urllib.request.Request(base + f"/changes?since={state}&wait=25", headers=H(info["person"]))
+            t0 = time.monotonic()
+            try:
+                with urllib.request.urlopen(req, timeout=40) as r:
+                    app.update(status=r.status, took=time.monotonic() - t0)
+            except urllib.error.HTTPError as e:
+                app.update(status=e.code, took=time.monotonic() - t0)
+            except Exception as e:
+                app.update(error=repr(e), took=time.monotonic() - t0)
+
+        t, w = threading.Thread(target=poll), threading.Thread(target=watch)
         t.start()
-        time.sleep(1.0)                                  # the poll is waiting now
+        w.start()
+        time.sleep(1.0)                                  # both are waiting now
         p.send_signal(signal.SIGTERM)
         t.join(15)
+        w.join(15)
         assert got.get("status") == 200, got
         assert got["body"]["tasks"] == [] and got["took"] < 5, got
+        assert app.get("status") == 200 and app["took"] < 5, app
         assert p.wait(10) is not None                    # and the process is gone well inside its grace
     finally:
         if p.poll() is None:
