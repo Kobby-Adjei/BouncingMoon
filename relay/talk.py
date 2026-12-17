@@ -418,7 +418,8 @@ class Talk:
                 hub.lab_changed(c, lab["thread"])
                 return {"task": n, "did": "go" if go else "retry" if retry else "sent_back",
                         "said": f"{owner} submits the run it proposed." if go else
-                                ("Outside sources are open now. " if opened else "") + f"{owner} tries again with your note." if retry
+                                ("Outside sources are open now. " if opened else "") + f"{owner} tries again"
+                                + (" with your note." if text.strip().rstrip(".!").lower() != "try again" else ".") if retry
                                 else f"Sent back to {owner} with your note."}
             raise TalkError(f"Task {n} was taken back: there's nothing to reply to.")
 

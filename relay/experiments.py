@@ -1002,7 +1002,8 @@ class Experiments:
                     + f"Experiment: {title}. {PRESETS[body.preset]['label']}{where}, up to {body.minutes} min."
                     + (" Needs the internet." if body.network else "")
                     + (" C" + models_words(models, cap, lab["head"], model_ids)[1:] + "." if models else "")
-                    + (f" {body.why}" if body.why else "") + " Waiting for approval."
+                    + (f" {body.why.strip()}" + ("" if body.why.strip()[-1:] in ".!?" else ".") if body.why and body.why.strip() else "")
+                    + " Waiting for approval."
                     + (" Its numbers count once its idea is locked: the hub drafted the test from the run." if drafted else
                        " A pilot: its numbers don't count toward any idea." if body.pilot else ""))
             short = self.cloud_short(c, lab, self.row(c, eid))
@@ -1329,7 +1330,7 @@ class Experiments:
             if not runner:
                 mine = self.runners_of(c, me["handle"])
                 if not mine:
-                    raise ExperimentError("You have no BouncingMoon runner yet. Set one up on a machine you control, then approve.")
+                    raise ExperimentError("No computer of yours is set up to run this yet. Set up the BouncingMoon helper on a computer you control, then approve.")
                 runner = mine[0]
             if not self.is_runner(c, runner):
                 raise ExperimentError(f"{runner} isn't a BouncingMoon runner.")

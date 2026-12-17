@@ -264,3 +264,19 @@ def test_a_person_deleted_takes_their_keys_with_them(hub):
     with app.state.store.ro() as cx:
         assert cx.execute("SELECT COUNT(*) FROM person_keys WHERE handle='bea'").fetchone()[0] == 0
     assert rpc(c, k, "tools/list").status_code == 401
+
+
+def test_a_batch_counts_every_call_toward_the_limit(hub):
+    from relay import person_mcp
+    c, app, t, x, eid, t1, t2 = hub
+    k = key(c, t["kobby"], "read")["key"]
+    msg = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+    over = c.post("/mcp/person", json=[msg] * (person_mcp.MAX_BATCH + 1), headers=H(k))
+    assert over.status_code == 400
+    spent = 1                                    # the refused request still counted once
+    while spent + person_mcp.MAX_BATCH <= person_mcp.CALLS_PER_MINUTE:
+        r = c.post("/mcp/person", json=[msg] * person_mcp.MAX_BATCH, headers=H(k))
+        assert r.status_code == 200
+        spent += person_mcp.MAX_BATCH
+    r = c.post("/mcp/person", json=[msg] * person_mcp.MAX_BATCH, headers=H(k))
+    assert r.status_code == 429

@@ -41,6 +41,7 @@ CREATE INDEX IF NOT EXISTS person_keys_by_handle ON person_keys(handle);
 PREFIX = "rly_pk_"
 KEYS_MAX = 10                 # open keys one person may hold at once
 CALLS_PER_MINUTE = 120        # tool calls per key
+MAX_BATCH = 20                # JSON-RPC messages in one request
 SEEN_EVERY = 15               # seconds: "last used" needs no finer than this
 
 INSTRUCTIONS = (
@@ -219,6 +220,14 @@ def mount(app, hub) -> None:
     calls: dict = {}
     calls_lock = threading.Lock()
 
+    def charge(key_id: int, n: int) -> None:
+        """Every message counts, a batch's too, so one request can't carry more calls than the limit."""
+        with calls_lock:
+            recent = [x for x in calls.get(key_id, []) if time.monotonic() - x < 60]
+            if len(recent) + n > CALLS_PER_MINUTE:
+                raise HTTPException(429, f"{CALLS_PER_MINUTE} calls a minute at most. Try again shortly.")
+            calls[key_id] = recent + [time.monotonic()] * n
+
     def person(request: Request) -> dict:
         header = request.headers.get("authorization", "")
         tok = header[7:].strip() if header.lower().startswith("bearer ") else ""
@@ -235,11 +244,7 @@ def mount(app, hub) -> None:
                           (th,)).fetchone()
         if not r:
             raise HTTPException(401, "That key doesn't work any more. Make a new one in BouncingMoon: Account, then Connect your Claude.")
-        with calls_lock:
-            recent = [x for x in calls.get(r["id"], []) if time.monotonic() - x < 60]
-            if len(recent) >= CALLS_PER_MINUTE:
-                raise HTTPException(429, f"{CALLS_PER_MINUTE} calls a minute at most. Try again shortly.")
-            calls[r["id"]] = recent + [time.monotonic()]
+        charge(r["id"], 1)
         if t - (r["last_used"] or 0) >= SEEN_EVERY:
             try:
                 with store.tx(wait=0.25) as c:
@@ -687,7 +692,8 @@ def mount(app, hub) -> None:
         finally:
             VIA.person = None
         with store.tx() as c:
-            wrote = {r["lab"] for r in c.execute("SELECT lab FROM lab_events WHERE id>? AND by=?", (last, me["handle"]))}
+            wrote = {r["lab"] for r in c.execute("SELECT lab FROM lab_events WHERE id>? AND by=? AND text LIKE ?",
+                                            (last, me["handle"], "%" + VIA_WORDS))}
             for lab_id in lab_ids - wrote:
                 words = ACT_WORDS[name].format(**{k: args.get(k, "") for k in ("run", "task", "to")})
                 labs.event(c, lab_id, "person", f"{me['handle']} {words}{VIA_WORDS}", by=me["handle"], ref=args.get("task") or args.get("run"))
@@ -750,6 +756,13 @@ def mount(app, hub) -> None:
         refused = newer_client(request, msg if isinstance(msg, list) else [msg])
         if refused is not None:
             return refused
+        if isinstance(msg, list):
+            if len(msg) > MAX_BATCH:
+                return JSONResponse(rpc_error(None, -32600, f"{MAX_BATCH} messages a request at most"), status_code=400)
+            try:
+                charge(me["key"], max(0, len(msg) - 1))   # the request itself was charged once already
+            except HTTPException as e:
+                return JSONResponse({"detail": e.detail}, status_code=e.status_code)
         from starlette.concurrency import run_in_threadpool
         base = hub.origin(request)
         if isinstance(msg, list):
