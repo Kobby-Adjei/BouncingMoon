@@ -607,6 +607,7 @@ def create_app(data_dir: Optional[str] = None, admin_token: Optional[str] = None
         import anyio.to_thread
         anyio.to_thread.current_default_thread_limiter().total_tokens = int(
             os.environ.get("RELAY_THREADS", 200))
+        store.draining.clear()                   # an app started again (tests reopen one) listens again
         undo = store.drain_on_stop()
         try:
             yield

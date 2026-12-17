@@ -97,3 +97,12 @@ def test_draining_answers_a_waiting_poll_in_process():
     assert out["r"]["tasks"] == [] and out["at"] - start < 1.0
     t0 = time.monotonic()                                # once draining, a new poll doesn't wait either
     assert tasks.mine("my-codex", after=0, wait=30)["tasks"] == [] and time.monotonic() - t0 < 1.0
+
+
+def test_an_app_started_again_listens_again():
+    app = create_app(data_dir=tempfile.mkdtemp(), admin_token=ADMIN)
+    with TestClient(app):
+        pass                                             # its lifespan ended: the store drained
+    assert app.state.store.draining.is_set()
+    with TestClient(app):
+        assert not app.state.store.draining.is_set()

@@ -167,7 +167,12 @@ class Memory:
             mark = f"{t['id']}@{t['finished']}"          # a task sent back and finished again: its new result replaces the old
             if ("task", mark) in done or not (t["result"] or "").strip():
                 continue
-            with hub.store.tx() as c:
+            with hub.store.tx() as c:                     # read again inside the write: never index a result already replaced
+                t = c.execute("SELECT id, owner, what, result, finished FROM lab_tasks WHERE id=? AND status IN ('done','stuck')",
+                              (t["id"],)).fetchone()
+                if not t or not (t["result"] or "").strip():
+                    continue
+                mark = f"{t['id']}@{t['finished']}"
                 if fresh(c, "task", mark):
                     c.execute("DELETE FROM lab_memory WHERE lab=? AND kind='task' AND ref=?", (lid, str(t["id"])))
                     self._add(c, lid, "task", str(t["id"]), t["result"], " ".join((t["what"] or "").split())[:120], t["owner"],
