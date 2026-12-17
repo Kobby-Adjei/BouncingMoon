@@ -454,3 +454,71 @@ def test_run_mode_keeps_its_old_behaviour(home, monkeypatch):
     cli.listen(hub, run="exit 3", once=True, log=lambda m: None)
     assert open(os.path.join(cli.relay_dir(), "codex.tasks")).read().strip() == "5"
     assert hub.puts == []                                   # only the helper reports in
+
+
+# ------------------------------------------------------------------ an app whose plan ran out waits for the reset
+def test_the_time_a_usage_limit_resets_is_read_from_what_the_app_said():
+    now = time.mktime((2026, 12, 17, 14, 0, 0, 0, 0, -1))
+    assert cli.limit_until("all fine, exit 1", now) is None
+    assert cli.limit_until("ERROR: You've hit your usage limit. Try again in 2 hours 30 minutes.", now) == now + 9000
+    assert cli.limit_until("You've hit your usage limit. Upgrade to Pro, or try again at 3:15 PM.", now) == now + 4500
+    assert cli.limit_until("You've hit your usage limit. Try again at Dec 18th, 2026 9:00 AM.", now) == now + 19 * 3600
+    assert cli.limit_until("Claude AI usage limit reached|%d" % (now + 600), now) == now + 600
+    assert cli.limit_until("5-hour limit reached · resets 1pm (America/New_York)", now) == now + 23 * 3600
+    assert cli.limit_until("You've hit your limit", now) == now + cli.LIMIT_WAIT
+    assert cli.limit_until("usage limit. try again in 9 days", now) == now + cli.LIMIT_MAX
+    assert cli.limit_until("rate limit said long ago\n" + "x" * cli.LIMIT_TAIL, now) is None    # only the end counts
+
+
+def test_a_wake_that_hit_the_usage_limit_waits_for_the_reset_and_says_so(home, fake_bin, monkeypatch, tmp_path):
+    hub = FakeHub([{"id": 3, "turn": 5, "giver": "asker", "what": "hi"}])
+    monkeypatch.setattr(cli, "HEALTH", {})
+    monkeypatch.setattr(cli, "LIMITED", {})
+    woke, naps = [], []
+
+    def wake(run, app, hub_, me, env, out, *a):
+        woke.append(1)
+        out.write("ERROR: You've hit your usage limit. Try again in 2 hours.\n")
+        return 1
+    monkeypatch.setattr(cli, "_wake", wake)
+    logfile = str(tmp_path / "helper.log")
+    cli.listen(hub, app="codex", once=True, log=lambda m: None, logfile=logfile)
+    assert woke == [1] and hub.puts[-1][1]["health"] == {"ok": False, "reason": "limited"}
+    assert abs(cli.LIMITED["codex"] - (time.time() + 7200)) < 60
+    assert not open(os.path.join(cli.relay_dir(), "codex.tasks")).read().strip() == "5"    # not done: woken again later
+
+    class Stop(Exception):
+        pass
+
+    def nap(seconds, hub_, app):
+        naps.append(seconds)
+        raise Stop
+    monkeypatch.setattr(cli, "_nap", nap)
+    with pytest.raises(Stop):
+        cli.listen(hub, app="codex", log=lambda m: None, logfile=logfile)
+    assert len(woke) == 2 and 7100 < naps[0] <= 7200            # one wake, then it sleeps until the reset
+    assert "reached its usage limit; waking it again at" in open(logfile).read()
+
+
+def test_a_long_burst_of_run_output_reaches_the_hub_whole_and_in_order():
+    sent = []
+
+    class Hub:
+        down = False
+
+        def post(self, path, body):
+            if self.down:
+                raise cli.BouncingMoonError("hub unreachable")
+            assert len(body["text"]) <= cli.LOG_PART
+            sent.append(body["text"])
+            return {}
+    h = Hub()
+    text = "".join(f"METRIC name=acc value={i} seed={i} arm=a\n" + "y" * 5000 + "\n" for i in range(100))   # about 500 KB
+    said, left = cli.send_log(h, "ex_1", text, lambda m: None)
+    assert left == "" and "".join(sent) == text and len(sent) >= 3
+    h.down, sent[:] = True, []
+    said, left = cli.send_log(h, "ex_1", text, lambda m: None)
+    assert left == text                                          # kept for the next try, not dropped
+    h.down = False
+    said, left = cli.send_log(h, "ex_1", left + "the end\n", lambda m: None)
+    assert left == "" and "".join(sent) == text + "the end\n"

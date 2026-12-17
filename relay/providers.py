@@ -180,6 +180,8 @@ def helper_trouble(r, whose: str) -> str:
         return f"{app} isn't installed on {where} any more. Install it, then try again."
     if why == "not_answering":
         return f"{app} on {where} isn't answering. Restart it, then try again."
+    if why == "limited":
+        return f"{app} on {where} reached its plan's usage limit. It starts again by itself when the limit resets, or give the task to another agent."
     return f"{app} on {where} isn't working. Check it, then try again."
 
 

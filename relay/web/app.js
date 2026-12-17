@@ -6321,7 +6321,7 @@ const APP_NAME = { codex: "Codex", "claude-code": "Claude Code" };
 function appProblem(l) {
   const app = APP_NAME[l.app] || "Its app", r = l.health && l.health.reason;
   return r === "signed_out" ? `${app} signed out` : r === "missing" ? `${app} missing` : r === "not_answering" ? `${app} not answering`
-    : r === "last_failed" ? "Last task failed" : `${app} not working`;
+    : r === "last_failed" ? "Last task failed" : r === "limited" ? `${app} at its usage limit` : `${app} not working`;
 }
 // an agent's state in one word or a few, and its dot: Ready (filled), Working (blue), something to fix (amber), Asleep or When asked (open)
 function agentStatus(a, p) {
