@@ -1574,15 +1574,16 @@ class Experiments:
         return out
 
     def cloud_resumable(self, c) -> list:
-        """At startup: the cloud runs still marked running whose machine was recorded (sandbox.Cloud.resume reaches it
-        again). Runs on a Hugging Face Job or a Lambda machine aren't: they end as lost."""
+        """At startup: the cloud runs still marked running whose machine (or Hugging Face Job) was recorded
+        (sandbox.Cloud.resume reaches it again). Runs on a Lambda machine aren't: they end as lost."""
         keep = []
         for r in c.execute("SELECT id, spec FROM experiments WHERE status='running' AND runner=?", (CLOUD_RUNNER,)).fetchall():
             try:
                 spec = json.loads(r["spec"] or "{}") if r["spec"] else {}
             except ValueError:
                 spec = {}
-            if spec.get("box") and spec.get("provider") not in ("hf", "lambda"):
+            if (spec.get("box") and spec.get("provider") not in ("hf", "lambda")
+                    or spec.get("provider") == "hf" and spec.get("job") and spec.get("handoff")):
                 keep.append(r["id"])
         return keep
 

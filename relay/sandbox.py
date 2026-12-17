@@ -1275,6 +1275,14 @@ class Cloud:
         hub = self.hub
         with hub.store.tx() as c:
             resume = hub.experiments.cloud_resumable(c)          # its machine was recorded: reached again, and it goes on
+            hf_keep = set()                                       # the files a Hugging Face Job picked up again may still fetch
+            for eid in resume:
+                try:
+                    sp = json.loads(c.execute("SELECT spec FROM experiments WHERE id=?", (eid,)).fetchone()[0] or "{}")
+                except (ValueError, TypeError):
+                    sp = {}
+                if sp.get("provider") == "hf" and sp.get("dir"):
+                    hf_keep.add(sp["dir"])
             again = hub.experiments.cloud_requeue(c)              # still being set up, its code not started: starts afresh
             hub.experiments.cloud_restarted(c, keep=resume)
             now = hub.now()
@@ -1297,6 +1305,10 @@ class Cloud:
         mc = getattr(hub, "modelcalls", None)
         for eid in live if mc else ():
             mc.revoke(eid)
+        try:
+            self._clear_hf_dirs(hf_keep)
+        except OSError:
+            pass
         if self.lambda_watch.open_rows():             # Lambda machines the old process left on: the watchdog ends them now
             self.lambda_watch.ensure()
         for eid, setup_box, payer, _ in again:         # the half-made machine the old process left: ended, never billed on
@@ -1481,8 +1493,10 @@ class Cloud:
                 f = hfjobs.FLAVORS[flavor]
                 from .modelcalls import proxy_base
                 box = self.HFBox(token, flavor=flavor, gpu=bool(gpu), packages=extra, seconds=x["minutes"] * 60,
-                                 hub_url=self.hf_hub_url or proxy_base())
-                ex.set_spec(eid, {"provider": "hf", "flavor": flavor, "cpus": f["cpus"], "memory_gb": f["memory_gb"], "gpu": f["gpu"]})
+                                 hub_url=self.hf_hub_url or proxy_base(), workdir=self.hf_dir())
+                hf_spec = {"provider": "hf", "flavor": flavor, "cpus": f["cpus"], "memory_gb": f["memory_gb"], "gpu": f["gpu"]}
+                ex.set_spec(eid, hf_spec)
+                box.on_start = lambda rec: ex.set_spec(eid, {**hf_spec, **rec})    # its Job: a new hub process reaches it again
                 with hub.store.tx() as c:            # the record says what it had: Jobs can't be kept off the internet
                     c.execute("UPDATE experiments SET network=1 WHERE id=?", (eid,))
                 ex.cloud_log(eid, f"Hugging Face Job: {f['label']}, {f['cpus']} CPUs, {f['memory_gb']} GB"
@@ -1602,6 +1616,23 @@ class Cloud:
     def resume(self, eid: str) -> None:
         threading.Thread(target=self._resume, args=(eid,), daemon=True, name="relay-cloud-resume").start()
 
+    def hf_dir(self) -> Optional[str]:
+        """Where a Hugging Face run's files wait for its Job: on the hub's volume, so they outlive a restart."""
+        base = getattr(getattr(self.hub, "store", None), "dir", None)
+        return os.path.join(base, "cloud-runs") if base else None
+
+    def _clear_hf_dirs(self, keep: set) -> None:
+        """At startup: files of runs the old process left that no run picked up again are deleted."""
+        d = self.hf_dir()
+        if not d or not os.path.isdir(d):
+            return
+        import shutil
+        for n in os.listdir(d):
+            p = os.path.join(d, n)
+            if p in keep or any(p == k + end for k in keep for end in (".tar", ".out")):
+                continue
+            shutil.rmtree(p, ignore_errors=True) if os.path.isdir(p) else os.remove(p)
+
     def _resume(self, eid: str) -> None:
         """A cloud run the old hub process left running: its machine is reached again and the run goes on, its output
         from where the log stopped, then collected as any run's is. When the machine can't be reached (gone, or no key
@@ -1616,12 +1647,14 @@ class Cloud:
         models = json.loads(x["models"] or "[]") if "models" in x.keys() else []
         spec = json.loads(x["spec"] or "{}") if x["spec"] else {}
         payer = x["cloud_by"] if "cloud_by" in x.keys() and x["cloud_by"] else None
-        token = self.own_token(payer) if payer else self.token(lab["head"], lab)
+        hf = spec.get("provider") == "hf"
+        token = self.hf_token(lab["head"]) if hf else self.own_token(payer) if payer else self.token(lab["head"], lab)
         box = None
         try:
-            if not token or not spec.get("box"):
+            if not token or not (spec.get("job") if hf else spec.get("box")):
                 raise SandboxError("nothing to reach")
-            box = self.Box.attach(token, spec["box"])
+            box = (self.HFBox.attach(token, spec, seconds=x["minutes"] * 60) if hf
+                   else self.Box.attach(token, spec["box"]))
         except Exception as e:
             print(f"[relay] cloud run {eid}: couldn't reach its machine after the restart ({type(e).__name__})", flush=True)
             with hub.store.patient():
@@ -1630,7 +1663,8 @@ class Cloud:
                 mc.revoke(eid)
             return
         try:
-            ex.cloud_log(eid, "\n[The hub restarted while this ran. It reached the machine again, and the run went on.]\n")
+            ex.cloud_log(eid, "\n[The hub restarted while this ran. It reached " + ("the Job" if hf else "the machine")
+                         + " again, and the run went on.]\n")
             sent = int(spec.get("sent") or 0)
             left = max(60, int((x["started"] or hub.now()) + x["minutes"] * 60 - hub.now()))
             pump = Pump(ex, eid, None, sent=sent, scrub=scrub_tokens if models else None)
