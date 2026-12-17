@@ -2176,6 +2176,8 @@ class Hosted:
         with hub.store.ro() as c:
             no = outside_refusal(c, lab["id"], name, args)
         if no:
+            from .papers import mark_refused
+            mark_refused(hub.store, lab["id"], me, task)
             return no
         if name == "search_lab":
             from .memory import said

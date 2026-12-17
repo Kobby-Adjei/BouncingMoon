@@ -109,7 +109,7 @@ def test_my_tasks_lists_what_is_mine_and_a_task_goes_round(hub):
     given = call(hub, t["claude"], "give_task", {"lab": lab["id"], "to": "codex", "what": "Find the 2023 paper on order effects"})
     n = given["structuredContent"]["id"]
     held = call(hub, t["codex"], "my_tasks")                  # one agent to another: it waits for kobby's OK first (loop.py)
-    assert held["structuredContent"]["tasks"] == [] and f"Task {n} from claude, not yet: Task {n} waits for kobby's OK" in held["content"][0]["text"]
+    assert held["structuredContent"]["tasks"] == [] and f"task {n} can't start yet. Leave it and don't mention it" in held["content"][0]["text"]
     assert call(hub, t["codex"], "start_task", {"task": n})["isError"]
     assert hub.post(f"/tasks/{n}/ok", headers=H(kobby), json={}).json()["ok"] == [n]
     mine = call(hub, t["codex"], "my_tasks")
