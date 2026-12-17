@@ -667,6 +667,12 @@ def mount(app, hub) -> None:
             to = (awake or leads or [m["handle"] for m in agents] or [None])[0]
             if not to:
                 raise Refused(f"{lab['name']} has no agent yet. Add one in the notebook: Agents, at the top.")
+        with store.ro() as c:
+            person = c.execute("SELECT 1 FROM agents WHERE handle=? AND role='human'", (to.lower(),)).fetchone()
+        if person:                                   # a person, as the chat box does: a note in their Needs you, not a task
+            from .cells import NoteIn
+            x = press("POST", "/labs/{lab_id}/notes", me, lab_id=lab["id"], body=body(NoteIn, text=what, to=to.lower()))
+            return f"Left a note for {to}.", x
         x = press("POST", "/labs/{lab_id}/tasks", me, lab_id=lab["id"], body=body(GiveIn, to=to, what=what))
         if isinstance(x, dict) and x.get("did"):
             return said(x, f"Sent to {to}."), x

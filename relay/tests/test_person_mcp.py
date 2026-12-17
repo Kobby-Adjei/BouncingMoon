@@ -294,6 +294,9 @@ def test_ask_notebook_starts_work_for_the_lead_as_the_chat_box_does(hub):
     assert task["owner"] == "lead-bot" and "model stitching" in task["what"] and task["giver"] == "kobby"
     res, text = call(c, act, "ask_notebook", {"lab": x["id"], "what": "Check the numbers again.", "to": "check-bot"})
     assert not res["isError"] and text.startswith("Asked check-bot"), text
+    res, text = call(c, act, "ask_notebook", {"lab": x["id"], "what": "Can you look at the plot?", "to": "ann"})
+    assert not res["isError"] and text == "Left a note for ann.", text
+    assert not any(r["owner"] == "ann" for r in c.get("/tasks/mine", headers=H(t["ann"])).json().get("tasks", []))
     # bea isn't in the notebook: her Claude can't ask it anything
     res, text = call(c, key(c, t["bea"])["key"], "ask_notebook", {"lab": x["id"], "what": "hello"})
     assert res["isError"]
