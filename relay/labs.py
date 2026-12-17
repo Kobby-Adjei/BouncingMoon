@@ -716,7 +716,8 @@ class Labs:
                     listening = a["listener_seen"] and hub.now() - a["listener_seen"] < 150
                     if listening and providers.helper_blocked(a):          # it's on, but its app can't work: say what to fix
                         whose = "your" if me is not None and me == a["person"] else f"{a['person']}'s" if a["person"] else "its"
-                        out.append({"kind": "asleep", "who": t["owner"], "task": t["id"], "fix": "sign_in", "app": a["listener_app"],
+                        out.append({"kind": "asleep", "who": t["owner"], "task": t["id"],
+                                    "fix": "open_task" if a["listener_why"] == "limited" else "sign_in", "app": a["listener_app"],
                                     "why": a["listener_why"], "mine": me is not None and me == a["person"],
                                     "text": f"{name(t['owner'])} has “{gist(t['what'])}” waiting. " + providers.helper_trouble(a, whose)})
                         continue

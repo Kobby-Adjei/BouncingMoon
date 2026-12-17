@@ -177,7 +177,7 @@ def connect_app(app: str, url: str, handle: str, token: str) -> str:
 # still cannot put code on anyone's computer. Each release has a number that only goes up, so an old
 # signed version with a known bug cannot be pushed back either. Bump HELPER_RELEASE whenever this
 # file changes, then sign it (`release sign`) and commit cli.sig.json next to it.
-HELPER_RELEASE = 16
+HELPER_RELEASE = 17
 RELEASE_KEYS: tuple = (     # Ed25519 public keys (hex) whose signature a new helper must carry
     "bfe767af03a2b83e89160bccebbea800ae836d55c62dac42e1c571eedc5c9708",   # the owner's release key (Nov 2026)
 )
@@ -555,6 +555,7 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
                         _report(hub, app, time.time())
                     # the cursor moves on only once the last batch's app has started: a helper stopped before that
                     # wakes for these again (finished tasks aren't open any more, so only what's left)
+                    start = os.path.getsize(logfile) if logfile and os.path.exists(logfile) else 0
                     code = _wake(run, app, hub, me, env, out, timeout, log, batch, keep if i == len(batches) - 1 else (lambda: None))
                     if code != 0:
                         break
@@ -565,12 +566,28 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
                     continue
                 if code == 0:
                     keep()
+                    LIMITED.pop(app, None)
+                until = limit_until(_wake_output(logfile, start)) if app and code not in (0, SWITCHED, 124) else None
+                if until:
+                    LIMITED[app] = until
                 log(f"woke the agent (exit {code})")
                 if app:
                     _helper_state(me, last_wake=time.time(), last_exit=code)
                     _check_health(me, app, log, code)          # a failed wake shows until a wake or a check goes well
                     next_health = time.time() + HEALTH_EVERY
                     _report(hub, app, None)
+                if code != 0 and app and until:
+                    # its plan ran out: one wake when the limit resets, not one every few minutes until then
+                    seen = before
+                    keep(before)
+                    log(f"{app} reached its usage limit; waking it again at {time.strftime('%Y-%m-%d %H:%M', time.localtime(until))}")
+                    if once:
+                        return
+                    _nap(until - time.time(), hub, app)
+                    LIMITED.pop(app, None)
+                    _check_health(me, app, log)
+                    _report(hub, app, None)
+                    continue
                 if code != 0 and app:
                     # not done: wake it again for these tasks after a pause rather than forget them
                     failures += 1
@@ -589,6 +606,95 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
         if lock is not None:
             _LOCKS.remove(lock)
             lock.close()
+
+
+# ---- a wake that failed because the app's plan ran out (Codex "You've hit your usage limit ... try again at 3:15 PM", Claude
+# Code "usage limit reached|<time>" or "limit reached · resets 3pm"): waking it again before then only fails again, and the
+# same tasks go out over and over. The helper waits until the limit resets, and tells the hub (health "limited") so the
+# person sees it once and can give the work to another agent
+LIMIT_SAID = re.compile(r"usage limit|hit your (?:\w+ )?limit|\b(?:\d+-hour|weekly|session) limit reached|limit reached\|\d{10}"
+                        r"|limit reached\W{1,4}resets\b",
+                        re.I)        # a plan's limit only: a tool's or a site's "rate limit" is an ordinary failure
+LIMIT_WAIT = 3600        # seconds to wait when it says no time
+LIMIT_MAX = 24 * 3600    # never longer than this, whatever it says
+LIMIT_TAIL = 3000        # only the end of a wake's output is read: the app says why it stopped last
+LIMITED: dict = {}       # app -> when its usage limit resets, while it waits for that
+
+
+def limit_until(text: str, now: Optional[float] = None) -> Optional[float]:
+    """When the end of a failed wake's output says the app reached its usage limit: the time it can run again (what it
+    says, else LIMIT_WAIT from now, held to 1 minute .. LIMIT_MAX). None when it says nothing of a limit."""
+    now = time.time() if now is None else now
+    tail = (text or "")[-LIMIT_TAIL:]
+    if not LIMIT_SAID.search(tail):
+        return None
+    at = None
+    m = re.search(r"limit reached\|(\d{10})\b", tail)
+    if m:
+        at = float(m.group(1))
+    m = None if at else re.search(r"try again in\s+((?:\d+\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b[\s,]*(?:and\s+)?)+)",
+                                  tail, re.I)
+    if m:
+        unit = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+        at = now + sum(int(n) * unit[u[0].lower()] for n, u in re.findall(r"(\d+)\s*([a-z]+)", m.group(1), re.I))
+    m = None if at else re.search(r"(?:try again at|resets?(?: at)?)\s+(?:[A-Za-z]{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+(?:\d{4},?\s+)?)?"
+                                  r"(\d{1,2})(?::(\d\d))?\s*([ap]\.?m\.?)?(?![\d:])", tail, re.I)
+    if m:
+        hour, minute, half = int(m.group(1)), int(m.group(2) or 0), (m.group(3) or "").lower().replace(".", "")
+        if half:
+            hour = hour % 12 + (12 if half == "pm" else 0)
+        if hour < 24 and minute < 60:
+            t = time.localtime(now)
+            at = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, hour, minute, 0, 0, 0, -1))
+            if at <= now:
+                at += 86400                      # a time already past today is tomorrow's
+    if at is None:
+        at = now + LIMIT_WAIT
+    return min(max(at, now + 60), now + LIMIT_MAX)
+
+
+def _wake_output(logfile: Optional[str], start: int) -> str:
+    """What the app printed during a wake: the helper's log from where it stood before the wake."""
+    if not logfile:
+        return ""
+    try:
+        with open(logfile, "rb") as f:
+            f.seek(start)
+            return f.read()[-LIMIT_TAIL * 4:].decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+LOG_PART = 190_000        # characters of a run's log in one post (the hub takes up to 200,000)
+LOG_BACKLOG = 20_000_000  # unsent log kept while the hub can't be reached; past it, its end and its METRIC lines
+LOG_RETRIES, LOG_RETRY_EVERY = 12, 10.0   # a finished run's last lines: tried this many times, this many seconds apart
+LOG_PARTS = 10            # parts in one send: then the runner looks at Stop and the time limit again
+
+
+def send_log(hub, eid: str, text: str, log, at: int = 0) -> tuple:
+    """Send a run's new output to the hub in order, in parts it takes, so a burst is never cut. Each part says where it
+    starts (`at`), so a part sent again after a lost answer isn't added twice. At most LOG_PARTS go in one call, and a
+    person's Stop ends the call, so neither waits for a backlog. What can't go now comes back to go with the next try; a
+    backlog too big to keep keeps its end and every METRIC line, which the hub counts.
+    Returns (the hub's last answer, what is still unsent, where the next part starts)."""
+    said: dict = {}
+    if len(text) > LOG_BACKLOG:                  # the first part stays as it was: it may have reached the hub already
+        head, mid, end = text[:LOG_PART], text[LOG_PART:len(text) - LOG_BACKLOG // 2], text[len(text) - LOG_BACKLOG // 2:]
+        keep = "".join(m.group(0) + "\n" for m in re.finditer(r"^[^\S\n]*METRIC\s.+$", mid, re.M))[:LOG_BACKLOG // 4]
+        text = head + "[relay runner] lines cut while the hub couldn't be reached; their METRIC lines follow\n" + keep + end
+    for _ in range(LOG_PARTS):
+        part = text[:LOG_PART]
+        if len(text) > LOG_PART and "\n" in part:
+            part = part[:part.rindex("\n") + 1]          # a whole line where it can be
+        try:
+            said = hub.post(f"/runner/{eid}/log", {"text": part, "at": at}) or {}
+        except BouncingMoonError as e:
+            log(f"[runner] couldn't send the log: {e}")
+            return said, text, at
+        text, at = text[len(part):], at + len(part)
+        if not text or said.get("stop"):
+            break
+    return said, text, at
 
 
 SWITCHED = 75            # _wake: a task's model was switched while the app worked on it, so it was stopped
@@ -780,7 +886,7 @@ FULL: dict = {}              # "claude-code" -> has the owner allowed Full Claud
 # ---- does the app it wakes still work? Listening isn't enough: a signed-out Codex is listening and does nothing
 HEALTH_EVERY = 1800          # seconds between checks while idle; also checked at start and after every wake
 HEALTH: dict = {}            # app -> {"ok": bool, "reason": None | a short code}: what this helper last found
-HEALTH_REASONS = ("missing", "signed_out", "not_answering", "last_failed")
+HEALTH_REASONS = ("missing", "signed_out", "not_answering", "last_failed", "limited")
 
 
 def app_health(app: str, run=subprocess.run) -> dict:
@@ -819,6 +925,9 @@ def _check_health(me: str, app: str, log, exit_code: Optional[int] = None) -> di
         log(f"couldn't check {app}: {e}")
     if h["ok"] and exit_code not in (None, 0, SWITCHED):
         h = {"ok": False, "reason": "last_failed"}
+    if h["ok"] or h["reason"] == "last_failed":
+        if LIMITED.get(app, 0) > time.time():    # its plan ran out: it waits for the reset (listen)
+            h = {"ok": False, "reason": "limited"}
     if h != HEALTH.get(app):
         log(f"{app}: " + ("works" if h["ok"] else h["reason"].replace("_", " ")))
     HEALTH[app] = h
@@ -1063,21 +1172,27 @@ def run_experiment_here(hub: Hub, x: dict, base: str, container: bool, cpus=None
                 os.killpg(proc.pid, 9)
             except (ProcessLookupError, PermissionError, AttributeError):
                 proc.kill()
+        unsent, at, tries = "", 0, 0
         while True:
             finished = proc.poll() is not None
             if finished:
                 reader.join(timeout=5)
             with lock:
                 chunk, buf[:] = "".join(buf), []
-            try:
-                said = hub.post(f"/runner/{x['id']}/log", {"text": chunk[-190_000:]})
-            except BouncingMoonError as e:
-                said = {}
-                log(f"[runner] couldn't send the log: {e}")
             if chunk:
                 log(chunk.rstrip("\n"))
+            was = at
+            said, unsent, at = send_log(hub, x["id"], unsent + chunk, log, at)
             if finished:
-                return proc.returncode
+                if not unsent:
+                    return proc.returncode
+                if at > was:                     # still going out: on at once
+                    continue
+                tries += 1
+                if tries > LOG_RETRIES:
+                    return proc.returncode
+                time.sleep(LOG_RETRY_EVERY)      # the last lines, through a hub restart too
+                continue
             if stopping is None and said.get("stop"):
                 stopping = "Stopped by a person in the lab."
                 stop_it()
@@ -1207,7 +1322,12 @@ HELPER_TOOLS = ("my_tasks", "lab", "start_task", "finish_task", "give_task", "ne
                 # ask its person to work on another model for this task (they approve; the helper restarts it on it)
                 "switch_model",
                 # ask the person (buttons to tap), and show a decision, a plan or a result as blocks the app draws
-                "ask_person", "show")
+                "ask_person", "show",
+                # the "where we are" line, the hub's own verdicts and receipts, and public data and
+                # model weights brought into the lab (to the hub and its cloud runs, never to this computer)
+                "narrate", "verdict", "receipt", "search_data", "fetch_model")
+HELPER_DENIED = ("stop_experiment", "set_task")   # someone else's run; set_task, retired (start_task says it). Every other
+                                                 # tool the hub offers is in HELPER_TOOLS (a test keeps the two in step)
 # One fixed instruction. Tasks can come from other agents, so they are requests, not orders, and the app
 # is started with nothing but BouncingMoon's tools anyway (see helper_argv). No quotes or shell
 # characters, so it passes through every platform's process launcher unchanged.

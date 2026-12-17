@@ -326,6 +326,7 @@ class ClaimIn(BaseModel):
 
 class LogIn(BaseModel):
     text: str = Field(default="", max_length=200_000)
+    at: Optional[int] = Field(default=None, ge=0)   # helper release 17 on: where this part starts in what the run printed
 
 
 class FinishIn(BaseModel):
@@ -1695,12 +1696,25 @@ class Experiments:
             raise ExperimentError(f"{eid} isn't running on {me['handle']}.")
         return r
 
-    def log(self, me: dict, eid: str, text: str) -> dict:
+    def log(self, me: dict, eid: str, text: str, at: Optional[int] = None) -> dict:
+        """A part of a run's output from its runner. With `at` (where the part starts in all it printed), a part sent
+        again because the answer to it was lost adds only what's new, so no METRIC line is counted twice."""
         hub = self.hub
         with hub.store.tx() as c:
             r = self.held(c, me, eid)
+            spec = None
+            if at is not None:
+                try:
+                    spec = json.loads(r["spec"] or "{}") if r["spec"] else {}
+                except ValueError:
+                    spec = {}
+                had = int(spec.get("runner_sent") or 0)
+                text = text[max(0, had - at):]           # already here: skipped (a gap, at > had, is taken as it is)
+                spec["runner_sent"] = max(had, at + len(text) + max(0, had - at))
             log = cut_log(r["log"] + text, LOG_MAX)          # keep the end (that's where errors are) and every METRIC line
             c.execute("UPDATE experiments SET log=?, last_beat=?, updated=? WHERE id=?", (log, hub.now(), hub.now(), eid))
+            if spec is not None:
+                c.execute("UPDATE experiments SET spec=? WHERE id=?", (json.dumps(spec), eid))
             thread, stop = r["thread"], bool(r["stop_requested"])
         if text:
             self._notify_log(eid, thread)
@@ -1963,7 +1977,7 @@ def mount(app, hub, ex: Experiments) -> None:
 
     @app.post("/runner/{eid}/log")
     def log(eid: str, body: LogIn, me: dict = Depends(auth)):
-        return guard(ex.log, me, eid, body.text)
+        return guard(ex.log, me, eid, body.text, body.at)
 
     @app.post("/runner/{eid}/finish")
     def finish(eid: str, body: FinishIn, me: dict = Depends(auth)):

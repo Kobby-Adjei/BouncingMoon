@@ -69,3 +69,20 @@ def test_the_helper_may_do_lab_work_but_nothing_else():
     assert {"start_task", "finish_task", "give_task", "next_step", "search_papers", "fetch_url", "propose_hypothesis"} <= tools
     assert not tools & {"ask", "save_contact", "call_api", "saved_keys", "request_upload", "stop_experiment"}
     assert "finish_task with your result and claims" in cli.HELPER_PROMPT and cli.HELPER_RELEASE >= 5
+
+
+def test_every_tool_the_hub_offers_is_on_the_helpers_list_or_denied_on_purpose():
+    from relay import connector
+    offered = {t["name"] for t in connector.TOOLS}
+    assert offered - set(cli.HELPER_DENIED) <= set(cli.HELPER_TOOLS), "a hub tool the helper would block: allow or deny it"
+    assert not set(cli.HELPER_DENIED) & set(cli.HELPER_TOOLS) and set(cli.HELPER_TOOLS) <= offered
+    for name in ("narrate", "search_data", "fetch_model", "receipt", "verdict"):    # named in what the hub tells agents
+        assert name in cli.HELPER_TOOLS
+
+
+def test_an_app_at_its_usage_limit_is_said_plainly_and_isnt_given_new_work():
+    from relay import providers
+    r = {"listener_app": "codex", "listener_machine": "Mac", "listener_why": "limited", "listener_ok": 0}
+    words = providers.helper_trouble(r, "your")
+    assert words.startswith("Codex on your Mac reached its plan's usage limit.") and "another agent" in words
+    assert providers.helper_blocked(r)
