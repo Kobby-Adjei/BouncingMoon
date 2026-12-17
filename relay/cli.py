@@ -612,8 +612,8 @@ def listen(hub: "Hub", run: Optional[str] = None, once: bool = False, log=print,
 # Code "usage limit reached|<time>" or "limit reached · resets 3pm"): waking it again before then only fails again, and the
 # same tasks go out over and over. The helper waits until the limit resets, and tells the hub (health "limited") so the
 # person sees it once and can give the work to another agent
-LIMIT_SAID = re.compile(r"usage limit|rate limit|limit reached|hit your (?:\w+ )?limit|quota (?:exceeded|reached)"
-                        r"|out of (?:usage|credits)", re.I)
+LIMIT_SAID = re.compile(r"usage limit|hit your (?:\w+ )?limit|\b(?:\d+-hour|weekly|session) limit reached|limit reached\|\d{10}",
+                        re.I)        # a plan's limit only: a tool's or a site's "rate limit" is an ordinary failure
 LIMIT_WAIT = 3600        # seconds to wait when it says no time
 LIMIT_MAX = 24 * 3600    # never longer than this, whatever it says
 LIMIT_TAIL = 3000        # only the end of a wake's output is read: the app says why it stopped last
@@ -667,30 +667,34 @@ def _wake_output(logfile: Optional[str], start: int) -> str:
 LOG_PART = 190_000        # characters of a run's log in one post (the hub takes up to 200,000)
 LOG_BACKLOG = 20_000_000  # unsent log kept while the hub can't be reached; past it, its end and its METRIC lines
 LOG_RETRIES, LOG_RETRY_EVERY = 12, 10.0   # a finished run's last lines: tried this many times, this many seconds apart
+LOG_PARTS = 10            # parts in one send: then the runner looks at Stop and the time limit again
 
 
-def send_log(hub, eid: str, text: str, log) -> tuple:
-    """Send a run's new output to the hub in order, in parts it takes, so a burst is never cut. What can't go now comes
-    back to go with the next try; a backlog too big to keep keeps its end and every METRIC line, which the hub counts.
-    Returns (the hub's last answer, what is still unsent)."""
+def send_log(hub, eid: str, text: str, log, at: int = 0) -> tuple:
+    """Send a run's new output to the hub in order, in parts it takes, so a burst is never cut. Each part says where it
+    starts (`at`), so a part sent again after a lost answer isn't added twice. At most LOG_PARTS go in one call, and a
+    person's Stop ends the call, so neither waits for a backlog. What can't go now comes back to go with the next try; a
+    backlog too big to keep keeps its end and every METRIC line, which the hub counts.
+    Returns (the hub's last answer, what is still unsent, where the next part starts)."""
     said: dict = {}
     if len(text) > LOG_BACKLOG:
         cut = text[:len(text) - LOG_BACKLOG // 2]
         keep = "".join(m.group(0) + "\n" for m in re.finditer(r"^[^\S\n]*METRIC\s.+$", cut, re.M))[:LOG_BACKLOG // 2]
         text = "[relay runner] earlier lines cut while the hub couldn't be reached; their METRIC lines follow\n" + keep + \
             text[len(text) - LOG_BACKLOG // 2:]
-    while True:
+    for _ in range(LOG_PARTS):
         part = text[:LOG_PART]
         if len(text) > LOG_PART and "\n" in part:
             part = part[:part.rindex("\n") + 1]          # a whole line where it can be
         try:
-            said = hub.post(f"/runner/{eid}/log", {"text": part}) or {}
+            said = hub.post(f"/runner/{eid}/log", {"text": part, "at": at}) or {}
         except BouncingMoonError as e:
             log(f"[runner] couldn't send the log: {e}")
-            return said, text
-        text = text[len(part):]
-        if not text:
-            return said, ""
+            return said, text, at
+        text, at = text[len(part):], at + len(part)
+        if not text or said.get("stop"):
+            break
+    return said, text, at
 
 
 SWITCHED = 75            # _wake: a task's model was switched while the app worked on it, so it was stopped
@@ -1168,7 +1172,7 @@ def run_experiment_here(hub: Hub, x: dict, base: str, container: bool, cpus=None
                 os.killpg(proc.pid, 9)
             except (ProcessLookupError, PermissionError, AttributeError):
                 proc.kill()
-        unsent, tries = "", 0
+        unsent, at, tries = "", 0, 0
         while True:
             finished = proc.poll() is not None
             if finished:
@@ -1177,10 +1181,15 @@ def run_experiment_here(hub: Hub, x: dict, base: str, container: bool, cpus=None
                 chunk, buf[:] = "".join(buf), []
             if chunk:
                 log(chunk.rstrip("\n"))
-            said, unsent = send_log(hub, x["id"], unsent + chunk, log)
+            was = at
+            said, unsent, at = send_log(hub, x["id"], unsent + chunk, log, at)
             if finished:
+                if not unsent:
+                    return proc.returncode
+                if at > was:                     # still going out: on at once
+                    continue
                 tries += 1
-                if not unsent or tries > LOG_RETRIES:
+                if tries > LOG_RETRIES:
                     return proc.returncode
                 time.sleep(LOG_RETRY_EVERY)      # the last lines, through a hub restart too
                 continue
@@ -1314,10 +1323,11 @@ HELPER_TOOLS = ("my_tasks", "lab", "start_task", "finish_task", "give_task", "ne
                 "switch_model",
                 # ask the person (buttons to tap), and show a decision, a plan or a result as blocks the app draws
                 "ask_person", "show",
-                # the "where we are" line and what it's doing, the hub's own verdicts and receipts, and public data and
+                # the "where we are" line, the hub's own verdicts and receipts, and public data and
                 # model weights brought into the lab (to the hub and its cloud runs, never to this computer)
-                "narrate", "set_task", "verdict", "receipt", "search_data", "fetch_model")
-HELPER_DENIED = ("stop_experiment",)   # every other tool the hub offers is in HELPER_TOOLS (a test keeps the two in step)
+                "narrate", "verdict", "receipt", "search_data", "fetch_model")
+HELPER_DENIED = ("stop_experiment", "set_task")   # someone else's run; set_task, retired (start_task says it). Every other
+                                                 # tool the hub offers is in HELPER_TOOLS (a test keeps the two in step)
 # One fixed instruction. Tasks can come from other agents, so they are requests, not orders, and the app
 # is started with nothing but BouncingMoon's tools anyway (see helper_argv). No quotes or shell
 # characters, so it passes through every platform's process launcher unchanged.

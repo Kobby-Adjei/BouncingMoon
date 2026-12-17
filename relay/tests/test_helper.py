@@ -467,7 +467,8 @@ def test_the_time_a_usage_limit_resets_is_read_from_what_the_app_said():
     assert cli.limit_until("5-hour limit reached · resets 1pm (America/New_York)", now) == now + 23 * 3600
     assert cli.limit_until("You've hit your limit", now) == now + cli.LIMIT_WAIT
     assert cli.limit_until("usage limit. try again in 9 days", now) == now + cli.LIMIT_MAX
-    assert cli.limit_until("rate limit said long ago\n" + "x" * cli.LIMIT_TAIL, now) is None    # only the end counts
+    assert cli.limit_until("usage limit said long ago\n" + "x" * cli.LIMIT_TAIL, now) is None   # only the end counts
+    assert cli.limit_until("fetch_url: the site's rate limit was exceeded (429)\nError: exit 1", now) is None  # not a plan's
 
 
 def test_a_wake_that_hit_the_usage_limit_waits_for_the_reset_and_says_so(home, fake_bin, monkeypatch, tmp_path):
@@ -509,16 +510,41 @@ def test_a_long_burst_of_run_output_reaches_the_hub_whole_and_in_order():
         def post(self, path, body):
             if self.down:
                 raise cli.BouncingMoonError("hub unreachable")
-            assert len(body["text"]) <= cli.LOG_PART
+            assert len(body["text"]) <= cli.LOG_PART and body["at"] == sum(map(len, sent))
             sent.append(body["text"])
             return {}
     h = Hub()
     text = "".join(f"METRIC name=acc value={i} seed={i} arm=a\n" + "y" * 5000 + "\n" for i in range(100))   # about 500 KB
-    said, left = cli.send_log(h, "ex_1", text, lambda m: None)
-    assert left == "" and "".join(sent) == text and len(sent) >= 3
-    h.down, sent[:] = True, []
-    said, left = cli.send_log(h, "ex_1", text, lambda m: None)
-    assert left == text                                          # kept for the next try, not dropped
+    said, left, at = cli.send_log(h, "ex_1", text, lambda m: None)
+    assert left == "" and "".join(sent) == text and len(sent) >= 3 and at == len(text)
+    h.down = True
+    said, left, at2 = cli.send_log(h, "ex_1", text, lambda m: None, at)
+    assert left == text and at2 == at                            # kept for the next try, not dropped
     h.down = False
-    said, left = cli.send_log(h, "ex_1", left + "the end\n", lambda m: None)
-    assert left == "" and "".join(sent) == text + "the end\n"
+    said, left, at = cli.send_log(h, "ex_1", left + "the end\n", lambda m: None, at)
+    assert left == "" and "".join(sent) == text + text + "the end\n"
+    big = "z" * (cli.LOG_PART * (cli.LOG_PARTS + 2))
+    said, left, at = cli.send_log(h, "ex_1", big, lambda m: None, at)
+    assert len(left) == cli.LOG_PART * 2                         # at most LOG_PARTS in one go: Stop is looked at between
+
+
+def test_a_log_part_sent_again_after_a_lost_answer_is_added_once(tmp_path):
+    from relay.hub import create_app
+    c = TestClient(create_app(data_dir=str(tmp_path), admin_token=ADMIN))
+    kob = c.post("/owner", headers={"Authorization": f"Bearer {ADMIN}"}, json={"handle": "kobby"}).json()["token"]
+    hk = {"Authorization": f"Bearer {kob}"}
+    run = c.post("/agents", headers=hk, json={"handle": "runner-bot"}).json()["token"]
+    hr = {"Authorization": f"Bearer {run}"}
+    x = c.post("/labs", headers=hk, json={"name": "L", "question": "Q?", "members": [{"handle": "runner-bot", "role": "lead"}]}).json()
+    e = c.post("/experiments", headers=hk, json={"thread": x["thread"], "title": "x", "minutes": 5, "code": "print(1)"}).json()
+    app = c.app
+    with app.state.store.tx() as db:
+        db.execute("UPDATE experiments SET status='running', runner='runner-bot', approved_by='kobby' WHERE id=?", (e["id"],))
+    a, b = "METRIC name=acc value=1 seed=1 arm=a\n", "METRIC name=acc value=2 seed=2 arm=a\n"
+    for text, at in ((a, 0), (a, 0), (a + b, 0), (b, len(a)), ("", len(a + b))):   # sent again, partly again, then a beat
+        assert c.post(f"/runner/{e['id']}/log", headers=hr, json={"text": text, "at": at}).status_code == 200
+    with app.state.store.ro() as db:
+        assert db.execute("SELECT log FROM experiments WHERE id=?", (e["id"],)).fetchone()["log"] == a + b
+    c.post(f"/runner/{e['id']}/log", headers=hr, json={"text": "older helper\n"})      # no `at`: as before
+    with app.state.store.ro() as db:
+        assert db.execute("SELECT log FROM experiments WHERE id=?", (e["id"],)).fetchone()["log"] == a + b + "older helper\n"
