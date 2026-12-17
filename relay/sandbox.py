@@ -1275,6 +1275,7 @@ class Cloud:
         hub = self.hub
         with hub.store.tx() as c:
             resume = hub.experiments.cloud_resumable(c)          # its machine was recorded: reached again, and it goes on
+            again = hub.experiments.cloud_requeue(c)              # still being set up, its code not started: starts afresh
             hub.experiments.cloud_restarted(c, keep=resume)
             now = hub.now()
             for x in c.execute("SELECT x.id, x.created, r.lab FROM code_reruns x JOIN code_runs r ON r.id=x.run"
@@ -1298,6 +1299,8 @@ class Cloud:
             mc.revoke(eid)
         if self.lambda_watch.open_rows():             # Lambda machines the old process left on: the watchdog ends them now
             self.lambda_watch.ensure()
+        for eid, setup_box, payer, _ in again:         # the half-made machine the old process left: ended, never billed on
+            threading.Thread(target=self._end_box, args=(eid, setup_box, payer), daemon=True, name="relay-cloud-end").start()
         for eid in waiting:
             self.run_experiment(eid)
         for eid in resume:
@@ -1336,6 +1339,8 @@ class Cloud:
         limit = (lab["cloud_limit"] if "cloud_limit" in lab.keys() else LAB_MINUTES) * 60
         runs = c.execute("SELECT COALESCE(SUM(COALESCE(finished, ?) - started), 0) FROM experiments WHERE thread=? AND runner='cloud'"
                          " AND started IS NOT NULL", (self.hub.now(), lab["thread"])).fetchone()[0]
+        runs += c.execute("SELECT COALESCE(SUM(json_extract(spec, '$.spent')), 0) FROM experiments WHERE thread=? AND runner='cloud'"
+                          " AND json_valid(spec)", (lab["thread"],)).fetchone()[0] or 0   # setup a restart cut short
         again = c.execute("SELECT COALESCE(SUM(COALESCE(x.seconds, ? - x.created)), 0) FROM code_reruns x JOIN code_runs r ON r.id=x.run"
                           " WHERE r.lab=?", (self.hub.now(), lab["id"])).fetchone()[0]
         return limit - self.lab_seconds(c, lab["id"]) - runs - again
@@ -1418,7 +1423,7 @@ class Cloud:
                                                f"{max(0, int(lab_left // 60))} left). The head can raise the limit, then run it again.", [])
         if not ex.cloud_start(eid, payer):           # stopped (Stop everything, or its own Stop) before it began: it never runs
             return
-        box = None
+        box, owned = None, True
         mc = getattr(hub, "modelcalls", None)
         try:
             reqs = json.loads(x["requirements"] or "[]")
@@ -1484,9 +1489,21 @@ class Cloud:
                              + (f", {'an' if f['gpu'][0] in 'AEHL' else 'a'} {f['gpu']} GPU" if f["gpu"] else "")
                              + ", with internet (Jobs always have it)" + (f". Installs: {', '.join(extra)}" if extra else "") + ".\n")
             else:
+                try:                                  # restarts in setup so far, and the cloud time they took: kept
+                    was = json.loads(x["spec"] or "{}") if x["spec"] else {}
+                    carry = {"restarts": int(was.get("restarts") or 0), "spent": float(was.get("spent") or 0)}
+                except (ValueError, AttributeError, TypeError):
+                    carry = {"restarts": 0, "spent": 0.0}
+                attempt = uuid.uuid4().hex[:12]       # this process's try: only it may start the code (code_may_start)
+                ex.set_spec(eid, {"setup": True, "attempt": attempt, **carry})     # its machine is being made: a restart starts it afresh
                 box = self.Box(token, network=network, seconds=x["minutes"] * 60, packages=extra, gpu=gpu, cpus=size["cpus"],
                                memory_gb=size["memory_gb"], **calls)
-                ex.set_spec(eid, {"cpus": size["cpus"], "memory_gb": size["memory_gb"], "gpu": gpu, **note})
+                setup = {"cpus": size["cpus"], "memory_gb": size["memory_gb"], "gpu": gpu, **note, "setup": True, "attempt": attempt, **carry}
+                try:                                  # the machine, before its code starts: a restart ends it and starts again
+                    setup["setup_box"] = box.box_id()
+                except Exception:
+                    pass
+                ex.set_spec(eid, setup)
             if models:
                 from .modelcalls import HELPER, cap_of, label
                 box.tool("bm.py", HELPER)
@@ -1511,7 +1528,15 @@ class Cloud:
             # cut across two chunks would otherwise slip past the scrub)
             secret = calls["env"]["BM_MODEL_TOKEN"] if models else None
             if not hf and not lam:                    # its machine's id: a new hub process picks the run up (resume)
-                spec_now = {"cpus": size["cpus"], "memory_gb": size["memory_gb"], "gpu": gpu, **note}
+                spec_now = {"cpus": size["cpus"], "memory_gb": size["memory_gb"], "gpu": gpu, **note, "spent": carry["spent"]}
+                # out of setup before a line of its code runs, and only if this try still owns the run (a restart may have
+                # started it afresh) and Stop wasn't pressed: from here a restart never starts it again
+                may = ex.code_may_start(eid, attempt, spec_now)
+                if may != "ok":
+                    owned = may == "stopped"          # gone: another try owns the run now, and its model token with it
+                    if may == "stopped":
+                        ex.cloud_finish(eid, None, "Stopped before its code started.", [])
+                    return
                 box.on_start = lambda bid: ex.set_spec(eid, {**spec_now, "box": bid})
             pump = Pump(ex, eid, secret)
             try:
@@ -1535,7 +1560,7 @@ class Cloud:
             from .vault import scrub
             ex.cloud_finish(eid, None, f"The cloud machine failed: {scrub(str(e), token)[:300]}", [])
         finally:
-            if models and mc:
+            if models and mc and owned:
                 mc.revoke(eid)                         # the run is over: its token with it
             if box:
                 box.close()
@@ -1560,6 +1585,19 @@ class Cloud:
         error = None if r["exit_code"] == 0 else (f"Stopped at its {x['minutes']}-minute limit." if r["exit_code"] == 124
                                                    else (r["stderr"] or "")[-300:] or None)
         return ids, error
+
+    def _end_box(self, eid: str, box_id: Optional[str], payer: Optional[str]) -> None:
+        if not box_id:
+            return
+        try:
+            with self.hub.store.ro() as c:
+                x = c.execute("SELECT thread FROM experiments WHERE id=?", (eid,)).fetchone()
+                lab = c.execute("SELECT * FROM labs WHERE thread=?", (x["thread"],)).fetchone() if x else None
+            token = self.own_token(payer) if payer else (self.token(lab["head"], lab) if lab else None)
+            if token:
+                self.Box.attach(token, box_id).close()
+        except Exception:
+            pass                                  # gone already, or unreachable: its own timeout ends it
 
     def resume(self, eid: str) -> None:
         threading.Thread(target=self._resume, args=(eid,), daemon=True, name="relay-cloud-resume").start()

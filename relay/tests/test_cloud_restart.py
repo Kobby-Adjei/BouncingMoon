@@ -217,3 +217,93 @@ def test_a_run_whose_machine_is_gone_at_restart_is_ended_as_lost(hub, tmp_path):
             assert db.execute("SELECT COUNT(*) FROM model_tokens WHERE experiment=? AND revoked IS NULL", (eid,)).fetchone()[0] == 0
     finally:
         open(os.path.join(box.dir, "stop"), "w").close()
+
+
+# ---------------------------------------------------------------- cut off while its machine was being set up
+def test_a_run_cut_off_while_being_set_up_starts_again_instead_of_being_lost(hub, tmp_path, monkeypatch):
+    """Its machine was made and its files copied, but its code hadn't started, so no machine was recorded to reach again.
+    It never ran a line: it's approved again and starts afresh, and the half-made machine is ended. Twice more, and it
+    ends as lost, as before."""
+    t = hub
+    x = propose(t, ("gemini",), None, "print(1)", None)
+    t.app.state.experiments.hub.on_cloud_run = lambda eid: None
+    assert t.c.post(f"/experiments/{x['id']}/approve", headers=H(t.kobby), json={}).status_code == 200
+    eid = x["id"]
+    began, ended = [], []
+    monkeypatch.setattr(SB.Cloud, "run_experiment", lambda self, e: began.append(e))
+    monkeypatch.setattr(SB.Cloud, "_end_box", lambda self, e, b, p: ended.append((e, b)))
+    for n in (1, 2):
+        with t.app.state.store.tx() as db:                    # the old process, mid setup: running, its machine made
+            db.execute("UPDATE experiments SET status='running', started=?, spec=? WHERE id=?",
+                       (1.0, json.dumps({"setup": True, "setup_box": f"sb-{n}", "restarts": n - 1}), eid))
+        app2, c2 = restart(tmp_path)
+        x2 = c2.get(f"/experiments/{eid}", headers=H(t.kobby)).json()
+        assert x2["status"] == "approved" and began[-1] == eid and ended[-1] == (eid, f"sb-{n}")
+        assert "starts again" in (x2.get("log") or "")
+    with t.app.state.store.tx() as db:                        # a third restart in setup: lost, as before
+        db.execute("UPDATE experiments SET status='running', started=?, spec=? WHERE id=?",
+                   (1.0, json.dumps({"setup": True, "setup_box": "sb-3", "restarts": 2}), eid))
+    app3, c3 = restart(tmp_path)
+    assert c3.get(f"/experiments/{eid}", headers=H(t.kobby)).json()["status"] == "failed"
+
+
+def test_a_run_whose_code_started_is_never_started_again(hub, tmp_path):
+    """Its code ran (the machine was recorded, then the record lost): starting it again could repeat what it did."""
+    t = hub
+    eid, env, box = start(t)
+    try:
+        with t.app.state.store.ro() as db:
+            spec = json.loads(db.execute("SELECT spec FROM experiments WHERE id=?", (eid,)).fetchone()[0])
+        assert "box" in spec and not spec.get("setup")        # once its code starts, it is no longer in setup
+        forget_machine(t.app, eid)
+        app2, c2 = restart(tmp_path)
+        assert c2.get(f"/experiments/{eid}", headers=H(t.kobby)).json()["status"] == "failed"
+    finally:
+        open(os.path.join(box.dir, "stop"), "w").close()
+
+
+def test_only_the_try_that_owns_the_run_may_start_its_code(hub, tmp_path, monkeypatch):
+    """The gate before code: a try whose run a restart started afresh never starts the code; Stop pressed during setup
+    stops it there; and the cloud time a cut-off setup took still counts on the lab."""
+    t = hub
+    x = propose(t, ("gemini",), None, "print(1)", None)
+    t.app.state.experiments.hub.on_cloud_run = lambda eid: None
+    assert t.c.post(f"/experiments/{x['id']}/approve", headers=H(t.kobby), json={}).status_code == 200
+    eid, ex = x["id"], t.app.state.experiments
+    with t.app.state.store.tx() as db:
+        db.execute("UPDATE experiments SET status='running', started=?, spec=? WHERE id=?",
+                   (t.app.state.cloud.hub.now() - 300, json.dumps({"setup": True, "attempt": "old", "setup_box": "sb"}), eid))
+    before = left(t.app, t.lab["id"])
+    monkeypatch.setattr(SB.Cloud, "run_experiment", lambda self, e: None)
+    monkeypatch.setattr(SB.Cloud, "_end_box", lambda self, e, b, p: None)
+    app2, c2 = restart(tmp_path)                                  # requeued: the old try no longer owns it
+    assert app2.state.experiments.code_may_start(eid, "old", {}) == "gone"
+    assert abs(left(app2, t.lab["id"]) - before) < 5              # its 5 minutes of setup still count
+    with app2.state.store.tx() as db:                             # the new try, mid setup, and Stop is pressed
+        db.execute("UPDATE experiments SET status='running', started=?, spec=?, stop_requested=1 WHERE id=?",
+                   (app2.state.cloud.hub.now(), json.dumps({"setup": True, "attempt": "new", "spent": 300}), eid))
+    assert app2.state.experiments.code_may_start(eid, "new", {}) == "stopped"
+    with app2.state.store.tx() as db:
+        db.execute("UPDATE experiments SET stop_requested=0 WHERE id=?", (eid,))
+    assert app2.state.experiments.code_may_start(eid, "new", {"cpus": 2}) == "ok"
+    with app2.state.store.ro() as db:                             # out of setup: a restart from here never starts it again
+        assert "setup" not in json.loads(db.execute("SELECT spec FROM experiments WHERE id=?", (eid,)).fetchone()[0])
+
+
+def test_a_try_that_no_longer_owns_the_run_ends_its_machine_and_leaves_the_run_alone(hub, monkeypatch):
+    """A restart started the run afresh while the old try was still making its machine: the old try ends its machine,
+    and neither ends the run nor revokes the model token the new try now holds."""
+    t = hub
+    ex = t.app.state.experiments
+    monkeypatch.setattr(ex, "code_may_start", lambda eid, attempt, spec: "gone")
+    x = propose(t)
+    n = len(BOXES)
+    assert t.c.post(f"/experiments/{x['id']}/approve", headers=H(t.kobby), json={}).status_code == 200
+    box = until(lambda: BOXES[n] if len(BOXES) > n else None)
+    until(lambda: not os.path.exists(box.dir) or None)            # its machine is ended
+    import time; time.sleep(0.3)
+    with t.app.state.store.ro() as db:
+        st = db.execute("SELECT status FROM experiments WHERE id=?", (x["id"],)).fetchone()[0]
+        live = db.execute("SELECT COUNT(*) FROM model_tokens WHERE experiment=? AND revoked IS NULL", (x["id"],)).fetchone()[0]
+    assert st == "running"                                          # the run is the new try's to finish
+    assert live == 1                                                # and so is its token
