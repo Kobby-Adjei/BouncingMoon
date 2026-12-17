@@ -435,6 +435,10 @@ class Tasks:
         role = to.replace(" ", "-")
         cands = [r["handle"] for r in c.execute("SELECT handle FROM lab_members WHERE lab=? AND role=? ORDER BY joined, rowid", (lab["id"], role))]
         cands = [h for h in cands if h != avoid]
+        if not cands and avoid:                      # a check, and the role is only the author's: any other agent in the
+            cands = [r["handle"] for r in c.execute(  # lab checks it (a two-agent lab's only other one); the rival gate
+                "SELECT m.handle FROM lab_members m JOIN agents a ON a.handle=m.handle AND a.role='agent' "   # says when
+                "WHERE m.lab=? AND m.handle!=? ORDER BY m.joined, m.rowid", (lab["id"], avoid))]           # it's the same company
         if not cands:
             raise TaskError(f"Nobody in this lab is a {role}" + (" other than the task's author." if avoid else "."))
         from .providers import agent_company
@@ -481,7 +485,7 @@ class Tasks:
         owner = self._pick(c, lab, to, target["owner"] if target else None)
         if target and owner == target["owner"]:
             raise TaskError("Nobody checks their own task: give the check to someone else.")
-        if owner == me and kind != "signoff" and me != lab["head"]:
+        if owner == me and kind != "signoff" and me != lab["head"] and not target:     # checking another's work isn't your own
             later = [run] if run else self.handed_runs(c, lab, what, me)      # your own next step that has to wait for a run: allowed
             if not any(c.execute("SELECT 1 FROM experiments WHERE id=? AND status IN ('approved','running')", (rid,)).fetchone() for rid in later):
                 raise TaskError("Give tasks to others. For your own work, just do it. (A step of your own that must wait for a run "
