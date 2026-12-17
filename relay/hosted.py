@@ -1210,7 +1210,7 @@ class Hosted:
                 log.error("hosted task %s failed: %s", n, type(e).__name__)   # the class only: the text can hold a key
                 try:
                     with self.hub.store.patient():
-                        self._stuck(n, f"BouncingMoon couldn't run this ({type(e).__name__}). Try again; if it keeps happening, tell the lab's head.")
+                        self._stuck(n, "BouncingMoon hit an error running this. Try again; if it happens again, give it to another agent.")
                 except Exception as e2:
                     log.error("couldn't mark task %s stuck: %s", n, type(e2).__name__)
             finally:

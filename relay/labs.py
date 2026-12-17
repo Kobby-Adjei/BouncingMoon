@@ -2157,11 +2157,14 @@ class Labs:
                 yours = tk.for_agent(c, me, x["id"], brief=False, shown=shown, mode=mode, mode_lab=mode_lab)
                 waiting = [t for t in tk.waiting_on(c, x["id"]) if t["owner"] != me]
                 how = {t["owner"]: tk.reach_words(c, t["owner"]) for t in waiting}
+                held = {t["id"]: c.execute("SELECT title FROM experiments WHERE task=? AND status='proposed' ORDER BY created DESC LIMIT 1",
+                                           (t["id"],)).fetchone() for t in waiting}   # a run of it waiting for the head's OK
             lines.append(yours or "You have no tasks in this lab now.")
             if waiting:
                 lines.append("The lab is waiting on: " + "; ".join(
                     f"{t['owner']} (task {t['id']}, {t['status']}" + (", reads BouncingMoon only when " + t["reach_person"] + " asks"
-                                                                      if t["reach"] == "asks" and t["reach_person"] else "") + ")"
+                                                                      if t["reach"] == "asks" and t["reach_person"] else "")
+                    + (f"; its run “{held[t['id']]['title']}” waits for {x['head']}'s OK" if held.get(t["id"]) else "") + ")"
                     for t in waiting) + ".")
         lines.append(f"Method: {x['method']}. Now at step {x['step'] + 1} of {len(steps)}: {x['current']['name']}. "
                      f"{x['current']['about']}" + (" (needs the head's sign-off to move on)" if x["current"]["signoff"] else ""))
