@@ -217,3 +217,46 @@ def test_a_run_whose_machine_is_gone_at_restart_is_ended_as_lost(hub, tmp_path):
             assert db.execute("SELECT COUNT(*) FROM model_tokens WHERE experiment=? AND revoked IS NULL", (eid,)).fetchone()[0] == 0
     finally:
         open(os.path.join(box.dir, "stop"), "w").close()
+
+
+# ---------------------------------------------------------------- cut off while its machine was being set up
+def test_a_run_cut_off_while_being_set_up_starts_again_instead_of_being_lost(hub, tmp_path, monkeypatch):
+    """Its machine was made and its files copied, but its code hadn't started, so no machine was recorded to reach again.
+    It never ran a line: it's approved again and starts afresh, and the half-made machine is ended. Twice more, and it
+    ends as lost, as before."""
+    t = hub
+    x = propose(t, ("gemini",), None, "print(1)", None)
+    t.app.state.experiments.hub.on_cloud_run = lambda eid: None
+    assert t.c.post(f"/experiments/{x['id']}/approve", headers=H(t.kobby), json={}).status_code == 200
+    eid = x["id"]
+    began, ended = [], []
+    monkeypatch.setattr(SB.Cloud, "run_experiment", lambda self, e: began.append(e))
+    monkeypatch.setattr(SB.Cloud, "_end_box", lambda self, e, b, p: ended.append((e, b)))
+    for n in (1, 2):
+        with t.app.state.store.tx() as db:                    # the old process, mid setup: running, its machine made
+            db.execute("UPDATE experiments SET status='running', started=?, spec=? WHERE id=?",
+                       (1.0, json.dumps({"setup": True, "setup_box": f"sb-{n}", "restarts": n - 1}), eid))
+        app2, c2 = restart(tmp_path)
+        x2 = c2.get(f"/experiments/{eid}", headers=H(t.kobby)).json()
+        assert x2["status"] == "approved" and began[-1] == eid and ended[-1] == (eid, f"sb-{n}")
+        assert "starts again" in (x2.get("log") or "")
+    with t.app.state.store.tx() as db:                        # a third restart in setup: lost, as before
+        db.execute("UPDATE experiments SET status='running', started=?, spec=? WHERE id=?",
+                   (1.0, json.dumps({"setup": True, "setup_box": "sb-3", "restarts": 2}), eid))
+    app3, c3 = restart(tmp_path)
+    assert c3.get(f"/experiments/{eid}", headers=H(t.kobby)).json()["status"] == "failed"
+
+
+def test_a_run_whose_code_started_is_never_started_again(hub, tmp_path):
+    """Its code ran (the machine was recorded, then the record lost): starting it again could repeat what it did."""
+    t = hub
+    eid, env, box = start(t)
+    try:
+        with t.app.state.store.ro() as db:
+            spec = json.loads(db.execute("SELECT spec FROM experiments WHERE id=?", (eid,)).fetchone()[0])
+        assert "box" in spec and not spec.get("setup")        # once its code starts, it is no longer in setup
+        forget_machine(t.app, eid)
+        app2, c2 = restart(tmp_path)
+        assert c2.get(f"/experiments/{eid}", headers=H(t.kobby)).json()["status"] == "failed"
+    finally:
+        open(os.path.join(box.dir, "stop"), "w").close()

@@ -1586,6 +1586,30 @@ class Experiments:
                 keep.append(r["id"])
         return keep
 
+    def cloud_requeue(self, c, tries: int = 2) -> list:
+        """At startup: a cloud run the old process was still setting up (its machine made, packages installed, files
+        copied, but its code not started, so no machine id was recorded for resume) never ran a line of its code. It is
+        approved again, to start afresh, instead of being lost. Returns [(id, the half-made machine's id or None, who
+        pays)] so the caller ends those machines. After `tries` restarts in setup it ends as lost, as before."""
+        out = []
+        for r in c.execute("SELECT * FROM experiments WHERE status='running' AND runner=? AND stop_requested=0", (CLOUD_RUNNER,)).fetchall():
+            try:
+                spec = json.loads(r["spec"] or "{}") if r["spec"] else {}
+            except ValueError:
+                spec = {}
+            if not spec.get("setup") or spec.get("box") or int(spec.get("restarts") or 0) >= tries:
+                continue                              # its code started (resume, or lost as before), or tried enough
+            now = self.hub.now()
+            c.execute("UPDATE experiments SET status='approved', started=NULL, spec=?, updated=? WHERE id=? AND status='running'",
+                      (json.dumps({"restarts": int(spec.get("restarts") or 0) + 1}), now, r["id"]))
+            c.execute("UPDATE experiments SET log=COALESCE(log,'') || ? WHERE id=?",
+                      ("\n[The hub restarted while this run's machine was being set up, before its code started. It starts again.]\n", r["id"]))
+            self.hub.labs.event_in(c, r["thread"], "run", f"“{r['title']}” was being set up when the hub restarted. Its code "
+                                   "hadn't started, so it starts again.", ref=r["id"])
+            self.hub.lab_changed(c, r["thread"])
+            out.append((r["id"], spec.get("setup_box"), r["cloud_by"] if "cloud_by" in r.keys() else None))
+        return out
+
     def cloud_lost(self, eid: str) -> None:
         """A run picked up after a restart whose machine couldn't be reached: ended as lost, as cloud_restarted ends one."""
         with self.hub.store.tx() as c:
