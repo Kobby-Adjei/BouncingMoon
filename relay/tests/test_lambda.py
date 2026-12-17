@@ -571,3 +571,27 @@ def test_an_answer_that_reached_the_old_process_is_collected_even_if_its_machine
     r = again.follow(60)
     assert r["exit_code"] == 0 and again.gone
     again.close()
+
+
+def test_a_long_log_reaches_the_hub_whole_and_a_backlog_keeps_its_metric_lines():
+    from relay.hypotheses import parse_metrics
+    h = lambdacloud.Handoff()
+    tok = h.open(None)
+    filler = ("x" * 1000 + "\n") * 1000                          # about 1 MB a part
+    got, at = [], 0
+    for i in range(8):                                           # 8 MB in all, read as it comes: nothing is dropped
+        h.add_log(tok, f"METRIC name=acc value={i} seed={i} arm=a\n" + filler)
+        part, at = h.log_since(tok, at)
+        got += part
+    text = "".join(got)
+    assert len(text) == 8 * (len(filler) + 37) and len(text) > lambdacloud.LOG_MAX and [m["value"] for m in parse_metrics(text)] == list(range(8))
+    assert h.get(tok)["log"] == [] and h.get(tok)["log_bytes"] == 0          # what was read is let go
+    for i in range(8, 16):                                       # 8 MB more that nobody reads for a while
+        h.add_log(tok, f"METRIC name=acc value={i} seed={i} arm=a\n" + filler)
+    assert h.get(tok)["log_bytes"] <= lambdacloud.LOG_MAX
+    part, at = h.log_since(tok, at)
+    assert [m["value"] for m in parse_metrics("".join(part))] == list(range(8, 16))
+    h.add_log(tok, "METRIC name=acc value=16 seed=16 arm=a\nthe end\n")
+    part, at = h.log_since(tok, at)
+    assert "".join(part).endswith("the end\n") and h.log_since(tok, at) == ([], at)
+    h.close(tok)
