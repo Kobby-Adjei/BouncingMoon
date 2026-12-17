@@ -814,14 +814,14 @@ def test_nothing_pops_up_unasked():
     import re
     js, html = app_files()
     assert "function done(where, text, whole)" in js and ".donemark {" in html and "animation: donefade" in html
-    assert 'if (ok) done(b, typeof said === "string" ? said : "Done");' in js and 'if (typeof said === "string") toast(said)' not in js
+    assert 'if (ok) done(b, typeof said === "string" ? said : said && said.text || "Done"' in js and 'if (typeof said === "string") toast(said)' not in js
     # pressed stays pressed until the hub has it: the notebook redraws meanwhile, and the press is drawn again each time
     assert "ui.sending.set(k, true)" in js and "\n  pressing();\n  requestAnimationFrame(" in js and ".nrow.sending" in html
     for gone in ('toast("Saved', 'toast("Passkey added")', 'toast("Link turned off")', 'toast(`Copied', 'toast("Notifications on',
                  'toast("Deleted")', 'toast(`Made ', 'toast(`Asked ', '"This run waits for your OK."'):
         assert gone not in js, gone
     # toasts left: errors, Undo, and why nothing happened (96 before, every success among them)
-    assert js.count("toast(") <= 58, js.count("toast(")
+    assert js.count("toast(") <= 59, js.count("toast(")      # +1: an idea field that failed to save (it saves quietly now)
     assert "const PUSH_EVERY = 7 * 86400000" in js.replace("askedKey = \"relay-push-asked\", ", "const ")
     assert "if (ui.pushAsk !== true || !NEEDS.count) return null;" in js and "needsSeen !== null && NEEDS.count > needsSeen" in js
     assert "if (document.activeElement === document.body) ta.focus();" not in js

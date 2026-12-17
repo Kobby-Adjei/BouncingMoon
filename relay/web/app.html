@@ -912,8 +912,10 @@ button.ntext:hover { text-decoration: underline; text-underline-offset: 2px; }
 .nmore { width: 30px; height: 28px; }
 .nmore svg.i { width: 16px; height: 16px; }
 /* something done: a ✓ and a word beside it, fading */
-.donemark { display: inline-block; margin: 0 8px; font-size: 13px; color: var(--green); white-space: nowrap; animation: donefade 2.2s ease-in forwards; pointer-events: none; }
+.donemark { display: inline-block; margin: 0 8px; font-size: 13.5px; color: var(--green); white-space: nowrap; animation: donefade 2.2s ease-in forwards; pointer-events: none; }
 .cbody > .donemark { display: block; margin: 0 0 4px 12px; }
+.marks { position: fixed; inset: 0; z-index: 43; pointer-events: none; overflow: hidden; }
+.donemark.float { position: absolute; left: 0; top: 0; margin: 0; padding: 3px 9px; border-radius: 4px; background: var(--bg); box-shadow: var(--shadow); }
 @keyframes donefade { 0%, 55% { opacity: 1; } 100% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .donemark { animation: none; } }
 .outcome.held, .outcome.held .sword { color: var(--ink2); }
