@@ -55,6 +55,25 @@ def ended(hub, c, row, status: str, said: str) -> None:
             hub.labs.event_in(c, row["thread"], "run", f"Run again of “{row['title']}”: {verdict['words']}", ref=row["id"])
 
 
+# a run's note or title that says it was approved: at proposal nothing has approved it, and the person reads it next to the
+# Approve button ("Approved by kobby. … Waiting for approval."), so it reads as done when it waits for them
+SAYS_APPROVED = re.compile(
+    r"(?:^|[.;:!]\s+)approved\b"                                                   # "Approved by kobby." / "Approved: …"
+    r"|\balready (?:been )?(?:approved|ok(?:ay)?ed|signed off)\b"
+    r"|\b(?:this|the|it)(?: (?:re-?)?run| experiment)?\s+(?:is|was|has been|is now|got)\s+(?:already\s+)?"
+    r"(?:approved|ok(?:ay)?ed|signed off)\b"
+    r"|\bapproved (?:this|it|the (?:re-?)?run|the experiment)\b", re.I)
+
+
+def approver_of(c, hub, r, head: str) -> Optional[str]:
+    """Who presses Approve on a proposed run: the person whose computer it goes to, else the lab's head (its own machines
+    and the cloud are the head's), as propose works it out."""
+    runner = r["runner"] if "runner" in r.keys() else None
+    if runner and runner != CLOUD_RUNNER:
+        return hub.person_of(c, runner) or head
+    return head
+
+
 CUT_METRICS = 2000            # METRIC lines kept from the cut part: as many as parse_metrics reads
 CUT_MID = "…"                 # starts a log's end that begins inside a line: never read as a METRIC line
 
@@ -901,6 +920,11 @@ class Experiments:
             approver = hub.person_of(c, runner) if runner and runner != CLOUD_RUNNER else hub.person_of(c, me)
             if (not runner and pool) or runner == CLOUD_RUNNER:  # the lab's own machines are its head's: its head approves
                 approver = lab["head"]
+            said_ok = next((t for t in (title, body.why or "") if SAYS_APPROVED.search(t)), None)
+            if said_ok and c.execute("SELECT 1 FROM agents WHERE handle=? AND role='agent'", (me,)).fetchone():
+                raise ExperimentError(f"Don't say this run is approved: nothing has approved it yet. It waits for {approver or lab['head']}'s "
+                                      "OK, and they read your words next to the Approve button. Say what the run does and why it's "
+                                      "worth their OK, then submit it again.")
             cloud_ok = CLOUD_RUNNER in pool and runner in (None, CLOUD_RUNNER)
             models, model_ids = self.model_ids_of(body, models, cloud_ok, lab["head"])
             if body.model_cap is not None and not models:

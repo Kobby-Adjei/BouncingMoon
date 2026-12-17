@@ -199,6 +199,19 @@ CHORE_SAID = ("Before you finish: your result asks the person to collect data, u
 REPEAT_SAID = ("Before you finish: this result mostly repeats your last one here. Say only what changed, or act (submit the run "
                "with run_experiment, check the data), then call finish_task again.")
 
+# a result that tells the person nothing is needed from them while a run of the task still waits for their OK: they read
+# "no action from you" and the notebook waits on them without their knowing
+NO_ACTION = re.compile(r"\b(?:needs?|requires?) no (?:more |further |extra )?(?:approval|ok)\b|\bno (?:more |further )?approval "
+                       r"(?:is )?(?:needed|required)\b|\balready (?:been )?approved\b|\b(?:this|the|it)(?: (?:re-?)?run)?\s+"
+                       r"(?:is|was|has been|is now) (?:already )?approved\b|\b(?:you )?(?:don't|do not|won't) need to approve\b"
+                       r"|\bno action (?:is )?(?:needed |required )?(?:from|by) you\b|\bnothing (?:is )?needed from you\b", re.I)
+SAYS_WAITS = re.compile(r"press(?:es)? approve|needs? your (?:ok|approval)|waits? (?:for|on) your (?:ok|approval)", re.I)
+
+
+def waiting_says(title: str, who: str) -> str:
+    return (f"Before you finish: your result says nothing is needed from the person, but your run “{title}” still waits for "
+            f"{who}'s OK. Say so plainly, ending with “Needs from you: press Approve on “{title}”.”, then call finish_task again.")
+
 
 def chore_ask(text: str) -> bool:
     """A result that asks the person for data or a human study, without saying why public data won't do."""
@@ -842,7 +855,14 @@ class Tasks:
                 return None
             done = set(json.loads(r["nudged"] or "[]")) if "nudged" in r.keys() and r["nudged"] else set()
             said = None
-            if "chore" not in done and r["kind"] == "work" and chore_ask(result):
+            waiting = c.execute("SELECT e.*, l.head FROM experiments e JOIN labs l ON l.id=? WHERE e.task=? AND e.status='proposed' "
+                                "ORDER BY e.created DESC LIMIT 1", (r["lab"], n)).fetchone() if "waits" not in done and \
+                NO_ACTION.search(result) and not SAYS_WAITS.search(result) and \
+                c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone() else None
+            if waiting:
+                from .experiments import approver_of
+                said, done = waiting_says(waiting["title"], approver_of(c, self.hub, waiting, waiting["head"])), done | {"waits"}
+            elif "chore" not in done and r["kind"] == "work" and chore_ask(result):
                 said, done = CHORE_SAID, done | {"chore"}
             elif "repeat" not in done:
                 before = r["result"] or ""

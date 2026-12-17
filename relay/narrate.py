@@ -210,6 +210,7 @@ def stuck_card(x: dict, lab: Optional[dict] = None) -> Optional[dict]:
     tries = sum(1 for t in x.get("thread") or [] if t.get("effect") == "try again")
     if tries >= 2:
         why = line(need["ask"]) if need and need.get("ask") else first_line(res0) or "it stopped again"
+        why = re.sub(r"\s*Try again\b.*$", "", why).strip() or "it stopped again"   # the card says another try won't help
         return {"state": "need", "what": f"Stuck again after {tries} tries: {why}", "todo": "Another try won't change it. Give it to another agent, or drop it.",
                 "action": "give", "alt": "reply", "prompt": "The last agent kept stopping on this. Pick up from its notes and finish it another way."}
     if need and need.get("ask") and need.get("options"):   # it said what it needs: its question, and its answers as buttons
