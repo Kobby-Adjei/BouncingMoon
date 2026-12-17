@@ -50,7 +50,8 @@ INSTRUCTIONS = (
     "Start with `needs_me` (what waits on them) or `my_notebooks`, then `notebook_status` for one notebook: what it waits "
     "on and on whom, stuck work and why, the current step. `task`, `run` and `agents` read one thing closely. "
     "With an act key you can also press the app's buttons for them: approve_run, decline_run, retry_task, give_task_to, "
-    "drop_task, go_ahead, answer, sign_off, pause_notebook, resume_notebook. Each act is recorded in the notebook's history "
+    "drop_task, go_ahead, answer, sign_off, pause_notebook, resume_notebook, and ask_notebook to start new work as the "
+    "notebook's chat box does. Each act is recorded in the notebook's history "
     "as theirs, done via Claude. Tell them what you are about to do and why before each act, and act only on what they "
     "asked for. Speak plainly: name runs and tasks by what they do, not only by their ids."
 )
@@ -128,6 +129,14 @@ ACT_TOOLS = [
     {"name": "sign_off", "title": "Sign off a step",
      "description": "Give the head's OK on a step that waits for it, so the notebook moves on to the next step, as OK, go does.",
      "inputSchema": _lab_arg()},
+    {"name": "ask_notebook", "title": "Ask a notebook's agents",
+     "description": "Ask or tell a notebook's agents something new, as the box at the bottom of the notebook does: it becomes a "
+                    "task for the lead agent, or for the agent named in to. Use it to start work, such as a search for prior papers.",
+     "inputSchema": {"type": "object", "properties": {
+         "lab": {"type": "string", "description": "The notebook: its id (lab_…), its number or its exact name"},
+         "what": {"type": "string", "description": "What to ask or tell, in the person's words (1000 characters at most)"},
+         "to": {"type": "string", "description": "Optional: the agent's name. Leave it out for the lead agent"}},
+         "required": ["lab", "what"], "additionalProperties": False}},
     {"name": "pause_notebook", "title": "Stop everything in a notebook",
      "description": "Stop everything in the notebook: runs stop, agents hold, nothing new starts until it is resumed. The head only.",
      "inputSchema": _lab_arg()},
@@ -561,7 +570,7 @@ def mount(app, hub) -> None:
     from .loop import OkIn, PauseIn
     from .show import ChooseIn
     from .talk import ReplyIn
-    from .tasks import ReassignIn
+    from .tasks import GiveIn, ReassignIn
 
     def said(x, default: str) -> str:
         return (x.get("said") if isinstance(x, dict) else None) or default
@@ -642,6 +651,28 @@ def mount(app, hub) -> None:
         x = press("POST", "/labs/{lab_id}/step", me, lab_id=lab["id"], body=body(MoveIn, to=s["step"] + 1))
         return f"Signed off. {lab['name']} is now on step {s['step'] + 2}: {steps[s['step'] + 1]['name']}.", x
 
+    def tool_ask_notebook(me, args):
+        lab = lab_of(me, args.get("lab"))
+        what = str(args.get("what") or "").strip()
+        if not what:
+            raise Refused("Say what to ask or tell the notebook's agents.")
+        to = str(args.get("to") or "").strip().lstrip("@")
+        if not to:
+            with store.ro() as c:
+                agents = [dict(m) for m in c.execute(
+                    "SELECT m.handle, m.role FROM lab_members m JOIN agents a ON a.handle=m.handle"
+                    " WHERE m.lab=? AND a.role!='human' ORDER BY m.joined, m.rowid", (lab["id"],))]
+                leads = [m["handle"] for m in agents if m["role"] == "lead"]
+                awake = [h for h in leads if tasks.reach(c, h)[0] in ("runs", "wakes")]
+            to = (awake or leads or [m["handle"] for m in agents] or [None])[0]
+            if not to:
+                raise Refused(f"{lab['name']} has no agent yet. Add one in the notebook: Agents, at the top.")
+        x = press("POST", "/labs/{lab_id}/tasks", me, lab_id=lab["id"], body=body(GiveIn, to=to, what=what))
+        if isinstance(x, dict) and x.get("did"):
+            return said(x, f"Sent to {to}."), x
+        n = (x.get("task") or {}).get("id") if isinstance(x, dict) else None
+        return f"Asked {to}" + (f": task {n}." if n else "."), x
+
     def tool_pause(me, args, on: bool):
         lab = lab_of(me, args.get("lab"))
         x = press("PUT", "/labs/{lab_id}/paused", me, lab_id=lab["id"], body=body(PauseIn, paused=on))
@@ -651,7 +682,7 @@ def mount(app, hub) -> None:
                 "task": tool_task, "run": tool_run, "agents": tool_agents,
                 "approve_run": tool_approve_run, "decline_run": tool_decline_run, "retry_task": tool_retry_task,
                 "give_task_to": tool_give_task_to, "drop_task": tool_drop_task, "go_ahead": tool_go_ahead, "answer": tool_answer,
-                "sign_off": tool_sign_off, "pause_notebook": lambda me, a: tool_pause(me, a, True),
+                "sign_off": tool_sign_off, "ask_notebook": tool_ask_notebook, "pause_notebook": lambda me, a: tool_pause(me, a, True),
                 "resume_notebook": lambda me, a: tool_pause(me, a, False)}
 
     def labs_touched(me: dict, name: str, args: dict, data) -> set:
@@ -678,7 +709,7 @@ def mount(app, hub) -> None:
 
     ACT_WORDS = {"approve_run": "approved run {run}", "decline_run": "declined run {run}", "retry_task": "asked task {task} to try again",
                  "give_task_to": "gave task {task} to {to}", "drop_task": "dropped task {task}", "go_ahead": "OK'd task {task}",
-                 "answer": "answered task {task}", "sign_off": "signed off the step", "pause_notebook": "stopped everything",
+                 "answer": "answered task {task}", "sign_off": "signed off the step", "ask_notebook": "asked the notebook's agents something", "pause_notebook": "stopped everything",
                  "resume_notebook": "resumed the notebook"}
 
     def act(me: dict, name: str, args: dict):

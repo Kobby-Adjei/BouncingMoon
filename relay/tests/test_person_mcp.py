@@ -113,7 +113,7 @@ def test_tools_differ_by_scope_and_a_read_key_cant_act(hub):
     r, a = names(read), names(act)
     assert set(r) == {"needs_me", "my_notebooks", "notebook_status", "task", "run", "agents"}
     assert set(a) - set(r) == {"approve_run", "decline_run", "retry_task", "give_task_to", "drop_task", "go_ahead", "answer",
-                               "sign_off", "pause_notebook", "resume_notebook"}
+                               "sign_off", "pause_notebook", "resume_notebook", "ask_notebook"}
     assert all(tl["annotations"]["readOnlyHint"] for tl in r.values())
     assert all(a[n]["annotations"]["destructiveHint"] and not a[n]["annotations"]["readOnlyHint"] for n in set(a) - set(r))
     res, text = call(c, read, "approve_run", {"run": eid})
@@ -280,3 +280,20 @@ def test_a_batch_counts_every_call_toward_the_limit(hub):
         spent += person_mcp.MAX_BATCH
     r = c.post("/mcp/person", json=[msg] * person_mcp.MAX_BATCH, headers=H(k))
     assert r.status_code == 429
+
+
+def test_ask_notebook_starts_work_for_the_lead_as_the_chat_box_does(hub):
+    c, app, t, x, eid, t1, t2 = hub
+    read, act = key(c, t["kobby"], "read")["key"], key(c, t["kobby"])["key"]
+    res, text = call(c, read, "ask_notebook", {"lab": x["id"], "what": "Find prior papers on model stitching."})
+    assert res["isError"] and "can only read" in text
+    res, text = call(c, act, "ask_notebook", {"lab": x["id"], "what": "Find prior papers on model stitching."})
+    assert not res["isError"] and text.startswith("Asked lead-bot: task "), text
+    n = int(text.rsplit(" ", 1)[1].rstrip("."))
+    task = c.get(f"/tasks/{n}", headers=H(t["kobby"])).json()
+    assert task["owner"] == "lead-bot" and "model stitching" in task["what"] and task["giver"] == "kobby"
+    res, text = call(c, act, "ask_notebook", {"lab": x["id"], "what": "Check the numbers again.", "to": "check-bot"})
+    assert not res["isError"] and text.startswith("Asked check-bot"), text
+    # bea isn't in the notebook: her Claude can't ask it anything
+    res, text = call(c, key(c, t["bea"])["key"], "ask_notebook", {"lab": x["id"], "what": "hello"})
+    assert res["isError"]

@@ -7599,7 +7599,7 @@ async function claudeSheet() {
     h("span", { class: "grow" }, h("span", { text: SCOPE_WORDS[v] }), h("span", { class: "about", text: about })));
   const scope = h("div", { class: "opts", role: "radiogroup", "aria-label": "What Claude may do" },
     opt("read", "It sees what waits on you, stuck work, runs and results, as you do."),
-    opt("act", "It can also approve runs, answer agents, retry or hand on tasks. Claude asks you before each one."));
+    opt("act", "It can also ask your agents for new work, approve runs, answer agents, retry or hand on tasks. Claude asks you before each one."));
   let made = null;
   await sheet({ title: "Connect your Claude", yes: "Make a key", busy: "Making it…",
     body: [h("p", { class: "hint", text: "Ask your own Claude about your notebooks. What it does shows in the notebook as yours, via Claude." }),
