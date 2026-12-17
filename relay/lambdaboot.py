@@ -115,12 +115,13 @@ class Ship:
     def close(self) -> None:
         self.done.set()
         self.t.join(5)
-        for _ in range(5):
+        t0 = time.time()
+        while time.time() - t0 < 180:             # the last lines, through a hub restart too
             self.flush()
             with self.lock:
                 if not self.buf:
                     return
-            time.sleep(2)
+            time.sleep(2 if time.time() - t0 < 10 else 10)
 
 
 def sh(argv, ship: Ship, timeout=None) -> int:
@@ -157,10 +158,14 @@ def fetch(x: dict, hub: Hub, work: str, ship: Ship) -> None:
             with hub.ask("bundle", timeout=900) as r, open(path, "wb") as f:
                 shutil.copyfileobj(r, f, 1 << 20)
             break
-        except urllib.error.HTTPError as e:
-            if e.code != 409 or time.time() - t0 > 1800:
+        except urllib.error.HTTPError as e:      # 409: still copying; 404/5xx: the hub may be restarting (a deploy)
+            if e.code not in (404, 409, 502, 503, 504) or time.time() - t0 > (1800 if e.code == 409 else 600):
                 raise
-            time.sleep(3)
+            time.sleep(3 if e.code == 409 else 10)
+        except (urllib.error.URLError, OSError):
+            if time.time() - t0 > 600:
+                raise
+            time.sleep(10)
     with tarfile.open(path) as t:
         try:
             t.extractall(work, filter="data")
@@ -176,16 +181,17 @@ def send_out(hub: Hub, work: str, code: int, ship: Ship) -> None:
             p = os.path.join(out, n)
             if os.path.isfile(p) and os.path.getsize(p) <= FILE_MAX:
                 t.add(p, arcname=n)
-    for i in range(6):
+    for i in range(14):                           # through a hub restart too: about seven minutes in all
         try:
             hub.ask("out", data=buf.getvalue(), headers={"X-BM-Exit": str(code), "Content-Type": "application/gzip"}, timeout=300).read()
             return
         except urllib.error.HTTPError as e:
-            if e.code in (404, 409):              # the run is over at the hub, or it already has the answer
-                return
+            if e.code == 409 or e.code == 404 and i >= 6:   # it has the answer; or the run is over at the hub (a 404 for
+                return                                        # a minute or two may be a restarting hub: asked again)
+            ship.say(f"[bm] couldn't send the out/ files yet ({e.code})")
         except Exception as e:
             ship.say(f"[bm] couldn't send the out/ files yet ({type(e).__name__})")
-        time.sleep(5 * (i + 1))
+        time.sleep(min(30, 5 * (i + 1)))
 
 
 def main(environ=None) -> int:

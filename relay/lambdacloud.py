@@ -207,20 +207,26 @@ def modal_gpu(gpu_desc: str) -> Optional[str]:
 class Handoff(hfjobs.Handoff):
     """hfjobs' hand-off, plus the machine's log (Lambda has no log API: the machine posts it) and when it first
     reached the hub. A run's bundle can be packed after its machine is asked for, so the two overlap."""
-    def open(self, bundle: Optional[str] = None) -> str:
-        tok = super().open(bundle)
+    def open(self, bundle: Optional[str] = None, keep: Optional[str] = None) -> str:
+        tok = super().open(bundle, keep)
         with self.lock:
             self.runs[tok].update({"log": [], "log_bytes": 0, "seen": None})
         return tok
 
+    def reopen(self, digest: str, bundle: Optional[str], keep: Optional[str] = None, seen: Optional[float] = None) -> str:
+        key = super().reopen(digest, bundle, keep)
+        with self.lock:
+            self.runs[key].update({"log": [], "log_bytes": 0, "seen": seen})
+        return key
+
     def packed(self, tok: str, bundle: str) -> None:
         with self.lock:
-            if tok in self.runs:
-                self.runs[tok]["bundle"] = bundle
+            if self._key(tok) in self.runs:
+                self.runs[self._key(tok)]["bundle"] = bundle
 
     def add_log(self, tok: str, text: str) -> bool:
         with self.lock:
-            h = self.runs.get(tok)
+            h = self.runs.get(self._key(tok))
             if not h:
                 return False
             h["seen"] = h["seen"] or time.time()
@@ -231,7 +237,7 @@ class Handoff(hfjobs.Handoff):
 
     def log_since(self, tok: str, i: int) -> tuple:
         with self.lock:
-            h = self.runs.get(tok)
+            h = self.runs.get(self._key(tok))
             return (h["log"][i:], len(h["log"])) if h else ([], i)
 
 
@@ -321,6 +327,11 @@ class Watch:
     def ended(self, row: int, why: str) -> None:
         with self.store.tx() as c:
             c.execute("UPDATE lambda_machines SET ended=?, why=? WHERE id=? AND ended IS NULL", (self.now(), why, row))
+
+    def adopt(self, row: int) -> None:
+        """A machine the old hub process launched whose run goes on here (after a restart): not the watchdog's."""
+        with self.lock:
+            self.live.add(row)
 
     def release(self, row: int) -> None:
         """Its run is over in this process: a machine still on is the watchdog's from here."""
@@ -443,7 +454,8 @@ class LambdaBox:
     def __init__(self, token: str, network: bool = False, seconds: int = 600, packages: tuple = (), gpu: Optional[str] = None,
                  env: Optional[dict] = None, hosts: Optional[list] = None, cpus: Optional[int] = None, memory_gb: Optional[int] = None, *,
                  types: tuple = DEFAULT_TYPES, hub_url: Optional[str] = None, watch: Optional[Watch] = None, owner: str = "",
-                 key: Optional[str] = None, experiment: Optional[str] = None, handoff: Handoff = HANDOFF):
+                 key: Optional[str] = None, experiment: Optional[str] = None, handoff: Handoff = HANDOFF,
+                 workdir: Optional[str] = None):
         from .sandbox import PACKAGES, SandboxError
         if hosts:
             raise SandboxError("A Lambda machine can't be held to the hub alone: runs that call models run on Modal.")
@@ -455,14 +467,18 @@ class LambdaBox:
         self.packages = tuple(p for p in PACKAGES + tuple(packages) if not (self.gpu and p.lower() == "torch"))   # the GPU image has torch
         self.env, self.hub_url, self.watch, self.handoff = dict(env or {}), hub_url.rstrip("/"), watch, handoff
         self.api = api_for(token)
-        self.dir = tempfile.mkdtemp(prefix="relay-lambda-")
+        if workdir:                               # the hub's volume: a new hub process can still hand the machine its files
+            os.makedirs(workdir, exist_ok=True)
+        self.dir = tempfile.mkdtemp(prefix="relay-lambda-", dir=workdir)
         os.makedirs(os.path.join(self.dir, "out"), exist_ok=True)
-        self.tok = handoff.open(None)
+        self.tok = handoff.open(None, keep=self.dir + ".out")
         self.iid: Optional[str] = None
         self.t: Optional[dict] = None
         self.gone = False
         self.ready = False                        # the code is running on the machine (setup is over)
         self.on_ready = None                      # called once then: the run's record says so
+        self.on_packed = None                     # called once its files are packed: a restart from then reaches it again
+        self.resumed = False
         self.unsure = False                       # a launch whose answer never came: the watchdog looks for its machine
         self.launched_at = self.ended_at = None
         self.row = watch.begin(owner, key, experiment, self.seconds + SETUP_SECONDS + BOOT_SECONDS)
@@ -471,6 +487,38 @@ class LambdaBox:
         except BaseException:
             self.close()
             raise
+
+    def record(self) -> dict:
+        """What a new hub process needs to reach this run's machine again (attach)."""
+        return {"machine": self.row, "handoff": hfjobs.token_hash(self.tok), "dir": self.dir}
+
+    @classmethod
+    def attach(cls, token: str, rec: dict, watch: Watch, seconds: int, handoff: Handoff = HANDOFF) -> "LambdaBox":
+        """The machine of a run the old hub process launched, from its record: still on at Lambda, its token works here
+        again, and its files (if it hasn't fetched them yet) and its answer (if one arrived) are read from the volume.
+        Raises when there is nothing to reach."""
+        r = watch.row(int(rec["machine"])) if rec.get("machine") and rec.get("handoff") else None
+        keep = (rec["dir"] + ".out") if rec.get("dir") else None
+        answered = bool(keep and os.path.exists(keep))  # its answer reached the old process: collected even if it's ended
+        if not r or not r["instance"] or r["ended"] and not answered:
+            raise LambdaError("No machine recorded.")
+        box = cls.__new__(cls)
+        box.token, box.seconds, box.network, box.gpu = token, int(seconds), False, False
+        box.watch, box.handoff, box.api = watch, handoff, api_for(token)
+        box.iid, box.row, box.dir = r["instance"], r["id"], rec.get("dir") or ""
+        box.t = {"id": r["type"], "label": r["label"] or r["type"], "per_hour": r["per_hour"] or 0.0}
+        box.gone, box.unsure, box.resumed = bool(r["ended"]), False, True
+        box.on_ready, box.on_packed, box.ready = None, None, bool(rec.get("ready"))
+        box.launched_at, box.ended_at, box.deadline = r["launched"] or r["created"], r["ended"], r["deadline"]
+        if not answered:
+            status = (box.api.instance(box.iid) or {}).get("status")
+            if status not in ALIVE:
+                raise LambdaError(f"The machine is {status or 'gone'}.")
+        watch.adopt(box.row)
+        bundle = box.dir + ".tar" if box.dir and os.path.exists(box.dir + ".tar") else None
+        booted = box.ready or time.time() - box.launched_at > BOOT_SECONDS / 2     # it reached the old process, surely
+        box.tok = handoff.reopen(rec["handoff"], bundle, keep=keep, seen=time.time() if booted else None)
+        return box
 
     # the machine
     def _launch(self, want: tuple) -> None:
@@ -562,13 +610,27 @@ class LambdaBox:
         return path
 
     def run(self, code: str, seconds: int, stop=None, out=None) -> dict:
-        from .vault import scrub
         say = out or (lambda _t: None)
         self.handoff.packed(self.tok, self._pack(code))
+        if self.on_packed:
+            try:
+                self.on_packed()
+            except Exception:
+                pass
         say(f"Starting a GPU machine on Lambda: {self.t['label']}, ${self.t['per_hour']:.2f} an hour. It takes 2 to 5 minutes.\n")
-        lines, at, started, stopped, why = [], 0, False, False, None
         t0 = self.launched_at or time.time()
-        deadline = t0 + int(seconds) + SETUP_SECONDS + BOOT_SECONDS
+        return self._follow(seconds, t0 + int(seconds) + SETUP_SECONDS + BOOT_SECONDS, stop, out, False)
+
+    def follow(self, left: int, stop=None, out=None, sent: int = 0) -> dict:
+        """A machine picked up after a hub restart: what it prints from now on (it keeps what the hub missed and sends it
+        again), then its out/, as run would have."""
+        return self._follow(self.seconds, self.deadline, stop, out, self.ready)
+
+    def _follow(self, seconds: int, deadline: float, stop, out, started: bool) -> dict:
+        from .vault import scrub
+        say = out or (lambda _t: None)
+        lines, at, stopped, why = [], 0, False, None
+        t0 = self.launched_at or time.time()
         last_read, status = 0.0, "booting"
 
         def drain():
@@ -576,6 +638,8 @@ class LambdaBox:
             got, at = self.handoff.log_since(self.tok, at)
             for text in got:
                 for line in text.splitlines(keepends=True):
+                    if not started and self.resumed and line.strip() and not line.startswith("[bm]"):
+                        started = self.ready = True   # picked up again: its start mark may have gone to the old process
                     if not started:               # setup: only its own [bm] lines are shown
                         if line.strip() == START_MARK:
                             started = self.ready = True
@@ -652,11 +716,13 @@ class LambdaBox:
                 self.watch.ended(self.row, "Never launched.")
             self.watch.release(self.row)
             self.handoff.close(self.tok)
-            shutil.rmtree(self.dir, ignore_errors=True)
-            try:
-                os.remove(self.dir + ".tar")
-            except OSError:
-                pass
+            if self.dir:
+                shutil.rmtree(self.dir, ignore_errors=True)
+                for end in (".tar", ".out", ".out.part"):
+                    try:
+                        os.remove(self.dir + end)
+                    except OSError:
+                        pass
 
     @staticmethod
     def check(token: str) -> None:

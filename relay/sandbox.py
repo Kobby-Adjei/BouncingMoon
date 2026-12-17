@@ -1275,14 +1275,16 @@ class Cloud:
         hub = self.hub
         with hub.store.tx() as c:
             resume = hub.experiments.cloud_resumable(c)          # its machine was recorded: reached again, and it goes on
-            hf_keep = set()                                       # the files a Hugging Face Job picked up again may still fetch
+            hf_keep, lam_rows = set(), []                         # the files a Job or machine picked up again may still fetch
             for eid in resume:
                 try:
                     sp = json.loads(c.execute("SELECT spec FROM experiments WHERE id=?", (eid,)).fetchone()[0] or "{}")
                 except (ValueError, TypeError):
                     sp = {}
-                if sp.get("provider") == "hf" and sp.get("dir"):
+                if sp.get("provider") in ("hf", "lambda") and sp.get("dir"):
                     hf_keep.add(sp["dir"])
+                if sp.get("provider") == "lambda" and sp.get("machine"):
+                    lam_rows.append(int(sp["machine"]))
             again = hub.experiments.cloud_requeue(c)              # still being set up, its code not started: starts afresh
             hub.experiments.cloud_restarted(c, keep=resume)
             now = hub.now()
@@ -1309,6 +1311,8 @@ class Cloud:
             self._clear_hf_dirs(hf_keep)
         except OSError:
             pass
+        for row in lam_rows:                            # their runs go on here: not the watchdog's to end
+            self.lambda_watch.adopt(row)
         if self.lambda_watch.open_rows():             # Lambda machines the old process left on: the watchdog ends them now
             self.lambda_watch.ensure()
         for eid, setup_box, payer, _ in again:         # the half-made machine the old process left: ended, never billed on
@@ -1462,7 +1466,8 @@ class Cloud:
                 try:
                     box = self.LambdaBox(token, network=network, seconds=x["minutes"] * 60, packages=extra, gpu=gpu,
                                          types=order, hub_url=self.hf_hub_url or proxy_base(),
-                                         watch=self.lambda_watch, owner=lab["head"], key=lam_key, experiment=eid)
+                                         watch=self.lambda_watch, owner=lab["head"], key=lam_key, experiment=eid,
+                                         workdir=self.hf_dir())
                     if cheapest:
                         note = {"why": "no_modal"}
                         ex.cloud_log(eid, f"No GPU needed, and no Modal key: ran on the cheapest GPU you allowed ({box.t['label']}).\n")
@@ -1482,9 +1487,19 @@ class Cloud:
                     raise SandboxError(why) from None
             if lam:
                 t = box.t
+                try:                                  # restarts in setup so far, and the cloud time they took: kept
+                    was = json.loads(x["spec"] or "{}") if x["spec"] else {}
+                    carry = {"restarts": int(was.get("restarts") or 0), "spent": float(was.get("spent") or 0)}
+                except (ValueError, AttributeError, TypeError):
+                    carry = {"restarts": 0, "spent": 0.0}
                 lam_spec = {"provider": "lambda", "instance_type": t["id"], "label": t["label"], "gpu": t["gpu"], "gpus": t["gpus"],
-                            "cpus": t["vcpus"], "memory_gb": t["memory_gb"], "per_hour": t["per_hour"], "ready": False, **note}
-                ex.set_spec(eid, lam_spec)
+                            "cpus": t["vcpus"], "memory_gb": t["memory_gb"], "per_hour": t["per_hour"], "ready": False, **note,
+                            **carry, **box.record()}         # its machine: a new hub process reaches it again
+                ex.set_spec(eid, {**lam_spec, "setup": True})    # until its files are packed, a restart starts it afresh
+
+                def packed():                         # from here a new hub process can hand the machine its files
+                    ex.set_spec(eid, lam_spec)
+                box.on_packed = packed
                 box.on_ready = lambda: ex.set_spec(eid, {**lam_spec, "ready": True})     # the code runs now: the app says so
                 ex.cloud_log(eid, f"Lambda Labs: {t['label']}, ${t['per_hour']:.2f} an hour (Lambda's price now), "
                              + ("with internet" if network else "no internet") + (f". Installs: {', '.join(extra)}" if extra else "") + ".\n")
@@ -1562,13 +1577,8 @@ class Cloud:
                     if models and mc:
                         mc.revoke(eid)                 # the process is gone: its token with it, before anything is collected
             ids, error = self._collect(eid, x, box, r, models)
-            if lam:                                   # the machine is ended: what it was on for, and what that cost on Lambda
-                box.end()
-                t, secs = box.t, box.machine_seconds()
-                ex.set_spec(eid, {**lam_spec, "ready": bool(box.ready), "ended": True,
-                                  "machine_seconds": round(secs, 1), "cost": box.cost()})
-                ex.cloud_log(eid, f"\nThe Lambda machine ({t['label']}) was on for {max(1, round(secs / 60))} min at ${t['per_hour']:.2f} "
-                                  f"an hour: about ${box.cost():.2f} on your Lambda bill. It's ended.\n")
+            if lam:
+                self._lambda_ended(eid, box, lam_spec)
             ex.cloud_finish(eid, r["exit_code"], error, ids)
         except Exception as e:
             from .vault import scrub
@@ -1616,6 +1626,15 @@ class Cloud:
     def resume(self, eid: str) -> None:
         threading.Thread(target=self._resume, args=(eid,), daemon=True, name="relay-cloud-resume").start()
 
+    def _lambda_ended(self, eid: str, box, spec: dict) -> None:
+        """The machine is ended: what it was on for, and what that cost on Lambda."""
+        ex = self.hub.experiments
+        box.end()
+        t, secs = box.t, box.machine_seconds()
+        ex.set_spec(eid, {**spec, "ready": bool(box.ready), "ended": True, "machine_seconds": round(secs, 1), "cost": box.cost()})
+        ex.cloud_log(eid, f"\nThe Lambda machine ({t['label']}) was on for {max(1, round(secs / 60))} min at ${t['per_hour']:.2f} "
+                          f"an hour: about ${box.cost():.2f} on your Lambda bill. It's ended.\n")
+
     def hf_dir(self) -> Optional[str]:
         """Where a Hugging Face run's files wait for its Job: on the hub's volume, so they outlive a restart."""
         base = getattr(getattr(self.hub, "store", None), "dir", None)
@@ -1647,16 +1666,23 @@ class Cloud:
         models = json.loads(x["models"] or "[]") if "models" in x.keys() else []
         spec = json.loads(x["spec"] or "{}") if x["spec"] else {}
         payer = x["cloud_by"] if "cloud_by" in x.keys() and x["cloud_by"] else None
-        hf = spec.get("provider") == "hf"
-        token = self.hf_token(lab["head"]) if hf else self.own_token(payer) if payer else self.token(lab["head"], lab)
+        hf, lam = spec.get("provider") == "hf", spec.get("provider") == "lambda"
+        if lam:                                         # the key that launched it
+            row = self.lambda_watch.row(int(spec["machine"])) if spec.get("machine") else None
+            token = self.lambda_watch.secret(row) if row else None
+        else:
+            token = self.hf_token(lab["head"]) if hf else self.own_token(payer) if payer else self.token(lab["head"], lab)
         box = None
         try:
-            if not token or not (spec.get("job") if hf else spec.get("box")):
+            if not token or not (spec.get("job") if hf else spec.get("machine") if lam else spec.get("box")):
                 raise SandboxError("nothing to reach")
             box = (self.HFBox.attach(token, spec, seconds=x["minutes"] * 60) if hf
+                   else self.LambdaBox.attach(token, spec, self.lambda_watch, x["minutes"] * 60) if lam
                    else self.Box.attach(token, spec["box"]))
         except Exception as e:
             print(f"[relay] cloud run {eid}: couldn't reach its machine after the restart ({type(e).__name__})", flush=True)
+            if lam and spec.get("machine"):
+                self.lambda_watch.release(int(spec["machine"]))    # the watchdog's again: it ends the machine if it's on
             with hub.store.patient():
                 ex.cloud_lost(eid)
             if models and mc:
@@ -1665,6 +1691,8 @@ class Cloud:
         try:
             ex.cloud_log(eid, "\n[The hub restarted while this ran. It reached " + ("the Job" if hf else "the machine")
                          + " again, and the run went on.]\n")
+            if lam and box.on_ready is None:
+                box.on_ready = lambda: ex.set_spec(eid, {**spec, "ready": True})
             sent = int(spec.get("sent") or 0)
             left = max(60, int((x["started"] or hub.now()) + x["minutes"] * 60 - hub.now()))
             pump = Pump(ex, eid, None, sent=sent, scrub=scrub_tokens if models else None)
@@ -1677,6 +1705,8 @@ class Cloud:
                     if models and mc:
                         mc.revoke(eid)
             ids, error = self._collect(eid, x, box, r, models)
+            if lam:
+                self._lambda_ended(eid, box, spec)
             ex.cloud_finish(eid, r["exit_code"], error, ids)
         except Exception as e:
             from .vault import scrub
