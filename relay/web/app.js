@@ -267,22 +267,57 @@ function toast(text, act) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { toastEl.hidden = true; }, act ? act.ms || 8000 : Math.min(9000, 2600 + text.length * 45));
 }
-// Something done says so on the thing itself: a ✓ and a word that fade, next to what was pressed (found again by its
-// data-k after a redraw), else on its cell, else beside the file name. Toasts are kept for errors with nowhere else to go.
-const doneWord = (text) => { const t = String(text || "Done").split(/: |\. /)[0].replace(/[.!]$/, ""), w = t.split(" ");
+// Something done says so on the thing itself: a ✓ and a word that fade, beside what was pressed (found again by its data-k
+// after a redraw), else beside its cell, else beside the last thing you pressed; in a sheet, inside the sheet. It floats
+// in a layer of its own, so the notebook redrawing every few seconds can't take it away, and it follows its button as the
+// page scrolls. With nowhere in sight to put it, it is said at the bottom of the screen, never at the top where nobody looks.
+const doneWord = (text) => { const t = String(text || "Done").split(/\. /)[0].replace(/[.!]$/, ""), w = t.split(" ");
   return w.length > 5 ? w.slice(0, 5).join(" ") + "…" : t; };
+let lastHit = null, markLayer = null;        // lastHit: what you pressed last, and when
+const hitOf = (t) => t && t.closest ? t.closest("button, a, [role=menuitem], input, select, textarea, summary") || t : null;
+addEventListener("pointerdown", (e) => { lastHit = { el: hitOf(e.target), at: Date.now() }; }, true);
+addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") lastHit = { el: hitOf(e.target), at: Date.now() }; }, true);
+addEventListener("keydown", (e) => {          // Escape shuts a phone panel, as it shuts a sheet (a sheet or a menu first)
+  if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]") || openMenu) return;
+  const scrim = document.querySelector(".phscrim"); if (scrim) { e.preventDefault(); scrim.click(); }
+});
+const seen = (r) => r.width + r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
 function done(where, text, whole) {          // whole: the hub's own sentence, said in full (where a reply went, and why)
   const el = where && where.nodeType === 1 ? where : null;
   const k = el ? el.dataset.k : null, cid = typeof where === "string" ? where : el && el.closest("section.cell") ? el.closest("section.cell").id : null;
-  const word = whole ? String(text || "Done").replace(/[.!]$/, "") : doneWord(text);
+  const word = "✓ " + (whole ? String(text || "Done").replace(/[.!]$/, "") : doneWord(text)), ms = whole ? 6000 : 2600;
+  const hit = lastHit && Date.now() - lastHit.at < 20000 ? lastHit.el : null;
   requestAnimationFrame(() => {
-    const at = (el && el.isConnected && !el.closest(".menu") ? el : null) || (k && document.querySelector(`[data-k="${CSS.escape(k)}"]`));
-    const box = !at && cid && document.getElementById(cid.startsWith("c-") ? cid : "c-" + cid);
-    const mark = h("span", { class: "donemark", role: "status", text: "✓ " + word });
-    if (at) at.after(mark);
-    else if (box) (box.querySelector(".cbody") || box).prepend(mark);
-    else { const s = app.querySelector(".menubar"); if (!s) return; s.after(mark); }
-    setTimeout(() => mark.remove(), whole ? 6000 : 2200);
+    const live = (x) => x && x.isConnected && !x.closest(".menu") ? x : null;
+    const find = () => live(el) || (k && document.querySelector(`[data-k="${CSS.escape(k)}"]`))
+      || (cid && document.getElementById(cid.startsWith("c-") ? cid : "c-" + cid)) || null;
+    const sheet = [...document.querySelectorAll("dialog[open]")].pop();
+    let at = find() || live(hit);
+    if (sheet) {                                // a sheet hides what is outside it: inside it, by what was pressed there
+      const m = h("span", { class: "donemark", role: "status", text: word, style: `animation-duration:${ms}ms` });
+      if (at && sheet.contains(at)) at.after(m); else (sheet.querySelector(".sacts") || sheet).prepend(m);
+      setTimeout(() => m.remove(), ms);
+      return;
+    }
+    if (at && !seen(at.getBoundingClientRect())) at = null;     // out of sight: at the bottom of the screen instead
+    if (!markLayer || !markLayer.isConnected) { markLayer = h("div", { class: "marks", "aria-live": "polite" }); document.body.append(markLayer); }
+    const m = h("span", { class: "donemark float", role: "status", text: word, style: `animation-duration:${ms}ms` });
+    markLayer.append(m);
+    const cell = at && at.matches("section.cell"), lone = !at;
+    const put = () => {                         // beside it, or under it when there's no room beside; the cell: at its top
+      if (lone) { const ask = document.querySelector(".askbar"), b = ask ? ask.getBoundingClientRect().top : innerHeight;
+        m.style.transform = `translate(${Math.round((innerWidth - m.offsetWidth) / 2)}px, ${Math.round(Math.min(b, innerHeight) - m.offsetHeight - 16)}px)`; return; }
+      const now = live(at) || (at = find()); if (!now) return;
+      const r = now.getBoundingClientRect(), w = m.offsetWidth, hh = m.offsetHeight;
+      let x = r.right + 8, y = r.top + (r.height - hh) / 2;
+      if (cell) { x = r.left + 12; y = Math.max(r.top, 0) + 6; }
+      else if (now.closest(".askbar")) { x = Math.max(8, r.right - w); y = r.top - hh - 8; }
+      else if (x + w > innerWidth - 8) { x = Math.max(8, Math.min(r.left, innerWidth - 8 - w)); y = r.bottom + 4; }
+      m.style.transform = `translate(${Math.round(x)}px, ${Math.round(Math.min(Math.max(y, 4), innerHeight - hh - 4))}px)`;
+    };
+    put();
+    const end = Date.now() + ms, follow = () => { if (!m.isConnected) return; if (Date.now() >= end) return m.remove(); put(); requestAnimationFrame(follow); };
+    requestAnimationFrame(follow);
   });
 }
 
@@ -292,7 +327,7 @@ function done(where, text, whole) {          // whole: the hub's own sentence, s
 // chosen one ticked in that slot), `sub` (a function giving the menu that opens in its place), `need` (the value is
 // something waiting for you: blue, with its dot), `off`, `title`. "-" is a rule, { head } a quiet heading.
 // Every menu is built this way, so ⌘K can list what the menus hold (commands()).
-let openMenu = null;
+let openMenu = null, pressFrom = null;      // pressFrom: the button whose menu item is running, for press()
 // opts.moon: the row it belongs to, in a sheet. The menu rises from the sheet's right edge beside that row (the row lit and
 // joined to it), inside the sheet's own top and bottom; with no room beside the sheet it opens as any menu does
 const MOON = (on) => { const NS = "http://www.w3.org/2000/svg", el = (tag, at) => { const e = document.createElementNS(NS, tag); for (const k in at) e.setAttribute(k, at[k]); return e; };
@@ -313,7 +348,7 @@ function menu(btn, items, opts) {
     if (it.head) { box.append(h("div", { class: "mhead" + (it.quiet ? " quiet" : ""), text: it.head })); continue; }
     const lead = !slot ? null : h("span", { class: "ic", "aria-hidden": "true" }, it.face ? avatar(it.face, "sm") : it.check != null && row ? MOON(it.check) : it.check ? IC.check() : it.icon ? IC[it.icon]() : null);
     box.append(h("button", { class: it.danger ? "dangeritem" : null, type: "button", role: it.check != null ? "menuitemradio" : "menuitem", "aria-checked": it.check != null ? String(!!it.check) : null,
-      "aria-haspopup": it.sub ? "menu" : null, disabled: !!it.off, title: it.title || null, onclick: () => { close(); if (it.sub) menu(btn, it.sub(), opts); else it.run(); } },
+      "aria-haspopup": it.sub ? "menu" : null, disabled: !!it.off, title: it.title || null, onclick: () => { close(); if (it.sub) return menu(btn, it.sub(), opts); lastHit = { el: btn, at: Date.now() }; pressFrom = btn; try { it.run(); } finally { pressFrom = null; } } },
       h("span", { class: "ml" }, lead, h("span", { text: it.label })),
       it.sub ? h("span", { class: "about", "aria-hidden": "true", text: "›" }) : it.aboutFace ? h("span", { class: "about face", title: it.about || null }, avatar(it.aboutFace, "sm"))
         : it.about ? h("span", { class: "about" + (it.need ? " need" : ""), text: it.about }) : null));
@@ -394,21 +429,23 @@ function sheet({ title, body, yes, run, validate, no = "Cancel", wide = false, f
     const go = yes ? h("button", { class: "btn primary" + (danger ? " danger" : ""), type: "submit" }, yes) : null;
     const titleId = `sheet-title-${++uid}`;
     const d = h("dialog", { class: "sheet" + (full ? " full" : wide ? " wide" : "") + (pinned ? " pinned" : ""), "aria-labelledby": titleId });
-    let result = null;
+    let result = null, sending = false;        // sending: Escape, ✕ and Cancel wait (closing then would look like a cancel, and isn't)
     const content = h(go ? "form" : "div", go ? { method: "dialog", onsubmit: async (e) => {
       e.preventDefault();
       if (go.disabled) return;
       err.textContent = "";
       if (validate && !validate()) return;
-      go.disabled = true; if (busy) go.textContent = busy;
-      try { result = run ? ((await run()) ?? true) : true; if (run && LAB) await refresh(true); d.close(); }      // what it did is in the notebook when the sheet closes: its caller reads nothing again
-      catch (x) { err.textContent = x.message || "That didn't work."; err.classList.toggle("ok", !!x.keep); go.disabled = false; go.textContent = x.keep ? "Confirm" : yes; }
+      go.disabled = true; sending = true; if (busy) go.textContent = busy;
+      const free = setTimeout(() => { sending = false; }, 20000);        // a request that hangs never traps you in the sheet
+      try { result = run ? ((await run()) ?? true) : true; sending = false; clearTimeout(free); if (run && LAB) await refresh(true); d.close(); }      // what it did is in the notebook when the sheet closes: its caller reads nothing again
+      catch (x) { sending = false; clearTimeout(free); err.textContent = x.message || "That didn't work."; err.classList.toggle("ok", !!x.keep); go.disabled = false; go.textContent = x.keep ? "Confirm" : yes; }
     } } : null,
       h("div", { class: "shead" }, h("h2", { id: titleId, text: title }),
-        h("button", { class: "x", type: "button", "aria-label": "Close", title: "Close", onclick: () => d.close() }, IC.x())),
+        h("button", { class: "x", type: "button", "aria-label": "Close", title: "Close", onclick: () => { if (!sending) d.close(); } }, IC.x())),
       h("div", { class: "sbody" }, body, err),
-      yes ? h("div", { class: "sacts" }, no ? h("button", { class: "btn", type: "button", onclick: () => d.close() }, no) : null, go) : null);
+      yes ? h("div", { class: "sacts" }, no ? h("button", { class: "btn", type: "button", onclick: () => { if (!sending) d.close(); } }, no) : null, go) : null);
     d.append(content);
+    d.addEventListener("cancel", (e) => { if (sending) e.preventDefault(); });
     const opener = document.activeElement;           // focus goes back where it came from when the sheet closes
     if (onDraw) liveSheets.add(onDraw);
     d.addEventListener("close", () => { if (onDraw) liveSheets.delete(onDraw); if (toastEl && d.contains(toastEl)) document.body.append(toastEl); d.remove(); done(result);
@@ -1312,10 +1349,13 @@ async function openNotebook(id) {
 function loadFiles(id) {
   return api("GET", `/labs/${enc(id)}/files`).then((f) => { if (LAB === id && f && Array.isArray(f.files)) { ui.data = f.files; if (NB) draw(); } }).catch(() => {});
 }
+let readWaiters = [];        // { seq, r }: presses waiting for the read with their answer in it, by the notebook they were in
+const takeWaiters = (seq) => { const w = readWaiters.filter((x) => x.seq === seq); readWaiters = readWaiters.filter((x) => x.seq !== seq); return w; };
 async function refresh(force, woke) {
   if (!LAB) return;
   const id = LAB, seq = nbSeq;
-  if (loading === seq) { again = again === "force" || force ? "force" : true; askedFor = woke || null; return; }   // after this read, once more
+  if (loading === seq) { again = again === "force" || force ? "force" : true; askedFor = woke || null;   // after this read, once more,
+    return new Promise((r) => { readWaiters.push({ seq, r }); setTimeout(r, 15000); }); }   // and whoever asked waits for that one (what they just did is in it), 15 s at most
   loading = seq;
   try {
     const got = await api("GET", `/labs/${enc(id)}/notebook` + (ui.showHidden ? "?hidden=1" : ""));
@@ -1346,13 +1386,16 @@ async function refresh(force, woke) {
       // queued by /changes for a state this read already saw: nothing new to read
       const f = again === "force", skip = again && !f && askedFor && askedFor === nbState;
       const more = again && !skip; again = false; askedFor = null;
-      if (more) refresh(f);
+      const w = takeWaiters(seq);
+      if (more) refresh(f).finally(() => w.forEach((x) => x.r()));
+      else w.forEach((x) => x.r());
+      if (!more)
       // something running or an agent writing: every 2 s; something changed in the last minute: every 4 s; else 20 s
       // The hub answers /changes the moment anything the notebook shows changes, so while it is answering nothing is read on
       // a timer but once a minute, in case an answer was lost. With the long poll down: every 2 s while something runs, 4 s
       // after a change, else 20 s. What only time changes (how long a task has been working) is drawn again without a read.
-      else liveTimer = setTimeout(() => refresh(), document.hidden || changesOk ? 60000 : busy() ? 2000 : Date.now() - lastChange < 60000 ? 4000 : 20000);
-    }
+        liveTimer = setTimeout(() => refresh(), document.hidden || changesOk ? 60000 : busy() ? 2000 : Date.now() - lastChange < 60000 ? 4000 : 20000);
+    } else takeWaiters(seq).forEach((x) => x.r());      // the notebook changed under it: whoever waited on this one waits no more
   }
 }
 // a notebook you're not in: whose it is, a way to ask in, and back to your own. Nothing of it is shown.
@@ -1386,12 +1429,13 @@ function busy() {
 // with the answer it is sending: the notebook redraws every few seconds, and a button that came back unpressed would look
 // like nothing happened (and a second press would send it twice).
 const press = (fn) => async (e) => {
-  const b = e && e.currentTarget, k = b && b.dataset.k, row = b && b.closest(".nrow"), rk = row && row.dataset.uid ? "row:" + row.dataset.uid : null;
+  const b = e && e.currentTarget || pressFrom, k = b && b.dataset.k, row = b && b.closest(".nrow"), rk = row && row.dataset.uid ? "row:" + row.dataset.uid : null;
   ui.ownAt = Date.now();                       // (the notifications prompt doesn't follow your own taps)
   if (b && (b.disabled || k && ui.sending.has(k) || rk && ui.sending.has(rk))) return;
   if (b) b.disabled = true;
   if (k) ui.sending.set(k, true);
   if (rk) ui.sending.set(rk, (b.textContent || "").trim());
+  const was = b ? [...b.childNodes] : null;
   pressing();
   const bar = row && row.closest(".needs"), at = bar ? [...bar.querySelectorAll(".nrow")].indexOf(row) : -1;
   let said = null, ok = false;
@@ -1400,9 +1444,9 @@ const press = (fn) => async (e) => {
   finally {
     if (k) ui.sending.delete(k);
     if (rk) ui.sending.delete(rk);
-    if (b) b.disabled = false;
+    if (b) { b.disabled = false; if (b.classList.contains("pressing")) { b.classList.remove("pressing"); b.removeAttribute("aria-busy"); b.replaceChildren(...was); } }
     if (NB) draw();                            // as the hub has it now: answered, or back as it was when it failed
-    if (ok) done(b, typeof said === "string" ? said : "Done");
+    if (ok) done(b, typeof said === "string" ? said : said && said.text || "Done", !!(said && said.whole));     // { text, whole }: the hub's own sentence
     if (ok && at >= 0) nextNeed(row, at);
   }
 };
@@ -1429,7 +1473,7 @@ function pressing() {
     const el = app.querySelector(`[data-k="${CSS.escape(k)}"]`);
     if (!el || el.classList.contains("pressing")) continue;
     el.disabled = true; el.classList.add("pressing"); el.setAttribute("aria-busy", "true");
-    if (!el.querySelector("svg") && el.textContent.trim()) el.textContent = "Sending…";
+    if (el.textContent.trim()) { const ic = el.querySelector("svg"); el.textContent = "Sending…"; if (ic) el.prepend(ic); }   // its mark stays, its word says so
   }
 }
 
@@ -3395,9 +3439,7 @@ function closingAsk(c) {
   const lab = LAB, task = c.task;
   return h("div", { class: "topts askclose", "aria-label": short(a.text, 160), "data-lift": "" },
     h("span", { class: "tbtns" },
-      h("button", { class: "btn small primary", type: "button", "data-k": "close-yes-" + c.id, onclick: here(lab, async (e) => { const b = e.currentTarget; b.disabled = true;
-        try { const x = await api("POST", `/tasks/${task}/reply`, approveBody(a)); await refresh(true); done(c.id, x.said || "Approved", true); }
-        catch (x) { done(c.id, x.message || "That didn't work.", true); b.disabled = false; } }) }, "Approve"),
+      h("button", { class: "btn small primary", type: "button", "data-k": "close-yes-" + c.id, onclick: here(lab, press(async () => { const x = await api("POST", `/tasks/${task}/reply`, approveBody(a)); return { text: x.said || "Approved", whole: true }; })) }, "Approve"),
       h("button", { class: "btn small", type: "button", "data-k": "close-no-" + c.id, onclick: () => markNotYet(lab, task) }, "Not yet")));
 }
 // a task given to you: say what you found, here (the same finish an agent's tools use)
@@ -3477,7 +3519,7 @@ function draftIdeaCell(c) {
   const guessed = drafting ? [] : (c.guessed || []), weak = guessed.length > 0;
   const said = h("p", { class: "sentence", "data-k": "sentence-" + id, text: testSentence(f) || "Fill in the details below: the test needs a metric, the new way, the current way and which way is better." });
   const redo = () => { said.textContent = testSentence(f) || "Fill in the details below: the test needs a metric, the new way, the current way and which way is better."; };
-  const save = (k, v) => here(lab, press(async () => { await api("PUT", `/idea-drafts/${enc(id)}`, { [k]: v }); }))();
+  const save = (k, v) => here(lab, async () => { try { await api("PUT", `/idea-drafts/${enc(id)}`, { [k]: v }); refresh(); } catch (x) { toast(x.message || "That didn't save."); } })();   // what you typed is what it shows
   const fld = (k, label, w) => { const el = input({ value: f[k] == null ? "" : String(f[k]), "aria-label": label + (guessed.includes(k) ? " (a guess: check it)" : ""), maxlength: "80", disabled: !may || drafting, "data-k": `df-${k}-${id}`, style: w ? `width:${w}` : null, class: guessed.includes(k) ? "guess" : null });
     el.addEventListener("input", () => { f[k] = k === "seeds" ? (Number.isInteger(Number(el.value)) && Number(el.value) >= 3 ? Number(el.value) : null) : k === "predicted" ? (el.value.trim() && Number.isFinite(Number(el.value)) ? Math.abs(Number(el.value)) : null) : el.value.trim(); redo(); });
     el.addEventListener("change", () => save(k, k === "seeds" ? Number(el.value) : k === "predicted" ? (el.value.trim() ? Number(el.value) : null) : el.value.trim())); return el; };
@@ -4882,10 +4924,10 @@ function limitAct(text) {
   return f && f.label ? { label: f.label, run: f.run } : null;
 }
 const approve = (lab, id) => here(lab, press(async () => { const x = await api("POST", `/experiments/${enc(id)}/approve`, {}); return x.said || "Approved: it runs next"; }));
-function reviewRun(lab, id, run, offer) {
-  const title = run?.title || "this run";
+async function reviewRun(lab, id, run, offer) {
+  const from = lastHit && lastHit.el, title = run?.title || "this run";     // the row's button: the word goes back beside it
   const cap = run?.models?.length ? money(Number(run.model_cap ?? 2)) : null;
-  return sheet({ title: `Approve ${title === "this run" ? title : `“${title}”`}?`, yes: "Approve run", busy: "Approving…", no: "Keep waiting",
+  const ok = await sheet({ title: `Approve ${title === "this run" ? title : `“${title}”`}?`, yes: "Approve run", busy: "Approving…", no: "Keep waiting",
     body: [h("p", { text: offer ? `This sends the run to ${offer.name}.` : "This queues the run on the notebook's selected computer." }),
       run?.minutes > 0 ? h("p", { text: `Time limit ${plural(run.minutes, "minute")}.` }) : null,
       h("p", { text: cap ? `Model calls can spend up to ${cap}. Computer charges are billed separately by the provider, if applicable.`
@@ -4896,6 +4938,8 @@ function reviewRun(lab, id, run, offer) {
       await api("POST", `/experiments/${enc(id)}/approve`, offer ? { runner: offer.machine } : {});
       loadNeeds(true);
     } });
+  if (ok && LAB === lab) done(from, offer ? `Approved: it runs on ${offer.name}` : "Approved: it's queued");
+  return ok;
 }
 // approve this one, then let the rest go ahead on their own (what already waits and fits goes too)
 const approveAuto = (lab, id) => here(lab, press(async () => { const x = await api("POST", `/experiments/${enc(id)}/approve`, {}); if (x.already) return x.said;
@@ -5268,14 +5312,15 @@ function talkBlock(c) {
   if (to) to.addEventListener("change", () => { r.to = to.value; replan(); });
   const lab = LAB, task = c.task;
   const go = async () => {
+    if (send.disabled) return;                 // ⌘Enter again while it sends: once
     if (!ta.value.trim()) { err.textContent = "Write something first."; ta.focus(); return; }
-    send.disabled = true; err.textContent = "";
+    send.disabled = true; send.textContent = "Sending…"; err.textContent = "";
     try {
       if (LAB !== lab) throw new Error("That reply was for another notebook. Nothing was sent.");
       const x = await api("POST", `/tasks/${task}/reply`, { text: ta.value.trim(), ...(r.to && r.to !== c.by ? { to: r.to } : {}), ...(r.ask ? { ask: r.ask } : {}) });
       ui.reply = null; await refresh(true);
       done(c.id, x && ["rerouted", "go", "approved"].includes(x.did) ? x.said : "Sent", x && ["rerouted", "go", "approved"].includes(x.did));
-    } catch (x) { err.textContent = x.message || "That didn't work."; send.disabled = false; }
+    } catch (x) { err.textContent = x.message || "That didn't work."; send.disabled = false; replan(); }
   };
   const form = h("form", { class: "treplyform", onsubmit: (e) => { e.preventDefault(); go(); },
     onkeydown: (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); go(); } else if (e.key === "Escape") { e.preventDefault(); ui.reply = null; draw(); } } },
@@ -5481,33 +5526,34 @@ function askBar() {
     const named = /^@([\w.-]+)/.exec(ta.value.trim());      // @someone who left: say so, never send it to the lead instead
     if (named && !m.to) { err.textContent = `${named[1]} isn't in this notebook any more.`; ta.focus(); return; }
     if (w) {                                   // the answer to the agent waiting on this person: on its task, not a new one
-      const lab = LAB; send.disabled = true;
+      const lab = LAB; sending(true);
       try {
         const r = await api("POST", `/tasks/${w.c.task}/reply`, { text: m.what, ...(w.q ? { ask: w.q.id } : {}) });
         if (LAB === lab) { sent(); askState.thread = { to: w.c.by, at: Date.now() / 1000 }; if (ui.reply && ui.reply.id === w.c.id) ui.reply = null; await refresh(true); paint();
           const whole = r && ["rerouted", "go", "approved"].includes(r.did), cid = r && r.did === "rerouted" && r.task ? `t${r.task}` : w.c.id;
-          showSent(cid); done(cid, whole ? r.said : `Sent to ${nm(w.c.by)}`, whole); }
+          showSent(cid); done(send, whole ? r.said : `Sent to ${nm(w.c.by)}`, whole); }
       } catch (x) { err.textContent = x.message || "That didn't work."; }
-      finally { send.disabled = false; }
+      finally { sending(false); }
       return;
     }
     if (!to) { err.textContent = "Add an agent first: Agents, at the top."; return; }
-    const lab = LAB; send.disabled = true;
+    const lab = LAB; sending(true);
     try {
       // a short message, or one that reads like an answer: what is open in the notebook goes with it (the hub adds it);
       // a question about where things stand gets the Next step and what's open
       if (NB.people[to] && NB.people[to].person) {      // @a person: a note for them, in their Needs you, not a task
         const n = await api("POST", `/labs/${enc(lab)}/notes`, { text: m.what, to });
-        if (LAB === lab) { sent(); paint(); await refresh(true); showSent(n.id); done(n.id, `Left for ${nm(to)}`); }
+        if (LAB === lab) { sent(); paint(); await refresh(true); showSent(n.id); done(send, `Left for ${nm(to)}`); }
         return;
       }
       const x = await api("POST", `/labs/${enc(lab)}/tasks`, { to, what: m.what, ...(askState.idea ? { hypothesis: askState.idea } : {}) });
       if (LAB === lab) { sent(); askState.idea = null; askState.thread = r0.status ? null : { to, at: Date.now() / 1000 }; paint(); await refresh(true);
-        if (x && x.did) { const cid = `t${x.task}`; showSent(cid); done(cid, x.said, true); return; }   // "go ahead": the answer to what it asked
-        const cid = x && x.task ? `t${x.task.id}` : null; showSent(cid); done(cid, `Asked ${nm(to)}`); }
+        if (x && x.did) { const cid = `t${x.task}`; showSent(cid); done(send, x.said, true); return; }   // "go ahead": the answer to what it asked
+        const cid = x && x.task ? `t${x.task.id}` : null; showSent(cid); done(send, `Asked ${nm(to)}`); }
     } catch (x) { err.textContent = x.message || "That didn't work."; }
-    finally { send.disabled = false; }
+    finally { sending(false); }
   }
+  function sending(on) { send.disabled = on; send.textContent = on ? "Sending…" : "Send"; send.setAttribute("aria-busy", String(on)); }
   ta.addEventListener("input", () => { askState.active = 0; fit(); show(); paint(); keepAsk(); });
   ta.addEventListener("click", show);
   ta.addEventListener("blur", () => setTimeout(() => { if (!askState.touching) close(); }, 250));
@@ -5629,6 +5675,7 @@ function briefLines(say) {
 function liveLines(box) {
   if (!NB || !box) return;
   if (openMenu && openMenu.btn && box.contains(openMenu.btn)) return;      // a menu open from a line: it stays as it is
+  if ([...box.querySelectorAll("[data-dock-need]")].some((b) => ui.sending.has(b.dataset.k))) return;   // its answer is on its way: the button you pressed stays, pressed
   const pick = ui.pick, x = pick && pick.needs[0], c0 = x && x.at ? NB.cells.find((k) => k.id === x.at) : null;
   const rows = [], goal = goalSay(x);
   const w = NB.where && NB.where.say ? NB.where : null;
@@ -6052,7 +6099,7 @@ function nextSteps() {
   for (const p of probs) {
     if (p.kind === "approval" && lockable.has(p.run)) continue;      // its one approval is locking its idea, above
     if (p.kind === "approval") { const run = p.run, info = NB.cells.find((k) => k.id === run);
-      add(p.text, p.by === ME.handle ? approveWords(info, "Review run") : "Go to it", p.by === ME.handle ? here(id, () => reviewRun(id, run, info)) : () => jump(run), "approve");
+      add(p.text, p.by === ME.handle ? approveWords(info, "Review run") : "Go to it", p.by === ME.handle ? here(id, () => reviewRun(id, run, info)) : () => jump(run), "approve"); out[out.length - 1].uid = "r" + run;
       Object.assign(out[out.length - 1], { at: run, runApproval: p.by === ME.handle });
       if (p.by === ME.handle && can) out[out.length - 1].alt = [autoOffer() ? { label: AUTO_WORDS, k: "auto", run: approveAuto(id, run) } : null,
         ...(isHead() ? taken() : []).map((o) => ({ label: `Review run on ${o.name}`, k: "on-" + o.machine, run: here(id, () => reviewRun(id, run, info, o)) })),
@@ -6081,10 +6128,10 @@ function nextSteps() {
         alt: can && mine ? [{ label: "Keys", k: "keys", run: () => openKeys(kid, true) }] : null }); }
     else if (p.kind === "key") { const kid = AGENTS[p.who] && AGENTS[p.who].hosted && AGENTS[p.who].hosted.key; add(p.text, "Fix it in Keys", () => openKeys(kid, true), "key"); theirs(p); }
     else if (p.kind === "offer") { const mm = p.machine, ans = (take) => api("POST", `/labs/${enc(id)}/machines/${enc(mm)}/answer`, { take });
-      add(p.text, "Take it", here(id, press(async () => { await ans(true); return "Taken: send runs to it when you approve them"; })), "offer");
+      add(p.text, "Take it", here(id, press(async () => { await ans(true); return "Taken: send runs to it when you approve them"; })), "offer"); out[out.length - 1].uid = "o" + mm;
       out[out.length - 1].alt = [{ label: "Decline", k: "offer-no", run: here(id, press(async () => { await ans(false); return "Declined"; })) }]; }
     else if (p.kind === "join") { const hd = p.who;
-      add(p.text, "Let them in", press(async () => { await api("POST", `/labs/${enc(id)}/members`, { handle: hd, role: NB && LAB === id && !(AGENTS[hd] && AGENTS[hd].role === "human") ? roleFor(hd, Object.values(NB.people).map((q) => [q.handle, q.role])) : "member" }); return `${hd} is in`; }), "join");
+      add(p.text, "Let them in", press(async () => { await api("POST", `/labs/${enc(id)}/members`, { handle: hd, role: NB && LAB === id && !(AGENTS[hd] && AGENTS[hd].role === "human") ? roleFor(hd, Object.values(NB.people).map((q) => [q.handle, q.role])) : "member" }); return `${hd} is in`; }), "join"); out[out.length - 1].uid = "j" + hd;
       out[out.length - 1].alt = [{ label: "Decline", k: "decline", run: here(id, press(async () => { await api("DELETE", `/labs/${enc(id)}/join-asks/${enc(hd)}`); return "Declined"; })) }]; }
     else if (p.kind === "step_stuck") { const task = p.task, to = p.to, c = NB.cells.find((k) => k.id === `t${task}`);
       add(p.text, to && isHead() ? `Give it to ${nm(to)}` : "Go to it",
@@ -6186,9 +6233,21 @@ function focusNeed(row) {
 // Needs you: a blue rule on the left, one row per decision. A row is its words (they go to the cell), one main button,
 // the other agents' faces where the task can be given away, and ⋯ for the rest. Enter on a row presses its button, the
 // arrows move between rows. With nothing waiting it is one grey line.
+const holdKey = (x) => x.uid || `${x.k}:${x.at || ""}:${(x.ids || []).join(",")}`;
+let needHold = null;          // the order of Needs you while the pointer is on it: a new ask never slides a row under your finger
+addEventListener("pointerover", (e) => {
+  const bar = e.target && e.target.closest ? e.target.closest("#c-next") : null;
+  if (bar) { needHold = needHold && Date.now() - needHold.at < 10000 ? { ...needHold, at: Date.now() } : { keys: [...bar.querySelectorAll(".nrow")].map((r) => r.dataset.hold), at: Date.now() }; }
+  else if (needHold) { needHold = null; if (NB) draw({ live: true }); }
+}, true);
 function needsBar(pick) {
   if (!pick) return null;
-  const needs = pick.needs, count = needCount(LAB);
+  const count = needCount(LAB);
+  let needs = pick.needs;
+  if (needHold && Date.now() - needHold.at < 10000) {        // the pointer is on the list: what's there keeps its place, what's new goes under it
+    const pos = new Map(needHold.keys.map((k, i) => [k, i])), at = (x) => pos.has(holdKey(x)) ? pos.get(holdKey(x)) : 1e6;
+    needs = [...needs].sort((a, b) => at(a) - at(b));
+  }
   const keys = (e) => { const row = e.currentTarget; if (e.target !== row) return;
     if (e.key === "Enter") { e.preventDefault(); const b = row.querySelector(".nacts > .btn:not(:disabled)") || row.querySelector(".ntext"); if (b) b.click(); }
     else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault();
@@ -6202,7 +6261,7 @@ function needsBar(pick) {
     const m = x.main, icon = m && m.icon;
     let mk = m && m.k;
     if (mk) { if (seenK.has(mk)) mk = `${mk}-${i}`; seenK.add(mk); }
-    return h("div", { class: "nrow", "data-need": x.k, "data-at": x.at || null, "data-uid": x.uid ? `${x.k}-${x.uid}` : null, "data-tasks": x.relief ? (x.relief.tasks || []).join(" ") : null, tabindex: "0", "aria-keyshortcuts": m ? "Enter" : null, onkeydown: keys },
+    return h("div", { class: "nrow", "data-hold": holdKey(x), "data-need": x.k, "data-at": x.at || null, "data-uid": x.uid ? `${x.k}-${x.uid}` : null, "data-tasks": x.relief ? (x.relief.tasks || []).join(" ") : null, tabindex: "0", "aria-keyshortcuts": m ? "Enter" : null, onkeydown: keys },
       x.at ? h("button", { class: "ntext", type: "button", "data-k": i ? `next-open-${i}` : "next-open", title: "Go to it", tabindex: "-1", onclick: () => jump(x.at) }, ...words) : h("span", { class: "ntext" }, ...words),
       m || x.faces.length || x.more.length ? h("span", { class: "nacts" },
         m ? h("button", { class: "btn small" + (icon ? " ibtn" : "") + (i === 0 ? " primary" : ""), type: "button", "data-k": mk, title: icon ? m.label : null, "aria-label": icon ? m.label : null, onclick: m.run },

@@ -912,8 +912,10 @@ button.ntext:hover { text-decoration: underline; text-underline-offset: 2px; }
 .nmore { width: 30px; height: 28px; }
 .nmore svg.i { width: 16px; height: 16px; }
 /* something done: a ✓ and a word beside it, fading */
-.donemark { display: inline-block; margin: 0 8px; font-size: 13px; color: var(--green); white-space: nowrap; animation: donefade 2.2s ease-in forwards; pointer-events: none; }
+.donemark { display: inline-block; margin: 0 8px; font-size: 13.5px; color: var(--green); white-space: nowrap; animation: donefade 2.2s ease-in forwards; pointer-events: none; }
 .cbody > .donemark { display: block; margin: 0 0 4px 12px; }
+.marks { position: fixed; inset: 0; z-index: 43; pointer-events: none; overflow: hidden; }
+.donemark.float { position: absolute; left: 0; top: 0; margin: 0; padding: 3px 9px; border-radius: 4px; background: var(--bg); box-shadow: var(--shadow); }
 @keyframes donefade { 0%, 55% { opacity: 1; } 100% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .donemark { animation: none; } }
 .outcome.held, .outcome.held .sword { color: var(--ink2); }
@@ -972,7 +974,7 @@ button.ntext:hover { text-decoration: underline; text-underline-offset: 2px; }
 .smk.paused, .gut .mk.paused, .toc .paused { color: var(--amber); }
 .fixline.stuckacts { margin: 6px 0 0 42px; padding: 0; border: 0; }
 .nextline, .answered { display: flex; align-items: baseline; gap: 6px; margin: 0; padding-left: 30px; color: var(--ink2); font-size: 13.5px; line-height: 1.5; }
-.answered { padding-left: 42px; }
+.answered { padding-left: 42px; flex-wrap: wrap; min-width: 0; overflow-wrap: anywhere; }
 .answered b { font-weight: 600; color: var(--ink); }
 .smk { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 14px; font-size: 13px; margin-top: 4px; }
 .answered .smk { margin-top: 0; align-self: center; }
@@ -1426,7 +1428,7 @@ table.t.newteam td { vertical-align: middle; }
 tr.fbnew td { font-weight: 600; }
 /* Import work (imports.py): one sheet to give it, one to read it, then imported cells with a dashed box until they run here */
 .igrid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 28px; }
-@media (max-width: 760px) { .igrid, .icols { grid-template-columns: 1fr !important; } }
+@media (max-width: 760px) { .igrid, .icols { grid-template-columns: minmax(0, 1fr) !important; } }
 .idrop { display: grid; justify-items: center; gap: 6px; padding: 40px 16px; border: 1px dashed var(--edge); border-radius: 4px; text-align: center; cursor: pointer; color: var(--ink2); }
 .idrop.over, .idrop:hover { border-color: var(--blue); background: var(--wash); }
 .idrop-t { font-size: 16px; color: var(--ink); }
@@ -1439,6 +1441,7 @@ tr.fbnew td { font-weight: 600; }
 .iset { display: grid; grid-template-columns: 22px minmax(7em, auto) 1fr; justify-items: start; align-items: center; gap: 8px; min-height: 46px; border-bottom: 1px solid var(--line2); font-size: 15px; }
 .iset > svg { color: var(--ink2); }
 .iset > :last-child { justify-self: end; text-align: right; } .iset .pick { min-width: 220px; text-align: left; }
+@media (max-width: 760px) { .isets { grid-template-columns: minmax(0, 1fr); } .iset { grid-template-columns: 22px auto minmax(0, 1fr); } .iset .pick { min-width: 0; max-width: 100%; } }   /* a phone: the settings fit the sheet */
 .ihead { display: grid; gap: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--line2); }
 .isetrow { gap: 8px 22px; font-size: 15px; }
 .irec { margin: 16px 0; padding: 4px 0 4px 18px; border-left: 3px solid var(--blue); display: grid; gap: 6px; }
