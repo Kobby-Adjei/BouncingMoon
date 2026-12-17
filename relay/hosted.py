@@ -2434,6 +2434,9 @@ class Hosted:
                     lines.append(f"Files it made (read them with read_file): {', '.join(outs)}")
         if ctx.get("step"):
             lines.append(f"The lab is at step: {ctx['step']['name']}. {ctx['step'].get('about', '')}")
+        from .tasks import runs_text
+        if runs_text(ctx):                             # its run, and the lab's runs by title: an id is never asked of a person
+            lines.append(runs_text(ctx))
         if ctx.get("thread"):                          # what was said on it before: notes, its questions and the answers
             lines.append("Said on this task so far (carry on from there):\n" + "\n".join(ctx["thread"]))
         if ctx.get("checking"):

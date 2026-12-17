@@ -810,6 +810,9 @@ def mount(app, hub) -> None:
             lines.append(f"Step: {x['step']['name']}. {x['step'].get('about', '')}")
         if (x.get("brief") or "").strip():
             lines.append(f"The brief for agents, from the lab's head. Follow it:\n{x['brief'].strip()}")
+        from .tasks import runs_text
+        if runs_text(x):
+            lines.append(runs_text(x))
         if x.get("thread"):
             lines.append("Said on this task so far:\n" + "\n".join(x["thread"]))
         if x.get("checking"):

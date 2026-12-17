@@ -118,6 +118,20 @@ def step_moved_on(c, r, step: int) -> Optional[str]:
     return f"The step has already moved on from task {r['id']}: reply on task {m['id']} instead." if m else None
 MOVABLE = COORDINATING + ("report",)              # and the notebook's final report: any agent can do them, so they can go to another
 
+RUN_WORDS = re.compile(r"\b(results?|outputs?|logs?)\b|\b(read|reads|check|open|look at)\b[^.]{0,40}\brun\b", re.I)   # reading a run's results, not "run the tests"
+
+
+def runs_text(ctx: dict) -> Optional[str]:
+    """For start_task: the run this task reads, and the lab's runs by title, so an agent finds a run itself."""
+    out = []
+    r = ctx.get("run")
+    if r:
+        out.append(f"This task reads run {r['id']}" + (f" (“{r['title']}”, {r['status']})" if r.get("title") else "") + ": open it with experiment_status.")
+    if ctx.get("runs"):
+        out.append("The lab's runs, newest first (open one with experiment_status; never ask a person for an id): "
+                   + "; ".join(f"{x['id']} “{x['title']}” ({x['status']}, by {x['by']})" for x in ctx["runs"]))
+    return "\n".join(out) or None
+
 class _Refused(Exception):
     """A finish whose claims didn't hold up: rolled back, then recorded."""
     def __init__(self, lab: str, problems: str, offered: int):
@@ -474,6 +488,8 @@ class Tasks:
             from_task = doing[0]["id"] if len(doing) == 1 else None
         if from_task is not None:
             c.execute("UPDATE lab_tasks SET from_task=? WHERE id=?", (int(from_task), n))
+        if not run and kind == "work" and me != self.hub.SYSTEM:
+            run = self.handed_run(c, lab, what)          # the run it is about, even when the words left its id out
         if run:
             c.execute("UPDATE lab_tasks SET run=? WHERE id=?", (run, n))
         hy = getattr(self.hub, "hypotheses", None)
@@ -491,9 +507,13 @@ class Tasks:
         about = f" It checks task {target['id']} by {target['owner']}." if target else ""
         self.hub.labs.event(c, lab, "task", f"Sign-off for {owner}: {what}" if kind == "signoff" else f"Task {n} for {owner}: {what}{about}",
                             by=None if me == self.hub.SYSTEM else me, ref=n)
-        if not held and not paused(lab):
+        going = self.run_going(c, self.row(c, n)) if run else None
+        if not held and not paused(lab) and not going:
             self._woke(owner, n)
         self.hub.lab_changed(c, lab["thread"])
+        if going:
+            return {"task": self.out(c, self.row(c, n)), "said": f"Task {n} given to {owner}. It reads run {going['id']} (“{going['title']}”), "
+                    f"still {going['status']}: {owner} starts when the run ends." + (f" {unused}" if unused else "")}
         reach = (f"Everything is stopped: {owner} starts once {lab['head']} resumes and says Go." if held == "stopped" or paused(lab)
                  else f"It waits for {lab['head']}'s OK before {owner} starts: with autopilot off, the person says what goes ahead."
                  if held else self.reach_words(c, owner))
@@ -651,6 +671,38 @@ class Tasks:
                         "BouncingMoon wakes you on its model next.")
         return None
 
+    @staticmethod
+    def lab_runs(c, lab: dict, limit: int = 8) -> list:
+        """The lab's latest runs, newest first: what an agent reads to find a run by its title, never by asking a person."""
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            return []
+        return [{"id": x["id"], "title": x["title"], "status": x["status"], "by": x["proposed_by"]}
+                for x in c.execute("SELECT id, title, status, proposed_by FROM experiments WHERE thread=? ORDER BY created DESC, rowid DESC LIMIT ?",
+                                   (lab["thread"], limit))]
+
+    @staticmethod
+    def handed_run(c, lab: dict, what: str) -> Optional[str]:
+        """The run a hand-off is about: an ex_ id its words name (in this lab), else, when the words are about a run's
+        results and exactly one run in the lab is going, that one. A hand-off that leaves the id out still carries it."""
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            return None
+        for rid in re.findall(r"\bex_[0-9a-f]{6,}\b", what or ""):
+            if c.execute("SELECT 1 FROM experiments WHERE id=? AND thread=?", (rid, lab["thread"])).fetchone():
+                return rid
+        if not RUN_WORDS.search(what or ""):
+            return None
+        live = c.execute("SELECT id FROM experiments WHERE thread=? AND status IN ('approved','running')", (lab["thread"],)).fetchall()
+        return live[0]["id"] if len(live) == 1 else None
+
+    @staticmethod
+    def run_going(c, r) -> Optional[dict]:
+        """The run this task reads, while it is still going (approved or running): the task waits for it to end."""
+        rid = r["run"] if "run" in r.keys() else None
+        if not rid or not c.execute("SELECT 1 FROM sqlite_master WHERE name='experiments'").fetchone():
+            return None
+        x = c.execute("SELECT id, title, status FROM experiments WHERE id=?", (rid,)).fetchone()
+        return dict(x) if x and x["status"] in ("approved", "running") else None
+
     def not_now(self, c, r, model: Optional[str] = None, mode: Optional[str] = None, lab: Optional[str] = None) -> Optional[str]:
         """Why its agent can't start this open task now, in words for the agent, or None. The one rule for every view:
         a helper is only woken for a task (/tasks/mine) its agent can start (start_task), and my_tasks lists the rest
@@ -661,6 +713,10 @@ class Tasks:
         gone = self.withdrawn_idea(c, r)
         if gone:
             return f"Task {r['id']} works on {gone}, which was withdrawn: it takes no new work. Its giver or the head can take the task back."
+        going = self.run_going(c, r) if r["status"] == "waiting" else None
+        if going:                                     # reading a run that hasn't ended: it starts when the run does
+            return (f"Task {r['id']} reads run {going['id']} (“{going['title']}”), which is still {going['status']}. "
+                    "It starts by itself when the run ends.")
         return None
 
     def start(self, me: str, n: int, model: Optional[str] = None, mode: Optional[str] = None, lab: Optional[str] = None) -> dict:
@@ -681,6 +737,9 @@ class Tasks:
             steps = json.loads(lab["steps"])
             ctx["step"] = steps[r["step"]] if 0 <= r["step"] < len(steps) else None
             ctx["from_person"] = said_by_person(c, r)
+            ctx["runs"] = self.lab_runs(c, lab)           # find a run here by its title: never ask a person for an id
+            if "run" in r.keys() and r["run"]:
+                ctx["run"] = next((x for x in ctx["runs"] if x["id"] == r["run"]), None) or {"id": r["run"]}
             ctx["rules"] = json.loads(lab["rules"])
             from .labs import brief_of
             ctx["brief"] = brief_of(lab)
@@ -702,6 +761,16 @@ class Tasks:
                options: Optional[list] = None, strict: bool = False) -> dict:
         """`strict` (an agent's finish_task): stuck says what it needs, as a question with answers to tap (STUCK_NEEDS)."""
         then = then or []
+        from .talk import ASKS_FOR_ID
+        if stuck and ASKS_FOR_ID.search(f"{ask or ''} {result or ''}"):       # stuck for an id the hub has: here it is, not a chore for a person
+            with self.hub.store.ro() as c:
+                t = c.execute("SELECT lab FROM lab_tasks WHERE id=?", (n,)).fetchone()
+                lab = self.hub.labs.row(c, t["lab"]) if t else None
+                runs = self.lab_runs(c, lab) if lab else []
+            if runs:
+                raise TaskError("Not stuck: don't ask a person for a run id. The lab's runs, newest first: "
+                                + "; ".join(f"{x['id']} “{x['title']}” ({x['status']}, by {x['by']})" for x in runs)
+                                + ". Open the one you need with experiment_status, then go on.")
         need = stuck_ask(ask, options) if stuck else None
         if stuck and strict and not need:
             from .narrate import stuck_card            # a blocker the hub knows (a limit, a key, the internet) has its own button
@@ -1147,7 +1216,12 @@ class Tasks:
         ).fetchone())
 
     def run_ended(self, c, x, status: str, said: str) -> None:
-        """A run is over: whoever proposed it from a lab gets a task to read the result and say what it shows."""
+        """A run is over: whoever proposed it from a lab gets a task to read the result and say what it shows, and a task
+        handed on to read it (which waited for it to end) is its owner's turn now."""
+        for t in c.execute("SELECT id, owner, held FROM lab_tasks WHERE run=? AND status='waiting'", (x["id"],)).fetchall():
+            c.execute("UPDATE lab_tasks SET turn=?, touched=? WHERE id=?", (self._turn(c), self.hub.now(), t["id"]))
+            if not t["held"]:
+                self._woke(t["owner"], t["id"])
         lab = c.execute("SELECT * FROM labs WHERE thread=?", (x["thread"],)).fetchone()
         if not lab or not self._member(c, lab["id"], x["proposed_by"]):
             return
