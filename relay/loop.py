@@ -207,6 +207,7 @@ class InTheLoop:
                     for x in c.execute("SELECT id, status FROM experiments WHERE thread=? AND status IN ('approved','running')", (lab["thread"],)).fetchall():
                         if x["status"] == "approved":     # not started: it never will (experiments.stop; a start already under way sees the flag)
                             c.execute("UPDATE experiments SET status='stopped', stop_requested=2, finished=?, updated=? WHERE id=?", (now, now, x["id"]))
+                            hub.tasks.release_readers(c, x["id"])      # its readers (held now, like every agent task) wait for Go, not for it
                         else:                             # running: its machine sees Stop and ends it, keeping what it printed.
                             c.execute("UPDATE experiments SET stop_requested=2, updated=? WHERE id=?", (now, x["id"]))   # 2: by Stop everything
                 nights = getattr(hub, "nights", None)

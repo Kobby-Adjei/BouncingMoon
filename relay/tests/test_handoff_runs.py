@@ -66,3 +66,71 @@ def test_an_agent_cant_ask_a_person_for_a_run_id(lab):
         app.state.tasks.finish("lead-bot", t, "Can't go on without the run id.", [], stuck=True, ask="Which run id should I read?", options=["The latest"])
     assert e["id"] in str(stuck.value)
     assert app.state.talk.ask("lead-bot", t, "Run 3 or 5 seeds per arm?", ["3", "5"])     # an ordinary question still goes
+
+
+def test_a_run_stopped_before_it_started_lets_its_reader_go(lab):
+    c, app, kob, lead, res, x, e, t = lab
+    with app.state.store.tx() as db:
+        db.execute("UPDATE experiments SET status='approved' WHERE id=?", (e["id"],))
+        n = app.state.tasks.give(db, "lead-bot", x["id"], "reader-bot", "Read the layer-pick results.")["task"]["id"]
+        before = db.execute("SELECT turn FROM lab_tasks WHERE id=?", (n,)).fetchone()["turn"]
+    assert c.post(f"/experiments/{e['id']}/stop", headers=H(kob)).status_code == 200
+    with app.state.store.ro() as db:
+        assert db.execute("SELECT turn FROM lab_tasks WHERE id=?", (n,)).fetchone()["turn"] > before
+    assert c.post(f"/tasks/{n}/start", headers=H(res)).status_code == 200
+
+
+def test_the_run_list_goes_only_with_a_task_about_a_run(lab):
+    c, app, kob, lead, res, x, e, t = lab
+    with app.state.store.tx() as db:
+        n = app.state.tasks.give(db, "lead-bot", x["id"], "reader-bot", "Draft the related-work paragraph.")["task"]["id"]
+    ctx = c.post(f"/tasks/{n}/start", headers=H(res)).json()
+    assert "runs" not in ctx                              # no tokens spent on runs it has nothing to do with
+
+
+def test_the_id_guard_answers_only_your_own_task(lab):
+    c, app, kob, lead, res, x, e, t = lab
+    from relay.tasks import TaskError
+    with pytest.raises(TaskError) as no:
+        app.state.tasks.finish("reader-bot", t, "Stuck.", [], stuck=True, ask="Please paste the run id", options=["a", "b"])
+    assert e["id"] not in str(no.value)
+
+
+def test_a_hand_off_over_two_going_runs_waits_for_both(lab):
+    c, app, kob, lead, res, x, e, t = lab
+    e2 = c.post("/experiments", headers=H(kob), json={"thread": x["thread"], "title": "Full coding test", "minutes": 5, "code": "print(2)"}).json()
+    with app.state.store.tx() as db:
+        db.execute("UPDATE experiments SET status='running', approved_by='kobby' WHERE id=?", (e2["id"],))
+        out = app.state.tasks.give(db, "lead-bot", x["id"], "reader-bot", "Read the results of both full tests once they finish and give the verdicts.")
+    n = out["task"]["id"]
+    assert "starts when they end" in out["said"]
+
+    def end(eid):
+        with app.state.store.tx() as db:
+            db.execute("UPDATE experiments SET status='done', finished=1 WHERE id=?", (eid,))
+            app.state.tasks.run_ended(db, db.execute("SELECT * FROM experiments WHERE id=?", (eid,)).fetchone(), "done", "finished")
+    end(e["id"])                                               # one ended: still waiting on the other
+    assert c.post(f"/tasks/{n}/start", headers=H(res)).status_code >= 400
+    end(e2["id"])
+    assert c.post(f"/tasks/{n}/start", headers=H(res)).status_code == 200
+
+
+def test_send_the_run_ids_is_refused_with_the_runs(lab):
+    c, app, kob, lead, res, x, e, t = lab
+    from relay.talk import TalkError
+    with pytest.raises(TalkError) as no:
+        app.state.talk.ask("lead-bot", t, "Please send the two run IDs (coding test and tool-calling test) once they have finished.")
+    assert e["id"] in str(no.value)
+    with pytest.raises(TalkError):
+        app.state.talk.ask("lead-bot", t, "Please send the run ID of the tool-calling retry (the one tied to the new idea).")
+
+
+def test_an_agent_can_hand_itself_a_step_that_waits_for_a_run(lab):
+    c, app, kob, lead, res, x, e, t = lab
+    from relay.tasks import TaskError
+    with app.state.store.tx() as db:
+        out = app.state.tasks.give(db, "lead-bot", x["id"], "lead-bot", f"Read {e['id']} when it finishes and lock the test.")
+        assert "starts when the run ends" in out["said"]
+    with pytest.raises(TaskError):                             # with nothing to wait for, it just does it
+        with app.state.store.tx() as db:
+            app.state.tasks.give(db, "lead-bot", x["id"], "lead-bot", "Write the summary.")

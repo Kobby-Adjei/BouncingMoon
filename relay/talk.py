@@ -43,7 +43,7 @@ OPEN = ("waiting", "working")
 
 
 # a question that asks the person for an id the hub already has ("paste the run id", "which ex_…")
-ASKS_FOR_ID = re.compile(r"\b(run|experiment)[ -]?ids?\b|\bex_(…|\.\.\.|\b)|\bid of (the|that|this) (run|experiment)\b|starts with ex_", re.I)
+ASKS_FOR_ID = re.compile(r"\b(paste|give|send|share|tell|provide|need|what is|what's|which)\b[^?.]{0,40}\b(run|experiment)[ -]?ids?\b|\b(run|experiment)[ -]?ids?\b[^?.]{0,30}\b(didn't come|missing|isn't there)|starts with ex_|\bex_(…|\.\.\.)", re.I)
 
 class TalkError(Exception):
     pass
